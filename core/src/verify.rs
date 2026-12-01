@@ -1,9 +1,8 @@
 //! `vicerpf verify`: what can be checked of an archive without the game.
 //!
 //! - the TOC decrypts and parses (opening the archive does that);
-//! - the signature (TOC chunk 6) decodes under the executable's RSA key to a PKCS#1 v1.5 SHA-256 block.
-//!   What it signs is not reproduced yet (docs/FORMAT.md, "Signature"), so a TOC edited without
-//!   touching the signature still passes this check;
+//! - the signature (TOC chunk 6) verifies under the executable's RSA key: PKCS#1 v1.5 SHA-256 over
+//!   SHA-256 of the signed bytes (docs/FORMAT.md, "Signature");
 //! - every entry lies inside the archive and no two overlap;
 //! - named entries agree with their joaat column;
 //! - with `--data`, every entry decodes to its size (zlib's Adler-32 checks compressed contents).
@@ -13,6 +12,7 @@ use crate::hash;
 use crate::names::Names;
 use crate::rpf::Archive;
 use num_bigint::BigUint;
+use sha2::{Digest, Sha256};
 use rayon::prelude::*;
 
 /// DigestInfo of a SHA-256 hash, ahead of the 32 hash bytes (RFC 8017 9.2).
@@ -44,8 +44,19 @@ pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> Vec<String>
                 None => bad.push(format!("no RSA key {key} in the executable")),
                 Some(k) => {
                     let sig = &c[4..4 + k.n.len().min(c.len() - 4)];
-                    if signed_digest(sig, &k.n, &k.e).is_none() {
-                        bad.push(format!("signature does not decode under RSA key {key}"));
+                    match (signed_digest(sig, &k.n, &k.e), a.signed_message(exe, sig.len())) {
+                        (None, _) => bad.push(format!("signature does not decode under RSA key {key}")),
+                        (_, Err(err)) => bad.push(format!("signed bytes: {err:#}")),
+                        (_, Ok(None)) => bad.push("no signature chunk".into()),
+                        // the verifier hashes the message it is given, which is already a digest
+                        (Some(want), Ok(Some(m))) if Sha256::digest(Sha256::digest(&m)).as_slice() != want => {
+                            bad.push(if a.header.crypt() == 0 {
+                                "signature does not match (TOC in the clear: an archive vicerpf wrote, which the game loads only with the mod loader's signature switch)".into()
+                            } else {
+                                "signature does not match the archive".into()
+                            })
+                        }
+                        _ => {}
                     }
                 }
             }

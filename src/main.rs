@@ -947,5 +947,14 @@ mod tests {
         // names resolve through their hash, with or without the type's extension
         let (_, e) = ctx.open(&format!("{}/data/version.txt", dir.join("common.rpf").display())).unwrap();
         assert!(e.is_some());
+        // its signature verifies, and stops verifying when a signed byte (in the trailer) changes
+        assert!(verify::archive(&ctx.exe, &ctx.names, &a, false).is_empty());
+        let copy = std::env::temp_dir().join(format!("vicerpf-sig-{}.rpf", std::process::id()));
+        let mut bytes = std::fs::read(&a.path).unwrap();
+        bytes[a.header.toc_end() as usize] ^= 1;
+        std::fs::write(&copy, bytes).unwrap();
+        let bad = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &copy).unwrap(), false);
+        let _ = std::fs::remove_file(&copy); // shortcut: may fail while mapped (Windows); a temp file
+        assert_eq!(bad, ["signature does not match the archive"]);
     }
 }

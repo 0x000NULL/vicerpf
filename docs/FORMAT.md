@@ -59,11 +59,22 @@ A value: `base + offset + stride * index` (0x1455B2600), base = E for the first
 
 Chunk 6 = { u8 scheme (1), u8 0, u16 key id (1), sig[0x100], 12 zero bytes }. The key is entry
 `id << 32 | 5 << 24` of the key table: a 294-byte DER RSA-2048 public key (e = 65537) at 0x1466FD4B0.
-The signature is PKCS#1 v1.5 over SHA-256 (standard initial values, 0x14216E1F3). The message builder
-(0x141FB2380) hashes the buffer read from disk: bytes [0, 0x10), [0x18, signature),
-[signature end, TOC end), then the trailer. Which bytes are decrypted when it runs is not settled: no
-combination of plain and encrypted sections tried so far reproduces the signed digest, so `vicerpf
-verify` checks that the signature decodes under the executable's key but not what it signs.
+The signature is RSA PKCS#1 v1.5 with SHA-256 over a 32-byte message that is itself a SHA-256:
+
+    signature = RSA-sign( SHA-256( SHA-256( TOC[0, 0x10) || TOC[0x18, sig) || TOC[sig + 0x100, TOC end)
+                                            || TOC[TOC end, header +0x04) ) ) )
+
+- The regions are built by 0x141FB2380 (scheme 1's builder; vtable 0x1462FE760: build, size 0x20,
+  fill 0x1428CE8A0 = SHA-256 of the regions). Header [0x10, 0x18) (the archive id) and the 256
+  signature bytes are left out; the 12 zero bytes after the signature are in.
+- The verifier (vtable 0x1462FE540, set up at 0x140DAEF80) is given that 32-byte digest as its message
+  and hashes it again, hence the double SHA-256.
+- The bytes are hashed as the game holds them at that point (0x1408EC210: 0x140A34890 decrypts, then
+  0x1428CE530 checks, then 0x1406BD040 and 0x1408EC360 decrypt the rest): the first stream
+  [0x40, A+B end) decrypted; chunk 1's stream [A+B end, TOC end) and the trailer still as on disk.
+
+All 4,373 archives of 1.0.2.1 (nested ones included) verify this way, and `vicerpf verify` checks it. A
+rebuilt archive cannot carry a valid signature without Rockstar's private key.
 The check only runs when a flag of the mounting device is clear (0x1408EC200).
 
 ## Columns

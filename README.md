@@ -146,10 +146,11 @@ a valid signature); it does so in memory only.
 ### Verify
 
 `vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC
-chunk 6) that do not decode as PKCS#1 v1.5 SHA-256 under the executable's RSA key, entries outside their
+chunk 6) that do not verify under the executable's RSA key (the game's own check: docs/FORMAT.md,
+"Signature"; archives vicerpf wrote fail it, by necessity), entries outside their
 archive or overlapping another, named entries whose joaat column disagrees, and with `--data` entries
 that do not decode to their size (zlib's Adler-32 covers compressed contents). It exits with 1 if any.
-The whole 1.0.2.1 package checks in about 30 s without `--data`.
+The whole 1.0.2.1 package checks in about 2 s without `--data`.
 
 ## Library and Python
 
@@ -206,8 +207,10 @@ archive).
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
 - The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
-- `verify` checks that each signature decodes under the executable's RSA key, not yet what it signs, and
-  does not check the per-entry trailer digest (its hash function is not identified).
+- `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
+  identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, MurmurHash3 or FNV-1a of the stored or decoded bytes),
+  and the game does not check it either: its column hash is nowhere in the executable, and the game used
+  a rebuilt entry that has no digest (the writer leaves it out for new contents). The signature covers it.
 
 ## Build
 

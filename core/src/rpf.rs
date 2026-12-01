@@ -163,6 +163,21 @@ impl Archive {
         Ok((buf, raw))
     }
 
+    /// The bytes the signature (chunk 6) covers, as the game hashes them (0x141FB2380, before chunk 1's
+    /// stream and the trailer are decrypted): the TOC with only its first stream decrypted, less
+    /// [0x10, 0x18) and the `sig_len` signature bytes. None without a signature chunk.
+    pub fn signed_message(&self, exe: &Exe, sig_len: usize) -> Result<Option<Vec<u8>>> {
+        let h = &self.header;
+        let mut buf = bytes_at(&self.path, self.base, h.toc_size() as usize)?;
+        decrypt_toc_streams(exe, h, &mut buf, false)?;
+        let a_end = 0x40 + align(h.chunk_dir_len() as usize * 8, 16);
+        let Some(i) = (0..h.chunk_dir_len() as usize).find(|i| rd16(&buf, 0x40 + i * 8) == 6) else { return Ok(None) };
+        let sig = a_end + rd32(&buf, 0x40 + i * 8 + 4) as usize + 4;
+        let end = h.toc_end() as usize;
+        ensure!(0x18 <= sig && sig + sig_len <= end && end <= buf.len(), "signature chunk out of range");
+        Ok(Some([&buf[..0x10], &buf[0x18..sig], &buf[sig + sig_len..end], &buf[end..]].concat()))
+    }
+
     /// The entry's bytes as stored.
     pub fn read_raw(&self, e: &Entry) -> Result<Vec<u8>> {
         bytes_at(&self.path, self.base + e.offset, e.stored as usize).with_context(|| format!("reading {:016x}", e.name))
@@ -262,6 +277,12 @@ fn toc_chunks(h: &Header, buf: &[u8]) -> Vec<(u16, Vec<u8>)> {
 }
 
 fn decrypt_toc(exe: &Exe, h: &Header, buf: &mut [u8]) -> Result<()> {
+    decrypt_toc_streams(exe, h, buf, true)
+}
+
+/// `rest` false: only the first stream (header to section B), as the game holds the TOC when it checks
+/// the signature.
+fn decrypt_toc_streams(exe: &Exe, h: &Header, buf: &mut [u8], rest: bool) -> Result<()> {
     let crypt = h.crypt();
     if crypt == 0 {
         return Ok(());
@@ -282,6 +303,9 @@ fn decrypt_toc(exe: &Exe, h: &Header, buf: &mut [u8]) -> Result<()> {
     let end = h.toc_end() as usize;
     ensure!(ab_end <= end && end <= buf.len() && (ab_end - 0x40) % 16 == 0, "TOC spans out of range");
     crypto::cbc_decrypt(exe.dec(), k, iv, &mut buf[0x40..ab_end]);
+    if !rest {
+        return Ok(());
+    }
     // chunk 1 = { u32 key, u16 alg, iv[16] } for the rest of the TOC (0x1406BD040)
     let n = h.chunk_dir_len() as usize;
     if let Some(i) = (0..n).find(|i| rd16(buf, 0x40 + i * 8) == 1) {
