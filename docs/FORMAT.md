@@ -144,8 +144,11 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
 
 `vicerpf toc archive.rpf > toc.bin` writes the header, TOC and trailer decrypted; `docs/rpf9.hexpat`
 is an ImHex pattern for such a dump (header, chunk directory, the known chunks, column descriptors,
-indices, and the name, joaat, location, chunk and cipher values). The pattern follows this document
-but has not been run in ImHex yet.
+indices, and the name, joaat, location, chunk and cipher values). Checked with ImHex 1.38.1's
+pattern-language runner on common.rpf's dump (`imhex --pl format -i toc.bin -p docs/rpf9.hexpat -o
+out.json -I <ImHex>/includes`): its 418 names and joaats are the ones `vicerpf ls` reads, and its
+first location is `data/glass/0x0_crack_0.txt` (offset 0x81430, stored 48, size 92). Chunks an archive
+lacks (chunk 1 in a rebuilt one) come out as empty arrays.
 
 ## Entry formats `convert` reads
 

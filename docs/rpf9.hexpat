@@ -79,10 +79,11 @@ fn chunk_at(u16 id) {
     }
     return 0;
 };
-KeyChunk rest_key @ chunk_at(1);
-KeyChunk chunk5_key @ chunk_at(5);
-SignatureChunk signature @ chunk_at(6);
-TypesChunk entry_types @ chunk_at(9);
+// arrays of one, or none when the archive has no such chunk (chunk 1 is absent in rebuilt archives)
+KeyChunk rest_key[chunk_at(1) != 0] @ chunk_at(1);
+KeyChunk chunk5_key[chunk_at(5) != 0] @ chunk_at(5);
+SignatureChunk signature[chunk_at(6) != 0] @ chunk_at(6);
+TypesChunk entry_types[chunk_at(9) != 0] @ chunk_at(9);
 
 u128 desc_start = align(b_start + header.chunk_data_size, 16);
 ColumnDesc columns[header.columns] @ desc_start;
@@ -91,9 +92,12 @@ u32 main_columns = header.columns - header.trailer_columns;
 u128 values_start = align(index_start + main_columns * header.entries * header.index_width, 8);
 
 // indices: entry e, column j -> row (all ones: no value)
-if (header.index_width == 1) u8  indices[main_columns * header.entries] @ index_start;
-if (header.index_width == 2) u16 indices[main_columns * header.entries] @ index_start;
-if (header.index_width == 4) u32 indices[main_columns * header.entries] @ index_start;
+struct Indices {
+    if (header.index_width == 1) u8 index[main_columns * header.entries];
+    else if (header.index_width == 2) u16 index[main_columns * header.entries];
+    else u32 index[main_columns * header.entries];
+};
+Indices indices @ index_start;
 
 // the values of the columns whose layout is known
 fn values_of(Column c) {
