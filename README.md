@@ -72,6 +72,22 @@ The index is kept beside the name list and used only while no archive (and not t
 changed since it was built. `diff` matches entries by name and calls an entry changed when its trailer
 digest or size differs, so it reads no file data; each side's keys come from its own executable.
 
+### Scripting and AI agents
+
+`--json` works with every command: lists come one JSON object per line (`ls`, `find`, `grep`,
+`verify` problems, `names stats`), summaries as one object (`info`, `verify`, `diff`, writes).
+
+```
+vicerpf --json ls common.rpf | jq -r 'select(.size > 100000) | .path'
+```
+
+`vicerpf mcp <game folder>` is a Model Context Protocol server on stdio, with `list`, `info`, `read`,
+`find` and `extract` tools, so an AI agent can browse the package. For Claude Code:
+
+```
+claude mcp add vicerpf -- vicerpf mcp H:\GTA6\GTA6.Xbox.v1.0.2.1
+```
+
 ### Writing
 
 ```

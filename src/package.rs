@@ -35,20 +35,6 @@ pub fn rows(ctx: &Ctx, root: &Path, label: Option<&str>) -> Result<Vec<Row>> {
         .collect())
 }
 
-fn json_str(s: &str) -> String {
-    let mut o = String::with_capacity(s.len() + 2);
-    o.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
-            c => o.push(c),
-        }
-    }
-    o.push('"');
-    o
-}
 
 // ---- index ----
 
@@ -89,7 +75,11 @@ pub fn build_index(ctx: &Ctx, dir: &Path) -> Result<PathBuf> {
     }
     std::fs::create_dir_all(path.parent().unwrap())?;
     std::fs::write(&path, text)?;
-    println!("{} entries indexed in {}", rows.len(), path.display());
+    if ctx.json {
+        println!("{}", serde_json::json!({ "entries": rows.len(), "index": path }));
+    } else {
+        println!("{} entries indexed in {}", rows.len(), path.display());
+    }
     Ok(path)
 }
 
@@ -125,7 +115,7 @@ pub fn grep(ctx: &Ctx, root: &Path, needle: &str, ignore_case: bool, max_mb: u64
     hits.sort();
     let out = &mut std::io::stdout().lock();
     for h in &hits {
-        writeln!(out, "{h}")?;
+        if ctx.json { writeln!(out, "{}", serde_json::json!({ "path": h }))? } else { writeln!(out, "{h}")? }
     }
     Ok(hits.len())
 }
@@ -164,9 +154,9 @@ pub fn diff(old: Vec<Row>, new: Vec<Row>) -> Diff {
 pub fn print_diff(d: &Diff, json: bool) -> Result<()> {
     let out = &mut std::io::stdout().lock();
     if json {
-        let list = |rows: &[Row]| rows.iter().map(|r| format!("{{\"path\":{},\"size\":{}}}", json_str(&r.path), r.size)).collect::<Vec<_>>().join(",");
-        let changed = d.changed.iter().map(|(o, n)| format!("{{\"path\":{},\"old_size\":{},\"new_size\":{}}}", json_str(&o.path), o.size, n.size)).collect::<Vec<_>>().join(",");
-        writeln!(out, "{{\"added\":[{}],\"removed\":[{}],\"changed\":[{changed}]}}", list(&d.added), list(&d.removed))?;
+        let list = |rows: &[Row]| rows.iter().map(|r| serde_json::json!({ "path": r.path, "size": r.size })).collect::<Vec<_>>();
+        let changed: Vec<_> = d.changed.iter().map(|(o, n)| serde_json::json!({ "path": o.path, "old_size": o.size, "new_size": n.size })).collect();
+        writeln!(out, "{}", serde_json::json!({ "added": list(&d.added), "removed": list(&d.removed), "changed": changed }))?;
         return Ok(());
     }
     for r in &d.added { writeln!(out, "+ {}", r.path)?; }
@@ -191,6 +181,5 @@ mod tests {
         let d = diff(old, new);
         assert_eq!((d.added.len(), d.removed.len(), d.changed.len()), (1, 1, 1));
         assert_eq!((d.added[0].path.as_str(), d.removed[0].path.as_str(), d.changed[0].0.path.as_str()), ("a.rpf/w", "a.rpf/z", "a.rpf/y"));
-        assert_eq!(json_str("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
     }
 }

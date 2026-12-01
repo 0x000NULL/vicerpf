@@ -1,0 +1,187 @@
+//! `vicerpf mcp <game folder>`: a Model Context Protocol server on stdin/stdout, so AI agents can browse
+//! the package: list, info, read, find and extract. JSON-RPC 2.0, one message per line.
+
+use crate::Ctx;
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::path::Path;
+
+fn tools() -> Value {
+    let path = json!({ "type": "string", "description": "archive or entry, relative to the game folder: common.rpf/data/version.txt" });
+    json!([
+        { "name": "list", "description": "Entries of an archive (nested archives are entries too, ending in .rpf).",
+          "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path,
+            "recursive": { "type": "boolean", "description": "also inside nested archives" },
+            "limit": { "type": "integer", "description": "at most this many (default 500)" } } } },
+        { "name": "info", "description": "An archive's summary, or an entry's details (size, type, storage, hashes).",
+          "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path } } },
+        { "name": "read", "description": "An entry's decoded contents: text as is, binary as a hex dump of the start.",
+          "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path,
+            "max_bytes": { "type": "integer", "description": "at most this many bytes (default 65536)" } } } },
+        { "name": "find", "description": "Entries anywhere in the package whose name matches a pattern with * and ?.",
+          "inputSchema": { "type": "object", "required": ["pattern"], "properties": {
+            "pattern": { "type": "string" }, "limit": { "type": "integer", "description": "default 500" } } } },
+        { "name": "extract", "description": "Write an entry's decoded contents to a file.",
+          "inputSchema": { "type": "object", "required": ["path", "out"], "properties": { "path": path,
+            "out": { "type": "string", "description": "the file to write" } } } },
+    ])
+}
+
+fn hexdump(d: &[u8]) -> String {
+    d.chunks(16)
+        .enumerate()
+        .map(|(i, c)| {
+            let hex: Vec<String> = c.iter().map(|b| format!("{b:02x}")).collect();
+            let txt: String = c.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
+            format!("{:08x}  {:<47}  {txt}", i * 16, hex.join(" "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
+    let arg = |k: &str| args.get(k).and_then(Value::as_str).with_context(|| format!("{k} is required"));
+    let full = |p: &str| format!("{}/{}", dir.display(), p.trim_start_matches('/'));
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
+    match name {
+        "list" => {
+            let (a, e) = ctx.open(&full(arg("path")?))?;
+            if e.is_some() {
+                bail!("that is an entry: use info or read");
+            }
+            let mut out = Vec::new();
+            let mut stack = vec![a];
+            let recursive = args.get("recursive").and_then(Value::as_bool).unwrap_or(false);
+            let mut more = 0;
+            while let Some(a) = stack.pop() {
+                for e in &a.entries {
+                    if out.len() < limit { out.push(format!("{}/{}  ({} bytes)", a.label, ctx.name(e), e.size)) } else { more += 1 }
+                    if recursive && a.is_archive(e) {
+                        stack.push(a.nested(&ctx.exe, e, &ctx.name(e))?);
+                    }
+                }
+            }
+            if more > 0 {
+                out.push(format!("... and {more} more"));
+            }
+            Ok(out.join("\n"))
+        }
+        "info" => {
+            let (a, e) = ctx.open(&full(arg("path")?))?;
+            Ok(match e {
+                Some(e) => ctx.entry_json(&format!("{}/{}", a.label, ctx.name(&e)), &e).to_string(),
+                None => json!({
+                    "archive": a.label, "entries": a.entries.len(),
+                    "named": a.entries.iter().filter(|e| ctx.names.get(e.name).is_some()).count(),
+                    "encrypted": a.entries.iter().filter(|e| e.cipher.is_some()).count(),
+                    "decoded_bytes": a.entries.iter().map(|e| e.size).sum::<u64>(),
+                })
+                .to_string(),
+            })
+        }
+        "read" => {
+            let (a, e) = ctx.open(&full(arg("path")?))?;
+            let e = e.context("that is an archive: use list")?;
+            let d = a.read(&ctx.exe, &e)?;
+            let max = args.get("max_bytes").and_then(Value::as_u64).unwrap_or(65536) as usize;
+            let part = &d[..d.len().min(max)];
+            let text = std::str::from_utf8(part).ok().filter(|t| !t.contains('\0'));
+            let more = if d.len() > max { format!("\n[{} of {} bytes]", max, d.len()) } else { String::new() };
+            Ok(match text {
+                Some(t) => format!("{t}{more}"),
+                None => format!("{}{more}", hexdump(&part[..part.len().min(4096)])),
+            })
+        }
+        "find" => {
+            let pattern = arg("pattern")?;
+            let mut out = Vec::new();
+            if let Some(text) = crate::package::indexed(ctx, dir)? {
+                for p in text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').next()) {
+                    let name = p.rsplit_once(".rpf/").map_or(p, |(_, n)| n);
+                    if crate::glob(pattern, name) || crate::glob(pattern, p) {
+                        out.push(p.to_string());
+                    }
+                }
+            } else {
+                ctx.walk(dir, &mut |a, _, name| {
+                    let p = format!("{}/{name}", a.label);
+                    if crate::glob(pattern, name) || crate::glob(pattern, &p) {
+                        out.push(p);
+                    }
+                    Ok(())
+                })?;
+            }
+            let n = out.len();
+            out.truncate(limit);
+            if n > limit {
+                out.push(format!("... {n} in all"));
+            }
+            Ok(if out.is_empty() { "no entries match".into() } else { out.join("\n") })
+        }
+        "extract" => {
+            let (a, e) = ctx.open(&full(arg("path")?))?;
+            let e = e.context("that is an archive")?;
+            let d = a.read(&ctx.exe, &e)?;
+            let out = arg("out")?;
+            std::fs::write(out, &d).with_context(|| format!("writing {out}"))?;
+            Ok(format!("{} bytes written to {out}", d.len()))
+        }
+        _ => bail!("no tool {name}"),
+    }
+}
+
+pub fn serve(ctx: &Ctx, dir: &Path) -> Result<()> {
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }))?;
+                continue;
+            }
+        };
+        let Some(id) = msg.get("id").cloned() else { continue }; // notifications need no answer
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let result = match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "vicerpf", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "GTA VI RPF9 archives of one game folder. Paths are relative to it: common.rpf/data/version.txt.",
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                Ok(match call(ctx, dir, name, &args) {
+                    Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
+                    Err(e) => json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true }),
+                })
+            }
+            _ => Err(json!({ "code": -32601, "message": format!("no method {method}") })),
+        };
+        let reply = match result {
+            Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+            Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
+        };
+        writeln!(out, "{reply}")?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hexdump_shows_offsets_bytes_and_text() {
+        assert_eq!(super::hexdump(b"9FPR\x00ab"), format!("00000000  {:<47}  9FPR.ab", "39 46 50 52 00 61 62"));
+    }
+}

@@ -8,6 +8,7 @@ mod crypto;
 mod dav;
 mod exe;
 mod hash;
+mod mcp;
 mod names;
 mod package;
 mod rpf;
@@ -34,6 +35,9 @@ struct Cli {
     /// The name list (default: VICERPF_NAMES, else names.txt in the vicerpf data folder)
     #[arg(long, global = true)]
     names: Option<PathBuf>,
+    /// Output JSON: one object per line for lists, one object for summaries
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -82,6 +86,9 @@ enum Cmd {
         #[arg(long, default_value_t = 8090)]
         port: u16,
     },
+    /// Serve the package to AI agents over the Model Context Protocol (stdio): list, info, read, find
+    /// and extract tools
+    Mcp { dir: PathBuf },
     /// Save a list of every entry of the package, which `find` then searches instead of the archives
     Index { dir: PathBuf },
     /// Entries whose decoded contents contain a string
@@ -98,13 +105,7 @@ enum Cmd {
     },
     /// Entries added, removed and changed between two builds (folders) or two archives, by name; an
     /// entry has changed when its digest or size has, so no data is read
-    Diff {
-        old: PathBuf,
-        new: PathBuf,
-        /// One JSON object: added, removed, changed
-        #[arg(long)]
-        json: bool,
-    },
+    Diff { old: PathBuf, new: PathBuf },
     /// Write a copy of an archive with one entry's contents replaced (nested archives included)
     Replace {
         /// The entry: archive.rpf/inner.rpf/name.ext
@@ -175,6 +176,13 @@ struct Ctx {
     exe: Exe,
     names: Names,
     failed: AtomicUsize, // archives that would not open (reported as they are found)
+    json: bool,
+}
+
+/// One line of JSON output.
+fn emit(out: &mut dyn Write, v: serde_json::Value) -> Result<()> {
+    writeln!(out, "{v}")?;
+    Ok(())
 }
 
 fn main() {
@@ -191,14 +199,14 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
     };
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start)? };
     let names_path = cli.names.clone().or_else(Names::default_path);
-    let ctx = Ctx { exe: Exe::load(&exe_path)?, names: Names::load(names_path)?, failed: AtomicUsize::new(0) };
+    let ctx = Ctx { exe: Exe::load(&exe_path)?, names: Names::load(names_path)?, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Ls { path, recursive, long } => {
@@ -219,7 +227,11 @@ fn run(cli: Cli) -> Result<()> {
                 None => ctx.extract(&a, &out, &pattern, recursive, &n),
             }
             let (ok, failed) = (n.ok.into_inner(), n.failed.into_inner());
-            println!("{ok} extracted, {failed} failed");
+            if ctx.json {
+                emit(&mut std::io::stdout(), serde_json::json!({ "extracted": ok, "failed": failed }))?;
+            } else {
+                println!("{ok} extracted, {failed} failed");
+            }
             if failed > 0 { bail!("{failed} entries failed") }
             Ok(())
         }
@@ -229,14 +241,15 @@ fn run(cli: Cli) -> Result<()> {
                 for path in text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').next()) {
                     let name = path.rsplit_once(".rpf/").map_or(path, |(_, n)| n);
                     if glob(&pattern, name) || glob(&pattern, path) {
-                        writeln!(out, "{path}")?;
+                        if ctx.json { emit(out, serde_json::json!({ "path": path }))? } else { writeln!(out, "{path}")? }
                     }
                 }
                 return Ok(());
             }
             ctx.walk(&dir, &mut |a, _, name| {
                 if glob(&pattern, name) || glob(&pattern, &format!("{}/{name}", a.label)) {
-                    writeln!(out, "{}/{name}", a.label)?;
+                    let path = format!("{}/{name}", a.label);
+                    if ctx.json { emit(out, serde_json::json!({ "path": path }))? } else { writeln!(out, "{path}")? }
                 }
                 Ok(())
             })
@@ -245,14 +258,16 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
+        Cmd::Mcp { dir } => mcp::serve(&ctx, &dir),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;
-            eprintln!("{n} entries");
+            if !ctx.json { eprintln!("{n} entries") }
             Ok(())
         }
-        Cmd::Diff { old, new, json } => {
+        Cmd::Diff { old, new } => {
+            let json = ctx.json;
             // each side's keys come from its own executable
-            let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0) };
+            let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json };
             // two archives compare under one name
             let label = old.is_file().then(|| old.file_name().unwrap_or_default().to_string_lossy().into_owned());
             package::print_diff(&package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?), json)
@@ -307,12 +322,16 @@ fn run(cli: Cli) -> Result<()> {
             let out = &mut std::io::stdout().lock();
             for a in &archives {
                 for p in verify::archive(&ctx.exe, &ctx.names, a, data) {
-                    writeln!(out, "{}: {p}", a.label)?;
+                    if ctx.json { emit(out, serde_json::json!({ "archive": a.label, "problem": p }))? } else { writeln!(out, "{}: {p}", a.label)? }
                     problems += 1;
                 }
             }
             let entries: usize = archives.iter().map(|a| a.entries.len()).sum();
-            writeln!(out, "{} archives, {entries} entries{}: {problems} problems", archives.len(), if data { " decoded" } else { "" })?;
+            if ctx.json {
+                emit(out, serde_json::json!({ "archives": archives.len(), "entries": entries, "decoded": data, "problems": problems }))?;
+            } else {
+                writeln!(out, "{} archives, {entries} entries{}: {problems} problems", archives.len(), if data { " decoded" } else { "" })?;
+            }
             if problems > 0 { bail!("{problems} problems") }
             Ok(())
         }
@@ -431,14 +450,36 @@ impl Ctx {
             if back.is_archive(e) { continue }
             ensure!(back.read(&self.exe, e)? == *bytes, "{name:016x} reads back differently");
         }
-        println!("{} written: {n} entries changed in {label}", out.display());
+        if self.json {
+            emit(&mut std::io::stdout(), serde_json::json!({ "written": out, "changed": n, "archive": label }))?;
+        } else {
+            println!("{} written: {n} entries changed in {label}", out.display());
+        }
         Ok(())
+    }
+
+    fn entry_json(&self, path: &str, e: &Entry) -> serde_json::Value {
+        serde_json::json!({
+            "path": path,
+            "name": self.names.get(e.name),
+            "hash": format!("{:016x}", e.name),
+            "type": e.ty.and_then(|t| self.exe.ext(t)),
+            "size": e.size,
+            "stored": e.stored,
+            "offset": e.offset,
+            "encrypted": e.cipher.is_some(),
+            "chunks": e.chunks.len(),
+            "joaat": e.hash32.map(|h| format!("{h:08x}")),
+            "digest": e.digest.map(|d| format!("{d:016x}")),
+        })
     }
 
     fn ls(&self, a: &Archive, recursive: bool, long: bool, out: &mut dyn Write) -> Result<()> {
         for e in &a.entries {
             let name = format!("{}/{}", a.label, self.name(e));
-            if long {
+            if self.json {
+                emit(out, self.entry_json(&name, e))?;
+            } else if long {
                 let how = format!("{}{}", if e.cipher.is_some() { "E" } else { "-" }, if e.chunks.is_empty() { "-".into() } else { format!("Z{}", e.chunks.len()) });
                 let h32 = e.hash32.map(|k| format!("{k:08x}")).unwrap_or_else(|| "-".repeat(8));
                 let dg = e.digest.map(|k| format!("{k:016x}")).unwrap_or_else(|| "-".repeat(16));
@@ -562,6 +603,26 @@ fn sniff(data: &[u8]) -> &'static str {
 
 fn info(ctx: &Ctx, a: &Archive) -> Result<()> {
     let h = &a.header;
+    if ctx.json {
+        let mut types = BTreeMap::<String, usize>::new();
+        for e in &a.entries {
+            *types.entry(e.ty.map_or("none".into(), |t| ctx.exe.ext(t).map_or_else(|| format!("type {t}"), str::to_string))).or_default() += 1;
+        }
+        return emit(&mut std::io::stdout(), serde_json::json!({
+            "archive": a.label,
+            "id": format!("{:016x}", h.id()),
+            "entries": a.entries.len(),
+            "toc_size": h.toc_size(),
+            "toc_end": h.toc_end(),
+            "toc_cipher": h.crypt(),
+            "encrypted": a.entries.iter().filter(|e| e.cipher.is_some()).count(),
+            "compressed": a.entries.iter().filter(|e| !e.chunks.is_empty()).count(),
+            "named": a.entries.iter().filter(|e| ctx.names.get(e.name).is_some()).count(),
+            "decoded_bytes": a.entries.iter().map(|e| e.size).sum::<u64>(),
+            "types": types,
+            "columns": a.columns.iter().map(|(h, r, s)| serde_json::json!({ "hash": format!("{h:016x}"), "values": r, "stride": s })).collect::<Vec<_>>(),
+        }));
+    }
     println!("{}", a.label);
     println!("  id          {:016x}", h.id());
     println!("  entries     {}", h.entries());
@@ -733,6 +794,14 @@ fn names_stats(ctx: &Ctx, dir: &Path) -> Result<()> {
         }
     }
     let mut all = [0; 3];
+    if ctx.json {
+        let out = &mut std::io::stdout().lock();
+        for (k, v) in &by {
+            emit(out, serde_json::json!({ "archive": k, "entries": v[0], "named": v[1], "mismatch": v[2] }))?;
+            for i in 0..3 { all[i] += v[i] }
+        }
+        return emit(out, serde_json::json!({ "archive": "all", "entries": all[0], "named": all[1], "mismatch": all[2] }));
+    }
     println!("{:>9} {:>9} {:>6} {:>9}  archive", "entries", "named", "%", "mismatch");
     let row = |v: &[usize; 3], k: &str| println!("{:>9} {:>9} {:>6.1} {:>9}  {k}", v[0], v[1], 100.0 * v[1] as f64 / v[0].max(1) as f64, v[2]);
     for (k, v) in &by {
@@ -787,7 +856,7 @@ mod tests {
     fn game() -> Option<(PathBuf, Ctx)> {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
-        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0) }))
+        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false }))
     }
 
     /// Decodes up to 300 entries (under 64 MB) of every archive and nested archive in VICERPF_GAME_DIR.
