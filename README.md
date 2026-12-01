@@ -19,6 +19,7 @@ vicerpf cat   --raw appdata0.rpf/3a83f72986f72d09   # stored bytes, undecoded; u
 vicerpf extract data.rpf -o out -r          # -r: nested archives' contents instead of the .rpf files
 vicerpf extract common.rpf -p "*.meta"
 vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"
+vicerpf verify H:\GTA6\GTA6.Xbox.v1.0.2.1        # signatures, layout, names; --data decodes everything
 ```
 
 A path names an archive on disk, then entries inside it, through nested archives:
@@ -42,12 +43,22 @@ column disagrees with the name, which should stay 0.
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
 column, trailer digest, path.
 
+### Verify
+
+`vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC
+chunk 6) that do not decode as PKCS#1 v1.5 SHA-256 under the executable's RSA key, entries outside their
+archive or overlapping another, named entries whose joaat column disagrees, and with `--data` entries
+that do not decode to their size (zlib's Adler-32 covers compressed contents). It exits with 1 if any.
+The whole 1.0.2.1 package checks in about 30 s without `--data`.
+
 ## Limits
 
-- One build: Xbox Series 1.0.2.1 (fixed table addresses, checked at start).
+- Tested on one build, Xbox Series 1.0.2.1. No address in the executable is fixed (keys, tables and IVs
+  are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
 - Read-only: no replacing or rebuilding archives.
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
-- Integrity digests and signatures are not checked.
+- `verify` checks that each signature decodes under the executable's RSA key, not yet what it signs, and
+  does not check the per-entry trailer digest (its hash function is not identified).
 
 ## Build and test
 

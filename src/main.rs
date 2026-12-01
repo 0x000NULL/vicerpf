@@ -9,6 +9,7 @@ mod exe;
 mod hash;
 mod names;
 mod rpf;
+mod verify;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -70,6 +71,15 @@ enum Cmd {
     },
     /// Search every archive under a folder (nested ones included) for entries matching a pattern
     Find { dir: PathBuf, pattern: String },
+    /// Check archives: signatures, entry layout, names against their joaat, and with --data every
+    /// entry's contents. Exits non-zero when anything fails.
+    Verify {
+        /// An archive (nested ones included), or a folder of them
+        path: String,
+        /// Also decode every entry
+        #[arg(long)]
+        data: bool,
+    },
     /// Build or inspect the name list
     Names {
         #[command(subcommand)]
@@ -102,6 +112,7 @@ enum NamesCmd {
 struct Ctx {
     exe: Exe,
     names: Names,
+    failed: AtomicUsize, // archives that would not open (reported as they are found)
 }
 
 fn main() {
@@ -119,10 +130,11 @@ fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
     };
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start)? };
     let names_path = cli.names.clone().or_else(Names::default_path);
-    let ctx = Ctx { exe: Exe::load(&exe_path)?, names: Names::load(names_path)? };
+    let ctx = Ctx { exe: Exe::load(&exe_path)?, names: Names::load(names_path)?, failed: AtomicUsize::new(0) };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Ls { path, recursive, long } => {
@@ -158,6 +170,29 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan } } => names_build(ctx, &dir, max_mb, &add, !no_scan),
         Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
+        Cmd::Verify { path, data } => {
+            let archives = if Path::new(&path).is_dir() {
+                ctx.archives(Path::new(&path))?
+            } else {
+                let (a, e) = ctx.open(&path)?;
+                if e.is_some() { bail!("{path} is an entry, not an archive") }
+                let mut all = Vec::new();
+                ctx.nested_all(a, &mut all);
+                all
+            };
+            let mut problems = ctx.failed.load(Ordering::Relaxed);
+            let out = &mut std::io::stdout().lock();
+            for a in &archives {
+                for p in verify::archive(&ctx.exe, &ctx.names, a, data) {
+                    writeln!(out, "{}: {p}", a.label)?;
+                    problems += 1;
+                }
+            }
+            let entries: usize = archives.iter().map(|a| a.entries.len()).sum();
+            writeln!(out, "{} archives, {entries} entries{}: {problems} problems", archives.len(), if data { " decoded" } else { "" })?;
+            if problems > 0 { bail!("{problems} problems") }
+            Ok(())
+        }
     }
 }
 
@@ -289,7 +324,7 @@ impl Ctx {
                 let rel = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
                 match Archive::open(&self.exe, f) {
                     Ok(mut a) => { a.label = rel; Some(a) }
-                    Err(e) => { eprintln!("{rel}: {e:#}"); None }
+                    Err(e) => { eprintln!("{rel}: {e:#}"); self.failed.fetch_add(1, Ordering::Relaxed); None }
                 }
             })
             .collect();
@@ -305,7 +340,11 @@ impl Ctx {
             .entries
             .par_iter()
             .filter(|e| a.is_archive(e))
-            .filter_map(|e| a.nested(&self.exe, e, &self.name(e)).map_err(|err| eprintln!("{}/{}: {err:#}", a.label, self.name(e))).ok())
+            .filter_map(|e| {
+                a.nested(&self.exe, e, &self.name(e))
+                    .map_err(|err| { eprintln!("{}/{}: {err:#}", a.label, self.name(e)); self.failed.fetch_add(1, Ordering::Relaxed); })
+                    .ok()
+            })
             .collect();
         all.push(a);
         for i in inner {
@@ -564,7 +603,7 @@ mod tests {
     fn game() -> Option<(PathBuf, Ctx)> {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
-        Some((dir, Ctx { exe, names: Names::default() }))
+        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0) }))
     }
 
     /// Decodes up to 300 entries (under 64 MB) of every archive and nested archive in VICERPF_GAME_DIR.

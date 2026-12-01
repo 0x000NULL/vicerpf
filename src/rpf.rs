@@ -79,6 +79,9 @@ pub struct Archive {
     pub header: Header,
     pub entries: Vec<Entry>,
     pub columns: Vec<(u64, u32, u16)>, // hash, distinct values, stride
+    pub len: u64,                      // bytes the archive spans (the file, or the parent's entry)
+    /// TOC chunks (section B) by id, decrypted: 1 = key of the rest, 6 = signature, ...
+    pub toc_chunks: Vec<(u16, Vec<u8>)>,
 }
 
 fn rd16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
@@ -109,10 +112,11 @@ pub fn chunk_desc(d: u64, fmt: u8) -> Result<Chunk> {
 impl Archive {
     pub fn open(exe: &Exe, path: &Path) -> Result<Archive> {
         let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Archive::open_at(exe, path, 0, label)
+        let len = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?.len();
+        Archive::open_at(exe, path, 0, len, label)
     }
 
-    pub fn open_at(exe: &Exe, path: &Path, base: u64, label: String) -> Result<Archive> {
+    pub fn open_at(exe: &Exe, path: &Path, base: u64, len: u64, label: String) -> Result<Archive> {
         let mut f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         f.seek(SeekFrom::Start(base))?;
         let mut raw = [0u8; 0x40];
@@ -126,7 +130,8 @@ impl Archive {
         f.read_exact(&mut buf[0x40..])?;
         decrypt_toc(exe, &header, &mut buf).with_context(|| format!("decrypting the TOC of {label}"))?;
         let (entries, columns) = parse_toc(&header, &buf).with_context(|| format!("parsing the TOC of {label}"))?;
-        Ok(Archive { path: path.to_path_buf(), base, label, header, entries, columns })
+        let toc_chunks = toc_chunks(&header, &buf);
+        Ok(Archive { path: path.to_path_buf(), base, label, header, entries, columns, len, toc_chunks })
     }
 
     /// The entry's bytes as stored.
@@ -178,7 +183,7 @@ impl Archive {
                 3 => {
                     let before = out.len();
                     flate2::read::ZlibDecoder::new(piece).read_to_end(&mut out).with_context(|| {
-                        format!("zlib chunk ({} -> {} bytes at +{pos}, starts {:02x?}; {:?})", c.stored, c.size, &piece[..piece.len().min(8)], e.cipher)
+                        format!("zlib chunk at +{pos} ({} -> {} bytes)", c.stored, c.size)
                     })?;
                     ensure!(out.len() - before == c.size as usize, "zlib chunk inflated to another size");
                 }
@@ -193,7 +198,7 @@ impl Archive {
     /// A nested archive stored in `e`, opened in place and shown as `label/name`.
     pub fn nested(&self, exe: &Exe, e: &Entry, name: &str) -> Result<Archive> {
         ensure!(e.cipher.is_none() && e.chunks.is_empty(), "nested archive {:016x} is encrypted or compressed", e.name);
-        Archive::open_at(exe, &self.path, self.base + e.offset, format!("{}/{name}", self.label))
+        Archive::open_at(exe, &self.path, self.base + e.offset, e.stored, format!("{}/{name}", self.label))
     }
 
     /// Whether `e` holds an archive (first bytes "9FPR"), without decoding it.
@@ -206,6 +211,20 @@ impl Archive {
             .and_then(|mut f| f.seek(SeekFrom::Start(self.base + e.offset)).and_then(|_| f.read_exact(&mut magic)))
             .is_ok_and(|_| &magic == b"9FPR")
     }
+}
+
+/// The chunks of section B: each runs from its offset to the next one's (or the end of B).
+fn toc_chunks(h: &Header, buf: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    let n = h.chunk_dir_len() as usize;
+    let b = 0x40 + align(n * 8, 16);
+    let b_len = h.chunk_data_len() as usize;
+    let dir: Vec<(u16, usize)> = (0..n).map(|i| (rd16(buf, 0x40 + i * 8), rd32(buf, 0x40 + i * 8 + 4) as usize)).collect();
+    dir.iter()
+        .filter_map(|&(id, off)| {
+            let end = dir.iter().map(|d| d.1).filter(|&o| o > off).min().unwrap_or(b_len);
+            buf.get(b + off..b + end.min(b_len)).map(|c| (id, c.to_vec()))
+        })
+        .collect()
 }
 
 fn decrypt_toc(exe: &Exe, h: &Header, buf: &mut [u8]) -> Result<()> {
