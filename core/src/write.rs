@@ -5,8 +5,9 @@
 //! TOC (0x1408EC210). Entries left alone keep their stored bytes and column values (cipher, chunk
 //! table, trailer digest); only their location changes. New contents go in 64 KB zlib chunks (format 3)
 //! when the archive has a chunk column, else as they are, unencrypted. The column set stays the
-//! archive's own: header +0x28 changes with it. The old signature (chunk 6) is kept but no longer
-//! matches; whether the game checks it depends on how the archive is mounted.
+//! archive's own; header +0x0C and +0x28 are kept (the game does not use them). The old signature
+//! (chunk 6) is kept but no longer matches: the game loads the archive only with its signature check
+//! off (tools/modloader).
 
 use crate::exe::Exe;
 use crate::rpf::{align, rd16, rd32, rd64, Archive, RawValues, COL_CHUNKS, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME};

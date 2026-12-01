@@ -12,18 +12,45 @@ own executable.
 | 0x00 | char[4] | `9FPR` |
 | 0x04 | u32 | header + TOC + trailer size (what is read up front) |
 | 0x08 | u32 | TOC end (start of the trailer) |
-| 0x0C | u32 | ? 0x30 to 0x1D2E0 across the package; not the TOC, trailer or data size, nor the first entry's offset |
+| 0x0C | u32 | build metadata the game does not use (below): a multiple of 16, 0x30 to 0x1D2E0 over the 4,373 archives |
 | 0x10 | u64 | archive id (compared by "9VFPR" link records) |
 | 0x18 | u16, u16 | 0x7A00, section-A entry count (4 or 5) |
 | 0x1C | u32 | section-B size (0x150 with chunks 1, 5, 6, 9) |
 | 0x20 | u16 | column count |
 | 0x22 | u16 | trailer column count (the last ones) |
 | 0x24 | u32 | entry count |
-| 0x28 | u32 | ? one of ten values over the 4,373 archives (c0a92754 in 2,570, da72573e in 1,111, ...); not tied to the column set, and no string of the executable hashes to one (joaat, CRC-32, MurmurHash3) |
+| 0x28 | u32 | build metadata the game does not use (below): a class of archive by the entry types it holds, one of ten values |
 | 0x2C | u8 | index width: 1, 2 or 4 bytes |
 | 0x2D | u8 | bit 0: sections 16-aligned (always set) |
 | 0x2E | u8 | TOC cipher: `>> 1` = descriptor (4: key 0x10000001, IV @0x1462FD470; 1: key 1, IV @0x1462FD460), bit 0 = A and B as one CBC stream |
 | 0x30 | u32 | bytes of section B after the signature chunk (0x10 when only chunk 9 follows it): left out of the A+B stream, decrypted by the second one |
+
+### Header +0x0C and +0x28
+
+Neither is used by the game; both are covered by the signature like the rest of [0, 0x10) and
+[0x18, TOC end).
+
+- The archive code reads only the other fields. Opening (0x141FB2600) reads the first 16 bytes and uses
+  +0x04 or +0x08 (by mode: the whole TOC, or up to the trailer, the trailer then read into its own
+  buffer); the layout (0x14087AF70 -> 0x14087AFF0) reads +0x1A, +0x1C, +0x20, +0x22, +0x24, +0x2C and
+  +0x2D; decryption (0x140A34890) +0x1A, +0x1C, +0x2E and +0x30.
+- None of +0x28's ten values occurs in the executable, as a constant or otherwise (either byte order).
+- In the game (Xbox 1.0.2.1 under VIctory, 2026-12-01), a rebuilt common.rpf with both fields set to 0
+  mounted and was used: the changed `data/version.txt` became the game's version string.
+
+What they hold, from the 4,373 archives of 1.0.2.1:
+
+- +0x28 is a function of the set of entry types (chunk 9): no type set has two values. One type: c0a92754
+  for types 2-17 (and 73), da72573e for the others (11, 67, 70, 74, 87, 255, ...); two types: c0a92754,
+  d98004d5 or 5a5b4c6f; three: abe9b070, 1c1945bb or d5c19f6b; four: 1481d21e or 333761b4; five:
+  e7642d58. It is not a hash of the type list, of the column set (the same set appears under three
+  values), or of any string of the executable (joaat, MurmurHash3). It reads as a class the build tool
+  assigns.
+- +0x0C is a size: a multiple of 16, 48 or 64 for most single-entry archives, up to 0x1D2E0 for
+  levels.rpf. It is not a function of the TOC (sizes, entry count, chunk or cipher counts: a linear fit
+  over all archives misses by 10 KB at the median), nor of an archive's single entry (two archives of one
+  type-74 entry of similar size have 48 and 64). Most likely an allocation the build tool computed for a
+  structure the game no longer builds.
 
 ## Sections (layout: 0x14087AFF0)
 
@@ -132,7 +159,7 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
 - The TOC is written in the clear: header +0x2E = 0, and chunk 1 dropped, since the game decrypts the
   rest of a TOC whenever chunk 1 is there (0x1408EC210 -> 0x1406BD050). Other chunks are kept.
 - Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the
-  descriptor's u16); header +0x28 follows the column set (same value for the same set in every archive).
+  descriptor's u16). Header +0x0C and +0x28 are kept as they were (the game ignores them).
 - Values are dictionaries: equal values share a row, except locations and chunk values (each points at
   its own chunk table, written after the main column values). Index width: the smallest of 1, 2 or 4
   bytes whose all-ones value is above every row number.

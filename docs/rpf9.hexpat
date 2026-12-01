@@ -23,7 +23,7 @@ struct Header {
     char     magic[4];        // "9FPR"
     u32      toc_size;        // header + TOC + trailer
     u32      toc_end;         // start of the trailer
-    u32      unknown_0c;
+    u32      build_size;      // build metadata (a multiple of 16), not used by the game
     u64      archive_id;
     u16      constant_7a00;
     u16      chunk_dir_count;
@@ -31,7 +31,7 @@ struct Header {
     u16      columns;
     u16      trailer_columns;
     u32      entries;
-    u32      unknown_28;      // one of about ten values across the package
+    u32      build_class;     // build metadata (one of ten values, by entry types), not used by the game
     u8       index_width;     // 1, 2 or 4
     u8       flags;           // bit 0: sections 16-aligned
     u8       toc_cipher;      // 0: in the clear (dumps are decrypted whatever this says)
