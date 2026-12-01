@@ -1,0 +1,87 @@
+# RPF9 (GTA VI, Xbox Series 1.0.2.1)
+
+Decoded from `game_scarlett_master.exe` (static analysis plus one run under VIctory that dumped the
+TOC buffers the game parses; tool in `tools/rpfdump`). Addresses are virtual addresses at the image's
+preferred base, `0x140000000`. No key material is stored here: `vicerpf` reads it from the user's
+own executable.
+
+## Header (0x40 bytes, plain)
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x00 | char[4] | `9FPR` |
+| 0x04 | u32 | header + TOC + trailer size (what is read up front) |
+| 0x08 | u32 | TOC end (start of the trailer) |
+| 0x0C | u32 | ? |
+| 0x10 | u64 | archive id (compared by "9VFPR" link records) |
+| 0x18 | u16, u16 | 0x7A00, section-A entry count (4) |
+| 0x1C | u32 | section-B size (0x150) |
+| 0x20 | u16 | column count |
+| 0x22 | u16 | trailer column count (the last ones) |
+| 0x24 | u32 | entry count |
+| 0x28 | u32 | ? (one of four values) |
+| 0x2C | u8 | index width: 1, 2 or 4 bytes |
+| 0x2D | u8 | bit 0: sections 16-aligned (always set) |
+| 0x2E | u8 | TOC cipher: `>> 1` = descriptor (4: key 0x10000001, IV @0x1462FD470; 1: key 1, IV @0x1462FD460), bit 0 = A and B as one CBC stream |
+| 0x30 | u32 | digest length (0x10) |
+
+## Sections (layout: 0x14087AFF0)
+
+```
+0x40          A  chunk directory: n x { u16 id, u16 0, u32 offset into B }, padded to 16
+              B  chunk data (0x150): id 1 = { u32 key, u16 alg, iv[16] } for the rest of the TOC,
+                 5 = another descriptor, 6 = RSA signature, 9 = ?, 3 = linked "\0\0\09VFPR" files
+                 { name[0x100], u64 id }; its last `digest length` bytes are a digest
+align16       C  column descriptors: { u64 name hash, u32 distinct values, u32 data offset, u16 stride, u16, u32 }
+align(width)  D  per entry, per main column: index of its value (all ones = none)
+align8        E  column values (main columns)
+TOC end       trailer: per entry, per trailer column: index; then align8: trailer column values
+```
+
+A value: `base + offset + stride * index` (0x1455B2600), base = E for the first
+`columns - trailer columns` columns, the trailer data otherwise.
+
+## Encryption of the TOC (0x1408EC200 -> 0x140A34890, 0x1406BD040)
+
+- `[0x40, A end + B size - digest)` : AES-256-CBC, key 0x10000001, fixed IV.
+- `[that, TOC end)` : AES-256-CBC with the key and IV of chunk 1 (per archive). No chunk 1: plain.
+
+## Columns
+
+| Hash | Stride | Meaning |
+|---|---|---|
+| 0x73BCB72DCE74F11F | 8 | name hash (u64) |
+| 0xB7076B6245D35FB5 | 4 | u32 (a type or folder hash) |
+| 0x33F70DFAF2C50989 | 24 | location: offset = (u64[0] & 2^40-1) << 4, stored = (u64[1] & 2^40-1) << 4, size = u64[2] & 2^44-1 |
+| 0xBA180AFB232D1B4B | 20 | resource location: offset = u32[3] << 4, stored = u32[2] << 4, size = (u32[1] & ~0xF) + (u32[0] & 0x7FFFFFF0) |
+| 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1 |
+| 0x286030A358A789FB | 64 | file cipher: { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
+| 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8, u8 format } |
+| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, probably a content hash |
+
+Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size).
+
+## File data (0x1428CD3B0, 0x1413307E0)
+
+1. Read `stored` bytes at `offset` (relative to the archive's start; nested archives are entries
+   stored raw, opened in place).
+2. If the stored bytes are longer than the chunks (sum of stored + pad), the chunks are at the end
+   (16 zero bytes ahead of them in the entries seen).
+3. File cipher (alg 0x11): AES-256-CTR, 128-bit big-endian counter from the IV, over the chunk data
+   (length L): the first `head` bytes, then `enc` of every `enc + skip` up to `max(L - tail, head)`,
+   then all of the last `tail` bytes (0x1428CEBC0, 0x141616150); the counter follows the byte position.
+   Descriptor: head, enc, skip, tail = u64s at +0x18, +0x20, +0x28, +0x30.
+   Entries without a chunk table whose size exceeds their stored size are one raw deflate stream.
+4. Chunks (0x14550DB40), per format:
+   - 2: pad = (d >> 58) & 0xF, total = (d >> 28) & 0xFFFFFF0, size = (d & 0xFFFFFF) << 4, codec = d >> 62
+   - 3: stored = 0x10000 - (d >> 16 & 0xFFFF), pad = d >> 16 & 0xF, size = 0x10000 - (d & 0xFFFF), codec = d >> 60 & 3
+   - 4: pad = (d >> 52) & 0xF, total = (d >> 24) & 0xFFFFFF0, size = d & 0xFFFFFFF, codec = d >> 56 & 3
+   Codec 3 = zlib, 0 = stored. Decompression goes through DirectStorage (zlib, BCPack).
+
+## The cipher
+
+AES-256 (14 rounds) in table form: `0x145642C50` decrypts, `0x1456437C0` encrypts. Static input-byte
+tables (16 x 256) and T-tables (16 x 1 KB) are at 0x146036F30 / 0x146037F30 (decrypt) and
+0x146040F30 / 0x146041F30 (encrypt). Each key is a 4340-byte blob: u32 magic (0x4E3B9B8E decrypt,
+0x2718CE5D encrypt), 60 round-key words, 16 x 256 last-round output tables. Key table: 24 entries
+of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled by 0x1456C9600).

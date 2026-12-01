@@ -1,0 +1,14 @@
+[package]
+name = "vicerpf"
+version = "0.1.0"
+edition = "2021"
+description = "Read-only OpenIV-style command line tool for GTA VI (Xbox Series 1.0.2.1) RPF9 archives"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
