@@ -270,6 +270,12 @@ impl Exe {
         self.exts.get(ty as usize).map(String::as_str)
     }
 
+    /// No keys or tables: enough for archives in the clear (tests).
+    #[cfg(test)]
+    pub fn empty() -> Exe {
+        Exe { rdata: Vec::new(), sets: Vec::new(), dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys: HashMap::new(), rsa: HashMap::new(), exts: Vec::new() }
+    }
+
     /// The executable beside or above `start` (an archive or the game folder).
     pub fn find(start: &Path) -> Result<PathBuf> {
         let mut dir = if start.is_dir() { Some(start) } else { start.parent() };

@@ -1,7 +1,8 @@
 # vicerpf
 
 An OpenIV-style command line tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1). It decrypts
-the archive tables and file data, decompresses them, walks nested archives, and shows entries by name.
+the archive tables and file data, decompresses them, walks nested archives, shows entries by name, and
+writes changed copies of archives.
 
 The keys and cipher tables come from your own `game_scarlett_master.exe` when the tool runs (found
 above the archive, or `--exe`). Nothing from the game is in this repository.
@@ -43,6 +44,22 @@ column disagrees with the name, which should stay 0.
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
 column, trailer digest, path.
 
+### Writing
+
+```
+vicerpf replace common.rpf/data/version.txt version.txt -o mods/common.rpf
+vicerpf add     common.rpf data/hello.txt hello.txt -o mods/common.rpf
+vicerpf repack  common.rpf out/common.rpf -o mods/common.rpf      # every file under the folder
+vicerpf replace data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt writing.zmt -o mods/data.rpf
+```
+
+Each writes a new copy of the archive on disk (never the original), rebuilding nested archives on the
+way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
+stored, encryption included. New contents are stored in 64 KB zlib chunks, unencrypted. The table of
+contents is written in the clear: the executable carries only the decrypting half of its keys. The
+archive's signature is kept but no longer matches its contents. Whether the game loads such an archive
+has not been tried yet. Resource entries can be replaced only by contents of the same size.
+
 ### Verify
 
 `vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC
@@ -55,7 +72,7 @@ The whole 1.0.2.1 package checks in about 30 s without `--data`.
 
 - Tested on one build, Xbox Series 1.0.2.1. No address in the executable is fixed (keys, tables and IVs
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
-- Read-only: no replacing or rebuilding archives.
+- Written archives are not yet shown to load in the game.
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
 - `verify` checks that each signature decodes under the executable's RSA key, not yet what it signs, and
   does not check the per-entry trailer digest (its hash function is not identified).

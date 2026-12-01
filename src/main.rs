@@ -10,8 +10,9 @@ mod hash;
 mod names;
 mod rpf;
 mod verify;
+mod write;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};
 use exe::Exe;
 use names::Names;
@@ -71,6 +72,34 @@ enum Cmd {
     },
     /// Search every archive under a folder (nested ones included) for entries matching a pattern
     Find { dir: PathBuf, pattern: String },
+    /// Write a copy of an archive with one entry's contents replaced (nested archives included)
+    Replace {
+        /// The entry: archive.rpf/inner.rpf/name.ext
+        path: String,
+        /// Its new contents
+        file: PathBuf,
+        /// The archive to write (a copy of the outermost archive)
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Write a copy of an archive with a file added (or the entry of that name replaced)
+    Add {
+        /// The archive (nested ones included)
+        archive: String,
+        /// The entry's name, with its type's extension (`data/foo.zmt`) or its own (`setup2.xml`)
+        name: String,
+        file: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Write a copy of an archive with every file under a folder added or replaced (their paths
+    /// relative to the folder are the entry names, as `extract` writes them)
+    Repack {
+        archive: String,
+        dir: PathBuf,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
     /// Check archives: signatures, entry layout, names against their joaat, and with --data every
     /// entry's contents. Exits non-zero when anything fails.
     Verify {
@@ -131,6 +160,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
+        Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
     };
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start)? };
     let names_path = cli.names.clone().or_else(Names::default_path);
@@ -170,6 +200,42 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan } } => names_build(ctx, &dir, max_mb, &add, !no_scan),
         Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
+        Cmd::Replace { path, file, out } => {
+            let (chain, a, e) = ctx.chain(&path)?;
+            let e = e.context("name an entry, not an archive")?;
+            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let c = write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) };
+            ctx.write(chain, a, vec![c], &out)
+        }
+        Cmd::Add { archive, name, file, out } => {
+            let (chain, a, e) = ctx.chain(&archive)?;
+            if e.is_some() { bail!("{archive} is an entry, not an archive") }
+            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let (name, ty, hash32) = write::naming(&ctx.exe, &name);
+            ctx.write(chain, a, vec![write::Change { name, hash32, ty, bytes, raw: ty == Some(0) }], &out)
+        }
+        Cmd::Repack { archive, dir, out } => {
+            let (chain, a, e) = ctx.chain(&archive)?;
+            if e.is_some() { bail!("{archive} is an entry, not an archive") }
+            let mut changes = Vec::new();
+            let mut stack = vec![dir.clone()];
+            while let Some(d) = stack.pop() {
+                for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
+                    let p = f?.path();
+                    if p.is_dir() { stack.push(p); continue }
+                    let rel = p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
+                    let (name, ty, hash32) = write::naming(&ctx.exe, &rel);
+                    // an unnamed entry extracted as <hash>.<guessed extension>: back to its hash
+                    let hex = rel.split('.').next().filter(|s| s.len() == 16).and_then(|s| u64::from_str_radix(s, 16).ok());
+                    let (name, ty, hash32) = match hex.and_then(|h| a.entries.iter().find(|e| e.name == h)) {
+                        Some(e) => (e.name, e.ty, e.hash32),
+                        None => (name, ty, hash32),
+                    };
+                    changes.push(write::Change { name, hash32, ty, bytes: std::fs::read(&p)?, raw: ty == Some(0) });
+                }
+            }
+            ctx.write(chain, a, changes, &out)
+        }
         Cmd::Verify { path, data } => {
             let archives = if Path::new(&path).is_dir() {
                 ctx.archives(Path::new(&path))?
@@ -251,6 +317,65 @@ impl Ctx {
             i = j;
         }
         Ok((a, None))
+    }
+
+    /// Like `open`, also returning each enclosing archive with the entry of the next one.
+    fn chain(&self, path: &str) -> Result<(Vec<(Archive, Entry)>, Archive, Option<Entry>)> {
+        let (file, parts) = split(path)?;
+        let mut a = Archive::open(&self.exe, &file)?;
+        let mut chain = Vec::new();
+        let mut i = 0;
+        while i < parts.len() {
+            let found = (i + 1..=parts.len()).rev().find_map(|j| {
+                let s = parts[i..j].join("/");
+                a.entries.iter().find(|e| self.names_entry(&s, e)).map(|e| (j, e.clone()))
+            });
+            let (j, e) = found.with_context(|| format!("{} is not in {}", parts[i..].join("/"), a.label))?;
+            if j == parts.len() && !a.is_archive(&e) {
+                return Ok((chain, a, Some(e)));
+            }
+            let inner = a.nested(&self.exe, &e, &self.name(&e))?;
+            chain.push((a, e));
+            a = inner;
+            i = j;
+        }
+        Ok((chain, a, None))
+    }
+
+    /// Rebuilds `a` with `changes`, then each enclosing archive with the one inside replaced, and writes
+    /// the outermost to `out`; reads it back to check the changed entries.
+    fn write(&self, mut chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, out: &Path) -> Result<()> {
+        let top = chain.first().map_or(&a.path, |c| &c.0.path).clone();
+        if out.exists() && std::fs::canonicalize(out)? == std::fs::canonicalize(&top)? {
+            bail!("{} is the archive being read: write to another file", out.display());
+        }
+        let expect: Vec<(u64, Vec<u8>)> = changes.iter().map(|c| (c.name, c.bytes.clone())).collect();
+        let path: Vec<u64> = chain.iter().map(|(_, e)| e.name).collect();
+        let (n, label) = (changes.len(), a.label.clone());
+        let mut current = a;
+        let mut changes = changes;
+        while let Some((parent, e)) = chain.pop() {
+            let mut inner = Vec::new();
+            write::rebuild(&self.exe, &current, changes, &mut inner)?;
+            changes = vec![write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes: inner, raw: true }];
+            current = parent;
+        }
+        let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?);
+        write::rebuild(&self.exe, &current, changes, &mut f)?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        // read back: the innermost archive's changed entries decode to what was given
+        let mut back = write::check(&self.exe, out)?;
+        for h in path {
+            let e = back.entries.iter().find(|e| e.name == h).cloned().with_context(|| format!("{h:016x} missing from what was written"))?;
+            back = back.nested(&self.exe, &e, &self.name(&e))?;
+        }
+        for (name, bytes) in &expect {
+            let e = back.entries.iter().find(|e| e.name == *name).with_context(|| format!("{name:016x} missing from what was written"))?;
+            if back.is_archive(e) { continue }
+            ensure!(back.read(&self.exe, e)? == *bytes, "{name:016x} reads back differently");
+        }
+        println!("{} written: {n} entries changed in {label}", out.display());
+        Ok(())
     }
 
     fn ls(&self, a: &Archive, recursive: bool, long: bool, out: &mut dyn Write) -> Result<()> {

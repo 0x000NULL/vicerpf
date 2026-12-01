@@ -109,3 +109,16 @@ tables (16 x 256) and T-tables (16 x 1 KB) are at 0x146036F30 / 0x146037F30 (dec
 0x146040F30 / 0x146041F30 (encrypt). Each key is a 4340-byte blob: u32 magic (0x4E3B9B8E decrypt,
 0x2718CE5D encrypt), 60 round-key words, 16 x 256 last-round output tables. Key table: 24 entries
 of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled by 0x1456C9600).
+
+## Writing (vicerpf's choices, not the game's format)
+
+- The TOC is written in the clear: header +0x2E = 0, and chunk 1 dropped, since the game decrypts the
+  rest of a TOC whenever chunk 1 is there (0x1408EC210 -> 0x1406BD050). Other chunks are kept.
+- Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the
+  descriptor's u16); header +0x28 follows the column set (same value for the same set in every archive).
+- Values are dictionaries: equal values share a row, except locations and chunk values (each points at
+  its own chunk table, written after the main column values). Index width: the smallest of 1, 2 or 4
+  bytes whose all-ones value is above every row number.
+- New contents: format-3 chunks of 64 KB (zlib when smaller, else stored), each padded to 16; chunk
+  values { rel u32, count u16, 8, 3 } as in every 1.0.2.1 archive. Entries keep the alignment of their
+  old offset (up to 64 KB); new ones are aligned to 4 KB.

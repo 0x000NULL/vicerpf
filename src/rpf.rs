@@ -7,14 +7,14 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-const COL_CIPHER: u64 = 0x2860_30A3_58A7_89FB;
-const COL_LOC: u64 = 0x33F7_0DFA_F2C5_0989;
-const COL_LOC_RSC: u64 = 0xBA18_0AFB_232D_1B4B;
-const COL_LOC_ALT: u64 = 0x4EAA_16DD_8299_95BC;
-const COL_NAME: u64 = 0x73BC_B72D_CE74_F11F;
-const COL_HASH32: u64 = 0xB707_6B62_45D3_5FB5;
-const COL_CHUNKS: u64 = 0xE0C1_2D7A_5D48_84C5;
-const COL_DIGEST: u64 = 0xB6F5_BDB2_C66D_A2E9; // trailer column: u64 per entry
+pub const COL_CIPHER: u64 = 0x2860_30A3_58A7_89FB;
+pub const COL_LOC: u64 = 0x33F7_0DFA_F2C5_0989;
+pub const COL_LOC_RSC: u64 = 0xBA18_0AFB_232D_1B4B;
+pub const COL_LOC_ALT: u64 = 0x4EAA_16DD_8299_95BC;
+pub const COL_NAME: u64 = 0x73BC_B72D_CE74_F11F;
+pub const COL_HASH32: u64 = 0xB707_6B62_45D3_5FB5;
+pub const COL_CHUNKS: u64 = 0xE0C1_2D7A_5D48_84C5;
+pub const COL_DIGEST: u64 = 0xB6F5_BDB2_C66D_A2E9; // trailer column: u64 per entry
 
 #[derive(Clone, Debug)]
 pub struct Cipher {
@@ -84,10 +84,10 @@ pub struct Archive {
     pub toc_chunks: Vec<(u16, Vec<u8>)>,
 }
 
-fn rd16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
-fn rd32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
-fn rd64(b: &[u8], o: usize) -> u64 { u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) }
-fn align(x: usize, a: usize) -> usize { x.div_ceil(a) * a }
+pub fn rd16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
+pub fn rd32(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
+pub fn rd64(b: &[u8], o: usize) -> u64 { u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) }
+pub fn align(x: usize, a: usize) -> usize { x.div_ceil(a) * a }
 
 /// One chunk descriptor (0x14550DB40), by the chunk table's format byte.
 pub fn chunk_desc(d: u64, fmt: u8) -> Result<Chunk> {
@@ -129,9 +129,21 @@ impl Archive {
         buf[..0x40].copy_from_slice(&raw);
         f.read_exact(&mut buf[0x40..])?;
         decrypt_toc(exe, &header, &mut buf).with_context(|| format!("decrypting the TOC of {label}"))?;
-        let (entries, columns) = parse_toc(&header, &buf).with_context(|| format!("parsing the TOC of {label}"))?;
+        let (entries, columns, _) = parse_toc(&header, &buf, false).with_context(|| format!("parsing the TOC of {label}"))?;
         let toc_chunks = toc_chunks(&header, &buf);
         Ok(Archive { path: path.to_path_buf(), base, label, header, entries, columns, len, toc_chunks })
+    }
+
+    /// The header and decrypted TOC, read again, and each entry's column values as stored (by column
+    /// hash, the chunk column's value followed by its chunk table): what a rebuild starts from.
+    pub fn raw_toc(&self, exe: &Exe) -> Result<(Vec<u8>, Vec<RawValues>)> {
+        let mut f = File::open(&self.path)?;
+        f.seek(SeekFrom::Start(self.base))?;
+        let mut buf = vec![0u8; self.header.toc_size() as usize];
+        f.read_exact(&mut buf)?;
+        decrypt_toc(exe, &self.header, &mut buf)?;
+        let (_, _, raw) = parse_toc(&self.header, &buf, true)?;
+        Ok((buf, raw))
     }
 
     /// The entry's bytes as stored.
@@ -263,8 +275,10 @@ fn decrypt_toc(exe: &Exe, h: &Header, buf: &mut [u8]) -> Result<()> {
 }
 
 type Columns = Vec<(u64, u32, u16)>;
+/// One entry's values: (column hash, bytes).
+pub type RawValues = Vec<(u64, Vec<u8>)>;
 
-fn parse_toc(h: &Header, buf: &[u8]) -> Result<(Vec<Entry>, Columns)> {
+fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Columns, Vec<RawValues>)> {
     let (ncol, ntr, count, w) = (h.columns() as usize, h.trailer_columns() as usize, h.entries() as usize, h.index_width() as usize);
     ensure!(matches!(w, 1 | 2 | 4) && ntr <= ncol, "unexpected column layout");
     // shortcut: only the 16-byte section alignment every 1.0.2.1 archive uses (header +0x2D bit 0)
@@ -293,8 +307,24 @@ fn parse_toc(h: &Header, buf: &[u8]) -> Result<(Vec<Entry>, Columns)> {
     let (name, hash32, cipher, chunks) = (find(COL_NAME), find(COL_HASH32), find(COL_CIPHER), find(COL_CHUNKS));
     let (loc, rsc, alt, digest) = (find(COL_LOC), find(COL_LOC_RSC), find(COL_LOC_ALT), find(COL_DIGEST));
     let mut entries = Vec::with_capacity(count);
+    let mut raws = Vec::new();
     for e in 0..count {
         let get = |c: Option<usize>| c.and_then(|j| value(e, j));
+        if keep_raw {
+            raws.push(
+                (0..ncol)
+                    .filter_map(|j| {
+                        let o = value(e, j)?;
+                        let mut v = buf[o..o + cols[j].3 as usize].to_vec();
+                        if cols[j].0 == COL_CHUNKS {
+                            let (rel, n) = (rd32(buf, o) as usize, rd16(buf, o + 4) as usize);
+                            v.extend_from_slice(buf.get(o + rel..o + rel + n * 8)?);
+                        }
+                        Some((cols[j].0, v))
+                    })
+                    .collect(),
+            );
+        }
         // location: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size); type byte: 0x14056ED70
         let (offset, stored, size, ty) = if let Some(o) = get(rsc) {
             ((rd32(buf, o + 12) as u64) << 4, (rd32(buf, o + 8) as u64) << 4,
@@ -335,7 +365,7 @@ fn parse_toc(h: &Header, buf: &[u8]) -> Result<(Vec<Entry>, Columns)> {
             digest: get(digest).map(|o| rd64(buf, o)),
         });
     }
-    Ok((entries, cols.iter().map(|c| (c.0, c.1, c.3)).collect()))
+    Ok((entries, cols.iter().map(|c| (c.0, c.1, c.3)).collect(), raws))
 }
 
 #[cfg(test)]
