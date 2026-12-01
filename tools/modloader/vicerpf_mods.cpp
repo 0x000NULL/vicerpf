@@ -10,9 +10,9 @@
 // CreateFileW and CreateFile2 the title imports (VIctory's own, which its DirectStorage OpenFile goes
 // through too). Log: vicerpf_mods.log beside the DLL, with every .rpf the game opens.
 #include <windows.h>
-#include <shellapi.h>
 #include <winternl.h>
 #include <MinHook.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdint>
@@ -119,7 +119,24 @@ DWORD importSlot(const uint8_t* hdr, const char* name) {
 // Where the title's entry point and import slots are. VIctory maps a copy of the title with neither in
 // its header (so mapping it runs nothing) and fills the slots itself; they are read from the original
 // executable, the .exe on VIctory's command line. Without one (a plain image), from the image itself.
-DWORD g_entryRva = 0, g_slotW = 0, g_slot2 = 0;
+DWORD g_entryRva = 0, g_slotW = 0, g_slot2 = 0, g_sigRva = 0;
+
+const uint8_t kSigCheck[] = {0x8A, 0x42, 0x08, 0xA8, 0x01, 0x0F, 0x94, 0xC2, 0xE9};
+
+// The RVA of the only match of `pat` in the executable sections of the image mapped at `hdr`, or 0.
+DWORD findCode(const uint8_t* hdr, const uint8_t* pat, size_t n) {
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr)->e_lfanew);
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    DWORD found = 0, hits = 0;
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+        if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+        DWORD len = (std::min)(sec[i].Misc.VirtualSize, sec[i].SizeOfRawData);
+        const uint8_t* p = hdr + sec[i].VirtualAddress;
+        for (DWORD j = 0; j + n <= len; j++)
+            if (p[j] == pat[0] && memcmp(p + j, pat, n) == 0) { found = sec[i].VirtualAddress + j; hits++; }
+    }
+    return hits == 1 ? found : 0;
+}
 
 // The process's own command line, from its PEB: VIctory answers GetCommandLineW with the title's.
 std::wstring processCommandLine() {
@@ -129,29 +146,72 @@ std::wstring processCommandLine() {
     return std::wstring(s.Buffer, s.Length / sizeof(wchar_t));
 }
 
+// The command line's arguments: split on spaces outside double quotes, quotes dropped. Enough for paths
+// (shell32's CommandLineToArgvW returns nothing when called during a DLL load notification).
+std::vector<std::wstring> splitArgs(const std::wstring& line) {
+    std::vector<std::wstring> out;
+    std::wstring cur;
+    bool quoted = false, any = false;
+    for (wchar_t c : line) {
+        if (c == L'"') { quoted = !quoted; any = true; }
+        else if ((c == L' ' || c == L'\t') && !quoted) {
+            if (any || !cur.empty()) out.push_back(cur);
+            cur.clear();
+            any = false;
+        } else cur += c;
+    }
+    if (any || !cur.empty()) out.push_back(cur);
+    return out;
+}
+
 void readLayout(const uint8_t* mapped) {
-    int argc = 0;
     std::wstring line = processCommandLine();
     logf(L"command line: %s", line.c_str());
-    wchar_t** argv = CommandLineToArgvW(line.c_str(), &argc);
+    std::vector<std::wstring> args = splitArgs(line);
     const uint8_t* hdr = mapped;
     HMODULE orig = nullptr;
     // the title's executable: an argument after the program's own that names an existing .exe
-    for (int i = 1; argv && i < argc && !orig; i++) {
-        size_t n = wcslen(argv[i]);
-        if (n > 4 && _wcsicmp(argv[i] + n - 4, L".exe") == 0 && GetFileAttributesW(argv[i]) != INVALID_FILE_ATTRIBUTES) {
-            orig = LoadLibraryExW(argv[i], nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-            logf(L"original executable %s: %s", argv[i], orig ? L"mapped" : L"NOT mapped");
+    for (size_t i = 1; i < args.size() && !orig; i++) {
+        const std::wstring& a = args[i];
+        if (a.size() > 4 && _wcsicmp(a.c_str() + a.size() - 4, L".exe") == 0 && GetFileAttributesW(a.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            orig = LoadLibraryExW(a.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+            logf(L"original executable %s: %s", a.c_str(), orig ? L"mapped" : L"NOT mapped");
             if (orig) hdr = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(orig) & ~uintptr_t(3));
         }
     }
-    if (argv) LocalFree(argv);
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr)->e_lfanew);
     g_entryRva = nt->OptionalHeader.AddressOfEntryPoint;
     g_slotW = importSlot(hdr, "CreateFileW");
     g_slot2 = importSlot(hdr, "CreateFile2");
     logf(L"entry RVA 0x%X, CreateFileW slot 0x%X, CreateFile2 slot 0x%X", g_entryRva, g_slotW, g_slot2);
+    g_sigRva = findCode(hdr, kSigCheck, sizeof kSigCheck);
+    logf(L"archive signature switch RVA 0x%X", g_sigRva);
     if (orig) FreeLibrary(orig);
+}
+
+// The archive signature check. Mounting an archive runs `check = !(device->flags & 1)` and, when set,
+// fails the open unless chunk 6 verifies; a rebuilt archive keeps the old signature, so it never does.
+// The bytes: mov al,[rdx+8]; test al,1; sete dl; jmp <open>. Patching sete dl to xor dl,dl skips the check.
+void patchSignatureCheck(uint8_t* base) {
+    if (!g_sigRva) {
+        logf(L"archive signature switch not found: rebuilt archives will be refused");
+        return;
+    }
+    uint8_t* at = base + g_sigRva;
+    if (memcmp(at, kSigCheck, sizeof kSigCheck) != 0) {
+        logf(L"archive signature switch: unexpected bytes, not patched");
+        return;
+    }
+    DWORD old = 0;
+    if (!VirtualProtect(at + 5, 3, PAGE_EXECUTE_READWRITE, &old)) {
+        logf(L"archive signature switch: VirtualProtect failed (%lu)", GetLastError());
+        return;
+    }
+    static const uint8_t xorDl[3] = {0x30, 0xD2, 0x90};  // xor dl,dl; nop
+    memcpy(at + 5, xorDl, 3);
+    VirtualProtect(at + 5, 3, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at + 5, 3);
+    logf(L"archive signature check off at %p", at);
 }
 
 template <typename F>
@@ -195,6 +255,7 @@ void install(uint8_t* base) {
         logf(L"no entry point found: nothing hooked");
         return;
     }
+    patchSignatureCheck(base);
     if (MH_Initialize() != MH_OK) {
         logf(L"MinHook did not start");
         return;

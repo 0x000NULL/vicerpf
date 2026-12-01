@@ -18,13 +18,38 @@ calls its entry point. VIctory's copy has its entry point and import directory c
 reads both from the original `.exe` named on the process command line (read from the PEB: the title's
 `GetCommandLineW` is VIctory's and returns the title's own). A hook on the entry point runs once the
 imports are bound and hooks the `CreateFileW` and `CreateFile2` the title imports: VIctory's own,
-through which its DirectStorage `OpenFile` goes too.
+through which its DirectStorage `OpenFile` goes too. (The command line is split by hand: shell32's
+`CommandLineToArgvW` returns nothing during a DLL load notification.)
 
-Status: checked with a stand-in title image (`test\`: the harness opens `game\common.rpf` through a DLL
-named `victory-image-test.dll` and reads the rebuilt copy; pass the stand-in copied to `orig.exe` as a
-second argument to check the original-exe path too). Two runs with the game installed no hooks (fixed
-since: the cleared entry point, then the command line) and are no proof either way. Whether the game
-accepts a rebuilt archive (its table of contents in the clear, its old signature) is still open.
+The archive signature: mounting an archive checks chunk 6 unless bit 0 of the mounting device's flags is
+set (`mov al,[rdx+8]; test al,1; sete dl; jmp <open>`, 0x1408EC200 in Xbox 1.0.2.1), and a failed check
+fails the open; the game then stops in System Init on an assertion (`int3`). A rebuilt archive keeps the
+old signature, which no longer matches, so the loader finds those bytes (by pattern, in the original
+executable) and turns `sete dl` into `xor dl,dl` in memory before the title starts: no archive's
+signature is checked while the loader is installed. Nothing on disk changes.
+
+Status, Xbox 1.0.2.1 under VIctory (2026-12-01): with a rebuilt `common.rpf` (one entry,
+`data\version.txt`, changed) the log shows
+
+```
+archive signature switch RVA 0x8EC200
+archive signature check off at 00007FFB4AA3C200
+entry point at 00007FFB4F7F1EC8: MH_OK
+CreateFileW at 00007FF66BA23440: MH_OK
+open G:\common.rpf
+  -> C:\Users\...\AppData\Local\victory\mods\rpf\common.rpf
+open G:\movies.rpf
+...
+```
+
+and the game mounted every other archive after it and ran for about ten minutes (it then ran out of
+memory, as unmodded runs on that machine also do). Without the signature switch, the same archive
+stopped the game one second in. Not yet seen: the changed text on screen.
+
+The stand-in check (`test\`): the harness opens `game\common.rpf` through a DLL named
+`victory-image-test.dll`, which must read the rebuilt copy, and checks that the stand-in's copy of the
+signature switch was patched. Pass the stand-in copied to `orig.exe` as a second argument to check the
+original-executable path too.
 
 Build (Visual Studio 2022, CMake 3.21+):
 

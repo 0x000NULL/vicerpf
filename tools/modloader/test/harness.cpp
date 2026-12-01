@@ -38,7 +38,11 @@ int wmain(int argc, wchar_t** argv) {
     auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));
     std::string a = first(open((dir + sep + L"game" + sep + L"common.rpf").c_str()));
     std::string b = first(open((dir + sep + L"game" + sep + L"other.rpf").c_str()));
-    bool ok = a == "MOD" && b == "OTHER";
-    printf("%s: common.rpf read %s, other.rpf read %s\n", ok ? "PASS" : "FAIL", a.c_str(), b.c_str());
+    using Sig = const unsigned char* (*)();
+    const unsigned char* sig = reinterpret_cast<Sig>(GetProcAddress(game, "sigSwitch"))();
+    bool patched = sig[5] == 0x30 && sig[6] == 0xD2 && sig[7] == 0x90;  // sete dl -> xor dl,dl; nop
+    bool ok = a == "MOD" && b == "OTHER" && patched;
+    printf("%s: common.rpf read %s, other.rpf read %s, signature check %s\n", ok ? "PASS" : "FAIL", a.c_str(),
+           b.c_str(), patched ? "off" : "on");
     return ok ? 0 : 1;
 }
