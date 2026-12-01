@@ -51,6 +51,9 @@ enum Cmd {
         #[arg(short, long)]
         long: bool,
     },
+    /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
+    /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
+    Toc { path: String },
     /// Write one entry, decoded, to standard output
     Cat {
         path: String,
@@ -193,7 +196,7 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
-        Cmd::Info { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
+        Cmd::Info { path } | Cmd::Toc { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
@@ -207,6 +210,12 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
+        }
+        Cmd::Toc { path } => {
+            let (a, e) = ctx.open(&path)?;
+            if e.is_some() { bail!("{path} is an entry, not an archive") }
+            std::io::stdout().lock().write_all(&a.raw_toc(&ctx.exe)?.0)?;
+            Ok(())
         }
         Cmd::Cat { path, raw } => {
             let (a, e) = ctx.open(&path)?;

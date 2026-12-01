@@ -12,27 +12,33 @@ own executable.
 | 0x00 | char[4] | `9FPR` |
 | 0x04 | u32 | header + TOC + trailer size (what is read up front) |
 | 0x08 | u32 | TOC end (start of the trailer) |
-| 0x0C | u32 | ? |
+| 0x0C | u32 | ? 0x30 to 0x1D2E0 across the package; not the TOC, trailer or data size, nor the first entry's offset |
 | 0x10 | u64 | archive id (compared by "9VFPR" link records) |
-| 0x18 | u16, u16 | 0x7A00, section-A entry count (4) |
-| 0x1C | u32 | section-B size (0x150) |
+| 0x18 | u16, u16 | 0x7A00, section-A entry count (4 or 5) |
+| 0x1C | u32 | section-B size (0x150 with chunks 1, 5, 6, 9) |
 | 0x20 | u16 | column count |
 | 0x22 | u16 | trailer column count (the last ones) |
 | 0x24 | u32 | entry count |
-| 0x28 | u32 | ? (one of four values) |
+| 0x28 | u32 | ? one of ten values over the 4,373 archives (c0a92754 in 2,570, da72573e in 1,111, ...); not tied to the column set, and no string of the executable hashes to one (joaat, CRC-32, MurmurHash3) |
 | 0x2C | u8 | index width: 1, 2 or 4 bytes |
 | 0x2D | u8 | bit 0: sections 16-aligned (always set) |
 | 0x2E | u8 | TOC cipher: `>> 1` = descriptor (4: key 0x10000001, IV @0x1462FD470; 1: key 1, IV @0x1462FD460), bit 0 = A and B as one CBC stream |
-| 0x30 | u32 | length of the end of section B left out of the A+B stream (0x10: chunk 9, which the second stream decrypts) |
+| 0x30 | u32 | bytes of section B after the signature chunk (0x10 when only chunk 9 follows it): left out of the A+B stream, decrypted by the second one |
 
 ## Sections (layout: 0x14087AFF0)
 
 ```
 0x40          A  chunk directory: n x { u16 id, u16 0, u32 offset into B }, padded to 16
-              B  chunk data (0x150): id 1 = { u32 key, u16 alg, iv[16] } for the rest of the TOC,
-                 5 = another descriptor (key 0x10000003 in every archive), 6 = RSA signature (below),
-                 9 = 16 bytes: a count, then that many bytes (01 ff, 02 00 0b, ...), 3 = linked
-                 "\0\0\09VFPR" files { name[0x100], u64 id }
+              B  chunk data, by id:
+                 1  { u32 key, u16 alg, iv[16] }: key and IV of the rest of the TOC and the trailer
+                 3  linked "\0\0\09VFPR" files { name[0x100], u64 id }
+                 4  { u32 count, u32 2, u64[count] } sorted 64-bit hashes (1,398 archives)
+                 5  { u32 key 0x10000003, u16 alg 0x10, iv[16] }, the same in every archive; its use is unknown
+                 6  signature (below)
+                 7, 8, 11, 12  in some archives; not decoded
+                 9  { u8 count, u8 types[count] }: the types of the archive's entries, sorted, 0xFF for
+                    untyped (data.rpf: 03 00 0b 0e = rpf, zmt, zdatb); types past 0x12 are registered
+                    at run time. 8 or 16 bytes.
 align16       C  column descriptors: { u64 name hash, u32 distinct values, u32 data offset, u16 stride, u16, u32 }
 align(width)  D  per entry, per main column: index of its value (all ones = none)
 align8        E  column values (main columns)
@@ -122,3 +128,10 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
 - New contents: format-3 chunks of 64 KB (zlib when smaller, else stored), each padded to 16; chunk
   values { rel u32, count u16, 8, 3 } as in every 1.0.2.1 archive. Entries keep the alignment of their
   old offset (up to 64 KB); new ones are aligned to 4 KB.
+
+## Looking at a TOC
+
+`vicerpf toc archive.rpf > toc.bin` writes the header, TOC and trailer decrypted; `docs/rpf9.hexpat`
+is an ImHex pattern for such a dump (header, chunk directory, the known chunks, column descriptors,
+indices, and the name, joaat, location, chunk and cipher values). The pattern follows this document
+but has not been run in ImHex yet.

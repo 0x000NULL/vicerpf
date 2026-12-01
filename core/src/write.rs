@@ -169,6 +169,16 @@ fn serialize(toc: &[u8], h: &crate::rpf::Header, cols: &[(u64, u16, u16, u32)], 
             kept.push((id, toc[b0 + off..b0 + end].to_vec()));
         }
     }
+    // chunk 9 lists the types of the archive's entries (0xFF: none): { u8 count, u8 types[count] }
+    if let Some(c9) = kept.iter_mut().find(|c| c.0 == 9) {
+        let mut types: Vec<u8> = items.iter().map(|it| it.ty.unwrap_or(0xFF)).collect();
+        types.sort_unstable();
+        types.dedup();
+        let mut v = vec![types.len() as u8];
+        v.extend(&types);
+        v.resize(c9.1.len().max(align(v.len(), 8)), 0);
+        c9.1 = v;
+    }
     let mut b = Vec::new();
     let mut a_dir = Vec::new();
     for (id, data) in &kept {
