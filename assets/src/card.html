@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- vicerpf's social preview and README banner. Rendered by assets/src/render.py. Original art: no game imagery. -->
+<style>
+  html, body { margin: 0; }
+  body { width: 1280px; height: 640px; background: #0e1118; font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  .sun { position: absolute; left: 0; top: 0; width: 1280px; height: 640px;
+         background: linear-gradient(180deg, #101a30 0%, #18324a 64%, #2ee6d6 64.2%, #2ee6d6 65%, #0e1118 65.2%); }
+  .grid { position: absolute; left: 0; top: 417px; width: 1280px; height: 223px;
+          background-image: linear-gradient(#ff3e9a33 1px, transparent 1px), linear-gradient(90deg, #ff3e9a33 1px, transparent 1px);
+          background-size: 64px 34px; }
+  .text { position: absolute; left: 80px; top: 92px; }
+  h1 { margin: 0; font-size: 132px; font-weight: 800; letter-spacing: -4px; color: #f2f2f7; line-height: 1; }
+  h1 span { color: #2ee6d6; }
+  p { margin: 22px 0 0; font-size: 34px; color: #c9cde0; font-weight: 600; max-width: 600px; line-height: 1.25; }
+  .tags { position: absolute; left: 80px; bottom: 64px; font-size: 24px; color: #ff3e9a; font-weight: 600; letter-spacing: 1px; }
+  .term { position: absolute; right: 70px; top: 70px; width: 470px; background: #07080cf2; box-shadow: 0 20px 60px #000a;
+          font-family: "Cascadia Mono", Consolas, monospace; font-size: 17px; color: #c9cde0; }
+  .term .bar { background: #18324a; padding: 10px 14px; color: #2ee6d6; font-weight: 700; font-family: "Segoe UI", sans-serif;
+               font-size: 18px; border-bottom: 4px solid #2ee6d6; letter-spacing: 1px; }
+  .term pre { margin: 0; padding: 14px 16px 18px; white-space: pre; line-height: 1.45; font: inherit; }
+  .c { color: #ff3e9a; } .d { color: #9aa0b4; } .g { color: #2ee6d6; }
+</style>
+</head>
+<body>
+  <div class="sun"></div>
+  <div class="grid"></div>
+  <div class="text">
+    <h1>vice<span>rpf</span></h1>
+    <p>OpenIV-style tool for GTA VI RPF9 archives: extract, search, mount and repack</p>
+  </div>
+  <div class="tags">OPEN SOURCE &nbsp;·&nbsp; RUST &nbsp;·&nbsp; CLI · TUI · PYTHON · MCP</div>
+  <div class="term">
+    <div class="bar">VICERPF</div>
+<pre><span class="c">&gt;</span> vicerpf info common.rpf
+<span class="d">  RPF9, 418 entries</span>
+<span class="c">&gt;</span> vicerpf find . "*picador*"
+<span class="d">  levels.rpf/levels/.../</span>picador.zft
+<span class="c">&gt;</span> vicerpf extract data.rpf -o out -r
+<span class="c">&gt;</span> vicerpf mount .
+<span class="g">  http://127.0.0.1:8090/</span>  <span class="d">net use V:</span>
+<span class="c">&gt;</span> vicerpf verify .
+<span class="g">  4,373 archives, 1,255,039 entries</span>
+<span class="g">  0 problems</span></pre>
+  </div>
+</body>
+</html>

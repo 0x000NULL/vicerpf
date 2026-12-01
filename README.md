@@ -1,8 +1,12 @@
-# vicerpf
+# vicerpf: OpenIV-style tool for GTA VI RPF9 archives
 
-An OpenIV-style command line tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1). It decrypts
-the archive tables and file data, decompresses them, walks nested archives, shows entries by name, and
-writes changed copies of archives.
+![vicerpf](assets/social-preview.png)
+
+Project page, release mirror and the RPF9 format write-up: **[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
+
+An OpenIV-style command line tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1): extract, search,
+mount and repack game files. It decrypts the archive tables and file data, decompresses them, walks nested
+archives, shows entries by name, and writes changed copies of archives.
 
 The keys and cipher tables come from your own `game_scarlett_master.exe` when the tool runs (found
 above the archive, or `--exe`). Nothing from the game is in this repository.
