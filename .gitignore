@@ -1,3 +1,4 @@
 /target
 /out
 tools/rpfdump/build
+/dist
