@@ -51,6 +51,19 @@ archives open like folders), the selected entry on the right (text, or a hex dum
 folder, Space to mark entries and `x` to extract them (to `out`, or `-o`), arrows or h/j/k/l to move,
 `q` to quit.
 
+### Convert
+
+```
+vicerpf convert script.rpf -o out -r      # PSIN entries to XML
+```
+
+PSIN (compiled game data) goes to XML with forge9's parser (MIT, credited in THIRD_PARTY_NOTICES.md):
+the document itself for the binary-XML kind (script.rpf's 1,012 placement files: positions, headings,
+flags), else the entry's schema (structs, members, enums). Names are those of the executable's strings
+whose joaat matches; others show as hashes. Textures, AWC audio and text tables are not converted: no
+Rust decoder for their GTA VI forms exists yet (bcpack-rs reads the loose `.ttpf` stores, not the
+texture dictionaries inside archives).
+
 ### Mount
 
 ```

@@ -4,9 +4,11 @@
 //! `levels.rpf/vehicles.rpf/picador.zft`. Archives hold only hashes of names; names come from a local
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
+mod convert;
 mod dav;
 mod mcp;
 mod package;
+mod psin;
 mod tui;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
@@ -51,6 +53,16 @@ enum Cmd {
         /// Sizes, location and how each entry is stored
         #[arg(short, long)]
         long: bool,
+    },
+    /// Convert entries to formats other tools read: PSIN (compiled game data) to XML
+    Convert {
+        /// An entry, or an archive (all its entries)
+        path: String,
+        #[arg(short, long, default_value = "out")]
+        out: PathBuf,
+        /// Also inside nested archives
+        #[arg(short, long)]
+        recursive: bool,
     },
     /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
     /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
@@ -206,7 +218,7 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
-        Cmd::Info { path } | Cmd::Toc { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
+        Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
@@ -221,6 +233,7 @@ fn run(cli: Cli) -> Result<()> {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
+        Cmd::Convert { path, out, recursive } => convert::run(&ctx, &exe_path, &path, &out, recursive),
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;
             if e.is_some() { bail!("{path} is an entry, not an archive") }
