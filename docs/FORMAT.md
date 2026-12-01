@@ -88,7 +88,7 @@ The check only runs when a flag of the mounting device is clear (0x1408EC200).
 | 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE |
 | 0x286030A358A789FB | 64 | file cipher: { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8, u8 format } |
-| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, probably a content hash (not identified: not xxh64/xxh3/murmur/city/FNV or a truncated MD5/SHA of the stored or decoded bytes) |
+| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, not identified. Not of the decoded contents alone: in common.rpf eight entries decode to the same 1398 bytes and have eight different values (each is encrypted with its own IV, so the stored bytes differ). Not xxh64, XXH3-64/128, MurmurHash3, FNV-1a, CRC32/Adler or a truncated MD5/SHA-1/2/3/BLAKE2 of the stored or decoded bytes, unseeded or seeded with the name hash. The game never looks the column up (its hash is not in the executable); the signature covers it |
 
 Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size), 0x14056ED70 (type).
 
