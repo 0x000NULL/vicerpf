@@ -215,7 +215,8 @@ archive).
 - The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
-  identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, MurmurHash3 or FNV-1a of the stored or decoded bytes),
+  identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or
+  decoded bytes, unseeded or seeded with the entry's name hash),
   and the game does not check it either: its column hash is nowhere in the executable, and the game used
   a rebuilt entry that has no digest (the writer leaves it out for new contents). The signature covers it.
 
