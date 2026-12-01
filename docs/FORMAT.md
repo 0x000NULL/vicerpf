@@ -23,15 +23,16 @@ own executable.
 | 0x2C | u8 | index width: 1, 2 or 4 bytes |
 | 0x2D | u8 | bit 0: sections 16-aligned (always set) |
 | 0x2E | u8 | TOC cipher: `>> 1` = descriptor (4: key 0x10000001, IV @0x1462FD470; 1: key 1, IV @0x1462FD460), bit 0 = A and B as one CBC stream |
-| 0x30 | u32 | digest length (0x10) |
+| 0x30 | u32 | length of the end of section B left out of the A+B stream (0x10: chunk 9, which the second stream decrypts) |
 
 ## Sections (layout: 0x14087AFF0)
 
 ```
 0x40          A  chunk directory: n x { u16 id, u16 0, u32 offset into B }, padded to 16
               B  chunk data (0x150): id 1 = { u32 key, u16 alg, iv[16] } for the rest of the TOC,
-                 5 = another descriptor, 6 = RSA signature, 9 = ?, 3 = linked "\0\0\09VFPR" files
-                 { name[0x100], u64 id }; its last `digest length` bytes are a digest
+                 5 = another descriptor (key 0x10000003 in every archive), 6 = RSA signature (below),
+                 9 = 16 bytes: a count, then that many bytes (01 ff, 02 00 0b, ...), 3 = linked
+                 "\0\0\09VFPR" files { name[0x100], u64 id }
 align16       C  column descriptors: { u64 name hash, u32 distinct values, u32 data offset, u16 stride, u16, u32 }
 align(width)  D  per entry, per main column: index of its value (all ones = none)
 align8        E  column values (main columns)
@@ -43,23 +44,46 @@ A value: `base + offset + stride * index` (0x1455B2600), base = E for the first
 
 ## Encryption of the TOC (0x1408EC200 -> 0x140A34890, 0x1406BD040)
 
-- `[0x40, A end + B size - digest)` : AES-256-CBC, key 0x10000001, fixed IV.
+- `[0x40, A end + B size - header +0x30)` : AES-256-CBC, key 0x10000001, fixed IV.
 - `[that, TOC end)` : AES-256-CBC with the key and IV of chunk 1 (per archive). No chunk 1: plain.
+- `[TOC end, header +0x04)` (the trailer) : a second AES-256-CBC stream with chunk 1's key and IV,
+  starting over from the IV (0x1408EC360).
+
+## Signature (chunk 6; 0x1408EC210 -> 0x1428CE530 -> 0x140DAED40 -> 0x140DAED80)
+
+Chunk 6 = { u8 scheme (1), u8 0, u16 key id (1), sig[0x100], 12 zero bytes }. The key is entry
+`id << 32 | 5 << 24` of the key table: a 294-byte DER RSA-2048 public key (e = 65537) at 0x1466FD4B0.
+The signature is PKCS#1 v1.5 over SHA-256 (standard initial values, 0x14216E1F3). The message builder
+(0x141FB2380) hashes the buffer read from disk: bytes [0, 0x10), [0x18, signature),
+[signature end, TOC end), then the trailer. Which bytes are decrypted when it runs is not settled: no
+combination of plain and encrypted sections tried so far reproduces the signed digest, so `vicerpf
+verify` checks that the signature decodes under the executable's key but not what it signs.
+The check only runs when a flag of the mounting device is clear (0x1408EC200).
 
 ## Columns
 
 | Hash | Stride | Meaning |
 |---|---|---|
-| 0x73BCB72DCE74F11F | 8 | name hash (u64) |
-| 0xB7076B6245D35FB5 | 4 | u32 (a type or folder hash) |
-| 0x33F70DFAF2C50989 | 24 | location: offset = (u64[0] & 2^40-1) << 4, stored = (u64[1] & 2^40-1) << 4, size = u64[2] & 2^44-1 |
-| 0xBA180AFB232D1B4B | 20 | resource location: offset = u32[3] << 4, stored = u32[2] << 4, size = (u32[1] & ~0xF) + (u32[0] & 0x7FFFFFF0) |
-| 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1 |
+| 0x73BCB72DCE74F11F | 8 | name: low 64 bits of MurmurHash3 x64_128 (seed 0) of the lowercase name |
+| 0xB7076B6245D35FB5 | 4 | joaat of the same name (resources, and entries looked up by 32-bit hash) |
+| 0x33F70DFAF2C50989 | 24 | location: offset = (u64[0] & 2^40-1) << 4, stored = (u64[1] & 2^40-1) << 4, size = u64[2] & 2^44-1, type = byte +5 |
+| 0xBA180AFB232D1B4B | 20 | resource location: offset = u32[3] << 4, stored = u32[2] << 4, size = (u32[1] & ~0xF) + (u32[0] & 0x7FFFFFF0), type = byte +0x10 |
+| 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE |
 | 0x286030A358A789FB | 64 | file cipher: { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8, u8 format } |
-| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, probably a content hash |
+| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, probably a content hash (not identified: not xxh64/xxh3/murmur/city/FNV or a truncated MD5/SHA of the stored or decoded bytes) |
 
-Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size).
+Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size), 0x14056ED70 (type).
+
+## Names and types
+
+An entry is found by its type and either its 64-bit name hash or its joaat (0x14056F130, 0x14056EC70).
+Names are paths relative to the archive's mount point (`data/ui/loose/map/data/gps`), or bare names in
+most nested archives (`picador`), lowercase. A typed entry's name has no extension: the type supplies it
+from the table of `char*` at 0x1462FCD30 (row 0, Xbox Series: `rpf zmf zdr zft zdd ztd zbn zbd zpd zbs
+zsd zmt zsc zcs zdatb zbdr zbdd zbft zvert` for types 0 to 0x12; 0x144EBBC60). Type 0xFF = none: the name
+keeps its own extension (`setup2.xml`). Nested archives are type 0. The archives hold no names; the game
+keeps hash -> string tables only at run time (0x14553D070, 0x144DA8040).
 
 ## File data (0x1428CD3B0, 0x1413307E0)
 

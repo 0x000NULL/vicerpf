@@ -1,26 +1,35 @@
-//! vicerpf: list and extract GTA VI (Xbox Series 1.0.2.1) RPF9 archives. Read-only.
+//! vicerpf: list and extract GTA VI (Xbox Series 1.0.2.1) RPF9 archives.
 //!
-//! Paths name an archive on disk, then entries inside it by their 64-bit name hash, through nested
-//! archives: `levels.rpf/1c42ab... .rpf/9f3e...`. The archives hold name hashes only, so entries are
-//! shown as 16 hex digits plus an extension guessed from their contents.
+//! Paths name an archive on disk, then entries inside it, through nested archives:
+//! `levels.rpf/vehicles.rpf/picador.zft`. Archives hold only hashes of names; names come from a local
+//! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
 mod crypto;
 mod exe;
+mod hash;
+mod names;
 mod rpf;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use exe::Exe;
+use names::Names;
+use rayon::prelude::*;
 use rpf::{Archive, Entry};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Parser)]
-#[command(version, about = "List and extract GTA VI RPF9 archives (read-only)")]
+#[command(version, about = "List and extract GTA VI RPF9 archives")]
 struct Cli {
     /// The game executable the keys are read from (default: game_scarlett_master.exe above the archive)
     #[arg(long, global = true)]
     exe: Option<PathBuf>,
+    /// The name list (default: VICERPF_NAMES, else names.txt in the vicerpf data folder)
+    #[arg(long, global = true)]
+    names: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -46,7 +55,7 @@ enum Cmd {
         #[arg(long)]
         raw: bool,
     },
-    /// Extract entries, decoded, into a folder
+    /// Extract entries, decoded, into a folder (named entries go to their own paths)
     Extract {
         path: String,
         /// Output folder
@@ -61,10 +70,46 @@ enum Cmd {
     },
     /// Search every archive under a folder (nested ones included) for entries matching a pattern
     Find { dir: PathBuf, pattern: String },
+    /// Build or inspect the name list
+    Names {
+        #[command(subcommand)]
+        cmd: NamesCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum NamesCmd {
+    /// Collect names from the game's own files (the executable and every entry's contents) and add the
+    /// ones that match an entry to the name list
+    Build {
+        /// The game folder
+        dir: PathBuf,
+        /// Skip entries larger than this many MB
+        #[arg(long, default_value_t = 32)]
+        max_mb: u64,
+        /// Skip reading the archives' contents (only the lists and the loose files)
+        #[arg(long)]
+        no_scan: bool,
+        /// Also add the names in these files that match an entry (other name lists: any text, one or more
+        /// names per line, such as `name`, `name<TAB>source` or `0xHASH name`)
+        #[arg(long)]
+        add: Vec<PathBuf>,
+    },
+    /// How many entries of each archive the name list names
+    Stats { dir: PathBuf },
+}
+
+struct Ctx {
+    exe: Exe,
+    names: Names,
 }
 
 fn main() {
     if let Err(e) = run(Cli::parse()) {
+        // output piped into a program that stopped reading (`| head`) is not an error
+        if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)) {
+            return;
+        }
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }
@@ -73,38 +118,50 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
     };
-    let exe_path = match cli.exe { Some(p) => p, None => Exe::find(&start)? };
-    let exe = Exe::load(&exe_path)?;
+    let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start)? };
+    let names_path = cli.names.clone().or_else(Names::default_path);
+    let ctx = Ctx { exe: Exe::load(&exe_path)?, names: Names::load(names_path)? };
     match cli.cmd {
-        Cmd::Info { path } => info(&open(&exe, &path)?.0),
+        Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Ls { path, recursive, long } => {
-            let (a, _) = open(&exe, &path)?;
-            ls(&exe, &a, recursive, long, &mut std::io::stdout().lock())
+            let (a, _) = ctx.open(&path)?;
+            ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
         Cmd::Cat { path, raw } => {
-            let (a, e) = open(&exe, &path)?;
+            let (a, e) = ctx.open(&path)?;
             let e = e.context("name an entry inside the archive")?;
-            std::io::stdout().lock().write_all(&if raw { a.read_raw(&e)? } else { a.read(&exe, &e)? })?;
+            std::io::stdout().lock().write_all(&if raw { a.read_raw(&e)? } else { a.read(&ctx.exe, &e)? })?;
             Ok(())
         }
         Cmd::Extract { path, out, pattern, recursive } => {
-            let (a, e) = open(&exe, &path)?;
-            let mut n = Stats::default();
+            let (a, e) = ctx.open(&path)?;
+            let n = Stats::default();
             match e {
-                Some(e) => extract_one(&exe, &a, &e, &out, &mut n),
-                None => extract(&exe, &a, &out, &pattern, recursive, &mut n),
+                Some(e) => ctx.extract_one(&a, &e, &out, &n),
+                None => ctx.extract(&a, &out, &pattern, recursive, &n),
             }
-            println!("{} extracted, {} failed", n.ok, n.failed);
-            if n.failed > 0 { bail!("{} entries failed", n.failed) }
+            let (ok, failed) = (n.ok.into_inner(), n.failed.into_inner());
+            println!("{ok} extracted, {failed} failed");
+            if failed > 0 { bail!("{failed} entries failed") }
             Ok(())
         }
-        Cmd::Find { dir, pattern } => find(&exe, &dir, &pattern),
+        Cmd::Find { dir, pattern } => {
+            let out = &mut std::io::stdout().lock();
+            ctx.walk(&dir, &mut |a, _, name| {
+                if glob(&pattern, name) || glob(&pattern, &format!("{}/{name}", a.label)) {
+                    writeln!(out, "{}/{name}", a.label)?;
+                }
+                Ok(())
+            })
+        }
+        Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan } } => names_build(ctx, &dir, max_mb, &add, !no_scan),
+        Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
     }
 }
 
-/// `path` = an archive on disk, then entry names: returns the file and the names.
+/// `path` = an archive on disk, then entry names: returns the file and the rest of the path.
 fn split(path: &str) -> Result<(PathBuf, Vec<String>)> {
     let parts: Vec<&str> = path.split(['/', '\\']).collect();
     let mut file = PathBuf::new();
@@ -117,25 +174,158 @@ fn split(path: &str) -> Result<(PathBuf, Vec<String>)> {
     bail!("{path}: no archive file in this path")
 }
 
-/// The archive a path names, and the entry when it names one.
-fn open(exe: &Exe, path: &str) -> Result<(Archive, Option<Entry>)> {
-    let (file, names) = split(path)?;
-    let mut a = Archive::open(exe, &file)?;
-    for (i, n) in names.iter().enumerate() {
-        let e = lookup(&a, n)?;
-        if i + 1 == names.len() && !a.is_archive(&e) {
-            return Ok((a, Some(e)));
-        }
-        a = a.nested(exe, &e)?;
-    }
-    Ok((a, None))
+/// Windows-safe path part.
+fn safe(part: &str) -> String {
+    let s: String = part.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+    if s == ".." || s == "." { "_".into() } else { s }
 }
 
-fn lookup(a: &Archive, name: &str) -> Result<Entry> {
-    let hex = name.split('.').next().unwrap_or(name);
-    let hash = u64::from_str_radix(hex, 16).with_context(|| format!("{name}: entries are named by 16 hex digits"))?;
-    a.entries.iter().find(|e| e.name == hash).cloned().with_context(|| format!("{name} is not in {}", a.label))
+impl Ctx {
+    /// How an entry is shown: its name, or its hash as 16 hex digits, plus the extension of its type.
+    fn name(&self, e: &Entry) -> String {
+        let ext = e.ty.and_then(|t| self.exe.ext(t));
+        let base = match self.names.get(e.name) { Some(n) => n.to_string(), None => format!("{:016x}", e.name) };
+        match ext { Some(x) => format!("{base}.{x}"), None => base }
+    }
+
+    /// Whether `s` (a shown name, a name with or without its extension, or 16 hex digits) names `e`.
+    fn names_entry(&self, s: &str, e: &Entry) -> bool {
+        let lower = s.to_ascii_lowercase();
+        let ext = e.ty.and_then(|t| self.exe.ext(t));
+        let stem = match ext { Some(x) => lower.strip_suffix(&format!(".{x}")).unwrap_or(&lower), None => &lower };
+        let hex = stem.len() == 16 && u64::from_str_radix(stem, 16).is_ok_and(|h| h == e.name);
+        hex || hash::name64(stem) == e.name
+    }
+
+    /// The archive a path names, and the entry when it names one. Names may hold '/', so each step takes
+    /// the longest run of path parts that names an entry.
+    fn open(&self, path: &str) -> Result<(Archive, Option<Entry>)> {
+        let (file, parts) = split(path)?;
+        let mut a = Archive::open(&self.exe, &file)?;
+        let mut i = 0;
+        while i < parts.len() {
+            let found = (i + 1..=parts.len()).rev().find_map(|j| {
+                let s = parts[i..j].join("/");
+                a.entries.iter().find(|e| self.names_entry(&s, e)).map(|e| (j, e.clone()))
+            });
+            let (j, e) = found.with_context(|| format!("{} is not in {}", parts[i..].join("/"), a.label))?;
+            if j == parts.len() && !a.is_archive(&e) {
+                return Ok((a, Some(e)));
+            }
+            a = a.nested(&self.exe, &e, &self.name(&e))?;
+            i = j;
+        }
+        Ok((a, None))
+    }
+
+    fn ls(&self, a: &Archive, recursive: bool, long: bool, out: &mut dyn Write) -> Result<()> {
+        for e in &a.entries {
+            let name = format!("{}/{}", a.label, self.name(e));
+            if long {
+                let how = format!("{}{}", if e.cipher.is_some() { "E" } else { "-" }, if e.chunks.is_empty() { "-".into() } else { format!("Z{}", e.chunks.len()) });
+                let h32 = e.hash32.map(|k| format!("{k:08x}")).unwrap_or_else(|| "-".repeat(8));
+                let dg = e.digest.map(|k| format!("{k:016x}")).unwrap_or_else(|| "-".repeat(16));
+                writeln!(out, "{:>12} {:>12} {:>14x} {how:<6} {h32} {dg} {name}", e.size, e.stored, e.offset)?;
+            } else {
+                writeln!(out, "{name}")?;
+            }
+            if recursive && a.is_archive(e) {
+                self.ls(&a.nested(&self.exe, e, &self.name(e))?, recursive, long, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn extract_one(&self, a: &Archive, e: &Entry, dir: &Path, n: &Stats) {
+        let r = (|| -> Result<()> {
+            let data = a.read(&self.exe, e)?;
+            let mut name = self.name(e);
+            if e.ty.is_none() && self.names.get(e.name).is_none() {
+                name = format!("{name}.{}", sniff(&data));
+            }
+            let mut p = dir.to_path_buf();
+            for part in name.split('/') {
+                p.push(safe(part));
+            }
+            std::fs::create_dir_all(p.parent().unwrap())?;
+            std::fs::write(&p, &data)?;
+            Ok(())
+        })();
+        match r {
+            Ok(()) => { n.ok.fetch_add(1, Ordering::Relaxed); }
+            Err(err) => { n.failed.fetch_add(1, Ordering::Relaxed); eprintln!("{}/{}: {err:#}", a.label, self.name(e)) }
+        }
+    }
+
+    fn extract(&self, a: &Archive, out: &Path, pattern: &str, recursive: bool, n: &Stats) {
+        let mut dir = out.to_path_buf();
+        for part in a.label.split('/') {
+            dir.push(safe(part));
+        }
+        let (nested, files): (Vec<&Entry>, Vec<&Entry>) = a.entries.iter().partition(|e| recursive && a.is_archive(e));
+        files.par_iter().filter(|e| glob(pattern, &self.name(e))).for_each(|e| self.extract_one(a, e, &dir, n));
+        for e in nested {
+            match a.nested(&self.exe, e, &self.name(e)) {
+                Ok(inner) => self.extract(&inner, out, pattern, recursive, n),
+                Err(err) => { n.failed.fetch_add(1, Ordering::Relaxed); eprintln!("{}/{}: {err:#}", a.label, self.name(e)) }
+            }
+        }
+    }
+
+    /// Every archive under `dir` (nested ones included), labelled relative to `dir`.
+    fn archives(&self, dir: &Path) -> Result<Vec<Archive>> {
+        let mut files = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
+                let p = f?.path();
+                if p.is_dir() { stack.push(p) } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf")) { files.push(p) }
+            }
+        }
+        files.sort();
+        let tops: Vec<Archive> = files
+            .par_iter()
+            .filter_map(|f| {
+                let rel = f.strip_prefix(dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
+                match Archive::open(&self.exe, f) {
+                    Ok(mut a) => { a.label = rel; Some(a) }
+                    Err(e) => { eprintln!("{rel}: {e:#}"); None }
+                }
+            })
+            .collect();
+        let mut all = Vec::new();
+        for a in tops {
+            self.nested_all(a, &mut all);
+        }
+        Ok(all)
+    }
+
+    fn nested_all(&self, a: Archive, all: &mut Vec<Archive>) {
+        let inner: Vec<Archive> = a
+            .entries
+            .par_iter()
+            .filter(|e| a.is_archive(e))
+            .filter_map(|e| a.nested(&self.exe, e, &self.name(e)).map_err(|err| eprintln!("{}/{}: {err:#}", a.label, self.name(e))).ok())
+            .collect();
+        all.push(a);
+        for i in inner {
+            self.nested_all(i, all);
+        }
+    }
+
+    /// Calls `f` with every entry under `dir` and its shown name.
+    fn walk(&self, dir: &Path, f: &mut dyn FnMut(&Archive, &Entry, &str) -> Result<()>) -> Result<()> {
+        for a in self.archives(dir)? {
+            for e in &a.entries {
+                f(&a, e, &self.name(e))?;
+            }
+        }
+        Ok(())
+    }
 }
+
+#[derive(Default)]
+struct Stats { ok: AtomicUsize, failed: AtomicUsize }
 
 fn sniff(data: &[u8]) -> &'static str {
     let d = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
@@ -149,7 +339,7 @@ fn sniff(data: &[u8]) -> &'static str {
     }
 }
 
-fn info(a: &Archive) -> Result<()> {
+fn info(ctx: &Ctx, a: &Archive) -> Result<()> {
     let h = &a.header;
     println!("{}", a.label);
     println!("  id          {:016x}", h.id());
@@ -158,8 +348,16 @@ fn info(a: &Archive) -> Result<()> {
     println!("  TOC cipher  0x{:02X}", h.crypt());
     let enc = a.entries.iter().filter(|e| e.cipher.is_some()).count();
     let packed = a.entries.iter().filter(|e| !e.chunks.is_empty()).count();
+    let named = a.entries.iter().filter(|e| ctx.names.get(e.name).is_some()).count();
     let total: u64 = a.entries.iter().map(|e| e.size).sum();
     println!("  encrypted   {enc}, compressed {packed}, {} MB decoded", total >> 20);
+    println!("  named       {named} of {}", a.entries.len());
+    let mut types = BTreeMap::<String, usize>::new();
+    for e in &a.entries {
+        let t = match e.ty { Some(t) => ctx.exe.ext(t).map_or_else(|| format!("type {t}"), str::to_string), None => "(none)".into() };
+        *types.entry(t).or_default() += 1;
+    }
+    println!("  types       {}", types.iter().map(|(t, n)| format!("{t} {n}")).collect::<Vec<_>>().join(", "));
     println!("  columns");
     for (hash, rows, stride) in &a.columns {
         println!("    {hash:016x}  {rows:>7} values x {stride} bytes");
@@ -167,87 +365,160 @@ fn info(a: &Archive) -> Result<()> {
     Ok(())
 }
 
-fn label(a: &Archive, e: &Entry) -> String {
-    if a.is_archive(e) { format!("{:016x}.rpf", e.name) } else { format!("{:016x}", e.name) }
-}
-
-fn ls(exe: &Exe, a: &Archive, recursive: bool, long: bool, out: &mut dyn Write) -> Result<()> {
-    for e in &a.entries {
-        let name = format!("{}/{}", a.label, label(a, e));
-        if long {
-            let how = format!("{}{}", if e.cipher.is_some() { "E" } else { "-" }, if e.chunks.is_empty() { "-".into() } else { format!("Z{}", e.chunks.len()) });
-            let kind = e.kind.map(|k| format!("{k:08x}")).unwrap_or_else(|| "-".repeat(8));
-            writeln!(out, "{:>12} {:>12} {:>14x} {how:<6} {kind} {name}", e.size, e.stored, e.offset)?;
-        } else {
-            writeln!(out, "{name}")?;
-        }
-        if recursive && a.is_archive(e) {
-            ls(exe, &a.nested(exe, e)?, recursive, long, out)?;
-        }
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct Stats { ok: usize, failed: usize }
-
-fn extract_one(exe: &Exe, a: &Archive, e: &Entry, dir: &Path, n: &mut Stats) {
-    let r = (|| -> Result<()> {
-        let data = a.read(exe, e)?;
-        std::fs::create_dir_all(dir)?;
-        std::fs::write(dir.join(format!("{:016x}.{}", e.name, sniff(&data))), &data)?;
-        Ok(())
-    })();
-    match r {
-        Ok(()) => n.ok += 1,
-        Err(err) => { n.failed += 1; eprintln!("{}/{:016x}: {err:#}", a.label, e.name) }
-    }
-}
-
-fn extract(exe: &Exe, a: &Archive, out: &Path, pattern: &str, recursive: bool, n: &mut Stats) {
-    let dir = out.join(a.label.replace('/', std::path::MAIN_SEPARATOR_STR));
-    for e in &a.entries {
-        if recursive && a.is_archive(e) {
-            match a.nested(exe, e) {
-                Ok(inner) => extract(exe, &inner, out, pattern, recursive, n),
-                Err(err) => { n.failed += 1; eprintln!("{}/{:016x}: {err:#}", a.label, e.name) }
+fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool) -> Result<()> {
+    let path = ctx.names.path.clone().context("no place for the name list: pass --names")?;
+    let archives = ctx.archives(dir)?;
+    let need: HashSet<u64> = archives.iter().flat_map(|a| a.entries.iter().map(|e| e.name)).collect();
+    eprintln!("{} archives, {} distinct names to find, {} known", archives.len(), need.len(), ctx.names.len());
+    let found = std::sync::Mutex::new(HashSet::<String>::new());
+    let formats = std::sync::Mutex::new(HashSet::<String>::new());
+    let check = |data: &[u8], local: &mut HashSet<String>| {
+        names::tokens(data, |t| {
+            if t.contains('%') {
+                // format strings: expanded after the scan; kept per variant (mount prefix and folders cut)
+                let mut f = formats.lock().unwrap();
+                names::variants(t, |v| { f.insert(v.to_string()); });
             }
-        } else if glob(pattern, &label(a, e)) {
-            extract_one(exe, a, e, &dir, n);
-        }
+            names::variants(t, |v| {
+                if need.contains(&hash::name64(v)) {
+                    local.insert(v.to_string());
+                }
+            })
+        })
+    };
+    // name lists, then the loose files of the package (the executable among them), then every entry's contents
+    let mut local = HashSet::new();
+    for f in add {
+        let text = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+        check(&text, &mut local);
+        eprintln!("{}: {} names", f.display(), local.len());
     }
-}
-
-fn find(exe: &Exe, dir: &Path, pattern: &str) -> Result<()> {
-    let mut files = Vec::new();
+    let mut loose = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
+        for f in std::fs::read_dir(&d)? {
             let p = f?.path();
-            if p.is_dir() { stack.push(p) } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf")) { files.push(p) }
+            if p.is_dir() { stack.push(p) } else if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf")) { loose.push(p) }
         }
     }
-    files.sort();
-    let out = &mut std::io::stdout().lock();
-    for f in files {
-        let rel = f.strip_prefix(dir).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-        let mut a = match Archive::open(exe, &f) { Ok(a) => a, Err(e) => { eprintln!("{rel}: {e:#}"); continue } };
-        a.label = rel;
-        find_in(exe, &a, pattern, out)?;
+    for p in loose {
+        use std::io::Read;
+        // large loose files are texture databases: only their first 64 MB (where their index is) is read
+        let size = std::fs::metadata(&p)?.len();
+        let mut data = Vec::new();
+        std::fs::File::open(&p)?.take(if size <= 256 << 20 { size } else { 64 << 20 }).read_to_end(&mut data)?;
+        check(&data, &mut local);
     }
-    Ok(())
+    eprintln!("lists and loose files: {} names, {} format strings", local.len(), formats.lock().unwrap().len());
+    found.lock().unwrap().extend(local);
+    if !scan {
+        let (found, formats) = (found.into_inner().unwrap(), formats.into_inner().unwrap());
+        return finish_build(ctx, found, formats, &need, &path, dir);
+    }
+    let jobs: Vec<(&Archive, &Entry)> = archives
+        .iter()
+        .flat_map(|a| a.entries.iter().filter(|e| e.ty != Some(0) && e.size <= max_mb << 20).map(move |e| (a, e)))
+        .collect();
+    let done = AtomicUsize::new(0);
+    let total = jobs.len();
+    jobs.par_iter().for_each(|(a, e)| {
+        let mut local = HashSet::new();
+        if let Ok(data) = a.read(&ctx.exe, e) {
+            check(&data, &mut local);
+        }
+        if !local.is_empty() {
+            found.lock().unwrap().extend(local);
+        }
+        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if d % 50_000 == 0 {
+            eprintln!("  {d} of {total} entries read, {} names", found.lock().unwrap().len());
+        }
+    });
+    let (found, formats) = (found.into_inner().unwrap(), formats.into_inner().unwrap());
+    finish_build(ctx, found, formats, &need, &path, dir)
 }
 
-fn find_in(exe: &Exe, a: &Archive, pattern: &str, out: &mut dyn Write) -> Result<()> {
-    for e in &a.entries {
-        let name = format!("{}/{}", a.label, label(a, e));
-        if glob(pattern, &name) || glob(pattern, &label(a, e)) {
-            writeln!(out, "{name}")?;
+/// Adds `found` and the names the format strings make, then names that differ from known ones only in
+/// their numbers, until no more turn up.
+fn finish_build(mut ctx: Ctx, found: HashSet<String>, mut formats: HashSet<String>, need: &HashSet<u64>, path: &Path, dir: &Path) -> Result<()> {
+    let before = ctx.names.len();
+    formats.extend(names::PATTERNS.iter().map(|p| p.to_string()));
+    let from_formats: HashSet<String> = formats
+        .par_iter()
+        .fold(HashSet::new, |mut acc, fmt| {
+            names::format_names(fmt, |c| {
+                if need.contains(&hash::name64(c)) {
+                    acc.insert(c.to_string());
+                }
+            });
+            acc
+        })
+        .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
+    eprintln!("{} format strings: {} names", formats.len(), from_formats.len());
+    let mut fresh: Vec<String> = found.into_iter().chain(from_formats).filter(|n| ctx.names.add(n)).collect();
+    fresh.extend(ctx.names.all().map(str::to_string));
+    let mut seen = HashSet::new();
+    let mut pairs = std::collections::HashMap::<String, (usize, String, [usize; 2])>::new();
+    for round in 1..=4 {
+        // one expansion per template; grids (two numbers) only when four names share the template
+        let mut jobs: Vec<(String, Vec<usize>)> = Vec::new();
+        for n in fresh.drain(..) {
+            let runs = names::digit_runs(&n);
+            for k in 0..runs.len().min(6) {
+                if seen.insert(names::template(&n, &runs, &[k])) {
+                    jobs.push((n.clone(), vec![k]));
+                }
+                for k2 in k + 1..runs.len().min(k + 3) {
+                    let slot = pairs.entry(names::template(&n, &runs, &[k, k2])).or_insert((0, n.clone(), [k, k2]));
+                    slot.0 += 1;
+                    if slot.0 == 4 {
+                        jobs.push((slot.1.clone(), slot.2.to_vec()));
+                    }
+                }
+            }
         }
-        if a.is_archive(e) {
-            match a.nested(exe, e) { Ok(n) => find_in(exe, &n, pattern, out)?, Err(err) => eprintln!("{name}: {err:#}") }
+        let got: HashSet<String> = jobs
+            .par_iter()
+            .fold(HashSet::new, |mut acc, (n, which)| {
+                names::expand(n, &names::digit_runs(n), which, |c| {
+                    if need.contains(&hash::name64(c)) {
+                        acc.insert(c.to_string());
+                    }
+                });
+                acc
+            })
+            .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
+        fresh = got.into_iter().filter(|n| ctx.names.add(n)).collect();
+        eprintln!("numbered names, round {round}: {} templates, {} new", jobs.len(), fresh.len());
+        if fresh.is_empty() { break }
+    }
+    ctx.names.save(path)?;
+    eprintln!("{} new names, {} in {}", ctx.names.len() - before, ctx.names.len(), path.display());
+    names_stats(&ctx, dir)
+}
+
+fn names_stats(ctx: &Ctx, dir: &Path) -> Result<()> {
+    // per archive on disk: entries, named, and of the named ones with a joaat column, those it disagrees with
+    let mut by = BTreeMap::<String, [usize; 3]>::new();
+    for a in ctx.archives(dir)? {
+        let top = a.label.split_inclusive(".rpf").next().unwrap_or(&a.label).to_string();
+        let slot = by.entry(top).or_default();
+        slot[0] += a.entries.len();
+        for e in &a.entries {
+            if let Some(n) = ctx.names.get(e.name) {
+                slot[1] += 1;
+                slot[2] += e.hash32.is_some_and(|h| h != hash::joaat(n)) as usize;
+            }
         }
     }
+    let mut all = [0; 3];
+    println!("{:>9} {:>9} {:>6} {:>9}  archive", "entries", "named", "%", "mismatch");
+    let row = |v: &[usize; 3], k: &str| println!("{:>9} {:>9} {:>6.1} {:>9}  {k}", v[0], v[1], 100.0 * v[1] as f64 / v[0].max(1) as f64, v[2]);
+    for (k, v) in &by {
+        row(v, k);
+        for i in 0..3 { all[i] += v[i] }
+    }
+    row(&all, "all");
     Ok(())
 }
 
@@ -284,54 +555,55 @@ mod tests {
         assert_eq!(sniff(b"\x00\x01"), "bin");
     }
 
+    #[test]
+    fn unsafe_path_parts_are_replaced() {
+        assert_eq!(safe("a:b?"), "a_b_");
+        assert_eq!(safe(".."), "_");
+    }
+
+    fn game() -> Option<(PathBuf, Ctx)> {
+        let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
+        let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
+        Some((dir, Ctx { exe, names: Names::default() }))
+    }
+
     /// Decodes up to 300 entries (under 64 MB) of every archive and nested archive in VICERPF_GAME_DIR.
     #[test]
     #[ignore = "reads gigabytes: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn decodes_a_sample_of_every_archive() {
-        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
-        let dir = PathBuf::from(dir);
-        let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
-        let (mut ok, mut bad) = (0, std::collections::BTreeMap::<String, (usize, String)>::new());
-        fn walk(exe: &Exe, a: &Archive, ok: &mut usize, bad: &mut std::collections::BTreeMap<String, (usize, String)>) {
-            for e in a.entries.iter().take(300) {
-                if a.is_archive(e) {
-                    walk(exe, &a.nested(exe, e).unwrap(), ok, bad);
-                } else if e.size < 64 << 20 {
-                    match a.read(exe, e) {
-                        Ok(d) if d.len() as u64 == e.size => *ok += 1,
-                        r => {
-                            let why = r.map(|d| format!("size {} != {}", d.len(), e.size)).unwrap_or_else(|x| format!("{x:#}"));
-                            let kind = why.split(" (").next().unwrap().to_string();
-                            let slot = bad.entry(kind).or_insert((0, String::new()));
-                            slot.0 += 1;
-                            slot.1 = format!("{}/{:016x}: {why}", a.label, e.name);
-                        }
+        let Some((dir, ctx)) = game() else { return };
+        let (mut ok, mut bad) = (0, BTreeMap::<String, (usize, String)>::new());
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().take(300).filter(|e| !a.is_archive(e) && e.size < 64 << 20) {
+                match a.read(&ctx.exe, e) {
+                    Ok(d) if d.len() as u64 == e.size => ok += 1,
+                    r => {
+                        let why = r.map(|d| format!("size {} != {}", d.len(), e.size)).unwrap_or_else(|x| format!("{x:#}"));
+                        let kind = why.split(" (").next().unwrap().to_string();
+                        let slot = bad.entry(kind).or_insert((0, String::new()));
+                        slot.0 += 1;
+                        slot.1 = format!("{}/{:016x}: {why}", a.label, e.name);
                     }
                 }
             }
         }
-        let mut stack = vec![dir.clone()];
-        while let Some(d) = stack.pop() {
-            for f in std::fs::read_dir(d).unwrap() {
-                let p = f.unwrap().path();
-                if p.is_dir() { stack.push(p) } else if p.extension().is_some_and(|x| x == "rpf") { walk(&exe, &Archive::open(&exe, &p).unwrap(), &mut ok, &mut bad) }
-            }
-        }
         println!("decoded {ok}");
         for (kind, (n, eg)) in &bad { println!("FAILED {n}: {kind}\n    e.g. {eg}") }
+        assert!(bad.is_empty());
     }
 
     /// Against a real package, when VICERPF_GAME_DIR names one (the folder of game_scarlett_master.exe).
     #[test]
     fn reads_the_real_startup_archive() {
-        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
-        let dir = PathBuf::from(dir);
-        let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
-        let a = Archive::open(&exe, &dir.join("appdata0.rpf")).unwrap();
+        let Some((dir, ctx)) = game() else { return };
+        let a = Archive::open(&ctx.exe, &dir.join("appdata0.rpf")).unwrap();
         assert_eq!(a.entries.len(), 2);
         for e in &a.entries {
-            let data = a.read(&exe, e).unwrap();
+            let data = a.read(&ctx.exe, e).unwrap();
             assert_eq!((data.len() as u64, &data[..4]), (e.size, &b"PSIN"[..]));
         }
+        // names resolve through their hash, with or without the type's extension
+        let (_, e) = ctx.open(&format!("{}/data/version.txt", dir.join("common.rpf").display())).unwrap();
+        assert!(e.is_some());
     }
 }

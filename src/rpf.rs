@@ -12,8 +12,9 @@ const COL_LOC: u64 = 0x33F7_0DFA_F2C5_0989;
 const COL_LOC_RSC: u64 = 0xBA18_0AFB_232D_1B4B;
 const COL_LOC_ALT: u64 = 0x4EAA_16DD_8299_95BC;
 const COL_NAME: u64 = 0x73BC_B72D_CE74_F11F;
-const COL_KIND: u64 = 0xB707_6B62_45D3_5FB5;
+const COL_HASH32: u64 = 0xB707_6B62_45D3_5FB5;
 const COL_CHUNKS: u64 = 0xE0C1_2D7A_5D48_84C5;
+const COL_DIGEST: u64 = 0xB6F5_BDB2_C66D_A2E9; // trailer column: u64 per entry
 
 #[derive(Clone, Debug)]
 pub struct Cipher {
@@ -34,12 +35,17 @@ pub struct Chunk {
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub name: u64,
-    pub kind: Option<u32>,
+    /// joaat of the same name (resources and typed files; see crate::hash)
+    pub hash32: Option<u32>,
+    /// file type: an index into the executable's extension table (0 = nested archive)
+    pub ty: Option<u8>,
     pub offset: u64,
     pub stored: u64,
     pub size: u64,
     pub cipher: Option<Cipher>,
     pub chunks: Vec<Chunk>, // empty: stored as is
+    /// trailer column 0xB6F5BDB2C66DA2E9
+    pub digest: Option<u64>,
 }
 
 pub struct Header {
@@ -174,10 +180,10 @@ impl Archive {
         Ok(out)
     }
 
-    /// A nested archive stored in `e`, opened in place.
-    pub fn nested(&self, exe: &Exe, e: &Entry) -> Result<Archive> {
+    /// A nested archive stored in `e`, opened in place and shown as `label/name`.
+    pub fn nested(&self, exe: &Exe, e: &Entry, name: &str) -> Result<Archive> {
         ensure!(e.cipher.is_none() && e.chunks.is_empty(), "nested archive {:016x} is encrypted or compressed", e.name);
-        Archive::open_at(exe, &self.path, self.base + e.offset, format!("{}/{:016x}.rpf", self.label, e.name))
+        Archive::open_at(exe, &self.path, self.base + e.offset, format!("{}/{name}", self.label))
     }
 
     /// Whether `e` holds an archive (first bytes "9FPR"), without decoding it.
@@ -215,8 +221,10 @@ fn decrypt_toc(exe: &Exe, h: &Header, buf: &mut [u8]) -> Result<()> {
         let at = a_end + rd32(buf, 0x40 + i * 8 + 4) as usize;
         let key = rd32(buf, at);
         let iv: [u8; 16] = buf[at + 6..at + 22].try_into().unwrap();
-        ensure!((end - ab_end) % 16 == 0, "TOC rest is not whole blocks");
+        ensure!((end - ab_end) % 16 == 0 && (buf.len() - end) % 16 == 0, "TOC rest is not whole blocks");
         crypto::cbc_decrypt(&exe.tables, exe.key(key, MAGIC_DEC)?, &iv, &mut buf[ab_end..end]);
+        // the trailer is a second stream with the same key and IV (0x1408EC360)
+        crypto::cbc_decrypt(&exe.tables, exe.key(key, MAGIC_DEC)?, &iv, &mut buf[end..]);
     }
     Ok(())
 }
@@ -249,19 +257,19 @@ fn parse_toc(h: &Header, buf: &[u8]) -> Result<(Vec<Entry>, Columns)> {
         let at = vb + cols[j].2 as usize + i * cols[j].3 as usize;
         (i != null && at + cols[j].3 as usize <= buf.len()).then_some(at)
     };
-    let (name, kind, cipher, chunks) = (find(COL_NAME), find(COL_KIND), find(COL_CIPHER), find(COL_CHUNKS));
-    let (loc, rsc, alt) = (find(COL_LOC), find(COL_LOC_RSC), find(COL_LOC_ALT));
+    let (name, hash32, cipher, chunks) = (find(COL_NAME), find(COL_HASH32), find(COL_CIPHER), find(COL_CHUNKS));
+    let (loc, rsc, alt, digest) = (find(COL_LOC), find(COL_LOC_RSC), find(COL_LOC_ALT), find(COL_DIGEST));
     let mut entries = Vec::with_capacity(count);
     for e in 0..count {
         let get = |c: Option<usize>| c.and_then(|j| value(e, j));
-        // location: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size)
-        let (offset, stored, size) = if let Some(o) = get(rsc) {
+        // location: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size); type byte: 0x14056ED70
+        let (offset, stored, size, ty) = if let Some(o) = get(rsc) {
             ((rd32(buf, o + 12) as u64) << 4, (rd32(buf, o + 8) as u64) << 4,
-             (rd32(buf, o + 4) & 0xFFFF_FFF0) as u64 + (rd32(buf, o) & 0x7FFF_FFF0) as u64)
+             (rd32(buf, o + 4) & 0xFFFF_FFF0) as u64 + (rd32(buf, o) & 0x7FFF_FFF0) as u64, buf[o + 0x10])
         } else if let Some(o) = get(loc) {
-            ((rd64(buf, o) & 0xFF_FFFF_FFFF) << 4, (rd64(buf, o + 8) & 0xFF_FFFF_FFFF) << 4, rd64(buf, o + 16) & 0xFFF_FFFF_FFFF)
+            ((rd64(buf, o) & 0xFF_FFFF_FFFF) << 4, (rd64(buf, o + 8) & 0xFF_FFFF_FFFF) << 4, rd64(buf, o + 16) & 0xFFF_FFFF_FFFF, buf[o + 5])
         } else if let Some(o) = get(alt) {
-            ((rd32(buf, o + 4) as u64) << 4, (rd32(buf, o) as u64) << 4, rd64(buf, o + 8) & 0xFFFF_FFFF_FFFF)
+            ((rd32(buf, o + 4) as u64) << 4, (rd32(buf, o) as u64) << 4, rd64(buf, o + 8) & 0xFFFF_FFFF_FFFF, buf[o + 0xE])
         } else {
             bail!("entry {e} has no location");
         };
@@ -284,12 +292,14 @@ fn parse_toc(h: &Header, buf: &[u8]) -> Result<(Vec<Entry>, Columns)> {
         };
         entries.push(Entry {
             name: get(name).map(|o| rd64(buf, o)).unwrap_or(e as u64),
-            kind: get(kind).map(|o| rd32(buf, o)),
+            hash32: get(hash32).map(|o| rd32(buf, o)),
+            ty: (ty != 0xFF).then_some(ty),
             offset,
             stored,
             size,
             cipher,
             chunks,
+            digest: get(digest).map(|o| rd64(buf, o)),
         });
     }
     Ok((entries, cols.iter().map(|c| (c.0, c.1, c.3)).collect()))

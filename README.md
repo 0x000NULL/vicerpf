@@ -1,7 +1,7 @@
 # vicerpf
 
-A read-only, OpenIV-style command line tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1).
-It decrypts the archive tables and file data, decompresses them, and walks nested archives.
+An OpenIV-style command line tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1). It decrypts
+the archive tables and file data, decompresses them, walks nested archives, and shows entries by name.
 
 The keys and cipher tables come from your own `game_scarlett_master.exe` when the tool runs (found
 above the archive, or `--exe`). Nothing from the game is in this repository.
@@ -9,28 +9,43 @@ above the archive, or `--exe`). Nothing from the game is in this repository.
 ## Use
 
 ```
+vicerpf names build H:\GTA6\GTA6.Xbox.v1.0.2.1     # once: collect names from your copy (about 15 min)
+vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1     # how many entries of each archive have a name
+
 vicerpf info  common.rpf
 vicerpf ls    levels.rpf -r -l              # -r: inside nested archives, -l: sizes and storage
-vicerpf cat   appdata0.rpf/3a83f72986f72d09 > file.pso
-vicerpf cat   --raw appdata0.rpf/3a83f72986f72d09   # stored bytes, undecoded
+vicerpf cat   common.rpf/data/version.txt
+vicerpf cat   --raw appdata0.rpf/3a83f72986f72d09   # stored bytes, undecoded; unnamed entries by hash
 vicerpf extract data.rpf -o out -r          # -r: nested archives' contents instead of the .rpf files
-vicerpf extract common.rpf -p "*.xml"
-vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*0123*"
+vicerpf extract common.rpf -p "*.meta"
+vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"
 ```
 
-Archives store 64-bit name hashes, not names: entries are shown as 16 hex digits. Extracted files
-get an extension from their contents (`xml`, `pso`, `rpf`, `sgd`, `rbf`, else `bin`). A path names
-an archive on disk, then entries by hash through nested archives:
-`levels.rpf/1c42ab0123456789.rpf/9f3e0123456789ab`.
+A path names an archive on disk, then entries inside it, through nested archives:
+`levels.rpf/levels/americas/vehicles/vehicles_cars_sedan.rpf/stanierg2_roofext_taxi_cv_01.zft`.
+Extracted entries go to their own paths under the output folder.
 
-`ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), type
-hash, path.
+### Names
+
+The archives store two hashes of each name (MurmurHash3 and joaat), not the name. `names build` reads
+the executable, the package's loose files and every entry's contents for strings that hash to an entry,
+then tries names that differ from known ones only in their numbers (`navmesh[12][40]`, `tw2_17`). The
+list goes to `names.txt` in your local app data folder (`--names` or `VICERPF_NAMES` to choose); it is
+built from your copy and never shipped. Entries without a name show as 16 hex digits plus their type's
+extension.
+
+Name lists from other projects can be merged in: `names build <dir> --add list.txt` keeps every string
+in the file that names an entry (any layout: one per line, `name<TAB>note`, `0xHASH name`).
+`--no-scan` skips reading the archives' contents. `names stats` also counts named entries whose joaat
+column disagrees with the name, which should stay 0.
+
+`ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
+column, trailer digest, path.
 
 ## Limits
 
 - One build: Xbox Series 1.0.2.1 (fixed table addresses, checked at start).
 - Read-only: no replacing or rebuilding archives.
-- Names are hashes; no name list yet.
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
 - Integrity digests and signatures are not checked.
 

@@ -18,6 +18,8 @@ const DEC_IN: u32 = 0x603_6F30; // 16 x 256 input bytes, decryption
 const DEC_T: u32 = 0x603_7F30; // 16 x 256 u32 T-tables, decryption
 const ENC_IN: u32 = 0x604_0F30;
 const ENC_T: u32 = 0x604_1F30;
+const EXT_TABLE: u32 = 0x62F_CD30; // char* [platform][0x13]: file type -> extension (0x144EBBC60); row 0 = Xbox Series
+const EXT_TYPES: usize = 0x13;
 pub const MAGIC_DEC: u32 = 0x4E3B_9B8E; // key blob for CBC decryption (alg 0x10)
 pub const MAGIC_ENC: u32 = 0x2718_CE5D; // key blob for CTR (alg 0x11): the encrypt direction
 
@@ -39,6 +41,7 @@ pub struct Exe {
     keys: HashMap<u32, Key>, // flags-2 keys by id
     pub toc_iv4: [u8; 16],
     pub toc_iv1: [u8; 16],
+    exts: Vec<String>,
 }
 
 struct Rdata {
@@ -117,7 +120,17 @@ impl Exe {
             "{} is not the Xbox Series 1.0.2.1 executable (key table not where expected)",
             path.display()
         );
+        let ptrs = rd.at(EXT_TABLE, EXT_TYPES * 8)?;
+        let exts = (0..EXT_TYPES)
+            .map(|t| {
+                let b = rd.at((u64le(ptrs, t * 8) - base) as u32, 16)?;
+                Ok(String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]).into_owned())
+            })
+            .collect::<Result<Vec<_>>>()
+            .context("reading the extension table")?;
+        ensure!(exts[0] == "rpf", "unexpected extension table in {}", path.display());
         Ok(Exe {
+            exts,
             tables,
             keys,
             toc_iv4: rd.at(TOC_IV_TYPE4, 16)?.try_into().unwrap(),
@@ -129,6 +142,12 @@ impl Exe {
         let k = self.keys.get(&id).with_context(|| format!("no key 0x{id:08X} in the executable"))?;
         ensure!(k.magic == magic, "key 0x{id:08X} is of another kind (magic {:08X})", k.magic);
         Ok(k)
+    }
+
+    /// The extension of file type `ty` ("rpf", "ztd", ...). Types past the table are registered at run
+    /// time by the game and have none here.
+    pub fn ext(&self, ty: u8) -> Option<&str> {
+        self.exts.get(ty as usize).map(String::as_str)
     }
 
     /// The executable beside or above `start` (an archive or the game folder).
