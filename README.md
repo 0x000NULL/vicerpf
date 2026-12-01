@@ -65,15 +65,32 @@ folder, Space to mark entries and `x` to extract them (to `out`, or `-o`), arrow
 ### Convert
 
 ```
-vicerpf convert script.rpf -o out -r      # PSIN entries to XML
+vicerpf convert script.rpf -o out -r                       # PSIN entries to XML
+vicerpf convert data.rpf/data/lang/american_final.rpf -o out   # text tables to JSON
+vicerpf convert textures.rpf -o out -r                      # texture dictionaries to PNG (--dds: also DDS)
+vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
+vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus
 ```
 
-PSIN (compiled game data) goes to XML with forge9's parser (MIT, credited in THIRD_PARTY_NOTICES.md):
-the document itself for the binary-XML kind (script.rpf's 1,012 placement files: positions, headings,
-flags), else the entry's schema (structs, members, enums). Names are those of the executable's strings
-whose joaat matches; others show as hashes. Textures, AWC audio and text tables are not converted: no
-Rust decoder for their GTA VI forms exists yet (bcpack-rs reads the loose `.ttpf` stores, not the
-texture dictionaries inside archives).
+Each entry goes to its own path under the output folder, by what it holds:
+
+- PSIN (compiled game data) goes to XML with forge9's parser: the document itself for the binary-XML
+  kind (script.rpf's 1,012 placement files: positions, headings, flags), else the entry's schema
+  (structs, members, enums). Names are those of the executable's strings whose joaat matches.
+- Text tables (the `data/lang/*.rpf` archives: dialogue, UI) go to JSON, label hash -> text, UTF-8 for
+  every language (american_final.rpf: 1,114 tables). The labels themselves are not stored.
+- Texture dictionaries (`.ztd`) go to a folder with one PNG per texture (BC1/3/4/5/7 and B8G8R8A8,
+  R8G8B8A8, 16-bit R as 16-bit grey), and DDS for BC6H (HDR), which has no PNG form here; `--dds` writes
+  DDS for all. BCn blocks are decoded by bcpack-rs; the 4 KiB Gfx10 detiling is ported from it. A
+  sample of 200 dictionaries from across the package: 255 PNG, 180 DDS, 0 failures.
+- Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack-compressed) go to PNG through bcpack-rs. A
+  store is read whole (the largest is 2.8 GB).
+- AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
+  streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
+  core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
+
+bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
+BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
 
 ### Mount
 

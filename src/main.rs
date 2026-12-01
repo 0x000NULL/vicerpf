@@ -4,12 +4,15 @@
 //! `levels.rpf/vehicles.rpf/picador.zft`. Archives hold only hashes of names; names come from a local
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
+mod awc;
 mod convert;
 mod dav;
 mod mcp;
 mod modpack;
 mod package;
 mod psin;
+mod texttable;
+mod texture;
 mod tui;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
@@ -55,7 +58,7 @@ enum Cmd {
         #[arg(short, long)]
         long: bool,
     },
-    /// Convert entries to formats other tools read: PSIN (compiled game data) to XML
+    /// Convert entries to formats other tools read: PSIN to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus
     Convert {
         /// An entry, or an archive (all its entries)
         path: String,
@@ -64,6 +67,9 @@ enum Cmd {
         /// Also inside nested archives
         #[arg(short, long)]
         recursive: bool,
+        /// Also write each texture as DDS (always for formats without a PNG form, BC6H)
+        #[arg(long)]
+        dds: bool,
     },
     /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
     /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
@@ -258,7 +264,7 @@ fn run(cli: Cli) -> Result<()> {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
-        Cmd::Convert { path, out, recursive } => convert::run(&ctx, &exe_path, &path, &out, recursive),
+        Cmd::Convert { path, out, recursive, dds } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds),
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;
             if e.is_some() { bail!("{path} is an entry, not an archive") }
@@ -525,6 +531,7 @@ impl Ctx {
             "chunks": e.chunks.len(),
             "joaat": e.hash32.map(|h| format!("{h:08x}")),
             "digest": e.digest.map(|d| format!("{d:016x}")),
+            "virtual": (e.virt > 0).then_some(e.virt),
         })
     }
 

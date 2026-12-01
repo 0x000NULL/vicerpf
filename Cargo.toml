@@ -20,6 +20,9 @@ serde_json = "1.0.154"
 ratatui = "0.30.2"
 flate2 = "1"
 ureq = "3"
+ogg = "0.9"
+png = "0.18"
+bcpack-rs = { git = "https://github.com/Ahmet-Dedeler/bcpack-rs", rev = "c23cf5c", default-features = false, features = ["ttpf"] }
 
 [profile.release]
 opt-level = 3

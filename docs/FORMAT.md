@@ -146,3 +146,21 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
 is an ImHex pattern for such a dump (header, chunk directory, the known chunks, column descriptors,
 indices, and the name, joaat, location, chunk and cipher values). The pattern follows this document
 but has not been run in ImHex yet.
+
+## Entry formats `convert` reads
+
+These are the formats inside the entries, not RPF9 itself; each module's doc comment has the details.
+
+- **Texture dictionaries** (`.ztd`, src/texture.rs): pgDictionary in the virtual block, grcTexture
+  headers (width +0x38, height +0x3A, depth +0x3C, DXGI +0x3F, tile mode +0x40, levels +0x42 & 0x1F,
+  elements +0x08, pixels +0x18 in the physical block, which follows the virtual block: the resource
+  location's u32[0] & 0x7FFFFFF0 bytes). Every Xbox texture seen uses tile mode 5, Gfx10 4 KiB tiles
+  with the mip tail of bcpack-rs; element bit patterns (lowest address bit first): 16-byte blocks
+  `yyxxyxyx`, 8-byte blocks `xyyxxyxyx`, 4-byte pixels `xxyyyxyxyx`, 2-byte pixels `xxxyyyxyxyx`.
+- **Text tables** (`data/lang`, src/texttable.rs): a resource with `0DRP` at +0x10 and regions listed
+  at +0x38 (count +0x48): strings (kind 0x10), values (0xA8478889; string offset << 20 | 4) and a hash
+  map (0x0101; slots { u32 label hash, u32 0, u64 value index << 24 | 1 }).
+- **AWC** (src/awc.rs): codec 0x0B is Opus, as u16 length + packet in 2 KiB pages (20 ms CELT
+  fullband frames seen), with 312 samples of encoder delay and up to a packet of padding past the
+  header's sample count. Header changes from GTA V: with flag 0x10000 a u16 per stream gives its
+  first tag, followed by (2n + 1) u32 and the tags; flag 0x400000 adds a u32 before them.

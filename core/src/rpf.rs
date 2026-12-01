@@ -71,6 +71,9 @@ pub struct Entry {
     pub chunks: Vec<Chunk>, // empty: stored as is
     /// trailer column 0xB6F5BDB2C66DA2E9
     pub digest: Option<u64>,
+    /// Resources: bytes of the virtual block, which the physical block (pixels, vertices) follows in
+    /// the decoded entry. 0 for other entries.
+    pub virt: u64,
 }
 
 pub struct Header {
@@ -372,9 +375,11 @@ fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Colu
             );
         }
         // location: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size); type byte: 0x14056ED70
+        let mut virt = 0;
         let (offset, stored, size, ty) = if let Some(o) = get(rsc) {
+            virt = (rd32(buf, o) & 0x7FFF_FFF0) as u64;
             ((rd32(buf, o + 12) as u64) << 4, (rd32(buf, o + 8) as u64) << 4,
-             (rd32(buf, o + 4) & 0xFFFF_FFF0) as u64 + (rd32(buf, o) & 0x7FFF_FFF0) as u64, buf[o + 0x10])
+             (rd32(buf, o + 4) & 0xFFFF_FFF0) as u64 + virt, buf[o + 0x10])
         } else if let Some(o) = get(loc) {
             ((rd64(buf, o) & 0xFF_FFFF_FFFF) << 4, (rd64(buf, o + 8) & 0xFF_FFFF_FFFF) << 4, rd64(buf, o + 16) & 0xFFF_FFFF_FFFF, buf[o + 5])
         } else if let Some(o) = get(alt) {
@@ -409,6 +414,7 @@ fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Colu
             cipher,
             chunks,
             digest: get(digest).map(|o| rd64(buf, o)),
+            virt,
         });
     }
     Ok((entries, cols.iter().map(|c| (c.0, c.1, c.3)).collect(), raws))

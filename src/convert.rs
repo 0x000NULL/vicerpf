@@ -3,16 +3,17 @@
 //! - PSIN (compiled game data) to XML, with forge9's parser (src/psin.rs): the document when the
 //!   entry is a binary-XML DOM, else its schema (structs, members, enums). Names are resolved through
 //!   the joaat hashes of the executable's strings.
-//!
-//! Textures (resource dictionaries in the archives, not the RDS5 stores bcpack-rs reads), AWC audio and
-//! text tables have no Rust decoder for GTA VI yet, so they are not converted.
+//! - Text tables (data/lang) to JSON: label hash -> text (src/texttable.rs).
+//! - Texture dictionaries (`.ztd`) to one PNG per texture, DDS for BC6H (src/texture.rs, with
+//!   bcpack-rs); RDS5 texture stores (`.ttpf`, loose files) likewise, through bcpack-rs.
+//! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
 
 use crate::psin::{Dict, PsinContainer};
-use crate::Ctx;
+use crate::{awc, texttable, texture, Ctx};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use vicerpf_core::{hash, names, rpf::Archive};
 
 /// joaat -> string, for every string of the executable that could be a name.
@@ -57,7 +58,111 @@ pub fn psin_xml(data: &[u8], dict: &Dict) -> Result<String> {
     Ok(x)
 }
 
-pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool) -> Result<()> {
+#[derive(Default)]
+struct Count {
+    xml: usize,
+    json: usize,
+    png: usize,
+    dds: usize,
+    opus: usize,
+    skipped: usize,
+    failed: usize,
+}
+
+fn write(p: &Path, bytes: &[u8]) -> Result<()> {
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    std::fs::write(p, bytes).with_context(|| format!("writing {}", p.display()))
+}
+
+/// `base` with `ext` added to its file name.
+fn with_ext(base: &Path, ext: &str) -> PathBuf {
+    let mut s = base.as_os_str().to_owned();
+    s.push(".");
+    s.push(ext);
+    PathBuf::from(s)
+}
+
+/// One entry: what it converts to, written under `base` (its own path in the output folder).
+fn entry(data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, n: &mut Count) -> Result<()> {
+    if data.starts_with(b"PSIN") {
+        write(&with_ext(base, "xml"), psin_xml(data, dict)?.as_bytes())?;
+        n.xml += 1;
+    } else if texttable::is_table(data) {
+        match texttable::entries(data)? {
+            Some(list) if !list.is_empty() => {
+                let map: serde_json::Map<String, serde_json::Value> =
+                    list.into_iter().map(|(k, v)| ((dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();
+                write(&with_ext(base, "json"), serde_json::to_string_pretty(&map)?.as_bytes())?;
+                n.json += 1;
+            }
+            _ => n.skipped += 1,
+        }
+    } else if name.ends_with(".ztd") && virt > 0 {
+        for t in texture::dictionary(data, virt as usize)? {
+            let lv0 = match texture::level0(&t) {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("{name}/{}: {err:#}", t.name);
+                    n.failed += 1;
+                    continue;
+                }
+            };
+            let file = base.join(crate::safe(&t.name));
+            let png = texture::png(&t, &lv0);
+            if let Ok(png) = &png {
+                write(&with_ext(&file, "png"), png)?;
+                n.png += 1;
+            }
+            if dds_too || png.is_err() {
+                write(&with_ext(&file, "dds"), &texture::dds(&t, &lv0))?;
+                n.dds += 1;
+            }
+        }
+    } else if data.starts_with(b"ADAT") {
+        let streams = awc::streams(data)?;
+        for (i, s) in streams.iter().enumerate() {
+            if s.packets.is_empty() {
+                continue;
+            }
+            let file = if streams.len() == 1 { with_ext(base, "opus") } else { base.join(format!("{i:03}_{:08x}.opus", s.hash)) };
+            write(&file, &awc::ogg_opus(s)?)?;
+            n.opus += 1;
+        }
+    } else {
+        n.skipped += 1;
+    }
+    Ok(())
+}
+
+/// Every texture of a loose RDS5 store (`.ttpf`), through bcpack-rs. The store is read whole.
+fn store(path: &Path, out: &Path, names: &vicerpf_core::names::Names, n: &mut Count) -> Result<()> {
+    let st = bcpack::ttpf::Store::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let dir = out.join(crate::safe(&path.file_name().unwrap_or_default().to_string_lossy()));
+    for t in st.textures()? {
+        let name = names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash));
+        match texture::store_png(&st, &t) {
+            Ok(png) => {
+                write(&with_ext(&dir.join(name), "png"), &png)?;
+                n.png += 1;
+            }
+            Err(err) => {
+                eprintln!("{}/{name}: {err:#}", path.display());
+                n.failed += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool) -> Result<()> {
+    let names = joaat_names(exe)?;
+    let lookup = |h: u32| names.get(&h).cloned();
+    let dict = Dict(&lookup);
+    let mut n = Count::default();
+    if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() {
+        store(Path::new(path), out, &ctx.names, &mut n)?;
+        return report(ctx, &n);
+    }
     let (a, e) = ctx.open(path)?;
     let mut jobs: Vec<(Archive, Vec<usize>)> = Vec::new();
     match e {
@@ -74,43 +179,32 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool) -> Re
             }
         }
     }
-    let names = joaat_names(exe)?;
-    let lookup = |h: u32| names.get(&h).cloned();
-    let dict = Dict(&lookup);
-    let (mut done, mut skipped, mut failed) = (0, 0, 0);
     for (a, idx) in &jobs {
         for &i in idx {
             let e = &a.entries[i];
             if a.is_archive(e) {
                 continue;
             }
-            let Ok(data) = a.read(&ctx.exe, e) else { failed += 1; continue };
-            if !data.starts_with(b"PSIN") {
-                skipped += 1;
-                continue;
+            let Ok(data) = a.read(&ctx.exe, e) else { n.failed += 1; continue };
+            let name = ctx.name(e);
+            let mut base = out.to_path_buf();
+            for part in a.label.split('/').chain(name.split('/')) {
+                base.push(crate::safe(part));
             }
-            let mut p = out.to_path_buf();
-            for part in a.label.split('/').chain(ctx.name(e).split('/')) {
-                p.push(crate::safe(part));
-            }
-            p.set_extension(p.extension().map_or("xml".to_string(), |x| format!("{}.xml", x.to_string_lossy())));
-            match psin_xml(&data, &dict) {
-                Ok(x) => {
-                    std::fs::create_dir_all(p.parent().unwrap())?;
-                    std::fs::write(&p, x)?;
-                    done += 1;
-                }
-                Err(err) => {
-                    eprintln!("{}/{}: {err:#}", a.label, ctx.name(e));
-                    failed += 1;
-                }
+            if let Err(err) = entry(&data, &name, e.virt, &base, &dict, dds_too, &mut n) {
+                eprintln!("{}/{name}: {err:#}", a.label);
+                n.failed += 1;
             }
         }
     }
+    report(ctx, &n)
+}
+
+fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "converted": done, "skipped": skipped, "failed": failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "skipped": n.skipped, "failed": n.failed }));
     } else {
-        println!("{done} converted to XML, {skipped} not PSIN (skipped), {failed} failed");
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.skipped, n.failed);
     }
     Ok(())
 }
