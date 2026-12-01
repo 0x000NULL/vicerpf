@@ -8,6 +8,7 @@ mod crypto;
 mod exe;
 mod hash;
 mod names;
+mod package;
 mod rpf;
 mod verify;
 mod write;
@@ -70,8 +71,32 @@ enum Cmd {
         #[arg(short, long)]
         recursive: bool,
     },
-    /// Search every archive under a folder (nested ones included) for entries matching a pattern
+    /// Search every archive under a folder (nested ones included) for entries matching a pattern;
+    /// instant once `index` has been run
     Find { dir: PathBuf, pattern: String },
+    /// Save a list of every entry of the package, which `find` then searches instead of the archives
+    Index { dir: PathBuf },
+    /// Entries whose decoded contents contain a string
+    Grep {
+        /// A folder of archives, or one archive
+        path: PathBuf,
+        pattern: String,
+        /// ASCII case-insensitive
+        #[arg(short, long)]
+        ignore_case: bool,
+        /// Skip entries larger than this many MB
+        #[arg(long, default_value_t = 64)]
+        max_mb: u64,
+    },
+    /// Entries added, removed and changed between two builds (folders) or two archives, by name; an
+    /// entry has changed when its digest or size has, so no data is read
+    Diff {
+        old: PathBuf,
+        new: PathBuf,
+        /// One JSON object: added, removed, changed
+        #[arg(long)]
+        json: bool,
+    },
     /// Write a copy of an archive with one entry's contents replaced (nested archives included)
     Replace {
         /// The entry: archive.rpf/inner.rpf/name.ext
@@ -158,7 +183,8 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
     };
@@ -191,6 +217,15 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Find { dir, pattern } => {
             let out = &mut std::io::stdout().lock();
+            if let Some(text) = package::indexed(&ctx, &dir)? {
+                for path in text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split('\t').next()) {
+                    let name = path.rsplit_once(".rpf/").map_or(path, |(_, n)| n);
+                    if glob(&pattern, name) || glob(&pattern, path) {
+                        writeln!(out, "{path}")?;
+                    }
+                }
+                return Ok(());
+            }
             ctx.walk(&dir, &mut |a, _, name| {
                 if glob(&pattern, name) || glob(&pattern, &format!("{}/{name}", a.label)) {
                     writeln!(out, "{}/{name}", a.label)?;
@@ -200,6 +235,19 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan } } => names_build(ctx, &dir, max_mb, &add, !no_scan),
         Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
+        Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
+        Cmd::Grep { path, pattern, ignore_case, max_mb } => {
+            let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;
+            eprintln!("{n} entries");
+            Ok(())
+        }
+        Cmd::Diff { old, new, json } => {
+            // each side's keys come from its own executable
+            let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0) };
+            // two archives compare under one name
+            let label = old.is_file().then(|| old.file_name().unwrap_or_default().to_string_lossy().into_owned());
+            package::print_diff(&package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?), json)
+        }
         Cmd::Replace { path, file, out } => {
             let (chain, a, e) = ctx.chain(&path)?;
             let e = e.context("name an entry, not an archive")?;
@@ -688,15 +736,17 @@ fn names_stats(ctx: &Ctx, dir: &Path) -> Result<()> {
 
 /// `*` and `?` wildcards, case-insensitive.
 fn glob(p: &str, s: &str) -> bool {
-    let (p, s): (Vec<char>, Vec<char>) = (p.to_lowercase().chars().collect(), s.to_lowercase().chars().collect());
+    // bytes, ASCII case folded: names are ASCII, and `?` against a multi-byte character only misses
+    let (p, s) = (p.as_bytes(), s.as_bytes());
+    let eq = |a: u8, b: u8| a == b'?' || a.eq_ignore_ascii_case(&b);
     let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);
     while si < s.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) { pi += 1; si += 1 }
-        else if pi < p.len() && p[pi] == '*' { star = Some(pi); mark = si; pi += 1 }
+        if pi < p.len() && p[pi] != b'*' && eq(p[pi], s[si]) { pi += 1; si += 1 }
+        else if pi < p.len() && p[pi] == b'*' { star = Some(pi); mark = si; pi += 1 }
         else if let Some(st) = star { pi = st + 1; mark += 1; si = mark }
         else { return false }
     }
-    p[pi..].iter().all(|&c| c == '*')
+    p[pi..].iter().all(|&c| c == b'*')
 }
 
 #[cfg(test)]

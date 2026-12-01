@@ -44,6 +44,19 @@ column disagrees with the name, which should stay 0.
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
 column, trailer digest, path.
 
+### Search and compare
+
+```
+vicerpf index H:\GTA6\GTA6.Xbox.v1.0.2.1            # once (about 10 s): find then reads the index
+vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"  # under a second instead of 30
+vicerpf grep  common.rpf VERSION_NUMBER -i           # entries whose decoded contents hold a string
+vicerpf diff  old\common.rpf new\common.rpf          # or two game folders; --json for one object
+```
+
+The index is kept beside the name list and used only while no archive (and not the name list) has
+changed since it was built. `diff` matches entries by name and calls an entry changed when its trailer
+digest or size differs, so it reads no file data; each side's keys come from its own executable.
+
 ### Writing
 
 ```
