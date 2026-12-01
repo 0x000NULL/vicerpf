@@ -135,6 +135,14 @@ loose files go into (laid out like the package: `common.rpf\data\version.txt`, n
 included), each once. `tools\modloader` is a VIctory mod (`vicerpf_mods.dll`) that makes the game open
 those rebuilt archives in place of its own, so the install is never changed; see its README.
 
+Shown in the game (Xbox Series 1.0.2.1 under VIctory, 2026-12-01): `common.rpf` rebuilt with one entry
+changed (`dataersion.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
+loader. The game mounted it and ran, and its memory then held its build string as
+`Americas XboxSeriesX Master (LLVM) 930.048.020-vicerpf-mod` and a `Game Version Ext` of
+`930.048.020-vicerpf-mod`: text that exists nowhere on disk except, compressed, in the rebuilt archive.
+The loader has to switch off the game's archive signature check for this (a rebuilt archive cannot carry
+a valid signature); it does so in memory only.
+
 ### Verify
 
 `vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC
@@ -196,7 +204,7 @@ archive).
 
 - Tested on one build, Xbox Series 1.0.2.1. No address in the executable is fixed (keys, tables and IVs
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
-- Written archives are not yet shown to load in the game.
+- The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
 - `verify` checks that each signature decodes under the executable's RSA key, not yet what it signs, and
   does not check the per-entry trailer digest (its hash function is not identified).

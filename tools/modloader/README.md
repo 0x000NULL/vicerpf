@@ -44,7 +44,10 @@ open G:\movies.rpf
 
 and the game mounted every other archive after it and ran for about ten minutes (it then ran out of
 memory, as unmodded runs on that machine also do). Without the signature switch, the same archive
-stopped the game one second in. Not yet seen: the changed text on screen.
+stopped the game one second in. The game used the changed entry: a read-only scan of its memory a
+minute in found `Americas XboxSeriesX Master (LLVM) 930.048.020-vicerpf-mod` (its build string) and a
+`Game Version Ext` of `930.048.020-vicerpf-mod`, text that exists nowhere on disk except, compressed,
+in the rebuilt archive. (The version is not shown on screen.)
 
 The stand-in check (`test\`): the harness opens `game\common.rpf` through a DLL named
 `victory-image-test.dll`, which must read the rebuilt copy, and checks that the stand-in's copy of the
@@ -56,5 +59,5 @@ Build (Visual Studio 2022, CMake 3.21+):
 ```
 cmake -S . -B build -A x64
 cmake --build build --config Release
-build\Release\harness.exe build\Release     # PASS: common.rpf read MOD, other.rpf read OTHER
+build\Release\harness.exe build\Release     # PASS: common.rpf read MOD, other.rpf read OTHER, signature check off
 ```
