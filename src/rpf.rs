@@ -146,7 +146,17 @@ impl Archive {
         let chunked: usize = e.chunks.iter().map(|c| (c.stored + c.pad) as usize).sum();
         let mut pos = if e.chunks.is_empty() { 0 } else { data.len().checked_sub(chunked).context("chunks larger than the stored data")? };
         if let Some(c) = &e.cipher {
-            crypto::ctr_stripes(&exe.tables, exe.key(c.key, MAGIC_ENC)?, &c.iv, &mut data[pos..], c.stripes);
+            let key = exe.key(c.key, MAGIC_ENC)?;
+            if let Some(first) = e.chunks.first().filter(|c| c.codec == 3) {
+                // the first encrypted zlib entry settles which tables encrypt
+                let span = pos..pos + first.stored as usize;
+                exe.settle_enc(|t| {
+                    let mut d = data[span.clone()].to_vec();
+                    crypto::ctr_stripes(t, key, &c.iv, &mut d, c.stripes);
+                    flate2::read::ZlibDecoder::new(&d[..]).read_to_end(&mut Vec::new()).is_ok()
+                });
+            }
+            crypto::ctr_stripes(exe.enc(), key, &c.iv, &mut data[pos..], c.stripes);
         }
         if e.chunks.is_empty() {
             if e.size > e.stored {
@@ -203,18 +213,22 @@ fn decrypt_toc(exe: &Exe, h: &Header, buf: &mut [u8]) -> Result<()> {
     if crypt == 0 {
         return Ok(());
     }
-    // 0x140A34890: header +0x2E >> 1 picks the key/IV, bit 0 set = the A and B spans as one stream
-    let (key, iv) = match crypt >> 1 {
-        4 => (0x1000_0001, &exe.toc_iv4),
-        1 => (1, &exe.toc_iv1),
+    // 0x140A34890: header +0x2E >> 1 picks the key and fixed IV (0x140A349A0), bit 0 set = the A and B
+    // spans as one stream
+    let key = match crypt >> 1 {
+        4 => 0x1000_0001,
+        1 => 1,
         other => bail!("TOC cipher type {other} is not known"),
     };
     ensure!(crypt & 1 == 1, "TOC cipher mode {} is not known", crypt & 1);
+    ensure!(buf.len() >= 0x50, "TOC too short");
+    let k = exe.key(key, MAGIC_DEC)?;
+    let iv = &exe.toc_iv(crypt >> 1, k, buf[0x40..0x50].try_into().unwrap())?;
     let a_end = 0x40 + align(h.chunk_dir_len() as usize * 8, 16);
     let ab_end = a_end + h.chunk_data_len() as usize - h.digest_len() as usize;
     let end = h.toc_end() as usize;
     ensure!(ab_end <= end && end <= buf.len() && (ab_end - 0x40) % 16 == 0, "TOC spans out of range");
-    crypto::cbc_decrypt(&exe.tables, exe.key(key, MAGIC_DEC)?, iv, &mut buf[0x40..ab_end]);
+    crypto::cbc_decrypt(exe.dec(), k, iv, &mut buf[0x40..ab_end]);
     // chunk 1 = { u32 key, u16 alg, iv[16] } for the rest of the TOC (0x1406BD040)
     let n = h.chunk_dir_len() as usize;
     if let Some(i) = (0..n).find(|i| rd16(buf, 0x40 + i * 8) == 1) {
@@ -222,9 +236,9 @@ fn decrypt_toc(exe: &Exe, h: &Header, buf: &mut [u8]) -> Result<()> {
         let key = rd32(buf, at);
         let iv: [u8; 16] = buf[at + 6..at + 22].try_into().unwrap();
         ensure!((end - ab_end) % 16 == 0 && (buf.len() - end) % 16 == 0, "TOC rest is not whole blocks");
-        crypto::cbc_decrypt(&exe.tables, exe.key(key, MAGIC_DEC)?, &iv, &mut buf[ab_end..end]);
+        crypto::cbc_decrypt(exe.dec(), exe.key(key, MAGIC_DEC)?, &iv, &mut buf[ab_end..end]);
         // the trailer is a second stream with the same key and IV (0x1408EC360)
-        crypto::cbc_decrypt(&exe.tables, exe.key(key, MAGIC_DEC)?, &iv, &mut buf[end..]);
+        crypto::cbc_decrypt(exe.dec(), exe.key(key, MAGIC_DEC)?, &iv, &mut buf[end..]);
     }
     Ok(())
 }

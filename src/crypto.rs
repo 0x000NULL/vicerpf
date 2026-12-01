@@ -1,10 +1,10 @@
 //! The game's AES-256 block functions (0x145642C50 decrypt, 0x1456437C0 encrypt), CBC decryption
 //! (alg 0x10, TOC) and striped CTR (alg 0x11, file data). Table layout: see exe.rs.
 
-use crate::exe::{Key, Tables};
+use crate::exe::{Key, TableSet};
 
-fn rounds(input: &[u8; 16], key: &Key, inb: &[[u8; 256]; 16], t: &[[u32; 256]], dec: bool) -> [u8; 16] {
-    let rk = &key.rk;
+fn rounds(input: &[u8; 16], key: &Key, ts: &TableSet, dec: bool) -> [u8; 16] {
+    let (rk, inb, t) = (&key.rk, &ts.inb, &ts.t);
     let mut s: [u32; 4] = std::array::from_fn(|w| {
         (inb[4 * w][input[4 * w] as usize] as u32) << 24
             | (inb[4 * w + 1][input[4 * w + 1] as usize] as u32) << 16
@@ -33,11 +33,11 @@ fn rounds(input: &[u8; 16], key: &Key, inb: &[[u8; 256]; 16], t: &[[u32; 256]], 
     })
 }
 
-pub fn cbc_decrypt(t: &Tables, key: &Key, iv: &[u8; 16], data: &mut [u8]) {
+pub fn cbc_decrypt(t: &TableSet, key: &Key, iv: &[u8; 16], data: &mut [u8]) {
     let mut prev = *iv;
     for block in data.chunks_exact_mut(16) {
         let c: [u8; 16] = (&*block).try_into().unwrap();
-        let p = rounds(&c, key, &t.dec_in, &t.dec_t, true);
+        let p = rounds(&c, key, t, true);
         for i in 0..16 {
             block[i] = p[i] ^ prev[i];
         }
@@ -66,12 +66,12 @@ pub fn stripes(len: u64, head: u64, enc: u64, skip: u64, tail: u64) -> Vec<(u64,
 }
 
 /// CTR over the stripes, the counter (big-endian, 128-bit) following the byte position in the file.
-pub fn ctr_stripes(t: &Tables, key: &Key, iv: &[u8; 16], data: &mut [u8], [head, enc, skip, tail]: [u64; 4]) {
+pub fn ctr_stripes(t: &TableSet, key: &Key, iv: &[u8; 16], data: &mut [u8], [head, enc, skip, tail]: [u64; 4]) {
     let iv = u128::from_be_bytes(*iv);
     for (a, b) in stripes(data.len() as u64, head, enc, skip, tail) {
         let mut pos = a;
         while pos < b {
-            let ks = rounds(&iv.wrapping_add((pos / 16) as u128).to_be_bytes(), key, &t.enc_in, &t.enc_t, false);
+            let ks = rounds(&iv.wrapping_add((pos / 16) as u128).to_be_bytes(), key, t, false);
             let end = b.min((pos / 16 + 1) * 16);
             for p in pos..end {
                 data[p as usize] ^= ks[(p % 16) as usize];

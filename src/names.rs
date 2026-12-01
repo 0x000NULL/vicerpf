@@ -234,7 +234,11 @@ pub fn format_names(fmt: &str, mut f: impl FnMut(&str)) {
         }
         match it.next() {
             Some('d' | 'i' | 'u') => {
-                widths.push(spec.trim_start_matches('0').parse::<usize>().unwrap_or(0));
+                let w = spec.trim_start_matches('0').parse::<usize>().unwrap_or(0);
+                if w > 8 {
+                    return;
+                }
+                widths.push(w);
                 parts.push(String::new());
             }
             Some('%') if spec.is_empty() => parts.last_mut().unwrap().push('%'),
