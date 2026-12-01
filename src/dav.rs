@@ -14,19 +14,23 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-enum Node {
+pub enum Node {
     Dir(BTreeMap<String, usize>),
     File { archive: usize, entry: usize, size: u64 },
 }
 
 pub struct Tree {
-    nodes: Vec<Node>,
-    archives: Vec<Archive>,
+    pub nodes: Vec<Node>,
+    pub archives: Vec<Archive>,
 }
 
 impl Tree {
     pub fn build(ctx: &Ctx, dir: &Path) -> Result<Tree> {
-        let archives = ctx.archives(dir)?;
+        Ok(Tree::from_archives(ctx, ctx.archives(dir)?))
+    }
+
+    /// The tree of `archives` (each labelled with its path from the root, nested ones included).
+    pub fn from_archives(ctx: &Ctx, archives: Vec<Archive>) -> Tree {
         let mut t = Tree { nodes: vec![Node::Dir(BTreeMap::new())], archives: Vec::new() };
         let labels: HashSet<String> = archives.iter().map(|a| a.label.to_ascii_lowercase()).collect();
         for (ai, a) in archives.iter().enumerate() {
@@ -46,7 +50,7 @@ impl Tree {
             }
         }
         t.archives = archives;
-        Ok(t)
+        t
     }
 
     /// The folder at `path`, made (with its parents) if missing.
@@ -79,7 +83,7 @@ impl Tree {
         Some(at)
     }
 
-    fn entry(&self, archive: usize, entry: usize) -> (&Archive, &Entry) {
+    pub fn entry(&self, archive: usize, entry: usize) -> (&Archive, &Entry) {
         let a = &self.archives[archive];
         (a, &a.entries[entry])
     }

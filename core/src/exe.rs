@@ -271,7 +271,7 @@ impl Exe {
     }
 
     /// No keys or tables: enough for archives in the clear (tests).
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn empty() -> Exe {
         Exe { rdata: Vec::new(), sets: Vec::new(), dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys: HashMap::new(), rsa: HashMap::new(), exts: Vec::new() }
     }

@@ -7,6 +7,7 @@
 mod dav;
 mod mcp;
 mod package;
+mod tui;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
 
@@ -77,6 +78,15 @@ enum Cmd {
     /// Search every archive under a folder (nested ones included) for entries matching a pattern;
     /// instant once `index` has been run
     Find { dir: PathBuf, pattern: String },
+    /// Browse a package or an archive in the terminal: folders and archives, a preview of each entry,
+    /// a filter (/), and marked entries (Space) extracted with x
+    Tui {
+        /// A game folder or one archive
+        path: PathBuf,
+        /// Where x extracts to
+        #[arg(short, long, default_value = "out")]
+        out: PathBuf,
+    },
     /// Serve the package as a read-only WebDAV share: archives are folders, entries files decoded when
     /// read. Map it as a drive (Windows: net use V: http://127.0.0.1:8090/) or open it in a file manager
     Mount {
@@ -198,7 +208,7 @@ fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
-        Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } => path.clone(),
+        Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
     };
@@ -263,6 +273,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir } => mcp::serve(&ctx, &dir),
+        Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;
             if !ctx.json { eprintln!("{n} entries") }

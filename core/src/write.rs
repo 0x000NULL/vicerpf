@@ -333,28 +333,30 @@ pub fn check(exe: &Exe, path: &std::path::Path) -> Result<Archive> {
     Archive::open(exe, path).context("reading back the archive written")
 }
 
+/// A plaintext archive file with columns `cols` (hash, stride; sorted) and no entries: a start for
+/// `rebuild` (tests).
+#[doc(hidden)]
+pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
+    let size = align(0x40 + cols.len() * 24, 16);
+    let mut b = vec![0u8; size];
+    b[..4].copy_from_slice(b"9FPR");
+    b[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+    b[8..12].copy_from_slice(&(size as u32).to_le_bytes());
+    b[0x18..0x1A].copy_from_slice(&0x7A00u16.to_le_bytes());
+    b[0x20..0x22].copy_from_slice(&(cols.len() as u16).to_le_bytes());
+    b[0x2C] = 1;
+    b[0x2D] = 0x0F;
+    for (j, (h, stride)) in cols.iter().enumerate() {
+        b[0x40 + j * 24..0x48 + j * 24].copy_from_slice(&h.to_le_bytes());
+        b[0x50 + j * 24..0x52 + j * 24].copy_from_slice(&stride.to_le_bytes());
+    }
+    std::fs::write(path, b).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rpf::{COL_CHUNKS, COL_HASH32, COL_LOC, COL_NAME};
-
-    /// A plaintext archive with `cols` (sorted) and no entries.
-    fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
-        let size = align(0x40 + cols.len() * 24, 16);
-        let mut b = vec![0u8; size];
-        b[..4].copy_from_slice(b"9FPR");
-        b[4..8].copy_from_slice(&(size as u32).to_le_bytes());
-        b[8..12].copy_from_slice(&(size as u32).to_le_bytes());
-        b[0x18..0x1A].copy_from_slice(&0x7A00u16.to_le_bytes());
-        b[0x20..0x22].copy_from_slice(&(cols.len() as u16).to_le_bytes());
-        b[0x2C] = 1;
-        b[0x2D] = 0x0F;
-        for (j, (h, stride)) in cols.iter().enumerate() {
-            b[0x40 + j * 24..0x48 + j * 24].copy_from_slice(&h.to_le_bytes());
-            b[0x50 + j * 24..0x52 + j * 24].copy_from_slice(&stride.to_le_bytes());
-        }
-        std::fs::write(path, b).unwrap();
-    }
 
     #[test]
     fn archives_round_trip_through_rebuilds() {
