@@ -124,6 +124,13 @@ contents is written in the clear: the executable carries only the decrypting hal
 archive's signature is kept but no longer matches its contents. Whether the game loads such an archive
 has not been tried yet. Resource entries can be replaced only by contents of the same size.
 
+### Mods
+
+`vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's
+loose files go into (laid out like the package: `common.rpf\data\version.txt`, nested archives
+included), each once. `tools\modloader` is a VIctory mod (`vicerpf_mods.dll`) that makes the game open
+those rebuilt archives in place of its own, so the install is never changed; see its README.
+
 ### Verify
 
 `vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC

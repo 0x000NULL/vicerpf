@@ -7,6 +7,7 @@
 mod convert;
 mod dav;
 mod mcp;
+mod modpack;
 mod package;
 mod psin;
 mod tui;
@@ -168,6 +169,26 @@ enum Cmd {
         #[command(subcommand)]
         cmd: NamesCmd,
     },
+    /// Mods for the mod loader (tools/modloader)
+    Mod {
+        #[command(subcommand)]
+        cmd: ModCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModCmd {
+    /// Rebuild the archives that a folder of loose files goes into (laid out like the package:
+    /// common.rpf/data/version.txt, nested archives included) into the mods folder
+    Pack {
+        /// The game folder
+        game: PathBuf,
+        /// The loose files
+        src: PathBuf,
+        /// Where the rebuilt archives go: the rpf folder beside the mod loader
+        #[arg(short, long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -219,7 +240,7 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mod { cmd: ModCmd::Pack { game: dir, .. } } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
@@ -286,6 +307,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir } => mcp::serve(&ctx, &dir),
+        Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;

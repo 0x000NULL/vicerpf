@@ -2,3 +2,4 @@
 /out
 tools/rpfdump/build
 /dist
+tools/modloader/build
