@@ -35,7 +35,8 @@ Extracted entries go to their own paths under the output folder.
 
 The archives store two hashes of each name (MurmurHash3 and joaat), not the name. `names build` reads
 the executable, the package's loose files and every entry's contents for strings that hash to an entry,
-then tries names that differ from known ones only in their numbers (`navmesh[12][40]`, `tw2_17`). The
+then tries the start of one known name joined to the end of another (`n07_w13_005` + `_slod_children3`)
+and names that differ from known ones only in their numbers (`navmesh[12][40]`, `tw2_17`). The
 list goes to `names.txt` in your local app data folder (`--names` or `VICERPF_NAMES` to choose); it is
 built from your copy and never shipped. Entries without a name show as 16 hex digits plus their type's
 extension.
@@ -44,6 +45,11 @@ Name lists from other projects can be merged in: `names build <dir> --add list.t
 in the file that names an entry (any layout: one per line, `name<TAB>note`, `0xHASH name`).
 `--no-scan` skips reading the archives' contents. `names stats` also counts named entries whose joaat
 column disagrees with the name, which should stay 0.
+
+On Xbox 1.0.2.1 (1,255,039 entries), `names build` alone names 52.5% of entries, with 0 joaat
+mismatches; adding ViceViewerVI's public list with `--add` brings it to 92%. Most of the rest (bare map
+tile, placement and LOD names) are not stored as text anywhere in the package: the game refers to them by
+hash only.
 
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
 column, trailer digest, path.

@@ -788,6 +788,28 @@ fn finish_build(mut ctx: Ctx, found: HashSet<String>, mut formats: HashSet<Strin
         .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
     eprintln!("{} format strings: {} names", formats.len(), from_formats.len());
     let mut fresh: Vec<String> = found.into_iter().chain(from_formats).filter(|n| ctx.names.add(n)).collect();
+    // a known name's start joined to another's end (parts seen five times or more: ~1.6e9 tries a round)
+    for round in 1..=4 {
+        let (starts, ends) = names::parts(ctx.names.all(), 5);
+        let joined: HashSet<String> = starts
+            .par_iter()
+            .fold(HashSet::new, |mut acc, s| {
+                let mut buf = String::new();
+                for e in &ends {
+                    buf.clear();
+                    buf.push_str(s);
+                    buf.push_str(e);
+                    if need.contains(&hash::name64(&buf)) {
+                        acc.insert(buf.clone());
+                    }
+                }
+                acc
+            })
+            .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
+        let new = joined.into_iter().filter(|n| ctx.names.add(n)).count();
+        eprintln!("joined names, round {round}: {} starts x {} ends, {new} new", starts.len(), ends.len());
+        if new < 1000 { break }
+    }
     fresh.extend(ctx.names.all().map(str::to_string));
     let mut seen = HashSet::new();
     let mut pairs = std::collections::HashMap::<String, (usize, String, [usize; 2])>::new();

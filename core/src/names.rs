@@ -139,6 +139,21 @@ pub fn variants(token: &str, mut f: impl FnMut(&str)) {
     }
 }
 
+/// The starts and ends of `names`, cut before each `_`, `/` or `@`, that each occur in at least `min`
+/// names: map tiles and placements share their parts (`n07_w13_005` + `_slod_children3`), so a start
+/// joined to an end is a candidate name.
+pub fn parts<'a>(names: impl Iterator<Item = &'a str>, min: usize) -> (Vec<String>, Vec<String>) {
+    let (mut starts, mut ends) = (HashMap::<&str, usize>::new(), HashMap::<&str, usize>::new());
+    for n in names {
+        for (i, _) in n.match_indices(['_', '/', '@']).filter(|&(i, _)| i > 0) {
+            *starts.entry(&n[..i]).or_default() += 1;
+            *ends.entry(&n[i..]).or_default() += 1;
+        }
+    }
+    let keep = |m: HashMap<&str, usize>| m.into_iter().filter(|&(_, c)| c >= min).map(|(s, _)| s.to_string()).collect();
+    (keep(starts), keep(ends))
+}
+
 /// The runs of digits in `name`, as byte ranges.
 pub fn digit_runs(name: &str) -> Vec<(usize, usize)> {
     let b = name.as_bytes();
@@ -271,6 +286,16 @@ pub fn format_names(fmt: &str, mut f: impl FnMut(&str)) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parts_seen_often_enough_are_kept() {
+        let names = ["n01_w02_slod", "n01_w02_lod", "n03_w04_slod"];
+        let (mut s, mut e) = super::parts(names.into_iter(), 2);
+        s.sort();
+        e.sort();
+        assert_eq!(s, ["n01", "n01_w02"]);
+        assert_eq!(e, ["_slod"]);
+    }
+
     #[test]
     fn format_strings_expand() {
         let mut v = Vec::new();
