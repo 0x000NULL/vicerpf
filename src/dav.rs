@@ -5,7 +5,7 @@
 //! The server is plain HTTP/1.1 on 127.0.0.1: OPTIONS, PROPFIND (depth 0 or 1), GET and HEAD (with
 //! ranges); everything else is refused, the share being read-only.
 
-use crate::rpf::{Archive, Entry};
+use vicerpf_core::rpf::{Archive, Entry};
 use crate::Ctx;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};

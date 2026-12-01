@@ -4,16 +4,11 @@
 //! `levels.rpf/vehicles.rpf/picador.zft`. Archives hold only hashes of names; names come from a local
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
-mod crypto;
 mod dav;
-mod exe;
-mod hash;
 mod mcp;
-mod names;
 mod package;
-mod rpf;
-mod verify;
-mod write;
+
+use vicerpf_core::{exe, hash, names, rpf, verify, write};
 
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};

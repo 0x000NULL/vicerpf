@@ -112,6 +112,55 @@ archive or overlapping another, named entries whose joaat column disagrees, and 
 that do not decode to their size (zlib's Adler-32 covers compressed contents). It exits with 1 if any.
 The whole 1.0.2.1 package checks in about 30 s without `--data`.
 
+## Library and Python
+
+`core/` is the `vicerpf-core` crate: everything above except the command line (open, decode, name,
+verify, rebuild), for other tools to build on instead of carving streams out of archives.
+
+```rust
+use vicerpf_core::{exe::Exe, rpf::Archive};
+let exe = Exe::load("game_scarlett_master.exe".as_ref())?;
+let a = Archive::open(&exe, "common.rpf".as_ref())?;
+let bytes = a.read(&exe, &a.entries[0])?;
+```
+
+`py/` is a Python module over it (build with `maturin build --release -m py/Cargo.toml`, or take the
+wheel from a release):
+
+```python
+import vicerpf
+a = vicerpf.Archive(r"H:\GTA6\GTA6.Xbox.v1.0.2.1\common.rpf")
+for e in a.entries():                      # name, hash, type, size, stored, encrypted, archive
+    print(e["name"], e["size"])
+text = a.read("data/version.txt")          # bytes
+credits = vicerpf.Archive(r"...\data.rpf").open("data/credits/credits.rpf")
+```
+
+## Performance
+
+On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested ones, 1,255,039 entries;
+209 GB), Windows 11, NVMe drive, files in the OS cache:
+
+| Command | Time |
+|---|---|
+| `verify` (every table, signature and entry location) | 1.0 s |
+| `verify --data` (decode every entry) | 2 min 28 s, 0 problems |
+| `find` without an index / with one | 1.9 s / 0.7 s |
+| `index` | 1.9 s |
+| `extract common.rpf` (418 entries) | 0.7 s |
+| `names build` (reads every entry up to 32 MB) | 6 min 22 s |
+
+Archive files are memory-mapped once and read in parallel (rayon).
+
+## Testing
+
+`cargo test --workspace --exclude vicerpf-py` runs without game files: hashes, chunk formats, the
+cipher (tables built from standard AES-256 for a made-up key, checked against the `aes` crate),
+archives written from nothing and read back, and 20,000 damaged tables that must fail cleanly.
+`fuzz/` holds a cargo-fuzz target for the table parser (`cargo +nightly fuzz run toc`). With
+`VICERPF_GAME_DIR` set, tests also read the real package (`-- --ignored` decodes a sample of every
+archive).
+
 ## Limits
 
 - Tested on one build, Xbox Series 1.0.2.1. No address in the executable is fixed (keys, tables and IVs
@@ -121,12 +170,10 @@ The whole 1.0.2.1 package checks in about 30 s without `--data`.
 - `verify` checks that each signature decodes under the executable's RSA key, not yet what it signs, and
   does not check the per-entry trailer digest (its hash function is not identified).
 
-## Build and test
+## Build
 
 ```
 cargo build --release
-cargo test --release                                     # unit tests
-set VICERPF_GAME_DIR=H:\GTA6\GTA6.Xbox.v1.0.2.1 && cargo test --release   # + the real appdata0.rpf
 ```
 
 The format is in [docs/FORMAT.md](docs/FORMAT.md). `tools/rpfdump` is the one-run VIctory mod that

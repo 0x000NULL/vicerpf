@@ -374,6 +374,6 @@ mod tests {
         rebuild(&exe, &a1, rep, &mut std::fs::File::create(&p2).unwrap()).unwrap();
         let a2 = Archive::open(&exe, &p2).unwrap();
         assert_eq!((get(&a2, n1), get(&a2, n2)), (big, b"changed".to_vec()));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir); // the archives stay mapped (Windows keeps them) until exit
     }
 }

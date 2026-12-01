@@ -23,7 +23,7 @@ pub fn rows(ctx: &Ctx, root: &Path, label: Option<&str>) -> Result<Vec<Row>> {
     let archives = if root.is_dir() {
         ctx.archives(root)?
     } else {
-        let mut a = crate::rpf::Archive::open(&ctx.exe, root)?;
+        let mut a = vicerpf_core::rpf::Archive::open(&ctx.exe, root)?;
         a.label = label.map_or_else(|| root.file_name().unwrap_or_default().to_string_lossy().into_owned(), str::to_string);
         let mut all = Vec::new();
         ctx.nested_all(a, &mut all);
@@ -42,7 +42,7 @@ pub fn rows(ctx: &Ctx, root: &Path, label: Option<&str>) -> Result<Vec<Row>> {
 fn index_path(ctx: &Ctx, dir: &Path) -> Result<PathBuf> {
     let base = ctx.names.path.as_ref().and_then(|p| p.parent()).context("no data folder: pass --names")?;
     let key = std::fs::canonicalize(dir)?.to_string_lossy().to_ascii_lowercase();
-    Ok(base.join("index").join(format!("{:016x}.tsv", crate::hash::name64(&key))))
+    Ok(base.join("index").join(format!("{:016x}.tsv", vicerpf_core::hash::name64(&key))))
 }
 
 /// What an index was built from: each archive file's size and modification time, and the name list's.
@@ -98,7 +98,7 @@ pub fn indexed(ctx: &Ctx, dir: &Path) -> Result<Option<String>> {
 pub fn grep(ctx: &Ctx, root: &Path, needle: &str, ignore_case: bool, max_mb: u64) -> Result<usize> {
     let archives = if root.is_dir() { ctx.archives(root)? } else {
         let mut all = Vec::new();
-        ctx.nested_all(crate::rpf::Archive::open(&ctx.exe, root)?, &mut all);
+        ctx.nested_all(vicerpf_core::rpf::Archive::open(&ctx.exe, root)?, &mut all);
         all
     };
     let fold = |b: &[u8]| if ignore_case { b.to_ascii_lowercase() } else { b.to_vec() };

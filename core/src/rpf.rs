@@ -3,9 +3,34 @@
 use crate::crypto;
 use crate::exe::{Exe, MAGIC_DEC, MAGIC_ENC};
 use anyhow::{bail, ensure, Context, Result};
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// `len` bytes at `off` of the file at `path`. Each file is mapped once and shared: a package is read
+/// in many small pieces, and opening the file for each cost more than reading it.
+fn bytes_at(path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
+    static MAPS: OnceLock<Mutex<HashMap<PathBuf, Arc<memmap2::Mmap>>>> = OnceLock::new();
+    let map = {
+        let mut maps = MAPS.get_or_init(Default::default).lock().unwrap();
+        match maps.get(path) {
+            Some(m) => m.clone(),
+            None => {
+                let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+                // shortcut: maps are kept for the life of the process (they are what is read), and a file
+                // changed while mapped shows its new bytes; vicerpf never writes a file it reads
+                let m = Arc::new(unsafe { memmap2::Mmap::map(&f) }.with_context(|| format!("mapping {}", path.display()))?);
+                maps.insert(path.to_path_buf(), m.clone());
+                m
+            }
+        }
+    };
+    let start = usize::try_from(off)?;
+    let b = map.get(start..start.checked_add(len).context("range overflow")?);
+    Ok(b.with_context(|| format!("0x{off:X}+0x{len:X} is past the end of {}", path.display()))?.to_vec())
+}
 
 pub const COL_CIPHER: u64 = 0x2860_30A3_58A7_89FB;
 pub const COL_LOC: u64 = 0x33F7_0DFA_F2C5_0989;
@@ -117,17 +142,12 @@ impl Archive {
     }
 
     pub fn open_at(exe: &Exe, path: &Path, base: u64, len: u64, label: String) -> Result<Archive> {
-        let mut f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        f.seek(SeekFrom::Start(base))?;
-        let mut raw = [0u8; 0x40];
-        f.read_exact(&mut raw).with_context(|| format!("reading the header of {label}"))?;
+        let raw: [u8; 0x40] = bytes_at(path, base, 0x40).with_context(|| format!("reading the header of {label}"))?.try_into().unwrap();
         ensure!(&raw[..4] == b"9FPR", "{label} is not an RPF9 archive");
         let header = Header { raw };
         let size = header.toc_size() as usize;
-        ensure!(size >= 0x40 && size < 1 << 28, "{label}: implausible TOC size 0x{size:X}");
-        let mut buf = vec![0u8; size];
-        buf[..0x40].copy_from_slice(&raw);
-        f.read_exact(&mut buf[0x40..])?;
+        ensure!((0x40..1 << 28).contains(&size), "{label}: implausible TOC size 0x{size:X}");
+        let mut buf = bytes_at(path, base, size).with_context(|| format!("reading the TOC of {label}"))?;
         decrypt_toc(exe, &header, &mut buf).with_context(|| format!("decrypting the TOC of {label}"))?;
         let (entries, columns, _) = parse_toc(&header, &buf, false).with_context(|| format!("parsing the TOC of {label}"))?;
         let toc_chunks = toc_chunks(&header, &buf);
@@ -137,10 +157,7 @@ impl Archive {
     /// The header and decrypted TOC, read again, and each entry's column values as stored (by column
     /// hash, the chunk column's value followed by its chunk table): what a rebuild starts from.
     pub fn raw_toc(&self, exe: &Exe) -> Result<(Vec<u8>, Vec<RawValues>)> {
-        let mut f = File::open(&self.path)?;
-        f.seek(SeekFrom::Start(self.base))?;
-        let mut buf = vec![0u8; self.header.toc_size() as usize];
-        f.read_exact(&mut buf)?;
+        let mut buf = bytes_at(&self.path, self.base, self.header.toc_size() as usize)?;
         decrypt_toc(exe, &self.header, &mut buf)?;
         let (_, _, raw) = parse_toc(&self.header, &buf, true)?;
         Ok((buf, raw))
@@ -148,11 +165,7 @@ impl Archive {
 
     /// The entry's bytes as stored.
     pub fn read_raw(&self, e: &Entry) -> Result<Vec<u8>> {
-        let mut f = File::open(&self.path)?;
-        f.seek(SeekFrom::Start(self.base + e.offset))?;
-        let mut data = vec![0u8; e.stored as usize];
-        f.read_exact(&mut data).with_context(|| format!("reading {:016x}", e.name))?;
-        Ok(data)
+        bytes_at(&self.path, self.base + e.offset, e.stored as usize).with_context(|| format!("reading {:016x}", e.name))
     }
 
     /// The entry's bytes: decrypted and decompressed.
@@ -218,11 +231,20 @@ impl Archive {
         if e.cipher.is_some() || !e.chunks.is_empty() || e.stored < 0x40 {
             return false;
         }
-        let mut magic = [0u8; 4];
-        File::open(&self.path)
-            .and_then(|mut f| f.seek(SeekFrom::Start(self.base + e.offset)).and_then(|_| f.read_exact(&mut magic)))
-            .is_ok_and(|_| &magic == b"9FPR")
+        bytes_at(&self.path, self.base + e.offset, 4).is_ok_and(|m| m == b"9FPR")
     }
+}
+
+/// Header and TOC of an archive in the clear, parsed from bytes (fuzzing and tests): its entries.
+pub fn parse_plain(buf: &[u8]) -> Result<Vec<Entry>> {
+    ensure!(buf.len() >= 0x40 && &buf[..4] == b"9FPR", "not an RPF9 archive");
+    let header = Header { raw: buf[..0x40].try_into().unwrap() };
+    ensure!(header.crypt() == 0, "encrypted TOC");
+    let size = header.toc_size() as usize;
+    ensure!((0x40..=buf.len()).contains(&size), "TOC past the data");
+    let (entries, _, _) = parse_toc(&header, &buf[..size], false)?;
+    let _ = toc_chunks(&header, &buf[..size]);
+    Ok(entries)
 }
 
 /// The chunks of section B: each runs from its offset to the next one's (or the end of B).
@@ -371,6 +393,47 @@ fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Colu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Damaged tables are errors, never panics: every byte of a small valid TOC, then random ones.
+    #[test]
+    fn damaged_tocs_do_not_panic() {
+        // a valid TOC with two entries in the clear (as `write` makes them): built by hand
+        let mut t = vec![0u8; 0xC0];
+        t[..4].copy_from_slice(b"9FPR");
+        t[4..8].copy_from_slice(&0xC0u32.to_le_bytes());
+        t[8..12].copy_from_slice(&0xC0u32.to_le_bytes());
+        t[0x20] = 2; // columns: location, name
+        t[0x24] = 2; // entries
+        t[0x2C] = 1;
+        t[0x2D] = 0x0F;
+        let cols = [(COL_LOC, 24u16, 0u32), (COL_NAME, 8, 48)];
+        for (j, (h, stride, off)) in cols.iter().enumerate() {
+            let o = 0x40 + j * 24;
+            t[o..o + 8].copy_from_slice(&h.to_le_bytes());
+            t[o + 8..o + 12].copy_from_slice(&2u32.to_le_bytes());
+            t[o + 12..o + 16].copy_from_slice(&off.to_le_bytes());
+            t[o + 16..o + 18].copy_from_slice(&stride.to_le_bytes());
+        }
+        t[0x70..0x74].copy_from_slice(&[0, 0, 1, 1]); // indices: entry 0 -> rows 0, 0; entry 1 -> 1, 1
+        assert_eq!(parse_plain(&t).unwrap().len(), 2);
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        for i in 0..t.len() {
+            for v in [0u8, 1, 0x7F, 0x80, 0xFF] {
+                let mut m = t.clone();
+                m[i] = v;
+                let _ = parse_plain(&m);
+            }
+        }
+        for _ in 0..20_000 {
+            let mut m = t.clone();
+            for _ in 0..1 + rnd() % 4 {
+                let at = (rnd() % m.len() as u64) as usize;
+                m[at] = rnd() as u8;
+            }
+            let _ = parse_plain(&m);
+        }
+    }
 
     #[test]
     fn chunk_descriptors_decode_like_the_game() {
