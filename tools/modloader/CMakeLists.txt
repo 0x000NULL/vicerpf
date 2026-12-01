@@ -13,7 +13,7 @@ add_library(minhook STATIC ${minhook_SOURCE_DIR}/src/buffer.c ${minhook_SOURCE_D
   ${minhook_SOURCE_DIR}/src/trampoline.c ${minhook_SOURCE_DIR}/src/hde/hde64.c)
 target_include_directories(minhook PUBLIC ${minhook_SOURCE_DIR}/include)
 add_library(vicerpf_mods SHARED vicerpf_mods.cpp)
-target_link_libraries(vicerpf_mods PRIVATE minhook)
+target_link_libraries(vicerpf_mods PRIVATE minhook shell32)
 target_compile_options(vicerpf_mods PRIVATE /W4 /EHsc)
 
 # A check without the game: build/Release/harness.exe build/Release (see test/harness.cpp)

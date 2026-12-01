@@ -14,14 +14,17 @@ When the game opens an archive for reading whose path ends like one under `mods\
 the rebuilt archives found, the hooks, every `.rpf` the game opens (the first 400) and each redirect.
 
 How: VIctory maps the title image (seen with `LdrRegisterDllNotification`), resolves its imports, then
-calls its entry point. A hook on the entry point runs once the imports are bound and hooks the
-`CreateFileW` and `CreateFile2` the title imports: VIctory's own, through which its DirectStorage
-`OpenFile` goes too.
+calls its entry point. VIctory's copy has its entry point and import directory cleared, so the loader
+reads both from the original `.exe` named on the process command line (read from the PEB: the title's
+`GetCommandLineW` is VIctory's and returns the title's own). A hook on the entry point runs once the
+imports are bound and hooks the `CreateFileW` and `CreateFile2` the title imports: VIctory's own,
+through which its DirectStorage `OpenFile` goes too.
 
 Status: checked with a stand-in title image (`test\`: the harness opens `game\common.rpf` through a DLL
-named `victory-image-test.dll` and reads the rebuilt copy). Not yet run with the game: whether the game
-accepts a rebuilt archive (its table of contents in the clear, its old signature) is the open question
-that run answers.
+named `victory-image-test.dll` and reads the rebuilt copy; pass the stand-in copied to `orig.exe` as a
+second argument to check the original-exe path too). Two runs with the game installed no hooks (fixed
+since: the cleared entry point, then the command line) and are no proof either way. Whether the game
+accepts a rebuilt archive (its table of contents in the clear, its old signature) is still open.
 
 Build (Visual Studio 2022, CMake 3.21+):
 

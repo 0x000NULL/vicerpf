@@ -10,6 +10,8 @@
 // CreateFileW and CreateFile2 the title imports (VIctory's own, which its DirectStorage OpenFile goes
 // through too). Log: vicerpf_mods.log beside the DLL, with every .rpf the game opens.
 #include <windows.h>
+#include <shellapi.h>
+#include <winternl.h>
 #include <MinHook.h>
 #include <atomic>
 #include <cstdio>
@@ -96,23 +98,60 @@ HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, voi
     return g_create2(mod ? mod : path, access, share, disp, params);
 }
 
-// The function the image's import table holds for `name` (resolved by now), or null.
-void* imported(uint8_t* base, const char* name) {
-    auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-    auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+// The RVA of the import table slot for `name` in the image mapped at `hdr`, or 0.
+DWORD importSlot(const uint8_t* hdr, const char* name) {
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr);
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + dos->e_lfanew);
     auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return nullptr;
-    for (auto d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); d->Name; d++) {
+    if (!dir.VirtualAddress) return 0;
+    for (auto d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(hdr + dir.VirtualAddress); d->Name; d++) {
         DWORD first = d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk;
-        auto names = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + first);
-        auto iat = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + d->FirstThunk);
-        for (; names->u1.AddressOfData; names++, iat++) {
-            if (IMAGE_SNAP_BY_ORDINAL64(names->u1.Ordinal)) continue;
-            auto by = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
-            if (strcmp(reinterpret_cast<const char*>(by->Name), name) == 0) return reinterpret_cast<void*>(iat->u1.Function);
+        auto names = reinterpret_cast<const IMAGE_THUNK_DATA64*>(hdr + first);
+        for (DWORD i = 0; names[i].u1.AddressOfData; i++) {
+            if (IMAGE_SNAP_BY_ORDINAL64(names[i].u1.Ordinal)) continue;
+            auto by = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(hdr + names[i].u1.AddressOfData);
+            if (strcmp(reinterpret_cast<const char*>(by->Name), name) == 0) return d->FirstThunk + i * 8;
         }
     }
-    return nullptr;
+    return 0;
+}
+
+// Where the title's entry point and import slots are. VIctory maps a copy of the title with neither in
+// its header (so mapping it runs nothing) and fills the slots itself; they are read from the original
+// executable, the .exe on VIctory's command line. Without one (a plain image), from the image itself.
+DWORD g_entryRva = 0, g_slotW = 0, g_slot2 = 0;
+
+// The process's own command line, from its PEB: VIctory answers GetCommandLineW with the title's.
+std::wstring processCommandLine() {
+    auto peb = reinterpret_cast<PEB*>(NtCurrentTeb()->ProcessEnvironmentBlock);
+    if (!peb || !peb->ProcessParameters) return GetCommandLineW();
+    const UNICODE_STRING& s = peb->ProcessParameters->CommandLine;
+    return std::wstring(s.Buffer, s.Length / sizeof(wchar_t));
+}
+
+void readLayout(const uint8_t* mapped) {
+    int argc = 0;
+    std::wstring line = processCommandLine();
+    logf(L"command line: %s", line.c_str());
+    wchar_t** argv = CommandLineToArgvW(line.c_str(), &argc);
+    const uint8_t* hdr = mapped;
+    HMODULE orig = nullptr;
+    // the title's executable: an argument after the program's own that names an existing .exe
+    for (int i = 1; argv && i < argc && !orig; i++) {
+        size_t n = wcslen(argv[i]);
+        if (n > 4 && _wcsicmp(argv[i] + n - 4, L".exe") == 0 && GetFileAttributesW(argv[i]) != INVALID_FILE_ATTRIBUTES) {
+            orig = LoadLibraryExW(argv[i], nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+            logf(L"original executable %s: %s", argv[i], orig ? L"mapped" : L"NOT mapped");
+            if (orig) hdr = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(orig) & ~uintptr_t(3));
+        }
+    }
+    if (argv) LocalFree(argv);
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr)->e_lfanew);
+    g_entryRva = nt->OptionalHeader.AddressOfEntryPoint;
+    g_slotW = importSlot(hdr, "CreateFileW");
+    g_slot2 = importSlot(hdr, "CreateFile2");
+    logf(L"entry RVA 0x%X, CreateFileW slot 0x%X, CreateFile2 slot 0x%X", g_entryRva, g_slotW, g_slot2);
+    if (orig) FreeLibrary(orig);
 }
 
 template <typename F>
@@ -131,13 +170,18 @@ using Entry = void* (*)(void*, void*, void*, void*);
 Entry g_entry = nullptr;
 std::atomic<bool> g_filesHooked{false};
 
-void hookFiles() {
-    if (g_filesHooked.exchange(true)) return;
-    hook(imported(g_base, "CreateFileW"), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
-    hook(imported(g_base, "CreateFile2"), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
+// The function an import slot of the mapped image holds (filled by now), or null.
+void* slotted(DWORD rva) {
+    return rva ? *reinterpret_cast<void**>(g_base + rva) : nullptr;
 }
 
-// The title's entry point: its imports are resolved by now.
+void hookFiles() {
+    if (g_filesHooked.exchange(true)) return;
+    hook(slotted(g_slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
+    hook(slotted(g_slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
+}
+
+// The title's entry point: its imports are bound by now.
 void* hkEntry(void* a, void* b, void* c, void* d) {
     hookFiles();
     return g_entry(a, b, c, d);
@@ -146,12 +190,16 @@ void* hkEntry(void* a, void* b, void* c, void* d) {
 void install(uint8_t* base) {
     g_base = base;
     logf(L"game image at %p", base);
+    readLayout(base);
+    if (!g_entryRva) {
+        logf(L"no entry point found: nothing hooked");
+        return;
+    }
     if (MH_Initialize() != MH_OK) {
         logf(L"MinHook did not start");
         return;
     }
-    auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    void* entry = base + nt->OptionalHeader.AddressOfEntryPoint;
+    void* entry = base + g_entryRva;
     MH_STATUS st = MH_CreateHook(entry, reinterpret_cast<void*>(&hkEntry), reinterpret_cast<void**>(&g_entry));
     if (st == MH_OK) st = MH_EnableHook(entry);
     logf(L"entry point at %p: %S", entry, MH_StatusToString(st));
