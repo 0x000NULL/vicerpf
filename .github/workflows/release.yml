@@ -1,0 +1,64 @@
+name: release
+
+# Push a tag vX.Y.Z: builds every target, then attaches the archives and SHA256SUMS to that release
+# (created if it does not exist yet).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, name: windows-x64 }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, name: windows-arm64 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, name: linux-x64 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { target: x86_64-apple-darwin, os: macos-latest, name: macos-x64 }
+          - { target: aarch64-apple-darwin, os: macos-latest, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: package
+        shell: bash
+        run: |
+          dir=vicerpf-${GITHUB_REF_NAME}-${{ matrix.name }}
+          mkdir "$dir"
+          cp README.md LICENSE "$dir"/
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            cp target/${{ matrix.target }}/release/vicerpf.exe "$dir"/
+            7z a "$dir.zip" "$dir" > /dev/null
+          else
+            cp target/${{ matrix.target }}/release/vicerpf "$dir"/
+            tar czf "$dir.tar.gz" "$dir"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: vicerpf-*.*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: checksums and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum vicerpf-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes ""
+          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber vicerpf-* SHA256SUMS
