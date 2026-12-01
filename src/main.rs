@@ -5,6 +5,7 @@
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
 mod crypto;
+mod dav;
 mod exe;
 mod hash;
 mod names;
@@ -74,6 +75,13 @@ enum Cmd {
     /// Search every archive under a folder (nested ones included) for entries matching a pattern;
     /// instant once `index` has been run
     Find { dir: PathBuf, pattern: String },
+    /// Serve the package as a read-only WebDAV share: archives are folders, entries files decoded when
+    /// read. Map it as a drive (Windows: net use V: http://127.0.0.1:8090/) or open it in a file manager
+    Mount {
+        dir: PathBuf,
+        #[arg(long, default_value_t = 8090)]
+        port: u16,
+    },
     /// Save a list of every entry of the package, which `find` then searches instead of the archives
     Index { dir: PathBuf },
     /// Entries whose decoded contents contain a string
@@ -183,7 +191,7 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
@@ -236,6 +244,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan } } => names_build(ctx, &dir, max_mb, &add, !no_scan),
         Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
+        Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;
             eprintln!("{n} entries");

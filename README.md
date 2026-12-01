@@ -44,6 +44,21 @@ column disagrees with the name, which should stay 0.
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
 column, trailer digest, path.
 
+### Mount
+
+```
+vicerpf mount H:\GTA6\GTA6.Xbox.v1.0.2.1              # serves http://127.0.0.1:8090/ until Ctrl+C
+net use V: http://127.0.0.1:8090/                     # Windows: the package as drive V:
+```
+
+The package becomes a read-only folder tree: every archive, nested ones included, is a folder, and
+every entry is a file decoded when it is read, under its name. Any program can then open game files
+directly (`dir V:\common.rpf\data`, an editor, a texture tool, ripgrep). It is a WebDAV share on
+127.0.0.1, so no driver is needed: Windows maps it with `net use` (the WebClient service; files over
+50 MB need its `FileSizeLimitInBytes` registry value raised), macOS Finder connects with Go > Connect
+to Server, Linux with `gio mount dav://127.0.0.1:8090/` or davfs2. Startup reads every archive's table
+(about 30 s for the whole package).
+
 ### Search and compare
 
 ```
