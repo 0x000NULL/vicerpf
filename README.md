@@ -48,8 +48,8 @@ column disagrees with the name, which should stay 0.
 
 On Xbox 1.0.2.1 (1,255,039 entries), `names build` alone names 52.5% of entries, with 0 joaat
 mismatches; adding ViceViewerVI's public list with `--add` brings it to 92%. Most of the rest (bare map
-tile, placement and LOD names) are not stored as text anywhere in the package: the game refers to them by
-hash only.
+tile, placement and LOD names) do not occur as text in anything the scan reads (entries up to
+`--max-mb`, loose files, the executable).
 
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
 column, trailer digest, path.
