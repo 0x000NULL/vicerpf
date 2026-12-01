@@ -46,10 +46,11 @@ in the file that names an entry (any layout: one per line, `name<TAB>note`, `0xH
 `--no-scan` skips reading the archives' contents. `names stats` also counts named entries whose joaat
 column disagrees with the name, which should stay 0.
 
-On Xbox 1.0.2.1 (1,255,039 entries), `names build` alone names 52.5% of entries, with 0 joaat
-mismatches; adding ViceViewerVI's public list with `--add` brings it to 92%. Most of the rest (bare map
-tile, placement and LOD names) do not occur as text in anything the scan reads (entries up to
-`--max-mb`, loose files, the executable).
+`names build` also downloads ViceViewerVI's public name list (MIT, `src/names.txt.gz` of
+github.com/rpfexplorer/ViceViewerVI) and keeps the names in it that match an entry, in your own list
+only; `--offline` skips it. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 92.7% of entries
+with 0 joaat mismatches (`--offline`: 52.5%, from the package alone; most of the rest, bare map tile,
+placement and LOD names, do not occur as text in anything the scan reads).
 
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
 column, trailer digest, path.

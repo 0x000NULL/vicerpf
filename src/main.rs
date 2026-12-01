@@ -208,6 +208,10 @@ enum NamesCmd {
         /// names per line, such as `name`, `name<TAB>source` or `0xHASH name`)
         #[arg(long)]
         add: Vec<PathBuf>,
+        /// Do not download ViceViewerVI's public name list (MIT, github.com/rpfexplorer/ViceViewerVI), which
+        /// is otherwise added as with --add
+        #[arg(long)]
+        offline: bool,
     },
     /// How many entries of each archive the name list names
     Stats { dir: PathBuf },
@@ -302,7 +306,7 @@ fn run(cli: Cli) -> Result<()> {
                 Ok(())
             })
         }
-        Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan } } => names_build(ctx, &dir, max_mb, &add, !no_scan),
+        Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline),
         Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
@@ -697,7 +701,7 @@ fn info(ctx: &Ctx, a: &Archive) -> Result<()> {
     Ok(())
 }
 
-fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool) -> Result<()> {
+fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, fetch: bool) -> Result<()> {
     let path = ctx.names.path.clone().context("no place for the name list: pass --names")?;
     let archives = ctx.archives(dir)?;
     let need: HashSet<u64> = archives.iter().flat_map(|a| a.entries.iter().map(|e| e.name)).collect();
@@ -720,6 +724,15 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool) -
     };
     // name lists, then the loose files of the package (the executable among them), then every entry's contents
     let mut local = HashSet::new();
+    if fetch {
+        match public_names() {
+            Ok(text) => {
+                check(&text, &mut local);
+                eprintln!("{PUBLIC_NAMES}: {} names", local.len());
+            }
+            Err(err) => eprintln!("warning: {PUBLIC_NAMES} not read ({err:#}); going on without it"),
+        }
+    }
     for f in add {
         let text = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
         check(&text, &mut local);
@@ -768,6 +781,17 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool) -
     });
     let (found, formats) = (found.into_inner().unwrap(), formats.into_inner().unwrap());
     finish_build(ctx, found, formats, &need, &path, dir)
+}
+
+/// ViceViewerVI's name list (MIT): read at run time and kept only in the user's own list, never shipped.
+const PUBLIC_NAMES: &str = "https://raw.githubusercontent.com/rpfexplorer/ViceViewerVI/main/src/names.txt.gz";
+
+fn public_names() -> Result<Vec<u8>> {
+    use std::io::Read;
+    let gz = ureq::get(PUBLIC_NAMES).call()?.body_mut().with_config().limit(256 << 20).read_to_vec()?;
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut text)?;
+    Ok(text)
 }
 
 /// Adds `found` and the names the format strings make, then names that differ from known ones only in
