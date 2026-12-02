@@ -336,6 +336,7 @@ pub fn naming(exe: &Exe, name: &str) -> (u64, Option<u8>, Option<u32>) {
 }
 
 /// Opens the archive `out` was written to, to check what was written.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn check(exe: &Exe, path: &std::path::Path) -> Result<Archive> {
     Archive::open(exe, path).context("reading back the archive written")
 }

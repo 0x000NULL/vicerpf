@@ -3,15 +3,35 @@
 use crate::crypto;
 use crate::exe::{Exe, MAGIC_DEC, MAGIC_ENC};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::HashMap;
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+/// Where an archive's bytes come from: a file (memory-mapped), or anything else that can read a range,
+/// such as a browser's `File` (the web build).
+pub trait Source: Send + Sync {
+    /// `len` bytes at `off`.
+    fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>>;
+}
+
+/// A file on disk.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct FileSource(pub PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Source for FileSource {
+    fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
+        bytes_at(&self.0, off, len)
+    }
+}
 
 /// `len` bytes at `off` of the file at `path`. Each file is mapped once and shared: a package is read
 /// in many small pieces, and opening the file for each cost more than reading it.
+#[cfg(not(target_arch = "wasm32"))]
 fn bytes_at(path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::sync::{Mutex, OnceLock};
     static MAPS: OnceLock<Mutex<HashMap<PathBuf, Arc<memmap2::Mmap>>>> = OnceLock::new();
     let map = {
         let mut maps = MAPS.get_or_init(Default::default).lock().unwrap();
@@ -101,7 +121,8 @@ impl Header {
 }
 
 pub struct Archive {
-    pub path: PathBuf,   // the file the bytes live in
+    pub path: PathBuf,   // the file the bytes live in (empty for other sources)
+    pub src: Arc<dyn Source>,
     pub base: u64,       // where this archive starts in it (nested archives)
     pub label: String,   // shown path, e.g. levels.rpf/0123456789abcdef.rpf
     pub header: Header,
@@ -138,29 +159,36 @@ pub fn chunk_desc(d: u64, fmt: u8) -> Result<Chunk> {
 }
 
 impl Archive {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(exe: &Exe, path: &Path) -> Result<Archive> {
         let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let len = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?.len();
         Archive::open_at(exe, path, 0, len, label)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_at(exe: &Exe, path: &Path, base: u64, len: u64, label: String) -> Result<Archive> {
-        let raw: [u8; 0x40] = bytes_at(path, base, 0x40).with_context(|| format!("reading the header of {label}"))?.try_into().unwrap();
+        Archive::open_source(exe, Arc::new(FileSource(path.to_path_buf())), path, base, len, label)
+    }
+
+    /// The archive at `base` (`len` bytes) of `src`; `path` names the file, if it is one.
+    pub fn open_source(exe: &Exe, src: Arc<dyn Source>, path: &Path, base: u64, len: u64, label: String) -> Result<Archive> {
+        let raw: [u8; 0x40] = src.read_at(base, 0x40).with_context(|| format!("reading the header of {label}"))?.try_into().map_err(|_| anyhow::anyhow!("short header"))?;
         ensure!(&raw[..4] == b"9FPR", "{label} is not an RPF9 archive");
         let header = Header { raw };
         let size = header.toc_size() as usize;
         ensure!((0x40..1 << 28).contains(&size), "{label}: implausible TOC size 0x{size:X}");
-        let mut buf = bytes_at(path, base, size).with_context(|| format!("reading the TOC of {label}"))?;
+        let mut buf = src.read_at(base, size).with_context(|| format!("reading the TOC of {label}"))?;
         decrypt_toc(exe, &header, &mut buf).with_context(|| format!("decrypting the TOC of {label}"))?;
         let (entries, columns, _) = parse_toc(&header, &buf, false).with_context(|| format!("parsing the TOC of {label}"))?;
         let toc_chunks = toc_chunks(&header, &buf);
-        Ok(Archive { path: path.to_path_buf(), base, label, header, entries, columns, len, toc_chunks })
+        Ok(Archive { path: path.to_path_buf(), src, base, label, header, entries, columns, len, toc_chunks })
     }
 
     /// The header and decrypted TOC, read again, and each entry's column values as stored (by column
     /// hash, the chunk column's value followed by its chunk table): what a rebuild starts from.
     pub fn raw_toc(&self, exe: &Exe) -> Result<(Vec<u8>, Vec<RawValues>)> {
-        let mut buf = bytes_at(&self.path, self.base, self.header.toc_size() as usize)?;
+        let mut buf = self.src.read_at(self.base, self.header.toc_size() as usize)?;
         decrypt_toc(exe, &self.header, &mut buf)?;
         let (_, _, raw) = parse_toc(&self.header, &buf, true)?;
         Ok((buf, raw))
@@ -171,7 +199,7 @@ impl Archive {
     /// [0x10, 0x18) and the `sig_len` signature bytes. None without a signature chunk.
     pub fn signed_message(&self, exe: &Exe, sig_len: usize) -> Result<Option<Vec<u8>>> {
         let h = &self.header;
-        let mut buf = bytes_at(&self.path, self.base, h.toc_size() as usize)?;
+        let mut buf = self.src.read_at(self.base, h.toc_size() as usize)?;
         decrypt_toc_streams(exe, h, &mut buf, false)?;
         let a_end = 0x40 + align(h.chunk_dir_len() as usize * 8, 16);
         let Some(i) = (0..h.chunk_dir_len() as usize).find(|i| rd16(&buf, 0x40 + i * 8) == 6) else { return Ok(None) };
@@ -183,7 +211,7 @@ impl Archive {
 
     /// The entry's bytes as stored.
     pub fn read_raw(&self, e: &Entry) -> Result<Vec<u8>> {
-        bytes_at(&self.path, self.base + e.offset, e.stored as usize).with_context(|| format!("reading {:016x}", e.name))
+        self.src.read_at(self.base + e.offset, e.stored as usize).with_context(|| format!("reading {:016x}", e.name))
     }
 
     /// The entry's bytes: decrypted and decompressed.
@@ -241,7 +269,7 @@ impl Archive {
     /// A nested archive stored in `e`, opened in place and shown as `label/name`.
     pub fn nested(&self, exe: &Exe, e: &Entry, name: &str) -> Result<Archive> {
         ensure!(e.cipher.is_none() && e.chunks.is_empty(), "nested archive {:016x} is encrypted or compressed", e.name);
-        Archive::open_at(exe, &self.path, self.base + e.offset, e.stored, format!("{}/{name}", self.label))
+        Archive::open_source(exe, self.src.clone(), &self.path, self.base + e.offset, e.stored, format!("{}/{name}", self.label))
     }
 
     /// Whether `e` holds an archive (first bytes "9FPR"), without decoding it.
@@ -249,7 +277,7 @@ impl Archive {
         if e.cipher.is_some() || !e.chunks.is_empty() || e.stored < 0x40 {
             return false;
         }
-        bytes_at(&self.path, self.base + e.offset, 4).is_ok_and(|m| m == b"9FPR")
+        self.src.read_at(self.base + e.offset, 4).is_ok_and(|m| m == b"9FPR")
     }
 }
 

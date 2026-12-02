@@ -227,6 +227,25 @@ pub fn expand(name: &str, runs: &[(usize, usize)], which: &[usize], mut f: impl 
     }
 }
 
+//// Every name `name` gives with its digit run `k` replaced by each number below 100,000 (below 10^w at
+/// the same width when zero-padded): for series, names that share a template many times
+/// (`core_5708`: core_0 to core_16383 in a gesture archive), whose numbers go well past the ones seen.
+pub fn expand_series(name: &str, runs: &[(usize, usize)], k: usize, mut f: impl FnMut(&str)) {
+    use std::fmt::Write;
+    let (s, e) = runs[k];
+    let w = e - s;
+    let padded = w > 1 && name.as_bytes()[s] == b'0';
+    let hi = if padded { 10u64.pow(w.min(5) as u32) } else { 100_000 };
+    let mut buf = String::new();
+    for v in 0..hi {
+        buf.clear();
+        buf.push_str(&name[..s]);
+        let _ = if padded { write!(buf, "{v:0w$}") } else { write!(buf, "{v}") };
+        buf.push_str(&name[e..]);
+        f(&buf);
+    }
+}
+
 /// Naming conventions seen in the archives whose names appear nowhere as strings (checked against the
 /// 1.0.2.1 entries); expanded like the format strings found in the game's files.
 pub const PATTERNS: &[&str] = &["navmesh[%d][%d]", "coverregion[%d][%d]"];

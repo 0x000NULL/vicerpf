@@ -7,7 +7,7 @@ repository = "https://github.com/0x000NULL/vicerpf"
 license = "MIT"
 
 [workspace]
-members = [".", "core", "py"]
+members = [".", "core", "py", "web"]
 exclude = ["fuzz"]
 default-members = [".", "core"]
 

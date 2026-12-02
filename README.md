@@ -62,6 +62,12 @@ archives open like folders), the selected entry on the right (text, or a hex dum
 folder, Space to mark entries and `x` to extract them (to `out`, or `-o`), arrows or h/j/k/l to move,
 `q` to quit.
 
+### In the browser
+
+`web/` is vicerpf for the browser: pick the game folder (and your names.txt) in a page and browse,
+preview and extract without installing anything. A worker reads your files a range at a time and a
+WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/README.md.
+
 ### Desktop app
 
 `vicerpf gui <game folder>` opens a window (the system WebView: WebView2 on Windows, WKWebView on macOS;

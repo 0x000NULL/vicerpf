@@ -3,3 +3,4 @@
 tools/rpfdump/build
 /dist
 tools/modloader/build
+web/vicerpf_web.wasm

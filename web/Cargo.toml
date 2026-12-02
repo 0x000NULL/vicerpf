@@ -1,0 +1,15 @@
+[package]
+name = "vicerpf-web"
+version = "0.2.1"
+edition = "2021"
+description = "vicerpf in the browser: GTA VI RPF9 archives read from the user's own files, nothing uploaded"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vicerpf-core = { path = "../core" }
+anyhow = "1"
+serde_json = "1"

@@ -61,15 +61,12 @@ fn u64le(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
 
-/// `.rdata` of the PE at `path`, and its virtual address (image base included).
-fn read_rdata(path: &Path) -> Result<(u64, Vec<u8>)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut head = vec![0u8; 0x1000];
-    f.read_exact(&mut head)?;
-    ensure!(&head[..2] == b"MZ", "{} is not a PE file", path.display());
+/// `.rdata` of a PE read through `read(offset, len)`, and its virtual address (image base included).
+fn read_rdata(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(u64, Vec<u8>)> {
+    let head = read(0, 0x1000)?;
+    ensure!(head.len() == 0x1000 && &head[..2] == b"MZ", "not a PE file");
     let pe = u32le(&head, 0x3C) as usize;
-    ensure!(pe + 0x200 < head.len() && &head[pe..pe + 4] == b"PE\0\0", "{} is not a PE file", path.display());
+    ensure!(pe + 0x200 < head.len() && &head[pe..pe + 4] == b"PE\0\0", "not a PE file");
     let sections = u16::from_le_bytes([head[pe + 6], head[pe + 7]]) as usize;
     let opt = u16::from_le_bytes([head[pe + 20], head[pe + 21]]) as usize;
     let image_base = u64le(&head, pe + 24 + 24);
@@ -77,13 +74,13 @@ fn read_rdata(path: &Path) -> Result<(u64, Vec<u8>)> {
         let s = pe + 24 + opt + i * 40;
         if &head[s..s + 6] == b".rdata" {
             let (vsize, va, rsize, raw) = (u32le(&head, s + 8), u32le(&head, s + 12), u32le(&head, s + 16), u32le(&head, s + 20));
-            let mut bytes = vec![0u8; rsize.max(vsize) as usize];
-            f.seek(SeekFrom::Start(raw as u64))?;
-            f.read_exact(&mut bytes[..rsize as usize])?;
+            let mut bytes = read(raw as u64, rsize as usize)?;
+            ensure!(bytes.len() == rsize as usize, "short .rdata");
+            bytes.resize(rsize.max(vsize) as usize, 0);
             return Ok((image_base + va as u64, bytes));
         }
     }
-    bail!("{} has no .rdata section", path.display())
+    bail!("no .rdata section")
 }
 
 /// Whether the 16 rows of 256 bytes at `o` are each a permutation of 0..=255.
@@ -125,7 +122,22 @@ fn parse_rsa(der: &[u8]) -> Option<Rsa> {
 
 impl Exe {
     pub fn load(path: &Path) -> Result<Exe> {
-        let (va, rd) = read_rdata(path)?;
+        use std::io::{Read, Seek, SeekFrom};
+        let f = std::cell::RefCell::new(std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?);
+        let read = |off: u64, len: usize| -> Result<Vec<u8>> {
+            let mut f = f.borrow_mut();
+            f.seek(SeekFrom::Start(off))?;
+            let mut b = vec![0u8; len];
+            f.read_exact(&mut b)?;
+            Ok(b)
+        };
+        Exe::load_with(&read).with_context(|| format!("reading {}", path.display()))
+    }
+
+    /// The keys and tables of the executable read through `read(offset, len)` (the web build reads a
+    /// browser `File`).
+    pub fn load_with(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<Exe> {
+        let (va, rd) = read_rdata(read)?;
         let at = |addr: u64, len: usize| -> Option<&[u8]> {
             let o = addr.checked_sub(va)? as usize;
             rd.get(o..o.checked_add(len)?)
@@ -154,7 +166,7 @@ impl Exe {
                 }
             }
         }
-        ensure!(keys.contains_key(&0x1000_0001), "{}: no archive keys found (not a GTA VI executable?)", path.display());
+        ensure!(keys.contains_key(&0x1000_0001), "no archive keys found (not a GTA VI executable?)");
         // the extension table
         let short = |p: u64| -> Option<String> {
             let b = at(p, 8)?;
@@ -169,7 +181,7 @@ impl Exe {
                 }
                 (0..EXT_TYPES).map(|t| short(u64le(&rd, o + t * 8))).collect::<Option<Vec<_>>>()
             })
-            .with_context(|| format!("{}: no file type table found", path.display()))?;
+            .context("no file type table found")?;
         // the input-table sets (16-byte aligned; key blobs' own tables are not)
         let mut sets = Vec::new();
         let mut o = 0;
@@ -181,7 +193,7 @@ impl Exe {
                 o += 16;
             }
         }
-        ensure!(sets.len() >= 2, "{}: no cipher tables found", path.display());
+        ensure!(sets.len() >= 2, "no cipher tables found");
         Ok(Exe { rdata: rd, sets, dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys, rsa, exts })
     }
 

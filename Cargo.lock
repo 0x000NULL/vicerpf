@@ -3813,6 +3813,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vicerpf-web"
+version = "0.2.1"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "vicerpf-core",
+]
+
+[[package]]
 name = "vtparse"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
