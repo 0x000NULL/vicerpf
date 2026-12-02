@@ -724,7 +724,7 @@ impl Ctx {
         write::rebuild(&self.exe, &current, changes, &mut f)?;
         f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         // read back: the innermost archive's changed entries decode to what was given
-        let mut back = write::check(&self.exe, out)?;
+        let mut back = write::read_back(&self.exe, out)?;
         for h in path {
             let e = back.entries.iter().find(|e| e.name == h).cloned().with_context(|| format!("{h:016x} missing from what was written"))?;
             back = back.nested(&self.exe, &e, &self.name(&e))?;

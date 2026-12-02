@@ -2,16 +2,19 @@
 //!
 //! The executable holds only the decrypting direction of the TOC keys, so a rebuilt TOC is written in
 //! the clear (header +0x2E = 0) and without chunk 1, which is what makes the game decrypt the rest of a
-//! TOC (0x1408EC210). Entries left alone keep their stored bytes and column values (cipher, chunk
-//! table, trailer digest); only their location changes. New contents are stored, unencrypted, in the
-//! form of the entry they replace (`Form`): as they are, in 64 KB chunks, or as a resource's blocks.
-//! The column set stays the
-//! archive's own; header +0x0C and +0x28 are kept (the game does not use them). The old signature
-//! (chunk 6) is kept but no longer matches: the game loads the archive only with its signature check
-//! off (tools/modloader).
+//! TOC (0x1408EC210). Entries left alone keep their stored bytes and column values; only their
+//! location changes, and the arrays of the array columns (`rpf::ARRAY_COLUMNS`) are copied as they are
+//! with their offsets rewritten. New contents are stored, unencrypted, in the form of the entry they
+//! replace (`Form`). A replaced entry keeps every column but the cipher, the chunk table (written
+//! anew) and the trailer digest (a function of the old contents; its hash is nowhere in the
+//! executable, so the game never reads it). The column set stays the archive's own. Header +0x0C is
+//! written as 0: it gives the length of a block after the last entry, encrypted under key 0x10000003
+//! that the executable does not hold, and that block is not written. Header +0x28 is kept. The old
+//! signature (chunk 6) is kept but no longer matches: the game loads the archive only with its
+//! signature check off (tools/modloader).
 
 use crate::exe::Exe;
-use crate::rpf::{align, chunk_word, rd16, rd32, rd64, Archive, Chunk, RawValues, COL_CHUNKS, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME};
+use crate::rpf::{align, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -22,7 +25,8 @@ pub struct Change {
     pub hash32: Option<u32>,
     pub ty: Option<u8>,
     pub bytes: Vec<u8>,
-    /// store as they are, never compressed (nested archives)
+    /// store the chunks as they are, uncompressed (nested archives, mod live); a resource still gets
+    /// its 16 zero bytes and its chunk table
     pub raw: bool,
 }
 
@@ -38,10 +42,12 @@ const LEAD: usize = 16;
 enum Form {
     /// as they are, without a chunk table (sounds, nested archives)
     Plain,
-    /// one raw deflate stream, without a chunk table (entries whose size exceeds their stored bytes)
+    /// one raw deflate stream, without a chunk table (the 161 entries whose location has the deflate
+    /// flag; never given to an added entry)
     Deflate,
     /// 64 KB chunks, zlib or stored (ordinary files), under descriptors of this format: 3, or 4 in the
-    /// eight archives (levels.rpf's downtown_south ones) whose every table is of format 4
+    /// eight archives (levels.rpf's downtown_south ones) whose every table is of format 4, where a file
+    /// larger than 64 KB is refused
     Chunks(u8),
     /// 16 zero bytes, then a chunk per piece of each memory block, zlib or stored, under descriptors of
     /// this format: 2, or 4 in those eight archives
@@ -49,11 +55,14 @@ enum Form {
 }
 
 fn form_of(e: &crate::rpf::Entry, raw: &RawValues) -> Form {
+    // The game reads an entry without a chunk table as one deflate stream when the byte after the type
+    // byte of its location is 1 (0x1400F62E0); it is 1 on 161 entries and 0 on the other 1,254,878.
+    let deflate = raw.iter().any(|(c, v)| *c == COL_LOC && v[6] == 1 || *c == COL_LOC_ALT && v[0xF] == 1);
     if raw.iter().any(|r| r.0 == COL_LOC_RSC) {
         Form::Resource(e.chunk_fmt)
     } else if e.chunk_fmt != 0 {
         Form::Chunks(e.chunk_fmt)
-    } else if e.size > e.stored {
+    } else if deflate {
         Form::Deflate
     } else {
         Form::Plain
@@ -62,9 +71,13 @@ fn form_of(e: &crate::rpf::Entry, raw: &RawValues) -> Form {
 
 /// The chunks the game's archives store a resource block of `len` bytes in: pieces of `cap` bytes,
 /// then the rest's whole 64 KiB part, then what remains ([262144, 4096] for 266,240 bytes). `cap` is
-/// 32 MiB under format-2 tables and 8 MiB under format-4 ones; all 1,160,410 resources of 1.0.2.1 are
-/// cut so. The game gives each chunk of a resource its own memory and maps the resource's pointers
-/// through them (0x144DA62D0), and in its own files nothing lies across two chunks.
+/// 32 MiB under format-2 tables and 8 MiB under format-4 ones; all 1,153,560 resources of 1.0.2.1 are
+/// cut so (1,139,128 under format 2, 14,432 under format 4). The game builds a resource's memory from
+/// the two size words of its location alone (0x144EFC910, 0x144EFCAA0): at most four blocks, of
+/// virtual & 0x7FFF0000, virtual & 0xFFF0, physical & 0xFFFF0000 and physical & 0xFFF0 bytes. It pours
+/// the chunks into them in table order and starts the next block when one is full (0x1428C97C0), so
+/// the chunks must fill each block exactly, and none may cross the end of a block's 64 KiB part. Pieces
+/// of `cap` bytes share one block.
 fn block_chunks(mut len: usize, cap: usize, out: &mut Vec<usize>) {
     while len >= cap {
         out.push(cap);
@@ -166,67 +179,93 @@ struct Item {
     align: u64,
 }
 
-/// Writes `a` with `changes` applied to `out`.
-pub fn rebuild(exe: &Exe, a: &Archive, changes: Vec<Change>, out: &mut dyn Write) -> Result<()> {
+/// Whether `rebuild` would write `a` with `changes`: everything it does but write the data, so its
+/// refusals show without copying the archive.
+pub fn check(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<()> {
+    plan(exe, a, changes).map(|_| ())
+}
+
+/// The new TOC of `a` with `changes`, its items and where each goes.
+fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<Item>, Vec<u64>)> {
     let (toc, raws) = a.raw_toc(exe)?;
-    let h = &a.header;
-    let (ncol, ntr) = (h.columns() as usize, h.trailer_columns() as usize);
-    let nmain = ncol - ntr;
-    let desc0 = align(0x40 + align(h.chunk_dir_len() as usize * 8, 16) + h.chunk_data_len() as usize, 16);
-    // column descriptors as they are: hash, rows, offset, stride, flag u16, u32
-    let cols: Vec<(u64, u16, u16, u32)> = (0..ncol).map(|j| { let o = desc0 + j * 24; (rd64(&toc, o), rd16(&toc, o + 16), rd16(&toc, o + 18), rd32(&toc, o + 20)) }).collect();
-    let has = |c: u64| cols.iter().any(|x| x.0 == c);
+    let runs = array_runs(&a.header, &toc).with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
+    let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
     ensure!(has(COL_NAME), "{}: no name column", a.label);
 
     let mut by_name: HashMap<u64, Change> = changes.into_iter().map(|c| (c.name, c)).collect();
     let mut items = Vec::new();
-    // how the archive stores each type: what an added entry of that type takes
+    // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
     for (e, raw) in a.entries.iter().zip(raws) {
         let align = (1u64 << e.offset.trailing_zeros().min(16)).max(16);
         let form = form_of(e, &raw);
-        typed.entry(e.ty).or_insert(form);
+        let f = typed.entry(e.ty).or_insert(form);
+        if matches!(f, Form::Resource(_)) {
+            *f = form;
+        }
         match by_name.remove(&e.name) {
             None => items.push(Item { raw, src: Ok((e.offset, e.stored)), size: e.size, ty: e.ty, align }),
-            Some(c) => items.push(new_item(raw, c, form, &has, align)?),
+            Some(c) => items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?),
         }
     }
     let mut added: Vec<Change> = by_name.into_values().collect();
     added.sort_by_key(|c| (c.hash32.unwrap_or(0), c.name));
+    let chunked = Form::Chunks(if a.entries.iter().any(|e| e.chunk_fmt == 4) { 4 } else { 3 });
     for c in added {
+        let name = c.name;
         let form = match typed.get(&c.ty) {
+            _ if c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
             // a resource needs its own kind of location, with the sizes of its blocks: not written yet
-            Some(Form::Resource(_)) => bail!("{}: adding a resource is not supported (replace one instead)", a.label),
+            Some(Form::Resource(_)) => {
+                let ty = c.ty.map_or("untyped".into(), |t| exe.ext(t).map_or(format!("type {t}"), |x| format!(".{x}")));
+                bail!("{}: entry {name:016x} cannot be added: every {ty} entry in it is a resource, and adding a resource is not supported (replace one instead)", a.label)
+            }
+            // never a deflate stream: the archive's own chunk table format instead
+            Some(Form::Deflate) | None => chunked,
             Some(f) => *f,
-            None if c.raw || !has(COL_CHUNKS) => Form::Plain,
-            // the archive's own table format: 4 where it has such tables
-            None => Form::Chunks(if a.entries.iter().any(|e| e.chunk_fmt == 4) { 4 } else { 3 }),
         };
         let mut raw: RawValues = vec![(COL_NAME, c.name.to_le_bytes().to_vec())];
         if let (true, Some(h32)) = (has(COL_HASH32), c.hash32) {
             raw.push((COL_HASH32, h32.to_le_bytes().to_vec()));
         }
         // a location record of the archive's own kind; its fields are filled in at layout
-        let loc = if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: only resource locations; adding to it is not supported", a.label) };
+        let loc = if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: entry {name:016x} cannot be added: the archive has only resource locations", a.label) };
         raw.push(loc);
-        items.push(new_item(raw, c, form, &has, 0x1000)?);
+        items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
     }
+    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs)?;
+    Ok((toc_bytes, items, offsets))
+}
 
-    // data layout: right after the TOC, each entry at its alignment
-    let (toc_bytes, offsets) = {
-        // the TOC's size does not depend on the offsets: lay it out once with zeros, then for real
-        let probe = serialize(&toc, h, &cols, nmain, &items, &vec![0; items.len()])?;
-        let mut at = align(probe.len(), 16) as u64;
-        let mut offsets = vec![0u64; items.len()];
-        let mut order: Vec<usize> = (0..items.len()).collect();
-        order.sort_by_key(|&i| match &items[i].src { Ok((o, _)) => (0, *o), Err(_) => (1, i as u64) });
-        for i in order {
-            at = at.div_ceil(items[i].align) * items[i].align;
-            offsets[i] = at;
-            at += stored_len(&items[i]);
+/// Header and TOC for `items`, and where each goes: right after the TOC, each at its alignment.
+fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)]) -> Result<(Vec<u8>, Vec<u64>)> {
+    let (ncol, ntr) = (h.columns() as usize, h.trailer_columns() as usize);
+    let desc0 = align(0x40 + align(h.chunk_dir_len() as usize * 8, 16) + h.chunk_data_len() as usize, 16);
+    // column descriptors as they are: hash, rows, offset, stride, flag u16, u32
+    let cols: Vec<(u64, u16, u16, u32)> = (0..ncol).map(|j| { let o = desc0 + j * 24; (rd64(toc, o), rd16(toc, o + 16), rd16(toc, o + 18), rd32(toc, o + 20)) }).collect();
+    // the TOC's size does not depend on the offsets: lay it out once with zeros, then for real
+    let probe = serialize(toc, h, &cols, ncol - ntr, items, &vec![0; items.len()], runs)?;
+    let mut at = align(probe.len(), 16) as u64;
+    let mut offsets = vec![0u64; items.len()];
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| match &items[i].src { Ok((o, _)) => (0, *o), Err(_) => (1, i as u64) });
+    for i in order {
+        let n = stored_len(&items[i]);
+        at = at.div_ceil(items[i].align) * items[i].align;
+        // In the game's archives an entry is 4 KiB aligned (1,183,634 of 1,255,039) or lies wholly
+        // inside one 4 KiB page (the other 71,405).
+        if at % 0x1000 + n > 0x1000 {
+            at = at.div_ceil(0x1000) * 0x1000;
         }
-        (serialize(&toc, h, &cols, nmain, &items, &offsets)?, offsets)
-    };
+        offsets[i] = at;
+        at += n;
+    }
+    Ok((serialize(toc, h, &cols, ncol - ntr, items, &offsets, runs)?, offsets))
+}
+
+/// Writes `a` with `changes` applied to `out`.
+pub fn rebuild(exe: &Exe, a: &Archive, changes: Vec<Change>, out: &mut dyn Write) -> Result<()> {
+    let (toc_bytes, items, offsets) = plan(exe, a, changes)?;
     out.write_all(&toc_bytes)?;
     let mut pos = toc_bytes.len() as u64;
     let mut src = std::fs::File::open(&a.path)?;
@@ -253,20 +292,26 @@ fn stored_len(it: &Item) -> u64 {
 }
 
 /// An entry with new contents, stored in `form` (the form of the entry they replace): its values with
-/// the cipher dropped and the chunk table replaced. `Change::raw` asks for no compression: every chunk
-/// stored as it is.
+/// the cipher and the trailer digest dropped and the chunk table replaced. `Change::raw` asks for no
+/// compression: every chunk stored as it is.
 fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool, alignment: u64) -> Result<Item> {
     let size = c.bytes.len() as u64;
-    raw.retain(|(col, _)| matches!(*col, COL_NAME | COL_HASH32 | COL_LOC | COL_LOC_ALT | COL_LOC_RSC));
+    // the cipher (new contents are not encrypted), the chunk table (written below) and the digest (of
+    // the old contents) go; every other column stays, e.g. 0x90456C0FBC4D5746, which the game reads at
+    // 0x141DEF294 and files the entry under
+    raw.retain(|(col, _)| !matches!(*col, COL_CIPHER | COL_CHUNKS | COL_DIGEST));
     let mut table = None;
     let stored = match form {
         Form::Resource(fmt) => {
-            // u32[0] & 0x7FFFFFF0 = virtual block bytes, u32[1] & ~0xF = physical block bytes, the low
-            // bits flags (3 in u32[1] everywhere in 1.0.2.1). A new size goes to the virtual block, the
-            // physical one keeping its size: what text tables (no physical block) and an edited
-            // virtual block need.
+            // u32[0] & 0x7FFFFFF0 = virtual block bytes, u32[1] & ~0xF = physical block bytes. Bit 31
+            // and the low bits take one value per resource type (36 types, 1,153,560 resources; u32[1]
+            // & 0xF eight values) and stay, as the type does. The file does not say where the virtual
+            // block ends, so a resource with a physical block takes contents of its old length only;
+            // one without (text tables) takes any length as its virtual block.
             let r = raw.iter_mut().find(|r| r.0 == COL_LOC_RSC).context("a resource without a resource location")?;
             let (w0, phys) = (rd32(&r.1, 0), (rd32(&r.1, 4) & 0xFFFF_FFF0) as u64);
+            let old = (w0 & 0x7FFF_FFF0) as u64 + phys;
+            ensure!(phys == 0 || size == old, "a resource with a physical block takes contents of its old length ({old} bytes), not {size}: where its virtual block would end is not known");
             let virt = size.checked_sub(phys).filter(|v| v % 16 == 0 && *v > 0 && *v <= 0x7FFF_FFF0);
             let virt = virt.with_context(|| format!("a resource of {size} bytes does not fit its physical block of {phys} bytes"))?;
             r.1[..4].copy_from_slice(&((w0 & 0x8000_000F) | virt as u32).to_le_bytes());
@@ -285,7 +330,8 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
             let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
             z.write_all(&c.bytes)?;
             let mut z = z.finish()?;
-            // shortcut: such an entry is told apart by its size exceeding its stored bytes (rpf.rs)
+            // the game goes by the location's deflate flag, kept from the entry replaced; vicerpf's
+            // reader by the size exceeding the stored bytes (rpf.rs)
             ensure!(align(z.len(), 16) < c.bytes.len(), "contents that deflate does not shrink cannot replace a deflate-stored entry");
             z.resize(align(z.len(), 16), 0);
             z
@@ -309,8 +355,45 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
     Ok(Item { raw, src: Err(stored), size, ty: c.ty, align: alignment })
 }
 
+/// The rows of columns `js`, whose values start at `base` in the TOC, then their out-of-line data in
+/// column order (as the game's archives have it): each chunk value's table, and each array column's
+/// run of arrays copied from the old TOC `toc` (`runs`) to an address of the same alignment mod 16, the
+/// rows' offsets rewritten. Element sizes are not needed.
+fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js: std::ops::Range<usize>, base: usize, runs: &[(u64, usize, usize)], offs: &mut [u32]) -> Result<Vec<u8>> {
+    let mut vals = Vec::new();
+    let mut at = vec![Vec::new(); cols.len()]; // where each row went
+    for j in js.clone() {
+        vals.resize(align(vals.len(), 8), 0);
+        offs[j] = vals.len() as u32;
+        for r in &rows[j] {
+            at[j].push(vals.len());
+            vals.extend_from_slice(&r[..cols[j].1 as usize]);
+        }
+    }
+    for j in js {
+        if cols[j].0 == COL_CHUNKS {
+            for (r, &a) in rows[j].iter().zip(&at[j]) {
+                vals.resize(align(vals.len(), 8), 0);
+                let rel = (vals.len() - a) as u32;
+                vals[a..a + 4].copy_from_slice(&rel.to_le_bytes());
+                vals.extend_from_slice(&r[cols[j].1 as usize..]);
+            }
+        } else if let Some(&(_, start, end)) = runs.iter().find(|r| r.0 == cols[j].0) {
+            vals.resize(vals.len() + (start + 16 - (base + vals.len()) % 16) % 16, 0);
+            let new = vals.len();
+            vals.extend_from_slice(&toc[start..end]);
+            // a row holds where its array starts in the old TOC (Archive::raw_toc)
+            for (r, &a) in rows[j].iter().zip(&at[j]) {
+                let t = (rd32(r, 0) as usize).checked_sub(start).filter(|&t| t <= end - start).context("an array outside its run")?;
+                vals[a..a + 4].copy_from_slice(&((new + t - a) as u32).to_le_bytes());
+            }
+        }
+    }
+    Ok(vals)
+}
+
 /// Header and TOC for `items` at `offsets`, laid out as 0x14087AFF0 reads it.
-fn serialize(toc: &[u8], h: &crate::rpf::Header, cols: &[(u64, u16, u16, u32)], nmain: usize, items: &[Item], offsets: &[u64]) -> Result<Vec<u8>> {
+fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize, items: &[Item], offsets: &[u64], runs: &[(u64, usize, usize)]) -> Result<Vec<u8>> {
     let ncol = cols.len();
     let count = items.len();
     // chunks of section B, all but 1 (the key of an encrypted TOC)
@@ -401,44 +484,19 @@ fn serialize(toc: &[u8], h: &crate::rpf::Header, cols: &[(u64, u16, u16, u32)], 
     let desc = align(0x40 + a_dir.len().div_ceil(16) * 16 + b.len(), 16);
     let idx = align(desc + ncol * 24, w);
     let data = align(idx + nmain * count * w, 8);
-    // main values, then chunk tables
-    let mut vals = Vec::new();
     let mut offs = vec![0u32; ncol];
-    let mut chunk_rows = Vec::new();
-    for j in 0..nmain {
-        vals.resize(align(vals.len(), 8), 0);
-        offs[j] = vals.len() as u32;
-        let stride = cols[j].1 as usize;
-        for r in &rows[j] {
-            if cols[j].0 == COL_CHUNKS {
-                chunk_rows.push((data + vals.len(), r[stride..].to_vec()));
-            }
-            vals.extend_from_slice(&r[..stride]);
-        }
-    }
-    for (at, table) in chunk_rows {
-        vals.resize(align(vals.len(), 8), 0);
-        let rel = (data + vals.len() - at) as u32;
-        vals[at - data..at - data + 4].copy_from_slice(&rel.to_le_bytes());
-        vals.extend_from_slice(&table);
-    }
+    let vals = section(toc, cols, &rows, 0..nmain, data, runs, &mut offs)?;
     let end = align(data + vals.len(), 16);
     let tidx = align(end, w);
     let tdata = align(tidx + (ncol - nmain) * count * w, 8);
-    let mut tvals = Vec::new();
-    for j in nmain..ncol {
-        tvals.resize(align(tvals.len(), 8), 0);
-        offs[j] = tvals.len() as u32;
-        for r in &rows[j] {
-            tvals.extend_from_slice(&r[..cols[j].1 as usize]);
-        }
-    }
+    let tvals = section(toc, cols, &rows, nmain..ncol, tdata, runs, &mut offs)?;
     let size = align(tdata + tvals.len(), 16);
 
     let mut t = vec![0u8; size];
     t[..0x40].copy_from_slice(&h.raw);
     t[4..8].copy_from_slice(&(size as u32).to_le_bytes());
     t[8..12].copy_from_slice(&(end as u32).to_le_bytes());
+    t[0x0C..0x10].fill(0); // the block it gives the length of is not written
     t[0x1A..0x1C].copy_from_slice(&(kept.len() as u16).to_le_bytes());
     t[0x1C..0x20].copy_from_slice(&(b.len() as u32).to_le_bytes());
     t[0x24..0x28].copy_from_slice(&(count as u32).to_le_bytes());
@@ -485,7 +543,7 @@ pub fn naming(exe: &Exe, name: &str) -> (u64, Option<u8>, Option<u32>) {
 
 /// Opens the archive `out` was written to, to check what was written.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn check(exe: &Exe, path: &std::path::Path) -> Result<Archive> {
+pub fn read_back(exe: &Exe, path: &std::path::Path) -> Result<Archive> {
     Archive::open(exe, path).context("reading back the archive written")
 }
 
@@ -512,7 +570,7 @@ pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rpf::{chunk_desc, COL_CHUNKS, COL_HASH32, COL_LOC, COL_NAME};
+    use crate::rpf::{chunk_desc, parse_toc, ARRAY_COLUMNS, COL_CHUNKS, COL_HASH32, COL_LOC, COL_NAME};
 
     /// The chunk table of an item: (count, the byte 8, format) and its chunks.
     fn table_of(it: &Item) -> ((usize, u8, u8), Vec<Chunk>) {
@@ -536,8 +594,9 @@ mod tests {
         out
     }
 
-    /// A resource comes out as the game's archives hold one: 16 zero bytes, a zlib chunk per piece of
-    /// each block under format-2 descriptors, and its new virtual size in its location.
+    /// A resource comes out as the game's archives hold one: 16 zero bytes, a chunk per piece of each
+    /// block (zlib where smaller, else stored) under format-2 descriptors, and its virtual size in its
+    /// location.
     #[test]
     fn resources_are_stored_as_the_game_stores_them() {
         let cut = |n, cap| { let mut v = Vec::new(); block_chunks(n, cap, &mut v); v };
@@ -552,7 +611,7 @@ mod tests {
         let (virt, phys) = (0x1230usize, 0x2_0040usize);
         let bytes: Vec<u8> = (0..(virt + phys) as u32).map(|i| (i * 7 % 251) as u8).collect();
         let mut loc = vec![0u8; 24];
-        loc[..4].copy_from_slice(&0x8000_1003u32.to_le_bytes()); // another virtual size, and flag bits
+        loc[..4].copy_from_slice(&(0x8000_0003 | virt as u32).to_le_bytes()); // with flag bits
         loc[4..8].copy_from_slice(&(phys as u32 | 3).to_le_bytes());
         for (raw, fmt) in [(false, 2), (true, 2), (false, 4)] {
             let c = Change { name: 1, hash32: None, ty: Some(5), bytes: bytes.clone(), raw };
@@ -571,9 +630,54 @@ mod tests {
                 assert_eq!((&stored[16..], &raw_stored(&bytes, virt as u64).unwrap()), (&bytes[..], stored));
             }
         }
-        // a resource that does not fit its physical block is refused
-        let c = Change { name: 1, hash32: None, ty: Some(5), bytes: vec![0; phys], raw: false };
-        assert!(new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).is_err());
+        // with a physical block, contents of another length are refused: where the virtual block would
+        // end is not known
+        for n in [phys, virt + phys + 16, virt + phys - 16] {
+            let c = Change { name: 1, hash32: None, ty: Some(5), bytes: vec![0; n], raw: false };
+            let err = new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).err().unwrap();
+            assert!(format!("{err}").contains("old length"), "{err}");
+        }
+        // without one (a text table), any length is its virtual block
+        let mut text = vec![0u8; 24];
+        text[..4].copy_from_slice(&0x0000_1004u32.to_le_bytes());
+        let c = Change { name: 1, hash32: None, ty: Some(5), bytes: bytes.clone(), raw: false };
+        let it = new_item(vec![(COL_LOC_RSC, text)], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).unwrap();
+        assert_eq!(rd32(&it.raw.iter().find(|r| r.0 == COL_LOC_RSC).unwrap().1, 0), 4 | (virt + phys) as u32);
+    }
+
+    /// Format-2 and format-4 descriptors as the game's archives have them (data.rpf and levels.rpf
+    /// listings) decode, and are written back, bit for bit.
+    #[test]
+    fn game_descriptors_of_formats_2_and_4() {
+        for (d, fmt, c) in [
+            (0xF400_000F_0000_0038, 2, Chunk { stored: 227, pad: 13, size: 896, codec: 3 }),
+            (0xCC00_02C4_0000_3000, 2, Chunk { stored: 11_325, pad: 3, size: 196_608, codec: 3 }),
+            (0x0370_04AA_7013_0000, 4, Chunk { stored: 305_769, pad: 7, size: 1_245_184, codec: 3 }),
+            (0x0000_0001_F000_01F0, 4, Chunk { stored: 496, pad: 0, size: 496, codec: 0 }),
+        ] {
+            assert_eq!(chunk_desc(d, fmt).unwrap(), c);
+            assert_eq!(chunk_word(&c, fmt, 0x5550).unwrap(), d, "{d:016X}");
+        }
+    }
+
+    /// A replaced entry keeps every column but the cipher, the chunk table (written anew) and the
+    /// digest.
+    #[test]
+    fn replaced_entries_keep_their_other_columns() {
+        let raw: RawValues = vec![
+            (COL_CIPHER, vec![1; 64]),
+            (COL_LOC, vec![0; 24]),
+            (COL_NAME, vec![2; 8]),
+            (TAG, vec![3; 8]),
+            (ARRAY_COLUMNS[3], vec![4; 8]),
+            (COL_CHUNKS, vec![5; 16]),
+            (COL_DIGEST, vec![6; 8]),
+        ];
+        let c = Change { name: 1, hash32: None, ty: None, bytes: b"new".to_vec(), raw: false };
+        let it = new_item(raw.clone(), c, Form::Chunks(3), &|c| c == COL_CHUNKS, 16).unwrap();
+        let kept: Vec<_> = it.raw.iter().filter(|r| r.0 != COL_CHUNKS).cloned().collect();
+        assert_eq!(kept, raw[1..5].to_vec());
+        assert_eq!(table_of(&it).0, (1, 8, 3));
     }
 
     /// New contents take the form of the entry they replace.
@@ -614,6 +718,231 @@ mod tests {
         let mut out = Vec::new();
         flate2::read::DeflateDecoder::new(&stored[..]).read_to_end(&mut out).unwrap();
         assert!(it.raw.iter().all(|r| r.0 != COL_CHUNKS) && stored.len() < bytes.len() && out == bytes);
+        // what `mod live` writes is padded to 16 when the length is not a multiple of it
+        let odd: Vec<u8> = (0..150_001u32).map(|i| (i % 251) as u8 | 1).collect();
+        let s = raw_stored(&odd, 0).unwrap();
+        assert_eq!((s.len(), &s[..150_001], s[150_001..].iter().all(|&b| b == 0)), (150_016, &odd[..], true));
+    }
+
+    const TAG: u64 = 0x9045_6C0F_BC4D_5746;
+
+    /// An item with new contents `bytes` in `form`, named `name`, with the values `raw` besides its name.
+    fn item(name: u64, ty: Option<u8>, mut raw: RawValues, bytes: &[u8], form: Form) -> Item {
+        raw.push((COL_NAME, name.to_le_bytes().to_vec()));
+        new_item(raw, Change { name, hash32: None, ty, bytes: bytes.to_vec(), raw: false }, form, &|c| c == COL_CHUNKS, 16).unwrap()
+    }
+
+    /// A location record of `kind` (24 bytes, or 20 for a resource of `virt` and `phys` bytes) of type
+    /// `ty`; `deflate` sets the flag byte after the type byte.
+    fn loc(kind: u64, ty: u8, virt: u32, phys: u32, deflate: bool) -> (u64, Vec<u8>) {
+        let mut v = vec![0u8; if kind == COL_LOC_RSC { 20 } else { 24 }];
+        if kind == COL_LOC_RSC {
+            v[..4].copy_from_slice(&virt.to_le_bytes());
+            v[4..8].copy_from_slice(&phys.to_le_bytes());
+            v[0x10] = ty;
+        } else {
+            v[6] = deflate as u8;
+        }
+        (kind, v)
+    }
+
+    /// An archive file at `path` holding `items` under the columns `cols` (hash, stride; the main ones,
+    /// then the last `ntr` trailer ones, each part sorted) and header +0x0C = 0x5870. An array value of
+    /// an item gives where its array starts in `arrays`, which holds a run per column (`runs`: start
+    /// and end in `arrays`).
+    fn synthetic(path: &std::path::Path, cols: &[(u64, u16)], ntr: u8, mut items: Vec<Item>, arrays: &[u8], runs: &[(u64, usize, usize)]) {
+        empty_archive(path, cols);
+        let mut toc = std::fs::read(path).unwrap();
+        toc[0x22] = ntr;
+        toc[0x0C] = 0x70;
+        toc[0x0D] = 0x58;
+        let base = toc.len();
+        toc.extend_from_slice(arrays);
+        for it in &mut items {
+            for (c, v) in &mut it.raw {
+                if ARRAY_COLUMNS.contains(c) {
+                    let t = rd32(v, 0) + base as u32;
+                    v[..4].copy_from_slice(&t.to_le_bytes());
+                }
+            }
+        }
+        let runs: Vec<_> = runs.iter().map(|r| (r.0, base + r.1, base + r.2)).collect();
+        let h = Header { raw: toc[..0x40].try_into().unwrap() };
+        let (mut f, offs) = lay_out(&toc, &h, &items, &runs).unwrap();
+        for (it, &o) in items.iter().zip(&offs) {
+            let Err(b) = &it.src else { panic!("new contents") };
+            f.resize(f.len().max(o as usize + b.len()), 0);
+            f[o as usize..o as usize + b.len()].copy_from_slice(b);
+        }
+        std::fs::write(path, f).unwrap();
+    }
+
+    /// Each entry's arrays in a TOC (decrypted) as the game finds them: at the value's address plus its
+    /// offset, `count & 0x1FFFFFFF` elements of `count >> 29` bytes, or where that is 0 of the size
+    /// measured in the game's archives. By (entry name, column).
+    fn arrays(toc: &[u8]) -> std::collections::BTreeMap<(u64, u64), Vec<u8>> {
+        let h = Header { raw: toc[..0x40].try_into().unwrap() };
+        let (entries, _, raws) = parse_toc(&h, toc, true).unwrap(); // array values: value address + offset
+        let mut out = std::collections::BTreeMap::new();
+        for (e, raw) in entries.iter().zip(raws) {
+            for (c, v) in raw.into_iter().filter(|r| ARRAY_COLUMNS.contains(&r.0)) {
+                let size = match (rd32(&v, 4) >> 29, c) { (0, 0x14BB_5EE5_D9F2_9CA6) => 8, (0, _) => 4, (s, _) => s as usize };
+                let (t, n) = (rd32(&v, 0) as usize, (rd32(&v, 4) & 0x1FFF_FFFF) as usize);
+                out.insert((e.name, c), toc.get(t..t + n * size).expect("an array inside the TOC").to_vec());
+            }
+        }
+        out
+    }
+
+    /// The arrays of every entry come through a rebuild that replaces one entry and adds another, in
+    /// main and trailer columns, and a replaced entry keeps its other columns.
+    #[test]
+    fn array_columns_are_carried_through_rebuilds() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-arrays-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p0, p1) = (dir.join("0.rpf"), dir.join("1.rpf"));
+        let [a14b, _, _, a97, ad0, _] = ARRAY_COLUMNS;
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (TAG, 8), (a97, 8), (ad0, 8), (COL_CHUNKS, 8), (a14b, 8), (COL_DIGEST, 8)];
+        // runs: u16s at 0 (shared by two entries) and bytes at 8, floats at 20 (4 mod 16), 8-byte elements at 32
+        let mut arr = vec![0u8; 48];
+        arr[..6].copy_from_slice(&[1, 0, 2, 0, 3, 0]);
+        arr[8..12].copy_from_slice(&[7, 0, 8, 0]);
+        arr[20..28].copy_from_slice(&[0, 0, 0x80, 0x3F, 0, 0, 0, 0x40]);
+        arr[32..40].copy_from_slice(&[9; 8]);
+        let runs = [(a97, 0, 16), (ad0, 20, 32), (a14b, 32, 48)];
+        let ptr = |c: u64, t: u32, n: u32| (c, [t.to_le_bytes(), n.to_le_bytes()].concat());
+        let l = || loc(COL_LOC, 0xFF, 0, 0, false);
+        let items = vec![
+            item(0x11, None, vec![l(), (TAG, vec![0xD4; 8]), ptr(a97, 0, 0x4000_0003), ptr(ad0, 20, 2)], b"one", Form::Chunks(3)),
+            item(0x22, None, vec![l(), (TAG, vec![0xF7; 8]), ptr(a97, 0, 0x4000_0003)], b"two", Form::Chunks(3)),
+            item(0x33, None, vec![l(), ptr(a97, 8, 0x2000_0004), ptr(a14b, 32, 1)], b"three", Form::Chunks(3)),
+            item(0x44, None, vec![l()], b"four", Form::Chunks(3)),
+        ];
+        synthetic(&p0, &cols, 2, items, &arr, &runs);
+        let a0 = Archive::open(&exe, &p0).unwrap();
+        let (toc0, raws0) = a0.raw_toc(&exe).unwrap();
+        let before = arrays(&toc0);
+        let want = [((0x11, a97), &arr[..6]), ((0x11, ad0), &arr[20..28]), ((0x22, a97), &arr[..6]), ((0x33, a97), &arr[8..12]), ((0x33, a14b), &arr[32..40])];
+        assert_eq!(before, want.iter().map(|(k, v)| (*k, v.to_vec())).collect());
+        // the float run kept its alignment mod 16, and header +0x0C is 0
+        assert_eq!(rd32(&raws0[0].iter().find(|r| r.0 == ad0).unwrap().1, 0) % 16, 4);
+        assert_eq!(rd32(&toc0, 0x0C), 0);
+
+        let changes = || vec![
+            Change { name: 0x22, hash32: None, ty: None, bytes: b"TWO!".to_vec(), raw: false },
+            Change { name: 0x55, hash32: None, ty: None, bytes: b"five".to_vec(), raw: false },
+        ];
+        check(&exe, &a0, changes()).unwrap();
+        rebuild(&exe, &a0, changes(), &mut std::fs::File::create(&p1).unwrap()).unwrap();
+        let a1 = Archive::open(&exe, &p1).unwrap();
+        let (toc1, raws1) = a1.raw_toc(&exe).unwrap();
+        assert_eq!(arrays(&toc1), before);
+        let get = |n: u64| a1.read(&exe, a1.entries.iter().find(|e| e.name == n).unwrap()).unwrap();
+        assert_eq!((get(0x11), get(0x22), get(0x55)), (b"one".to_vec(), b"TWO!".to_vec(), b"five".to_vec()));
+        // the replaced entry kept its tag
+        let i = a1.entries.iter().position(|e| e.name == 0x22).unwrap();
+        assert_eq!(raws1[i].iter().find(|r| r.0 == TAG).unwrap().1, vec![0xF7; 8]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Out-of-line data that no known column points at is refused, by check and rebuild alike.
+    #[test]
+    fn unknown_out_of_line_data_is_refused() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-unknown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p0 = dir.join("0.rpf");
+        let a97 = ARRAY_COLUMNS[3];
+        // 8 bytes nothing points at, then the array
+        let arr = [0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 0xAB, 1, 0, 2, 0, 0, 0, 0, 0];
+        let ptr = (a97, [8u32.to_le_bytes(), 2u32.to_le_bytes()].concat());
+        let items = vec![item(0x11, None, vec![loc(COL_LOC, 0xFF, 0, 0, false), ptr], b"one", Form::Chunks(3))];
+        synthetic(&p0, &[(COL_LOC, 24), (COL_NAME, 8), (a97, 8), (COL_CHUNKS, 8)], 0, items, &arr, &[(a97, 0, 16)]);
+        let a0 = Archive::open(&exe, &p0).unwrap();
+        let e1 = format!("{:#}", check(&exe, &a0, vec![]).err().unwrap());
+        let e2 = format!("{:#}", rebuild(&exe, &a0, vec![], &mut std::io::sink()).err().unwrap());
+        assert!(e1.contains("0.rpf") && e1.contains("no known column points at") && e1 == e2, "{e1} / {e2}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Added entries take the first file form of their type (never a deflate stream; the archive's
+    /// chunk form when there is none), Plain as nested archives; adding where every entry of the type
+    /// is a resource is refused. A resource with a physical block is replaced only by contents of its
+    /// length. Resources read back through rebuild and Archive::read. check says what rebuild does.
+    #[test]
+    fn added_entries_and_resources() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-forms-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p0, p1) = (dir.join("0.rpf"), dir.join("1.rpf"));
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_LOC_RSC, 20), (COL_CHUNKS, 8)];
+        let pixels: Vec<u8> = (0..0x2_0040u32).map(|i| (i % 13) as u8).collect();
+        let items = vec![
+            item(5, Some(5), vec![loc(COL_LOC_RSC, 5, 0x40, 0x2_0000, false)], &pixels, Form::Resource(2)),
+            item(6, Some(7), vec![loc(COL_LOC_RSC, 7, 0x40, 0, false)], &[7; 0x40], Form::Resource(2)),
+            item(7, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], b"file", Form::Chunks(3)),
+            item(9, Some(9), vec![loc(COL_LOC, 9, 0, 0, true)], &[9; 1000], Form::Deflate),
+            item(11, Some(11), vec![loc(COL_LOC, 11, 0, 0, false)], b"sound", Form::Plain),
+        ];
+        synthetic(&p0, &cols, 0, items, &[], &[]);
+        let a = Archive::open(&exe, &p0).unwrap();
+        let (_, raws) = a.raw_toc(&exe).unwrap();
+        let forms: Vec<Form> = a.entries.iter().zip(&raws).map(|(e, r)| form_of(e, r)).collect();
+        assert_eq!(forms, [Form::Resource(2), Form::Resource(2), Form::Chunks(3), Form::Deflate, Form::Plain]);
+        // the chunk table format an added entry of type `ty` gets (None: no table)
+        let added = |ty: u8, raw: bool| -> Result<Option<u8>> {
+            let c = Change { name: 0x100 + ty as u64, hash32: None, ty: Some(ty), bytes: vec![b'x'; 100], raw };
+            let (_, items, _) = plan(&exe, &a, vec![c])?;
+            Ok(items.last().unwrap().raw.iter().find(|r| r.0 == COL_CHUNKS).map(|t| t.1[7]))
+        };
+        let err = format!("{:#}", added(5, false).err().unwrap());
+        assert!(err.contains("0.rpf") && err.contains("0000000000000105") && err.contains("is a resource"), "{err}");
+        assert_eq!((added(7, false).unwrap(), added(9, false).unwrap(), added(11, false).unwrap()), (Some(3), Some(3), None));
+        assert_eq!((added(0, false).unwrap(), added(12, false).unwrap(), added(12, true).unwrap()), (None, Some(3), Some(3)));
+
+        // resources replaced: one with a physical block (same length), one without (grown); both read
+        // back through rebuild and Archive::read
+        let new_pixels: Vec<u8> = pixels.iter().map(|b| b ^ 0x5A).collect();
+        let text: Vec<u8> = (0..0x1230u32).map(|i| (i % 7) as u8).collect();
+        let changes = || vec![
+            Change { name: 5, hash32: None, ty: Some(5), bytes: new_pixels.clone(), raw: false },
+            Change { name: 6, hash32: None, ty: Some(7), bytes: text.clone(), raw: false },
+        ];
+        check(&exe, &a, changes()).unwrap();
+        rebuild(&exe, &a, changes(), &mut std::fs::File::create(&p1).unwrap()).unwrap();
+        let b = Archive::open(&exe, &p1).unwrap();
+        let e5 = b.entries.iter().find(|e| e.name == 5).unwrap();
+        let e6 = b.entries.iter().find(|e| e.name == 6).unwrap();
+        assert_eq!((b.read(&exe, e5).unwrap(), e5.virt, e5.chunks.len()), (new_pixels.clone(), 0x40, 2));
+        assert_eq!((b.read(&exe, e6).unwrap(), e6.virt), (text, 0x1230));
+        assert_eq!(e5.stored - e5.chunks.iter().map(|c| (c.stored + c.pad) as u64).sum::<u64>(), 16);
+        // another length for the one with a physical block: check and rebuild refuse it alike
+        let longer = vec![Change { name: 5, hash32: None, ty: Some(5), bytes: vec![0; pixels.len() + 16], raw: false }];
+        let e1 = format!("{:#}", check(&exe, &a, longer).err().unwrap());
+        let longer = vec![Change { name: 5, hash32: None, ty: Some(5), bytes: vec![0; pixels.len() + 16], raw: false }];
+        let e2 = format!("{:#}", rebuild(&exe, &a, longer, &mut std::io::sink()).err().unwrap());
+        assert!(e1 == e2 && e1.contains("0.rpf: entry 0000000000000005") && e1.contains("old length"), "{e1} / {e2}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An entry that does not fit in what is left of its 4 KiB page starts the next one.
+    #[test]
+    fn entries_do_not_cross_a_page() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-pages-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("0.rpf");
+        empty_archive(&p, &[(COL_LOC, 24), (COL_NAME, 8)]);
+        let toc = std::fs::read(&p).unwrap();
+        let sizes = [0x800usize, 0x900, 0x100, 0x2000, 0x10];
+        let items: Vec<Item> = sizes.iter().enumerate().map(|(i, &n)| item(i as u64, None, vec![loc(COL_LOC, 0xFF, 0, 0, false)], &vec![1; n], Form::Plain)).collect();
+        let (_, offs) = lay_out(&toc, &Header { raw: toc[..0x40].try_into().unwrap() }, &items, &[]).unwrap();
+        for (&o, &n) in offs.iter().zip(&sizes) {
+            assert!(o % 0x1000 == 0 || o % 0x1000 + n as u64 <= 0x1000, "0x{n:X} bytes at 0x{o:X}");
+        }
+        // the second goes to the next page, the third fits after it
+        assert_eq!((offs[1] % 0x1000, offs[2]), (0, offs[1] + 0x900));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Against the game's own archives (VICERPF_GAME_DIR): every chunk descriptor is the one
@@ -690,8 +1019,6 @@ mod tests {
             }
         }
     }
-
-
 
     #[test]
     fn archives_round_trip_through_rebuilds() {

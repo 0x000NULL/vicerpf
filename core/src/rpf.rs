@@ -60,6 +60,14 @@ pub const COL_NAME: u64 = 0x73BC_B72D_CE74_F11F;
 pub const COL_HASH32: u64 = 0xB707_6B62_45D3_5FB5;
 pub const COL_CHUNKS: u64 = 0xE0C1_2D7A_5D48_84C5;
 pub const COL_DIGEST: u64 = 0xB6F5_BDB2_C66D_A2E9; // trailer column: u64 per entry
+/// Columns whose value is { u32 offset of an array from the value's own address, u32 count }, the
+/// arrays lying after the rows of the value's section (main or trailer). They are in 1,519 of the
+/// 4,373 archives (378,069 entries, all nested). The game reads 0x97C27D974803FFEC at 0x1404657B0
+/// (value address + [value], count = [value + 4] & 0x1FFFFFFF); its arrays are indices into TOC
+/// chunk 4, of `[value + 4] >> 29` bytes (2 in 118,639 values, 1 in 16,285). Measured element sizes of
+/// the others, whose top count bits are 0: 8 bytes for 0x14BB5E, 4 for the rest.
+pub const ARRAY_COLUMNS: [u64; 6] =
+    [0x14BB_5EE5_D9F2_9CA6, 0x14DC_DA11_3546_FB3E, 0x2455_5172_AC4A_2929, 0x97C2_7D97_4803_FFEC, 0xD07A_10F0_4686_160D, 0xF87F_70B4_5142_A585];
 
 #[derive(Clone, Debug)]
 pub struct Cipher {
@@ -213,7 +221,9 @@ impl Archive {
     }
 
     /// The header and decrypted TOC, read again, and each entry's column values as stored (by column
-    /// hash, the chunk column's value followed by its chunk table): what a rebuild starts from.
+    /// hash, the chunk column's value followed by its chunk table): what a rebuild starts from. The
+    /// value of an array column (`ARRAY_COLUMNS`) has its offset replaced by where its array starts
+    /// in the TOC, so that it does not depend on where the value lies.
     pub fn raw_toc(&self, exe: &Exe) -> Result<(Vec<u8>, Vec<RawValues>)> {
         let mut buf = self.src.read_at(self.base, self.header.toc_size() as usize)?;
         decrypt_toc(exe, &self.header, &mut buf)?;
@@ -263,8 +273,9 @@ impl Archive {
         }
         if e.chunks.is_empty() {
             if e.size > e.stored {
-                // shortcut: told apart by size, not by the game's own flag (not located); entries
-                // without a chunk table that grow are one raw deflate stream (seen: RBF0 files).
+                // One raw deflate stream. The game tells these by the byte after the type byte of the
+                // location (0x1400F62E0), which is 1 on exactly the 161 entries whose size exceeds their
+                // stored bytes; the Entry does not carry that byte, so the size tells them here.
                 let mut out = Vec::with_capacity(e.size as usize);
                 flate2::read::DeflateDecoder::new(&data[..]).read_to_end(&mut out).context("deflate entry")?;
                 ensure!(out.len() as u64 == e.size, "deflate entry inflated to {} bytes, not {}", out.len(), e.size);
@@ -382,19 +393,83 @@ type Columns = Vec<(u64, u32, u16)>;
 /// One entry's values: (column hash, bytes).
 pub type RawValues = Vec<(u64, Vec<u8>)>;
 
-fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Columns, Vec<RawValues>)> {
+/// Where the column descriptors, main indices, main values, trailer indices and trailer values start:
+/// the layout 0x14087AFF0 computes.
+fn sections(h: &Header) -> Result<(usize, usize, usize, usize, usize)> {
     let (ncol, ntr, count, w) = (h.columns() as usize, h.trailer_columns() as usize, h.entries() as usize, h.index_width() as usize);
     ensure!(matches!(w, 1 | 2 | 4) && ntr <= ncol, "unexpected column layout");
     // shortcut: only the 16-byte section alignment every 1.0.2.1 archive uses (header +0x2D bit 0)
     ensure!(h.raw[0x2D] & 1 == 1, "section alignment flag 0 is not supported");
-    // the layout 0x14087AFF0 computes
     let desc = align(0x40 + align(h.chunk_dir_len() as usize * 8, 16) + h.chunk_data_len() as usize, 16);
     let idx = align(desc + ncol * 24, w);
+    let data = align(idx + (ncol - ntr) * count * w, 8);
+    let tidx = align(h.toc_end() as usize, w);
+    Ok((desc, idx, data, tidx, align(tidx + ntr * count * w, 8)))
+}
+
+/// Where each array column's arrays lie in a decrypted TOC: (column, start, end). In every archive of
+/// 1.0.2.1 (4,373), each section's rows are followed by zeros (0 or 8 bytes), then per column with
+/// out-of-line data (the chunk column and `ARRAY_COLUMNS`) one run holding all its targets, the runs
+/// in column order; a run ends where the next starts, the last at the section's end. Out-of-line data
+/// outside that (in 316 nested archives, arrays of other columns after the trailer rows) is refused:
+/// what points at it is not known, so it cannot be moved.
+pub fn array_runs(h: &Header, buf: &[u8]) -> Result<Vec<(u64, usize, usize)>> {
+    let (desc, _, data, _, tdata) = sections(h)?;
+    let (ncol, nmain) = (h.columns() as usize, (h.columns() - h.trailer_columns()) as usize);
+    ensure!(desc + ncol * 24 <= buf.len() && h.toc_end() as usize <= buf.len(), "TOC sections out of range");
+    let mut runs = Vec::new();
+    for (name, js, base, area_end) in [("main", 0..nmain, data, h.toc_end() as usize), ("trailer", nmain..ncol, tdata, buf.len())] {
+        let mut rows_end = base;
+        // (column, target, bytes known to be there: a chunk table's)
+        let mut targets = Vec::new();
+        for j in js {
+            let o = desc + j * 24;
+            let (col, rows, at, stride) = (rd64(buf, o), rd32(buf, o + 8) as usize, base + rd32(buf, o + 12) as usize, rd16(buf, o + 16) as usize);
+            rows_end = rows_end.max(at + rows * stride);
+            ensure!(rows_end <= area_end, "the {name} rows run past their section");
+            if col == COL_CHUNKS || ARRAY_COLUMNS.contains(&col) {
+                ensure!(stride == 8, "column {col:016X} of stride {stride}");
+                for r in (at..at + rows * stride).step_by(stride) {
+                    let len = if col == COL_CHUNKS { rd16(buf, r + 4) as usize * 8 } else { 0 };
+                    targets.push((col, r + rd32(buf, r) as usize, len));
+                }
+            }
+        }
+        let mut starts: Vec<(usize, u64)> = Vec::new();
+        for &(col, t, _) in &targets {
+            match starts.iter_mut().find(|s| s.1 == col) {
+                Some(s) => s.0 = s.0.min(t),
+                None => starts.push((t, col)),
+            }
+        }
+        starts.sort_unstable();
+        let first = starts.first().map_or(area_end, |s| s.0);
+        let stray = buf.get(rows_end..first).map_or(true, |b| b.iter().any(|&x| x != 0));
+        ensure!(!stray, "out-of-line data after the {name} rows that no known column points at");
+        for (k, &(start, col)) in starts.iter().enumerate() {
+            let end = starts.get(k + 1).map_or(area_end, |s| s.0);
+            let mine: Vec<(usize, usize)> = targets.iter().filter(|t| t.0 == col).map(|t| (t.1, t.2)).collect();
+            ensure!(mine.iter().all(|&(t, len)| t + len <= end), "column {col:016X}: an array outside its run");
+            if col == COL_CHUNKS {
+                // chunk tables are written anew, so nothing else may lie among them
+                let mut seen = vec![false; end - start];
+                for (t, len) in mine {
+                    seen[t - start..t - start + len].fill(true);
+                }
+                ensure!(buf[start..end].iter().zip(&seen).all(|(&b, &s)| s || b == 0), "out-of-line data among the chunk tables");
+            } else {
+                runs.push((col, start, end));
+            }
+        }
+    }
+    Ok(runs)
+}
+
+pub(crate) fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Columns, Vec<RawValues>)> {
+    let (ncol, ntr, count, w) = (h.columns() as usize, h.trailer_columns() as usize, h.entries() as usize, h.index_width() as usize);
+    let (desc, idx, data, tidx, tdata) = sections(h)?;
     let nmain = ncol - ntr;
-    let data = align(idx + nmain * count * w, 8);
     let end = h.toc_end() as usize;
-    let tidx = align(end, w);
-    let tdata = align(tidx + ntr * count * w, 8);
     ensure!(tdata <= buf.len() && data <= end, "TOC sections out of range");
     let cols: Vec<(u64, u32, u32, u16)> =
         (0..ncol).map(|j| { let o = desc + j * 24; (rd64(buf, o), rd32(buf, o + 8), rd32(buf, o + 12), rd16(buf, o + 16)) }).collect();
@@ -423,6 +498,8 @@ fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Colu
                         if cols[j].0 == COL_CHUNKS {
                             let (rel, n) = (rd32(buf, o) as usize, rd16(buf, o + 4) as usize);
                             v.extend_from_slice(buf.get(o + rel..o + rel + n * 8)?);
+                        } else if ARRAY_COLUMNS.contains(&cols[j].0) {
+                            v[..4].copy_from_slice(&(o as u32).wrapping_add(rd32(buf, o)).to_le_bytes());
                         }
                         Some((cols[j].0, v))
                     })
