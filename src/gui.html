@@ -250,11 +250,10 @@ async function preview(path, info) {
         <div class="d">${s.samples ? (s.samples / 48000).toFixed(2) + ' s · ' : ''}${s.packets} packets${s.music ? ' · music channel' : ''}</div>
         <audio controls preload="none" src="/api/audio?p=${enc(path)}&i=${s.i}"></audio>
         <div class="acts"><a href="/api/audio?p=${enc(path)}&i=${s.i}" download="${String(s.i).padStart(3, '0')}_${s.hash}.opus"><button>Ogg Opus</button></a>
-        ${s.music ? '' : '<button class="rep">Replace…</button>'}</div>
+        <button class="rep">Replace…</button></div>
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {
       const s = info.streams[c.dataset.i];
-      if (s.music) return;
       const as = one ? '.opus' : `/${String(s.i).padStart(3, '0')}_${s.hash}.opus`;
       const go = f => stageFile(path, as, f);
       c.querySelector('.rep').onclick = () => pick('.opus,.ogg,audio/ogg', go);
