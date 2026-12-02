@@ -6,13 +6,15 @@
 //! - `<entry>/<texture>.png` (texture dictionary): the texture's pixels, every mip level made from
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
 //!   have the texture's size.
+//! - `<entry>.opus`, or `<entry>/<index>_<hash>.opus` when it has more than one (AWC audio): a sound's
+//!   Opus packets, `awc::import`. Music streams are not replaced yet.
 
-use crate::{texttable, texture};
+use crate::{awc, texttable, texture};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::PathBuf;
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`).
-pub const WHOLE: &[&str] = &["json"];
+pub const WHOLE: &[&str] = &["json", "opus"];
 
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
@@ -31,6 +33,16 @@ pub fn entry(data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) ->
             }
             ensure!(out.len() == data.len());
             Ok(out)
+        }
+        _ if data.starts_with(b"ADAT") => {
+            let edits = files
+                .iter()
+                .map(|(m, p)| {
+                    let i = if m == ".opus" { 0 } else { m.split('_').next().and_then(|n| n.parse().ok()).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus)"))? };
+                    Ok((i, read(p)?))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            awc::import(data, &edits)
         }
         _ => bail!("{name}: {} is not a converted form of this entry", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
     }
