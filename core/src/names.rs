@@ -4,7 +4,7 @@
 
 use crate::hash::name64;
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -152,6 +152,32 @@ pub fn parts<'a>(names: impl Iterator<Item = &'a str>, min: usize) -> (Vec<Strin
     }
     let keep = |m: HashMap<&str, usize>| m.into_iter().filter(|&(_, c)| c >= min).map(|(s, _)| s.to_string()).collect();
     (keep(starts), keep(ends))
+}
+
+/// The wrappings names put around other names: for each name, the longest part of it (cut at `_`, `@`,
+/// `+` or `-`, four bytes or more) that is itself a name gives a (before, after) pair; the `max` most
+/// common pairs seen in at least `min` names. Cloth and collision data, levels of detail and the like
+/// are named after their model (`clothsim_<model>_cloth001`), so a pair around any name is a candidate.
+pub fn wraps<'a>(names: impl Iterator<Item = &'a str> + Clone, min: usize, max: usize) -> Vec<(String, String)> {
+    let set: HashSet<&str> = names.clone().collect();
+    let mut pairs = HashMap::<(&str, &str), usize>::new();
+    for n in names {
+        let cuts: Vec<usize> = n.match_indices(['_', '@', '+', '-']).map(|(i, _)| i).collect();
+        let mut best: Option<(usize, usize)> = None;
+        for i in std::iter::once(0).chain(cuts.iter().map(|c| c + 1)) {
+            for j in cuts.iter().copied().chain(std::iter::once(n.len())).filter(|&j| j >= i + 4) {
+                if (i, j) != (0, n.len()) && best.is_none_or(|(a, b)| j - i > b - a) && set.contains(&n[i..j]) {
+                    best = Some((i, j));
+                }
+            }
+        }
+        if let Some((i, j)) = best {
+            *pairs.entry((&n[..i], &n[j..])).or_default() += 1;
+        }
+    }
+    let mut v: Vec<_> = pairs.into_iter().filter(|&(_, c)| c >= min).collect();
+    v.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v.into_iter().take(max).map(|((a, b), _)| (a.to_string(), b.to_string())).collect()
 }
 
 /// The runs of digits in `name`, as byte ranges.
@@ -367,5 +393,15 @@ mod tests {
         let m = Names::load(Some(p)).unwrap();
         assert_eq!(m.get(0xb251_91f9_e85d_fda4), Some("data/version.txt"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    #[test]
+    fn wrappings_are_learned_around_whole_names() {
+        let names = ["van_01", "car_02", "clothsim_van_01_cloth001", "clothsim_car_02_cloth001", "car_02_lod", "loner"];
+        let w = super::wraps(names.iter().copied(), 2, 10);
+        assert_eq!(w, [("clothsim_".to_string(), "_cloth001".to_string())]);
     }
 }

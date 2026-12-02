@@ -1110,6 +1110,34 @@ fn finish_build(mut ctx: Ctx, found: HashSet<String>, mut formats: HashSet<Strin
         eprintln!("joined names, round {round}: {} starts x {} ends, {new} new", starts.len(), ends.len());
         if new < 1000 { break }
     }
+    // a wrapping seen around known names, around every name (`clothsim_<model>_cloth001`: up to
+    // 4,000 wrappings x 1.2e6 names a round)
+    for round in 1..=3 {
+        let (wrapped, tried): (HashSet<String>, usize) = {
+            let all: Vec<&str> = ctx.names.all().collect();
+            let pairs = names::wraps(all.iter().copied(), 2, 4000);
+            let got = all
+                .par_iter()
+                .fold(HashSet::new, |mut acc, b| {
+                    let mut buf = String::new();
+                    for (p, s) in &pairs {
+                        buf.clear();
+                        buf.push_str(p);
+                        buf.push_str(b);
+                        buf.push_str(s);
+                        if need.contains(&hash::name64(&buf)) {
+                            acc.insert(buf.clone());
+                        }
+                    }
+                    acc
+                })
+                .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
+            (got, pairs.len())
+        };
+        let new = wrapped.into_iter().filter(|n| ctx.names.add(n)).count();
+        eprintln!("wrapped names, round {round}: {tried} wrappings, {new} new");
+        if new < 200 { break }
+    }
     fresh.extend(ctx.names.all().map(str::to_string));
     let mut seen = HashSet::new();
     let mut pairs = std::collections::HashMap::<String, (usize, String, [usize; 2])>::new();

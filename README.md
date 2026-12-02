@@ -35,8 +35,9 @@ Extracted entries go to their own paths under the output folder.
 
 The archives store two hashes of each name (MurmurHash3 and joaat), not the name. `names build` reads
 the executable, the package's loose files and every entry's contents for strings that hash to an entry,
-then tries the start of one known name joined to the end of another (`n07_w13_005` + `_slod_children3`)
-and names that differ from known ones only in their numbers (`navmesh[12][40]`, `tw2_17`). The
+then tries the start of one known name joined to the end of another (`n07_w13_005` + `_slod_children3`),
+the wrappings names put around other names (`clothsim_<model>_cloth001`, `<part>_lod2`) around every
+known name, and names that differ from known ones only in their numbers (`navmesh[12][40]`, `tw2_17`). The
 list goes to `names.txt` in your local app data folder (`--names` or `VICERPF_NAMES` to choose); it is
 built from your copy and never shipped. Entries without a name show as 16 hex digits plus their type's
 extension.
@@ -48,12 +49,17 @@ column disagrees with the name, which should stay 0.
 
 `names build` also downloads ViceViewerVI's public name list (MIT, `src/names.txt.gz` of
 github.com/rpfexplorer/ViceViewerVI) and keeps the names in it that match an entry, in your own list
-only; `--offline` skips it. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 95.2% of entries
+only; `--offline` skips it. That list gives its source for each name: 855,930 of its 887,445 come
+from the Xbox file list of OpenVI-CE (github.com/OpenVI-CE-Team/GTA6-StringsDatabase), whose work most
+known names are. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 95.5% of entries
 with 0 joaat mismatches (`--offline`: 52.5%, from the package alone; most of the rest, bare map tile,
-placement and LOD names, do not occur as text in anything the scan reads).
+placement and LOD names, do not occur as text in anything the scan reads). Still unnamed: scripted
+speech (30,644 files) and the text tables of the same conversations (652 names in 13 languages),
+whose names no file of the package holds as text: the scripts refer to them by hash.
 
 `names export names.txt.gz` writes the list in ViceViewerVI's layout (`name<TAB>source`, gzip) for other
-tools; `--missing-from <their list>` keeps only the names it lacks (on 1.0.2.1: 76,803 of 963,159). The
+tools; `--missing-from <their list>` keeps only the names it lacks (on 1.0.2.1: 76,803 of 963,159):
+use it when sharing, so that names other projects found are not passed on as vicerpf's. The
 file holds names only, which are strings from the game's files: whether to publish it is yours to decide.
 
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
