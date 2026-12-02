@@ -68,6 +68,12 @@ pub const COL_DIGEST: u64 = 0xB6F5_BDB2_C66D_A2E9; // trailer column: u64 per en
 /// the others, whose top count bits are 0: 8 bytes for 0x14BB5E, 4 for the rest.
 pub const ARRAY_COLUMNS: [u64; 6] =
     [0x14BB_5EE5_D9F2_9CA6, 0x14DC_DA11_3546_FB3E, 0x2455_5172_AC4A_2929, 0x97C2_7D97_4803_FFEC, 0xD07A_10F0_4686_160D, 0xF87F_70B4_5142_A585];
+/// Columns whose values hold nothing that points into the TOC: the tag 0x90456C0FBC4D5746 (read at
+/// 0x141DEF294), and 0x354D34A2F99040D1 and 0xEACDFB5A68C99445, no u32 field of which resolves into
+/// the out-of-line area in any of their 92,120 and 2,749 rows. Any other column may point there:
+/// 0xEA2E64902A50E4B8 is { u32, u32 offset of an array from the value's address, u32 count } (read at
+/// 0x1423D1975).
+const INLINE_COLUMNS: [u64; 3] = [0x9045_6C0F_BC4D_5746, 0x354D_34A2_F990_40D1, 0xEACD_FB5A_68C9_9445];
 
 #[derive(Clone, Debug)]
 pub struct Cipher {
@@ -410,13 +416,18 @@ fn sections(h: &Header) -> Result<(usize, usize, usize, usize, usize)> {
 /// Where each array column's arrays lie in a decrypted TOC: (column, start, end). In every archive of
 /// 1.0.2.1 (4,373), each section's rows are followed by zeros (0 or 8 bytes), then per column with
 /// out-of-line data (the chunk column and `ARRAY_COLUMNS`) one run holding all its targets, the runs
-/// in column order; a run ends where the next starts, the last at the section's end. Out-of-line data
-/// outside that (in 316 nested archives, arrays of other columns after the trailer rows) is refused:
-/// what points at it is not known, so it cannot be moved.
+/// in column order; a run ends where the next starts, the last at the section's end. An archive with a
+/// column of any other kind (`INLINE_COLUMNS`) is refused, since what it points at cannot be moved:
+/// 407 nested archives, 316 with arrays of such columns after the trailer rows and 91 with only
+/// 0xEA2E64902A50E4B8, whose one array there is a zero u32.
 pub fn array_runs(h: &Header, buf: &[u8]) -> Result<Vec<(u64, usize, usize)>> {
     let (desc, _, data, _, tdata) = sections(h)?;
     let (ncol, nmain) = (h.columns() as usize, (h.columns() - h.trailer_columns()) as usize);
     ensure!(desc + ncol * 24 <= buf.len() && h.toc_end() as usize <= buf.len(), "TOC sections out of range");
+    for col in (0..ncol).map(|j| rd64(buf, desc + j * 24)) {
+        let known = [COL_CIPHER, COL_LOC, COL_LOC_RSC, COL_LOC_ALT, COL_NAME, COL_HASH32, COL_CHUNKS, COL_DIGEST].contains(&col);
+        ensure!(known || ARRAY_COLUMNS.contains(&col) || INLINE_COLUMNS.contains(&col), "column {col:016X} is not known to hold no pointer into the table");
+    }
     let mut runs = Vec::new();
     for (name, js, base, area_end) in [("main", 0..nmain, data, h.toc_end() as usize), ("trailer", nmain..ncol, tdata, buf.len())] {
         let mut rows_end = base;

@@ -4,7 +4,8 @@
 //! the clear (header +0x2E = 0) and without chunk 1, which is what makes the game decrypt the rest of a
 //! TOC (0x1408EC210). Entries left alone keep their stored bytes and column values; only their
 //! location changes, and the arrays of the array columns (`rpf::ARRAY_COLUMNS`) are copied as they are
-//! with their offsets rewritten. New contents are stored, unencrypted, in the form of the entry they
+//! with their offsets rewritten; an archive with a column that may point elsewhere into its TOC is
+//! refused (`rpf::array_runs`). New contents are stored, unencrypted, in the form of the entry they
 //! replace (`Form`). A replaced entry keeps every column but the cipher, the chunk table (written
 //! anew) and the trailer digest (a function of the old contents; its hash is nowhere in the
 //! executable, so the game never reads it). The column set stays the archive's own. Header +0x0C is
@@ -46,7 +47,7 @@ enum Form {
     /// flag; never given to an added entry)
     Deflate,
     /// 64 KB chunks, zlib or stored (ordinary files), under descriptors of this format: 3, or 4 in the
-    /// eight archives (levels.rpf's downtown_south ones) whose every table is of format 4, where a file
+    /// eight nested archives of levels.rpf whose every table is of format 4, where a file
     /// larger than 64 KB is refused
     Chunks(u8),
     /// 16 zero bytes, then a chunk per piece of each memory block, zlib or stored, under descriptors of
@@ -192,20 +193,34 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
     let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
     ensure!(has(COL_NAME), "{}: no name column", a.label);
 
-    // by name and type: two entries may share a name (data.rpf's loading_screen_spinner is a .ztd and
-    // an untyped file)
+    // A change replaces the entry of its name and type: two entries of an archive may share a name hash
+    // (6,705 entries share one with an earlier entry, none also its type). A change without a type (a
+    // name without one of the executable's extensions) also replaces the entry of its name whose type
+    // has no extension (466,359 entries have a type of 64 to 115), and that entry keeps its type.
+    let extless = |e: &crate::rpf::Entry| e.ty.is_some_and(|t| exe.ext(t).is_none());
     let mut by_name: HashMap<(u64, Option<u8>), Change> = changes.into_iter().map(|c| ((c.name, c.ty), c)).collect();
+    let mut picked: Vec<Option<Change>> = a.entries.iter().map(|e| by_name.remove(&(e.name, e.ty))).collect();
+    for (i, e) in a.entries.iter().enumerate() {
+        if picked[i].is_none() && extless(e) {
+            if let Some(mut c) = by_name.remove(&(e.name, None)) {
+                let twin = a.entries.iter().enumerate().any(|(k, x)| k != i && x.name == e.name && picked[k].is_none() && extless(x));
+                ensure!(!twin, "{}: entry {:016x}: two entries of this name have types without an extension, and which one is meant is not known", a.label, e.name);
+                c.ty = e.ty;
+                picked[i] = Some(c);
+            }
+        }
+    }
     let mut items = Vec::new();
     // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
-    for (e, raw) in a.entries.iter().zip(raws) {
+    for ((e, raw), c) in a.entries.iter().zip(raws).zip(picked) {
         let align = (1u64 << e.offset.trailing_zeros().min(16)).max(16);
         let form = form_of(e, &raw);
         let f = typed.entry(e.ty).or_insert(form);
         if matches!(f, Form::Resource(_)) {
             *f = form;
         }
-        match by_name.remove(&(e.name, e.ty)) {
+        match c {
             None => items.push(Item { raw, src: Ok((e.offset, e.stored)), size: e.size, ty: e.ty, align }),
             Some(c) => items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?),
         }
@@ -314,8 +329,8 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
             let (w0, phys) = (rd32(&r.1, 0), (rd32(&r.1, 4) & 0xFFFF_FFF0) as u64);
             let old = (w0 & 0x7FFF_FFF0) as u64 + phys;
             ensure!(phys == 0 || size == old, "a resource with a physical block takes contents of its old length ({old} bytes), not {size}: where its virtual block would end is not known");
-            let virt = size.checked_sub(phys).filter(|v| v % 16 == 0 && *v > 0 && *v <= 0x7FFF_FFF0);
-            let virt = virt.with_context(|| format!("a resource of {size} bytes does not fit its physical block of {phys} bytes"))?;
+            let virt = size - phys;
+            ensure!(virt % 16 == 0 && virt > 0 && virt <= 0x7FFF_FFF0, "a resource's virtual block is a multiple of 16 bytes, from 16 to 0x7FFFFFF0, not {virt}");
             r.1[..4].copy_from_slice(&((w0 & 0x8000_000F) | virt as u32).to_le_bytes());
             ensure!(has(COL_CHUNKS), "a resource in an archive without a chunk column");
             let (data, t) = resource_chunks(&c.bytes, virt as usize, fmt, !c.raw)?;
@@ -643,8 +658,12 @@ mod tests {
         let mut text = vec![0u8; 24];
         text[..4].copy_from_slice(&0x0000_1004u32.to_le_bytes());
         let c = Change { name: 1, hash32: None, ty: Some(5), bytes: bytes.clone(), raw: false };
-        let it = new_item(vec![(COL_LOC_RSC, text)], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).unwrap();
+        let it = new_item(vec![(COL_LOC_RSC, text.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).unwrap();
         assert_eq!(rd32(&it.raw.iter().find(|r| r.0 == COL_LOC_RSC).unwrap().1, 0), 4 | (virt + phys) as u32);
+        // but a multiple of 16
+        let c = Change { name: 1, hash32: None, ty: Some(5), bytes: vec![0; 0x1238], raw: false };
+        let err = new_item(vec![(COL_LOC_RSC, text)], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).err().unwrap();
+        assert!(format!("{err}").contains("multiple of 16"), "{err}");
     }
 
     /// Format-2 and format-4 descriptors as the game's archives have them (data.rpf and levels.rpf
@@ -830,6 +849,21 @@ mod tests {
         // the float run kept its alignment mod 16, and header +0x0C is 0
         assert_eq!(rd32(&raws0[0].iter().find(|r| r.0 == ad0).unwrap().1, 0) % 16, 4);
         assert_eq!(rd32(&toc0, 0x0C), 0);
+        // refused: a target in another column's run, and bytes among the chunk tables that no table holds
+        let h0 = Header { raw: toc0[..0x40].try_into().unwrap() };
+        assert!(array_runs(&h0, &toc0).is_ok());
+        let find = |pat: &[u8]| toc0.windows(pat.len()).position(|w| w == pat).unwrap();
+        let mut bad = toc0.clone();
+        let row = find(&0x2000_0004u32.to_le_bytes()) - 4; // entry 2's row of a97
+        let float = rd32(&raws0[0].iter().find(|r| r.0 == ad0).unwrap().1, 0) as usize + 4; // inside ad0's run
+        bad[row..row + 4].copy_from_slice(&((float - row) as u32).to_le_bytes());
+        let err = format!("{:#}", array_runs(&h0, &bad).err().unwrap());
+        assert!(err.contains("outside its run"), "{err}");
+        let mut bad = toc0.clone();
+        let n = find(&[1, 0, 8, 3]); // a chunk row's count, byte 8 and format: its table now holds none
+        bad[n] = 0;
+        let err = format!("{:#}", array_runs(&h0, &bad).err().unwrap());
+        assert!(err.contains("among the chunk tables"), "{err}");
 
         let changes = || vec![
             Change { name: 0x22, hash32: None, ty: None, bytes: b"TWO!".to_vec(), raw: false },
@@ -865,6 +899,15 @@ mod tests {
         let e1 = format!("{:#}", check(&exe, &a0, vec![]).err().unwrap());
         let e2 = format!("{:#}", rebuild(&exe, &a0, vec![], &mut std::io::sink()).err().unwrap());
         assert!(e1.contains("0.rpf") && e1.contains("no known column points at") && e1 == e2, "{e1} / {e2}");
+        // a column not known to hold no pointer, here 0xEA2E64902A50E4B8 { u32, u32 offset, u32 count }
+        // whose array is the one zero u32 after the rows
+        let ea = 0xEA2E_6490_2A50_E4B8;
+        let p1 = dir.join("1.rpf");
+        let items = vec![item(0x11, None, vec![loc(COL_LOC, 0xFF, 0, 0, false), (ea, [1u32, 0x18, 1].iter().flat_map(|x| x.to_le_bytes()).collect())], b"one", Form::Chunks(3))];
+        synthetic(&p1, &[(COL_LOC, 24), (COL_NAME, 8), (COL_CHUNKS, 8), (ea, 12)], 1, items, &[], &[]);
+        let a1 = Archive::open(&exe, &p1).unwrap();
+        let e = format!("{:#}", check(&exe, &a1, vec![]).err().unwrap());
+        assert!(e.contains("1.rpf") && e.contains("EA2E64902A50E4B8"), "{e}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -893,16 +936,30 @@ mod tests {
         let (_, raws) = a.raw_toc(&exe).unwrap();
         let forms: Vec<Form> = a.entries.iter().zip(&raws).map(|(e, r)| form_of(e, r)).collect();
         assert_eq!(forms, [Form::Resource(2), Form::Resource(2), Form::Chunks(3), Form::Deflate, Form::Plain]);
+        // the 16-byte location's deflate flag is its byte 0xF, after the type byte
+        let mut alt = vec![0u8; 16];
+        alt[0xE] = 1;
+        assert_eq!(form_of(&a.entries[3], &vec![(COL_LOC_ALT, alt.clone())]), Form::Plain);
+        alt[0xF] = 1;
+        assert_eq!(form_of(&a.entries[3], &vec![(COL_LOC_ALT, alt)]), Form::Deflate);
         // the chunk table format an added entry of type `ty` gets (None: no table)
-        let added = |ty: u8, raw: bool| -> Result<Option<u8>> {
+        let added = |a: &Archive, ty: u8, raw: bool| -> Result<Option<u8>> {
             let c = Change { name: 0x100 + ty as u64, hash32: None, ty: Some(ty), bytes: vec![b'x'; 100], raw };
-            let (_, items, _) = plan(&exe, &a, vec![c])?;
+            let (_, items, _) = plan(&exe, a, vec![c])?;
             Ok(items.last().unwrap().raw.iter().find(|r| r.0 == COL_CHUNKS).map(|t| t.1[7]))
         };
-        let err = format!("{:#}", added(5, false).err().unwrap());
+        let err = format!("{:#}", added(&a, 5, false).err().unwrap());
         assert!(err.contains("0.rpf") && err.contains("0000000000000105") && err.contains("is a resource"), "{err}");
-        assert_eq!((added(7, false).unwrap(), added(9, false).unwrap(), added(11, false).unwrap()), (Some(3), Some(3), None));
-        assert_eq!((added(0, false).unwrap(), added(12, false).unwrap(), added(12, true).unwrap()), (None, Some(3), Some(3)));
+        assert_eq!((added(&a, 7, false).unwrap(), added(&a, 9, false).unwrap(), added(&a, 11, false).unwrap()), (Some(3), Some(3), None));
+        assert_eq!((added(&a, 0, false).unwrap(), added(&a, 12, false).unwrap(), added(&a, 12, true).unwrap()), (None, Some(3), Some(3)));
+        // in an archive whose tables are of format 4, an added entry of a new type gets one too; in one
+        // without a chunk column, none
+        let p4 = dir.join("4.rpf");
+        synthetic(&p4, &cols, 0, vec![item(7, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], b"file", Form::Chunks(4))], &[], &[]);
+        assert_eq!(added(&Archive::open(&exe, &p4).unwrap(), 12, false).unwrap(), Some(4));
+        let p5 = dir.join("5.rpf");
+        synthetic(&p5, &[(COL_LOC, 24), (COL_NAME, 8)], 0, vec![item(7, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], b"file", Form::Plain)], &[], &[]);
+        assert_eq!(added(&Archive::open(&exe, &p5).unwrap(), 12, false).unwrap(), None);
 
         // resources replaced: one with a physical block (same length), one without (grown); both read
         // back through rebuild and Archive::read
@@ -910,16 +967,23 @@ mod tests {
         let text: Vec<u8> = (0..0x1230u32).map(|i| (i % 7) as u8).collect();
         let changes = || vec![
             Change { name: 5, hash32: None, ty: Some(5), bytes: new_pixels.clone(), raw: false },
-            Change { name: 6, hash32: None, ty: Some(7), bytes: text.clone(), raw: false },
+            // without a type: names the one entry of its name whose type has no extension (none has
+            // one under Exe::empty), which keeps its type
+            Change { name: 6, hash32: None, ty: None, bytes: text.clone(), raw: false },
             Change { name: 7, hash32: None, ty: Some(11), bytes: b"noise".to_vec(), raw: false },
         ];
         check(&exe, &a, changes()).unwrap();
         rebuild(&exe, &a, changes(), &mut std::fs::File::create(&p1).unwrap()).unwrap();
         let b = Archive::open(&exe, &p1).unwrap();
         let e5 = b.entries.iter().find(|e| e.name == 5).unwrap();
+        assert_eq!(b.entries.iter().filter(|e| e.name == 6).count(), 1);
         let e6 = b.entries.iter().find(|e| e.name == 6).unwrap();
         assert_eq!((b.read(&exe, e5).unwrap(), e5.virt, e5.chunks.len()), (new_pixels.clone(), 0x40, 2));
-        assert_eq!((b.read(&exe, e6).unwrap(), e6.virt), (text, 0x1230));
+        assert_eq!((b.read(&exe, e6).unwrap(), e6.virt, e6.ty), (text, 0x1230, Some(7)));
+        // two entries of the name have types without an extension: which one is meant is not known
+        let both = vec![Change { name: 7, hash32: None, ty: None, bytes: b"which".to_vec(), raw: false }];
+        let err = format!("{:#}", check(&exe, &a, both).err().unwrap());
+        assert!(err.contains("0.rpf: entry 0000000000000007") && err.contains("which one is meant"), "{err}");
         // of two entries with one name, the one of the change's type is replaced
         let named7: Vec<Vec<u8>> = b.entries.iter().filter(|e| e.name == 7).map(|e| b.read(&exe, e).unwrap()).collect();
         assert_eq!(named7, [b"file".to_vec(), b"noise".to_vec()]);
@@ -941,14 +1005,16 @@ mod tests {
         let p = dir.join("0.rpf");
         empty_archive(&p, &[(COL_LOC, 24), (COL_NAME, 8)]);
         let toc = std::fs::read(&p).unwrap();
-        let sizes = [0x800usize, 0x900, 0x100, 0x2000, 0x10];
-        let items: Vec<Item> = sizes.iter().enumerate().map(|(i, &n)| item(i as u64, None, vec![loc(COL_LOC, 0xFF, 0, 0, false)], &vec![1; n], Form::Plain)).collect();
+        let sizes = [0x800usize, 0x900, 0x100, 0x600, 0x2000, 0x10];
+        let mut items: Vec<Item> = sizes.iter().enumerate().map(|(i, &n)| item(i as u64, None, vec![loc(COL_LOC, 0xFF, 0, 0, false)], &vec![1; n], Form::Plain)).collect();
+        items[5].align = 0x8000; // an entry's own alignment is kept
         let (_, offs) = lay_out(&toc, &Header { raw: toc[..0x40].try_into().unwrap() }, &items, &[]).unwrap();
         for (&o, &n) in offs.iter().zip(&sizes) {
             assert!(o % 0x1000 == 0 || o % 0x1000 + n as u64 <= 0x1000, "0x{n:X} bytes at 0x{o:X}");
         }
-        // the second goes to the next page, the third fits after it
-        assert_eq!((offs[1] % 0x1000, offs[2]), (0, offs[1] + 0x900));
+        // the second goes to the next page, the third fits after it, the fourth fills the page exactly
+        assert_eq!((offs[1] % 0x1000, offs[2], offs[3], (offs[3] + 0x600) % 0x1000), (0, offs[1] + 0x900, offs[2] + 0x100, 0));
+        assert_eq!(offs[5], 0x8000);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1029,7 +1095,7 @@ mod tests {
 
     /// Against every archive of the game (VICERPF_GAME_DIR), from tables of contents and one small
     /// entry each: out-of-line data is accounted for (`array_runs`) in every archive but those with
-    /// column 0x5A9C2ED48D5E0959, whose arrays after the trailer rows are refused; and in every archive
+    /// column 0x5A9C2ED48D5E0959 or 0xEA2E64902A50E4B8, which are refused; and in every archive
     /// with an array column, each entry's arrays, found as the game finds them, are the same in a TOC
     /// written with no change and in one written with an entry replaced by its own contents.
     #[test]
@@ -1041,7 +1107,7 @@ mod tests {
         // archives, refused, with an array column, their arrays, with an entry replaced
         fn walk(exe: &Exe, a: &Archive, n: &mut [usize; 5]) {
             let (toc, _) = a.raw_toc(exe).unwrap();
-            let unknown = a.columns.iter().any(|c| c.0 == 0x5A9C_2ED4_8D5E_0959);
+            let unknown = a.columns.iter().any(|c| matches!(c.0, 0x5A9C_2ED4_8D5E_0959 | 0xEA2E_6490_2A50_E4B8));
             n[0] += 1;
             match array_runs(&a.header, &toc) {
                 Err(e) => {

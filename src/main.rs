@@ -726,13 +726,18 @@ impl Ctx {
         // read back: the innermost archive's changed entries decode to what was given
         let mut back = write::read_back(&self.exe, out)?;
         for h in path {
-            let e = back.entries.iter().find(|e| e.name == h).cloned().with_context(|| format!("{h:016x} missing from what was written"))?;
+            let e = back.entries.iter().find(|e| e.name == h && back.is_archive(e)).cloned().with_context(|| format!("{h:016x} missing from what was written"))?;
             back = back.nested(&self.exe, &e, &self.name(&e))?;
         }
+        // two entries may share a name: one of them holds the new contents
         for (name, bytes) in &expect {
-            let e = back.entries.iter().find(|e| e.name == *name).with_context(|| format!("{name:016x} missing from what was written"))?;
-            if back.is_archive(e) { continue }
-            ensure!(back.read(&self.exe, e)? == *bytes, "{name:016x} reads back differently");
+            let mut found = back.entries.iter().filter(|e| e.name == *name).peekable();
+            ensure!(found.peek().is_some(), "{name:016x} missing from what was written");
+            let mut same = false;
+            for e in found {
+                same = same || back.is_archive(e) || back.read(&self.exe, e)? == *bytes;
+            }
+            ensure!(same, "{name:016x} reads back differently");
         }
         if self.json {
             emit(&mut std::io::stdout(), serde_json::json!({ "written": out, "changed": n, "archive": label }))?;
