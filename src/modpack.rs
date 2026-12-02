@@ -3,7 +3,7 @@
 //! loader (tools/modloader) to give the game in place of its own. Each archive is rebuilt once, with
 //! every file meant for it and for the archives nested in it.
 
-use crate::Ctx;
+use crate::{unconvert, Ctx};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,23 +32,35 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: &mut
     // each file names an entry of `a` (the longest run of its parts that does), or one inside a nested archive
     let mut changes = Vec::new();
     let mut nested: BTreeMap<usize, Vec<(Vec<String>, PathBuf)>> = BTreeMap::new();
+    // converted forms (unconvert.rs): `<entry>.json`, or files in a folder named after the entry
+    let mut converted: BTreeMap<usize, Vec<(String, PathBuf)>> = BTreeMap::new();
+    let find = |s: &str| a.entries.iter().position(|e| ctx.names_entry(s, e));
     for (parts, file) in files {
-        let found = (1..=parts.len()).rev().find_map(|j| {
-            let s = parts[..j].join("/");
-            a.entries.iter().position(|e| ctx.names_entry(&s, e)).map(|i| (j, i))
-        });
+        let found = (1..=parts.len()).rev().find_map(|j| find(&parts[..j].join("/")).map(|i| (j, i)));
         match found {
             Some((j, i)) if j < parts.len() && a.is_archive(&a.entries[i]) => nested.entry(i).or_default().push((parts[j..].to_vec(), file)),
             Some((j, i)) if j == parts.len() => {
                 let e = &a.entries[i];
                 changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes: std::fs::read(&file)?, raw: e.ty == Some(0) });
             }
-            Some(_) => bail!("{}: {} is not an archive", a.label, parts.join("/")),
+            Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
-                let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
+                let path = parts.join("/");
+                let whole = path.rsplit_once('.').filter(|(_, ext)| unconvert::WHOLE.contains(ext)).and_then(|(stem, ext)| Some((find(stem)?, ext)));
+                if let Some((i, ext)) = whole {
+                    converted.entry(i).or_default().push((format!(".{ext}"), file));
+                    continue;
+                }
+                let (name, ty, hash32) = write::naming(&ctx.exe, &path);
                 changes.push(write::Change { name, hash32, ty, bytes: std::fs::read(&file)?, raw: ty == Some(0) });
             }
         }
+    }
+    for (i, files) in converted {
+        let e = &a.entries[i];
+        let name = ctx.name(e);
+        let bytes = unconvert::entry(&a.read(&ctx.exe, e)?, &name, e.virt, &files).with_context(|| format!("{}/{name}", a.label))?;
+        changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: false });
     }
     let mut n = changes.len();
     for (i, files) in nested {

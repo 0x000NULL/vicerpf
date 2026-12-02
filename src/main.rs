@@ -14,6 +14,7 @@ mod psin;
 mod texttable;
 mod texture;
 mod tui;
+mod unconvert;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
 

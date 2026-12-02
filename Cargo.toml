@@ -23,6 +23,7 @@ ureq = "3"
 ogg = "0.9"
 png = "0.18"
 bcpack-rs = { git = "https://github.com/Ahmet-Dedeler/bcpack-rs", rev = "c23cf5c", default-features = false, features = ["ttpf"] }
+block_compression = { version = "0.11", default-features = false, features = ["bc15", "bc7"] }
 
 [profile.release]
 opt-level = 3

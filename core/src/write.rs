@@ -147,10 +147,16 @@ fn new_item(mut raw: RawValues, c: Change, has: &dyn Fn(u64) -> bool, alignment:
         b.resize(align(b.len(), 16), 0);
         b
     };
-    if let Some(r) = raw.iter().find(|r| r.0 == COL_LOC_RSC) {
-        // resources: the size is split in two fields whose meaning is not known; keep it unchanged
-        let old = (rd32(&r.1, 4) & 0xFFFF_FFF0) as u64 + (rd32(&r.1, 0) & 0x7FFF_FFF0) as u64;
-        ensure!(old == size, "resizing a resource entry ({old} -> {size} bytes) is not supported yet");
+    if let Some(r) = raw.iter_mut().find(|r| r.0 == COL_LOC_RSC) {
+        // resources: u32[0] & 0x7FFFFFF0 = virtual block bytes, u32[1] & ~0xF = physical block bytes,
+        // the low bits flags (3 in u32[1] everywhere in 1.0.2.1). A new size goes to the virtual block,
+        // the physical one keeping its size: what text tables (no physical block) and an edited
+        // virtual block need.
+        let (w0, w1) = (rd32(&r.1, 0), rd32(&r.1, 4));
+        let phys = (w1 & 0xFFFF_FFF0) as u64;
+        let virt = size.checked_sub(phys).filter(|v| v % 16 == 0 && *v > 0 && *v <= 0x7FFF_FFF0);
+        let virt = virt.with_context(|| format!("a resource of {size} bytes does not fit its physical block of {phys} bytes"))?;
+        r.1[..4].copy_from_slice(&((w0 & 0x8000_000F) | virt as u32).to_le_bytes());
     }
     Ok(Item { raw, src: Err(stored), size, ty: c.ty, align: alignment })
 }

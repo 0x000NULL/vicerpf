@@ -30,6 +30,8 @@ pub struct Texture {
     pub tile_mode: u8,
     /// The texture's stored bytes (all levels), from the physical block.
     pub data: Vec<u8>,
+    /// Where `data` starts in the entry.
+    pub at: usize,
 }
 
 fn u16_(d: &[u8], o: usize) -> Result<u16> {
@@ -81,6 +83,7 @@ pub fn dictionary(d: &[u8], virt: usize) -> Result<Vec<Texture>> {
             dxgi,
             tile_mode: d[t + 0x40],
             data: d.get(at..at + size).with_context(|| format!("texture {i}: pixels past the end"))?.to_vec(),
+            at,
         });
     }
     Ok(out)
@@ -213,39 +216,186 @@ pub fn level0(t: &Texture) -> Result<Vec<u8>> {
     Ok(detile(&t.data[p.off as usize..(p.off + p.len) as usize], p, pat, elem))
 }
 
-/// Level 0 as PNG, when its format decodes to 8-bit RGBA or 16-bit grey (not BC6H).
-pub fn png(t: &Texture, lv0: &[u8]) -> Result<Vec<u8>> {
+//// Pixels of a level: 8-bit RGBA, or 16-bit grey (native byte order) for the R16 formats.
+#[derive(PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub grey16: bool,
+    pub px: Vec<u8>,
+}
+
+/// Level 0 as pixels, when its format decodes to 8-bit RGBA or 16-bit grey (not BC6H).
+pub fn pixels(t: &Texture, lv0: &[u8]) -> Result<Image> {
     let (w, h) = (t.width, t.height);
-    let (rgba, grey16) = match t.dxgi {
-        53..=57 => (None, Some(lv0.chunks_exact(2).flat_map(|p| [p[1], p[0]]).collect::<Vec<u8>>())),
-        27..=32 => (Some(lv0.to_vec()), None),
-        87..=93 => (Some(lv0.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], if matches!(t.dxgi, 88 | 92 | 93) { 255 } else { p[3] }]).collect()), None),
+    let (px, grey16) = match t.dxgi {
+        53..=57 => (lv0.to_vec(), true),
+        27..=32 => (lv0.to_vec(), false),
+        87..=93 => (lv0.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], if matches!(t.dxgi, 88 | 92 | 93) { 255 } else { p[3] }]).collect(), false),
         d => {
             let (mode, signed) = pixels::mode_from_dxgi(d).with_context(|| format!("DXGI format {d} has no PNG form (written as DDS)"))?;
             let (bw, bh) = (w.div_ceil(4) as usize, h.div_ceil(4) as usize);
-            (Some(pixels::blocks_to_rgba(mode, signed, lv0, bw, bh, w as usize, h as usize)?), None)
+            (pixels::blocks_to_rgba(mode, signed, lv0, bw, bh, w as usize, h as usize)?, false)
         }
     };
+    Ok(Image { width: w, height: h, grey16, px })
+}
+
+/// Level 0 as PNG, when its format decodes to 8-bit RGBA or 16-bit grey (not BC6H).
+pub fn png(t: &Texture, lv0: &[u8]) -> Result<Vec<u8>> {
+    let img = pixels(t, lv0)?;
     let mut out = Vec::new();
     {
-        let mut enc = png::Encoder::new(&mut out, w, h);
-        match (&rgba, &grey16) {
-            (Some(_), _) => {
-                enc.set_color(png::ColorType::Rgba);
-                enc.set_depth(png::BitDepth::Eight);
-            }
-            _ => {
-                enc.set_color(png::ColorType::Grayscale);
-                enc.set_depth(png::BitDepth::Sixteen);
-            }
+        let mut enc = png::Encoder::new(&mut out, img.width, img.height);
+        if img.grey16 {
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Sixteen);
+        } else {
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
         }
         let mut wr = enc.write_header()?;
-        wr.write_image_data(rgba.as_ref().or(grey16.as_ref()).unwrap())?;
+        if img.grey16 {
+            wr.write_image_data(&img.px.chunks_exact(2).flat_map(|p| [p[1], p[0]]).collect::<Vec<u8>>())?;
+        } else {
+            wr.write_image_data(&img.px)?;
+        }
     }
     Ok(out)
 }
 
-/// Level 0 as a DDS file (DX10 header, the texture's own DXGI format).
+/// A PNG as `Image`: 16-bit grey stays 16-bit, everything else becomes 8-bit RGBA.
+pub fn read_png(bytes: &[u8]) -> Result<Image> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND);
+    let mut r = dec.read_info()?;
+    let mut buf = vec![0; r.output_buffer_size().context("PNG too large")?];
+    let info = r.next_frame(&mut buf)?;
+    buf.truncate(info.buffer_size());
+    let (w, h) = (info.width, info.height);
+    let sixteen = info.bit_depth == png::BitDepth::Sixteen;
+    if sixteen && info.color_type == png::ColorType::Grayscale {
+        return Ok(Image { width: w, height: h, grey16: true, px: buf.chunks_exact(2).flat_map(|p| [p[1], p[0]]).collect() });
+    }
+    // samples to 8 bits (the high byte of 16-bit ones), then channels to RGBA
+    let s: Vec<u8> = if sixteen { buf.chunks_exact(2).map(|p| p[0]).collect() } else { buf };
+    let px = match info.color_type {
+        png::ColorType::Rgba => s,
+        png::ColorType::Rgb => s.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => s.chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => s.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        c => bail!("PNG colour type {c:?} is not supported"),
+    };
+    Ok(Image { width: w, height: h, grey16: false, px })
+}
+
+/// `img` halved (box filter; an odd size repeats its last row or column).
+fn half(img: &Image) -> Image {
+    let (w, h) = ((img.width / 2).max(1), (img.height / 2).max(1));
+    let (bpp, ch) = if img.grey16 { (2, 1) } else { (4, 4) };
+    let sample = |x: u32, y: u32, c: usize| -> u32 {
+        let (x, y) = (x.min(img.width - 1) as usize, y.min(img.height - 1) as usize);
+        let o = (y * img.width as usize + x) * bpp;
+        if img.grey16 { u16::from_le_bytes([img.px[o], img.px[o + 1]]) as u32 } else { img.px[o + c] as u32 }
+    };
+    let mut px = Vec::with_capacity(w as usize * h as usize * bpp);
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..ch {
+                let (sx, sy) = (2 * x, 2 * y);
+                let v = (sample(sx, sy, c) + sample(sx + 1, sy, c) + sample(sx, sy + 1, c) + sample(sx + 1, sy + 1, c) + 2) / 4;
+                if img.grey16 {
+                    px.extend_from_slice(&(v as u16).to_le_bytes())
+                } else {
+                    px.push(v as u8)
+                }
+            }
+        }
+    }
+    Image { width: w, height: h, grey16: img.grey16, px }
+}
+
+/// The elements (row-major) of `img` in DXGI format `dxgi`.
+fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
+    use block_compression::{encode::compress_rgba8, BC7Settings, CompressionVariant as V};
+    let rgba = || -> Result<&[u8]> {
+        ensure!(!img.grey16, "a 16-bit grey image for an RGBA format");
+        Ok(&img.px)
+    };
+    Ok(match dxgi {
+        53..=57 if img.grey16 => img.px.clone(),
+        53..=57 => img.px.chunks_exact(4).flat_map(|p| (p[0] as u16 * 257).to_le_bytes()).collect(),
+        27..=32 => rgba()?.to_vec(),
+        87..=93 => rgba()?.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+        _ => {
+            let variant = match dxgi {
+                70..=72 => V::BC1,
+                73..=75 => V::BC2,
+                76..=78 => V::BC3,
+                79 | 80 => V::BC4,
+                82 | 83 => V::BC5,
+                97..=99 => V::BC7(BC7Settings::alpha_basic()),
+                d => bail!("encoding DXGI format {d} is not supported"),
+            };
+            // whole blocks: pad by repeating the last column and row
+            let src = rgba()?;
+            let (w, h) = (img.width as usize, img.height as usize);
+            let (pw, ph) = (w.next_multiple_of(4), h.next_multiple_of(4));
+            let mut padded = vec![0u8; pw * ph * 4];
+            for y in 0..ph {
+                for x in 0..pw {
+                    let o = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+                    padded[(y * pw + x) * 4..][..4].copy_from_slice(&src[o..o + 4]);
+                }
+            }
+            let mut out = vec![0u8; variant.blocks_byte_size(pw as u32, ph as u32)];
+            compress_rgba8(variant, &padded, &mut out, pw as u32, ph as u32, pw as u32 * 4);
+            out
+        }
+    })
+}
+
+/// Row-major elements of one level into its stored bytes (the inverse of `detile`); the padding,
+/// and the other levels sharing a mip-tail tile, keep their bytes.
+fn retile(stored: &mut [u8], p: &Place, pat: &str, elem: usize, elems: &[u8]) {
+    let pw = p.pw as usize;
+    let order = bcpack::ttpf::untile_order(stored.len() / elem, pw, p.ph as usize, pat);
+    let (w, h, ox, oy) = (p.w as usize, p.h as usize, p.ox as usize, p.oy as usize);
+    for (i, d) in order.iter().enumerate() {
+        let Some(d) = *d else { continue };
+        let (x, y) = (d % pw, d / pw);
+        if (ox..ox + w).contains(&x) && (oy..oy + h).contains(&y) {
+            let s = ((y - oy) * w + x - ox) * elem;
+            stored[i * elem..i * elem + elem].copy_from_slice(&elems[s..s + elem]);
+        }
+    }
+}
+
+/// `t`'s stored bytes in `entry` replaced by `img`, every mip level made from it. Returns false (and
+/// changes nothing) when `img` is already level 0's pixels, so an unedited PNG keeps the encoding.
+pub fn replace(entry: &mut [u8], t: &Texture, img: &Image) -> Result<bool> {
+    ensure!((img.width, img.height) == (t.width, t.height), "{}: the image is {}x{}, the texture {}x{}", t.name, img.width, img.height, t.width, t.height);
+    let lv0 = level0(t)?;
+    if pixels(t, &lv0).is_ok_and(|old| old == *img) {
+        return Ok(false);
+    }
+    let elem = element_bytes(t.dxgi).unwrap();
+    let block = bc(t.dxgi);
+    let pat = pattern(elem, block).unwrap();
+    let (levels, _) = mip_chain(pat, elem as u64, if block { 4 } else { 1 }, t.width, t.height, t.levels).unwrap();
+    let stored = &mut entry[t.at..t.at + t.data.len()];
+    let mut level = Image { width: img.width, height: img.height, grey16: img.grey16, px: img.px.clone() };
+    for (i, p) in levels.iter().enumerate() {
+        if i > 0 {
+            level = half(&level);
+        }
+        let elems = encode(t.dxgi, &level)?;
+        retile(&mut stored[p.off as usize..(p.off + p.len) as usize], p, pat, elem, &elems);
+    }
+    Ok(true)
+}
+
+// Level 0 as a DDS file (DX10 header, the texture's own DXGI format).
 pub fn dds(t: &Texture, lv0: &[u8]) -> Vec<u8> {
     let mut d = Vec::with_capacity(148 + lv0.len());
     let mut put = |v: u32| d.extend_from_slice(&v.to_le_bytes());
@@ -294,6 +444,30 @@ pub fn store_png(store: &bcpack::ttpf::Store, tex: &bcpack::ttpf::Texture) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An image put into a texture with a full mip chain reads back as level 0, in a pixel format and
+    /// a block one (BC7 is lossy: a flat colour, which it keeps exactly).
+    #[test]
+    fn replace_reads_back() {
+        for (dxgi, elem, block) in [(28u32, 4usize, false), (98, 16, true)] {
+            let pat = pattern(elem, block).unwrap();
+            // the first full chain the tail rules take
+            let (w, h, levels, total) = [(256u32, 128u32), (512, 512), (256, 256), (128, 128), (64, 64)]
+                .into_iter()
+                .flat_map(|(w, h)| (2..=10).rev().map(move |l| (w, h, l)))
+                .find_map(|(w, h, l)| Some((w, h, l, mip_chain(pat, elem as u64, if block { 4 } else { 1 }, w, h, l)?.1)))
+                .unwrap();
+            let t = Texture { name: "t".into(), width: w, height: h, depth: 1, levels, dxgi, tile_mode: TILE_4K, data: vec![0; total as usize], at: 16 };
+            let mut entry = vec![0u8; 16 + total as usize];
+            let n = (w * h) as usize;
+            let px = if block { [200u8, 40, 90, 255].repeat(n) } else { (0..n * 4).map(|i| (i * 7 % 251) as u8).collect() };
+            let img = Image { width: w, height: h, grey16: false, px };
+            assert!(replace(&mut entry, &t, &img).unwrap());
+            let t2 = Texture { data: entry[16..].to_vec(), ..t };
+            assert!(pixels(&t2, &level0(&t2).unwrap()).unwrap() == img, "DXGI {dxgi}");
+            assert!(!replace(&mut entry, &t2, &img).unwrap(), "the same image again changes nothing");
+        }
+    }
 
     /// A 128x64 BC1 texture (32x16 blocks: one 4 KiB tile) detiles to the blocks the tile mapping put in.
     #[test]
