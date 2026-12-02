@@ -122,7 +122,11 @@ test al,1; sete dl`), and a failed check fails the open; vicerpf's mod loader tu
 | 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE, deflate flag = byte +0xF |
 | 0x286030A358A789FB | 64 | file cipher, optional per entry (the reader asks has-column at 0x1428CD428): { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8 8 (in every 1.0.2.1 archive; new chunk values are written so), u8 format } |
-| 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are u16 indices into chunk 4; 0xD07A10's are floats; the other four are not decoded |
+| 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are indices into chunk 4; 0xD07A10's are floats; the other four are not decoded |
+| 0xEA2E64902A50E4B8 | 12 | (trailer, 338 archives) { u32, u32 offset of an array from this value, u32 count }, the array of u32. The game reads it at 0x1423D1975 (from 0x143E5BEE4) |
+| 0x5A9C2ED48D5E0959, 0x2B551F38BCA38F34 | 8 | (trailer, 316 and 193 archives) not decoded; every row points into the area after the trailer rows |
+| 0x354D34A2F99040D1, 0xEACDFB5A68C99445 | 28, 4 | (trailer, 970 and 315 archives) not decoded; nothing in them points into the TOC: no u32 field of their 92,120 and 2,749 rows resolves into the area after the rows |
+| 0x658E1EF6E7B629CA, 0x938FA71DA04CF30D | 80, 96 | (trailer, 316 and 59 archives) not decoded |
 | 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0) |
 | 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, on all 1,255,039 entries, not identified. Not of the decoded contents alone: in common.rpf eight entries decode to the same 1398 bytes and have eight different values (each is encrypted with its own IV, so the stored bytes differ). Not xxh64, XXH3-64/128, MurmurHash3, FNV-1a, CRC32/Adler or a truncated MD5/SHA-1/2/3/BLAKE2 of the stored or decoded bytes, unseeded or seeded with the name hash. The game never looks the column up (its hash is not in the executable); the signature covers it |
 
@@ -132,11 +136,23 @@ Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size)
 
 The six array columns hold `{ u32 offset of an array from the value's own address, u32 count }` (the
 chunk column has the same shape). For 0x97C27D the game reads it at 0x1404657B0: `value address +
-[value]`, `count = [value+4] & 0x1FFFFFFF`. The arrays lie after the rows of the last main column and
-before the TOC's end. They are in 1,519 of the 4,373 archives (378,069 entries; all nested: levels.rpf
-1,325, anim.rpf 81, story000.rpf 63, packs.rpf 33, shared_minigame000.rpf 9, data.rpf 3, others 5).
-Element sizes of the four undecoded columns are not known, so a copy of an archive's arrays must move
-them as bytes (Writing).
+[value]`, `count = [value+4] & 0x1FFFFFFF`; an element is `[value+4] >> 29` bytes (2 in 118,639 values,
+1 in 16,285). The other five have 0 in those bits; their elements measure 8 bytes (0x14BB5E) or 4. The
+columns are in 1,519 of the 4,373 archives (378,069 entries; all nested: levels.rpf 1,325, anim.rpf 81,
+story000.rpf 63, packs.rpf 33, shared_minigame000.rpf 9, data.rpf 3, others 5). Four of the six are
+trailer columns in 175 archives (0x14BB5E 91, 0x14DCDA 70, 0x24555172 13, 0xF87F70 1).
+
+Where the arrays lie, in all 4,373 TOCs: the rows of a section (main, trailer) are followed by 0 or 8
+zero bytes, then by one run per column that has out-of-line data, in column order; a run holds every
+array of its column and ends where the next starts (the chunk tables are the chunk column's run). No
+row has a count of 0 and no two rows share an array (363,676 rows). So a copy of an archive's arrays
+can move each run as bytes, without knowing an element's size (Writing).
+
+Other columns point out of line too: 0xEA2E64902A50E4B8, and every row of 0x5A9C2ED48D5E0959 and
+0x2B551F38BCA38F34, into the area after the trailer rows. 407 nested archives have such a column and
+none of the six: 316 with 0x5A9C2E (levels.rpf 297, story000.rpf 10, shared_minigame000.rpf 9) and 91
+of levels.rpf with only 0xEA2E64, whose one array there is a zero u32. vicerpf reads them and does not
+rewrite them (Writing).
 
 ## Names and types
 
@@ -251,13 +267,21 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
 - Values are dictionaries: equal values share a row, except locations and chunk values (each points at
   its own chunk table, written after the main column values). Index width: the smallest of 1, 2 or 4
   bytes whose all-ones value is above the number of rows.
-- The six array columns are carried. Premise, not yet checked on every archive (an ignored test over
-  the 1,519 archives that have such a column measures it): for each column its arrays are one contiguous run in the area after
-  the last main column's rows (the runs follow in column order, the chunk tables being the chunk
-  column's run). The run is copied as it is to its new place, at an address with the same alignment,
-  and one delta per column is added to every row's offset. No element size is needed. A row is held as
-  its offset within the run, so equal values still share a row. An archive with table data outside
-  these runs that the writer cannot account for is refused, with a message that says so.
+- The six array columns are carried: each column's run (Array columns) is copied as it is to its new
+  place, at an address with the same alignment modulo 16, and one delta per column is added to every
+  row's offset. No element size is needed. A value is held as the place of its array, so equal values
+  still share a row. An ignored test does this to every TOC of the package: the 499,128 arrays of the
+  1,519 archives come out the same with no change, and with one entry replaced by its own contents.
+- An archive is refused when it has a column outside the known ones (the first eight of the table, the
+  six array columns, 0x90456C0FBC4D5746, 0x354D34A2F99040D1 and 0xEACDFB5A68C99445), since what such a
+  column points at cannot be moved, or when it holds table data after its rows that no known column
+  points at. That is 407 nested archives (Array columns); the message says which column.
+- A change replaces the entry of its name and type. Two entries of an archive may share a name hash:
+  6,705 entries in 310 archives share one with an earlier entry, none also its type (a `.ztd` and an
+  untyped file of one name, for example). A change without a type (a name without one of the
+  executable's extensions) also replaces the entry of that name whose type has no extension (466,359
+  entries have a type of 64 to 115), which keeps its type; when two such entries share the name, the
+  change is refused, since which one is meant is not known.
 - New contents take the form of the entry they replace (Storage forms):
   - resource: 16 zero bytes, then the chunks of the virtual block and of the physical block, each cut
     as in Memory map of a resource, in the entry's own format; each chunk is zlib when that is smaller,

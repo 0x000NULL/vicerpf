@@ -305,7 +305,8 @@ effect; where two change the same thing, or replace the same raw file, the later
 and `list` name the entries more than one mod changes. When one entry gets both a whole-file replacement
 and converted edits (png, json, xml, opus), the mod order decides: converted edits from a later mod are
 applied on top of the raw file; a raw file from a later mod replaces the entry and the earlier edits are
-dropped. The conflict report says which. Two `.xml` files for one entry are an error. Uninstalling the last mod leaves nothing behind.
+dropped. The conflict report says which. Two `.xml` files for one entry are an error, and so is a whole
+file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), resources
 whose physical block would change, every refusal of the writer (it runs the writer's checks on each
@@ -372,9 +373,10 @@ archives written from nothing and read back, and 20,000 damaged tables that must
 `VICERPF_GAME_DIR` set, tests also read the real package (`-- --ignored` decodes a sample of every
 archive). The ignored tests also repack 4,041 entries of every storage form from their own contents and
 check that each comes out with the game's table format, chunk sizes, lead bytes and location words, and
-that every chunk descriptor of the 22 archives re-encodes exactly; they check the array columns'
-premises over every archive that has one, and serialize real tables with no change and with one entry
-replaced, comparing every entry's array bytes.
+that every chunk descriptor of the 22 archives re-encodes exactly
+(`the_games_entries_come_out_as_they_went_in`); and they serialize every table of the package with no
+change and with one entry replaced, comparing every array of the 1,519 archives that have array columns
+(`the_games_arrays_come_out_as_they_went_in`).
 
 ## Limits
 
@@ -382,8 +384,9 @@ replaced, comparing every entry's array bytes.
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
 - The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
-- Writing refuses: an archive with table data outside the array columns' runs (the six columns of
-  docs/FORMAT.md, "Array columns", are carried); a replacement of a resource that has a physical block
+- Writing refuses: 407 nested archives (levels.rpf 388, story000.rpf 10, shared_minigame000.rpf 9)
+  that have a table column vicerpf cannot move (docs/FORMAT.md, "Array columns"; the six array columns
+  of the other 1,519 archives are carried); a replacement of a resource that has a physical block
   with contents of another length or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
