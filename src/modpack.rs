@@ -2,7 +2,8 @@
 //! `data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt`) into rebuilt archives, for the mod
 //! loader (tools/modloader) to give the game in place of its own. Each archive is rebuilt once, with
 //! every file meant for it and for the archives nested in it. `vicerpf mod check` does the same work
-//! without writing, and lists every problem instead of stopping at the first.
+//! without writing the archives (the writer's own checks run, `write::check`), and lists every problem
+//! instead of stopping at the first.
 
 use crate::{texttable, unconvert, Ctx};
 use anyhow::{bail, Context, Result};
@@ -33,7 +34,8 @@ pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
 pub struct Report {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
-    /// store new contents uncompressed (`mod live`: an edit of the same size can then be written in place)
+    /// store new contents in stored (codec 0) chunks, a resource after its 16 zero bytes (`mod live`: an
+    /// edit of the same size can then be written in place)
     pub stored: bool,
 }
 
@@ -68,10 +70,34 @@ fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8],
     }
 }
 
-/// `a` with `files` (paths relative to it) put in, into `out` (none: only checked).
+/// What the writer refuses in `a` with `changes` (`paths`: the file each came from), as errors against
+/// the files that cause them; the whole archive when it refuses with no change at all.
+fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], paths: &[String], r: &mut Report) {
+    let dup = |c: &write::Change| write::Change { name: c.name, hash32: c.hash32, ty: c.ty, bytes: c.bytes.clone(), raw: c.raw };
+    let Err(e) = write::check(&ctx.exe, a, changes.iter().map(dup).collect()) else { return };
+    if let Err(e) = write::check(&ctx.exe, a, Vec::new()) {
+        r.errors.push(format!("{}: {e:#}", a.label));
+        return;
+    }
+    let n = r.errors.len();
+    for (p, c) in paths.iter().zip(changes) {
+        if let Err(e) = write::check(&ctx.exe, a, vec![dup(c)]) {
+            r.errors.push(format!("{p}: {e:#}"));
+        }
+    }
+    if r.errors.len() == n {
+        r.errors.push(format!("{}: {e:#}", a.label)); // refused only with several changes together
+    }
+}
+
+/// `a` with `files` (paths relative to it, in the order the mods load) put in, into `out` (none: only
+/// checked). A raw file and converted edits of one entry follow that order: edits after the raw file are
+/// applied to it, a raw file after edits replaces them.
 fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Option<&mut dyn std::io::Write>, r: &mut Report) -> Result<usize> {
     // each file names an entry of `a` (the longest run of its parts that does), or one inside a nested archive
-    let mut changes = Vec::new();
+    let mut changes: Vec<(String, write::Change)> = Vec::new();
+    // whole-file replacements by entry, with the file's path; kept until the edits are known
+    let mut raws: BTreeMap<usize, (String, Vec<u8>)> = BTreeMap::new();
     let mut nested: BTreeMap<usize, Vec<(Vec<String>, PathBuf)>> = BTreeMap::new();
     // converted forms (unconvert.rs): `<entry>.json`, or files in a folder named after the entry
     let mut converted: BTreeMap<usize, Vec<(String, PathBuf)>> = BTreeMap::new();
@@ -86,7 +112,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 let e = &a.entries[i];
                 let bytes = read(&file)?;
                 check_raw(ctx, a, e, &bytes, &path, r);
-                changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored });
+                converted.remove(&i);
+                raws.insert(i, (path, bytes));
             }
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
@@ -102,17 +129,25 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 }
                 r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
                 let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
-                changes.push(write::Change { name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) || r.stored });
+                changes.push((path, write::Change { name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) || r.stored }));
             }
         }
     }
     for (i, files) in converted {
         let e = &a.entries[i];
         let name = ctx.name(e);
-        match unconvert::entry(&ctx.plugins, &a.read(&ctx.exe, e)?, &name, e.virt, &files) {
-            Ok(bytes) => changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored }),
+        let base = match raws.remove(&i) {
+            Some((_, bytes)) => bytes,
+            None => a.read(&ctx.exe, e)?,
+        };
+        match unconvert::entry(&ctx.plugins, &base, &name, e.virt, &files) {
+            Ok(bytes) => changes.push((format!("{}/{name}", a.label), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
+    }
+    for (i, (path, bytes)) in raws {
+        let e = &a.entries[i];
+        changes.push((path, write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
     let mut n = changes.len();
     for (i, files) in nested {
@@ -120,12 +155,13 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
         let mut bytes = Vec::new();
         n += rebuild(ctx, &inner, files, out.is_some().then_some(&mut bytes as &mut dyn std::io::Write), r)?;
-        changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true });
+        changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
     }
-    if let Some(out) = out {
-        if r.errors.is_empty() {
-            write::rebuild(&ctx.exe, a, changes, out)?;
-        }
+    let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+    match out {
+        Some(out) if r.errors.is_empty() => write::rebuild(&ctx.exe, a, changes, out)?,
+        Some(_) => {}
+        None => refusals(ctx, a, &changes, &paths, r),
     }
     Ok(n)
 }
@@ -163,12 +199,14 @@ fn print_warnings(r: &Report) {
 
 /// Rebuilds the archives `files` (path in the package, file) go into, under `out`; returns the paths
 /// of the archives written, relative to `out`. Files of the same path are all used, in order: a later
-/// one replaces an earlier one, or for converted forms is merged with it (unconvert.rs).
+/// one replaces an earlier one, or for converted forms is merged with it (unconvert.rs). Of a raw file
+/// and converted edits of one entry, the later wins: edits after the raw file go on top of it, a raw
+/// file after the edits replaces them.
 pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<Vec<String>> {
     pack_files_with(ctx, game, files, out, false)
 }
 
-/// `pack_files`, new contents uncompressed when `stored`.
+/// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
     let mut written = Vec::new();
     for (archive, (rel, files)) in plan(game, files)? {
@@ -240,4 +278,87 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path) -> Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::texttable::{self, tests::table};
+    use std::sync::atomic::AtomicUsize;
+    use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{COL_LOC, COL_LOC_RSC, COL_NAME}};
+
+    fn ctx() -> Ctx {
+        Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }
+    }
+
+    /// `path` an archive holding `entries` (name, type, contents), as the writer makes one.
+    fn archive(ctx: &Ctx, path: &Path, cols: &[(u64, u16)], entries: Vec<(&str, Option<u8>, Vec<u8>)>) {
+        let start = path.with_extension("start");
+        write::empty_archive(&start, cols);
+        let changes = entries.into_iter().map(|(n, ty, bytes)| write::Change { name: hash::name64(n), hash32: None, ty, bytes, raw: ty == Some(0) }).collect();
+        write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &start).unwrap(), changes, &mut std::fs::File::create(path).unwrap()).unwrap();
+    }
+
+    /// A raw file and converted edits of one entry follow the mod order: edits after the raw file go on
+    /// top of it, a raw file after the edits replaces them.
+    #[test]
+    fn a_raw_file_and_edits_of_one_entry_follow_the_mod_order() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-order-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let mut raw = table();
+        raw[0xF0] = 0xAA; // a byte of the raw file that the game's table does not have
+        let (raw_f, edit_f) = (dir.join("lang"), dir.join("lang.json"));
+        std::fs::write(&raw_f, &raw).unwrap();
+        std::fs::write(&edit_f, br#"{"0x7C407083": "Edit"}"#).unwrap();
+        let packed = |files: Vec<(String, PathBuf)>, name: &str| {
+            let out = dir.join(name);
+            pack_files(&ctx, &game, files, &out).unwrap();
+            let a = Archive::open(&ctx.exe, &out.join("x.rpf")).unwrap();
+            a.read(&ctx.exe, &a.entries[0]).unwrap()
+        };
+        let (r, e) = (("x.rpf/lang".to_string(), raw_f), ("x.rpf/lang.json".to_string(), edit_f));
+        let text = |d: &[u8]| texttable::entries(d).unwrap().unwrap()[0].1.clone();
+        let on_top = packed(vec![r.clone(), e.clone()], "a");
+        assert_eq!((on_top[0xF0], text(&on_top)), (0xAA, "Edit".to_string()));
+        let replaced = packed(vec![e, r], "b");
+        assert_eq!((replaced, text(&raw)), (raw, "Cash".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `check` reports what the writer refuses, in a nested archive too, against the file that causes it.
+    #[test]
+    fn check_reports_what_the_writer_refuses_in_nested_archives() {
+        let mut ctx = ctx();
+        ctx.names.add("inner.rpf");
+        let dir = std::env::temp_dir().join(format!("vicerpf-nested-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        // an archive with only resource locations takes no added file
+        write::empty_archive(&dir.join("inner.rpf"), &[(COL_NAME, 8), (COL_LOC_RSC, 20)]);
+        let inner = std::fs::read(dir.join("inner.rpf")).unwrap();
+        archive(&ctx, &game.join("outer.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("inner.rpf", Some(0), inner)]);
+        let file = dir.join("hello.txt");
+        std::fs::write(&file, b"hi").unwrap();
+        let a = Archive::open(&ctx.exe, &game.join("outer.rpf")).unwrap();
+        let files = vec![(vec!["inner.rpf".to_string(), "hello.txt".to_string()], file.clone())];
+        let mut r = Report::default();
+        rebuild(&ctx, &a, files, None, &mut r).unwrap();
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].starts_with("outer.rpf/inner.rpf/hello.txt: ") && r.errors[0].contains("only resource locations"), "{:?}", r.errors);
+        // and pack refuses it the same way
+        let err = pack_files(&ctx, &game, vec![("outer.rpf/inner.rpf/hello.txt".into(), file.clone())], &dir.join("out")).unwrap_err();
+        assert!(format!("{err:#}").contains("only resource locations"), "{err:#}");
+        // an archive the writer refuses whatever the change is is named itself, once
+        write::empty_archive(&dir.join("noname.rpf"), &[(COL_LOC, 24)]);
+        let a = Archive::open(&ctx.exe, &dir.join("noname.rpf")).unwrap();
+        let files = vec![(vec!["a".to_string()], file.clone()), (vec!["b".to_string()], file)];
+        let mut r = Report::default();
+        rebuild(&ctx, &a, files, None, &mut r).unwrap();
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].starts_with("noname.rpf: ") && r.errors[0].contains("no name column"), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

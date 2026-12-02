@@ -32,6 +32,8 @@ pub fn entry(plugins: &[CommandPlugin], data: &[u8], name: &str, virt: u64, file
         }
     }
     match files {
+        // PSIN values are written in place from one file; two would leave the first one's edits out
+        _ if files.iter().filter(|f| f.0 == ".xml").count() > 1 => bail!("{name}: more than one .xml file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
         // several (one per mod): applied in order, each changing only the texts it differs from the game in
         _ if files.iter().all(|f| f.0 == ".json") && texttable::is_table(data) => {
             let mut edits = Vec::new();
@@ -67,5 +69,17 @@ pub fn entry(plugins: &[CommandPlugin], data: &[u8], name: &str, virt: u64, file
             awc::import(data, &edits)
         }
         _ => bail!("{name}: {} is not a converted form of this entry", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_xml_files_for_one_entry_are_refused() {
+        let files = vec![(".xml".to_string(), PathBuf::from("a/x.xml")), (".xml".to_string(), PathBuf::from("b/x.xml"))];
+        let err = format!("{:#}", entry(&[], b"PSIN", "x.pso", 0, &files).unwrap_err());
+        assert!(err.contains("more than one .xml") && err.contains("a/x.xml") && err.contains("b/x.xml"), "{err}");
     }
 }
