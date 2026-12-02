@@ -1,0 +1,280 @@
+//! Mod packages and the installed set: `vicerpf mod init | install | uninstall | list | order`.
+//!
+//! A mod is a folder of files laid out like the package (as `mod pack` takes them: loose files and
+//! converted forms) with a manifest, `vicerpf-mod.json`:
+//!
+//! ```json
+//! { "name": "my-mod", "version": "1.0", "author": "", "description": "",
+//!   "build": "1.0.2.1", "files": ["data.rpf/data/lang/american_final.rpf/global.json"] }
+//! ```
+//!
+//! `build` is the game version the mod was made for (the game's appxmanifest.xml Identity Version).
+//! Installed mods live in `<mods>/vicerpf/packages/<name>`, their load order in
+//! `<mods>/vicerpf/mods.json`. Every change deploys: the archives all installed mods go into are
+//! rebuilt together, in load order, into `<mods>/rpf` (where the mod loader looks), and archives no
+//! longer needed are deleted. A later mod wins where two change the same thing; converted forms
+//! merge (a text table per label, a dictionary per texture, an AWC per stream), raw files do not.
+//! Uninstalling the last mod removes everything the manager made.
+
+use crate::{modpack, Ctx};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const MANIFEST: &str = "vicerpf-mod.json";
+
+/// The mods folder the loader reads: %LOCALAPPDATA%\victory\mods.
+pub fn default_root() -> Result<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set: give --mods")?;
+    Ok(PathBuf::from(base).join("victory").join("mods"))
+}
+
+/// The game's version (appxmanifest.xml, Identity Version).
+pub fn game_build(game: &Path) -> Result<String> {
+    let x = std::fs::read_to_string(game.join("appxmanifest.xml")).with_context(|| format!("reading {}", game.join("appxmanifest.xml").display()))?;
+    let id = &x[x.find("<Identity").context("appxmanifest.xml has no Identity")?..];
+    let v = &id[id.find("Version=\"").context("appxmanifest.xml Identity has no Version")? + 9..];
+    Ok(v[..v.find('"').unwrap_or(0)].to_string())
+}
+
+fn read_json(p: &Path) -> Result<Value> {
+    serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?).with_context(|| format!("{} is not JSON", p.display()))
+}
+
+fn write_json(p: &Path, v: &Value) -> Result<()> {
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    std::fs::write(p, serde_json::to_string_pretty(v)? + "\n").with_context(|| format!("writing {}", p.display()))
+}
+
+/// A mod folder's manifest, checked: a name usable as a folder, and every listed file present.
+fn manifest(dir: &Path) -> Result<Value> {
+    let m = read_json(&dir.join(MANIFEST))?;
+    let name = m["name"].as_str().context("the manifest has no name")?;
+    ensure!(!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_. ".contains(c)) && !name.starts_with('.'), "mod name {name:?}: letters, digits, '-', '_', '.' and spaces only");
+    let files = m["files"].as_array().context("the manifest has no files list")?;
+    ensure!(!files.is_empty(), "the manifest lists no files");
+    for f in files {
+        let f = f.as_str().context("files: not a string")?;
+        ensure!(!f.contains("..") && !f.starts_with('/'), "{f}: paths must stay inside the mod");
+        ensure!(dir.join(f).is_file(), "{f} is listed in the manifest but missing");
+    }
+    Ok(m)
+}
+
+/// `mod init`: a manifest for a folder, listing every file in it.
+pub fn init(dir: &Path, name: &str, version: &str, author: &str, description: &str, build: &str) -> Result<()> {
+    let files: Vec<String> = modpack::files(dir)?.into_iter().map(|f| f.0).filter(|f| f != MANIFEST).collect();
+    ensure!(!files.is_empty(), "{} holds no files", dir.display());
+    let m = json!({ "name": name, "version": version, "author": author, "description": description, "build": build, "files": files });
+    write_json(&dir.join(MANIFEST), &m)?;
+    manifest(dir)?;
+    println!("{}: {} files", dir.join(MANIFEST).display(), files.len());
+    Ok(())
+}
+
+struct State {
+    root: PathBuf,
+    /// installed mods in load order (first = lowest priority): their manifests
+    mods: Vec<Value>,
+    /// archives (relative to rpf/) the last deploy wrote
+    deployed: Vec<String>,
+}
+
+impl State {
+    fn dir(&self) -> PathBuf {
+        self.root.join("vicerpf")
+    }
+    fn package(&self, name: &str) -> PathBuf {
+        self.dir().join("packages").join(name)
+    }
+    fn load(root: &Path) -> Result<State> {
+        let p = root.join("vicerpf").join("mods.json");
+        let v = if p.is_file() { read_json(&p)? } else { json!({}) };
+        let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+        Ok(State {
+            root: root.to_path_buf(),
+            mods: list("mods"),
+            deployed: list("deployed").iter().filter_map(|d| d.as_str().map(String::from)).collect(),
+        })
+    }
+    fn save(&self) -> Result<()> {
+        let p = self.dir().join("mods.json");
+        if self.mods.is_empty() && self.deployed.is_empty() {
+            // nothing installed: leave no trace
+            let _ = std::fs::remove_file(&p);
+            let _ = std::fs::remove_dir(self.dir().join("packages"));
+            let _ = std::fs::remove_dir(self.dir());
+            let _ = std::fs::remove_dir(self.root.join("rpf"));
+            return Ok(());
+        }
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed }))
+    }
+    fn name(m: &Value) -> &str {
+        m["name"].as_str().unwrap_or_default()
+    }
+    fn position(&self, name: &str) -> Option<usize> {
+        self.mods.iter().position(|m| Self::name(m).eq_ignore_ascii_case(name))
+    }
+}
+
+/// The entry a mod file changes: its path with a converted form's extension or texture/stream file
+/// name taken off (`.../global.json` -> `.../global`, `.../x.ztd/tex.png` -> `.../x.ztd`).
+fn target(f: &str) -> String {
+    if let Some((dir, file)) = f.rsplit_once('/') {
+        let member = (dir.ends_with(".ztd") && file.ends_with(".png")) || (file.ends_with(".opus") && file.as_bytes().get(3) == Some(&b'_'));
+        if member {
+            return dir.to_string();
+        }
+    }
+    match f.rsplit_once('.') {
+        Some((stem, ext)) if crate::unconvert::WHOLE.contains(&ext) => stem.to_string(),
+        _ => f.to_string(),
+    }
+}
+
+/// Entries changed by more than one installed mod: (entry, the mods in load order).
+fn conflicts(st: &State) -> BTreeMap<String, Vec<String>> {
+    let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for m in &st.mods {
+        let mut seen = std::collections::BTreeSet::new();
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if seen.insert(target(f)) {
+                by.entry(target(f)).or_default().push(State::name(m).to_string());
+            }
+        }
+    }
+    by.retain(|_, v| v.len() > 1);
+    by
+}
+
+fn report_conflicts(json_out: bool, st: &State) {
+    for (entry, mods) in conflicts(st) {
+        if json_out {
+            println!("{}", json!({ "conflict": entry, "mods": mods, "wins": mods.last() }));
+        } else {
+            eprintln!("conflict: {entry} is changed by {}; {} wins where they change the same thing", mods.join(", "), mods.last().unwrap());
+        }
+    }
+}
+
+/// Rebuilds every archive the installed mods go into, and deletes the ones no longer needed.
+fn deploy(ctx: &Ctx, game: &Path, st: &mut State) -> Result<()> {
+    let rpf = st.root.join("rpf");
+    let mut files = Vec::new();
+    for m in &st.mods {
+        let dir = st.package(State::name(m));
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            files.push((f.to_string(), dir.join(f)));
+        }
+    }
+    let written = if files.is_empty() { Vec::new() } else { modpack::pack_files(ctx, game, files, &rpf)? };
+    for old in st.deployed.iter().filter(|d| !written.contains(d)) {
+        let p = rpf.join(old);
+        if p.is_file() {
+            std::fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
+        }
+        // and the folders it was in, when empty
+        let mut d = p.parent();
+        while let Some(dir) = d.filter(|d| *d != rpf && d.starts_with(&rpf)) {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+            d = dir.parent();
+        }
+    }
+    st.deployed = written;
+    report_conflicts(ctx.json, st);
+    Ok(())
+}
+
+pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> Result<()> {
+    let m = manifest(src)?;
+    let name = State::name(&m).to_string();
+    let (want, have) = (m["build"].as_str().unwrap_or_default(), game_build(game)?);
+    if want != have && !force {
+        bail!("{name} is for game version {want:?}, this game is {have}: --force installs it anyway");
+    }
+    let mut st = State::load(root)?;
+    // copy the listed files (an upgrade replaces the old copy and keeps its place in the load order)
+    let pkg = st.package(&name);
+    let staging = pkg.with_extension("new");
+    let _ = std::fs::remove_dir_all(&staging);
+    for f in m["files"].as_array().unwrap().iter().filter_map(Value::as_str) {
+        let to = staging.join(f);
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::copy(src.join(f), &to).with_context(|| format!("copying {f}"))?;
+    }
+    write_json(&staging.join(MANIFEST), &m)?;
+    if pkg.exists() {
+        std::fs::remove_dir_all(&pkg).with_context(|| format!("removing {}", pkg.display()))?;
+    }
+    std::fs::rename(&staging, &pkg)?;
+    match st.position(&name) {
+        Some(i) => st.mods[i] = m,
+        None => st.mods.push(m),
+    }
+    let r = deploy(ctx, game, &mut st);
+    st.save()?;
+    r?;
+    println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
+    Ok(())
+}
+
+pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<()> {
+    let mut st = State::load(root)?;
+    let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
+    let m = st.mods.remove(i);
+    let pkg = st.package(State::name(&m));
+    let r = deploy(ctx, game, &mut st);
+    st.save()?;
+    r?;
+    if pkg.exists() {
+        std::fs::remove_dir_all(&pkg).with_context(|| format!("removing {}", pkg.display()))?;
+    }
+    st.save()?;
+    println!("uninstalled {}", State::name(&m));
+    Ok(())
+}
+
+/// Moves `name` to `to` (1 = first, lowest priority) in the load order.
+pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Result<()> {
+    let mut st = State::load(root)?;
+    let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
+    ensure!(to >= 1 && to <= st.mods.len(), "position {to}: there are {} mods", st.mods.len());
+    let m = st.mods.remove(i);
+    st.mods.insert(to - 1, m);
+    let r = deploy(ctx, game, &mut st);
+    st.save()?;
+    r
+}
+
+pub fn list(json_out: bool, root: &Path) -> Result<()> {
+    let st = State::load(root)?;
+    for (i, m) in st.mods.iter().enumerate() {
+        let n = m["files"].as_array().map_or(0, Vec::len);
+        if json_out {
+            println!("{}", json!({ "order": i + 1, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
+        } else {
+            println!("{:>3}  {}  {}  (game {}, {n} files)", i + 1, State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?"));
+        }
+    }
+    if st.mods.is_empty() && !json_out {
+        println!("no mods installed in {}", root.display());
+    }
+    report_conflicts(json_out, &st);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_name_the_entries_they_change() {
+        assert_eq!(target("data.rpf/data/lang/american_final.rpf/global.json"), "data.rpf/data/lang/american_final.rpf/global");
+        assert_eq!(target("data.rpf/ui/x.ztd/tex_a.png"), "data.rpf/ui/x.ztd");
+        assert_eq!(target("audio.rpf/sfx/a.rpf/640c6721c3a9c4a4/001_ca81e8bd.opus"), "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4");
+        assert_eq!(target("common.rpf/data/version.txt"), "common.rpf/data/version.txt");
+    }
+}

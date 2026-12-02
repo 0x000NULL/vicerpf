@@ -9,6 +9,7 @@ mod convert;
 mod dav;
 mod mcp;
 mod modpack;
+mod mods;
 mod package;
 mod psin;
 mod texttable;
@@ -186,7 +187,9 @@ enum Cmd {
 #[derive(Subcommand)]
 enum ModCmd {
     /// Rebuild the archives that a folder of loose files goes into (laid out like the package:
-    /// common.rpf/data/version.txt, nested archives included) into the mods folder
+    /// common.rpf/data/version.txt, nested archives included) into the mods folder. Files as `convert`
+    /// writes them go back into their entries: <entry>.json (text tables), <entry>.ztd/<texture>.png,
+    /// <entry>.opus or <entry>/<NNN_hash>.opus (AWC sounds)
     Pack {
         /// The game folder
         game: PathBuf,
@@ -195,6 +198,61 @@ enum ModCmd {
         /// Where the rebuilt archives go: the rpf folder beside the mod loader
         #[arg(short, long)]
         out: PathBuf,
+    },
+    /// Write a mod's manifest (vicerpf-mod.json), listing every file in the folder
+    Init {
+        /// The mod folder (files laid out as for `mod pack`)
+        dir: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "1.0")]
+        version: String,
+        #[arg(long, default_value = "")]
+        author: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        /// The game version it is for (default: the game folder's, from --game)
+        #[arg(long)]
+        build: Option<String>,
+        /// The game folder, for the version
+        #[arg(long)]
+        game: Option<PathBuf>,
+    },
+    /// Install a mod (a folder with vicerpf-mod.json) at the end of the load order, or upgrade it in
+    /// place, and rebuild the archives of every installed mod for the mod loader
+    Install {
+        /// The game folder
+        game: PathBuf,
+        /// The mod folder
+        src: PathBuf,
+        /// The mods folder (default: %LOCALAPPDATA%\victory\mods)
+        #[arg(long)]
+        mods: Option<PathBuf>,
+        /// Install a mod made for another game version
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove an installed mod and rebuild (or delete) the archives it went into
+    Uninstall {
+        /// The game folder
+        game: PathBuf,
+        name: String,
+        #[arg(long)]
+        mods: Option<PathBuf>,
+    },
+    /// The installed mods in load order (later ones win), and the entries more than one changes
+    List {
+        #[arg(long)]
+        mods: Option<PathBuf>,
+    },
+    /// Move a mod in the load order (1 = first, lowest priority) and rebuild
+    Order {
+        /// The game folder
+        game: PathBuf,
+        name: String,
+        position: usize,
+        #[arg(long)]
+        mods: Option<PathBuf>,
     },
 }
 
@@ -249,9 +307,28 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    // mod commands that need no game executable
+    let mods_root = |m: &Option<PathBuf>| m.clone().map_or_else(mods::default_root, Ok);
+    match &cli.cmd {
+        Cmd::Mod { cmd: ModCmd::Init { dir, name, version, author, description, build, game } } => {
+            let build = match (build, game) {
+                (Some(b), _) => b.clone(),
+                (None, Some(g)) => mods::game_build(g)?,
+                (None, None) => bail!("give --build or --game"),
+            };
+            return mods::init(dir, name, version, author, description, &build);
+        }
+        Cmd::Mod { cmd: ModCmd::List { mods } } => {
+            let ctx_json = cli.json;
+            return mods::list(ctx_json, &mods_root(mods)?);
+        }
+        _ => {}
+    }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mod { cmd: ModCmd::Pack { game: dir, .. } } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } } => game.clone(),
+        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
@@ -319,6 +396,10 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir } => mcp::serve(&ctx, &dir),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
+        Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } => mods::install(&ctx, &game, &mods_root(&mods)?, &src, force),
+        Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name),
+        Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position),
+        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;

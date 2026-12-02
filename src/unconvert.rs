@@ -21,7 +21,14 @@ pub const WHOLE: &[&str] = &["json", "opus"];
 pub fn entry(data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     match files {
-        [(m, p)] if m == ".json" && texttable::is_table(data) => texttable::apply(data, &texttable::from_json(&read(p)?)?),
+        // several (one per mod): applied in order, each changing only the texts it differs from the game in
+        _ if files.iter().all(|f| f.0 == ".json") && texttable::is_table(data) => {
+            let mut edits = Vec::new();
+            for (_, p) in files {
+                edits.extend(texttable::from_json(&read(p)?).with_context(|| format!("reading {}", p.display()))?);
+            }
+            texttable::apply(data, &edits)
+        }
         _ if name.ends_with(".ztd") && virt > 0 => {
             let texs = texture::dictionary(data, virt as usize)?;
             let mut out = data.to_vec();

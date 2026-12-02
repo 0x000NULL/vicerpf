@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use vicerpf_core::{rpf::Archive, write};
 
 /// The files under `dir`, by their path relative to it (with '/').
-fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -75,9 +75,20 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: &mut
 }
 
 pub fn pack(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
+    let list = files(src)?;
+    if list.is_empty() {
+        bail!("{} holds no files", src.display());
+    }
+    pack_files(ctx, game, list, out).map(|_| ())
+}
+
+/// Rebuilds the archives `files` (path in the package, file) go into, under `out`; returns the paths
+/// of the archives written, relative to `out`. Files of the same path are all used, in order: a later
+/// one replaces an earlier one, or for converted forms is merged with it (unconvert.rs).
+pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<Vec<String>> {
     // group the files by the archive on disk they go into: the longest leading path that is a file of the package
     let mut by: BTreeMap<PathBuf, (String, Vec<(Vec<String>, PathBuf)>)> = BTreeMap::new();
-    for (rel, file) in files(src)? {
+    for (rel, file) in files {
         let parts: Vec<&str> = rel.split('/').collect();
         let Some(k) = (1..parts.len()).rev().find(|&k| game.join(parts[..k].join("/")).is_file()) else {
             bail!("{rel}: no archive of {} at the start of this path", game.display());
@@ -85,22 +96,24 @@ pub fn pack(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
         let slot = by.entry(game.join(parts[..k].join("/"))).or_insert_with(|| (parts[..k].join("/"), Vec::new()));
         slot.1.push((parts[k..].iter().map(|s| s.to_string()).collect(), file));
     }
-    if by.is_empty() {
-        bail!("{} holds no files", src.display());
-    }
+    let mut written = Vec::new();
     for (archive, (rel, files)) in by {
         let a = Archive::open(&ctx.exe, &archive)?;
         let dest = out.join(&rel);
         std::fs::create_dir_all(dest.parent().unwrap())?;
-        let mut f = std::io::BufWriter::new(std::fs::File::create(&dest).with_context(|| format!("creating {}", dest.display()))?);
+        // written beside, then renamed: the mod loader never sees half an archive
+        let tmp = dest.with_extension("rpf.partial");
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
         let n = rebuild(ctx, &a, files, &mut f)?;
         f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        Archive::open(&ctx.exe, &dest).context("reading back the archive written")?;
+        Archive::open(&ctx.exe, &tmp).context("reading back the archive written")?;
+        std::fs::rename(&tmp, &dest).with_context(|| format!("replacing {}", dest.display()))?;
         if ctx.json {
             println!("{}", serde_json::json!({ "archive": rel, "written": dest, "files": n }));
         } else {
             println!("{rel}: {n} files -> {}", dest.display());
         }
+        written.push(rel);
     }
-    Ok(())
+    Ok(written)
 }
