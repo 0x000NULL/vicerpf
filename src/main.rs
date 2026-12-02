@@ -485,7 +485,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline),
         Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
-        Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all) },
+        Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir } => mcp::serve(&ctx, &dir),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),

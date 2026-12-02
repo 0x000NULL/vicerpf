@@ -86,6 +86,13 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// For the MCP server: one entry converted under `base`, and what was written.
+pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
+    let mut n = Count::default();
+    entry(ctx, data, name, virt, base, dict, false, &mut n)?;
+    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.plugin, base.display()))
+}
+
 /// One entry: what it converts to, written under `base` (its own path in the output folder).
 fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, n: &mut Count) -> Result<()> {
     use vicerpf_core::plugin::Converter;

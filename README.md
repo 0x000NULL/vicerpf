@@ -194,7 +194,8 @@ vicerpf --json ls common.rpf | jq -r 'select(.size > 100000) | .path'
 ```
 
 `vicerpf mcp <game folder>` is a Model Context Protocol server on stdio, with `list`, `info`, `read`,
-`find` and `extract` tools, so an AI agent can browse the package. For Claude Code:
+`find`, `extract`, `convert` (PSIN as XML and text tables as JSON returned, textures and sounds written),
+`refs` and `hash` tools, so an AI agent can browse the package. For Claude Code:
 
 ```
 claude mcp add vicerpf -- vicerpf mcp H:\GTA6\GTA6.Xbox.v1.0.2.1

@@ -144,7 +144,7 @@ impl Index {
 
 /// `vicerpf refs <dir> <what>`: entries that mention `what` (a name, or an entry's path), and when it
 /// is an entry, the entries it mentions.
-pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool) -> Result<()> {
+pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) -> Result<()> {
     let ix = Index::open(ctx, dir)?;
     let entry = ix.paths.iter().position(|p| p.eq_ignore_ascii_case(what.trim_start_matches('/')));
     let key = match entry {
@@ -154,7 +154,6 @@ pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool) -> Result<()> {
             None => key_of(what),
         },
     };
-    let out = &mut std::io::stdout().lock();
     let mut users = ix.by_key(key);
     users.sort_by(|a, b| ix.paths[a.0].cmp(&ix.paths[b.0]).then(a.1.cmp(&b.1)));
     users.dedup_by_key(|u| u.0);

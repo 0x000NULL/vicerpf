@@ -1,5 +1,5 @@
 //! `vicerpf mcp <game folder>`: a Model Context Protocol server on stdin/stdout, so AI agents can browse
-//! the package: list, info, read, find and extract. JSON-RPC 2.0, one message per line.
+//! the package: list, info, read, find, extract, convert, refs and hash. JSON-RPC 2.0, one message per line.
 
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
@@ -22,6 +22,15 @@ fn tools() -> Value {
         { "name": "find", "description": "Entries anywhere in the package whose name matches a pattern with * and ?.",
           "inputSchema": { "type": "object", "required": ["pattern"], "properties": {
             "pattern": { "type": "string" }, "limit": { "type": "integer", "description": "default 500" } } } },
+        { "name": "convert", "description": "An entry in a form other tools read: PSIN data as XML and text tables as JSON are returned; with out, every form (textures as PNG, sounds as Ogg Opus) is written under that folder.",
+          "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path,
+            "out": { "type": "string", "description": "a folder to write the converted files to" },
+            "max_bytes": { "type": "integer", "description": "at most this many bytes returned (default 65536)" } } } },
+        { "name": "refs", "description": "Entries that mention a name (as text, joaat or name64), and for an entry path the entries it mentions. Needs `vicerpf refs <game> build` once.",
+          "inputSchema": { "type": "object", "required": ["what"], "properties": {
+            "what": { "type": "string", "description": "a name (picador), an entry path, or a name64 (0x...)" } } } },
+        { "name": "hash", "description": "The game's hashes of a text: joaat (32-bit) and name64 (64-bit, entry names).",
+          "inputSchema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } },
         { "name": "extract", "description": "Write an entry's decoded contents to a file.",
           "inputSchema": { "type": "object", "required": ["path", "out"], "properties": { "path": path,
             "out": { "type": "string", "description": "the file to write" } } } },
@@ -38,6 +47,11 @@ fn hexdump(d: &[u8]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The executable the keys came from: beside or above the game folder.
+fn exe_path(dir: &Path) -> Result<std::path::PathBuf> {
+    vicerpf_core::exe::Exe::find(dir)
 }
 
 fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
@@ -126,6 +140,38 @@ fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
             let out = arg("out")?;
             std::fs::write(out, &d).with_context(|| format!("writing {out}"))?;
             Ok(format!("{} bytes written to {out}", d.len()))
+        }
+        "convert" => {
+            let (a, e) = ctx.open(&full(arg("path")?))?;
+            let e = e.context("that is an archive: convert one entry")?;
+            let d = a.read(&ctx.exe, &e)?;
+            let names = crate::convert::joaat_names(&exe_path(dir)?)?;
+            let lookup = |h: u32| names.get(&h).cloned();
+            let dict = crate::psin::Dict(&lookup);
+            let name = ctx.name(&e);
+            if let Some(out) = args.get("out").and_then(Value::as_str) {
+                return crate::convert::entry_to(ctx, &d, &name, e.virt, &Path::new(out).join(crate::safe(&name)), &dict);
+            }
+            let text = if d.starts_with(b"PSIN") {
+                crate::convert::psin_xml(&d, &dict)?
+            } else if crate::texttable::is_table(&d) {
+                let list = crate::texttable::entries(&d)?.unwrap_or_default();
+                let map: serde_json::Map<String, Value> = list.into_iter().map(|(k, v)| (lookup(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();
+                serde_json::to_string_pretty(&map)?
+            } else {
+                bail!("{name}: give out (a folder) for this kind of entry");
+            };
+            let max = args.get("max_bytes").and_then(Value::as_u64).unwrap_or(65536) as usize;
+            Ok(if text.len() > max { format!("{}\n[{} of {} bytes]", &text[..text.floor_char_boundary(max)], max, text.len()) } else { text })
+        }
+        "refs" => {
+            let mut out = Vec::new();
+            crate::refs::query(ctx, dir, arg("what")?, false, &mut out)?;
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        }
+        "hash" => {
+            let t = arg("text")?;
+            Ok(json!({ "joaat": format!("0x{:08X}", vicerpf_core::hash::joaat(t)), "name64": format!("0x{:016X}", vicerpf_core::hash::name64(t)) }).to_string())
         }
         _ => bail!("no tool {name}"),
     }
