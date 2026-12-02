@@ -102,7 +102,9 @@ The signature is RSA PKCS#1 v1.5 with SHA-256 over a 32-byte message that is its
 
 All 4,373 archives of 1.0.2.1 (nested ones included) verify this way, and `vicerpf verify` checks it. A
 rebuilt archive cannot carry a valid signature without Rockstar's private key.
-The check only runs when a flag of the mounting device is clear (0x1408EC200).
+The check only runs when bit 0 of the mounting device's flags is clear (0x1408EC200: `mov al,[rdx+8];
+test al,1; sete dl`), and a failed check fails the open; vicerpf's mod loader turns `sete dl` into
+`xor dl,dl` in memory so rebuilt archives load.
 
 ## Columns
 

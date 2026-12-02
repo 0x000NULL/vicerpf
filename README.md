@@ -14,7 +14,7 @@ above the archive, or `--exe`). Nothing from the game is in this repository.
 ## Use
 
 ```
-vicerpf names build H:\GTA6\GTA6.Xbox.v1.0.2.1     # once: collect names from your copy (about 15 min)
+vicerpf names build H:\GTA6\GTA6.Xbox.v1.0.2.1     # once: collect names from your copy (about 8 min)
 vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1     # how many entries of each archive have a name
 
 vicerpf info  common.rpf
@@ -48,7 +48,7 @@ column disagrees with the name, which should stay 0.
 
 `names build` also downloads ViceViewerVI's public name list (MIT, `src/names.txt.gz` of
 github.com/rpfexplorer/ViceViewerVI) and keeps the names in it that match an entry, in your own list
-only; `--offline` skips it. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 92.7% of entries
+only; `--offline` skips it. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 92.6% of entries
 with 0 joaat mismatches (`--offline`: 52.5%, from the package alone; most of the rest, bare map tile,
 placement and LOD names, do not occur as text in anything the scan reads).
 
@@ -149,8 +149,9 @@ Each writes a new copy of the archive on disk (never the original), rebuilding n
 way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
 stored, encryption included. New contents are stored in 64 KB zlib chunks, unencrypted. The table of
 contents is written in the clear: the executable carries only the decrypting half of its keys. The
-archive's signature is kept but no longer matches its contents. Whether the game loads such an archive
-has not been tried yet. Resource entries can be replaced only by contents of the same size.
+archive's signature is kept but no longer matches its contents, so the game loads such an archive only
+with its signature check off, which the mod loader does (below). Resource entries can be replaced only by
+contents of the same size.
 
 ### Mods
 
@@ -207,12 +208,12 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 
 | Command | Time |
 |---|---|
-| `verify` (every table, signature and entry location) | 1.0 s |
+| `verify` (every table, signature and entry location) | 1.2 s |
 | `verify --data` (decode every entry) | 2 min 28 s, 0 problems |
 | `find` without an index / with one | 1.9 s / 0.7 s |
 | `index` | 1.9 s |
 | `extract common.rpf` (418 entries) | 0.7 s |
-| `names build` (reads every entry up to 32 MB) | 6 min 22 s |
+| `names build` (reads every entry up to 32 MB) | 7 min 32 s |
 
 Archive files are memory-mapped once and read in parallel (rayon).
 
