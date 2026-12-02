@@ -213,5 +213,10 @@ These are the formats inside the entries, not RPF9 itself; each module's doc com
   u32 extra }), LENM, LSNS, LGID, LRSC (holds its own `0DRP` resource) and CHKS. Members named 0x100
   describe the element type of the container member that follows them. Type codes seen: 21 and 33
   (4 bytes), 32 (2 bytes), 80 (a fixed array of the element before it), 5, 7, 74, 92, 117 (16 bytes:
-  a container). Every PSIN in data.rpf (2,573) is of this kind; only script.rpf's placement files are
-  forge9's binary-XML DOM, whose values convert.
+  a container). The PSIN section: a table of blocks { u32 type hash, u32 size, 0xAA x 8 }, then the
+  blocks aligned to 16, the first holding the root struct. References are u64: block number (from 1)
+  in the low 12 bits, offset in it from bit 20. Arrays: type 82 { u64 ref, u16 count, u16 capacity },
+  type 92 { u32 count, u32 capacity, u64 ref }; the full type table is in src/pso.rs. CHKS: { u32 BE
+  file length, u32 BE checksum, 0x7A707070 }, the checksum joaat over signed bytes (movsx), seeded
+  0x3FAC7125, of the whole file with those two fields zeroed (0x144DD1900, from the reader at
+  0x14407E6B0, which checks it when its caller asks).

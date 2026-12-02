@@ -85,9 +85,11 @@ vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio 
 
 Each entry goes to its own path under the output folder, by what it holds:
 
-- PSIN (compiled game data) goes to XML with forge9's parser: the document itself for the binary-XML
-  kind (script.rpf's 1,012 placement files: positions, headings, flags), else the entry's schema
-  (structs, members, enums). Names are those of the executable's strings whose joaat matches.
+- PSIN (compiled game data) goes to XML: its data, decoded with the schema each file carries (every
+  value of data.rpf's PSIN files but a few rare types, which come out as hex: 2,493 of 2,573 files),
+  or with forge9's parser for the binary-XML kind (script.rpf's 1,012 placement files), else the
+  schema alone. Names are those of the executable's strings whose joaat matches; most member names
+  are not among them, so they show as `_0x` and their hash.
 - Text tables (the `data/lang/*.rpf` archives: dialogue, UI) go to JSON, label hash -> text, UTF-8 for
   every language (american_final.rpf: 1,114 tables). The labels themselves are not stored.
 - Texture dictionaries (`.ztd`) go to a folder with one PNG per texture (BC1/3/4/5/7 and B8G8R8A8,
@@ -106,6 +108,9 @@ BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
 **And back.** Edit what `convert` wrote and give it to `mod pack` (or `mod install`) in the same layout:
 the original entry is the template, and an unedited file gives back the entry's own bytes.
 
+- `<entry>.xml`: a PSIN file's values (numbers, vectors, names, enums), written in place; array sizes
+  and references can not change. The file's checksum (CHKS) is recomputed. All 2,493 come back byte
+  for byte unedited.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
   (a table keeps up to 1 MiB of text per page). Labels must be the table's own.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
@@ -296,8 +301,9 @@ archive).
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
 - The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
-- PSIN data files convert to their schema (structs, members, enums) but not yet to their values, so
-  they do not convert back yet. Text tables cannot gain labels; music streams cannot be replaced; a
+- PSIN: values change, structure (array sizes, references) does not; 80 of data.rpf's 2,573 files
+  convert to their schema only. The vehicle and ped metadata under packs.rpf are `0DRP` resources,
+  not PSIN, and do not convert yet. Text tables cannot gain labels; music streams cannot be replaced; a
   replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
   identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or

@@ -438,7 +438,33 @@ pub fn apply(d: &[u8], xml: &str) -> Result<Vec<u8>> {
             res[l.at..l.at + l.len].copy_from_slice(&bytes);
         }
     }
+    if res != d {
+        checksum(&mut res);
+    }
     Ok(res)
+}
+
+/// Rewrites the CHKS section: { u32 BE file length, u32 BE checksum, 0x7A707070 }, the checksum being
+/// joaat over signed bytes, seeded 0x3FAC7125, of the whole file with those two fields zeroed (the
+/// reader 0x14407E6B0 checks it when asked to, hashing with 0x144DD1900).
+fn checksum(d: &mut [u8]) {
+    let Some(i) = d.windows(4).rposition(|w| w == b"CHKS") else { return };
+    if i + 16 > d.len() {
+        return;
+    }
+    d[i + 8..i + 16].fill(0);
+    let mut h: u32 = 0x3FAC_7125;
+    for &c in d.iter() {
+        h = h.wrapping_add(c as i8 as i32 as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h = h.wrapping_add(h << 15);
+    let len = d.len() as u32;
+    d[i + 8..i + 12].copy_from_slice(&len.to_be_bytes());
+    d[i + 12..i + 16].copy_from_slice(&h.to_be_bytes());
 }
 
 #[cfg(test)]
@@ -465,6 +491,9 @@ mod tests {
                 let Some(x) = to_xml(&data, &dict).unwrap_or_else(|e| panic!("{}: {e:#}", p.display())) else { continue };
                 conv += 1;
                 assert!(apply(&data, &x).unwrap() == data, "{}", p.display());
+                let mut c = data.clone();
+                checksum(&mut c);
+                assert!(c == data, "{}: checksum", p.display());
                 // the first float, changed, reads back
                 if let Some(i) = x.find(">1<") {
                     let y = format!("{}>2<{}", &x[..i], &x[i + 3..]);
