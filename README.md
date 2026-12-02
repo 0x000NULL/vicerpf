@@ -62,6 +62,17 @@ archives open like folders), the selected entry on the right (text, or a hex dum
 folder, Space to mark entries and `x` to extract them (to `out`, or `-o`), arrows or h/j/k/l to move,
 `q` to quit.
 
+### Desktop app
+
+`vicerpf gui <game folder>` opens a window (the system WebView: WebView2 on Windows, WKWebView on macOS;
+the web browser on Linux, or with `--browser`) for the whole package: archives as folders, search,
+and a preview of each entry: texture dictionaries as a grid of images, sounds with players, text tables
+as an editable list, PSIN as XML, text, and hex. Extract with the buttons or by dragging an entry out of
+the window; replace by dropping a file on an entry, a texture or a sound (PNG, Ogg Opus, JSON or the raw
+file). Staged changes are kept until **Build and install** makes them a mod and installs it with the mod
+manager (below). It is served on 127.0.0.1 only and refuses requests from other pages; `--serve` only
+serves it, for any browser.
+
 ### Convert
 
 ```
@@ -92,6 +103,22 @@ Each entry goes to its own path under the output folder, by what it holds:
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
 
+**And back.** Edit what `convert` wrote and give it to `mod pack` (or `mod install`) in the same layout:
+the original entry is the template, and an unedited file gives back the entry's own bytes.
+
+- `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
+  (a table keeps up to 1 MiB of text per page). Labels must be the table's own.
+- `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
+  filter), encoded in the texture's own format (BC1-5 and BC7 by block_compression, RGBA/BGRA, 16-bit
+  R from 16-bit grey) and tiled the way the console reads it.
+- `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
+  sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). The packets go
+  into 2 KiB pages with a new seek table and sample count. Music streams are not replaced yet.
+
+Tested: a 36,888-label table, a BC3 dictionary of 45 textures and a 28-sound AWC come back byte for byte
+unedited; edits read back as made (an ffmpeg-encoded sound decodes to the same PCM as the file given).
+`vicerpf mod check` lists what would not go back before anything is written.
+
 ### Mount
 
 ```
@@ -114,7 +141,18 @@ vicerpf index H:\GTA6\GTA6.Xbox.v1.0.2.1            # once (about 10 s): find th
 vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"  # under a second instead of 30
 vicerpf grep  common.rpf VERSION_NUMBER -i           # entries whose decoded contents hold a string
 vicerpf diff  old\common.rpf new\common.rpf          # or two game folders; --json for one object
+vicerpf diff  old new --changelog changes.md --mods   # a Markdown changelog; installed mods it breaks
+vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 build        # once: what every entry mentions
+vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 picador      # entries that mention it; for an entry path,
+                                                    # also the entries it mentions
+vicerpf hash  picador                                 # joaat and name64 of a text
+vicerpf whatis 0x59E0FBF3 --exe game_scarlett_master.exe   # names with that hash
 ```
+
+`refs build` reads every entry once (resources: the virtual block, where references are) and records
+each known name it finds: as text, as the joaat of a listed name (aligned u32), or as an entry's name64
+(aligned u64). `refs <name>` then answers from a memory-mapped file. An entry's own list leaves joaat
+matches out (a u32 matches one of a million names by chance about once in 4,000 values) unless `--all`.
 
 The index is kept beside the name list and used only while no archive (and not the name list) has
 changed since it was built. `diff` matches entries by name and calls an entry changed when its trailer
@@ -150,8 +188,8 @@ way out, then reads the changed entries back to check them. Entries left alone k
 stored, encryption included. New contents are stored in 64 KB zlib chunks, unencrypted. The table of
 contents is written in the clear: the executable carries only the decrypting half of its keys. The
 archive's signature is kept but no longer matches its contents, so the game loads such an archive only
-with its signature check off, which the mod loader does (below). Resource entries can be replaced only by
-contents of the same size.
+with its signature check off, which the mod loader does (below). A resource entry may change size in its
+virtual block; its physical block (pixels, vertices) keeps its size.
 
 ### Mods
 
@@ -161,12 +199,36 @@ included), each once. `tools\modloader` is a VIctory mod (`vicerpf_mods.dll`) th
 those rebuilt archives in place of its own, so the install is never changed; see its README.
 
 Shown in the game (Xbox Series 1.0.2.1 under VIctory, 2026-12-01): `common.rpf` rebuilt with one entry
-changed (`dataersion.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
+changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
 `Americas XboxSeriesX Master (LLVM) 930.048.020-vicerpf-mod` and a `Game Version Ext` of
 `930.048.020-vicerpf-mod`: text that exists nowhere on disk except, compressed, in the rebuilt archive.
 The loader has to switch off the game's archive signature check for this (a rebuilt archive cannot carry
 a valid signature); it does so in memory only.
+
+**Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
+manifest, `vicerpf-mod.json` (name, version, author, description, the game version it is for, and its
+files), which `mod init` writes:
+
+```
+vicerpf mod init    mymod --name my-mod --game H:\GTA6\GTA6.Xbox.v1.0.2.1
+vicerpf mod check   H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # every problem, nothing written
+vicerpf mod install H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # into %LOCALAPPDATA%\victory\mods (--mods)
+vicerpf mod list    --game H:\GTA6\GTA6.Xbox.v1.0.2.1    # load order; entries changed by more than one
+vicerpf mod order   H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod 1  # 1 = first, lowest priority
+vicerpf mod uninstall H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod
+vicerpf mod redeploy  H:\GTA6\GTA6.Xbox.v1.0.2.1         # after a game update
+```
+
+Every change rebuilds the archives of all installed mods together, in load order, into the folder the
+loader reads, and deletes the ones no longer needed. Converted forms merge: two mods that change
+different labels of a table, different textures of a dictionary or different sounds of an AWC both take
+effect; where two change the same thing, or replace the same raw file, the later one wins, and `install`
+and `list` name the entries more than one mod changes. Uninstalling the last mod leaves nothing behind.
+`mod check` reports unknown entries, converted files that would not go back (image size, unknown
+labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), resources
+whose physical block would change, and a missing mod loader (without it the game stops on the first
+rebuilt archive).
 
 ### Verify
 
@@ -214,6 +276,8 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 | `index` | 1.9 s |
 | `extract common.rpf` (418 entries) | 0.7 s |
 | `names build` (reads every entry up to 32 MB) | 7 min 32 s |
+| `refs build` (every entry up to 64 MB: 59.6 million references, an 850 MB index) | 2 min 42 s |
+| `refs picador` (168 entries that mention it) | 0.8 s |
 
 Archive files are memory-mapped once and read in parallel (rayon).
 
@@ -232,6 +296,9 @@ archive).
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
 - The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
+- PSIN data files convert to their schema (structs, members, enums) but not yet to their values, so
+  they do not convert back yet. Text tables cannot gain labels; music streams cannot be replaced; a
+  replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
   identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or
   decoded bytes, unseeded or seeded with the entry's name hash),

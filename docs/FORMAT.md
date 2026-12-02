@@ -113,7 +113,7 @@ test al,1; sete dl`), and a failed check fails the open; vicerpf's mod loader tu
 | 0x73BCB72DCE74F11F | 8 | name: low 64 bits of MurmurHash3 x64_128 (seed 0) of the lowercase name |
 | 0xB7076B6245D35FB5 | 4 | joaat of the same name (resources, and entries looked up by 32-bit hash) |
 | 0x33F70DFAF2C50989 | 24 | location: offset = (u64[0] & 2^40-1) << 4, stored = (u64[1] & 2^40-1) << 4, size = u64[2] & 2^44-1, type = byte +5 |
-| 0xBA180AFB232D1B4B | 20 | resource location: offset = u32[3] << 4, stored = u32[2] << 4, size = (u32[1] & ~0xF) + (u32[0] & 0x7FFFFFF0), type = byte +0x10 |
+| 0xBA180AFB232D1B4B | 20 | resource location: offset = u32[3] << 4, stored = u32[2] << 4, size = (u32[1] & ~0xF) + (u32[0] & 0x7FFFFFF0), type = byte +0x10. u32[0] & 0x7FFFFFF0 is the virtual block's size and u32[1] & ~0xF the physical block's, exact (not page-rounded); the low bits are flags (u32[1] & 0xF = 3 in every 1.0.2.1 entry seen) |
 | 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE |
 | 0x286030A358A789FB | 64 | file cipher: { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8, u8 format } |
@@ -189,10 +189,29 @@ These are the formats inside the entries, not RPF9 itself; each module's doc com
   location's u32[0] & 0x7FFFFFF0 bytes). Every Xbox texture seen uses tile mode 5, Gfx10 4 KiB tiles
   with the mip tail of bcpack-rs; element bit patterns (lowest address bit first): 16-byte blocks
   `yyxxyxyx`, 8-byte blocks `xyyxxyxyx`, 4-byte pixels `xxyyyxyxyx`, 2-byte pixels `xxxyyyxyxyx`.
-- **Text tables** (`data/lang`, src/texttable.rs): a resource with `0DRP` at +0x10 and regions listed
-  at +0x38 (count +0x48): strings (kind 0x10), values (0xA8478889; string offset << 20 | 4) and a hash
-  map (0x0101; slots { u32 label hash, u32 0, u64 value index << 24 | 1 }).
+- **Text tables** (`data/lang`, src/texttable.rs): a resource with `0DRP` at +0x10 and regions
+  { u32 kind, u32 size, u64 pointer } listed at +0x38, their count the u16 at +0x4C (the u32 at +0x48
+  counts kinds: 4). Kinds: 0x10 a page of strings (UTF-8, 0-terminated; one page per MiB of text, in
+  order: american_final.rpf's `global` has three), 0xA8478889 the values (16 bytes; the second u64 =
+  string offset << 20 | (4 + page)), 0x0101 a hash map (control bytes, then slots { u32 label hash,
+  u32 0, u64 value index << 24 | 1 }; one slot per value), 0x99331089 16 bytes whose second u32 is the
+  number of values. The labels are 32-bit hashes; their text is not stored. Writing back (vicerpf):
+  changed texts are appended to the last page, which moves to the end of the resource; its region
+  record gets the new size and pointer, and the values their new offsets.
 - **AWC** (src/awc.rs): codec 0x0B is Opus, as u16 length + packet in 2 KiB pages (20 ms CELT
   fullband frames seen), with 312 samples of encoder delay and up to a packet of padding past the
   header's sample count. Header changes from GTA V: with flag 0x10000 a u16 per stream gives its
-  first tag, followed by (2n + 1) u32 and the tags; flag 0x400000 adds a u32 before them.
+  first tag, followed by (2n + 1) u32 and the tags; flag 0x400000 adds a u32 before them. A sound's
+  tags: 0x55 data, 0x76 format (32 bytes: u32 samples, u32 loop (-1), u16 rate 48000, s16 headroom,
+  u32 samples again, ..., u16 +0x1A the first peak, u8 +0x1C codec, u8 +0x1D 1), 0xA3 seek table
+  (u32 per page: the page's first sample, then the last packet's first sample), 0x36 peaks (u16 per
+  4096 samples after the first: floor(samples / 4096) - 1 of them), 0xBD markers (rare). Music
+  streams have 0x48 (blocks) instead of 0x76. Writing back (vicerpf): new pages, seek table and peaks
+  go at the end of the file and their tags point there; the format's two sample counts are updated.
+- **PSIN** (src/psin.rs): sections PSIN, LSCH (struct schema: 32-byte headers { name, signature, ...,
+  0xAA x 8, size, ..., u16 members }, then 16-byte members { name, offset, u8 type, u8 sub, u16 ref,
+  u32 extra }), LENM, LSNS, LGID, LRSC (holds its own `0DRP` resource) and CHKS. Members named 0x100
+  describe the element type of the container member that follows them. Type codes seen: 21 and 33
+  (4 bytes), 32 (2 bytes), 80 (a fixed array of the element before it), 5, 7, 74, 92, 117 (16 bytes:
+  a container). Every PSIN in data.rpf (2,573) is of this kind; only script.rpf's placement files are
+  forge9's binary-XML DOM, whose values convert.

@@ -3768,6 +3768,7 @@ dependencies = [
  "block_compression",
  "clap",
  "flate2",
+ "memmap2",
  "ogg",
  "png",
  "ratatui",

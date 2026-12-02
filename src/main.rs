@@ -14,6 +14,7 @@ mod modpack;
 mod mods;
 mod package;
 mod psin;
+mod refs;
 mod texttable;
 mod texture;
 mod tui;
@@ -188,6 +189,20 @@ enum Cmd {
     Names {
         #[command(subcommand)]
         cmd: NamesCmd,
+    },
+    /// Which entries mention a name (as text, joaat or name64), and which an entry mentions;
+    /// `refs build <game>` first reads the package once
+    Refs {
+        /// The game folder
+        dir: PathBuf,
+        /// A name (picador), an entry path, or a name64 (0x...); "build" builds the index
+        what: String,
+        /// Also list joaat matches among the names an entry uses (some are chance matches)
+        #[arg(long)]
+        all: bool,
+        /// With build: skip entries larger than this many MB
+        #[arg(long, default_value_t = 64)]
+        max_mb: u64,
     },
     /// The game's hashes of text: joaat (32-bit: labels, script and model names) and name64
     /// (64-bit: archive entry names, of the lowercase name without its extension)
@@ -386,7 +401,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
@@ -453,6 +468,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline),
         Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
+        Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all) },
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir } => mcp::serve(&ctx, &dir),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
