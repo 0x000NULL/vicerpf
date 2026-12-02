@@ -1020,6 +1020,69 @@ mod tests {
         }
     }
 
+    /// Against every archive of the game (VICERPF_GAME_DIR), from tables of contents and one small
+    /// entry each: out-of-line data is accounted for (`array_runs`) in every archive but those with
+    /// column 0x5A9C2ED48D5E0959, whose arrays after the trailer rows are refused; and in every archive
+    /// with an array column, each entry's arrays, found as the game finds them, are the same in a TOC
+    /// written with no change and in one written with an entry replaced by its own contents.
+    #[test]
+    #[ignore]
+    fn the_games_arrays_come_out_as_they_went_in() {
+        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
+        let dir = std::path::Path::new(&dir);
+        let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
+        // archives, refused, with an array column, their arrays, with an entry replaced
+        fn walk(exe: &Exe, a: &Archive, n: &mut [usize; 5]) {
+            let (toc, _) = a.raw_toc(exe).unwrap();
+            let unknown = a.columns.iter().any(|c| c.0 == 0x5A9C_2ED4_8D5E_0959);
+            n[0] += 1;
+            match array_runs(&a.header, &toc) {
+                Err(e) => {
+                    assert!(unknown, "{}: {e:#}", a.label);
+                    n[1] += 1;
+                }
+                Ok(_) => {
+                    assert!(!unknown, "{}: accepted", a.label);
+                    if a.columns.iter().any(|c| ARRAY_COLUMNS.contains(&c.0)) {
+                        let before = arrays(&toc);
+                        n[2] += 1;
+                        n[3] += before.len();
+                        assert_eq!(arrays(&plan(exe, a, vec![]).unwrap().0), before, "{}: no change", a.label);
+                        if let Some(e) = a.entries.iter().find(|e| !e.chunks.is_empty() && e.stored <= 1 << 20) {
+                            let c = Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes: a.read(exe, e).unwrap(), raw: false };
+                            assert_eq!(arrays(&plan(exe, a, vec![c]).unwrap().0), before, "{}: {:016x} replaced", a.label, e.name);
+                            n[4] += 1;
+                        }
+                    }
+                }
+            }
+            for e in &a.entries {
+                if a.is_archive(e) {
+                    walk(exe, &a.nested(exe, e, &format!("{:016x}", e.name)).unwrap(), n);
+                }
+            }
+        }
+        // the 22 archives: in the folder and under pack/
+        let mut tops = Vec::new();
+        let mut dirs = vec![dir.to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(d).unwrap().map(|x| x.unwrap().path()) {
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rpf") {
+                    tops.push(p);
+                }
+            }
+        }
+        tops.sort();
+        let mut n = [0; 5];
+        for p in tops {
+            walk(&exe, &Archive::open(&exe, &p).unwrap(), &mut n);
+        }
+        println!("{} archives, {} refused; {} with an array column: {} arrays the same with no change, and with an entry replaced in {}", n[0], n[1], n[2], n[3], n[4]);
+        assert!(n[2] > 0);
+    }
+
     #[test]
     fn archives_round_trip_through_rebuilds() {
         let exe = Exe::empty();
