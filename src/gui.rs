@@ -214,6 +214,15 @@ impl App<'_> {
             ("GET", "/api/tex") => self.tex(p, i()?),
             ("GET", "/api/audio") => self.audio(p, i()?),
             ("GET", "/api/staged") => ok_json(self.staged()?),
+            ("GET", "/api/refs") => {
+                // entries that mention this one (refs index; empty when there is none)
+                let mut out = Vec::new();
+                let users: Vec<String> = match crate::refs::query(self.ctx, &self.game, p.trim_start_matches('/'), false, &mut out) {
+                    Ok(()) => String::from_utf8_lossy(&out).lines().filter_map(|l| l.strip_prefix("used by  ")).map(|l| l.rsplit_once("  (").map_or(l, |x| x.0).to_string()).collect(),
+                    Err(_) => Vec::new(),
+                };
+                ok_json(json!(users))
+            }
             ("POST", "/api/stage") => ok_json(self.stage(p, q.get("as").map(String::as_str).unwrap_or(""), body)?),
             ("POST", "/api/unstage") => ok_json(self.unstage(q.get("f").map(String::as_str).unwrap_or(""))?),
             ("POST", "/api/build") => ok_json(self.build(q.get("name").map(String::as_str).filter(|n| !n.is_empty()).unwrap_or("gui-mod"))?),

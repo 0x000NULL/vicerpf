@@ -212,7 +212,7 @@ async function select(row, path) {
       ${['psin', 'table'].includes(info.kind) ? `<a href="/api/text?p=${enc(path)}" download="${esc(name)}.${info.kind === 'psin' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'psin' ? 'XML' : 'JSON'}</button></a>` : ''}
       <button id="replace">Replace…</button>
     </div>
-    <div class="tabs"><button class="on" data-t="preview">Preview</button><button data-t="hex">Hex</button></div>
+    <div class="tabs"><button class="on" data-t="preview">Preview</button><button data-t="hex">Hex</button><button data-t="refs">Used by</button></div>
     <div id="pane"></div>
     <div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : ''}</div>`;
   const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'audio' && f.name.endsWith('.opus') && info.streams.length === 1 ? '.opus' : '';
@@ -220,7 +220,7 @@ async function select(row, path) {
   dropTarget($('#zone'), f => stageFile(path, asFor(f), f));
   v.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
     v.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-    b.dataset.t === 'hex' ? hex(path) : preview(path, info);
+    b.dataset.t === 'hex' ? hex(path) : b.dataset.t === 'refs' ? refs(path) : preview(path, info);
   });
   preview(path, info);
 }
@@ -287,6 +287,16 @@ async function preview(path, info) {
     const t = await (await api('/api/text?p=' + enc(path))).text();
     pane.innerHTML = '<pre></pre>'; pane.firstChild.textContent = t.length > 400000 ? t.slice(0, 400000) + '\n…' : t;
   } else hex(path);
+}
+
+async function refs(path) {
+  const pane = $('#pane');
+  pane.innerHTML = '<div class="meta">Looking up…</div>';
+  const users = await (await api('/api/refs?p=' + enc(path))).json();
+  pane.innerHTML = users.length
+    ? '<div class="meta">' + users.length + ' entries mention it (as text, joaat or name64):</div><ul>' + users.map(u => '<li><a href="#/' + esc(u) + '">' + esc(u) + '</a></li>').join('') + '</ul>'
+    : '<div class="meta">No entry mentions it, or the reference index is not built (vicerpf refs &lt;game&gt; build).</div>';
+  pane.querySelectorAll('a').forEach(a => a.onclick = e => { e.preventDefault(); select(document.createElement('div'), '/' + decodeURIComponent(a.getAttribute('href').slice(2))); });
 }
 
 async function hex(path) {
