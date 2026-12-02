@@ -108,17 +108,21 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     let kind = 4 + l.pages.len() as u64 - 1;
     let mut page = d[last_at..last_at + last_len].to_vec();
     let mut words = Vec::new();
-    // the last edit of a label is the one that counts (a later mod's): an earlier text would stay in the
-    // page with nothing pointing at it
-    let last: HashMap<u32, usize> = edits.iter().enumerate().map(|(i, (key, _))| (*key, i)).collect();
+    // An edit that equals the table's own text changes nothing (a mod that ships the whole table with
+    // one label changed must not undo another mod's labels). Of the edits that do change a label, the
+    // last counts (a later mod's): an earlier text would stay in the page with nothing pointing at it.
+    let mut last: HashMap<u32, usize> = HashMap::new();
     for (i, (key, text)) in edits.iter().enumerate() {
         let Some(&w) = slots.get(key) else { bail!("label 0x{key:08X} is not in this table (adding labels is not supported)") };
-        if last[key] != i {
+        if l.text(d, rd64(d, w).unwrap())? != Some(text.as_bytes()) {
+            last.insert(*key, i);
+        }
+    }
+    for (i, (key, text)) in edits.iter().enumerate() {
+        if last.get(key) != Some(&i) {
             continue;
         }
-        if l.text(d, rd64(d, w).unwrap())? == Some(text.as_bytes()) {
-            continue;
-        }
+        let w = slots[key];
         ensure!(!text.as_bytes().contains(&0), "label 0x{key:08X}: the text holds a NUL");
         words.push((w, (page.len() as u64) << 20 | kind));
         page.extend_from_slice(text.as_bytes());
@@ -204,6 +208,9 @@ pub mod tests {
         let two = apply(&d, &[(0x7C40_7083, "LOSER-TEXT".into()), (0x7C40_7083, "Money money".into())]).unwrap();
         assert_eq!(two, e);
         assert!(!two.windows(10).any(|w| w == b"LOSER-TEXT"));
+        // a later file that holds the table's own text for the label (a whole table with another label
+        // changed) does not undo the edit
+        assert_eq!(apply(&d, &[(0x7C40_7083, "Money money".into()), (0x7C40_7083, "Cash".into())]).unwrap(), e);
         assert!(apply(&d, &[(1, "x".into())]).is_err(), "a label the table does not have");
         // a grown table is not trimmed: its used size (+0x4E) is 0; one left alone keeps it
         let mut used = d.clone();

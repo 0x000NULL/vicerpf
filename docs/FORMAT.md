@@ -308,23 +308,31 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
 
 In the game so far: on 2026-12-01 a rebuilt archive with one changed ordinary file (data\version.txt)
 loaded. On 2026-12-02 two launches crashed on resources written by the old writer (Memory map of a
-resource); a later launch that day, with the writer as it is now, ran for 13 minutes
-on a rebuilt data.rpf, audio.rpf (27 GB) and textures.rpf, made by two installed mods and one `mod live`
-pack. VIctory's request log (`--set VICTORY_DSTORAGE_LOG=<file>`) shows 813,549 DirectStorage requests,
-none failed. What that run showed, and what it did not:
+resource); a later launch that day ran for about 13 minutes on a rebuilt data.rpf,
+audio.rpf (28.5 GB) and textures.rpf, made by two installed mods and one `mod live` pack, with ViceHook
+loaded as well, and was closed normally. VIctory's request log (`--set VICTORY_DSTORAGE_LOG=<file>`)
+shows 813,549 DirectStorage requests, none failed. The archives were written by the writer as it is now
+but for one thing: a label that two mods changed still had the losing text in the table, with nothing
+pointing at it (a later edit of a label now replaces an earlier one). What that run showed, and what it
+did not:
 
 - Text table (JSON): the game read the rebuilt `global` of american_final.rpf (one zlib chunk, 1,435,717
-  stored bytes for 3,932,160), and a scan of its memory found the edited texts of both mods in the
-  loaded table. No edited label was seen on screen.
+  stored bytes for 3,932,160), and a scan of the emulator process's memory found the mods' edited texts
+  in the decompressed string page. No edited label was seen on screen.
 - PSIN (XML): the game read the rebuilt `main_colortable.zmt` whole, and the scan found its edited
   bytes in memory.
-- Textures (PNG): the game read three rebuilt texture dictionaries stored in uncompressed chunks
-  (`mod live`) and drew the pause menu from them.
-- Live edit: the pause menu's PNGs were painted while the game ran and `mod live` wrote them into the
-  open archive. When the menu was opened again the game read its dictionary again (a second request, 74
-  seconds after the first) and drew the painted icons, without a restart.
-- Two mods: both were installed together, the install named the one label both change, and both mods'
-  texts were in the game's table. Uninstalling them left the mods folder as it was.
+- Textures (PNG): the game read three rebuilt texture dictionaries stored in uncompressed chunks by
+  `mod live`, their pixels unchanged until the live edit.
+- Live edit: the PNGs of two pause menu dictionaries were painted while the game ran, and `mod live`
+  wrote both into the open archive. When the menu was opened again the game read pausemenu_textures.ztd
+  again (its three chunk requests, 74 seconds after the first read and 27 seconds after the edit) and
+  drew the painted icons of the menu's first page, without a restart. The other one,
+  pausemenu_map.ztd, was read once, after the edit, and the map screen still showed its filter icons
+  unpainted. Why is not known: the game may draw them from a texture store (data\ttdb\ui).
+- Two mods: both were installed together, the install named the text table both change and said that
+  the later mod wins where they change the same label, and the scan found the texts of both. Which text
+  the shared label has in the game was not read back there (the rebuilt table decodes to the later
+  mod's). Uninstalling them left the mods folder as it was.
 - Not shown: the replaced sound and the replaced loading spinner texture, which the game did not ask
   for in that session (it read 383 other sounds of the rebuilt audio.rpf without error); and a texture
   stored in zlib chunks by `mod pack`, since the textures drawn were `mod live`'s.

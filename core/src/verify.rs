@@ -40,13 +40,17 @@ pub fn signed_digest(sig: &[u8], n: &[u8], e: &[u8]) -> Option<[u8; 32]> {
 /// each block exactly, and a chunk that is not zlib is copied as it is. All 1,153,560 resources of
 /// 1.0.2.1 pass; one stored as a file's 64 KiB chunks (vicerpf up to 0.2.1) stopped the game on an
 /// assertion in the pointer fix-up 0x144DA62D0.
+///
+/// Not judged: a resource without a chunk table (the game reads one as plain bytes, a read per block;
+/// no archive of 1.0.2.1 has one, so what it then needs is not known). Stricter than the game: a chunk
+/// that is not zlib must be stored at its full size, as every such chunk of the game's archives is.
 pub fn placement(e: &Entry) -> Option<String> {
     if e.virt == 0 || e.chunks.is_empty() {
         return None;
     }
     let lead = e.stored as i64 - e.chunks.iter().map(|c| (c.stored + c.pad) as i64).sum::<i64>();
     if lead != 16 {
-        return Some(format!("{lead} bytes ahead of its chunks, where the game skips 16"));
+        return Some(format!("its chunks start {lead} bytes into the entry, and the game reads them from 16"));
     }
     if let Some(c) = e.chunks.iter().find(|c| c.codec != 3 && c.stored != c.size) {
         return Some(format!("a chunk of {} bytes stored as it is in {}", c.size, c.stored));
@@ -112,7 +116,8 @@ pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> Vec<String>
     }
     for e in &a.entries {
         if let Some(why) = placement(e) {
-            bad.push(format!("{:016x}: the game cannot place this resource: {why}", e.name));
+            let name = names.get(e.name).map_or(format!("{:016x}", e.name), str::to_string);
+            bad.push(format!("{name}: the game cannot place this resource: {why}"));
         }
         if let (Some(n), Some(h)) = (names.get(e.name), e.hash32) {
             if hash::joaat(n) != h {
@@ -151,7 +156,14 @@ mod tests {
         assert_eq!(placement(&resource(0x600_0000, 0, 16, vec![chunk(0x200_0000, 64, 3); 3])), None);
         // as vicerpf 0.2.1 stored one: a file's chunks, with nothing ahead of them
         let old = resource(272, 0x1_1000, 0, vec![chunk(0x1_0000, 800, 3), chunk(0x1110, 300, 3)]);
-        assert!(placement(&old).unwrap().contains("0 bytes ahead"), "{:?}", placement(&old));
+        assert!(placement(&old).unwrap().contains("start 0 bytes"), "{:?}", placement(&old));
+        // more than 16 bytes ahead is as wrong as fewer
+        assert!(placement(&Entry { stored: good.stored + 16, ..good.clone() }).unwrap().contains("start 32 bytes"));
+        // a virtual block with a 64 KiB part and a rest is two blocks, the 64 KiB part first
+        assert_eq!(placement(&resource(0x1_0110, 0, 16, vec![chunk(0x1_0000, 500, 3), chunk(0x110, 0x110, 0)])), None);
+        assert!(placement(&resource(0x1_0110, 0, 16, vec![chunk(0x110, 0x110, 0), chunk(0x1_0000, 500, 3)])).unwrap().contains("crosses"));
+        // any codec but zlib is a plain copy
+        assert!(placement(&resource(272, 0, 16, vec![chunk(272, 120, 1)])).unwrap().contains("stored as it is"));
         let across = resource(272, 0x1_1000, 16, vec![chunk(0x1_0000, 800, 3), chunk(0x1110, 300, 3)]);
         assert!(placement(&across).unwrap().contains("crosses"), "{:?}", placement(&across));
         let short = resource(272, 0x1_1000, 16, vec![chunk(272, 120, 3), chunk(0x1_0000, 900, 3)]);
