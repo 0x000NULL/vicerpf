@@ -53,9 +53,21 @@ only; `--offline` skips it. That list gives its source for each name: 855,930 of
 from the Xbox file list of OpenVI-CE (github.com/OpenVI-CE-Team/GTA6-StringsDatabase), whose work most
 known names are. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 95.5% of entries
 with 0 joaat mismatches (`--offline`: 52.5%, from the package alone; most of the rest, bare map tile,
-placement and LOD names, do not occur as text in anything the scan reads). Still unnamed: scripted
-speech (30,644 files) and the text tables of the same conversations (652 names in 13 languages),
-whose names no file of the package holds as text: the scripts refer to them by hash.
+placement and LOD names, do not occur as text in anything the scan reads). Still unnamed then:
+scripted speech (30,644 files) and the text tables of the same conversations (652 names in 13
+languages), whose names no file of the package holds as text: the scripts refer to them by hash.
+
+**OpenVI-CE's database.** The fullest list of GTA VI file names is OpenVI-CE's GTA6-StringsDatabase
+(https://github.com/OpenVI-CE-Team/GTA6-StringsDatabase, (c) OpenVI-CE, all rights reserved: read its
+LICENSE and NOTICE, and credit OpenVI-CE wherever you use it). vicerpf does not ship or download it.
+With your own clone merged into your own list,
+
+```
+vicerpf names build <game> --no-scan --offline --add GTA6\ArchiveItems\levels.txt --add ...   # every .txt, pack\ too
+```
+
+1.0.2.1 is named to 98.3% (1,233,107 of 1,255,039 entries, 0 joaat mismatches). That figure is their
+work: of the 1,001,899 names in the resulting list, 10 are not in their database.
 
 `names export names.txt.gz` writes the list in ViceViewerVI's layout (`name<TAB>source`, gzip) for other
 tools; `--missing-from <their list>` keeps only the names it lacks (on 1.0.2.1: 76,803 of 963,159):
