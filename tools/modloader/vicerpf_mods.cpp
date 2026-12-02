@@ -9,7 +9,7 @@
 // calls its entry point. A hook on the entry point runs once the imports are in place; it hooks the
 // CreateFileW and CreateFile2 the title imports (VIctory's own, which its DirectStorage OpenFile goes
 // through too). Log: vicerpf_mods.log beside the DLL, with every .rpf the game opens, and (the first
-// 20,000) reads of the rebuilt archives: their offsets show which entries the game used.
+// 200,000) reads of the rebuilt archives: their offsets show which entries the game used.
 #include <windows.h>
 #include <winternl.h>
 #include <MinHook.h>
@@ -119,7 +119,7 @@ BOOL WINAPI hkRead(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) 
     int count = g_nHandles.load();
     for (int i = 0; i < count; i++) {
         if (g_handles[i].load() != h) continue;
-        if (g_reads.fetch_add(1) < 20000) {
+        if (g_reads.fetch_add(1) < 200000) {
             unsigned long long off = 0;
             if (ov) {
                 off = (static_cast<unsigned long long>(ov->OffsetHigh) << 32) | ov->Offset;

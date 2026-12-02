@@ -9,7 +9,7 @@ game install.
    rebuilds each archive those files go into, once, with all of them.
 3. Copy `vicerpf_mods.dll` into `%LOCALAPPDATA%\victory\mods`.
 
-The log also records every read of a rebuilt archive (its offset and length, the first 20,000):
+The log also records every read of a rebuilt archive (its offset and length, the first 200,000):
 `vicerpf mod reads <game folder>` turns them into the entries the game read, and names the ones mods
 changed, so whether a mod was used shows without looking at the screen.
 

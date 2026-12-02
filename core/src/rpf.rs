@@ -89,6 +89,8 @@ pub struct Entry {
     pub size: u64,
     pub cipher: Option<Cipher>,
     pub chunks: Vec<Chunk>, // empty: stored as is
+    /// the chunk table's descriptor format (2, 3 or 4; 0 without a table)
+    pub chunk_fmt: u8,
     /// trailer column 0xB6F5BDB2C66DA2E9
     pub digest: Option<u64>,
     /// Resources: bytes of the virtual block, which the physical block (pixels, vertices) follows in
@@ -153,6 +155,31 @@ pub fn chunk_desc(d: u64, fmt: u8) -> Result<Chunk> {
         4 => {
             let (pad, total) = ((hi >> 20) & 0xF, ((d >> 24) as u32) & 0xFFF_FFF0);
             Chunk { stored: total - pad, pad, size: lo & 0xFFF_FFFF, codec: top & 3 }
+        }
+        _ => bail!("unknown chunk table format {fmt}"),
+    })
+}
+
+/// The descriptor of `c` in a chunk table of format `fmt`: what `chunk_desc` reads back as `c`. `at`
+/// is where the chunk starts among the entry's chunks (the stored and padding bytes of those before
+/// it), which format 3 records (in units of 16, from bit 32).
+pub fn chunk_word(c: &Chunk, fmt: u8, at: u64) -> Result<u64> {
+    let (stored, pad, size, codec) = (c.stored as u64, c.pad as u64, c.size as u64, c.codec as u64);
+    let total = stored + pad;
+    ensure!(stored > 0 && pad < 16 && total % 16 == 0 && codec < 4, "a chunk of {stored} stored bytes padded by {pad}, codec {codec}");
+    Ok(match fmt {
+        2 => {
+            ensure!(size % 16 == 0 && size < 1 << 28 && total < 1 << 28, "format 2 cannot hold a chunk of {size} bytes ({total} stored)");
+            codec << 62 | pad << 58 | (total >> 4) << 32 | size >> 4
+        }
+        3 => {
+            ensure!((1..=0x10000).contains(&size) && stored <= 0x10000, "format 3 cannot hold a chunk of {size} bytes ({stored} stored)");
+            ensure!(at % 16 == 0 && at >> 4 < 1 << 28, "format 3 cannot hold a chunk at +{at}");
+            codec << 60 | (at >> 4) << 32 | ((0x10000 - stored) & 0xFFFF) << 16 | ((0x10000 - size) & 0xFFFF)
+        }
+        4 => {
+            ensure!(size < 1 << 28 && total < 1 << 28, "format 4 cannot hold a chunk of {size} bytes ({total} stored)");
+            codec << 56 | pad << 52 | (total >> 4) << 28 | size
         }
         _ => bail!("unknown chunk table format {fmt}"),
     })
@@ -423,14 +450,14 @@ fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Colu
             }
             None => None,
         };
-        let chunks = match get(chunks) {
+        let (chunks, chunk_fmt) = match get(chunks) {
             Some(o) => {
                 let (rel, n, fmt) = (rd32(buf, o) as usize, rd16(buf, o + 4) as usize, buf[o + 7]);
                 let t = o + rel;
                 ensure!(t + n * 8 <= buf.len(), "entry {e}: chunk table out of range");
-                (0..n).map(|k| chunk_desc(rd64(buf, t + k * 8), fmt)).collect::<Result<_>>()?
+                ((0..n).map(|k| chunk_desc(rd64(buf, t + k * 8), fmt)).collect::<Result<_>>()?, fmt)
             }
-            None => Vec::new(),
+            None => (Vec::new(), 0),
         };
         entries.push(Entry {
             name: get(name).map(|o| rd64(buf, o)).unwrap_or(e as u64),
@@ -441,6 +468,7 @@ fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<Entry>, Colu
             size,
             cipher,
             chunks,
+            chunk_fmt,
             digest: get(digest).map(|o| rd64(buf, o)),
             virt,
         });
@@ -497,6 +525,23 @@ mod tests {
     fn chunk_descriptors_decode_like_the_game() {
         // appdata0.rpf's two files: 494 bytes (+2 pad) inflating to 976, and 0x1266 (+0xA) to 0x4BC0... as zlib
         assert_eq!(chunk_desc(0x3000_0000_FE12_FC30, 3).unwrap(), Chunk { stored: 494, pad: 2, size: 976, codec: 3 });
+        assert_eq!(chunk_word(&Chunk { stored: 494, pad: 2, size: 976, codec: 3 }, 3, 0).unwrap(), 0x3000_0000_FE12_FC30);
+        // a later chunk of a file says where it starts: 53,712 bytes in (textures.rpf, globalduplicates.ztdup)
+        assert_eq!(chunk_word(&Chunk { stored: 53869, pad: 3, size: 0x10000, codec: 3 }, 3, 53712).unwrap(), 0x3000_0D1D_2D93_0000);
+        assert_eq!(chunk_desc(0x3000_0D1D_2D93_0000, 3).unwrap(), Chunk { stored: 53869, pad: 3, size: 0x10000, codec: 3 });
+        // every format gives back what it was given, at its limits too
+        for (c, fmt) in [
+            (Chunk { stored: 355, pad: 13, size: 1168, codec: 3 }, 2),
+            (Chunk { stored: 0x200_0007, pad: 9, size: 0x200_0000, codec: 3 }, 2),
+            (Chunk { stored: 0x10000, pad: 0, size: 0x10000, codec: 0 }, 3),
+            (Chunk { stored: 25, pad: 7, size: 52, codec: 3 }, 3),
+            (Chunk { stored: 70_001, pad: 15, size: 0x12345, codec: 3 }, 4),
+        ] {
+            assert_eq!(chunk_desc(chunk_word(&c, fmt, 0x1230).unwrap(), fmt).unwrap(), c, "format {fmt}");
+        }
+        // what a format cannot hold is refused, not mangled
+        assert!(chunk_word(&Chunk { stored: 0x10005, pad: 11, size: 0x10000, codec: 3 }, 3, 0).is_err());
+        assert!(chunk_word(&Chunk { stored: 16, pad: 0, size: 0x1234, codec: 3 }, 2, 0).is_err());
         let c = chunk_desc(0x3000_0000_ED98_B440, 3).unwrap();
         assert_eq!((c.stored + c.pad, c.size, c.codec), (0x1270, 0x4BC0, 3));
         assert!(chunk_desc(0, 9).is_err());

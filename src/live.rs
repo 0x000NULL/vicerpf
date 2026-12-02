@@ -46,13 +46,17 @@ fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<Vec<u8>> 
 fn write_in_place(ctx: &Ctx, out: &Path, target: &str, bytes: &[u8]) -> Result<()> {
     let (a, e) = ctx.open(&format!("{}/{target}", out.display()))?;
     let e = e.with_context(|| format!("{target} is an archive"))?;
-    ensure!(e.cipher.is_none() && e.chunks.is_empty(), "{target} is not stored uncompressed in the rebuilt archive: run mod live again");
     if bytes.len() as u64 != e.size {
         bail!("{target} is now {} bytes, {} before: restart the game (mod live packs it again)", bytes.len(), e.size);
     }
+    // The form `mod live` packed it in: the contents as they are (after 16 zero bytes for a resource),
+    // in stored chunks if in any.
+    let stored = vicerpf_core::write::raw_stored(bytes, e.virt)?;
+    let plain = e.cipher.is_none() && stored.len() as u64 == e.stored && e.chunks.iter().all(|c| c.codec == 0) && (e.virt == 0 || !e.chunks.is_empty());
+    ensure!(plain, "{target} is not stored for live edits in the rebuilt archive: run mod live again");
     let mut f = std::fs::OpenOptions::new().write(true).open(&a.path).with_context(|| format!("opening {}", a.path.display()))?;
     f.seek(SeekFrom::Start(a.base + e.offset))?;
-    f.write_all(bytes)?;
+    f.write_all(&stored)?;
     f.sync_data()?;
     Ok(())
 }

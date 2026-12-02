@@ -122,7 +122,11 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     out.resize(out.len().next_multiple_of(16), 0);
     let at = out.len();
     out.extend_from_slice(&page);
-    out.resize(out.len().next_multiple_of(16), 0);
+    // The game loads each stored chunk of a resource into its own memory, and a block is stored as its
+    // whole 64 KiB part and the rest (core/src/write.rs): nothing may cross that line. A whole number
+    // of 64 KiB is one chunk, so the grown table is padded to that.
+    out.resize(out.len().next_multiple_of(0x1_0000), 0);
+    ensure!(out.len() < 0x200_0000, "the table would pass 32 MiB");
     out[record + 4..record + 8].copy_from_slice(&(page.len() as u32).to_le_bytes());
     out[record + 8..record + 16].copy_from_slice(&(0x5000_0000 + at as u64).to_le_bytes());
     for (w, word) in words {
