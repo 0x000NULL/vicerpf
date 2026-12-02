@@ -7,6 +7,7 @@
 mod awc;
 mod convert;
 mod dav;
+mod hashtool;
 mod mcp;
 mod modpack;
 mod mods;
@@ -177,6 +178,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: NamesCmd,
     },
+    /// The game's hashes of text: joaat (32-bit: labels, script and model names) and name64
+    /// (64-bit: archive entry names, of the lowercase name without its extension)
+    Hash { texts: Vec<String> },
+    /// The names whose joaat or name64 is a hash (hex, or decimal: negative for a signed joaat), from
+    /// the name list and, with --exe, the executable's strings
+    Whatis { hash: String },
     /// Mods for the mod loader (tools/modloader)
     Mod {
         #[command(subcommand)]
@@ -318,9 +325,14 @@ fn run(cli: Cli) -> Result<()> {
             };
             return mods::init(dir, name, version, author, description, &build);
         }
-        Cmd::Mod { cmd: ModCmd::List { mods } } => {
-            let ctx_json = cli.json;
-            return mods::list(ctx_json, &mods_root(mods)?);
+        Cmd::Mod { cmd: ModCmd::List { mods } } => return mods::list(cli.json, &mods_root(mods)?),
+        Cmd::Hash { texts } => {
+            hashtool::hash(texts, cli.json);
+            return Ok(());
+        }
+        Cmd::Whatis { hash } => {
+            let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
+            return hashtool::whatis(hash, &names, cli.exe.as_deref(), cli.json);
         }
         _ => {}
     }
@@ -328,7 +340,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } } => game.clone(),
-        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } => unreachable!(),
+        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
@@ -399,7 +411,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } => mods::install(&ctx, &game, &mods_root(&mods)?, &src, force),
         Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name),
         Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position),
-        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } => unreachable!(),
+        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;

@@ -1,0 +1,77 @@
+//! `vicerpf hash` (text -> the game's hashes) and `vicerpf whatis` (hash -> the names that give it).
+
+use anyhow::{bail, Context, Result};
+use serde_json::json;
+use std::path::Path;
+use vicerpf_core::{hash, names::{self, Names}};
+
+pub fn hash(texts: &[String], json_out: bool) {
+    for t in texts {
+        let (j, m) = (hash::joaat(t), hash::name64(t));
+        if json_out {
+            println!("{}", json!({ "text": t, "joaat": format!("0x{j:08X}"), "joaat_signed": j as i32, "name64": format!("0x{m:016X}") }));
+        } else {
+            println!("{t}\n  joaat   0x{j:08X}  ({}, {} signed)\n  name64  0x{m:016X}  (MurmurHash3 x64 low 64: entry names)", j, j as i32);
+        }
+    }
+}
+
+/// A hash as typed: 0x-prefixed or 8/16-digit hex, else decimal (negative: a signed joaat).
+fn parse(s: &str) -> Result<u64> {
+    let h = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"));
+    if let Some(h) = h.or(((s.len() == 8 || s.len() == 16) && s.chars().all(|c| c.is_ascii_hexdigit())).then_some(s)) {
+        return u64::from_str_radix(h, 16).with_context(|| format!("{s}: not a hex number"));
+    }
+    match s.parse::<i64>() {
+        Ok(v) if v < 0 && v >= i32::MIN as i64 => Ok(v as i32 as u32 as u64),
+        Ok(v) if v >= 0 => Ok(v as u64),
+        _ => bail!("{s}: not a hash (hex like 0x7C407083, or decimal)"),
+    }
+}
+
+/// The names (name list, and the executable's strings when given) whose joaat or name64 is `h`.
+pub fn whatis(h: &str, names: &Names, exe: Option<&Path>, json_out: bool) -> Result<()> {
+    let v = parse(h)?;
+    let mut found: Vec<(String, &str, &str)> = Vec::new();
+    if let Some(n) = names.get(v) {
+        found.push((n.to_string(), "name64", "name list"));
+    }
+    if v <= u32::MAX as u64 {
+        for n in names.all() {
+            if hash::joaat(n) as u64 == v {
+                found.push((n.to_string(), "joaat", "name list"));
+            }
+        }
+        if let Some(exe) = exe {
+            let data = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
+            names::tokens(&data, |t| {
+                if hash::joaat(t) as u64 == v && !found.iter().any(|f| f.0.eq_ignore_ascii_case(t)) {
+                    found.push((t.to_string(), "joaat", "executable"));
+                }
+            });
+        }
+    }
+    for (n, kind, src) in &found {
+        if json_out {
+            println!("{}", json!({ "hash": format!("0x{v:X}"), "name": n, "kind": kind, "source": src }));
+        } else {
+            println!("{n}  ({kind}, {src})");
+        }
+    }
+    if found.is_empty() {
+        bail!("0x{v:X}: no known name{}", if exe.is_none() { " (with --exe, the executable's strings are searched too)" } else { "" });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hashes_parse_as_typed() {
+        assert_eq!(super::parse("0x7C407083").unwrap(), 0x7C40_7083);
+        assert_eq!(super::parse("7c407083").unwrap(), 0x7C40_7083);
+        assert_eq!(super::parse("-1").unwrap(), 0xFFFF_FFFF);
+        assert_eq!(super::parse("12345").unwrap(), 12345);
+        assert!(super::parse("hello").is_err());
+    }
+}
