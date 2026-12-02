@@ -52,6 +52,10 @@ only; `--offline` skips it. On Xbox 1.0.2.1 (1,255,039 entries) `names build` na
 with 0 joaat mismatches (`--offline`: 52.5%, from the package alone; most of the rest, bare map tile,
 placement and LOD names, do not occur as text in anything the scan reads).
 
+`names export names.txt.gz` writes the list in ViceViewerVI's layout (`name<TAB>source`, gzip) for other
+tools; `--missing-from <their list>` keeps only the names it lacks (on 1.0.2.1: 76,803 of 963,159). The
+file holds names only, which are strings from the game's files: whether to publish it is yours to decide.
+
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
 column, trailer digest, path.
 

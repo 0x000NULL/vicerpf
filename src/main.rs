@@ -371,6 +371,15 @@ enum NamesCmd {
     },
     /// How many entries of each archive the name list names
     Stats { dir: PathBuf },
+    /// Write the name list as ViceViewerVI's list is laid out (gzip, `name<TAB>source` lines): names only,
+    /// no game data; to share names with other tools
+    Export {
+        /// The file to write (.gz: compressed)
+        out: PathBuf,
+        /// Only the names this list (any layout, .gz or not) does not have: what yours adds to it
+        #[arg(long)]
+        missing_from: Option<PathBuf>,
+    },
 }
 
 struct Ctx {
@@ -421,6 +430,10 @@ fn run(cli: Cli) -> Result<()> {
             hashtool::hash(texts, cli.json);
             return Ok(());
         }
+        Cmd::Names { cmd: NamesCmd::Export { out, missing_from } } => {
+            let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
+            return hashtool::export(&names, out, missing_from.as_deref());
+        }
         Cmd::Whatis { hash } => {
             let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
             return hashtool::whatis(hash, &names, cli.exe.as_deref(), cli.json);
@@ -431,7 +444,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
-        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
+        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
@@ -509,7 +522,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Reads { game, mods } } => mods::reads(&ctx, &game, &mods_root(&mods)?),
         Cmd::Mod { cmd: ModCmd::Live { game, src, out } } => live::live(&ctx, &game, &src, &match out { Some(o) => o, None => mods::default_root()?.join("rpf") }),
         Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, work, mods_root(&mods)?, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
-        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
+        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;

@@ -64,6 +64,45 @@ pub fn whatis(h: &str, names: &Names, exe: Option<&Path>, json_out: bool) -> Res
     Ok(())
 }
 
+/// `names export`: the name list as `name<TAB>source` lines under a `#` header (ViceViewerVI's layout),
+/// sorted, gzip-compressed when `out` ends in .gz; with `missing_from`, only names that list lacks.
+pub fn export(names: &Names, out: &Path, missing_from: Option<&Path>) -> Result<()> {
+    use std::io::{Read, Write};
+    let mut have = std::collections::HashSet::new();
+    if let Some(p) = missing_from {
+        let raw = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+        let mut text = Vec::new();
+        if raw.starts_with(&[0x1F, 0x8B]) {
+            flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut text)?;
+        } else {
+            text = raw;
+        }
+        for l in String::from_utf8_lossy(&text).lines().filter(|l| !l.starts_with('#')) {
+            let n = l.split('\t').next().unwrap_or("").trim();
+            // their names keep the extension: compare as entries are hashed, without it
+            have.insert(hash::name64(n.rsplit_once('.').filter(|(_, x)| !x.contains('/')).map_or(n, |(s, _)| s)));
+            have.insert(hash::name64(n));
+        }
+    }
+    let mut list: Vec<&str> = names.all().filter(|n| !have.contains(&hash::name64(n))).collect();
+    list.sort_unstable();
+    let mut text = String::from("# name list from vicerpf names build: path<TAB>where the path string was found\n");
+    for n in &list {
+        text.push_str(n);
+        text.push_str("\tvicerpf names build\n");
+    }
+    let bytes = if out.extension().is_some_and(|x| x == "gz") {
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        z.write_all(text.as_bytes())?;
+        z.finish()?
+    } else {
+        text.into_bytes()
+    };
+    std::fs::write(out, bytes).with_context(|| format!("writing {}", out.display()))?;
+    println!("{} names written to {}", list.len(), out.display());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
