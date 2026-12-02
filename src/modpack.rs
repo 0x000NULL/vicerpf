@@ -147,6 +147,11 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     }
     for (i, (path, bytes)) in raws {
         let e = &a.entries[i];
+        // the nested rebuild below is built from the game's archive and would win over this file whatever the mod order
+        if nested.contains_key(&i) {
+            r.errors.push(format!("{path}: a whole file for an archive that other files go into: give the archive or the files inside it, not both"));
+            continue;
+        }
         changes.push((path, write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
     let mut n = changes.len();
@@ -281,18 +286,18 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::texttable::{self, tests::table};
     use std::sync::atomic::AtomicUsize;
     use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{COL_LOC, COL_LOC_RSC, COL_NAME}};
 
-    fn ctx() -> Ctx {
+    pub(crate) fn ctx() -> Ctx {
         Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }
     }
 
     /// `path` an archive holding `entries` (name, type, contents), as the writer makes one.
-    fn archive(ctx: &Ctx, path: &Path, cols: &[(u64, u16)], entries: Vec<(&str, Option<u8>, Vec<u8>)>) {
+    pub(crate) fn archive(ctx: &Ctx, path: &Path, cols: &[(u64, u16)], entries: Vec<(&str, Option<u8>, Vec<u8>)>) {
         let start = path.with_extension("start");
         write::empty_archive(&start, cols);
         let changes = entries.into_iter().map(|(n, ty, bytes)| write::Change { name: hash::name64(n), hash32: None, ty, bytes, raw: ty == Some(0) }).collect();
@@ -325,6 +330,27 @@ mod tests {
         assert_eq!((on_top[0xF0], text(&on_top)), (0xAA, "Edit".to_string()));
         let replaced = packed(vec![e, r], "b");
         assert_eq!((replaced, text(&raw)), (raw, "Cash".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A whole file for an archive and files inside that archive cannot be put together: the second would
+    /// silently replace the first.
+    #[test]
+    fn a_whole_archive_and_files_inside_it_are_refused() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-rawnest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (inner, file) = (dir.join("inner.rpf"), dir.join("hello.txt"));
+        write::empty_archive(&inner, &[(COL_LOC, 24), (COL_NAME, 8)]);
+        std::fs::write(&file, b"hi").unwrap();
+        let bytes = std::fs::read(&inner).unwrap();
+        archive(&ctx, &dir.join("outer.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("inner.rpf", Some(0), bytes)]);
+        let a = Archive::open(&ctx.exe, &dir.join("outer.rpf")).unwrap();
+        let files = vec![(vec!["inner.rpf".to_string()], inner), (vec!["inner.rpf".to_string(), "hello.txt".to_string()], file)];
+        let mut r = Report::default();
+        rebuild(&ctx, &a, files, None, &mut r).unwrap();
+        assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+        assert!(r.errors[0].starts_with("outer.rpf/inner.rpf: a whole file for an archive"), "{:?}", r.errors);
         let _ = std::fs::remove_dir_all(dir);
     }
 

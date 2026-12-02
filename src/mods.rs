@@ -144,19 +144,23 @@ pub fn target(f: &str) -> String {
     }
 }
 
-/// Entries changed by more than one installed mod: (entry, the mods in load order, each with whether
-/// it changes the entry by a converted form rather than a whole file).
-fn conflicts(st: &State) -> BTreeMap<String, Vec<(String, bool)>> {
+/// Entries changed by more than one installed mod: (entry, each mod's files for it in load order, with
+/// whether the file is a converted form rather than a whole file). A path that names an entry itself
+/// (`is_entry`, e.g. one of the game's own .xml files) is a whole file whatever its extension, as
+/// modpack::rebuild takes it.
+fn conflicts(st: &State, is_entry: &dyn Fn(&str) -> bool) -> BTreeMap<String, Vec<(String, bool)>> {
     let mut by: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for m in &st.mods {
         let mut seen = std::collections::BTreeSet::new();
         for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            if seen.insert(target(f)) {
-                by.entry(target(f)).or_default().push((State::name(m).to_string(), target(f) != f));
+            let converted = target(f) != f && !is_entry(f);
+            let key = if converted { target(f) } else { f.to_string() };
+            if seen.insert((key.clone(), converted)) {
+                by.entry(key).or_default().push((State::name(m).to_string(), converted));
             }
         }
     }
-    by.retain(|_, v| v.len() > 1);
+    by.retain(|_, v| v.iter().any(|m| m.0 != v[0].0));
     by
 }
 
@@ -169,15 +173,18 @@ fn outcome(mods: &[(String, bool)]) -> String {
     };
     let mut s = if k == 0 { format!("{}'s whole file is the entry", mods[0].0) } else { format!("{}'s whole file replaces what the mods before it did", mods[k].0) };
     if k + 1 < mods.len() {
-        let later: Vec<_> = mods[k + 1..].iter().map(|m| m.0.as_str()).collect();
+        let mut later: Vec<_> = mods[k + 1..].iter().map(|m| m.0.as_str()).collect();
+        later.dedup();
         s += &format!("; the edits of {} are applied on top of it", later.join(", "));
     }
     s
 }
 
-fn report_conflicts(json_out: bool, st: &State) {
-    for (entry, mods) in conflicts(st) {
-        let (what, names): (String, Vec<_>) = (outcome(&mods), mods.into_iter().map(|m| m.0).collect());
+fn report_conflicts(json_out: bool, st: &State, is_entry: &dyn Fn(&str) -> bool) {
+    for (entry, mods) in conflicts(st, is_entry) {
+        let what = outcome(&mods);
+        let mut names: Vec<_> = mods.into_iter().map(|m| m.0).collect();
+        names.dedup();
         if json_out {
             println!("{}", json!({ "conflict": entry, "mods": names, "wins": names.last(), "outcome": what }));
         } else {
@@ -213,7 +220,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State) -> Result<()> {
     }
     st.deployed = written;
     st.built_for = game_build(game)?;
-    report_conflicts(ctx.json, st);
+    report_conflicts(ctx.json, st, &|f| ctx.open(&format!("{}/{f}", game.display())).is_ok_and(|(_, e)| e.is_some()));
     Ok(())
 }
 
@@ -300,7 +307,9 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>) -> Result<()> {
     if st.mods.is_empty() && !json_out {
         println!("no mods installed in {}", root.display());
     }
-    report_conflicts(json_out, &st);
+    // shortcut: `list` has no game executable, so a path is judged by its name alone (a game entry that
+    // ends in .xml, .json or .opus is then called a converted form); upgrade by reading the game here
+    report_conflicts(json_out, &st, &|_| false);
     Ok(())
 }
 
@@ -407,6 +416,28 @@ mod tests {
         assert_eq!(target("data.rpf/ui/x.ztd/tex_a.png"), "data.rpf/ui/x.ztd");
         assert_eq!(target("audio.rpf/sfx/a.rpf/640c6721c3a9c4a4/001_ca81e8bd.opus"), "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4");
         assert_eq!(target("common.rpf/data/version.txt"), "common.rpf/data/version.txt");
+    }
+
+    /// A path that names an entry itself is a whole file, whatever its extension: two mods replacing one
+    /// .xml entry do not merge, and the entry keeps its .xml in the report.
+    #[test]
+    fn a_whole_file_with_a_converted_extension_is_a_whole_file() {
+        let f = "common.rpf/data/water.xml";
+        let mods = ["xa", "xb"].map(|n| json!({ "name": n, "files": [f] })).to_vec();
+        let st = State { root: PathBuf::new(), mods, deployed: Vec::new(), built_for: String::new() };
+        let c = conflicts(&st, &|p| p == f);
+        assert_eq!(c[f], vec![("xa".to_string(), false), ("xb".to_string(), false)]);
+        assert_eq!(outcome(&c[f]), "xb's whole file replaces what the mods before it did");
+        assert!(conflicts(&st, &|_| false).contains_key("common.rpf/data/water"));
+    }
+
+    /// A mod that ships a whole file and an edit of one entry is listed as both, in file order.
+    #[test]
+    fn a_mod_with_a_whole_file_and_an_edit_is_listed_as_both() {
+        let mods = vec![json!({ "name": "xa", "files": ["a.rpf/t", "a.rpf/t.json"] }), json!({ "name": "xb", "files": ["a.rpf/t.json"] })];
+        let st = State { root: PathBuf::new(), mods, deployed: Vec::new(), built_for: String::new() };
+        let c = conflicts(&st, &|_| false);
+        assert_eq!(outcome(&c["a.rpf/t"]), "xa's whole file is the entry; the edits of xa, xb are applied on top of it");
     }
 
     #[test]

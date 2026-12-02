@@ -32,16 +32,23 @@ fn stamp(g: &Group) -> Vec<Option<SystemTime>> {
     g.iter().map(|(_, f)| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
 }
 
-/// The new contents of `target` from its files.
+/// The new contents of `target` from its files. A whole file is the base the edits go on, as in
+/// `mod pack` (it sorts before the edits of its entry, which is the order pack follows).
 fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<Vec<u8>> {
-    if let [(m, f)] = &g[..] {
-        if m.is_empty() {
-            return Ok(std::fs::read(f)?);
+    let (raw, edits): (Group, Group) = g.iter().cloned().partition(|(m, _)| m.is_empty());
+    let raw = raw.first().map(|(_, f)| std::fs::read(f)).transpose()?;
+    if edits.is_empty() {
+        if let Some(raw) = raw {
+            return Ok(raw);
         }
     }
     let (a, e) = ctx.open(&format!("{}/{target}", game.display()))?;
     let e = e.with_context(|| format!("{target} is an archive"))?;
-    unconvert::entry(&ctx.plugins, &a.read(&ctx.exe, &e)?, &ctx.name(&e), e.virt, g)
+    let base = match raw {
+        Some(raw) => raw,
+        None => a.read(&ctx.exe, &e)?,
+    };
+    unconvert::entry(&ctx.plugins, &base, &ctx.name(&e), e.virt, &edits)
 }
 
 /// Writes `bytes` over `target` in the rebuilt archive under `out`, when it has room for exactly them.
@@ -83,5 +90,32 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
                 Err(e) => eprintln!("{t}: {e:#}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modpack::tests::{archive, ctx};
+    use crate::texttable::{self, tests::table};
+    use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+
+    /// A whole file and an edit of one entry make the contents the way `mod pack` does: the edit goes on
+    /// top of the whole file, not of the game's entry.
+    #[test]
+    fn a_whole_file_is_the_base_of_the_edits_of_its_entry() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-livebase-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let mut raw = table();
+        raw[0xF0] = 0xAA; // a byte of the whole file that the game's table does not have
+        let (raw_f, edit_f) = (dir.join("lang.raw"), dir.join("lang.json"));
+        std::fs::write(&raw_f, &raw).unwrap();
+        std::fs::write(&edit_f, br#"{"0x7C407083": "Edit"}"#).unwrap();
+        let g: Group = vec![(String::new(), raw_f), (".json".to_string(), edit_f)];
+        let got = contents(&ctx, &dir, "x.rpf/lang", &g).unwrap();
+        assert_eq!((got[0xF0], texttable::entries(&got).unwrap().unwrap()[0].1.clone()), (0xAA, "Edit".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
