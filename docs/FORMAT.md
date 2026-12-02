@@ -227,3 +227,31 @@ These are the formats inside the entries, not RPF9 itself; each module's doc com
   file length, u32 BE checksum, 0x7A707070 }, the checksum joaat over signed bytes (movsx), seeded
   0x3FAC7125, of the whole file with those two fields zeroed (0x144DD1900, from the reader at
   0x14407E6B0, which checks it when its caller asks).
+- **Models** (`.zdr`, `.zdd`, `.zft`; src/model.rs): resources as for textures (virtual-block
+  pointers 0x50000000 + offset, physical 0x60000000 + offset).
+  - Drawable: +0x10 shader group, +0x30/+0x40 bounds, +0x50 the high-detail model list { pointer to
+    model pointers, u16 count }. A dictionary or fragment holds drawables inside other structures.
+  - Shader group: +0x10 shader pointers, +0x18 u16 count. Shader: +0x00 name hash, +0x08 parameter
+    values, +0x10 texture pointers, +0x20 parameter table { u8, u8 texture count, ... } then 8-byte
+    { joaat of the name, u32 }: for a texture, the second word / 4 is its place among the texture
+    pointers (0xC8E8C282 `DiffuseTex`, 0x1E77BF4C `BumpTex`, 0xC6F46E79 `SpecularTex`). A texture
+    object's +0x30 points to its name record, whose +8 is the 64-bit hash the texture stores
+    (`.ttpf`, ETPF index) are keyed by; 0x5D7A3A87CC19967D stands for no texture.
+  - Model: +0x08 geometry pointers, +0x10 u16 count, +0x18 bounds, +0x20 u16 shader index per geometry.
+  - Geometry: +0x08 vertex buffer { +0x08 u32 length in units, +0x0C u16 unit (4), +0x18 data
+    (physical), +0x40 declaration }, +0x40 meshlet object { pointer to a buffer of the same shape,
+    u16 meshlets, u16 triangles, ... }.
+  - Declaration: 52 slots: u32 offsets (into the vertex data), then u8 sizes at +0xD0 and u8 formats
+    (DXGI numbers) at +0x104. The vertex data is one stream per slot (structure of arrays) after a
+    header. Slots seen: 0 position, 4 normal (4 bytes, packing not known), 9 or 11 tangent, 16-17
+    and 20-21 skinning, 24-26 colours (R8G8B8A8), 28-31 texture coordinates (format 0x26: two
+    signed 16-bit integers, 8192 a texture), 33.
+  - Position, format 0x10 with 8 bytes: one 64-bit word, fields A = bits 8-31, B = bits 32-47 above
+    bits 0-7, C = bits 48-63; a value is field * scale + offset, with three float offsets at header
+    +0x60 and scales at +0x70. Header +0x6C says which axis the 16-bit field C is: 0: (A, B, C) =
+    (z, y, x); 1: (z, x, y); 2: (x, y, z). Format 6 with 12 bytes: three floats, header 0x60 bytes.
+    Blender's bounds of a converted vehicle equal the drawable's own.
+  - Meshlets (physical): { u16 count, u16, u32 triangles, u32 vertex references }, then 16 bytes a
+    meshlet { u16, u16, u16 first reference, u16 first triangle, u32, u16, u16 }, then the triangles
+    (u32: three 7-bit indices into the meshlet's references, the meshlet's number above them), then
+    the references (u16 vertex numbers; a meshlet has up to 128).

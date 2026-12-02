@@ -12,6 +12,7 @@ mod hashtool;
 mod live;
 mod mcp;
 mod modpack;
+mod model;
 mod mods;
 mod package;
 mod psin;

@@ -91,6 +91,7 @@ vicerpf convert data.rpf/data/lang/american_final.rpf -o out   # text tables to 
 vicerpf convert textures.rpf -o out -r                      # texture dictionaries to PNG (--dds: also DDS)
 vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus
+vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
 ```
 
 Each entry goes to its own path under the output folder, by what it holds:
@@ -111,6 +112,14 @@ Each entry goes to its own path under the output folder, by what it holds:
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
+- Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
+  which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
+  entry, its texture coordinates, and a material per shader with its diffuse texture, taken from the
+  texture stores beside the executable (`data/ttdb`) and embedded as PNG. A flags archive: 402 models
+  in 5 s; a map archive: 1,514 in 200 s, no failures. No normals (Blender computes them), skeleton,
+  skinning or lower levels of detail yet. Vehicle paint is a colour, not a texture, so bodies come
+  out plain; a ped's skin and head textures are assigned by the game when it builds the ped, so
+  heads come out untextured while clothes and whole-body models are textured.
 
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
@@ -340,6 +349,7 @@ archive).
   convert to their schema only. The vehicle and ped metadata under packs.rpf are `0DRP` resources,
   not PSIN, and do not convert yet. Text tables cannot gain labels; a
   replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
+- Models convert out only (no glTF back to a drawable), without normals, skeletons or skinning.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
   identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or
   decoded bytes, unseeded or seeded with the entry's name hash),

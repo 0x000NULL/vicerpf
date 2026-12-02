@@ -7,9 +7,11 @@
 //! - Texture dictionaries (`.ztd`) to one PNG per texture, DDS for BC6H (src/texture.rs, with
 //!   bcpack-rs); RDS5 texture stores (`.ttpf`, loose files) likewise, through bcpack-rs.
 //! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
+//! - Drawables, drawable dictionaries and fragments (`.zdr`, `.zdd`, `.zft`) to glTF binary, with their
+//!   diffuse textures from the texture stores beside the executable (src/model.rs).
 
 use crate::psin::{Dict, PsinContainer};
-use crate::{awc, texttable, texture, Ctx};
+use crate::{awc, model, texttable, texture, Ctx};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -68,6 +70,7 @@ struct Count {
     png: usize,
     dds: usize,
     opus: usize,
+    glb: usize,
     plugin: usize,
     skipped: usize,
     failed: usize,
@@ -90,7 +93,7 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
     entry(ctx, data, name, virt, base, dict, false, &mut n)?;
-    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.plugin, base.display()))
+    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} glTF, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.glb, n.plugin, base.display()))
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder).
@@ -133,6 +136,17 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 n.dds += 1;
             }
         }
+    } else if [".zdr", ".zdd", ".zft"].iter().any(|x| name.ends_with(x)) && virt > 0 {
+        let ds = model::drawables(data, virt as usize)?;
+        if ds.is_empty() {
+            n.skipped += 1;
+            return Ok(());
+        }
+        let mut stores = STORES.lock().unwrap();
+        let game = GAME.get().cloned();
+        let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| model::Stores::open(g)).png(h));
+        write(&with_ext(base, "glb"), &model::glb(&crate::safe(name.rsplit('/').next().unwrap_or(name)), &ds, &mut tex)?)?;
+        n.glb += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
         for (i, s) in streams.iter().enumerate() {
@@ -148,6 +162,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
     }
     Ok(())
 }
+
+/// The game folder (the executable's), whose texture stores models take their textures from.
+static GAME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(None);
 
 /// Every texture of a loose RDS5 store (`.ttpf`), through bcpack-rs. The store is read whole.
 fn store(path: &Path, out: &Path, names: &vicerpf_core::names::Names, n: &mut Count) -> Result<()> {
@@ -170,6 +188,9 @@ fn store(path: &Path, out: &Path, names: &vicerpf_core::names::Names, n: &mut Co
 }
 
 pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool) -> Result<()> {
+    if let Some(g) = exe.parent() {
+        let _ = GAME.set(g.to_path_buf());
+    }
     let names = joaat_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = Dict(&lookup);
@@ -217,9 +238,9 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "plugin": n.plugin, "skipped": n.skipped, "failed": n.failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "glb": n.glb, "plugin": n.plugin, "skipped": n.skipped, "failed": n.failed }));
     } else {
-        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} by plugins written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.plugin, n.skipped, n.failed);
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} glTF, {} by plugins written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.glb, n.plugin, n.skipped, n.failed);
     }
     Ok(())
 }
