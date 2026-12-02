@@ -762,7 +762,6 @@ impl Ctx {
             "chunk_sizes": e.chunks.iter().map(|c| c.size).collect::<Vec<_>>(),
             "chunk_stored": e.chunks.iter().map(|c| [c.stored, c.pad, c.codec as u32]).collect::<Vec<_>>(),
             "lead": if e.chunks.is_empty() { 0 } else { e.stored.saturating_sub(e.chunks.iter().map(|c| (c.stored + c.pad) as u64).sum()) },
-            "lead": if e.chunks.is_empty() { 0 } else { e.stored.saturating_sub(e.chunks.iter().map(|c| (c.stored + c.pad) as u64).sum()) },
             "joaat": e.hash32.map(|h| format!("{h:08x}")),
             "digest": e.digest.map(|d| format!("{d:016x}")),
             "virtual": (e.virt > 0).then_some(e.virt),

@@ -1,9 +1,11 @@
 //! Text tables (`data/lang/*.rpf` entries, the game's dialogue and UI strings) to key -> text, and back.
 //!
 //! An entry is a resource whose virtual block (pointers 0x50000000 + offset) starts with a header
-//! (`0DRP` at +0x10) and lists its regions at +0x38 (count: u16 at +0x4C; u32 +0x48 is the number of
-//! kinds), 16 bytes each: { u32 kind,
-//! u32 size, u64 pointer }. The kinds seen:
+//! (`0DRP` at +0x10; it is a PSO resource, 0x144DA6330). The header holds the structure schemas at
+//! +0x28 (count u16 +0x48), the enum schemas at +0x30 (count u16 +0x4A) and the structure arrays, which
+//! this module calls regions, at +0x38 (count u16 +0x4C), 16 bytes each: { u32 kind, u32 size,
+//! u64 pointer }. u16 +0x4E is the used size in 4 KiB pages, 0 when all pages are in use: after
+//! placing a resource the loader frees what lies past it (0x142593560; 0x14089AE90). The kinds seen:
 //!
 //! - 0x10: a page of strings, UTF-8, each ending in 0; a table has one page per MiB of text, in order;
 //! - 0xA8478889: the values, 16 bytes each, the second u64 = string offset << 20 | (4 + page);
@@ -95,8 +97,10 @@ pub fn entries(d: &[u8]) -> Result<Option<Vec<(u32, String)>>> {
 }
 
 /// `d` with the texts of `edits` (key, text) put in; the same bytes when every text is already the
-/// table's. New texts go at the end of the last string page, which moves to the end of the resource;
-/// every other byte stays. Keys must be the table's own (a new label would mean rehashing the map).
+/// table's. New texts go at the end of the last string page, which moves to the end of the resource,
+/// and the resource is zero-padded to a multiple of 64 KiB (under 32 MiB); +0x4E becomes 0, so nothing
+/// is trimmed (the moved page lies past where a nonzero used size would cut). Every other byte stays.
+/// Keys must be the table's own (a new label would mean rehashing the map).
 pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     let l = layout(d)?.context("this text table holds no strings")?;
     let slots: HashMap<u32, usize> = l.keys.iter().copied().collect();
@@ -122,11 +126,12 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     out.resize(out.len().next_multiple_of(16), 0);
     let at = out.len();
     out.extend_from_slice(&page);
-    // The game loads each stored chunk of a resource into its own memory, and a block is stored as its
-    // whole 64 KiB part and the rest (core/src/write.rs): nothing may cross that line. A whole number
-    // of 64 KiB is one chunk, so the grown table is padded to that.
+    // The game pours the chunks into the resource's blocks, and a block is stored as its whole 64 KiB
+    // part and the rest (core/src/write.rs): nothing may cross the end of that part. A whole number of
+    // 64 KiB is one chunk, so the grown table is padded to that.
     out.resize(out.len().next_multiple_of(0x1_0000), 0);
     ensure!(out.len() < 0x200_0000, "the table would pass 32 MiB");
+    out[0x4E..0x50].fill(0);
     out[record + 4..record + 8].copy_from_slice(&(page.len() as u32).to_le_bytes());
     out[record + 8..record + 16].copy_from_slice(&(0x5000_0000 + at as u64).to_le_bytes());
     for (w, word) in words {
@@ -150,11 +155,11 @@ pub fn from_json(json: &[u8]) -> Result<Vec<(u32, String)>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A table of one string, laid out as the game's are.
-    fn table() -> Vec<u8> {
+    pub fn table() -> Vec<u8> {
         let mut d = vec![0u8; 0x100];
         d[0x10..0x14].copy_from_slice(b"0DRP");
         let p = |o: u64| 0x5000_0000 + o;
@@ -189,6 +194,11 @@ mod tests {
         assert_eq!(entries(&e).unwrap().unwrap(), vec![(0x7C40_7083, "Money money".to_string())]);
         assert_eq!(e.len() % 16, 0);
         assert!(apply(&d, &[(1, "x".into())]).is_err(), "a label the table does not have");
+        // a grown table is not trimmed: its used size (+0x4E) is 0; one left alone keeps it
+        let mut used = d.clone();
+        used[0x4E..0x50].copy_from_slice(&1u16.to_le_bytes());
+        assert_eq!(apply(&used, &[(0x7C40_7083, "Cash".into())]).unwrap(), used);
+        assert_eq!(apply(&used, &[(0x7C40_7083, "Money money".into())]).unwrap()[0x4E..0x50], [0, 0]);
         assert_eq!(from_json(br#"{"0x7C407083": "a", "cash": "b"}"#).unwrap(), vec![(0x7C40_7083, "a".into()), (vicerpf_core::hash::joaat("cash"), "b".into())]);
     }
 }
