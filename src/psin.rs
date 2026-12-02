@@ -266,7 +266,7 @@ fn parse_lsch(body: &[u8]) -> Result<Vec<StructDef>> {
     Ok(structs)
 }
 
-fn parse_lenm(body: &[u8]) -> Result<Vec<EnumDef>> {
+pub fn parse_lenm(body: &[u8]) -> Result<Vec<EnumDef>> {
     // Headers first, then values
     let mut enums = Vec::new();
     let mut pos = 0;

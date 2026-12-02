@@ -14,6 +14,7 @@ mod modpack;
 mod mods;
 mod package;
 mod psin;
+mod pso;
 mod refs;
 mod texttable;
 mod texture;

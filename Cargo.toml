@@ -25,6 +25,7 @@ png = "0.18"
 bcpack-rs = { git = "https://github.com/Ahmet-Dedeler/bcpack-rs", rev = "c23cf5c", default-features = false, features = ["ttpf"] }
 block_compression = { version = "0.11", default-features = false, features = ["bc15", "bc7"] }
 memmap2 = "0.9"
+roxmltree = "0.21.2"
 
 # the gui window: the system WebView (WebView2, WKWebView); elsewhere the gui opens in the browser
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

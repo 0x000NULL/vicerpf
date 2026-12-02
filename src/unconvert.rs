@@ -3,6 +3,7 @@
 //! padding, values not shown) stays as it was, and an unedited file gives the entry's own bytes.
 //!
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
+//! - `<entry>.xml` (PSIN data): values, written in place, `pso::apply`.
 //! - `<entry>/<texture>.png` (texture dictionary): the texture's pixels, every mip level made from
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
 //!   have the texture's size.
@@ -14,7 +15,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::path::PathBuf;
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`).
-pub const WHOLE: &[&str] = &["json", "opus"];
+pub const WHOLE: &[&str] = &["json", "opus", "xml"];
 
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
@@ -28,6 +29,10 @@ pub fn entry(data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) ->
                 edits.extend(texttable::from_json(&read(p)?).with_context(|| format!("reading {}", p.display()))?);
             }
             texttable::apply(data, &edits)
+        }
+        [(m, p)] if m == ".xml" && data.starts_with(b"PSIN") => {
+            let xml = String::from_utf8(read(p)?).context("the XML is not UTF-8")?;
+            crate::pso::apply(data, &xml)
         }
         _ if name.ends_with(".ztd") && virt > 0 => {
             let texs = texture::dictionary(data, virt as usize)?;

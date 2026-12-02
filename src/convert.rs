@@ -34,6 +34,9 @@ fn xml_attr(s: &str) -> String {
 
 /// The XML of a PSIN entry.
 pub fn psin_xml(data: &[u8], dict: &Dict) -> Result<String> {
+    if let Some(x) = crate::pso::to_xml(data, dict)? {
+        return Ok(x);
+    }
     let c = PsinContainer::parse(data)?;
     if let Some(dom) = &c.dom {
         return Ok(dom.to_xml(dict));
