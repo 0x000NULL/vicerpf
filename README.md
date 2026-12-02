@@ -48,7 +48,7 @@ column disagrees with the name, which should stay 0.
 
 `names build` also downloads ViceViewerVI's public name list (MIT, `src/names.txt.gz` of
 github.com/rpfexplorer/ViceViewerVI) and keeps the names in it that match an entry, in your own list
-only; `--offline` skips it. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 92.6% of entries
+only; `--offline` skips it. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 95.2% of entries
 with 0 joaat mismatches (`--offline`: 52.5%, from the package alone; most of the rest, bare map tile,
 placement and LOD names, do not occur as text in anything the scan reads).
 
@@ -129,6 +129,21 @@ the original entry is the template, and an unedited file gives back the entry's 
 Tested: a 36,888-label table, a BC3 dictionary of 45 textures and a 28-sound AWC come back byte for byte
 unedited; edits read back as made (an ffmpeg-encoded sound decodes to the same PCM as the file given).
 `vicerpf mod check` lists what would not go back before anything is written.
+
+### Plugins
+
+A format vicerpf does not know can be added without changing it: a JSON manifest in the `plugins`
+folder beside the name list (or `VICERPF_PLUGINS`) names the entries it takes and two commands, in any
+language. `convert` runs the first with the entry on stdin and writes its stdout to `<entry>.<ext>`;
+`mod pack` runs the second with the edited file on stdin (and the original entry in the file named by
+`VICERPF_ORIGINAL`) and stores its stdout. A plugin comes before the built-in converters.
+
+```json
+{ "name": "zdr-obj", "match": "*.zdr", "magic": "", "ext": "obj",
+  "convert": ["python", "zdr2obj.py"], "back": ["python", "obj2zdr.py"] }
+```
+
+Programs built on vicerpf-core implement `vicerpf_core::plugin::Converter` instead.
 
 ### Mount
 

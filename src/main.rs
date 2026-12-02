@@ -358,6 +358,13 @@ struct Ctx {
     names: Names,
     failed: AtomicUsize, // archives that would not open (reported as they are found)
     json: bool,
+    /// command plugins (vicerpf_core::plugin): VICERPF_PLUGINS, else plugins/ beside the name list
+    plugins: Vec<vicerpf_core::plugin::CommandPlugin>,
+}
+
+fn plugins(names: &Names) -> Result<Vec<vicerpf_core::plugin::CommandPlugin>> {
+    let dir = std::env::var_os("VICERPF_PLUGINS").map(PathBuf::from).or_else(|| names.path.as_ref().and_then(|p| p.parent()).map(|d| d.join("plugins")));
+    dir.map_or(Ok(Vec::new()), |d| vicerpf_core::plugin::load(&d))
 }
 
 /// One line of JSON output.
@@ -411,7 +418,8 @@ fn run(cli: Cli) -> Result<()> {
     };
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start)? };
     let names_path = cli.names.clone().or_else(Names::default_path);
-    let ctx = Ctx { exe: Exe::load(&exe_path)?, names: Names::load(names_path)?, failed: AtomicUsize::new(0), json: cli.json };
+    let names = Names::load(names_path)?;
+    let ctx = Ctx { exe: Exe::load(&exe_path)?, plugins: plugins(&names)?, names, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Ls { path, recursive, long } => {
@@ -489,7 +497,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Diff { old, new, changelog, mods } => {
             let json = ctx.json;
             // each side's keys come from its own executable
-            let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json };
+            let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, plugins: Vec::new() };
             // two archives compare under one name
             let label = old.is_file().then(|| old.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let d = package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?);
@@ -601,6 +609,14 @@ impl Ctx {
     fn names_entry(&self, s: &str, e: &Entry) -> bool {
         let lower = s.to_ascii_lowercase();
         let ext = e.ty.and_then(|t| self.exe.ext(t));
+        // a type extension that is not this entry's names another entry (navmeshes_swaps.zmt and the
+        // archive navmeshes_swaps.rpf share a name hash)
+        let typed = |x: &str| (0..=0x20u8).any(|t| self.exe.ext(t) == Some(x));
+        if let Some((_, x)) = lower.rsplit_once('.') {
+            if typed(x) && ext != Some(x) {
+                return false;
+            }
+        }
         let stem = match ext { Some(x) => lower.strip_suffix(&format!(".{x}")).unwrap_or(&lower), None => &lower };
         let hex = stem.len() == 16 && u64::from_str_radix(stem, 16).is_ok_and(|h| h == e.name);
         hex || hash::name64(stem) == e.name
@@ -991,6 +1007,51 @@ fn finish_build(mut ctx: Ctx, found: HashSet<String>, mut formats: HashSet<Strin
         .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
     eprintln!("{} format strings: {} names", formats.len(), from_formats.len());
     let mut fresh: Vec<String> = found.into_iter().chain(from_formats).filter(|n| ctx.names.add(n)).collect();
+    // the start of a known name on its own (`csc_mlm_dlvr3` from `csc_mlm_dlvr3_po_rmndr`: text tables
+    // are named after the conversations their lines belong to)
+    let (starts, _) = names::parts(ctx.names.all(), 1);
+    let new = starts.iter().filter(|s| need.contains(&hash::name64(s))).cloned().collect::<Vec<_>>().into_iter().filter(|n| ctx.names.add(n)).count();
+    eprintln!("starts of names: {} tried, {new} new", starts.len());
+    // map swaps: `<swap>_navmesh[x][y]` and `<swap>_coverregion[x][y]`, the swap names being the strings
+    // of the *_swaps manifests (navmeshes_swaps.zmt) and the cells those of the known grid names
+    let cells: HashSet<(u32, u32)> = ctx.names.all().flat_map(|n| {
+        let mut v = Vec::new();
+        let mut rest = n;
+        while let Some(i) = rest.find('[') {
+            let t = &rest[i + 1..];
+            let parse = |t: &str| -> Option<(u32, u32, usize)> {
+                let (x, t2) = t.split_once("][")?;
+                let (y, _) = t2.split_once(']')?;
+                Some((x.parse().ok()?, y.parse().ok()?, x.len() + y.len() + 3))
+            };
+            match parse(t) {
+                Some((x, y, len)) => { v.push((x, y)); rest = &t[len..]; }
+                None => rest = t,
+            }
+        }
+        v
+    }).collect();
+    let mut swaps = HashSet::new();
+    for a in ctx.archives(dir)?.into_iter().filter(|a| a.label.contains("navmeshes")) {
+        for e in a.entries.iter().filter(|e| e.ty != Some(0) && ctx.names.get(e.name).is_some_and(|n| n.ends_with("_swaps"))) {
+            if let Ok(d) = a.read(&ctx.exe, e) {
+                names::tokens(&d, |t| { swaps.insert(t.to_ascii_lowercase()); });
+            }
+        }
+    }
+    let swapped: HashSet<String> = swaps.par_iter().fold(HashSet::new, |mut acc, s| {
+        for &(x, y) in &cells {
+            for kind in ["navmesh", "coverregion"] {
+                let c = format!("{s}_{kind}[{x}][{y}]");
+                if need.contains(&hash::name64(&c)) {
+                    acc.insert(c);
+                }
+            }
+        }
+        acc
+    }).reduce(HashSet::new, |mut a, b| { a.extend(b); a });
+    let new = swapped.into_iter().filter(|n| ctx.names.add(n)).count();
+    eprintln!("map swaps: {} swaps x {} cells, {new} new", swaps.len(), cells.len());
     // a known name's start joined to another's end (parts seen five times or more: ~1.6e9 tries a round)
     for round in 1..=4 {
         let (starts, ends) = names::parts(ctx.names.all(), 5);
@@ -1016,13 +1077,22 @@ fn finish_build(mut ctx: Ctx, found: HashSet<String>, mut formats: HashSet<Strin
     fresh.extend(ctx.names.all().map(str::to_string));
     let mut seen = HashSet::new();
     let mut pairs = std::collections::HashMap::<String, (usize, String, [usize; 2])>::new();
+    let mut series = std::collections::HashMap::<String, usize>::new();
     for round in 1..=4 {
-        // one expansion per template; grids (two numbers) only when four names share the template
+        // one expansion per template; grids (two numbers) only when four names share the template, and a
+        // series (every number below 100,000) when twenty do
         let mut jobs: Vec<(String, Vec<usize>)> = Vec::new();
+        let mut wide: Vec<(String, usize)> = Vec::new();
         for n in fresh.drain(..) {
             let runs = names::digit_runs(&n);
             for k in 0..runs.len().min(6) {
-                if seen.insert(names::template(&n, &runs, &[k])) {
+                let t = names::template(&n, &runs, &[k]);
+                let c = series.entry(t.clone()).or_default();
+                *c += 1;
+                if *c == 20 {
+                    wide.push((n.clone(), k));
+                }
+                if seen.insert(t) {
                     jobs.push((n.clone(), vec![k]));
                 }
                 for k2 in k + 1..runs.len().min(k + 3) {
@@ -1045,7 +1115,19 @@ fn finish_build(mut ctx: Ctx, found: HashSet<String>, mut formats: HashSet<Strin
                 acc
             })
             .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
-        fresh = got.into_iter().filter(|n| ctx.names.add(n)).collect();
+        let got_wide: HashSet<String> = wide
+            .par_iter()
+            .fold(HashSet::new, |mut acc, (n, k)| {
+                names::expand_series(n, &names::digit_runs(n), *k, |c| {
+                    if need.contains(&hash::name64(c)) {
+                        acc.insert(c.to_string());
+                    }
+                });
+                acc
+            })
+            .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
+        eprintln!("  series: {} templates, {} names", wide.len(), got_wide.len());
+        fresh = got.into_iter().chain(got_wide).filter(|n| ctx.names.add(n)).collect();
         eprintln!("numbered names, round {round}: {} templates, {} new", jobs.len(), fresh.len());
         if fresh.is_empty() { break }
     }
@@ -1131,7 +1213,7 @@ mod tests {
     fn game() -> Option<(PathBuf, Ctx)> {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
-        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false }))
+        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }))
     }
 
     /// Decodes up to 300 entries (under 64 MB) of every archive and nested archive in VICERPF_GAME_DIR.

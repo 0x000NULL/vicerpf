@@ -13,14 +13,24 @@
 use crate::{awc, texttable, texture};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::PathBuf;
+use vicerpf_core::plugin::{CommandPlugin, Converter};
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`).
 pub const WHOLE: &[&str] = &["json", "opus", "xml"];
 
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
-pub fn entry(data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
+pub fn entry(plugins: &[CommandPlugin], data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
+    // a plugin that makes this extension of this entry, and converts back
+    if let [(m, p)] = files {
+        if let Some(pl) = plugins.iter().find(|pl| m.strip_prefix('.') == Some(pl.ext()) && pl.handles(name, data)) {
+            if let Some(r) = pl.back(name, data, &read(p)?) {
+                return r;
+            }
+            bail!("{name}: plugin {} does not convert back", pl.name());
+        }
+    }
     match files {
         // several (one per mod): applied in order, each changing only the texts it differs from the game in
         _ if files.iter().all(|f| f.0 == ".json") && texttable::is_table(data) => {

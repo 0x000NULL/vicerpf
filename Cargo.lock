@@ -3800,6 +3800,7 @@ dependencies = [
  "memmap2",
  "num-bigint",
  "rayon",
+ "serde_json",
  "sha2 0.10.9",
 ]
 

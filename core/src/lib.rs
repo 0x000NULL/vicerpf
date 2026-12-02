@@ -18,6 +18,8 @@ pub mod crypto;
 pub mod exe;
 pub mod hash;
 pub mod names;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod plugin;
 pub mod rpf;
 pub mod verify;
 pub mod write;

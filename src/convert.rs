@@ -68,6 +68,7 @@ struct Count {
     png: usize,
     dds: usize,
     opus: usize,
+    plugin: usize,
     skipped: usize,
     failed: usize,
 }
@@ -86,8 +87,12 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder).
-fn entry(data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, n: &mut Count) -> Result<()> {
-    if data.starts_with(b"PSIN") {
+fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, n: &mut Count) -> Result<()> {
+    use vicerpf_core::plugin::Converter;
+    if let Some(p) = ctx.plugins.iter().find(|p| p.handles(name, data)) {
+        write(&with_ext(base, p.ext()), &p.convert(name, data)?)?;
+        n.plugin += 1;
+    } else if data.starts_with(b"PSIN") {
         write(&with_ext(base, "xml"), psin_xml(data, dict)?.as_bytes())?;
         n.xml += 1;
     } else if texttable::is_table(data) {
@@ -170,7 +175,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let mut jobs: Vec<(Archive, Vec<usize>)> = Vec::new();
     match e {
         Some(e) => {
-            let i = a.entries.iter().position(|x| x.name == e.name).unwrap();
+            let i = a.entries.iter().position(|x| x.name == e.name && x.ty == e.ty).unwrap();
             jobs.push((a, vec![i]));
         }
         None => {
@@ -194,7 +199,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
             for part in a.label.split('/').chain(name.split('/')) {
                 base.push(crate::safe(part));
             }
-            if let Err(err) = entry(&data, &name, e.virt, &base, &dict, dds_too, &mut n) {
+            if let Err(err) = entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, &mut n) {
                 eprintln!("{}/{name}: {err:#}", a.label);
                 n.failed += 1;
             }
@@ -205,9 +210,9 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "skipped": n.skipped, "failed": n.failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "plugin": n.plugin, "skipped": n.skipped, "failed": n.failed }));
     } else {
-        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.skipped, n.failed);
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} by plugins written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.plugin, n.skipped, n.failed);
     }
     Ok(())
 }

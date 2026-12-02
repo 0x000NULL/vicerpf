@@ -88,7 +88,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             }
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
-                let whole = path.rsplit_once('.').filter(|(_, ext)| unconvert::WHOLE.contains(ext)).and_then(|_| {
+                let plugin_ext = |x: &str| ctx.plugins.iter().any(|p| vicerpf_core::plugin::Converter::ext(p) == x);
+                let whole = path.rsplit_once('.').filter(|(_, ext)| unconvert::WHOLE.contains(ext) || plugin_ext(ext)).and_then(|_| {
                     let rel = parts.join("/");
                     let (stem, ext) = rel.rsplit_once('.')?;
                     Some((find(stem)?, ext.to_string()))
@@ -106,7 +107,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     for (i, files) in converted {
         let e = &a.entries[i];
         let name = ctx.name(e);
-        match unconvert::entry(&a.read(&ctx.exe, e)?, &name, e.virt, &files) {
+        match unconvert::entry(&ctx.plugins, &a.read(&ctx.exe, e)?, &name, e.virt, &files) {
             Ok(bytes) => changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: false }),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
