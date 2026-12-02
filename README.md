@@ -119,7 +119,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   in 5 s; a map archive: 1,514 in 200 s, no failures. No normals (Blender computes them), skeleton,
   skinning or lower levels of detail yet. Vehicle paint is a colour, not a texture, so bodies come
   out plain; a ped's skin and head textures are assigned by the game when it builds the ped, so
-  heads come out untextured while clothes and whole-body models are textured.
+  heads come out untextured while clothes and whole-body models are textured. Vertex buffer
+  dictionaries (`.zvert`: other vertices for a model's triangles, used by the static vehicle props)
+  go to glTF points, as they hold no triangles.
 
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.

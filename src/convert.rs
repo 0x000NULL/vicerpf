@@ -8,7 +8,8 @@
 //!   bcpack-rs); RDS5 texture stores (`.ttpf`, loose files) likewise, through bcpack-rs.
 //! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
 //! - Drawables, drawable dictionaries and fragments (`.zdr`, `.zdd`, `.zft`) to glTF binary, with their
-//!   diffuse textures from the texture stores beside the executable (src/model.rs).
+//!   diffuse textures from the texture stores beside the executable; vertex buffer dictionaries
+//!   (`.zvert`) to glTF points (src/model.rs).
 
 use crate::psin::{Dict, PsinContainer};
 use crate::{awc, model, texttable, texture, Ctx};
@@ -136,8 +137,8 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 n.dds += 1;
             }
         }
-    } else if [".zdr", ".zdd", ".zft"].iter().any(|x| name.ends_with(x)) && virt > 0 {
-        let ds = model::drawables(data, virt as usize)?;
+    } else if [".zdr", ".zdd", ".zft", ".zvert"].iter().any(|x| name.ends_with(x)) && virt > 0 {
+        let ds = if name.ends_with(".zvert") { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
         if ds.is_empty() {
             n.skipped += 1;
             return Ok(());

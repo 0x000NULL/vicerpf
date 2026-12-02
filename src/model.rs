@@ -13,6 +13,9 @@
 //!   header, axis order by header +0x6C) or three floats; UV set 0 (stream 28): 16-bit integers,
 //!   8192 a texture.
 //!
+//! A `.zvert` is a dictionary of vertex buffers alone (other vertices for a model's triangles); its
+//! positions go to glTF as points.
+//!
 //! shortcut: no normals, tangents, colours, skinning or lower LODs: Blender computes normals; the
 //! normal stream's packing is not known yet.
 
@@ -177,11 +180,22 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
         }
     }
     let n = indices.iter().max().map_or(0, |&m| m as usize + 1);
+    let positions = positions(r, vd, decl, n)?;
+    let (usize_, uty) = (r.d[decl + 0xD0 + 28], r.d[decl + 0x104 + 28]);
+    let uv0 = vd + r.u32(decl + 4 * 28)? as usize;
+    let uvs = match (usize_, uty) {
+        (4, 0x26) => Some((0..n).map(|i| Ok([r.u16(uv0 + 4 * i)? as i16 as f32 / 8192.0, r.u16(uv0 + 4 * i + 2)? as i16 as f32 / 8192.0])).collect::<Result<Vec<_>>>()?),
+        (8, 0x10) => Some((0..n).map(|i| Ok([r.f32(uv0 + 8 * i)?, r.f32(uv0 + 8 * i + 4)?])).collect::<Result<Vec<_>>>()?),
+        _ => None,
+    };
+    Ok(Geometry { positions, uvs, indices, shader })
+}
 
-    let off = |s: usize| r.u32(decl + 4 * s).map(|o| vd + o as usize);
+/// The first `n` positions of the vertex data at `vd`, laid out by the declaration at `decl`.
+fn positions(r: &R, vd: usize, decl: usize, n: usize) -> Result<Vec<[f32; 3]>> {
     ensure!(decl + 0x138 <= r.virt, "vertex declaration past the virtual block");
     let (psize, pty) = (r.d[decl + 0xD0], r.d[decl + 0x104]);
-    let pos = off(0)?;
+    let pos = vd + r.u32(decl)? as usize;
     let mut positions = Vec::with_capacity(n);
     match (psize, pty) {
         (8, 0x10) => {
@@ -208,14 +222,29 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
         }
         (s, t) => bail!("positions of {s} bytes, format 0x{t:x}, are not known"),
     }
-    let (usize_, uty) = (r.d[decl + 0xD0 + 28], r.d[decl + 0x104 + 28]);
-    let uv0 = off(28)?;
-    let uvs = match (usize_, uty) {
-        (4, 0x26) => Some((0..n).map(|i| Ok([r.u16(uv0 + 4 * i)? as i16 as f32 / 8192.0, r.u16(uv0 + 4 * i + 2)? as i16 as f32 / 8192.0])).collect::<Result<Vec<_>>>()?),
-        (8, 0x10) => Some((0..n).map(|i| Ok([r.f32(uv0 + 8 * i)?, r.f32(uv0 + 8 * i + 4)?])).collect::<Result<Vec<_>>>()?),
-        _ => None,
-    };
-    Ok(Geometry { positions, uvs, indices, shader })
+    Ok(positions)
+}
+
+/// The vertex buffers of a decoded `.zvert` entry (a dictionary of them: pointers at +0x10, count
+/// at +0x18), each as a drawable of points: a `.zvert` has no triangles of its own.
+pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
+    ensure!(virt <= d.len(), "virtual block past the end");
+    let r = R { d, virt };
+    let (Some(a), n) = (r.v(0x10), r.u16(0x18)? as usize) else { bail!("not a vertex buffer dictionary") };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let vb = r.v(a + 8 * i).context("vertex buffer pointer")?;
+        let (vd, decl) = (r.p(vb + 0x18).context("vertex data not in the physical block")?, r.v(vb + 0x40).context("no vertex declaration")?);
+        ensure!(decl + 0x138 <= r.virt, "vertex declaration past the virtual block");
+        // the positions run to the next stream, or to the end of the buffer
+        let start = r.u32(decl)? as usize;
+        let bytes = r.u32(vb + 8)? as usize * r.u16(vb + 0xC)? as usize;
+        let end = (1..52).filter(|&s| r.d[decl + 0xD0 + s] != 0).filter_map(|s| r.u32(decl + 4 * s).ok()).map(|o| o as usize).filter(|&o| o > start).min().unwrap_or(bytes);
+        let size = r.d[decl + 0xD0].max(1) as usize;
+        let positions = positions(&r, vd, decl, end.saturating_sub(start) / size).with_context(|| format!("vertex buffer {i}"))?;
+        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, indices: Vec::new(), shader: usize::MAX }], diffuse: Vec::new() });
+    }
+    Ok(out)
 }
 
 /// A store's chunk table and texture index, without its data.
@@ -366,7 +395,7 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
         }
         let mut prims = Vec::new();
         for g in &d.geometries {
-            if g.indices.is_empty() {
+            if g.positions.is_empty() {
                 continue;
             }
             let pos: Vec<[f32; 3]> = g.positions.iter().map(|p| [p[0], p[2], -p[1]]).collect();
@@ -385,9 +414,14 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
                 accessors.push(json!({ "bufferView": uvv, "componentType": 5126, "count": uv.len(), "type": "VEC2" }));
                 attrs["TEXCOORD_0"] = (accessors.len() - 1).into();
             }
-            let iv = view(&mut bin, &g.indices.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>(), Some(34963));
-            accessors.push(json!({ "bufferView": iv, "componentType": 5125, "count": g.indices.len(), "type": "SCALAR" }));
-            let mut p = json!({ "attributes": attrs, "indices": accessors.len() - 1 });
+            let mut p = json!({ "attributes": attrs });
+            if g.indices.is_empty() {
+                p["mode"] = 0.into(); // points
+            } else {
+                let iv = view(&mut bin, &g.indices.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>(), Some(34963));
+                accessors.push(json!({ "bufferView": iv, "componentType": 5125, "count": g.indices.len(), "type": "SCALAR" }));
+                p["indices"] = (accessors.len() - 1).into();
+            }
             if g.shader < d.diffuse.len() {
                 p["material"] = (mat_base + g.shader).into();
             }

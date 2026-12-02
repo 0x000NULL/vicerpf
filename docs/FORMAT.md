@@ -255,3 +255,5 @@ These are the formats inside the entries, not RPF9 itself; each module's doc com
     meshlet { u16, u16, u16 first reference, u16 first triangle, u32, u16, u16 }, then the triangles
     (u32: three 7-bit indices into the meshlet's references, the meshlet's number above them), then
     the references (u16 vertex numbers; a meshlet has up to 128).
+  - `.zvert`: a dictionary (+0x10 pointers, +0x18 u16 count) of vertex buffers of that shape, with
+    no meshlets.
