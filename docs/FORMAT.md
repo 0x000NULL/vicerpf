@@ -12,7 +12,7 @@ own executable.
 | 0x00 | char[4] | `9FPR` |
 | 0x04 | u32 | header + TOC + trailer size (what is read up front) |
 | 0x08 | u32 | TOC end (start of the trailer) |
-| 0x0C | u32 | build metadata the game does not use (below): a multiple of 16, 0x30 to 0x1D2E0 over the 4,373 archives |
+| 0x0C | u32 | length of the block after the last entry (below); the game does not read it. A multiple of 16, 0x30 to 0x1D2E0 over the 4,373 archives |
 | 0x10 | u64 | archive id (compared by "9VFPR" link records) |
 | 0x18 | u16, u16 | 0x7A00, section-A entry count (4 or 5) |
 | 0x1C | u32 | section-B size (0x150 with chunks 1, 5, 6, 9) |
@@ -35,8 +35,7 @@ Neither is used by the game; both are covered by the signature like the rest of 
   buffer); the layout (0x14087AF70 -> 0x14087AFF0) reads +0x1A, +0x1C, +0x20, +0x22, +0x24, +0x2C and
   +0x2D; decryption (0x140A34890) +0x1A, +0x1C, +0x2E and +0x30.
 - None of +0x28's ten values occurs in the executable, as a constant or otherwise (either byte order).
-- In the game (Xbox 1.0.2.1 under VIctory, 2026-12-01), a rebuilt common.rpf with both fields set to 0
-  mounted and was used: the changed `data/version.txt` became the game's version string.
+- vicerpf writes both as 0 (see Writing).
 
 What they hold, from the 4,373 archives of 1.0.2.1:
 
@@ -46,11 +45,17 @@ What they hold, from the 4,373 archives of 1.0.2.1:
   e7642d58. It is not a hash of the type list, of the column set (the same set appears under three
   values), or of any string of the executable (joaat, MurmurHash3). It reads as a class the build tool
   assigns.
-- +0x0C is a size: a multiple of 16, 48 or 64 for most single-entry archives, up to 0x1D2E0 for
-  levels.rpf. It is not a function of the TOC (sizes, entry count, chunk or cipher counts: a linear fit
-  over all archives misses by 10 KB at the median), nor of an archive's single entry (two archives of one
-  type-74 entry of similar size have 48 and 64). Most likely an allocation the build tool computed for a
-  structure the game no longer builds.
+- +0x0C is the length of the block after the last entry (next section): data.rpf 22,640 bytes for 699
+  entries, appdata0.rpf 64 for 2, 0x1D2E0 for levels.rpf. It is not a function of the TOC (sizes, entry
+  count, chunk or cipher counts: a linear fit over all archives misses by 10 KB at the median).
+
+### Chunk 5 and the trailing block
+
+Chunk 5 is `{ u32 key 0x10000003, u16 alg 0x10, iv[16] }`, the same in every archive. Every archive ends,
+after its last entry, with a block of header +0x0C bytes. It is AES-CBC ciphertext: two archives with
+two entries each share its first 16 bytes. Key 0x10000003 is not in the executable's key table
+(present: 0x10000001, 2, 4, 0xE, 0x15 to 0x1A, 0x29 to 0x30), so the game cannot read the block and
+neither can vicerpf. Rebuilt archives do not carry it, and their header +0x0C is 0.
 
 ## Sections (layout: 0x14087AFF0)
 
@@ -60,7 +65,7 @@ What they hold, from the 4,373 archives of 1.0.2.1:
                  1  { u32 key, u16 alg, iv[16] }: key and IV of the rest of the TOC and the trailer
                  3  linked "\0\0\09VFPR" files { name[0x100], u64 id }
                  4  { u32 count, u32 2, u64[count] } sorted 64-bit hashes (1,398 archives)
-                 5  { u32 key 0x10000003, u16 alg 0x10, iv[16] }, the same in every archive; its use is unknown
+                 5  { u32 key 0x10000003, u16 alg 0x10, iv[16] }, the same in every archive: the key of the trailing block (above)
                  6  signature (below)
                  7, 8, 11, 12  in some archives; not decoded
                  9  { u8 count, u8 types[count] }: the types of the archive's entries, sorted, 0xFF for
@@ -112,14 +117,26 @@ test al,1; sete dl`), and a failed check fails the open; vicerpf's mod loader tu
 |---|---|---|
 | 0x73BCB72DCE74F11F | 8 | name: low 64 bits of MurmurHash3 x64_128 (seed 0) of the lowercase name |
 | 0xB7076B6245D35FB5 | 4 | joaat of the same name (resources, and entries looked up by 32-bit hash) |
-| 0x33F70DFAF2C50989 | 24 | location: offset = (u64[0] & 2^40-1) << 4, stored = (u64[1] & 2^40-1) << 4, size = u64[2] & 2^44-1, type = byte +5 |
-| 0xBA180AFB232D1B4B | 20 | resource location: offset = u32[3] << 4, stored = u32[2] << 4, size = (u32[1] & ~0xF) + (u32[0] & 0x7FFFFFF0), type = byte +0x10. u32[0] & 0x7FFFFFF0 is the virtual block's size and u32[1] & ~0xF the physical block's, exact (not page-rounded); the low bits are flags (u32[1] & 0xF = 3 in every 1.0.2.1 entry seen) |
-| 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE |
-| 0x286030A358A789FB | 64 | file cipher: { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
+| 0x33F70DFAF2C50989 | 24 | location: offset = (u64[0] & 2^40-1) << 4, stored = (u64[1] & 2^40-1) << 4, size = u64[2] & 2^44-1, type = byte +5, deflate flag = byte +6 (File data) |
+| 0xBA180AFB232D1B4B | 20 | resource location: offset = u32[3] << 4, stored = u32[2] << 4, size = (u32[1] & ~0xF) + (u32[0] & 0x7FFFFFF0), type = byte +0x10. u32[0] & 0x7FFFFFF0 is the virtual block's size and u32[1] & ~0xF the physical block's, exact (not page-rounded); the low bits are flags: u32[0] bit 31 and its low 4 bits, u32[1] low 4 bits. Each takes exactly one value per resource type (36 types, 1,153,560 resources); u32[1] & 0xF takes eight values over the types, not always 3 |
+| 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE, deflate flag = byte +0xF |
+| 0x286030A358A789FB | 64 | file cipher, optional per entry (the reader asks has-column at 0x1428CD428): { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8, u8 format } |
-| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, not identified. Not of the decoded contents alone: in common.rpf eight entries decode to the same 1398 bytes and have eight different values (each is encrypted with its own IV, so the stored bytes differ). Not xxh64, XXH3-64/128, MurmurHash3, FNV-1a, CRC32/Adler or a truncated MD5/SHA-1/2/3/BLAKE2 of the stored or decoded bytes, unseeded or seeded with the name hash. The game never looks the column up (its hash is not in the executable); the signature covers it |
+| 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are u16 indices into chunk 4; 0xD07A10's are floats; the other four are not decoded |
+| 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0) |
+| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, on all 1,255,039 entries, not identified. Not of the decoded contents alone: in common.rpf eight entries decode to the same 1398 bytes and have eight different values (each is encrypted with its own IV, so the stored bytes differ). Not xxh64, XXH3-64/128, MurmurHash3, FNV-1a, CRC32/Adler or a truncated MD5/SHA-1/2/3/BLAKE2 of the stored or decoded bytes, unseeded or seeded with the name hash. The game never looks the column up (its hash is not in the executable); the signature covers it |
 
 Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size), 0x14056ED70 (type).
+
+### Array columns
+
+The six array columns hold `{ u32 offset of an array from the value's own address, u32 count }` (the
+chunk column has the same shape). For 0x97C27D the game reads it at 0x1404657B0: `value address +
+[value]`, `count = [value+4] & 0x1FFFFFFF`. The arrays lie after the rows of the last main column and
+before the TOC's end. They are in 1,519 of the 4,373 archives (378,069 entries; all nested: levels.rpf
+1,325, anim.rpf 81, story000.rpf 63, packs.rpf 33, shared_minigame000.rpf 9, data.rpf 3, others 5).
+Element sizes of the four undecoded columns are not known, so a copy of an archive's arrays must move
+them as bytes (Writing).
 
 ## Names and types
 
@@ -135,18 +152,79 @@ keeps hash -> string tables only at run time (0x14553D070, 0x144DA8040).
 
 1. Read `stored` bytes at `offset` (relative to the archive's start; nested archives are entries
    stored raw, opened in place).
-2. If the stored bytes are longer than the chunks (sum of stored + pad), the chunks are at the end
-   (16 zero bytes ahead of them in the entries seen).
+2. Lead bytes. A resource has 16 zero bytes ahead of its chunks: 1,153,560 of 1,153,560 resources. The
+   game adds 16 to a resource's position (`mov edi,0x10` at 0x1425934B8, in the loader 0x142593450), so
+   a resource stored without them is read 16 bytes late. None of the 24,492 files with a chunk table has
+   any. The 16 are exact. The stored bytes are the lead, then the chunks, each padded to 16.
 3. File cipher (alg 0x11): AES-256-CTR, 128-bit big-endian counter from the IV, over the chunk data
    (length L): the first `head` bytes, then `enc` of every `enc + skip` up to `max(L - tail, head)`,
    then all of the last `tail` bytes (0x1428CEBC0, 0x141616150); the counter follows the byte position.
    Descriptor: head, enc, skip, tail = u64s at +0x18, +0x20, +0x28, +0x30.
-   Entries without a chunk table whose size exceeds their stored size are one raw deflate stream.
 4. Chunks (0x14550DB40), per format:
    - 2: pad = (d >> 58) & 0xF, total = (d >> 28) & 0xFFFFFF0, size = (d & 0xFFFFFF) << 4, codec = d >> 62
-   - 3: stored = 0x10000 - (d >> 16 & 0xFFFF), pad = d >> 16 & 0xF, size = 0x10000 - (d & 0xFFFF), codec = d >> 60 & 3
+   - 3: stored = 0x10000 - (d >> 16 & 0xFFFF), pad = d >> 16 & 0xF, size = 0x10000 - (d & 0xFFFF), codec = d >> 60 & 3,
+     offset = (d >> 32 & 0xFFFFFFF) << 4
    - 4: pad = (d >> 52) & 0xF, total = (d >> 24) & 0xFFFFFF0, size = d & 0xFFFFFFF, codec = d >> 56 & 3
-   Codec 3 = zlib, 0 = stored. Decompression goes through DirectStorage (zlib, BCPack).
+
+   A chunk's position is the sum of stored + pad of the chunks before it, from the end of the lead bytes,
+   for formats 2, 3 and 4. The game does not read the format-3 offset field; it holds the same sum in
+   units of 16 (the game's files have it, and the writer writes it). Written back, the words are
+   `codec<<62 | pad<<58 | (stored+pad)/16<<32 | size/16` (2), `codec<<60 | offset/16<<32 |
+   (0x10000-stored)&0xFFFF<<16 | (0x10000-size)&0xFFFF` (3) and `codec<<56 | pad<<52 |
+   (stored+pad)/16<<28 | size` (4). All three re-encode every chunk of the 22 archives exactly.
+
+   Codec 3 = zlib (streams start `78 DA`), 0 = stored. Only codec 3 is inflated, through DirectStorage;
+   any other codec is a plain read whose destination size is the stored size. In the game's files codec
+   3 holds exactly when stored < size and codec 0 when stored = size. Stored chunks are not rare:
+   22,081 resources have one (levels.rpf 20,433, packs.rpf 1,157, story000.rpf 376,
+   shared_minigame000.rpf 93, story000_script.rpf 11, anim.rpf 7; by type zbn 1,668, zmt 172, zdr 33,
+   zdd 2, untyped 20,206). In 20 zdr and zdd it is in the physical block. No .ztd has one.
+5. An entry without a chunk table is one raw deflate stream when the byte after the type byte of its
+   location is 1: byte +6 of the 24-byte location, +0x11 of the resource location, +0xF of the 16-byte
+   location (0x1400F62E0, vtable slot 0x2F8). It is 1 on exactly the 161 deflate entries (156 .zmt in
+   data.rpf's credits archive, 4 in story000.rpf, 1 in levels.rpf) and 0 on every other entry. The test
+   "size > stored" gives the same answer on all 1,255,039 entries.
+
+### Storage forms
+
+Every one of the 1,255,039 entries (22 archives, 4,373 with the nested ones) has one of these:
+
+| Form | Entries | Format | Stored bytes |
+|---|---|---|---|
+| resource | 1,153,560 | 2: 1,139,128; 4: 14,432 | 16 lead bytes, chunks |
+| file with a chunk table | 24,492 | 3: 24,436; 4: 56 | chunks of 64 KiB (the last smaller), no lead |
+| file without a table | 76,826 | none | the bytes as they are (sounds `.awc` 69,285, nested archives 4,351, movies `.bk2` 797, others) |
+| raw deflate | 161 | none | one deflate stream, flag byte 1 |
+
+The 14,432 format-4 resources and the 56 format-4 files are in eight levels.rpf archives
+(downtown_south, `ds_*`), where every table is format 4. The 56 files are one chunk each, at most 20,984
+bytes. A table's cap on a piece is 32 MiB under format 2 and 8 MiB under format 4.
+
+### Memory map of a resource
+
+Loader 0x142593450 -> 0x1402B7EC0 -> 0x142A8C560 -> 0x1428C97C0 -> 0x1428C9960; map builder 0x144EFC910
+and 0x144EFCAA0. The game builds the map from the two size words of the location alone: at most four
+blocks, of `virtual & 0x7FFF0000`, `virtual & 0xFFF0`, `physical & 0xFFFF0000` and `physical & 0xFFF0`
+bytes (zero ones left out), with source bases 0x50000000 and 0x60000000 running on. It takes the chunk
+table as it is and pours the chunks into those blocks in table order; the next block starts when the
+cursor reaches the block's size. So the chunk sizes must fill each block exactly, and no chunk may
+straddle the end of the 64 KiB-multiple part. A chunk does not get memory of its own: pieces of 32 MiB
+(8 MiB under format 4) share one block.
+
+The game's own tables do this: each block is cut into pieces of the cap, then the whole 64 KiB part of
+what is left, then the remainder (for example 262,144 + 4,096). The virtual block comes first, then the
+physical. In all 1,153,560 resources nothing lies across two blocks, and a texture's pixels start exactly
+at a chunk boundary.
+
+The two crashes of 2026-12-02 were in the texture dictionary's place function 0x1423C5540 (handler
+vtable 0x1461CF7C0, object vtable 0x146623780; root: +0x08 page map, +0x20 hash array, +0x30 pointer
+array, count u16 +0x38). The value 1 that the pointer fix-up 0x144DA62D0 stopped on is the dictionary's
+own +0x18 field, read 16 bytes too far in: the lead bytes were missing.
+
+### Placement of entries
+
+In all 1,255,039 entries an entry is 4 KiB aligned or lies wholly inside one 4 KiB page, and every entry
+with stored > 4096 is 4 KiB aligned.
 
 ## The cipher
 
@@ -159,15 +237,49 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
 ## Writing (vicerpf's choices, not the game's format)
 
 - The TOC is written in the clear: header +0x2E = 0, and chunk 1 dropped, since the game decrypts the
-  rest of a TOC whenever chunk 1 is there (0x1408EC210 -> 0x1406BD050). Other chunks are kept.
+  rest of a TOC whenever chunk 1 is there (0x1408EC210 -> 0x1406BD050). Other chunks are kept; chunk 9
+  is followed by 8 zero bytes and header +0x30 stays 16.
+- Header +0x0C is written as 0: the block it sizes is not written (Chunk 5 and the trailing block).
+  +0x28 is kept as it was.
 - Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the
-  descriptor's u16). Header +0x0C and +0x28 are kept as they were (the game ignores them).
+  descriptor's u16). A replaced entry keeps every column it had except three: the cipher (the new
+  contents are not encrypted), the chunk table (rebuilt) and the digest (an unknown function of the old
+  contents; the game never reads it). Column 0x90456C0FBC4D5746 is kept.
 - Values are dictionaries: equal values share a row, except locations and chunk values (each points at
   its own chunk table, written after the main column values). Index width: the smallest of 1, 2 or 4
   bytes whose all-ones value is above every row number.
-- New contents: format-3 chunks of 64 KB (zlib when smaller, else stored), each padded to 16; chunk
-  values { rel u32, count u16, 8, 3 } as in every 1.0.2.1 archive. Entries keep the alignment of their
-  old offset (up to 64 KB); new ones are aligned to 4 KB.
+- The six array columns are carried. For each column its arrays are one contiguous run in the area after
+  the last main column's rows (the runs follow in column order, the chunk tables being the chunk
+  column's run). The run is copied as it is to its new place, at an address with the same alignment,
+  and one delta per column is added to every row's offset. No element size is needed. A row is held as
+  its offset within the run, so equal values still share a row. An archive with table data outside
+  these runs that the writer cannot account for is refused, with a message that says so.
+- New contents take the form of the entry they replace (Storage forms):
+  - resource: 16 zero bytes, then the chunks of the virtual block and of the physical block, each cut
+    as in Memory map of a resource, in the entry's own format; each chunk is zlib when that is smaller,
+    else stored. The new virtual size goes into the location's u32[0]; its flag bits are kept (a
+    replacement keeps the type). A resource with a physical block must keep its length: the file does
+    not say where the virtual block ends, so another length cannot be split, and the change is
+    refused. Texture, PSIN and text edits keep or only grow the virtual block of entries without a
+    physical block.
+  - file with a chunk table: chunks of 64 KiB, the format-3 offset field set. Under format 4 only one
+    chunk of at most 64 KiB is written; a larger file is refused.
+  - file without a table: the bytes as they are.
+  - raw deflate: one deflate stream, flag byte 1 kept, which must come out smaller than the contents.
+- An added entry never takes the deflate form: it gets the archive's chunk form. A type whose entries
+  are files and resources takes the first file form; the add is refused only when every entry of that
+  type in the archive is a resource, and the message names the archive and why. An added nested archive
+  (type 0), or an added entry in an archive without a chunk column, is stored as it is.
+- Layout: each entry keeps its own old alignment (up to 64 KB); a new one is aligned to 4 KB. After
+  that, an entry that does not fit in what is left of its 4 KiB page is aligned to 4096 (Placement of
+  entries).
+- `write::check` runs everything `rebuild` does up to writing data (forms, new entries, layout, TOC),
+  so the refusals show without copying the archive. An error from a change names the entry's name hash
+  and the archive.
+
+In the game so far: on 2026-12-01 a rebuilt archive with one changed ordinary file (data\version.txt)
+loaded. No rebuilt resource (texture, text table, PSIN) has yet been shown to load; the launches of
+2026-12-02 crashed on resources written by the old writer.
 
 ## Looking at a TOC
 
@@ -189,15 +301,35 @@ These are the formats inside the entries, not RPF9 itself; each module's doc com
   location's u32[0] & 0x7FFFFFF0 bytes). Every Xbox texture seen uses tile mode 5, Gfx10 4 KiB tiles
   with the mip tail of bcpack-rs; element bit patterns (lowest address bit first): 16-byte blocks
   `yyxxyxyx`, 8-byte blocks `xyyxxyxyx`, 4-byte pixels `xxyyyxyxyx`, 2-byte pixels `xxxyyyxyxyx`.
+  The dictionary's root: +0x08 page map, +0x20 hash array,
+  +0x30 pointer array, count u16 +0x38; the game places it in 0x1423C5540 (Memory map of a resource).
 - **Text tables** (`data/lang`, src/texttable.rs): a resource with `0DRP` at +0x10 and regions
   { u32 kind, u32 size, u64 pointer } listed at +0x38, their count the u16 at +0x4C (the u32 at +0x48
   counts kinds: 4). Kinds: 0x10 a page of strings (UTF-8, 0-terminated; one page per MiB of text, in
   order: american_final.rpf's `global` has three), 0xA8478889 the values (16 bytes; the second u64 =
   string offset << 20 | (4 + page)), 0x0101 a hash map (control bytes, then slots { u32 label hash,
   u32 0, u64 value index << 24 | 1 }; one slot per value), 0x99331089 16 bytes whose second u32 is the
-  number of values. The labels are 32-bit hashes; their text is not stored. Writing back (vicerpf):
-  changed texts are appended to the last page, which moves to the end of the resource; its region
-  record gets the new size and pointer, and the values their new offsets.
+  number of values. The labels are 32-bit hashes; their text is not stored. A text table is a PSO
+  resource; its root object at offset 0 has +0x08 a pointer to the page map block (0x10 bytes + 8 per
+  memory block; the base constructor 0x144DA6330 fills one 8-byte entry per block at load, so a rebuilt
+  table must not have more blocks than the original), +0x10 `0DRP`, 0x7A, +0x20 the root structure's id
+  (2), +0x28 structure schemas (count u16 +0x48), +0x30 enum schemas (count u16 +0x4A), +0x38 the
+  structure arrays vicerpf calls regions (count u16 +0x4C), +0x40 a pointer to 8 zero bytes after the
+  schemas, +0x4E u16 = the used size in 4 KiB pages, 0 when all pages are in use. A string is
+  referenced as `offset << 20 | (region index + 1)`, resolved through the region list, which is the only
+  place a string page's address is held; the game's own tables put regions past the +0x40 target
+  (japanese and russian `global`: a region in the remainder block). After placing a resource the loader
+  (0x142593560, after the call at 0x142593E8E) asks the type's handler for a used size (vtable slot
+  +0x20) and frees what lies past it. For PSO resources (handler vtables 0x1461CED80, 0x1461CF6B0,
+  0x14633C5E0; functions 0x14089AE90, 0x142221680) that size is `u16[root + 0x4E] << 12`, and 0 skips
+  the trim. One virtual block larger than 64 KiB is never trimmed; one of 64 KiB or less is cut to the
+  used size; with two virtual blocks a used size inside the first drops the second. In 52 of 52 tables
+  sampled +0x4E is `ceil(end of the region data / 4096)` when that is less than the block's page count,
+  else 0 (46 of the 52 have 0). Writing back (vicerpf): changed texts are appended to the last page,
+  which moves to the end of the resource; its region record gets the new size and pointer, and the
+  values their new offsets; the resource is zero-padded to a multiple of 64 KiB (its virtual block is
+  then one chunk) and must stay under 32 MiB; +0x4E is written as 0, so nothing is trimmed (a nonzero
+  +0x4E on a small padded table would free the moved page).
 - **AWC** (src/awc.rs): codec 0x0B is Opus, as u16 length + packet in 2 KiB pages (20 ms CELT
   fullband frames seen), with 312 samples of encoder delay and up to a packet of padding past the
   header's sample count. Header changes from GTA V: with flag 0x10000 a u16 per stream gives its

@@ -74,8 +74,10 @@ tools; `--missing-from <their list>` keeps only the names it lacks (on 1.0.2.1: 
 use it when sharing, so that names other projects found are not passed on as vicerpf's. The
 file holds names only, which are strings from the game's files: whether to publish it is yours to decide.
 
-`ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` n compressed chunks), joaat
-column, trailer digest, path.
+`ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` a chunk table of n chunks, zlib or
+stored), joaat column, trailer digest, path. The JSON listing adds `chunk_format` (2, 3 or 4),
+`chunk_sizes`, `chunk_stored` (per chunk: stored, pad, codec) and `lead` (the zero bytes ahead of the
+chunks: 16 for a resource).
 
 ### Browse
 
@@ -247,11 +249,14 @@ vicerpf replace data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt writi
 
 Each writes a new copy of the archive on disk (never the original), rebuilding nested archives on the
 way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
-stored, encryption included. New contents are stored in 64 KB zlib chunks, unencrypted. The table of
+stored, encryption included. New contents are stored unencrypted, in the storage form of the entry they
+replace (docs/FORMAT.md, "Storage forms"): a resource as 16 zero bytes and chunks cut at its memory
+blocks, an ordinary file as 64 KB chunks, a sound or nested archive as it is. A replaced entry keeps
+every column it had except the cipher, the chunk table and the trailer digest. The table of
 contents is written in the clear: the executable carries only the decrypting half of its keys. The
 archive's signature is kept but no longer matches its contents, so the game loads such an archive only
-with its signature check off, which the mod loader does (below). A resource entry may change size in its
-virtual block; its physical block (pixels, vertices) keeps its size.
+with its signature check off, which the mod loader does (below). A resource without a physical block may
+change size; one with a physical block (pixels, vertices) keeps its length.
 
 ### Mods
 
@@ -260,7 +265,10 @@ loose files go into (laid out like the package: `common.rpf\data\version.txt`, n
 included), each once. `tools\modloader` is a VIctory mod (`vicerpf_mods.dll`) that makes the game open
 those rebuilt archives in place of its own, so the install is never changed; see its README.
 
-Shown in the game (Xbox Series 1.0.2.1 under VIctory, 2026-12-01): `common.rpf` rebuilt with one entry
+In the game so far (Xbox Series 1.0.2.1 under VIctory): on 2026-12-01 a rebuilt archive with one changed
+ordinary file (`data\version.txt`) loaded. No rebuilt resource (texture, text table, PSIN) has yet been
+shown to load; the launches of 2026-12-02 crashed on resources written by the old writer. The run of
+2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
 `Americas XboxSeriesX Master (LLVM) 930.048.020-vicerpf-mod` and a `Game Version Ext` of
@@ -270,10 +278,11 @@ a valid signature); it does so in memory only.
 
 **Live edits.** `vicerpf mod live <game folder> <mod folder>` packs the mod for the loader, then watches
 the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
-is written into the rebuilt archive the running game has open, and the game uses it the next time it
-reads the entry (such as when it streams it in again). Changed entries are stored uncompressed for this,
-and the loader opens rebuilt archives with write sharing. An edit that changes an entry's size (most
-text and sound edits) needs a restart, which `mod live` says.
+is written into the rebuilt archive the running game has open. Changed entries are stored in uncompressed
+(codec 0) chunks for this, a resource after its 16 lead bytes, and the loader opens rebuilt archives with
+write sharing. The new bytes are in the file at once; that the running game reads them again has not
+been shown. An edit that changes an entry's size (most text and sound edits) needs a restart, which
+`mod live` says.
 
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
 manifest, `vicerpf-mod.json` (name, version, author, description, the game version it is for, and its
@@ -293,10 +302,14 @@ Every change rebuilds the archives of all installed mods together, in load order
 loader reads, and deletes the ones no longer needed. Converted forms merge: two mods that change
 different labels of a table, different textures of a dictionary or different sounds of an AWC both take
 effect; where two change the same thing, or replace the same raw file, the later one wins, and `install`
-and `list` name the entries more than one mod changes. Uninstalling the last mod leaves nothing behind.
+and `list` name the entries more than one mod changes. When one entry gets both a whole-file replacement
+and converted edits (png, json, xml, opus), the mod order decides: converted edits from a later mod are
+applied on top of the raw file; a raw file from a later mod replaces the entry and the earlier edits are
+dropped. The conflict report says which. Two `.xml` files for one entry are an error. Uninstalling the last mod leaves nothing behind.
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), resources
-whose physical block would change, and a missing mod loader (without it the game stops on the first
+whose physical block would change, every refusal of the writer (it runs the writer's checks on each
+archive the mod touches, nested ones included, without copying them) and a missing mod loader (without it the game stops on the first
 rebuilt archive).
 
 ### Verify
@@ -357,7 +370,11 @@ cipher (tables built from standard AES-256 for a made-up key, checked against th
 archives written from nothing and read back, and 20,000 damaged tables that must fail cleanly.
 `fuzz/` holds a cargo-fuzz target for the table parser (`cargo +nightly fuzz run toc`). With
 `VICERPF_GAME_DIR` set, tests also read the real package (`-- --ignored` decodes a sample of every
-archive).
+archive). The ignored tests also repack 4,041 entries of every storage form from their own contents and
+check that each comes out with the game's table format, chunk sizes, lead bytes and location words, and
+that every chunk descriptor of the 22 archives re-encodes exactly; they check the array columns'
+premises over every archive that has one, and serialize real tables with no change and with one entry
+replaced, comparing every entry's array bytes.
 
 ## Limits
 
@@ -365,6 +382,12 @@ archive).
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
 - The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
+- Writing refuses: an archive with table data outside the array columns' runs (the six columns of
+  docs/FORMAT.md, "Array columns", are carried); a replacement of a resource that has a physical block
+  with contents of another length; an added entry of a type whose entries in that archive are all
+  resources; a file over 64 KB under a format-4 table; a replacement of a raw deflate entry that does not
+  deflate smaller. `mod check` shows these before anything is written.
+- An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
 - PSIN: values change, structure (array sizes, references) does not; 80 of data.rpf's 2,573 files
   convert to their schema only. The vehicle and ped metadata under packs.rpf are `0DRP` resources,
   not PSIN, and do not convert yet. Text tables cannot gain labels; a

@@ -23,7 +23,7 @@ struct Header {
     char     magic[4];        // "9FPR"
     u32      toc_size;        // header + TOC + trailer
     u32      toc_end;         // start of the trailer
-    u32      build_size;      // build metadata (a multiple of 16), not used by the game
+    u32      build_size;      // length of the block after the last entry (a multiple of 16), not read by the game
     u64      archive_id;
     u16      constant_7a00;
     u16      chunk_dir_count;

@@ -9,9 +9,13 @@ game install.
    rebuilds each archive those files go into, once, with all of them.
 3. Copy `vicerpf_mods.dll` into `%LOCALAPPDATA%\victory\mods`.
 
-The log also records every read of a rebuilt archive (its offset and length, the first 200,000):
-`vicerpf mod reads <game folder>` turns them into the entries the game read, and names the ones mods
-changed, so whether a mod was used shows without looking at the screen.
+The log also records every read of a rebuilt archive made through `ReadFile` (its offset and length, the
+first 200,000): `vicerpf mod reads <game folder>` turns them into the entries the game read, and names the
+ones mods changed. It does not see DirectStorage reads: VIctory serves those with `NtReadFile` on handles
+it reopens, and resources are read that way. To log them, run the game with
+`victory play ... --set VICTORY_DSTORAGE_LOG=<file>`: it records every request (file, offset, source size,
+destination size, options, result). A zlib request must end inside its source bytes and fit the
+destination.
 
 When the game opens an archive for reading whose path ends like one under `mods\rpf`
 (`...\common.rpf` and `mods\rpf\common.rpf`), it gets the rebuilt one. `mods\vicerpf_mods.log` lists
@@ -32,8 +36,10 @@ old signature, which no longer matches, so the loader finds those bytes (by patt
 executable) and turns `sete dl` into `xor dl,dl` in memory before the title starts: no archive's
 signature is checked while the loader is installed. Nothing on disk changes.
 
-Status, Xbox 1.0.2.1 under VIctory (2026-12-01): with a rebuilt `common.rpf` (one entry,
-`data\version.txt`, changed) the log shows
+Status, Xbox 1.0.2.1 under VIctory: on 2026-12-01 a rebuilt archive with one changed ordinary file
+(`data\version.txt`) loaded. No rebuilt resource (texture, text table, PSIN) has yet been shown to load;
+the launches of 2026-12-02 crashed on resources written by the old writer. The run of 2026-12-01: with a
+rebuilt `common.rpf` the log shows
 
 ```
 archive signature switch RVA 0x8EC200
