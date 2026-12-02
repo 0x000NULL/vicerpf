@@ -322,6 +322,62 @@ pub fn affected(root: &Path, d: &crate::package::Diff) -> Result<()> {
     Ok(())
 }
 
+/// `mod reads`: which entries of the rebuilt archives the game read, from the loader's log (each read's
+/// offset and length), nested archives included; entries that differ from the game's own are marked.
+pub fn reads(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
+    use vicerpf_core::rpf::Archive;
+    let log = root.join("vicerpf_mods.log");
+    let text = std::fs::read_to_string(&log).with_context(|| format!("reading {}", log.display()))?;
+    let rpf = root.join("rpf");
+    let mut by: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    for l in text.lines() {
+        let Some(rest) = l.strip_prefix("read ") else { continue };
+        let mut it = rest.rsplitn(3, ' ');
+        let (len, off, path) = (it.next(), it.next(), it.next());
+        let parse = |s: Option<&str>, p: &str| s.and_then(|s| s.strip_prefix(p)).and_then(|h| u64::from_str_radix(h.trim_start_matches("0x").trim_start_matches("0X"), 16).ok());
+        if let (Some(len), Some(off), Some(path)) = (parse(len, "+"), parse(off, ""), path) {
+            by.entry(path.to_string()).or_default().push((off, off + len));
+        }
+    }
+    ensure!(!by.is_empty(), "{} has no reads of rebuilt archives (an older loader, or the game read none)", log.display());
+    for (path, ranges) in by {
+        let p = Path::new(&path);
+        let rel = p.strip_prefix(&rpf).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        let a = Archive::open(&ctx.exe, p)?;
+        let orig = Archive::open(&ctx.exe, &game.join(&rel)).ok();
+        let mut out = Vec::new();
+        walk_reads(ctx, &a, orig.as_ref(), &ranges, &mut out)?;
+        let changed = out.iter().filter(|o| o.1).count();
+        println!("{rel}: {} reads, {} entries read, {changed} of them changed by mods", ranges.len(), out.len());
+        for (name, ch) in out.iter().filter(|o| o.1) {
+            let _ = ch;
+            println!("  changed, read: {name}");
+        }
+    }
+    Ok(())
+}
+
+/// The entries of `a` the `ranges` (offsets in the file `a` is in) touch, nested archives walked; true
+/// for entries whose size or digest differs from the same entry of `orig`.
+fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_core::rpf::Archive>, ranges: &[(u64, u64)], out: &mut Vec<(String, bool)>) -> Result<()> {
+    for e in &a.entries {
+        let (s, t) = (a.base + e.offset, a.base + e.offset + e.stored);
+        if !ranges.iter().any(|&(lo, hi)| lo < t && hi > s) {
+            continue;
+        }
+        let o = orig.and_then(|o| o.entries.iter().find(|x| x.name == e.name && x.ty == e.ty));
+        if a.is_archive(e) {
+            let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
+            let inner_orig = match (orig, o) { (Some(oa), Some(oe)) => oa.nested(&ctx.exe, oe, &ctx.name(oe)).ok(), _ => None };
+            walk_reads(ctx, &inner, inner_orig.as_ref(), ranges, out)?;
+            continue;
+        }
+        let changed = o.is_none_or(|o| o.size != e.size || o.digest != e.digest);
+        out.push((format!("{}/{}", a.label, ctx.name(e)), changed));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

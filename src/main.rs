@@ -309,6 +309,14 @@ enum ModCmd {
         #[arg(long)]
         game: Option<PathBuf>,
     },
+    /// Which entries of the rebuilt archives the game read in its last run (from the mod loader's log),
+    /// and which of those mods changed: whether a mod was used
+    Reads {
+        /// The game folder
+        game: PathBuf,
+        #[arg(long)]
+        mods: Option<PathBuf>,
+    },
     /// Rebuild the installed mods from the game as it is now (after a game update)
     Redeploy {
         /// The game folder
@@ -410,7 +418,7 @@ fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
-        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } } => game.clone(),
+        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
@@ -486,6 +494,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position),
         Cmd::Mod { cmd: ModCmd::Redeploy { game, mods } } => mods::redeploy(&ctx, &game, &mods_root(&mods)?),
         Cmd::Mod { cmd: ModCmd::Check { game, src } } => modpack::check(&ctx, &game, &src),
+        Cmd::Mod { cmd: ModCmd::Reads { game, mods } } => mods::reads(&ctx, &game, &mods_root(&mods)?),
         Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, work, mods_root(&mods)?, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),

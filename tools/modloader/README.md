@@ -9,6 +9,10 @@ game install.
    rebuilds each archive those files go into, once, with all of them.
 3. Copy `vicerpf_mods.dll` into `%LOCALAPPDATA%\victory\mods`.
 
+The log also records every read of a rebuilt archive (its offset and length, the first 20,000):
+`vicerpf mod reads <game folder>` turns them into the entries the game read, and names the ones mods
+changed, so whether a mod was used shows without looking at the screen.
+
 When the game opens an archive for reading whose path ends like one under `mods\rpf`
 (`...\common.rpf` and `mods\rpf\common.rpf`), it gets the rebuilt one. `mods\vicerpf_mods.log` lists
 the rebuilt archives found, the hooks, every `.rpf` the game opens (the first 400) and each redirect.

@@ -8,7 +8,8 @@
 // How: VIctory maps the title image (LdrRegisterDllNotification sees it), then resolves its imports and
 // calls its entry point. A hook on the entry point runs once the imports are in place; it hooks the
 // CreateFileW and CreateFile2 the title imports (VIctory's own, which its DirectStorage OpenFile goes
-// through too). Log: vicerpf_mods.log beside the DLL, with every .rpf the game opens.
+// through too). Log: vicerpf_mods.log beside the DLL, with every .rpf the game opens, and (the first
+// 20,000) reads of the rebuilt archives: their offsets show which entries the game used.
 #include <windows.h>
 #include <winternl.h>
 #include <MinHook.h>
@@ -85,17 +86,77 @@ const wchar_t* modFor(const wchar_t* path, DWORD access) {
 
 using CreateW = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 using Create2 = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, DWORD, void*);
+using Read = BOOL(WINAPI*)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
 CreateW g_createW = nullptr;
 Create2 g_create2 = nullptr;
+Read g_read = nullptr;
+using Close = BOOL(WINAPI*)(HANDLE);
+Close g_close = nullptr;
+
+// Handles of rebuilt archives, for the read log: reads on them are logged (offset, length), so which
+// entries of a rebuilt archive the game read can be told afterwards (vicerpf ls -l gives the offsets).
+const int kMaxHandles = 64;
+std::atomic<HANDLE> g_handles[kMaxHandles];
+const wchar_t* g_handleMod[kMaxHandles];
+std::atomic<int> g_nHandles{0};
+std::atomic<int> g_reads{0};
+
+void remember(HANDLE h, const wchar_t* mod) {
+    if (!mod || h == INVALID_HANDLE_VALUE) return;
+    std::lock_guard<std::mutex> lock(g_lock);
+    int count = g_nHandles.load();
+    for (int i = 0; i < count; i++) {
+        HANDLE empty = nullptr;
+        if (g_handleMod[i] == mod && g_handles[i].compare_exchange_strong(empty, h)) return;
+    }
+    if (count >= kMaxHandles) return;
+    g_handleMod[count] = mod;
+    g_handles[count].store(h);
+    g_nHandles.store(count + 1);
+}
+
+BOOL WINAPI hkRead(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
+    int count = g_nHandles.load();
+    for (int i = 0; i < count; i++) {
+        if (g_handles[i].load() != h) continue;
+        if (g_reads.fetch_add(1) < 20000) {
+            unsigned long long off = 0;
+            if (ov) {
+                off = (static_cast<unsigned long long>(ov->OffsetHigh) << 32) | ov->Offset;
+            } else {
+                LARGE_INTEGER zero{}, pos{};
+                SetFilePointerEx(h, zero, &pos, FILE_CURRENT);
+                off = static_cast<unsigned long long>(pos.QuadPart);
+            }
+            logf(L"read %s 0x%llX +0x%lX", g_handleMod[i], off, n);
+        }
+        break;
+    }
+    return g_read(h, buf, n, got, ov);
+}
+
+// a closed handle's value is reused for other files: forget it
+BOOL WINAPI hkClose(HANDLE h) {
+    int count = g_nHandles.load();
+    for (int i = 0; i < count; i++) {
+        HANDLE cur = h;
+        g_handles[i].compare_exchange_strong(cur, nullptr);
+    }
+    return g_close(h);
+}
 
 HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
     const wchar_t* mod = modFor(path, access);
-    return g_createW(mod ? mod : path, access, share, sa, disp, flags, tmpl);
+    HANDLE h = g_createW(mod ? mod : path, access, share, sa, disp, flags, tmpl);
+    remember(h, mod);
+    return h;
 }
 
 HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
     const wchar_t* mod = modFor(path, access);
-    return g_create2(mod ? mod : path, access, share, disp, params);
+    HANDLE h = g_create2(mod ? mod : path, access, share, disp, params);
+    remember(h, mod);
+    return h;
 }
 
 // The RVA of the import table slot for `name` in the image mapped at `hdr`, or 0.
@@ -239,6 +300,12 @@ void hookFiles() {
     if (g_filesHooked.exchange(true)) return;
     hook(slotted(g_slotW), reinterpret_cast<void*>(&hkCreateW), &g_createW, L"CreateFileW");
     hook(slotted(g_slot2), reinterpret_cast<void*>(&hkCreate2), &g_create2, L"CreateFile2");
+    // VIctory reads archives (DirectStorage included) with ReadFile at explicit offsets
+    if (!g_mods.empty()) {
+        HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
+        hook(reinterpret_cast<void*>(GetProcAddress(kb, "ReadFile")), reinterpret_cast<void*>(&hkRead), &g_read, L"ReadFile");
+        hook(reinterpret_cast<void*>(GetProcAddress(kb, "CloseHandle")), reinterpret_cast<void*>(&hkClose), &g_close, L"CloseHandle");
+    }
 }
 
 // The title's entry point: its imports are bound by now.
