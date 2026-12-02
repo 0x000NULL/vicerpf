@@ -135,7 +135,17 @@ enum Cmd {
     },
     /// Entries added, removed and changed between two builds (folders) or two archives, by name; an
     /// entry has changed when its digest or size has, so no data is read
-    Diff { old: PathBuf, new: PathBuf },
+    Diff {
+        old: PathBuf,
+        new: PathBuf,
+        /// Also write the changes as a Markdown changelog (per archive and type, then every entry)
+        #[arg(long)]
+        changelog: Option<PathBuf>,
+        /// Also name the installed mods (in this mods folder, or the default one with an empty value)
+        /// that change entries the new build changed or removed: they need checking and `mod redeploy`
+        #[arg(long, num_args = 0..=1, default_missing_value = "")]
+        mods: Option<PathBuf>,
+    },
     /// Write a copy of an archive with one entry's contents replaced (nested archives included)
     Replace {
         /// The entry: archive.rpf/inner.rpf/name.ext
@@ -251,6 +261,16 @@ enum ModCmd {
     List {
         #[arg(long)]
         mods: Option<PathBuf>,
+        /// The game folder: warn when the game has been updated since the mods were built
+        #[arg(long)]
+        game: Option<PathBuf>,
+    },
+    /// Rebuild the installed mods from the game as it is now (after a game update)
+    Redeploy {
+        /// The game folder
+        game: PathBuf,
+        #[arg(long)]
+        mods: Option<PathBuf>,
     },
     /// Move a mod in the load order (1 = first, lowest priority) and rebuild
     Order {
@@ -325,7 +345,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             return mods::init(dir, name, version, author, description, &build);
         }
-        Cmd::Mod { cmd: ModCmd::List { mods } } => return mods::list(cli.json, &mods_root(mods)?),
+        Cmd::Mod { cmd: ModCmd::List { mods, game } } => return mods::list(cli.json, &mods_root(mods)?, game.as_deref()),
         Cmd::Hash { texts } => {
             hashtool::hash(texts, cli.json);
             return Ok(());
@@ -339,7 +359,7 @@ fn run(cli: Cli) -> Result<()> {
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
-        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } } => game.clone(),
+        Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
@@ -411,6 +431,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } => mods::install(&ctx, &game, &mods_root(&mods)?, &src, force),
         Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name),
         Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position),
+        Cmd::Mod { cmd: ModCmd::Redeploy { game, mods } } => mods::redeploy(&ctx, &game, &mods_root(&mods)?),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
@@ -418,13 +439,23 @@ fn run(cli: Cli) -> Result<()> {
             if !ctx.json { eprintln!("{n} entries") }
             Ok(())
         }
-        Cmd::Diff { old, new } => {
+        Cmd::Diff { old, new, changelog, mods } => {
             let json = ctx.json;
             // each side's keys come from its own executable
             let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json };
             // two archives compare under one name
             let label = old.is_file().then(|| old.file_name().unwrap_or_default().to_string_lossy().into_owned());
-            package::print_diff(&package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?), json)
+            let d = package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?);
+            if let Some(p) = changelog {
+                let mut f = std::io::BufWriter::new(std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?);
+                package::changelog(&d, &old.display().to_string(), &new.display().to_string(), &mut f)?;
+                f.flush()?;
+            }
+            if let Some(m) = mods {
+                let root = if m.as_os_str().is_empty() { mods::default_root()? } else { m };
+                mods::affected(&root, &d)?;
+            }
+            package::print_diff(&d, json)
         }
         Cmd::Replace { path, file, out } => {
             let (chain, a, e) = ctx.chain(&path)?;

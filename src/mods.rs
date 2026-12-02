@@ -79,6 +79,8 @@ struct State {
     mods: Vec<Value>,
     /// archives (relative to rpf/) the last deploy wrote
     deployed: Vec<String>,
+    /// the game version they were built from
+    built_for: String,
 }
 
 impl State {
@@ -96,6 +98,7 @@ impl State {
             root: root.to_path_buf(),
             mods: list("mods"),
             deployed: list("deployed").iter().filter_map(|d| d.as_str().map(String::from)).collect(),
+            built_for: v["built_for"].as_str().unwrap_or_default().to_string(),
         })
     }
     fn save(&self) -> Result<()> {
@@ -108,7 +111,7 @@ impl State {
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             return Ok(());
         }
-        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed }))
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for }))
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
@@ -184,6 +187,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State) -> Result<()> {
         }
     }
     st.deployed = written;
+    st.built_for = game_build(game)?;
     report_conflicts(ctx.json, st);
     Ok(())
 }
@@ -249,8 +253,14 @@ pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Resu
     r
 }
 
-pub fn list(json_out: bool, root: &Path) -> Result<()> {
+pub fn list(json_out: bool, root: &Path, game: Option<&Path>) -> Result<()> {
     let st = State::load(root)?;
+    if let Some(g) = game {
+        let now = game_build(g)?;
+        if !st.deployed.is_empty() && st.built_for != now {
+            eprintln!("warning: the mods were built from game version {}, the game is now {now}: run `vicerpf mod redeploy` (the game would otherwise get old archives)", st.built_for);
+        }
+    }
     for (i, m) in st.mods.iter().enumerate() {
         let n = m["files"].as_array().map_or(0, Vec::len);
         if json_out {
@@ -263,6 +273,43 @@ pub fn list(json_out: bool, root: &Path) -> Result<()> {
         println!("no mods installed in {}", root.display());
     }
     report_conflicts(json_out, &st);
+    Ok(())
+}
+
+/// `mod redeploy`: rebuilds the installed mods from the game as it is now (after a game update).
+pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
+    let mut st = State::load(root)?;
+    let mut stale = Vec::new();
+    let now = game_build(game)?;
+    for m in &st.mods {
+        if m["build"].as_str() != Some(now.as_str()) {
+            stale.push(format!("{} (made for {})", State::name(m), m["build"].as_str().unwrap_or("?")));
+        }
+    }
+    if !stale.is_empty() {
+        eprintln!("warning: made for another game version, check them: {}", stale.join(", "));
+    }
+    let r = deploy(ctx, game, &mut st);
+    st.save()?;
+    r
+}
+
+/// For `diff --mods`: the installed mods that change entries `d` (an update) changed or removed.
+pub fn affected(root: &Path, d: &crate::package::Diff) -> Result<()> {
+    let st = State::load(root)?;
+    let hit: std::collections::BTreeMap<&str, &str> = d.changed.iter().map(|(o, _)| (o.path.as_str(), "changed")).chain(d.removed.iter().map(|r| (r.path.as_str(), "removed"))).collect();
+    let lower: std::collections::BTreeMap<String, &str> = hit.iter().map(|(p, k)| (p.to_ascii_lowercase(), *k)).collect();
+    for m in &st.mods {
+        let mut seen = std::collections::BTreeSet::new();
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let t = target(f);
+            if let Some(k) = lower.get(&t.to_ascii_lowercase()) {
+                if seen.insert(t.clone()) {
+                    eprintln!("mod {}: {t} was {k} by the update", State::name(m));
+                }
+            }
+        }
+    }
     Ok(())
 }
 

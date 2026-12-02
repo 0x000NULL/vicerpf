@@ -166,9 +166,62 @@ pub fn print_diff(d: &Diff, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// The diff as a Markdown changelog: totals, then per archive (the top-level one) and per entry type
+/// the counts, then every entry, grouped by archive.
+pub fn changelog(d: &Diff, old: &str, new: &str, out: &mut dyn Write) -> Result<()> {
+    let top = |p: &str| p.split('/').next().unwrap_or_default().to_string();
+    let ext = |p: &str| {
+        let file = p.rsplit('/').next().unwrap_or_default();
+        file.rsplit_once('.').map_or("(none)".to_string(), |(_, x)| x.to_string())
+    };
+    let mut by_archive: BTreeMap<String, [usize; 3]> = BTreeMap::new();
+    let mut by_type: BTreeMap<String, [usize; 3]> = BTreeMap::new();
+    let all = d.added.iter().map(|r| (0, &r.path)).chain(d.removed.iter().map(|r| (1, &r.path))).chain(d.changed.iter().map(|(o, _)| (2, &o.path)));
+    for (k, p) in all {
+        by_archive.entry(top(p)).or_default()[k] += 1;
+        by_type.entry(ext(p)).or_default()[k] += 1;
+    }
+    writeln!(out, "# Changes from {old} to {new}\n")?;
+    writeln!(out, "{} entries added, {} removed, {} changed.\n", d.added.len(), d.removed.len(), d.changed.len())?;
+    for (title, map) in [("Archive", &by_archive), ("Type", &by_type)] {
+        writeln!(out, "| {title} | Added | Removed | Changed |\n|---|---:|---:|---:|")?;
+        for (k, [a, r, c]) in map {
+            writeln!(out, "| {k} | {a} | {r} | {c} |")?;
+        }
+        writeln!(out)?;
+    }
+    for (title, rows) in [("Added", d.added.iter().map(|r| (r.path.clone(), String::new())).collect::<Vec<_>>()), ("Removed", d.removed.iter().map(|r| (r.path.clone(), String::new())).collect()), ("Changed", d.changed.iter().map(|(o, n)| (o.path.clone(), format!(" ({} -> {} bytes)", o.size, n.size))).collect())] {
+        if rows.is_empty() {
+            continue;
+        }
+        writeln!(out, "## {title}\n")?;
+        let mut last = String::new();
+        for (p, note) in rows {
+            if top(&p) != last {
+                last = top(&p);
+                writeln!(out, "\n### {last}\n")?;
+            }
+            writeln!(out, "- `{p}`{note}")?;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changelog_groups_by_archive_and_type() {
+        let d = diff(vec![row("a.rpf/x.ztd", 1, Some(1)), row("b.rpf/y", 2, Some(2))], vec![row("a.rpf/x.ztd", 5, Some(3)), row("b.rpf/z.awc", 4, None)]);
+        let mut out = Vec::new();
+        changelog(&d, "old", "new", &mut out).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("1 entries added, 1 removed, 1 changed."));
+        assert!(s.contains("| a.rpf | 0 | 0 | 1 |") && s.contains("| ztd | 0 | 0 | 1 |") && s.contains("| awc | 1 | 0 | 0 |"));
+        assert!(s.contains("- `a.rpf/x.ztd` (1 -> 5 bytes)"));
+    }
 
     fn row(p: &str, size: u64, digest: Option<u64>) -> Row {
         Row { path: p.into(), size, stored: size, digest }
