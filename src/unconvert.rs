@@ -8,7 +8,7 @@
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
 //!   have the texture's size.
 //! - `<entry>.opus`, or `<entry>/<index>_<hash>.opus` when it has more than one (AWC audio): a sound's
-//!   Opus packets, `awc::import`. Music streams are not replaced yet.
+//!   Opus packets, `awc::import`; for a music stream, one file per channel replaced.
 
 use crate::{awc, texttable, texture};
 use anyhow::{bail, ensure, Context, Result};

@@ -28,6 +28,8 @@ pub struct Stream {
     pub samples: Option<u64>,
     /// A sound: its stream (tag list) in the file; None for a channel of a music stream.
     pub src: Option<usize>,
+    /// A channel of a music stream: (its stream's tag list, the channel).
+    pub music: Option<(usize, usize)>,
 }
 
 fn rd16(d: &[u8], o: usize) -> Result<u16> {
@@ -107,7 +109,7 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
                 bail!("AWC codec 0x{codec:02X} is not Opus");
             }
             let mut chans: Vec<Stream> = (0..channels)
-                .map(|c| Ok(Stream { hash: rd32(d, m + 0xC + 0x10 * c)?, packets: Vec::new(), samples: None, src: None }))
+                .map(|c| Ok(Stream { hash: rd32(d, m + 0xC + 0x10 * c)?, packets: Vec::new(), samples: None, src: None, music: Some((k, c)) }))
                 .collect::<Result<_>>()?;
             for b in 0..blocks.max(1) {
                 let Some(blk) = data.get(b * block..) else { break };
@@ -121,6 +123,11 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
                     }
                     at += np * PAGE;
                 }
+            }
+            // the header's length (in units: samples times the Opus stream's channels) trims the end
+            for (c, s) in chans.iter_mut().enumerate() {
+                let per = if s.packets.first().is_some_and(|p| p[0] & 4 != 0) { 2 } else { 1 };
+                s.samples = Some(rd32(d, m + 0xC + 0x10 * c + 4)? as u64 / per);
             }
             out.extend(chans);
         } else {
@@ -138,7 +145,7 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
             for p in data.chunks(PAGE) {
                 page(p, &mut packets);
             }
-            out.push(Stream { hash, packets, samples, src: Some(k) });
+            out.push(Stream { hash, packets, samples, src: Some(k), music: None });
         }
     }
     Ok(out)
@@ -220,8 +227,8 @@ pub fn read_ogg(bytes: &[u8]) -> Result<(Vec<Vec<u8>>, u64, u8)> {
 fn paged(packets: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u32>)> {
     let (mut data, mut table, mut at, mut used) = (Vec::new(), Vec::new(), 0u64, PAGE);
     for p in packets {
-        ensure!(!p.is_empty() && p.len() + 2 <= PAGE, "an Opus packet of {} bytes does not fit a page", p.len());
-        if used + 2 + p.len() > PAGE {
+        ensure!(!p.is_empty() && p.len() + 4 <= PAGE, "an Opus packet of {} bytes does not fit a page", p.len());
+        if used + 2 + p.len() + 2 > PAGE {
             data.resize(data.len().next_multiple_of(PAGE), 0);
             table.push(at as u32);
             used = 0;
@@ -236,51 +243,177 @@ fn paged(packets: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u32>)> {
     Ok((data, table))
 }
 
-/// `d` with sound streams replaced: (index in `streams`, Ogg Opus file). The new pages, seek table
-/// and peak list go at the end of the file and their tags point there; the format header (0x76) gets
-/// the new sample count. Streams whose packets and length are unchanged are left alone.
-/// shortcut: the peak levels (0x36, one u16 per 4096 samples) are the old ones, cut or extended
+/// Writes `bytes` at the end of `out` and points tag `t` at them.
+fn put_tag(out: &mut Vec<u8>, t: Tag, bytes: &[u8]) -> Result<()> {
+    out.resize(out.len().next_multiple_of(16), 0);
+    let (size, off) = (bytes.len(), out.len());
+    ensure!(size < 1 << 28 && off < 1 << 28, "the AWC file would pass 256 MiB");
+    out.extend_from_slice(bytes);
+    let v = (t.0 as u64) << 56 | (size as u64) << 28 | off as u64;
+    out[t.3..t.3 + 8].copy_from_slice(&v.to_le_bytes());
+    Ok(())
+}
+
+/// Units the music tables count a packet in: its samples times the channels of its Opus stream.
+fn units(p: &[u8]) -> u64 {
+    packet_samples(p).unwrap_or(0) * if p.first().is_some_and(|t| t & 4 != 0) { 2 } else { 1 }
+}
+
+/// Packets into 2 KiB pages, each page with the units before it.
+fn pages(packets: &[Vec<u8>]) -> Result<Vec<(Vec<u8>, u64)>> {
+    let mut out: Vec<(Vec<u8>, u64)> = Vec::new();
+    let mut at = 0;
+    for p in packets {
+        ensure!(!p.is_empty() && p.len() + 4 <= PAGE, "an Opus packet of {} bytes does not fit a page", p.len());
+        if out.last().is_none_or(|(pg, _)| pg.len() + 2 + p.len() + 2 > PAGE) {
+            out.push((Vec::with_capacity(PAGE), at));
+        }
+        let pg = &mut out.last_mut().unwrap().0;
+        pg.extend_from_slice(&(p.len() as u16).to_le_bytes());
+        pg.extend_from_slice(p);
+        at += units(p);
+    }
+    for (pg, _) in &mut out {
+        pg.resize(PAGE, 0);
+    }
+    Ok(out)
+}
+
+/// A music stream's data from each channel's packets: blocks of `block` bytes (the last cut to its
+/// pages), each taking as many packets from every channel as fit: per channel { -1, pages, 0, units,
+/// 0, 0 }, each page's first unit, padding to 2 KiB, then each channel's pages. Also each block's
+/// first unit (tag 0xA3).
+fn music_data(chans: &[Vec<Vec<u8>>], block: usize) -> Result<(Vec<u8>, Vec<u32>)> {
+    let ch = chans.len();
+    let (mut pos, mut at) = (vec![0usize; ch], vec![0u64; ch]);
+    let (mut data, mut a3) = (Vec::new(), Vec::new());
+    let layout = |pos: &[usize], k: usize| -> Result<Vec<Vec<(Vec<u8>, u64)>>> {
+        (0..ch).map(|c| pages(&chans[c][pos[c]..(pos[c] + k).min(chans[c].len())])).collect()
+    };
+    let size = |l: &[Vec<(Vec<u8>, u64)>]| {
+        let n: usize = l.iter().map(Vec::len).sum();
+        (0x18 * ch + 4 * n).next_multiple_of(PAGE) + n * PAGE
+    };
+    while (0..ch).any(|c| pos[c] < chans[c].len()) {
+        let most = (0..ch).map(|c| chans[c].len() - pos[c]).max().unwrap();
+        // the most packets per channel that fit the block
+        let (mut lo, mut hi) = (1, most);
+        ensure!(size(&layout(&pos, 1)?) < block, "one packet per channel does not fit a {block}-byte block");
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if size(&layout(&pos, mid)?) < block { lo = mid } else { hi = mid - 1 }
+        }
+        let l = layout(&pos, lo)?;
+        let mut blk = Vec::with_capacity(block);
+        for (c, ps) in l.iter().enumerate() {
+            let n = (pos[c] + lo).min(chans[c].len()) - pos[c];
+            let mut u: u64 = chans[c][pos[c]..pos[c] + n].iter().map(|p| units(p)).sum();
+            // a channel's last block does not count its last packet (as a sound's seek table)
+            if n > 0 && pos[c] + n == chans[c].len() {
+                u -= units(&chans[c][pos[c] + n - 1]);
+            }
+            for v in [u32::MAX, ps.len() as u32, 0, u as u32, 0, 0] {
+                blk.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        for (c, ps) in l.iter().enumerate() {
+            for (_, first) in ps {
+                blk.extend_from_slice(&((at[c] + first) as u32).to_le_bytes());
+            }
+        }
+        blk.resize(blk.len().next_multiple_of(PAGE), 0);
+        for ps in &l {
+            for (pg, _) in ps {
+                blk.extend_from_slice(pg);
+            }
+        }
+        a3.push(at[0] as u32);
+        for c in 0..ch {
+            let n = (pos[c] + lo).min(chans[c].len()) - pos[c];
+            at[c] += chans[c][pos[c]..pos[c] + n].iter().map(|p| units(p)).sum::<u64>();
+            pos[c] += n;
+        }
+        if (0..ch).any(|c| pos[c] < chans[c].len()) {
+            blk.resize(block, 0);
+        }
+        data.extend_from_slice(&blk);
+    }
+    Ok((data, a3))
+}
+
+/// `d` with music channels replaced: the stream at tag list `k` laid out again (data, block table,
+/// header block count and per-channel lengths); `edits` are (channel, packets, samples per channel).
+fn import_music(out: &mut Vec<u8>, d: &[u8], list: &[Tag], chans: Vec<Vec<Vec<u8>>>, edits: &[(usize, u64)]) -> Result<()> {
+    let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
+    let (_, _, m, _) = find(0x48).context("not a music stream")?;
+    let block = rd32(d, m + 4)? as usize;
+    let (data, a3) = music_data(&chans, block)?;
+    put_tag(out, find(0x55).unwrap(), &data)?;
+    if let Some(t) = find(0xA3) {
+        put_tag(out, t, &a3.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+    }
+    out[m..m + 4].copy_from_slice(&(a3.len() as u32).to_le_bytes());
+    for &(c, samples) in edits {
+        let stereo = chans[c].first().is_some_and(|p| p[0] & 4 != 0);
+        let u = samples * if stereo { 2 } else { 1 };
+        ensure!(u <= u32::MAX as u64, "channel {c} is too long");
+        let r = m + 0xC + 0x10 * c + 4;
+        out[r..r + 4].copy_from_slice(&(u as u32).to_le_bytes());
+    }
+    Ok(())
+}
+
+/// `d` with streams replaced: (index in `streams`, Ogg Opus file). A sound's new pages, seek table
+/// and peak list go at the end of the file and their tags point there, and its format header (0x76)
+/// gets the new sample count; a music stream (one or more channels replaced) is laid out again,
+/// block by block (`music_data`). Streams whose packets and length are unchanged are left alone.
+/// shortcut: a sound's peak levels (0x36, one u16 per 4096 samples) are the old ones, cut or extended
 /// with the last, not measured: that needs an Opus decoder.
 pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
     let all = tags(d)?;
     let ss = streams(d)?;
     let mut out = d.to_vec();
+    let mut music: std::collections::BTreeMap<usize, Vec<(usize, Vec<Vec<u8>>, u64)>> = Default::default();
+    let stereo = |p: &[Vec<u8>]| p.first().is_some_and(|p| p[0] & 4 != 0);
     for (i, ogg) in edits {
         let s = ss.get(*i).with_context(|| format!("there is no stream {i}"))?;
-        let k = s.src.context("music streams can not be replaced yet")?;
         let (packets, samples, channels) = read_ogg(ogg)?;
         if packets == s.packets && Some(samples) == s.samples {
             continue;
         }
-        let stereo = |p: &[Vec<u8>]| p.first().is_some_and(|p| p[0] & 4 != 0);
-        ensure!(stereo(&packets) == stereo(&s.packets), "stream {i}: {channels} channel(s), the sound has {}", if stereo(&s.packets) { 2 } else { 1 });
+        ensure!(stereo(&packets) == stereo(&s.packets), "stream {i}: {channels} channel(s), it has {}", if stereo(&s.packets) { 2 } else { 1 });
+        if let Some((k, c)) = s.music {
+            music.entry(k).or_default().push((c, packets, samples));
+            continue;
+        }
+        let k = s.src.context("stream without tags")?;
         ensure!(samples <= u32::MAX as u64, "stream {i} is too long");
         let (data, table) = paged(&packets)?;
         let list = &all[k].1;
         let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
-        let put = |out: &mut Vec<u8>, t: Tag, bytes: &[u8]| -> Result<()> {
-            out.resize(out.len().next_multiple_of(16), 0);
-            let (size, off) = (bytes.len(), out.len());
-            ensure!(size < 1 << 28 && off < 1 << 28, "the AWC file would pass 256 MiB");
-            out.extend_from_slice(bytes);
-            let v = (t.0 as u64) << 56 | (size as u64) << 28 | off as u64;
-            out[t.3..t.3 + 8].copy_from_slice(&v.to_le_bytes());
-            Ok(())
-        };
-        put(&mut out, find(0x55).unwrap(), &data)?;
+        put_tag(&mut out, find(0x55).unwrap(), &data)?;
         if let Some(t) = find(0xA3) {
-            put(&mut out, t, &table.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+            put_tag(&mut out, t, &table.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
         }
         if let Some(t) = find(0x36) {
             let old: Vec<u16> = d[t.2..t.2 + t.1].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
             let n = (samples / 4096).saturating_sub(1) as usize;
             let peaks: Vec<u8> = (0..n).flat_map(|j| old.get(j).or(old.last()).copied().unwrap_or(0x7FFF).to_le_bytes()).collect();
-            put(&mut out, t, &peaks)?;
+            put_tag(&mut out, t, &peaks)?;
         }
         if let Some((_, _, h, _)) = find(0x76) {
             out[h..h + 4].copy_from_slice(&(samples as u32).to_le_bytes());
             out[h + 0xC..h + 0x10].copy_from_slice(&(samples as u32).to_le_bytes());
         }
+    }
+    for (k, edits) in music {
+        let mut chans: Vec<Vec<Vec<u8>>> = ss.iter().filter(|s| s.music.is_some_and(|m| m.0 == k)).map(|s| s.packets.clone()).collect();
+        let mut lens = Vec::new();
+        for (c, packets, samples) in edits {
+            chans[c] = packets;
+            lens.push((c, samples));
+        }
+        import_music(&mut out, d, &all[k].1, chans, &lens)?;
     }
     Ok(out)
 }
@@ -288,6 +421,53 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With VICERPF_AWC_FILES (AWC files, separated by ;): each one-channel music stream's packets laid
+    /// out again give its own data and block table, byte for byte; a multi-channel one's read back.
+    #[test]
+    #[ignore]
+    fn music_lays_out_as_the_game_does() {
+        let Some(files) = std::env::var_os("VICERPF_AWC_FILES") else { return };
+        let mut n = 0;
+        for f in files.to_string_lossy().split(';') {
+            let d = std::fs::read(f).unwrap();
+            let all = tags(&d).unwrap();
+            let ss = streams(&d).unwrap();
+            for (k, (_, list)) in all.iter().enumerate() {
+                let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
+                let (Some((_, _, m, _)), Some((_, size, off, _))) = (find(0x48), find(0x55)) else { continue };
+                let chans: Vec<Vec<Vec<u8>>> = ss.iter().filter(|s| s.music.is_some_and(|x| x.0 == k)).map(|s| s.packets.clone()).collect();
+                if chans.len() > 1 {
+                    // the game repeats a page that crosses a block's start (with a skip); vicerpf
+                    // starts each block on a packet instead: the same packets read back
+                    let mut out = d.clone();
+                    import_music(&mut out, &d, list, chans.clone(), &[]).unwrap();
+                    let back: Vec<Vec<Vec<u8>>> = streams(&out).unwrap().into_iter().filter(|s| s.music.is_some_and(|x| x.0 == k)).map(|s| s.packets).collect();
+                    assert!(back == chans, "{f}: stream {k} packets");
+                    n += 1;
+                    continue;
+                }
+                let (data, a3) = music_data(&chans, rd32(&d, m + 4).unwrap() as usize).unwrap();
+                if data.len() != size {
+                    let blk = rd32(&d, m + 4).unwrap() as usize;
+                    let recs = |x: &[u8]| (0..x.len().div_ceil(blk)).map(|b| (rd32(x, b * blk + 4).unwrap(), rd32(x, b * blk + 12).unwrap())).collect::<Vec<_>>();
+                    eprintln!("ours {:?} a3 {:?}\nstored {:?}", recs(&data), a3, recs(&d[off..off + size]));
+                }
+                assert_eq!(data.len(), size, "{f}: stream {k} size");
+                if let Some(i) = (0..size).find(|&i| data[i] != d[off + i]) {
+                    eprintln!("first difference at 0x{i:x}: ours {:02x?} stored {:02x?}", &data[i.saturating_sub(8)..(i + 24).min(size)], &d[off + i.saturating_sub(8)..off + (i + 24).min(size)]);
+                }
+                assert!(data == d[off..off + size], "{f}: stream {k} data");
+                if let Some((_, s, o, _)) = find(0xA3) {
+                    let orig: Vec<u32> = d[o..o + s].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+                    assert_eq!(a3, orig, "{f}: stream {k} block table");
+                }
+                n += 1;
+            }
+        }
+        eprintln!("{n} music streams laid out as stored");
+        assert!(n > 0);
+    }
 
     /// A one-sound AWC (vgmstream layout) with two 20 ms mono packets in one page.
     #[test]
@@ -319,7 +499,7 @@ mod tests {
 
         // back: the same Ogg leaves the file as it is; other packets replace the sound's
         assert_eq!(import(&d, &[(0, ogg)]).unwrap(), d);
-        let other = Stream { hash: 0x1234, packets: vec![vec![0xF8, 1, 2, 3, 4]; 200], samples: Some(200 * 960 - 312), src: None };
+        let other = Stream { hash: 0x1234, packets: vec![vec![0xF8, 1, 2, 3, 4]; 200], samples: Some(200 * 960 - 312), src: None, music: None };
         let e = import(&d, &[(0, ogg_opus(&other).unwrap())]).unwrap();
         let s = streams(&e).unwrap();
         assert_eq!((s[0].packets.len(), s[0].samples), (200, Some(200 * 960 - 312)));
