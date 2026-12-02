@@ -19,7 +19,7 @@ use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 
-/// New contents for the entry named `name` (replacing it, or added when there is none).
+/// New contents for the entry named `name` of type `ty` (replacing it, or added when there is none).
 pub struct Change {
     pub name: u64,
     pub hash32: Option<u32>,
@@ -192,7 +192,9 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
     let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
     ensure!(has(COL_NAME), "{}: no name column", a.label);
 
-    let mut by_name: HashMap<u64, Change> = changes.into_iter().map(|c| (c.name, c)).collect();
+    // by name and type: two entries may share a name (data.rpf's loading_screen_spinner is a .ztd and
+    // an untyped file)
+    let mut by_name: HashMap<(u64, Option<u8>), Change> = changes.into_iter().map(|c| ((c.name, c.ty), c)).collect();
     let mut items = Vec::new();
     // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
@@ -203,7 +205,7 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
         if matches!(f, Form::Resource(_)) {
             *f = form;
         }
-        match by_name.remove(&e.name) {
+        match by_name.remove(&(e.name, e.ty)) {
             None => items.push(Item { raw, src: Ok((e.offset, e.stored)), size: e.size, ty: e.ty, align }),
             Some(c) => items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?),
         }
@@ -779,16 +781,16 @@ mod tests {
 
     /// Each entry's arrays in a TOC (decrypted) as the game finds them: at the value's address plus its
     /// offset, `count & 0x1FFFFFFF` elements of `count >> 29` bytes, or where that is 0 of the size
-    /// measured in the game's archives. By (entry name, column).
-    fn arrays(toc: &[u8]) -> std::collections::BTreeMap<(u64, u64), Vec<u8>> {
+    /// measured in the game's archives. By (entry index, column).
+    fn arrays(toc: &[u8]) -> std::collections::BTreeMap<(usize, u64), Vec<u8>> {
         let h = Header { raw: toc[..0x40].try_into().unwrap() };
-        let (entries, _, raws) = parse_toc(&h, toc, true).unwrap(); // array values: value address + offset
+        let (_, _, raws) = parse_toc(&h, toc, true).unwrap(); // array values: value address + offset
         let mut out = std::collections::BTreeMap::new();
-        for (e, raw) in entries.iter().zip(raws) {
+        for (i, raw) in raws.into_iter().enumerate() {
             for (c, v) in raw.into_iter().filter(|r| ARRAY_COLUMNS.contains(&r.0)) {
                 let size = match (rd32(&v, 4) >> 29, c) { (0, 0x14BB_5EE5_D9F2_9CA6) => 8, (0, _) => 4, (s, _) => s as usize };
                 let (t, n) = (rd32(&v, 0) as usize, (rd32(&v, 4) & 0x1FFF_FFFF) as usize);
-                out.insert((e.name, c), toc.get(t..t + n * size).expect("an array inside the TOC").to_vec());
+                out.insert((i, c), toc.get(t..t + n * size).expect("an array inside the TOC").to_vec());
             }
         }
         out
@@ -823,7 +825,7 @@ mod tests {
         let a0 = Archive::open(&exe, &p0).unwrap();
         let (toc0, raws0) = a0.raw_toc(&exe).unwrap();
         let before = arrays(&toc0);
-        let want = [((0x11, a97), &arr[..6]), ((0x11, ad0), &arr[20..28]), ((0x22, a97), &arr[..6]), ((0x33, a97), &arr[8..12]), ((0x33, a14b), &arr[32..40])];
+        let want = [((0, a97), &arr[..6]), ((0, ad0), &arr[20..28]), ((1, a97), &arr[..6]), ((2, a97), &arr[8..12]), ((2, a14b), &arr[32..40])];
         assert_eq!(before, want.iter().map(|(k, v)| (*k, v.to_vec())).collect());
         // the float run kept its alignment mod 16, and header +0x0C is 0
         assert_eq!(rd32(&raws0[0].iter().find(|r| r.0 == ad0).unwrap().1, 0) % 16, 4);
@@ -869,7 +871,8 @@ mod tests {
     /// Added entries take the first file form of their type (never a deflate stream; the archive's
     /// chunk form when there is none), Plain as nested archives; adding where every entry of the type
     /// is a resource is refused. A resource with a physical block is replaced only by contents of its
-    /// length. Resources read back through rebuild and Archive::read. check says what rebuild does.
+    /// length. Resources read back through rebuild and Archive::read. A change replaces the entry of
+    /// its name and type. check says what rebuild does.
     #[test]
     fn added_entries_and_resources() {
         let exe = Exe::empty();
@@ -883,7 +886,7 @@ mod tests {
             item(6, Some(7), vec![loc(COL_LOC_RSC, 7, 0x40, 0, false)], &[7; 0x40], Form::Resource(2)),
             item(7, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], b"file", Form::Chunks(3)),
             item(9, Some(9), vec![loc(COL_LOC, 9, 0, 0, true)], &[9; 1000], Form::Deflate),
-            item(11, Some(11), vec![loc(COL_LOC, 11, 0, 0, false)], b"sound", Form::Plain),
+            item(7, Some(11), vec![loc(COL_LOC, 11, 0, 0, false)], b"sound", Form::Plain), // the name of a .7
         ];
         synthetic(&p0, &cols, 0, items, &[], &[]);
         let a = Archive::open(&exe, &p0).unwrap();
@@ -908,6 +911,7 @@ mod tests {
         let changes = || vec![
             Change { name: 5, hash32: None, ty: Some(5), bytes: new_pixels.clone(), raw: false },
             Change { name: 6, hash32: None, ty: Some(7), bytes: text.clone(), raw: false },
+            Change { name: 7, hash32: None, ty: Some(11), bytes: b"noise".to_vec(), raw: false },
         ];
         check(&exe, &a, changes()).unwrap();
         rebuild(&exe, &a, changes(), &mut std::fs::File::create(&p1).unwrap()).unwrap();
@@ -916,6 +920,9 @@ mod tests {
         let e6 = b.entries.iter().find(|e| e.name == 6).unwrap();
         assert_eq!((b.read(&exe, e5).unwrap(), e5.virt, e5.chunks.len()), (new_pixels.clone(), 0x40, 2));
         assert_eq!((b.read(&exe, e6).unwrap(), e6.virt), (text, 0x1230));
+        // of two entries with one name, the one of the change's type is replaced
+        let named7: Vec<Vec<u8>> = b.entries.iter().filter(|e| e.name == 7).map(|e| b.read(&exe, e).unwrap()).collect();
+        assert_eq!(named7, [b"file".to_vec(), b"noise".to_vec()]);
         assert_eq!(e5.stored - e5.chunks.iter().map(|c| (c.stored + c.pad) as u64).sum::<u64>(), 16);
         // another length for the one with a physical block: check and rebuild refuse it alike
         let longer = vec![Change { name: 5, hash32: None, ty: Some(5), bytes: vec![0; pixels.len() + 16], raw: false }];
