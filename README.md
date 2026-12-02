@@ -124,7 +124,9 @@ the original entry is the template, and an unedited file gives back the entry's 
   R from 16-bit grey) and tiled the way the console reads it.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). The packets go
-  into 2 KiB pages with a new seek table and sample count. Music streams are not replaced yet.
+  into 2 KiB pages with a new seek table and sample count. Music streams (radio songs, score stems) take
+  one file per channel and are laid out again block by block; a one-channel stream laid out from its
+  own packets is byte for byte the stored one (all 243 music streams of a sample check out).
 
 Tested: a 36,888-label table, a BC3 dictionary of 45 textures and a 28-sound AWC come back byte for byte
 unedited; edits read back as made (an ffmpeg-encoded sound decodes to the same PCM as the file given).
@@ -332,7 +334,7 @@ archive).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
 - PSIN: values change, structure (array sizes, references) does not; 80 of data.rpf's 2,573 files
   convert to their schema only. The vehicle and ped metadata under packs.rpf are `0DRP` resources,
-  not PSIN, and do not convert yet. Text tables cannot gain labels; music streams cannot be replaced; a
+  not PSIN, and do not convert yet. Text tables cannot gain labels; a
   replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
   identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or

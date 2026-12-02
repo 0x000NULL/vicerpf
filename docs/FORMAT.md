@@ -206,7 +206,14 @@ These are the formats inside the entries, not RPF9 itself; each module's doc com
   u32 samples again, ..., u16 +0x1A the first peak, u8 +0x1C codec, u8 +0x1D 1), 0xA3 seek table
   (u32 per page: the page's first sample, then the last packet's first sample), 0x36 peaks (u16 per
   4096 samples after the first: floor(samples / 4096) - 1 of them), 0xBD markers (rare). Music
-  streams have 0x48 (blocks) instead of 0x76. Writing back (vicerpf): new pages, seek table and peaks
+  streams have 0x48 (blocks) instead of 0x76: { u32 blocks, u32 block size, u32 channels }, then per
+  channel 16 bytes { hash, u32 length in units, s16 headroom, u16 48000, u8 codec, u8 Opus channels,
+  u16 }; a unit is a sample times the Opus stream's channels. Each block (smaller than the block size,
+  the last cut to its pages): per channel 24 bytes { -1, pages, skip (units), units, 0, 0 }, a u32 per
+  page (its first unit, from the stream's start), padding to 2 KiB, then each channel's pages (packets
+  stop 2 bytes short of a page's end). Tag 0xA3 holds each block's first unit. The game pages each
+  channel continuously and repeats a page that crosses a block's start (its skip says how far in the
+  block starts); a channel's last block does not count its last packet. Writing back (vicerpf): new pages, seek table and peaks
   go at the end of the file and their tags point there; the format's two sample counts are updated.
 - **PSIN** (src/psin.rs): sections PSIN, LSCH (struct schema: 32-byte headers { name, signature, ...,
   0xAA x 8, size, ..., u16 members }, then 16-byte members { name, offset, u8 type, u8 sub, u16 ref,
