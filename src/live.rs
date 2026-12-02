@@ -1,9 +1,11 @@
 //! `vicerpf mod live`: a mod folder packed for the mod loader, then kept in step with it while the game
-//! runs. Changed entries are stored uncompressed, so an edit that keeps an entry's size (a texture, a
-//! PSIN value, a raw file of the same length) is written straight into the rebuilt archive the game has
-//! open (the loader opens rebuilt archives with write sharing): the game sees it the next time it reads
-//! the entry, such as when it streams it in again. An edit that changes the size needs a restart, which
-//! `mod live` says.
+//! runs. Changed entries are stored uncompressed (in codec 0 chunks where the entry has a chunk
+//! table, a resource after its 16 zero bytes), so an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
+//! is written straight into the rebuilt archive the game has open (the loader opens rebuilt archives
+//! with write sharing). The new bytes are in the file at once; whether the running game reads the entry
+//! again, and when, has not been shown. An edit that changes the size needs a restart, which `mod live`
+//! says. An entry stored as one deflate stream (161 in the game) cannot be stored so, and `mod live`
+//! refuses a mod that touches one.
 
 use crate::{modpack, mods, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};

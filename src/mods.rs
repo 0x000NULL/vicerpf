@@ -13,7 +13,9 @@
 //! `<mods>/vicerpf/mods.json`. Every change deploys: the archives all installed mods go into are
 //! rebuilt together, in load order, into `<mods>/rpf` (where the mod loader looks), and archives no
 //! longer needed are deleted. A later mod wins where two change the same thing; converted forms
-//! merge (a text table per label, a dictionary per texture, an AWC per stream), raw files do not.
+//! merge (a text table per label, a dictionary per texture, an AWC per stream), raw files do not. Of a
+//! raw file and converted edits of one entry the load order decides: a raw file replaces what the
+//! mods before it did, and edits of later mods are applied on top of it (`conflicts`).
 //! Uninstalling the last mod removes everything the manager made.
 
 use crate::{modpack, Ctx};
@@ -142,14 +144,15 @@ pub fn target(f: &str) -> String {
     }
 }
 
-/// Entries changed by more than one installed mod: (entry, the mods in load order).
-fn conflicts(st: &State) -> BTreeMap<String, Vec<String>> {
-    let mut by: BTreeMap<String, Vec<String>> = BTreeMap::new();
+/// Entries changed by more than one installed mod: (entry, the mods in load order, each with whether
+/// it changes the entry by a converted form rather than a whole file).
+fn conflicts(st: &State) -> BTreeMap<String, Vec<(String, bool)>> {
+    let mut by: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for m in &st.mods {
         let mut seen = std::collections::BTreeSet::new();
         for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if seen.insert(target(f)) {
-                by.entry(target(f)).or_default().push(State::name(m).to_string());
+                by.entry(target(f)).or_default().push((State::name(m).to_string(), target(f) != f));
             }
         }
     }
@@ -157,12 +160,28 @@ fn conflicts(st: &State) -> BTreeMap<String, Vec<String>> {
     by
 }
 
+/// What deploy makes of an entry that `mods` (in load order, with whether each uses a converted form)
+/// change: the last whole file replaces what the mods before it did, converted edits merge and go on
+/// top of it (modpack::rebuild).
+fn outcome(mods: &[(String, bool)]) -> String {
+    let Some(k) = mods.iter().rposition(|m| !m.1) else {
+        return format!("their edits merge; {} wins where two change the same thing", mods.last().unwrap().0);
+    };
+    let mut s = if k == 0 { format!("{}'s whole file is the entry", mods[0].0) } else { format!("{}'s whole file replaces what the mods before it did", mods[k].0) };
+    if k + 1 < mods.len() {
+        let later: Vec<_> = mods[k + 1..].iter().map(|m| m.0.as_str()).collect();
+        s += &format!("; the edits of {} are applied on top of it", later.join(", "));
+    }
+    s
+}
+
 fn report_conflicts(json_out: bool, st: &State) {
     for (entry, mods) in conflicts(st) {
+        let (what, names): (String, Vec<_>) = (outcome(&mods), mods.into_iter().map(|m| m.0).collect());
         if json_out {
-            println!("{}", json!({ "conflict": entry, "mods": mods, "wins": mods.last() }));
+            println!("{}", json!({ "conflict": entry, "mods": names, "wins": names.last(), "outcome": what }));
         } else {
-            eprintln!("conflict: {entry} is changed by {}; {} wins where they change the same thing", mods.join(", "), mods.last().unwrap());
+            eprintln!("conflict: {entry} is changed by {}; {what}", names.join(", "));
         }
     }
 }
@@ -388,5 +407,14 @@ mod tests {
         assert_eq!(target("data.rpf/ui/x.ztd/tex_a.png"), "data.rpf/ui/x.ztd");
         assert_eq!(target("audio.rpf/sfx/a.rpf/640c6721c3a9c4a4/001_ca81e8bd.opus"), "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4");
         assert_eq!(target("common.rpf/data/version.txt"), "common.rpf/data/version.txt");
+    }
+
+    #[test]
+    fn the_conflict_report_says_what_deploy_does() {
+        let m = |l: &[(&str, bool)]| outcome(&l.iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>());
+        assert_eq!(m(&[("a", true), ("b", true)]), "their edits merge; b wins where two change the same thing");
+        assert_eq!(m(&[("a", true), ("b", false)]), "b's whole file replaces what the mods before it did");
+        assert_eq!(m(&[("a", false), ("b", true), ("c", true)]), "a's whole file is the entry; the edits of b, c are applied on top of it");
+        assert_eq!(m(&[("a", false), ("b", false), ("c", true)]), "b's whole file replaces what the mods before it did; the edits of c are applied on top of it");
     }
 }
