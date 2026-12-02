@@ -37,9 +37,11 @@ executable) and turns `sete dl` into `xor dl,dl` in memory before the title star
 signature is checked while the loader is installed. Nothing on disk changes.
 
 Status, Xbox 1.0.2.1 under VIctory: on 2026-12-01 a rebuilt archive with one changed ordinary file
-(`data\version.txt`) loaded. No rebuilt resource (texture, text table, PSIN) has yet been shown to load;
-the launches of 2026-12-02 crashed on resources written by the old writer. The run of 2026-12-01: with a
-rebuilt `common.rpf` the log shows
+(`data\version.txt`) loaded. On 2026-12-02 two launches crashed on resources written by the old writer
+(vicerpf up to 0.2.1); a later launch that day, with rebuilt data.rpf, audio.rpf and textures.rpf from
+the writer as it is now, ran for 13 minutes with 813,549 DirectStorage requests and none failed, and
+showed rebuilt text, PSIN and textures in use and a live texture edit (the main README, "Mods", has the
+details and what was not shown). The run of 2026-12-01: with a rebuilt `common.rpf` the log shows
 
 ```
 archive signature switch RVA 0x8EC200

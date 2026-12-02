@@ -266,9 +266,29 @@ included), each once. `tools\modloader` is a VIctory mod (`vicerpf_mods.dll`) th
 those rebuilt archives in place of its own, so the install is never changed; see its README.
 
 In the game so far (Xbox Series 1.0.2.1 under VIctory): on 2026-12-01 a rebuilt archive with one changed
-ordinary file (`data\version.txt`) loaded. No rebuilt resource (texture, text table, PSIN) has yet been
-shown to load; the launches of 2026-12-02 crashed on resources written by the old writer. The run of
-2026-12-01 in detail: `common.rpf` rebuilt with one entry
+ordinary file (`data\version.txt`) loaded. On 2026-12-02 two launches crashed on resources written by the
+old writer (up to 0.2.1, which stored them as files); a later launch that day, with the writer as it is now, ran for 13 minutes
+on a rebuilt data.rpf, audio.rpf (27 GB) and textures.rpf, made by two installed mods and one `mod live`
+pack. VIctory's request log (`--set VICTORY_DSTORAGE_LOG=<file>`) shows 813,549 DirectStorage requests,
+none failed. What that run showed, and what it did not:
+
+- Text table (JSON): the game read the rebuilt `global` of american_final.rpf (one zlib chunk, 1,435,717
+  stored bytes for 3,932,160), and a scan of its memory found the edited texts of both mods in the
+  loaded table. No edited label was seen on screen.
+- PSIN (XML): the game read the rebuilt `main_colortable.zmt` whole, and the scan found its edited
+  bytes in memory.
+- Textures (PNG): the game read three rebuilt texture dictionaries stored in uncompressed chunks
+  (`mod live`) and drew the pause menu from them.
+- Live edit: the pause menu's PNGs were painted while the game ran and `mod live` wrote them into the
+  open archive. When the menu was opened again the game read its dictionary again (a second request, 74
+  seconds after the first) and drew the painted icons, without a restart.
+- Two mods: both were installed together, the install named the one label both change, and both mods'
+  texts were in the game's table. Uninstalling them left the mods folder as it was.
+- Not shown: the replaced sound and the replaced loading spinner texture, which the game did not ask
+  for in that session (it read 383 other sounds of the rebuilt audio.rpf without error); and a texture
+  stored in zlib chunks by `mod pack`, since the textures drawn were `mod live`'s.
+
+The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
 `Americas XboxSeriesX Master (LLVM) 930.048.020-vicerpf-mod` and a `Game Version Ext` of
@@ -280,8 +300,9 @@ a valid signature); it does so in memory only.
 the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
 is written into the rebuilt archive the running game has open. Changed entries are stored in uncompressed
 (codec 0) chunks for this where the entry has a chunk table (a resource after its 16 lead bytes), as they are for one without; an entry stored as one deflate stream cannot be edited live, and the loader opens rebuilt archives with
-write sharing. The new bytes are in the file at once; that the running game reads them again has not
-been shown. An edit that changes an entry's size (most text and sound edits) needs a restart, which
+write sharing. The new bytes are in the file at once, and the game shows them when it next reads the
+entry: seen for the pause menu's textures, which it reads each time the menu opens (above). Textures
+it keeps loaded were not tried. An edit that changes an entry's size (most text and sound edits) needs a restart, which
 `mod live` says.
 
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
@@ -318,9 +339,13 @@ rebuilt archive).
 `vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC
 chunk 6) that do not verify under the executable's RSA key (the game's own check: docs/FORMAT.md,
 "Signature"; archives vicerpf wrote fail it, by necessity), entries outside their
-archive or overlapping another, named entries whose joaat column disagrees, and with `--data` entries
-that do not decode to their size (zlib's Adler-32 covers compressed contents). It exits with 1 if any.
-The whole 1.0.2.1 package checks in about 2 s without `--data`.
+archive or overlapping another, resources the game could not place in memory (it replays how the game
+fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of a resource"), named
+entries whose joaat column disagrees, and with `--data` entries that do not decode to their size (zlib's
+Adler-32 covers compressed contents). It exits with 1 if any. The whole 1.0.2.1 package (1,255,039
+entries) checks in about 4 s without `--data` and has no problem; an archive written by vicerpf 0.2.1
+or older with a changed resource is reported (`the game cannot place this resource`), which is the form
+that stopped the game.
 
 ## Library and Python
 
