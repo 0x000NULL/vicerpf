@@ -8,7 +8,7 @@
 //! - Tag: u64 = type << 56 | size << 28 | offset. 0x55 data, 0x48 music header (blocked data), 0x76
 //!   sound header (u32 samples, u16 rate at +8, codec at +0x1C).
 //! - Data: 2 KiB pages of u16 length + Opus packet, until a zero length. Music data is blocks of the
-//!   header's block size: per channel { start, pages, skip, samples } (16 bytes), a u32 per page,
+//!   header's block size: per channel { start, pages, skip, samples, 0, 0 } (24 bytes), a u32 per page (its first sample),
 //!   padding to 2 KiB, then each channel's pages.
 
 use anyhow::{bail, ensure, Context, Result};
@@ -111,8 +111,8 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
                 .collect::<Result<_>>()?;
             for b in 0..blocks.max(1) {
                 let Some(blk) = data.get(b * block..) else { break };
-                let pages: Vec<usize> = (0..channels).map(|c| rd32(blk, 0x10 * c + 4).map(|v| v as usize)).collect::<Result<_>>()?;
-                let head = 0x10 * channels + 4 * pages.iter().sum::<usize>();
+                let pages: Vec<usize> = (0..channels).map(|c| rd32(blk, 0x18 * c + 4).map(|v| v as usize)).collect::<Result<_>>()?;
+                let head = 0x18 * channels + 4 * pages.iter().sum::<usize>();
                 let mut at = head.div_ceil(PAGE) * PAGE;
                 for (c, &np) in pages.iter().enumerate() {
                     for p in 0..np {
