@@ -73,7 +73,7 @@ impl Tree {
         at
     }
 
-    fn find(&self, path: &str) -> Option<usize> {
+    pub fn find(&self, path: &str) -> Option<usize> {
         let mut at = 0;
         for part in path.split('/').filter(|p| !p.is_empty()) {
             let Node::Dir(c) = &self.nodes[at] else { return None };
@@ -89,7 +89,7 @@ impl Tree {
     }
 }
 
-fn pct_decode(s: &str) -> String {
+pub fn pct_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

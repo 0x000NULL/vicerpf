@@ -7,6 +7,7 @@
 mod awc;
 mod convert;
 mod dav;
+mod gui;
 mod hashtool;
 mod mcp;
 mod modpack;
@@ -194,6 +195,24 @@ enum Cmd {
     /// The names whose joaat or name64 is a hash (hex, or decimal: negative for a signed joaat), from
     /// the name list and, with --exe, the executable's strings
     Whatis { hash: String },
+    /// A desktop browser for the package: preview (text, hex, tables, PSIN, textures, audio), extract
+    /// (drag entries out), replace (drop files on entries, textures and sounds) and build a mod
+    Gui {
+        /// The game folder
+        dir: PathBuf,
+        /// Where staged changes are kept (default: vicerpf/gui-work in the local data folder)
+        #[arg(long)]
+        work: Option<PathBuf>,
+        /// The mods folder mods are installed into (default: %LOCALAPPDATA%\victory\mods)
+        #[arg(long)]
+        mods: Option<PathBuf>,
+        /// Open in the web browser instead of a window
+        #[arg(long)]
+        browser: bool,
+        /// Only serve it (print the address; open it in any browser)
+        #[arg(long)]
+        serve: bool,
+    },
     /// Mods for the mod loader (tools/modloader)
     Mod {
         #[command(subcommand)]
@@ -358,7 +377,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
@@ -432,6 +451,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name),
         Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position),
         Cmd::Mod { cmd: ModCmd::Redeploy { game, mods } } => mods::redeploy(&ctx, &game, &mods_root(&mods)?),
+        Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, work, mods_root(&mods)?, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {

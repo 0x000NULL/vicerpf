@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use vicerpf_core::{hash, names, rpf::Archive};
 
 /// joaat -> string, for every string of the executable that could be a name.
-fn joaat_names(exe: &Path) -> Result<HashMap<u32, String>> {
+pub fn joaat_names(exe: &Path) -> Result<HashMap<u32, String>> {
     let data = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut map = HashMap::new();
     names::tokens(&data, |t| {

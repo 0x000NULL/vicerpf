@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vicerpf</title>
+<style>
+  :root {
+    --bg: #15171c; --panel: #1c1f26; --line: #2a2e38; --text: #e3e6ec; --dim: #8d94a3;
+    --accent: #ff4f9a; --accent2: #3fc1c9; --warn: #f0b429; --sel: #2b3140;
+    font: 13px/1.45 "Segoe UI", system-ui, sans-serif; color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); height: 100vh; display: grid;
+         grid-template-columns: 360px 1fr; grid-template-rows: 44px 1fr; }
+  header { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px; padding: 0 14px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  header b { color: var(--accent); letter-spacing: .5px; }
+  header input { flex: 0 1 340px; }
+  input, button, select { font: inherit; color: var(--text); background: #11131a; border: 1px solid var(--line);
+                          border-radius: 6px; padding: 5px 9px; }
+  button { cursor: pointer; background: #252a35; }
+  button:hover { border-color: var(--accent2); }
+  button.primary { background: #c2185b; border-color: #c2185b; color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  #changes-btn { margin-left: auto; }
+  nav { overflow: auto; border-right: 1px solid var(--line); padding: 6px 0; }
+  .row { display: flex; align-items: center; gap: 6px; padding: 2px 10px; cursor: pointer; white-space: nowrap; }
+  .row:hover { background: #20242e; }
+  .row.sel { background: var(--sel); }
+  .row.drop { outline: 2px dashed var(--accent); }
+  .row .size { margin-left: auto; color: var(--dim); font-size: 11px; }
+  .tw { width: 12px; color: var(--dim); text-align: center; flex: none; }
+  .ic { width: 16px; flex: none; text-align: center; }
+  main { overflow: auto; padding: 16px 20px; }
+  h2 { margin: 0 0 4px; font-size: 15px; word-break: break-all; }
+  .meta { color: var(--dim); margin-bottom: 12px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+  .tabs button { border: none; border-radius: 6px 6px 0 0; background: transparent; color: var(--dim); }
+  .tabs button.on { background: var(--panel); color: var(--text); }
+  pre { margin: 0; padding: 12px; background: var(--panel); border-radius: 8px; overflow: auto; max-height: calc(100vh - 230px);
+        font: 12px/1.5 Consolas, "Cascadia Mono", monospace; white-space: pre; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; position: relative; }
+  .card.drop, .zone.drop { outline: 2px dashed var(--accent); }
+  .card img { width: 100%; height: 170px; object-fit: contain; display: block; border-radius: 4px;
+              background: repeating-conic-gradient(#2a2e38 0 25%, #20242c 0 50%) 0 0 / 16px 16px; }
+  .card .n { font-weight: 600; word-break: break-all; margin-top: 6px; }
+  .card .d { color: var(--dim); font-size: 11px; }
+  .card .acts { display: flex; gap: 6px; margin-top: 6px; }
+  .card .acts button, .card .acts a { font-size: 12px; padding: 3px 7px; }
+  a { color: var(--accent2); }
+  .staged { color: var(--warn); font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--dim); font-weight: 500; position: sticky; top: 0; background: var(--bg); }
+  td.k { font: 12px Consolas, monospace; color: var(--dim); white-space: nowrap; width: 1%; }
+  td[contenteditable]:focus { outline: 1px solid var(--accent2); background: #11131a; }
+  td.edited { color: var(--warn); }
+  audio { width: 100%; margin-top: 4px; }
+  .zone { border: 2px dashed var(--line); border-radius: 8px; padding: 18px; text-align: center; color: var(--dim); margin-top: 14px; }
+  #changes { position: fixed; right: 16px; top: 52px; width: 440px; max-height: 70vh; overflow: auto; background: var(--panel);
+             border: 1px solid var(--line); border-radius: 10px; padding: 14px; box-shadow: 0 10px 40px #0008; display: none; }
+  #changes li { display: flex; gap: 8px; align-items: center; padding: 3px 0; word-break: break-all; }
+  #changes ul { list-style: none; padding: 0; margin: 8px 0; }
+  #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #252a35; border: 1px solid var(--line);
+           padding: 8px 14px; border-radius: 8px; display: none; max-width: 70vw; }
+  .empty { color: var(--dim); margin-top: 30vh; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <b>vicerpf</b>
+  <input id="q" placeholder="Search entries (name contains)…" autocomplete="off">
+  <button id="changes-btn">Changes <span id="nstaged">0</span></button>
+</header>
+<nav id="tree"></nav>
+<main id="view"><div class="empty">Choose an entry on the left. Drag an entry out of the list to extract it; drop a file on an entry to replace it.</div></main>
+<div id="changes">
+  <b>Staged changes</b>
+  <div class="meta">They become a mod, installed for the mod loader in your mods folder.</div>
+  <ul id="staged"></ul>
+  <div class="bar"><input id="modname" placeholder="mod name" value="my-mod"><button class="primary" id="build">Build and install</button></div>
+</div>
+<div id="toast"></div>
+<script>
+const $ = s => document.querySelector(s);
+const enc = encodeURIComponent;
+const api = (u, o) => fetch(u, o).then(async r => { if (!r.ok) throw new Error(await r.text()); return r; });
+const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let selected = null, staged = [];
+
+function toast(msg, ms = 3500) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', ms); }
+
+// ---- tree ----
+function rowFor(name, path, dir, depth, extra) {
+  const r = document.createElement('div');
+  r.className = 'row'; r.style.paddingLeft = (10 + depth * 14) + 'px'; r.dataset.path = path;
+  r.innerHTML = `<span class="tw">${dir ? '▸' : ''}</span><span class="ic">${dir ? (name.endsWith('.rpf') ? '📦' : '📁') : '📄'}</span><span class="nm">${esc(name)}</span><span class="size">${extra || ''}</span>`;
+  if (!dir) {
+    r.draggable = true;
+    r.addEventListener('dragstart', e => {
+      const url = location.origin + '/api/raw?p=' + enc(path);
+      e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${url}`);
+      e.dataTransfer.setData('text/uri-list', url);
+    });
+    dropTarget(r, file => stageFile(path, '', file));
+  }
+  return r;
+}
+
+async function expand(row, path, depth) {
+  const tw = row.querySelector('.tw');
+  if (row._kids) { row._kids.forEach(k => k.remove()); row._kids = null; tw.textContent = '▸'; return; }
+  tw.textContent = '▾';
+  const items = await (await api('/api/ls?p=' + enc(path))).json();
+  let after = row; row._kids = [];
+  for (const it of items) {
+    const p = path.replace(/\/$/, '') + '/' + it.name;
+    const r = rowFor(it.name, p, it.dir, depth + 1, it.dir ? '' : fmt(it.size));
+    r.onclick = () => it.dir ? expand(r, p, depth + 1) : select(r, p);
+    after.after(r); after = r; row._kids.push(r);
+    if (it.dir) { const orig = r.remove.bind(r); r.remove = () => { if (r._kids) r._kids.forEach(k => k.remove()); orig(); }; }
+  }
+}
+
+async function loadRoot() {
+  const tree = $('#tree'); tree.innerHTML = '';
+  const items = await (await api('/api/ls?p=/')).json();
+  for (const it of items) {
+    const p = '/' + it.name;
+    const r = rowFor(it.name, p, it.dir, 0, it.dir ? '' : fmt(it.size));
+    r.onclick = () => it.dir ? expand(r, p, 0) : select(r, p);
+    if (it.dir) { const orig = r.remove.bind(r); r.remove = () => { if (r._kids) r._kids.forEach(k => k.remove()); orig(); }; }
+    tree.append(r);
+  }
+}
+
+let qTimer;
+$('#q').addEventListener('input', e => {
+  clearTimeout(qTimer);
+  const q = e.target.value.trim();
+  qTimer = setTimeout(async () => {
+    if (!q) return loadRoot();
+    const hits = await (await api('/api/find?q=' + enc(q))).json();
+    const tree = $('#tree'); tree.innerHTML = '';
+    for (const h of hits) {
+      const r = rowFor(h.path.slice(1), h.path, h.dir, 0);
+      r.onclick = () => h.dir ? expand(r, h.path, 0) : select(r, h.path);
+      tree.append(r);
+    }
+    if (!hits.length) tree.innerHTML = '<div class="row" style="color:var(--dim)">nothing found</div>';
+  }, 250);
+});
+
+// ---- drop / stage ----
+function dropTarget(el, onFile) {
+  el.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); el.classList.add('drop'); } });
+  el.addEventListener('dragleave', () => el.classList.remove('drop'));
+  el.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); el.classList.remove('drop'); const f = e.dataTransfer.files[0]; if (f) onFile(f); });
+}
+function pick(accept, onFile) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => i.files[0] && onFile(i.files[0]); i.click(); }
+
+async function stageFile(path, as, blob) {
+  try {
+    staged = await (await api(`/api/stage?p=${enc(path)}&as=${enc(as)}`, { method: 'POST', body: blob })).json();
+    renderStaged(); toast('Staged: ' + path.slice(1) + as);
+  } catch (e) { toast('Not staged: ' + e.message, 6000); }
+}
+
+function renderStaged() {
+  $('#nstaged').textContent = staged.length;
+  const ul = $('#staged'); ul.innerHTML = '';
+  for (const f of staged) {
+    const li = document.createElement('li');
+    li.innerHTML = `<button title="Remove">✕</button><span>${esc(f)}</span>`;
+    li.querySelector('button').onclick = async () => { staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); renderStaged(); };
+    ul.append(li);
+  }
+  if (!staged.length) ul.innerHTML = '<li style="color:var(--dim)">None yet: drop files on entries, textures or sounds, or edit a text table.</li>';
+  $('#build').disabled = !staged.length;
+}
+$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; };
+$('#build').onclick = async () => {
+  const b = $('#build'); b.disabled = true; b.textContent = 'Building…';
+  try {
+    const r = await (await api('/api/build?name=' + enc($('#modname').value.trim()), { method: 'POST' })).json();
+    toast(`Installed ${r.installed}: the archives are rebuilt for the mod loader.`, 6000);
+  } catch (e) { toast('Build failed: ' + e.message, 9000); }
+  b.textContent = 'Build and install'; b.disabled = !staged.length;
+};
+
+// ---- entry view ----
+async function select(row, path) {
+  document.querySelectorAll('.row.sel').forEach(r => r.classList.remove('sel'));
+  row.classList.add('sel'); selected = path;
+  history.replaceState(null, '', '#' + path);
+  const v = $('#view');
+  v.innerHTML = `<h2>${esc(path.slice(1))}</h2><div class="meta">Reading…</div>`;
+  let info;
+  try { info = await (await api('/api/info?p=' + enc(path))).json(); }
+  catch (e) { v.querySelector('.meta').textContent = e.message; return; }
+  if (selected !== path) return;
+  const name = path.split('/').pop();
+  const kinds = { psin: 'compiled game data (PSIN)', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', text: 'text', binary: 'binary' };
+  v.innerHTML = `<h2>${esc(path.slice(1))}</h2>
+    <div class="meta">${kinds[info.kind]} · ${fmt(info.size)}</div>
+    <div class="bar">
+      <a href="/api/raw?p=${enc(path)}" download="${esc(name)}"><button>Extract</button></a>
+      ${['psin', 'table'].includes(info.kind) ? `<a href="/api/text?p=${enc(path)}" download="${esc(name)}.${info.kind === 'psin' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'psin' ? 'XML' : 'JSON'}</button></a>` : ''}
+      <button id="replace">Replace…</button>
+    </div>
+    <div class="tabs"><button class="on" data-t="preview">Preview</button><button data-t="hex">Hex</button></div>
+    <div id="pane"></div>
+    <div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : ''}</div>`;
+  const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'audio' && f.name.endsWith('.opus') && info.streams.length === 1 ? '.opus' : '';
+  $('#replace').onclick = () => pick('', f => stageFile(path, asFor(f), f));
+  dropTarget($('#zone'), f => stageFile(path, asFor(f), f));
+  v.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+    v.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+    b.dataset.t === 'hex' ? hex(path) : preview(path, info);
+  });
+  preview(path, info);
+}
+
+async function preview(path, info) {
+  const pane = $('#pane');
+  pane.innerHTML = '<div class="meta">Decoding…</div>';
+  if (info.kind === 'textures') {
+    pane.innerHTML = `<div class="grid">${info.textures.map(t => `
+      <div class="card" data-i="${t.i}">
+        <img loading="lazy" src="/api/tex?p=${enc(path)}&i=${t.i}" alt="">
+        <div class="n">${esc(t.name)}</div>
+        <div class="d">${t.w}×${t.h} · DXGI ${t.dxgi} · ${t.levels} mip${t.levels > 1 ? 's' : ''}${staged.includes(path.slice(1) + '/' + t.file + '.png') ? ' · <span class="staged">replaced</span>' : ''}</div>
+        <div class="acts"><a href="/api/tex?p=${enc(path)}&i=${t.i}" download="${esc(t.file)}.png"><button>PNG</button></a><button class="rep">Replace…</button></div>
+      </div>`).join('')}</div>`;
+    pane.querySelectorAll('.card').forEach(c => {
+      const t = info.textures[c.dataset.i];
+      const go = f => stageFile(path, '/' + t.file + '.png', f).then(() => preview(path, info));
+      c.querySelector('.rep').onclick = () => pick('image/png', go);
+      dropTarget(c, go);
+    });
+  } else if (info.kind === 'audio') {
+    const one = info.streams.length === 1;
+    pane.innerHTML = `<div class="grid">${info.streams.map(s => `
+      <div class="card" data-i="${s.i}">
+        <div class="n">${String(s.i).padStart(3, '0')} · ${s.hash}</div>
+        <div class="d">${s.samples ? (s.samples / 48000).toFixed(2) + ' s · ' : ''}${s.packets} packets${s.music ? ' · music channel' : ''}</div>
+        <audio controls preload="none" src="/api/audio?p=${enc(path)}&i=${s.i}"></audio>
+        <div class="acts"><a href="/api/audio?p=${enc(path)}&i=${s.i}" download="${String(s.i).padStart(3, '0')}_${s.hash}.opus"><button>Ogg Opus</button></a>
+        ${s.music ? '' : '<button class="rep">Replace…</button>'}</div>
+      </div>`).join('')}</div>`;
+    pane.querySelectorAll('.card').forEach(c => {
+      const s = info.streams[c.dataset.i];
+      if (s.music) return;
+      const as = one ? '.opus' : `/${String(s.i).padStart(3, '0')}_${s.hash}.opus`;
+      const go = f => stageFile(path, as, f);
+      c.querySelector('.rep').onclick = () => pick('.opus,.ogg,audio/ogg', go);
+      dropTarget(c, go);
+    });
+  } else if (info.kind === 'table') {
+    const map = await (await api('/api/text?p=' + enc(path))).json();
+    const keys = Object.keys(map);
+    pane.innerHTML = `<div class="bar"><input id="tf" placeholder="Filter ${keys.length} labels…"><button class="primary" id="tsave" disabled>Stage edits</button></div>
+      <table><thead><tr><th>Label</th><th>Text (click to edit)</th></tr></thead><tbody></tbody></table>`;
+    const tb = pane.querySelector('tbody'); const edits = {};
+    const draw = f => {
+      tb.innerHTML = '';
+      let n = 0;
+      for (const k of keys) {
+        const t = edits[k] ?? map[k];
+        if (f && !k.toLowerCase().includes(f) && !t.toLowerCase().includes(f)) continue;
+        if (++n > 400) break;
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td class="k">${esc(k)}</td><td contenteditable="plaintext-only" class="${k in edits ? 'edited' : ''}">${esc(t)}</td>`;
+        const td = tr.lastChild;
+        td.oninput = () => { edits[k] = td.textContent; td.classList.add('edited'); $('#tsave').disabled = false; };
+        tb.append(tr);
+      }
+    };
+    draw('');
+    $('#tf').oninput = e => draw(e.target.value.toLowerCase());
+    $('#tsave').onclick = () => stageFile(path, '.json', new Blob([JSON.stringify({ ...map, ...edits }, null, 1)]));
+  } else if (info.kind === 'psin' || info.kind === 'text') {
+    const t = await (await api('/api/text?p=' + enc(path))).text();
+    pane.innerHTML = '<pre></pre>'; pane.firstChild.textContent = t.length > 400000 ? t.slice(0, 400000) + '\n…' : t;
+  } else hex(path);
+}
+
+async function hex(path) {
+  const pane = $('#pane');
+  const buf = new Uint8Array(await (await api('/api/raw?p=' + enc(path))).arrayBuffer());
+  const n = Math.min(buf.length, 65536); const lines = [];
+  for (let o = 0; o < n; o += 16) {
+    const b = buf.subarray(o, Math.min(o + 16, n));
+    lines.push(o.toString(16).padStart(8, '0') + '  ' + [...b].map(x => x.toString(16).padStart(2, '0')).join(' ').padEnd(48) + '  ' + [...b].map(x => x >= 32 && x < 127 ? String.fromCharCode(x) : '.').join(''));
+  }
+  if (buf.length > n) lines.push(`… ${fmt(buf.length - n)} more`);
+  pane.innerHTML = '<pre></pre>'; pane.firstChild.textContent = lines.join('\n');
+}
+
+loadRoot();
+// #/path/to/entry opens that entry
+if (location.hash.startsWith('#/')) select(document.createElement('div'), decodeURIComponent(location.hash.slice(1)));
+api('/api/staged').then(r => r.json()).then(s => { staged = s; renderStaged(); });
+</script>
+</body>
+</html>
