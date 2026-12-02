@@ -108,8 +108,14 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     let kind = 4 + l.pages.len() as u64 - 1;
     let mut page = d[last_at..last_at + last_len].to_vec();
     let mut words = Vec::new();
-    for (key, text) in edits {
+    // the last edit of a label is the one that counts (a later mod's): an earlier text would stay in the
+    // page with nothing pointing at it
+    let last: HashMap<u32, usize> = edits.iter().enumerate().map(|(i, (key, _))| (*key, i)).collect();
+    for (i, (key, text)) in edits.iter().enumerate() {
         let Some(&w) = slots.get(key) else { bail!("label 0x{key:08X} is not in this table (adding labels is not supported)") };
+        if last[key] != i {
+            continue;
+        }
         if l.text(d, rd64(d, w).unwrap())? == Some(text.as_bytes()) {
             continue;
         }
@@ -193,6 +199,11 @@ pub mod tests {
         let e = apply(&d, &[(0x7C40_7083, "Money money".into())]).unwrap();
         assert_eq!(entries(&e).unwrap().unwrap(), vec![(0x7C40_7083, "Money money".to_string())]);
         assert_eq!(e.len() % 16, 0);
+        // two edits of one label (two mods): the later one is the label's text, and the earlier text is
+        // not left in the page
+        let two = apply(&d, &[(0x7C40_7083, "LOSER-TEXT".into()), (0x7C40_7083, "Money money".into())]).unwrap();
+        assert_eq!(two, e);
+        assert!(!two.windows(10).any(|w| w == b"LOSER-TEXT"));
         assert!(apply(&d, &[(1, "x".into())]).is_err(), "a label the table does not have");
         // a grown table is not trimmed: its used size (+0x4E) is 0; one left alone keeps it
         let mut used = d.clone();
