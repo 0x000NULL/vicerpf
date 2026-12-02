@@ -233,6 +233,13 @@ loader. The game mounted it and ran, and its memory then held its build string a
 The loader has to switch off the game's archive signature check for this (a rebuilt archive cannot carry
 a valid signature); it does so in memory only.
 
+**Live edits.** `vicerpf mod live <game folder> <mod folder>` packs the mod for the loader, then watches
+the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
+is written into the rebuilt archive the running game has open, and the game uses it the next time it
+reads the entry (such as when it streams it in again). Changed entries are stored uncompressed for this,
+and the loader opens rebuilt archives with write sharing. An edit that changes an entry's size (most
+text and sound edits) needs a restart, which `mod live` says.
+
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
 manifest, `vicerpf-mod.json` (name, version, author, description, the game version it is for, and its
 files), which `mod init` writes:

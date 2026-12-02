@@ -33,6 +33,8 @@ pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
 pub struct Report {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// store new contents uncompressed (`mod live`: an edit of the same size can then be written in place)
+    pub stored: bool,
 }
 
 /// What kind of contents `d` is, by its magic, for the ones a raw replacement must keep.
@@ -84,7 +86,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 let e = &a.entries[i];
                 let bytes = read(&file)?;
                 check_raw(ctx, a, e, &bytes, &path, r);
-                changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) });
+                changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored });
             }
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
@@ -100,7 +102,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 }
                 r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
                 let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
-                changes.push(write::Change { name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) });
+                changes.push(write::Change { name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) || r.stored });
             }
         }
     }
@@ -108,7 +110,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         let e = &a.entries[i];
         let name = ctx.name(e);
         match unconvert::entry(&ctx.plugins, &a.read(&ctx.exe, e)?, &name, e.virt, &files) {
-            Ok(bytes) => changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: false }),
+            Ok(bytes) => changes.push(write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored }),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
     }
@@ -163,6 +165,11 @@ fn print_warnings(r: &Report) {
 /// of the archives written, relative to `out`. Files of the same path are all used, in order: a later
 /// one replaces an earlier one, or for converted forms is merged with it (unconvert.rs).
 pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<Vec<String>> {
+    pack_files_with(ctx, game, files, out, false)
+}
+
+/// `pack_files`, new contents uncompressed when `stored`.
+pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
     let mut written = Vec::new();
     for (archive, (rel, files)) in plan(game, files)? {
         let a = Archive::open(&ctx.exe, &archive)?;
@@ -171,7 +178,7 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
         // written beside, then renamed: the mod loader never sees half an archive
         let tmp = dest.with_extension("rpf.partial");
         let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
-        let mut r = Report::default();
+        let mut r = Report { stored, ..Report::default() };
         let n = rebuild(ctx, &a, files, Some(&mut f), &mut r);
         print_warnings(&r);
         if n.is_err() || !r.errors.is_empty() {

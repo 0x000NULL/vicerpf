@@ -129,7 +129,7 @@ impl State {
 
 /// The entry a mod file changes: its path with a converted form's extension or texture/stream file
 /// name taken off (`.../global.json` -> `.../global`, `.../x.ztd/tex.png` -> `.../x.ztd`).
-fn target(f: &str) -> String {
+pub fn target(f: &str) -> String {
     if let Some((dir, file)) = f.rsplit_once('/') {
         let member = (dir.ends_with(".ztd") && file.ends_with(".png")) || (file.ends_with(".opus") && file.as_bytes().get(3) == Some(&b'_'));
         if member {
