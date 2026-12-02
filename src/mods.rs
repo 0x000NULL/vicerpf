@@ -38,6 +38,12 @@ pub fn game_build(game: &Path) -> Result<String> {
     Ok(v[..v.find('"').unwrap_or(0)].to_string())
 }
 
+/// A warning when the mod loader is not in `root`: without its signature switch the game stops on
+/// the first rebuilt archive it opens (an assertion in System Init).
+pub fn loader_missing(root: &Path) -> Option<String> {
+    (!root.join("vicerpf_mods.dll").is_file()).then(|| format!("the mod loader (vicerpf_mods.dll) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches)", root.display()))
+}
+
 fn read_json(p: &Path) -> Result<Value> {
     serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?).with_context(|| format!("{} is not JSON", p.display()))
 }
@@ -221,6 +227,9 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
     let r = deploy(ctx, game, &mut st);
     st.save()?;
     r?;
+    if let Some(w) = loader_missing(root) {
+        eprintln!("warning: {w}");
+    }
     println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
     Ok(())
 }
