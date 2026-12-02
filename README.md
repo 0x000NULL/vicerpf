@@ -251,7 +251,7 @@ Each writes a new copy of the archive on disk (never the original), rebuilding n
 way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
 stored, encryption included. New contents are stored unencrypted, in the storage form of the entry they
 replace (docs/FORMAT.md, "Storage forms"): a resource as 16 zero bytes and chunks cut at its memory
-blocks, an ordinary file as 64 KB chunks, a sound or nested archive as it is. A replaced entry keeps
+blocks, an ordinary file as 64 KiB chunks, a sound or nested archive as it is. A replaced entry keeps
 every column it had except the cipher, the chunk table and the trailer digest. The table of
 contents is written in the clear: the executable carries only the decrypting half of its keys. The
 archive's signature is kept but no longer matches its contents, so the game loads such an archive only
@@ -279,7 +279,7 @@ a valid signature); it does so in memory only.
 **Live edits.** `vicerpf mod live <game folder> <mod folder>` packs the mod for the loader, then watches
 the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
 is written into the rebuilt archive the running game has open. Changed entries are stored in uncompressed
-(codec 0) chunks for this, a resource after its 16 lead bytes, and the loader opens rebuilt archives with
+(codec 0) chunks for this where the entry has a chunk table (a resource after its 16 lead bytes), as they are for one without; an entry stored as one deflate stream cannot be edited live, and the loader opens rebuilt archives with
 write sharing. The new bytes are in the file at once; that the running game reads them again has not
 been shown. An edit that changes an entry's size (most text and sound edits) needs a restart, which
 `mod live` says.
@@ -384,8 +384,8 @@ replaced, comparing every entry's array bytes.
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
 - Writing refuses: an archive with table data outside the array columns' runs (the six columns of
   docs/FORMAT.md, "Array columns", are carried); a replacement of a resource that has a physical block
-  with contents of another length; an added entry of a type whose entries in that archive are all
-  resources; a file over 64 KB under a format-4 table; a replacement of a raw deflate entry that does not
+  with contents of another length or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
+  resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
 - PSIN: values change, structure (array sizes, references) does not; 80 of data.rpf's 2,573 files
