@@ -208,7 +208,7 @@ Each entry goes to its own path under the output folder, by what it holds:
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
-  entry, its texture coordinates, and a material per shader with its diffuse texture, taken from the
+  entry, its texture coordinates, and a material for each shader a primitive uses, with its diffuse texture, taken from the
   texture stores beside the executable (`data/ttdb`) and embedded as PNG. A texture the stores lack
   under the hash the model names is looked up in the game's duplicates tables
   (`ttdb/globalduplicates.ztdup` of textures.rpf and the packs), which give the hash it is stored
@@ -220,8 +220,14 @@ Each entry goes to its own path under the output folder, by what it holds:
   (measured on five vehicles). The colour is in the vehicle's metadata, `<vehicle>/vehicleinfo.zmt`
   of packs.rpf's `packs/base/data/vehicles/vehicle_metadata.rpf`, whose recipes each carry one (307
   vehicles have recipes): a vehicle fragment (`picador.zft`, `picador_mid.zft`, `picador_hi.zft`)
-  gets its first recipe's colour on the materials without a texture, unless that colour is magenta
-  (22 vehicles, what it stands for not known: those stay plain). Whether the game paints the body
+  gets its first recipe's colour on the materials of its paint shader that name no texture, unless that
+  colour is magenta (22 vehicles, what it stands for not known: those stay plain). The paint shader is
+  the one of the body panels, told by its name hash 0x4AA38282 (its name is not known): 320 of the 324
+  vehicle `_hi` fragments have it, and in them it holds 34.8 of the 35.9 million vertices of untextured
+  shaders; in a picture of a vehicle with each shader's materials in a colour of its own, the body, the
+  doors and the bonnet are its. Lamp panels, trim strips and every other untextured shader get no
+  colour (white, glTF's default); the 4 vehicles of the 324 without that shader stay plain; a number
+  plate has the body's shader and so the body's colour. Whether the game paints the body
   with exactly that colour, and reads its bytes as linear values, was not followed in the executable
   (docs/FORMAT.md, "A vehicle's colour and wheels"). 17,189 materials (15%) have their image; 319
   of these are 4 x 4 placeholders, not pictures, that the duplicates tables name. 2,617 named a texture
@@ -241,8 +247,10 @@ Each entry goes to its own path under the output folder, by what it holds:
   vehicles with recipes get wheels, 2 to 18 each. The sizes and the scaling follow the game's code;
   which two bones of a tyre follow the rim, and when a right wheel's rim is mirrored (a tyre never
   is), are taken from the models, the metadata and a picture of the game, not from the code, and so
-  is the order of a recipe's size features where two of them disagree (4 vehicles). The wheels have no colour (their shaders
-  hold none, as the paint shaders), are not moved along the axle as some recipes ask, and come without
+  is the order of a recipe's size features where two of them disagree (4 vehicles). The wheels come out white: their shaders
+  name no diffuse texture, the rim's names a normal map and a packed material map (an atlas of bolts and
+  treads) and none of its values looked like a colour, and what the game colours rims and tyres with was
+  not found. They are not moved along the axle as some recipes ask, and come without
   calipers and brakes; a level-of-detail fragment gets the wheel models of its level when the name
   list has their names. Window glass (one shader) is marked to blend, so the panes show the alpha of
   their texture; the wipers' sweep on a windscreen, a mesh whose shader has no parameter, stays
@@ -262,7 +270,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   origin, named by the hash (8 hex digits) where the executable's strings do not have the name.
 - A whole ped in one file: `convert <archive> --join <pattern> --skeleton <entry>` writes every model
   of the archive whose name matches the pattern (`*` and `?`; give `--join` several times to pick a
-  head, a shirt, trousers) into one `.glb`, named after the first pattern, on the bones of the entry
+  head, a shirt, trousers) into one `.glb`, named after the first entry the first pattern matched (the
+  parts it took are printed), on the bones of the entry
   `--skeleton` names. In Blender that is one armature, with the skeleton's bones under their parents
   and in their places, and one object a part, each following the armature: a bone a part names is
   the skeleton's bone whose name has the same hash. A part does not say which skeleton is its ped's,
@@ -282,11 +291,35 @@ Each entry goes to its own path under the output folder, by what it holds:
   its 26 bones (60 of the 302 vertices of one kind of head follow them), and the garment bones of
   clothes. Such a part stands right but does not follow the body's bones when you pose them (the player's T-shirt,
   trousers and boots follow garment bones only); `convert` prints how many bones a file has that
-  the skeleton lacks. A pattern `<archive>/<pattern>` (`/` or `\`) takes parts of another archive,
+  the skeleton lacks, the parts it took and the stand-ins it left out. A pattern `<archive>/<pattern>` (`/` or `\`) takes parts of another archive,
   and a pattern that matches no model is an error, so no part goes missing unsaid: a ped is spread
   over several (arms and hands, legs and feet, heads and garments each have archives of their own).
   Which parts make a ped is not listed in one place: the game's kits list, per slot, the parts a ped
-  is picked from, and the game picks; you name the parts.
+  is picked from, and the game picks; you name the parts. How to pick them, for an ambient woman (run
+  from the game folder; relative and absolute entry paths give the same file):
+  - Part names read `<kind>_<body>_<number>_<style>...`: `fr1` is the adult female body and `mr1` the
+    adult male one, whose skeletons are `ambient_femalebody.zft` and `ambient_malebody.zft` of
+    `metaped_fragments.rpf` (a ped's definition names it: `metapeds.zmt`, above).
+  - Face: `head_fr1_lat_035_m_full+hi.zdd` is the face (8,983 vertices, 18 cm wide);
+    `head_fr1_lat_035_m_eyes_full+hi.zdd` is only the eye region (434 vertices, 8 cm wide) and carries
+    the eyes. One pattern, `head_fr1_lat_035_m_*full+hi.zdd`, takes both. A part of `metapeds_e.rpf`
+    (`eyes_fr1_000+hi.zdd`) is a second pair of eyes on top of them.
+  - Skin: `hand_fr1_000_nude_cull+hi.zdd` of `metapeds_hand.rpf` is the skin from the neck to the hands
+    (torso and arms), not the hands alone; `feet_fr1_000_nude_cull+hi.zdd` of `metapeds_f.rpf` is the legs;
+    `hand_fr1_000_tshirt_a02+hi.zdd` is the arms for a T-shirt. Skin has a texture where a kit lists
+    the part (the base heads of the ambient peds, arms and legs), else it is plain.
+  - Clothes: tops in `metapeds_t.rpf`, trousers in `metapeds_p.rpf`, shoes in `metapeds_s.rpf`; hair in
+    `metapeds_hair.rpf`, whose parts are stand-ins (below).
+
+  ```
+  m=packs.rpf/packs/base/models
+  vicerpf convert $m/metapeds_head_fr.rpf -o out --join "head_fr1_lat_035_m_*full+hi.zdd" \
+    --join $m/metapeds_t.rpf/tshirtcrewneck_fr1_001_slim_cc_un_short_full+hi.zdd \
+    --join $m/metapeds_hand.rpf/hand_fr1_000_tshirt_a02+hi.zdd \
+    --join $m/metapeds_p.rpf/pantsjeans_fr1_007_regular_mw_long_full+hi.zdd \
+    --join $m/metapeds_s.rpf/shoessneakers_fr1_000_low_fh_full+hi.zdd \
+    --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft
+  ```
   A part whose shaders name no base colour the texture stores hold gets a stand-in from the game's
   data, not the image the game draws: the base colour the kits list for the part (the skin of arms,
   hands, legs and of the base head of ambient peds), else the base colour of its texture set. A
@@ -302,8 +335,11 @@ Each entry goes to its own path under the output folder, by what it holds:
   jeans, boots, arms and hands. Not textured: a head whose shaders name no texture, that
   no kit lists and whose set has no `_ab` (the player's head, and nearly every cutscene ped's head
   that names no image of its own: no kit lists those), a child's head, hands and feet (no kit
-  lists them either), and hair, which the ped archives hold as a stand-in of one triangle (the
-  game draws hair from strand data that vicerpf does not read).
+  lists them either), and hair (the game draws it from strand data that vicerpf does not read, and the
+  ped archives hold stand-ins: of the 553 models of `metapeds_hair.rpf`, 531 are one triangle 1.5 cm
+  across and 7 a cube half a metre wide on the origin, which a ped would wear as a box at the pelvis;
+  `--join` leaves such a cube out and names it, so a ped joined with a hair is bald unless the hair is
+  a real model).
 
 `convert` prints how many entries it wrote, how many it did not convert (a form it has no converter for,
 or one of the limits above that vicerpf does not read, array and volume textures and sounds of a codec it

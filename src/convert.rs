@@ -255,7 +255,7 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
 }
 
 /// `--join`: the models of `a` whose name matches one of `patterns`, in one glTF named after the first
-/// pattern, on the bones of the entry `skeleton` (a ped's parts on the fragment that holds the ped's
+/// entry the first pattern matched, on the bones of the entry `skeleton` (a ped's parts on the fragment that holds the ped's
 /// skeleton). A pattern with a `/` or `\` is `<archive>/<pattern>`: parts of another archive (a ped's
 /// arms are in metapeds_hand.rpf). A pattern that matches no model is refused. A shader that names no
 /// base colour of its own gets the part's albedo (`model::part_albedo`).
@@ -273,11 +273,15 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     let groups: Vec<(&Archive, &[(usize, &str)])> = std::iter::once((a, &here[..])).chain(others.iter().map(|(o, g)| (o, &g[..]))).collect();
     let (mut matched, mut taken) = (vec![false; patterns.len()], std::collections::HashSet::new());
     let game = GAME.get().cloned();
+    // joined, not formatted: a relative entry path gives the executable an empty parent folder
     let kits = game.as_ref().and_then(|g| {
-        let (k, e) = ctx.open(&format!("{}/packs.rpf/packs/base/data/character_kits_streamed.zmt", g.display())).ok()?;
-        k.read(&ctx.exe, &e?).ok()
+        let path = kits_file(g);
+        let got = ctx.open(&path).and_then(|(k, e)| k.read(&ctx.exe, &e.context("it is an archive")?));
+        got.map_err(|err| eprintln!("kits: {err:#}: the parts that need the kits' base colours come out without them")).ok()
     });
     let (own, mut parts) = (bones.len(), Vec::new());
+    // the first entry the first pattern matched names the file; the entries a part was taken from; the stand-in boxes left out
+    let (mut first, mut took, mut boxes) = (None, Vec::new(), Vec::new());
     let mut stores = STORES.lock().unwrap();
     for &(a, globs) in &groups {
         let file = std::fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
@@ -292,10 +296,18 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
             if hits.is_empty() || !taken.insert((file.clone(), a.base + e.offset)) {
                 continue;
             }
+            if hits.contains(&0) {
+                first.get_or_insert_with(|| name.clone());
+            }
             let data = a.read(&ctx.exe, e).with_context(|| format!("{}/{name}", a.label))?;
             let ds = model::drawables(&data, e.virt as usize).with_context(|| format!("{}/{name}", a.label))?;
+            let before = parts.len();
             let (kit, set) = (kits.as_ref().and_then(|k| model::kit_albedo(k, &name, &data)), model::part_albedo(&name, &data));
             for (k, mut d) in ds.into_iter().enumerate() {
+                if model::is_stand_in_box(&d) {
+                    boxes.push(name.clone());
+                    continue;
+                }
                 if let Some(s) = game.as_ref().map(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g))) {
                     // a shader's own texture first; the kit's only where the shader has a DiffuseTex
                     // (the game sets it by that name: 0x140293E90), so not on the material shaders,
@@ -306,20 +318,32 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
                 }
                 parts.push(model::Drawable { name: format!("{}_{k}", crate::safe(&name)), ..d });
             }
+            if parts.len() > before {
+                took.push(name);
+            }
         }
     }
     drop(stores);
     // a pattern that matches nothing is refused: the ped would come out without that part
     let missed: Vec<String> = groups.iter().flat_map(|(a, g)| g.iter().filter(|(i, _)| !matched[*i]).map(|(_, p)| format!("no model of {} matches {p}", a.label))).collect();
     ensure!(missed.is_empty(), "--join: {}", missed.join("; "));
+    if !boxes.is_empty() {
+        eprintln!("left out {} stand-in boxes (half a metre wide at the origin: what the ped archives hold for a hair they do not draw as a model): {}", boxes.len(), boxes.join(", "));
+    }
     ensure!(!parts.is_empty(), "the models {} matches hold no drawable", patterns.join(" or "));
+    eprintln!("joined {} parts: {}", took.len(), took.join(", "));
     let ds = model::join(bones, parts)?;
     if ds[0].bones.len() > own {
         eprintln!("{} bones of the parts are not in {skeleton}: they stay where the parts put them", ds[0].bones.len() - own);
     }
     let mut base = out.to_path_buf();
-    base.extend(a.label.split('/').chain(patterns[0].rsplit(['/', '\\']).next()).map(crate::safe));
+    base.extend(a.label.split('/').chain(first.as_deref().unwrap_or_default().split('/')).map(crate::safe));
     glb(ctx, ds, &patterns[0], &base, dict, None)
+}
+
+/// The kits file under the game folder `g`, the executable's: empty when the path given was relative.
+fn kits_file(g: &Path) -> String {
+    g.join("packs.rpf/packs/base/data/character_kits_streamed.zmt").to_string_lossy().into_owned()
 }
 
 /// `--join` patterns by archive, as (pattern number, glob): the base archive's, and each other archive's,
@@ -463,6 +487,16 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kits file is found from the executable's folder, which is empty for a relative entry path
+    /// (it was `/packs.rpf/...`, the drive's root, and the skin images were dropped without a word).
+    #[test]
+    fn the_kits_file_is_found_from_a_relative_game_folder_too() {
+        let f = |g: &str| kits_file(Path::new(g)).replace('\\', "/");
+        assert_eq!(f(""), "packs.rpf/packs/base/data/character_kits_streamed.zmt");
+        assert_eq!(f("../game"), "../game/packs.rpf/packs/base/data/character_kits_streamed.zmt");
+        assert_eq!(f("/g"), "/g/packs.rpf/packs/base/data/character_kits_streamed.zmt");
+    }
 
     /// A `--join` pattern with a `/` or `\` names another archive; patterns of one archive go together.
     #[test]

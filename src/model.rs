@@ -241,6 +241,15 @@ fn bind(r: &R, m: usize, bones: &mut Vec<Bone>, g: &mut Geometry) -> Result<()> 
     Ok(())
 }
 
+/// The stand-in the ped archives hold for a hair they do not draw as a model: a cube of 24 vertices and
+/// 12 triangles, half a metre wide on the origin (every coordinate is 0.25 either way, within 1e-6).
+/// 7 of the 553 models of metapeds_hair.rpf are one; its 531 one-triangle stand-ins are 1.5 cm across
+/// and stay in. None of the 2,439 models of four other ped archives is a cube.
+pub fn is_stand_in_box(d: &Drawable) -> bool {
+    let (v, i) = d.geometries.iter().fold((0, 0), |(v, i), g| (v + g.positions.len(), i + g.indices.len()));
+    v == 24 && i == 36 && d.geometries.iter().flat_map(|g| &g.positions).all(|p| p.iter().all(|c| (c.abs() - 0.25).abs() < 1e-6))
+}
+
 /// Per drawable of a decoded entry, in the order of `drawables`, the name hashes of its shaders (the
 /// u32 a shader starts with): what tells a glass shader from a paint shader. A drawable without a
 /// shader group has the first one's, as its materials do.
@@ -720,8 +729,11 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
     };
     for (di, d) in ds.iter().enumerate() {
         let label = if d.name.is_empty() { format!("{name}_{di}") } else { d.name.clone() };
-        let mat_base = materials.len();
-        for (si, h) in d.diffuse.iter().enumerate() {
+        // a material for each shader a primitive uses, none for the rest (a drawable that shares its
+        // group's shaders with others names them all)
+        let mut slot = vec![None; d.diffuse.len()];
+        for (si, h) in d.diffuse.iter().enumerate().filter(|(si, _)| d.geometries.iter().any(|g| g.shader == *si && !g.positions.is_empty())) {
+            slot[si] = Some(materials.len());
             let mut m = json!({ "name": format!("drawable{di}_shader{si}"), "doubleSided": true,
                 "pbrMetallicRoughness": { "metallicFactor": 0.0, "roughnessFactor": 0.8 } });
             if let Some(h) = *h {
@@ -784,8 +796,8 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
                 accessors.push(json!({ "bufferView": iv, "componentType": 5125, "count": g.indices.len(), "type": "SCALAR" }));
                 p["indices"] = (accessors.len() - 1).into();
             }
-            if g.shader < d.diffuse.len() {
-                p["material"] = (mat_base + g.shader).into();
+            if let Some(&Some(m)) = slot.get(g.shader) {
+                p["material"] = m.into();
             }
             if follows { skinned.push(p) } else { prims.push(p) }
         }
@@ -1054,6 +1066,50 @@ mod tests {
         let step = [1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 1.0, 0.0, 0.0, 9.0];
         assert_eq!(&affine(&turn, &step)[12..15], &[0.0, 1.0, 0.0]);
         assert_eq!(&affine(&turn, &step)[..3], &[0.0, 1.0, 0.0]);
+    }
+
+    /// A drawable writes a material for each shader a primitive uses (named by the shader's place), and
+    /// each primitive names its own; the shaders of the group that no primitive uses get none.
+    #[test]
+    fn only_the_materials_a_primitive_uses_are_written() {
+        let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let d = Drawable { geometries: vec![tri(2), tri(0)], diffuse: vec![None, Some(NO_TEXTURE), None], bones: Vec::new(), name: "d".into() };
+        let glb = glb("t", &[d], &mut |_| None).unwrap();
+        let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+        let names: Vec<&str> = doc["materials"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["drawable0_shader0", "drawable0_shader2"]);
+        let used: Vec<&Value> = doc["meshes"][0]["primitives"].as_array().unwrap().iter().map(|p| &p["material"]).collect();
+        assert_eq!(used, [&json!(1), &json!(0)]);
+    }
+
+    /// The hair stand-in of the ped archives (a cube half a metre wide) is told from a real part by its
+    /// numbers: 24 vertices, 12 triangles, every coordinate 0.25 either way.
+    #[test]
+    fn a_stand_in_box_is_told_by_its_numbers() {
+        let cube = |h: f32| Drawable {
+            geometries: vec![Geometry {
+                positions: (0..24).map(|i| [if i & 1 == 0 { -h } else { h }, if i & 2 == 0 { -h } else { h }, if i & 4 == 0 { -h } else { h }]).collect(),
+                uvs: None,
+                normals: Vec::new(),
+                indices: (0..36).map(|i| i % 24).collect(),
+                shader: 0,
+                joints: Vec::new(),
+                weights: Vec::new(),
+            }],
+            diffuse: vec![None],
+            bones: Vec::new(),
+            name: String::new(),
+        };
+        assert!(is_stand_in_box(&cube(0.25)));
+        assert!(is_stand_in_box(&cube(0.250_000_03)));
+        assert!(!is_stand_in_box(&cube(0.2)));
+        let mut few = cube(0.25);
+        few.geometries[0].positions.truncate(8);
+        assert!(!is_stand_in_box(&few));
+        let mut fewer = cube(0.25);
+        fewer.geometries[0].indices.truncate(3);
+        assert!(!is_stand_in_box(&fewer));
     }
 
     /// A part's albedo is its set's `_c0_000_ab`, the set being the name without its last word (two
