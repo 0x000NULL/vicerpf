@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn an_opus_and_a_wav_file_for_one_stream_are_refused() {
         let files = vec![("000_0427cff8.opus".to_string(), PathBuf::from("s/000_0427cff8.opus")), ("000_0427cff8.wav".to_string(), PathBuf::from("s/000_0427cff8.wav"))];
-        let err = format!("{:#}", entry(&[], b"ADAT", "s.awc", 0, &files).unwrap_err());
+        let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, b"ADAT", "s.awc", 0, &files).unwrap_err());
         assert!(err.contains("two files for stream 0"), "{err}");
     }
 
