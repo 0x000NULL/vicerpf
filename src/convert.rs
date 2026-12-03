@@ -150,7 +150,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         }
         let mut stores = STORES.lock().unwrap();
         let game = GAME.get().cloned();
-        let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| model::Stores::open(g)).png(h));
+        let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
         write(&with_ext(base, "glb"), &model::glb(&crate::safe(name.rsplit('/').next().unwrap_or(name)), &ds, &mut tex)?)?;
         n.glb += 1;
     } else if data.starts_with(b"ADAT") {
@@ -172,6 +172,22 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
 /// The game folder (the executable's), whose texture stores models take their textures from.
 static GAME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(None);
+
+/// The texture stores beside the executable, and the duplicates tables (`ttdb/globalduplicates.ztdup`)
+/// of textures.rpf and the packs' archives: textures the models name by a hash the stores lack.
+fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
+    let mut stores = model::Stores::open(game);
+    let name = hash::name64("ttdb/globalduplicates.ztdup");
+    let packs = std::fs::read_dir(game.join("pack")).into_iter().flatten().flatten().flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten().map(|f| f.path()));
+    for p in std::iter::once(game.join("textures.rpf")).chain(packs).filter(|p| p.extension().is_some_and(|x| x == "rpf")) {
+        let Ok(a) = Archive::open(exe, &p) else { continue };
+        let Some(e) = a.entries.iter().find(|e| e.name == name) else { continue };
+        if let Err(err) = a.read(exe, e).and_then(|d| stores.duplicates(&d)) {
+            eprintln!("{}: {err:#}", p.display());
+        }
+    }
+    stores
+}
 
 /// Every texture of a loose RDS5 store (`.ttpf`), through bcpack-rs. The store is read whole.
 fn store(path: &Path, out: &Path, names: &vicerpf_core::names::Names, n: &mut Count) -> Result<()> {

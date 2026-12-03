@@ -795,6 +795,32 @@ dictionary's or a fragment's drawables without their own roots.
   (0xC8E8C282 `DiffuseTex`, 0x1E77BF4C `BumpTex`, 0xC6F46E79 `SpecularTex`). A texture object's +0x30
   points to its name record, whose +8 is the hash the texture stores are keyed by; 0x5D7A3A87CC19967D
   stands for no texture.
+- The parameter table, as far as vicerpf reads it (from the vehicle and ped shaders, not from the
+  executable): byte +1 is the number of texture entries and byte +4 the number of all entries (a shader
+  with 23 texture entries and 75 others has 0x62 there, one with 7 and 59 has 0x42). The other entries
+  follow the texture ones, `{ joaat of the name, u32 }` with the u32 = 3 (floats), the offset in bytes
+  into the values at bit 8 (9 bits) and the number of floats, 1 to 4, at bit 22 (3 bits). The values are
+  in the block shader +0x08 points to, whose first 8 bytes are a pointer to its byte 8, where they start.
+  The paint shaders of the five vehicles looked at hold 75 of them: single floats, and two vectors,
+  (1, 1, 1, 0) and (0, 0, 24, 24); none is a colour.
+- Where a model's textures are (all 48 vehicle archives: 38,335 models, 115,309 materials, one per
+  shader of a drawable): the texture objects of the shaders are references, 0 of 113,362 diffuse slots
+  hold a size or pixels, and the vehicle archives hold no texture dictionary. 94,641 materials (82%)
+  name 0x5D7A3A87CC19967D as their DiffuseTex, 862 (0.7%) have no DiffuseTex (shaders without any
+  parameter), 17,189 (15%) name a texture that the stores hold and vicerpf decodes, 2,617 (2.3%) one the
+  stores hold in DXGI format 65 (8-bit alpha, 893 materials) or 29 (signed RGBA, 1,724) that vicerpf
+  does not decode. 1,002 named a hash no store holds before the duplicates tables below were read, 0
+  after. Of 94,056 of those no-texture materials (a count that leaves out a fragment's children without
+  shader group), 83,767 leave the slot 0x2C8D7182 (`TintPaletteTex`) empty and 10,289 put a texture in it.
+- Duplicates tables, `ttdb/globalduplicates.ztdup` (a file without a type, in textures.rpf and in the
+  packs' archives): `EDUP`, a u32 count n, then n pairs `{ u64 hash a model names, u64 hash the stores
+  hold }`, sorted by the first. The game's reader 0x141ACD830 loads them: it keeps the two columns as
+  arrays and, for n from 0x401 to 0xFFFF, a table of 1,024 u16 indexed by the top 10 bits of the first
+  hash. In textures.rpf n = 17,431: all 17,431 second hashes are in a texture store and no first one is;
+  core_restofworld.rpf has n = 33, shared_minigame000.rpf 4, story000.rpf and core_restofworld001.rpf 0,
+  and the same holds. More data follows the pairs (687,060 bytes in textures.rpf), which that reader
+  does not use; its layout is not known, and where the game asks the table was not followed. The 10
+  hashes that vehicle shaders name and no store holds are all first hashes of textures.rpf's table.
 - Model: +0x08 geometry pointers, +0x10 u16 count, +0x18 bounds, +0x20 a pointer to a u16 shader index
   for each geometry, +0x36 u16 the geometry count the game takes (the same as +0x10 in every model of
   the package).

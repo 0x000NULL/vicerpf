@@ -156,13 +156,25 @@ Each entry goes to its own path under the output folder, by what it holds:
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, its texture coordinates, and a material per shader with its diffuse texture, taken from the
-  texture stores beside the executable (`data/ttdb`) and embedded as PNG. A flags archive: 402 models
+  texture stores beside the executable (`data/ttdb`) and embedded as PNG. A texture the stores lack
+  under the hash the model names is looked up in the game's duplicates tables
+  (`ttdb/globalduplicates.ztdup` of textures.rpf and the packs), which give the hash it is stored
+  under. A flags archive: 402 models
   in 5 s; a map archive: 1,514 in 200 s, no failures. No normals (Blender computes them) or lower
-  levels of detail yet. Vehicle paint is a colour, not a texture, so bodies come
-  out plain; a ped's skin and head textures are assigned by the game when it builds the ped, so
-  heads come out untextured while clothes and whole-body models are textured. A vehicle's wheels and
-  bolt-on parts (bumpers, exhausts, spoilers) are models of their own, which the game attaches when
-  it builds the vehicle; `convert` writes each model by itself. Vertex buffer
+  levels of detail yet.
+  Vehicle paint is not a texture: of the 115,309 materials of the 38,335 vehicle models, 94,641
+  (82%) name no texture as their diffuse map, and the paint shaders hold no colour of their own
+  (measured on five vehicles), so the colour the game paints a vehicle with is not in the model and
+  bodies come out plain. 17,189 materials (15%) have their image; 2,617 name a texture the stores
+  hold in a format that is not decoded yet (8-bit alpha, signed RGBA).
+  A ped is several models, each its own entry (body, head, eyes, hair, each garment), and `convert`
+  of the archive folder writes every one. A ped's skin textures are assigned by the game when it
+  builds the ped, so about half of the heads come out untextured (cutscene archive: 135 of 246 head
+  models have an image) while clothes and whole-body models are mostly textured. A vehicle's wheels
+  and bolt-on parts (bumpers, exhausts, spoilers) are models of their own, which the game attaches
+  when it builds the vehicle; `convert` writes each model by itself. The fragment names where the
+  wheels go (`wheel_lf`, `hub_lf`, ...) but not which rim or tyre: those are in vehicles_wheels.rpf.
+  Vertex buffer
   dictionaries (`.zvert`: other vertices for a model's triangles, used by the static vehicle props)
   go to glTF points, as they hold no triangles.
 - A model with a skeleton (vehicles, weapons, props) comes into Blender with an armature: a bone for

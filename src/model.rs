@@ -1,5 +1,6 @@
 //! Models: drawables (`.zdr`), drawable dictionaries (`.zdd`) and fragments (`.zft`) to glTF binary
-//! (`.glb`), with their diffuse textures from the package's texture stores (`data/ttdb/**/*.ttpf`).
+//! (`.glb`), with their diffuse textures from the package's texture stores (`data/ttdb/**/*.ttpf`),
+//! where a texture the stores lack under its own hash is looked up through the duplicates tables.
 //!
 //! What is read (docs/FORMAT.md, "Models", has the layouts):
 //! - drawables: pointer to the shader group at +0x10, the high-detail model list at +0x50; found by
@@ -408,6 +409,8 @@ pub struct Stores {
     index: HashMap<u64, usize>,
     meta: HashMap<usize, Meta>,
     png: HashMap<u64, Option<Vec<u8>>>,
+    /// Duplicate texture hash -> the hash the stores hold the texture under.
+    alias: HashMap<u64, u64>,
 }
 
 fn read_at(f: &mut std::fs::File, at: u64, len: usize) -> Result<Vec<u8>> {
@@ -465,7 +468,18 @@ impl Stores {
                 Err(err) => eprintln!("{}: {err:#}", f.display()),
             }
         }
-        Stores { files, index, meta: metas, png: HashMap::new() }
+        Stores { files, index, meta: metas, png: HashMap::new(), alias: HashMap::new() }
+    }
+
+    /// Adds a duplicates table (`ttdb/globalduplicates.ztdup` of an archive): `EDUP`, a u32 count, that
+    /// many `{ u64 duplicate hash, u64 hash the stores hold }` sorted by the first (the game's reader is
+    /// 0x141ACD830). More data follows the pairs, which that reader does not use.
+    pub fn duplicates(&mut self, d: &[u8]) -> Result<()> {
+        ensure!(d.starts_with(b"EDUP"), "not a duplicates table");
+        let n = u32::from_le_bytes(d.get(4..8).context("duplicates table: cut short")?.try_into()?) as usize;
+        let pairs = n.checked_mul(16).and_then(|b| d.get(8..8usize.checked_add(b)?)).context("duplicates table: cut short")?;
+        self.alias.extend(pairs.chunks_exact(16).map(|p| (u64::from_le_bytes(p[..8].try_into().unwrap()), u64::from_le_bytes(p[8..].try_into().unwrap()))));
+        Ok(())
     }
 
     /// A texture as PNG, when a store has it and it decodes.
@@ -478,7 +492,13 @@ impl Stores {
         got
     }
 
+    /// The hash the stores hold the texture `hash` under: its own, else the one a duplicates table names.
+    fn stored(&self, hash: u64) -> u64 {
+        if self.index.contains_key(&hash) { hash } else { self.alias.get(&hash).copied().unwrap_or(hash) }
+    }
+
     fn decode(&self, hash: u64) -> Result<Option<Vec<u8>>> {
+        let hash = self.stored(hash);
         let Some(&i) = self.index.get(&hash) else { return Ok(None) };
         let m = &self.meta[&i];
         let t = m.textures.iter().find(|t| t.hash == hash).unwrap();
@@ -899,5 +919,25 @@ mod tests {
             println!("  {x}");
         }
         assert!(models > 0 && counts.is_empty() && high.is_empty());
+    }
+
+    /// A duplicates table maps a hash the stores lack to the one they hold, and a hash they hold keeps
+    /// its own; a table that is not one, or is cut short, is refused.
+    #[test]
+    fn a_duplicates_table_names_the_stored_hash() {
+        let mut t = b"EDUP".to_vec();
+        t.extend_from_slice(&2u32.to_le_bytes());
+        for (dup, held) in [(5u64, 100u64), (7, 200)] {
+            t.extend_from_slice(&dup.to_le_bytes());
+            t.extend_from_slice(&held.to_le_bytes());
+        }
+        t.extend_from_slice(&[0xAA; 12]); // data after the pairs is not read
+        let mut s = Stores { files: Vec::new(), index: HashMap::from([(100, 0), (7, 0)]), meta: HashMap::new(), png: HashMap::new(), alias: HashMap::new() };
+        assert_eq!(s.stored(5), 5);
+        s.duplicates(&t).unwrap();
+        assert_eq!((s.stored(5), s.stored(100), s.stored(9)), (100, 100, 9));
+        assert_eq!(s.stored(7), 7); // held under its own hash: the table is not asked
+        assert!(s.duplicates(&t[..t.len() - 16 - 12]).is_err());
+        assert!(s.duplicates(b"EDUQ\0\0\0\0").is_err());
     }
 }
