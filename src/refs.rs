@@ -13,7 +13,7 @@
 //! unless asked for. The index is one file beside the name list: the entry paths, then
 //! (name64, entry, kind) records sorted by name64, read through a memory map.
 
-use crate::Ctx;
+use crate::{model, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -24,8 +24,9 @@ use vicerpf_core::{hash, names};
 const MAGIC: &[u8; 8] = b"VRPFREF1";
 const KINDS: [&str; 3] = ["text", "joaat", "name64"];
 
-fn index_path(ctx: &Ctx, dir: &Path) -> Result<PathBuf> {
-    let base = ctx.names.path.as_ref().and_then(|p| p.parent()).context("no data folder: pass --names")?;
+/// The refs index of the game folder `dir`, in the folder of the name list `names`.
+pub fn index_path(names: Option<&Path>, dir: &Path) -> Result<PathBuf> {
+    let base = names.and_then(|p| p.parent()).context("no data folder: pass --names")?;
     let key = std::fs::canonicalize(dir)?.to_string_lossy().to_ascii_lowercase();
     Ok(base.join("index").join(format!("{:016x}.refs", hash::name64(&key))))
 }
@@ -86,7 +87,7 @@ pub fn build(ctx: &Ctx, dir: &Path, max_mb: u64) -> Result<()> {
         })
         .collect();
     recs.par_sort_unstable();
-    let path = index_path(ctx, dir)?;
+    let path = index_path(ctx.names.path.as_deref(), dir)?;
     std::fs::create_dir_all(path.parent().unwrap())?;
     let tmp = path.with_extension("refs.partial");
     let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
@@ -115,7 +116,7 @@ struct Index {
 
 impl Index {
     fn open(ctx: &Ctx, dir: &Path) -> Result<Index> {
-        let path = index_path(ctx, dir)?;
+        let path = index_path(ctx.names.path.as_deref(), dir)?;
         let f = std::fs::File::open(&path).with_context(|| format!("no reference index for {}: run `vicerpf refs build`", dir.display()))?;
         // SAFETY: the file is only replaced by renaming a new one over it, never written in place
         let map = unsafe { memmap2::Mmap::map(&f)? };
@@ -187,11 +188,63 @@ pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) 
             }
         }
     }
+    // a model: the textures its shaders name, and where each is held
+    let mut textures = None;
+    if let Some(id) = entry.filter(|&id| [".zdr", ".zdd", ".zft"].iter().any(|x| ix.paths[id].ends_with(x))) {
+        let (a, e) = ctx.open(&format!("{}/{}", dir.display(), ix.paths[id]))?;
+        let e = e.context("not an entry")?;
+        let ds = model::drawables(&a.read(&ctx.exe, &e)?, e.virt as usize)?;
+        let stores = model::Stores::open(dir);
+        // dictionaries come from the full-text index (`search`), which has their textures' hashes; None without it
+        let dicts = |h: u64| crate::search::dictionaries(ctx.names.path.as_deref(), dir, h).ok();
+        let list = model_textures(&ds, |h| stores.file(h), dicts);
+        for (h, store, dicts) in &list {
+            let name = ctx.names.get(*h);
+            let store = store.map(|p| p.strip_prefix(dir).unwrap_or(p).to_string_lossy().replace('\\', "/"));
+            if ctx.json {
+                writeln!(out, "{}", serde_json::json!({ "texture": format!("{h:016x}"), "name": name, "store": store, "dictionaries": dicts }))?;
+            } else {
+                let at: Vec<String> = store.map(|s| format!("store {s}")).into_iter().chain(dicts.iter().flatten().map(|d| format!("dictionary {d}"))).collect();
+                let name = name.map_or(format!("{h:016x}"), |n| format!("{n} ({h:016x})"));
+                let none = if dicts.is_some() { "in no store or dictionary".to_string() } else { format!("in no store (for dictionaries: `vicerpf search {} build`)", dir.display()) };
+                writeln!(out, "texture  {name}  {}", if at.is_empty() { none } else { at.join(", ") })?;
+            }
+        }
+        textures = Some(list.len());
+    }
     if !ctx.json {
-        writeln!(out, "{} entries use it{}", users.len(), if entry.is_some() { format!("; it uses {uses}{}", if all { "" } else { " (--all adds joaat matches)" }) } else { String::new() })?;
+        let tex = textures.map_or(String::new(), |n| format!("; its shaders name {n} textures"));
+        writeln!(out, "{} entries use it{}{tex}", users.len(), if entry.is_some() { format!("; it uses {uses}{}", if all { "" } else { " (--all adds joaat matches)" }) } else { String::new() })?;
     }
     if users.is_empty() && uses == 0 && entry.is_none() && !ix.paths.iter().any(|p| key_of(p) == key) {
         bail!("{what}: no entry mentions it");
     }
     Ok(())
+}
+
+/// The hash a model's texture reference holds for "no texture" (docs/FORMAT.md, Models).
+const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
+
+/// The textures the drawables' shaders name, each once in the order met, with the store file and the
+/// dictionaries that hold it.
+/// shortcut: only the diffuse maps, the one texture of a shader that model.rs reads; the other
+/// textures (bump, specular) need that reader to return them.
+fn model_textures<'a, D>(ds: &[model::Drawable], store: impl Fn(u64) -> Option<&'a Path>, dicts: impl Fn(u64) -> D) -> Vec<(u64, Option<&'a Path>, D)> {
+    let mut seen = HashSet::new();
+    ds.iter().flat_map(|d| d.diffuse.iter().flatten()).filter(|&&h| h != NO_TEXTURE && seen.insert(h)).map(|&h| (h, store(h), dicts(h))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model with one texture (named twice, and "no texture" once): one row, with its store and
+    /// its dictionary.
+    #[test]
+    fn a_models_texture_and_where_it_is() {
+        let d = model::Drawable { geometries: Vec::new(), diffuse: vec![Some(0xAB), None, Some(NO_TEXTURE), Some(0xAB)] };
+        let store = PathBuf::from("data/ttdb/a.ttpf");
+        let got = model_textures(&[d], |h| (h == 0xAB).then_some(store.as_path()), |h| if h == 0xAB { vec!["x.rpf/t.ztd".into()] } else { Vec::new() });
+        assert_eq!(got, [(0xAB, Some(store.as_path()), vec!["x.rpf/t.ztd".to_string()])]);
+    }
 }

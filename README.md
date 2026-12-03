@@ -350,7 +350,10 @@ vicerpf diff  old\common.rpf new\common.rpf          # or two game folders; --js
 vicerpf diff  old new --changelog changes.md --mods   # a Markdown changelog; installed mods it breaks
 vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 build        # once: what every entry mentions
 vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 picador      # entries that mention it; for an entry path,
-                                                    # also the entries it mentions
+                                                    # also the entries it mentions, and for a
+                                                    # model the textures its shaders name
+vicerpf search H:\GTA6\GTA6.Xbox.v1.0.2.1 build       # once: the full-text index
+vicerpf search H:\GTA6\GTA6.Xbox.v1.0.2.1 picador     # entries whose text holds the words, with the line
 vicerpf hash  picador                                 # joaat and name64 of a text
 vicerpf hash  joaat picador                           # only that hash, bare (also murmur, name64)
 vicerpf whatis 0x59E0FBF3 --exe game_scarlett_master.exe   # names with that hash
@@ -360,6 +363,18 @@ vicerpf whatis 0x59E0FBF3 --exe game_scarlett_master.exe   # names with that has
 each known name it finds: as text, as the joaat of a listed name (aligned u32), or as an entry's name64
 (aligned u64). `refs <name>` then answers from a memory-mapped file. An entry's own list leaves joaat
 matches out (a u32 matches one of a million names by chance about once in 4,000 values) unless `--all`.
+For a model (`.zdr`, `.zdd`, `.zft`) `refs` also lists the textures its shaders name, by hash (and name
+where the name list has one), each with where it is held: a texture store (`data/ttdb/...ttpf` beside the
+executable) or a texture dictionary, found through the full-text index below. Only the diffuse texture
+of each shader is read so far.
+
+`search build` reads every entry once (up to 64 MB; models, collision and vertex buffers are not read)
+and builds a full-text index ([tantivy](https://github.com/quickwit-oss/tantivy)) of each entry's path
+and decoded text: PSIN files as the XML `convert` writes, text tables as label and text, the names of a
+texture dictionary's textures with their name64 (so a texture's hash finds its dictionary), and entries
+that are UTF-8 text. `search <game> <words>` lists the entries whose path or text holds all the words
+(whole words, any case; `"two words"` in quotes is a phrase), each with the line that matched. Both
+indexes are kept in `index` beside the name list (`--names` moves them with it).
 
 The index is kept beside the name list and used only while no archive (and not the name list) has
 changed since it was built. `diff` matches entries by name and calls an entry changed when its trailer
@@ -372,7 +387,7 @@ mod that changes an entry the new build changed or removed, whole files and conv
 ### Scripting and AI agents
 
 `--json` works with every command: lists come one JSON object per line (`ls`, `find`, `grep`,
-`verify` problems, `names stats`), summaries as one object (`info`, `verify`, `diff`, writes).
+`search`, `refs`, `verify` problems, `names stats`), summaries as one object (`info`, `verify`, `diff`, writes).
 
 ```
 vicerpf --json ls common.rpf | jq -r 'select(.size > 100000) | .path'
@@ -563,6 +578,8 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 | `names build` (reads every entry up to 32 MB) | 7 min 32 s |
 | `refs build` (every entry up to 64 MB: 59.6 million references, an 850 MB index) | 2 min 42 s |
 | `refs picador` (168 entries that mention it) | 0.8 s |
+| `search build` (every entry up to 64 MB but models and collision: a 600 MB index) | 1 min 16 s |
+| `search picador` (321 entries) | 0.35 s; 0.45 s with the index not in the OS cache |
 
 Archive files are memory-mapped once and read in parallel (rayon).
 

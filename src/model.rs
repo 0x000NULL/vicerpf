@@ -572,6 +572,11 @@ impl Stores {
         Ok(())
     }
 
+    /// The store file that holds a texture.
+    pub fn file(&self, hash: u64) -> Option<&Path> {
+        self.index.get(&hash).map(|&i| self.files[i].as_path())
+    }
+
     /// A texture as PNG, when a store has it and it decodes.
     pub fn png(&mut self, hash: u64) -> Option<Vec<u8>> {
         let hash = self.stored(hash); // one image per stored texture, however many names reach it

@@ -19,6 +19,7 @@ mod psin;
 mod pso;
 mod rbf;
 mod refs;
+mod search;
 mod texttable;
 mod texture;
 mod tui;
@@ -204,8 +205,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: NamesCmd,
     },
-    /// Which entries mention a name (as text, joaat or name64), and which an entry mentions;
-    /// `refs build <game>` first reads the package once
+    /// Which entries mention a name (as text, joaat or name64), and which an entry mentions (for a
+    /// model also the textures its shaders name, and where each is held); `refs <game> build` first
+    /// reads the package once
     Refs {
         /// The game folder
         dir: PathBuf,
@@ -214,6 +216,19 @@ enum Cmd {
         /// Also list joaat matches among the names an entry uses (some are chance matches)
         #[arg(long)]
         all: bool,
+        /// With build: skip entries larger than this many MB
+        #[arg(long, default_value_t = 64)]
+        max_mb: u64,
+    },
+    /// Entries whose path or decoded text (PSIN as XML, text tables, texture names, text files) holds
+    /// all the words, or a "quoted phrase", each with the line that matched; `search <game> build`
+    /// first builds the full-text index
+    Search {
+        /// The game folder
+        dir: PathBuf,
+        /// Words, or "build" to build the index
+        #[arg(required = true)]
+        query: Vec<String>,
         /// With build: skip entries larger than this many MB
         #[arg(long, default_value_t = 64)]
         max_mb: u64,
@@ -607,11 +622,17 @@ fn run(cli: Cli) -> Result<()> {
             let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
             return hashtool::whatis(hash, &names, cli.exe.as_deref(), cli.json);
         }
+        // a query reads only the index: no executable or name list to load
+        Cmd::Search { dir, query, .. } if query.join(" ") != "build" => {
+            let n = search::search(cli.names.clone().or_else(Names::default_path).as_deref(), dir, &query.join(" "), cli.json, &mut std::io::stdout().lock())?;
+            if !cli.json { eprintln!("{n} entries") }
+            return Ok(());
+        }
         _ => {}
     }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
@@ -680,6 +701,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
+        Cmd::Search { dir, max_mb, .. } => search::build(&ctx, &exe_path, &dir, max_mb),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir } => mcp::serve(&ctx, &dir),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
