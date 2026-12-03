@@ -128,9 +128,10 @@ test al,1; sete dl`), and a failed check fails the open; vicerpf's mod loader tu
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8 8 (in every 1.0.2.1 archive; new chunk values are written so), u8 format } |
 | 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are indices into chunk 4; 0xD07A10's are floats; the other four are not decoded |
 | 0xEA2E64902A50E4B8 | 12 | (trailer, 338 archives) { u32, u32 offset of an array from this value, u32 count }, the array of u32. The game reads it at 0x1423D1975 (from 0x143E5BEE4) |
-| 0x5A9C2ED48D5E0959, 0x2B551F38BCA38F34 | 8 | (trailer, 316 and 193 archives) not decoded; every row points into the area after the trailer rows |
+| 0x5A9C2ED48D5E0959 | 8 | (trailer, 316 archives) { u32 offset of an array from this value, u32 count }, the elements 12 bytes { u16 key, u16, u32 offset of a block from THIS VALUE (not from the element), u32 length }. 0x1428CFDB0 gets the value (0x145568B20, which jumps to the value lookup 0x140038300), finds the element of a key (0x1455B27C0: a binary search on the u16), and takes the block at value + [element + 4], [element + 8] bytes (0x1428CFE15 to 0x1428CFE2F); the key is the index of a 24-byte record found by a u64 in TOC chunk 11 (0x145568B10, 0x1428CFC50). Its callers are in 0x143E5BA20 |
+| 0x2B551F38BCA38F34 | 8 | (trailer, 193 archives) { u32 offset of an array of u32 from this value, u32 count }. Its hash is nowhere in the executable, neither as 8 bytes nor as either half, so the game does not read it; in the archive looked at closer, its u32s equal the first u32 of rows of 0x658E1E |
 | 0x354D34A2F99040D1, 0xEACDFB5A68C99445 | 28, 4 | (trailer, 970 and 315 archives) not decoded; nothing in them points into the TOC: no u32 field of their 92,120 and 2,749 rows resolves into the area after the rows |
-| 0x658E1EF6E7B629CA, 0x938FA71DA04CF30D | 80, 96 | (trailer, 316 and 59 archives) not decoded |
+| 0x658E1EF6E7B629CA, 0x938FA71DA04CF30D | 80, 96 | (trailer, 316 and 59 archives) not decoded; neither hash is in the executable (as 8 bytes), so the game does not read them |
 | 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0) |
 | 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, on all 1,255,039 entries, not identified. Not of the decoded contents alone: in common.rpf eight entries decode to the same 1398 bytes and have eight different values (each is encrypted with its own IV, so the stored bytes differ). Not xxh64, XXH3-64/128, MurmurHash3, FNV-1a, CRC32/Adler or a truncated MD5/SHA-1/2/3/BLAKE2 of the stored or decoded bytes, unseeded or seeded with the name hash. The game never looks the column up (its hash is not in the executable); the signature covers it |
 
@@ -152,11 +153,14 @@ array of its column and ends where the next starts (the chunk tables are the chu
 row has a count of 0 and no two rows share an array (363,676 rows). So a copy of an archive's arrays
 can move each run as bytes, without knowing an element's size (Writing).
 
-Other columns point out of line too: 0xEA2E64902A50E4B8, and every row of 0x5A9C2ED48D5E0959 and
-0x2B551F38BCA38F34, into the area after the trailer rows. 407 nested archives have such a column and
-none of the six: 316 with 0x5A9C2E (levels.rpf 297, story000.rpf 10, shared_minigame000.rpf 9) and 91
-of levels.rpf with only 0xEA2E64, whose one array there is a zero u32. vicerpf reads them and does not
-rewrite them (Writing).
+Three trailer columns point out of line the same way, into the area after the trailer rows, each with
+one run of its own in that column order: 0xEA2E64902A50E4B8 (its offset at +4), 0x5A9C2ED48D5E0959 and
+0x2B551F38BCA38F34 (at +0). 407 nested archives have them and none of the six: 316 with 0x5A9C2E
+(levels.rpf 297, story000.rpf 10, shared_minigame000.rpf 9), the map metadata archives, and 91 of
+levels.rpf with only 0xEA2E64, whose one array there is a zero u32. A 0x5A9C2E element's block lies
+in the column's run, and no two of its values share an array, in every archive of the package. Its
+blocks are found from the value's own address, so when a rebuild moves the value and the run apart,
+every element's offset changes by what the value's own offset changes (Writing).
 
 ## Names and types
 
@@ -328,12 +332,23 @@ What the executable shows of other platforms:
 - The six array columns are carried: each column's run (Array columns) is copied as it is to its new
   place, at an address with the same alignment modulo 16, and one delta per column is added to every
   row's offset. No element size is needed. A value is held as the place of its array, so equal values
-  still share a row. An ignored test does this to every TOC of the package: the 499,128 arrays of the
-  1,519 archives come out the same with no change, and with one entry replaced by its own contents.
+  still share a row. An ignored test does this to every TOC of the package (next item).
+- The three columns of the map metadata archives (0xEA2E64902A50E4B8, 0x5A9C2ED48D5E0959 and
+  0x2B551F38BCA38F34, Array columns) are carried the same way, and each 0x5A9C2E element's block
+  offset gets the delta of its value's offset, since the game adds it to the value's address. The
+  columns 0x658E1E and 0x938FA7, which the game does not read, are copied as they are. With these
+  the ignored test (`the_games_arrays_come_out_as_they_went_in`) takes every TOC of the package (none
+  refused): the 867,929 arrays and blocks of the 1,926 archives with such columns come out the same,
+  found as the game finds them, with no change and with one entry replaced by its own contents. One map metadata
+  archive (6 entries, a map file and a type file of one name among them) was rebuilt with an integer
+  of a map file edited from XML: `verify --data` finds no problem, the edited entry differs in that
+  byte alone, the other five are their own bytes, and every 0x5A9C2E block, 0x2B551F and 0xEA2E64
+  array reads as before. Whether the game loads such an archive has not been tried.
 - An archive is refused when it has a column outside the known ones (the first eight of the table, the
-  six array columns, 0x90456C0FBC4D5746, 0x354D34A2F99040D1 and 0xEACDFB5A68C99445), since what such a
-  column points at cannot be moved, or when it holds table data after its rows that no known column
-  points at. That is 407 nested archives (Array columns); the message says which column.
+  six array columns, the three above, 0x90456C0FBC4D5746, 0x354D34A2F99040D1, 0xEACDFB5A68C99445,
+  0x658E1EF6E7B629CA and 0x938FA71DA04CF30D), since what such a column points at cannot be moved, or
+  when it holds table data after its rows that no known column points at. No archive of 1.0.2.1 is;
+  the message says which column.
 - A change replaces the entry of its name and type. Two entries of an archive may share a name hash:
   6,705 entries in 310 archives share one with an earlier entry, none also its type (a `.ztd` and an
   untyped file of one name, for example). A change without a type (a name without one of the
@@ -504,15 +519,15 @@ root has no `0DRP` at +0x10 in any of them and its layout was not read:
 | 70 | zpm | a resource, not decoded | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | lists |
 | 71 | zed | no entry | none | none | | |
 | 72 | zpt | a resource, not decoded | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | lists |
-| 73 | zmap | a PSO resource (Type 73 below) | 166,072 resources, 138,827 with a physical block | 0x145BECA30, 0x1461CED80 (0x145BEC8B0) | 0x1404659B0 | lists |
-| 74 | ztyp | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 32; the place function places the root with 0x140465A70, as type 73's does | 6,308 resources | 0x145BB1EE0, 0x1461CEEA0 (0x145BB1EA0) | 0x144E8B270 | lists |
+| 73 | zmap | a PSO resource (Type 73 below) | 166,072 resources, 138,827 with a physical block | 0x145BECA30, 0x1461CED80 (0x145BEC8B0) | 0x1404659B0 | to XML and back |
+| 74 | ztyp | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 32; the place function places the root with 0x140465A70, as type 73's does | 6,308 resources | 0x145BB1EE0, 0x1461CEEA0 (0x145BB1EA0) | 0x144E8B270 | to XML and back |
 | 75, 76 | zch, zldb | no entry | none | none | | |
 | 77 | zjd | a resource, not decoded (1 read) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | lists |
 | 78 | zad | a resource, not decoded | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | lists |
 | 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | lists |
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
 | 86 | zfd | a resource, not decoded (6 read) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | lists |
-| 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | lists |
+| 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
 | 88 | zsm | a resource (Type 88 below) | 40,019 resources, 20,046 with a physical block | 0x141DB51A0, 0x14633DA60 (0x145BAC0B0) | 0x142BAEC50 | lists |
 | 89 | zscript | a resource, not decoded | 746 resources | 0x145CD9BA0, 0x146309050 (0x1429918F0) | 0x142994AA0 | lists |
 | 90, 91, 92 | zascript, zsma, iasf | no entry | none | none | | |
@@ -529,14 +544,14 @@ root has no `0DRP` at +0x10 in any of them and its layout was not read:
 | 104 | zmsk | files that begin `01 00 01 02` (20 of 20); not decoded | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | lists |
 | 105 | zhdat | files that begin `PAMH` (20 of 20); not decoded | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | lists |
 | 106, 107 | znmd, zsmm | no entry | none | none | | |
-| 108 | zascd | a PSO resource (Type 108 below) | 32,878 resources | 0x142227710, 0x14633C5E0 (0x142227670) | 0x142221460 | lists |
+| 108 | zascd | a PSO resource (Type 108 below) | 32,878 resources | 0x142227710, 0x14633C5E0 (0x142227670) | 0x142221460 | to XML and back |
 | 109 | zrd | a resource, not decoded (1 read) | 4 resources | 0x145CA7910, 0x1461D1FA0 (0x1423C2D20, at 0x1423C3A12) | 0x14591ACA0 | lists |
 | 110 | zsmam | a resource, not decoded (2 read) | 5 resources | 0x145BAC0F0, 0x14633D950 (0x145BAC0B0) | 0x1458C1AA0 | lists |
 | 111 | zldbmt | a text table, a PSO resource (Type 111 below) | 30,511 resources | 0x141CA01B0, called at 0x145BBDB18; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to JSON and back |
 | 112 | znmd | no entry | none | none | | |
-| 113 | zkit | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 9 in 18 | 2,715 resources | 0x141CA01B0, called at 0x141ED3AF1; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | lists |
+| 113 | zkit | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 9 in 18 | 2,715 resources | 0x141CA01B0, called at 0x141ED3AF1; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
 | 114 | zcgc | a resource, not decoded | 518 resources, 490 with a physical block | 0x145B8D050, 0x14633D6B0 (0x145B8CF70) | 0x141621400 | lists |
-| 115 | zcov | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 3 in 17 and 2 in 3 | 8,415 resources | 0x141CA01B0, called at 0x1459215EA; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | lists |
+| 115 | zcov | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 3 in 17 and 2 in 3 | 8,415 resources | 0x141CA01B0, called at 0x1459215EA; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
 
 - The 19 types without a store (65, 68, 71, 75, 76, 80 to 85, 90, 91, 92, 97, 98, 106, 107, 112; 106 and
   112 share one string) have no entry in the package, no store sets them as its type (neither a store
@@ -710,10 +725,12 @@ resources, and then passes the root to 0x140465C20 (0x140465A34). After that it 
 structure on its stack and the u32 at the stack address it had just passed to 0x144D9EDB0, not with the
 root (0x140465A3C to 0x140465A53). It is a PSO resource (Text tables and other PSO resources).
 levels.rpf's metadata archive ss_metadata.rpf holds 5,419 type-73 resources; its listing shows a
-physical block in 4,053 of them, which is not decoded. Of the 5,346 read (an `extract` of the archive;
-the other 73 share their name with another entry, so their files were not told apart), all have `0DRP`
-at +0x10, and the root structure's id (+0x20) is 1 in 4,351, 2 in 430, 3 in 348, 4 in 157, 5 in 45,
-6 in 8, 7 in 4, 10 in 2 and 11 in 1. vicerpf lists them.
+physical block in 4,053 of them, which holds regions of the resource (pointers 0x60000000 + offset).
+Of the 5,346 read (an `extract` of the archive by a build that did not yet tell a map file from a type
+file of the same name; the other 73 share their name with such an entry), all have `0DRP` at +0x10,
+and the root structure's id (+0x20) is 1 in 4,351, 2 in 430, 3 in 348, 4 in 157, 5 in 45, 6 in 8, 7 in 4,
+10 in 2 and 11 in 1. vicerpf converts them to XML and back (Text tables and other PSO resources), and
+writes the archives that hold them (Array columns, Writing).
 
 #### Type 67 (zcd)
 
@@ -1368,9 +1385,8 @@ Checked against:
   2,517 files of data.rpf the room up to the next member is 8 bytes for 853 of the 854 members of type
   48 and 12 bytes for 7 of the 8 of type 50 (16 for the other); the 34,510 values of type 48 in their
   blocks all read as two floats that are 0 or of a size from 1e-6 to 1e7, and 1,465 of them read as an
-  f64 that is neither. vicerpf writes 48 as an f64 and 50 as its first two floats: the XML round trip is
-  still exact (the third float of 50 is kept as it is and cannot be edited), but those values are not
-  shown as the floats they are;
+  f64 that is neither. vicerpf reads 48 as two floats and 50 as three, as the game swaps them (Types 48
+  and 50, above);
 - the other types: forge9 for the section chain, the schema records and the document; the meaning of
   each decoded type from the data. Every PSIN file of the package comes back byte for byte (17,766
   files of both forms; not the 1,012 binary-XML documents of script.rpf, which are not written back;

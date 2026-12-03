@@ -3,8 +3,8 @@
 //! The executable holds only the decrypting direction of the TOC keys, so a rebuilt TOC is written in
 //! the clear (header +0x2E = 0) and without chunk 1, which is what makes the game decrypt the rest of a
 //! TOC (0x1408EC210). Entries left alone keep their stored bytes and column values; only their
-//! location changes, and the arrays of the array columns (`rpf::ARRAY_COLUMNS`) are copied as they are
-//! with their offsets rewritten; an archive with a column that may point elsewhere into its TOC is
+//! location changes, and the arrays of the array columns (`rpf::array_field`) are copied as they are
+//! with their offsets rewritten (and a `COL_BLOCKS` element's offset, which is from its value); an archive with a column that may point elsewhere into its TOC is
 //! refused (`rpf::array_runs`). New contents are stored, unencrypted, in the form of the entry they
 //! replace (`Form`). A replaced entry keeps every column but the cipher, the chunk table (written
 //! anew) and the trailer digest (a function of the old contents; its hash is nowhere in the
@@ -15,7 +15,7 @@
 //! signature check off (tools/modloader).
 
 use crate::exe::Exe;
-use crate::rpf::{align, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME};
+use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -401,9 +401,19 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
             let new = vals.len();
             vals.extend_from_slice(&toc[start..end]);
             // a row holds where its array starts in the old TOC (Archive::raw_toc)
+            let k = array_field(cols[j].0).context("a run of a column that holds no array")?;
             for (r, &a) in rows[j].iter().zip(&at[j]) {
-                let t = (rd32(r, 0) as usize).checked_sub(start).filter(|&t| t <= end - start).context("an array outside its run")?;
-                vals[a..a + 4].copy_from_slice(&((new + t - a) as u32).to_le_bytes());
+                let t = (rd32(r, k) as usize).checked_sub(start).filter(|&t| t <= end - start).context("an array outside its run")?;
+                let rel = (new + t - a) as u32;
+                vals[a + k..a + k + 4].copy_from_slice(&rel.to_le_bytes());
+                if cols[j].0 == COL_BLOCKS {
+                    // the elements' offsets are from the value's address too: they move as its own did
+                    let shift = rel.wrapping_sub(rd32(r, 0).wrapping_sub(rd32(r, 8)));
+                    for e in (new + t..new + t + 12 * rd32(r, 4) as usize).step_by(12) {
+                        let b = rd32(&vals, e + 4).wrapping_add(shift);
+                        vals[e + 4..e + 8].copy_from_slice(&b.to_le_bytes());
+                    }
+                }
             }
         }
     }
@@ -588,7 +598,7 @@ pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rpf::{chunk_desc, parse_toc, ARRAY_COLUMNS, COL_CHUNKS, COL_HASH32, COL_LOC, COL_NAME};
+    use crate::rpf::{chunk_desc, parse_toc, ARRAY_COLUMNS, COL_CHUNKS, COL_EA2E, COL_HASH32, COL_HASHES, COL_LOC, COL_NAME};
 
     /// The chunk table of an item: (count, the byte 8, format) and its chunks.
     fn table_of(it: &Item) -> ((usize, u8, u8), Vec<Chunk>) {
@@ -806,9 +816,10 @@ mod tests {
         toc.extend_from_slice(arrays);
         for it in &mut items {
             for (c, v) in &mut it.raw {
-                if ARRAY_COLUMNS.contains(c) {
-                    let t = rd32(v, 0) + base as u32;
-                    v[..4].copy_from_slice(&t.to_le_bytes());
+                // offsets in `arrays` made places in the TOC (and a COL_BLOCKS value's own place)
+                for k in array_field(*c).into_iter().chain((*c == COL_BLOCKS).then_some(8)) {
+                    let t = rd32(v, k) + base as u32;
+                    v[k..k + 4].copy_from_slice(&t.to_le_bytes());
                 }
             }
         }
@@ -825,19 +836,76 @@ mod tests {
 
     /// Each entry's arrays in a TOC (decrypted) as the game finds them: at the value's address plus its
     /// offset, `count & 0x1FFFFFFF` elements of `count >> 29` bytes, or where that is 0 of the size
-    /// measured in the game's archives. By (entry index, column).
+    /// measured in the game's archives; for COL_BLOCKS each element's key and its block (at the
+    /// value's address plus the element's offset). By (entry index, column).
     fn arrays(toc: &[u8]) -> std::collections::BTreeMap<(usize, u64), Vec<u8>> {
         let h = Header { raw: toc[..0x40].try_into().unwrap() };
         let (_, _, raws) = parse_toc(&h, toc, true).unwrap(); // array values: value address + offset
+        let get = |t: usize, n: usize| toc.get(t..t + n).expect("an array inside the TOC").to_vec();
         let mut out = std::collections::BTreeMap::new();
         for (i, raw) in raws.into_iter().enumerate() {
-            for (c, v) in raw.into_iter().filter(|r| ARRAY_COLUMNS.contains(&r.0)) {
-                let size = match (rd32(&v, 4) >> 29, c) { (0, 0x14BB_5EE5_D9F2_9CA6) => 8, (0, _) => 4, (s, _) => s as usize };
-                let (t, n) = (rd32(&v, 0) as usize, (rd32(&v, 4) & 0x1FFF_FFFF) as usize);
-                out.insert((i, c), toc.get(t..t + n * size).expect("an array inside the TOC").to_vec());
+            for (c, v) in raw.into_iter().filter(|r| array_field(r.0).is_some()) {
+                let got = match c {
+                    COL_EA2E => get(rd32(&v, 4) as usize, 4 * rd32(&v, 8) as usize),
+                    COL_BLOCKS => {
+                        let (t, n, at) = (rd32(&v, 0) as usize, rd32(&v, 4) as usize, rd32(&v, 8) as usize);
+                        (t..t + 12 * n).step_by(12).flat_map(|e| [get(e, 4), get(at + rd32(toc, e + 4) as usize, rd32(toc, e + 8) as usize)].concat()).collect()
+                    }
+                    _ => {
+                        let size = match (rd32(&v, 4) >> 29, c) { (0, 0x14BB_5EE5_D9F2_9CA6) => 8, (0, _) => 4, (s, _) => s as usize };
+                        get(rd32(&v, 0) as usize, (rd32(&v, 4) & 0x1FFF_FFFF) as usize * size)
+                    }
+                };
+                out.insert((i, c), got);
             }
         }
         out
+    }
+
+    /// The trailer columns of the map metadata archives come through rebuilds: their arrays, and the
+    /// blocks a COL_BLOCKS element finds from its value's address, which moves.
+    #[test]
+    fn map_metadata_columns_are_carried_through_rebuilds() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-blocks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p0, p1) = (dir.join("0.rpf"), dir.join("1.rpf"));
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_CHUNKS, 8), (COL_HASHES, 8), (COL_BLOCKS, 8), (COL_EA2E, 12)];
+        // runs: a u32 at 0; two elements at 16 (keys 3 and 9) whose blocks are at 48 and 56; a u32 at 64
+        let mut arr = vec![0u8; 80];
+        arr[..4].copy_from_slice(&0xAABB_CCDDu32.to_le_bytes());
+        for (e, key, at, len) in [(16, 3u32, 48u32, 8u32), (28, 9, 56, 5)] {
+            arr[e..e + 12].copy_from_slice(&[key, at, len].map(u32::to_le_bytes).concat());
+        }
+        arr[48..61].copy_from_slice(b"blockoneblkt2");
+        let runs = [(COL_HASHES, 0, 16), (COL_BLOCKS, 16, 64), (COL_EA2E, 64, 80)];
+        let blocks = (COL_BLOCKS, [16u32, 2, 0].map(u32::to_le_bytes).concat()); // the value lay at 0 of `arr`
+        let raw = vec![loc(COL_LOC, 0xFF, 0, 0, false), (COL_HASHES, [0u32, 1].map(u32::to_le_bytes).concat()), blocks, (COL_EA2E, [7u32, 64, 1].map(u32::to_le_bytes).concat())];
+        let items = vec![item(0x11, None, raw, b"one", Form::Chunks(3)), item(0x22, None, vec![loc(COL_LOC, 0xFF, 0, 0, false)], b"two", Form::Chunks(3))];
+        synthetic(&p0, &cols, 3, items, &arr, &runs);
+        let a0 = Archive::open(&exe, &p0).unwrap();
+        let (toc0, _) = a0.raw_toc(&exe).unwrap();
+        let before = arrays(&toc0);
+        let want = [((0, COL_HASHES), arr[..4].to_vec()), ((0, COL_BLOCKS), [&arr[16..20], b"blockone", &arr[28..32], b"blkt2"].concat()), ((0, COL_EA2E), vec![0; 4])];
+        assert_eq!(before, want.into_iter().collect());
+        // the other entry replaced and a third added: the values move, the blocks are found again
+        let changes = vec![
+            Change { name: 0x22, hash32: None, ty: None, bytes: b"TWO!".to_vec(), raw: false },
+            Change { name: 0x33, hash32: None, ty: None, bytes: b"three".to_vec(), raw: false },
+        ];
+        rebuild(&exe, &a0, changes, &mut std::fs::File::create(&p1).unwrap()).unwrap();
+        let a1 = Archive::open(&exe, &p1).unwrap();
+        let (toc1, raws1) = a1.raw_toc(&exe).unwrap();
+        assert_eq!(arrays(&toc1), before);
+        // a block outside the column's run is refused: a rebuild would not move it with its value
+        let h1 = Header { raw: toc1[..0x40].try_into().unwrap() };
+        assert!(array_runs(&h1, &toc1).is_ok());
+        let t = rd32(&raws1[0].iter().find(|r| r.0 == COL_BLOCKS).unwrap().1, 0) as usize;
+        let mut bad = toc1.clone();
+        bad[t + 4..t + 8].copy_from_slice(&0x10u32.to_le_bytes());
+        let err = format!("{:#}", array_runs(&h1, &bad).err().unwrap());
+        assert!(err.contains("a block outside its run"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The arrays of every entry come through a rebuild that replaces one entry and adds another, in
@@ -924,15 +992,15 @@ mod tests {
         let e1 = format!("{:#}", check(&exe, &a0, vec![]).err().unwrap());
         let e2 = format!("{:#}", rebuild(&exe, &a0, vec![], &mut std::io::sink()).err().unwrap());
         assert!(e1.contains("0.rpf") && e1.contains("no known column points at") && e1 == e2, "{e1} / {e2}");
-        // a column not known to hold no pointer, here 0xEA2E64902A50E4B8 { u32, u32 offset, u32 count }
+        // a column not known to hold no pointer, here a made-up one { u32, u32 offset, u32 count }
         // whose array is the one zero u32 after the rows
-        let ea = 0xEA2E_6490_2A50_E4B8;
+        let ea = 0x0123_4567_89AB_CDEF;
         let p1 = dir.join("1.rpf");
         let items = vec![item(0x11, None, vec![loc(COL_LOC, 0xFF, 0, 0, false), (ea, [1u32, 0x18, 1].iter().flat_map(|x| x.to_le_bytes()).collect())], b"one", Form::Chunks(3))];
         synthetic(&p1, &[(COL_LOC, 24), (COL_NAME, 8), (COL_CHUNKS, 8), (ea, 12)], 1, items, &[], &[]);
         let a1 = Archive::open(&exe, &p1).unwrap();
         let e = format!("{:#}", check(&exe, &a1, vec![]).err().unwrap());
-        assert!(e.contains("1.rpf") && e.contains("EA2E64902A50E4B8"), "{e}");
+        assert!(e.contains("1.rpf") && e.contains("0123456789ABCDEF"), "{e}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1119,10 +1187,10 @@ mod tests {
     }
 
     /// Against every archive of the game (VICERPF_GAME_DIR), from tables of contents and one small
-    /// entry each: out-of-line data is accounted for (`array_runs`) in every archive but those with
-    /// column 0x5A9C2ED48D5E0959 or 0xEA2E64902A50E4B8, which are refused; and in every archive
-    /// with an array column, each entry's arrays, found as the game finds them, are the same in a TOC
-    /// written with no change and in one written with an entry replaced by its own contents.
+    /// entry each: out-of-line data is accounted for (`array_runs`) in every archive; and in every
+    /// archive with an array column (`array_field`), each entry's arrays and COL_BLOCKS blocks, found
+    /// as the game finds them, are the same in a TOC written with no change and in one written with an
+    /// entry replaced by its own contents.
     #[test]
     #[ignore]
     fn the_games_arrays_come_out_as_they_went_in() {
@@ -1132,16 +1200,14 @@ mod tests {
         // archives, refused, with an array column, their arrays, with an entry replaced
         fn walk(exe: &Exe, a: &Archive, n: &mut [usize; 5]) {
             let (toc, _) = a.raw_toc(exe).unwrap();
-            let unknown = a.columns.iter().any(|c| matches!(c.0, 0x5A9C_2ED4_8D5E_0959 | 0xEA2E_6490_2A50_E4B8));
             n[0] += 1;
             match array_runs(&a.header, &toc) {
                 Err(e) => {
-                    assert!(unknown, "{}: {e:#}", a.label);
+                    eprintln!("{}: {e:#}", a.label);
                     n[1] += 1;
                 }
                 Ok(_) => {
-                    assert!(!unknown, "{}: accepted", a.label);
-                    if a.columns.iter().any(|c| ARRAY_COLUMNS.contains(&c.0)) {
+                    if a.columns.iter().any(|c| array_field(c.0).is_some()) {
                         let before = arrays(&toc);
                         n[2] += 1;
                         n[3] += before.len();
@@ -1178,7 +1244,7 @@ mod tests {
             walk(&exe, &Archive::open(&exe, &p).unwrap(), &mut n);
         }
         println!("{} archives, {} refused; {} with an array column: {} arrays the same with no change, and with an entry replaced in {}", n[0], n[1], n[2], n[3], n[4]);
-        assert!(n[2] > 0);
+        assert!(n[2] > 0 && n[1] == 0);
     }
 
     #[test]

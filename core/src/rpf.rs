@@ -71,10 +71,31 @@ pub const ARRAY_COLUMNS: [u64; 6] =
     [0x14BB_5EE5_D9F2_9CA6, 0x14DC_DA11_3546_FB3E, 0x2455_5172_AC4A_2929, 0x97C2_7D97_4803_FFEC, 0xD07A_10F0_4686_160D, 0xF87F_70B4_5142_A585];
 /// Columns whose values hold nothing that points into the TOC: the tag 0x90456C0FBC4D5746 (read at
 /// 0x141DEF294), and 0x354D34A2F99040D1 and 0xEACDFB5A68C99445, no u32 field of which resolves into
-/// the out-of-line area in any of their 92,120 and 2,749 rows. Any other column may point there:
-/// 0xEA2E64902A50E4B8 is { u32, u32 offset of an array from the value's address, u32 count } (read at
-/// 0x1423D1975).
-const INLINE_COLUMNS: [u64; 3] = [0x9045_6C0F_BC4D_5746, 0x354D_34A2_F990_40D1, 0xEACD_FB5A_68C9_9445];
+/// the out-of-line area in any of their 92,120 and 2,749 rows; 0x658E1EF6E7B629CA and
+/// 0x938FA71DA04CF30D (80 and 96 bytes), whose hashes are nowhere in the executable, so the game does
+/// not read them.
+const INLINE_COLUMNS: [u64; 5] = [0x9045_6C0F_BC4D_5746, 0x354D_34A2_F990_40D1, 0xEACD_FB5A_68C9_9445, 0x658E_1EF6_E7B6_29CA, 0x938F_A71D_A04C_F30D];
+/// The trailer columns of the map metadata archives that point into the TOC as the array columns do.
+/// 0x2B551F38BCA38F34: { u32 offset of an array of u32 from the value's address, u32 count }; its hash
+/// is nowhere in the executable, so the game does not read it. 0xEA2E64902A50E4B8: { u32, u32 offset
+/// of an array from the value's address, u32 count } (read at 0x1423D1975).
+pub const COL_HASHES: u64 = 0x2B55_1F38_BCA3_8F34;
+pub const COL_EA2E: u64 = 0xEA2E_6490_2A50_E4B8;
+/// { u32 offset of an array from the value's address, u32 count }, the elements 12 bytes { u16 key,
+/// u16, u32 offset of a block of data from the VALUE's address, u32 length }: 0x1428CFDB0 gets the
+/// value (0x145568B20), finds the element of a key (0x1455B27C0, a binary search on the u16) and takes
+/// the block at value + [element + 4], [element + 8] bytes. So the elements' offsets move with the value.
+pub const COL_BLOCKS: u64 = 0x5A9C_2ED4_8D5E_0959;
+
+/// Where a column's value holds the offset of its out-of-line array from the value's own address: +0
+/// for the array columns, `COL_HASHES` and `COL_BLOCKS`, +4 for `COL_EA2E`.
+pub fn array_field(col: u64) -> Option<usize> {
+    if ARRAY_COLUMNS.contains(&col) || col == COL_HASHES || col == COL_BLOCKS {
+        Some(0)
+    } else {
+        (col == COL_EA2E).then_some(4)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Cipher {
@@ -238,8 +259,9 @@ impl Archive {
 
     /// The header and decrypted TOC, read again, and each entry's column values as stored (by column
     /// hash, the chunk column's value followed by its chunk table): what a rebuild starts from. The
-    /// value of an array column (`ARRAY_COLUMNS`) has its offset replaced by where its array starts
-    /// in the TOC, so that it does not depend on where the value lies.
+    /// value of an array column (`array_field`) has its offset replaced by where its array starts
+    /// in the TOC, so that it does not depend on where the value lies (a `COL_BLOCKS` value is followed
+    /// by where it lay).
     pub fn raw_toc(&self, exe: &Exe) -> Result<(Vec<u8>, Vec<RawValues>)> {
         let mut buf = self.src.read_at(self.base, self.header.toc_size() as usize)?;
         decrypt_toc(exe, &self.header, &mut buf)?;
@@ -425,34 +447,46 @@ fn sections(h: &Header) -> Result<(usize, usize, usize, usize, usize)> {
 
 /// Where each array column's arrays lie in a decrypted TOC: (column, start, end). In every archive of
 /// 1.0.2.1 (4,373), each section's rows are followed by zeros (0 or 8 bytes), then per column with
-/// out-of-line data (the chunk column and `ARRAY_COLUMNS`) one run holding all its targets, the runs
-/// in column order; a run ends where the next starts, the last at the section's end. An archive with a
-/// column of any other kind (`INLINE_COLUMNS`) is refused, since what it points at cannot be moved:
-/// 407 nested archives, 316 with arrays of such columns after the trailer rows and 91 with only
-/// 0xEA2E64902A50E4B8, whose one array there is a zero u32.
+/// out-of-line data (the chunk column and those of `array_field`) one run holding all its targets, the
+/// runs in column order; a run ends where the next starts, the last at the section's end. A
+/// `COL_BLOCKS` element's block lies in its column's run, and no two of its values share an array. An
+/// archive with a column of no known kind (neither these nor `INLINE_COLUMNS`) is refused, since what it
+/// may point at cannot be moved.
 pub fn array_runs(h: &Header, buf: &[u8]) -> Result<Vec<(u64, usize, usize)>> {
     let (desc, _, data, _, tdata) = sections(h)?;
     let (ncol, nmain) = (h.columns() as usize, (h.columns() - h.trailer_columns()) as usize);
     ensure!(desc + ncol * 24 <= buf.len() && h.toc_end() as usize <= buf.len(), "TOC sections out of range");
     for col in (0..ncol).map(|j| rd64(buf, desc + j * 24)) {
         let known = [COL_CIPHER, COL_LOC, COL_LOC_RSC, COL_LOC_ALT, COL_NAME, COL_HASH32, COL_CHUNKS, COL_DIGEST].contains(&col);
-        ensure!(known || ARRAY_COLUMNS.contains(&col) || INLINE_COLUMNS.contains(&col), "column {col:016X} is not known to hold no pointer into the table");
+        ensure!(known || array_field(col).is_some() || INLINE_COLUMNS.contains(&col), "column {col:016X} is not known to hold no pointer into the table");
     }
     let mut runs = Vec::new();
     for (name, js, base, area_end) in [("main", 0..nmain, data, h.toc_end() as usize), ("trailer", nmain..ncol, tdata, buf.len())] {
         let mut rows_end = base;
-        // (column, target, bytes known to be there: a chunk table's)
+        // (column, target, bytes known to be there: a chunk table's, a COL_BLOCKS array's)
         let mut targets = Vec::new();
+        // COL_BLOCKS: each block, (value address + offset, length)
+        let mut blocks = Vec::new();
         for j in js {
             let o = desc + j * 24;
             let (col, rows, at, stride) = (rd64(buf, o), rd32(buf, o + 8) as usize, base + rd32(buf, o + 12) as usize, rd16(buf, o + 16) as usize);
             rows_end = rows_end.max(at + rows * stride);
             ensure!(rows_end <= area_end, "the {name} rows run past their section");
-            if col == COL_CHUNKS || ARRAY_COLUMNS.contains(&col) {
-                ensure!(stride == 8, "column {col:016X} of stride {stride}");
+            if let Some(k) = (col == COL_CHUNKS).then_some(0).or(array_field(col)) {
+                ensure!(stride == 8 + k, "column {col:016X} of stride {stride}");
                 for r in (at..at + rows * stride).step_by(stride) {
-                    let len = if col == COL_CHUNKS { rd16(buf, r + 4) as usize * 8 } else { 0 };
-                    targets.push((col, r + rd32(buf, r) as usize, len));
+                    let t = r + rd32(buf, r + k) as usize;
+                    let len = match col {
+                        COL_CHUNKS => rd16(buf, r + 4) as usize * 8,
+                        COL_BLOCKS => {
+                            let n = rd32(buf, r + 4) as usize;
+                            ensure!(t + 12 * n <= area_end, "column {col:016X}: an array past the {name} section");
+                            blocks.extend((t..t + 12 * n).step_by(12).map(|e| (r + rd32(buf, e + 4) as usize, rd32(buf, e + 8) as usize)));
+                            12 * n
+                        }
+                        _ => 0,
+                    };
+                    targets.push((col, t, len));
                 }
             }
         }
@@ -471,6 +505,13 @@ pub fn array_runs(h: &Header, buf: &[u8]) -> Result<Vec<(u64, usize, usize)>> {
             let end = starts.get(k + 1).map_or(area_end, |s| s.0);
             let mine: Vec<(usize, usize)> = targets.iter().filter(|t| t.0 == col).map(|t| (t.1, t.2)).collect();
             ensure!(mine.iter().all(|&(t, len)| t + len <= end), "column {col:016X}: an array outside its run");
+            if col == COL_BLOCKS {
+                // a rebuild moves each block with its value's run and shifts the elements' offsets
+                let mut ts: Vec<usize> = mine.iter().map(|m| m.0).collect();
+                ts.sort_unstable();
+                ensure!(ts.windows(2).all(|w| w[0] != w[1]), "column {col:016X}: two values share an array");
+                ensure!(blocks.iter().all(|&(b, n)| b >= start && b + n <= end), "column {col:016X}: a block outside its run");
+            }
             if col == COL_CHUNKS {
                 // chunk tables are written anew, so nothing else may lie among them
                 let mut seen = vec![false; end - start];
@@ -519,8 +560,12 @@ pub(crate) fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<E
                         if cols[j].0 == COL_CHUNKS {
                             let (rel, n) = (rd32(buf, o) as usize, rd16(buf, o + 4) as usize);
                             v.extend_from_slice(buf.get(o + rel..o + rel + n * 8)?);
-                        } else if ARRAY_COLUMNS.contains(&cols[j].0) {
-                            v[..4].copy_from_slice(&(o as u32).wrapping_add(rd32(buf, o)).to_le_bytes());
+                        } else if let Some(k) = array_field(cols[j].0) {
+                            v[k..k + 4].copy_from_slice(&(o as u32).wrapping_add(rd32(buf, o + k)).to_le_bytes());
+                            if cols[j].0 == COL_BLOCKS {
+                                // where the value was: its elements' offsets are from there
+                                v.extend_from_slice(&(o as u32).to_le_bytes());
+                            }
                         }
                         Some((cols[j].0, v))
                     })

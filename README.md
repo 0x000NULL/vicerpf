@@ -320,7 +320,7 @@ the original entry is the template, and an unedited file gives back the entry's 
   in place; array and map sizes and references can not change. A PSIN file's checksum (CHKS) is
   recomputed; a resource has none. All 2,573 PSIN files of data.rpf come back byte for byte unedited
   (17,766 in the package), and so do all 259,783 PSO resources that are not text tables (converted
-  and applied in memory; many map metadata archives cannot be rebuilt, Limits). In every map
+  and applied in memory). In every map
   of data.rpf the keys are in ascending order (some repeat a key; a few enum keys are in order only
   as signed numbers); an edited key is written as given and its order is not checked (whether the
   game needs it is not known). XML from earlier builds (its root element has no `block` attribute)
@@ -715,8 +715,8 @@ archive). The ignored tests also repack 4,041 entries of every storage form from
 check that each comes out with the game's table format, chunk sizes, lead bytes and location words, and
 that every chunk descriptor of the 22 archives re-encodes exactly
 (`the_games_entries_come_out_as_they_went_in`); and they serialize every table of the package with no
-change and with one entry replaced, comparing every array of the 1,519 archives that have array columns
-(`the_games_arrays_come_out_as_they_went_in`).
+change and with one entry replaced, comparing every array and block of the 1,926 archives that have
+array columns (`the_games_arrays_come_out_as_they_went_in`).
 
 ## Limits
 
@@ -729,9 +729,9 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   of the others.
 - The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
-- Writing refuses: 407 nested archives (levels.rpf 388, story000.rpf 10, shared_minigame000.rpf 9)
-  that have a table column vicerpf cannot move (docs/FORMAT.md, "Array columns"; the six array columns
-  of the other 1,519 archives are carried); a replacement of a resource that has a physical block
+- Writing refuses: an archive with a table column vicerpf does not know (none in 1.0.2.1: the array
+  columns of 1,926 archives, the map metadata archives' among them, are carried; docs/FORMAT.md,
+  "Array columns"; a rebuilt map metadata archive has not been loaded by the game); a replacement of a resource that has a physical block
   with contents of another length or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
