@@ -113,7 +113,7 @@ impl App<'_> {
             .iter()
             .map(|(k, &v)| match &self.tree.nodes[v] {
                 Node::Dir(c) => json!({ "name": k, "dir": true, "n": c.len() }),
-                Node::File { size, .. } => json!({ "name": k, "dir": false, "size": size }),
+                Node::File { size, archive, .. } => json!({ "name": k, "dir": false, "size": size, "store": *archive == STORE }),
             })
             .collect();
         Ok(json!(items))
@@ -128,7 +128,7 @@ impl App<'_> {
                 for (k, &v) in c {
                     let p = format!("{path}/{k}");
                     if k.to_ascii_lowercase().contains(&q) && out.len() < 500 {
-                        out.push(json!({ "path": p, "dir": matches!(self.tree.nodes[v], Node::Dir(_)) }));
+                        out.push(json!({ "path": p, "dir": matches!(self.tree.nodes[v], Node::Dir(_)), "store": matches!(self.tree.nodes[v], Node::File { archive: STORE, .. }) }));
                     }
                     if matches!(self.tree.nodes[v], Node::Dir(_)) {
                         stack.push((v, p));
@@ -273,8 +273,11 @@ impl App<'_> {
         let build = mods::game_build(&self.game)?;
         mods::init(&self.work, name, "1.0", "", "made in vicerpf gui", &build)?;
         if let Err(e) = mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false) {
-            // a mod whose archives cannot be built stays installed and fails every later build too, and the window has no way to remove it
-            let _ = mods::uninstall(self.ctx, &self.game, &self.mods_root, name);
+            // a mod whose archives cannot be built stays installed and fails every later build too, and the window has no way to remove it;
+            // an install that failed before it registered the mod changed nothing, and an earlier mod of that name stays
+            if e.is::<mods::NotBuilt>() {
+                let _ = mods::uninstall(self.ctx, &self.game, &self.mods_root, name);
+            }
             return Err(e);
         }
         // the page shows the warning: nobody reads the console of a window they double-clicked

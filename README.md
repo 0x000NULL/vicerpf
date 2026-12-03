@@ -103,13 +103,15 @@ texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game f
 preview of each entry: texture dictionaries and stores as a grid of images, sounds with players (a sound
 of a codec vicerpf does not decode has none), text tables as an editable list, PSIN as XML, text, and
 hex (RBF0 layouts too: `convert` writes those as XML). A store's texture is replaced as a dictionary's
-(Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole. Extract with the
-buttons or by dragging an entry out of the window (the page puts a download address into the drag, which
-Chromium-based views take; checked in headless Chrome, not in the windows of WebView2 or WKWebView);
-replace by dropping a file on a texture's picture (PNG or DDS), on a sound (Ogg Opus, or WAV for a PCM
+(Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole (its row has no
+Extract, Replace... or drag). Extract with the buttons or by dragging an entry out of the window (the page
+puts a download address into the drag; checked in headless Chrome only as the drag's data and that the
+address gives the entry's bytes, not that WebView2 or WKWebView hand it to the desktop, which may not take
+it); replace by dropping a file on a texture's picture (PNG or DDS), on a sound (Ogg Opus, or WAV for a PCM
 sound) or on an entry (the JSON of a text table, or the raw file). A PNG dropped on a whole entry, a file
 of the wrong kind on a texture or a sound, and any file on a store are refused when given. Staged changes
-are kept until **Build and install** makes them a mod and installs it with the mod manager (below); a
+are listed in the Changes panel (the x removes one; they stay there after a build, so a second build
+repeats them) until **Build and install** makes them a mod and installs it with the mod manager (below); a
 build that fails says why and installs nothing. It is served on 127.0.0.1 only and refuses requests from
 other pages; `--serve` only serves it, for any browser.
 

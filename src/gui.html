@@ -96,17 +96,19 @@ let selected = null, staged = [];
 function toast(msg, ms = 3500) { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', ms); }
 
 // ---- tree ----
-function rowFor(name, path, dir, depth, extra) {
+function rowFor(name, path, dir, depth, extra, store) {
   const r = document.createElement('div');
   r.className = 'row'; r.style.paddingLeft = (10 + depth * 14) + 'px'; r.dataset.path = path;
   r.innerHTML = `<span class="tw">${dir ? '▸' : ''}</span><span class="ic">${dir ? (name.endsWith('.rpf') ? '📦' : '📁') : '📄'}</span><span class="nm">${esc(name)}</span><span class="size">${extra || ''}</span>`;
   if (!dir) {
-    r.draggable = true;
-    r.addEventListener('dragstart', e => {
-      const url = location.origin + '/api/raw?p=' + enc(path);
-      e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${url}`);
-      e.dataTransfer.setData('text/uri-list', url);
-    });
+    if (!store) {   // a store's bytes are not served (its textures are extracted as PNG): nothing to drag out
+      r.draggable = true;
+      r.addEventListener('dragstart', e => {
+        const url = location.origin + '/api/raw?p=' + enc(path);
+        e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${url}`);
+        e.dataTransfer.setData('text/uri-list', url);
+      });
+    }
     dropTarget(r, file => stageFile(path, '', file));
   }
   return r;
@@ -120,7 +122,7 @@ async function expand(row, path, depth) {
   let after = row; row._kids = [];
   for (const it of items) {
     const p = path.replace(/\/$/, '') + '/' + it.name;
-    const r = rowFor(it.name, p, it.dir, depth + 1, it.dir ? '' : fmt(it.size));
+    const r = rowFor(it.name, p, it.dir, depth + 1, it.dir ? '' : fmt(it.size), it.store);
     r.onclick = () => it.dir ? expand(r, p, depth + 1) : select(r, p);
     after.after(r); after = r; row._kids.push(r);
     if (it.dir) { const orig = r.remove.bind(r); r.remove = () => { if (r._kids) r._kids.forEach(k => k.remove()); orig(); }; }
@@ -132,7 +134,7 @@ async function loadRoot() {
   const items = await (await api('/api/ls?p=/')).json();
   for (const it of items) {
     const p = '/' + it.name;
-    const r = rowFor(it.name, p, it.dir, 0, it.dir ? '' : fmt(it.size));
+    const r = rowFor(it.name, p, it.dir, 0, it.dir ? '' : fmt(it.size), it.store);
     r.onclick = () => it.dir ? expand(r, p, 0) : select(r, p);
     if (it.dir) { const orig = r.remove.bind(r); r.remove = () => { if (r._kids) r._kids.forEach(k => k.remove()); orig(); }; }
     tree.append(r);
@@ -148,7 +150,7 @@ $('#q').addEventListener('input', e => {
     const hits = await (await api('/api/find?q=' + enc(q))).json();
     const tree = $('#tree'); tree.innerHTML = '';
     for (const h of hits) {
-      const r = rowFor(h.path.slice(1), h.path, h.dir, 0);
+      const r = rowFor(h.path.slice(1), h.path, h.dir, 0, '', h.store);
       r.onclick = () => h.dir ? expand(r, h.path, 0) : select(r, h.path);
       tree.append(r);
     }
@@ -179,6 +181,7 @@ function renderStaged() {
     li.innerHTML = `<button title="Remove">✕</button><span>${esc(f)}</span>`;
     li.querySelector('button').onclick = async () => {
       staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); renderStaged();
+      $('#toast').style.display = 'none';   // an earlier "Staged: ..." would name what is gone
       // a replaced texture's card shows what was just removed; nothing else is redrawn (a table's typed edits stay)
       if (selected && f.startsWith(selected.slice(1) + '/') && /\.(png|dds)$/.test(f)) select($('.row.sel') || document.createElement('div'), selected);
     };
@@ -218,21 +221,23 @@ async function select(row, path) {
   catch (e) { v.querySelector('.meta').textContent = e.message; return; }
   if (selected !== path) return;
   const name = path.split('/').pop();
-  const store = info.what === 'texture store';   // its bytes are not served: no Extract, no Hex
+  const store = info.what === 'texture store';   // its bytes are not served and it is not replaced whole: no Extract, Hex, Replace or drop zone
   const kinds = { psin: 'compiled game data (PSIN)', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', text: 'text', binary: 'binary' };
   v.innerHTML = `<h2>${esc(path.slice(1))}</h2>
     <div class="meta">${info.what || kinds[info.kind]} · ${fmt(info.size)}</div>
     <div class="bar">
       ${store ? '' : `<a href="/api/raw?p=${enc(path)}" download="${esc(name)}"><button>Extract</button></a>`}
       ${['psin', 'table'].includes(info.kind) ? `<a href="/api/text?p=${enc(path)}" download="${esc(name)}.${info.kind === 'psin' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'psin' ? 'XML' : 'JSON'}</button></a>` : ''}
-      <button id="replace">Replace…</button>
+      ${store ? '' : '<button id="replace">Replace…</button>'}
     </div>
     <div class="tabs"><button class="on" data-t="preview">Preview</button>${store ? '' : '<button data-t="hex">Hex</button>'}<button data-t="refs">Used by</button></div>
     <div id="pane"></div>
-    <div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : ''}</div>`;
+    ${store ? '' : `<div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : ''}</div>`}`;
   const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'audio' && /\.(opus|wav)$/.test(f.name) && info.streams.length === 1 ? f.name.slice(f.name.lastIndexOf('.')) : '';
-  $('#replace').onclick = () => pick('', f => stageFile(path, asFor(f), f));
-  dropTarget($('#zone'), f => stageFile(path, asFor(f), f));
+  if (!store) {
+    $('#replace').onclick = () => pick('', f => stageFile(path, asFor(f), f));
+    dropTarget($('#zone'), f => stageFile(path, asFor(f), f));
+  }
   v.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
     v.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
     b.dataset.t === 'hex' ? hex(path) : b.dataset.t === 'refs' ? refs(path) : preview(path, info);

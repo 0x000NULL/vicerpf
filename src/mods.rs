@@ -273,6 +273,15 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State) -> Result<()> {
     })
 }
 
+/// Why `install` failed after it had registered the mod: its archives could not be built (the window removes the mod again).
+#[derive(Debug)]
+pub struct NotBuilt;
+impl std::fmt::Display for NotBuilt {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the mod's archives could not be built")
+    }
+}
+
 pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> Result<()> {
     let m = manifest(src)?;
     let name = State::name(&m).to_string();
@@ -308,7 +317,7 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
     }
     let r = deploy(ctx, game, &mut st);
     st.save()?;
-    r?;
+    r.map_err(|e| e.context(NotBuilt))?;
     if let Some(w) = loader_missing(root) {
         eprintln!("warning: {w}");
     }
