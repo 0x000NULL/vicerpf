@@ -156,18 +156,34 @@ pub fn print_diff(d: &Diff, json: bool) -> Result<()> {
     if json {
         let list = |rows: &[Row]| rows.iter().map(|r| serde_json::json!({ "path": r.path, "size": r.size })).collect::<Vec<_>>();
         let changed: Vec<_> = d.changed.iter().map(|(o, n)| serde_json::json!({ "path": o.path, "old_size": o.size, "new_size": n.size })).collect();
-        writeln!(out, "{}", serde_json::json!({ "added": list(&d.added), "removed": list(&d.removed), "changed": changed }))?;
+        writeln!(out, "{}", serde_json::json!({ "added": list(&d.added), "removed": list(&d.removed), "changed": changed, "unnamed_added": unnamed_added(d) }))?;
         return Ok(());
     }
     for r in &d.added { writeln!(out, "+ {}", r.path)?; }
     for r in &d.removed { writeln!(out, "- {}", r.path)?; }
     for (o, n) in &d.changed { writeln!(out, "~ {} ({} -> {} bytes)", o.path, o.size, n.size)?; }
     writeln!(out, "{} added, {} removed, {} changed", d.added.len(), d.removed.len(), d.changed.len())?;
+    if let Some(n) = unnamed_note(d) {
+        writeln!(out, "{n}")?;
+    }
     Ok(())
 }
 
+/// Added entries shown by their hash (16 hex digits) because no name is known.
+fn unnamed_added(d: &Diff) -> usize {
+    let hex = |p: &str| p.rsplit('/').next().unwrap_or_default().split('.').next().is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    d.added.iter().filter(|r| hex(&r.path)).count()
+}
+
+/// The line that ends a report when added entries have no name: names are kept by hash, so the ones
+/// known apply to a new build already, and `names build` adds the new build's.
+fn unnamed_note(d: &Diff) -> Option<String> {
+    let n = unnamed_added(d);
+    (n > 0).then(|| format!("{n} added entries have no name; `vicerpf names build <new folder>` harvests the new build's names into the same list."))
+}
+
 /// The diff as a Markdown changelog: totals, then per archive (the top-level one) and per entry type
-/// the counts, then every entry, grouped by archive.
+/// the counts, then every entry, grouped by archive. `old` and `new` are the two names it is headed with.
 pub fn changelog(d: &Diff, old: &str, new: &str, out: &mut dyn Write) -> Result<()> {
     let top = |p: &str| p.split('/').next().unwrap_or_default().to_string();
     let ext = |p: &str| {
@@ -205,6 +221,9 @@ pub fn changelog(d: &Diff, old: &str, new: &str, out: &mut dyn Write) -> Result<
         }
         writeln!(out)?;
     }
+    if let Some(n) = unnamed_note(d) {
+        writeln!(out, "{n}")?;
+    }
     Ok(())
 }
 
@@ -225,6 +244,18 @@ mod tests {
 
     fn row(p: &str, size: u64, digest: Option<u64>) -> Row {
         Row { path: p.into(), size, stored: size, digest }
+    }
+
+    #[test]
+    fn unnamed_added_entries_end_the_changelog_with_names_build() {
+        let d = diff(Vec::new(), vec![row("a.rpf/0123456789abcdef.ztd", 1, None), row("a.rpf/named.ztd", 1, None)]);
+        let mut out = Vec::new();
+        changelog(&d, "old", "newdir", &mut out).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.trim_end().ends_with("1 added entries have no name; `vicerpf names build <new folder>` harvests the new build's names into the same list."));
+        let mut out = Vec::new();
+        changelog(&diff(Vec::new(), vec![row("a.rpf/named.ztd", 1, None)]), "old", "new", &mut out).unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains("names build"));
     }
 
     #[test]

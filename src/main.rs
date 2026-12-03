@@ -609,7 +609,8 @@ fn run(cli: Cli) -> Result<()> {
             let d = package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?);
             if let Some(p) = changelog {
                 let mut f = std::io::BufWriter::new(std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?);
-                package::changelog(&d, &old.display().to_string(), &new.display().to_string(), &mut f)?;
+                let name = |p: &Path| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+                package::changelog(&d, &name(&old), &name(&new), &mut f)?;
                 f.flush()?;
             }
             if let Some(m) = mods {
@@ -699,6 +700,16 @@ fn split(path: &str) -> Result<(PathBuf, Vec<String>)> {
     bail!("{path}: no archive file in this path")
 }
 
+/// `Ctx::open`: the archive has no such entry (any other error is a real one).
+#[derive(Debug)]
+pub struct NoEntry(String);
+impl std::fmt::Display for NoEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for NoEntry {}
+
 /// Windows-safe path part.
 fn safe(part: &str) -> String {
     let s: String = part.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
@@ -741,7 +752,7 @@ impl Ctx {
                 let s = parts[i..j].join("/");
                 a.entries.iter().find(|e| self.names_entry(&s, e)).map(|e| (j, e.clone()))
             });
-            let (j, e) = found.with_context(|| format!("{} is not in {}", parts[i..].join("/"), a.label))?;
+            let (j, e) = found.ok_or_else(|| NoEntry(format!("{} is not in {}", parts[i..].join("/"), a.label)))?;
             if j == parts.len() && !a.is_archive(&e) {
                 return Ok((a, Some(e)));
             }
