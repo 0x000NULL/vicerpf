@@ -235,11 +235,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
         };
         match st.find(stem) {
             Some(t) => match by.iter_mut().find(|b| b.0 == t.hash) {
-                // one folder names a texture once (`<hash>.png` or `<name>.png`); a later mod's folder may replace it
-                Some(b) => match b.1.iter().find(|o| o.1.parent() == f.1.parent()) {
-                    Some(o) => errors.push(format!("{}: {stem} is also given by {}; only one file can replace a texture", f.0, o.0)),
-                    None => b.1.push(f),
-                },
+                Some(b) => b.1.push(f),
                 None => by.push((t.hash, vec![f])),
             },
             None => errors.push(format!("{}: {} has no texture {stem}", f.0, st.path.display())),
@@ -526,9 +522,9 @@ pub(crate) mod tests {
         let (m, other) = (dir.join("a.png"), dir.join("m2/b.png"));
         let same = [("0000000000000001.png".to_string(), magenta.clone()), ("0000000000000001.png".to_string(), m)];
         let (_, errors) = edits(&st, &same, false);
-        assert!(errors.len() == 1 && errors[0].contains("also given by 0000000000000001.png"), "{errors:?}");
+        assert!(errors.len() == 1 && errors[0].contains("two files for texture 0000000000000001 in one folder"), "{errors:?}");
         let (_, errors) = edits(&st, &[same[0].clone(), ("0000000000000001.png".to_string(), other)], false);
-        assert!(errors.iter().all(|e| !e.contains("also given")), "{errors:?}");
+        assert!(errors.iter().all(|e| !e.contains("two files")), "{errors:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
