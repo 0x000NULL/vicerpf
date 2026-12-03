@@ -52,6 +52,10 @@ const MODS: u32 = 0xE89B_8540;
 const ITEMS: u32 = 0xBF34_0AAB;
 const MODEL: u32 = 0x8605_BF0E;
 const ATTACH_AT: u32 = 0xA8F2_CFB7;
+/// The structure of that member and its two members: the bone's joaat and the four floats.
+const SPOT: u32 = 0x73F2_3C6B;
+const SPOT_BONE: u32 = 0xCA4B_A271;
+const SPOT_TURN: u32 = 0xAEC3_4EAC;
 const TURNED: u32 = 0x5460_3423;
 const RIM_FRONT: u32 = 0x9333_01BE;
 const RIM_REAR: u32 = 0x7670_6238;
@@ -285,7 +289,8 @@ pub struct Wheel {
 /// for this axle (0 the front, 1 the middle ones, 2 the rear, 3 all) through 0x1405F0BC0 and then
 /// turns the rim's part of the tyre into a radius; 0x1405EF6F0 keeps the rim under 0.99 of the tyre
 /// and both between limits. None when a feature is for one wheel alone (`target`: which wheel it
-/// names was not followed; no first recipe has one) or the rim's radius is not known.
+/// names was not followed; no first recipe has one) or the rim's radius is not known. `features` are
+/// taken in the order given: see `recipe` for that order.
 pub fn wheel_size(base_rim: f32, radius: f32, half_width: f32, features: &[Size], front: bool, middle: bool) -> Option<Wheel> {
     let (mut rim, mut part, mut more, mut tyre, mut width) = (base_rim, 0.0f32, 0.0f32, radius, 2.0 * half_width);
     let mut rim_width = width;
@@ -323,8 +328,9 @@ pub fn wheel_size(base_rim: f32, radius: f32, half_width: f32, features: &[Size]
     if !(rim > 0.0 && tyre > 0.0 && width > 0.0) {
         return None;
     }
-    let tyre = tyre.clamp(0.05, 5.0);
-    Some(Wheel { rim: rim.min(0.99 * tyre).clamp(0.04, 4.99), tyre, width, rim_width })
+    // 0x1405EF6F0: the rim under 0.99 of the tyre (0x14615ADA8), then the tyre between 0.05 and 5 and the
+    // rim between 0.04 and 4.99 (0x14615D720, 0x14615D730)
+    Some(Wheel { rim: rim.min(0.99 * tyre).clamp(0.04, 4.99), tyre: tyre.clamp(0.05, 5.0), width, rim_width })
 }
 
 /// The radius and half width of the bound of the wheel at the bone whose name has the joaat `bone`,
@@ -333,6 +339,8 @@ pub fn wheel_size(base_rim: f32, radius: f32, half_width: f32, features: &[Size]
 /// +0x1A (0x50 bytes each from +0x28), the child a bound at +0x4A, a place in the pointers at +0x70 of
 /// the bounds object ([[root + 0x10] + 0x20]); the bound has its half width at +0x20 and its radius at
 /// +0x28.
+/// None when there is none: the game then takes fixed sizes (0x145331216: tyre max(rim, 0.05), rim
+/// max(tyre - 0.1, 0.04), width 0.25), and vicerpf writes no wheel.
 pub fn wheel_bound(d: &[u8], virt: usize, bone: u32) -> Option<(f32, f32)> {
     let u16_ = |o: usize| Some(u16::from_le_bytes(d.get(o..o + 2)?.try_into().ok()?) as usize);
     let u32_ = |o: usize| Some(u32::from_le_bytes(d.get(o..o + 4)?.try_into().ok()?));
@@ -344,6 +352,7 @@ pub fn wheel_bound(d: &[u8], virt: usize, bone: u32) -> Option<(f32, f32)> {
     let group = (0..u16_(0x34)?).map(|g| groups + 0x70 * g).find(|&g| u32_(g + 8) == Some(bone))?;
     let bound = v(bounds + 8 * u16_(children + 0x50 * u16_(group + 0x1A)? + 0x4A)?)?;
     let (half, radius) = (f32::from_bits(u32_(bound + 0x20)?), f32::from_bits(u32_(bound + 0x28)?));
+    // the limit of 10 m is vicerpf's, against bytes that are no bound, not the executable's
     (half > 0.0 && radius > 0.0 && half < 10.0 && radius < 10.0).then_some((radius, half))
 }
 
@@ -353,7 +362,8 @@ pub struct Attach {
     pub bone: u32,
     /// An axis (x, y, z) and an angle about it, in the game's axes.
     pub turn: [f32; 4],
-    /// Bit 0 of the feature's flags: set on every attachment of a rim to a left wheel.
+    /// Bit 0 of the feature's flags: set on every attachment of a rim to a left wheel (of a tyre, only
+    /// to the left front one; a tyre's is not used).
     pub left: bool,
     /// The feature's member 0x54603423: set where a rim's right attachment turns it about the upright.
     pub turned: bool,
@@ -384,6 +394,12 @@ pub struct Recipe {
 /// features; a feature is a set of more names (0xF5E9D7DF), a size feature, an attachment or another
 /// kind, which is passed over. The part in the slot joaat("rims") is the rim, joaat("tyres") the tyre.
 /// None when the vehicle has no recipe.
+///
+/// shortcut: the size features come in the order this walk meets them (the recipe's list, depth
+/// first). The game takes them in the order of an array of its vehicle instance (+0x308, its count at
+/// +0x304, walked in 0x145331270), and how that array is filled was not followed. The order decides
+/// only where two features for the same wheel replace the same value: in 4 of the 307 first recipes,
+/// each with two rim parts 0.01 or 0.02 apart. Follow the array's filling before trusting those.
 pub fn recipe(local: &Pso, common: &Pso, vehicle: u32) -> Result<Option<Recipe>> {
     let Some((&kind, _)) = local.structs.iter().find(|(_, s)| s.1.contains_key(&VEHICLE) && s.1.contains_key(&MODS)) else { return Ok(None) };
     let mut first = None;
@@ -417,9 +433,10 @@ pub fn recipe(local: &Pso, common: &Pso, vehicle: u32) -> Result<Option<Recipe>>
                         let mut at = Vec::new();
                         for (ap, _, ao) in features.iter().filter_map(|&f| find(f)).filter(|f| f.1 == ATTACH) {
                             let a = ap.at(ATTACH, ao, ATTACH_AT)?;
-                            let turn = [ap.f32(a + 0x10)?, ap.f32(a + 0x14)?, ap.f32(a + 0x18)?, ap.f32(a + 0x1C)?];
+                            let t = ap.at(SPOT, a, SPOT_TURN)?;
+                            let turn = [ap.f32(t)?, ap.f32(t + 4)?, ap.f32(t + 8)?, ap.f32(t + 12)?];
                             let byte = |m: u32| -> Result<u8> { ap.d.get(ap.at(ATTACH, ao, m)?).copied().context("PSO: read past the end") };
-                            at.push(Attach { bone: ap.u32(a)?, turn, left: byte(FLAGS)? & 1 != 0, turned: byte(TURNED)? != 0 });
+                            at.push(Attach { bone: ap.u32(ap.at(SPOT, a, SPOT_BONE)?)?, turn, left: byte(FLAGS)? & 1 != 0, turned: byte(TURNED)? != 0 });
                         }
                         *place = Some(Part { name: h, model: ep.u64(ep.at(ELEMENT, eo, MODEL)?)?, at });
                     }
@@ -462,7 +479,8 @@ fn model_radius(ds: &[Drawable]) -> f32 {
 
 /// The drawables of a rim or tyre model as they stand on a vehicle, without bones: every vertex
 /// scaled by `scale` (the axle is x), mirrored across the wheel's plane when `mirror`, turned as the
-/// attachment says and moved to the wheel bone, whose matrix from model space to its own is `bone`. `bead` is the scale across
+/// attachment says and moved to the wheel bone, whose matrix from model space to its own is `bone`
+/// (a mirrored model's triangles are wound the other way, so that they still face out). `bead` is the scale across
 /// the axle of the vertices that follow the two sidewall bones of a tyre, by their weight.
 fn placed(model: &[Drawable], scale: [f32; 3], bead: f32, mirror: bool, turn: [f32; 4], bone: &[f32; 16]) -> Vec<Drawable> {
     let mut out = Vec::new();
@@ -487,7 +505,11 @@ fn placed(model: &[Drawable], scale: [f32; 3], bead: f32, mirror: bool, turn: [f
                 let t = [v[0] - bone[12], v[1] - bone[13], v[2] - bone[14]];
                 positions.push([0, 1, 2].map(|k| bone[4 * k] * t[0] + bone[4 * k + 1] * t[1] + bone[4 * k + 2] * t[2]));
             }
-            geometries.push(Geometry { positions, uvs: g.uvs.clone(), indices: g.indices.clone(), shader: g.shader, joints: Vec::new(), weights: Vec::new() });
+            let mut indices = g.indices.clone();
+            if mirror {
+                indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2)); // a mirror turns the faces inside out; this turns them back
+            }
+            geometries.push(Geometry { positions, uvs: g.uvs.clone(), indices, shader: g.shader, joints: Vec::new(), weights: Vec::new() });
         }
         out.push(Drawable { geometries, diffuse: d.diffuse.clone(), bones: Vec::new() });
     }
@@ -507,13 +529,16 @@ fn placed(model: &[Drawable], scale: [f32; 3], bead: f32, mirror: bool, turn: [f
 /// that this edge sits on the rim.
 ///
 /// shortcut: an attachment's four floats are read as an axis and an angle (each of the 7,723 of the
-/// rims and tyres is a unit axis with 0 or pi), and a model is mirrored across the wheel's plane where
+/// rims and tyres is a unit axis with 0 or pi), and a rim is mirrored across the wheel's plane where
 /// its attachment has flag bit 0 clear (the right wheels) and the member 0x54603423 clear. That is
 /// from the data and a picture, not from the code: 502 of 562 rims are turned at the front right
 /// wheel about the axle only, which leaves a rim's face inwards, and the game shows right rims facing
 /// out; the 46 rims that are turned about the upright there are the ones with that member set; and
-/// with this rule every rim faces the same way left and right. How the game builds the instance's
-/// matrix was not followed; read it there before changing this.
+/// with this rule every rim faces the same way left and right. A tyre is never mirrored: in every
+/// first recipe its attachments turn it about the upright at each right wheel and at no left one, so
+/// all face alike, while its flag bit 0 is set at the left front wheel alone (the rims' rule would
+/// turn the left rear tyre inside out). How the game builds the instance's matrix was not followed;
+/// read it there before changing this.
 pub fn wheels(frag: &[u8], virt: usize, bones: &[Bone], r: &Recipe, rim: &[Drawable], tyre: &[Drawable]) -> Vec<Drawable> {
     let (Some(rp), Some(tp)) = (&r.rim, &r.tyre) else { return Vec::new() };
     let (rim_radius, tyre_radius) = (model_radius(rim), model_radius(tyre));
@@ -529,7 +554,7 @@ pub fn wheels(frag: &[u8], virt: usize, bones: &[Bone], r: &Recipe, rim: &[Drawa
         }
         let (k, tk) = (w.rim / rim_radius, w.tyre / tyre_radius);
         out.extend(placed(rim, [2.0 * w.rim_width, k, k], 1.0, !a.left && !a.turned, a.turn, &b.inverse_bind));
-        out.extend(placed(tyre, [2.0 * w.width, tk, tk], k / tk, !t.left && !t.turned, t.turn, &b.inverse_bind));
+        out.extend(placed(tyre, [2.0 * w.width, tk, tk], k / tk, false, t.turn, &b.inverse_bind));
     }
     out
 }
@@ -769,6 +794,7 @@ mod tests {
             (SET, 0x18, &[(NAME, 0), (ITEMS, 8)]),
             (SIZE, 0x24, &[(NAME, 0), (0xBA43_4B0E, 4), (0xA12D_16C3, 8), (0xAF61_C6DA, 0xC), (0x3D37_E0DF, 0x10), (0x50A7_6E0E, 0x14), (0x96BE_ECA0, 0x18), (0x0341_FF8F, 0x1C)]),
             (ATTACH, 0x30, &[(NAME, 0), (ATTACH_AT, 8), (FLAGS, 0x28), (TURNED, 0x29)]),
+            (SPOT, 0x20, &[(SPOT_TURN, 0), (SPOT_BONE, 0x1C)]), // not the game's order: the offsets are read from the schema
             (ELEMENT, 0x10, &[(NAME, 0), (MODEL, 8)]),
         ]
     }
@@ -790,7 +816,7 @@ mod tests {
             (0x10, s.rim.to_le_bytes().to_vec()), (0x14, s.wheel.to_le_bytes().to_vec()), (0x18, s.width.to_le_bytes().to_vec()), (0x1C, vec![s.add as u8])])
     }
     fn attach_object(name: u32, a: Attach) -> Vec<u8> {
-        object(0x30, &[(0, name.to_le_bytes().to_vec()), (8, a.bone.to_le_bytes().to_vec()), (0x18, a.turn.iter().flat_map(|f| f.to_le_bytes()).collect()), (0x28, vec![a.left as u8, a.turned as u8])])
+        object(0x30, &[(0, name.to_le_bytes().to_vec()), (8, a.turn.iter().flat_map(|f| f.to_le_bytes()).collect()), (0x24, a.bone.to_le_bytes().to_vec()), (0x28, vec![a.left as u8, a.turned as u8])])
     }
 
     /// A vehicle's file and a common file built by hand. The first recipe of the vehicle is read, not
@@ -854,6 +880,8 @@ mod tests {
         // no part of the tyre given: the vehicle's own rim radius, kept under 0.99 of the tyre
         assert_eq!(wheel_size(0.261, 0.3, 0.1, &[], true, false), Some(Wheel { rim: 0.261, tyre: 0.3, width: 0.2, rim_width: 0.2 }));
         assert!(near(wheel_size(0.4, 0.3, 0.1, &[], true, false).unwrap().rim, 0.297));
+        // the 0.99 is taken of the tyre before it is held under 5 m, as the game does
+        assert_eq!(wheel_size(5.5, 6.0, 0.1, &[], true, false).map(|w| (w.rim, w.tyre)), Some((4.99, 5.0)));
         // a part that adds: 0.76 - 0.1 of the tyre
         assert!(near(wheel_size(0.2, 0.32, 0.07, &[part(0.76, false), part(-0.1, true)], false, false).unwrap().rim, 0.66 * 0.32));
         // the rear axle's feature leaves a front wheel alone; a middle wheel takes 1 and 3
@@ -908,8 +936,8 @@ mod tests {
 
     /// A rim and a tyre built by hand on a fragment with two wheel bones. The rim gets the rim's
     /// radius and twice the width, the tyre the tyre's; the tyre's vertices on a sidewall bone follow
-    /// the rim's scale across the axle, by their weight; a right rim is mirrored and both are turned
-    /// as their attachments say; all end at the wheel bone.
+    /// the rim's scale across the axle, by their weight; a right rim is mirrored (its triangles wound the
+    /// other way), a tyre never; both are turned as their attachments say; all end at the wheel bone.
     #[test]
     fn wheels_are_sized_turned_and_placed() {
         let pi = std::f32::consts::PI;
@@ -931,7 +959,7 @@ mod tests {
         let at = |bone: u32, x: f32, z: f32, angle: f32, left: bool, turned: bool| Attach { bone, turn: [x, 0.0, z, angle], left, turned };
         let r = Recipe {
             rim: Some(Part { name: 1, model: 1, at: vec![at(LF, 0.0, 1.0, 0.0, true, false), at(RF, 1.0, 0.0, pi, false, false), at(LR, 0.0, 1.0, 0.0, true, false)] }),
-            tyre: Some(Part { name: 2, model: 2, at: vec![at(LF, 0.0, 1.0, 0.0, true, false), at(RF, 0.0, 1.0, pi, false, true)] }),
+            tyre: Some(Part { name: 2, model: 2, at: vec![at(LF, 0.0, 1.0, 0.0, true, false), at(RF, 0.0, 1.0, pi, false, false)] }),
             sizes: vec![Size { axle: 3, rim: 0.5, ..Size::default() }],
             base: [0.2, 0.2, -1.0],
         };
@@ -939,7 +967,8 @@ mod tests {
         let out = wheels(&frag, frag.len(), &bones, &r, &rim, &tyre);
         // two wheels (the fragment has no bone and no bound for the third attachment), a rim and a tyre each
         assert_eq!(out.len(), 4);
-        assert!(out.iter().all(|d| d.bones.is_empty() && d.geometries[0].joints.is_empty() && d.geometries[0].indices == [0, 1, 2]));
+        assert!(out.iter().all(|d| d.bones.is_empty() && d.geometries[0].joints.is_empty()));
+        assert_eq!(out.iter().map(|d| d.geometries[0].indices.clone()).collect::<Vec<_>>(), [[0, 1, 2], [0, 1, 2], [0, 2, 1], [0, 1, 2]]);
         assert_eq!((&out[0].diffuse, &out[1].diffuse), (&vec![Some(7)], &vec![None]));
         let near = |got: [f32; 3], want: [f32; 3]| assert!((0..3).all(|k| (got[k] - want[k]).abs() < 1e-5), "{got:?} is not {want:?}");
         // left front: tyre radius 0.3 and width 0.2 from the bound, rim radius 0.15
@@ -948,8 +977,8 @@ mod tests {
         near(out[1].geometries[0].positions[0], [-1.0 + 0.1, 2.0, 0.5 + 0.15]); // on the sidewall bone: at the rim's radius
         near(out[1].geometries[0].positions[1], [-1.0, 2.0, 0.5 + 0.3]); // on another bone: at the tyre's
         near(out[1].geometries[0].positions[2], [-1.0, 2.0, 0.5 - 0.2625]); // half and half
-        // right front: radius 0.4, width 0.3, rim radius 0.2; the rim mirrored and turned about the axle, the tyre (its
-        // attachment says turned) about the upright alone
+        // right front: radius 0.4, width 0.3, rim radius 0.2; the rim mirrored and turned about the axle, the tyre (with
+        // flag bit 0 and the bool clear, which would mirror a rim) turned about the upright alone
         near(out[2].geometries[0].positions[0], [1.0 + 0.15, 2.0, 0.5 - 0.2]);
         near(out[3].geometries[0].positions[0], [1.0 - 0.15, 2.0, 0.5 + 0.2]);
         // without a rim or a tyre in the recipe: nothing

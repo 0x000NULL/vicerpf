@@ -232,8 +232,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   width from the wheel's bound in the fragment and the recipe's size features, the rim's radius as
   the part of the tyre the recipe gives (picador: tyres of 0.3125 m, rims 0.7 of that). 260 of the 307
   vehicles with recipes get wheels, 2 to 18 each. The sizes and the scaling follow the game's code;
-  which two bones of a tyre follow the rim, and when a right wheel's models are mirrored, are taken
-  from the models, the metadata and a picture of the game, not from the code. The wheels have no colour (their shaders
+  which two bones of a tyre follow the rim, and when a right wheel's rim is mirrored (a tyre never
+  is), are taken from the models, the metadata and a picture of the game, not from the code, and so
+  is the order of a recipe's size features where two of them disagree (4 vehicles). The wheels have no colour (their shaders
   hold none, as the paint shaders), are not moved along the axle as some recipes ask, and come without
   calipers and brakes; a level-of-detail fragment gets the wheel models of its level when the name
   list has their names. Window glass (one shader) is marked to blend, so the panes show the alpha of

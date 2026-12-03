@@ -1756,14 +1756,18 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   15 bones. A feature is one of several structures: a set of more names (0xF5E9D7DF, member
   0xBF340AAB), a size feature, an attachment, or another kind that vicerpf passes over.
 - An attachment (0xCFFA35BD) holds at member 0xA8F2CFB7 the joaat of a bone of the vehicle (a wheel
-  bone) and, 16 bytes on, four floats; it has a bool member 0x54603423 and a member joaat("flags").
+  bone) and, 16 bytes on, four floats (a structure 0x73F23C6B of its own: the bone is its member
+  0xCA4BA271 at +0, the floats its member 0xAEC34EAC at +0x10; vicerpf reads both offsets from the
+  schema); it has a bool member 0x54603423 and a member joaat("flags").
   The floats are a unit axis and an angle of 0 or pi in all 7,723 attachments of the 586 rim parts
   and 61 tyre parts of the common file: (0, 0, 1, 0), (0, 0, 1, pi), a half turn about the upright
   axis, or (1, 0, 0, pi), a half turn about the axle. Bit 0 of the flags is set on every attachment
   of a rim to a left wheel but 9 and clear on every one to a right wheel. At the front right wheel
   502 rims are turned about the axle with the bool clear, 46 about the upright with the bool set and
   14 about the upright with it clear (those 14 are turned about the upright at the left wheels too);
-  every tyre is turned about the upright at the right wheels, with the bool clear.
+  every tyre is turned about the upright at the right wheels and at no left one, with the bool clear,
+  and a tyre's flag bit 0 is set at the left front wheel only (all 261 first recipes with a tyre at
+  the four corner wheels: left front set, left rear and both right clear).
 - A size feature (0x9A172293, runtime size 0x48) has an axle (0xA12D16C3: 0 front, 1 middle, 2 rear,
   3 all), a rim radius (0xAF61C6DA), the rim's radius as a part of the tyre's (0x3D37E0DF: 0.6 to 0.86
   in the first recipes, 0.7 for the picador), a tyre radius (0x50A76E0E) and a tyre width (`width`),
@@ -1779,9 +1783,16 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   at +0x20 and its radius at +0x28 (picador: 0.0975 and 0.3). The rim's radius starts as the vehicle's
   own value: the structure 0xE59AA857 of the vehicle's file has three floats one after the other,
   0x933301BE for the front wheels, 0x76706238 for the rear and 0x3D6B297A for middle ones when it is
-  above 0 (picador 0.261 twice and -1). Then every size feature of the axle is applied in turn, and at
+  above 0 (picador 0.261 twice and -1). Then every size feature of the axle is applied in turn (in the
+  order of an array of the vehicle instance, +0x308 with its count at +0x304, that 0x145331270 walks;
+  how that array is filled was not followed, and vicerpf takes the features in the order its walk of
+  the recipe meets them, depth first; the order decides only where two features for the same wheel
+  replace the same value, in 4 of the 307 first recipes, each with two rim parts 0.01 or 0.02 apart), and at
   the end a part of the tyre, when one was given, becomes the rim's radius: picador 0.7 x (0.3 +
-  0.0125) = 0.21875. The rim is kept under 0.99 of the tyre. For nine vehicles of six archives this
+  0.0125) = 0.21875. The rim is kept under 0.99 of the tyre, and then the tyre between 0.05 and 5 m and
+  the rim between 0.04 and 4.99 m (0x1405EF6F0). Where the fragment has no bound for the wheel, the
+  game takes fixed sizes instead (0x145331216: tyre the larger of the rim and 0.05, rim the larger of
+  the tyre less 0.1 and 0.04, width 0.25); vicerpf writes no wheel there. For nine vehicles of six archives this
   gives tyres of 0.30 m (a motorbike's front) to 0.50 m (a bus) and rims of 0.65 to 0.78 of them, and
   every one lies inside the bounds the vehicle unit measured on the bodies. Over all 260 vehicles:
   1,084 wheels, tyres of 0.07 to 1.0 m; 15 vehicles have a wheel whose rim is under 0.45 or over 0.93
@@ -1804,11 +1815,14 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   whose vertices reach its inner edge, which then sits at 0.99 of the rim's radius (one tyre
   measured); (b) the reading of the four floats as an axis and an angle, and how a right rim comes
   to face out: a rim's face is on its left, a half turn about the axle leaves it there, and the
-  game's picture of a ganado shows right rims facing out. vicerpf mirrors a model across the wheel's
-  plane where its attachment has flag bit 0 and the bool both clear: with that rule the 502 rims, the
+  game's picture of a ganado shows right rims facing out. vicerpf mirrors a rim across the wheel's
+  plane where its attachment has flag bit 0 and the bool both clear, and winds a mirrored model's
+  triangles the other way so that its faces still point out: with that rule the 502 rims, the
   46 and the 14 each face the same way on both sides (the 14 inwards, as the rear rims of a truck
-  with twin wheels do), which no rule without the bool gives. How the game builds the instance's
-  matrix, where it would use the two, was not followed. Not applied: the five floats that place a wheel along the axle (in 73 of the 534
+  with twin wheels do), which no rule without the bool gives. A tyre is never mirrored: its turns
+  alone make the four face alike, and the rims' rule would mirror the left rear tyre and not the
+  left front one (the tyre model is not symmetric: a third of its vertices match its mirror image).
+  How the game builds the instance's matrix, where it would use the two, was not followed. Not applied: the five floats that place a wheel along the axle (in 73 of the 534
   features), a rim's per-vehicle width, the other bones of the rig, the calipers and brakes. The rim
   and the tyre come without a colour: their shaders name no diffuse texture, as the paint shaders, and
   which colour a recipe gives them was not decoded.
