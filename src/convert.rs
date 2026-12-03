@@ -9,11 +9,12 @@
 //! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
 //! - Drawables, drawable dictionaries and fragments (`.zdr`, `.zdd`, `.zft`) to glTF binary, with their
 //!   diffuse textures from the texture stores beside the executable; vertex buffer dictionaries
-//!   (`.zvert`) to glTF points (src/model.rs).
+//!   (`.zvert`) to glTF points (src/model.rs). `--join` writes the models a pattern names into one
+//!   glTF on the bones of the entry `--skeleton` names: a ped's parts on the ped's skeleton.
 
 use crate::psin::{Dict, PsinContainer};
 use crate::{awc, model, texttable, texture, Ctx};
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -139,19 +140,12 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             }
         }
     } else if ["dr", "dd", "ft", "vert"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 {
-        let mut ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
-        // a bone that a model names by hash alone: its name when the executable's strings have it
-        for b in ds.iter_mut().flat_map(|d| &mut d.bones).filter(|b| b.name.is_empty()) {
-            b.name = (dict.0)(b.hash).unwrap_or_default();
-        }
+        let ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
         if ds.is_empty() {
             n.skipped += 1;
             return Ok(());
         }
-        let mut stores = STORES.lock().unwrap();
-        let game = GAME.get().cloned();
-        let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
-        write(&with_ext(base, "glb"), &model::glb(&crate::safe(name.rsplit('/').next().unwrap_or(name)), &ds, &mut tex)?)?;
+        glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict)?;
         n.glb += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
@@ -167,6 +161,46 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         n.skipped += 1;
     }
     Ok(())
+}
+
+/// The drawables as `<base>.glb`, with their textures from the stores.
+fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &Dict) -> Result<()> {
+    // a bone that a model names by hash alone: its name when the executable's strings have it
+    for b in ds.iter_mut().flat_map(|d| &mut d.bones).filter(|b| b.name.is_empty()) {
+        b.name = (dict.0)(b.hash).unwrap_or_default();
+    }
+    let mut stores = STORES.lock().unwrap();
+    let game = GAME.get().cloned();
+    let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
+    write(&with_ext(base, "glb"), &model::glb(&crate::safe(name), &ds, &mut tex)?)
+}
+
+/// `--join`: the models of `a` whose name matches one of `patterns`, in one glTF named after the first
+/// pattern, on the bones of the entry `skeleton` (a ped's parts on the fragment that holds the ped's
+/// skeleton).
+fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Path, dict: &Dict) -> Result<()> {
+    let (sa, se) = ctx.open(skeleton)?;
+    let se = se.with_context(|| format!("{skeleton} is an archive, not an entry"))?;
+    let bones = model::drawables(&sa.read(&ctx.exe, &se)?, se.virt as usize)?.into_iter().map(|d| d.bones).find(|b| !b.is_empty()).with_context(|| format!("{skeleton} holds no skeleton"))?;
+    let (own, mut parts) = (bones.len(), Vec::new());
+    for e in a.entries.iter().filter(|e| !a.is_archive(e) && e.virt > 0) {
+        let name = ctx.name(e);
+        if !patterns.iter().any(|p| crate::glob(p, &name)) || !["dr", "dd", "ft"].iter().any(|x| name.ends_with(&ctx.exe.platform.ext(x))) {
+            continue;
+        }
+        let ds = a.read(&ctx.exe, e).and_then(|d| model::drawables(&d, e.virt as usize)).with_context(|| format!("{}/{name}", a.label))?;
+        for (k, d) in ds.into_iter().enumerate() {
+            parts.push(model::Drawable { name: format!("{}_{k}", crate::safe(&name)), ..d });
+        }
+    }
+    ensure!(!parts.is_empty(), "no model of {} matches {}", a.label, patterns.join(" or "));
+    let ds = model::join(bones, parts)?;
+    if ds[0].bones.len() > own {
+        eprintln!("{} bones of the parts are not in {skeleton}: they stay where the parts put them", ds[0].bones.len() - own);
+    }
+    let mut base = out.to_path_buf();
+    base.extend(a.label.split('/').chain([&*patterns[0]]).map(crate::safe));
+    glb(ctx, ds, &patterns[0], &base, dict)
 }
 
 /// The game folder (the executable's), whose texture stores models take their textures from.
@@ -209,7 +243,7 @@ fn store(path: &Path, out: &Path, names: &vicerpf_core::names::Names, n: &mut Co
     Ok(())
 }
 
-pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool) -> Result<()> {
+pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, join: Option<(&[String], &str)>) -> Result<()> {
     if let Some(g) = exe.parent() {
         let _ = GAME.set(g.to_path_buf());
     }
@@ -222,6 +256,12 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         return report(ctx, &n);
     }
     let (a, e) = ctx.open(path)?;
+    if let Some((patterns, skeleton)) = join {
+        ensure!(e.is_none(), "--join takes an archive: {path} is an entry");
+        joined(ctx, &a, patterns, skeleton, out, &dict)?;
+        n.glb += 1;
+        return report(ctx, &n);
+    }
     let mut jobs: Vec<(Archive, Vec<usize>)> = Vec::new();
     match e {
         Some(e) => {

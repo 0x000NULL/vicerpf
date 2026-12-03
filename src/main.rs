@@ -78,6 +78,15 @@ enum Cmd {
         /// Also write each texture as DDS (always for formats without a PNG form, BC6H)
         #[arg(long)]
         dds: bool,
+        /// Write the models of the archive whose name matches (* and ?) into one glTF, named after
+        /// the pattern, on the bones of --skeleton: a ped's parts ("cs_name_*+hi.zdd") as one model
+        /// with one armature. Give it several times to pick the parts (head, shirt, trousers, ...)
+        #[arg(long, value_name = "PATTERN", requires = "skeleton")]
+        join: Vec<String>,
+        /// With --join: the entry that holds the skeleton, by its full path. A ped's is a fragment
+        /// (.zft) of metaped_fragments.rpf; a part's bones meet its bones by the hash of their name
+        #[arg(long, value_name = "ENTRY", requires = "join")]
+        skeleton: Option<String>,
     },
     /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
     /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
@@ -617,7 +626,7 @@ fn run(cli: Cli) -> Result<()> {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
-        Cmd::Convert { path, out, recursive, dds } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds),
+        Cmd::Convert { path, out, recursive, dds, join, skeleton } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds, skeleton.as_deref().map(|s| (&join[..], s))),
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;
             if e.is_some() { bail!("{path} is an entry, not an archive") }

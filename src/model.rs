@@ -17,7 +17,8 @@
 //!   a parent and a local translation, rotation and scale, and inverse bind matrices (+0x30).
 //! - skins: bone numbers (streams 20 and 21) and weights (streams 16 and 17), up to eight a vertex.
 //!   A ped's parts name their bones by hash (a list at +0x28 of the model); its skeleton is in
-//!   another entry, so those bones come out without a place.
+//!   another entry, so those bones come out without a place unless `join` gives them that
+//!   skeleton's.
 //!
 //! A `.zvert` is a dictionary of vertex buffers alone (other vertices for a model's triangles); its
 //! positions go to glTF as points.
@@ -63,7 +64,10 @@ pub struct Drawable {
     /// Per shader, its diffuse texture's hash (the texture stores' key).
     pub diffuse: Vec<Option<u64>>,
     /// The skeleton's bones, parents first, then the bones a model names that the skeleton lacks.
+    /// Empty with geometries that follow bones: those of the drawable before it (see `join`).
     pub bones: Vec<Bone>,
+    /// What its nodes are called in the glTF; empty for the file's name and the drawable's number.
+    pub name: String,
 }
 
 struct R<'a> {
@@ -155,7 +159,12 @@ pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
                 geometries.push(geo);
             }
         }
-        out.push(Drawable { geometries, diffuse, bones });
+        if bones.is_empty() {
+            // numbers without a weight leave no bone: nothing to follow (and `glb` would take the
+            // geometry for a joined part)
+            geometries.iter_mut().for_each(|g| (g.joints, g.weights) = (Vec::new(), Vec::new()));
+        }
+        out.push(Drawable { geometries, diffuse, bones, name: String::new() });
     }
     Ok(out)
 }
@@ -390,9 +399,48 @@ pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
         let end = (1..52).filter(|&s| r.d[decl + 0xD0 + s] != 0).filter_map(|s| r.u32(decl + 4 * s).ok()).map(|o| o as usize).filter(|&o| o > start).min().unwrap_or(bytes);
         let size = r.d[decl + 0xD0].max(1) as usize;
         let positions = positions(&r, vd, decl, end.saturating_sub(start) / size).with_context(|| format!("vertex buffer {i}"))?;
-        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bones: Vec::new() });
+        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bones: Vec::new(), name: String::new() });
     }
     Ok(out)
+}
+
+/// The drawables of a ped's parts on the ped's skeleton, which is another entry's (a fragment):
+/// first a drawable of the bones alone, then the parts, their bone numbers turned into its. A bone
+/// of a part is the skeleton's bone of the same name hash; the game's skeletons hold a table from
+/// that hash to the bone (+0x20). A bone the skeleton lacks is added after the skeleton's, with
+/// the place and the parent the part gives it, or without a place when no part has it in a
+/// skeleton of its own.
+pub fn join(mut bones: Vec<Bone>, mut parts: Vec<Drawable>) -> Result<Vec<Drawable>> {
+    let skeleton = bones.len();
+    for d in &mut parts {
+        let mut place: Vec<usize> = Vec::new();
+        for b in std::mem::take(&mut d.bones) {
+            // a part's own skeleton has parents first
+            let b = Bone { parent: b.parent.and_then(|p| place.get(p).copied()), ..b };
+            place.push(match bones.iter().position(|s| s.hash == b.hash) {
+                Some(i) => {
+                    if i >= skeleton && bones[i].name.is_empty() && !b.name.is_empty() {
+                        bones[i] = b; // a part before this one only named the bone; this one holds it
+                    }
+                    i
+                }
+                None => {
+                    bones.push(b);
+                    bones.len() - 1
+                }
+            });
+        }
+        ensure!(bones.len() <= 1 << 16, "more than 65,536 bones");
+        for g in &mut d.geometries {
+            for (joints, weights) in g.joints.iter_mut().zip(&g.weights) {
+                for (j, _) in joints.iter_mut().zip(weights).filter(|(_, w)| **w != 0) {
+                    *j = *place.get(*j as usize).with_context(|| format!("bone {j} of {}", place.len()))? as u16;
+                }
+            }
+        }
+    }
+    parts.insert(0, Drawable { geometries: Vec::new(), diffuse: Vec::new(), bones, name: String::new() });
+    Ok(parts)
 }
 
 /// A store's chunk table and texture index, without its data.
@@ -525,7 +573,8 @@ impl Stores {
 /// per shader with its diffuse texture (PNG, from `tex`) when there is one. The game's Z-up axes
 /// become glTF's Y-up ones. A drawable with bones also gets a node per bone, under one node of
 /// their own, and a skin of them all; its geometries that follow bones are a second mesh on a
-/// node with that skin (glTF wants every primitive of a skinned mesh to have joints).
+/// node with that skin (glTF wants every primitive of a skinned mesh to have joints). A drawable
+/// without bones whose geometries follow some takes the skin before it: a ped's part after `join`.
 pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u8>>) -> Result<Vec<u8>> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut skins, mut roots) = (Vec::new(), Vec::new());
@@ -545,6 +594,7 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
         views.len() - 1
     };
     for (di, d) in ds.iter().enumerate() {
+        let label = if d.name.is_empty() { format!("{name}_{di}") } else { d.name.clone() };
         let mat_base = materials.len();
         for (si, h) in d.diffuse.iter().enumerate() {
             let mut m = json!({ "name": format!("drawable{di}_shader{si}"), "doubleSided": true,
@@ -587,7 +637,7 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
                 accessors.push(json!({ "bufferView": uvv, "componentType": 5126, "count": uv.len(), "type": "VEC2" }));
                 attrs["TEXCOORD_0"] = (accessors.len() - 1).into();
             }
-            let follows = !g.joints.is_empty() && !d.bones.is_empty();
+            let follows = !g.joints.is_empty() && !(d.bones.is_empty() && skins.is_empty());
             for set in 0..if follows { sets } else { 0 } {
                 let jv = view(&mut bin, &g.joints.iter().flat_map(|j| &j[4 * set..4 * set + 4]).flat_map(|j| j.to_le_bytes()).collect::<Vec<u8>>(), Some(34962));
                 accessors.push(json!({ "bufferView": jv, "componentType": 5123, "count": pos.len(), "type": "VEC4" }));
@@ -610,11 +660,16 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
             if follows { skinned.push(p) } else { prims.push(p) }
         }
         if !prims.is_empty() {
-            meshes.push(json!({ "name": format!("{name}_{di}"), "primitives": prims }));
-            nodes.push(json!({ "name": format!("{name}_{di}"), "mesh": meshes.len() - 1 }));
+            meshes.push(json!({ "name": label, "primitives": prims }));
+            nodes.push(json!({ "name": label, "mesh": meshes.len() - 1 }));
             roots.push(nodes.len() - 1);
         }
         if d.bones.is_empty() {
+            if !skinned.is_empty() {
+                meshes.push(json!({ "name": format!("{label}_skinned"), "primitives": skinned }));
+                nodes.push(json!({ "name": format!("{label}_skinned"), "mesh": meshes.len() - 1, "skin": skins.len() - 1 }));
+                roots.push(nodes.len() - 1);
+            }
             continue;
         }
         let base = nodes.len();
@@ -636,15 +691,15 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
                 inverse.extend(column.iter().flat_map(|f| f.to_le_bytes()));
             }
         }
-        nodes.push(json!({ "name": format!("{name}_{di}_skeleton"), "children": children[d.bones.len()] }));
+        nodes.push(json!({ "name": format!("{label}_skeleton"), "children": children[d.bones.len()] }));
         roots.push(nodes.len() - 1);
         let iv = view(&mut bin, &inverse, None);
         accessors.push(json!({ "bufferView": iv, "componentType": 5126, "count": d.bones.len(), "type": "MAT4" }));
-        skins.push(json!({ "name": format!("{name}_{di}"), "joints": (base..base + d.bones.len()).collect::<Vec<_>>(),
+        skins.push(json!({ "name": label, "joints": (base..base + d.bones.len()).collect::<Vec<_>>(),
             "inverseBindMatrices": accessors.len() - 1, "skeleton": nodes.len() - 1 }));
         if !skinned.is_empty() {
-            meshes.push(json!({ "name": format!("{name}_{di}_skinned"), "primitives": skinned }));
-            nodes.push(json!({ "name": format!("{name}_{di}_skinned"), "mesh": meshes.len() - 1, "skin": skins.len() - 1 }));
+            meshes.push(json!({ "name": format!("{label}_skinned"), "primitives": skinned }));
+            nodes.push(json!({ "name": format!("{label}_skinned"), "mesh": meshes.len() - 1, "skin": skins.len() - 1 }));
             roots.push(nodes.len() - 1);
         }
     }
@@ -802,6 +857,54 @@ mod tests {
         assert_eq!((ds[0].bones.len(), ds[0].geometries[0].joints[1]), (2, [1, 0, 0, 0, 0, 0, 0, 0]));
         put(&mut d, vd + 0x44, &[2]);
         assert!(drawables(&d, VIRT).unwrap()[0].geometries[0].joints.is_empty());
+    }
+
+    /// Two parts of a ped joined to its skeleton: a bone a part names by hash becomes the skeleton's
+    /// bone of that hash, a bone the skeleton lacks is added once, with the place and the parent of
+    /// the part that holds it (whichever part comes first), and the glTF has one skeleton and one
+    /// skin that both parts' meshes follow.
+    #[test]
+    fn parts_join_one_skeleton() {
+        let bone = |name: &str, hash: u32, parent: Option<usize>, x: f32| Bone {
+            name: name.into(),
+            hash,
+            parent,
+            translation: [x, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+            inverse_bind: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -x, 0.0, 0.0, 1.0],
+        };
+        let part = |name: &str, bones: Vec<Bone>, joints: [u16; 8]| Drawable {
+            geometries: vec![Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, indices: vec![0, 1, 2], shader: 0, joints: vec![joints; 3], weights: vec![[128, 127, 0, 0, 0, 0, 0, 0]; 3] }],
+            diffuse: vec![None],
+            bones,
+            name: name.into(),
+        };
+        let skeleton = vec![bone("root", 1, None, 0.0), bone("arm", 2, Some(0), 1.0)];
+        // the body names the arm and a bone the skeleton lacks; the face holds that bone, under one of its own
+        let body = part("body", vec![bone("", 2, None, 0.0), bone("", 4, None, 0.0)], [1, 0, 9, 0, 0, 0, 0, 0]); // the 9 has no weight
+        let face = part("face", vec![bone("jaw", 3, None, 5.0), bone("lip", 4, Some(0), 6.0), bone("", 1, None, 0.0)], [1, 2, 0, 0, 0, 0, 0, 0]);
+        let ds = join(skeleton, vec![body, face]).unwrap();
+        assert_eq!(ds.len(), 3);
+        assert_eq!(ds[0].bones.iter().map(|b| (b.name.as_str(), b.hash, b.parent)).collect::<Vec<_>>(), [("root", 1, None), ("arm", 2, Some(0)), ("lip", 4, Some(3)), ("jaw", 3, None)]);
+        assert_eq!(ds[0].bones[2].translation, [6.0, 0.0, 0.0]);
+        assert!(ds[1].bones.is_empty() && ds[2].bones.is_empty());
+        assert_eq!((ds[1].geometries[0].joints[0], ds[2].geometries[0].joints[0]), ([2, 1, 9, 0, 0, 0, 0, 0], [2, 0, 0, 0, 0, 0, 0, 0]));
+
+        let glb = glb("t", &ds, &mut |_| None).unwrap();
+        let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+        let names: Vec<&str> = doc["nodes"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["root", "arm", "lip", "jaw", "t_0_skeleton", "body_skinned", "face_skinned"]);
+        assert_eq!((&doc["nodes"][3]["children"], &doc["nodes"][4]["children"]), (&json!([2]), &json!([0, 3])));
+        assert_eq!(doc["skins"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["skins"][0]["joints"], json!([0, 1, 2, 3]));
+        assert_eq!((&doc["nodes"][5]["skin"], &doc["nodes"][6]["skin"]), (&json!(0), &json!(0)));
+        assert_eq!(doc["scenes"][0]["nodes"], json!([4, 5, 6]));
+
+        // a bone number past a part's bones is refused
+        let bad = part("bad", vec![bone("", 2, None, 0.0)], [1, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(join(vec![bone("root", 1, None, 0.0)], vec![bad]).is_err());
     }
 
     /// A drawable built by hand (one model, one geometry, one meshlet of one triangle, positions

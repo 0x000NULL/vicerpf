@@ -864,8 +864,11 @@ dictionary's or a fragment's drawables without their own roots.
 - `.zvert` root: +0x10 a pointer to vertex buffer pointers, +0x18 u16 count. The buffers have the shape
   above and no meshlets; vicerpf writes their positions as points.
 - Skeleton: the pointer at +0x18 of a drawable, null when it has none. +0x18 and +0x1C two u32 (0x400
-  and 592 with 296 bones, 0x800 and 1,120 with 560: the second is twice the bones), +0x20 a table (not
-  decoded), +0x28 the bones, 0x50 bytes each, +0x30 a matrix a bone from model space to the bone's (the
+  and 592 with 296 bones, 0x800 and 1,120 with 560: the second is twice the bones), +0x20 a table from
+  a bone's name to its number: +0x18 slots of 8 bytes `{ u32 key, u32 bone number }`, of which +0x1C
+  are in use and the others have the key 0xFFFFFFFF. A bone is in it twice, under the joaat of its
+  name (the bone's +0x1C) and under the u16 at +0x4A of the bone; a key's slot is `key & (slots - 1)`,
+  or the next free one after it. +0x28 the bones, 0x50 bytes each, +0x30 a matrix a bone from model space to the bone's (the
   inverse bind matrix), +0x38 a matrix a bone of its place under its parent, +0x40 an i16 a bone, its
   parent, +0x48, +0x50 and +0x58 pointers (not decoded), +0x60 three u32 (not decoded), +0x6C u16 the
   number of bones. A matrix is 16 floats with the translation in floats 12 to 14; floats 3, 7, 11 and
@@ -874,8 +877,9 @@ dictionary's or a fragment's drawables without their own roots.
   all three relative to the parent; +0x1C joaat of the name, +0x30 a pointer to the name (a string in
   the virtual block), +0x38 a pointer (null in the two skeletons looked at bone by bone), +0x40 u32
   flags (not decoded), +0x44 i16 the next bone of the same parent, +0x46 i16 the parent (-1 for none;
-  a parent comes before its children), +0x48 and +0x4C u16 the bone's own number, +0x4A u16 (not
-  decoded), +0x4E u16 the number after its last descendant. A skeleton can have several bones without
+  a parent comes before its children), +0x48 and +0x4C u16 the bone's own number, +0x4A u16 a second
+  key of the bone in the skeleton's table (what it is made from is not known), +0x4E u16 the number
+  after its last descendant. A skeleton can have several bones without
   a parent (16 of the 560 of one ped skeleton).
 - Skin: slots 20 and 21 of the declaration hold a vertex's bone numbers, slots 16 and 17 their weights
   (size 4, format 0x1C: four bytes of 255). Slot 20 of size 1 (format 0x3E) or 2 (0x39) is one number
@@ -888,20 +892,50 @@ dictionary's or a fragment's drawables without their own roots.
   geometries repeats it as the u32 at +0x2C), +0x28 a pointer, +0x31 a flag byte. With +0x31 = 0x05 or
   0x0D (the parts of peds) the pointer leads to +0x14 joaat hashes of bone names, in rising order, and
   a bone number is a place in that list. A ped's part does not hold the ped's skeleton: it has no
-  skeleton, or one of bones of its own, and the ped's is in a fragment of its own. In every other
+  skeleton, or skeletons of bones of its own (the one at +0x18 of its drawable, and more behind
+  +0xA0 of the drawable, which points to an array of pointers to them whose count was not found),
+  and the ped's is in a fragment of its own (next item). In every other
   model seen a bone number is a bone of the drawable's own skeleton; the pointer is null with +0x31 =
   0x21, 0x25, 0x29 and 0x2D (weapons, props), leads to something else (not decoded) with 0x11, 0x31
   and 0x39 (vehicles) and to one zero word with 0x01 (the skeletons of peds). vicerpf reads the list
   when bit 2 of +0x31 is set and bits 4 and 5 are not.
+- A ped's skeleton and its parts: the skeleton is the one of a fragment of metaped_fragments.rpf
+  (330 fragments, one skeleton each). A part's bone is the skeleton's bone whose name has the same
+  joaat: the hashes of a part's list are keys of the skeleton's table. Which fragment a ped has is in
+  the ped's definition, not in the part: `packs/base/data/metapeds.zmt` of packs.rpf (a PSIN file) holds
+  2,714 definitions, each with the ped's name (the first member, as name64, and the second, as joaat:
+  2,495 of them are names the name list has) and, in the member 0x93124EBD, the name64 of a
+  fragment's entry name. The 2,714 values are 280 of the 330 fragments; 1,491 definitions name the
+  adult male body and 906 the adult female one. The file does not hold the name hash of the one
+  part looked for, and the parts of that cutscene ped begin with a name no definition has, so
+  vicerpf is told the fragment (`convert --join ... --skeleton <entry>`). Five other male body
+  fragments compared with the adult male body's bone by bone hold their bones in the same places
+  (552 or 560 bones; one translation differs in one of them); the female body's differ from the
+  male's in 318 of 557 bones of the same name, the child's in 360 of 454. A part's own bones (a face
+  rig of 43 bones in the eyes and in one kind of head, the garment bones of clothes: 25,485 of the
+  26,421 bones of the player archive's 897 part skeletons have no parent) are given in the frame of
+  a bone of the ped's skeleton that the part does not name: the eye bones of two peds lie 0.73 from
+  the vertices they carry as the part places them and 0.001 from them when hung on the head bone,
+  the parent of the rig's top bone in the 45 animal fragments that hold it; the left and the right calf bones of one
+  pair of trousers are given 0.012 apart, so they are in the frames of different bones. Where the
+  game takes their parents from was not found (not in the bone records or the skeleton's tables; two
+  of the bone names looked for are not in the executable, nor their hashes in six kit and ped
+  definition files or in the 488 entries of the compute graph, compute scheme, face engine and
+  secondary motion asset map archives and the generated secondary motion file).
 - In the glTF a bone is a node under its parent with its translation, rotation and scale. The bones of
   a drawable hang under one node and make one skin, with the inverse bind matrices of the entry. The
   geometries with bone numbers are a second mesh on a node with that skin; the others stay as they
   were. A bone that only a model's hash list names has no place: it is a node at the origin, named by
-  the hash in hex unless a string of the executable has that joaat.
+  the hash in hex unless a string of the executable has that joaat. With `--join` the models a
+  pattern names go into one file under one skeleton, the one of the entry `--skeleton` names: a part's
+  bones become that skeleton's bones of the same joaat, each part is a mesh of its own on a node with
+  the one skin, and a bone the skeleton lacks is added after its bones, with the parent and the place
+  a part's own skeleton gives it (no parent for the top ones: see above) or none.
 - The game's axes are Z up; glTF's are Y up.
 
-Not read by vicerpf: normals, tangents, colours, the lower levels of detail, a fragment's physics. A
-ped's part is not joined to the ped's skeleton: the part does not say which fragment holds it.
+Not read by vicerpf: normals, tangents, colours, the lower levels of detail, a fragment's physics, a
+part's skeletons behind +0xA0 of its drawable. A ped's part is joined to the ped's skeleton only when
+`convert` is told the fragment that holds it; a part's own bones are not hung on the ped's.
 
 Checked against:
 - the drawable: its base constructor 0x14054BF10 (under the root constructor 0x1452FC3F0). It tests the
@@ -947,7 +981,23 @@ Checked against:
   Blender the 296 bones of a vehicle lie inside its bounds (the four wheel bones left and right, 1.53
   ahead of and 1.52 behind the middle, 0.18 above the lowest vertex), and turning one bone moves the
   vertices with a weight on it or on a bone under it and no others: 2,431 of 106,975 for a vehicle's
-  bonnet, 158 of 775 for the upper arm of the ped body bound to that fragment's skeleton.
+  bonnet, 158 of 775 for the upper arm of the ped body bound to that fragment's skeleton;
+- the skeleton's table and the join: from the data, not from the executable (the game's lookup was
+  searched for and not found: 83 functions compare the u32 of an 8-byte slot with -1, 12 of them also
+  read a u32 at +0x18 and a pointer at +0x20; the one read, 0x14526B060, is not it, the others were
+  not read). In the 1,482 skeletons of three ped
+  archives (the player's parts, one cutscene archive, the fragments) the slots are a power of two and
+  the slots in use equal +0x1C; every one of the 36,498 bones of the 1,152 part skeletons is found
+  under the joaat of its name and under its +0x4A by the rule above, and 44,156 and 44,155 of the
+  44,166 bones of the 330 fragments (in 5 fragments bones share a name or a +0x4A, and +0x1C is the
+  number of different keys). Joined in
+  Blender, five parts of a cutscene ped (body, jacket, two heads, eyes) on the adult male body's
+  skeleton are one armature of 604 bones, 585 with a parent (560 of the skeleton, 43 of the face rig,
+  one hash 0), each mesh within 0.000002 of its raw vertices at rest; the body's vertices lie 0.086
+  (the median) from the bone of their heaviest weight on a male skeleton, 0.111 on the female one and
+  0.52 on the child's. Turning the left upper arm 45 degrees moves 158 of the body's 775 vertices
+  and 979 of the jacket's 4,592, the ones with a weight on it or on a bone under it, and none of the
+  heads' or eyes'.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
