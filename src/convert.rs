@@ -8,9 +8,10 @@
 //!   bcpack-rs); RDS5 texture stores (`.ttpf`, loose files) likewise, through bcpack-rs.
 //! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
 //! - Drawables, drawable dictionaries and fragments (`.zdr`, `.zdd`, `.zft`) to glTF binary, with their
-//!   diffuse textures from the texture stores beside the executable; vertex buffer dictionaries
-//!   (`.zvert`) to glTF points (src/model.rs). `--join` writes the models a pattern names into one
-//!   glTF on the bones of the entry `--skeleton` names: a ped's parts on the ped's skeleton.
+//!   diffuse textures from the texture stores beside the executable, and a vehicle fragment's paint
+//!   colour from the vehicle's metadata (src/vehicle.rs); vertex buffer dictionaries (`.zvert`) to
+//!   glTF points (src/model.rs). `--join` writes the models a pattern names into one glTF on the bones
+//!   of the entry `--skeleton` names: a ped's parts on the ped's skeleton.
 
 use crate::psin::{Dict, PsinContainer};
 use crate::{awc, model, texttable, texture, Ctx};
@@ -172,7 +173,11 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
     let mut stores = STORES.lock().unwrap();
     let game = GAME.get().cloned();
     let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
-    write(&with_ext(base, "glb"), &model::glb(&crate::safe(name), &ds, &mut tex)?)
+    let mut glb = model::glb(&crate::safe(name), &ds, &mut tex)?;
+    if let Some(g) = &game {
+        glb = crate::vehicle::painted(&ctx.exe, g, name, &ds, glb);
+    }
+    write(&with_ext(base, "glb"), &glb)
 }
 
 /// `--join`: the models of `a` whose name matches one of `patterns`, in one glTF named after the first

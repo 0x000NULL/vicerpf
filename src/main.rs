@@ -22,6 +22,7 @@ mod texttable;
 mod texture;
 mod tui;
 mod unconvert;
+mod vehicle;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
 

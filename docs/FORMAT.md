@@ -1004,6 +1004,65 @@ Checked against:
   and 979 of the jacket's 4,592, the ones with a weight on it or on a bone under it, and none of the
   heads' or eyes'.
 
+#### A vehicle's colour and wheels (src/vehicle.rs)
+
+The fragment holds neither. Both are named by the vehicle's metadata, packs.rpf's
+`packs/base/data/vehicles/vehicle_metadata.rpf` (1,962 entries): a folder a vehicle, named as the
+fragment without `_hi` (`picador/` for `picador_hi.zft`), and `_common/` with 375 files shared by all.
+Each is a PSO resource (Text tables and other PSO resources), read as follows:
+
+- Structure schemas (+0x28, count u16 +0x48), 32 bytes each: `{ u64 name, 8 bytes, u64 pointer to the
+  members, u32 size, u16, u16 member count }`. Members, 16 bytes each: `{ joaat of the name, u32 offset,
+  u8 type, u8, u16, u32 }`, the types and the element member 0x100 as in PSIN (src/pso.rs). Regions
+  (+0x38, count u16 +0x4C), `{ u32 kind, u32 bytes, u64 pointer }`: a region whose kind is the low 32
+  bits of a structure's name holds objects of that structure one after the other. A reference is a u64:
+  the region's number from 1 in the low 12 bits, the offset in it from bit 20. The root (+0x20, a region
+  number from 1) is one object whose first array member lists references to every object of the file.
+- `<vehicle>/vehicleinfo.zmt` (327 files): among its objects are the vehicle's recipes, objects of a
+  structure with a member 0xFB1F80FF (type 74) that holds the joaat of the vehicle's name, a member
+  0xE89B8540 (an array of joaat names: the mods the recipe is built of) and the member joaat("colour")
+  0x5BDC13E3 (type 21, u32). 307 of the 327 files have recipes of their own vehicle (3,879 recipes,
+  picador 21); the other 20 (trains, trailers, a few more) have none. In all 327 the recipes lie in the
+  regions in the order of the root's list.
+- The colour's four bytes are red, green, blue and alpha. `_common/colours.zmt` holds 151 objects with
+  the same member `colour` and a member 0x79D35E47 whose values are the joaats of "Black", "Grey",
+  "Silver", "White", "Red", "Pink", "Blue", "Green", "Beige", "Yellow", "Brown" and "Orange"; the Red
+  ones have their largest value in the first byte (0xFF0606E2: E2 06 06 FF). The recipes' colours are
+  dark: the median of a colour's largest channel is 30 of 255, against 123 in colours.zmt and 102 in
+  albedopalettes.zmt (1,523 colours). 117 of the 3,879 are 0xFFFF00FF (magenta); 28 vehicles have it in
+  their first recipe.
+- vicerpf gives a vehicle fragment the colour of its vehicle's first recipe, skipping 0xFFFF00FF, as the
+  base colour factor of every material whose shader names 0x5D7A3A87CC19967D (no texture) as its
+  DiffuseTex: 13 of the 27 materials of picador_hi.zft, the shaders vehtex found to be the paint
+  shaders. The four bytes / 255 are the factor, taken as linear values as glTF's factor is. Whether
+  the game draws the body with this colour, and whether it takes the bytes as linear, was not followed
+  in the executable; the dark values fit linear ones, and the bodies come out maroon, orange, brown,
+  taupe in Blender (banshee, ganado, picador, mule).
+- The wheels: a recipe's mods include a rim and a tyre named as the models of
+  `levels.rpf/levels/americas/vehicles/vehicles_wheels.rpf` (picador's first recipe: rim_offroad_013,
+  tyre_car_001; 233 of the 307 first recipes name a rim), each an object of `_common/wheels.zmt`. Those
+  models are generic: rim_muscle_003_hi is 1 unit across and 0.5 wide, tyre_car_001_hi 1.58 across,
+  and both are skinned to bones `rim_scale_lf`, `wheel_width_mover_lf`, `tyre_profile_inside_lf`,
+  `rim_offset_mover_lf` and more, by which the game sizes them. The sizes come from other mods of the
+  recipe (`_common/wheel_rim_sizes.zmt`, `wheel_sizes.zmt`, `wheel_widths.zmt`, `wheel_spacings.zmt`),
+  whose features (structure 0x9A172293) hold values such as 0.7 (member 0x3D37E0DF of picador's rim
+  size), 0.0125 (0x50A76E0E, wheel size) and 0.03 (width), not lengths of the wheel; the vehicle's own
+  object 0xE59AA857 holds two floats 0.261 (0x933301BE, 0x76706238). How the game turns these into the
+  bones' moves is not known, so vicerpf writes no wheels.
+- Not decoded: what the other mods do, the 20 files without recipes, `compressedrecipetints.meta` of
+  common.rpf (text: per vehicle and combination of recipes, palettes of u16 values).
+
+Checked against:
+- the colour member: the executable's parser records of the recipe structure, 40 bytes a member from
+  0x146AF28C3 (the same members in the same order as the file's schema; each starts with the joaat of
+  its name) and the structure record at 0x146AF2C08 (0x51019114, the low 32 bits of the structure's
+  name, and its size 0x90). The record of 0x5BDC13E3 at 0x146AF2A8F has type byte 6 (u32) and the byte
+  after it 1. Of the 3,829 records in the executable with type byte 6 followed by `01 00 FF FF`, 195
+  have a 1 there, among them the joaats of "color", "colour", "col", "color1", "color2", "tint" and
+  "c0" to "c3", and 3,634 have 0;
+- the rest of this part (schemas, regions, recipes, the byte order, the wheel models' bones and sizes):
+  from the data, not from the executable.
+
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
 71,676 entries stored as they are (no chunk table, no cipher) begin with `ADAT` (Storage forms; an earlier
