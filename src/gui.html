@@ -220,7 +220,7 @@ async function select(row, path) {
   const name = path.split('/').pop();
   const kinds = { psin: 'compiled game data (PSIN)', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', text: 'text', binary: 'binary' };
   v.innerHTML = `<h2>${esc(path.slice(1))}</h2>
-    <div class="meta">${kinds[info.kind]} · ${fmt(info.size)}</div>
+    <div class="meta">${info.what || kinds[info.kind]} · ${fmt(info.size)}</div>
     <div class="bar">
       <a href="/api/raw?p=${enc(path)}" download="${esc(name)}"><button>Extract</button></a>
       ${['psin', 'table'].includes(info.kind) ? `<a href="/api/text?p=${enc(path)}" download="${esc(name)}.${info.kind === 'psin' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'psin' ? 'XML' : 'JSON'}</button></a>` : ''}

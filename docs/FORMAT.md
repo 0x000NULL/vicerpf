@@ -296,10 +296,12 @@ What the executable shows of other platforms:
   0x14193DE10 copies the header's 14 bytes from +0x38 whole (0x14193E33F) and passes them to 0x145837EC0,
   whose size routines (0x145837F40, 0x141AF5440) read width, height, depth, kind, format and levels but
   not +0x40. Which tile modes the game accepts is not known.
-- Texture stores (`.ttpf`) carry their own tile mode (Texture stores); vicerpf reads them through
-  bcpack-rs, outside the platform value.
+- Texture stores (`.ttpf`) carry their own tile mode (Texture stores): the game gives mode 0 Gfx10's
+  64 KiB S swizzle and the others the 4 KiB one of the dictionaries (0x1451FB801 to 0x1451FB879);
+  vicerpf reads them with `GFX10_64K` and the dictionaries' 4 KiB tiling (src/ttpf.rs).
 - Of the PS5 build, only what ViceViewerVI's notes (github.com/rpfexplorer/ViceViewerVI) say is known
-  here: a texture dictionary is a dictionary of texture headers whose pixels are in the physical block. Its tile layout,
+  here: a texture dictionary is a dictionary of texture headers whose pixels are in the physical block.
+  Its tile layout,
   format codes, extension letter, executable name and keys are not known.
 
 ## Writing (vicerpf's choices, not the game's format)
@@ -853,50 +855,104 @@ Checked against:
   every way to give the tile's bits to x and y they are the ones that give smooth images, and their
   sizes match the stored ones). The pointer layout is the one ViceViewerVI documents.
 
-### Texture stores (`.ttpf`, loose files under `data/ttdb`; read through bcpack-rs)
+### Texture stores (`.ttpf`, loose files under `data/ttdb`; src/ttpf.rs)
 
-A store is a file beside the archives, not an entry. The models' textures are in the stores, keyed by
-the 64-bit hash of a texture's name record.
+A store is a file beside the archives, not an entry: 57 in the 1.0.2.1 package (46 under `data/ttdb`, 11
+under `pack/*/data/ttdb`), 357,115 textures. The models' textures are in the stores, keyed by the 64-bit
+hash of a texture's name record (name64 of the name: the map screen's filter icons are in
+`data/ttdb/ui/ttdb_ui.ttpf` under name64 of their names). One store name can be in several places
+(`ttdb_ui.ttpf` is in `data/ttdb/ui`, `pack/core_restofworld/data/ttdb/ui` and
+`pack/core_restofworld001/data/ttdb/ui`, three different files).
 
-- Header: `RDS5`, u32 n at +0x04, the virtual size in the low 40 bits of the u64 at +0x08, then at +0x10
-  n words of 8 bytes, `{ u32 a, u32 b }` each.
-- The first word is the index: its `a << 8` is the file offset of the `ETPF` block.
-- The other n - 1 words are the chunks, in order. A chunk starts at file offset `(a & 0x3FFFFFF) << 8`
-  and at virtual offset `((a >> 30) | (b & 0xFFFFF) << 2) << 12`, and runs to the next word's in both
-  (the last chunk's end is the word after the table); its last `b >> 20` stored bytes are padding. Codec
-  `(a >> 24) & 0x3C`: 0x00 stored, 0x20 zlib, 0x04 BCPack of BC1, 0x08 to 0x1C BCPack of the other block
-  formats.
-- Index: `ETPF`, a u32 count t at +0x08, then t descriptors of 16 bytes and t hashes of 8 bytes. A
-  descriptor's u32s: d0 = width - 1 in bits 0 to 13, height - 1 in bits 14 to 27; d1 = DXGI format in
-  bits 3 to 9, array size - 1 in bits 10 to 20, tile mode in bits 24 to 27; d2 = the texture's virtual
-  offset / 4096 in bits 0 to 20. The number of levels is d0's bits 28 to 31 plus d1's bits 0 to 2 (a
-  sum; d1's bits 0 to 2 are 0 to 3 in the stores). A texture's bytes run to the next texture's offset,
-  laid out as a dictionary texture's (tile mode 0 is 64 KiB tiles, with other patterns; bcpack-rs has
-  them).
-- bcpack-rs takes d0's bits 28 to 31 plus 1 as the levels, which is the game's number only when d1's
-  bits 0 to 2 are 1. Of the 353,469 textures of one layer, a block format and tile mode 0 to 3 in the
-  stores beside the executable, every one fills its bytes exactly with the game's number of levels;
-  with bcpack-rs's, level 0 lies elsewhere for 48,824 of them (tile mode 0: 283, 1: 25,223, 2: 22,296,
-  3: 1,022), 1,690 of them 4 x 4. A 4 x 4 texture of one level has its block at +0, and bcpack-rs's
-  two levels read it from an empty mip tail slot: black. Larger ones held a strip of their other
-  levels. vicerpf
-  passes the game's number to bcpack-rs (`texture::store_textures`).
+- Header: `RDS5`, u32 n at +0x04, the virtual size in the low 40 bits of the u64 at +0x08 (byte +0x0F is
+  0x16 in every store and not read), then at +0x10 n words of 8 bytes.
+- Word 0 points to the index: the file offset of `ETPF` is its low 32 bits times 256.
+- Words 1 to n - 2 are the chunks, in file order and in virtual order. Word n - 1 is the end: its offset
+  is the file's size and its virtual start the virtual size (all 57 stores). A word w, as the game reads
+  it: virtual start `((w >> 30) & 0x3FFFFF) << 12`; file offset `(w & 0xFFFFFF) << 8`, computed in 32
+  bits, so a store must stay under 4 GiB (bits 24 and 25, which bcpack-rs takes as part of the offset,
+  are 0 in every store); codec `(w >> 26) & 0xF`; pad `w >> 52`. A chunk runs to the next word in both
+  spaces, and its last `pad` stored bytes are zeros.
+- Codecs: 0 stored, 8 zlib (an RFC 1950 stream, `78 DA`), 1 to 7 BCPack of a block format (1 BC1, 3 BC3,
+  4 BC4, 5 BC5, 6 BC6H, 7 BC7, bcpack-rs's table). The package's 1,026,833 chunks: 918,223 zlib, 102,725
+  BC1, 5,167 BC7, 333 BC5, 268 codec 6, 77 BC4, 35 BC3, 5 stored. A texture starts a chunk and its
+  levels end one. In the textures of several chunks looked at, the cuts fall between levels (the tail
+  and the small levels in the first chunk, then one chunk a level); a chunk holds up to 4 MiB.
+- Index: `ETPF`, a u32 count t at +0x08, a u32 at +0x0C (the size of what follows the hashes), then t
+  descriptors of 16 bytes and t hashes of 8 bytes (ascending in all 57 stores). A descriptor's u32s: d0 = width - 1 in
+  bits 0 to 13, height - 1 in bits 14 to 27; d1 = DXGI format in bits 3 to 9, array size - 1 in bits 10
+  to 20, tile mode in bits 24 to 27; d2 = the texture's virtual start / 4096 in bits 0 to 20. The levels
+  the store holds are d0's bits 28 to 31 plus d1's bits 0 to 2. bcpack-rs reads d0's bits plus 1, which
+  differs for 254,029 of the 352,586 textures vicerpf reads (d1's bits 0 to 2 are 3 on 205,749 of them,
+  0 on 48,279, 2 on 1, 1 on 98,557). With its count level 0 lies elsewhere for 48,824 of the 353,469
+  textures of one layer, a block format and tile mode 0 to 3 (tile mode 0: 283, 1: 25,223, 2: 22,296,
+  3: 1,022), and there `convert` and the models' textures took it from the wrong place up to these
+  versions: 1,690 of them are 4 x 4, whose one level has its block at +0, and bcpack-rs's two levels
+  read it from an empty mip tail slot (black); larger ones held a strip of their other levels. A store
+  holds the largest levels: the 2,751 textures of tile mode 1 in
+  `data/ttdb/ui/ttdb_ui.ttpf` hold level 0 alone (`filter_story`: 128 x 128 in the store, a 64 x 64 copy
+  in `pausemenu_map.ztd`).
+- A texture's bytes start at its virtual start: its levels smallest first (the mip tail, then each level
+  up to level 0), Gfx10 "S" swizzle, as a dictionary texture's: tile mode 0 in 64 KiB tiles (8-byte
+  blocks `xyxxyyxyxyxyx`, 16-byte blocks `xyxyyxyxyxyx`, bcpack-rs's patterns; up to 12 levels in the
+  tail), tile modes 1 to 3 in the 4 KiB tiles of the dictionaries (up to 8 in the tail). With the game's
+  level count, every one of the 352,586 textures of a block format, one slice and tile mode 0 to 3 ends
+  where a chunk ends, in all 57 stores (the ignored test
+  `ttpf::tests::every_store_reads_as_the_game_reads_it`), and every 200th of them (1,789: BC1, BC3, BC4,
+  BC5, BC7, tile modes 0 to 3) reads alike through texture.rs's layout and through bcpack-rs
+  (`ttpf::tests::store_textures_read_through_texture_rs_as_bcpack_reads_them`). The other 4,529 (pixel
+  formats, arrays, cube maps of tile modes 9 and 10) are not decoded.
 
 Checked against:
-- bcpack-rs, which this description follows and which vicerpf calls to read a store;
-- the game's reader 0x140F435F0: it reads the first 4 KiB, compares the first u32 with `RDS5`
-  (0x140F4369B), keeps the low 40 bits of the u64 at +0x08 and the u32 at +0x04, and copies n words of 8
-  bytes from +0x10 as one table, then the 16 bytes after them. A file without the magic gets no
-  table;
+- the game's reader 0x140F435F0, called from 0x1428C8BE0 and 0x1428C9CD0 after a call with the path
+  through slot +0x20 of the object at 0x1478F5E78 (0x1428C8C1E; DirectStorage's `OpenFile` by its slot,
+  not traced further): it opens the file with `CreateFileW` (read access), reads the first 4
+  KiB, compares the first u32 with `RDS5` (0x140F4369B), keeps the low 40 bits of the u64 at +0x08
+  (0x140F436F0) and the u32 at +0x04, copies n words of 8 bytes from +0x10 as one table and the 16
+  bytes after them, keeps the file's last-write time (`GetFileTime`, 0x140F43811; what uses it was not
+  traced) and closes the file. A file without the magic gets no table;
+- the request builder 0x144FFD520, which turns a read of the store's virtual bytes into DirectStorage
+  requests: it finds the chunk by a binary search on words 1 to n - 1 by `(w >> 30) & 0x3FFFFF`
+  (0x144FFD5A8 to 0x144FFD5CB), so virtual starts must ascend; it stops on `int3` for a read that starts
+  at the end word (0x144FFD5FE), before its chunk (0x144FFD623), or, for a compressed chunk (codec bits,
+  `w & 0x3C000000`, 0x144FFD64C), anywhere but the chunk's start (0x144FFD65A) or for less than the
+  whole chunk (0x144FFD66C). A request per chunk: virtual length = the next word's page less this one's,
+  times 4096 (0x144FFD629 to 0x144FFD63E); file offset `(low 32 bits << 8)` in 32 bits plus the place
+  in the chunk (0x144FFD6F6 to 0x144FFD700); stored bytes = (the next word's low 32 bits less this one's)
+  << 8, in 32 bits, less the pad (0x144FFD6DC to 0x144FFD6FB), or for a stored chunk the bytes asked
+  (0x144FFD712); options `0x200000 | bit 29 | (codec < 8 ? 2 * codec : 0)` (0x144FFD71A to 0x144FFD739):
+  zlib 0x200001, BC1 0x200002, BC7 0x20000E; codecs 9 to 13 add flags through the jump table at
+  0x146751520 (none is in the package). VIctory's request log of the fifth launch has 292 requests on
+  `data/ttdb/ui/ttdb_ui.ttpf` that fit this: each a whole chunk, stored bytes = the gap to the next word
+  less the pad, destination = the virtual length; 283 zlib (0x200001), 8 BC1 (0x200002), 1 BC7
+  (0x20000E), none failed;
 - the game's index reader 0x143BDD340: it reads 16 bytes, compares them with `ETPF` (0x143BDD4E4) and
-  wants bit 1 of the byte at +0x05, then reads count * 16 bytes and count * 8 bytes, the count being the
-  u32 at +0x08; it adds the u32 at +0x0C to the file position after the hashes;
-- the game's descriptor reader 0x1451FB680, called for each descriptor from 0x143BDD7B5: width
-  `(d0 & 0x3FFF) + 1` (0x1451FB82E), height from bits 14 to 27 plus 1 (0x1451FB829), array size from
-  d1's bits 10 to 20 plus 1 (0x1451FB824), DXGI format from d1's bits 3 to 9 (0x1451FB847), and the
-  levels `(d0 >> 28) + (d1 & 7)` (0x1451FB83B, 0x1451FB838, 0x1451FB84B), which it passes on to
-  0x14501F4A0;
-- the chunk word's bit fields, the codecs, d1's tile mode and d2: bcpack-rs only.
+  wants bit 1 of the byte at +0x05 (0x143BDD4EE), then reads count * 16 bytes (0x143BDD574) and count *
+  8 bytes (0x143BDD5C3), the count being the u32 at +0x08; it adds the u32 at +0x0C to the file position
+  after the hashes (0x143BDD5F4). From the file's name it takes a trailing `_i_n` (`ttdb_maps_3_7`: i = 3,
+  n = 7; n + 1 must be a power of two, else `int3` at 0x143BDD6C6) and counts the textures whose hash &
+  n is not i (0x143BDD7F7 to 0x143BDD82C). For 2,049 to 65,535 textures it builds a table of 1,024 u16 by the top 10
+  bits of the hashes taken in order (0x143BDD932 to 0x143BDD985); more than 65,535 stops on `int3`
+  (0x143BDD92B);
+- the descriptor, decoded by 0x1451FB680 (called at 0x143BDD7B5 with d0 and d1, d2 and d3): width at
+  0x1451FB82E, height at 0x1451FB829, array size (11 bits from bit 10 of d1) at 0x1451FB824, DXGI format
+  at 0x1451FB847, the level count `(d0 >> 28) + (d1 & 7)` at 0x1451FB838 to 0x1451FB84B, and the swizzle
+  mode 9 (Gfx10 64 KiB S) when d1's bits 24 to 26 and d3's bits 19 and 20 are 0, else 5 (4 KiB S)
+  (0x1451FB801 to 0x1451FB879); all of it goes to 0x14501F4A0. The index reader keeps the virtual page
+  (`d2 & 0x1FFFFF`, 0x143BDD7DF);
+- bcpack-rs for the BCPack codecs, the tile patterns and the mip chain.
+
+Writing (vicerpf, `<store>.ttpf/<texture>.png` in a mod folder): the textures named are decoded from
+their chunks, their pixels replaced (every level made from the image and encoded in the texture's own
+format, as in a dictionary), and their chunks written again with the same virtual bounds, as zlib (codec
+8, best compression) or, for `mod live`, stored. The header, the index and everything before the first
+chunk stay as they were; every other chunk keeps its stored bytes, codec and pad, and its place within
+a 4 KiB page (a replaced chunk's pad makes up the difference, up to 4,095 bytes); the chunk words get
+the new offsets and the end word the new size. A PNG that is already the texture's level 0 changes
+nothing: an unedited round trip of `ttdb_ui.ttpf` gives the store's own bytes. A store written is read
+back before it replaces the old one: its tables as above, and each replaced texture's level 0 through
+bcpack-rs. Refused: a texture vicerpf does not read (above), an image of another size, a store that
+would reach 4 GiB. Not shown in the game yet: no store written by vicerpf has been loaded by it.
 
 ### Text tables and other PSO resources (types 111 and 11 as a resource; src/texttable.rs)
 

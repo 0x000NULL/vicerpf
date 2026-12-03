@@ -6,7 +6,8 @@
 //! - RBF0 files (menu and HUD layouts, credits) to XML (src/rbf.rs).
 //! - Text tables (data/lang) to JSON: label hash -> text (src/texttable.rs).
 //! - Texture dictionaries (`.ztd`) to one PNG per texture, DDS for BC6H (src/texture.rs, with
-//!   bcpack-rs); RDS5 texture stores (`.ttpf`, loose files) likewise, through bcpack-rs.
+//!   bcpack-rs); RDS5 texture stores (`.ttpf`, loose files) likewise, through src/ttpf.rs and bcpack-rs,
+//!   one texture of a store when the path names it (`<store>.ttpf/<texture>`).
 //! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
 //! - Drawables, drawable dictionaries and fragments (`.zdr`, `.zdd`, `.zft`) to glTF binary, with their
 //!   diffuse textures from the texture stores beside the executable, and a vehicle fragment's paint
@@ -248,13 +249,17 @@ fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
     stores
 }
 
-/// Every texture of a loose RDS5 store (`.ttpf`), through bcpack-rs. The store is read whole.
-fn store(path: &Path, out: &Path, names: &vicerpf_core::names::Names, n: &mut Count) -> Result<()> {
-    let st = bcpack::ttpf::Store::open(path).with_context(|| format!("reading {}", path.display()))?;
+/// The textures of a loose RDS5 store (`.ttpf`), or the one `only` names (a name or 16 hex digits).
+fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::names::Names, n: &mut Count) -> Result<()> {
+    let st = crate::ttpf::Store::open(path).with_context(|| format!("reading {}", path.display()))?;
     let dir = out.join(crate::safe(&path.file_name().unwrap_or_default().to_string_lossy()));
-    for t in texture::store_textures(&st)? {
-        let name = names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash));
-        match texture::store_png(&st, &t) {
+    let textures: Vec<_> = match only {
+        Some(stem) => vec![st.find(stem).with_context(|| format!("{} has no texture {stem}", path.display()))?],
+        None => st.textures.iter().collect(),
+    };
+    for t in textures {
+        let name = only.map(crate::safe).or_else(|| names.get(t.hash).map(crate::safe)).unwrap_or_else(|| format!("{:016x}", t.hash));
+        match st.png(t) {
             Ok(png) => {
                 write(&with_ext(&dir.join(name), "png"), &png)?;
                 n.png += 1;
@@ -278,7 +283,12 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let mut n = Count::default();
     if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() {
         ensure!(join.is_none(), "--join takes an archive: {path} is a texture store");
-        store(Path::new(path), out, &ctx.names, &mut n)?;
+        store(Path::new(path), None, out, &ctx.names, &mut n)?;
+        return report(ctx, &n);
+    }
+    if let Some((file, stem)) = path.rsplit_once(['/', '\\']).filter(|(f, _)| f.to_ascii_lowercase().ends_with(".ttpf") && Path::new(f).is_file()) {
+        ensure!(join.is_none(), "--join takes an archive: {path} is a texture of a store");
+        store(Path::new(file), Some(stem.strip_suffix(".png").unwrap_or(stem)), out, &ctx.names, &mut n)?;
         return report(ctx, &n);
     }
     let (a, e) = ctx.open(path)?;

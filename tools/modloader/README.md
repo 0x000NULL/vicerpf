@@ -23,9 +23,15 @@ it reopens, and resources are read that way. To log them, run the game with
 destination size, options, result). A zlib request must end inside its source bytes and fit the
 destination.
 
-When the game opens an archive for reading whose path ends like one under `mods\rpf`
-(`...\common.rpf` and `mods\rpf\common.rpf`), it gets the rebuilt one. `mods\vicerpf_mods.log` lists
-the rebuilt archives found, the hooks, every `.rpf` the game opens (the first 400) and each redirect.
+When the game opens a file for reading whose path below the game folder is a file's under `mods\rpf`
+(`G:\common.rpf` and `mods\rpf\common.rpf`; `G:\.\data\ttdb\ui\ttdb_ui.ttpf` and
+`mods\rpf\data\ttdb\ui\ttdb_ui.ttpf`), it gets the rebuilt one: archives, and the texture stores `mod pack`
+rebuilds. VIctory gives the title the game folder as a drive, so the path after the drive is compared
+whole: the store of the same name in `pack\core_restofworld\data\ttdb\ui` is another file and is not
+redirected (a path without a drive is taken as relative to the game folder). The game opens a store
+twice, both through `CreateFileW`: its DirectStorage file, and a plain handle that reads the header and
+chunk table and is closed. `mods\vicerpf_mods.log` lists the rebuilt files found, the hooks, every
+`.rpf` and `.ttpf` the game opens (the first 400) and each redirect.
 
 How: VIctory maps the title image (seen with `LdrRegisterDllNotification`), resolves its imports, then
 calls its entry point. VIctory's copy has its entry point and import directory cleared, so the loader
@@ -69,9 +75,11 @@ minute in found `Americas XboxSeriesX Master (LLVM) 930.048.020-vicerpf-mod` (it
 `Game Version Ext` of `930.048.020-vicerpf-mod`, text that exists nowhere on disk except, compressed,
 in the rebuilt archive. (The version is not shown on screen.)
 
-The stand-in check (`test\`): the harness opens `game\common.rpf` through a DLL named
-`victory-image-test.dll`, which must read the rebuilt copy, and checks that the stand-in's copy of the
-signature switch was patched. Pass the stand-in copied to `orig.exe` as a second argument to check the
+The stand-in check (`test\`): with `game` as the current folder, the harness opens `common.rpf` (also
+as `C:common.rpf`, a path with a drive), `other.rpf`, `.\data\ttdb\ui\x.ttpf` and
+`pack\p\data\ttdb\ui\x.ttpf` through a DLL named `victory-image-test.dll`; the first and the store must
+read the rebuilt copies, the others their own, and the stand-in's copy of the signature switch must be
+patched. Pass the stand-in copied to `orig.exe` as a second argument to check the
 original-executable path too.
 
 Build (Visual Studio 2022, CMake 3.21+):
@@ -79,5 +87,5 @@ Build (Visual Studio 2022, CMake 3.21+):
 ```
 cmake -S . -B build -A x64
 cmake --build build --config Release
-build\Release\harness.exe build\Release     # PASS: common.rpf read MOD, other.rpf read OTHER, signature check off
+build\Release\harness.exe build\Release     # PASS: common.rpf read MOD (with a drive MOD), other.rpf read OTHER, the store read STORE, the pack's store of that name read PACKSTORE, signature check off
 ```

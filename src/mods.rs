@@ -172,10 +172,11 @@ impl State {
 }
 
 /// The entry a mod file changes: its path with a converted form's extension or texture/stream file
-/// name taken off (`.../global.json` -> `.../global`, `.../x.ztd/tex.png` -> `.../x.ztd`).
+/// name taken off (`.../global.json` -> `.../global`, `.../x.ztd/tex.png` -> `.../x.ztd`); a texture of
+/// a store names the store (`data/ttdb/ui/ttdb_ui.ttpf/tex.png` -> `data/ttdb/ui/ttdb_ui.ttpf`).
 pub fn target(f: &str) -> String {
     if let Some((dir, file)) = f.rsplit_once('/') {
-        let member = (PLATFORMS.iter().any(|p| dir.ends_with(&p.ext("td"))) && file.ends_with(".png")) || ((file.ends_with(".opus") || file.ends_with(".wav")) && file.as_bytes().get(3) == Some(&b'_'));
+        let member = ((PLATFORMS.iter().any(|p| dir.ends_with(&p.ext("td"))) || crate::ttpf::split(f).is_some()) && file.ends_with(".png")) || ((file.ends_with(".opus") || file.ends_with(".wav")) && file.as_bytes().get(3) == Some(&b'_'));
         if member {
             return dir.to_string();
         }
@@ -263,7 +264,9 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State) -> Result<()> {
     }
     st.deployed = written;
     st.built_for = game_build(game)?;
+    // a texture of a store is never an entry of an archive
     report_conflicts(ctx.json, st, &|f| match ctx.open(&format!("{}/{f}", game.display())) {
+        _ if crate::ttpf::split(f).is_some() => Ok(false),
         Ok((_, e)) => Ok(e.is_some()),
         Err(e) if e.is::<crate::NoEntry>() => Ok(false),
         Err(e) => Err(e.context(format!("looking for {f} in the game"))),
@@ -433,6 +436,11 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
     for (path, ranges) in by {
         let p = Path::new(&path);
         let rel = p.strip_prefix(&rpf).unwrap_or(p).to_string_lossy().replace('\\', "/");
+        if rel.to_ascii_lowercase().ends_with(".ttpf") {
+            // the loader logs the reads of the header; the textures come through DirectStorage
+            println!("{rel}: {} reads (a texture store: which textures the game read is not logged)", ranges.len());
+            continue;
+        }
         let a = Archive::open(&ctx.exe, p)?;
         let orig = Archive::open(&ctx.exe, &game.join(&rel)).ok();
         let mut out = Vec::new();
@@ -509,6 +517,7 @@ mod tests {
         assert_eq!(target("data.rpf/ui/x.ztd/tex_a.png"), "data.rpf/ui/x.ztd");
         assert_eq!(target("audio.rpf/sfx/a.rpf/640c6721c3a9c4a4/001_ca81e8bd.opus"), "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4");
         assert_eq!(target("common.rpf/data/version.txt"), "common.rpf/data/version.txt");
+        assert_eq!(target("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png"), "data/ttdb/ui/ttdb_ui.ttpf");
     }
 
     /// A path that names an entry itself is a whole file, whatever its extension: two mods replacing one

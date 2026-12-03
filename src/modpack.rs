@@ -3,10 +3,11 @@
 //! loader (tools/modloader) to give the game in place of its own. Each archive is rebuilt once, with
 //! every file meant for it and for the archives nested in it. `vicerpf mod check` does the same work
 //! without writing the archives (the writer's own checks run, `write::check`), and lists every problem
-//! instead of stopping at the first.
+//! instead of stopping at the first. A texture store (`data/ttdb/**/*.ttpf`, a loose file) is written
+//! again the same way, from `<store>.ttpf/<texture>.png` (src/ttpf.rs).
 
-use crate::{texttable, unconvert, Ctx};
-use anyhow::{bail, Context, Result};
+use crate::{texttable, ttpf, unconvert, Ctx};
+use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use vicerpf_core::{platform::Platform, rpf::Archive, write};
@@ -227,6 +228,45 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     Ok(n)
 }
 
+/// Whether a file of the package that mod files go into is a texture store (`.ttpf`), not an archive.
+fn is_store(rel: &str) -> bool {
+    rel.to_ascii_lowercase().ends_with(".ttpf")
+}
+
+/// The texture store `src` (`rel` in the package) with `files` (`<texture>.png`) put in, into `dest`
+/// (none: only checked), then read back: every problem goes into `r`, and stops a write.
+fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option<&Path>, r: &mut Report) -> Result<()> {
+    let st = ttpf::Store::open(src).with_context(|| format!("reading {}", src.display()))?;
+    let mut members = Vec::new();
+    for (parts, file) in files {
+        match &parts[..] {
+            [m] => members.push((m.clone(), file)),
+            _ => r.errors.push(format!("{rel}/{}: a texture store holds textures only (<store>.ttpf/<texture>.png)", parts.join("/"))),
+        }
+    }
+    let (edits, errors) = ttpf::edits(&st, &members, r.stored);
+    r.errors.extend(errors.into_iter().map(|e| format!("{rel}/{e}")));
+    let Some(dest) = dest else { return Ok(()) };
+    print_warnings(r);
+    if !r.errors.is_empty() {
+        bail!("{}", r.errors.join("\n"));
+    }
+    // written beside, then renamed, as an archive is
+    let tmp = dest.with_extension("ttpf.partial");
+    let written = (|| -> Result<()> {
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+        ttpf::write(&st, &edits, &mut f)?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        ttpf::read_back(&tmp, &edits).context("reading back the store written")
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
+    crate::mods::patiently(|| std::fs::rename(&tmp, dest)).with_context(|| format!("replacing {}", dest.display()))?;
+    Ok(())
+}
+
 pub fn pack(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
     let list: Vec<_> = files(src)?.into_iter().filter(|f| f.0 != crate::mods::MANIFEST).collect();
     if list.is_empty() {
@@ -271,9 +311,22 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
     let mut written = Vec::new();
     for (archive, (rel, files)) in plan(game, files)? {
-        let a = Archive::open(&ctx.exe, &archive)?;
         let dest = out.join(&rel);
+        ensure!(dest.canonicalize().ok() != Some(archive.canonicalize()?), "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
         std::fs::create_dir_all(dest.parent().unwrap())?;
+        if is_store(&rel) {
+            let mut r = Report { stored, ..Report::default() };
+            let n = files.len();
+            store(&archive, &rel, files, Some(&dest), &mut r)?;
+            if ctx.json {
+                println!("{}", serde_json::json!({ "store": rel, "written": dest, "files": n }));
+            } else {
+                println!("{rel}: {n} files -> {}", dest.display());
+            }
+            written.push(rel);
+            continue;
+        }
+        let a = Archive::open(&ctx.exe, &archive)?;
         // written beside, then renamed: the mod loader never sees half an archive
         let tmp = dest.with_extension("rpf.partial");
         let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
@@ -319,7 +372,11 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path) -> Result<()> {
     let n = list.len();
     match plan(game, list) {
         Ok(p) => {
-            for (archive, (_, files)) in p {
+            for (archive, (rel, files)) in p {
+                if is_store(&rel) {
+                    store(&archive, &rel, files, None, &mut r)?;
+                    continue;
+                }
                 let a = Archive::open(&ctx.exe, &archive)?;
                 rebuild(ctx, &a, files, None, &mut r)?;
             }

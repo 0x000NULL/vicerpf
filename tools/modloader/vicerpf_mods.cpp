@@ -2,14 +2,16 @@
 //
 // Drop vicerpf_mods.dll into VIctory's mods folder (%LOCALAPPDATA%\victory\mods) and the rebuilt archives
 // into rpf\ beside it, at their paths in the package: rpf\common.rpf, rpf\pack\story000\story000.rpf.
-// When the game opens an archive for reading and rpf\ holds one at the same path, it is given that one.
-// The game install is never written to.
+// When the game opens a file for reading and rpf\ holds one at the same path below the game folder, it
+// is given that one: rebuilt archives, and rebuilt texture stores (rpf\data\ttdb\ui\ttdb_ui.ttpf). The
+// whole path counts, as one store name is in several places (data\ttdb\ui\ttdb_ui.ttpf and
+// pack\core_restofworld\data\ttdb\ui\ttdb_ui.ttpf). The game install is never written to.
 //
 // How: VIctory maps the title image (LdrRegisterDllNotification sees it), then resolves its imports and
 // calls its entry point. A hook on the entry point runs once the imports are in place; it hooks the
 // CreateFileW and CreateFile2 the title imports (VIctory's own, which its DirectStorage OpenFile goes
-// through too). Log: vicerpf_mods.log beside the DLL, with every .rpf the game opens, and (the first
-// 200,000) reads of the rebuilt archives: their offsets show which entries the game used.
+// through too). Log: vicerpf_mods.log beside the DLL, with every .rpf and .ttpf the game opens, and (the
+// first 200,000) reads of the rebuilt files: their offsets show which entries the game used.
 #include <windows.h>
 #include <winternl.h>
 #include <MinHook.h>
@@ -29,7 +31,7 @@ namespace {
 std::wstring g_dir;
 FILE* g_log = nullptr;
 std::mutex g_lock;
-std::vector<std::pair<std::wstring, std::wstring>> g_mods;  // (path the game's ends with, rebuilt archive)
+std::vector<std::pair<std::wstring, std::wstring>> g_mods;  // (path below the game folder, rebuilt file)
 std::atomic<int> g_seen{0};
 
 void logf(const wchar_t* fmt, ...) {
@@ -50,7 +52,7 @@ std::wstring lower(std::wstring s) {
     return s;
 }
 
-// Every .rpf under `dir` (recursively), keyed by its path from the rpf folder.
+// Every file under `dir` (recursively), keyed by its path from the rpf folder.
 void findMods(const std::wstring& dir, const std::wstring& rel) {
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + kSep + L"*").c_str(), &fd);
@@ -60,23 +62,43 @@ void findMods(const std::wstring& dir, const std::wstring& rel) {
         if (n == L"." || n == L"..") continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             findMods(dir + kSep + n, rel + kSep + n);
-        } else if (n.size() > 4 && lower(n.substr(n.size() - 4)) == L".rpf") {
+        } else {
             g_mods.emplace_back(lower(rel + kSep + n), dir + kSep + n);
         }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 }
 
-// The rebuilt archive for `path`, or null.
+// `path` below the game folder, as the keys are: lowercase, a backslash before each part, "." parts left
+// out. VIctory gives the title the game folder as a drive (G:\common.rpf, G:\.\data\ttdb\ui\ttdb_ui.ttpf),
+// so a path with a drive is taken from after it; one without is relative to the game folder.
+std::wstring belowGame(const wchar_t* path) {
+    std::wstring p = lower(path), out;
+    size_t at = p.find(L':');
+    at = at == std::wstring::npos ? 0 : at + 1;
+    while (at < p.size()) {
+        size_t end = p.find(kSep, at);
+        if (end == std::wstring::npos) end = p.size();
+        std::wstring part = p.substr(at, end - at);
+        if (!part.empty() && part != L".") out += kSep + part;
+        at = end + 1;
+    }
+    return out;
+}
+
+bool endsWith(const std::wstring& s, const wchar_t* tail) {
+    size_t n = wcslen(tail);
+    return s.size() >= n && s.compare(s.size() - n, n, tail) == 0;
+}
+
+// The rebuilt file for `path`, or null.
 const wchar_t* modFor(const wchar_t* path, DWORD access) {
     if (!path) return nullptr;
-    std::wstring p = lower(path);
-    if (p.size() <= 4 || p.compare(p.size() - 4, 4, L".rpf") != 0) return nullptr;
-    if (g_seen.fetch_add(1) < 400) logf(L"open %s", path);
+    std::wstring p = belowGame(path);
+    if ((endsWith(p, L".rpf") || endsWith(p, L".ttpf")) && g_seen.fetch_add(1) < 400) logf(L"open %s", path);
     if (access & (GENERIC_WRITE | GENERIC_ALL)) return nullptr;
     for (auto& m : g_mods) {
-        const std::wstring& key = m.first;
-        if (p.size() >= key.size() && p.compare(p.size() - key.size(), key.size(), key) == 0) {
+        if (p == m.first) {
             logf(L"  -> %s", m.second.c_str());
             return m.second.c_str();
         }
@@ -93,7 +115,7 @@ Read g_read = nullptr;
 using Close = BOOL(WINAPI*)(HANDLE);
 Close g_close = nullptr;
 
-// Handles of rebuilt archives, for the read log: reads on them are logged (offset, length), so which
+// Handles of rebuilt files, for the read log: reads on them are logged (offset, length), so which
 // entries of a rebuilt archive the game read can be told afterwards (vicerpf ls -l gives the offsets).
 const int kMaxHandles = 64;
 std::atomic<HANDLE> g_handles[kMaxHandles];
@@ -361,7 +383,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     g_dir.resize(g_dir.find_last_of(L"/\x5C"));
     g_log = _wfsopen((g_dir + kSep + L"vicerpf_mods.log").c_str(), L"w, ccs=UTF-8", _SH_DENYNO);
     findMods(g_dir + kSep + L"rpf", L"");
-    logf(L"vicerpf_mods: %zu rebuilt archives under %s", g_mods.size(), (g_dir + kSep + L"rpf").c_str());
+    logf(L"vicerpf_mods: %zu rebuilt files under %s", g_mods.size(), (g_dir + kSep + L"rpf").c_str());
     for (auto& m : g_mods) logf(L"  %s", m.first.c_str());
     // VIctory loads mods before it maps the title image
     auto reg = reinterpret_cast<Register>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification"));

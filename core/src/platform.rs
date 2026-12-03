@@ -69,6 +69,18 @@ impl Platform {
 /// Gfx10 4 KiB tiles: tile mode 5, the mode of every Xbox dictionary texture seen.
 static GFX10_4K: Tiling = Tiling { pattern, mips: mip_chain };
 
+/// Gfx10 64 KiB tiles: tile mode 0 of the texture stores (`.ttpf`, src/ttpf.rs), whose other modes take
+/// the 4 KiB tiles. The patterns are bcpack-rs's (`block_pattern`), for 4x4 blocks only.
+pub static GFX10_64K: Tiling = Tiling { pattern: pattern_64k, mips: mip_chain };
+
+fn pattern_64k(bytes: usize, block: bool) -> Option<&'static str> {
+    Some(match (bytes, block) {
+        (16, true) => "xyxyyxyxyxyx",
+        (8, true) => "xyxxyyxyxyxyx",
+        _ => return None,
+    })
+}
+
 fn xbox_tiling(mode: u8) -> Option<&'static Tiling> {
     (mode == 5).then_some(&GFX10_4K)
 }
@@ -123,14 +135,15 @@ pub struct Place {
     pub oy: u32,
 }
 
-/// The Gfx10 4 KiB mip chain (bcpack-rs `mip_chain`, levels in elements of `bd` pixels square).
+/// The Gfx10 mip chain (bcpack-rs `mip_chain`, levels in elements of `bd` pixels square): 4 KiB tiles
+/// hold up to 8 levels in their tail, 64 KiB ones up to 12.
 fn mip_chain(pat: &str, elem: u64, bd: u32, w: u32, h: u32, mips: u32) -> Option<(Vec<Place>, u64)> {
     if w == 0 || h == 0 || mips == 0 || mips > 32 {
         return None;
     }
     let (bw, bh) = tile_dims(pat);
     let tile_bytes = bw as u64 * bh as u64 * elem;
-    let max_in_tail = 8;
+    let max_in_tail = if tile_bytes == 1 << 16 { 12 } else { 8 };
     let px = |i: u32| ((w >> i).max(1), (h >> i).max(1));
     let el = |i: u32| (px(i).0.div_ceil(bd), px(i).1.div_ceil(bd));
     let mut tail = mips;

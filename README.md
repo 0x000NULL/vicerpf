@@ -98,11 +98,14 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 ### Desktop app
 
 `vicerpf gui <game folder>` opens a window (the system WebView: WebView2 on Windows, WKWebView on macOS;
-the web browser on Linux, or with `--browser`) for the whole package: archives as folders, search,
-and a preview of each entry: texture dictionaries as a grid of images, sounds with players, text tables
-as an editable list, PSIN as XML, text, and hex. Extract with the buttons or by dragging an entry out of
-the window; replace by dropping a file on an entry, a texture or a sound (PNG, Ogg Opus or WAV, JSON or the
-raw file). Staged changes are kept until **Build and install** makes them a mod and installs it with the mod
+the web browser on Linux, or with `--browser`) for the whole package: archives as folders, the
+texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search, and a
+preview of each entry: texture dictionaries and stores as a grid of images, sounds with players, text
+tables as an editable list, PSIN as XML, text, and hex. A store's texture is replaced as a dictionary's
+(Replace... or a dropped PNG); a store itself is not extracted or replaced whole. Extract with the
+buttons or by dragging an entry out of the window; replace by dropping a file on an entry, a texture or
+a sound (PNG, Ogg Opus or WAV, JSON or the raw file). Staged changes are kept until **Build and
+install** makes them a mod and installs it with the mod
 manager (below). It is served on 127.0.0.1 only and refuses requests from other pages; `--serve` only
 serves it, for any browser.
 
@@ -130,6 +133,7 @@ vicerpf convert data.rpf/data/ui/ui_content.rpf -o out     # RBF0 entries (menu 
 vicerpf convert data.rpf/data/lang/american_final.rpf -o out   # text tables to JSON
 vicerpf convert textures.rpf -o out -r                      # texture dictionaries to PNG (--dds: also DDS)
 vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
+vicerpf convert data/ttdb/ui/ttdb_ui.ttpf/filter_story -o out   # one texture of a store (name or hash)
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
@@ -161,10 +165,14 @@ Each entry goes to its own path under the output folder, by what it holds:
   sample of 200 dictionaries from across the package: 255 PNG, 180 DDS, 0 failures. Textures in other
   formats (R8, A8, R16G16B16A16 float and four more: 132 textures in 9 dictionaries) are left out with a
   message, and the rest of their dictionary converts.
-- Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack-compressed) go to PNG through bcpack-rs. A
-  store is read whole (the largest is 2.8 GB). vicerpf gives bcpack-rs each texture's number of levels
-  as the game counts it, which places level 0 right in 48,824 textures that bcpack-rs alone reads
-  from the wrong place (docs/FORMAT.md, texture stores).
+- Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack- or zlib-compressed) go to a folder with one
+  PNG per texture, named by the name list or by the 16 hex digits of the texture's hash (src/ttpf.rs;
+  BCPack and BCn decoded by bcpack-rs); `<store>.ttpf/<texture>` converts one. Only each texture's own
+  chunks are read. The levels a texture holds are counted as the game counts them (docs/FORMAT.md,
+  "Texture stores"); bcpack-rs counts otherwise for 254,029 of the 352,586 textures, and builds up to
+  d0e58a3, which used its count, read level 0 of 48,824 of them from the wrong place (a 4 x 4 texture
+  came out black). Textures of the 57 stores in other formats (pixel formats, arrays, cube maps:
+  4,529) are not converted.
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
   Sounds of codec 0x00 (16-bit PCM: 19 sounds of three packs, vehicles.horns.awc among them) go to a mono
@@ -268,6 +276,10 @@ the original entry is the template, and an unedited file gives back the entry's 
   file; a loop start the new length does not reach is cleared, and the sound's peak levels are measured
   again. The WAV must be mono and 16-bit PCM; a WAV of another kind, a `.wav` for an Opus sound, an
   `.opus` for a PCM sound and any file for a sound of codec 0x02 or 0x05 are refused.
+- `<store>.ttpf/<texture>.png` (a loose texture store, `data/ttdb/ui/ttdb_ui.ttpf/filter_story.png`):
+  a store's texture, at its size, in the store's own format, every level the store holds made from the
+  image as above. Its chunks are written again as zlib; every other texture keeps its stored bytes. An
+  unedited PNG changes nothing: `ttdb_ui.ttpf` (845 MB) comes back byte for byte. No DDS is taken yet.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). NNN picks the
   sound; the hash is the stream's id, there for people (builds up to d0e58a3 wrote another number for
@@ -487,6 +499,22 @@ loader. The game mounted it and ran, and its memory then held its build string a
 The loader has to switch off the game's archive signature check for this (a rebuilt archive cannot carry
 a valid signature); it does so in memory only.
 
+**Texture stores.** Many textures the game draws (the models' textures: vehicles, peds, buildings;
+much of the UI) come from the texture stores beside the archives, `data/ttdb/**/*.ttpf` and
+`pack/*/data/ttdb/**/*.ttpf`; a dictionary may hold a smaller copy. The map screen's filter icons are an example: `pausemenu_map.ztd` in
+textures.rpf has `filter_story` at 64 x 64, `data/ttdb/ui/ttdb_ui.ttpf` at 128 x 128, and a repainted
+dictionary copy stayed unpainted on screen in two launches. A mod changes a store's texture with
+`<store>.ttpf/<texture>.png` (the store's path in the game folder; the texture by name or by 16 hex
+digits, as `convert` names it), and `mod check`, `pack`, `install`, `uninstall`, `list` and `live` take
+it as they take a dictionary's texture: the store is rebuilt whole, in the place it has in the game
+folder, under the mods folder's `rpf` (`rpf\data\ttdb\ui\ttdb_ui.ttpf`, 845 MB, about 3 s), read back
+after it is written, and removed by `uninstall`; two mods that change textures of one store both take
+effect, the later one where they change the same texture, and `install` and `list` name the store. The
+mod loader gives the game a file under `rpf` for the one at the same path below the game folder,
+archives and stores alike (the whole path: `data\ttdb\ui\ttdb_ui.ttpf` and the store of that name in
+`pack\core_restofworld` are different files). Not shown in the game yet: no rebuilt store has been
+loaded by it.
+
 **Live edits.** `vicerpf mod live <game folder> <mod folder>` packs the mod for the loader, then watches
 the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
 is written into the rebuilt archive the running game has open. Changed entries are stored in uncompressed
@@ -495,7 +523,7 @@ write sharing. The new bytes are in the file at once. The game showed them the n
 entry for one dictionary, the pause menu's (it read it again when the menu was opened again), and did
 not for another read just after its edit, the map's filter icons (above). Textures the game keeps
 loaded were not tried. An edit that changes an entry's size (most text and sound edits) needs a restart, which
-`mod live` says.
+`mod live` says. A store's texture is packed in stored chunks, so every edit of it is written in place.
 
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
 manifest, `vicerpf-mod.json` (name, version, author, description, the game version it is for, and its
@@ -531,6 +559,10 @@ archive the mod touches, nested ones included, without copying them) and a missi
 rebuilt archive).
 
 ### Verify
+
+`vicerpf verify <store>.ttpf` checks a texture store's tables as the game reads them (docs/FORMAT.md,
+"Texture stores") and that every texture vicerpf reads starts and ends on a chunk; all 57 stores of the
+package pass, as did the stores `mod pack` wrote in testing.
 
 `vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC
 chunk 6) that do not verify under the executable's RSA key (the game's own check: docs/FORMAT.md,
@@ -621,6 +653,11 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
+- Texture stores: textures of the block formats only (BC1, BC3, BC4, BC5, BC7; one slice; not BC6H),
+  replaced by PNG of their own size (no DDS yet); textures cannot be added or resized; a store must stay
+  under 4 GiB (the game reads its offsets in 32 bits). Its replaced chunks are zlib, not BCPack, which
+  vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
+  package's 1,026,833 chunks are zlib), but a store written by vicerpf has not been loaded by the game.
 - PSIN: values change, structure (array and map sizes, references) does not; 56 of data.rpf's 2,573
   files (an older form) are not decoded, and some member types show as hex. The vehicle and ped
   metadata under packs.rpf are `0DRP` resources, not PSIN, and do not convert yet. Text tables cannot

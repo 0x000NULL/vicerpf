@@ -1,0 +1,576 @@
+//! Texture stores (`.ttpf`, the RDS5 files under `data/ttdb` beside the archives): their tables read as
+//! the game reads them, and a store written again with textures replaced (`<store>.ttpf/<texture>.png`
+//! in a mod folder). docs/FORMAT.md, "Texture stores", has the layout and the game code it rests on.
+//!
+//! The game finds a texture's bytes through the chunk table alone (0x144FFD520), and what it checks is
+//! kept: chunk words in ascending virtual order (a binary search, 0x144FFD5B0); a compressed chunk read
+//! whole and from its start (0x144FFD65A, 0x144FFD66C), so a replaced texture keeps its chunks' virtual
+//! bounds and the index (ETPF) is not touched; a chunk's stored size the gap to the next word's offset
+//! less its pad (0x144FFD6DC to 0x144FFD6FB); file offsets computed in 32 bits (0x144FFD6FD), so a store
+//! stays under 4 GiB. A replaced chunk is written as zlib (codec 8, as 918,223 of the package's 1,026,833
+//! chunks are) or stored (codec 0, `mod live`), never BCPack, which vicerpf cannot encode. Every other
+//! chunk keeps its bytes and its place within a 4 KiB page.
+
+use crate::texture;
+use anyhow::{ensure, Context, Result};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use vicerpf_core::platform::{Platform, GFX10_64K, XBOX_SERIES};
+
+/// Store textures through texture.rs: the Xbox formats, and the stores' own tile modes (descriptor bits
+/// 24 to 27): 0 is 64 KiB tiles, 1 to 3 the 4 KiB tiles of the dictionaries, as bcpack-rs reads them.
+static STORE: Platform = Platform {
+    name: "Xbox Series texture store",
+    exe: "game_scarlett_master.exe",
+    letter: b'z',
+    keys: |va, rdata| (XBOX_SERIES.keys)(va, rdata),
+    tiling: |mode| match mode {
+        0 => Some(&GFX10_64K),
+        1..=3 => (XBOX_SERIES.tiling)(5),
+        _ => None,
+    },
+    format: |code| (XBOX_SERIES.format)(code),
+};
+
+const ZLIB: u64 = 8;
+
+/// A chunk word's virtual start: bits 30 to 51 are its 4 KiB page (0x144FFD619).
+fn vstart(w: u64) -> u64 {
+    (w >> 18) & 0x3_FFFF_F000
+}
+/// Its file offset: the low 32 bits times 256, in 32 bits (0x144FFD6FD).
+fn off(w: u64) -> u64 {
+    (w & 0xFF_FFFF) << 8
+}
+/// Its codec, bits 26 to 29: 0 stored, 8 zlib, 1 to 7 BCPack of a block format (0x144FFD727).
+fn codec(w: u64) -> u64 {
+    (w >> 26) & 0xF
+}
+/// The zero bytes at the end of its stored bytes (0x144FFD6DE).
+fn pad(w: u64) -> u64 {
+    w >> 52
+}
+
+fn read_at(f: &mut std::fs::File, at: u64, len: usize) -> Result<Vec<u8>> {
+    f.seek(SeekFrom::Start(at))?;
+    let mut b = vec![0u8; len];
+    f.read_exact(&mut b)?;
+    Ok(b)
+}
+
+/// A store's tables.
+pub struct Store {
+    pub path: PathBuf,
+    /// The table at +0x10: word 0 points to the index, then one word a chunk, the last the end.
+    words: Vec<u64>,
+    pub textures: Vec<bcpack::ttpf::Texture>,
+}
+
+impl Store {
+    /// The header, the chunk table and the index (ETPF), checked as the game reads them.
+    pub fn open(path: &Path) -> Result<Store> {
+        let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let size = f.metadata()?.len();
+        let h = read_at(&mut f, 0, 0x18).context("not an RDS5 store")?;
+        ensure!(&h[..4] == b"RDS5", "not an RDS5 store");
+        let n = u32::from_le_bytes(h[4..8].try_into()?) as usize;
+        ensure!((3..1 << 24).contains(&n), "a chunk table of {n} words");
+        let t = read_at(&mut f, 0x10, 8 * n).context("the chunk table runs past the end")?;
+        let words: Vec<u64> = t.chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().unwrap())).collect();
+        ensure!(size < 1 << 32, "{size} bytes: the game reads a store's offsets in 32 bits");
+        let end = words[n - 1];
+        ensure!(off(end) == size, "the end word says {} bytes, the file is {size}", off(end));
+        for k in 1..n - 1 {
+            let (w, next) = (words[k], words[k + 1]);
+            ensure!(vstart(next) > vstart(w), "chunk {k}: virtual starts not ascending");
+            ensure!(off(next) > off(w) && pad(w) < off(next) - off(w), "chunk {k}: no stored bytes");
+            ensure!(codec(w) <= ZLIB, "chunk {k}: codec {} is not one the game's stores use", codec(w));
+        }
+        ensure!(off(words[1]) >= 0x10 + 8 * n as u64, "the first chunk overlaps the table");
+        // the index: `ETPF`, bit 1 of byte +5 (0x143BDD4EE), the count at +8, then 16-byte descriptors and the hashes
+        let at = (words[0] & 0xFFFF_FFFF) << 8;
+        let e = read_at(&mut f, at, 16).context("no ETPF index")?;
+        ensure!(&e[..4] == b"ETPF" && e[5] & 2 != 0, "no ETPF index at 0x{at:X}");
+        let count = u32::from_le_bytes(e[8..12].try_into()?) as usize;
+        ensure!(count < 1 << 20 && at + 16 + 24 * count as u64 <= off(words[1]), "an index of {count} textures");
+        let data = read_at(&mut f, at, 16 + 24 * count)?;
+        let d = |i: usize, k: usize| u32::from_le_bytes(data[16 + 16 * i + 4 * k..][..4].try_into().unwrap());
+        let mut textures = bcpack::ttpf::Store { data: data.clone(), vsize: 0, chunks: Vec::new(), etpf_off: 0 }.textures()?;
+        for (i, t) in textures.iter_mut().enumerate() {
+            // the levels the store holds: bits 28 to 31 of d0 plus bits 0 to 2 of d1, as the game counts them
+            // (0x1451FB838 to 0x1451FB84B); bcpack-rs takes d0's bits + 1, which differs for 1 texture in 7
+            t.mips = (d(i, 0) >> 28) + (d(i, 1) & 7);
+        }
+        Ok(Store { path: path.to_path_buf(), words, textures })
+    }
+
+    /// The texture a file stem names: 16 hex digits, or a name (its name64, the store's key).
+    pub fn find(&self, stem: &str) -> Option<&bcpack::ttpf::Texture> {
+        let hash = match u64::from_str_radix(stem, 16) {
+            Ok(h) if stem.len() == 16 => h,
+            _ => vicerpf_core::hash::name64(stem),
+        };
+        self.textures.iter().find(|t| t.hash == hash)
+    }
+
+    /// `t` for texture.rs (without its bytes), and the chunk words its levels fill.
+    fn layout(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Range<usize>)> {
+        ensure!(readable(t), "DXGI format {}, tile mode {}, {} slices: vicerpf reads a store's textures of the block formats bcpack-rs decodes, tile modes 0 to 3, one slice", t.dxgi, t.tile_mode, t.array_size);
+        let tex = texture::Texture {
+            name: format!("{:016x}", t.hash),
+            width: t.width,
+            height: t.height,
+            depth: 1,
+            levels: t.mips,
+            format: (STORE.format)(t.dxgi as u8),
+            tile_mode: t.tile_mode as u8,
+            platform: &STORE,
+            data: Vec::new(),
+            at: 0,
+        };
+        let tiling = (STORE.tiling)(tex.tile_mode).with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
+        let elem = tex.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.dxgi))?;
+        let pat = (tiling.pattern)(elem, tex.format.block).with_context(|| format!("no tile pattern for DXGI format {}", t.dxgi))?;
+        let (_, total) = (tiling.mips)(pat, elem as u64, if tex.format.block { 4 } else { 1 }, t.width, t.height, t.mips).context("unsupported mip layout")?;
+        let k0 = self.word_at(t.vstart).context("the texture does not start a chunk")?;
+        let k1 = self.word_at(t.vstart + total).context("the texture's levels do not end a chunk")?;
+        Ok((tex, k0..k1))
+    }
+
+    /// The word whose chunk starts at virtual offset `v` (the end word for the end).
+    fn word_at(&self, v: u64) -> Option<usize> {
+        self.words[1..].binary_search_by_key(&v, |&w| vstart(w)).ok().map(|i| i + 1)
+    }
+
+    /// The decoded bytes of chunks `k` (stored, zlib, or BCPack of the texture's block format `mode`).
+    fn read(&self, f: &mut std::fs::File, k: Range<usize>, mode: Option<bcpack::format::Mode>) -> Result<Vec<u8>> {
+        let (window, quads) = (bcpack::bc1::Window::default_table(), bcpack::bc1::QuadTable::default_table());
+        let mut out = Vec::new();
+        for k in k {
+            let (w, next) = (self.words[k], self.words[k + 1]);
+            let vlen = (vstart(next) - vstart(w)) as usize;
+            let raw = read_at(f, off(w), (off(next) - off(w)) as usize)?;
+            let bytes = match codec(w) {
+                0 => raw.get(..vlen).context("a stored chunk shorter than its virtual size")?.to_vec(),
+                ZLIB => {
+                    let mut v = Vec::with_capacity(vlen);
+                    flate2::read::ZlibDecoder::new(&raw[..raw.len() - pad(w) as usize]).take(vlen as u64).read_to_end(&mut v)?;
+                    v
+                }
+                c => {
+                    let m = mode.filter(|m| m.codec() as u64 == c << 2).with_context(|| format!("chunk {k}: codec {c} does not hold this texture's format"))?;
+                    bcpack::decode_chunk(m, &raw, vlen / m.block_bytes(), &window, &quads).map_err(|e| anyhow::anyhow!("chunk {k}: {e}"))?.blocks
+                }
+            };
+            ensure!(bytes.len() == vlen, "chunk {k}: {} bytes decoded, {vlen} expected", bytes.len());
+            out.extend_from_slice(&bytes);
+        }
+        Ok(out)
+    }
+
+    /// `t` as a dictionary texture holding all its levels' bytes.
+    pub fn texture(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Range<usize>)> {
+        let (mut tex, k) = self.layout(t)?;
+        let mode = bcpack::pixels::mode_from_dxgi(t.dxgi).map(|m| m.0);
+        tex.data = self.read(&mut std::fs::File::open(&self.path)?, k.clone(), mode)?;
+        Ok((tex, k))
+    }
+
+    /// Level 0 of `t` as PNG the way `convert` writes it: bcpack-rs over the chunks of `t` alone.
+    pub fn png(&self, t: &bcpack::ttpf::Texture) -> Result<Vec<u8>> {
+        let k0 = self.word_at(t.vstart).context("the texture does not start a chunk")?;
+        // the chunks up to the next texture's start
+        let end = self.textures.iter().map(|x| x.vstart).filter(|&v| v > t.vstart).min().unwrap_or(u64::MAX);
+        let k1 = (1 + self.words[1..].partition_point(|&w| vstart(w) < end)).min(self.words.len() - 1);
+        let base = off(self.words[k0]);
+        let data = read_at(&mut std::fs::File::open(&self.path)?, base, (off(self.words[k1]) - base) as usize)?;
+        let chunks = (1..self.words.len() - 1)
+            .map(|k| {
+                let (w, next) = (self.words[k], self.words[k + 1]);
+                // chunks outside the bytes read are put out of reach
+                let file_off = if (k0..k1).contains(&k) { off(w) - base } else { u64::MAX / 2 };
+                bcpack::ttpf::Chunk { index: k - 1, file_off, file_len: off(next) - off(w), pad: pad(w), vstart: vstart(w), vlen: vstart(next) - vstart(w), codec: (codec(w) << 2) as u8 }
+            })
+            .collect();
+        texture::store_png(&bcpack::ttpf::Store { data, vsize: 0, chunks, etpf_off: 0 }, t)
+    }
+}
+
+/// Whether vicerpf reads `t` (as `convert` does, through bcpack-rs): a block format bcpack-rs decodes,
+/// tile mode 0 to 3, one slice. The stores' other textures (pixel formats, arrays, cube maps) are not
+/// decoded.
+fn readable(t: &bcpack::ttpf::Texture) -> bool {
+    t.array_size == 1 && t.tile_mode <= 3 && bcpack::pixels::mode_from_dxgi(t.dxgi).is_some()
+}
+
+/// A texture's new chunks.
+pub struct Edit {
+    pub hash: u64,
+    k: Range<usize>,
+    codec: u64,
+    chunks: Vec<Vec<u8>>,
+    /// level 0 as it now decodes (texture.rs), for reading the store back
+    pixels: texture::Image,
+}
+
+/// The textures `files` (`<texture>.png`, in mod order: a later file of one texture wins) replace,
+/// as new chunks: zlib, or stored when `stored`. A texture whose image is already its level 0 gets
+/// none, unless `stored` (`mod live` then writes its edits in place). Errors name the file's member.
+pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit>, Vec<String>) {
+    let (mut out, mut errors) = (Vec::new(), Vec::new());
+    let mut by: Vec<(u64, Vec<&(String, PathBuf)>)> = Vec::new();
+    for f in files {
+        let Some(stem) = f.0.strip_suffix(".png") else {
+            errors.push(format!("{}: a texture of a store is replaced by a .png (this build reads no DDS)", f.0));
+            continue;
+        };
+        match st.find(stem) {
+            Some(t) => match by.iter_mut().find(|b| b.0 == t.hash) {
+                Some(b) => b.1.push(f),
+                None => by.push((t.hash, vec![f])),
+            },
+            None => errors.push(format!("{}: {} has no texture {stem}", f.0, st.path.display())),
+        }
+    }
+    for (hash, fs) in by {
+        let t = st.textures.iter().find(|t| t.hash == hash).unwrap();
+        let one = || -> Result<Option<Edit>> {
+            let (mut tex, k) = st.texture(t)?;
+            let mut changed = false;
+            for (_, p) in &fs {
+                let img = texture::read_png(&std::fs::read(p)?).with_context(|| format!("reading {}", p.display()))?;
+                let mut bytes = tex.data.clone();
+                changed |= texture::replace(&mut bytes, &tex, &img)?;
+                tex.data = bytes;
+            }
+            if !changed && !stored {
+                return Ok(None);
+            }
+            let pixels = texture::pixels(&tex, &texture::level0(&tex)?)?;
+            let mut chunks = Vec::new();
+            let mut at = 0;
+            for k in k.clone() {
+                let piece = &tex.data[at..at + (vstart(st.words[k + 1]) - vstart(st.words[k])) as usize];
+                at += piece.len();
+                chunks.push(if stored {
+                    piece.to_vec()
+                } else {
+                    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+                    z.write_all(piece)?;
+                    z.finish()?
+                });
+            }
+            Ok(Some(Edit { hash, k, codec: if stored { 0 } else { ZLIB }, chunks, pixels }))
+        };
+        match one() {
+            Ok(e) => out.extend(e),
+            Err(e) => errors.push(format!("{}: {e:#}", fs.last().unwrap().0)),
+        }
+    }
+    out.sort_by_key(|e| e.k.start);
+    (out, errors)
+}
+
+/// `st` with `edits` (from `edits`) into `out`: the header, table and index as they were but for the
+/// chunk words, every chunk in table order, each one not replaced copied as it is.
+pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
+    let n = st.words.len();
+    let mut words = st.words.clone();
+    let mut pos = off(st.words[1]);
+    let mut plan: Vec<std::result::Result<Range<u64>, (usize, usize)>> = Vec::new(); // a copy, or (edit, chunk)
+    let mut k = 1;
+    while k < n - 1 {
+        if let Some((i, e)) = edits.iter().enumerate().find(|(_, e)| e.k.start == k) {
+            for (j, c) in e.chunks.iter().enumerate() {
+                let w = st.words[k + j];
+                let end = pos + c.len() as u64;
+                // the chunks after keep their place within a 4 KiB page
+                let pad = off(st.words[k + j + 1]).wrapping_sub(end) & 0xFFF;
+                words[k + j] = (w & 0x000F_FFFF_C000_0000) | pad << 52 | e.codec << 26 | pos >> 8;
+                plan.push(Err((i, j)));
+                pos = end + pad;
+            }
+            k = e.k.end;
+        } else {
+            let w = st.words[k];
+            words[k] = (w & !0xFF_FFFF) | pos >> 8;
+            let len = off(st.words[k + 1]) - off(w);
+            match plan.last_mut() {
+                Some(Ok(r)) if r.end == off(w) => r.end += len,
+                _ => plan.push(Ok(off(w)..off(w) + len)),
+            }
+            pos += len;
+            k += 1;
+        }
+    }
+    ensure!(pos < 1 << 32, "the store would be {pos} bytes: the game reads a store's offsets in 32 bits");
+    words[n - 1] = (st.words[n - 1] & !0xFF_FFFF) | pos >> 8;
+    let mut f = std::fs::File::open(&st.path)?;
+    let mut head = read_at(&mut f, 0, off(st.words[1]) as usize)?;
+    for (i, w) in words.iter().enumerate() {
+        head[0x10 + 8 * i..0x18 + 8 * i].copy_from_slice(&w.to_le_bytes());
+    }
+    out.write_all(&head)?;
+    for p in plan {
+        match p {
+            Ok(r) => {
+                f.seek(SeekFrom::Start(r.start))?;
+                let n = std::io::copy(&mut (&mut f).take(r.end - r.start), out)?;
+                ensure!(n == r.end - r.start, "{} ended early", st.path.display());
+            }
+            Err((i, j)) => {
+                let (e, c) = (&edits[i], &edits[i].chunks[j]);
+                out.write_all(c)?;
+                out.write_all(&vec![0; (off(words[e.k.start + j + 1]) - off(words[e.k.start + j])) as usize - c.len()])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A store just written, read back: its tables as the game reads them, and each replaced texture's
+/// level 0 through bcpack-rs (as `convert` reads it) the pixels written.
+pub fn read_back(path: &Path, edits: &[Edit]) -> Result<()> {
+    let st = Store::open(path)?;
+    for e in edits {
+        let t = st.textures.iter().find(|t| t.hash == e.hash).context("a replaced texture is missing")?;
+        let got = texture::read_png(&st.png(t)?)?;
+        ensure!(got == e.pixels, "texture {:016x} does not read back as written", e.hash);
+    }
+    Ok(())
+}
+
+/// `mod live`: `files` written into the stored chunks of their textures in the store `rebuilt` (packed
+/// by `mod live`, so a texture's size never changes).
+pub fn write_in_place(rebuilt: &Path, files: &[(String, PathBuf)]) -> Result<()> {
+    let st = Store::open(rebuilt)?;
+    let (edits, errors) = edits(&st, files, true);
+    ensure!(errors.is_empty(), "{}", errors.join("; "));
+    let mut f = std::fs::OpenOptions::new().write(true).open(rebuilt)?;
+    for e in &edits {
+        ensure!(e.k.clone().all(|k| codec(st.words[k]) == 0), "texture {:016x} is not stored for live edits in {}: run mod live again", e.hash, rebuilt.display());
+        for (k, c) in e.k.clone().zip(&e.chunks) {
+            f.seek(SeekFrom::Start(off(st.words[k])))?;
+            f.write_all(c)?;
+        }
+    }
+    f.sync_data()?;
+    Ok(())
+}
+
+/// `verify` of a store: its tables, and every texture vicerpf reads starting and ending on a chunk.
+pub fn verify(path: &Path) -> Result<Vec<String>> {
+    let st = Store::open(path)?;
+    let mut problems = Vec::new();
+    for t in st.textures.iter().filter(|t| readable(t)) {
+        if let Err(e) = st.layout(t) {
+            {
+                problems.push(format!("texture {:016x} ({}x{}, {} levels, DXGI {}, tile mode {}): {e:#}", t.hash, t.width, t.height, t.mips, t.dxgi, t.tile_mode));
+            }
+        }
+    }
+    Ok(problems)
+}
+
+/// The store a mod path goes into, and the texture file in it: (`data/ttdb/ui/x.ttpf`, `tex.png`).
+pub fn split(rel: &str) -> Option<(&str, &str)> {
+    let (store, member) = rel.rsplit_once('/')?;
+    store.to_ascii_lowercase().ends_with(".ttpf").then_some((store, member))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A PNG of `side` x `side` pixels of one colour.
+    pub(crate) fn flat_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, side, side);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&rgba.repeat((side * side) as usize)).unwrap();
+        out
+    }
+
+    /// A store laid out as the game's are, written to `path` (and returned): texture 1, 64x64 BC1 in 4 KiB
+    /// tiles, one zlib chunk; texture 2, 256x256 BC1 in one 64 KiB tile, two stored chunks of 32 KiB.
+    pub(crate) fn store(path: &Path) -> Vec<u8> {
+        let tiled = |w: u32, tm: u8, px: Vec<u8>| {
+            let tiling = (STORE.tiling)(tm).unwrap();
+            let total = (tiling.mips)((tiling.pattern)(8, true).unwrap(), 8, 4, w, w, 1).unwrap().1 as usize;
+            let t = texture::Texture { name: String::new(), width: w, height: w, depth: 1, levels: 1, format: (STORE.format)(71), tile_mode: tm, platform: &STORE, data: vec![0; total], at: 0 };
+            let mut bytes = t.data.clone();
+            texture::replace(&mut bytes, &t, &texture::Image { width: w, height: w, grey16: false, px }).unwrap();
+            bytes
+        };
+        let a = tiled(64, 1, [200, 40, 90, 255].repeat(64 * 64));
+        let b = tiled(256, 0, (0..256 * 256).flat_map(|i| [(i % 256) as u8 & 0xF8, (i / 256) as u8 & 0xFC, 0, 255]).collect());
+        assert_eq!((a.len(), b.len()), (0x1000, 0x10000));
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        z.write_all(&a).unwrap();
+        let za = z.finish().unwrap();
+        // the header and 5 words, the index of 2 textures at 0x100, the chunks from 0x200
+        let word = |off: u64, v: u64, codec: u64, pad: u64| (v >> 12) << 30 | pad << 52 | codec << 26 | off >> 8;
+        let pad_a = 0x100 - za.len() as u64 % 0x100;
+        let at = [0x200, 0x200 + za.len() as u64 + pad_a];
+        let words = [0x1, word(at[0], 0x1000, ZLIB, pad_a), word(at[1], 0x2000, 0, 0), word(at[1] + 0x8000, 0xA000, 0, 0), word(at[1] + 0x10000, 0x12000, 1, 0)];
+        let mut f = b"RDS5".to_vec();
+        f.extend_from_slice(&5u32.to_le_bytes());
+        f.extend_from_slice(&0x12000u64.to_le_bytes());
+        for w in words {
+            f.extend_from_slice(&w.to_le_bytes());
+        }
+        f.resize(0x100, 0);
+        f.extend_from_slice(b"ETPF\x7a\x02\0\0\x02\0\0\0\0\0\0\0");
+        // one level each, counted as the game counts them: d0's top bits plus d1's low 3 (1 + 0 for the
+        // first, as the tile mode 1 icons of ttdb_ui have it, which bcpack-rs would read as 2 levels; 0 + 1)
+        for (side, tm, v, top, low) in [(64u32, 1u32, 0x1000u32, 1u32, 0u32), (256, 0, 0x2000, 0, 1)] {
+            for d in [(side - 1) | (side - 1) << 14 | top << 28, 71 << 3 | tm << 24 | low, v >> 12, 0] {
+                f.extend_from_slice(&d.to_le_bytes());
+            }
+        }
+        f.extend_from_slice(&1u64.to_le_bytes());
+        f.extend_from_slice(&2u64.to_le_bytes());
+        f.resize(0x200, 0);
+        f.extend_from_slice(&za);
+        f.resize(at[1] as usize, 0);
+        f.extend_from_slice(&b);
+        std::fs::write(path, &f).unwrap();
+        f
+    }
+
+    /// The synthetic store reads as the game reads it. An unedited PNG gives the store's own bytes; a
+    /// texture replaced reads back (through bcpack-rs, as convert reads it) as the image, in zlib chunks,
+    /// and the other texture keeps its bytes, moved by whole 4 KiB pages; another size is refused.
+    #[test]
+    fn a_texture_replaced_reads_back_and_nothing_else_changes() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("s.ttpf");
+        let orig = store(&src);
+        let st = Store::open(&src).unwrap();
+        assert_eq!(st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(), [1, 1]);
+        let own = dir.join("0000000000000002.png");
+        std::fs::write(&own, st.png(&st.textures[1]).unwrap()).unwrap();
+        let (e, errors) = edits(&st, &[("0000000000000002.png".into(), own.clone())], false);
+        assert!(e.is_empty() && errors.is_empty(), "{errors:?}");
+        let mut out = Vec::new();
+        write(&st, &e, &mut out).unwrap();
+        assert!(out == orig, "an unedited round trip changes the store");
+
+        let magenta = dir.join("magenta.png");
+        std::fs::write(&magenta, flat_png(64, [255, 0, 255, 255])).unwrap();
+        let files = vec![("0000000000000001.png".to_string(), magenta.clone())];
+        let (e, errors) = edits(&st, &files, false);
+        assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+        let rebuilt = dir.join("out.ttpf");
+        write(&st, &e, &mut std::fs::File::create(&rebuilt).unwrap()).unwrap();
+        read_back(&rebuilt, &e).unwrap();
+        let new = Store::open(&rebuilt).unwrap();
+        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [255, 0, 255, 255]));
+        assert_eq!(codec(new.words[1]), ZLIB);
+        assert_eq!((off(new.words[2]) - off(st.words[2])) % 4096, 0);
+        let bytes = std::fs::read(&rebuilt).unwrap();
+        assert_eq!(&bytes[off(new.words[2]) as usize..], &orig[off(st.words[2]) as usize..]);
+        assert_eq!(&bytes[0x100..0x200], &orig[0x100..0x200], "the index is kept");
+
+        let (_, errors) = edits(&st, &[("0000000000000001.png".into(), own.clone())], false);
+        assert!(errors.len() == 1 && errors[0].contains("the image is 256x256, the texture 64x64"), "{errors:?}");
+        let (_, errors) = edits(&st, &[("nothing.png".into(), own.clone())], false);
+        assert!(errors.len() == 1 && errors[0].contains("has no texture nothing"), "{errors:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `mod live`: a texture packed in stored chunks takes a new image in place; one that is not is refused.
+    #[test]
+    fn a_stored_texture_is_edited_in_place() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpflive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("s.ttpf");
+        store(&src);
+        let st = Store::open(&src).unwrap();
+        let (magenta, red) = (dir.join("magenta.png"), dir.join("red.png"));
+        std::fs::write(&magenta, flat_png(64, [255, 0, 255, 255])).unwrap();
+        std::fs::write(&red, flat_png(64, [255, 0, 0, 255])).unwrap();
+        let (e, _) = edits(&st, &[("0000000000000001.png".into(), magenta)], true);
+        let rebuilt = dir.join("live.ttpf");
+        write(&st, &e, &mut std::fs::File::create(&rebuilt).unwrap()).unwrap();
+        let len = std::fs::metadata(&rebuilt).unwrap().len();
+        write_in_place(&rebuilt, &[("0000000000000001.png".into(), red.clone())]).unwrap();
+        let new = Store::open(&rebuilt).unwrap();
+        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [255, 0, 0, 255]));
+        assert_eq!(std::fs::metadata(&rebuilt).unwrap().len(), len);
+        let err = write_in_place(&src, &[("0000000000000001.png".into(), red)]).unwrap_err();
+        assert!(format!("{err:#}").contains("not stored for live edits"), "{err:#}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The package's stores (VICERPF_GAME_DIR), from the game folder down.
+    fn game_stores() -> Vec<PathBuf> {
+        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return Vec::new() };
+        let (mut out, mut dirs) = (Vec::new(), vec![PathBuf::from(dir)]);
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttpf")) {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Every store of the package (tables only) reads as the game reads it, and every texture whose
+    /// format vicerpf lays out starts a chunk and ends one. Prints per store the textures and how many
+    /// are laid out.
+    #[test]
+    #[ignore]
+    fn every_store_reads_as_the_game_reads_it() {
+        let stores = game_stores();
+        let (mut all, mut laid, mut bad) = (0, 0, std::collections::BTreeMap::<String, usize>::new());
+        for p in &stores {
+            let st = Store::open(p).unwrap();
+            let problems = verify(p).unwrap();
+            for x in &problems {
+                // the kind: tile mode and whether square, and the message
+                let t = st.textures.iter().find(|t| x.contains(&format!("{:016x}", t.hash))).unwrap();
+                *bad.entry(format!("tile mode {}, {}: {}", t.tile_mode, if t.width == t.height { "square" } else { "not square" }, x.rsplit(": ").next().unwrap())).or_default() += 1;
+            }
+            let n = st.textures.iter().filter(|t| st.layout(t).is_ok()).count();
+            println!("{}: {} chunks, {} textures, {n} laid out, {} problems", p.display(), st.words.len() - 2, st.textures.len(), problems.len());
+            (all, laid) = (all + st.textures.len(), laid + n);
+        }
+        println!("{} stores, {all} textures, {laid} laid out by vicerpf; problems: {bad:#?}", stores.len());
+        assert!(!stores.is_empty() && bad.is_empty());
+    }
+
+    /// Every `step`th texture (VICERPF_STEP, default 50) of every store whose format vicerpf lays out:
+    /// level 0 read through texture.rs from all its levels' bytes is the image bcpack-rs reads (`convert`).
+    #[test]
+    #[ignore]
+    fn store_textures_read_through_texture_rs_as_bcpack_reads_them() {
+        let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(50);
+        let (mut n, mut by) = (0, std::collections::BTreeMap::<(u32, u32), usize>::new());
+        for p in game_stores() {
+            let st = Store::open(&p).unwrap();
+            for t in st.textures.iter().step_by(step) {
+                let Ok((tex, _)) = st.texture(t) else { continue };
+                let Ok(png) = st.png(t) else { continue };
+                let ours = texture::pixels(&tex, &texture::level0(&tex).unwrap()).unwrap();
+                assert!(ours == texture::read_png(&png).unwrap(), "{}: {:016x}", p.display(), t.hash);
+                n += 1;
+                *by.entry((t.dxgi, t.tile_mode)).or_default() += 1;
+            }
+        }
+        println!("{n} textures read alike; by (DXGI, tile mode): {by:?}");
+        assert!(n > 0);
+    }
+
+    #[test]
+    fn mod_paths_name_their_store() {
+        assert_eq!(split("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png"), Some(("data/ttdb/ui/ttdb_ui.ttpf", "filter_story.png")));
+        assert_eq!(split("data.rpf/x.ztd/a.png"), None);
+    }
+}

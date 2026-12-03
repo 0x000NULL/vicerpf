@@ -2,10 +2,11 @@
 //! on 127.0.0.1, shown in a native window (the system WebView, through wry) on Windows and macOS and
 //! in the web browser elsewhere.
 //!
-//! Browse archives (nested ones as folders), search, preview (text, hex, text tables, PSIN as XML,
-//! textures, audio), extract (buttons, or drag an entry out of the window), replace (drop a file on
-//! an entry, a texture or a sound: the converted forms of `mod pack`), and build the changes into a
-//! mod installed for the mod loader (`mods.rs`).
+//! Browse archives (nested ones as folders) and the texture stores beside them (`data/ttdb/**/*.ttpf`,
+//! shown as their textures), search, preview (text, hex, text tables, PSIN as XML, textures, audio),
+//! extract (buttons, or drag an entry out of the window), replace (drop a file on an entry, a texture
+//! or a sound: the converted forms of `mod pack`), and build the changes into a mod installed for the
+//! mod loader (`mods.rs`).
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
@@ -15,7 +16,7 @@
 //! /api/build?name=.
 
 use crate::dav::{pct_decode, Node, Tree};
-use crate::{awc, convert, mods, modpack, texttable, texture, Ctx};
+use crate::{awc, convert, mods, modpack, texttable, texture, ttpf, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -26,6 +27,9 @@ use std::sync::{Arc, Mutex};
 
 const PAGE: &str = include_str!("gui.html");
 
+/// The tree's archive number of a texture store; its entry number is its place in `App::stores`.
+const STORE: usize = usize::MAX;
+
 struct App<'a> {
     ctx: &'a Ctx,
     game: PathBuf,
@@ -35,6 +39,9 @@ struct App<'a> {
     mods_root: PathBuf,
     dict: HashMap<u32, String>,
     cache: Mutex<Vec<((usize, usize), Arc<Vec<u8>>)>>,
+    /// the texture stores of the game folder, and the one whose tables were read last
+    stores: Vec<PathBuf>,
+    store: Mutex<Option<(usize, Arc<ttpf::Store>)>>,
 }
 
 struct Reply {
@@ -61,8 +68,26 @@ impl App<'_> {
         }
     }
 
+    /// The texture store `p` is, if it is one.
+    fn store(&self, p: &str) -> Result<Option<Arc<ttpf::Store>>> {
+        let (a, i) = self.file(p)?;
+        if a != STORE {
+            return Ok(None);
+        }
+        let mut last = self.store.lock().unwrap();
+        if let Some((j, st)) = &*last {
+            if *j == i {
+                return Ok(Some(st.clone()));
+            }
+        }
+        let st = Arc::new(ttpf::Store::open(&self.stores[i])?);
+        *last = Some((i, st.clone()));
+        Ok(Some(st))
+    }
+
     fn bytes(&self, p: &str) -> Result<Arc<Vec<u8>>> {
         let k = self.file(p)?;
+        ensure!(k.0 != STORE, "{p} is a texture store: its textures are shown, and extracted as PNG");
         if let Some((_, d)) = self.cache.lock().unwrap().iter().find(|(c, _)| *c == k) {
             return Ok(d.clone());
         }
@@ -115,6 +140,12 @@ impl App<'_> {
     }
 
     fn info(&self, p: &str) -> Result<Value> {
+        if let Some(st) = self.store(p)? {
+            let size = std::fs::metadata(&st.path)?.len();
+            let name = |h: u64| self.ctx.names.get(h).map(crate::safe).unwrap_or_else(|| format!("{h:016x}"));
+            let textures: Vec<Value> = st.textures.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": name(t.hash), "file": name(t.hash), "w": t.width, "h": t.height, "dxgi": t.dxgi, "levels": t.mips })).collect();
+            return Ok(json!({ "path": p, "size": size, "kind": "textures", "what": "texture store", "textures": textures }));
+        }
         let d = self.bytes(p)?;
         let mut v = json!({ "path": p, "size": d.len() });
         let kind = if d.starts_with(b"PSIN") {
@@ -155,18 +186,25 @@ impl App<'_> {
     }
 
     fn tex(&self, p: &str, i: usize, staged: bool) -> Result<Reply> {
+        if let Some(st) = self.store(p)? {
+            let t = st.textures.get(i).context("no such texture")?;
+            let file = format!("{}.png", self.ctx.names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash)));
+            let png = if staged { self.staged_png(p, &file)? } else { st.png(t)? };
+            return Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(file) });
+        }
         let d = self.bytes(p)?;
         let texs = texture::dictionary(self.ctx.exe.platform, &d, self.virt(p)? as usize)?;
         let t = texs.get(i).context("no such texture")?;
         let file = format!("{}.png", crate::safe(&t.name));
         // the card shows the staged replacement (what the mod will hold); its PNG button gets the game's own
-        let png = if staged {
-            ensure!(!file.contains("..") && !file.contains(['/', '\\']), "bad name");
-            std::fs::read(self.work.join(p.trim_start_matches('/')).join(&file))?
-        } else {
-            texture::png(t, &texture::level0(t)?)?
-        };
+        let png = if staged { self.staged_png(p, &file)? } else { texture::png(t, &texture::level0(t)?)? };
         Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(file) })
+    }
+
+    /// The PNG staged for texture `file` of `p`.
+    fn staged_png(&self, p: &str, file: &str) -> Result<Vec<u8>> {
+        ensure!(!file.contains("..") && !file.contains(['/', '\\']), "bad name");
+        Ok(std::fs::read(self.work.join(p.trim_start_matches('/')).join(file))?)
     }
 
     fn audio(&self, p: &str, i: usize) -> Result<Reply> {
@@ -180,7 +218,8 @@ impl App<'_> {
     /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
     /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
-        self.file(p)?;
+        let (a, _) = self.file(p)?;
+        ensure!(a != STORE || as_.ends_with(".png"), "a texture store is not replaced whole: give a PNG to one of its textures");
         ensure!(!as_.contains("..") && !as_.contains('\\'), "bad name");
         converted_form(as_, body)?;
         let rel = format!("{}{as_}", p.trim_start_matches('/'));
@@ -318,12 +357,26 @@ pub enum Open {
 
 pub fn run(ctx: &Ctx, game: &Path, exe: &Path, work: Option<PathBuf>, mods_root: PathBuf, open: Open) -> Result<()> {
     eprintln!("reading the archives of {} ...", game.display());
-    let tree = Tree::build(ctx, game)?;
+    let mut tree = Tree::build(ctx, game)?;
+    // the texture stores, at their paths in the game folder
+    let mut stores = Vec::new();
+    let mut dirs = vec![game.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(&d)?.flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttpf")) {
+                let rel = p.strip_prefix(game).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                tree.add(&rel, STORE, stores.len(), p.metadata()?.len());
+                stores.push(p);
+            }
+        }
+    }
     let work = match work {
         Some(w) => w,
         None => std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))).context("no data folder: give --work")?.join("vicerpf").join("gui-work"),
     };
-    let app = App { ctx, game: game.to_path_buf(), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()) };
+    let app = App { ctx, game: game.to_path_buf(), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None) };
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let url = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());

@@ -22,6 +22,7 @@ mod refs;
 mod search;
 mod texttable;
 mod texture;
+mod ttpf;
 mod tui;
 mod unconvert;
 mod vehicle;
@@ -194,7 +195,7 @@ enum Cmd {
     /// Check archives: signatures, entry layout, names against their joaat, and with --data every
     /// entry's contents. Exits non-zero when anything fails.
     Verify {
-        /// An archive (nested ones included), or a folder of them
+        /// An archive (nested ones included), a folder of them, or a texture store (.ttpf)
         path: String,
         /// Also decode every entry
         #[arg(long)]
@@ -626,6 +627,16 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Search { dir, query, .. } if query.join(" ") != "build" => {
             let n = search::search(cli.names.clone().or_else(Names::default_path).as_deref(), dir, &query.join(" "), cli.json, &mut std::io::stdout().lock())?;
             if !cli.json { eprintln!("{n} entries") }
+            return Ok(());
+        }
+        // a texture store needs no executable: its tables as the game reads them
+        Cmd::Verify { path, .. } if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() => {
+            let problems = ttpf::verify(Path::new(path))?;
+            for p in &problems {
+                if cli.json { println!("{}", serde_json::json!({ "store": path, "problem": p })) } else { println!("{path}: {p}") }
+            }
+            if cli.json { println!("{}", serde_json::json!({ "stores": 1, "problems": problems.len() })) } else { println!("1 texture store: {} problems", problems.len()) }
+            if !problems.is_empty() { bail!("{} problems", problems.len()) }
             return Ok(());
         }
         _ => {}

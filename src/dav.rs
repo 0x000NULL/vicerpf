@@ -40,17 +40,22 @@ impl Tree {
                 if labels.contains(&path.to_ascii_lowercase()) {
                     continue; // a nested archive: a folder of its own
                 }
-                let (parent, name) = path.rsplit_once('/').unwrap();
-                let p = t.dir(parent);
-                let id = t.nodes.len();
-                t.nodes.push(Node::File { archive: ai, entry: ei, size: e.size });
-                if let Node::Dir(c) = &mut t.nodes[p] {
-                    c.insert(name.to_string(), id);
-                }
+                t.add(&path, ai, ei, e.size);
             }
         }
         t.archives = archives;
         t
+    }
+
+    /// A file at `path` (its folders made if missing) standing for `entry` of `archive`.
+    pub fn add(&mut self, path: &str, archive: usize, entry: usize, size: u64) {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let p = self.dir(parent);
+        let id = self.nodes.len();
+        self.nodes.push(Node::File { archive, entry, size });
+        if let Node::Dir(c) = &mut self.nodes[p] {
+            c.insert(name.to_string(), id);
+        }
     }
 
     /// The folder at `path`, made (with its parents) if missing.

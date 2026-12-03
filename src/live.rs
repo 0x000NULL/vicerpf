@@ -5,7 +5,8 @@
 //! with write sharing). The new bytes are in the file at once; whether the running game reads the entry
 //! again, and when, has not been shown. An edit that changes the size needs a restart, which `mod live`
 //! says. An entry stored as one deflate stream (161 in the game) cannot be stored so, and `mod live`
-//! refuses a mod that touches one.
+//! refuses a mod that touches one. A texture of a store (src/ttpf.rs) is packed in stored chunks too:
+//! its size never changes, so every edit of it goes in place.
 
 use crate::{modpack, mods, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
@@ -85,7 +86,12 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
                 continue;
             }
             seen.insert(t.clone(), st);
-            match contents(ctx, game, t, g).and_then(|b| write_in_place(ctx, out, t, &b)) {
+            let done = if t.to_ascii_lowercase().ends_with(".ttpf") {
+                crate::ttpf::write_in_place(&out.join(t), g)
+            } else {
+                contents(ctx, game, t, g).and_then(|b| write_in_place(ctx, out, t, &b))
+            };
+            match done {
                 Ok(()) => println!("updated {t}"),
                 Err(e) => eprintln!("{t}: {e:#}"),
             }
