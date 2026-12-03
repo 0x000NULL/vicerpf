@@ -115,8 +115,12 @@ the window opens (under Windows Terminal, the default on Windows 11, it is minim
 it closes the app). In the window a texture is replaced only by a PNG and a sound only by an Ogg file,
 checked when the file is given; a replaced texture shows its new picture, and its PNG button still saves
 the game's own. The Changes panel says so whenever the mod loader is not in the mods folder, and
-**Build and install** says it again: the game stops on a rebuilt archive without `vicerpf_mods.dll`,
-which is not shipped as a binary and is built from `tools\modloader` (its README says how).
+**Build and install** says it again: the game stops on a rebuilt archive without `vicerpf_mods.dll`.
+When that file lies beside the running program, the warning has a button, **Copy the mod loader here**,
+that copies it into the mods folder (making the folder) and the warning goes away; `vicerpf mod loader
+[--mods <folder>]` does the same from a terminal. The release workflow packs `vicerpf_mods.dll` beside
+`vicerpf.exe` in the Windows x64 zip from the next release on; until then, and for other builds, build it
+from `tools\modloader` (its README says how) and put it beside the program or into the mods folder.
 
 ### Convert
 

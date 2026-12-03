@@ -10,7 +10,7 @@
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement), /api/audio?p=&i= (Ogg Opus), /api/staged, /api/loader (why the
-//! mod loader is missing, or null); POST /api/stage?p=&as= (body: the file), /api/unstage?f=,
+//! mod loader is missing, or null, and whether it lies beside the program); POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it),
 //! /api/build?name=.
 
 use crate::dav::{pct_decode, Node, Tree};
@@ -210,6 +210,11 @@ impl App<'_> {
         Ok(json!({ "installed": name, "mods": self.mods_root, "warning": mods::loader_missing(&self.mods_root) }))
     }
 
+    /// Why the loader is missing (or null) and whether the page may offer to copy it from beside the program.
+    fn loader(&self) -> Value {
+        json!({ "warning": mods::loader_missing(&self.mods_root), "beside": mods::loader_beside().is_some() })
+    }
+
     fn route(&self, method: &str, target: &str, body: &[u8]) -> Result<Reply> {
         let q = query(target);
         let p = q.get("p").map(String::as_str).unwrap_or("/");
@@ -224,7 +229,11 @@ impl App<'_> {
             ("GET", "/api/tex") => self.tex(p, i()?, q.contains_key("staged")),
             ("GET", "/api/audio") => self.audio(p, i()?),
             ("GET", "/api/staged") => ok_json(self.staged()?),
-            ("GET", "/api/loader") => ok_json(json!(mods::loader_missing(&self.mods_root))),
+            ("GET", "/api/loader") => ok_json(self.loader()),
+            ("POST", "/api/loader") => {
+                mods::install_loader(&self.mods_root, &mods::loader_beside().context("the loader is not beside the program")?)?;
+                ok_json(self.loader())
+            }
             ("GET", "/api/refs") => {
                 // entries that mention this one (refs index; empty when there is none)
                 let mut out = Vec::new();

@@ -188,7 +188,14 @@ function renderStaged() {
   $('#build').disabled = !staged.length;
 }
 // the mods folder without the mod loader is said in the panel, before a build, not only after one
-const loader = () => api('/api/loader').then(r => r.json()).then(w => { $('#loader').textContent = w ? 'Warning: ' + w : ''; $('#loader').hidden = !w; });
+const loader = () => api('/api/loader').then(r => r.json()).then(l => {
+  const el = $('#loader'); el.hidden = !l.warning; el.textContent = l.warning ? 'Warning: ' + l.warning : '';
+  if (l.warning && l.beside) {
+    const b = document.createElement('button'); b.id = 'copy-loader'; b.textContent = 'Copy the mod loader here';
+    b.onclick = () => api('/api/loader', { method: 'POST' }).then(() => { toast('Mod loader copied.', 4000); loader(); }).catch(e => toast('Copy failed: ' + e.message, 9000));
+    el.append(' ', b);
+  }
+});
 $('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; loader(); };
 $('#build').onclick = async () => {
   const b = $('#build'); b.disabled = true; b.textContent = 'Building…';

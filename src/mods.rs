@@ -43,7 +43,30 @@ pub fn game_build(game: &Path) -> Result<String> {
 /// A warning when the mod loader is not in `root`: without its signature switch the game stops on
 /// the first rebuilt archive it opens (an assertion in System Init).
 pub fn loader_missing(root: &Path) -> Option<String> {
-    (!root.join("vicerpf_mods.dll").is_file()).then(|| format!("the mod loader (vicerpf_mods.dll) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches)", root.display()))
+    (!root.join(LOADER).is_file()).then(|| format!("the mod loader ({LOADER}) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches). `vicerpf mod loader` copies it from beside the program (a release zip holds it); otherwise build it from tools/modloader", root.display()))
+}
+
+const LOADER: &str = "vicerpf_mods.dll";
+
+/// The loader lying beside the running program, where a release zip puts it.
+pub fn loader_beside() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.with_file_name(LOADER)).filter(|p| p.is_file())
+}
+
+/// Copy the loader `from` into the mods folder `root` (made if it is not there); returns where it went.
+pub fn install_loader(root: &Path, from: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
+    let to = root.join(LOADER);
+    std::fs::copy(from, &to).with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+    Ok(to)
+}
+
+/// `mod loader`: put the loader from beside the program into the mods folder.
+pub fn loader(root: &Path) -> Result<()> {
+    let from = loader_beside().with_context(|| format!("{LOADER} is not beside the program: a release zip holds it, or build it from tools/modloader (its README)"))?;
+    let to = install_loader(root, &from)?;
+    println!("copied {} to {}", from.display(), to.display());
+    Ok(())
 }
 
 /// `f`, tried again for three seconds while it is refused: Windows refuses to rename or remove a file or
@@ -453,6 +476,24 @@ mod tests {
         let mut calls = 0;
         let r: std::io::Result<()> = patiently(|| { calls += 1; Err(Error::from(ErrorKind::NotFound)) });
         assert_eq!((r.unwrap_err().kind(), calls), (ErrorKind::NotFound, 1));
+    }
+
+    /// The loader is copied into a mods folder that does not exist yet, and the warning goes away.
+    #[test]
+    fn the_loader_is_copied_into_the_mods_folder() {
+        let d = std::env::temp_dir().join(format!("vicerpf-loader-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let from = d.join("built.dll");
+        std::fs::write(&from, b"MZ loader").unwrap();
+        let root = d.join("mods").join("sub");
+        assert!(loader_missing(&root).is_some());
+        let to = install_loader(&root, &from).unwrap();
+        assert_eq!(to, root.join("vicerpf_mods.dll"));
+        assert_eq!(std::fs::read(&to).unwrap(), b"MZ loader");
+        assert!(loader_missing(&root).is_none());
+        assert!(install_loader(&root, &d.join("none.dll")).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
