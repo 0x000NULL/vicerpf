@@ -406,7 +406,8 @@ did not:
   again (its three chunk requests, 74 seconds after the first read and 27 seconds after the edit) and
   drew the painted icons of the menu's first page, without a restart. The other one,
   pausemenu_map.ztd, was read once, after the edit, and the map screen still showed its filter icons
-  unpainted. Why is not known.
+  unpainted: the game draws those icons from a texture store, `data\ttdb\ui\ttdb_ui.ttpf` (Texture
+  stores), not from that dictionary.
 - Two mods: both were installed together, the install named the text table both change and said that
   the later mod wins where they change the same label, and the scan found the texts of both. Which text
   the shared label has in the game was not read back there (the rebuilt table decodes to the later
@@ -428,6 +429,16 @@ mod's, and the edited colours inside the game's own colour table, between its ot
 the file's header: the PSIN file was parsed, not only read. The textures and the sound were not asked for
 on that screen, and no edited label was on screen. `mod uninstall` of both mods then removed everything
 vicerpf had put into the mods folder: its listing (names, sizes, times) was the one taken before.
+
+A fifth launch (2026-12-02 23:01 to 23:12) ran on a data.rpf, audio.rpf and textures.rpf rebuilt by
+`mod install` of two mods: 132,873 DirectStorage requests, none failed. On screen, in the pause menu: two
+edited labels of the text table (JSON), the one both mods change with the later mod's text, and every
+icon carrying the square painted into its PNG, from the pack `mod install` made (zlib chunks). The
+rebuilt colour table (XML to PSIN) was read whole and its four edited values were found in the process's
+memory. The map's filter icons stayed unpainted (the store, above). Uninstalling both mods left the mods
+folder as it was. Not shown in the game: a replaced sound (the one chosen is in a pack the game did not
+read), a texture made from a DDS, an edit of a texture store, an edit of an RBF0 layout, a mod made in the
+desktop window.
 
 ## Looking at a TOC
 

@@ -56,7 +56,7 @@ github.com/rpfexplorer/ViceViewerVI) and keeps the names in it that match an ent
 only; `--offline` skips it. That list gives its source for each name: 855,930 of its 887,445 come
 from the Xbox file list of OpenVI-CE (github.com/OpenVI-CE-Team/GTA6-StringsDatabase), whose work most
 known names are. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 95.5% of entries
-with 0 joaat mismatches (`--offline`: 52.5%, from the package alone; most of the rest, bare map tile,
+with 0 joaat mismatches (`--offline`: 54.8%, from the package alone; most of the rest, bare map tile,
 placement and LOD names, do not occur as text in anything the scan reads). Still unnamed then:
 scripted speech (30,644 files) and the text tables of the same conversations (652 names in 13
 languages), whose names no file of the package holds as text: the scripts refer to them by hash.
@@ -502,8 +502,8 @@ to Server, Linux with `gio mount dav://127.0.0.1:8090/` or davfs2. Startup reads
 ### Search and compare
 
 ```
-vicerpf index H:\GTA6\GTA6.Xbox.v1.0.2.1            # once (about 10 s): find then reads the index
-vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"  # under a second instead of 30
+vicerpf index H:\GTA6\GTA6.Xbox.v1.0.2.1            # once (2.4 s): find then reads the index
+vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"  # 0.7 s instead of 1.7 s
 vicerpf grep  common.rpf VERSION_NUMBER -i           # entries whose decoded contents hold a string
 vicerpf diff  old\common.rpf new\common.rpf          # or two game folders; --json for one object
 vicerpf diff  old new --changelog changes.md --mods   # a Markdown changelog; installed mods it breaks
@@ -543,7 +543,7 @@ texture dictionary's textures with their name64 (so a texture's hash finds its d
 whose textures do not all decode, 9 of the 2,612 in 1.0.2.1, is indexed by its path only), and entries
 that are UTF-8 text. The other PSO resources (259,783 in 1.0.2.1: map files, vehicle metadata ...) are
 indexed by their path only, and the summary says how many; `search <game> build --resources` indexes
-their XML too. It is not the default: they decode to about 47 GiB, against the 1,078 MB index of the
+their XML too. It is not the default: they decode to about 47 GiB, against the 1,074 MB index of the
 rest. `search <game> <words>` lists the entries whose path or text holds all the words
 (whole words, any case; `"two words"` in quotes is a phrase), each with the line that matched. Han, kana
 and hangul are written without spaces, so there each character is a word and a run of them in the query
@@ -634,7 +634,8 @@ did not:
   again (its three chunk requests, 74 seconds after the first read and 27 seconds after the edit) and
   drew the painted icons of the menu's first page, without a restart. The other one,
   pausemenu_map.ztd, was read once, after the edit, and the map screen still showed its filter icons
-  unpainted. Why is not known.
+  unpainted: the game draws those icons from a texture store, `data\ttdb\ui\ttdb_ui.ttpf`, not from that
+  dictionary (Texture stores, below).
 - Two mods: both were installed together, the install named the text table both change and said that
   the later mod wins where they change the same label, and the scan found the texts of both. Which text
   the shared label has in the game was not read back there (the rebuilt table decodes to the later
@@ -656,6 +657,25 @@ mod's, and the edited colours inside the game's own colour table, between its ot
 the file's header: the PSIN file was parsed, not only read. The textures and the sound were not asked for
 on that screen, and no edited label was on screen. `mod uninstall` of both mods then removed everything
 vicerpf had put into the mods folder: its listing (names, sizes, times) was the one taken before.
+
+A fifth launch (2026-12-02 23:01 to 23:12) ran on a data.rpf, audio.rpf and textures.rpf (459 MB,
+27,221 MB and 184 MB) rebuilt by `mod install` of two mods (three and two labels of the text table as
+JSON, one label changed by both; the colour table as XML; 110 PNGs of two pause menu dictionaries; one
+sound as Ogg Opus): 132,873 DirectStorage requests, none failed. What it showed:
+
+- Text table (JSON), on screen: the pause menu showed two edited labels, among them the label both mods
+  change, with the later mod's text.
+- Textures (PNG), on screen: every icon of the pause menu carried the square painted into its PNG, from
+  the pack `mod install` made (zlib chunks; the dictionary's three chunks were requested when the menu
+  opened).
+- PSIN (XML): the game read the rebuilt colour table whole (37,888 of 37,888 stored bytes), and a scan of
+  the process found its four edited values in memory.
+- The map's filter icons stayed unpainted there too: the game draws them from the store (above), and
+  `mod` takes a store's textures since then (Texture stores, below).
+- `mod uninstall` of both mods left the mods folder as it was (the same names, sizes and times).
+- Not shown in the game: a replaced sound (the sound chosen is in one of the 4 of the 231 packs of
+  `sfx/core.resident.rpf` that the game does not read at start), a texture made from a DDS, an edit of a
+  texture store, an edit of an RBF0 layout, and a mod made in the desktop window.
 
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
@@ -686,8 +706,9 @@ the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw f
 is written into the rebuilt archive the running game has open. Changed entries are stored in uncompressed
 (codec 0) chunks for this where the entry has a chunk table (a resource after its 16 lead bytes), as they are for one without; an entry stored as one deflate stream cannot be edited live, and the loader opens rebuilt archives with
 write sharing. The new bytes are in the file at once. The game showed them the next time it read the
-entry for one dictionary, the pause menu's (it read it again when the menu was opened again), and did
-not for another read just after its edit, the map's filter icons (above). Textures the game keeps
+entry for one dictionary, the pause menu's (it read it again when the menu was opened again); the map's
+filter icons, read just after their edit, did not change, as the game draws them from a texture store
+(above). Textures the game keeps
 loaded were not tried. An edit that changes an entry's size (most text and sound edits) needs a restart, which
 `mod live` says. A store's texture is packed in stored chunks, so every edit of it is written in place.
 Each edit reads the archive's table of contents again from the file; when something else has rebuilt the
@@ -704,6 +725,7 @@ files, and optionally `order`: the place in the load order it asks for, 1 being 
 `mod init` writes (`--order N` for the place):
 
 ```
+vicerpf extract common.rpf -p data/version.txt -o mymod   # a mod folder: the files it changes, as laid out in the package
 vicerpf mod init    mymod --name my-mod --game H:\GTA6\GTA6.Xbox.v1.0.2.1
 vicerpf mod check   H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # every problem, nothing written
 vicerpf mod install H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # into VIctory's mods folder (--mods)
@@ -774,9 +796,23 @@ fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of
 entries whose joaat column disagrees, and with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents). It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039
-entries) checks in about 2 s without `--data` and has no problem; an archive written by vicerpf 0.2.1
+entries) checks in 1.7 s without `--data` and has no problem; an archive written by vicerpf 0.2.1
 or older with a changed resource is reported (`the game cannot place this resource`), which is the form
 that stopped the game.
+
+**The game's stops met in testing.** Every time the game stopped while rebuilt archives were tried
+(launches of 2026-12-01 to 2026-12-02 under VIctory; `image+` is an offset in the game's executable as
+VIctory maps it), its cause where it is known, and what reports it now (this build's output on the files
+kept from those runs):
+
+| When | What the game did | Cause | What reports it |
+|---|---|---|---|
+| 2026-12-01 13:29 | stopped in System Init, one second in, on an assertion (`int3` at image+0x1CE6E13) | a rebuilt `common.rpf` opened with the game's archive signature check on: the loader of that run did not yet switch it off (its log has no `archive signature check off` line) | `mod check <game> <mod> --mods <folder>`: `warning: the mod loader (vicerpf_mods.dll) is not in <folder>: without it the game stops on a rebuilt archive (its signature no longer matches)`; `verify` of the rebuilt archive: `note: signature does not match (TOC in the clear: an archive vicerpf wrote, which the game loads only with the mod loader's signature switch)` |
+| 2026-12-02 08:24 and 08:44 | stopped in the texture dictionary's place function: its pointer fix-up stopped on a field read 16 bytes too far in, and VIctory logged `dstorage: request failed: zlib` (docs/FORMAT.md, Memory map of a resource) | resources written by vicerpf 0.2.1 or older, which stored them as files: the game reads a resource's chunks from 16 bytes into the entry | `verify` of such an archive: `the game cannot place this resource: its chunks start 0 bytes into the entry, and the game reads them from 16`, `1 problems`, exit 1; the same archive written by this build: `0 problems, 1 notes` (the signature note), exit 0 |
+| 2026-12-01 13:00 and 13:03 | two assertions (`int3` at image+0x4DCBC9D) | not known: VIctory's logs of that day are no longer kept, and no file of that hour says what the game had loaded | nothing: no check claims to catch it |
+
+The launches after these (the third, fourth and fifth, on archives rebuilt by this writer) logged no
+exception and no failed request.
 
 ## Library and Python
 
@@ -809,16 +845,17 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 
 | Command | Time |
 |---|---|
-| `verify` (every table, signature and entry location) | 1.2 s |
+| `verify` (every table, signature and entry location) | 1.7 s |
 | `verify --data` (decode every entry) | 2 min 28 s, 0 problems |
-| `find` without an index / with one | 1.9 s / 0.7 s |
-| `index` | 1.9 s |
-| `extract common.rpf` (418 entries) | 0.7 s |
+| `find` without an index / with one | 1.7 s / 0.7 s |
+| `index` | 2.4 s |
+| `extract common.rpf` (418 entries) | 0.6 s |
 | `names build` (reads every entry up to 32 MB) | 7 min 32 s |
-| `refs build` (every entry up to 64 MB: 59.6 million references, an 850 MB index) | 2 min 42 s |
-| `refs picador` (168 entries that mention it) | 0.8 s |
-| `search build` (every entry up to 64 MB but models and collision: a 1,023 MB index) | 1 min 19 s |
-| `search picador` (329 entries) | 0.5 s |
+| `refs build` (every entry up to 64 MB: 59.8 million references, an 853 MB index) | 2 min 47 s |
+| `refs picador` (168 entries that mention it) | 0.7 s |
+| `refs` of a model's path (picador.zft: what it uses, and its shaders' 22 textures) | 0.9 s |
+| `search build` (every entry up to 64 MB but models and collision: a 1,074 MB index) | 1 min 24 s |
+| `search picador` (329 entries) | 0.4 s |
 
 Archive files are memory-mapped once and read in parallel (rayon).
 

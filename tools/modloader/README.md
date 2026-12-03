@@ -58,7 +58,11 @@ the current writer, ran for about 13 minutes with 813,549 DirectStorage requests
 game read the rebuilt text table, PSIN file and texture dictionaries, and drew a texture edited while
 it ran (the main README, "Mods", has the details and what was not shown). A fourth launch, on archives
 rebuilt by `mod install` of two mods, stayed on the start screen because the screen was locked: 9,767
-requests, none failed, and both mods' texts and the edited PSIN values in the game's memory. The run of 2026-12-01: with a rebuilt `common.rpf` the log shows
+requests, none failed, and both mods' texts and the edited PSIN values in the game's memory. A fifth
+launch (2026-12-02 23:01 to 23:12), on data.rpf, audio.rpf and textures.rpf rebuilt by `mod install` of
+two mods: 132,873 requests, none failed; the mods' edited labels and the textures made from PNG (zlib
+chunks, from the pack `mod install` made) on screen in the pause menu, the XML-made PSIN file read whole
+and its edited values in the game's memory, and the mods folder as it was after uninstalling both. The run of 2026-12-01: with a rebuilt `common.rpf` the log shows
 
 ```
 archive signature switch RVA 0x8EC200
