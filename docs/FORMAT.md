@@ -211,7 +211,7 @@ Every one of the 1,255,039 entries (22 archives, 4,373 with the nested ones) has
 |---|---|---|---|
 | resource | 1,153,560 | 2: 1,139,128; 4: 14,432 | 16 lead bytes, chunks |
 | file with a chunk table | 24,492 | 3: 24,436; 4: 56 | chunks of 64 KiB (the last smaller), no lead |
-| file without a table | 76,826 | none | the bytes as they are (sounds `.awc` 69,285, nested archives 4,351, movies `.bk2` 797, others) |
+| file without a table | 76,826 | none | the bytes as they are (sounds `.awc`: 71,676 without a cipher begin with `ADAT`, nested archives 4,351, movies `.bk2` 797, others) |
 | raw deflate | 161 | none | one deflate stream, flag byte 1 |
 
 The 14,432 format-4 resources and the 56 format-4 files are in eight levels.rpf archives
@@ -565,7 +565,9 @@ Checked against:
   +0x3F, times the level's depth, which is 1 unless the byte at +0x3E is 3 and then the u16 at +0x3C
   shifted right by the level's number, at least 1 (0x140979900, a jump to 0x145151EF0). Unless that
   byte is 3, 0x140979820 multiplies the sum by the u16 at +0x3C. The constructor lowers the level count
-  while that sum is more than the stored bytes. vicerpf reads +0x08, +0x0C and +0x42 as it does; the
+  while that sum is more than the stored bytes, down to 1. vicerpf reads +0x08, +0x0C and +0x42 as it does
+  but does not lower the count: such a texture is refused ("mip layout ... does not match"); whether any
+  texture of the package needs the lower count was not measured. The
   ignored test `texture::tests::the_games_level_counts_and_element_sizes_agree_with_the_ones_read`
   checks them on every dictionary texture of the package;
 - the tile mode byte, the tile patterns and the level order: not found in the executable. The 8- and
@@ -797,8 +799,8 @@ Checked against:
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
-69,285 entries, stored as they are (Storage forms). 71,676 entries stored as they are (no chunk table,
-no cipher) begin with `ADAT`.
+71,676 entries stored as they are (no chunk table, no cipher) begin with `ADAT` (Storage forms; an earlier
+count of 69,285 here did not say what it counted).
 
 - Header: `ADAT`, u32 flags, u32 stream count n, u32 end of the header. The low 16 bits of the flags
   are 1; the files have 0xFF in the top byte.

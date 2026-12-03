@@ -400,8 +400,9 @@ effect; where two change the same thing, or replace the same raw file, the later
 and `list` name the entries more than one mod changes. When one entry gets both a whole-file replacement
 and converted edits (png, json, xml, opus), the mod order decides: converted edits from a later mod are
 applied on top of the raw file; a raw file from a later mod replaces the entry and the earlier edits are
-dropped. The conflict report says which. Two `.xml` files for one entry are an error, and so is a whole
-file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
+dropped. The conflict report says which. Two `.xml` files for one entry are an error, and so are two
+`.opus` files for one sound in one mod's folder (an old and a new `NNN_hash` name of one stream) and a
+whole file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files
 that do not read as the entry's format (a file for a nested archive has to open as an archive whose table

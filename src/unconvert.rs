@@ -59,13 +59,17 @@ pub fn entry(plugins: &[CommandPlugin], data: &[u8], name: &str, virt: u64, file
             Ok(out)
         }
         _ if data.starts_with(b"ADAT") => {
-            let edits = files
+            let idx = files
                 .iter()
-                .map(|(m, p)| {
-                    let i = if m == ".opus" { 0 } else { m.split('_').next().and_then(|n| n.parse().ok()).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus)"))? };
-                    Ok((i, read(p)?))
-                })
-                .collect::<Result<Vec<_>>>()?;
+                .map(|(m, _)| if m == ".opus" { Ok(0) } else { m.split('_').next().and_then(|n| n.parse().ok()).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus)")) })
+                .collect::<Result<Vec<usize>>>()?;
+            // convert's hash for a stream changed once, so a folder converted again can hold an old and a new name for
+            // one stream; in different folders (two installed mods) the later one wins
+            let same = |a: usize, b: usize| idx[a] == idx[b] && files[a].1.parent() == files[b].1.parent();
+            if let Some((a, b)) = (0..idx.len()).flat_map(|a| (a + 1..idx.len()).map(move |b| (a, b))).find(|&(a, b)| same(a, b)) {
+                bail!("{name}: two files for stream {} ({}, {}); only one can be applied", idx[a], files[a].1.display(), files[b].1.display());
+            }
+            let edits = idx.into_iter().zip(files).map(|(i, (_, p))| Ok((i, read(p)?))).collect::<Result<Vec<_>>>()?;
             awc::import(data, &edits)
         }
         _ => bail!("{name}: {} is not a converted form of this entry", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
@@ -81,5 +85,16 @@ mod tests {
         let files = vec![(".xml".to_string(), PathBuf::from("a/x.xml")), (".xml".to_string(), PathBuf::from("b/x.xml"))];
         let err = format!("{:#}", entry(&[], b"PSIN", "x.pso", 0, &files).unwrap_err());
         assert!(err.contains("more than one .xml") && err.contains("a/x.xml") && err.contains("b/x.xml"), "{err}");
+    }
+
+    #[test]
+    fn two_files_for_one_stream_are_refused() {
+        let files = vec![("000_0427cff8.opus".to_string(), PathBuf::from("s/000_0427cff8.opus")), ("001_aa.opus".to_string(), PathBuf::from("s/001_aa.opus")), ("000_03bdb978.opus".to_string(), PathBuf::from("s/000_03bdb978.opus"))];
+        let err = format!("{:#}", entry(&[], b"ADAT", "s.awc", 0, &files).unwrap_err());
+        assert!(err.contains("two files for stream 0") && err.contains("000_0427cff8") && err.contains("000_03bdb978"), "{err}");
+        // two mods' folders: not refused here (it goes on to read the files, which do not exist)
+        let files = vec![("000_a.opus".to_string(), PathBuf::from("m1/s/000_a.opus")), ("000_a.opus".to_string(), PathBuf::from("m2/s/000_a.opus"))];
+        let err = format!("{:#}", entry(&[], b"ADAT", "s.awc", 0, &files).unwrap_err());
+        assert!(!err.contains("two files") && err.contains("m1"), "{err}");
     }
 }
