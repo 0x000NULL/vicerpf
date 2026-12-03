@@ -209,7 +209,7 @@ impl Exe {
                 (0..EXT_TYPES).map(|t| short(u64le(&rd, o + t * 8))).collect::<Option<Vec<_>>>()
             })
             .context("no file type table found (not a GTA VI executable?)")?;
-        let platform = crate::platform::by_letter(exts[1].as_bytes()[0]).with_context(|| format!("the executable's extensions are {}", exts.join(" ")))?;
+        let platform = crate::platform::by_letter(exts[1].as_bytes()[0]).with_context(|| format!("the executable's file type 1 is .{}", exts[1]))?;
         let (keys, rsa, sets) = (platform.keys)(va, &rd)?;
         Ok(Exe { rdata: rd, sets, dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys, rsa, exts, platform })
     }

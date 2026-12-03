@@ -54,7 +54,7 @@ pub static XBOX_SERIES: Platform =
 pub fn by_letter(letter: u8) -> Result<&'static Platform> {
     PLATFORMS.iter().copied().find(|p| p.letter == letter).with_context(|| {
         let known: Vec<String> = PLATFORMS.iter().map(|p| format!("'{}' {}", p.letter as char, p.name)).collect();
-        format!("platform letter {:?} (0x{letter:02X}) is not one vicerpf knows ({})", letter as char, known.join(", "))
+        format!("platform letter '{}' (0x{letter:02X}) is not one vicerpf knows ({})", letter.escape_ascii(), known.join(", "))
     })
 }
 
@@ -184,6 +184,8 @@ mod tests {
         assert!(std::ptr::eq(by_letter(b'z').unwrap(), &XBOX_SERIES));
         let e = format!("{:#}", by_letter(b'y').err().unwrap());
         assert!(e.contains("'y' (0x79)") && e.contains("'z' Xbox Series"), "{e}");
+        let e = format!("{:#}", by_letter(0xFF).err().unwrap());
+        assert!(e.contains(r"'\xff' (0xFF)"), "{e}");
         assert_eq!(XBOX_SERIES.ext("td"), ".ztd");
         let t = (XBOX_SERIES.tiling)(5).unwrap();
         assert!((XBOX_SERIES.tiling)(4).is_none() && (t.pattern)(8, true) == Some("xyyxxyxyx") && (t.pattern)(8, false).is_none());
@@ -206,7 +208,13 @@ mod tests {
         std::fs::write(&other, b).unwrap();
         let e = format!("{:#}", Archive::open(&Exe::empty(), &other).err().unwrap());
         assert!(e.contains("header byte +0x19") && e.contains("'y' (0x79)"), "{e}");
-        let _ = (std::fs::remove_file(path), std::fs::remove_file(other));
+        let mut b = std::fs::read(&path).unwrap();
+        b[0x18] = 1;
+        let b18 = path.with_extension("b18.rpf");
+        std::fs::write(&b18, b).unwrap();
+        let e = format!("{:#}", Archive::open(&Exe::empty(), &b18).err().unwrap());
+        assert!(e.contains("header +0x18 is 0x7A01, not 0x7A00"), "{e}");
+        let _ = (std::fs::remove_file(path), std::fs::remove_file(other), std::fs::remove_file(b18));
     }
 
     /// Every archive of the package (VICERPF_GAME_DIR; headers and tables of contents only), nested

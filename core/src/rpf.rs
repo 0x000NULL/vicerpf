@@ -219,10 +219,12 @@ impl Archive {
     pub fn open_source(exe: &Exe, src: Arc<dyn Source>, path: &Path, base: u64, len: u64, label: String) -> Result<Archive> {
         let raw: [u8; 0x40] = src.read_at(base, 0x40).with_context(|| format!("reading the header of {label}"))?.try_into().map_err(|_| anyhow::anyhow!("short header"))?;
         ensure!(&raw[..4] == b"9FPR", "{label} is not an RPF9 archive");
-        // 'z' (0x7A) in all 4,373 archives of Xbox Series 1.0.2.1, the first letter of that executable's
-        // resource extensions. That it names the platform is vicerpf's reading: no instruction of the
-        // executable compares it with 0x7A, and no archive of another platform was seen (docs/FORMAT.md, Platforms).
+        // The u16 0x7A00 in all 4,373 archives of Xbox Series 1.0.2.1; 'z' (0x7A), byte +0x19, is the first
+        // letter of that executable's resource extensions. That it names the platform is vicerpf's reading: a
+        // search of the executable for a compare of it with 0x7A found none, and no archive of another
+        // platform was seen (docs/FORMAT.md, Platforms).
         let platform = crate::platform::by_letter(raw[0x19]).with_context(|| format!("{label}: header byte +0x19"))?;
+        ensure!(raw[0x18] == 0, "{label}: header +0x18 is 0x{:02X}{:02X}, not 0x{:02X}00 as in every {} archive seen", raw[0x19], raw[0x18], raw[0x19], platform.name);
         ensure!(std::ptr::eq(platform, exe.platform), "{label} is an archive for {}, the executable is for {}", platform.name, exe.platform.name);
         let header = Header { raw };
         let size = header.toc_size() as usize;
