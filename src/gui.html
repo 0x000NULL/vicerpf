@@ -204,7 +204,7 @@ function renderStaged() {
 const loader = () => api('/api/loader').then(r => r.json()).then(l => {
   const el = $('#loader'); el.hidden = !l.warning;
   // not beside the program: the person chooses the file (the server takes it only if it is the loader)
-  el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game stops on a rebuilt archive. It is not beside the program: choose the file you have, to copy it there.`);
+  el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game stops on a rebuilt archive. It is not beside the program (it comes in the release zip, or build tools/modloader): choose the file you have, to copy it there.`);
   if (l.warning) {
     const b = document.createElement('button');
     const done = () => { toast('Mod loader copied.', 4000); loader(); };
@@ -242,7 +242,7 @@ $('#build').onclick = async () => {
   const b = $('#build'); b.disabled = true; b.textContent = 'Building…';
   try {
     const r = await (await api('/api/build?name=' + enc($('#modname').value.trim()), { method: 'POST' })).json();
-    toast(`Installed ${r.installed} in ${r.mods}. The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.` + (r.warning ? ' The loader is not in that folder yet: the Changes panel copies it there.' : ''), r.warning ? 20000 : 8000);
+    toast(`Installed ${r.installed} in ${r.mods}. ` + (r.warning ? 'The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: the Changes panel copies it there; then start the game as usual.' : 'The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.'), r.warning ? 20000 : 8000);
     loader(); installed();
   } catch (e) { toast('Build failed: ' + e.message, 9000); }
   b.textContent = 'Build and install'; b.disabled = !staged.length;

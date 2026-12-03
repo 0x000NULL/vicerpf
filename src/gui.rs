@@ -265,7 +265,8 @@ impl App<'_> {
             let mut r = modpack::Report::default();
             modpack::check_raw(self.ctx, arch, ent, body, p.trim_start_matches('/'), &mut r);
             if let Some(first) = r.errors.first() {
-                bail!("{first}");
+                let hint = if first.ends_with("the file holds none") { ": give a texture dictionary file, or drop a PNG or DDS on one texture's picture" } else { "" };
+                bail!("{first}{hint}");
             }
         }
         let rel = format!("{}{as_}", p.trim_start_matches('/'));
@@ -277,6 +278,8 @@ impl App<'_> {
                 let _ = std::fs::remove_file(self.work.join(format!("{stem}{b}")));
             }
         }
+        // a link in the work folder is replaced, not written through to the file it names
+        let _ = std::fs::remove_file(&to);
         std::fs::write(&to, body).with_context(|| format!("writing {}", to.display()))?;
         self.staged()
     }
@@ -296,6 +299,7 @@ impl App<'_> {
 
     fn build(&self, name: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!name.contains(['/', '\\', ':']) && !aliased(name), "{name:?}: a mod name is a plain folder name (no / \\ :, no trailing dot or space, no device name)");
         let build = mods::game_build(&self.game)?;
         mods::init(&self.work, name, "1.0", "", "made in vicerpf gui", &build)?;
         if let Err(e) = mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false) {
@@ -386,7 +390,7 @@ impl App<'_> {
         let mut s = s;
         loop {
             let mut line = String::new();
-            if r.read_line(&mut line)? == 0 {
+            if head_line(&mut r, &mut line)? == 0 {
                 return Ok(());
             }
             let mut parts = line.split_whitespace();
@@ -394,11 +398,13 @@ impl App<'_> {
             let mut headers = HashMap::new();
             loop {
                 let mut h = String::new();
-                if r.read_line(&mut h)? == 0 || h.trim().is_empty() {
+                if head_line(&mut r, &mut h)? == 0 || h.trim().is_empty() {
                     break;
                 }
+                ensure!(headers.len() < 100, "too many headers");
+                // a header sent twice is not one any browser sends: the pair fails every check that compares it (Host, Origin)
                 if let Some((k, v)) = h.split_once(':') {
-                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                    headers.entry(k.trim().to_ascii_lowercase()).and_modify(|e: &mut String| e.push_str(", again")).or_insert_with(|| v.trim().to_string());
                 }
             }
             let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -415,7 +421,7 @@ impl App<'_> {
                 }
             };
             let reply = reply.unwrap_or_else(|e| Reply { status: "500 Internal Server Error", kind: "text/plain; charset=utf-8", body: format!("{e:#}").into_bytes(), name: None });
-            let mut h = format!("HTTP/1.1 {}\r\nServer: vicerpf\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n", reply.status, reply.kind, reply.body.len());
+            let mut h = format!("HTTP/1.1 {}\r\nServer: vicerpf\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n", reply.status, reply.kind, reply.body.len());
             if let Some(n) = &reply.name {
                 h.push_str(&format!("Content-Disposition: inline; filename=\"{}\"\r\n", n.replace('"', "")));
             }
@@ -430,6 +436,21 @@ impl App<'_> {
             }
         }
     }
+}
+
+/// One line of a request's head, at most 16 KB (read before the gate, so it takes only so much memory from whoever is connected).
+fn head_line(r: &mut impl BufRead, line: &mut String) -> Result<usize> {
+    let n = r.by_ref().take(16 << 10).read_line(line)?;
+    ensure!(n < 16 << 10 || line.ends_with('\n'), "request line too long");
+    Ok(n)
+}
+
+/// A name Windows takes for another: a trailing dot or space is dropped (`x.` is `x`), and a device name (`CON`, `COM1`, `nul.txt`)
+/// is the device. Refused on every system: the staged folder becomes a mod folder that is used on Windows.
+fn aliased(c: &str) -> bool {
+    let stem = c.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+    device || c.ends_with(['.', ' '])
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -464,7 +485,7 @@ fn body_cap(method: &str, target: &str) -> usize {
 /// `rel` (a name a page or an agent gave, `/` or `\` between its parts) below the folder `base`, which is made if it is not
 /// there: a relative path of plain parts (no root, drive, stream `:`, `.`, `..` or empty part), not out of `base` through a link.
 pub(crate) fn under(base: &Path, rel: &str) -> Result<PathBuf> {
-    ensure!(!rel.is_empty() && rel.split(['/', '\\']).all(|c| !matches!(c, "" | "." | "..") && !c.contains(':')), "{rel:?}: only a relative path of plain names is taken (no root, drive, :, . or ..)");
+    ensure!(!rel.is_empty() && rel.split(['/', '\\']).all(|c| !matches!(c, "" | "." | "..") && !c.contains(':') && !aliased(c)), "{rel:?}: only a relative path of plain names is taken (no root, drive, :, . or .., no trailing dot or space, no device name)");
     std::fs::create_dir_all(base).with_context(|| format!("making {}", base.display()))?;
     let to = rel.split(['/', '\\']).fold(base.to_path_buf(), |p, c| p.join(c));
     // the deepest part that exists, links followed, must still be below `base`
@@ -646,6 +667,13 @@ mod tests {
             "global_defaults.ztd:ads.png",
             "",
             ".",
+            "CON", // names Windows aliases
+            "textures.rpf/COM1",
+            "nul.txt",
+            "x.txt.",
+            "x.txt ",
+            ".. ",
+            "...",
         ] {
             let e = under(&base, hostile).unwrap_err().to_string();
             assert!(e.contains("only a relative path"), "{hostile:?}: {e}");
@@ -702,6 +730,16 @@ mod tests {
         for (m, t) in [("POST", "/api/unstage?f=x"), ("POST", "/api/build"), ("POST", "/api/uninstall?name=x"), ("GET", "/api/raw?p=/x"), ("GET", "/"), ("POST", "/api/stage/../loader")] {
             assert_eq!(body_cap(m, t), 0, "{m} {t}");
         }
+    }
+
+    /// A request's head is read a line at a time and a line is capped.
+    #[test]
+    fn a_head_line_is_capped() {
+        let mut ok = std::io::Cursor::new(b"GET / HTTP/1.1\r\nHost: x\r\n".to_vec());
+        assert_eq!(head_line(&mut ok, &mut String::new()).unwrap(), 16);
+        let mut long = std::io::Cursor::new(vec![b'a'; 1 << 20]);
+        assert!(head_line(&mut long, &mut String::new()).is_err());
+        assert_eq!(long.position(), 16 << 10);
     }
 
     #[test]

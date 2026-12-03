@@ -125,7 +125,8 @@ goes and the archives of the others are rebuilt). It is served on 127.0.0.1 only
 a token made at each start, every `/api/` request must carry it, and a request is refused (before its body
 is read) when its Host is not this server's own address, its Origin is another page, or its body is longer
 than the route takes; a path the page names (a staged file) must be relative and stay below the work
-folder. A program that fetches the page can read the token: this keeps out other web pages and blind
+folder (no trailing dot or space, no device name such as `CON`, as for a mod's name); every reply forbids
+framing the page (a page of another site cannot lay it under its own text and take the clicks). A program that fetches the page can read the token: this keeps out other web pages and blind
 requests, not other programs of the same user. `--serve` only serves it, for any browser.
 
 On Windows a double click on `vicerpf.exe` opens the same window, so a mod can be made without a
