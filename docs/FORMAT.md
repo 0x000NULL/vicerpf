@@ -585,8 +585,8 @@ set to 0.04 (0x3D23D70A). The fields all kinds share:
 | 0x4C, 0x5C | u32 | passed through `[0x14A9B33C0]` as above; not decoded |
 
 The kind 5 constructor adds the margin to +0x20 and takes it from +0x30 (0x140834BED to 0x140834C19).
-In the 326 entries of three archives of levels.rpf (n05_w12.rpf, lo_rcy_interiors.rpf and lo_orc_merged.rpf;
-a sample of the 92,199) every root is kind 6 and each of its 855 children is kind 5.
+In the 326 entries of three archives of levels.rpf (a terrain archive and two interior ones; a sample
+of the 92,199) every root is kind 6 and each of its 855 children is kind 5.
 
 Kind 6 (0x1447CAAA0) holds other shapes:
 
@@ -724,10 +724,9 @@ constructor 0x14023C450 (object vtables 0x146560770, then 0x146560760, then 0x14
 | 0x80 | pointer | a second set of buckets, u32 +0x88 of them, nodes linked through +0x08 |
 | 0xA0 | pointer | with a u32 at +0xA8; 0x1440AED90 clears the pointer when the u32 is 0. Not decoded |
 
-From a sample of the 62,384, in archives of anim.rpf: the first 40 type-67 resources of each of
-clip_interaction_ped.rpf, clip_mega_combat.rpf, clip_ai_combat.rpf, clip_melee.rpf and clip_face.rpf and
-the 6 of clip_mega_swim.rpf (206 in all), and in a first pass the first 60 of clip_interaction_ped.rpf
-and 6 of clip_mega_grapple.rpf. In all of them the name is the entry's own name and +0x68 its joaat,
+From a sample of the 62,384, in archives of anim.rpf: the first 40 type-67 resources of each of five
+clip archives and the 6 of a sixth (206 in all), and in a first pass the first 60 of the first of
+those five and 6 of a seventh archive. In all of them the name is the entry's own name and +0x68 its joaat,
 each has one item with the byte 1, and none has a physical block. In the 206, u32 +0x50 is 11 in 139,
 29 in 47, 53 in 11, 103 in 5, 211 in 3 and 409 in 1, and u32 +0x88 is 11 in 195, 29 in 9 and 53 in 2;
 so the bucket counts are not fixed. What the item's object leads to is not decoded.
@@ -843,7 +842,7 @@ A texture's stored bytes are `elements * bytes an element`, both from the header
 decodes have an element of a 4x4 block (8 bytes: DXGI 70 to 72 and 79 to 81; 16 bytes: 73 to 78, 82 to
 84, 94 to 99) or one pixel (8 bytes: 10; 4 bytes: 24, 27 to 32, 34, 41, 87 to 93; 2 bytes: 49, 53 to
 57; 1 byte: 61, 65), and +0x0C gives those sizes in every texture of them (all 6,738). The 132
-textures of DXGI 10, 24, 34, 41, 49, 61 and 65 (9 dictionaries) were left out up to fix4/base; 14 of
+textures of DXGI 10, 24, 34, 41, 49, 61 and 65 (9 dictionaries) were left out by earlier builds; 14 of
 them read now, the other 118 are volumes, which vicerpf does not read in any format (177 arrays and
 volumes in all). A texture without a name is named by its hash.
 
@@ -862,8 +861,8 @@ divided by 4 and rounded up for block formats):
   to 6 and `16 << 7` for slot 7. The offset divided by 256 is a Morton number whose even bits are y and
   odd bits x, in units of a 256-byte micro block, shaped as the pattern's bits below 256 bytes give it:
   16 x 16 elements of 1 byte, 16 x 8 of 2, 8 x 8 of 4, 8 x 4 of 8, 4 x 4 of 16. Once the tile's
-  elements are put in order, the level is the rectangle that starts at that x and y. (vicerpf up to
-  fix4/base took bcpack-rs's `64 / bytes an element` x 4, the same for blocks; for 1- and 4-byte pixels
+  elements are put in order, the level is the rectangle that starts at that x and y. (Earlier builds of
+  vicerpf took bcpack-rs's `64 / bytes an element` x 4, the same for blocks; for 1- and 4-byte pixels
   it put tail levels outside the tile and refused such textures, e.g. a 256 x 256 R8G8B8A8 of 9 levels.)
 - The levels before the tail follow the tail tile, smallest first, level 0 last, each as whole tiles.
 - The layout must account for exactly the stored bytes; vicerpf refuses a texture where it does not.
@@ -958,8 +957,8 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
   up to level 0), Gfx10 "S" swizzle, as a dictionary texture's: tile mode 0 in 64 KiB tiles (8-byte
   blocks `xyxxyyxyxyxyx`, 16-byte blocks `xyxyyxyxyxyx`, bcpack-rs's patterns; 1-byte pixels
   `xxxyyyxyyxyxyxyx`, from the data as the 4 KiB ones: with the high 8 bits alternating y and x, the
-  smoothest way for the low 8, for level 0 of an A8 texture of `ttdb_interiors_1_3.ttpf` and an R8 one
-  of `ttdb_vfx.ttpf`, both 1024 x 1024, and with those low 8 the smoothest way for the high 8 for the
+  smoothest way for the low 8, for level 0 of an A8 texture of one store and an R8 one of another,
+  both 1024 x 1024, and with those low 8 the smoothest way for the high 8 for the
   first; up to 12 levels in the tail), tile modes 1 to 3 in the 4 KiB tiles of the dictionaries (up to 8 in the tail).
   With the game's level count, every one of the 355,267 textures vicerpf lays out (one slice, tile mode
   0 to 3, a format whose pattern is known) ends where a chunk ends, in all 57 stores (the ignored test
@@ -1308,15 +1307,13 @@ counts the NUL). The other 30 are binary: the element has an attribute named `co
 arrays of floats (64 to 288 bytes). The game compares an attribute's name with `content` when it reads
 and when it writes and keeps a code made from its value (0x14080e45b to 0x14080e475, 0x144065c17 to
 0x144065c3c), which the text writer uses to cut the data to a multiple of its element size (0x1440660e0);
-the function that makes the code (0x1411cc510) compares the value with 24 names and returns 1 to 23
-(`ascii` and `text` 1, then in the order of the compares `utf16`, `binary`, `raw_xml`, `int_array`,
-`char_array`, `short_array`, `float_array`, `vector2_array`, `vec2v_array`, `vector3_array`,
-`vec3v_array`, `vector4_array`, `vec4v_array`, `matrix33`, `matrix34`, `matrix43`, `matrix44`,
-`int64_array`, `double_array`, `pos3v_array`, `quatv_array`, `float16_array`: 2 to 0x17; the first twelve
-pairs read one by one, the others by the order of the jump targets), so the code selects the kind of the
-text (a string encoding or an array of a given element type). The files of data.rpf hold `vec2v_array` (30
-elements) and `enum_array` (29), and `enum_array` is not among the 24 names, so what code it gets was not
-read; vicerpf keeps such text as bytes. 1,459 files have the version
+the function that makes the code (0x1411cc510) compares the value with 24 names, strings of the
+executable, and returns 1 to 23 (two names give 1, the others 2 to 0x17 in the order of the compares;
+the first twelve pairs read one by one, the others by the order of the jump targets), so the code
+selects the kind of the text (a string encoding or an array of a given element type). The files of
+data.rpf hold two values there: one of the 24 names, an array of two-float vectors (30 elements), and
+one that is not among them (29), so what code the second gets was not read; vicerpf keeps such text as
+bytes. 1,459 files have the version
 word (1), 3 do not. Negative integers occur (1,038). Names are ASCII letters, digits and `_`, but for a colon in an
 attribute name of one file, and a file has up to 204 names.
 
@@ -1397,8 +1394,8 @@ dictionary's or a fragment's drawables without their own roots.
   hold a size or pixels, and the vehicle archives hold no texture dictionary. 94,641 materials (82%)
   name 0x5D7A3A87CC19967D as their DiffuseTex, 862 (0.7%) have no DiffuseTex (shaders without any
   parameter), 17,189 (15%) name a texture that the stores hold and vicerpf decodes, 2,617 (2.3%) one the
-  stores hold in DXGI format 65 (8-bit alpha, 893 materials) or 29 (sRGB RGBA, 1,724) that vicerpf up
-  to fix4/base did not decode; it decodes both now (Texture dictionaries, PNG), which was not counted
+  stores hold in DXGI format 65 (8-bit alpha, 893 materials) or 29 (sRGB RGBA, 1,724) that earlier
+  builds of vicerpf did not decode; it decodes both now (Texture dictionaries, PNG), which was not counted
   again over the 115,309. 1,002 named a hash no store holds before the duplicates tables below were read, 0
   after. Of 94,056 of those no-texture materials (a count that leaves out a fragment's children without
   shader group), 83,767 leave the slot 0x2C8D7182 (`TintPaletteTex`) empty and 10,289 put a texture in it.
@@ -1533,7 +1530,7 @@ dictionary's or a fragment's drawables without their own roots.
   definition files or in the 488 entries of the compute graph, compute scheme, face engine and
   secondary motion asset map archives and the generated secondary motion file).
 - A ped's textures. Most ped parts name no base colour: in 980 part entries of four ped archives
-  (the player's, the hands', one cutscene archive, metapeds_a.rpf) 486 shader instances have no
+  486 shader instances have no
   DiffuseTex parameter (joaat 0xD5ED50F4 224, 0xEA8D09D0 160, 0x39DDB9CA 96, two more 6), the
   clothes' shaders, whose textures are SpecularTex, BumpTex, 0x739E3D0D and 0x8ADB8480 (a BC4
   material ID map, values 0 to 27 in the one looked at); the skin shader 0x379EFCEF of heads has the
@@ -1583,8 +1580,8 @@ dictionary's or a fragment's drawables without their own roots.
     store, 1,020 hold it; the other 17 are two armour parts that name another set's textures and
     five beards and lashes whose DiffuseTex is a 16 x 16 texture. The executable builds no such name (no format
     string of this form in it): the clothes' `_ab` is a base colour the game does not draw.
-  - The texture catalogues `packs/base/models/metaped_textures_<archive>.zmt` (28) and
-    `packs/base/compound_textures/character_textures_<group>.zmt` (18), PSIN, root 0x1EDEE47E: five
+  - The texture catalogues, 46 PSIN files of packs.rpf (28 for the model archives, 18 for groups of
+    compound textures), root 0x1EDEE47E: five
     hash tables of type 117, here `{ u32 groups, u32 entries, u64 reference to the groups }`, a group
     being 16 tag bytes (below 128: the slot is in use) and 16 slots `{ u64 key, value }` (in the 46
     files, the slots in use are the entries every time). The value 0x28689F25 holds tags (0xE6657B17,
@@ -1593,12 +1590,12 @@ dictionary's or a fragment's drawables without their own roots.
     mean 228, 136, 83). Map 0x4EEB5CCD lists base colours and material ID maps, 0xEBC1D7A8 normal maps, 0x3F87D01A the
     inputs of the made textures by role (0x179EB44A and 0x4CF41EF4: the T-shirt's SpecularTex and
     0x739E3D0D textures), 0xFE2D8293 one more. They name no part.
-  - Not a part's base colour: `packs/base/data/settings.zmt` (PSIN) gives 1,281 parts two u64, the
+  - Not a part's base colour: a settings file of packs.rpf (PSIN) gives 1,281 parts two u64, the
     second one of five textures shared by all (region masks: bands of red, green and blue over
     the part's layout; one is an array of three layers); the ped definitions, kit settings and kit
     ped definitions hold no texture a store holds; the untyped 131,312-byte entries beside heads
-    (240 bytes virtual; 4 of the player's head, 10 of others) and the 234 entries of
-    facial_identity.rpf hold none either. Where the player's head and the other heads whose skin
+    (240 bytes virtual; 4 of the player's head, 10 of others) and the 234 entries of the facial
+    identity archive hold none either. Where the player's head and the other heads whose skin
     shader names no texture get their base colour from was not found: no kit lists the player's
     head.
 - In the glTF a bone is a node under its parent with its translation, rotation and scale. The bones of
@@ -1725,9 +1722,8 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   own vehicle (3,723 recipes, picador 21), the other 20 (trains, trailers, a few more) have none. In all
   327 the recipes lie in the regions in the order of the root's list.
 - The colour's four bytes are red, green, blue and alpha. A file of `_common/` holds 151 objects with
-  the same member `colour` and a member 0x79D35E47 whose values are the joaats of "Black", "Grey",
-  "Silver", "White", "Red", "Pink", "Blue", "Green", "Beige", "Yellow", "Brown" and "Orange"; the Red
-  ones have their largest value in the first byte (0xFF0606E2: E2 06 06 FF). The recipes' colours are
+  the same member `colour` and a member 0x79D35E47 whose values are the joaats of twelve colour names;
+  the ones named red have their largest value in the first byte (0xFF0606E2: E2 06 06 FF). The recipes' colours are
   dark: the median of a colour's largest channel is 30 of 255, against 123 in that file and 102 in
   another of `_common/` (1,523 colours). 117 of the 3,879 objects are 0xFFFF00FF (magenta), 100 of the
   3,723 recipes of their own vehicle; 22 vehicles have it in their first recipe, 16 of them in every
@@ -1735,16 +1731,15 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   found.
 - vicerpf gives a vehicle fragment (all three levels of detail) the colour of its vehicle's first recipe
   as the base colour factor of every material whose shader names 0x5D7A3A87CC19967D (no texture) as its
-  DiffuseTex: 13 of the 27 materials of picador_hi.zft, the shaders vehtex found to be the paint
-  shaders. When that colour is 0xFFFF00FF the vehicle is not painted (22 vehicles; the next recipe's
+  DiffuseTex: 13 of the 27 materials of picador_hi.zft, the paint shaders (Models). When that colour is 0xFFFF00FF the vehicle is not painted (22 vehicles; the next recipe's
   colour is not taken). The four bytes / 255 are the factor, taken as linear values as glTF's factor
   is. Whether the game draws the body with this colour, and whether it takes the bytes as linear, was
   not followed in the executable. What speaks for linear: read as sRGB, 155 of the 285 first colours
   that vicerpf paints would reflect under 2 % of the light in every channel, nearly black; read as
-  linear, 22 would. And the game's own picture of a ganado (the fifth launch) shows a faded blue body;
-  the blue ones among that vehicle's 13 recipe colours are 04 09 0E (three recipes) and 03 08 0E,
-  black when read as sRGB (under 0.5 % in every channel), a dark blue when read as linear. The bodies
-  come out maroon, orange, brown, taupe in Blender (banshee, ganado, picador, mule).
+  linear, 22 would. And the game's own picture of another vehicle (the fifth launch) shows a faded blue
+  body; the blue ones among that vehicle's 13 recipe colours are 04 09 0E (three recipes) and 03 08 0E,
+  black when read as sRGB (under 0.5 % in every channel), a dark blue when read as linear. Four
+  vehicles' bodies come out maroon, orange, brown and taupe in Blender.
 - The wheels. A recipe's member 0xE89B8540 lists parts by the joaat of their names. A part (structure
   0x0CAEF606, in the vehicle's own file or in the archive's `common_vehicle.zmt`, 16 MB, which holds
   what the 375 files of `_common/` hold) has a slot (member joaat("slot")), elements and features
@@ -1794,7 +1789,7 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   game takes fixed sizes instead (0x145331216: tyre the larger of the rim and 0.05, rim the larger of
   the tyre less 0.1 and 0.04, width 0.25); vicerpf writes no wheel there. For nine vehicles of six archives this
   gives tyres of 0.30 m (a motorbike's front) to 0.50 m (a bus) and rims of 0.65 to 0.78 of them, and
-  every one lies inside the bounds the vehicle unit measured on the bodies. Over all 260 vehicles:
+  every one lies inside the bounds measured on the bodies. Over all 260 vehicles:
   1,084 wheels, tyres of 0.07 to 1.0 m; 15 vehicles have a wheel whose rim is under 0.45 or over 0.93
   of the tyre, aircraft, tractors and a wheelchair among them.
 - How the game places and scales the two models: each attachment makes an instance with the bone, the
@@ -1815,7 +1810,7 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   whose vertices reach its inner edge, which then sits at 0.99 of the rim's radius (one tyre
   measured); (b) the reading of the four floats as an axis and an angle, and how a right rim comes
   to face out: a rim's face is on its left, a half turn about the axle leaves it there, and the
-  game's picture of a ganado shows right rims facing out. vicerpf mirrors a rim across the wheel's
+  game's picture of a vehicle in the fifth launch shows right rims facing out. vicerpf mirrors a rim across the wheel's
   plane where its attachment has flag bit 0 and the bool both clear, and winds a mirrored model's
   triangles the other way so that its faces still point out: with that rule the 502 rims, the
   46 and the 14 each face the same way on both sides (the 14 inwards, as the rear rims of a truck
@@ -1840,8 +1835,8 @@ Checked against:
   its name) and the structure record at 0x146AF2C08 (0x51019114, the low 32 bits of the structure's
   name, and its size 0x90). The record of 0x5BDC13E3 at 0x146AF2A8F has type byte 6 (u32) and the byte
   after it 1. Of the 3,829 records in the executable with type byte 6 followed by `01 00 FF FF`, 195
-  have a 1 there, among them the joaats of "color", "colour", "col", "color1", "color2", "tint" and
-  "c0" to "c3", and 3,634 have 0;
+  have a 1 there, among them the joaats of `colour` and of ten more colour and tint words, and 3,634
+  have 0;
 - the size feature: its structure record at 0x146AEC120 (size 0x48, the members at +0x10 to +0x44),
   registered by 0x145D485B0 with the factory 0x1432DE490 (the class's type is 0xD56894A0). The getters
   of its members are 0x1405F0B50 (+0x10), 0x1453317A0 (+0x14), 0x1405F0EB0 (+0x18), 0x145331810
@@ -1921,9 +1916,9 @@ count of 69,285 here did not say what it counted).
   length in samples; the peaks tag 0x36, on 181, has floor(+0x0C / 4096) - 1 values. Read as a
   signal, the first block of car_interior_generic is a decaying burst (block RMS 0.8, then falling) and
   has 759 values beyond +-1 (the largest 5.87) over its blocks, so it is not a recording of the sound
-  and a WAV of it (what vicerpf d0e58a3 to fe41ed8 wrote) was noise. The executable has class names for a
+  and a WAV of it (what earlier builds of vicerpf wrote) was noise. The executable has class names for a
   convolution impulse-response sound and for convolution (file offsets 0x67830DA and 0x6784E79), and
-  the blocks fit overlapping, zero-padded FFT partitions of an impulse response (a reviewer's inverse
+  the blocks fit overlapping, zero-padded FFT partitions of an impulse response (an inverse
   transform of block 0, read as 1,024 interleaved complex bins, has its energy in one half; the
   partitions' energies run on from block to block): not confirmed here, not decoded. A
   sound of this codec is listed with no data, `convert` names the codec, and a mod cannot replace it.
@@ -1940,8 +1935,7 @@ count of 69,285 here did not say what it counted).
   by that byte was not found.
 - Seek table (0xA3) of a sound: a u32 for each page, the page's first sample, then the last packet's
   first sample. Peaks (0x36): a u16 for each 4096 samples after the first, `floor(samples / 4096) - 1`
-  of them (a sound with none has no 0x36 tag; 4 PCM sounds of vehicles.horns.awc, legacy.awc and
-  collisions.legacy.awc have it, with 13 values). For a PCM sound a value is about twice the largest
+  of them (a sound with none has no 0x36 tag; 4 PCM sounds of three packs have it, with 13 values). For a PCM sound a value is about twice the largest
   absolute sample of the 4,096 after the first block: vicerpf's measure is within 2 of 65,535 of the
   stored 13 (equal in 8); the game's own is not known.
 - Where the data of a file lies (the ignored test `awc::tests::every_awc_layout`, all 71,676 files):

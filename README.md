@@ -277,25 +277,22 @@ Each entry goes to its own path under the output folder, by what it holds:
   trousers and boots follow garment bones only); `convert` prints how many bones a file has that
   the skeleton lacks. A pattern `<archive>/<pattern>` (`/` or `\`) takes parts of another archive,
   and a pattern that matches no model is an error, so no part goes missing unsaid: a ped is spread
-  over several (arms and hands in `metapeds_hand.rpf`, legs and feet in `metapeds_f.rpf`, heads in
-  `metapeds_head_*.rpf`, a garment in the archive of its first letter, the player's own parts in
-  `metapeds_player.rpf`). Which parts make a ped is not listed in one place: the game's kits
-  (`packs/base/data/character_kits_streamed.zmt`) list, per slot, the parts a ped is picked from,
-  and the game picks; you name the parts.
+  over several (arms and hands, legs and feet, heads and garments each have archives of their own).
+  Which parts make a ped is not listed in one place: the game's kits list, per slot, the parts a ped
+  is picked from, and the game picks; you name the parts.
   A part whose shaders name no base colour the texture stores hold gets a stand-in from the game's
   data, not the image the game draws: the base colour the kits list for the part (the skin of arms,
   hands, legs and of the base head of ambient peds), else the base colour of its texture set. A
   part the kits list in several skin tones takes the one whose normal map it names, else the first
   in the file: the game picks the tone per ped, and how was not found, so one ped's head, hands and
-  feet can come out in different tones. A part's textures are named
-  `<set>_c0_000_<kind>`, the set being the part's name without its last word (`_full`, `_cull_00`):
-  `_ab` the base colour, `_nm` the normal map, `_muv_id` and `_muv_nm` the material maps of the
-  clothes' shaders. The set's `_ab` is taken only when the part itself names a texture of the set.
-  In the game clothes take their colours from a material system at run time (a material ID map and
-  material textures), not from that image; the `_ab` is the set's own base colour, so a shirt shows
-  the colour of its set. Joined whole, the player's 110 high-detail parts have 99 objects with an
-  image (7 before) and metapeds_t.rpf's 465 (T-shirts, tank tops) have 414 (16 before); 1.3 s for the player in a
-  T-shirt, jeans, boots, arms and hands. Not textured: a head whose shaders name no texture, that
+  feet can come out in different tones. A part's textures are named after its texture set (the
+  part's name without its last word), one name for each kind of map (docs/FORMAT.md, "Models"); the
+  set's base colour is taken only when the part itself names a texture of the set. In the game
+  clothes take their colours from a material system at run time (a material ID map and material
+  textures), not from that image; the set's base colour is its own, so a shirt shows the colour of
+  its set. Joined whole, the player's 110 high-detail parts have 99 objects with an image (7 before)
+  and the 465 parts of one garment archive 414 (16 before); 1.3 s for the player in a T-shirt,
+  jeans, boots, arms and hands. Not textured: a head whose shaders name no texture, that
   no kit lists and whose set has no `_ab` (the player's head, and nearly every cutscene ped's head
   that names no image of its own: no kit lists those), a child's head, hands and feet (no kit
   lists them either), and hair, which the ped archives hold as a stand-in of one triangle (the
@@ -731,8 +728,8 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
   package's 1,026,833 chunks are zlib), but a store written by vicerpf has not been loaded by the game.
 - PSIN: values change, structure (array and map sizes, references) does not; 56 of data.rpf's 2,573
-  files (an older form) are not decoded, and some member types show as hex. The vehicle and ped
-  metadata under packs.rpf are `0DRP` resources, not PSIN, and do not convert yet. Text tables cannot
+  files (an older form) are not decoded, and some member types show as hex. The vehicle metadata and
+  the 2,715 ped kits of packs.rpf are `0DRP` resources, not PSIN, and do not convert yet. Text tables cannot
   gain labels; a replaced Opus sound keeps the old peak levels (resized), as measuring them needs an Opus
   decoder (a PCM sound's are measured again).
 - RBF0: the binary text of the 30 float arrays (an element with a `content` attribute) is shown as
