@@ -182,8 +182,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   header, the texture's own DXGI format), so it holds all of the texture's stored pixels. BCn blocks are
   decoded by bcpack-rs; the 4 KiB Gfx10 detiling is ported from it. All 2,612 dictionaries of 1.0.2.1:
   6,561 textures convert; 177 arrays and volumes (2 to 156 slices) are left out with a message and
-  counted as failed (so `convert` of textures.rpf ends with status 1), and the rest of their dictionary
-  converts. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
+  counted as not converted, not as failed (`convert` of textures.rpf ends with status 0), and the rest of
+  their dictionary converts. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
   builds before this one left out, 14 convert now and 118 are volumes.
 - Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack- or zlib-compressed) go to a folder with one
   PNG per texture, named by the name list or by the 16 hex digits of the texture's hash (src/ttpf.rs;
@@ -305,8 +305,10 @@ Each entry goes to its own path under the output folder, by what it holds:
   lists them either), and hair, which the ped archives hold as a stand-in of one triangle (the
   game draws hair from strand data that vicerpf does not read).
 
-`convert` prints how many entries it wrote, how many it did not convert (a form it has no converter for:
-not a failure) and how many failed, and exits with status 1 when at least one failed.
+`convert` prints how many entries it wrote, how many it did not convert (a form it has no converter for,
+or one of the limits above that vicerpf does not read, array and volume textures and sounds of a codec it
+does not decode, each counted with its reason: not a failure) and how many failed (an entry it should
+have read), and exits with status 1 when at least one failed.
 
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
@@ -509,8 +511,8 @@ vicerpf repack  common.rpf out/common.rpf -o mods/common.rpf      # every file u
 vicerpf replace data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt writing.zmt -o mods/data.rpf
 ```
 
-Each writes a new copy of the archive on disk (never the original; the folder given to `-o` must
-exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
+Each writes a new copy of the archive on disk (never the original; the folder of `-o` is made when it
+does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
 stored, encryption included. New contents are stored unencrypted, in the storage form of the entry they
 replace (docs/FORMAT.md, "Storage forms"): a resource as 16 zero bytes and chunks cut at its memory
 blocks, an ordinary file as 64 KiB chunks, a sound or nested archive as it is. A replaced entry keeps

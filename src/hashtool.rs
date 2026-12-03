@@ -117,6 +117,9 @@ pub fn export(names: &Names, out: &Path, missing_from: Option<&Path>) -> Result<
     } else {
         text.into_bytes()
     };
+    if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+    }
     std::fs::write(out, bytes).with_context(|| format!("writing {}", out.display()))?;
     println!("{} names written to {}", list.len(), out.display());
     Ok(())

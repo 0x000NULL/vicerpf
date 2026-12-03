@@ -75,6 +75,19 @@ pub fn pso_resource(data: &[u8]) -> bool {
     texttable::is_table(data) && !matches!(texttable::entries(data), Ok(Some(_)))
 }
 
+/// An error for what vicerpf does not read (a limit the README states): `convert` says it as not
+/// converted, with this reason, and does not count it as failed.
+#[derive(Debug)]
+pub struct NotRead(pub &'static str);
+
+impl std::fmt::Display for NotRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("not converted")
+    }
+}
+
+impl std::error::Error for NotRead {}
+
 #[derive(Default)]
 struct Count {
     xml: usize,
@@ -86,7 +99,23 @@ struct Count {
     glb: usize,
     plugin: usize,
     skipped: usize,
+    /// of the skipped: why, for what vicerpf does not read
+    not_read: std::collections::BTreeMap<&'static str, usize>,
     failed: usize,
+}
+
+impl Count {
+    /// `err` said on stderr under `what`, and counted as not converted when it is a NotRead, else as failed.
+    fn miss(&mut self, what: &str, err: anyhow::Error) {
+        eprintln!("{what}: {err:#}");
+        match err.downcast_ref::<NotRead>() {
+            Some(r) => {
+                self.skipped += 1;
+                *self.not_read.entry(r.0).or_default() += 1;
+            }
+            None => self.failed += 1,
+        }
+    }
 }
 
 fn write(p: &Path, bytes: &[u8]) -> Result<()> {
@@ -145,8 +174,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             let levels = match texture::levels(&t) {
                 Ok(b) => b,
                 Err(err) => {
-                    eprintln!("{name}/{}: {err:#}", t.name);
-                    n.failed += 1;
+                    n.miss(&format!("{name}/{}", t.name), err);
                     continue;
                 }
             };
@@ -197,9 +225,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 n.opus += 1;
             }
         }
-        // the rest of the pack is written; the entry still counts as failed, so the codec is not missed
+        // the rest of the pack is written; the entry is said as not converted, so the codec is not missed
         if let Some(c) = undecoded {
-            bail!("AWC codec 0x{c:02X} is not decoded{}: only Opus (0x0B) and 16-bit PCM (0x00) are", if c == 2 { " (an impulse response in frequency-domain blocks, not samples)" } else { "" });
+            let why = format!("AWC codec 0x{c:02X} is not decoded{}: only Opus (0x0B) and 16-bit PCM (0x00) are", if c == 2 { " (an impulse response in frequency-domain blocks, not samples)" } else { "" });
+            return Err(anyhow::Error::new(NotRead("sounds of a codec vicerpf does not decode")).context(why));
         }
     } else {
         n.skipped += 1;
@@ -351,10 +380,7 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
                     n.dds += 1;
                 }
                 // the PNG's error says more, when there is one
-                Err(err) => {
-                    eprintln!("{}/{name}: {:#}", path.display(), png.and_then(Result::err).unwrap_or(err));
-                    n.failed += 1;
-                }
+                Err(err) => n.miss(&format!("{}/{name}", path.display()), png.and_then(Result::err).unwrap_or(err)),
             },
         }
     }
@@ -415,8 +441,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
                 base.push(crate::safe(part));
             }
             if let Err(err) = entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, &mut n) {
-                eprintln!("{}/{name}: {err:#}", a.label);
-                n.failed += 1;
+                n.miss(&format!("{}/{name}", a.label), err);
             }
         }
     }
@@ -425,9 +450,11 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "plugin": n.plugin, "skipped": n.skipped, "failed": n.failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
     } else {
-        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, n.skipped, n.failed);
+        let why: Vec<String> = n.not_read.iter().map(|(r, c)| format!("{c} {r}")).collect();
+        let why = if why.is_empty() { String::new() } else { format!(" (among them {}: not read by vicerpf)", why.join(", ")) };
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, n.skipped, n.failed);
     }
     ensure!(n.failed == 0, "{} entries failed", n.failed);
     Ok(())
@@ -444,5 +471,18 @@ mod tests {
         let (here, others) = by_archive(&p);
         assert_eq!(here, [(0, "head*.zdd"), (4, "eyes*.zdd")]);
         assert_eq!(others, [(r"H:\g\packs.rpf\hand.rpf", vec![(1, "hand*.zdd"), (3, "arm.zdd")]), ("g/packs.rpf/f.rpf", vec![(2, "feet*.zdd")])]);
+    }
+
+    /// What vicerpf does not read (a volume texture) is not converted, with its reason, and the run
+    /// ends well; any other error is a failure.
+    #[test]
+    fn what_is_not_read_is_not_a_failure() {
+        use vicerpf_core::platform::XBOX_SERIES;
+        let t = texture::Texture { name: "v".into(), width: 4, height: 4, depth: 6, levels: 1, format: (XBOX_SERIES.format)(28), tile_mode: 5, platform: &XBOX_SERIES, data: vec![0; 384], at: 0 };
+        let mut n = Count::default();
+        n.miss("v", texture::levels(&t).unwrap_err());
+        assert_eq!((n.skipped, n.failed, n.not_read.get("array and volume textures")), (1, 0, Some(&1)));
+        n.miss("x", anyhow::anyhow!("damaged"));
+        assert_eq!((n.skipped, n.failed), (1, 1));
     }
 }

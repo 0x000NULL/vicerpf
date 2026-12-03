@@ -113,7 +113,9 @@ fn detile(data: &[u8], p: &Place, pat: &str, elem: usize) -> Vec<u8> {
 /// for exactly the stored bytes, which checks the tile pattern and mip rules against the data.
 fn chain(t: &Texture) -> Result<(Vec<Place>, &'static str, usize)> {
     let tiling = (t.platform.tiling)(t.tile_mode).with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
-    ensure!(t.depth == 1, "arrays and volumes ({} slices) are not supported", t.depth);
+    if t.depth != 1 {
+        return Err(anyhow::Error::new(crate::convert::NotRead("array and volume textures")).context(format!("arrays and volumes ({} slices) are not read", t.depth)));
+    }
     let elem = t.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.format.dxgi))?;
     let block = t.format.block;
     let pat = (tiling.pattern)(elem, block).with_context(|| format!("no tile pattern for DXGI format {}", t.format.dxgi))?;

@@ -952,6 +952,9 @@ impl Ctx {
             changes = vec![write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes: inner, raw: true }];
             current = parent;
         }
+        if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+        }
         let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?);
         write::rebuild(&self.exe, &current, changes, &mut f)?;
         f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
