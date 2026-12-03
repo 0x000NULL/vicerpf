@@ -488,7 +488,7 @@ fn placed(model: &[Drawable], scale: [f32; 3], bead: f32, mirror: bool, turn: [f
         let side: Vec<bool> = d.bones.iter().map(|b| SIDEWALL.contains(&b.hash)).collect();
         let mut geometries = Vec::new();
         for g in &d.geometries {
-            let mut positions = Vec::with_capacity(g.positions.len());
+            let (mut positions, mut normals) = (Vec::with_capacity(g.positions.len()), Vec::with_capacity(g.normals.len()));
             for (i, p) in g.positions.iter().enumerate() {
                 // the part of the vertex's weight that is on the sidewall bones; a vertex without weights follows its first bone
                 let mut f = 1.0;
@@ -504,14 +504,21 @@ fn placed(model: &[Drawable], scale: [f32; 3], bead: f32, mirror: bool, turn: [f
                 // out of the bone's space: the matrix's three columns are a rotation, the fourth its translation
                 let t = [v[0] - bone[12], v[1] - bone[13], v[2] - bone[14]];
                 positions.push([0, 1, 2].map(|k| bone[4 * k] * t[0] + bone[4 * k + 1] * t[1] + bone[4 * k + 2] * t[2]));
+                // a normal takes the inverse of the vertex's scale (and its mirror), then the same turn and rotation
+                if let Some(n) = g.normals.get(i) {
+                    let m = turned([n[0] / (scale[0] * if mirror { -1.0 } else { 1.0 }), n[1] / (f * scale[1]), n[2] / (f * scale[2])], turn);
+                    let m = [0, 1, 2].map(|k| bone[4 * k] * m[0] + bone[4 * k + 1] * m[1] + bone[4 * k + 2] * m[2]);
+                    let len = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
+                    normals.push(if len > 0.0 { m.map(|c| c / len) } else { m });
+                }
             }
             let mut indices = g.indices.clone();
             if mirror {
                 indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2)); // a mirror turns the faces inside out; this turns them back
             }
-            geometries.push(Geometry { positions, uvs: g.uvs.clone(), indices, shader: g.shader, joints: Vec::new(), weights: Vec::new() });
+            geometries.push(Geometry { positions, uvs: g.uvs.clone(), normals, indices, shader: g.shader, joints: Vec::new(), weights: Vec::new() });
         }
-        out.push(Drawable { geometries, diffuse: d.diffuse.clone(), bones: Vec::new() });
+        out.push(Drawable { geometries, diffuse: d.diffuse.clone(), bones: Vec::new(), name: d.name.clone() });
     }
     out
 }
@@ -620,7 +627,7 @@ pub fn wheels_of(exe: &Exe, game: &Path, name: &str, frag: &[u8], virt: usize, d
         let (Some(common), Some(models)) = (common(exe, game), wheel_models(exe, game)) else { return Ok(Vec::new()) };
         let Some(r) = recipe(&Pso::parse(local)?, &common, hash::joaat(vehicle))? else { return Ok(Vec::new()) };
         let (Some(rim), Some(tyre)) = (&r.rim, &r.tyre) else { return Ok(Vec::new()) };
-        let level = name.strip_suffix(".zft").and_then(|s| ["_hi", "_mid"].into_iter().find(|x| s.ends_with(x)));
+        let level = name.strip_suffix(exe.platform.ext("ft").as_str()).and_then(|s| ["_hi", "_mid"].into_iter().find(|x| s.ends_with(x)));
         let model = |p: &Part| -> Result<Vec<Drawable>> {
             let twin = level.and_then(|l| names.get(p.model).map(|n| hash::name64(&format!("{n}{l}"))));
             let e = twin.and_then(|t| models.entries.iter().find(|e| e.name == t)).or_else(|| models.entries.iter().find(|e| e.name == p.model));
@@ -941,19 +948,21 @@ mod tests {
     #[test]
     fn wheels_are_sized_turned_and_placed() {
         let pi = std::f32::consts::PI;
-        let geometry = |positions: Vec<[f32; 3]>, joints: Vec<[u16; 8]>, weights: Vec<[u8; 8]>| Geometry { positions, uvs: None, indices: vec![0, 1, 2], shader: 0, joints, weights };
+        let geometry = |positions: Vec<[f32; 3]>, joints: Vec<[u16; 8]>, weights: Vec<[u8; 8]>| Geometry { positions, uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints, weights };
         let bone = |hash: u32, at: [f32; 3]| {
             let mut inverse_bind = [0.0; 16];
             (inverse_bind[0], inverse_bind[5], inverse_bind[10]) = (1.0, 1.0, 1.0);
             (inverse_bind[12], inverse_bind[13], inverse_bind[14]) = (-at[0], -at[1], -at[2]);
             Bone { name: String::new(), hash, parent: None, translation: at, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], inverse_bind }
         };
-        let rim = [Drawable { geometries: vec![geometry(vec![[-0.25, 0.0, 0.5], [0.25, 0.5, 0.0], [0.0, 0.0, -0.5]], Vec::new(), Vec::new())], diffuse: vec![Some(7)], bones: Vec::new() }];
+        let mut rim = [Drawable { geometries: vec![geometry(vec![[-0.25, 0.0, 0.5], [0.25, 0.5, 0.0], [0.0, 0.0, -0.5]], Vec::new(), Vec::new())], diffuse: vec![Some(7)], bones: Vec::new(), name: String::new() }];
+        rim[0].geometries[0].normals = vec![[1.0, 0.0, 0.0], [0.6, 0.8, 0.0], [0.0, 0.0, 1.0]];
         let on = |a: u8, b: u8| [a, b, 0, 0, 0, 0, 0, 0];
         let tyre = [Drawable {
             geometries: vec![geometry(vec![[0.25, 0.0, 0.5], [0.0, 0.0, 0.75], [0.0, 0.0, -0.75]], vec![[0; 8], [1, 0, 0, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0, 0, 0]], vec![on(255, 0), on(255, 0), on(128, 128)])],
             diffuse: vec![None],
             bones: vec![bone(SIDEWALL[0], [0.0; 3]), bone(5, [0.0; 3])],
+            name: String::new(),
         }];
         let bones = [bone(1, [0.0; 3]), bone(LF, [-1.0, 2.0, 0.5]), bone(RF, [1.0, 2.0, 0.5])];
         let at = |bone: u32, x: f32, z: f32, angle: f32, left: bool, turned: bool| Attach { bone, turn: [x, 0.0, z, angle], left, turned };
@@ -981,6 +990,12 @@ mod tests {
         // flag bit 0 and the bool clear, which would mirror a rim) turned about the upright alone
         near(out[2].geometries[0].positions[0], [1.0 + 0.15, 2.0, 0.5 - 0.2]);
         near(out[3].geometries[0].positions[0], [1.0 - 0.15, 2.0, 0.5 + 0.2]);
+        // normals: the left rim's scaled (0.4 along the axle, 0.3 across) as a surface is, the right one's mirrored; the tyre has none
+        let s = (1.5f32.powi(2) + (0.8f32 / 0.3).powi(2)).sqrt();
+        near(out[0].geometries[0].normals[0], [1.0, 0.0, 0.0]);
+        near(out[0].geometries[0].normals[1], [1.5 / s, 0.8 / 0.3 / s, 0.0]);
+        near(out[2].geometries[0].normals[0], [-1.0, 0.0, 0.0]);
+        assert!(out[1].geometries[0].normals.is_empty());
         // without a rim or a tyre in the recipe: nothing
         assert!(wheels(&frag, frag.len(), &bones, &Recipe { tyre: None, ..r }, &rim, &tyre).is_empty());
     }
@@ -989,8 +1004,8 @@ mod tests {
     /// the model reader gives a drawable's shader names.
     #[test]
     fn glass_materials_blend() {
-        let geometry = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
-        let ds = [Drawable { geometries: vec![geometry(0), geometry(1)], diffuse: vec![Some(5), Some(5)], bones: Vec::new() }];
+        let geometry = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let ds = [Drawable { geometries: vec![geometry(0), geometry(1)], diffuse: vec![Some(5), Some(5)], bones: Vec::new(), name: String::new() }];
         let glb = crate::model::glb("car", &ds, &mut |_| None).unwrap();
         let out = glaze(&glb, &[vec![3, GLASS], vec![GLASS]]).unwrap();
         let n = u32::from_le_bytes(out[12..16].try_into().unwrap()) as usize;
@@ -1004,11 +1019,12 @@ mod tests {
         const VIRT: usize = 0x380;
         let v = |o: u64| (0x5000_0000 + o).to_le_bytes();
         let mut d = vec![0u8; VIRT + 0x10];
-        for (at, to) in [(0x50, 0x100), (0x100, 0x110), (0x110, 0x120), (0x128, 0x150), (0x150, 0x160), (0x168, 0x1C0), (0x1A0, 0x210), (0x200, 0x240), (0x210, 0x220)] {
+        for (at, to) in [(0x50, 0x100), (0x100, 0x110), (0x110, 0x120), (0x128, 0x158), (0x158, 0x160), (0x168, 0x1C0), (0x1A0, 0x210), (0x200, 0x240), (0x210, 0x220)] {
             put(&mut d, at, &v(to));
         }
         put(&mut d, 0x108, &1u16.to_le_bytes());
-        put(&mut d, 0x130, &1u16.to_le_bytes());
+        put(&mut d, 0x130, &1u16.to_le_bytes()); // the model's geometry count, at +0x10 and +0x36
+        put(&mut d, 0x156, &1u16.to_le_bytes());
         put(&mut d, 0x1D8, &0x6000_0008u64.to_le_bytes());
         put(&mut d, 0x238, &0x6000_0008u64.to_le_bytes());
         put(&mut d, 0x10, &v(0x300)); // the shader group: two shaders
