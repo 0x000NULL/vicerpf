@@ -459,7 +459,7 @@ The 19 types of the first extension table (0x1462FCD30; Names and types), with t
 | 2 | zdr | a drawable: four lists of models (Models) | 167,897 resources | 0x141DC40C0, 0x1461CE820 | 0x14054BB90, through the pointer at 0x147528AF8 to 0x14054BCA0; root constructor 0x1452FC3F0 | converts to glTF |
 | 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models); the rest is not decoded | 55,488 resources | 0x141DC87D0, 0x1461CEB40 | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF |
 | 4 | zdd | a dictionary of drawables | 48,584 resources | 0x141DC41A0, 0x1461CE930 | 0x1423CC5C0, through 0x147528B08 to 0x1450EA770 | converts to glTF |
-| 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 | 0x1423C5540 | converts to PNG or DDS, and back from PNG |
+| 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 | 0x1423C5540 | converts to PNG or DDS, and back from either |
 | 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | lists |
 | 7, 8, 9, 10 | zbd, zpd, zbs, zsd | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
 | 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0 | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files to XML and back; the resources are listed |
@@ -875,15 +875,8 @@ R10G10B10A2 (24) as 16-bit RGBA, each sample widened by repeating its top bits (
 alpha `a * 0x5555`) and taken back by its top 10 (2) bits; R16G16_FLOAT (34, its bits) as 16-bit RGB
 with blue 0. BC2, BC6H, R16G16B16A16_FLOAT (10) and R32_FLOAT (41) have no PNG form.
 
-DDS (vicerpf's files; the layout is Microsoft's public DDS documentation, `DDS_HEADER` and
-`DDS_HEADER_DXT10`): `DDS `, a 124-byte header (flags CAPS, HEIGHT, WIDTH, PIXELFORMAT, MIPMAPCOUNT and
-LINEARSIZE or PITCH; the mip count is the texture's level count; caps TEXTURE, plus COMPLEX and MIPMAP
-for more than one level), the pixel format with FourCC `DX10`, the 20-byte DX10 header (the texture's
-DXGI format, dimension 3 = 2D, array size 1), then every level, level 0 first, each its elements row by
-row without padding (blocks: `ceil(w / 4) * ceil(h / 4)` of them). Read back: the DX10 header, or a
-legacy header whose FourCC names the format (`DXT1` 71, `DXT3` 74, `DXT5` 77, `ATI1`/`BC4U` 80, `BC4S`
-81, `ATI2`/`BC5U` 83, `BC5S` 84, and the D3DFMT numbers 111, 112, 113, 114 for DXGI 54, 34, 10, 41); a
-format's sRGB and UNORM forms are taken for each other; no cube map, volume or array.
+DDS: `convert --dds` writes a texture with every level it has; the layout and the header forms read back
+are in the part DDS below.
 
 Writing back (vicerpf): a PNG's pixels are encoded to the texture's own format and put in every level,
 each made from the one before by a box filter; the padding and the other levels of a shared tile keep
@@ -1033,21 +1026,27 @@ each one's own DDS, and its PNG where it has one, changes nothing (the ignored t
 texture vicerpf does not read (above), an image or DDS of another size or format, a store that
 would reach 4 GiB. Not shown in the game yet: no store written by vicerpf has been loaded by it.
 
-### DDS (written by `convert`; src/texture.rs `dds`)
+### DDS (written and read by vicerpf; src/texture.rs `dds`, `read_dds`)
 
-Not a format of the game: `convert` writes a dictionary texture as a DDS file when no PNG is made of it
-(BC6H has no PNG form) or when `--dds` is given. The layout is Microsoft's (the DDS documentation named
-above), little-endian:
+Not a format of the game: `convert --dds` writes a texture of a dictionary or a store as a DDS file
+instead of a PNG, and a texture with no PNG form (BC2, BC6H, DXGI 10 and 41) is always written so. The
+layout is Microsoft's (the DDS documentation named above), little-endian:
 
-- `DDS `, then the 124-byte header: size 124; flags 0x1 | 0x2 | 0x4 | 0x1000 and 0x80000 for a block
-  format (the size of level 0 follows) or 0x8 for a pixel format (the bytes of a row follow); height;
-  width; that size; depth 0; 1 level; 11 reserved u32 of 0.
+- `DDS `, then the 124-byte header: size 124; flags 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 (CAPS, HEIGHT,
+  WIDTH, PIXELFORMAT, MIPMAPCOUNT) and 0x80000 for a block format (the size of level 0 follows) or 0x8
+  for a pixel format (the bytes of a row of level 0 follow); height; width; that size; depth 0; the
+  texture's level count; 11 reserved u32 of 0.
 - The pixel format, 32 bytes: size 32, flags 0x4 (a FourCC), FourCC `DX10`, five u32 of 0. Then caps
-  0x1000 (a texture) and four u32 of 0.
-- The DX10 header, 20 bytes: the texture's DXGI format (its header's +0x3F), dimension 3 (2D), 0, array
-  size 1, 0.
-- Level 0's elements, untiled, a row of elements (of 4x4 blocks for a block format) after the other. The
-  other levels are not written, and a DDS is not taken back (a texture is replaced from a PNG).
+  0x1000 (a texture), with 0x8 | 0x400000 (COMPLEX, MIPMAP) for more than one level, and four u32 of 0.
+- The DX10 header, 20 bytes: the texture's DXGI format, dimension 3 (2D), 0, array size 1, 0.
+- Every level, level 0 first, each its elements untiled, row by row without padding (of 4x4 blocks for a
+  block format: `ceil(w / 4) * ceil(h / 4)` of them).
+
+Read back: the DX10 header, or a legacy header whose FourCC names the format (`DXT1` 71, `DXT3` 74,
+`DXT5` 77, `ATI1`/`BC4U` 80, `BC4S` 81, `ATI2`/`BC5U` 83, `BC5S` 84, and the D3DFMT numbers 111, 112,
+113, 114 for DXGI 54, 34, 10, 41); a format's sRGB and UNORM forms are taken for each other; no cube
+map, volume or array, and no pixel format given by masks. How a dictionary and a store take a DDS: their
+parts above.
 
 ### Text tables and other PSO resources (types 111 and 11 as a resource; src/texttable.rs)
 
