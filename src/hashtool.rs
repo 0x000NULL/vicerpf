@@ -6,6 +6,13 @@ use std::path::Path;
 use vicerpf_core::{hash, names::{self, Names}};
 
 pub fn hash(texts: &[String], json_out: bool) {
+    // `joaat|murmur|name64 <text>`: one hash, bare so it can be piped; a single word is always text
+    if let Some((kind, rest)) = texts.split_first().filter(|(k, r)| !r.is_empty() && ["joaat", "murmur", "name64"].contains(&k.as_str())) {
+        let t = rest.join(" ");
+        let (name, hex) = if kind == "joaat" { ("joaat", format!("0x{:08X}", hash::joaat(&t))) } else { ("name64", format!("0x{:016X}", hash::name64(&t))) };
+        if json_out { println!("{}", json!({ "text": t, name: hex })) } else { println!("{hex}") }
+        return;
+    }
     for t in texts {
         let (j, m) = (hash::joaat(t), hash::name64(t));
         if json_out {

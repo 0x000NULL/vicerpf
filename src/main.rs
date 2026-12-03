@@ -370,8 +370,14 @@ enum NamesCmd {
         #[arg(long)]
         offline: bool,
     },
-    /// How many entries of each archive the name list names
-    Stats { dir: PathBuf },
+    /// How many entries of each archive the name list names; with --unnamed, which archives and entry
+    /// types have the most entries it does not name
+    Stats {
+        dir: PathBuf,
+        /// List archives and entry types by number of unnamed entries, most first
+        #[arg(long)]
+        unnamed: bool,
+    },
     /// Write the name list as ViceViewerVI's list is laid out (gzip, `name<TAB>source` lines): names only,
     /// no game data; to share names with other tools
     Export {
@@ -506,7 +512,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir } } => dir.clone(),
+        Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
@@ -572,7 +578,7 @@ fn run(cli: Cli) -> Result<()> {
             })
         }
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline),
-        Cmd::Names { cmd: NamesCmd::Stats { dir } } => names_stats(&ctx, &dir),
+        Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
@@ -657,19 +663,20 @@ fn run(cli: Cli) -> Result<()> {
                 ctx.nested_all(a, &mut all);
                 all
             };
-            let mut problems = ctx.failed.load(Ordering::Relaxed);
+            let (mut problems, mut notes) = (ctx.failed.load(Ordering::Relaxed), 0);
             let out = &mut std::io::stdout().lock();
             for a in &archives {
-                for p in verify::archive(&ctx.exe, &ctx.names, a, data) {
-                    if ctx.json { emit(out, serde_json::json!({ "archive": a.label, "problem": p }))? } else { writeln!(out, "{}: {p}", a.label)? }
-                    problems += 1;
+                let (bad, note) = verify::archive(&ctx.exe, &ctx.names, a, data);
+                for (p, kind) in bad.iter().map(|p| (p, "problem")).chain(note.iter().map(|p| (p, "note"))) {
+                    if ctx.json { emit(out, serde_json::json!({ "archive": a.label, kind: p }))? } else { writeln!(out, "{}: {}{p}", a.label, if kind == "note" { "note: " } else { "" })? }
                 }
+                (problems, notes) = (problems + bad.len(), notes + note.len());
             }
             let entries: usize = archives.iter().map(|a| a.entries.len()).sum();
             if ctx.json {
-                emit(out, serde_json::json!({ "archives": archives.len(), "entries": entries, "decoded": data, "problems": problems }))?;
+                emit(out, serde_json::json!({ "archives": archives.len(), "entries": entries, "decoded": data, "problems": problems, "notes": notes }))?;
             } else {
-                writeln!(out, "{} archives, {entries} entries{}: {problems} problems", archives.len(), if data { " decoded" } else { "" })?;
+                writeln!(out, "{} archives, {entries} entries{}: {problems} problems{}", archives.len(), if data { " decoded" } else { "" }, if notes > 0 { format!(", {notes} notes") } else { String::new() })?;
             }
             if problems > 0 { bail!("{problems} problems") }
             Ok(())
@@ -679,13 +686,13 @@ fn run(cli: Cli) -> Result<()> {
 
 /// `path` = an archive on disk, then entry names: returns the file and the rest of the path.
 fn split(path: &str) -> Result<(PathBuf, Vec<String>)> {
-    let parts: Vec<&str> = path.split(['/', '\\']).collect();
-    let mut file = PathBuf::new();
-    for (i, p) in parts.iter().enumerate() {
-        // an empty first part is the root of an absolute path (/home/..., or \dir on the current drive)
-        file.push(if i == 0 && p.ends_with(':') { format!("{p}\\") } else if i == 0 && p.is_empty() { "/".to_string() } else { p.to_string() });
+    // the shortest prefix, cut at a separator or the whole text, that is a file: the operating system reads
+    // the prefix itself (drive, UNC share, \\?\ form), nothing is rebuilt from parts
+    let cuts = path.match_indices(['/', '\\']).map(|(i, _)| i).chain([path.len()]);
+    for i in cuts {
+        let file = Path::new(&path[..i]);
         if file.is_file() {
-            return Ok((file, parts[i + 1..].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()));
+            return Ok((file.to_path_buf(), path[i..].split(['/', '\\']).filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()));
         }
     }
     bail!("{path}: no archive file in this path")
@@ -1270,10 +1277,13 @@ fn finish_build(mut ctx: Ctx, found: HashSet<String>, mut formats: HashSet<Strin
     }
     ctx.names.save(path)?;
     eprintln!("{} new names, {} in {}", ctx.names.len() - before, ctx.names.len(), path.display());
-    names_stats(&ctx, dir)
+    names_stats(&ctx, dir, false)
 }
 
-fn names_stats(ctx: &Ctx, dir: &Path) -> Result<()> {
+fn names_stats(ctx: &Ctx, dir: &Path, unnamed: bool) -> Result<()> {
+    if unnamed {
+        return unnamed_stats(ctx, dir);
+    }
     // per archive on disk: entries, named, and of the named ones with a joaat column, those it disagrees with
     let mut by = BTreeMap::<String, [usize; 3]>::new();
     for a in ctx.archives(dir)? {
@@ -1303,6 +1313,30 @@ fn names_stats(ctx: &Ctx, dir: &Path) -> Result<()> {
         for i in 0..3 { all[i] += v[i] }
     }
     row(&all, "all");
+    Ok(())
+}
+
+/// `names stats --unnamed`: the entries the name list does not name, per archive on disk and per entry type,
+/// most first. Reads tables of contents only.
+fn unnamed_stats(ctx: &Ctx, dir: &Path) -> Result<()> {
+    let (mut by_archive, mut by_type) = (BTreeMap::<String, usize>::new(), BTreeMap::<String, usize>::new());
+    for a in ctx.archives(dir)? {
+        let top = a.label.split_inclusive(".rpf").next().unwrap_or(&a.label).to_string();
+        for e in a.entries.iter().filter(|e| ctx.names.get(e.name).is_none()) {
+            *by_archive.entry(top.clone()).or_default() += 1;
+            let ty = match e.ty { Some(t) => ctx.exe.ext(t).map_or(format!("type {t}"), |x| format!(".{x}")), None => "file".into() };
+            *by_type.entry(ty).or_default() += 1;
+        }
+    }
+    let most_first = |m: BTreeMap<String, usize>| { let mut v: Vec<_> = m.into_iter().collect(); v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0))); v };
+    let (by_archive, by_type) = (most_first(by_archive), most_first(by_type));
+    let out = &mut std::io::stdout().lock();
+    for (title, key, rows) in [("archive", "archive", &by_archive), ("entry type", "type", &by_type)] {
+        if !ctx.json { writeln!(out, "{:>9}  unnamed entries by {title}", "unnamed")? }
+        for (k, n) in rows {
+            if ctx.json { emit(out, serde_json::json!({ key: k, "unnamed": n }))? } else { writeln!(out, "{n:>9}  {k}")? }
+        }
+    }
     Ok(())
 }
 
@@ -1347,14 +1381,21 @@ mod tests {
         assert_eq!(safe(".."), "_");
     }
 
-    /// The archive file of an absolute path is found on every system: a leading '/' is the root, not
-    /// a part to drop.
+    /// The archive file is the shortest prefix of the path text that is a file, so a root, a UNC share and
+    /// a verbatim prefix need no case of their own.
     #[test]
-    fn an_absolute_path_keeps_its_root() {
+    fn the_archive_file_is_the_shortest_prefix_that_is_a_file() {
         let file = std::env::temp_dir().join(format!("vicerpf-split-{}.rpf", std::process::id()));
         std::fs::write(&file, b"x").unwrap();
-        let (found, rest) = split(&format!("{}/dir/name", file.display())).unwrap();
-        assert_eq!((found.canonicalize().unwrap(), rest), (file.canonicalize().unwrap(), vec!["dir".to_string(), "name".to_string()]));
+        let want = (file.canonicalize().unwrap(), vec!["dir".to_string(), "name".to_string()]);
+        let mut forms = vec![format!("{}/dir/name", file.display()), format!("{}\\dir//name/", file.display())];
+        // the verbatim form of the canonical path (\\?\C:\...) is the one a rebuilding of the path cannot take
+        forms.push(format!("{}/dir/name", file.canonicalize().unwrap().display()));
+        for f in forms {
+            let (found, rest) = split(&f).unwrap();
+            assert_eq!((found.canonicalize().unwrap(), rest), want, "{f}");
+        }
+        assert!(split("no-such-dir/x.rpf/y").is_err());
         let _ = std::fs::remove_file(file);
     }
 
@@ -1418,12 +1459,12 @@ mod tests {
         let (_, e) = ctx.open(&format!("{}/data/version.txt", dir.join("common.rpf").display())).unwrap();
         assert!(e.is_some());
         // its signature verifies, and stops verifying when a signed byte (in the trailer) changes
-        assert!(verify::archive(&ctx.exe, &ctx.names, &a, false).is_empty());
+        assert!(verify::archive(&ctx.exe, &ctx.names, &a, false).0.is_empty());
         let copy = std::env::temp_dir().join(format!("vicerpf-sig-{}.rpf", std::process::id()));
         let mut bytes = std::fs::read(&a.path).unwrap();
         bytes[a.header.toc_end() as usize] ^= 1;
         std::fs::write(&copy, bytes).unwrap();
-        let bad = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &copy).unwrap(), false);
+        let (bad, _) = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &copy).unwrap(), false);
         let _ = std::fs::remove_file(&copy); // shortcut: may fail while mapped (Windows); a temp file
         assert_eq!(bad, ["signature does not match the archive"]);
     }

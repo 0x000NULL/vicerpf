@@ -72,9 +72,10 @@ pub fn placement(e: &Entry) -> Option<String> {
     sizes.next().map(|_| "more chunks than its memory blocks hold".into())
 }
 
-/// Problems found in `a`, one line each.
-pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> Vec<String> {
-    let mut bad = Vec::new();
+/// Problems found in `a`, one line each, and notes: facts that are not faults (the signature of an archive
+/// vicerpf wrote, whose TOC is in the clear, never matches).
+pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> (Vec<String>, Vec<String>) {
+    let (mut bad, mut notes) = (Vec::new(), Vec::new());
     match a.toc_chunks.iter().find(|c| c.0 == 6) {
         None => bad.push("no signature chunk".into()),
         Some((_, c)) if c.len() < 4 + 256 => bad.push("signature chunk too short".into()),
@@ -90,11 +91,11 @@ pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> Vec<String>
                         (_, Ok(None)) => bad.push("no signature chunk".into()),
                         // the verifier hashes the message it is given, which is already a digest
                         (Some(want), Ok(Some(m))) if Sha256::digest(Sha256::digest(&m)).as_slice() != want => {
-                            bad.push(if a.header.crypt() == 0 {
-                                "signature does not match (TOC in the clear: an archive vicerpf wrote, which the game loads only with the mod loader's signature switch)".into()
+                            if a.header.crypt() == 0 {
+                                notes.push("signature does not match (TOC in the clear: an archive vicerpf wrote, which the game loads only with the mod loader's signature switch)".into())
                             } else {
-                                "signature does not match the archive".into()
-                            })
+                                bad.push("signature does not match the archive".into())
+                            }
                         }
                         _ => {}
                     }
@@ -132,7 +133,7 @@ pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> Vec<String>
             Err(err) => Some(format!("{:016x}: {err:#}", e.name)),
         }).collect::<Vec<_>>());
     }
-    bad
+    (bad, notes)
 }
 
 #[cfg(test)]
