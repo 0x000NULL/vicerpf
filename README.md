@@ -226,8 +226,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   vehicle `_hi` fragments have it, and in them it holds 34.8 of the 35.9 million vertices of untextured
   shaders; in a picture of a vehicle with each shader's materials in a colour of its own, the body, the
   doors and the bonnet are its. Lamp panels, trim strips and every other untextured shader get no
-  colour (white, glTF's default); the 4 vehicles of the 324 without that shader (rhode, dzy, dzy80,
-  dzy200) have every untextured material painted, lamps too; a number
+  colour (white, glTF's default); a vehicle with that shader on no untextured material (4 of the 324: rhode,
+  dzy, dzy80, dzy200) has every untextured material painted, lamps too (when its recipe has a colour; dzy80's has); a number
   plate has the body's shader and so the body's colour. Whether the game paints the body
   with exactly that colour, and reads its bytes as linear values, was not followed in the executable
   (docs/FORMAT.md, "A vehicle's colour and wheels"). 17,189 materials (15%) have their image; 319

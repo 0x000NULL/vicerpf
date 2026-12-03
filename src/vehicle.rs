@@ -36,8 +36,8 @@ const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
 /// the bonnet are its. The other untextured shaders are 0x03B27476 (255 vehicles), 0x469EBE36 (120),
 /// 0x4D2B05E7 (233: on the phoenix, the front lamp panels and a trim strip), 0xBD71BDBF (no parameter:
 /// the wiper sweep) and six rarer ones: none is painted. Four of the 324 have untextured shaders of
-/// those and none of this one: there every untextured shader is painted, as the lamps are not told
-/// apart. A number plate has the body's shader and the body's paint.
+/// those and none of this one (dzy80 has it, on textured materials only): there every untextured
+/// shader is painted, as the lamps are not told apart. A number plate has the body's shader and the body's paint.
 const PAINT: u32 = 0x4AA3_8282;
 /// The name hash of the shader of window glass: the panes of six vehicles of five archives have it,
 /// and its diffuse texture carries the glass's alpha.
@@ -143,15 +143,16 @@ pub fn colour(d: &[u8], vehicle: u32) -> Result<Option<[u8; 4]>> {
 /// colours would be; not checked against the executable).
 pub fn paint(glb: &[u8], ds: &[Drawable], names: &[Vec<u32>], rgba: [u8; 4]) -> Result<Vec<u8>> {
     let factor = format!("\"baseColorFactor\":[{:?},{:?},{:?},{:?}],", rgba[0] as f64 / 255.0, rgba[1] as f64 / 255.0, rgba[2] as f64 / 255.0, rgba[3] as f64 / 255.0);
-    let any = names.iter().flatten().any(|&h| h == PAINT);
+    // (drawable, shader, is the paint shader) of every shader that names no texture
+    let untextured: Vec<(usize, usize, bool)> = ds.iter().enumerate().flat_map(|(di, d)| (0..d.diffuse.len()).filter(move |&si| d.diffuse[si] == Some(NO_TEXTURE)).map(move |si| (di, si, names.get(di).and_then(|n| n.get(si)) == Some(&PAINT)))).collect();
+    // dzy80 has the paint shader on textured materials only: then the untextured ones are all there is
+    let any = untextured.iter().any(|u| u.2);
     edit(glb, |js| {
-        for (di, d) in ds.iter().enumerate() {
-            for si in (0..d.diffuse.len()).filter(|&si| d.diffuse[si] == Some(NO_TEXTURE) && (!any || names.get(di).and_then(|n| n.get(si)) == Some(&PAINT))) {
-                // model::glb names a material after its drawable and shader
-                let name = format!("\"name\":\"drawable{di}_shader{si}\"");
-                if let Some(at) = js.find(&name).and_then(|at| Some(at + js[at..].find("\"pbrMetallicRoughness\":{")? + 24)) {
-                    js.insert_str(at, &factor);
-                }
+        for &(di, si, _) in untextured.iter().filter(|u| u.2 || !any) {
+            // model::glb names a material after its drawable and shader
+            let name = format!("\"name\":\"drawable{di}_shader{si}\"");
+            if let Some(at) = js.find(&name).and_then(|at| Some(at + js[at..].find("\"pbrMetallicRoughness\":{")? + 24)) {
+                js.insert_str(at, &factor);
             }
         }
         Ok(())
@@ -764,6 +765,9 @@ mod tests {
         let doc: Value = serde_json::from_slice(&out[20..20 + n]).unwrap();
         let painted: Vec<bool> = doc["materials"].as_array().unwrap().iter().map(|m| !m["pbrMetallicRoughness"]["baseColorFactor"].is_null()).collect();
         assert_eq!(painted, [true, false, false, true]);
+        // the paint shader on textured materials only is no paint shader to go by
+        let out = paint(&glb, &ds, &[vec![0x4D2B_05E7, PAINT, PAINT, 0x4D2B_05E7, 0x4D2B_05E7]], [51, 102, 0, 255]).unwrap();
+        assert_eq!(out.windows(14).filter(|w| w == b"baseColorFacto").count(), 2);
         let old = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         assert_eq!(&out[20 + n..], &glb[20 + old..]); // the binary chunk as it was
         let text = String::from_utf8(out[20..20 + n].to_vec()).unwrap().replace("\"baseColorFactor\":[0.2,0.4,0.0,1.0],", "");
