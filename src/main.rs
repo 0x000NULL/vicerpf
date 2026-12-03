@@ -79,7 +79,8 @@ enum Cmd {
         /// Also inside nested archives
         #[arg(short, long)]
         recursive: bool,
-        /// Also write each texture as DDS (always for formats without a PNG form, BC6H)
+        /// Write each texture as DDS, with all its levels, instead of PNG (a format without a PNG form
+        /// always is: BC2, BC6H and the floats DXGI 10 and 41). `mod pack` takes it back as it is
         #[arg(long)]
         dds: bool,
         /// Write the models of the archive whose name matches (* and ?) into one glTF, named after
@@ -270,7 +271,7 @@ enum Cmd {
 enum ModCmd {
     /// Rebuild the archives that a folder of loose files goes into (laid out like the package:
     /// common.rpf/data/version.txt, nested archives included) into the mods folder. Files as `convert`
-    /// writes them go back into their entries: <entry>.json (text tables), <entry>.ztd/<texture>.png,
+    /// writes them go back into their entries: <entry>.json (text tables), <entry>.ztd/<texture>.png or .dds,
     /// <entry>.opus or <entry>/<NNN_hash>.opus, or .wav for a PCM sound (AWC sounds)
     Pack {
         /// The game folder

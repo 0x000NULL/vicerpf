@@ -172,11 +172,11 @@ impl State {
 }
 
 /// The entry a mod file changes: its path with a converted form's extension or texture/stream file
-/// name taken off (`.../global.json` -> `.../global`, `.../x.ztd/tex.png` -> `.../x.ztd`); a texture of
+/// name taken off (`.../global.json` -> `.../global`, `.../x.ztd/tex.png` or `.dds` -> `.../x.ztd`); a texture of
 /// a store names the store (`data/ttdb/ui/ttdb_ui.ttpf/tex.png` -> `data/ttdb/ui/ttdb_ui.ttpf`).
 pub fn target(f: &str) -> String {
     if let Some((dir, file)) = f.rsplit_once('/') {
-        let member = ((PLATFORMS.iter().any(|p| dir.ends_with(&p.ext("td"))) || crate::ttpf::split(f).is_some()) && file.ends_with(".png")) || ((file.ends_with(".opus") || file.ends_with(".wav")) && file.as_bytes().get(3) == Some(&b'_'));
+        let member = ((PLATFORMS.iter().any(|p| dir.ends_with(&p.ext("td"))) || crate::ttpf::split(f).is_some()) && (file.ends_with(".png") || file.ends_with(".dds"))) || ((file.ends_with(".opus") || file.ends_with(".wav")) && file.as_bytes().get(3) == Some(&b'_'));
         if member {
             return dir.to_string();
         }
@@ -515,6 +515,7 @@ mod tests {
     fn files_name_the_entries_they_change() {
         assert_eq!(target("data.rpf/data/lang/american_final.rpf/global.json"), "data.rpf/data/lang/american_final.rpf/global");
         assert_eq!(target("data.rpf/ui/x.ztd/tex_a.png"), "data.rpf/ui/x.ztd");
+        assert_eq!(target("data.rpf/ui/x.ztd/tex_a.dds"), "data.rpf/ui/x.ztd");
         assert_eq!(target("audio.rpf/sfx/a.rpf/640c6721c3a9c4a4/001_ca81e8bd.opus"), "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4");
         assert_eq!(target("common.rpf/data/version.txt"), "common.rpf/data/version.txt");
         assert_eq!(target("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png"), "data/ttdb/ui/ttdb_ui.ttpf");

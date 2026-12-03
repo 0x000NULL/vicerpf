@@ -70,13 +70,15 @@ impl Platform {
 static GFX10_4K: Tiling = Tiling { pattern, mips: mip_chain };
 
 /// Gfx10 64 KiB tiles: tile mode 0 of the texture stores (`.ttpf`, src/ttpf.rs), whose other modes take
-/// the 4 KiB tiles. The patterns are bcpack-rs's (`block_pattern`), for 4x4 blocks only.
+/// the 4 KiB tiles. The block patterns are bcpack-rs's (`block_pattern`); 1-byte pixels from the data.
 pub static GFX10_64K: Tiling = Tiling { pattern: pattern_64k, mips: mip_chain };
 
 fn pattern_64k(bytes: usize, block: bool) -> Option<&'static str> {
     Some(match (bytes, block) {
         (16, true) => "xyxyyxyxyxyx",
         (8, true) => "xyxxyyxyxyxyx",
+        // found from the data as the 4 KiB ones were (src/texture.rs): DXGI 65 and 61 textures of the stores
+        (1, false) => "xxxyyyxyyxyxyxyx",
         _ => return None,
     })
 }
@@ -96,8 +98,10 @@ fn element_bytes(dxgi: u32) -> Option<usize> {
     Some(match dxgi {
         70..=72 | 79..=81 => 8,                    // BC1, BC4
         73..=78 | 82..=84 | 94..=99 => 16,         // BC2, BC3, BC5, BC6H, BC7
-        27..=32 | 87..=93 => 4,                     // R8G8B8A8, B8G8R8A8/X8
-        53..=57 => 2,                               // R16
+        10 => 8,                                    // R16G16B16A16_FLOAT
+        27..=32 | 87..=93 | 24 | 34 | 41 => 4,      // R8G8B8A8, B8G8R8A8/X8, R10G10B10A2, R16G16_FLOAT, R32_FLOAT
+        53..=57 | 49 => 2,                          // R16, R8G8
+        61 | 65 => 1,                               // R8, A8
         _ => return None,
     })
 }
@@ -107,13 +111,15 @@ fn bc(dxgi: u32) -> bool {
 }
 
 /// The 4 KiB tile's address bits (lowest first) for elements of `bytes`: the BCn ones from bcpack-rs,
-/// the pixel ones found from the data (src/texture.rs).
+/// the pixel ones found from the data (src/texture.rs). 8-byte pixels take the 8-byte blocks' pattern:
+/// of every way it is the smoothest for a 256 x 16 DXGI 10 texture of textures.rpf.
 fn pattern(bytes: usize, block: bool) -> Option<&'static str> {
     Some(match (bytes, block) {
         (16, true) => "yyxxyxyx",
-        (8, true) => "xyyxxyxyx",
+        (8, _) => "xyyxxyxyx",
         (4, false) => "xxyyyxyxyx",
         (2, false) => "xxxyyyxyxyx",
+        (1, false) => "xxxxyyyyyxyx",
         _ => return None,
     })
 }
@@ -136,7 +142,11 @@ pub struct Place {
 }
 
 /// The Gfx10 mip chain (bcpack-rs `mip_chain`, levels in elements of `bd` pixels square): 4 KiB tiles
-/// hold up to 8 levels in their tail, 64 KiB ones up to 12.
+/// hold up to 8 levels in their tail, 64 KiB ones up to 12. A tail level's place is counted in micro
+/// blocks of 256 bytes shaped as the pattern's bits below 256 bytes say (16 x 16 elements of 1 byte,
+/// 16 x 8 of 2, 8 x 8 of 4, 8 x 4 of 8, 4 x 4 of 16). bcpack-rs takes `64 / elem` x 4, which is the same
+/// for its blocks of 8 and 16 bytes; for 1- and 4-byte pixels only the pattern's shape gives tail levels
+/// that are level 0 made smaller (measured on 4 textures of 1 and 4 bytes, src/texture.rs).
 fn mip_chain(pat: &str, elem: u64, bd: u32, w: u32, h: u32, mips: u32) -> Option<(Vec<Place>, u64)> {
     if w == 0 || h == 0 || mips == 0 || mips > 32 {
         return None;
@@ -155,7 +165,7 @@ fn mip_chain(pat: &str, elem: u64, bd: u32, w: u32, h: u32, mips: u32) -> Option
             }
         }
     }
-    let (mw, mh) = (64 / elem as u32, 4); // a 256-byte micro block
+    let (mw, mh) = tile_dims(&pat[..8 - elem.trailing_zeros() as usize]); // a 256-byte micro block
     let mut levels: Vec<Option<Place>> = (0..mips).map(|_| None).collect();
     let mut pos = 0;
     if tail < mips {
@@ -201,10 +211,11 @@ mod tests {
         assert!(e.contains(r"'\xff' (0xFF)"), "{e}");
         assert_eq!(XBOX_SERIES.ext("td"), ".ztd");
         let t = (XBOX_SERIES.tiling)(5).unwrap();
-        assert!((XBOX_SERIES.tiling)(4).is_none() && (t.pattern)(8, true) == Some("xyyxxyxyx") && (t.pattern)(8, false).is_none());
+        assert!((XBOX_SERIES.tiling)(4).is_none() && (t.pattern)(8, true) == Some("xyyxxyxyx") && (t.pattern)(16, false).is_none());
         assert_eq!((XBOX_SERIES.format)(71), Format { dxgi: 71, bytes: Some(8), block: true });
         assert_eq!((XBOX_SERIES.format)(28), Format { dxgi: 28, bytes: Some(4), block: false });
-        assert_eq!((XBOX_SERIES.format)(61), Format { dxgi: 61, bytes: None, block: false });
+        assert_eq!((XBOX_SERIES.format)(61), Format { dxgi: 61, bytes: Some(1), block: false });
+        assert_eq!((XBOX_SERIES.format)(11), Format { dxgi: 11, bytes: None, block: false });
     }
 
     /// An archive opens as its header's platform; another letter is refused with what was found.

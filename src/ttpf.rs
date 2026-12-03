@@ -116,7 +116,7 @@ impl Store {
 
     /// `t` for texture.rs (without its bytes), and the chunk words its levels fill.
     fn layout(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Range<usize>)> {
-        ensure!(readable(t), "DXGI format {}, tile mode {}, {} slices: vicerpf reads a store's textures of the block formats bcpack-rs decodes, tile modes 0 to 3, one slice", t.dxgi, t.tile_mode, t.array_size);
+        ensure!(readable(t), "DXGI format {}, tile mode {}, {} slices: vicerpf reads a store's textures of one slice, tile modes 0 to 3, in a format and tile mode src/texture.rs lays out", t.dxgi, t.tile_mode, t.array_size);
         let tex = texture::Texture {
             name: format!("{:016x}", t.hash),
             width: t.width,
@@ -159,7 +159,7 @@ impl Store {
                     v
                 }
                 c => {
-                    let m = mode.filter(|m| m.codec() as u64 == c << 2).with_context(|| format!("chunk {k}: codec {c} does not hold this texture's format"))?;
+                    let m = mode.filter(|m| m.codec() as u64 == c << 2).with_context(|| format!("chunk {k} is BCPack (codec {c}), which bcpack-rs does not decode for this texture's format"))?;
                     bcpack::decode_chunk(m, &raw, vlen / m.block_bytes(), &window, &quads).map_err(|e| anyhow::anyhow!("chunk {k}: {e}"))?.blocks
                 }
             };
@@ -177,8 +177,13 @@ impl Store {
         Ok((tex, k))
     }
 
-    /// Level 0 of `t` as PNG the way `convert` writes it: bcpack-rs over the chunks of `t` alone.
+    /// Level 0 of `t` as PNG the way `convert` writes it: bcpack-rs over the chunks of `t` alone, or
+    /// texture.rs for a format bcpack-rs does not decode (the pixel formats).
     pub fn png(&self, t: &bcpack::ttpf::Texture) -> Result<Vec<u8>> {
+        if bcpack::pixels::mode_from_dxgi(t.dxgi).is_none() {
+            let (tex, _) = self.texture(t)?;
+            return texture::png(&tex, &texture::level0(&tex)?);
+        }
         let k0 = self.word_at(t.vstart).context("the texture does not start a chunk")?;
         // the chunks up to the next texture's start
         let end = self.textures.iter().map(|x| x.vstart).filter(|&v| v > t.vstart).min().unwrap_or(u64::MAX);
@@ -197,11 +202,12 @@ impl Store {
     }
 }
 
-/// Whether vicerpf reads `t` (as `convert` does, through bcpack-rs): a block format bcpack-rs decodes,
-/// tile mode 0 to 3, one slice. The stores' other textures (pixel formats, arrays, cube maps) are not
-/// decoded.
+/// Whether vicerpf reads `t`: one slice, tile mode 0 to 3, a format whose elements texture.rs lays out in
+/// that tile mode. The stores' other textures (arrays, cube maps, and pixel formats of 2, 4 and 8 bytes
+/// in 64 KiB tiles, whose patterns are not known) are not read.
 fn readable(t: &bcpack::ttpf::Texture) -> bool {
-    t.array_size == 1 && t.tile_mode <= 3 && bcpack::pixels::mode_from_dxgi(t.dxgi).is_some()
+    let f = (STORE.format)(t.dxgi as u8);
+    t.array_size == 1 && t.tile_mode <= 3 && f.bytes.zip((STORE.tiling)(t.tile_mode as u8)).is_some_and(|(b, tl)| (tl.pattern)(b, f.block).is_some())
 }
 
 /// A texture's new chunks.
@@ -210,19 +216,20 @@ pub struct Edit {
     k: Range<usize>,
     codec: u64,
     chunks: Vec<Vec<u8>>,
-    /// level 0 as it now decodes (texture.rs), for reading the store back
-    pixels: texture::Image,
+    /// level 0's elements as they now are (texture.rs), for reading the store back
+    level0: Vec<u8>,
 }
 
-/// The textures `files` (`<texture>.png`, in mod order: a later file of one texture wins) replace,
-/// as new chunks: zlib, or stored when `stored`. A texture whose image is already its level 0 gets
-/// none, unless `stored` (`mod live` then writes its edits in place). Errors name the file's member.
+/// The textures `files` (`<texture>.png` or `.dds`, in mod order: a later file of one texture wins)
+/// replace, as new chunks: zlib, or stored when `stored`. A texture whose image is already its level 0
+/// (a DDS: whose bytes are already its levels') gets none, unless `stored` (`mod live` then writes its
+/// edits in place). Two files for one texture in one folder are an error. Errors name the file's member.
 pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit>, Vec<String>) {
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let mut by: Vec<(u64, Vec<&(String, PathBuf)>)> = Vec::new();
     for f in files {
-        let Some(stem) = f.0.strip_suffix(".png") else {
-            errors.push(format!("{}: a texture of a store is replaced by a .png (this build reads no DDS)", f.0));
+        let Some(stem) = f.0.strip_suffix(".png").or(f.0.strip_suffix(".dds")) else {
+            errors.push(format!("{}: a texture of a store is replaced by a .png or a .dds", f.0));
             continue;
         };
         match st.find(stem) {
@@ -235,19 +242,27 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
     }
     for (hash, fs) in by {
         let t = st.textures.iter().find(|t| t.hash == hash).unwrap();
+        if let Some((a, b)) = fs.iter().enumerate().find_map(|(i, a)| fs[i + 1..].iter().find(|b| b.1.parent() == a.1.parent()).map(|b| (a, b))) {
+            errors.push(format!("{}: two files for texture {hash:016x} in one folder ({}, {}); only one can be applied", b.0, a.1.display(), b.1.display()));
+            continue;
+        }
         let one = || -> Result<Option<Edit>> {
             let (mut tex, k) = st.texture(t)?;
             let mut changed = false;
-            for (_, p) in &fs {
-                let img = texture::read_png(&std::fs::read(p)?).with_context(|| format!("reading {}", p.display()))?;
+            for (m, p) in &fs {
+                let file = std::fs::read(p)?;
                 let mut bytes = tex.data.clone();
-                changed |= texture::replace(&mut bytes, &tex, &img)?;
+                changed |= if m.ends_with(".dds") {
+                    texture::replace_dds(&mut bytes, &tex, &texture::read_dds(&tex, &file).with_context(|| format!("reading {}", p.display()))?)?
+                } else {
+                    texture::replace(&mut bytes, &tex, &texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?)?
+                };
                 tex.data = bytes;
             }
             if !changed && !stored {
                 return Ok(None);
             }
-            let pixels = texture::pixels(&tex, &texture::level0(&tex)?)?;
+            let level0 = texture::level0(&tex)?;
             let mut chunks = Vec::new();
             let mut at = 0;
             for k in k.clone() {
@@ -261,7 +276,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
                     z.finish()?
                 });
             }
-            Ok(Some(Edit { hash, k, codec: if stored { 0 } else { ZLIB }, chunks, pixels }))
+            Ok(Some(Edit { hash, k, codec: if stored { 0 } else { ZLIB }, chunks, level0 }))
         };
         match one() {
             Ok(e) => out.extend(e),
@@ -330,13 +345,18 @@ pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
 }
 
 /// A store just written, read back: its tables as the game reads them, and each replaced texture's
-/// level 0 through bcpack-rs (as `convert` reads it) the pixels written.
+/// level 0 the elements written, and, where it has a PNG form, the pixels `convert` reads (through
+/// bcpack-rs for the block formats).
 pub fn read_back(path: &Path, edits: &[Edit]) -> Result<()> {
     let st = Store::open(path)?;
     for e in edits {
         let t = st.textures.iter().find(|t| t.hash == e.hash).context("a replaced texture is missing")?;
-        let got = texture::read_png(&st.png(t)?)?;
-        ensure!(got == e.pixels, "texture {:016x} does not read back as written", e.hash);
+        let (tex, _) = st.texture(t)?;
+        let lv0 = texture::level0(&tex)?;
+        ensure!(lv0 == e.level0, "texture {:016x} does not read back as written", e.hash);
+        if let Ok(px) = texture::pixels(&tex, &lv0) {
+            ensure!(texture::read_png(&st.png(t)?)? == px, "texture {:016x} does not read back as written", e.hash);
+        }
     }
     Ok(())
 }
@@ -400,7 +420,7 @@ pub(crate) mod tests {
             let total = (tiling.mips)((tiling.pattern)(8, true).unwrap(), 8, 4, w, w, 1).unwrap().1 as usize;
             let t = texture::Texture { name: String::new(), width: w, height: w, depth: 1, levels: 1, format: (STORE.format)(71), tile_mode: tm, platform: &STORE, data: vec![0; total], at: 0 };
             let mut bytes = t.data.clone();
-            texture::replace(&mut bytes, &t, &texture::Image { width: w, height: w, grey16: false, px }).unwrap();
+            texture::replace(&mut bytes, &t, &texture::Image { width: w, height: w, kind: texture::Px::Rgba8, px }).unwrap();
             bytes
         };
         let a = tiled(64, 1, [200, 40, 90, 255].repeat(64 * 64));
@@ -439,9 +459,10 @@ pub(crate) mod tests {
         f
     }
 
-    /// The synthetic store reads as the game reads it. An unedited PNG gives the store's own bytes; a
-    /// texture replaced reads back (through bcpack-rs, as convert reads it) as the image, in zlib chunks,
-    /// and the other texture keeps its bytes, moved by whole 4 KiB pages; another size is refused.
+    /// The synthetic store reads as the game reads it. An unedited PNG or DDS gives the store's own bytes;
+    /// a texture replaced reads back (through bcpack-rs, as convert reads it) as the image, in zlib chunks,
+    /// and the other texture keeps its bytes, moved by whole 4 KiB pages; another size is refused, and a
+    /// PNG and a DDS of one texture in one folder.
     #[test]
     fn a_texture_replaced_reads_back_and_nothing_else_changes() {
         let dir = std::env::temp_dir().join(format!("vicerpf-ttpf-{}", std::process::id()));
@@ -457,6 +478,24 @@ pub(crate) mod tests {
         let mut out = Vec::new();
         write(&st, &e, &mut out).unwrap();
         assert!(out == orig, "an unedited round trip changes the store");
+        let (tex, _) = st.texture(&st.textures[1]).unwrap();
+        let own_dds = dir.join("0000000000000002.dds");
+        std::fs::write(&own_dds, texture::dds(&tex, &texture::levels(&tex).unwrap())).unwrap();
+        let (e, errors) = edits(&st, &[("0000000000000002.dds".into(), own_dds.clone())], false);
+        assert!(e.is_empty() && errors.is_empty(), "{errors:?}");
+        let (_, errors) = edits(&st, &[("0000000000000002.png".into(), own.clone()), ("0000000000000002.dds".into(), own_dds)], false);
+        assert!(errors.len() == 1 && errors[0].contains("two files for texture 0000000000000002 in one folder"), "{errors:?}");
+        // a DDS of BC1 blocks of one colour (magenta) for texture 1, written as it is
+        let (tex, _) = st.texture(&st.textures[0]).unwrap();
+        let magenta_dds = dir.join("magenta.dds");
+        std::fs::write(&magenta_dds, texture::dds(&tex, &[[0x1F, 0xF8, 0x1F, 0xF8, 0, 0, 0, 0].repeat(16 * 16)])).unwrap();
+        let (e, errors) = edits(&st, &[("0000000000000001.dds".into(), magenta_dds)], false);
+        assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+        let rebuilt = dir.join("dds.ttpf");
+        write(&st, &e, &mut std::fs::File::create(&rebuilt).unwrap()).unwrap();
+        read_back(&rebuilt, &e).unwrap();
+        let new = Store::open(&rebuilt).unwrap();
+        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [255, 0, 255, 255]));
 
         let magenta = dir.join("magenta.png");
         std::fs::write(&magenta, flat_png(64, [255, 0, 255, 255])).unwrap();
@@ -566,6 +605,50 @@ pub(crate) mod tests {
         }
         println!("{n} textures read alike; by (DXGI, tile mode): {by:?}");
         assert!(n > 0);
+    }
+
+    /// Every texture of every store that vicerpf lays out but bcpack-rs does not decode (the pixel formats,
+    /// BC2, BC6H): its DDS (every level), and its PNG where it has one, go back as no change. Only textures
+    /// in BCPack chunks (of BC6H) may fail: bcpack-rs decodes BCPack for other formats. Prints the textures
+    /// by DXGI format and tile mode, and the ones that failed, by format and tile mode.
+    #[test]
+    #[ignore]
+    fn store_textures_bcpack_does_not_decode_come_back_from_their_dds_and_png() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpfback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut by, mut failed) = (std::collections::BTreeMap::<(u32, u32, &str), usize>::new(), std::collections::BTreeMap::<String, usize>::new());
+        for p in game_stores() {
+            let st = Store::open(&p).unwrap();
+            for t in st.textures.iter().filter(|t| readable(t) && bcpack::pixels::mode_from_dxgi(t.dxgi).is_none()) {
+                let one = || -> Result<&str> {
+                    let (tex, _) = st.texture(t)?;
+                    let dds = dir.join("t.dds");
+                    std::fs::write(&dds, texture::dds(&tex, &texture::levels(&tex)?))?;
+                    let mut files = vec![(format!("{:016x}.dds", t.hash), dds)];
+                    let png = st.png(t).ok().map(|b| std::fs::write(dir.join("t.png"), b)).transpose()?.is_some();
+                    if png {
+                        files.push((format!("{:016x}.png", t.hash), dir.join("png").join("t.png")));
+                        std::fs::create_dir_all(dir.join("png"))?;
+                        std::fs::rename(dir.join("t.png"), dir.join("png").join("t.png"))?;
+                    }
+                    let (e, errors) = edits(&st, &files, false);
+                    ensure!(e.is_empty() && errors.is_empty(), "{errors:?}, {} edits", e.len());
+                    Ok(if png { "DDS and PNG" } else { "DDS" })
+                };
+                match one() {
+                    Ok(how) => *by.entry((t.dxgi, t.tile_mode, how)).or_default() += 1,
+                    Err(e) => {
+                        let why = format!("{e:#}");
+                        assert!(why.contains("is BCPack"), "{}: {:016x}: {why}", p.display(), t.hash);
+                        *failed.entry(format!("DXGI {}, tile mode {}: BCPack", t.dxgi, t.tile_mode)).or_default() += 1
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("no change from their own files, by (DXGI, tile mode, files): {by:?}
+not read: {failed:?}");
+        assert!(!by.is_empty());
     }
 
     #[test]

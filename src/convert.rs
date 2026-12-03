@@ -5,9 +5,10 @@
 //!   the joaat hashes of the executable's strings.
 //! - RBF0 files (menu and HUD layouts, credits) to XML (src/rbf.rs).
 //! - Text tables (data/lang) to JSON: label hash -> text (src/texttable.rs).
-//! - Texture dictionaries (`.ztd`) to one PNG per texture, DDS for BC6H (src/texture.rs, with
-//!   bcpack-rs); RDS5 texture stores (`.ttpf`, loose files) likewise, through src/ttpf.rs and bcpack-rs,
-//!   one texture of a store when the path names it (`<store>.ttpf/<texture>`).
+//! - Texture dictionaries (`.ztd`) to one PNG per texture, or a DDS of every level for the formats without
+//!   a PNG form (BC2, BC6H, the floats DXGI 10 and 41) and with `--dds` (src/texture.rs, with bcpack-rs);
+//!   RDS5 texture stores (`.ttpf`, loose files) likewise, through src/ttpf.rs and bcpack-rs, one texture
+//!   of a store when the path names it (`<store>.ttpf/<texture>`).
 //! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
 //! - Drawables, drawable dictionaries and fragments (`.zdr`, `.zdd`, `.zft`) to glTF binary, with their
 //!   diffuse textures from the texture stores beside the executable, and a vehicle fragment's paint
@@ -127,7 +128,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         }
     } else if name.ends_with(&pf.ext("td")) && virt > 0 {
         for t in texture::dictionary(pf, data, virt as usize)? {
-            let lv0 = match texture::level0(&t) {
+            let levels = match texture::levels(&t) {
                 Ok(b) => b,
                 Err(err) => {
                     eprintln!("{name}/{}: {err:#}", t.name);
@@ -136,14 +137,16 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 }
             };
             let file = base.join(crate::safe(&t.name));
-            let png = texture::png(&t, &lv0);
-            if let Ok(png) = &png {
-                write(&with_ext(&file, "png"), png)?;
-                n.png += 1;
-            }
-            if dds_too || png.is_err() {
-                write(&with_ext(&file, "dds"), &texture::dds(&t, &lv0))?;
-                n.dds += 1;
+            // one file a texture: `mod pack` refuses a PNG and a DDS of one texture in one folder
+            match (dds_too, texture::png(&t, &levels[0])) {
+                (false, Ok(png)) => {
+                    write(&with_ext(&file, "png"), &png)?;
+                    n.png += 1;
+                }
+                _ => {
+                    write(&with_ext(&file, "dds"), &texture::dds(&t, &levels))?;
+                    n.dds += 1;
+                }
             }
         }
     } else if ["dr", "dd", "ft", "vert"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 {
@@ -249,8 +252,9 @@ fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
     stores
 }
 
-/// The textures of a loose RDS5 store (`.ttpf`), or the one `only` names (a name or 16 hex digits).
-fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::names::Names, n: &mut Count) -> Result<()> {
+/// The textures of a loose RDS5 store (`.ttpf`), or the one `only` names (a name or 16 hex digits), as
+/// a dictionary's: PNG, or DDS with `dds_too` or when there is no PNG form.
+fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::names::Names, dds_too: bool, n: &mut Count) -> Result<()> {
     let st = crate::ttpf::Store::open(path).with_context(|| format!("reading {}", path.display()))?;
     let dir = out.join(crate::safe(&path.file_name().unwrap_or_default().to_string_lossy()));
     let textures: Vec<_> = match only {
@@ -259,15 +263,22 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
     };
     for t in textures {
         let name = only.map(crate::safe).or_else(|| names.get(t.hash).map(crate::safe)).unwrap_or_else(|| format!("{:016x}", t.hash));
-        match st.png(t) {
-            Ok(png) => {
-                write(&with_ext(&dir.join(name), "png"), &png)?;
+        match (!dds_too).then(|| st.png(t)) {
+            Some(Ok(png)) => {
+                write(&with_ext(&dir.join(&name), "png"), &png)?;
                 n.png += 1;
             }
-            Err(err) => {
-                eprintln!("{}/{name}: {err:#}", path.display());
-                n.failed += 1;
-            }
+            png => match st.texture(t).and_then(|(tex, _)| Ok(texture::dds(&tex, &texture::levels(&tex)?))) {
+                Ok(dds) => {
+                    write(&with_ext(&dir.join(&name), "dds"), &dds)?;
+                    n.dds += 1;
+                }
+                // the PNG's error says more, when there is one
+                Err(err) => {
+                    eprintln!("{}/{name}: {:#}", path.display(), png.and_then(Result::err).unwrap_or(err));
+                    n.failed += 1;
+                }
+            },
         }
     }
     Ok(())
@@ -283,12 +294,13 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let mut n = Count::default();
     if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() {
         ensure!(join.is_none(), "--join takes an archive: {path} is a texture store");
-        store(Path::new(path), None, out, &ctx.names, &mut n)?;
+        store(Path::new(path), None, out, &ctx.names, dds_too, &mut n)?;
         return report(ctx, &n);
     }
     if let Some((file, stem)) = path.rsplit_once(['/', '\\']).filter(|(f, _)| f.to_ascii_lowercase().ends_with(".ttpf") && Path::new(f).is_file()) {
         ensure!(join.is_none(), "--join takes an archive: {path} is a texture of a store");
-        store(Path::new(file), Some(stem.strip_suffix(".png").unwrap_or(stem)), out, &ctx.names, &mut n)?;
+        let stem = stem.strip_suffix(".png").or(stem.strip_suffix(".dds")).unwrap_or(stem);
+        store(Path::new(file), Some(stem), out, &ctx.names, dds_too, &mut n)?;
         return report(ctx, &n);
     }
     let (a, e) = ctx.open(path)?;

@@ -4,7 +4,7 @@
 //! every file meant for it and for the archives nested in it. `vicerpf mod check` does the same work
 //! without writing the archives (the writer's own checks run, `write::check`), and lists every problem
 //! instead of stopping at the first. A texture store (`data/ttdb/**/*.ttpf`, a loose file) is written
-//! again the same way, from `<store>.ttpf/<texture>.png` (src/ttpf.rs).
+//! again the same way, from `<store>.ttpf/<texture>.png` or `.dds` (src/ttpf.rs).
 
 use crate::{texttable, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
@@ -96,7 +96,7 @@ fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8],
             r.errors.push(format!("{path}: a resource whose physical block is {phys} bytes; this file ({} bytes) does not keep it", bytes.len()));
         }
         if path.ends_with(&ctx.exe.platform.ext("td")) {
-            r.warnings.push(format!("{path}: a whole texture dictionary replaced; PNGs in {path}/ replace single textures, in the game's own format"));
+            r.warnings.push(format!("{path}: a whole texture dictionary replaced; PNG or DDS files in {path}/ replace single textures, in the game's own format"));
         }
     }
 }
@@ -233,7 +233,7 @@ fn is_store(rel: &str) -> bool {
     rel.to_ascii_lowercase().ends_with(".ttpf")
 }
 
-/// The texture store `src` (`rel` in the package) with `files` (`<texture>.png`) put in, into `dest`
+/// The texture store `src` (`rel` in the package) with `files` (`<texture>.png` or `.dds`) put in, into `dest`
 /// (none: only checked), then read back: every problem goes into `r`, and stops a write.
 fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option<&Path>, r: &mut Report) -> Result<()> {
     let st = ttpf::Store::open(src).with_context(|| format!("reading {}", src.display()))?;
@@ -241,7 +241,7 @@ fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option
     for (parts, file) in files {
         match &parts[..] {
             [m] => members.push((m.clone(), file)),
-            _ => r.errors.push(format!("{rel}/{}: a texture store holds textures only (<store>.ttpf/<texture>.png)", parts.join("/"))),
+            _ => r.errors.push(format!("{rel}/{}: a texture store holds textures only (<store>.ttpf/<texture>.png or .dds)", parts.join("/"))),
         }
     }
     let (edits, errors) = ttpf::edits(&st, &members, r.stored);

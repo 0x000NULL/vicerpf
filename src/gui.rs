@@ -10,7 +10,7 @@
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
-//! &staged=1 the staged replacement), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
+//! &staged=1 the staged replacement, a staged DDS's level 0), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program); POST
 //! /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it),
 //! /api/build?name=.
@@ -188,23 +188,39 @@ impl App<'_> {
     fn tex(&self, p: &str, i: usize, staged: bool) -> Result<Reply> {
         if let Some(st) = self.store(p)? {
             let t = st.textures.get(i).context("no such texture")?;
-            let file = format!("{}.png", self.ctx.names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash)));
-            let png = if staged { self.staged_png(p, &file)? } else { st.png(t)? };
-            return Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(file) });
+            let stem = self.ctx.names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash));
+            let png = if staged { self.staged_png(p, &stem, || Ok(st.texture(t)?.0))? } else { st.png(t)? };
+            return Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(format!("{stem}.png")) });
         }
         let d = self.bytes(p)?;
         let texs = texture::dictionary(self.ctx.exe.platform, &d, self.virt(p)? as usize)?;
         let t = texs.get(i).context("no such texture")?;
-        let file = format!("{}.png", crate::safe(&t.name));
+        let stem = crate::safe(&t.name);
         // the card shows the staged replacement (what the mod will hold); its PNG button gets the game's own
-        let png = if staged { self.staged_png(p, &file)? } else { texture::png(t, &texture::level0(t)?)? };
-        Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(file) })
+        let png = if staged { self.staged_png(p, &stem, || Ok(texture::Texture { data: Vec::new(), name: t.name.clone(), ..*t }))? } else { texture::png(t, &texture::level0(t)?)? };
+        Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(format!("{stem}.png")) })
     }
 
-    /// The PNG staged for texture `file` of `p`.
-    fn staged_png(&self, p: &str, file: &str) -> Result<Vec<u8>> {
-        ensure!(!file.contains("..") && !file.contains(['/', '\\']), "bad name");
-        Ok(std::fs::read(self.work.join(p.trim_start_matches('/')).join(file))?)
+    /// The PNG staged for texture `stem` of `p`, or the level 0 of the DDS staged for it (`t`: the texture).
+    fn staged_png(&self, p: &str, stem: &str, t: impl FnOnce() -> Result<texture::Texture>) -> Result<Vec<u8>> {
+        ensure!(!stem.contains("..") && !stem.contains(['/', '\\']), "bad name");
+        let dir = self.work.join(p.trim_start_matches('/'));
+        match std::fs::read(dir.join(format!("{stem}.png"))) {
+            Ok(png) => Ok(png),
+            Err(_) => {
+                let t = t()?;
+                texture::png(&t, &texture::read_dds(&t, &std::fs::read(dir.join(format!("{stem}.dds")))?)?[0])
+            }
+        }
+    }
+
+    /// Texture `stem` of `p` (a dictionary or a store), with its bytes.
+    fn texture(&self, p: &str, stem: &str) -> Result<texture::Texture> {
+        if let Some(st) = self.store(p)? {
+            return Ok(st.texture(st.find(stem).with_context(|| format!("{p} has no texture {stem}"))?)?.0);
+        }
+        let texs = texture::dictionary(self.ctx.exe.platform, &self.bytes(p)?, self.virt(p)? as usize)?;
+        texs.into_iter().find(|t| crate::safe(&t.name) == stem).with_context(|| format!("{p} has no texture {stem}"))
     }
 
     fn audio(&self, p: &str, i: usize) -> Result<Reply> {
@@ -219,12 +235,22 @@ impl App<'_> {
     /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
         let (a, _) = self.file(p)?;
-        ensure!(a != STORE || as_.ends_with(".png"), "a texture store is not replaced whole: give a PNG to one of its textures");
+        ensure!(a != STORE || as_.ends_with(".png") || as_.ends_with(".dds"), "a texture store is not replaced whole: give a PNG or a DDS to one of its textures");
         ensure!(!as_.contains("..") && !as_.contains('\\'), "bad name");
         converted_form(as_, body)?;
+        // a texture's DDS is taken as it is: it must have the texture's own size and format
+        if let Some(stem) = as_.strip_prefix('/').and_then(|s| s.strip_suffix(".dds")) {
+            texture::read_dds(&self.texture(p, stem)?, body)?;
+        }
         let rel = format!("{}{as_}", p.trim_start_matches('/'));
         let to = self.work.join(&rel);
         std::fs::create_dir_all(to.parent().unwrap())?;
+        // a texture's PNG and DDS replace each other: the build refuses both
+        for (a, b) in [(".png", ".dds"), (".dds", ".png")] {
+            if let Some(stem) = rel.strip_suffix(a) {
+                let _ = std::fs::remove_file(self.work.join(format!("{stem}{b}")));
+            }
+        }
         std::fs::write(&to, body).with_context(|| format!("writing {}", to.display()))?;
         self.staged()
     }
@@ -334,11 +360,13 @@ impl App<'_> {
     }
 }
 
-/// A texture is replaced by a PNG file and a sound by an Ogg file (a PCM sound by a WAV file): anything else dropped there would
+/// A texture is replaced by a PNG or DDS file and a sound by an Ogg file (a PCM sound by a WAV file): anything else dropped there would
 /// fail only at the build, so it is refused when staged, by its first bytes.
 fn converted_form(as_: &str, body: &[u8]) -> Result<()> {
     if as_.ends_with(".png") {
         ensure!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "a texture is replaced by a PNG file, and this is not one");
+    } else if as_.ends_with(".dds") {
+        ensure!(body.starts_with(b"DDS "), "a texture is replaced by a DDS file, and this is not one");
     } else if as_.ends_with(".opus") {
         ensure!(body.starts_with(b"OggS"), "a sound is replaced by an Ogg Opus file, and this is not one");
     } else if as_.ends_with(".wav") {
@@ -458,6 +486,7 @@ mod tests {
     fn a_texture_takes_a_png_and_a_sound_an_ogg_file() {
         assert!(converted_form("/a.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").is_ok());
         assert!(converted_form("/a.png", b"\xff\xd8\xff\xe0\0\x10JFIF").is_err());
+        assert!(converted_form("/a.dds", b"DDS |\0\0\0").is_ok() && converted_form("/a.dds", b"\x89PNG\r\n\x1a\n").is_err());
         assert!(converted_form(".opus", b"OggS\0\x02").is_ok());
         assert!(converted_form("/000_0badf00d.opus", b"RIFF\0\0\0\0WAVE").is_err());
         assert!(converted_form("", b"anything").is_ok());

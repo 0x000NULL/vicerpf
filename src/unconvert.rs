@@ -7,7 +7,8 @@
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
 //! - `<entry>/<texture>.png` (texture dictionary): the texture's pixels, every mip level made from
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
-//!   have the texture's size.
+//!   have the texture's size. `<entry>/<texture>.dds`: its levels' bytes as they are, in the texture's
+//!   own format and size, `texture::replace_dds`.
 //! - `<entry>.opus`, or `<entry>/<index>_<hash>.opus` when it has more than one (AWC audio): a sound's
 //!   Opus packets, `awc::import`; for a music stream, one file per channel replaced. `.wav` the same
 //!   way for a PCM sound's samples.
@@ -54,13 +55,24 @@ pub fn entry(plugins: &[CommandPlugin], platform: &'static Platform, data: &[u8]
             crate::rbf::apply(&xml).with_context(|| name.to_string())
         }
         _ if name.ends_with(&platform.ext("td")) && virt > 0 => {
+            // a PNG and a DDS of one texture in one folder: neither would be seen to win (in two mods' folders the later does)
+            let stem = |m: &str| m.rsplit_once('.').map_or(m.to_string(), |x| x.0.to_string());
+            if let Some((a, b)) = (0..files.len()).flat_map(|b| (0..b).map(move |a| (a, b))).find(|&(a, b)| stem(&files[a].0) == stem(&files[b].0) && files[a].1.parent() == files[b].1.parent()) {
+                bail!("{name}: two files for texture {} ({}, {}); only one can be applied", stem(&files[a].0), files[a].1.display(), files[b].1.display());
+            }
             let texs = texture::dictionary(platform, data, virt as usize)?;
             let mut out = data.to_vec();
             for (m, p) in files {
-                let stem = m.strip_suffix(".png").with_context(|| format!("{m}: a texture is replaced by a .png"))?;
+                let stem = m.strip_suffix(".png").or(m.strip_suffix(".dds")).with_context(|| format!("{m}: a texture is replaced by a .png or a .dds"))?;
                 let t = texs.iter().find(|t| crate::safe(&t.name) == stem).with_context(|| format!("{name} has no texture {stem}"))?;
-                let img = texture::read_png(&read(p)?).with_context(|| format!("reading {}", p.display()))?;
-                texture::replace(&mut out, t, &img).with_context(|| format!("{name}/{stem}"))?;
+                let file = read(p)?;
+                if m.ends_with(".dds") {
+                    let levels = texture::read_dds(t, &file).with_context(|| format!("reading {}", p.display()))?;
+                    texture::replace_dds(&mut out, t, &levels).with_context(|| format!("{name}/{stem}"))?;
+                } else {
+                    let img = texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?;
+                    texture::replace(&mut out, t, &img).with_context(|| format!("{name}/{stem}"))?;
+                }
             }
             ensure!(out.len() == data.len());
             Ok(out)
@@ -100,6 +112,71 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         assert_eq!(r.unwrap(), d);
         assert_eq!(e.len(), d.len() + 2 + 2 + 1 + 4, "an attribute: token, name length, name, 4 bytes");
+    }
+
+    #[test]
+    fn a_png_and_a_dds_for_one_texture_in_one_folder_are_refused() {
+        let files = vec![("t.png".to_string(), PathBuf::from("m/x.ztd/t.png")), ("t.dds".to_string(), PathBuf::from("m/x.ztd/t.dds"))];
+        let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, b"", "x.ztd", 16, &files).unwrap_err());
+        assert!(err.contains("two files for texture t") && err.contains("t.png") && err.contains("t.dds"), "{err}");
+    }
+
+    /// Every `step`th texture dictionary of the package (VICERPF_GAME_DIR; VICERPF_STEP, default 50): each
+    /// texture as `convert --dds` writes it (every level), then all of them back the way `mod pack` takes
+    /// them (`entry`): the entry's own bytes. A texture of a pixel format with a PNG form other than RGBA8
+    /// and R16 also goes in from its PNG over zeros: its level 0 comes back. Prints the dictionaries, the
+    /// textures by DXGI format, and the textures that have no DDS, by why.
+    #[test]
+    #[ignore]
+    fn dictionaries_come_back_from_their_dds_files() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(50);
+        let tmp = std::env::temp_dir().join(format!("vicerpf-ddsback-{}", std::process::id()));
+        let (mut seen, mut dicts, mut by, mut left) = (0, Vec::new(), std::collections::BTreeMap::<u32, usize>::new(), std::collections::BTreeMap::<String, usize>::new());
+        let mut pngs = std::collections::BTreeMap::<u32, usize>::new();
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.ty == Some(5) && e.virt > 0) {
+                seen += 1;
+                if seen % step != 0 {
+                    continue;
+                }
+                let (d, name) = (a.read(&ctx.exe, e).unwrap(), ctx.name(e));
+                let folder = tmp.join(dicts.len().to_string());
+                std::fs::create_dir_all(&folder).unwrap();
+                let mut files = Vec::new();
+                for t in texture::dictionary(ctx.exe.platform, &d, e.virt as usize).unwrap() {
+                    match texture::levels(&t) {
+                        Ok(levels) => {
+                            let p = folder.join(format!("{}.dds", crate::safe(&t.name)));
+                            std::fs::write(&p, texture::dds(&t, &levels)).unwrap();
+                            files.push((format!("{}.dds", crate::safe(&t.name)), p));
+                            *by.entry(t.format.dxgi).or_default() += 1;
+                            if let (24 | 29 | 34 | 49 | 61 | 65, Ok(png)) = (t.format.dxgi, texture::png(&t, &levels[0])) {
+                                let mut zeros = d.clone();
+                                zeros[t.at..t.at + t.data.len()].fill(0);
+                                let t0 = texture::Texture { data: vec![0; t.data.len()], name: t.name.clone(), ..t };
+                                assert!(texture::replace(&mut zeros, &t0, &texture::read_png(&png).unwrap()).unwrap());
+                                let back = texture::Texture { data: zeros[t0.at..t0.at + t0.data.len()].to_vec(), ..t0 };
+                                assert!(texture::level0(&back).unwrap() == levels[0], "{}/{name}/{}", a.label, back.name);
+                                *pngs.entry(back.format.dxgi).or_default() += 1;
+                            }
+                        }
+                        Err(err) => *left.entry(format!("DXGI {}: {err:#}", t.format.dxgi)).or_default() += 1,
+                    }
+                }
+                assert!(entry(&[], ctx.exe.platform, &d, &name, e.virt, &files).unwrap() == d, "{}/{name}", a.label);
+                dicts.push(format!("{}/{name} ({} textures)", a.label, files.len()));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        println!("{} of {seen} dictionaries came back as their own bytes from {} DDS files:", dicts.len(), by.values().sum::<usize>());
+        for x in &dicts {
+            println!("  {x}");
+        }
+        println!("by DXGI format: {by:?}
+level 0 back from the PNG: {pngs:?}
+without a DDS: {left:#?}");
+        assert!(!dicts.is_empty());
     }
 
     #[test]

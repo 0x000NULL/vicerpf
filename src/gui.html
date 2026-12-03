@@ -180,7 +180,7 @@ function renderStaged() {
     li.querySelector('button').onclick = async () => {
       staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); renderStaged();
       // a replaced texture's card shows what was just removed; nothing else is redrawn (a table's typed edits stay)
-      if (selected && f.startsWith(selected.slice(1) + '/') && f.endsWith('.png')) select($('.row.sel') || document.createElement('div'), selected);
+      if (selected && f.startsWith(selected.slice(1) + '/') && /\.(png|dds)$/.test(f)) select($('.row.sel') || document.createElement('div'), selected);
     };
     ul.append(li);
   }
@@ -244,7 +244,7 @@ async function preview(path, info) {
   pane.innerHTML = '<div class="meta">Decoding…</div>';
   if (info.kind === 'textures') {
     // a replaced texture's card shows the staged file (&staged=, new each time); its PNG button the game's texture
-    const rep = t => staged.includes(path.slice(1) + '/' + t.file + '.png');
+    const rep = t => ['.png', '.dds'].some(x => staged.includes(path.slice(1) + '/' + t.file + x));
     pane.innerHTML = `<div class="grid">${info.textures.map(t => `
       <div class="card" data-i="${t.i}">
         <img loading="lazy" src="/api/tex?p=${enc(path)}&i=${t.i}${rep(t) ? '&staged=' + Date.now() : ''}" alt="">
@@ -254,8 +254,9 @@ async function preview(path, info) {
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {
       const t = info.textures[c.dataset.i];
-      const go = f => stageFile(path, '/' + t.file + '.png', f).then(() => preview(path, info));
-      c.querySelector('.rep').onclick = () => pick('image/png', go);
+      // a DDS is taken as it is (the texture's own size and format), a PNG is encoded
+      const go = f => stageFile(path, '/' + t.file + (/\.dds$/i.test(f.name) ? '.dds' : '.png'), f).then(() => preview(path, info));
+      c.querySelector('.rep').onclick = () => pick('.png,.dds,image/png', go);
       dropTarget(c, go);
     });
   } else if (info.kind === 'audio') {

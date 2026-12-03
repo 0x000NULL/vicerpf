@@ -102,9 +102,9 @@ the web browser on Linux, or with `--browser`) for the whole package: archives a
 texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search, and a
 preview of each entry: texture dictionaries and stores as a grid of images, sounds with players, text
 tables as an editable list, PSIN as XML, text, and hex. A store's texture is replaced as a dictionary's
-(Replace... or a dropped PNG); a store itself is not extracted or replaced whole. Extract with the
+(Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole. Extract with the
 buttons or by dragging an entry out of the window; replace by dropping a file on an entry, a texture or
-a sound (PNG, Ogg Opus or WAV, JSON or the raw file). Staged changes are kept until **Build and
+a sound (PNG or DDS, Ogg Opus or WAV, JSON or the raw file). Staged changes are kept until **Build and
 install** makes them a mod and installs it with the mod
 manager (below). It is served on 127.0.0.1 only and refuses requests from other pages; `--serve` only
 serves it, for any browser.
@@ -115,9 +115,11 @@ asks for it once with the Windows folder dialog and remembers the answer (`gui-f
 name list); a folder counts as the game folder when it holds `game_scarlett_master.exe` and at least one
 `.rpf`, and Cancel closes the program. The console shows `reading the archives ...` and is hidden when
 the window opens (under Windows Terminal, the default on Windows 11, it is minimized instead; closing
-it closes the app). In the window a texture is replaced only by a PNG and a sound only by an Ogg file,
-checked when the file is given; a replaced texture shows its new picture, and its PNG button still saves
-the game's own. The Changes panel says so whenever the mod loader is not in the mods folder, and
+it closes the app). In the window a texture is replaced only by a PNG or a DDS (a DDS only of the
+texture's own size and format; the message says what the texture is) and a sound only by an Ogg file,
+checked when the file is given; a PNG and a DDS given for one texture replace each other. A replaced
+texture shows its new picture (a DDS's level 0, where its format has a PNG form), and its PNG button
+still saves the game's own. The Changes panel says so whenever the mod loader is not in the mods folder, and
 **Build and install** says it again: the game stops on a rebuilt archive without `vicerpf_mods.dll`.
 When that file lies beside the running program, the warning has a button, **Copy the mod loader here**,
 that copies it into the mods folder (making the folder) and the warning goes away; `vicerpf mod loader
@@ -131,7 +133,7 @@ from `tools\modloader` (its README says how) and put it beside the program or in
 vicerpf convert script.rpf -o out -r                       # PSIN entries to XML
 vicerpf convert data.rpf/data/ui/ui_content.rpf -o out     # RBF0 entries (menu and HUD layouts) to XML
 vicerpf convert data.rpf/data/lang/american_final.rpf -o out   # text tables to JSON
-vicerpf convert textures.rpf -o out -r                      # texture dictionaries to PNG (--dds: also DDS)
+vicerpf convert textures.rpf -o out -r                      # texture dictionaries to PNG (--dds: DDS instead)
 vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
 vicerpf convert data/ttdb/ui/ttdb_ui.ttpf/filter_story -o out   # one texture of a store (name or hash)
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
@@ -159,20 +161,29 @@ Each entry goes to its own path under the output folder, by what it holds:
   docs/FORMAT.md ("RBF0") has the rest.
 - Text tables (the `data/lang/*.rpf` archives: dialogue, UI) go to JSON, label hash -> text, UTF-8 for
   every language (american_final.rpf: 1,114 tables). The labels themselves are not stored.
-- Texture dictionaries (`.ztd`) go to a folder with one PNG per texture (BC1/3/4/5/7 and B8G8R8A8,
-  R8G8B8A8, 16-bit R as 16-bit grey), and DDS for BC6H (HDR), which has no PNG form here; `--dds` writes
-  DDS for all. BCn blocks are decoded by bcpack-rs; the 4 KiB Gfx10 detiling is ported from it. A
-  sample of 200 dictionaries from across the package: 255 PNG, 180 DDS, 0 failures. Textures in other
-  formats (R8, A8, R16G16B16A16 float and four more: 132 textures in 9 dictionaries) are left out with a
-  message, and the rest of their dictionary converts.
+- Texture dictionaries (`.ztd`) go to a folder with one PNG per texture, in the form that keeps every
+  stored bit: BC1/3/4/5/7, R8G8B8A8 (sRGB too) and B8G8R8A8 as 8-bit RGBA, 16-bit R (R16, R16_FLOAT's
+  bits) as 16-bit grey, R8 (DXGI 61) and A8 (65, its alpha as the grey) as 8-bit grey, R8G8 (49) as
+  8-bit RGB, R10G10B10A2 (24) as 16-bit RGBA, R16G16_FLOAT (34, its bits) as 16-bit RGB. BC2, BC6H
+  (HDR) and the floats R16G16B16A16 (10) and R32 (41) have no PNG form here and go to DDS. `--dds` writes
+  every texture as DDS instead of PNG. A DDS holds every level the texture has (its mip chain, DX10
+  header, the texture's own DXGI format), so it holds all of the texture's stored pixels. BCn blocks are
+  decoded by bcpack-rs; the 4 KiB Gfx10 detiling is ported from it. All 2,612 dictionaries of 1.0.2.1:
+  6,561 textures convert; 177 arrays and volumes (2 to 156 slices) are left out with a message, and the
+  rest of their dictionary converts. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
+  builds before this one left out, 14 convert now and 118 are volumes.
 - Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack- or zlib-compressed) go to a folder with one
   PNG per texture, named by the name list or by the 16 hex digits of the texture's hash (src/ttpf.rs;
   BCPack and BCn decoded by bcpack-rs); `<store>.ttpf/<texture>` converts one. Only each texture's own
   chunks are read. The levels a texture holds are counted as the game counts them (docs/FORMAT.md,
   "Texture stores"), here and for a model's textures alike; bcpack-rs counts otherwise for 254,029 of
   the 352,586 textures, and builds up to d0e58a3, which used its count, read level 0 of 48,824 of them
-  from the wrong place (a 4 x 4 texture came out black). Textures of the 57 stores in other formats
-  (pixel formats, arrays, cube maps: 4,529) are not converted.
+  from the wrong place (a 4 x 4 texture came out black). The pixel formats, BC2 and BC6H are read as
+  in a dictionary, through src/texture.rs (PNG, or DDS where there is no PNG form; `--dds` as for a
+  dictionary). Of the 357,115 textures of the 57 stores, 355,267 are read; not read are 697 arrays and
+  cube maps, 1,146 pixel textures of 2, 4 and 8 bytes in 64 KiB tiles (whose order is not known), 5 of
+  DXGI 11. 134 BC6H textures stored in BCPack chunks fail: bcpack-rs decodes BCPack for BC1, BC3, BC4,
+  BC5 and BC7 only.
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
   Sounds of codec 0x00 (16-bit PCM: 19 sounds of three packs, vehicles.horns.awc among them) go to a mono
@@ -200,8 +211,10 @@ Each entry goes to its own path under the output folder, by what it holds:
   (22 vehicles, what it stands for not known: those stay plain). Whether the game paints the body
   with exactly that colour, and reads its bytes as linear values, was not followed in the executable
   (docs/FORMAT.md, "A vehicle's colour and wheels"). 17,189 materials (15%) have their image; 319
-  of these are 4 x 4 placeholders, not pictures, that the duplicates tables name. 2,617 name a texture
-  the stores hold in a format that is not decoded yet (8-bit alpha, signed RGBA).
+  of these are 4 x 4 placeholders, not pictures, that the duplicates tables name. 2,617 named a texture
+  the stores hold in DXGI 65 (alpha only, embedded as grey) or 29 (sRGB RGBA, a white 4 x 4), which
+  builds before this one did not decode; those formats decode now (`picador_hi.zft` embeds 7 images,
+  6 before), but the 115,309 materials were not counted again.
   A ped is several models, each its own entry (body, head, eyes, hair, each garment), and `convert`
   of the archive folder writes every one. A ped's skin textures are assigned by the game when it
   builds the ped, so about half of the heads come out untextured (cutscene archive: 135 of 246 head
@@ -270,7 +283,19 @@ the original entry is the template, and an unedited file gives back the entry's 
   (a table keeps up to 1 MiB of text per page). Labels must be the table's own.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
   filter), encoded in the texture's own format (BC1-5 and BC7 by block_compression, RGBA/BGRA, 16-bit
-  R from 16-bit grey) and tiled the way the console reads it.
+  R from 16-bit grey, and the pixel formats from the PNG form `convert` writes, the exact inverse) and
+  tiled the way the console reads it.
+- `<entry>.ztd/<texture>.dds`: a texture as DDS, taken without decoding when it has the texture's own
+  size and format: its levels' bytes become the texture's. The DX10 header is taken, and the FourCC
+  forms of the same formats (DXT1, DXT3, DXT5, ATI1/BC4U, BC4S, ATI2/BC5U, BC5S, and the D3DFMT numbers
+  111 to 114 of R16F, G16R16F, A16B16G16R16F and R32F); a format's sRGB and UNORM forms count as one. A
+  DDS with fewer levels than the texture: the missing ones are made from its last level by the box
+  filter, where vicerpf decodes and encodes the format (not BC2, BC6H, DXGI 10 and 41: refused); levels
+  past the texture's are left out. Another size or format, a cube map, a volume or an array is refused
+  with what the texture is. A `.png` and a `.dds` for one texture in one folder are an error naming
+  both. `convert --dds` of all 2,612 dictionaries and back gives each its own bytes (an ignored test);
+  `mod pack` of 57 dictionaries of textures.rpf and data.rpf (387 DDS files, 92 of them BC6H) rebuilt
+  each with the bytes `cat` gives of the game's.
 - `<entry>.wav`, or `<entry>/<NNN_hash>.wav` for one sound of a pack, when `convert` wrote a WAV for it
   (a PCM sound): the WAV's samples replace the sound's, and the header's sample count and rate follow the
   file; a loop start the new length does not reach is cleared, and the sound's peak levels are measured
@@ -279,7 +304,9 @@ the original entry is the template, and an unedited file gives back the entry's 
 - `<store>.ttpf/<texture>.png` (a loose texture store, `data/ttdb/ui/ttdb_ui.ttpf/filter_story.png`):
   a store's texture, at its size, in the store's own format, every level the store holds made from the
   image as above. Its chunks are written again as zlib; every other texture keeps its stored bytes. An
-  unedited PNG changes nothing: `ttdb_ui.ttpf` (845 MB) comes back byte for byte. No DDS is taken yet.
+  unedited PNG changes nothing: `ttdb_ui.ttpf` (845 MB) comes back byte for byte. `<store>.ttpf/<texture>.dds`
+  is taken as a dictionary's DDS is; of the 2,547 store textures read through src/texture.rs (not
+  bcpack-rs), each one's own DDS and PNG change nothing (an ignored test).
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). NNN picks the
   sound; the hash is the stream's id, there for people (builds up to d0e58a3 wrote another number for
@@ -653,8 +680,9 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
-- Texture stores: textures of the block formats only (BC1, BC3, BC4, BC5, BC7; one slice; not BC6H),
-  replaced by PNG of their own size (no DDS yet); textures cannot be added or resized; a store must stay
+- Texture stores: textures of one slice only, not the pixel formats of 2, 4 and 8 bytes in 64 KiB tiles
+  nor BC6H in BCPack chunks (Convert), replaced by PNG or DDS of their own size; textures cannot be
+  added or resized; a store must stay
   under 4 GiB (the game reads its offsets in 32 bits). Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
   package's 1,026,833 chunks are zlib), but a store written by vicerpf has not been loaded by the game.

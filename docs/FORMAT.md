@@ -807,16 +807,16 @@ virtual block:
 
 A texture's stored bytes are `elements * bytes an element`, both from the header. The formats vicerpf
 decodes have an element of a 4x4 block (8 bytes: DXGI 70 to 72 and 79 to 81; 16 bytes: 73 to 78, 82 to
-84, 94 to 99) or one pixel (4 bytes: 27 to 32, 87 to 93; 2 bytes: 53 to 57), and +0x0C gives those
-sizes in every texture of them. 132 textures in 9 dictionaries have other formats (DXGI 10, 24, 34, 41,
-49, 61 and 65). vicerpf up to d0e58a3 took 16 bytes an element for them and could not read those 9
-dictionaries; now it reads them and leaves out those 132 textures. A texture without a name is named
-by its hash.
+84, 94 to 99) or one pixel (8 bytes: 10; 4 bytes: 24, 27 to 32, 34, 41, 87 to 93; 2 bytes: 49, 53 to
+57; 1 byte: 61, 65), and +0x0C gives those sizes in every texture of them (all 6,738). The 132
+textures of DXGI 10, 24, 34, 41, 49, 61 and 65 (9 dictionaries) were left out up to fix4/base; 14 of
+them read now, the other 118 are volumes, which vicerpf does not read in any format (177 arrays and
+volumes in all). A texture without a name is named by its hash.
 
 Tile mode 5 is Gfx10 with 4 KiB tiles. Inside a tile the element number's bits, lowest first, go to x
-or y by a pattern: 16-byte blocks `yyxxyxyx`, 8-byte blocks `xyyxxyxyx`, 4-byte pixels `xxyyyxyxyx`,
-2-byte pixels `xxxyyyxyxyx` (so a tile is 16 x 16, 32 x 16, 32 x 32 or 64 x 32 elements). The tiles of
-a level are stored row by row.
+or y by a pattern: 16-byte blocks `yyxxyxyx`, 8-byte blocks and pixels `xyyxxyxyx`, 4-byte pixels
+`xxyyyxyxyx`, 2-byte pixels `xxxyyyxyxyx`, 1-byte pixels `xxxxyyyyyxyx` (so a tile is 16 x 16, 32 x 16,
+32 x 32, 64 x 32 or 64 x 64 elements). The tiles of a level are stored row by row.
 
 The levels (sizes in elements; a level is the texture's size shifted right by its number, at least 1,
 divided by 4 and rounded up for block formats):
@@ -826,14 +826,38 @@ divided by 4 and rounded up for block formats):
   has no tail.
 - In the tail tile, level `tail + k` has slot `7 - k`. A slot's byte offset is `slot << 8` for slots 0
   to 6 and `16 << 7` for slot 7. The offset divided by 256 is a Morton number whose even bits are y and
-  odd bits x, in units of a 256-byte micro block: `64 / bytes an element` elements wide and 4 high. Once
-  the tile's elements are put in order, the level is the rectangle that starts at that x and y.
+  odd bits x, in units of a 256-byte micro block, shaped as the pattern's bits below 256 bytes give it:
+  16 x 16 elements of 1 byte, 16 x 8 of 2, 8 x 8 of 4, 8 x 4 of 8, 4 x 4 of 16. Once the tile's
+  elements are put in order, the level is the rectangle that starts at that x and y. (vicerpf up to
+  fix4/base took bcpack-rs's `64 / bytes an element` x 4, the same for blocks; for 1- and 4-byte pixels
+  it put tail levels outside the tile and refused such textures, e.g. a 256 x 256 R8G8B8A8 of 9 levels.)
 - The levels before the tail follow the tail tile, smallest first, level 0 last, each as whole tiles.
 - The layout must account for exactly the stored bytes; vicerpf refuses a texture where it does not.
 
+PNG (vicerpf's form of a level, chosen to keep every stored bit; the way back is its exact inverse):
+BC1/3/4/5/7, R8G8B8A8 (27 to 32) and B8G8R8A8 (87 to 93) as 8-bit RGBA; R16 (53 to 57, R16_FLOAT's
+bits) as 16-bit grey; R8 (61) and A8 (65, the alpha as the grey) as 8-bit grey; R8G8 (49) as 8-bit RGB;
+R10G10B10A2 (24) as 16-bit RGBA, each sample widened by repeating its top bits (`v << 6 | v >> 4`,
+alpha `a * 0x5555`) and taken back by its top 10 (2) bits; R16G16_FLOAT (34, its bits) as 16-bit RGB
+with blue 0. BC2, BC6H, R16G16B16A16_FLOAT (10) and R32_FLOAT (41) have no PNG form.
+
+DDS (vicerpf's files; the layout is Microsoft's public DDS documentation, `DDS_HEADER` and
+`DDS_HEADER_DXT10`): `DDS `, a 124-byte header (flags CAPS, HEIGHT, WIDTH, PIXELFORMAT, MIPMAPCOUNT and
+LINEARSIZE or PITCH; the mip count is the texture's level count; caps TEXTURE, plus COMPLEX and MIPMAP
+for more than one level), the pixel format with FourCC `DX10`, the 20-byte DX10 header (the texture's
+DXGI format, dimension 3 = 2D, array size 1), then every level, level 0 first, each its elements row by
+row without padding (blocks: `ceil(w / 4) * ceil(h / 4)` of them). Read back: the DX10 header, or a
+legacy header whose FourCC names the format (`DXT1` 71, `DXT3` 74, `DXT5` 77, `ATI1`/`BC4U` 80, `BC4S`
+81, `ATI2`/`BC5U` 83, `BC5S` 84, and the D3DFMT numbers 111, 112, 113, 114 for DXGI 54, 34, 10, 41); a
+format's sRGB and UNORM forms are taken for each other; no cube map, volume or array.
+
 Writing back (vicerpf): a PNG's pixels are encoded to the texture's own format and put in every level,
 each made from the one before by a box filter; the padding and the other levels of a shared tile keep
-their bytes; the resource keeps its length. A PNG that is already level 0's pixels changes nothing.
+their bytes; the resource keeps its length. A PNG that is already level 0's pixels changes nothing. A
+DDS of the texture's own size and format is taken without decoding: each of its levels' elements is put
+where the level lies, so an unedited DDS gives the entry's own bytes (all 2,612 dictionaries of 1.0.2.1,
+the ignored test `unconvert::tests::dictionaries_come_back_from_their_dds_files`). Levels a DDS lacks are
+made from its last one as a PNG's are, for a format vicerpf decodes and encodes.
 
 Checked against:
 - the root: the place function 0x1423C5540 (base constructor, object vtable 0x146623780, fix-ups at
@@ -851,9 +875,16 @@ Checked against:
   ignored test `texture::tests::the_games_level_counts_and_element_sizes_agree_with_the_ones_read`
   checks them on every dictionary texture of the package;
 - the tile mode byte, the tile patterns and the level order: not found in the executable. The 8- and
-  16-byte patterns and the mip chain are bcpack-rs's; the 2- and 4-byte patterns are from the data (of
+  16-byte patterns and the mip chain are bcpack-rs's; the 1-, 2- and 4-byte patterns are from the data (of
   every way to give the tile's bits to x and y they are the ones that give smooth images, and their
-  sizes match the stored ones). The pointer layout is the one ViceViewerVI documents.
+  sizes match the stored ones; for 1 byte the smoothest of every way that fits the stored size, for
+  level 0 of a 512 x 512 and a 1024 x 256 A8 texture of data.rpf and a 256 x 256 R8 one of textures.rpf). 8-byte
+  pixels take the 8-byte blocks' pattern: it is the smoothest for a 256 x 16 R16G16B16A16_FLOAT texture
+  of textures.rpf, the only one of one level and one slice. The micro block's shape in the tail: with
+  it, each tail level of four textures (R8 256 x 256 of 9 levels, A8 512 x 512 of 8, R8G8B8A8 256 x 256
+  of 9 in 4 KiB tiles, A8 1024 x 1024 of 9 in a store's 64 KiB tiles) is level 0 made smaller (mean
+  difference 0.1 to 21 of 255); with `64 / bytes` x 4 they fall outside the tile or read zeros. The
+  pointer layout is the one ViceViewerVI documents.
 
 ### Texture stores (`.ttpf`, loose files under `data/ttdb`; src/ttpf.rs)
 
@@ -895,14 +926,21 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
   in `pausemenu_map.ztd`).
 - A texture's bytes start at its virtual start: its levels smallest first (the mip tail, then each level
   up to level 0), Gfx10 "S" swizzle, as a dictionary texture's: tile mode 0 in 64 KiB tiles (8-byte
-  blocks `xyxxyyxyxyxyx`, 16-byte blocks `xyxyyxyxyxyx`, bcpack-rs's patterns; up to 12 levels in the
-  tail), tile modes 1 to 3 in the 4 KiB tiles of the dictionaries (up to 8 in the tail). With the game's
-  level count, every one of the 352,586 textures of a block format, one slice and tile mode 0 to 3 ends
-  where a chunk ends, in all 57 stores (the ignored test
-  `ttpf::tests::every_store_reads_as_the_game_reads_it`), and every 200th of them (1,789: BC1, BC3, BC4,
-  BC5, BC7, tile modes 0 to 3) reads alike through texture.rs's layout and through bcpack-rs
-  (`ttpf::tests::store_textures_read_through_texture_rs_as_bcpack_reads_them`). The other 4,529 (pixel
-  formats, arrays, cube maps of tile modes 9 and 10) are not decoded.
+  blocks `xyxxyyxyxyxyx`, 16-byte blocks `xyxyyxyxyxyx`, bcpack-rs's patterns; 1-byte pixels
+  `xxxyyyxyyxyxyxyx`, from the data as the 4 KiB ones: with the high 8 bits alternating y and x, the
+  smoothest way for the low 8, for level 0 of an A8 texture of `ttdb_interiors_1_3.ttpf` and an R8 one
+  of `ttdb_vfx.ttpf`, both 1024 x 1024, and with those low 8 the smoothest way for the high 8 for the
+  first; up to 12 levels in the tail), tile modes 1 to 3 in the 4 KiB tiles of the dictionaries (up to 8 in the tail).
+  With the game's level count, every one of the 355,267 textures vicerpf lays out (one slice, tile mode
+  0 to 3, a format whose pattern is known) ends where a chunk ends, in all 57 stores (the ignored test
+  `ttpf::tests::every_store_reads_as_the_game_reads_it`; 352,586 of a block format bcpack-rs decodes
+  and 2,681 others), and every 200th of the block ones (1,789: BC1, BC3, BC4, BC5, BC7, tile modes 0 to
+  3) reads alike through texture.rs's layout and through bcpack-rs
+  (`ttpf::tests::store_textures_read_through_texture_rs_as_bcpack_reads_them`). The pixel formats, BC2
+  and BC6H are read through texture.rs; 134 BC6H textures are in BCPack chunks (codec 6), which
+  bcpack-rs does not decode, and fail. Not laid out: 697 arrays and cube maps (of tile modes 0, 1
+  and 9 to 12), 1,146 pixel textures of 2, 4 and 8 bytes in 64 KiB tiles, whose patterns are not known
+  (DXGI 28: 931, 54: 213, 87: 1, 91: 1), and 5 of DXGI 11.
 
 Checked against:
 - the game's reader 0x140F435F0, called from 0x1428C8BE0 and 0x1428C9CD0 after a call with the path
@@ -943,16 +981,19 @@ Checked against:
   (`d2 & 0x1FFFFF`, 0x143BDD7DF);
 - bcpack-rs for the BCPack codecs, the tile patterns and the mip chain.
 
-Writing (vicerpf, `<store>.ttpf/<texture>.png` in a mod folder): the textures named are decoded from
+Writing (vicerpf, `<store>.ttpf/<texture>.png` or `.dds` in a mod folder): the textures named are decoded from
 their chunks, their pixels replaced (every level made from the image and encoded in the texture's own
-format, as in a dictionary), and their chunks written again with the same virtual bounds, as zlib (codec
+format, or a DDS's levels taken as they are, as in a dictionary), and their chunks written again with the same virtual bounds, as zlib (codec
 8, best compression) or, for `mod live`, stored. The header, the index and everything before the first
 chunk stay as they were; every other chunk keeps its stored bytes, codec and pad, and its place within
 a 4 KiB page (a replaced chunk's pad makes up the difference, up to 4,095 bytes); the chunk words get
 the new offsets and the end word the new size. A PNG that is already the texture's level 0 changes
 nothing: an unedited round trip of `ttdb_ui.ttpf` gives the store's own bytes. A store written is read
-back before it replaces the old one: its tables as above, and each replaced texture's level 0 through
-bcpack-rs. Refused: a texture vicerpf does not read (above), an image of another size, a store that
+back before it replaces the old one: its tables as above, and each replaced texture's level 0 as
+written (through bcpack-rs too, for a format it decodes). Of the 2,547 textures read through texture.rs,
+each one's own DDS, and its PNG where it has one, changes nothing (the ignored test
+`ttpf::tests::store_textures_bcpack_does_not_decode_come_back_from_their_dds_and_png`). Refused: a
+texture vicerpf does not read (above), an image or DDS of another size or format, a store that
 would reach 4 GiB. Not shown in the game yet: no store written by vicerpf has been loaded by it.
 
 ### Text tables and other PSO resources (types 111 and 11 as a resource; src/texttable.rs)
@@ -1282,8 +1323,9 @@ dictionary's or a fragment's drawables without their own roots.
   hold a size or pixels, and the vehicle archives hold no texture dictionary. 94,641 materials (82%)
   name 0x5D7A3A87CC19967D as their DiffuseTex, 862 (0.7%) have no DiffuseTex (shaders without any
   parameter), 17,189 (15%) name a texture that the stores hold and vicerpf decodes, 2,617 (2.3%) one the
-  stores hold in DXGI format 65 (8-bit alpha, 893 materials) or 29 (signed RGBA, 1,724) that vicerpf
-  does not decode. 1,002 named a hash no store holds before the duplicates tables below were read, 0
+  stores hold in DXGI format 65 (8-bit alpha, 893 materials) or 29 (sRGB RGBA, 1,724) that vicerpf up
+  to fix4/base did not decode; it decodes both now (Texture dictionaries, PNG), which was not counted
+  again over the 115,309. 1,002 named a hash no store holds before the duplicates tables below were read, 0
   after. Of 94,056 of those no-texture materials (a count that leaves out a fragment's children without
   shader group), 83,767 leave the slot 0x2C8D7182 (`TintPaletteTex`) empty and 10,289 put a texture in it.
   Of the 341 materials the duplicates tables gave an image, 319 name a 4 x 4 texture, a placeholder
