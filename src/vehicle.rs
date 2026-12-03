@@ -200,7 +200,7 @@ mod tests {
     /// The paint goes on the materials whose shader names no texture, and the glTF binary stays whole.
     #[test]
     fn paint_colours_the_materials_without_a_texture() {
-        let geometry = |shader| crate::model::Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let geometry = |shader| crate::model::Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
         let ds = [Drawable { geometries: vec![geometry(0), geometry(1), geometry(2)], diffuse: vec![Some(NO_TEXTURE), Some(5), None], bones: Vec::new(), name: String::new() }];
         let glb = crate::model::glb("car", &ds, &mut |_| None).unwrap();
         let out = paint(&glb, &ds, [51, 102, 0, 255]).unwrap();

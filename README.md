@@ -206,8 +206,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   under the hash the model names is looked up in the game's duplicates tables
   (`ttdb/globalduplicates.ztdup` of textures.rpf and the packs), which give the hash it is stored
   under. A flags archive: 402 models
-  in 5 s; a map archive: 1,514 in 200 s, no failures. No normals (Blender computes them) or lower
-  levels of detail yet.
+  in 5 s; a map archive: 1,514 in 200 s, no failures. Normals are written (the
+  game's own, smooth where it is smooth); no lower levels of detail yet.
   Vehicle paint is not a texture: of the 115,309 materials of the 38,335 vehicle models, 94,641
   (82%) name no texture as their diffuse map, and the paint shaders hold no colour of their own
   (measured on five vehicles). The colour is in the vehicle's metadata, `<vehicle>/vehicleinfo.zmt`
@@ -700,7 +700,7 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
 - RBF0: the binary text of the 30 float arrays (an element with a `content` attribute) is shown as
   hex, its element type is not read; a comment token and an element with words other than 0 after its
   name are refused (none in the game's files).
-- Models convert out only (no glTF back to a drawable), without normals. A ped's parts are joined to
+- Models convert out only (no glTF back to a drawable). A ped's parts are joined to
   the ped's skeleton only with `--join` and `--skeleton`, which you name; of the bones a part holds
   itself only the face rig is hung on the ped's bones (on the head), not garment bones.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not

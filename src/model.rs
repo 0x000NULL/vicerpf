@@ -13,6 +13,9 @@
 //! - positions: 64 bits a vertex (fields of 24, 24 and 16 bits, offset and scale in the stream
 //!   header, axis order by header +0x6C) or three floats; UV set 0 (stream 28): 16-bit integers,
 //!   8192 a texture.
+//! - normals (stream 4): in 32 bits, an octahedral map of two 10-bit fields (bit 31 set) or of two
+//!   8-bit fields (bit 31 clear; the bits above the fields are not decoded), or three 10-bit
+//!   fields, or three floats.
 //! - skeletons: the pointer at +0x18 of a drawable: 0x50-byte bones (+0x28, count +0x6C) with a name,
 //!   a parent and a local translation, rotation and scale, and inverse bind matrices (+0x30).
 //! - skins: bone numbers (streams 20 and 21) and weights (streams 16 and 17), up to eight a vertex.
@@ -23,8 +26,7 @@
 //! A `.zvert` is a dictionary of vertex buffers alone (other vertices for a model's triangles); its
 //! positions go to glTF as points.
 //!
-//! shortcut: no normals, tangents, colours or lower LODs: Blender computes normals; the normal
-//! stream's packing is not known yet.
+//! shortcut: no tangents, colours or lower LODs.
 
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -37,6 +39,8 @@ const DIFFUSE: u32 = 0xC8E8_C282;
 pub struct Geometry {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Option<Vec<[f32; 2]>>,
+    /// Unit vectors in the model's own space, one a vertex; empty when the geometry has none.
+    pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
     pub shader: usize,
     /// Per vertex, up to eight bones (indices into the drawable's `bones`) and their weights, of
@@ -301,11 +305,52 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
         (8, 0x10) => Some((0..n).map(|i| Ok([r.f32(uv0 + 8 * i)?, r.f32(uv0 + 8 * i + 4)?])).collect::<Result<Vec<_>>>()?),
         _ => None,
     };
+    let normals = normals(r, vd, decl, n).unwrap_or_else(|e| {
+        eprintln!("geometry at 0x{g:x}: {e:#}");
+        Default::default()
+    });
     let (joints, weights) = skin(r, vd, decl, n).unwrap_or_else(|e| {
         eprintln!("geometry at 0x{g:x}: {e:#}");
         Default::default()
     });
-    Ok(Geometry { positions, uvs, indices, shader, joints, weights })
+    Ok(Geometry { positions, uvs, normals, indices, shader, joints, weights })
+}
+
+/// The first `n` normals of the vertex data at `vd` (stream 4 of the declaration at `decl`), as unit
+/// vectors; none when the declaration has no such stream. The 32-bit form (format 0x29) is an
+/// octahedral map: two fields, each `v / max * 2 - 1`, are x and y; z is `1 - |x| - |y|`, and where
+/// that is negative x and y are folded over the diagonals. The fields are 10 bits wide, at bits 0
+/// and 10, when bit 31 is set, and 8 bits wide, at bits 0 and 8, when it is clear; the other bits
+/// are not decoded. With format 0x18 the three 10-bit fields are x, y and z.
+fn normals(r: &R, vd: usize, decl: usize, n: usize) -> Result<Vec<[f32; 3]>> {
+    let (size, ty) = (r.d[decl + 0xD0 + 4], r.d[decl + 0x104 + 4]);
+    let at = vd + r.u32(decl + 4 * 4)? as usize;
+    let unit = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if l > 0.0 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 0.0, 1.0] }
+    };
+    let field = |w: u32, k: u32, bits: u32| (w >> (bits * k) & ((1 << bits) - 1)) as f32 / ((1 << bits) - 1) as f32 * 2.0 - 1.0;
+    (0..n * (size != 0) as usize)
+        .map(|i| {
+            let v = match (size, ty) {
+                (4, 0x29) => {
+                    let w = r.u32(at + 4 * i)?;
+                    let bits = if w >> 31 == 1 { 10 } else { 8 };
+                    let (x, y) = (field(w, 0, bits), field(w, 1, bits));
+                    let z = 1.0 - x.abs() - y.abs();
+                    let fold = (-z).max(0.0);
+                    [x - fold.copysign(x), y - fold.copysign(y), z]
+                }
+                (4, 0x18) => {
+                    let w = r.u32(at + 4 * i)?;
+                    [field(w, 0, 10), field(w, 1, 10), field(w, 2, 10)]
+                }
+                (12, 6) => [r.f32(at + 12 * i)?, r.f32(at + 12 * i + 4)?, r.f32(at + 12 * i + 8)?],
+                (s, t) => bail!("normals of {s} bytes, format 0x{t:x}, are not known"),
+            };
+            Ok(unit(v))
+        })
+        .collect()
 }
 
 /// The first `n` vertices' bone numbers and weights, as the entry has them. Slots 20 and 21 hold up
@@ -399,7 +444,7 @@ pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
         let end = (1..52).filter(|&s| r.d[decl + 0xD0 + s] != 0).filter_map(|s| r.u32(decl + 4 * s).ok()).map(|o| o as usize).filter(|&o| o > start).min().unwrap_or(bytes);
         let size = r.d[decl + 0xD0].max(1) as usize;
         let positions = positions(&r, vd, decl, end.saturating_sub(start) / size).with_context(|| format!("vertex buffer {i}"))?;
-        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bones: Vec::new(), name: String::new() });
+        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, normals: Vec::new(), indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bones: Vec::new(), name: String::new() });
     }
     Ok(out)
 }
@@ -633,6 +678,11 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
             let pv = view(&mut bin, &pos.iter().flatten().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>(), Some(34962));
             accessors.push(json!({ "bufferView": pv, "componentType": 5126, "count": pos.len(), "type": "VEC3", "min": lo, "max": hi }));
             let mut attrs = json!({ "POSITION": accessors.len() - 1 });
+            if g.normals.len() == pos.len() {
+                let nv = view(&mut bin, &g.normals.iter().flat_map(|n| [n[0], n[2], -n[1]]).flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>(), Some(34962));
+                accessors.push(json!({ "bufferView": nv, "componentType": 5126, "count": pos.len(), "type": "VEC3" }));
+                attrs["NORMAL"] = (accessors.len() - 1).into();
+            }
             if let Some(uv) = &g.uvs {
                 let uvv = view(&mut bin, &uv.iter().flatten().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>(), Some(34962));
                 accessors.push(json!({ "bufferView": uvv, "componentType": 5126, "count": uv.len(), "type": "VEC2" }));
@@ -876,7 +926,7 @@ mod tests {
             inverse_bind: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -x, 0.0, 0.0, 1.0],
         };
         let part = |name: &str, bones: Vec<Bone>, joints: [u16; 8]| Drawable {
-            geometries: vec![Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, indices: vec![0, 1, 2], shader: 0, joints: vec![joints; 3], weights: vec![[128, 127, 0, 0, 0, 0, 0, 0]; 3] }],
+            geometries: vec![Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints: vec![joints; 3], weights: vec![[128, 127, 0, 0, 0, 0, 0, 0]; 3] }],
             diffuse: vec![None],
             bones,
             name: name.into(),
@@ -951,9 +1001,11 @@ mod tests {
         put(&mut d, 0x228, &10u32.to_le_bytes());
         put(&mut d, 0x22C, &4u16.to_le_bytes());
         put(&mut d, 0x238, &p(0x100));
-        put(&mut d, 0x240, &0x80u32.to_le_bytes()); // declaration: positions, UV set 0
+        put(&mut d, 0x240, &0x80u32.to_le_bytes()); // declaration: positions, normals, UV set 0
+        put(&mut d, 0x240 + 4 * 4, &0xA8u32.to_le_bytes());
         put(&mut d, 0x240 + 4 * 28, &0x98u32.to_le_bytes());
         (d[0x240 + 0xD0], d[0x240 + 0x104]) = (8, 0x10);
+        (d[0x240 + 0xD0 + 4], d[0x240 + 0x104 + 4]) = (4, 0x29);
         (d[0x240 + 0xD0 + 28], d[0x240 + 0x104 + 28]) = (4, 0x26);
         let vd = VIRT;
         for (k, f) in [1.0f32, 2.0, 3.0].iter().enumerate() {
@@ -969,6 +1021,10 @@ mod tests {
             put(&mut d, vd + 0x80 + 8 * i, &q.to_le_bytes());
             put(&mut d, vd + 0x98 + 4 * i, &(4096i16 * i as i16).to_le_bytes());
             put(&mut d, vd + 0x9A + 4 * i, &(-8192i16).to_le_bytes());
+        }
+        // octahedral normals of 10 bits: (1, 1) is the corner that is straight down; (1, 0) and (0, 0) are 0.001 off the axes
+        for (i, w) in [1023u32 | 1023 << 10 | 1 << 31, 1023 | 512 << 10 | 3 << 30, 511 | 512 << 10 | 1023 << 20 | 1 << 31].iter().enumerate() {
+            put(&mut d, vd + 0xA8 + 4 * i, &w.to_le_bytes());
         }
         let md = VIRT + 0x100;
         put(&mut d, md, &1u16.to_le_bytes());
@@ -986,6 +1042,10 @@ mod tests {
         assert_eq!(g.positions[0], [2.0, 0x1234 as f32 * 0.25 + 2.0, 17.0]);
         assert_eq!(g.positions[2], [0xFF_FFFF as f32 * 0.5 + 1.0, 0xFF_FFFF as f32 * 0.25 + 2.0, 65535.0 * 2.0 + 3.0]);
         assert_eq!(g.uvs.as_ref().unwrap()[1], [0.5, -1.0]);
+        let want = [[0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        for (n, w) in g.normals.iter().zip(want) {
+            assert!(n.iter().zip(w).all(|(a, b)| (a - b).abs() < 0.01) && (n.iter().map(|a| a * a).sum::<f32>() - 1.0).abs() < 1e-5, "{n:?} is not {w:?}");
+        }
 
         let glb = glb("t", &ds, &mut |_| None).unwrap();
         assert_eq!(&glb[..4], b"glTF");
@@ -994,6 +1054,99 @@ mod tests {
         let doc: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
         assert_eq!(doc["accessors"][0]["count"], 3);
         assert_eq!(doc["accessors"][0]["min"][1], 5.0); // z up became y up
+        let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+        assert_eq!(doc["accessors"][attrs["NORMAL"].as_u64().unwrap() as usize]["count"], 3);
+        let nv = &doc["bufferViews"][doc["accessors"][attrs["NORMAL"].as_u64().unwrap() as usize]["bufferView"].as_u64().unwrap() as usize];
+        let (bin, at) = (&glb[20 + n + 8..], nv["byteOffset"].as_u64().unwrap() as usize);
+        let f = |k: usize| f32::from_le_bytes(bin[at + 4 * k..at + 4 * k + 4].try_into().unwrap());
+        assert!(f(0).abs() < 0.01 && (f(1) + 1.0).abs() < 0.01 && f(2).abs() < 0.01); // down in the game's axes is -y in glTF's
+    }
+
+    /// Stream 4 in each of its forms, and none: unit vectors in every case.
+    #[test]
+    fn normals_read_in_each_form() {
+        let read = |size: u8, ty: u8, words: &[u8], n: usize| {
+            let mut d = vec![0u8; 0x138 + words.len()];
+            put(&mut d, 16, &0x138u32.to_le_bytes());
+            (d[0xD0 + 4], d[0x104 + 4]) = (size, ty);
+            d[0x138..].copy_from_slice(words);
+            normals(&R { d: &d, virt: 0x138 }, 0, 0, n)
+        };
+        let near = |a: &[f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01) && (a.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5;
+        let bytes = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        // octahedral, 10 bits (bit 31 set): (0.5, 0.5) is above the diagonal, (0.75, 0.75) is folded (z = -0.5
+        // unfolded), the corner (1, 1) is straight down
+        let top = 1u32 << 31;
+        let n = read(4, 0x29, &bytes(&[767 | 767 << 10 | top, 895 | 895 << 10 | top, !0]), 3).unwrap();
+        assert!(near(&n[0], [0.707, 0.707, 0.0]), "{:?}", n[0]);
+        assert!(near(&n[1], [0.409, 0.409, -0.816]), "{:?}", n[1]);
+        assert!(near(&n[2], [0.0, 0.0, -1.0]));
+        // 8 bits (bit 31 clear): the same map in the low 16 bits, whatever the bits above hold
+        let n = read(4, 0x29, &bytes(&[191 | 191 << 8 | 0x7FFF << 16, 255 | 255 << 8]), 2).unwrap();
+        assert!(near(&n[0], [0.707, 0.707, 0.0]) && near(&n[1], [0.0, 0.0, -1.0]), "{n:?}");
+        // three 10-bit fields, and floats
+        let n = read(4, 0x18, &bytes(&[1023 | 1023 << 20]), 1).unwrap();
+        assert!(near(&n[0], [0.577, -0.577, 0.577]));
+        let f = [0.0f32, 3.0, 4.0].iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+        assert!(near(&read(12, 6, &f, 1).unwrap()[0], [0.0, 0.6, 0.8]));
+        // none, and a form that is not known
+        assert!(read(0, 0, &[], 3).unwrap().is_empty());
+        assert!(read(2, 0x39, &[0; 6], 3).is_err());
+    }
+
+    /// The normals `geometry` reads against the faces: two models of every archive (VICERPF_GAME_DIR,
+    /// under 8 MB). Per form of stream 4 (size, format), the share of vertices whose normal points to
+    /// the same side as the sum of the area-weighted normals of the faces around the vertex (the
+    /// game's triangles run the way `cross(b - a, c - a)` takes them), and the share within 26 degrees
+    /// of it (curved surfaces and cloth are meant to differ somewhat).
+    #[test]
+    #[ignore]
+    fn normals_agree_with_the_faces() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let mut forms: std::collections::BTreeMap<(u8, u8), [usize; 3]> = Default::default();
+        for a in ctx.archives(&dir).unwrap() {
+            let entries: Vec<_> = a.entries.iter().filter(|e| e.ty.is_some_and(|t| [2, 3, 4].contains(&t)) && e.size < 8 << 20 && e.virt > 0).collect();
+            for e in entries.iter().step_by((entries.len() / 2).max(1)).take(2) {
+                let Ok(d) = a.read(&ctx.exe, e) else { continue };
+                let r = R { d: &d, virt: e.virt as usize };
+                let mut seen = std::collections::BTreeSet::new();
+                for o in (0..r.virt.saturating_sub(0x60)).step_by(16) {
+                    for m in r.v(o + 0x50).and_then(|l| r.models(l)).unwrap_or_default() {
+                        for i in 0..r.u16(m + 0x36).unwrap() as usize {
+                            let g = r.v(r.v(m + 8).unwrap() + 8 * i).unwrap();
+                            let decl = r.v(r.v(g + 8).unwrap() + 0x40).unwrap();
+                            let Ok(geo) = geometry(&r, g, 0) else { continue };
+                            if !seen.insert(g) || geo.normals.len() != geo.positions.len() || geo.normals.is_empty() {
+                                continue;
+                            }
+                            let mut sum = vec![[0f64; 3]; geo.positions.len()];
+                            for t in geo.indices.chunks_exact(3) {
+                                let p = |k: usize| geo.positions[t[k] as usize].map(f64::from);
+                                let (a, b, c) = (p(0), p(1), p(2));
+                                let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+                                let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                                for &i in t {
+                                    (0..3).for_each(|k| sum[i as usize][k] += n[k]);
+                                }
+                            }
+                            let f = forms.entry((d[decl + 0xD0 + 4], d[decl + 0x104 + 4])).or_default();
+                            for (n, s) in geo.normals.iter().zip(&sum) {
+                                let l = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+                                if l > 0.0 {
+                                    let dot = (0..3).map(|k| f64::from(n[k]) * s[k]).sum::<f64>() / l;
+                                    (f[0], f[1], f[2]) = (f[0] + 1, f[1] + (dot > 0.0) as usize, f[2] + (dot > 0.9) as usize);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for ((size, ty), [n, same, near]) in &forms {
+            println!("stream 4, {size} bytes, format 0x{ty:02x}: {n} vertices, same side {:.1}%, within 26 degrees {:.1}%", 100.0 * *same as f64 / *n as f64, 100.0 * *near as f64 / *n as f64);
+            assert!(*n < 1000 || *same as f64 / *n as f64 > 0.95, "form {size}/0x{ty:x} does not follow the faces");
+        }
+        assert!(!forms.is_empty());
     }
 
     /// Every model and `.zvert` of the package (VICERPF_GAME_DIR; virtual blocks only): a model's

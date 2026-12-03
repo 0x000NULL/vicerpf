@@ -1350,7 +1350,7 @@ dictionary's or a fragment's drawables without their own roots.
   declaration.
 - Declaration: 52 slots: u32 offsets into the vertex data at +0x00, u8 sizes at +0xD0, u8 formats (DXGI
   numbers) at +0x104; 0x138 bytes. The vertex data is a header, then one stream a slot (structure of
-  arrays). Slots seen: 0 position, 4 normal (4 bytes, packing not known), 9 or 11 tangent, 16, 17, 20
+  arrays). Slots seen: 0 position, 4 normal (Normals below), 9 or 11 tangent, 16, 17, 20
   and 21 skinning, 24 to 26 colours (R8G8B8A8), 28 to 31 texture coordinates (size 4, format 0x26: two
   signed 16-bit integers, 8192 a texture; size 8, format 0x10: two floats), 33.
 - Position, size 8, format 0x10: one 64-bit word, fields A = bits 8 to 31, B = bits 32 to 47 above bits
@@ -1358,6 +1358,38 @@ dictionary's or a fragment's drawables without their own roots.
   the vertex data and three scales at +0x70. The u32 at +0x6C says which axis the 16-bit field C is:
   0: (A, B, C) = (z, y, x); 1: (z, x, y); 2: (x, y, z). Size 12, format 6: three floats, after a header
   of 0x60 bytes.
+- Normals, slot 4 (src/model.rs `normals`). In a sample of 261,295 declarations (every 15th model of
+  every archive, under 8 MB) slot 4 is format 0x29 in 253,282, format 0x18 in 5,237, format 6 in 2,634
+  and absent in 142 (no normal is written for those). All are in the model's own space with the axes
+  of the positions; the u32 at +0x6C of the vertex data, which turns the position fields, does not
+  turn the normal. The forms:
+  - format 0x29, size 4: an octahedral map in the u32. With bit 31 set, x and y are the 10-bit fields
+    at bits 0 and 10, `v / 1023 * 2 - 1`; with bit 31 clear, the 8-bit fields at bits 0 and 8,
+    `v / 255 * 2 - 1`. Then z = 1 - |x| - |y|, and where z < 0, x and y become `x - sign(x) * (-z)`
+    and `y - sign(y) * (-z)`; the vector is made unit length. The bits above the fields are not
+    decoded (bits 20 to 29 and bit 30 with bit 31 set, bits 16 to 30 with it clear);
+  - format 0x18, size 4: three 10-bit fields at bits 0, 10 and 20, `v / 1023 * 2 - 1`, are x, y, z
+    (seen in map archives). Their length is 1 within 2% in 99.91% of 6,769 vertices of 14 models;
+  - format 6, size 12: three floats, of length 1 within 2% in 66 of 66 vertices of 6 models.
+  The game's code says slot 4 is the normal: 0x144EC6860, called for each declaration from 0x144EC6580,
+  turns every slot that has a format byte into one 32-bit vertex attribute word. It takes the byte at
+  +0x104 + slot (a DXGI format number; the table at 0x1461ED5B8 gives its size in bits, 32 for 0x29
+  and 0x18, 96 for 6) and gives the slot a group code in bits 0 to 2 of the word: slot 0: 0, slot 4: 1,
+  slots 8 to 10: 2, 12 to 14: 3, 16 and 17: 4, 20 and 21: 5, 24 to 26: 6, 28 to 35: 7, which is the
+  order of the semantics POSITION, NORMAL, TANGENT, BINORMAL, BLENDWEIGHT, BLENDINDICES, COLOR,
+  TEXCOORD (the executable holds those words). How the 32 bits of format 0x29 are packed is not in
+  the executable (a shader unpacks them): it was found from the data, in 45 models of 7 archives
+  (a vehicle's parts, a ped's parts, props, flags, map models). With bit 31 set (211,988 vertices) the
+  10-bit map has the vertex normal within 26 degrees of the sum of its faces' normals (cosine above
+  0.9) in 96.9% and the 8-bit map in 7.3%; with it clear (17,959 vertices) the 8-bit map in 92.9% and
+  the 10-bit one in 6.2%. No split of the word into three fields, in any order or sign, fits more than
+  36% of 8,773 vertices of three models with bit 31 clear. The ignored test
+  `model::tests::normals_agree_with_the_faces` reads two models of every archive: of 28,070,230
+  vertices of format 0x29, 99.8% point to the same side as the sum of the area-weighted normals of
+  the faces around them (the faces run the way `cross(b - a, c - a)` takes them) and 96.0% are
+  within 26 degrees of it; of 437,072 of format 0x18, 99.9% and 96.5%; of 56,675 of format 6, 100.0%
+  and 99.9%. The same side holds in 99.2% to 100.0% of the vertices of each of 18 models (a vehicle's
+  parts, a ped's parts, props, flags, map models: three of each of six archives).
 - Meshlets (physical block): `{ u16 count, u16, u32 triangles, u32 vertex references }`, then 16 bytes
   a meshlet `{ u16, u16, u16 first reference, u16 first triangle, u32, u16, u16 }` (the two firsts wrap
   at 65,536), then the triangles (u32: three 7-bit indices into the meshlet's references, the meshlet's
@@ -1439,7 +1471,7 @@ dictionary's or a fragment's drawables without their own roots.
   inverse bind matrices of it and the bones under it are taken after the head bone's.
 - The game's axes are Z up; glTF's are Y up.
 
-Not read by vicerpf: normals, tangents, colours, the lower levels of detail, a fragment's physics, a
+Not read by vicerpf: tangents, colours, the lower levels of detail, a fragment's physics, a
 part's skeletons behind +0xA0 of its drawable. A ped's part is joined to the ped's skeleton only when
 `convert` is told the fragment that holds it; of a part's own bones only the face rig's top bone is
 hung on the ped's.
@@ -1479,6 +1511,7 @@ Checked against:
   the +0x30 matrix times the bone's place worked out from the bones' own values is the unit matrix
   (to 0.00001). In 2,162 skeletons of seven archives every parent comes before its children and
   every bone has a name;
+- the normals: the slot from 0x144EC6860 as written in Normals; the packing from the data;
 - the skin: from the data, not from the executable. In 1,931 models with bone numbers (the same seven
   archives: vehicles, boats, weapons, props, peds) no number reaches the model's +0x14 when read as
   above. The 716 of them with +0x31 = 0x05 or 0x0D have a list in rising order (629 lists) or of one
