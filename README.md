@@ -201,6 +201,24 @@ language. `convert` runs the first with the entry on stdin and writes its stdout
   "convert": ["python", "zdr2obj.py"], "back": ["python", "obj2zdr.py"] }
 ```
 
+A Python file in the same folder is a plugin by itself (a hook). It names what it takes and makes in
+module-level names (`MATCH`, `EXT`, optionally `MAGIC` as bytes) and defines `convert(name, data)` and,
+to go back, `back(name, original, data)`; both return bytes. vicerpf runs it with the system's Python
+(`python`, else `python3`) through a runner it carries, so it needs no manifest:
+
+```python
+MATCH = "*.txt"   # the entries it takes (a glob on the name)
+EXT = "rev"       # convert writes <entry>.rev
+def convert(name, data):
+    return data[::-1]
+def back(name, original, data):   # mod pack: the edited <entry>.rev gives the entry
+    return data[::-1]
+```
+
+What a hook prints goes to stderr, and a hook that raises fails its entry with the exception's message. A
+`.py` file without `convert` is left alone (it may be the helper of a command plugin). A machine without
+Python says so once and keeps the built-in converters.
+
 Programs built on vicerpf-core implement `vicerpf_core::plugin::Converter` instead.
 
 ### Mount

@@ -16,11 +16,21 @@
 //! `VICERPF_ORIGINAL`, and writes the new entry on stdout. Both get `VICERPF_ENTRY` (the entry's name).
 //! The commands run in the manifest's folder. A plugin comes before the built-in converters, so it can
 //! also replace one.
+//!
+//! A `.py` file in the plugins folder is a plugin by itself (a Python hook): the module-level names
+//! `MATCH`, `EXT` and optionally `MAGIC` (bytes) say what it takes and makes, `convert(name, data)` and
+//! optionally `back(name, original, data)` return bytes. It runs through a small runner (`hook.py`) on the
+//! system's Python, `python` else `python3`; a `.py` file without `convert` is left alone, it may be the
+//! helper of a command plugin. Without Python the hooks are skipped, with one note.
 
 use anyhow::{bail, ensure, Context, Result};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+/// What every Python hook runs through.
+const HOOK_RUNNER: &str = include_str!("hook.py");
 
 /// One entry format, both ways.
 pub trait Converter: Send + Sync {
@@ -75,7 +85,7 @@ pub fn glob(pat: &str, s: &str) -> bool {
 fn run(dir: &Path, argv: &[String], name: &str, stdin: &[u8], original: Option<&Path>) -> Result<Vec<u8>> {
     let (prog, args) = argv.split_first().context("empty command")?;
     let mut cmd = Command::new(prog);
-    cmd.args(args).current_dir(dir).env("VICERPF_ENTRY", name).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    cmd.args(args).current_dir(dir).env("VICERPF_ENTRY", name).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(o) = original {
         cmd.env("VICERPF_ORIGINAL", o);
     }
@@ -85,7 +95,9 @@ fn run(dir: &Path, argv: &[String], name: &str, stdin: &[u8], original: Option<&
     let feed = std::thread::spawn(move || input.write_all(&data));
     let out = child.wait_with_output()?;
     let _ = feed.join();
-    ensure!(out.status.success(), "{prog} failed ({})", out.status);
+    let said = String::from_utf8_lossy(&out.stderr);
+    ensure!(out.status.success(), "{prog} failed ({}){}{}", out.status, if said.trim().is_empty() { "" } else { ": " }, said.trim());
+    eprint!("{said}");
     Ok(out.stdout)
 }
 
@@ -117,17 +129,55 @@ impl Converter for CommandPlugin {
     }
 }
 
-/// The command plugins in `dir` (`*.json`), sorted by file name; none when it does not exist.
+/// The plugins in `dir` (`*.json` manifests and `*.py` hooks), sorted by file name; none when it does not exist.
 pub fn load(dir: &Path) -> Result<Vec<CommandPlugin>> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Ok(Vec::new()) };
-    let mut files: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    let mut files: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json" || x == "py")).collect();
     files.sort();
-    files.iter().map(|f| parse(f).with_context(|| format!("plugin {}", f.display()))).collect()
+    let mut plugins = Vec::new();
+    for f in &files {
+        let p = if f.extension().is_some_and(|x| x == "py") { hook(f) } else { parse(f).map(Some) };
+        plugins.extend(p.with_context(|| format!("plugin {}", f.display()))?);
+    }
+    Ok(plugins)
+}
+
+/// The Python that runs: `python`, else `python3`. Looked for once; the note for its absence is printed once.
+fn python() -> Option<&'static str> {
+    static PY: OnceLock<Option<&'static str>> = OnceLock::new();
+    *PY.get_or_init(|| {
+        let found = ["python", "python3"].into_iter().find(|p| Command::new(p).args(["-c", "import sys; sys.exit(sys.version_info[0] != 3)"]).stdin(Stdio::null()).output().is_ok_and(|o| o.status.success()));
+        if found.is_none() {
+            eprintln!("vicerpf: no Python found (python, python3): the Python hooks in the plugins folder are skipped");
+        }
+        found
+    })
+}
+
+/// One Python hook: asks the runner for its names, then makes the command plugin of them.
+fn hook(path: &Path) -> Result<Option<CommandPlugin>> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let Some(py) = python() else { return Ok(None) };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let argv = |mode: &str| [py, "-c", HOOK_RUNNER, &path.to_string_lossy(), mode].map(String::from).to_vec();
+    let mut v: serde_json::Value = serde_json::from_slice(&run(dir, &argv("info"), "", b"", None)?).context("the runner's answer is not JSON")?;
+    if v["hook"] != true {
+        return Ok(None);
+    }
+    v["name"] = path.file_stem().unwrap_or_default().to_string_lossy().into();
+    v["convert"] = argv("convert").into();
+    v["back"] = if v["back"] == true { argv("back").into() } else { Vec::<String>::new().into() };
+    from_value(path, &v).map(Some)
 }
 
 /// One manifest.
 fn parse(path: &Path) -> Result<CommandPlugin> {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?).context("not JSON")?;
+    from_value(path, &serde_json::from_slice(&std::fs::read(path)?).context("not JSON")?)
+}
+
+fn from_value(path: &Path, v: &serde_json::Value) -> Result<CommandPlugin> {
     let string = |k: &str| v[k].as_str().unwrap_or_default().to_string();
     let list = |k: &str| -> Vec<String> { v[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() };
     let magic_hex = string("magic");
@@ -159,6 +209,43 @@ mod tests {
         assert!(glob("pic?dor*", "picador.zft"));
         assert!(!glob("*.zdr", "picador.zft"));
         assert!(glob("*", ""));
+    }
+
+    #[test]
+    fn a_python_hook_converts_and_back() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-hook-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("up.py"), "MATCH = '*.txt'
+EXT = 'up'
+MAGIC = b'ab'
+def convert(name, data):
+    print('noise')
+    return name.encode() + b':' + data.upper()
+def back(name, original, data):
+    return original[:1] + data.lower()
+").unwrap();
+        std::fs::write(dir.join("bad.py"), "MATCH = '*.bad'
+EXT = 'x'
+def convert(name, data):
+    raise ValueError('no good')
+").unwrap();
+        std::fs::write(dir.join("helper.py"), "X = 1
+").unwrap();
+        let p = load(&dir).unwrap();
+        if python().is_none() {
+            eprintln!("no Python on this machine: the hook test is skipped");
+            assert!(p.is_empty());
+        } else {
+            assert_eq!(p.len(), 2, "helper.py has no convert and is left alone");
+            let (bad, up) = (&p[0], &p[1]);
+            assert!(up.handles("a.txt", b"abc") && !up.handles("a.txt", b"xbc") && !up.handles("a.zdr", b"abc"));
+            assert_eq!(up.convert("a.txt", b"abc").unwrap(), b"a.txt:ABC");
+            assert_eq!(up.back("a.txt", b"Q", b"XYZ").unwrap().unwrap(), b"Qxyz");
+            assert!(bad.back("a.bad", b"", b"").is_none());
+            let e = format!("{:#}", bad.convert("a.bad", b"").unwrap_err());
+            assert!(e.contains("ValueError: no good"), "{e}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
