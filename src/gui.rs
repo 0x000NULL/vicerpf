@@ -173,7 +173,7 @@ impl App<'_> {
         let d = self.bytes(p)?;
         let ss = awc::streams(&d)?;
         let s = ss.get(i).context("no such stream")?;
-        let (kind, body, ext) = if matches!(s.codec, 0x00 | 0x02) { ("audio/wav", awc::wav(s)?, "wav") } else { ("audio/ogg", awc::ogg_opus(s)?, "opus") };
+        let (kind, body, ext) = if s.codec == 0x00 { ("audio/wav", awc::wav(s)?, "wav") } else { ("audio/ogg", awc::ogg_opus(s)?, "opus") };
         Ok(Reply { status: "200 OK", kind, body, name: Some(format!("{i:03}_{:08x}.{ext}", s.hash)) })
     }
 

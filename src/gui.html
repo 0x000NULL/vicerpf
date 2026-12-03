@@ -260,11 +260,11 @@ async function preview(path, info) {
     });
   } else if (info.kind === 'audio') {
     const one = info.streams.length === 1;
-    const pcm = s => s.codec === 0 || s.codec === 2, ext = s => pcm(s) ? 'wav' : 'opus';
+    const pcm = s => s.codec === 0, ext = s => pcm(s) ? 'wav' : 'opus';
     pane.innerHTML = `<div class="grid">${info.streams.map(s => `
       <div class="card" data-i="${s.i}">
         <div class="n">${String(s.i).padStart(3, '0')} · ${s.hash}</div>
-        <div class="d">${s.samples ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? (s.codec ? '32-bit float' : '16-bit') + ' PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}</div>
+        <div class="d">${s.samples && (pcm(s) || s.codec === 11) ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? '16-bit PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}</div>
         ${pcm(s) || s.codec === 11 ? `<audio controls preload="none" src="/api/audio?p=${enc(path)}&i=${s.i}"></audio>
         <div class="acts"><a href="/api/audio?p=${enc(path)}&i=${s.i}" download="${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}"><button>${pcm(s) ? 'WAV' : 'Ogg Opus'}</button></a>
         <button class="rep">Replace…</button></div>` : ''}

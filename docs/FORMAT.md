@@ -1098,8 +1098,10 @@ count of 69,285 here did not say what it counted).
   files of more than 4,095 streams.
 - Tag: u64 = `type << 56 | size << 28 | offset`. 0x55 data, 0x76 sound format, 0x48 music format, 0xA3
   seek table, 0x36 peaks, 0xBD markers (rare).
-- Sound format (0x76, 32 bytes): u32 samples, u32 loop (-1), u16 rate (48000) at +0x08, s16 headroom,
-  u32 samples again at +0x0C, u16 the first peak at +0x1A, u8 codec at +0x1C, u8 1 at +0x1D.
+- Sound format (0x76, 32 bytes): u32 samples, u32 loop start (-1: none) at +0x04, u16 rate (48000) at
+  +0x08, s16 headroom, u32 samples again at +0x0C (for a PCM sound; 0x02 below differs), u16 the first
+  peak at +0x1A, u8 codec at +0x1C, u8 1 at +0x1D. The u16 at +0x16 repeats the loop start (0xFFFF for
+  none) in the 17 PCM sounds of vehicles.horns.awc (two with a loop start, 7011 and 3937; the others none).
 - Codec 0x0B is Opus. The data is pages of 2 KiB: u16 length and an Opus packet, repeated until a zero
   length or a packet that does not fit (20 ms CELT fullband frames seen). The packets decode to 312
   samples more than the header's count at the start (the encoder's delay) and up to a packet of padding
@@ -1115,24 +1117,49 @@ count of 69,285 here did not say what it counted).
 - Codec 0x00 is 16-bit PCM, little-endian, mono: in all 19 sounds the data size is the header's sample
   count times 2, and the little-endian reading is the smoother one (mean step against mean level) in
   all 19. The data is the samples and nothing else (no pages). Tags are 0x55 and 0x76, and 0x36 on 4.
-- Codec 0x02 is 32-bit IEEE float PCM, little-endian, mono: in all 227 sounds the data size is the
-  header's sample count times 4, all of the first 4 KiB reads as finite floats, and the one examined in
-  full (car_interior_generic.awc: 40,960 samples, 48,000 Hz) is a decaying noise burst (block RMS 0.8 at the
-  start, 0.0005 after 10,000 samples, then silence), which is what a reverb impulse response looks
-  like. Its tags are 0x55 and 0x76, and 0x36 on 181 of the 227.
+- Codec 0x02 is not PCM and vicerpf does not decode it. Its data (4 bytes per u32 of the header's first
+  field, in all 227 sounds, all of them in core.system.rpf) is little-endian floats in blocks of 2,048,
+  and the last 8,192 bytes are a table, not floats: they begin with the word 0xFFFFACE1 (a NaN as a
+  float) followed by u16 pairs (32, 9, 16, 19, ...). Seen in 227 of 227 sounds: the float at index
+  1 + 2,048k of every block is exactly 0; the table starts at the data's size minus 8,192, which is a
+  multiple of 8,192; the header's u32 at +0x0C is smaller than the one at +0x00 (17,224 against 40,960 in
+  car_interior_generic): +0x00 counts the stored floats, table included, and +0x0C is the sound's
+  length in samples; the peaks tag 0x36, on 181, has floor(+0x0C / 4096) - 1 values. Read as a
+  signal, the first block of car_interior_generic is a decaying burst (block RMS 0.8, then falling) and
+  has 759 values beyond +-1 (the largest 5.87) over its blocks, so it is not a recording of the sound
+  and a WAV of it (what vicerpf d0e58a3 to fe41ed8 wrote) was noise. The executable has class names for a
+  convolution impulse-response sound and for convolution (file offsets 0x67830DA and 0x6784E79), and
+  the blocks fit overlapping, zero-padded FFT partitions of an impulse response (a reviewer's inverse
+  transform of block 0, read as 1,024 interleaved complex bins, has its energy in one half; the
+  partitions' energies run on from block to block): not confirmed here, not decoded. A
+  sound of this codec is listed with no data, `convert` names the codec, and a mod cannot replace it.
+  Its tags are 0x55 and 0x76, and 0x36 on 181 of the 227.
 - Codec 0x05 (32,000 Hz, a few hundred bytes of data per 1,000 samples: 14,336 bytes for 45,568 samples in
   the one looked at) is compressed, in 2 KiB blocks, and vicerpf does not decode it. vgmstream's table
   gives 0x05 as XMA2; nothing here confirms or refutes that.
 - Where the numbers come from: vgmstream's AWC reader (src/meta/awc.c) gives 0x00 and 0x01 as 16-bit PCM
   and 0x05 as XMA2, and reads the codec of a 0x76 header at +0x1C and of a 0x48 channel at +0x0C of its
-  16-byte entry; it has no 0x02 and no 0x0B (its Opus is 0x0D). Codec 0x02 as float PCM and 0x0B as Opus
-  are from the data above. In the game the header reader 0x1401104C0 copies each music channel's entry
+  16-byte entry; it has no 0x02 and no 0x0B (its Opus is 0x0D). Codec 0x0B as Opus and what 0x02 is not
+  and is are from the data above and the executable's class names. In the game the header reader 0x1401104C0 copies each music channel's entry
   into a 32-byte record (sample count to +0, the u16 at +0x0A to +0x08, the codec byte of +0x0C to +0x1C,
   the byte of +0x0D to +0x1D, which it sets to 1 when it is 0 or 0x10); where the game then picks a decoder
   by that byte was not found.
 - Seek table (0xA3) of a sound: a u32 for each page, the page's first sample, then the last packet's
   first sample. Peaks (0x36): a u16 for each 4096 samples after the first, `floor(samples / 4096) - 1`
-  of them.
+  of them (a sound with none has no 0x36 tag; 4 PCM sounds of vehicles.horns.awc, legacy.awc and
+  collisions.legacy.awc have it, with 13 values). For a PCM sound a value is about twice the largest
+  absolute sample of the 4,096 after the first block: vicerpf's measure is within 2 of 65,535 of the
+  stored 13 (equal in 8); the game's own is not known.
+- Where the data of a file lies (the ignored test `awc::tests::every_awc_layout`, all 71,676 files):
+  the tags' data follow the header with nothing between (the first at the header's end in 71,674 files;
+  two differ), in an order of its own that is not the header's tag order (71,674 files; in one-sound
+  files 0x55 0xB2 0x5C 0x36 0xA3 0xBD 0x76 in 21,249 and 0x55 0x5C 0x36 0xA3 0xBD 0x76 0xB2 in 11,854),
+  no two at one offset, and the file ends where the last ends (71,676 of 71,676, no padding). Of
+  9,280,459 data places, 8,895,373 start where the one before ended or one byte after (an even offset);
+  the rest are padded: 322,468 tags 0xBD by 2 (to a multiple of 4), 57,859 tags 0x5C by 8, 4,430 tags 0x55
+  by 2 to 14 (and 1 by 11), 194 tags 0x55 by 16 or more (to a multiple of 2,048), 47 tags 0xD9 and 39
+  tags 0x5A by 2, and 48 more tags 0x5C by 2 to 14. Given every file's own bytes for each tag, `import` lays 70,843 files (those up to
+  8 MiB) out as stored.
 - Music has 0x48 instead of 0x76: `{ u32 blocks, u32 block size, u32 channels }`, then 16 bytes a channel
   `{ u32 hash, u32 length in units, s16 headroom, u16 48000, u8 codec, u8 Opus channels, u16 }`; a unit
   is a sample times the channels of the Opus stream. The data is blocks of the block size (the last cut
@@ -1142,13 +1169,21 @@ count of 69,285 here did not say what it counted).
   each channel without a break and repeat a page that crosses a block's start (its skip says how far in
   the block starts); a channel's last block does not count its last packet.
 
-Writing back (vicerpf): a WAV file (mono, 16-bit integer for codec 0x00 or 32-bit float for 0x02) for a
-PCM sound replaces its data at the end of the file and its tag points there; the two sample counts and
-the rate of the format header follow the file; the peaks (0x36) are left as they are. A sound of codec
-0x05 is not replaced. An Ogg Opus file's packets go into new pages. A sound's pages, seek table and
-peaks go at the end of the file and their tags point there; the format's two sample counts are updated;
+Writing back (vicerpf): a WAV file (mono, 16-bit integer, for codec 0x00) for a PCM sound replaces its
+data; the two sample counts and the rate of the format header follow the file, a loop start (+0x04 and
+the u16 at +0x16) that the new length does not reach becomes none (0xFFFFFFFF, 0xFFFF), and the peaks
+(0x36) are measured again (none left when the length gives none: the tag stays with no bytes, as a
+header cannot lose a tag; not tried in the game). A sound of codec 0x02 or 0x05 is not replaced. An Ogg
+Opus file's packets go into new pages with a new seek table; the format's two sample counts are updated;
 the peaks are the old ones cut or extended, not measured. A music stream is laid out again block by
-block, each block starting on a packet.
+block, each block starting on a packet. Then the whole file is laid out again (src/awc.rs `relayout`):
+the header, each tag's bytes in the original's order, each after the one before with the smallest of
+the paddings 2, 4, 16 and 2,048 that puts the original's offset after the one before it (else the
+original's gap), and nothing after the last, so that no replaced byte remains and a replacement of the
+same size gives the original's length (a music stream of 8 channels with every channel replaced by
+packets of the same count and size: the original's 66,374,416 bytes, differing only inside the packets;
+horns with a sound replaced by 5,000 samples and another by 30,000: 31,984 bytes more, the 32,000 of
+the data less 16 of padding, no gap above 12 as in the original).
 
 Checked against:
 - the header: the game's reader 0x1401107C0. It takes `ADAT` in either byte order (0x144EE8680) with

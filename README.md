@@ -155,11 +155,12 @@ Each entry goes to its own path under the output folder, by what it holds:
   from the wrong place (docs/FORMAT.md, texture stores).
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
-  Sounds of codec 0x00 (16-bit PCM) and 0x02 (32-bit float PCM) go to a mono WAV file of the same samples
-  (`<pack>.awc.wav` for a pack of one sound, `NNN_hash.wav` in the pack's folder else); 19 sounds of
-  three packs (vehicles.horns.awc among them) are 16-bit and 227 sounds of 43 packs are float. A sound of another codec
-  is not converted: the message names the codec (0x05, 1,818 sounds of 151 packs, is not decoded), and the
-  other sounds of the pack are written.
+  Sounds of codec 0x00 (16-bit PCM: 19 sounds of three packs, vehicles.horns.awc among them) go to a mono
+  WAV file of the same samples (`<pack>.awc.wav` for a pack of one sound, `NNN_hash.wav` in the pack's
+  folder else). A sound of another codec is not converted: the message names the codec, and the other
+  sounds of the pack are written. Codec 0x05 (1,818 sounds of 151 packs) is not decoded; codec 0x02 (227
+  sounds of 43 packs, in core.system.rpf) is not PCM at all but an impulse response (a reverb) kept as
+  blocks of frequencies, which has no WAV form here.
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
@@ -242,8 +243,9 @@ the original entry is the template, and an unedited file gives back the entry's 
   R from 16-bit grey) and tiled the way the console reads it.
 - `<entry>.wav`, or `<entry>/<NNN_hash>.wav` for one sound of a pack, when `convert` wrote a WAV for it
   (a PCM sound): the WAV's samples replace the sound's, and the header's sample count and rate follow the
-  file. The WAV must be mono and of the sound's own kind (16-bit PCM, or 32-bit float for a float sound);
-  a WAV of another kind, a `.wav` for an Opus sound and an `.opus` for a PCM sound are refused.
+  file; a loop start the new length does not reach is cleared, and the sound's peak levels are measured
+  again. The WAV must be mono and 16-bit PCM; a WAV of another kind, a `.wav` for an Opus sound, an
+  `.opus` for a PCM sound and any file for a sound of codec 0x02 or 0x05 are refused.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). NNN picks the
   sound; the hash is the stream's id, there for people (builds up to d0e58a3 wrote another number for
@@ -251,13 +253,19 @@ the original entry is the template, and an unedited file gives back the entry's 
   into 2 KiB pages with a new seek table and sample count. Music streams (radio songs, score stems) take
   one file per channel and are laid out again block by block; a one-channel stream laid out from its
   own packets is byte for byte the stored one (all 243 music streams of a sample check out).
+  A replaced sound's old bytes do not stay in the file: the file is laid out again as the game's own
+  are (each tag's data after the one before, in the original's order and with its padding, nothing after
+  the last), so replacing a sound or a music stream with one of the same size gives a file of the
+  original's length.
 
 Tested: a 36,888-label table, a BC3 dictionary of 45 textures and a 28-sound AWC come back byte for byte
 unedited; edits read back as made (an ffmpeg-encoded sound decodes to the same PCM as the file given).
-`vicerpf mod check` lists what would not go back before anything is written. Six packs with PCM sounds
-(three 16-bit, two float, and horns, whose other 155 sounds are Opus) converted and packed unedited gave
-their own bytes; a 16-bit sound replaced by a WAV of 1,000 samples at 24 kHz and a float sound by one of
-5,000 samples read back as given.
+`vicerpf mod check` lists what would not go back before anything is written. Three packs with PCM sounds
+(horns, whose other 155 sounds are Opus, and two more) converted and packed unedited gave their own
+bytes; sounds of horns replaced by WAVs of 6,377 (the same), 5,000 and 30,000 samples read back as
+given, the entry gaining exactly the change in the data and the padding of the game's own files, and a
+music stream whose eight channels were replaced by Opus files of the same packets came back at its own
+length, differing only inside the packets.
 
 ### Plugins
 

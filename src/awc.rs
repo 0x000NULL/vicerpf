@@ -1,14 +1,15 @@
 //! AWC audio to Ogg Opus, without decoding: GTA VI's AWC streams (codec 0x0B) carry Opus packets, which
 //! the console's audio processor (xapu) decodes. They go into an Ogg Opus file as they are. Streams of
-//! codec 0x00 (16-bit PCM) and 0x02 (32-bit float PCM) go into a WAV file; other codecs are not read.
+//! codec 0x00 (16-bit PCM) go into a WAV file; other codecs (0x02: frequency-domain blocks of an impulse
+//! response, not samples; 0x05) are listed and not decoded.
 //!
 //! - Header: "ADAT", u32 flags (0xFF00_0001 masked), u32 stream count n, u32 end of the tags; then,
 //!   each when its flag is set, one u32 (0x400000), n u16 = each stream's first tag (0x10000), one u32
 //!   and n u32 (0x200000); then n u32 = hash (29 bits) | tag count << 29, then the tags. Without the
 //!   three flags this is vgmstream's layout (GTA V).
 //! - Tag: u64 = type << 56 | size << 28 | offset. 0x55 data, 0x48 music header (blocked data), 0x76
-//!   sound header (u32 samples, u16 rate at +8, codec at +0x1C). A PCM sound's data is its samples, mono,
-//!   as the header's count says (size = samples x 2, or x 4 for floats).
+//!   sound header (u32 samples, u32 loop start at +4 (0xFFFFFFFF: none), u16 rate at +8, codec at +0x1C).
+//!   A PCM sound's data is its samples, mono, as the header's count says (size = samples x 2).
 //! - Data: 2 KiB pages of u16 length + Opus packet, until a zero length. Music data is blocks of the
 //!   header's block size: per channel { start, pages, skip, samples, 0, 0 } (24 bytes), a u32 per page (its first sample),
 //!   padding to 2 KiB, then each channel's pages.
@@ -26,7 +27,7 @@ const PRE_SKIP: u16 = 312;
 #[derive(Default)]
 pub struct Stream {
     pub hash: u32,
-    /// The header's codec byte: 0x0B Opus, 0x00 16-bit PCM, 0x02 32-bit float PCM.
+    /// The header's codec byte: 0x0B Opus, 0x00 16-bit PCM; another is not decoded.
     pub codec: u8,
     /// The header's sample rate (a PCM sound's; an Opus stream decodes at 48 kHz whatever it says).
     pub rate: u16,
@@ -142,8 +143,8 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
             let mut s = Stream { hash, codec, rate, samples, src: Some(k), ..Default::default() };
             match codec {
                 0x0B => data.chunks(PAGE).for_each(|p| page(p, &mut s.packets)),
-                0x00 | 0x02 => s.pcm = data.to_vec(),
-                // shortcut: a stream of another codec (0x05, 1,818 streams in 151 files, is in 2 KiB blocks) is listed but has no data here, until its codec is decoded
+                0x00 => s.pcm = data.to_vec(),
+                // shortcut: a stream of another codec (0x05: 1,818 streams in 151 files, in 2 KiB blocks; 0x02: 227 impulse responses as frequency-domain blocks, not samples) is listed but has no data here, until its codec is decoded
                 _ => {}
             }
             out.push(s);
@@ -205,16 +206,15 @@ pub fn ogg_opus(s: &Stream) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// A PCM stream as a WAV file: mono, 16-bit integers (codec 0x00) or 32-bit floats (codec 0x02).
+/// A PCM stream (codec 0x00) as a WAV file: mono, 16-bit integers.
 pub fn wav(s: &Stream) -> Result<Vec<u8>> {
     let (tag, bits) = match s.codec {
         0x00 => (1u16, 16u16),
-        0x02 => (3, 32),
         c => bail!("AWC codec 0x{c:02X} is not PCM"),
     };
     let rate = s.rate as u32;
     let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&(36 + s.pcm.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(36 + (s.pcm.len() + s.pcm.len() % 2) as u32).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     for v in [16u32, tag as u32 | 1 << 16, rate, rate * bits as u32 / 8, bits as u32 / 8 | (bits as u32) << 16] {
         out.extend_from_slice(&v.to_le_bytes());
@@ -222,6 +222,7 @@ pub fn wav(s: &Stream) -> Result<Vec<u8>> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(s.pcm.len() as u32).to_le_bytes());
     out.extend_from_slice(&s.pcm);
+    out.resize(out.len() + s.pcm.len() % 2, 0); // a chunk of an odd size is followed by a pad byte
     Ok(out)
 }
 
@@ -284,15 +285,50 @@ fn paged(packets: &[Vec<u8>]) -> Result<(Vec<u8>, Vec<u32>)> {
     Ok((data, table))
 }
 
-/// Writes `bytes` at the end of `out` and points tag `t` at them.
-fn put_tag(out: &mut Vec<u8>, t: Tag, bytes: &[u8]) -> Result<()> {
-    out.resize(out.len().next_multiple_of(16), 0);
-    let (size, off) = (bytes.len(), out.len());
-    ensure!(size < 1 << 28 && off < 1 << 28, "the AWC file would pass 256 MiB");
-    out.extend_from_slice(bytes);
-    let v = (t.0 as u64) << 56 | (size as u64) << 28 | off as u64;
-    out[t.3..t.3 + 8].copy_from_slice(&v.to_le_bytes());
-    Ok(())
+/// New bytes for tags, by the tag's own place in the header.
+type Repl = std::collections::BTreeMap<usize, Vec<u8>>;
+
+/// `d` (a file whose tags' bytes may have been edited in place) laid out again with `repl`'s bytes for
+/// their tags, so that no replaced byte remains. As the game's own files have it (every AWC file of the
+/// package, `every_awc_layout`): the header, then each tag's bytes in the order of their offsets, the
+/// first at the header's end and each after the one before, up to the padding that puts it where the
+/// original has it, and nothing after the last. That padding is kept as the original has it: the
+/// smallest alignment of 2, 4, 16 and 2048 that puts the original's offset after the end of the extent
+/// before it (an even offset where they touched), else the gap itself (seen: 8 bytes before 57,859 tags
+/// 0x5C). A replacement of the same size therefore gives the original's offsets and length.
+fn relayout(d: &[u8], all: &[(u32, Vec<Tag>)], repl: &Repl) -> Result<Vec<u8>> {
+    let end = rd32(d, 12)? as usize;
+    let tl: Vec<Tag> = all.iter().flat_map(|(_, l)| l.iter().copied()).collect();
+    let mut ex: Vec<Tag> = tl.iter().copied().filter(|t| t.1 > 0).collect();
+    ex.sort_by_key(|t| (t.2, t.3));
+    // a replaced tag that had no bytes goes last
+    let extra = tl.iter().copied().filter(|t| t.1 == 0 && repl.get(&t.3).is_some_and(|b| !b.is_empty()));
+    let mut out = d.get(..end).context("AWC header out of range")?.to_vec();
+    let mut was = end;
+    // each tag: where the original has it (None: after the rest) and where it goes
+    for (old, t) in ex.iter().map(|t| (Some(t.2), *t)).chain(extra.map(|t| (None, t))) {
+        let bytes = match repl.get(&t.3) {
+            Some(b) => b.as_slice(),
+            None => d.get(t.2..t.2 + t.1).context("AWC tag out of range")?,
+        };
+        let at = out.len();
+        let off = match old {
+            Some(o) => {
+                ensure!(o >= was, "AWC tags overlap, so the file cannot be laid out again");
+                let a = [2usize, 4, 16, 2048].into_iter().find(|&a| was.next_multiple_of(a) == o);
+                let gap = o - was;
+                was = o + t.1;
+                a.map_or(at + gap, |a| at.next_multiple_of(a))
+            }
+            None => at.next_multiple_of(2),
+        };
+        ensure!(bytes.len() < 1 << 28 && off < 1 << 28, "the AWC file would pass 256 MiB");
+        out.resize(off, 0);
+        out.extend_from_slice(bytes);
+        let v = (t.0 as u64) << 56 | (bytes.len() as u64) << 28 | off as u64;
+        out[t.3..t.3 + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    Ok(out)
 }
 
 /// Units the music tables count a packet in: its samples times the channels of its Opus stream.
@@ -384,14 +420,14 @@ fn music_data(chans: &[Vec<Vec<u8>>], block: usize) -> Result<(Vec<u8>, Vec<u32>
 
 /// `d` with music channels replaced: the stream at tag list `k` laid out again (data, block table,
 /// header block count and per-channel lengths); `edits` are (channel, packets, samples per channel).
-fn import_music(out: &mut Vec<u8>, d: &[u8], list: &[Tag], chans: Vec<Vec<Vec<u8>>>, edits: &[(usize, u64)]) -> Result<()> {
+fn import_music(out: &mut Vec<u8>, repl: &mut Repl, d: &[u8], list: &[Tag], chans: Vec<Vec<Vec<u8>>>, edits: &[(usize, u64)]) -> Result<()> {
     let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
     let (_, _, m, _) = find(0x48).context("not a music stream")?;
     let block = rd32(d, m + 4)? as usize;
     let (data, a3) = music_data(&chans, block)?;
-    put_tag(out, find(0x55).unwrap(), &data)?;
+    repl.insert(find(0x55).unwrap().3, data);
     if let Some(t) = find(0xA3) {
-        put_tag(out, t, &a3.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+        repl.insert(t.3, a3.iter().flat_map(|v| v.to_le_bytes()).collect());
     }
     out[m..m + 4].copy_from_slice(&(a3.len() as u32).to_le_bytes());
     for &(c, samples) in edits {
@@ -405,41 +441,52 @@ fn import_music(out: &mut Vec<u8>, d: &[u8], list: &[Tag], chans: Vec<Vec<Vec<u8
 }
 
 /// `d` with streams replaced: (index in `streams`, Ogg Opus file; a WAV file for a PCM stream, whose
-/// samples and rate then follow the file, in the stream's own sample form and mono). A sound's new pages, seek table
-/// and peak list go at the end of the file and their tags point there, and its format header (0x76)
-/// gets the new sample count; a music stream (one or more channels replaced) is laid out again,
-/// block by block (`music_data`). Streams whose packets and length are unchanged are left alone.
-/// shortcut: a sound's peak levels (0x36, one u16 per 4096 samples) are the old ones, cut or extended
-/// with the last, not measured: that needs an Opus decoder.
+/// samples and rate then follow the file, 16-bit and mono). A sound's new pages, seek table and peak list
+/// replace the old ones and its format header (0x76) gets the new sample count; a music stream (one or
+/// more channels replaced) is laid out again, block by block (`music_data`). Then the whole file is laid
+/// out again (`relayout`), so that no replaced byte stays in it. Streams whose packets and length are
+/// unchanged are left alone.
+/// shortcut: an Opus sound's peak levels (0x36, one u16 per 4096 samples) are the old ones, cut or
+/// extended with the last, not measured: that needs an Opus decoder. A PCM sound's are measured
+/// (`pcm_peaks`).
 pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
     let all = tags(d)?;
     let ss = streams(d)?;
     let mut out = d.to_vec();
+    let mut repl = Repl::new();
     let mut music: std::collections::BTreeMap<usize, Vec<(usize, Vec<Vec<u8>>, u64)>> = Default::default();
     let stereo = |p: &[Vec<u8>]| p.first().is_some_and(|p| p[0] & 4 != 0);
     for (i, file) in edits {
         let s = ss.get(*i).with_context(|| format!("there is no stream {i}"))?;
         let is_wav = file.starts_with(b"RIFF");
-        if matches!(s.codec, 0x00 | 0x02) {
-            ensure!(is_wav, "stream {i} is PCM (codec 0x{:02X}): it is replaced by a .wav file, not an .opus one", s.codec);
+        if s.codec == 0x00 {
+            ensure!(is_wav, "stream {i} is PCM (codec 0x00): it is replaced by a .wav file, not an .opus one");
             let (tag, channels, rate, bits, data) = read_wav(file)?;
-            let (want_tag, want_bits) = if s.codec == 0 { (1, 16) } else { (3, 32) };
-            ensure!((tag, bits) == (want_tag, want_bits), "stream {i}: the WAV is {}, the stream is {}", if tag == 3 { format!("{bits}-bit float") } else { format!("format {tag}, {bits}-bit") }, if s.codec == 0 { "16-bit PCM" } else { "32-bit float" });
+            ensure!((tag, bits) == (1, 16), "stream {i}: the WAV is {}, the stream is 16-bit PCM", if tag == 3 { format!("{bits}-bit float") } else { format!("format {tag}, {bits}-bit") });
             ensure!(channels == 1, "stream {i}: the WAV has {channels} channels, the stream has 1");
             ensure!(rate <= u16::MAX as u32, "stream {i}: a sample rate of {rate} does not fit the header");
-            let samples = data.len() as u64 / (want_bits as u64 / 8);
+            let samples = data.len() as u64 / 2;
             ensure!(samples > 0 && samples <= u32::MAX as u64, "stream {i}: the WAV holds {samples} samples");
-            let data = &data[..samples as usize * (want_bits as usize / 8)];
-            if data == s.pcm && rate == s.rate as u32 && Some(samples) == s.samples {
+            let data = &data[..samples as usize * 2];
+            if data == s.pcm && rate == s.rate as u32 {
                 continue;
             }
             let list = &all[s.src.context("stream without tags")?].1;
             let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
             let ((_, _, h, _), data_tag) = (find(0x76).context("stream without a sound header")?, find(0x55).context("stream without data")?);
-            put_tag(&mut out, data_tag, data)?;
+            repl.insert(data_tag.3, data.to_vec());
             out[h..h + 4].copy_from_slice(&(samples as u32).to_le_bytes());
             out[h + 0xC..h + 0x10].copy_from_slice(&(samples as u32).to_le_bytes());
             out[h + 8..h + 10].copy_from_slice(&(rate as u16).to_le_bytes());
+            // a loop start past the new end is none (0xFFFFFFFF, and 0xFFFF in the u16 at +0x16 that repeats it)
+            let loop_start = rd32(&out, h + 4)?;
+            if loop_start != u32::MAX && loop_start as u64 >= samples {
+                out[h + 4..h + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+                out[h + 0x16..h + 0x18].copy_from_slice(&u16::MAX.to_le_bytes());
+            }
+            if let Some(t) = find(0x36) {
+                repl.insert(t.3, pcm_peaks(data));
+            }
             continue;
         }
         ensure!(s.codec == 0x0B, "stream {i} is codec 0x{:02X}, which is not decoded, so it cannot be replaced", s.codec);
@@ -458,15 +505,15 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
         let (data, table) = paged(&packets)?;
         let list = &all[k].1;
         let find = |ty: u8| list.iter().find(|t| t.0 == ty).copied();
-        put_tag(&mut out, find(0x55).unwrap(), &data)?;
+        repl.insert(find(0x55).unwrap().3, data);
         if let Some(t) = find(0xA3) {
-            put_tag(&mut out, t, &table.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+            repl.insert(t.3, table.iter().flat_map(|v| v.to_le_bytes()).collect());
         }
         if let Some(t) = find(0x36) {
             let old: Vec<u16> = d[t.2..t.2 + t.1].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
             let n = (samples / 4096).saturating_sub(1) as usize;
             let peaks: Vec<u8> = (0..n).flat_map(|j| old.get(j).or(old.last()).copied().unwrap_or(0x7FFF).to_le_bytes()).collect();
-            put_tag(&mut out, t, &peaks)?;
+            repl.insert(t.3, peaks);
         }
         if let Some((_, _, h, _)) = find(0x76) {
             out[h..h + 4].copy_from_slice(&(samples as u32).to_le_bytes());
@@ -480,9 +527,21 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             chans[c] = packets;
             lens.push((c, samples));
         }
-        import_music(&mut out, d, &all[k].1, chans, &lens)?;
+        import_music(&mut out, &mut repl, d, &all[k].1, chans, &lens)?;
     }
-    Ok(out)
+    if repl.is_empty() {
+        return Ok(out);
+    }
+    relayout(&out, &all, &repl)
+}
+
+/// A PCM sound's peak levels (tag 0x36): one u16 for each 4096 samples after the first block, up to
+/// floor(samples / 4096) - 1 of them (as in all 4 PCM sounds of the package that have the tag), each
+/// twice the largest absolute sample of the block after the one before it. The originals' values are
+/// that within 2 of 65535 (8 of the 13 values equal): the game's own measure is not known more exactly.
+fn pcm_peaks(data: &[u8]) -> Vec<u8> {
+    let x: Vec<i32> = data.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]]) as i32).collect();
+    (1..x.len() / 4096).flat_map(|k| (x[k * 4096..(k + 1) * 4096].iter().map(|v| v.unsigned_abs() * 2).max().unwrap_or(0).min(0xFFFF) as u16).to_le_bytes()).collect()
 }
 
 #[cfg(test)]
@@ -507,8 +566,9 @@ mod tests {
                 if chans.len() > 1 {
                     // the game repeats a page that crosses a block's start (with a skip); vicerpf
                     // starts each block on a packet instead: the same packets read back
-                    let mut out = d.clone();
-                    import_music(&mut out, &d, list, chans.clone(), &[]).unwrap();
+                    let (mut out, mut repl) = (d.clone(), Repl::new());
+                    import_music(&mut out, &mut repl, &d, list, chans.clone(), &[]).unwrap();
+                    let out = relayout(&out, &all, &repl).unwrap();
                     let back: Vec<Vec<Vec<u8>>> = streams(&out).unwrap().into_iter().filter(|s| s.music.is_some_and(|x| x.0 == k)).map(|s| s.packets).collect();
                     assert!(back == chans, "{f}: stream {k} packets");
                     n += 1;
@@ -661,9 +721,117 @@ mod tests {
         assert!(!seen.is_empty());
     }
 
+    /// Every AWC file of the package (VICERPF_GAME_DIR): how the game lays its data out. The extents of
+    /// all tags (those of some bytes) sorted by offset, each against the end of the one before: the
+    /// first against the header's end, a gap other than the padding to an even offset, the order of the
+    /// extents against the order of the tags in the header (tag by tag, stream by stream), the types in
+    /// the order of the data, the file's end against the last extent. One pass over the headers.
+    #[test]
+    #[ignore]
+    fn every_awc_layout() {
+        use std::collections::BTreeMap;
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let mut c = BTreeMap::<String, usize>::new();
+        let mut bump = |k: String| *c.entry(k).or_default() += 1;
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
+                let head = a.src.read_at(a.base + e.offset, 16).unwrap();
+                if !head.starts_with(b"ADAT") {
+                    continue;
+                }
+                let d = a.src.read_at(a.base + e.offset, (rd32(&head, 12).unwrap() as u64).min(e.size) as usize).unwrap();
+                let Ok(all) = tags(&d) else { continue };
+                let end = rd32(&d, 12).unwrap() as usize;
+                // (offset, size, type) of every tag of some bytes, in the header's order
+                let header: Vec<(usize, usize, u8)> = all.iter().flat_map(|(_, l)| l.iter().map(|t| (t.2, t.1, t.0))).filter(|t| t.1 > 0).collect();
+                let mut ex = header.clone();
+                ex.sort();
+                bump(format!("files: extents in the header's order {}", ex == header));
+                bump(format!("files: two extents at one offset {}", ex.windows(2).any(|w| w[0].0 == w[1].0)));
+                bump(format!("files: first extent at the header's end {}", ex.first().is_some_and(|t| t.0 == end)));
+                let mut prev = end;
+                for t in &ex {
+                    let gap = t.0 as i64 - prev as i64;
+                    let rule = t.0 == prev.next_multiple_of(2);
+                    if !rule {
+                        bump(format!("extents not at the previous end rounded up to even: tag 0x{:02X}, gap {}", t.2, gap.clamp(-1, 16)));
+                    }
+                    bump(format!("extents at the previous end rounded up to even {rule}"));
+                    prev = prev.max(t.0 + t.1);
+                }
+                // each extent's smallest alignment (of 2, 4, 16, 2048) that puts it where it is; a data
+                // tag by its stream's form
+                let form = |data_at: usize| -> String {
+                    all.iter().find(|(_, l)| l.iter().any(|t| t.2 == data_at && t.0 == 0x55)).map_or("?".into(), |(_, l)| match (l.iter().find(|t| t.0 == 0x48), l.iter().find(|t| t.0 == 0x76)) {
+                        (Some(_), _) => "music".into(),
+                        (_, Some(h)) => format!("sound codec 0x{:02X}", d.get(h.2 + 0x1C).copied().unwrap_or(0xFF)),
+                        _ => "?".into(),
+                    })
+                };
+                let mut prev = end;
+                for t in &ex {
+                    let need = [2, 4, 16, 2048].into_iter().find(|&a| t.0 == prev.next_multiple_of(a));
+                    let what = if t.2 == 0x55 { format!("0x55 of a {}", form(t.0)) } else { format!("0x{:02X}", t.2) };
+                    bump(format!("alignment {}: {what}", need.map_or("none of 2 4 16 2048".to_string(), |a| a.to_string())));
+                    prev = prev.max(t.0 + t.1);
+                }
+            }
+        }
+        let mut v: Vec<_> = c.iter().collect();
+        v.sort_by_key(|x| std::cmp::Reverse(*x.1));
+        for (k, n) in v.iter().take(70) {
+            println!("{n:>9}  {k}");
+        }
+        assert!(!c.is_empty());
+    }
+
+    /// Every AWC file of the package of at most 8 MiB (VICERPF_GAME_DIR): all its tags' bytes given back
+    /// to `relayout` as replacements give the file's own bytes, in every file; and the PCM sounds' peak
+    /// levels as `pcm_peaks` measures them against the stored ones. Prints the counts.
+    #[test]
+    #[ignore]
+    fn relayout_gives_back_the_games_own_files() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (mut files, mut same, mut peaks, mut exact, mut worst) = (0, 0, 0, 0, 0i64);
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16 && e.size <= 8 << 20) {
+                let Ok(d) = a.src.read_at(a.base + e.offset, e.size as usize) else { continue };
+                if !d.starts_with(b"ADAT") {
+                    continue;
+                }
+                let Ok(all) = tags(&d) else { continue };
+                files += 1;
+                let repl: Repl = all.iter().flat_map(|(_, l)| l.iter()).filter(|t| t.1 > 0).map(|t| (t.3, d[t.2..t.2 + t.1].to_vec())).collect();
+                match relayout(&d, &all, &repl) {
+                    Ok(o) if o == d => same += 1,
+                    Ok(_) => eprintln!("{}/{:016x}: laid out differently", a.label, e.name),
+                    Err(err) => eprintln!("{}/{:016x}: {err:#}", a.label, e.name),
+                }
+                for s in streams(&d).unwrap().iter().filter(|s| s.codec == 0) {
+                    let list = &all[s.src.unwrap()].1;
+                    let Some(t) = list.iter().find(|t| t.0 == 0x36) else { continue };
+                    let (mine, theirs) = (pcm_peaks(&s.pcm), &d[t.2..t.2 + t.1]);
+                    for (m, g) in mine.chunks(2).zip(theirs.chunks(2)) {
+                        let diff = u16::from_le_bytes([m[0], m[1]]) as i64 - u16::from_le_bytes([g[0], g[1]]) as i64;
+                        peaks += 1;
+                        exact += (diff == 0) as usize;
+                        worst = worst.max(diff.abs());
+                    }
+                    assert_eq!(mine.len(), theirs.len(), "the peak count");
+                }
+            }
+        }
+        println!("{files} AWC files of up to 8 MiB, {same} laid out again as stored; {peaks} PCM peak values, {exact} the same as stored, the largest difference {worst}");
+        assert!(files > 0 && same == files);
+    }
+
     /// A pack of sounds (vgmstream layout): (codec, samples, rate, data) each, headers at 0x100, data from 0x800.
     fn pack(sounds: &[(u8, u32, u16, Vec<u8>)]) -> Vec<u8> {
         let n = sounds.len();
+        let mut offs = vec![0x800usize];
+        for s in sounds {
+            offs.push((offs.last().unwrap() + s.3.len()).next_multiple_of(0x800));
+        }
         let mut d = b"ADAT".to_vec();
         for v in [0xFF02_0001u32, n as u32, (0x10 + 4 * n + 16 * n) as u32] {
             d.extend_from_slice(&v.to_le_bytes());
@@ -672,7 +840,7 @@ mod tests {
             d.extend_from_slice(&(0x1000 + k as u32 | 2 << 29).to_le_bytes());
         }
         for (k, s) in sounds.iter().enumerate() {
-            d.extend_from_slice(&(0x55u64 << 56 | (s.3.len() as u64) << 28 | 0x800 * (k as u64 + 1)).to_le_bytes());
+            d.extend_from_slice(&(0x55u64 << 56 | (s.3.len() as u64) << 28 | offs[k] as u64).to_le_bytes());
             d.extend_from_slice(&(0x76u64 << 56 | 0x20 << 28 | (0x100 + 0x20 * k) as u64).to_le_bytes());
         }
         for (k, s) in sounds.iter().enumerate() {
@@ -685,10 +853,9 @@ mod tests {
             d.extend_from_slice(&h);
         }
         for (k, s) in sounds.iter().enumerate() {
-            d.resize(0x800 * (k + 1), 0);
+            d.resize(offs[k], 0);
             d.extend_from_slice(&s.3);
         }
-        d.resize(d.len().next_multiple_of(0x800), 0);
         d
     }
 
@@ -696,47 +863,131 @@ mod tests {
         v.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
 
-    /// 16-bit and float PCM sounds go to WAV and come back from it; a sound of another codec is listed
-    /// and is not touched.
+    /// 16-bit PCM sounds go to WAV and come back from it; a sound of another codec (0x02 is an impulse
+    /// response in frequency-domain blocks, not samples) is listed and is not touched.
     #[test]
     fn pcm_sounds_become_wav_files_and_come_back() {
-        let floats: Vec<u8> = [0.5f32, -0.25, 1.5].iter().flat_map(|x| x.to_le_bytes()).collect();
-        let d = pack(&[(0x00, 4, 44100, pcm16(&[1, -2, 300, -32768])), (0x02, 3, 48000, floats.clone()), (0x05, 100, 32000, vec![7; 64])]);
+        let d = pack(&[(0x00, 4, 44100, pcm16(&[1, -2, 300, -32768])), (0x02, 3, 48000, vec![1; 12]), (0x05, 100, 32000, vec![7; 64])]);
         let s = streams(&d).unwrap();
-        assert_eq!(s.iter().map(|s| (s.codec, s.rate, s.samples, s.pcm.len(), s.packets.len())).collect::<Vec<_>>(), [(0, 44100, Some(4), 8, 0), (2, 48000, Some(3), 12, 0), (5, 32000, Some(100), 0, 0)]);
+        assert_eq!(s.iter().map(|s| (s.codec, s.rate, s.samples, s.pcm.len(), s.packets.len())).collect::<Vec<_>>(), [(0, 44100, Some(4), 8, 0), (2, 48000, Some(3), 0, 0), (5, 32000, Some(100), 0, 0)]);
         let w = wav(&s[0]).unwrap();
         assert_eq!((&w[..4], &w[8..16], read_wav(&w).unwrap()), (&b"RIFF"[..], &b"WAVEfmt "[..], (1, 1, 44100, 16, &d[0x800..0x808])));
-        let wf = wav(&s[1]).unwrap();
-        assert_eq!(read_wav(&wf).unwrap(), (3, 1, 48000, 32, &floats[..]));
-        assert!(wav(&s[2]).is_err());
+        assert!(wav(&s[1]).is_err() && wav(&s[2]).is_err());
         // unedited files give the pack's own bytes
-        assert_eq!(import(&d, &[(0, w.clone()), (1, wf.clone())]).unwrap(), d);
+        assert_eq!(import(&d, &[(0, w.clone())]).unwrap(), d);
         // a WAV of another length and rate reads back as given, and the other sounds are as they were
         let mut longer = s[0].pcm.clone();
         longer.extend_from_slice(&pcm16(&[5, 6, 7]));
         let edited = wav(&Stream { rate: 22050, pcm: longer.clone(), ..Stream { codec: 0, ..Default::default() } }).unwrap();
         let e = streams(&import(&d, &[(0, edited)]).unwrap()).unwrap();
         assert_eq!((e[0].samples, e[0].rate, &e[0].pcm), (Some(7), 22050, &longer));
-        assert_eq!((&e[1].pcm, &e[2].samples), (&s[1].pcm, &s[2].samples));
+        assert_eq!((&e[1].codec, &e[2].samples), (&2, &s[2].samples));
+        // a data size of an odd number of bytes is followed by a pad byte in the WAV, and read back without it
+        let odd = wav(&Stream { codec: 0, rate: 8000, pcm: vec![1, 0, 2], ..Default::default() }).unwrap();
+        assert_eq!((odd.len(), rd32(&odd, 4).unwrap() as usize), (48, 40));
+        assert_eq!(read_wav(&odd).unwrap().4, &[1, 0, 2][..]);
     }
 
     #[test]
     fn a_wav_of_the_wrong_kind_is_refused() {
-        let d = pack(&[(0x00, 2, 48000, pcm16(&[1, 2])), (0x02, 1, 48000, 1f32.to_le_bytes().to_vec()), (0x05, 9, 32000, vec![7; 64])]);
+        let d = pack(&[(0x00, 2, 48000, pcm16(&[1, 2])), (0x02, 1, 48000, vec![0; 4]), (0x05, 9, 32000, vec![7; 64])]);
         let s = streams(&d).unwrap();
         let err = |i: usize, f: Vec<u8>| format!("{:#}", import(&d, &[(i, f)]).unwrap_err());
         let w = wav(&s[0]).unwrap();
-        // an Ogg file for a PCM stream, a WAV for a float stream, two channels, a stream of an undecoded codec
+        // an Ogg file for a PCM stream, a float WAV for a 16-bit one, two channels, streams of codecs not decoded
         assert!(err(0, b"OggS".to_vec()).contains("is PCM"));
-        assert!(err(1, w.clone()).contains("the WAV is format 1, 16-bit, the stream is 32-bit float"));
+        let mut float = w.clone();
+        float[20] = 3;
+        float[34] = 32;
+        assert!(err(0, float).contains("the WAV is 32-bit float, the stream is 16-bit PCM"));
         let mut two = w.clone();
         two[22] = 2;
         assert!(err(0, two).contains("2 channels, the stream has 1"));
+        assert!(err(1, w.clone()).contains("codec 0x02"));
         assert!(err(2, w.clone()).contains("codec 0x05"));
         // and a WAV for an Opus stream
         let mut o = d.clone();
         o[0x100 + 0x1C] = 0x0B;
         assert!(format!("{:#}", import(&o, &[(0, w)]).unwrap_err()).contains("is Opus"));
+    }
+
+    /// A replaced sound leaves none of its old bytes in the file, the others keep their order and their
+    /// bytes, and the header's loop start and the peak levels follow the new length.
+    #[test]
+    fn a_replaced_pcm_sound_leaves_no_old_data_and_a_loop_start_inside_it() {
+        let mut d = pack(&[(0x00, 10_000, 48000, pcm16(&[12345; 10_000])), (0x00, 4, 48000, pcm16(&[7, 8, 9, 10]))]);
+        d[0x100 + 4..0x100 + 8].copy_from_slice(&7011u32.to_le_bytes());
+        d[0x100 + 0x16..0x100 + 0x18].copy_from_slice(&7011u16.to_le_bytes());
+        let new = wav(&Stream { codec: 0, rate: 48000, pcm: pcm16(&[777; 5000]), ..Default::default() }).unwrap();
+        let e = import(&d, &[(0, new.clone())]).unwrap();
+        assert!(e.len() < d.len() && !e.windows(8).any(|w| w == pcm16(&[12345; 4])));
+        let s = streams(&e).unwrap();
+        assert_eq!((s[0].samples, s[0].pcm.len(), &s[1].pcm), (Some(5000), 10_000, &pcm16(&[7, 8, 9, 10])));
+        let h = |o: usize| u32::from_le_bytes(e[0x100 + o..0x100 + o + 4].try_into().unwrap());
+        assert_eq!((h(0), h(4), h(0xC), e[0x100 + 0x16..0x100 + 0x18].to_vec()), (5000, u32::MAX, 5000, vec![0xFF, 0xFF]));
+        // a loop start inside the new length is kept
+        let longer = wav(&Stream { codec: 0, rate: 48000, pcm: pcm16(&[777; 9000]), ..Default::default() }).unwrap();
+        let e = import(&d, &[(0, longer)]).unwrap();
+        assert_eq!(u32::from_le_bytes(e[0x104..0x108].try_into().unwrap()), 7011);
+        // the same samples again give the file's own bytes; the same length of other samples, the same length
+        let same = wav(&streams(&d).unwrap()[0]).unwrap();
+        assert_eq!(import(&d, &[(0, same)]).unwrap(), d);
+        let other = import(&d, &[(0, wav(&Stream { codec: 0, rate: 48000, pcm: pcm16(&[1; 10_000]), ..Default::default() }).unwrap())]).unwrap();
+        assert_eq!(other.len(), d.len());
+    }
+
+    /// Peak levels of a PCM sound: one for each 4096 samples after the first, twice the largest sample.
+    #[test]
+    fn pcm_peaks_are_measured_by_block() {
+        let mut x = vec![5i16; 4096];
+        x.extend([1000, -3000]);
+        x.resize(8192, 0);
+        x.extend([-32768, 7]);
+        x.resize(12_288 + 100, 0);
+        let p: Vec<u16> = pcm_peaks(&pcm16(&x)).chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(p, [6000, 65535]);
+        assert!(pcm_peaks(&pcm16(&vec![9; 8191])).is_empty());
+    }
+
+    /// Replaced data goes where the original has its tags' data: in the original's order, each after the
+    /// one before with the original's padding (the smallest alignment that puts the original's offset
+    /// after the one before it), nothing after the last.
+    #[test]
+    fn a_file_is_laid_out_again_as_the_game_lays_out_its_own() {
+        // 0x76 at 0x40, 0x36 after it, 0x55 at the next 16, 0xA3 after it (to an odd end), 0xBD at the next 32
+        let mut d = b"ADAT".to_vec();
+        for v in [0xFF02_0001u32, 1, 0x3C, 0x77 | 5 << 29] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        let tag = |ty: u64, size: u64, at: u64| (ty << 56 | size << 28 | at).to_le_bytes();
+        for t in [tag(0x76, 32, 0x40), tag(0x36, 6, 0x60), tag(0x55, 100, 0x70), tag(0xA3, 9, 0xD4), tag(0xBD, 8, 0xE0)] {
+            d.extend_from_slice(&t);
+        }
+        d.resize(0xE8, 0);
+        for (a, b) in [(0x40, 0x60), (0x60, 0x66), (0x70, 0xD4), (0xD4, 0xDD), (0xE0, 0xE8)] {
+            d[a..b].fill(0xAB);
+        }
+        let all = tags(&d).unwrap();
+        let pos = |ty: u8| all[0].1.iter().find(|t| t.0 == ty).unwrap().3;
+        // nothing replaced: the file again
+        assert_eq!(relayout(&d, &all, &Repl::new()).unwrap(), d);
+        let places = |r: &Repl| {
+            let e = relayout(&d, &all, r).unwrap();
+            let t = tags(&e).unwrap();
+            ([0x76, 0x36, 0x55, 0xA3, 0xBD].map(|ty| t[0].1.iter().find(|x| x.0 == ty).map(|x| (x.2, x.1)).unwrap()), e.len())
+        };
+        // 0x36 one byte longer, then 6 bytes longer: the padding to 16 before 0x55 absorbs it, and nothing moves
+        let mut r = Repl::new();
+        r.insert(pos(0x36), vec![1; 7]);
+        assert_eq!(places(&r), ([(0x40, 32), (0x60, 7), (0x70, 100), (0xD4, 9), (0xE0, 8)], 0xE8));
+        r.insert(pos(0x36), vec![1; 12]);
+        assert_eq!(places(&r).0[2], (0x70, 100));
+        // 0x55 30 bytes longer: 0xA3 still touches it, 0xBD still starts at a multiple of 4, and the file ends with it
+        r.insert(pos(0x55), vec![2; 130]);
+        assert_eq!(places(&r), ([(0x40, 32), (0x60, 12), (0x70, 130), (0xF2, 9), (0xFC, 8)], 0x104));
+        // 0x55 shorter: everything after it comes forward, and no old byte remains
+        r.insert(pos(0x55), vec![2; 20]);
+        assert_eq!(places(&r), ([(0x40, 32), (0x60, 12), (0x70, 20), (0x84, 9), (0x90, 8)], 0x98));
     }
 
     /// A one-sound AWC (vgmstream layout) with two 20 ms mono packets in one page.

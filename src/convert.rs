@@ -153,7 +153,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         let streams = awc::streams(data)?;
         let mut undecoded = None;
         for (i, s) in streams.iter().enumerate() {
-            let pcm = matches!(s.codec, 0x00 | 0x02);
+            let pcm = s.codec == 0x00;
             if s.packets.is_empty() && s.pcm.is_empty() {
                 if s.codec != 0x0B {
                     undecoded.get_or_insert(s.codec);
@@ -172,7 +172,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         }
         // the rest of the pack is written; the entry still counts as failed, so the codec is not missed
         if let Some(c) = undecoded {
-            bail!("AWC codec 0x{c:02X} is not decoded: only Opus (0x0B), 16-bit PCM (0x00) and float PCM (0x02) are");
+            bail!("AWC codec 0x{c:02X} is not decoded{}: only Opus (0x0B) and 16-bit PCM (0x00) are", if c == 2 { " (an impulse response in frequency-domain blocks, not samples)" } else { "" });
         }
     } else {
         n.skipped += 1;
