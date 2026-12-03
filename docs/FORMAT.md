@@ -2116,8 +2116,16 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   recipe (most are aircraft, boats and trailers). What it stands for (a placeholder, a livery) was not
   found.
 - vicerpf gives a vehicle fragment (all three levels of detail) the colour of its vehicle's first recipe
-  as the base colour factor of every material whose shader names 0x5D7A3A87CC19967D (no texture) as its
-  DiffuseTex: 13 of the 27 materials of picador_hi.zft, the paint shaders (Models). When that colour is 0xFFFF00FF the vehicle is not painted (22 vehicles; the next recipe's
+  as the base colour factor of every material of the paint shader (name hash 0x4AA38282, its name is not
+  known) that names 0x5D7A3A87CC19967D (no texture) as its DiffuseTex: 9 of the 34 materials of
+  picador_hi.zft with its wheels, 8 of the 32 of phoenix_hi.zft (every untextured shader was painted
+  before: 13 of 35 and 12 of 33). The shader is told by what it carries: 320 of the 324 `_hi`
+  fragments of one-word names (the vehicles) have it, and in them it is the untextured shader with most
+  vertices (34.8 of the 35.9 million vertices of untextured shaders); in a picture of the phoenix with
+  each shader's materials in a colour of its own, the body, doors and bonnet are its, and so is the
+  number plate. The other untextured shaders get no colour: 0x03B27476 (255 vehicles), 0x469EBE36 (120),
+  0x4D2B05E7 (233: on the phoenix the front lamp panels and a trim strip), 0xBD71BDBF (no parameter,
+  the wiper sweep) and six rarer ones; four vehicles have only those and stay plain. When that colour is 0xFFFF00FF the vehicle is not painted (22 vehicles; the next recipe's
   colour is not taken). The four bytes / 255 are the factor, taken as linear values as glTF's factor
   is. Whether the game draws the body with this colour, and whether it takes the bytes as linear, was
   not followed in the executable. What speaks for linear: read as sRGB, 155 of the 285 first colours
@@ -2205,8 +2213,11 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   left front one (the tyre model is not symmetric: a third of its vertices match its mirror image).
   How the game builds the instance's matrix, where it would use the two, was not followed. Not applied: the five floats that place a wheel along the axle (in 73 of the 534
   features), a rim's per-vehicle width, the other bones of the rig, the calipers and brakes. The rim
-  and the tyre come without a colour: their shaders name no diffuse texture, as the paint shaders, and
-  which colour a recipe gives them was not decoded.
+  and the tyre come without a colour: their shaders (0xC5CDBDD2 and 0x99AD6FC9 on the phoenix) name no
+  diffuse texture; the rim's has the paint shader's layout (25 texture entries and 73 others, against 23 and 75) and names a
+  normal map and a packed material map, an atlas of bolts and treads, in the slots that the paint
+  shader's materials hold their own maps in, and none of its values looked like a colour; which colour
+  the game gives rims and tyres was not found.
 - Glass: the panes of six vehicles of five archives use the shader with the name hash 0xFA9CC069 (18
   textures), whose diffuse texture is dark with an alpha of about a half where the glass is clear (127 of 255
   in the picador's) and 255 at its edge. vicerpf marks the materials of that shader in a fragment `"alphaMode": "BLEND"`, so that
