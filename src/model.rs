@@ -168,7 +168,7 @@ fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
     for i in 0..r.u16(s + 0x6C)? as usize {
         let b = bones + 0x50 * i;
         let parent = r.u16(b + 0x46)? as i16;
-        ensure!(parent < i as i16, "bone {i}: its parent {parent} does not come before it");
+        ensure!((parent as i32) < i as i32, "bone {i}: its parent {parent} does not come before it");
         let name = match r.v(b + 0x30) {
             Some(n) => String::from_utf8_lossy(r.d[n..r.virt].split(|&c| c == 0).next().unwrap_or_default()).into_owned(),
             None => String::new(),
@@ -198,7 +198,8 @@ fn bind(r: &R, m: usize, bones: &mut Vec<Bone>, g: &mut Geometry) -> Result<()> 
         _ => None,
     };
     if list.is_none() && bones.is_empty() {
-        // a lower level of detail that the search took for a drawable: its skeleton is not at +0x18
+        // no skeleton to count in: a drawable without one, or a lower level of detail that the
+        // search took for a drawable (its skeleton is not at +0x18)
         (g.joints, g.weights) = (Vec::new(), Vec::new());
         return Ok(());
     }
