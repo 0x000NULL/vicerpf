@@ -695,7 +695,7 @@ archive since (an install, the window's build) and the entry has moved, `mod liv
 rather than write. Into the mods folder's `rpf` (the default) the installed mods are packed together with
 the live folder (it comes last in the load order) and the archives are listed in `mods.json`; when
 `mod live` is stopped with Ctrl+C it rebuilds them from the installed mods alone (killed otherwise, the
-next `mod install`, `uninstall` or `redeploy` does). A raw file that is the entry itself (`x.xml` of the
+next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then). A raw file that is the entry itself (`x.xml` of the
 game's own `x.xml`) is edited live like any other.
 
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
@@ -720,16 +720,22 @@ mod goes to the place its manifest asks for, else last; an upgrade keeps its pla
 The files of a mod are the ones its manifest lists (a file in the folder it does not list is left out, and
 `check`, `pack` and `install` say so); a file in no folder named as an archive or texture store of the
 game (a readme.txt or Thumbs.db at the top of the folder) is left out with a warning by `mod init`,
-`check`, `pack` and `install` alike. A manifest's files are relative paths of plain names, and a mod's name
+`check`, `pack` and `install` alike (`mod init` also leaves out Thumbs.db, desktop.ini and .DS_Store
+anywhere), and a mod none of whose files goes into one is refused. A manifest's files are relative paths
+of plain names (none ending in a dot or a space, which Windows would take for another), and a mod's name
 is one Windows keeps apart from every other (no trailing dot or space, no device name such as `CON`, not
 an installed name in other letter case). Paths that differ only in letter case (`COMMON.RPF/...`,
 `common.rpf/...`) are one archive and one entry, as they are for the game.
 
-An install is all or nothing: every archive is built beside its place (`.partial`) and read back, and
-only when all are built are they put in place, the mod's files copied in and the mod listed; when any
-step fails, the mods folder is as it was. An uninstall rebuilds the other mods first and changes nothing
-when that fails. What a command that was stopped leaves (`.partial` files, packages the list does not
-name) is removed by the next `mod` command, which says so, and `mods.json` is written beside and renamed.
+An install is all or nothing: the mod's files are copied in beside its package, every archive is built
+beside its place (`.partial`) and read back, and only when all are built are they put in place, each
+archive they replace kept aside (`.old`) until the mod is listed; when any step fails, what was done is
+undone and the mods folder is as it was. `mod uninstall`, `order` and `redeploy` work the same way (an
+uninstall whose rebuild of the other mods fails changes nothing). `mods.json` names a change before it
+starts and is written beside and renamed; a command that was stopped half way is undone by the next `mod`
+command (`mod list` too), which says so and removes what it left (`.partial` and `.old` files, packages
+the list does not name). One command at a time changes a mods folder (a lock on `vicerpf\lock`): another
+says so and stops, and `mod list` then only reads.
 
 Every change rebuilds the archives of all installed mods together, in load order, into the folder the
 loader reads, and deletes the ones no longer needed. Converted forms merge: two mods that change

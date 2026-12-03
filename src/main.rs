@@ -931,6 +931,23 @@ fn safe(name: &str) -> String {
     if parts.is_empty() { "_".into() } else { parts.join("/") }
 }
 
+/// The file `p` taken for `name` in this run, or an error when another name already took it: `safe` makes
+/// `a:b` and `a_b` one name, and Windows does not tell `A` from `a`, so two entries would otherwise write
+/// one file without a word.
+fn claim(p: &Path, name: &str) -> Result<()> {
+    static TAKEN: std::sync::Mutex<BTreeMap<String, String>> = std::sync::Mutex::new(BTreeMap::new());
+    let key = p.to_string_lossy();
+    let key = if cfg!(target_os = "linux") { key.into_owned() } else { key.to_lowercase() };
+    let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    match taken.get(&key) {
+        Some(other) if other != name => bail!("{} is already the file of {other}: their names come out as one file name, so {name} is not written", p.display()),
+        _ => {
+            taken.insert(key, name.to_string());
+            Ok(())
+        }
+    }
+}
+
 impl Ctx {
     /// How an entry is shown: its name, or its hash as 16 hex digits, plus the extension of its type.
     fn name(&self, e: &Entry) -> String {
@@ -1111,6 +1128,7 @@ impl Ctx {
                 name = format!("{name}.{}", sniff(&data));
             }
             let p = dir.join(safe(&name));
+            claim(&p, &format!("{}/{name}", a.label))?;
             std::fs::create_dir_all(p.parent().unwrap())?;
             std::fs::write(&p, &data)?;
             Ok(())
@@ -1646,6 +1664,12 @@ mod tests {
         assert_eq!(safe("stream:ads"), "stream_ads");
         assert_eq!(safe(""), "_");
         assert_eq!(safe("common.rpf/data/x.xml"), "common.rpf/data/x.xml");
+        // two names of one file: the second is refused, the first may come again
+        let d = std::env::temp_dir().join("vicerpf-claim");
+        claim(&d.join(safe("a:b.txt")), "x.rpf/a:b.txt").unwrap();
+        assert!(format!("{:#}", claim(&d.join(safe("a_b.txt")), "x.rpf/a_b.txt").unwrap_err()).contains("a_b.txt is not written"));
+        claim(&d.join(safe("a:b.txt")), "x.rpf/a:b.txt").unwrap();
+        claim(&d.join("b.txt"), "x.rpf/b.txt").unwrap();
         let base = Path::new("out");
         for hostile in [r"..\..\x", "../../x", "/x", r"\x", r"C:\x", "C:x", r"\\?\C:\x", "..", ".", "a/../../b"] {
             let p = base.join(safe(hostile));

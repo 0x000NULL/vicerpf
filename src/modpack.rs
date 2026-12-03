@@ -262,7 +262,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         };
         match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, e.virt, &files) {
             Ok(bytes) => changes.push((format!("{}/{name}", a.label), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
-            Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{name}: {err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
+            Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
     }
@@ -343,7 +343,7 @@ fn plan(game: &Path, files: Vec<(String, PathBuf)>) -> (Plan, Vec<String>) {
     let mut left = Vec::new();
     for (rel, file) in files {
         let parts: Vec<&str> = rel.split('/').collect();
-        let Some(k) = (1..parts.len()).rev().find(|&k| game.join(parts[..k].join("/")).is_file()) else {
+        let Some(k) = archive_parts(game, &rel) else {
             left.push(format!("{}: not in a folder named as an archive or texture store of {}, so it is left out", file.display(), game.display()));
             continue;
         };
@@ -353,6 +353,16 @@ fn plan(game: &Path, files: Vec<(String, PathBuf)>) -> (Plan, Vec<String>) {
     }
     (by, left)
 }
+
+/// How many leading parts of `rel` (a path in the package, '/' between parts) name the archive or texture
+/// store of the game it goes into; none for a file in no folder named as one (a readme.txt).
+pub fn archive_parts(game: &Path, rel: &str) -> Option<usize> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    (1..parts.len()).rev().find(|&k| game.join(parts[..k].join("/")).is_file())
+}
+
+/// Nothing to pack: no file goes into an archive or texture store of the game.
+const NOTHING: &str = "none of the files is in a folder named as an archive or texture store of the game, so there is nothing to pack";
 
 fn print_warnings(r: &Report) {
     for w in &r.warnings {
@@ -371,7 +381,11 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 
 /// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
-    commit(ctx, build(ctx, game, files, out, stored)?)
+    let written = commit(ctx, build(ctx, game, files, out, stored)?)?;
+    for w in &written {
+        let _ = std::fs::remove_file(aside(&out.join(w)));
+    }
+    Ok(written)
 }
 
 /// An archive or texture store written beside its place, `<dest>.partial`, and read back.
@@ -388,6 +402,7 @@ pub struct Built {
 pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<Built>> {
     let (plan, left) = plan(game, files);
     print_warnings(&Report { warnings: left, ..Report::default() });
+    ensure!(!plan.is_empty(), NOTHING);
     let mut built: Vec<Built> = Vec::new();
     let r = (|| -> Result<()> {
         for (_, (archive, rel, files)) in plan {
@@ -430,17 +445,50 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     Ok(built)
 }
 
-/// Puts what `build` wrote in place, each renamed over the file before it (the mod loader never sees half
-/// an archive); returns their paths relative to the output folder.
+/// Where `commit` keeps the file `p` it replaces or removes until the change is kept.
+pub fn aside(p: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.old", p.display()))
+}
+
+/// Undoes `commit` for `dest`: the file kept aside goes back, and a file that was not there before (`had`
+/// false) is removed.
+pub fn put_back(dest: &Path, had: bool) -> std::io::Result<()> {
+    let a = aside(dest);
+    if a.is_file() {
+        crate::mods::patiently(|| std::fs::rename(&a, dest))
+    } else if !had && dest.is_file() {
+        crate::mods::patiently(|| std::fs::remove_file(dest))
+    } else {
+        Ok(())
+    }
+}
+
+/// Puts what `build` wrote in place, all or none (the mod loader never sees half an archive, nor half a
+/// change): a file it replaces is moved aside first (`aside`), and when one cannot be put in place those
+/// before it are put back. Returns their paths relative to the output folder; the files kept aside are
+/// left for the caller to delete once the change is kept.
 pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
     let mut written = Vec::new();
-    for (i, b) in built.iter().enumerate() {
-        if let Err(e) = crate::mods::patiently(|| std::fs::rename(&b.tmp, &b.dest)) {
-            for rest in &built[i..] {
+    let mut done: Vec<(&Path, bool)> = Vec::new();
+    for b in &built {
+        let had = b.dest.is_file();
+        let r = (|| {
+            if had {
+                crate::mods::patiently(|| std::fs::rename(&b.dest, aside(&b.dest)))?;
+            }
+            crate::mods::patiently(|| std::fs::rename(&b.tmp, &b.dest))
+        })();
+        if let Err(e) = r {
+            // this one only when it was moved aside
+            for (d, had) in done.iter().copied().chain([(b.dest.as_path(), true)]) {
+                let _ = put_back(d, had);
+            }
+            for rest in &built {
                 let _ = std::fs::remove_file(&rest.tmp);
             }
             return Err(e).with_context(|| format!("replacing {}", b.dest.display()));
         }
+        done.push((&b.dest, had));
         if ctx.json {
             println!("{}", serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest, "files": b.files }));
         } else {
@@ -472,6 +520,9 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
     let n = list.len();
     let (p, left) = plan(game, list);
     r.warnings.extend(left);
+    if p.is_empty() {
+        r.errors.push(NOTHING.into());
+    }
     for (_, (archive, rel, files)) in p {
         if is_store(&rel) {
             store(&archive, &rel, files, None, &mut r)?;

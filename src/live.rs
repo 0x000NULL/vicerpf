@@ -167,7 +167,7 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>) -> Result<()
     stop_on_ctrl_c();
     let written = modpack::pack_files_with(ctx, game, files, &out, true)?;
     if let Some(r) = &root {
-        mods::track(r, game, &written)?;
+        mods::track(r, game, src, &written)?;
     }
     let r = watch(ctx, game, src, &out);
     if let Some(r) = &root {

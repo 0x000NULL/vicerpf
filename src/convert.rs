@@ -179,6 +179,11 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 }
             };
             let file = base.join(crate::safe(&t.name));
+            if let Err(err) = crate::claim(&file, &format!("{name}/{}", t.name)) {
+                eprintln!("{name}/{}: {err:#}", t.name);
+                n.failed += 1;
+                continue;
+            }
             // one file a texture: `mod pack` refuses a PNG and a DDS of one texture in one folder
             match (dds_too, texture::png(&t, &levels[0])) {
                 (false, Ok(png)) => {
@@ -464,7 +469,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
             for part in a.label.split('/').chain(name.split('/')) {
                 base.push(crate::safe(part));
             }
-            if let Err(err) = entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, &mut n) {
+            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, &mut n)) {
                 n.miss(&format!("{}/{name}", a.label), err);
             }
         }
