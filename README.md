@@ -100,14 +100,18 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 `vicerpf gui <game folder>` opens a window (the system WebView: WebView2 on Windows, WKWebView on macOS;
 the web browser on Linux, or with `--browser`) for the whole package: archives as folders, the
 texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search, and a
-preview of each entry: texture dictionaries and stores as a grid of images, sounds with players, text
-tables as an editable list, PSIN as XML, text, and hex. A store's texture is replaced as a dictionary's
+preview of each entry: texture dictionaries and stores as a grid of images, sounds with players (a sound
+of a codec vicerpf does not decode has none), text tables as an editable list, PSIN as XML, text, and
+hex (RBF0 layouts too: `convert` writes those as XML). A store's texture is replaced as a dictionary's
 (Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole. Extract with the
-buttons or by dragging an entry out of the window; replace by dropping a file on an entry, a texture or
-a sound (PNG or DDS, Ogg Opus or WAV, JSON or the raw file). Staged changes are kept until **Build and
-install** makes them a mod and installs it with the mod
-manager (below). It is served on 127.0.0.1 only and refuses requests from other pages; `--serve` only
-serves it, for any browser.
+buttons or by dragging an entry out of the window (the page puts a download address into the drag, which
+Chromium-based views take; checked in headless Chrome, not in the windows of WebView2 or WKWebView);
+replace by dropping a file on a texture's picture (PNG or DDS), on a sound (Ogg Opus, or WAV for a PCM
+sound) or on an entry (the JSON of a text table, or the raw file). A PNG dropped on a whole entry, a file
+of the wrong kind on a texture or a sound, and any file on a store are refused when given. Staged changes
+are kept until **Build and install** makes them a mod and installs it with the mod manager (below); a
+build that fails says why and installs nothing. It is served on 127.0.0.1 only and refuses requests from
+other pages; `--serve` only serves it, for any browser.
 
 On Windows a double click on `vicerpf.exe` opens the same window, so a mod can be made without a
 terminal. It opens the game folder the program is in (or under), else the one chosen last time, else it
@@ -116,10 +120,10 @@ name list); a folder counts as the game folder when it holds `game_scarlett_mast
 `.rpf`, and Cancel closes the program. The console shows `reading the archives ...` and is hidden when
 the window opens (under Windows Terminal, the default on Windows 11, it is minimized instead; closing
 it closes the app). In the window a texture is replaced only by a PNG or a DDS (a DDS only of the
-texture's own size and format; the message says what the texture is) and a sound only by an Ogg file,
-checked when the file is given; a PNG and a DDS given for one texture replace each other. A replaced
-texture shows its new picture (a DDS's level 0, where its format has a PNG form), and its PNG button
-still saves the game's own. The Changes panel says so whenever the mod loader is not in the mods folder, and
+texture's own size and format; the message says what the texture is) and a sound only by an Ogg Opus
+file (a PCM sound by a WAV file), checked when the file is given; a PNG and a DDS given for one texture
+replace each other. A replaced texture shows its new picture (a DDS's level 0, where its format has a PNG
+form), and its PNG button still saves the game's own. The Changes panel says so whenever the mod loader is not in the mods folder, and
 **Build and install** says it again: the game stops on a rebuilt archive without `vicerpf_mods.dll`.
 When that file lies beside the running program, the warning has a button, **Copy the mod loader here**,
 that copies it into the mods folder (making the folder) and the warning goes away; `vicerpf mod loader

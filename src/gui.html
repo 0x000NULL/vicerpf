@@ -65,7 +65,7 @@
   #changes li { display: flex; gap: 8px; align-items: center; padding: 3px 0; word-break: break-all; }
   #changes ul { list-style: none; padding: 0; margin: 8px 0; }
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #252a35; border: 1px solid var(--line);
-           padding: 8px 14px; border-radius: 8px; display: none; max-width: 70vw; }
+           padding: 8px 14px; border-radius: 8px; display: none; max-width: 70vw; white-space: pre-line; }
   .empty { color: var(--dim); margin-top: 30vh; text-align: center; }
 </style>
 </head>
@@ -218,15 +218,16 @@ async function select(row, path) {
   catch (e) { v.querySelector('.meta').textContent = e.message; return; }
   if (selected !== path) return;
   const name = path.split('/').pop();
+  const store = info.what === 'texture store';   // its bytes are not served: no Extract, no Hex
   const kinds = { psin: 'compiled game data (PSIN)', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', text: 'text', binary: 'binary' };
   v.innerHTML = `<h2>${esc(path.slice(1))}</h2>
     <div class="meta">${info.what || kinds[info.kind]} · ${fmt(info.size)}</div>
     <div class="bar">
-      <a href="/api/raw?p=${enc(path)}" download="${esc(name)}"><button>Extract</button></a>
+      ${store ? '' : `<a href="/api/raw?p=${enc(path)}" download="${esc(name)}"><button>Extract</button></a>`}
       ${['psin', 'table'].includes(info.kind) ? `<a href="/api/text?p=${enc(path)}" download="${esc(name)}.${info.kind === 'psin' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'psin' ? 'XML' : 'JSON'}</button></a>` : ''}
       <button id="replace">Replace…</button>
     </div>
-    <div class="tabs"><button class="on" data-t="preview">Preview</button><button data-t="hex">Hex</button><button data-t="refs">Used by</button></div>
+    <div class="tabs"><button class="on" data-t="preview">Preview</button>${store ? '' : '<button data-t="hex">Hex</button>'}<button data-t="refs">Used by</button></div>
     <div id="pane"></div>
     <div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : ''}</div>`;
   const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'audio' && /\.(opus|wav)$/.test(f.name) && info.streams.length === 1 ? f.name.slice(f.name.lastIndexOf('.')) : '';

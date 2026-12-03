@@ -237,7 +237,7 @@ impl App<'_> {
         let (a, _) = self.file(p)?;
         ensure!(a != STORE || as_.ends_with(".png") || as_.ends_with(".dds"), "a texture store is not replaced whole: give a PNG or a DDS to one of its textures");
         ensure!(!as_.contains("..") && !as_.contains('\\'), "bad name");
-        converted_form(as_, body)?;
+        converted_form(as_, body, || Ok(self.bytes(p)?.starts_with(PNG)))?;
         // a texture's DDS is taken as it is: it must have the texture's own size and format
         if let Some(stem) = as_.strip_prefix('/').and_then(|s| s.strip_suffix(".dds")) {
             texture::read_dds(&self.texture(p, stem)?, body)?;
@@ -272,7 +272,11 @@ impl App<'_> {
     fn build(&self, name: &str) -> Result<Value> {
         let build = mods::game_build(&self.game)?;
         mods::init(&self.work, name, "1.0", "", "made in vicerpf gui", &build)?;
-        mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false)?;
+        if let Err(e) = mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false) {
+            // a mod whose archives cannot be built stays installed and fails every later build too, and the window has no way to remove it
+            let _ = mods::uninstall(self.ctx, &self.game, &self.mods_root, name);
+            return Err(e);
+        }
         // the page shows the warning: nobody reads the console of a window they double-clicked
         Ok(json!({ "installed": name, "mods": self.mods_root, "warning": mods::loader_missing(&self.mods_root) }))
     }
@@ -360,13 +364,18 @@ impl App<'_> {
     }
 }
 
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
 /// A texture is replaced by a PNG or DDS file and a sound by an Ogg file (a PCM sound by a WAV file): anything else dropped there would
-/// fail only at the build, so it is refused when staged, by its first bytes.
-fn converted_form(as_: &str, body: &[u8]) -> Result<()> {
+/// fail only at the build, so it is refused when staged, by its first bytes. A PNG for a whole entry is refused too, unless the
+/// entry is a PNG itself (`entry_is_png` is asked only then): it would make a texture dictionary a picture.
+fn converted_form(as_: &str, body: &[u8], entry_is_png: impl FnOnce() -> Result<bool>) -> Result<()> {
     if as_.ends_with(".png") {
-        ensure!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "a texture is replaced by a PNG file, and this is not one");
+        ensure!(body.starts_with(PNG), "a texture is replaced by a PNG file, and this is not one");
     } else if as_.ends_with(".dds") {
         ensure!(body.starts_with(b"DDS "), "a texture is replaced by a DDS file, and this is not one");
+    } else if as_.is_empty() && body.starts_with(PNG) {
+        ensure!(entry_is_png()?, "a PNG replaces one texture: drop it on that texture's picture in its texture dictionary, not on the entry");
     } else if as_.ends_with(".opus") {
         ensure!(body.starts_with(b"OggS"), "a sound is replaced by an Ogg Opus file, and this is not one");
     } else if as_.ends_with(".wav") {
@@ -484,11 +493,15 @@ mod tests {
     /// A file staged for a texture must be a PNG and one for a sound an Ogg file; a whole entry takes anything.
     #[test]
     fn a_texture_takes_a_png_and_a_sound_an_ogg_file() {
-        assert!(converted_form("/a.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").is_ok());
-        assert!(converted_form("/a.png", b"\xff\xd8\xff\xe0\0\x10JFIF").is_err());
-        assert!(converted_form("/a.dds", b"DDS |\0\0\0").is_ok() && converted_form("/a.dds", b"\x89PNG\r\n\x1a\n").is_err());
-        assert!(converted_form(".opus", b"OggS\0\x02").is_ok());
-        assert!(converted_form("/000_0badf00d.opus", b"RIFF\0\0\0\0WAVE").is_err());
-        assert!(converted_form("", b"anything").is_ok());
+        let no = || Ok(false);
+        assert!(converted_form("/a.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", no).is_ok());
+        assert!(converted_form("/a.png", b"\xff\xd8\xff\xe0\0\x10JFIF", no).is_err());
+        assert!(converted_form("/a.dds", b"DDS |\0\0\0", no).is_ok() && converted_form("/a.dds", b"\x89PNG\r\n\x1a\n", no).is_err());
+        assert!(converted_form(".opus", b"OggS\0\x02", no).is_ok());
+        assert!(converted_form("/000_0badf00d.opus", b"RIFF\0\0\0\0WAVE", no).is_err());
+        assert!(converted_form("", b"anything", no).is_ok());
+        // a PNG for a whole entry would make a texture dictionary a picture: refused, unless the entry is a PNG
+        assert!(converted_form("", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", no).is_err());
+        assert!(converted_form("", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", || Ok(true)).is_ok());
     }
 }
