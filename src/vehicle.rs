@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn paint_colours_the_materials_without_a_texture() {
         let geometry = |shader| crate::model::Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
-        let ds = [Drawable { geometries: vec![geometry(0), geometry(1), geometry(2)], diffuse: vec![Some(NO_TEXTURE), Some(5), None], bones: Vec::new() }];
+        let ds = [Drawable { geometries: vec![geometry(0), geometry(1), geometry(2)], diffuse: vec![Some(NO_TEXTURE), Some(5), None], bones: Vec::new(), name: String::new() }];
         let glb = crate::model::glb("car", &ds, &mut |_| None).unwrap();
         let out = paint(&glb, &ds, [51, 102, 0, 255]).unwrap();
         assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()) as usize, out.len());
@@ -214,7 +214,7 @@ mod tests {
         assert_eq!(&out[20 + n..], &glb[20 + old..]); // the binary chunk as it was
         let text = String::from_utf8(out[20..20 + n].to_vec()).unwrap().replace("\"baseColorFactor\":[0.2,0.4,0.0,1.0],", "");
         assert_eq!(text.trim_end(), String::from_utf8(glb[20..20 + old].to_vec()).unwrap().trim_end()); // and nothing else changed
-        assert!(paint(&glb, &[Drawable { geometries: Vec::new(), diffuse: vec![None, None, None, Some(NO_TEXTURE)], bones: Vec::new() }], [0; 4]).is_err());
+        assert!(paint(&glb, &[Drawable { geometries: Vec::new(), diffuse: vec![None, None, None, Some(NO_TEXTURE)], bones: Vec::new(), name: String::new() }], [0; 4]).is_err());
     }
 
     #[test]
