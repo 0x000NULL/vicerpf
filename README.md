@@ -41,7 +41,8 @@ the executable, the package's loose files and every entry's contents for strings
 then tries the start of one known name joined to the end of another (`n07_w13_005` + `_slod_children3`),
 the wrappings names put around other names (`clothsim_<model>_cloth001`, `<part>_lod2`) around every
 known name, and names that differ from known ones only in their numbers (`navmesh[12][40]`, `tw2_17`). The
-list goes to `names.txt` in your local app data folder (`--names` or `VICERPF_NAMES` to choose); it is
+list goes to `names.txt` in your local app data folder (`--names` or `VICERPF_NAMES` to choose; a
+`--names` file that does not exist is an error, except for `names build`, which makes it); it is
 built from your copy and never shipped. Entries without a name show as 16 hex digits plus their type's
 extension.
 
@@ -73,9 +74,12 @@ vicerpf names build <game> --no-scan --offline --add GTA6\ArchiveItems\levels.tx
 work: of the 1,001,899 names in the resulting list, 10 are not in their database.
 
 `names export names.txt.gz` writes the list in ViceViewerVI's layout (`name<TAB>source`, gzip) for other
-tools; `--missing-from <their list>` keeps only the names it lacks (on 1.0.2.1: 76,803 of 963,159):
-use it when sharing, so that names other projects found are not passed on as vicerpf's. The
-file holds names only, which are strings from the game's files: whether to publish it is yours to decide.
+tools. By default it writes only the names that no list under `third_party` in the data folder holds
+(any `.txt` file at any depth there is read as a list: a third party's names, whose licence may reserve
+all rights, are not passed on as vicerpf's); `--all` writes every name, each with its real source, the
+file of the third-party list that holds it or `vicerpf names build`. `--missing-from <their list>` also
+keeps only the names that list lacks (on 1.0.2.1: 76,803 of 963,159). The file holds names only, which
+are strings from the game's files: whether to publish it is yours to decide.
 
 `ls -l` columns: size, stored size, offset, storage (`E` encrypted, `Zn` a chunk table of n chunks, zlib or
 stored), joaat column, trailer digest, path. The JSON listing adds `chunk_format` (2, 3 or 4),
@@ -425,8 +429,10 @@ length, differing only inside the packets.
 
 ### Plugins
 
-A format vicerpf does not know can be added without changing it: a JSON manifest in the `plugins`
-folder beside the name list (or `VICERPF_PLUGINS`) names the entries it takes and two commands, in any
+A format vicerpf does not know can be added without changing it. Plugins are programs, and they run with
+your rights: they are loaded only from `VICERPF_PLUGINS` or the `plugins` folder of vicerpf's data folder
+(never from beside a name list a command is given), and a run that loads any says on stderr which and from
+where. A JSON manifest in that folder names the entries it takes and two commands, in any
 language. `convert` runs the first with the entry on stdin and writes its stdout to `<entry>.<ext>`;
 `mod pack` runs the second with the edited file on stdin (and the original entry in the file named by
 `VICERPF_ORIGINAL`) and stores its stdout. A plugin comes before the built-in converters.
@@ -437,9 +443,11 @@ language. `convert` runs the first with the entry on stdin and writes its stdout
 ```
 
 A Python file in the same folder is a plugin by itself (a hook). It names what it takes and makes in
-module-level names (`MATCH`, `EXT`, optionally `MAGIC` as bytes; one of `MATCH` and `MAGIC` is needed) and defines `convert(name, data)` and,
-to go back, `back(name, original, data)`; both return bytes. vicerpf runs it with the system's Python
-(`python`, else `python3`) through a runner it carries, so it needs no manifest:
+module-level names (`MATCH`, `EXT`, optionally `MAGIC` as bytes; one of `MATCH` and `MAGIC` is needed, each a
+literal) and defines `convert(name, data)` and, to go back, `back(name, original, data)`; both return bytes.
+vicerpf reads the file to see that (Python's `ast` parses it; nothing in it runs) and runs it, with the
+system's Python (`python`, else `python3`) through a runner it carries, only when it converts an entry, so it
+needs no manifest. The extension has no dot in it (`obj`, not `lf.txt`):
 
 ```python
 MATCH = "*.txt"   # the entries it takes (a glob on the name)
@@ -451,13 +459,18 @@ def back(name, original, data):   # mod pack: the edited <entry>.rev gives the e
 ```
 
 What a hook prints, and anything it or a program it starts writes to standard output, goes to stderr; a hook
-that raises fails its entry with the exception's message. A `.py` file without `convert`, or with neither
-`MATCH` nor `MAGIC`, is left alone (it may be the helper of a command plugin); one that fails to load is
+that raises fails its entry with the exception's message. A `.py` file without a top-level `convert`, or with
+neither `MATCH` nor `MAGIC` as a literal, is left alone (it may be the helper of a command plugin, and its
+top-level code never runs when the folder is looked at); one that does not parse is
 skipped with a message and does not stop other commands. When a hook and a manifest both take an entry, the
 one earlier by file name runs. Each call starts Python, so a hook adds about a quarter of a second to every
 run and to every converted entry. A machine without Python says so once and keeps the built-in converters.
 
-Programs built on vicerpf-core implement `vicerpf_core::plugin::Converter` instead.
+Programs built on vicerpf-core implement `vicerpf_core::plugin::Converter` instead, and vicerpf itself
+calls all its plugins through that trait (the command plugins above are one implementation). What a plugin
+cannot do: it is not shown in the window's preview, and it is not in the `search` and `refs` indexes (they
+hold what the built-in converters read); it takes one entry and makes one file, with no access to the
+archive, other entries or names (only `VICERPF_ENTRY` and the entry's bytes).
 
 ### Mount
 
@@ -491,16 +504,23 @@ vicerpf search H:\GTA6\GTA6.Xbox.v1.0.2.1 picador     # entries whose text holds
 vicerpf hash  picador                                 # joaat and name64 of a text
 vicerpf hash  joaat picador                           # only that hash, bare (also murmur, name64)
 vicerpf whatis 0x59E0FBF3 --exe game_scarlett_master.exe   # names with that hash
+vicerpf whatis -131971534                           # decimal, negative for a signed joaat
 ```
 
 `refs build` reads every entry once (resources: the virtual block, where references are) and records
 each known name it finds: as text, as the joaat of a listed name (aligned u32), or as an entry's name64
-(aligned u64). `refs <name>` then answers from a memory-mapped file. An entry's own list leaves joaat
-matches out (a u32 matches one of a million names by chance about once in 4,000 values) unless `--all`.
-For a model (`.zdr`, `.zdd`, `.zft`) `refs` also lists the textures its shaders name, by hash (and name
-where the name list has one), each with where it is held: a texture store (`data/ttdb/...ttpf` beside the
-executable) or a texture dictionary, found through the full-text index below. Only the diffuse texture
-of each shader is read so far.
+(aligned u64). `refs <name>` then answers from a memory-mapped file. A 32-bit hash (`refs <game>
+0x59E0FBF3`) is the joaat of the listed names that have it: it lists the entries that mention any of
+them; a hash no listed name has is looked up in the full-text index below, when there is one (it finds
+a label's hash in the tables that hold it). An entry's own list leaves joaat matches out (a u32 matches
+one of a million names by chance about once in 4,000 values) and the text matches of names shorter than
+6 characters (random bytes in a model spell `5c` and `69`, the names of sound packs) unless `--all`.
+For a model (`.zdr`, `.zdd`, `.zft`) `refs` also lists the textures its shaders name, every map (the
+diffuse, bump and specular maps and the rest of a shader's texture entries), each once with the maps
+that name it, by hash (and name where the name list has one) and with where it is held: a texture store
+(`data/ttdb/...ttpf` beside the executable) or a texture dictionary, found through the full-text index
+below. The index records the archives and the name list it was built from, as the full-text index does,
+and `refs` says when they have changed since.
 
 `search build` reads every entry once (up to 64 MB; models, collision and vertex buffers are not read)
 and builds a full-text index ([tantivy](https://github.com/quickwit-oss/tantivy)) of each entry's path
@@ -515,9 +535,12 @@ rest. `search <game> <words>` lists the entries whose path or text holds all the
 and hangul are written without spaces, so there each character is a word and a run of them in the query
 is a phrase. A hash is found with or without its `0x`. A query that begins with `-` (a word left out)
 goes after `--`: `search <game> -- -word other`. Both indexes are kept in `index` beside the name list
-(`--names` moves them with it). Neither is rebuilt by itself when an archive changes: `refs` does not
-check, and `search` says so and answers from the index it has; a full-text index built by an older
-vicerpf is refused until `search <game> build` is run again.
+(`--names` moves them with it). Neither is rebuilt by itself when an archive or the name list changes:
+`refs` and `search` say so and answer from the index they have; an index built by an older vicerpf is
+refused until `refs <game> build` or `search <game> build` is run again. `whatis` of a hash that no name has
+looks in these full-text indexes: a label's hash answers with the table it is a label of and its text, a
+PSIN field's hash with the files that write it. Eight or sixteen digits of 0 to 9 can be hex or decimal:
+both are looked up and each answer says which reading it is.
 
 `find`'s package index (`index`) is kept beside the name list and used only while no archive (and not the name list) has
 changed since it was built. `diff` matches entries by name and calls an entry changed when its trailer
@@ -765,9 +788,11 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
 
 - Tested on one build, Xbox Series 1.0.2.1. No address in the executable is fixed (keys, tables and IVs
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
-- Platforms: what may differ on PC or PS5 (the executable's name, how its keys are found, the extension
-  letter, texture tiling and format codes) is kept in one place (`vicerpf_core::platform`), but only Xbox
-  Series is filled in, because no PC or PS5 file has been seen. An executable or archive of another
+- Platforms: what may differ on PC or PS5 (the executable's name and container, how its keys are found, the
+  extension letter, texture tiling and format codes, and the texture stores' magic, tile modes and level
+  counts) is kept in one place (`vicerpf_core::platform`): a second platform is one more value there, which
+  tests with a made-up one show (an executable of another container, a store of another magic), and no
+  other file needs an edit. But only Xbox Series is filled in, because no PC or PS5 file has been seen. An executable or archive of another
   platform is refused with what was found; docs/FORMAT.md "Platforms" says what the Xbox executable shows
   of the others.
 - The game accepts written archives only with its signature check off (the mod loader does this).

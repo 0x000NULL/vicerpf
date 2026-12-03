@@ -211,15 +211,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: NamesCmd,
     },
-    /// Which entries mention a name (as text, joaat or name64), and which an entry mentions (for a
-    /// model also the textures its shaders name, and where each is held); `refs <game> build` first
-    /// reads the package once
+    /// Which entries mention a name (as text, joaat or name64; a 32-bit hash as the joaat of the names that
+    /// have it), and which an entry mentions (for a model also the textures its shaders name, every map,
+    /// and where each is held); `refs <game> build` first reads the package once
     Refs {
         /// The game folder
         dir: PathBuf,
-        /// A name (picador), an entry path, or a name64 (0x...); "build" builds the index
+        /// A name (picador), an entry path, a name64 or a 32-bit hash (0x...); "build" builds the index
         what: String,
-        /// Also list joaat matches among the names an entry uses (some are chance matches)
+        /// Also list, among the names an entry uses, joaat matches and text matches of names under 6
+        /// characters (some are chance matches)
         #[arg(long)]
         all: bool,
         /// With build: skip entries larger than this many MB
@@ -247,9 +248,13 @@ enum Cmd {
     /// (64-bit: archive entry names, of the lowercase name without its extension). A first word `joaat`,
     /// `murmur` or `name64` followed by texts prints only that hash, one bare line per text: `hash joaat <text>...`
     Hash { texts: Vec<String> },
-    /// The names whose joaat or name64 is a hash (hex, or decimal: negative for a signed joaat), from
-    /// the name list and, with --exe, the executable's strings
-    Whatis { hash: String },
+    /// The names whose joaat or name64 is a hash (hex, or decimal: negative for a signed joaat; eight or
+    /// sixteen digits of 0 to 9 are looked up both ways), from the name list and, with --exe, the
+    /// executable's strings; a hash no name has is looked up in the full-text indexes (`search build`)
+    Whatis {
+        #[arg(allow_negative_numbers = true)]
+        hash: String,
+    },
     /// A desktop browser for the package: preview (text, hex, tables, PSIN, textures, audio), extract
     /// (drag entries out), replace (drop files on entries, textures and sounds) and build a mod
     Gui {
@@ -432,6 +437,10 @@ enum NamesCmd {
         /// Only the names this list (any layout, .gz or not) does not have: what yours adds to it
         #[arg(long)]
         missing_from: Option<PathBuf>,
+        /// Every name, each with its source (the third-party list's file, or vicerpf); without this only the
+        /// names no list under the data folder's `third_party` holds
+        #[arg(long)]
+        all: bool,
     },
 }
 
@@ -440,13 +449,20 @@ struct Ctx {
     names: Names,
     failed: AtomicUsize, // archives that would not open (reported as they are found)
     json: bool,
-    /// command plugins (vicerpf_core::plugin): VICERPF_PLUGINS, else plugins/ beside the name list
-    plugins: Vec<vicerpf_core::plugin::CommandPlugin>,
+    /// the converters added without changing vicerpf (vicerpf_core::plugin): the command plugins of
+    /// VICERPF_PLUGINS, else of plugins/ in the data folder
+    plugins: Vec<Box<dyn vicerpf_core::plugin::Converter>>,
 }
 
-fn plugins(names: &Names) -> Result<Vec<vicerpf_core::plugin::CommandPlugin>> {
-    let dir = std::env::var_os("VICERPF_PLUGINS").map(PathBuf::from).or_else(|| names.path.as_ref().and_then(|p| p.parent()).map(|d| d.join("plugins")));
-    dir.map_or(Ok(Vec::new()), |d| vicerpf_core::plugin::load(&d))
+/// The plugins: they are programs, so they come only from `VICERPF_PLUGINS` or the data folder, never from
+/// beside a name list a command was given; a run that loads some says which on stderr.
+fn plugins() -> Result<Vec<Box<dyn vicerpf_core::plugin::Converter>>> {
+    let Some(dir) = std::env::var_os("VICERPF_PLUGINS").map(PathBuf::from).or_else(|| Names::data_dir().map(|d| d.join("plugins"))) else { return Ok(Vec::new()) };
+    let found = vicerpf_core::plugin::load(&dir)?;
+    if !found.is_empty() {
+        eprintln!("vicerpf: plugins from {} (programs that run with your rights): {}", dir.display(), found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    Ok(found.into_iter().map(|p| Box::new(p) as Box<dyn vicerpf_core::plugin::Converter>).collect())
 }
 
 /// One line of JSON output.
@@ -608,6 +624,10 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    // a list asked for by name must exist (without one, names show as hashes): only `names build` makes it
+    if let Some(p) = cli.names.as_ref().filter(|p| !p.is_file() && !matches!(cli.cmd, Cmd::Names { cmd: NamesCmd::Build { .. } })) {
+        bail!("--names {}: no such file (`vicerpf names build <game> --names {}` makes one)", p.display(), p.display());
+    }
     // mod commands that need no game executable
     let mods_root = |m: &Option<PathBuf>| m.clone().map_or_else(mods::default_root, Ok);
     match &cli.cmd {
@@ -625,9 +645,9 @@ fn run(cli: Cli) -> Result<()> {
             hashtool::hash(texts, cli.json);
             return Ok(());
         }
-        Cmd::Names { cmd: NamesCmd::Export { out, missing_from } } => {
+        Cmd::Names { cmd: NamesCmd::Export { out, missing_from, all } } => {
             let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
-            return hashtool::export(&names, out, missing_from.as_deref());
+            return hashtool::export(&names, out, missing_from.as_deref(), *all);
         }
         Cmd::Whatis { hash } => {
             let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
@@ -665,7 +685,7 @@ fn run(cli: Cli) -> Result<()> {
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start).or_else(|err| if store { Ok(PathBuf::new()) } else { Err(err) })? };
     let names_path = cli.names.clone().or_else(Names::default_path);
     let names = Names::load(names_path)?;
-    let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins(&names)?, names, failed: AtomicUsize::new(0), json: cli.json };
+    let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Ls { path, recursive, long } => {
@@ -1528,6 +1548,19 @@ fn glob(p: &str, s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name list asked for with `--names` must exist, and a negative decimal hash is an argument, not an option.
+    #[test]
+    fn a_missing_name_list_is_an_error_and_a_negative_hash_is_taken() {
+        let missing = std::env::temp_dir().join(format!("vicerpf-no-names-{}.txt", std::process::id()));
+        for args in [vec!["ls", "x.rpf"], vec!["whatis", "5"], vec!["names", "export", "o.txt"]] {
+            let cli = Cli::try_parse_from(["vicerpf", "--names", missing.to_str().unwrap()].into_iter().chain(args)).unwrap();
+            let e = format!("{:#}", run(cli).unwrap_err());
+            assert!(e.contains("no such file") && e.contains("names build"), "{e}");
+        }
+        let cli = Cli::try_parse_from(["vicerpf", "whatis", "-131971534"]).unwrap();
+        assert!(matches!(cli.cmd, Cmd::Whatis { hash } if hash == "-131971534"));
+    }
 
     #[test]
     fn glob_matches_wildcards() {

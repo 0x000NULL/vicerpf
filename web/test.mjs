@@ -4,9 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const [wasmPath, game] = process.argv.slice(2);
-const files = [path.join(game, 'game_scarlett_master.exe'), path.join(game, 'common.rpf')];
-const fds = files.map(f => fs.openSync(f, 'r'));
-let mem;
+let files = [], fds = [], mem;
 const { instance } = await WebAssembly.instantiate(fs.readFileSync(wasmPath), {
   env: {
     js_read(file, off, len, dst) {
@@ -21,6 +19,11 @@ const text = () => new TextDecoder().decode(out());
 const call = (r) => { if (r !== 0) throw new Error(text()); return text(); };
 const str = (s) => { const b = new TextEncoder().encode(s); const p = w.alloc(b.length); new Uint8Array(mem.buffer, p, b.length).set(b); return [p, b.length]; };
 
+// the executable's name is the module's to say, as the page asks it
+const exeName = JSON.parse(call(w.exe_names())).find(n => fs.existsSync(path.join(game, n)));
+console.log('executable:', exeName);
+files = [path.join(game, exeName), path.join(game, 'common.rpf')];
+fds = files.map(f => fs.openSync(f, 'r'));
 let t = Date.now();
 call(w.load_exe());
 console.log('exe loaded in', Date.now() - t, 'ms');

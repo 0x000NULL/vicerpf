@@ -16,22 +16,7 @@ use anyhow::{ensure, Context, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use vicerpf_core::platform::{Platform, GFX10_64K, XBOX_SERIES};
-
-/// Store textures through texture.rs: the Xbox formats, and the stores' own tile modes (descriptor bits
-/// 24 to 27): 0 is 64 KiB tiles, 1 to 3 the 4 KiB tiles of the dictionaries, as bcpack-rs reads them.
-static STORE: Platform = Platform {
-    name: "Xbox Series texture store",
-    exe: "game_scarlett_master.exe",
-    letter: b'z',
-    keys: |va, rdata| (XBOX_SERIES.keys)(va, rdata),
-    tiling: |mode| match mode {
-        0 => Some(&GFX10_64K),
-        1..=3 => (XBOX_SERIES.tiling)(5),
-        _ => None,
-    },
-    format: |code| (XBOX_SERIES.format)(code),
-};
+use vicerpf_core::platform::{Platform, PLATFORMS};
 
 const ZLIB: u64 = 8;
 
@@ -65,15 +50,23 @@ pub struct Store {
     /// The table at +0x10: word 0 points to the index, then one word a chunk, the last the end.
     words: Vec<u64>,
     pub textures: Vec<bcpack::ttpf::Texture>,
+    /// The platform of the store, as its stores see it (its tile modes).
+    platform: &'static Platform,
 }
 
 impl Store {
     /// The header, the chunk table and the index (ETPF), checked as the game reads them.
     pub fn open(path: &Path) -> Result<Store> {
+        Store::open_in(&PLATFORMS, path)
+    }
+
+    /// `open` for a store of one of `platforms`, the one whose magic it starts with.
+    fn open_in(platforms: &[&'static Platform], path: &Path) -> Result<Store> {
         let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let size = f.metadata()?.len();
-        let h = read_at(&mut f, 0, 0x18).context("not an RDS5 store")?;
-        ensure!(&h[..4] == b"RDS5", "not an RDS5 store");
+        let magics = || platforms.iter().map(|p| format!("{} for {}", String::from_utf8_lossy(p.store_magic), p.name)).collect::<Vec<_>>().join(", ");
+        let h = read_at(&mut f, 0, 0x18).with_context(|| format!("not a texture store ({})", magics()))?;
+        let platform = platforms.iter().find(|p| h[..4] == p.store_magic[..]).map(|p| p.stores).with_context(|| format!("not a texture store ({})", magics()))?;
         let n = u32::from_le_bytes(h[4..8].try_into()?) as usize;
         ensure!((3..1 << 24).contains(&n), "a chunk table of {n} words");
         let t = read_at(&mut f, 0x10, 8 * n).context("the chunk table runs past the end")?;
@@ -98,12 +91,10 @@ impl Store {
         let d = |i: usize, k: usize| u32::from_le_bytes(data[16 + 16 * i + 4 * k..][..4].try_into().unwrap());
         let mut textures = bcpack::ttpf::Store { data: data.clone(), vsize: 0, chunks: Vec::new(), etpf_off: 0 }.textures()?;
         for (i, t) in textures.iter_mut().enumerate() {
-            // the levels the store holds: bits 28 to 31 of d0 plus bits 0 to 2 of d1, as the game counts them
-            // (0x1451FB838 to 0x1451FB84B); bcpack-rs takes d0's bits + 1, which differs for 254,029 of
-            // 352,586 (level 0 moves for 48,824 of them, 1 in 7)
-            t.mips = (d(i, 0) >> 28) + (d(i, 1) & 7);
+            // the levels the store holds, as the game counts them (the platform's `store_levels`)
+            t.mips = (platform.store_levels)(d(i, 0), d(i, 1));
         }
-        Ok(Store { path: path.to_path_buf(), words, textures })
+        Ok(Store { path: path.to_path_buf(), words, textures, platform })
     }
 
     /// The texture a file stem names: 16 hex digits, or a name (its name64, the store's key).
@@ -117,20 +108,20 @@ impl Store {
 
     /// `t` for texture.rs (without its bytes), and the chunk words its levels fill.
     fn layout(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Range<usize>)> {
-        ensure!(readable(t), "DXGI format {}, tile mode {}, {} slices: vicerpf reads a store's textures of one slice, tile modes 0 to 3, in a format and tile mode src/texture.rs lays out", t.dxgi, t.tile_mode, t.array_size);
+        ensure!(readable(self.platform, t), "DXGI format {}, tile mode {}, {} slices: vicerpf reads a store's textures of one slice, in a format and a tile mode its platform and src/texture.rs lay out", t.dxgi, t.tile_mode, t.array_size);
         let tex = texture::Texture {
             name: format!("{:016x}", t.hash),
             width: t.width,
             height: t.height,
             depth: 1,
             levels: t.mips,
-            format: (STORE.format)(t.dxgi as u8),
+            format: (self.platform.format)(t.dxgi as u8),
             tile_mode: t.tile_mode as u8,
-            platform: &STORE,
+            platform: self.platform,
             data: Vec::new(),
             at: 0,
         };
-        let tiling = (STORE.tiling)(tex.tile_mode).with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
+        let tiling = (self.platform.tiling)(tex.tile_mode).with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
         let elem = tex.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.dxgi))?;
         let pat = (tiling.pattern)(elem, tex.format.block).with_context(|| format!("no tile pattern for DXGI format {}", t.dxgi))?;
         let (_, total) = (tiling.mips)(pat, elem as u64, if tex.format.block { 4 } else { 1 }, t.width, t.height, t.mips).context("unsupported mip layout")?;
@@ -203,12 +194,13 @@ impl Store {
     }
 }
 
-/// Whether vicerpf reads `t`: one slice, tile mode 0 to 3, a format whose elements texture.rs lays out in
-/// that tile mode. The stores' other textures (arrays, cube maps, and pixel formats of 2, 4 and 8 bytes
-/// in 64 KiB tiles, whose patterns are not known) are not read.
-fn readable(t: &bcpack::ttpf::Texture) -> bool {
-    let f = (STORE.format)(t.dxgi as u8);
-    t.array_size == 1 && t.tile_mode <= 3 && f.bytes.zip((STORE.tiling)(t.tile_mode as u8)).is_some_and(|(b, tl)| (tl.pattern)(b, f.block).is_some())
+/// Whether vicerpf reads `t` of a store of `platform`: one slice, a tile mode the platform lays out (0 to 3
+/// on Xbox Series), a format whose elements texture.rs lays out in that tile mode. The stores' other
+/// textures (arrays, cube maps, and pixel formats of 2, 4 and 8 bytes in 64 KiB tiles, whose patterns are
+/// not known) are not read.
+fn readable(platform: &Platform, t: &bcpack::ttpf::Texture) -> bool {
+    let f = (platform.format)(t.dxgi as u8);
+    t.array_size == 1 && f.bytes.zip((platform.tiling)(t.tile_mode as u8)).is_some_and(|(b, tl)| (tl.pattern)(b, f.block).is_some())
 }
 
 /// A texture's new chunks.
@@ -384,7 +376,7 @@ pub fn write_in_place(rebuilt: &Path, files: &[(String, PathBuf)]) -> Result<()>
 pub fn verify(path: &Path) -> Result<Vec<String>> {
     let st = Store::open(path)?;
     let mut problems = Vec::new();
-    for t in st.textures.iter().filter(|t| readable(t)) {
+    for t in st.textures.iter().filter(|t| readable(st.platform, t)) {
         if let Err(e) = st.layout(t) {
             {
                 problems.push(format!("texture {:016x} ({}x{}, {} levels, DXGI {}, tile mode {}): {e:#}", t.hash, t.width, t.height, t.mips, t.dxgi, t.tile_mode));
@@ -403,6 +395,39 @@ pub fn split(rel: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use vicerpf_core::platform::XBOX_SERIES;
+
+    /// A made-up second platform: its stores start with other bytes, count levels from d0 alone and number
+    /// their tile modes differently. Only these values name it: the store reads as the platform it starts
+    /// with, with no edit in this file.
+    static OTHER: Platform = Platform { name: "Made-up", letter: b'q', store_magic: b"QDS9", store_levels: |d0, _| d0 >> 28, stores: &OTHER_STORE, ..XBOX_SERIES };
+    static OTHER_STORE: Platform = Platform { name: "Made-up store", tiling: |mode| (XBOX_SERIES.stores.tiling)(mode).filter(|_| mode == 1), stores: &OTHER_STORE, ..OTHER };
+
+    #[test]
+    fn a_store_reads_as_the_platform_it_starts_with() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpf-platform-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let xbox = dir.join("x.ttpf");
+        let mut bytes = store(&xbox);
+        let platforms: [&'static Platform; 2] = [&XBOX_SERIES, &OTHER];
+        let st = Store::open_in(&platforms, &xbox).unwrap();
+        assert!(std::ptr::eq(st.platform, XBOX_SERIES.stores));
+        assert_eq!(st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(), [1, 1]);
+        assert!(st.textures.iter().all(|t| readable(st.platform, t)));
+        // the same bytes under the other's magic: its levels, and only the tile mode it numbers
+        bytes[..4].copy_from_slice(b"QDS9");
+        let other = dir.join("q.ttpf");
+        std::fs::write(&other, &bytes).unwrap();
+        let st = Store::open_in(&platforms, &other).unwrap();
+        assert!(std::ptr::eq(st.platform, OTHER.stores));
+        assert_eq!(st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(), [1, 0]);
+        assert_eq!(st.textures.iter().map(|t| readable(st.platform, t)).collect::<Vec<_>>(), [true, false]);
+        // a platform that is not among those given does not read it
+        let e = format!("{:#}", Store::open_in(&[&XBOX_SERIES], &other).err().unwrap());
+        assert!(e.contains("not a texture store") && e.contains("RDS5 for Xbox Series"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
 
     /// A PNG of `side` x `side` pixels of one colour.
     pub(crate) fn flat_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
@@ -417,9 +442,9 @@ pub(crate) mod tests {
     /// tiles, one zlib chunk; texture 2, 256x256 BC1 in one 64 KiB tile, two stored chunks of 32 KiB.
     pub(crate) fn store(path: &Path) -> Vec<u8> {
         let tiled = |w: u32, tm: u8, px: Vec<u8>| {
-            let tiling = (STORE.tiling)(tm).unwrap();
+            let tiling = (XBOX_SERIES.stores.tiling)(tm).unwrap();
             let total = (tiling.mips)((tiling.pattern)(8, true).unwrap(), 8, 4, w, w, 1).unwrap().1 as usize;
-            let t = texture::Texture { name: String::new(), width: w, height: w, depth: 1, levels: 1, format: (STORE.format)(71), tile_mode: tm, platform: &STORE, data: vec![0; total], at: 0 };
+            let t = texture::Texture { name: String::new(), width: w, height: w, depth: 1, levels: 1, format: (XBOX_SERIES.stores.format)(71), tile_mode: tm, platform: XBOX_SERIES.stores, data: vec![0; total], at: 0 };
             let mut bytes = t.data.clone();
             texture::replace(&mut bytes, &t, &texture::Image { width: w, height: w, kind: texture::Px::Rgba8, px }).unwrap();
             bytes
@@ -627,7 +652,7 @@ pub(crate) mod tests {
         let (mut by, mut failed) = (std::collections::BTreeMap::<(u32, u32, &str), usize>::new(), std::collections::BTreeMap::<String, usize>::new());
         for p in game_stores() {
             let st = Store::open(&p).unwrap();
-            for t in st.textures.iter().filter(|t| readable(t) && bcpack::pixels::mode_from_dxgi(t.dxgi).is_none()) {
+            for t in st.textures.iter().filter(|t| readable(st.platform, t) && bcpack::pixels::mode_from_dxgi(t.dxgi).is_none()) {
                 let one = || -> Result<&str> {
                     let (tex, _) = st.texture(t)?;
                     let dds = dir.join("t.dds");

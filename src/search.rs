@@ -36,7 +36,9 @@ use tantivy::query::QueryParser;
 use tantivy::indexer::NoMergePolicy;
 use tantivy::schema::{IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value};
 use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
-use tantivy::{Index, IndexWriter, ReloadPolicy, TantivyDocument};
+use tantivy::directory::error::{DeleteError, OpenReadError, OpenWriteError};
+use tantivy::directory::{Directory, DirectoryLock, FileHandle, Lock, MmapDirectory, WatchCallback, WatchHandle, WritePtr};
+use tantivy::{Index, IndexSettings, IndexWriter, ReloadPolicy, TantivyDocument};
 
 /// What the index holds and how its words are split. A change to either, a decoder's output included,
 /// bumps it, and an index of another version is then refused.
@@ -151,6 +153,43 @@ fn text_of(pf: &'static Platform, data: &[u8], name: &str, virt: u64, dict: &Dic
     (!s.is_empty() && !s.bytes().any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))).then(|| s.to_string())
 }
 
+/// tantivy's folder on disk with its `atomic_write` tried again when it is refused. tantivy writes
+/// `.managed.json` by renaming a new file over it each time it opens a file of the index, and Windows
+/// refuses the rename ("Access is denied", named after the new file) while a scanner has the last one open:
+/// about 1 in 100 renames on a machine here (a loop of renames without vicerpf shows it), hundreds a build.
+#[derive(Clone, Debug)]
+struct Patient(MmapDirectory);
+
+impl Directory for Patient {
+    fn get_file_handle(&self, path: &Path) -> Result<std::sync::Arc<dyn FileHandle>, OpenReadError> {
+        self.0.get_file_handle(path)
+    }
+    fn delete(&self, path: &Path) -> Result<(), DeleteError> {
+        self.0.delete(path)
+    }
+    fn exists(&self, path: &Path) -> Result<bool, OpenReadError> {
+        self.0.exists(path)
+    }
+    fn open_write(&self, path: &Path) -> Result<WritePtr, OpenWriteError> {
+        self.0.open_write(path)
+    }
+    fn atomic_read(&self, path: &Path) -> Result<Vec<u8>, OpenReadError> {
+        self.0.atomic_read(path)
+    }
+    fn atomic_write(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
+        crate::mods::patiently(|| self.0.atomic_write(path, data))
+    }
+    fn sync_directory(&self) -> std::io::Result<()> {
+        self.0.sync_directory()
+    }
+    fn acquire_lock(&self, lock: &Lock) -> Result<DirectoryLock, tantivy::directory::error::LockError> {
+        self.0.acquire_lock(lock)
+    }
+    fn watch(&self, callback: WatchCallback) -> tantivy::Result<WatchHandle> {
+        self.0.watch(callback)
+    }
+}
+
 fn schema() -> Schema {
     let mut b = Schema::builder();
     let text = TextOptions::default().set_stored().set_indexing_options(TextFieldIndexing::default().set_tokenizer("words").set_index_option(IndexRecordOption::WithFreqsAndPositions));
@@ -164,7 +203,7 @@ fn write_index(path: &Path, stamp: &str, docs: impl ParallelIterator<Item = (Str
     let schema = schema();
     let (pf, tf) = (schema.get_field("path")?, schema.get_field("text")?);
     std::fs::create_dir_all(path)?;
-    let index = Index::create_in_dir(path, schema)?;
+    let index = Index::create(Patient(MmapDirectory::open(path)?), schema, IndexSettings::default())?;
     index.tokenizers().register("words", Words);
     let mut w: IndexWriter = index.writer(512 << 20)?;
     w.set_merge_policy(Box::new(NoMergePolicy));
@@ -216,8 +255,8 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64, resources: bool) ->
     let path = index_path(ctx.names.path.as_deref(), dir)?;
     // one folder per process: builds started together (same names list, same folder) must not clear each other's files
     let tmp = path.with_extension(format!("text.partial{}", std::process::id()));
-    // Windows now and then refuses a worker the file of a new segment ("Access is denied", seen with three
-    // builds at once): the index is written again, up to twice
+    // the renames Windows refuses now and then are tried again in place (`Patient`); an index whose writer
+    // still fails ("Access is denied" on a file it opens) is written again, up to twice
     for attempt in 1..=3 {
         kinds.iter().for_each(|k| k.store(0, Ordering::Relaxed));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -275,30 +314,65 @@ fn best_line(text: &str, query: &[Vec<String>]) -> String {
     line.char_indices().nth(200).map_or(line, |(i, _)| &line[..i]).to_string()
 }
 
-/// The entries whose path or text match `query`, sorted by path, each with its best line.
-fn find(path: &Path, query: &str) -> Result<Vec<(String, String)>> {
+/// An index opened for queries.
+struct Open {
+    index: Index,
+    searcher: tantivy::Searcher,
+    path: tantivy::schema::Field,
+    text: tantivy::schema::Field,
+}
+
+fn reader(path: &Path) -> Result<Open> {
     let index = Index::open_in_dir(path)?;
     index.tokenizers().register("words", Words);
     let schema = index.schema();
-    let (pf, tf) = (schema.get_field("path")?, schema.get_field("text")?);
+    let (path, text) = (schema.get_field("path")?, schema.get_field("text")?);
     let searcher = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?.searcher();
-    let mut parser = QueryParser::for_index(&index, vec![pf, tf]);
+    Ok(Open { index, searcher, path, text })
+}
+
+/// The entries whose path or text match `query`, sorted by path, each with its best line.
+fn find(path: &Path, query: &str) -> Result<Vec<(String, String)>> {
+    find_in(&reader(path)?, query)
+}
+
+fn find_in(o: &Open, query: &str) -> Result<Vec<(String, String)>> {
+    let mut parser = QueryParser::for_index(&o.index, vec![o.path, o.text]);
     parser.set_conjunction_by_default();
     let words = query_words(query);
     let mut rows = Vec::new();
-    for at in searcher.search(&parser.parse_query_lenient(query).0, &DocSetCollector)? {
-        let d: TantivyDocument = searcher.doc(at)?;
-        let p = d.get_first(pf).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-        rows.push((p, best_line(d.get_first(tf).and_then(|v| v.as_str()).unwrap_or_default(), &words)));
+    for at in o.searcher.search(&parser.parse_query_lenient(query).0, &DocSetCollector)? {
+        let d: TantivyDocument = o.searcher.doc(at)?;
+        let p = d.get_first(o.path).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        rows.push((p, best_line(d.get_first(o.text).and_then(|v| v.as_str()).unwrap_or_default(), &words)));
     }
     rows.sort();
     Ok(rows)
 }
 
-/// The texture dictionaries that hold a texture whose name has the name64 `hash`; an error when there
-/// is no index.
-pub fn dictionaries(pf: &Platform, names: Option<&Path>, dir: &Path, hash: u64) -> Result<Vec<String>> {
-    Ok(find(&open(names, dir)?.0, &format!("{hash:016x}"))?.into_iter().map(|r| r.0).filter(|p| p.ends_with(&pf.ext("td"))).collect())
+/// For each texture name64 in `hashes`, the texture dictionaries that hold a texture of it, from one opening
+/// of the index; an error when there is no index.
+pub fn dictionaries(pf: &Platform, names: Option<&Path>, dir: &Path, hashes: &[u64]) -> Result<Vec<Vec<String>>> {
+    let o = reader(&open(names, dir)?.0)?;
+    hashes.iter().map(|h| Ok(find_in(&o, &format!("{h:016x}"))?.into_iter().map(|r| r.0).filter(|p| p.ends_with(&pf.ext("td"))).collect())).collect()
+}
+
+/// The entries (path, best line) whose text holds the hash `v`, written as 8 hex digits (16 past 32 bits), in
+/// the full-text indexes of the folder of the name list `names`; none when there is no index.
+pub fn mentions(names: Option<&Path>, v: u64) -> Vec<(String, String)> {
+    let Some(dir) = names.and_then(Path::parent).map(|d| d.join("index")) else { return Vec::new() };
+    let version = format!("#vicerpf search {VERSION}");
+    let indexes = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    indexes.filter(|p| p.extension().is_some_and(|x| x == "text") && std::fs::read_to_string(p.join(STAMP)).is_ok_and(|s| s.lines().next() == Some(&version))).flat_map(|p| hash_in(&p, v)).collect()
+}
+
+/// `mentions` in the index of the game folder `dir` alone.
+pub fn mentions_of(names: Option<&Path>, dir: &Path, v: u64) -> Vec<(String, String)> {
+    open(names, dir).map(|(p, _)| hash_in(&p, v)).unwrap_or_default()
+}
+
+fn hash_in(index: &Path, v: u64) -> Vec<(String, String)> {
+    find(index, &if v <= u32::MAX as u64 { format!("{v:08x}") } else { format!("{v:016x}") }).unwrap_or_default()
 }
 
 /// `vicerpf search <dir> <query>`: prints the entries that match, and returns how many.
@@ -366,7 +440,11 @@ mod tests {
         assert_eq!(q("\"red picador\"").len(), 1);
         assert_eq!(q("SKY")[0].1, "0x00000002: \"Blue sky\"");
         assert!(q("nothing").is_empty());
-        assert_eq!(dictionaries(&vicerpf_core::platform::XBOX_SERIES, Some(&names), &game, 0x3FB3_47DA_CE54_7EF9).unwrap(), ["c.rpf/t.ztd"]);
+        assert_eq!(dictionaries(&vicerpf_core::platform::XBOX_SERIES, Some(&names), &game, &[0x3FB3_47DA_CE54_7EF9, 7]).unwrap(), [vec!["c.rpf/t.ztd".to_string()], Vec::new()]);
+        // a hash written in a text, as 8 hex digits, found in this folder's index
+        assert_eq!(mentions_of(Some(&names), &game, 0xB).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["d.rpf/zh"]);
+        assert_eq!(mentions(Some(&names), 0x3FB3_47DA_CE54_7EF9).len(), 1);
+        assert!(mentions(Some(&names), 0x1234).is_empty());
         assert_eq!(search(Some(&names), &game, "blue", false, &mut out).unwrap(), 1);
         assert_eq!(search(Some(&names), &game, "zft", true, &mut out).unwrap(), 1);
         assert_eq!(String::from_utf8(out).unwrap(), "a.rpf/lang/table: 0x00000002: \"Blue sky\"\n{\"line\":\"\",\"path\":\"b.rpf/picador_hi.zft\"}\n");

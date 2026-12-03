@@ -14,16 +14,21 @@ pub struct Names {
 }
 
 impl Names {
+    /// The user's vicerpf data folder: where the default list and the plugins are.
+    pub fn data_dir() -> Option<PathBuf> {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")))?;
+        Some(base.join("vicerpf"))
+    }
+
     /// The default list: `VICERPF_NAMES`, else `names.txt` in the user's vicerpf data folder.
     pub fn default_path() -> Option<PathBuf> {
         if let Some(p) = std::env::var_os("VICERPF_NAMES") {
             return Some(p.into());
         }
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
-            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")))?;
-        Some(base.join("vicerpf").join("names.txt"))
+        Some(Self::data_dir()?.join("names.txt"))
     }
 
     /// The list at `path`; empty when there is none yet.

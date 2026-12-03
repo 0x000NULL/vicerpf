@@ -275,7 +275,7 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     let game = GAME.get().cloned();
     // joined, not formatted: a relative entry path gives the executable an empty parent folder
     let kits = game.as_ref().and_then(|g| {
-        let path = kits_file(g);
+        let path = kits_file(g, &ctx.exe.platform.ext("mt"));
         let got = ctx.open(&path).and_then(|(k, e)| k.read(&ctx.exe, &e.context("it is an archive")?));
         got.map_err(|err| eprintln!("kits: {err:#}: the parts that need the kits' base colours come out without them")).ok()
     });
@@ -342,8 +342,8 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
 }
 
 /// The kits file under the game folder `g`, the executable's: empty when the path given was relative.
-fn kits_file(g: &Path) -> String {
-    g.join("packs.rpf/packs/base/data/character_kits_streamed.zmt").to_string_lossy().into_owned()
+fn kits_file(g: &Path, mt: &str) -> String {
+    g.join(format!("packs.rpf/packs/base/data/character_kits_streamed{mt}")).to_string_lossy().into_owned()
 }
 
 /// `--join` patterns by archive, as (pattern number, glob): the base archive's, and each other archive's,
@@ -370,7 +370,7 @@ static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(N
 /// of textures.rpf and the packs' archives: textures the models name by a hash the stores lack.
 fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
     let mut stores = model::Stores::open(game);
-    let name = hash::name64("ttdb/globalduplicates.ztdup");
+    let name = hash::name64(&format!("ttdb/globalduplicates{}", exe.platform.ext("tdup")));
     let packs = std::fs::read_dir(game.join("pack")).into_iter().flatten().flatten().flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten().map(|f| f.path()));
     for p in std::iter::once(game.join("textures.rpf")).chain(packs).filter(|p| p.extension().is_some_and(|x| x == "rpf")) {
         let Ok(a) = Archive::open(exe, &p) else { continue };
@@ -492,7 +492,7 @@ mod tests {
     /// (it was `/packs.rpf/...`, the drive's root, and the skin images were dropped without a word).
     #[test]
     fn the_kits_file_is_found_from_a_relative_game_folder_too() {
-        let f = |g: &str| kits_file(Path::new(g)).replace('\\', "/");
+        let f = |g: &str| kits_file(Path::new(g), ".zmt").replace('\\', "/");
         assert_eq!(f(""), "packs.rpf/packs/base/data/character_kits_streamed.zmt");
         assert_eq!(f("../game"), "../game/packs.rpf/packs/base/data/character_kits_streamed.zmt");
         assert_eq!(f("/g"), "/g/packs.rpf/packs/base/data/character_kits_streamed.zmt");

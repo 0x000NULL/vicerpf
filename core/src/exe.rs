@@ -66,7 +66,7 @@ fn u64le(b: &[u8], o: usize) -> u64 {
 }
 
 /// `.rdata` of a PE read through `read(offset, len)`, and its virtual address (image base included).
-fn read_rdata(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(u64, Vec<u8>)> {
+pub(crate) fn pe_rdata(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(u64, Vec<u8>)> {
     let head = read(0, 0x1000)?;
     ensure!(head.len() == 0x1000 && &head[..2] == b"MZ", "not a PE file");
     let pe = u32le(&head, 0x3C) as usize;
@@ -190,7 +190,21 @@ impl Exe {
     /// The keys and tables of the executable read through `read(offset, len)` (the web build reads a
     /// browser `File`).
     pub fn load_with(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<Exe> {
-        let (va, rd) = read_rdata(read)?;
+        Exe::load_with_in(&PLATFORMS, read)
+    }
+
+    /// `load_with` for the executables of `platforms`: the container is read as the first platform that
+    /// can read it does, and the extension table then names the platform.
+    pub(crate) fn load_with_in(platforms: &[&'static Platform], read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<Exe> {
+        let mut first = None;
+        let found = platforms.iter().find_map(|p| match (p.rdata)(read) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                first.get_or_insert(e);
+                None
+            }
+        });
+        let (va, rd) = found.ok_or_else(|| first.unwrap_or_else(|| anyhow::anyhow!("no platform")))?;
         let at = |addr: u64, len: usize| -> Option<&[u8]> {
             let o = addr.checked_sub(va)? as usize;
             rd.get(o..o.checked_add(len)?)
@@ -229,7 +243,7 @@ impl Exe {
             exts.resize(64, String::new());
             exts.extend(row);
         }
-        let platform = crate::platform::by_letter(exts[1].as_bytes()[0]).with_context(|| format!("the executable's file type 1 is .{}", exts[1]))?;
+        let platform = crate::platform::by_letter_in(platforms, exts[1].as_bytes()[0]).with_context(|| format!("the executable's file type 1 is .{}", exts[1]))?;
         let (keys, rsa, sets) = (platform.keys)(va, &rd)?;
         Ok(Exe { rdata: rd, sets, dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys, rsa, exts, platform })
     }
@@ -341,6 +355,51 @@ impl Exe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made-up second platform, whose executable is not a PE: with its value in the list the container is
+    /// read, the platform named by the extension table and its letter, extension and keys used, with no
+    /// edit outside the value (core/src/platform.rs).
+    #[test]
+    fn a_second_platform_needs_only_its_value() {
+        use crate::platform::{by_letter_in, Format};
+        static OTHER: Platform = Platform {
+            name: "Made-up",
+            exe: "game_other.elf",
+            letter: b'q',
+            // a container of `QXE0`, a u32 length, the address of the data at +8, then the data
+            rdata: |read| {
+                let h = read(0, 16)?;
+                ensure!(&h[..4] == b"QXE0", "not a QXE0 file");
+                Ok((u64le(&h, 8), read(16, u32le(&h, 4) as usize)?))
+            },
+            keys: |_, _| Ok((HashMap::new(), HashMap::new(), vec![0])),
+            tiling: |_| None,
+            format: |_| Format { dxgi: 0, bytes: None, block: false },
+            store_magic: b"QDS9",
+            store_levels: |d0, _| d0,
+            stores: &OTHER,
+        };
+        let va = 0x1000_0000u64;
+        let mut rd = vec![0u8; 0x400];
+        // the extension table at 0x100: 19 pointers to short strings, the first "rpf"
+        for t in 0..EXT_TYPES {
+            let s = 0x200 + 8 * t;
+            rd[s..s + 4].copy_from_slice(if t == 0 { b"rpf " } else if t == 1 { b"qmf " } else { b"qxx " });
+            rd[0x100 + 8 * t..0x108 + 8 * t].copy_from_slice(&(va + s as u64).to_le_bytes());
+        }
+        let mut file = b"QXE0".to_vec();
+        file.extend((rd.len() as u32).to_le_bytes());
+        file.extend(va.to_le_bytes());
+        file.extend(&rd);
+        let read = |off: u64, len: usize| -> Result<Vec<u8>> { Ok(file[(off as usize).min(file.len())..(off as usize + len).min(file.len())].to_vec()) };
+        let platforms: [&'static Platform; 2] = [&XBOX_SERIES, &OTHER];
+        let exe = Exe::load_with_in(&platforms, &read).unwrap();
+        assert!(std::ptr::eq(exe.platform, &OTHER) && exe.ext(1) == Some("qmf") && OTHER.ext("td") == ".qtd");
+        assert!(std::ptr::eq(by_letter_in(&platforms, b'q').unwrap(), &OTHER));
+        // among the platforms vicerpf has, it is not an executable
+        let e = format!("{:#}", Exe::load_with_in(&[&XBOX_SERIES], &read).err().unwrap());
+        assert!(e.contains("not a PE file"), "{e}");
+    }
 
     #[test]
     fn rsa_keys_and_permutations_are_recognised() {

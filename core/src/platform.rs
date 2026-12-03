@@ -8,7 +8,9 @@
 
 use anyhow::{Context, Result};
 
-/// A platform: where its files differ from another platform's.
+/// A platform: where its files differ from another platform's. A second one is one more value here and
+/// its entry in `PLATFORMS`: reading its executable, archives and texture stores needs no other edit
+/// (tests with a made-up platform: core/src/exe.rs, src/ttpf.rs).
 pub struct Platform {
     pub name: &'static str,
     /// The game's executable, looked for beside or above an archive.
@@ -16,12 +18,22 @@ pub struct Platform {
     /// The first letter of the resource extensions (`ztd`) in row 0 of the executable's extension
     /// table, and byte +0x19 of an archive's header.
     pub letter: u8,
+    /// The executable's `.rdata` read through `read(offset, len)` (the executable's container is the
+    /// platform's own: a PE here), as its virtual address and bytes.
+    pub rdata: fn(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(u64, Vec<u8>)>,
     /// The key records and cipher tables of the executable's `.rdata` (`rdata` at virtual address `va`).
     pub keys: fn(va: u64, rdata: &[u8]) -> Result<crate::exe::Found>,
     /// The layout of a texture's tile mode (header +0x40), None for a mode not known.
     pub tiling: fn(mode: u8) -> Option<&'static Tiling>,
     /// What a texture's format code (header +0x3F) stands for.
     pub format: fn(code: u8) -> Format,
+    /// The first four bytes of one of the platform's texture stores (`.ttpf`).
+    pub store_magic: &'static [u8; 4],
+    /// The levels a store texture's descriptor words 0 and 1 say it holds.
+    pub store_levels: fn(d0: u32, d1: u32) -> u32,
+    /// The platform as its texture stores see it: what differs is the tile modes their descriptors
+    /// number (`tiling`). Its own `stores` is itself.
+    pub stores: &'static Platform,
 }
 
 /// A texture format.
@@ -47,13 +59,47 @@ pub struct Tiling {
 /// The platforms vicerpf reads.
 pub static PLATFORMS: [&Platform; 1] = [&XBOX_SERIES];
 
-pub static XBOX_SERIES: Platform =
-    Platform { name: "Xbox Series", exe: "game_scarlett_master.exe", letter: b'z', keys: crate::exe::scan, tiling: xbox_tiling, format: xbox_format };
+pub static XBOX_SERIES: Platform = Platform {
+    name: "Xbox Series",
+    exe: "game_scarlett_master.exe",
+    letter: b'z',
+    rdata: crate::exe::pe_rdata,
+    keys: crate::exe::scan,
+    tiling: xbox_tiling,
+    format: xbox_format,
+    store_magic: b"RDS5",
+    store_levels: xbox_store_levels,
+    stores: &XBOX_STORE,
+};
+
+/// Xbox Series texture stores: tile mode 0 is 64 KiB tiles, 1 to 3 the 4 KiB tiles of the dictionaries
+/// (descriptor bits 24 to 27), as bcpack-rs reads them.
+static XBOX_STORE: Platform = Platform { name: "Xbox Series texture store", tiling: xbox_store_tiling, stores: &XBOX_STORE, ..XBOX_SERIES };
+
+fn xbox_store_tiling(mode: u8) -> Option<&'static Tiling> {
+    match mode {
+        0 => Some(&GFX10_64K),
+        1..=3 => xbox_tiling(5),
+        _ => None,
+    }
+}
+
+/// The levels the store holds: bits 28 to 31 of d0 plus bits 0 to 2 of d1, as the game counts them
+/// (0x1451FB838 to 0x1451FB84B); bcpack-rs takes d0's bits + 1, which differs for 254,029 of 352,586
+/// (level 0 moves for 48,824 of them, 1 in 7).
+fn xbox_store_levels(d0: u32, d1: u32) -> u32 {
+    (d0 >> 28) + (d1 & 7)
+}
 
 /// The platform whose letter is `letter`, else an error naming it and the ones known.
 pub fn by_letter(letter: u8) -> Result<&'static Platform> {
-    PLATFORMS.iter().copied().find(|p| p.letter == letter).with_context(|| {
-        let known: Vec<String> = PLATFORMS.iter().map(|p| format!("'{}' {}", p.letter as char, p.name)).collect();
+    by_letter_in(&PLATFORMS, letter)
+}
+
+/// `by_letter` among `platforms`.
+pub fn by_letter_in(platforms: &[&'static Platform], letter: u8) -> Result<&'static Platform> {
+    platforms.iter().copied().find(|p| p.letter == letter).with_context(|| {
+        let known: Vec<String> = platforms.iter().map(|p| format!("'{}' {}", p.letter as char, p.name)).collect();
         format!("platform letter '{}' (0x{letter:02X}) is not one vicerpf knows ({})", letter.escape_ascii(), known.join(", "))
     })
 }

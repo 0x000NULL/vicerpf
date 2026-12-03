@@ -297,6 +297,46 @@ fn shaders(r: &R, sg: usize) -> Result<Vec<Option<u64>>> {
     Ok(out)
 }
 
+/// Every texture the shaders of the shader group at `sg` name, as (the parameter's name hash, the
+/// texture's hash), "no texture" left out: the first entries of a shader's parameter table (its byte +1
+/// counts them) are its textures, each with its place among the shader's texture pointers.
+fn shader_maps(r: &R, sg: usize) -> Vec<(u32, u64)> {
+    let (Some(a), Ok(n)) = (r.v(sg + 0x10), r.u16(sg + 0x18)) else { return Vec::new() };
+    let mut out = Vec::new();
+    for i in 0..n as usize {
+        let Some(s) = r.v(a + 8 * i) else { continue };
+        let (Some(texs), Some(params)) = (r.v(s + 0x10), r.v(s + 0x20)) else { continue };
+        for k in 0..r.d.get(params + 1).copied().unwrap_or(0) as usize {
+            let e = params + 8 + 8 * k;
+            let tex = (|| r.u64(r.v(r.v(texs + 8 * (r.u32(e + 4).ok()? as usize / 4))? + 0x30)? + 8).ok())();
+            if let (Ok(p), Some(t)) = (r.u32(e), tex.filter(|&t| t != NO_TEXTURE)) {
+                out.push((p, t));
+            }
+        }
+    }
+    out
+}
+
+/// The textures the shaders of a `.zdr`, `.zdd` or `.zft` entry (virtual block `virt` bytes) name, every map
+/// (DiffuseTex, BumpTex, SpecularTex, the rest of a shader's texture entries), each texture once in the order
+/// met with the parameters that name it. The geometry is not read.
+pub fn maps(d: &[u8], virt: usize) -> Result<Vec<(u64, Vec<u32>)>> {
+    ensure!(virt <= d.len(), "virtual block past the end");
+    let r = R { d, virt };
+    let mut out: Vec<(u64, Vec<u32>)> = Vec::new();
+    for o in (0..virt.saturating_sub(0x60)).step_by(16) {
+        let (Some(_), Some(sg)) = (r.v(o + 0x50).and_then(|l| r.models(l)), r.v(o + 0x10)) else { continue };
+        for (p, t) in shader_maps(&r, sg) {
+            match out.iter_mut().find(|m| m.0 == t) {
+                Some(m) if !m.1.contains(&p) => m.1.push(p),
+                Some(_) => {}
+                None => out.push((t, vec![p])),
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
     let vb = r.v(g + 8).context("no vertex buffer")?;
     let vd = r.p(vb + 0x18).context("vertex data not in the physical block")?;
@@ -889,6 +929,45 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every map of every shader is read, not the diffuse one alone; "no texture" is left out.
+    #[test]
+    fn a_shader_groups_maps() {
+        let mut d = vec![0u8; 0x300];
+        let put = |d: &mut Vec<u8>, at: usize, v: u64| d[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        let p = |o: u64| 0x5000_0000 + o;
+        // shader group 0x00: shaders at 0x40 (A at 0x60, B at 0xA0), two of them
+        put(&mut d, 0x10, p(0x40));
+        d[0x18] = 2;
+        put(&mut d, 0x40, p(0x60));
+        put(&mut d, 0x48, p(0xA0));
+        // A: textures at 0xE0 (objects 0x180 and 0x1A0), parameters at 0x100: DiffuseTex -> 0, BumpTex -> 1
+        put(&mut d, 0x60 + 0x10, p(0xE0));
+        put(&mut d, 0x60 + 0x20, p(0x100));
+        put(&mut d, 0xE0, p(0x180));
+        put(&mut d, 0xE8, p(0x1A0));
+        d[0x101] = 2;
+        d[0x108..0x10C].copy_from_slice(&DIFFUSE.to_le_bytes());
+        d[0x110..0x114].copy_from_slice(&0x1E77_BF4Cu32.to_le_bytes());
+        d[0x114..0x118].copy_from_slice(&4u32.to_le_bytes());
+        // B: textures at 0x140 (objects 0x1C0, no texture, and 0x180 again), parameters at 0x160
+        put(&mut d, 0xA0 + 0x10, p(0x140));
+        put(&mut d, 0xA0 + 0x20, p(0x160));
+        put(&mut d, 0x140, p(0x1C0));
+        put(&mut d, 0x148, p(0x180));
+        d[0x161] = 2;
+        d[0x168..0x16C].copy_from_slice(&DIFFUSE.to_le_bytes());
+        d[0x170..0x174].copy_from_slice(&0xC6F4_6E79u32.to_le_bytes());
+        d[0x174..0x178].copy_from_slice(&4u32.to_le_bytes());
+        // texture objects point to name records whose +8 is the hash
+        for (obj, rec, h) in [(0x180, 0x200, 0x1111), (0x1A0, 0x220, 0x2222), (0x1C0, 0x240, NO_TEXTURE)] {
+            put(&mut d, obj + 0x30, p(rec));
+            put(&mut d, rec as usize + 8, h);
+        }
+        let r = R { d: &d, virt: d.len() };
+        assert_eq!(shader_maps(&r, 0), [(DIFFUSE, 0x1111), (0x1E77_BF4C, 0x2222), (0xC6F4_6E79, 0x1111)]);
+    }
+
 
     fn put(d: &mut [u8], o: usize, b: &[u8]) {
         d[o..o + b.len()].copy_from_slice(b);

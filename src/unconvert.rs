@@ -18,14 +18,14 @@ use crate::{awc, texttable, texture};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::PathBuf;
 use vicerpf_core::platform::Platform;
-use vicerpf_core::plugin::{CommandPlugin, Converter};
+use vicerpf_core::plugin::Converter;
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`).
 pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml"];
 
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
-pub fn entry(plugins: &[CommandPlugin], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
+pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     // a plugin that makes this extension of this entry, and converts back
     if let [(m, p)] = files {

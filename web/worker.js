@@ -22,10 +22,22 @@ function str(s) {
   return [p, b.length];
 }
 
+// The module is instantiated once, when first asked for.
+let loaded;
+async function instantiate(wasm) {
+  loaded ??= WebAssembly.instantiateStreaming(fetch(wasm), { env: { js_read } }).then(({ instance }) => { w = instance.exports; mem = w.memory; });
+  await loaded;
+}
+
 const handlers = {
+  // the names of the game executables the module knows (one per platform)
+  async exe_names({ wasm }) {
+    await instantiate(wasm);
+    call(w.exe_names());
+    return JSON.parse(text());
+  },
   async init({ wasm, exe, names }) {
-    const { instance } = await WebAssembly.instantiateStreaming(fetch(wasm), { env: { js_read } });
-    w = instance.exports; mem = w.memory;
+    await instantiate(wasm);
     files = [exe];
     call(w.load_exe());
     let n = 0;

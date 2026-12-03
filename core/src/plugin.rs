@@ -19,10 +19,15 @@
 //!
 //! A `.py` file in the plugins folder is a plugin by itself (a Python hook): the module-level names
 //! `MATCH`, `EXT` and optionally `MAGIC` (bytes) say what it takes and makes, `convert(name, data)` and
-//! optionally `back(name, original, data)` return bytes (a `MAGIC` given as `str` is taken as its UTF-8). It runs through a small runner (`hook.py`) on the
-//! system's Python, `python` else `python3`; a `.py` file without `convert`, or with neither `MATCH` nor `MAGIC`, is left alone (it may be the
-//! helper of a command plugin), and one that fails to load is skipped with a message. When a hook and a
-//! command plugin both take an entry, the one earlier by file name runs. Without Python the hooks are skipped, with one note.
+//! optionally `back(name, original, data)` return bytes (a `MAGIC` given as `str` is taken as its UTF-8).
+//! To see whether a `.py` is a hook it is read, not run (Python's `ast`: a top-level `def convert` and a
+//! `MATCH` or `MAGIC` that is a literal), so a helper of a command plugin does nothing when the folder is
+//! looked at; a file that is not a hook is left alone, and one that does not parse is skipped with a
+//! message. A hook runs, through a small runner (`hook.py`) on the system's Python, `python` else
+//! `python3`, only when it converts an entry. When a hook and a command plugin both take an entry, the one
+//! earlier by file name runs. Without Python the hooks are skipped, with one note. Plugins are programs
+//! that run with the user's rights: the program names where it loads them from (never from beside a name
+//! list it is given) and which, when it loads any.
 
 use anyhow::{bail, ensure, Context, Result};
 use std::io::Write;
@@ -46,6 +51,25 @@ pub trait Converter: Send + Sync {
     /// The entry it makes of `file` (edited), given the original entry; None when it does not convert back.
     fn back(&self, _name: &str, _original: &[u8], _file: &[u8]) -> Option<Result<Vec<u8>>> {
         None
+    }
+}
+
+/// A boxed converter is one: what a program holds its plugins as.
+impl<T: Converter + ?Sized> Converter for Box<T> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+    fn ext(&self) -> &str {
+        (**self).ext()
+    }
+    fn handles(&self, name: &str, data: &[u8]) -> bool {
+        (**self).handles(name, data)
+    }
+    fn convert(&self, name: &str, data: &[u8]) -> Result<Vec<u8>> {
+        (**self).convert(name, data)
+    }
+    fn back(&self, name: &str, original: &[u8], file: &[u8]) -> Option<Result<Vec<u8>>> {
+        (**self).back(name, original, file)
     }
 }
 
@@ -207,6 +231,8 @@ fn from_value(path: &Path, v: &serde_json::Value) -> Result<CommandPlugin> {
         bail!("name, ext and convert are needed");
     }
     ensure!(!p.glob.is_empty() || !p.magic.is_empty(), "match or magic is needed");
+    // a converted file is found by the text after the last dot of its name
+    ensure!(!p.ext.contains('.'), "ext {:?}: the extension has no dot in it (`obj`, not `.obj` or `lf.txt`)", p.ext);
     Ok(p)
 }
 
@@ -271,6 +297,41 @@ def convert(name, data):
             assert!(e.contains("ValueError: no good"), "{e}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A hook is read, not run: a helper's top-level code does nothing when the folder is looked at.
+    #[test]
+    fn a_py_is_read_and_not_run() {
+        if python().is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-hook-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ran = dir.join("RAN.txt");
+        let touch = format!("open({:?}, 'w').write('ran')\n", ran.to_string_lossy());
+        // a helper that writes a file when run, and a hook that does the same before it defines its names
+        std::fs::write(dir.join("helper.py"), format!("{touch}X = 1\n")).unwrap();
+        std::fs::write(dir.join("hook.py"), format!("{touch}MATCH = '*.txt'\nEXT: str = 'up'\ndef convert(name, data):\n    return data\n")).unwrap();
+        // names that are not literals, and a convert that is not at the top level: not hooks
+        std::fs::write(dir.join("computed.py"), format!("{touch}MATCH = '*.' + 'txt'\nEXT = 'x'\ndef convert(name, data):\n    return data\n")).unwrap();
+        std::fs::write(dir.join("nested.py"), format!("{touch}MATCH = '*.txt'\nEXT = 'x'\nif True:\n    def convert(name, data):\n        return data\n")).unwrap();
+        let p = load(&dir).unwrap();
+        assert_eq!(p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["hook"]);
+        assert!(!ran.exists(), "the folder was looked at and a file ran");
+        // it runs when it converts
+        assert_eq!(p[0].convert("a.txt", b"x").unwrap(), b"x");
+        assert!(ran.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_extension_has_no_dot() {
+        let v = |ext: &str| serde_json::json!({ "name": "t", "match": "*.zdr", "ext": ext, "convert": ["x"] });
+        assert!(from_value(Path::new("a.json"), &v("obj")).is_ok());
+        for bad in [".obj", "lf.txt"] {
+            let e = format!("{:#}", from_value(Path::new("a.json"), &v(bad)).err().unwrap());
+            assert!(e.contains("no dot"), "{e}");
+        }
     }
 
     #[test]

@@ -3,8 +3,8 @@
 //! The page's worker gives the module its files: the module imports one function,
 //! `env.js_read(file, offset, len, dst) -> u32` (bytes read), which the worker answers from the
 //! user's own `File`s with `FileReaderSync` over `File.slice`, so only the ranges asked for are read
-//! and nothing leaves the machine. File 0 is game_scarlett_master.exe (its keys and tables), the
-//! others are archives. Calls return 0 for success; results (JSON or bytes) are fetched with
+//! and nothing leaves the machine. File 0 is the game executable (`exe_names` says what it is called:
+//! its keys and tables), the others are archives. Calls return 0 for success; results (JSON or bytes) are fetched with
 //! `out_ptr` / `out_len`, errors with the same after a non-zero return.
 
 use anyhow::{Context, Result};
@@ -100,6 +100,13 @@ pub extern "C" fn out_ptr() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn out_len() -> u32 {
     STATE.with(|s| s.borrow().out.len() as u32)
+}
+
+/// The names of the executables of the platforms the module knows, as a JSON list: what the page looks for
+/// in the folder it is given, to hand to the module as file 0.
+#[no_mangle]
+pub extern "C" fn exe_names() -> u32 {
+    finish(Ok(serde_json::to_vec(&vicerpf_core::platform::PLATFORMS.map(|p| p.exe)).unwrap_or_default()))
 }
 
 /// Reads the keys and tables of file 0, the game executable.
@@ -198,6 +205,13 @@ pub extern "C" fn read_entry(h: u32, i: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_asks_the_module_for_the_executables_name() {
+        assert_eq!(exe_names(), 0);
+        let v: serde_json::Value = STATE.with(|s| serde_json::from_slice(&s.borrow().out).unwrap());
+        assert_eq!(v, serde_json::json!([vicerpf_core::platform::XBOX_SERIES.exe]));
+    }
 
     /// With VICERPF_GAME_DIR: the executable and common.rpf through the same calls the page makes.
     #[test]
