@@ -3,7 +3,8 @@
 //! padding, values not shown) stays as it was, and an unedited file gives the entry's own bytes.
 //!
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
-//! - `<entry>.xml` (PSIN data): values, written in place, `pso::apply`.
+//! - `<entry>.xml` (PSIN data, or a PSO resource that is not a text table): values, written in place,
+//!   `pso::apply`.
 //! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
 //! - `<entry>/<texture>.png` (texture dictionary): the texture's pixels, every mip level made from
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
@@ -46,9 +47,9 @@ pub fn entry(plugins: &[CommandPlugin], platform: &'static Platform, data: &[u8]
             }
             texttable::apply(data, &edits)
         }
-        [(m, p)] if m == ".xml" && data.starts_with(b"PSIN") => {
+        [(m, p)] if m == ".xml" && (data.starts_with(b"PSIN") || texttable::is_table(data)) => {
             let xml = String::from_utf8(read(p)?).context("the XML is not UTF-8")?;
-            crate::pso::apply(data, &xml)
+            crate::pso::apply(data, virt, &xml)
         }
         [(m, p)] if m == ".xml" && data.starts_with(crate::rbf::MAGIC) => {
             let xml = String::from_utf8(read(p)?).context("the XML is not UTF-8")?;

@@ -462,7 +462,7 @@ The 19 types of the first extension table (0x1462FCD30; Names and types), with t
 | 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 | 0x1423C5540 | converts to PNG or DDS, and back from either |
 | 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | lists |
 | 7, 8, 9, 10 | zbd, zpd, zbs, zsd | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
-| 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0 | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files to XML and back; the resources are listed |
+| 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0 | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files and the resources to XML and back |
 | 12, 13 | zsc, zcs | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
 | 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 | 0x143E3F880 | lists |
 | 15 | zbdr | blobs in the physical block, one transform each, named like a drawable; the blobs are not decoded (below) | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | lists |
@@ -546,9 +546,10 @@ root has no `0DRP` at +0x10 in any of them and its layout was not read:
   each name is where it loads the vtable.
 - Text tables are type 111: one language archive holds 1,114 resources of type 111 and one file of type
   11, and its chunk 9 is `02 0b 6f`. Type 89 (zscript) has a store and type 12 (zsc) has none.
-- Of these types vicerpf converts the text tables (to JSON) and the PSIN files of types 93 and 94 (to
-  XML), and takes both back: `convert` and the way back know PSIN and RBF0 files and text tables by
-  their first bytes, whatever the entry's type.
+- Of these types vicerpf converts the text tables (to JSON), and the PSIN files of types 93 and 94 and
+  the other PSO resources (73, 74, 87, 108, 113 and 115) to XML, and takes all back: `convert` and the
+  way back know PSIN and RBF0 files, text tables and PSO resources by their first bytes, whatever the
+  entry's type.
 
 Entries without a type (0xFF) keep their own extension, and the table of stores has none for them
 (0x1455AEC90 returns no store for 0xFF). `convert` reads one kind of them: AWC sounds (below).
@@ -1046,18 +1047,20 @@ Read back: the DX10 header, or a legacy header whose FourCC names the format (`D
 map, volume or array, and no pixel format given by masks. How a dictionary and a store take a DDS: their
 parts above.
 
-### Text tables and other PSO resources (types 111 and 11 as a resource; src/texttable.rs)
+### Text tables and other PSO resources (types 111, 11, 73, 108 and more; src/texttable.rs, src/pso/resource.rs)
 
-A PSO resource holds structures laid out by schemas it carries. Its root object at offset 0:
+A PSO resource holds structures laid out by schemas it carries. It is the object the game makes from a
+PSIN file when it reads one (0x1420ACB90, PSIN below), and the same structure-walking functions read
+it. Its root object at offset 0:
 
 | Offset | Type | Meaning |
 |---|---|---|
 | 0x08 | pointer | the page map block: 0x10 bytes + 8 for each memory block. The base constructor 0x144DA6330 fills one 8-byte entry a block at load, so a rebuilt table must not have more blocks than the original |
 | 0x10 | char[4], u8 | `0DRP`, 0x7A |
-| 0x20 | u32 | the root structure's id (2 in a text table) |
-| 0x28 | pointer | structure schemas, count u16 +0x48 |
-| 0x30 | pointer | enum schemas, count u16 +0x4A |
-| 0x38 | pointer | the structure arrays vicerpf calls regions, count u16 +0x4C: 16 bytes each, `{ u32 kind, u32 size, u64 pointer }` |
+| 0x20 | u64 | the root's reference, as PSIN's: region number (from 1) in the low 20 bits, offset in the next 36 (region 2 in a text table) |
+| 0x28 | pointer | structure schemas, count u16 +0x48: 32 bytes each, `{ u32 name, u32 signature, 8 bytes, pointer to the members, u32 size, u16, u16 member count }`, the members 16 bytes each as in PSIN's `LSCH` |
+| 0x30 | pointer | enum schemas, count u16 +0x4A: 24 bytes each, `{ u32 name, u32, pointer to the values, u32 count, 4 bytes }`, the values 16 bytes each `{ s64 value, u64 name }` as in `LENM` |
+| 0x38 | pointer | the structure arrays vicerpf calls regions (PSIN's blocks), count u16 +0x4C: 16 bytes each, `{ u32 kind, u32 size, u64 pointer }`; the kind is a structure's name or, below 0x100, a member type |
 | 0x40 | pointer | 8 zero bytes after the schemas |
 | 0x4E | u16 | the used size in 4 KiB pages, 0 when all pages are in use |
 
@@ -1074,9 +1077,8 @@ The regions of a text table (`data/lang`):
   u64 value index << 24 | 1 }`, one slot a value.
 - 0x99331089: 16 bytes whose second u32 is the number of values.
 
-The labels are 32-bit hashes; their text is not stored. vicerpf takes any resource with `0DRP` at +0x10
-as a table and converts it when it has these regions; a PSO resource of another kind (type 11) is
-listed and not converted.
+The labels are 32-bit hashes; their text is not stored. vicerpf converts a resource with `0DRP` at +0x10
+to JSON when it has these regions, and any other to XML, as a PSIN file (below).
 
 The used size. After placing a resource 0x142593560 (Entry types) asks the store for a used size (vtable
 slot +0x20, after the call at 0x142593E8E) and frees what lies past it. For the PSO stores that size is
@@ -1112,19 +1114,71 @@ Checked against:
   against the executable. Every label of every table reads back, and an edited table read by the game
   showed its texts in memory (Writing).
 
+Other PSO resources (vicerpf, src/pso/resource.rs). A resource that is not a text table is converted as
+a PSIN file's data (PSIN, below): the schemas at +0x28 and +0x30, the regions at +0x38 as the blocks,
+the root at +0x20, the same member types, XML and writing back (values in place; no checksum). The
+pointers of the root and of the schema and region tables point into the virtual block (0x50000000 +
+an offset) or the physical block (0x60000000 + an offset, which needs the entry's virtual size): the
+map files of type 73 keep regions there.
+
+The PSO resources of the package (`pso_resource_survey` in src/pso/resource.rs; every resource of the
+types below read whole, and the first 20 of each archive of every other resource type, 85,992 in all,
+none of which has `0DRP` at +0x10):
+
+| Type | Resources | Text tables | Converted | No value as hex | Back byte for byte |
+|---|---|---|---|---|---|
+| 11 (zmt) | 28,328 (data.rpf 1,286) | 0 | 28,328 | 12,137 | 28,328 |
+| 73 (zmap) | 166,072 | 0 | 166,072 | 0 | 166,072 |
+| 74 (ztyp) | 6,308 | 0 | 6,308 | 0 | 6,308 |
+| 87 (zas) | 15,067 | 0 | 15,067 | 0 | 15,067 |
+| 108 (zascd) | 32,878 | 0 | 32,878 | 0 | 32,878 |
+| 111 (zldbmt) | 30,511 | 30,511 | (JSON) | | |
+| 113 (zkit) | 2,715 | 0 | 2,715 | 0 | 2,715 |
+| 115 (zcov) | 8,415 | 0 | 8,415 | 1 | 8,415 |
+
+No resource of types 93 and 94 was found. The values shown as hex, by member type (PSIN, below):
+99: 62,736,235; 79: 16,364,909; 77: 10,350,117; 8: 5,827,725; 101: 3,109,642; 103: 926,301; 0:
+852,947; 117: 783,279; 68: 704,144; 90: 45,120; 115: 33,889; 100: 19,618; 66: 1,308; 86: 785; 83:
+696; 84: 133. Where a container of a type not decoded (117, 115, 90) holds most of a file, most of it
+does not reach the XML: under the root of `anim.rpf/anim/animscenes/gesture/gesture.rpf/core_5708`
+there is one value, a type-117 container shown as hex.
+
+The parser records. The executable also describes the structures it reads, in `.data`, one record after
+another and not aligned (found by their shape and by the name hashes of resources' schemas): a
+structure record `{ u64 pointer to its member list, u32 name, u32 size, u16 (not known; 0x0080, 0x0100,
+0x0180, 0x0200, 0x0580 or 0x0600 in 98 records found for three resources), u32 offset of each member
+}`; its member list `{ u8, u16 count, u16 offset of each member's record from the list }`; a member
+record of 0x28 bytes or more with the name at +0x18, the type at +0x1C and the subtype at +0x1D in the
+older PSIN form's numbering (the parser's own), +0x00 to +0x17 zero in the file. A member's offset in
+the structure is the structure record's offset of the same index. Examples: 0x51019114 (a vehicle
+recipe): record 0x146AF2C00, member list 0x146AF285E, 17 members, the first record at 0x146AF2883;
+0xAF8B78F0: record 0x146AF2828, member list 0x146AF25E2, 9 members. Checked against the schemas the
+resources carry, mapping each record's type through 0x1402948A0: 0x51019114 in picador's
+`vehicleinfo.zmt` (17 of 17 members agree in name, offset and type), 0xAF8B78F0 in data.rpf's
+`common_vehicle.zmt` (9 of 9), and the 13 structures of a map file of levels.rpf
+(`ss_metadata.rpf/ss_67_instances_4`: 11 records found, all agree). Over all 182 structures of
+`common_vehicle.zmt`, 71 records are found by this shape (a record of the structure's name and size
+whose member count is the schema's, members named 0x100 not counted), 65 agree member for member and 6
+do not: a bitset of subtype 2 that 0x1402948A0 makes 99 is 101 in the resource, two strings of subtype
+14 (79) are 77 in the resource, and in 3 the record's offsets and types are those of the resource's
+members shifted by one (not explained). So a resource's own schema is not always the executable's, and
+vicerpf reads a resource by its own schema. What reaches these records (a table of structures, the code
+that reads them) was not found: the executable holds no 8-byte pointer to the two structure records
+above and no rip-relative instruction addresses them. Converting does not need it: each resource
+carries its schemas.
+
 ### PSIN (`.zmt` stored as a file, type 11; src/psin.rs, src/pso.rs)
 
 Not every `.zmt` file is PSIN. Of data.rpf's 5,321 `.zmt` entries, 2,573 are PSIN files (they start
 with `PSIN`), 1,462 start with `RBF0` and 1,286 are resources (`0DRP` at +0x10); vicerpf converts the
-PSIN files and the RBF0 files (RBF0, below), not the resources.
+PSIN files, the RBF0 files (RBF0, below) and the resources (PSO resources, above).
 
 A file of sections, each a 4-byte tag, a u32 length in big-endian order that includes these 8 bytes,
 and the body. 2,517 of data.rpf's 2,573 PSIN files have, in this order: `PSIN` (the data), `LSCH`
 (structure schemas), `LENM` (enum schemas), `LSNS`, `LGID`, `LRSC` (the root) and `CHKS`. Numbers
 inside their bodies are little-endian. The other 56 are of an older form, `PSIN`, `PMAP`, `PSCH`,
 `PSIG`, `STNS`, `CHKS` (52 files; 3 have `STDN` and 1 `STFN` before `STNS`), whose numbers are
-big-endian (the first u32 of `PSCH` is a small count read that way in all 56). vicerpf does not decode
-it: these files have no `LSCH` or `LENM`, so `convert` writes them as an empty `<psin>` element.
+big-endian (The older form, below; 62 files of the package: data.rpf 56, anim.rpf 3, packs.rpf 3).
 
 - `LSCH`: first a header of 32 bytes for each structure: u32 name hash, u32 signature, 8 bytes, 8 bytes
   of 0xAA, u32 size at +0x18, u16 at +0x1C, u16 member count at +0x1E. Then every structure's members
@@ -1185,19 +1239,69 @@ file of the package, from the survey `psin_survey` in src/pso.rs):
 
 | Type | Bytes 0x145B4C5B0 swaps | Reference in 0x140C0F8E0's list | Values |
 |---|---|---|---|
-| 8, 79 | one u64 | no | 253,729; 757,463 |
+| 8, 79 | one u64 | no | 253,729; 757,552 |
 | 12 | one u32 | yes (kind 4) | 47,464 |
 | 13, 34 | four u32 | no | 12,970; 1,346 |
-| 64, 99 | none | no | 7,296; 116,023 |
-| 66, 90 | one u32, as type 7 | yes, at +0 (kind 2, as type 7) | 363,694; 81 |
-| 68 | a u32 at +0, two u16 at +8 (when the byte at +0xF has its top bit clear) | yes (kind 0xA) | 26,393 |
+| 64, 99 | none | no | 7,296; 117,188 |
+| 66, 90 | one u32, as type 7 | yes, at +0 (kind 2, as type 7) | 370,867; 81 |
+| 68 | a u32 at +0, two u16 at +8 (when the byte at +0xF has its top bit clear) | yes (kind 0xA) | 27,562 |
 | 77 | one u32 | no | 2,084,911 |
-| 83 | its elements, then a u32 count after them | an array in place (kind 0xC, with `extra` and the element size), as type 80 | 8,345 |
+| 83 | its elements, then a u32 count after them | an array in place (kind 0xC, with `extra` and the element size), as type 80 | 8,383 |
 | 84 | a u32 count at +4, its elements from +8 | the same, as type 80 | 1,532 |
-| 100, 101, 104 | `ref` bits, in u16, u32 or u64 words | no | 41,125; 973,467; 13,012 |
-| 115, 117, 118, 119 | two u32 at +0, a u32 at +8 | yes (kind 9) | 2,249; 66,748; 251; 721 |
+| 100, 101, 104 | `ref` bits, in u16, u32 or u64 words | no | 41,458; 975,317; 13,189 |
+| 115, 117, 118, 119 | two u32 at +0, a u32 at +8 | yes (kind 9) | 2,249; 66,749; 251; 721 |
 
-A reference or array that leads to a type outside the schema is hex as well (126,671 values).
+A reference or array that leads to a type outside the schema is hex as well, and so is a member of
+the older form that has no type (130,511 values).
+
+The older form (`PMAP` and `PSCH` instead of `LSCH`, `LENM` and `LRSC`; 62 files of the package).
+CodeWalker's PSO reader for GTA V's files of this form (Pso.cs, MetaXml.cs;
+github.com/dexyfex/CodeWalker) gives the sections and records; what differs here is said. Numbers are
+big-endian.
+
+- `PMAP`: u32 root block at +8, u16 0 at +0xC (all 56 of data.rpf), u16 block count at +0x10, 6 bytes
+  of 0x70, then 16 bytes a block from +0x18: `{ u32 type, u32 offset from the start of the PSIN
+  section, u32 0, u32 size }`. A type below 0x100 is a member type of the table below (0x145B926C0: 11
+  and 13 to 16 give none, 12 gives 66, the others what 0x1402948A0 gives with subtype 0).
+- `PSCH`: u32 count, then `{ u32 name, u32 offset from the section start }` an element. A structure
+  (first byte 0): u16 member count at +2, u32 size at +4, 4 bytes, then 12 bytes a member: `{ u32 name,
+  u8 type, u8 subtype, u16 offset, u32 reference }`. The subtype's top 2 bits are bits 16 and 17 of the
+  offset (0x145B60E90; CodeWalker has 16-bit offsets). The reference is a structure's or an enum's hash
+  for types 12 and 14, else two u16: for a container, the high one is a count (a fixed array's length)
+  and the low one's 12 low bits the index of the member named 0x100 that describes the element. An enum
+  (first byte 1): u16 count at +2, then 16 bytes a value from +4: `{ u32 name, 4 bytes, s64 value }`
+  (CodeWalker: 8 bytes, `{ name, s32 value }`).
+- A reference is a u32 `block | offset << 20` and 4 zero bytes. CodeWalker reads the block from the low
+  12 bits and the offset from bit 12; here all 920 references of data.rpf's 56 files that are not null
+  land inside their block when read with 20 bits, 160 when read with 12.
+- The member types: the game gives each member the type of the form above from its (type, subtype &
+  0x3F) with 0x1402948A0 (jump tables at 0x146763808 and 0x1467638AC, byte tables at 0x1465A1E80 for
+  strings and 0x1465A1E90 for arrays). A subtype past the end of its list, and types 8, 9 and 10
+  (vectors to CodeWalker; 19 members in data.rpf's files), give none.
+
+| Type | Subtype: member type |
+|---|---|
+| 0 to 7 | 1, 16, 17, 18, 19, 20, 21, 33 (bool, s8 to u32, f32) |
+| 11 | 0: 64; 1, 2: 66; 3: 68; 4: 69; 5: 71; 6: 73; 7, 8, 9: 74; 10: 75; 11, 12: 77; 13: 78; 14, 15: 79 |
+| 12 | 0: 5; 1 to 4: 7; 5: 12; 6: 10 |
+| 13 | 0: 82; 1: 83; 2: 80; 3: 88; 4: 80; 5: 86; 6, 7, 8: 90; 10: 92; 11: 84; 12: 94 |
+| 14 | 0: 105; 1: 98; 2: 97; 3: 96 |
+| 15 | 0: 101; 1: 100; 2: 99; 3: 103; 4: 104 |
+| 16 | 1: 113; 2: 115; 3: 117 |
+| 17 to 40 | 54, 56, 49, 51, 52, 53, 54, 56, 34, 2, 3, 22, 23, 32, 22, 23, 35, 8, 48, 52, 57, (38) 0: 118, 1: 119; 13, 50 |
+| 200 to 206 | 68, 73, 92, 82, 115, 117, 113 |
+
+The game reads such a file so (0x14407E700, from 0x14407ECDB, when there is no `LRSC`): it swaps `PMAP`
+(0x145F029B0) and `PSCH` (0x14407C850: the reference of types 12 and 14 as a u32, else as two u16) in
+place, makes the same 0x60-byte resource as for `LRSC` (0x140788530) with the 8 bytes at `PMAP` +8 as
+the root's reference (0x14407ED70), its structures and enums from `PSCH` (0x145B60AB0; a structure
+0x145B60BA0, a member 0x145B60E90, which fills `ref` and `extra` by the type's high nibble), its
+regions from `PMAP` (0x145DE2500), and swaps each block's values by that schema (0x145B925D0, through
+0x145B4C5B0). vicerpf reads the file the same way but does not swap: it reads the numbers big-endian,
+by the widths 0x145B4C5B0 swaps (u16, u32, u64; vectors and matrices as u32s), and shows types 48 and
+50, which it swaps otherwise, as hex. The 62 files use, as (type, subtype): bool, u8, s32, u32 (0 and
+1), f32 (0 and 2), the vectors 8, 9, 10, 19, 20 and 36, strings 2, 3, 7, 8 and 14, structures 0, 3 and
+4, arrays 0, 1, 4 and 10, enums 1, bitsets 0 and 1, maps 1 (data.rpf's 56 files).
 
 The binary-XML kind (forge9's reader; script.rpf's placement files). When the schemas have a structure
 named 0xDE396FE2 and a block of that type, that block is a document. It holds five arrays, each
@@ -1212,7 +1316,8 @@ root's block) and holds one element a value, in order; converting back walks the
 only the values whose text changed, in place, then the checksum. Array and map sizes and references
 cannot change. An unedited file gives the same bytes. XML from earlier builds has no `block`: it
 started at the first block and showed maps as hex, and it is applied that way, so the values it holds
-go where they went before. A `block` that is not the root's block is refused.
+go where they went before. A `block` that is not the root's block is refused, and so is XML without
+`block` for a file of the older form (earlier builds wrote its schema only) or a resource.
 
 Checked against:
 - the reader 0x14407E700 (the only caller is 0x1409DFC30, from 0x1409DF9D0, from 0x1409DF920, which
@@ -1220,6 +1325,7 @@ Checked against:
   constants: PSIN, PSIM, PSIG, PSCH, PSCG, PMAP, LSCH, LENM, LENL, LSNS, LSNR, LGID, LRSC, LRSB, GUID,
   CHKS, STRD, STRE, STRF, STFM, STFN, STNS, STDN. Only those of the two forms above were seen in the
   files;
+- the older form: the functions named in The older form; the type table is 0x1402948A0 read whole;
 - the checksum: the seed 0x3FAC7125 is loaded at 0x14407EB92 and the hash 0x144DD1900 called at
   0x14407EC47, in that reader, which checks it when its caller asks;
 - the root: when the file has `LRSC`, that reader calls 0x1420ACB90, which makes a 0x60-byte resource
@@ -1252,8 +1358,9 @@ Checked against:
   still exact (the third float of 50 is kept as it is and cannot be edited), but those values are not
   shown as the floats they are;
 - the other types: forge9 for the section chain, the schema records and the document; the meaning of
-  each decoded type from the data, not checked against the executable beyond the sizes above. Every
-  PSIN file of the package that converts comes back byte for byte (17,704 files, `psin_survey`).
+  each decoded type from the data. Every PSIN file of the package comes back byte for byte (17,766
+  files of both forms; not the 1,012 binary-XML documents of script.rpf, which are not written back;
+  `psin_survey`).
 
 ### RBF0 (`.zmt` stored as a file, type 11; src/rbf.rs)
 

@@ -4,7 +4,8 @@
 //!   entry is a binary-XML DOM, else its schema (structs, members, enums). Names are resolved through
 //!   the joaat hashes of the executable's strings.
 //! - RBF0 files (menu and HUD layouts, credits) to XML (src/rbf.rs).
-//! - Text tables (data/lang) to JSON: label hash -> text (src/texttable.rs).
+//! - Text tables (data/lang) to JSON: label hash -> text (src/texttable.rs); other PSO resources
+//!   (`0DRP` at +0x10) to XML as PSIN data (src/pso.rs).
 //! - Texture dictionaries (`.ztd`) to one PNG per texture, or a DDS of every level for the formats without
 //!   a PNG form (BC2, BC6H, the floats DXGI 10 and 41) and with `--dds` (src/texture.rs, with bcpack-rs);
 //!   RDS5 texture stores (`.ttpf`, loose files) likewise, through src/ttpf.rs and bcpack-rs, one texture
@@ -42,7 +43,7 @@ fn xml_attr(s: &str) -> String {
 
 /// The XML of a PSIN entry.
 pub fn psin_xml(data: &[u8], dict: &Dict) -> Result<String> {
-    if let Some(x) = crate::pso::to_xml(data, dict)? {
+    if let Some(x) = crate::pso::to_xml(data, 0, dict)? {
         return Ok(x);
     }
     let c = PsinContainer::parse(data)?;
@@ -117,14 +118,22 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         write(&with_ext(base, "xml"), crate::rbf::to_xml(data)?.as_bytes())?;
         n.xml += 1;
     } else if texttable::is_table(data) {
-        match texttable::entries(data)? {
-            Some(list) if !list.is_empty() => {
+        match texttable::entries(data) {
+            Ok(Some(list)) if !list.is_empty() => {
                 let map: serde_json::Map<String, serde_json::Value> =
                     list.into_iter().map(|(k, v)| ((dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();
                 write(&with_ext(base, "json"), serde_json::to_string_pretty(&map)?.as_bytes())?;
                 n.json += 1;
             }
-            _ => n.skipped += 1,
+            Ok(Some(_)) => n.skipped += 1,
+            // a PSO resource of another kind: its data as XML, as a PSIN file's
+            _ => match crate::pso::to_xml(data, virt, dict)? {
+                Some(x) => {
+                    write(&with_ext(base, "xml"), x.as_bytes())?;
+                    n.xml += 1;
+                }
+                None => n.skipped += 1,
+            },
         }
     } else if name.ends_with(&pf.ext("td")) && virt > 0 {
         for t in texture::dictionary(pf, data, virt as usize)? {

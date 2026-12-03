@@ -57,7 +57,7 @@ fn kind(d: &[u8]) -> Option<&'static str> {
 fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<(&'static str, &'static str, Result<usize>)> {
     let v = virt as usize;
     Some(match () {
-        _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::pso::to_xml(d, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
+        _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::pso::to_xml(d, virt, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
         _ if d.starts_with(crate::rbf::MAGIC) => ("an RBF0 file", "documents", crate::rbf::to_xml(d).map(|_| 1)),
         _ if texttable::is_table(d) => ("a text table", "texts", texttable::entries(d).map(|l| l.map_or(0, |l| l.len()))),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => ("a texture dictionary", "textures", crate::texture::dictionary(pf, d, v).map(|t| t.len())),

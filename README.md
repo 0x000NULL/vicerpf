@@ -151,18 +151,22 @@ Each entry goes to its own path under the output folder, by what it holds:
 
 - PSIN (compiled game data) goes to XML: its data, from the root the file names (its `LRSC` section;
   the root is not the first block in 1,404 of data.rpf's files), decoded with the schema each file
-  carries: 2,517 of data.rpf's 2,573 files; the other 56 are of an older form that is not decoded
-  (their XML is an empty `<psin>` element). PSIN is one kind of `.zmt` of three: of data.rpf's 5,321
-  `.zmt` entries, 2,573 are PSIN, the 1,462 that start with `RBF0` convert as the next bullet says,
-  and the 1,286 resources are not converted. Arrays and maps (the colour table's 1,010 colour
-  records are a map) come out as their elements; some member types come out as hex (docs/FORMAT.md
-  lists them). The binary-XML kind (script.rpf's 1,012 placement files) goes through forge9's
-  parser, else the schema alone. Names are those of the executable's strings whose joaat matches;
-  most member names are not among them, so they show as `_0x` and their hash.
+  carries: all 2,573 of data.rpf's files, among them 56 of an older, big-endian form (`PMAP` and
+  `PSCH` sections), read through the member types the game gives them. Arrays and maps (the colour
+  table's 1,010 colour records are a map) come out as their elements; some member types come out as
+  hex (docs/FORMAT.md lists them). The binary-XML kind (script.rpf's 1,012 placement files) goes
+  through forge9's parser. Names are those of the executable's strings whose joaat matches; most
+  member names are not among them, so they show as `_0x` and their hash.
+- PSO resources (`0DRP` at +0x10 of the entry: data.rpf's 1,286 resource `.zmt`, the vehicle metadata
+  under packs.rpf, the map metadata of type 73 in levels.rpf and more) go to XML the same way: such a
+  resource is what the game makes of a PSIN file, and it carries its schemas. Of the package's
+  290,294 PSO resources, 30,511 are text tables, which go to JSON (next); the other 259,783 all
+  convert (12,138 without a value shown as hex) and come back byte for byte. Of data.rpf's 5,321
+  `.zmt` entries, 2,573 are PSIN and 1,286 resources; the 1,462 that start with `RBF0` convert as
+  the next bullet says.
 - RBF0 files go to XML, every element, attribute, value and text of the file (1,493 entries of the
   package, among them every one of the 1,168 menu and HUD layouts of `ui_content.rpf`, the credits and
-  tuning files). Other `.zmt` entries are PSIN files, which convert as above, or resources, which do
-  not convert yet. An attribute's value carries its kind when it is not a string (`int:12`,
+  tuning files). Other `.zmt` entries are PSIN files or PSO resources, which convert as above. An attribute's value carries its kind when it is not a string (`int:12`,
   `float:0.5`, `bool:true`), and a node the file stores as one value is `<name value="int:5"/>`;
   docs/FORMAT.md ("RBF0") has the rest.
 - Text tables (the `data/lang/*.rpf` archives: dialogue, UI) go to JSON, label hash -> text, UTF-8 for
@@ -308,14 +312,17 @@ BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
 **And back.** Edit what `convert` wrote and give it to `mod pack` (or `mod install`) in the same layout:
 the original entry is the template, and an unedited file gives back the entry's own bytes.
 
-- `<entry>.xml`: a PSIN file's values (numbers, vectors, names, enums), written in place; array and
-  map sizes and references can not change. The file's checksum (CHKS) is recomputed. All 2,517 come
-  back byte for byte unedited. In every map of data.rpf the keys are in ascending order (some repeat a
-  key; a few enum keys are in order only as signed numbers); an edited key is written as given and its
-  order is not checked (whether the game needs it is not known). XML from earlier builds (its root
-  element has no `block` attribute) started at the first block and showed maps as hex; it is still
-  applied that way, so old mod folders give the same bytes as before. A `block` that is not the
-  root's block is refused.
+- `<entry>.xml`: a PSIN file's or a PSO resource's values (numbers, vectors, names, enums), written
+  in place; array and map sizes and references can not change. A PSIN file's checksum (CHKS) is
+  recomputed; a resource has none. All 2,573 PSIN files of data.rpf come back byte for byte unedited
+  (17,766 in the package), and so do all 259,783 PSO resources that are not text tables. In every map
+  of data.rpf the keys are in ascending order (some repeat a key; a few enum keys are in order only
+  as signed numbers); an edited key is written as given and its order is not checked (whether the
+  game needs it is not known). XML from earlier builds (its root element has no `block` attribute)
+  started at the first block and showed maps as hex; it is still applied that way, so old mod folders
+  give the same bytes as before. A `block` that is not the root's block is refused, and so is XML
+  without `block` for an older-form file (earlier builds wrote its schema only, an empty `<psin>`
+  element) or a resource.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings of
   any length, text and attributes change, and elements can be added or removed (a string up to 65,535
   bytes; an integer must be an integer, 4 bytes in a file without a version word). What it does not
@@ -728,11 +735,10 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   under 4 GiB (the game reads its offsets in 32 bits). Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
   package's 1,026,833 chunks are zlib), but a store written by vicerpf has not been loaded by the game.
-- PSIN: values change, structure (array and map sizes, references) does not; 56 of data.rpf's 2,573
-  files (an older form) are not decoded, and some member types show as hex. The vehicle metadata and
-  the 2,715 ped kits of packs.rpf are `0DRP` resources, not PSIN, and do not convert yet. Text tables cannot
-  gain labels; a replaced Opus sound keeps the old peak levels (resized), as measuring them needs an Opus
-  decoder (a PCM sound's are measured again).
+- PSIN and PSO resources: values change, structure (array and map sizes, references) does not, and
+  some member types show as hex (in the older PSIN form also the vectors the game gives no type).
+  Text tables cannot gain labels; a replaced Opus sound keeps the old peak levels (resized), as
+  measuring them needs an Opus decoder (a PCM sound's are measured again).
 - RBF0: the binary text of the 30 float arrays (an element with a `content` attribute) is shown as
   hex, its element type is not read; a comment token and an element with words other than 0 after its
   name are refused (none in the game's files).
