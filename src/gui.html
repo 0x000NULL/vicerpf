@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="vicerpf-token" content="__TOKEN__">
 <title>vicerpf</title>
 <style>
   :root {
@@ -64,6 +65,9 @@
              border: 1px solid var(--line); border-radius: 10px; padding: 14px; box-shadow: 0 10px 40px #0008; display: none; }
   #changes li { display: flex; gap: 8px; align-items: center; padding: 3px 0; word-break: break-all; }
   #changes ul { list-style: none; padding: 0; margin: 8px 0; }
+  #changes h4 { margin: 14px 0 0; }
+  #modsroot { word-break: break-all; }
+  #changes li .go { margin-left: auto; flex: none; }
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #252a35; border: 1px solid var(--line);
            padding: 8px 14px; border-radius: 8px; display: none; max-width: 70vw; white-space: pre-line; }
   .empty { color: var(--dim); margin-top: 30vh; text-align: center; }
@@ -83,12 +87,18 @@
   <div class="meta staged" id="loader" style="word-break: break-all" hidden></div>
   <ul id="staged"></ul>
   <div class="bar"><input id="modname" placeholder="mod name" value="my-mod"><button class="primary" id="build">Build and install</button></div>
+  <h4>Installed mods</h4>
+  <div class="meta" id="modsroot"></div>
+  <ul id="mods"></ul>
 </div>
 <div id="toast"></div>
 <script>
 const $ = s => document.querySelector(s);
 const enc = encodeURIComponent;
-const api = (u, o) => fetch(u, o).then(async r => { if (!r.ok) throw new Error(await r.text()); return r; });
+// every request to the server carries the token this page was served with (an address that is not fetched, an image or a download, too)
+const TOKEN = document.querySelector('meta[name=vicerpf-token]').content;
+const u = s => s + (s.includes('?') ? '&' : '?') + 't=' + TOKEN;
+const api = (url, o) => fetch(u(url), o).then(async r => { if (!r.ok) throw new Error(await r.text()); return r; });
 const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 let selected = null, staged = [];
@@ -104,7 +114,7 @@ function rowFor(name, path, dir, depth, extra, store) {
     if (!store) {   // a store's bytes are not served (its textures are extracted as PNG): nothing to drag out
       r.draggable = true;
       r.addEventListener('dragstart', e => {
-        const url = location.origin + '/api/raw?p=' + enc(path);
+        const url = location.origin + u('/api/raw?p=' + enc(path));
         e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${url}`);
         e.dataTransfer.setData('text/uri-list', url);
       });
@@ -192,19 +202,48 @@ function renderStaged() {
 }
 // the mods folder without the mod loader is said in the panel, before a build, not only after one
 const loader = () => api('/api/loader').then(r => r.json()).then(l => {
-  const el = $('#loader'); el.hidden = !l.warning; el.textContent = l.warning ? 'Warning: ' + l.warning : '';
-  if (l.warning && l.beside) {
-    const b = document.createElement('button'); b.id = 'copy-loader'; b.textContent = 'Copy the mod loader here';
-    b.onclick = () => api('/api/loader', { method: 'POST' }).then(() => { toast('Mod loader copied.', 4000); loader(); }).catch(e => toast('Copy failed: ' + e.message, 9000));
+  const el = $('#loader'); el.hidden = !l.warning;
+  // not beside the program: the person chooses the file (the server takes it only if it is the loader)
+  el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game stops on a rebuilt archive. It is not beside the program: choose the file you have, to copy it there.`);
+  if (l.warning) {
+    const b = document.createElement('button');
+    const done = () => { toast('Mod loader copied.', 4000); loader(); };
+    const fail = e => toast('Copy failed: ' + e.message, 9000);
+    if (l.beside) {
+      b.id = 'copy-loader'; b.textContent = 'Copy the mod loader here';
+      b.onclick = () => api('/api/loader', { method: 'POST' }).then(done).catch(fail);
+    } else {
+      b.id = 'choose-loader'; b.textContent = 'Choose vicerpf_mods.dll…';
+      b.onclick = () => pick('.dll', f => api('/api/loader', { method: 'POST', body: f }).then(done).catch(fail));
+    }
     el.append(' ', b);
   }
 });
-$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; loader(); };
+// the installed mods, each with an Uninstall (the manager's `mod list` and `mod uninstall`)
+const installed = () => api('/api/mods').then(r => r.json()).then(l => {
+  $('#modsroot').textContent = 'In ' + l.root;
+  const ul = $('#mods'); ul.innerHTML = '';
+  for (const m of l.mods) {
+    const li = document.createElement('li');
+    li.innerHTML = `<span>${esc(m.name)} ${esc(m.version || '')} · ${m.files} file${m.files === 1 ? '' : 's'} · game ${esc(m.build || '?')}</span><button class="go" title="Remove this mod and rebuild the others">Uninstall</button>`;
+    const b = li.querySelector('button');
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Uninstalling…';
+      try { await api('/api/uninstall?name=' + enc(m.name), { method: 'POST' }); toast(`Uninstalled ${m.name}.`, 6000); }
+      catch (e) { toast('Not uninstalled: ' + e.message, 9000); }
+      installed(); loader();
+    };
+    ul.append(li);
+  }
+  if (!l.mods.length) ul.innerHTML = '<li style="color:var(--dim)">None installed.</li>';
+}).catch(e => { $('#mods').textContent = e.message; });
+$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; loader(); installed(); };
 $('#build').onclick = async () => {
   const b = $('#build'); b.disabled = true; b.textContent = 'Building…';
   try {
     const r = await (await api('/api/build?name=' + enc($('#modname').value.trim()), { method: 'POST' })).json();
-    toast(`Installed ${r.installed}: the archives are rebuilt for the mod loader.` + (r.warning ? ' Warning: ' + r.warning : ''), r.warning ? 20000 : 6000);
+    toast(`Installed ${r.installed} in ${r.mods}. The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.` + (r.warning ? ' The loader is not in that folder yet: the Changes panel copies it there.' : ''), r.warning ? 20000 : 8000);
+    loader(); installed();
   } catch (e) { toast('Build failed: ' + e.message, 9000); }
   b.textContent = 'Build and install'; b.disabled = !staged.length;
 };
@@ -226,13 +265,13 @@ async function select(row, path) {
   v.innerHTML = `<h2>${esc(path.slice(1))}</h2>
     <div class="meta">${info.what || kinds[info.kind]} · ${fmt(info.size)}</div>
     <div class="bar">
-      ${store ? '' : `<a href="/api/raw?p=${enc(path)}" download="${esc(name)}"><button>Extract</button></a>`}
-      ${['psin', 'table'].includes(info.kind) ? `<a href="/api/text?p=${enc(path)}" download="${esc(name)}.${info.kind === 'psin' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'psin' ? 'XML' : 'JSON'}</button></a>` : ''}
+      ${store ? '' : `<a href="${u('/api/raw?p=' + enc(path))}" download="${esc(name)}"><button>Extract</button></a>`}
+      ${['psin', 'table'].includes(info.kind) ? `<a href="${u('/api/text?p=' + enc(path))}" download="${esc(name)}.${info.kind === 'psin' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'psin' ? 'XML' : 'JSON'}</button></a>` : ''}
       ${store ? '' : '<button id="replace">Replace…</button>'}
     </div>
     <div class="tabs"><button class="on" data-t="preview">Preview</button>${store ? '' : '<button data-t="hex">Hex</button>'}<button data-t="refs">Used by</button></div>
     <div id="pane"></div>
-    ${store ? '' : `<div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : ''}</div>`}`;
+    ${store ? '' : `<div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : info.kind === 'textures' ? ' (a texture dictionary file: a PNG or DDS goes on one texture above)' : ''}</div>`}`;
   const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'audio' && /\.(opus|wav)$/.test(f.name) && info.streams.length === 1 ? f.name.slice(f.name.lastIndexOf('.')) : '';
   if (!store) {
     $('#replace').onclick = () => pick('', f => stageFile(path, asFor(f), f));
@@ -253,10 +292,10 @@ async function preview(path, info) {
     const rep = t => ['.png', '.dds'].some(x => staged.includes(path.slice(1) + '/' + t.file + x));
     pane.innerHTML = `<div class="grid">${info.textures.map(t => `
       <div class="card" data-i="${t.i}">
-        <img loading="lazy" src="/api/tex?p=${enc(path)}&i=${t.i}${rep(t) ? '&staged=' + Date.now() : ''}" alt="">
+        <img loading="lazy" src="${u('/api/tex?p=' + enc(path) + '&i=' + t.i + (rep(t) ? '&staged=' + Date.now() : ''))}" alt="">
         <div class="n">${esc(t.name)}</div>
         <div class="d">${t.w}×${t.h} · DXGI ${t.dxgi} · ${t.levels} mip${t.levels > 1 ? 's' : ''}${rep(t) ? ' · <span class="staged">replaced</span>' : ''}</div>
-        <div class="acts"><a href="/api/tex?p=${enc(path)}&i=${t.i}" download="${esc(t.file)}.png"><button>PNG</button></a><button class="rep">Replace…</button></div>
+        <div class="acts"><a href="${u('/api/tex?p=' + enc(path) + '&i=' + t.i)}" download="${esc(t.file)}.png"><button>PNG</button></a><button class="rep">Replace…</button></div>
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {
       const t = info.textures[c.dataset.i];
@@ -272,8 +311,8 @@ async function preview(path, info) {
       <div class="card" data-i="${s.i}">
         <div class="n">${String(s.i).padStart(3, '0')} · ${s.hash}</div>
         <div class="d">${s.samples && (pcm(s) || s.codec === 11) ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? '16-bit PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}</div>
-        ${pcm(s) || s.codec === 11 ? `<audio controls preload="none" src="/api/audio?p=${enc(path)}&i=${s.i}"></audio>
-        <div class="acts"><a href="/api/audio?p=${enc(path)}&i=${s.i}" download="${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}"><button>${pcm(s) ? 'WAV' : 'Ogg Opus'}</button></a>
+        ${pcm(s) || s.codec === 11 ? `<audio controls preload="none" src="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}"></audio>
+        <div class="acts"><a href="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}" download="${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}"><button>${pcm(s) ? 'WAV' : 'Ogg Opus'}</button></a>
         <button class="rep">Replace…</button></div>` : ''}
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {

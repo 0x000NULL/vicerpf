@@ -11,9 +11,13 @@
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement, a staged DDS's level 0), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
-//! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program); POST
-//! /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it),
-//! /api/build?name=.
+//! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
+//! mods); POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
+//! in the body), /api/build?name=, /api/uninstall?name=.
+//!
+//! Only this page may call the API: the page is served with a token made at start, every /api/ request carries it
+//! (`&t=`), the Host must be this server's own address and an Origin its own page. All of that is checked, and the
+//! length a route takes is capped, before a body is read.
 
 use crate::dav::{pct_decode, Node, Tree};
 use crate::{awc, convert, mods, modpack, texttable, texture, ttpf, Ctx};
@@ -42,6 +46,12 @@ struct App<'a> {
     /// the texture stores of the game folder, and the one whose tables were read last
     stores: Vec<PathBuf>,
     store: Mutex<Option<(usize, Arc<ttpf::Store>)>>,
+    /// the port served on, the token of this run, and the page with the token in it
+    port: u16,
+    token: String,
+    page: String,
+    /// held while the installed mods change: two deploys at once would rebuild the same archives
+    install: Mutex<()>,
 }
 
 struct Reply {
@@ -206,7 +216,7 @@ impl App<'_> {
     /// The PNG staged for texture `stem` of `p`, or the level 0 of the DDS staged for it (`t`: the texture).
     fn staged_png(&self, p: &str, stem: &str, t: impl FnOnce() -> Result<texture::Texture>) -> Result<Vec<u8>> {
         ensure!(!stem.contains("..") && !stem.contains(['/', '\\']), "bad name");
-        let dir = self.work.join(p.trim_start_matches('/'));
+        let dir = under(&self.work, p.trim_start_matches('/'))?;
         match std::fs::read(dir.join(format!("{stem}.png"))) {
             Ok(png) => Ok(png),
             Err(_) => {
@@ -236,16 +246,30 @@ impl App<'_> {
     /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
     /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
-        let (a, _) = self.file(p)?;
+        let (a, e) = self.file(p)?;
         ensure!(a != STORE || as_.ends_with(".png") || as_.ends_with(".dds"), "a texture store is not replaced whole: give a PNG or a DDS to one of its textures");
-        ensure!(!as_.contains("..") && !as_.contains('\\'), "bad name");
-        converted_form(as_, body, || Ok(self.bytes(p)?.starts_with(PNG)))?;
-        // a texture's DDS is taken as it is: it must have the texture's own size and format
-        if let Some(stem) = as_.strip_prefix('/').and_then(|s| s.strip_suffix(".dds")) {
-            texture::read_dds(&self.texture(p, stem)?, body)?;
+        converted_form(as_, body, || Ok(self.bytes(p)?.starts_with(PNG) || self.bytes(p)?.starts_with(DDS)))?;
+        // a texture takes an image of its own size: a DDS also of its own format, as it is (a PNG is encoded)
+        if let Some((stem, dds)) = as_.strip_prefix('/').and_then(|s| s.strip_suffix(".dds").map(|s| (s, true)).or_else(|| s.strip_suffix(".png").map(|s| (s, false)))) {
+            let t = self.texture(p, stem)?;
+            if dds {
+                texture::read_dds(&t, body)?;
+            } else {
+                let img = texture::read_png(body)?;
+                ensure!((img.width, img.height) == (t.width, t.height), "the image is {}x{}, and texture {} takes {}x{}: give a PNG of exactly that size", img.width, img.height, t.name, t.width, t.height);
+            }
+        }
+        // a whole file for an entry is judged as `mod check` judges it
+        if as_.is_empty() {
+            let (arch, ent) = self.tree.entry(a, e);
+            let mut r = modpack::Report::default();
+            modpack::check_raw(self.ctx, arch, ent, body, p.trim_start_matches('/'), &mut r);
+            if let Some(first) = r.errors.first() {
+                bail!("{first}");
+            }
         }
         let rel = format!("{}{as_}", p.trim_start_matches('/'));
-        let to = self.work.join(&rel);
+        let to = under(&self.work, &rel)?;
         std::fs::create_dir_all(to.parent().unwrap())?;
         // a texture's PNG and DDS replace each other: the build refuses both
         for (a, b) in [(".png", ".dds"), (".dds", ".png")] {
@@ -263,8 +287,7 @@ impl App<'_> {
     }
 
     fn unstage(&self, f: &str) -> Result<Value> {
-        ensure!(!f.contains(".."), "bad name");
-        let p = self.work.join(f);
+        let p = under(&self.work, f)?;
         if p.is_file() {
             std::fs::remove_file(&p)?;
         }
@@ -272,6 +295,7 @@ impl App<'_> {
     }
 
     fn build(&self, name: &str) -> Result<Value> {
+        let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         let build = mods::game_build(&self.game)?;
         mods::init(&self.work, name, "1.0", "", "made in vicerpf gui", &build)?;
         if let Err(e) = mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false) {
@@ -286,9 +310,34 @@ impl App<'_> {
         Ok(json!({ "installed": name, "mods": self.mods_root, "warning": mods::loader_missing(&self.mods_root) }))
     }
 
-    /// Why the loader is missing (or null) and whether the page may offer to copy it from beside the program.
+    /// The installed mods (the manager's `mod list`), and the folder they are in.
+    fn mods(&self) -> Result<Value> {
+        let list: Vec<Value> = mods::installed(&self.mods_root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
+        Ok(json!({ "root": self.mods_root, "mods": list }))
+    }
+
+    /// `mod uninstall`: the mod and its archives go, the others are rebuilt.
+    fn uninstall(&self, name: &str) -> Result<Value> {
+        let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        mods::uninstall(self.ctx, &self.game, &self.mods_root, name)?;
+        self.mods()
+    }
+
+    /// Why the loader is missing (or null), whether the page may offer to copy it from beside the program, and the mods folder.
     fn loader(&self) -> Value {
-        json!({ "warning": mods::loader_missing(&self.mods_root), "beside": mods::loader_beside().is_some() })
+        json!({ "warning": mods::loader_missing(&self.mods_root), "beside": mods::loader_beside().is_some(), "root": self.mods_root })
+    }
+
+    /// Put the file a person chose (the body of the request) into the mods folder as the mod loader, if it is one.
+    fn loader_from(&self, body: &[u8]) -> Result<()> {
+        // the loader is a program the game runs: only a DLL that names itself (it writes `vicerpf_mods.log`, in wide characters) is taken
+        let tag: Vec<u8> = "vicerpf_mods".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        ensure!(body.starts_with(b"MZ") && body.windows(tag.len()).any(|w| w == tag), "that file is not the mod loader: choose vicerpf_mods.dll");
+        let from = std::env::temp_dir().join(format!("vicerpf_mods.{}.dll", std::process::id()));
+        std::fs::write(&from, body)?;
+        let done = mods::install_loader(&self.mods_root, &from);
+        let _ = std::fs::remove_file(&from);
+        done.map(|_| ())
     }
 
     fn route(&self, method: &str, target: &str, body: &[u8]) -> Result<Reply> {
@@ -296,7 +345,7 @@ impl App<'_> {
         let p = q.get("p").map(String::as_str).unwrap_or("/");
         let i = || q.get("i").and_then(|i| i.parse().ok()).context("i: a number");
         match (method, target.split('?').next().unwrap_or("")) {
-            ("GET", "/") => Ok(Reply { status: "200 OK", kind: "text/html; charset=utf-8", body: PAGE.as_bytes().to_vec(), name: None }),
+            ("GET", "/") => Ok(Reply { status: "200 OK", kind: "text/html; charset=utf-8", body: self.page.as_bytes().to_vec(), name: None }),
             ("GET", "/api/ls") => ok_json(self.ls(p)?),
             ("GET", "/api/find") => ok_json(self.find(q.get("q").map(String::as_str).unwrap_or(""))),
             ("GET", "/api/info") => ok_json(self.info(p)?),
@@ -306,8 +355,13 @@ impl App<'_> {
             ("GET", "/api/audio") => self.audio(p, i()?),
             ("GET", "/api/staged") => ok_json(self.staged()?),
             ("GET", "/api/loader") => ok_json(self.loader()),
+            ("GET", "/api/mods") => ok_json(self.mods()?),
             ("POST", "/api/loader") => {
-                mods::install_loader(&self.mods_root, &mods::loader_beside().context("the loader is not beside the program")?)?;
+                if body.is_empty() {
+                    mods::install_loader(&self.mods_root, &mods::loader_beside().context("the loader is not beside the program: choose the file")?)?;
+                } else {
+                    self.loader_from(body)?;
+                }
                 ok_json(self.loader())
             }
             ("GET", "/api/refs") => {
@@ -321,6 +375,7 @@ impl App<'_> {
             }
             ("POST", "/api/stage") => ok_json(self.stage(p, q.get("as").map(String::as_str).unwrap_or(""), body)?),
             ("POST", "/api/unstage") => ok_json(self.unstage(q.get("f").map(String::as_str).unwrap_or(""))?),
+            ("POST", "/api/uninstall") => ok_json(self.uninstall(q.get("name").map(String::as_str).unwrap_or(""))?),
             ("POST", "/api/build") => ok_json(self.build(q.get("name").map(String::as_str).filter(|n| !n.is_empty()).unwrap_or("gui-mod"))?),
             _ => Ok(Reply { status: "404 Not Found", kind: "text/plain", body: b"not found".to_vec(), name: None }),
         }
@@ -347,40 +402,94 @@ impl App<'_> {
                 }
             }
             let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
-            ensure!(len <= 1 << 30, "request too large");
-            let mut body = vec![0; len];
-            r.read_exact(&mut body)?;
-            // only this page may call the API: a page elsewhere sends its own Origin
-            let foreign = headers.get("origin").is_some_and(|o| !o.starts_with("http://127.0.0.1:"));
-            let reply = if foreign {
-                Ok(Reply { status: "403 Forbidden", kind: "text/plain", body: b"forbidden".to_vec(), name: None })
-            } else {
-                self.route(&method, &target, &body)
+            // who may call and how much the route takes are decided before a body is read; a refused request's body never is
+            let refused = refusal(&target, &headers, self.port, &self.token).or_else(|| (len > body_cap(&method, &target)).then_some(("413 Payload Too Large", "too large")));
+            let reply = match refused {
+                Some((status, why)) => Ok(Reply { status, kind: "text/plain", body: why.into(), name: None }),
+                None => {
+                    // what arrives, not what the header declares, takes the memory
+                    let mut body = Vec::new();
+                    r.by_ref().take(len as u64).read_to_end(&mut body)?;
+                    ensure!(body.len() == len, "request cut short");
+                    self.route(&method, &target, &body)
+                }
             };
             let reply = reply.unwrap_or_else(|e| Reply { status: "500 Internal Server Error", kind: "text/plain; charset=utf-8", body: format!("{e:#}").into_bytes(), name: None });
             let mut h = format!("HTTP/1.1 {}\r\nServer: vicerpf\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n", reply.status, reply.kind, reply.body.len());
             if let Some(n) = &reply.name {
                 h.push_str(&format!("Content-Disposition: inline; filename=\"{}\"\r\n", n.replace('"', "")));
             }
+            if refused.is_some() {
+                h.push_str("Connection: close\r\n");
+            }
             h.push_str("\r\n");
             s.write_all(h.as_bytes())?;
             s.write_all(&reply.body)?;
+            if refused.is_some() {
+                return Ok(());
+            }
         }
     }
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+const DDS: &[u8] = b"DDS ";
+
+/// The status and reason of a request that is not taken, judged by its head alone: only this page may call. The Host must be
+/// this server's own address (a page that made its own name point here is refused: DNS rebinding), an Origin its own page, and
+/// every /api/ request must carry the token the page was served with.
+fn refusal(target: &str, h: &HashMap<String, String>, port: u16, token: &str) -> Option<(&'static str, &'static str)> {
+    let own = |v: &str, scheme: &str| ["127.0.0.1", "localhost"].iter().any(|n| v.eq_ignore_ascii_case(&format!("{scheme}{n}:{port}")));
+    if !h.get("host").is_some_and(|v| own(v, "")) {
+        return Some(("403 Forbidden", "wrong host"));
+    }
+    if h.get("origin").is_some_and(|o| !own(o, "http://")) {
+        return Some(("403 Forbidden", "forbidden"));
+    }
+    if target.starts_with("/api/") && query(target).get("t").map(String::as_str) != Some(token) {
+        return Some(("403 Forbidden", "no token"));
+    }
+    None
+}
+
+/// The most a request to a route may send: a file to stage, or a loader to copy; the rest take no body.
+fn body_cap(method: &str, target: &str) -> usize {
+    match (method, target.split('?').next().unwrap_or("")) {
+        ("POST", "/api/stage") => 1 << 30,
+        ("POST", "/api/loader") => 1 << 24,
+        _ => 0,
+    }
+}
+
+/// `rel` (a name a page or an agent gave, `/` or `\` between its parts) below the folder `base`, which is made if it is not
+/// there: a relative path of plain parts (no root, drive, stream `:`, `.`, `..` or empty part), not out of `base` through a link.
+pub(crate) fn under(base: &Path, rel: &str) -> Result<PathBuf> {
+    ensure!(!rel.is_empty() && rel.split(['/', '\\']).all(|c| !matches!(c, "" | "." | "..") && !c.contains(':')), "{rel:?}: only a relative path of plain names is taken (no root, drive, :, . or ..)");
+    std::fs::create_dir_all(base).with_context(|| format!("making {}", base.display()))?;
+    let to = rel.split(['/', '\\']).fold(base.to_path_buf(), |p, c| p.join(c));
+    // the deepest part that exists, links followed, must still be below `base`
+    let mut near = to.as_path();
+    while near.symlink_metadata().is_err() {
+        near = near.parent().unwrap_or(base);
+    }
+    ensure!(near.canonicalize()?.starts_with(base.canonicalize()?), "{rel:?} leads out of {}", base.display());
+    Ok(to)
+}
+
+/// The token of one run: 128 bits of the random keys the system gives `RandomState`.
+fn new_token() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    (0..2).map(|_| format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())).collect()
+}
 
 /// A texture is replaced by a PNG or DDS file and a sound by an Ogg file (a PCM sound by a WAV file): anything else dropped there would
-/// fail only at the build, so it is refused when staged, by its first bytes. A PNG for a whole entry is refused too, unless the
-/// entry is a PNG itself (`entry_is_png` is asked only then): it would make a texture dictionary a picture.
-fn converted_form(as_: &str, body: &[u8], entry_is_png: impl FnOnce() -> Result<bool>) -> Result<()> {
-    if as_.ends_with(".png") {
-        ensure!(body.starts_with(PNG), "a texture is replaced by a PNG file, and this is not one");
-    } else if as_.ends_with(".dds") {
-        ensure!(body.starts_with(b"DDS "), "a texture is replaced by a DDS file, and this is not one");
-    } else if as_.is_empty() && body.starts_with(PNG) {
-        ensure!(entry_is_png()?, "a PNG replaces one texture: drop it on that texture's picture in its texture dictionary, not on the entry");
+/// fail only at the build, so it is refused when staged, by its first bytes. A PNG or DDS for a whole entry is refused too, unless the
+/// entry is an image itself (`entry_is_image` is asked only then): it would make a texture dictionary a picture.
+fn converted_form(as_: &str, body: &[u8], entry_is_image: impl FnOnce() -> Result<bool>) -> Result<()> {
+    if as_.ends_with(".png") || as_.ends_with(".dds") {
+        ensure!(body.starts_with(PNG) || body.starts_with(DDS), "a texture is replaced by a PNG or a DDS file, and this is neither");
+    } else if as_.is_empty() && (body.starts_with(PNG) || body.starts_with(DDS)) {
+        ensure!(entry_is_image()?, "a PNG or a DDS replaces one texture: drop it on that texture's picture in its texture dictionary, not on the entry");
     } else if as_.ends_with(".opus") {
         ensure!(body.starts_with(b"OggS"), "a sound is replaced by an Ogg Opus file, and this is not one");
     } else if as_.ends_with(".wav") {
@@ -418,9 +527,12 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, work: Option<PathBuf>, mods_root:
         Some(w) => w,
         None => std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))).context("no data folder: give --work")?.join("vicerpf").join("gui-work"),
     };
-    let app = App { ctx, game: game.to_path_buf(), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None) };
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let url = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
+    let port = listener.local_addr()?.port();
+    let token = new_token();
+    let page = PAGE.replace("__TOKEN__", &token);
+    let app = App { ctx, game: game.to_path_buf(), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()) };
+    let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     std::thread::scope(|scope| -> Result<()> {
         let app = &app;
@@ -495,18 +607,106 @@ fn open_browser(url: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A file staged for a texture must be a PNG and one for a sound an Ogg file; a whole entry takes anything.
+    /// A file staged for a texture must be a PNG or a DDS and one for a sound an Ogg file; a whole entry takes anything but an image.
     #[test]
     fn a_texture_takes_a_png_and_a_sound_an_ogg_file() {
         let no = || Ok(false);
         assert!(converted_form("/a.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", no).is_ok());
         assert!(converted_form("/a.png", b"\xff\xd8\xff\xe0\0\x10JFIF", no).is_err());
-        assert!(converted_form("/a.dds", b"DDS |\0\0\0", no).is_ok() && converted_form("/a.dds", b"\x89PNG\r\n\x1a\n", no).is_err());
+        assert!(converted_form("/a.dds", b"DDS |\0\0\0", no).is_ok() && converted_form("/a.dds", b"this is text", no).is_err());
         assert!(converted_form(".opus", b"OggS\0\x02", no).is_ok());
         assert!(converted_form("/000_0badf00d.opus", b"RIFF\0\0\0\0WAVE", no).is_err());
         assert!(converted_form("", b"anything", no).is_ok());
-        // a PNG for a whole entry would make a texture dictionary a picture: refused, unless the entry is a PNG
-        assert!(converted_form("", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", no).is_err());
-        assert!(converted_form("", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", || Ok(true)).is_ok());
+        // a PNG or a DDS for a whole entry would make a texture dictionary a picture: refused, unless the entry is an image
+        for image in [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], b"DDS |\0\0\0"] {
+            let e = converted_form("", image, no).unwrap_err().to_string();
+            assert!(e.contains("drop it on that texture's picture"), "{e}");
+            assert!(converted_form("", image, || Ok(true)).is_ok());
+        }
+    }
+
+    /// The names the reviewer's scripts sent: nothing outside the folder is taken, and what is taken lands below it.
+    #[test]
+    fn a_name_stays_below_its_folder() {
+        let base = std::env::temp_dir().join(format!("vicerpf-gui-under-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let outside = std::env::temp_dir().join(format!("vicerpf-gui-outside-{}.txt", std::process::id()));
+        std::fs::write(&outside, "canary").unwrap();
+        for hostile in [
+            outside.to_str().unwrap(), // an absolute path (the unstage that deleted any file)
+            "/etc/passwd",
+            "C:\\Windows\\win.ini",
+            "\\\\server\\share\\x",
+            "..\\x.png",
+            "/..\\x.png",
+            "a/../../b",
+            "a/./b",
+            "a//b",
+            ":ads.png", // an NTFS alternate stream
+            "global_defaults.ztd:ads.png",
+            "",
+            ".",
+        ] {
+            let e = under(&base, hostile).unwrap_err().to_string();
+            assert!(e.contains("only a relative path"), "{hostile:?}: {e}");
+        }
+        assert!(outside.is_file());
+        let ok = under(&base, "textures.rpf/textures/x.ztd/blank_white.png").unwrap();
+        assert!(ok.starts_with(&base) && ok.ends_with("blank_white.png"));
+        assert_eq!(under(&base, "a\\b").unwrap(), base.join("a").join("b"));
+        // a link in the way must not lead out of the folder
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.parent().unwrap(), base.join("link")).unwrap();
+            assert!(under(&base, "link/new.png").unwrap_err().to_string().contains("leads out"));
+            std::os::unix::fs::symlink(outside.with_extension("gone"), base.join("dangling")).unwrap();
+            assert!(under(&base, "dangling").is_err());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    fn head(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// Who may call: this page (its Host, its Origin or none, the token), nobody else; refused before any body is read.
+    #[test]
+    fn only_this_page_with_its_token_may_call() {
+        let (port, token) = (5555, "0123abcd");
+        let call = |target: &str, h: &[(&str, &str)]| refusal(target, &head(h), port, token);
+        let own = ("host", "127.0.0.1:5555");
+        assert!(call("/api/ls?p=/&t=0123abcd", &[own]).is_none());
+        assert!(call("/api/ls?p=/&i=1&t=0123abcd", &[own, ("origin", "http://127.0.0.1:5555")]).is_none());
+        assert!(call("/api/ls?t=0123abcd", &[("host", "LocalHost:5555"), ("origin", "http://localhost:5555")]).is_none());
+        // the page itself is served without a token (it is how the page gets one), to its own host only
+        assert!(call("/", &[own]).is_none());
+        assert!(call("/", &[("host", "attacker.example:5555")]).is_some());
+        // no token, a wrong one, another port's origin, another host
+        assert_eq!(call("/api/unstage?f=x", &[own]).unwrap().1, "no token");
+        assert!(call("/api/ls?t=wrong", &[own]).is_some() && call("/api/ls?t=", &[own]).is_some() && call("/api/ls?token=0123abcd", &[own]).is_some());
+        assert!(call("/api/ls?t=0123abcd", &[own, ("origin", "http://127.0.0.1:9999")]).is_some());
+        assert!(call("/api/ls?t=0123abcd", &[own, ("origin", "null")]).is_some());
+        assert!(call("/api/ls?t=0123abcd", &[own, ("origin", "https://evil.example")]).is_some());
+        assert!(call("/api/ls?t=0123abcd", &[("host", "attacker.example")]).is_some());
+        assert!(call("/api/ls?t=0123abcd", &[("host", "attacker.example:5555")]).is_some());
+        assert!(call("/api/ls?t=0123abcd", &[("host", "127.0.0.1:9999")]).is_some());
+        assert!(call("/api/ls?t=0123abcd", &[]).is_some());
+    }
+
+    /// A route takes only what it can use: a staged file or a loader, nothing for the rest.
+    #[test]
+    fn a_route_takes_only_what_it_can_use() {
+        assert_eq!(body_cap("POST", "/api/stage?p=/x&as=&t=1"), 1 << 30);
+        assert_eq!(body_cap("POST", "/api/loader?t=1"), 1 << 24);
+        for (m, t) in [("POST", "/api/unstage?f=x"), ("POST", "/api/build"), ("POST", "/api/uninstall?name=x"), ("GET", "/api/raw?p=/x"), ("GET", "/"), ("POST", "/api/stage/../loader")] {
+            assert_eq!(body_cap(m, t), 0, "{m} {t}");
+        }
+    }
+
+    #[test]
+    fn the_token_is_made_for_each_run() {
+        let (a, b) = (new_token(), new_token());
+        assert!(a.len() == 32 && a.bytes().all(|c| c.is_ascii_hexdigit()) && a != b, "{a} {b}");
     }
 }

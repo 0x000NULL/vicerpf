@@ -74,7 +74,7 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
 /// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
 /// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
 /// would not keep its size.
-fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], path: &str, r: &mut Report) {
+pub(crate) fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], path: &str, r: &mut Report) {
     let Ok(old) = a.read(&ctx.exe, e) else { return };
     let name = ctx.name(e);
     // a text table's header with a body that does not read is told by contents() below

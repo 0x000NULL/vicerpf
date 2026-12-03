@@ -1,15 +1,18 @@
 //! `vicerpf mcp <game folder>`: a Model Context Protocol server on stdin/stdout, so AI agents can browse
 //! the package: list, info, read, find, extract, convert, refs and hash. JSON-RPC 2.0, one message per line.
+//! Writing is off unless `--out <folder>` is given: then `extract` and `convert`'s `out` name a path below that folder,
+//! and nothing else is written.
 
 use crate::Ctx;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-fn tools() -> Value {
+/// The tools offered; `writes`: whether there is a folder they may write below.
+fn tools(writes: bool) -> Value {
     let path = json!({ "type": "string", "description": "archive or entry, relative to the game folder: common.rpf/data/version.txt" });
-    json!([
+    let mut list = json!([
         { "name": "list", "description": "Entries of an archive (nested archives are entries too, ending in .rpf).",
           "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path,
             "recursive": { "type": "boolean", "description": "also inside nested archives" },
@@ -24,7 +27,7 @@ fn tools() -> Value {
             "pattern": { "type": "string" }, "limit": { "type": "integer", "description": "default 500" } } } },
         { "name": "convert", "description": "An entry in a form other tools read: PSIN data as XML and text tables as JSON are returned; with out, every form (textures as PNG, sounds as Ogg Opus, or WAV for PCM) is written under that folder.",
           "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path,
-            "out": { "type": "string", "description": "a folder to write the converted files to" },
+            "out": { "type": "string", "description": "a folder to write the converted files to, below the folder the server was given with --out" },
             "max_bytes": { "type": "integer", "description": "at most this many bytes returned (default 65536)" } } } },
         { "name": "refs", "description": "Entries that mention a name (as text, joaat or name64), and for an entry path the entries it mentions. Needs `vicerpf refs <game> build` once.",
           "inputSchema": { "type": "object", "required": ["what"], "properties": {
@@ -33,8 +36,33 @@ fn tools() -> Value {
           "inputSchema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } },
         { "name": "extract", "description": "Write an entry's decoded contents to a file.",
           "inputSchema": { "type": "object", "required": ["path", "out"], "properties": { "path": path,
-            "out": { "type": "string", "description": "the file to write" } } } },
-    ])
+            "out": { "type": "string", "description": "the file to write, below the folder the server was given with --out" } } } },
+    ]);
+    let tools = list.as_array_mut().unwrap();
+    if !writes {
+        tools.retain(|t| t["name"] != "extract");
+        tools.iter_mut().find(|t| t["name"] == "convert").unwrap()["inputSchema"]["properties"].as_object_mut().unwrap().remove("out");
+    }
+    for t in tools {
+        let writing = writes && ["extract", "convert"].contains(&t["name"].as_str().unwrap_or(""));
+        t["annotations"] = json!({ "readOnlyHint": !writing, "destructiveHint": writing });
+    }
+    list
+}
+
+/// `rel`, a path an agent gave, below the game folder: no `..`, root or drive in it.
+fn inside(rel: &str) -> Result<&str> {
+    let rel = rel.trim_start_matches(['/', '\\']);
+    if rel.split(['/', '\\']).any(|c| c == ".." || c.contains(':')) {
+        bail!("{rel}: a path below the game folder is needed (no .., drive or :)");
+    }
+    Ok(rel)
+}
+
+/// Where the agent may write `rel`: below the `--out` folder, or nowhere.
+fn writable(out: Option<&Path>, rel: &str) -> Result<PathBuf> {
+    let base = out.context("this server was started without --out: it writes nothing (start `vicerpf mcp <game> --out <folder>`)")?;
+    crate::gui::under(base, rel)
 }
 
 fn hexdump(d: &[u8]) -> String {
@@ -54,13 +82,13 @@ fn exe_path(dir: &Path) -> Result<std::path::PathBuf> {
     vicerpf_core::exe::Exe::find(dir)
 }
 
-fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
+fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value) -> Result<String> {
     let arg = |k: &str| args.get(k).and_then(Value::as_str).with_context(|| format!("{k} is required"));
-    let full = |p: &str| format!("{}/{}", dir.display(), p.trim_start_matches('/'));
+    let full = |p: &str| inside(p).map(|p| format!("{}/{p}", dir.display()));
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
     match name {
         "list" => {
-            let (a, e) = ctx.open(&full(arg("path")?))?;
+            let (a, e) = ctx.open(&full(arg("path")?)?)?;
             if e.is_some() {
                 bail!("that is an entry: use info or read");
             }
@@ -82,7 +110,7 @@ fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
             Ok(out.join("\n"))
         }
         "info" => {
-            let (a, e) = ctx.open(&full(arg("path")?))?;
+            let (a, e) = ctx.open(&full(arg("path")?)?)?;
             Ok(match e {
                 Some(e) => ctx.entry_json(&format!("{}/{}", a.label, ctx.name(&e)), &e).to_string(),
                 None => json!({
@@ -95,7 +123,7 @@ fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
             })
         }
         "read" => {
-            let (a, e) = ctx.open(&full(arg("path")?))?;
+            let (a, e) = ctx.open(&full(arg("path")?)?)?;
             let e = e.context("that is an archive: use list")?;
             let d = a.read(&ctx.exe, &e)?;
             let max = args.get("max_bytes").and_then(Value::as_u64).unwrap_or(65536) as usize;
@@ -134,15 +162,16 @@ fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
             Ok(if out.is_empty() { "no entries match".into() } else { out.join("\n") })
         }
         "extract" => {
-            let (a, e) = ctx.open(&full(arg("path")?))?;
+            let (a, e) = ctx.open(&full(arg("path")?)?)?;
             let e = e.context("that is an archive")?;
             let d = a.read(&ctx.exe, &e)?;
-            let out = arg("out")?;
-            std::fs::write(out, &d).with_context(|| format!("writing {out}"))?;
-            Ok(format!("{} bytes written to {out}", d.len()))
+            let to = writable(out_dir, arg("out")?)?;
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            std::fs::write(&to, &d).with_context(|| format!("writing {}", to.display()))?;
+            Ok(format!("{} bytes written to {}", d.len(), to.display()))
         }
         "convert" => {
-            let (a, e) = ctx.open(&full(arg("path")?))?;
+            let (a, e) = ctx.open(&full(arg("path")?)?)?;
             let e = e.context("that is an archive: convert one entry")?;
             let d = a.read(&ctx.exe, &e)?;
             let names = crate::convert::joaat_names(&exe_path(dir)?)?;
@@ -150,7 +179,7 @@ fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
             let dict = crate::psin::Dict(&lookup);
             let name = ctx.name(&e);
             if let Some(out) = args.get("out").and_then(Value::as_str) {
-                return crate::convert::entry_to(ctx, &d, &name, e.virt, &Path::new(out).join(crate::safe(&name)), &dict);
+                return crate::convert::entry_to(ctx, &d, &name, e.virt, &writable(out_dir, out)?.join(crate::safe(&name)), &dict);
             }
             let text = if d.starts_with(b"PSIN") {
                 crate::convert::psin_xml(&d, &dict)?
@@ -179,7 +208,7 @@ fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
     }
 }
 
-pub fn serve(ctx: &Ctx, dir: &Path) -> Result<()> {
+pub fn serve(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>) -> Result<()> {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -205,11 +234,11 @@ pub fn serve(ctx: &Ctx, dir: &Path) -> Result<()> {
                 "instructions": "GTA VI RPF9 archives of one game folder. Paths are relative to it: common.rpf/data/version.txt.",
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/list" => Ok(json!({ "tools": tools(out_dir.is_some()) })),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                Ok(match call(ctx, dir, name, &args) {
+                Ok(match call(ctx, dir, out_dir, name, &args) {
                     Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
                     Err(e) => json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true }),
                 })
@@ -228,8 +257,48 @@ pub fn serve(ctx: &Ctx, dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn hexdump_shows_offsets_bytes_and_text() {
         assert_eq!(super::hexdump(b"9FPR\x00ab"), format!("00000000  {:<47}  9FPR.ab", "39 46 50 52 00 61 62"));
+    }
+
+    /// Without `--out` nothing is offered that writes; with it, what writes says so.
+    #[test]
+    fn writing_tools_exist_only_with_a_folder_to_write_below() {
+        let names = |t: &Value| t.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let none = tools(false);
+        assert!(!names(&none).contains(&"extract".to_string()));
+        let convert = none.as_array().unwrap().iter().find(|t| t["name"] == "convert").unwrap();
+        assert!(convert["inputSchema"]["properties"].get("out").is_none());
+        assert!(none.as_array().unwrap().iter().all(|t| t["annotations"]["readOnlyHint"] == true && t["annotations"]["destructiveHint"] == false));
+        let some = tools(true);
+        for t in some.as_array().unwrap() {
+            let writes = ["extract", "convert"].contains(&t["name"].as_str().unwrap());
+            assert_eq!((t["annotations"]["destructiveHint"].as_bool(), t["annotations"]["readOnlyHint"].as_bool()), (Some(writes), Some(!writes)), "{}", t["name"]);
+        }
+        assert!(names(&some).contains(&"extract".to_string()));
+    }
+
+    /// What an agent may write is below `--out` (the names the review sent), and nothing without it.
+    #[test]
+    fn an_agent_writes_below_its_folder_only() {
+        let out = std::env::temp_dir().join(format!("vicerpf-mcp-out-{}", std::process::id()));
+        assert!(writable(None, "x.bin").unwrap_err().to_string().contains("without --out"));
+        for hostile in ["C:\\Users\\x\\from_mcp.bin", "/tmp/from_mcp.bin", "../from_mcp.bin", "a/../../b", "..\\b", "\\\\server\\share\\b", "x:y"] {
+            assert!(writable(Some(&out), hostile).is_err(), "{hostile}");
+        }
+        assert_eq!(writable(Some(&out), "a/b.bin").unwrap(), out.join("a").join("b.bin"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A path to read stays below the game folder.
+    #[test]
+    fn a_path_to_read_stays_below_the_game_folder() {
+        assert_eq!(inside("/common.rpf/data/version.txt").unwrap(), "common.rpf/data/version.txt");
+        for hostile in ["../../x", "common.rpf/../../x", "..\\x", "C:/Windows/win.ini", "common.rpf/x:stream"] {
+            assert!(inside(hostile).is_err(), "{hostile}");
+        }
     }
 }

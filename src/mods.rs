@@ -353,6 +353,11 @@ pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Resu
     r
 }
 
+/// The installed mods' manifests, in load order (what `list` prints, for the window).
+pub fn installed(root: &Path) -> Result<Vec<Value>> {
+    Ok(State::load(root)?.mods)
+}
+
 pub fn list(json_out: bool, root: &Path, game: Option<&Path>) -> Result<()> {
     let st = State::load(root)?;
     if let Some(g) = game {

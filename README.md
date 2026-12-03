@@ -112,12 +112,21 @@ Extract, Replace... or drag). Extract with the buttons or by dragging an entry o
 puts a download address into the drag; checked in headless Chrome only as the drag's data and that the
 address gives the entry's bytes, not that WebView2 or WKWebView hand it to the desktop, which may not take
 it); replace by dropping a file on a texture's picture (PNG or DDS), on a sound (Ogg Opus, or WAV for a PCM
-sound) or on an entry (the JSON of a text table, or the raw file). A PNG dropped on a whole entry, a file
-of the wrong kind on a texture or a sound, and any file on a store are refused when given. Staged changes
-are listed in the Changes panel (the x removes one; they stay there after a build, so a second build
-repeats them) until **Build and install** makes them a mod and installs it with the mod manager (below); a
-build that fails says why and installs nothing. It is served on 127.0.0.1 only and refuses requests from
-other pages; `--serve` only serves it, for any browser.
+sound) or on an entry (the JSON of a text table, or the raw file). A PNG or a DDS dropped on a whole
+entry, a file of the wrong kind on a texture or a sound, an image of another size than its texture (a
+DDS also of another format), any file that `mod check` would refuse for a whole entry (a text file on a
+texture dictionary, say) and any file on a store are refused when given, in one sentence that says what
+the entry takes. Staged changes are listed in the Changes panel (the x removes one; they stay there
+after a build, so a second build repeats them) until **Build and install** makes them a mod and installs it
+with the mod manager (below), and the toast says which folder it went into and that the mod loader there
+is how the game gets it; a build that fails says why and installs nothing. Below the staged changes the
+panel lists the installed mods (`mod list`), each with an **Uninstall** button (`mod uninstall`: the mod
+goes and the archives of the others are rebuilt). It is served on 127.0.0.1 only. The page is served with
+a token made at each start, every `/api/` request must carry it, and a request is refused (before its body
+is read) when its Host is not this server's own address, its Origin is another page, or its body is longer
+than the route takes; a path the page names (a staged file) must be relative and stay below the work
+folder. A program that fetches the page can read the token: this keeps out other web pages and blind
+requests, not other programs of the same user. `--serve` only serves it, for any browser.
 
 On Windows a double click on `vicerpf.exe` opens the same window, so a mod can be made without a
 terminal. It opens the game folder the program is in (or under), else the one chosen last time, else it
@@ -133,9 +142,11 @@ form), and its PNG button still saves the game's own. The Changes panel says so 
 **Build and install** says it again: the game stops on a rebuilt archive without `vicerpf_mods.dll`.
 When that file lies beside the running program, the warning has a button, **Copy the mod loader here**,
 that copies it into the mods folder (making the folder) and the warning goes away; `vicerpf mod loader
-[--mods <folder>]` does the same from a terminal. The release workflow packs `vicerpf_mods.dll` beside
+[--mods <folder>]` does the same from a terminal. When it is not beside the program the warning has a
+button, **Choose vicerpf_mods.dll...**, which copies the file you choose into the mods folder (a file that
+is not the loader is refused). The release workflow packs `vicerpf_mods.dll` beside
 `vicerpf.exe` in the Windows x64 zip from the next release on; until then, and for other builds, build it
-from `tools\modloader` (its README says how) and put it beside the program or into the mods folder.
+from `tools\modloader` (its README says how) and put it beside the program, choose it, or put it into the mods folder.
 
 ### Convert
 
@@ -563,9 +574,11 @@ vicerpf --json ls common.rpf | jq -r 'select(.size > 100000) | .path'
 ```
 
 `vicerpf mcp <game folder>` is a Model Context Protocol server on stdio, with `list`, `info`, `read`,
-`find`, `extract`, `convert` (PSIN and PSO resources as XML and text tables as JSON returned, textures
-and sounds written),
-`refs` and `hash` tools, so an AI agent can browse the package. For Claude Code:
+`find`, `convert` (PSIN and PSO resources as XML and text tables as JSON returned), `refs` and `hash`
+tools, so an AI agent can browse the package; the paths it gives stay below the game folder. It writes
+nothing unless started with `--out <folder>`: then `extract` is offered and `convert` takes an `out`
+(textures and sounds written), both only below that folder, and the tools that write are marked
+destructive. For Claude Code:
 
 ```
 claude mcp add vicerpf -- vicerpf mcp H:\GTA6\GTA6.Xbox.v1.0.2.1
