@@ -16,6 +16,9 @@ use std::fmt::Write as _;
 
 pub const MAGIC: &[u8] = b"RBF0";
 const KINDS: [&str; 4] = ["int:", "float:", "bool:", "str:"];
+/// Elements nested in elements, either way; the deepest of the game's files has 37. Recursion needs a bound
+/// so that a damaged file or a hand-made XML is an error, not a stack overflow.
+const MAX_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Value {
@@ -64,6 +67,7 @@ struct Rd<'a> {
     p: usize,
     names: Vec<String>,
     wide: bool,
+    depth: usize,
 }
 
 impl<'a> Rd<'a> {
@@ -107,6 +111,13 @@ impl<'a> Rd<'a> {
     /// An element after its name token: two words the game reads and drops (0 in every file seen), the
     /// attribute count, the attributes, then the nodes up to 0xFFFF.
     fn elem(&mut self, name: String) -> Result<Elem> {
+        self.depth += 1;
+        ensure!(self.depth <= MAX_DEPTH, "offset {}: <{name}> is nested more than {MAX_DEPTH} deep", self.p);
+        let e = self.elem_in(name);
+        self.depth -= 1;
+        e
+    }
+    fn elem_in(&mut self, name: String) -> Result<Elem> {
         let at = self.p;
         let (a, b, n) = (self.u16()?, self.u16()?, self.u16()?);
         ensure!(a == 0 && b == 0, "offset {at}: <{name}> has the words {a:#x}, {b:#x} where the game's files have 0; their meaning is not known");
@@ -161,7 +172,7 @@ impl<'a> Rd<'a> {
 impl Doc {
     fn parse(d: &[u8]) -> Result<Doc> {
         ensure!(d.starts_with(MAGIC), "not an RBF0 file");
-        let mut r = Rd { d, p: 4, names: Vec::new(), wide: false };
+        let mut r = Rd { d, p: 4, names: Vec::new(), wide: false, depth: 0 };
         let mut version = None;
         if d.get(4..6) == Some(&[0xFB, 0xFF]) {
             r.p = 6;
@@ -422,7 +433,10 @@ pub fn to_xml(d: &[u8]) -> Result<String> {
     xml_elem(&mut x, &doc.root, doc.wide(), 1)?;
     x.push_str("</rbf>\n");
     let back = apply(&x).context("the XML does not read back")?;
-    ensure!(back == d, "the file would not come back byte for byte from its XML (it holds a form vicerpf does not write the way the file has it)");
+    if back != d {
+        let at = back.iter().zip(d).take_while(|(a, b)| a == b).count();
+        bail!("the file would not come back byte for byte from its XML (first difference at offset {at}; it holds a form vicerpf does not write the way the file has it)");
+    }
     Ok(x)
 }
 
@@ -431,7 +445,7 @@ pub fn to_xml(d: &[u8]) -> Result<String> {
 fn read_value(s: &str, wide: bool) -> Result<Value> {
     let bad = || format!("{s:?} is not a value of its kind");
     Ok(if let Some(t) = s.strip_prefix("int:") {
-        Value::Int(t.parse::<i64>().or_else(|_| t.parse::<u64>().map(|u| u as i64)).with_context(bad)?)
+        Value::Int(t.parse::<i64>().with_context(bad)?)
     } else if let Some(t) = s.strip_prefix("float:") {
         let hex = t.strip_prefix("0x");
         Value::Float(match (hex, wide) {
@@ -447,8 +461,9 @@ fn read_value(s: &str, wide: bool) -> Result<Value> {
     })
 }
 
-fn read_elem(n: roxmltree::Node, wide: bool) -> Result<Elem> {
+fn read_elem(n: roxmltree::Node, wide: bool, depth: usize) -> Result<Elem> {
     let name = dec_name(n.tag_name().name());
+    ensure!(depth <= MAX_DEPTH, "<{name}> (line {}) is nested more than {MAX_DEPTH} deep", n.document().text_pos_at(n.range().start).row);
     let at = |n: roxmltree::Node| n.document().text_pos_at(n.range().start).row;
     let mut attrs = Vec::new();
     for a in n.attributes() {
@@ -464,13 +479,13 @@ fn read_elem(n: roxmltree::Node, wide: bool) -> Result<Elem> {
     } else {
         ensure!(text.trim().is_empty(), "<{name}> (line {}) has text beside elements; put the text in <rbf-text>", at(n));
         for c in n.children().filter(|c| c.is_element()) {
-            kids.push(read_item(c, wide)?);
+            kids.push(read_item(c, wide, depth + 1)?);
         }
     }
     Ok(Elem { name, attrs, kids })
 }
 
-fn read_item(n: roxmltree::Node, wide: bool) -> Result<Item> {
+fn read_item(n: roxmltree::Node, wide: bool, depth: usize) -> Result<Item> {
     let tag = n.tag_name().name();
     let line = || n.document().text_pos_at(n.range().start).row;
     match tag {
@@ -487,7 +502,7 @@ fn read_item(n: roxmltree::Node, wide: bool) -> Result<Item> {
         }
         _ => {
             ensure!(!tag.starts_with("rbf-"), "<{tag}> (line {}): names beginning rbf- are the file's own", line());
-            let e = read_elem(n, wide)?;
+            let e = read_elem(n, wide, depth)?;
             // the forms the game stores as one token (see the module comment)
             let names: Vec<&str> = e.attrs.iter().map(|a| a.0.as_str()).collect();
             Ok(match (e.kids.is_empty(), names.as_slice(), e.attrs.iter().map(|a| &a.1).collect::<Vec<_>>().as_slice()) {
@@ -508,7 +523,7 @@ pub fn apply(xml: &str) -> Result<Vec<u8>> {
     let mut kids = r.children().filter(|c| c.is_element());
     let (Some(root), None) = (kids.next(), kids.next()) else { bail!("<rbf> must hold exactly one element") };
     ensure!(!r.children().any(|c| c.is_text() && !c.text().unwrap_or("").trim().is_empty()), "<rbf> holds text");
-    let root = match read_item(root, version == Some(1))? {
+    let root = match read_item(root, version == Some(1), 1)? {
         Item::Elem(e) => e,
         _ => bail!("the root <{}> is not an element with content or attributes of its own", root.tag_name().name()),
     };
@@ -577,6 +592,7 @@ mod tests {
         assert!(e(&x.replace("n=\"int:-3\"", "n=\"int:three\"")).contains("<Root> n"), "int");
         assert!(e(&x.replace("<Empty/>", "<Empty>stray<x/></Empty>")).contains("<Empty>"));
         assert!(e(&x.replace("<rbf version=\"1\">", "<rbf version=\"x\">")).contains("version"));
+        assert!(e(&x.replace("n=\"int:-3\"", "n=\"int:18446744073709551615\"")).contains("<Root> n"), "above i64");
         let narrow = to_xml(&sample(None)).unwrap().replace("int:255", "int:99999999999");
         assert!(e(&narrow).contains("<Alpha>"));
         // a name that is not an XML name cannot be shown
@@ -592,6 +608,19 @@ mod tests {
         let mut z = sample(None);
         z[12] = 1;
         assert!(Doc::parse(&z).unwrap_err().to_string().contains("not known"));
+    }
+
+    #[test]
+    fn nesting_is_bounded_both_ways() {
+        let deep = |n: usize| Doc { version: Some(1), root: (0..n).fold(Elem { name: "L".into(), attrs: vec![], kids: vec![] }, |c, _| Elem { name: "E".into(), attrs: vec![], kids: vec![Item::Elem(c)] }) };
+        let ok = deep(MAX_DEPTH - 1).bytes().unwrap();
+        assert_eq!(apply(&to_xml(&ok).unwrap()).unwrap(), ok);
+        let bad = deep(5000).bytes().unwrap();
+        assert!(Doc::parse(&bad).unwrap_err().to_string().contains("nested more than"));
+        let xml = format!("<rbf version=\"1\">{}{}</rbf>", "<a>".repeat(3000), "</a>".repeat(3000));
+        assert!(apply(&xml).is_err());
+        let xml = format!("<rbf version=\"1\">{}{}</rbf>", "<a>".repeat(MAX_DEPTH + 1), "</a>".repeat(MAX_DEPTH + 1));
+        assert!(format!("{:#}", apply(&xml).unwrap_err()).contains("nested more than"));
     }
 
     #[test]

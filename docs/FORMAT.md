@@ -1136,7 +1136,15 @@ counts the NUL). The other 30 are binary: the element has an attribute named `co
 arrays of floats (64 to 288 bytes). The game compares an attribute's name with `content` when it reads
 and when it writes and keeps a code made from its value (0x14080e45b to 0x14080e475, 0x144065c17 to
 0x144065c3c), which the text writer uses to cut the data to a multiple of its element size (0x1440660e0);
-what the code means was not read, so vicerpf keeps such text as bytes. 1,459 files have the version
+the function that makes the code (0x1411cc510) compares the value with 24 names and returns 1 to 23
+(`ascii` and `text` 1, then in the order of the compares `utf16`, `binary`, `raw_xml`, `int_array`,
+`char_array`, `short_array`, `float_array`, `vector2_array`, `vec2v_array`, `vector3_array`,
+`vec3v_array`, `vector4_array`, `vec4v_array`, `matrix33`, `matrix34`, `matrix43`, `matrix44`,
+`int64_array`, `double_array`, `pos3v_array`, `quatv_array`, `float16_array`: 2 to 0x17; the first twelve
+pairs read one by one, the others by the order of the jump targets), so the code selects the kind of the
+text (a string encoding or an array of a given element type). The files of data.rpf hold `vec2v_array` (30
+elements) and `enum_array` (29), and `enum_array` is not among the 24 names, so what code it gets was not
+read; vicerpf keeps such text as bytes. 1,459 files have the version
 word (1), 3 do not. Negative integers occur (1,038). Names are ASCII letters, digits and `_`, but for a colon in an
 attribute name of one file, and a file has up to 204 names.
 
@@ -1151,10 +1159,13 @@ Text is the element's content when it is the only child and is a UTF-8 string wi
 other NUL; any other text is `<rbf-text>` (the same) or `<rbf-bytes>` (hex pairs) among the children.
 Back, the file is written whole from the XML: names in order of first use, an element's attribute count
 and a string's length from what is there. Edits taken: any value, string (up to 65,535 bytes) and text,
-elements and attributes added, removed or renamed, any version word. Refused, with the element and line
-or the offset: an integer of another kind than its prefix (or beyond 4 bytes in a file without version
+elements and attributes added, removed or renamed, any version word. Elements nested more than 256 deep are
+refused both ways (the deepest of the game's files has 37), so a damaged file or a hand-made XML is an
+error, not a stack overflow. Refused, with the element and line
+or the offset: an integer of another kind than its prefix (above 9,223,372,036,854,775,807, or beyond 4 bytes in a file without version
 1), text beside child elements outside `<rbf-text>`, an element with words other than 0 where the game
-has them, a comment token, a second root. `to_xml` reads its own XML back and writes it again, and
+has them, a comment token or a version token inside an element (the game's loop takes 0xFFFB anywhere and sets the
+width flag; no file has one, so vicerpf does not guess where it would belong), a second root. `to_xml` reads its own XML back and writes it again, and
 refuses a file that would not give the same bytes; none of the 1,493 is refused.
 
 Checked against:

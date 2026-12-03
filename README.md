@@ -257,7 +257,7 @@ the original entry is the template, and an unedited file gives back the entry's 
   any length, text and attributes change, and elements can be added or removed (a string up to 65,535
   bytes; an integer must be an integer, 4 bytes in a file without a version word). What it does not
   take is refused with the element and line: text beside child elements outside `<rbf-text>`, a
-  value of the wrong kind. All 1,493 come back byte for byte unedited.
+  value of the wrong kind, elements nested more than 256 deep. All 1,493 come back byte for byte unedited.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
   (a table keeps up to 1 MiB of text per page). Labels must be the table's own.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
