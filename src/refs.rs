@@ -28,6 +28,9 @@ const MAGIC: &[u8; 8] = b"VRPFREF2";
 const HEADER: usize = 40;
 /// A text match of a name shorter than this many characters is left out of an entry's `uses` (without `--all`).
 const SHORT: usize = 6;
+/// A text match of a name that more entries than this have says nothing about which one is meant, so it is
+/// left out of an entry's `uses` too (one word of a model found a `standing.zmt` in each of 52 folders).
+const SHARED: usize = 8;
 const KINDS: [&str; 3] = ["text", "joaat", "name64"];
 
 /// The refs index of the game folder `dir`, in the folder of the name list `names`.
@@ -110,8 +113,7 @@ fn write_index(path: &Path, stamp: &str, paths: &[String], recs: &[(u64, u32, u8
     std::fs::create_dir_all(path.parent().unwrap())?;
     let tmp = path.with_extension("refs.partial");
     let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-    let names_blob = paths.join("
-");
+    let names_blob = paths.join("\n");
     f.write_all(MAGIC)?;
     f.write_all(&(paths.len() as u64).to_le_bytes())?;
     f.write_all(&(names_blob.len() as u64).to_le_bytes())?;
@@ -148,8 +150,7 @@ impl Index {
     }
     /// Whether the archives or the name list are no longer those the index was built from.
     fn stale(&self, ctx: &Ctx, dir: &Path) -> Result<bool> {
-        Ok(crate::package::stamps(ctx.names.path.as_deref(), dir)?.join("
-") != self.stamp)
+        Ok(crate::package::stamps(ctx.names.path.as_deref(), dir)?.join("\n") != self.stamp)
     }
     fn open_file(path: &Path, dir: &Path) -> Result<Index> {
         let f = std::fs::File::open(&path).with_context(|| format!("no reference index for {}: run `vicerpf refs {} build`", dir.display(), dir.display()))?;
@@ -188,13 +189,15 @@ fn chance(path: &str) -> bool {
     name.rsplit_once('.').map_or(name, |s| s.0).chars().count() < SHORT
 }
 
+/// Whether the entry `path`, one of `sharing` that have the name a model's text spelt, is left out of its `uses`.
+fn left_out(kind: u8, path: &str, sharing: usize) -> bool {
+    kind == 0 && (chance(path) || sharing > SHARED)
+}
+
 /// `vicerpf refs <dir> <what>`: entries that mention `what` (a name, an entry's path, a name64, or a 32-bit
 /// hash as the joaat of a listed name), and when it is an entry, the entries it mentions.
 pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) -> Result<()> {
     let ix = Index::open(ctx, dir)?;
-    if crate::package::stamps(ctx.names.path.as_deref(), dir)?.join("\n") != ix.stamp {
-        eprintln!("an archive or the name list changed since the reference index was built: `vicerpf refs {} build` brings it up to date", dir.display());
-    }
     let entry = ix.paths.iter().position(|p| p.eq_ignore_ascii_case(what.trim_start_matches('/')));
     let value = what.strip_prefix("0x").and_then(|h| u64::from_str_radix(h, 16).ok()).filter(|_| entry.is_none());
     // the name64 keys whose entries are listed: a 32-bit value is the joaat of the listed names that have it
@@ -240,7 +243,8 @@ pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) 
             if !seen.insert(k) {
                 continue;
             }
-            for &t in by_name.get(&k).into_iter().flatten().filter(|&&t| all || kind != 0 || !chance(&ix.paths[t])) {
+            let same = by_name.get(&k).map_or(&[][..], Vec::as_slice);
+            for &t in same.iter().filter(|&&t| all || !left_out(kind, &ix.paths[t], same.len())) {
                 uses += 1;
                 if ctx.json {
                     writeln!(out, "{}", serde_json::json!({ "uses": ix.paths[t], "as": KINDS[kind as usize] }))?;
@@ -287,7 +291,7 @@ pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) 
     }
     if !ctx.json {
         let tex = textures.map_or(String::new(), |n| format!("; its shaders name {n} texture{}", if n == 1 { "" } else { "s" }));
-        writeln!(out, "{} entries use it{}{tex}", users.len() + written, if entry.is_some() { format!("; it uses {uses}{}", if all { "" } else { " (--all adds joaat matches and text matches of short names)" }) } else { String::new() })?;
+        writeln!(out, "{} entries use it{}{tex}", users.len() + written, if entry.is_some() { format!("; it uses {uses}{}", if all { "" } else { " (--all adds joaat matches and text matches of short or widely shared names)" }) } else { String::new() })?;
     }
     if users.is_empty() && written == 0 && uses == 0 && entry.is_none() && !keys.iter().any(|&k| ix.paths.iter().any(|p| key_of(p) == k)) {
         bail!("{what}: no entry mentions it{}", if keys.is_empty() && value.is_some() { " (no name in the list has this joaat; the text it is written in is searched by `vicerpf search <game> <hash>`)" } else { "" });
@@ -334,6 +338,9 @@ mod tests {
         assert!(chance("audio.rpf/sfx/69.awc") && chance("a.rpf/ab"));
         assert!(!chance("levels.rpf/vehicles/picador.zft") && !chance("a.rpf/abcdef.awc"));
         assert!(!chance("a.rpf/0123456789abcdef.zmt"));
+        // one word matching a name that dozens of entries have is left out; a joaat match is never judged here
+        assert!(left_out(0, "a.rpf/b/standing.zmt", SHARED + 1) && !left_out(0, "a.rpf/b/standing.zmt", SHARED));
+        assert!(!left_out(1, "a.rpf/b/standing.zmt", 52) && left_out(0, "a.rpf/ab", 1));
     }
 
     /// A small index in a temp folder, and the questions of this unit's findings put to it: a 32-bit hash is
@@ -345,12 +352,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&game);
         std::fs::create_dir_all(&game).unwrap();
         let names = game.join("names.txt");
-        std::fs::write(&names, "picador
-").unwrap();
+        std::fs::write(&names, "picador\n").unwrap();
         let ctx = Ctx { exe: vicerpf_core::exe::Exe::empty(), names: vicerpf_core::names::Names::load(Some(names.clone())).unwrap(), failed: Default::default(), json: false, plugins: Vec::new() };
         let path = index_path(Some(&names), &game).unwrap();
-        let stamp = crate::package::stamps(Some(&names), &game).unwrap().join("
-");
+        let stamp = crate::package::stamps(Some(&names), &game).unwrap().join("\n");
         let paths: Vec<String> = ["a.rpf/cars.meta", "a.rpf/other.meta"].map(String::from).to_vec();
         // cars.meta holds the joaat of picador, other.meta its text
         let mut recs = vec![(key_of("picador"), 0, 1), (key_of("picador"), 1, 0)];
@@ -362,15 +367,11 @@ mod tests {
             (r.map(|_| ()).map_err(|e| format!("{e:#}")), String::from_utf8(out).unwrap())
         };
         let (r, out) = ask(&ctx, "0x59E0FBF3");
-        assert!(r.is_ok() && out == "used by  a.rpf/cars.meta  (joaat)
-used by  a.rpf/other.meta  (text)
-2 entries use it
-", "{out}");
+        assert!(r.is_ok() && out == "used by  a.rpf/cars.meta  (joaat)\nused by  a.rpf/other.meta  (text)\n2 entries use it\n", "{out}");
         // the name gives the same two, and a value no name has is an error that says why
         assert_eq!(ask(&ctx, "picador").1, out);
         let (r, out) = ask(&ctx, "0x3D3FA7D9");
-        assert!(r.unwrap_err().contains("no name in the list has this joaat") && out == "0 entries use it
-");
+        assert!(r.unwrap_err().contains("no name in the list has this joaat") && out == "0 entries use it\n");
         // the index knows what it was built from
         assert!(!Index::open_file(&path, &game).unwrap().stale(&ctx, &game).unwrap());
         std::fs::write(game.join("a.rpf"), b"x").unwrap();

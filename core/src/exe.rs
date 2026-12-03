@@ -384,7 +384,7 @@ mod tests {
         // the extension table at 0x100: 19 pointers to short strings, the first "rpf"
         for t in 0..EXT_TYPES {
             let s = 0x200 + 8 * t;
-            rd[s..s + 4].copy_from_slice(if t == 0 { b"rpf " } else if t == 1 { b"qmf " } else { b"qxx " });
+            rd[s..s + 4].copy_from_slice(if t == 0 { b"rpf\0" } else if t == 1 { b"qmf\0" } else { b"qxx\0" });
             rd[0x100 + 8 * t..0x108 + 8 * t].copy_from_slice(&(va + s as u64).to_le_bytes());
         }
         let mut file = b"QXE0".to_vec();

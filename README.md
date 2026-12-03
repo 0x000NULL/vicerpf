@@ -514,7 +514,9 @@ each known name it finds: as text, as the joaat of a listed name (aligned u32), 
 them; a hash no listed name has is looked up in the full-text index below, when there is one (it finds
 a label's hash in the tables that hold it). An entry's own list leaves joaat matches out (a u32 matches
 one of a million names by chance about once in 4,000 values) and the text matches of names shorter than
-6 characters (random bytes in a model spell `5c` and `69`, the names of sound packs) unless `--all`.
+6 characters (random bytes in a model spell `5c` and `69`, the names of sound packs) and of names that more
+than 8 entries have (one word of a model found a `standing.zmt` in each of 52 folders: it does not say which
+is meant) unless `--all`.
 For a model (`.zdr`, `.zdd`, `.zft`) `refs` also lists the textures its shaders name, every map (the
 diffuse, bump and specular maps and the rest of a shader's texture entries), each once with the maps
 that name it, by hash (and name where the name list has one) and with where it is held: a texture store
@@ -539,7 +541,8 @@ goes after `--`: `search <game> -- -word other`. Both indexes are kept in `index
 `refs` and `search` say so and answer from the index they have; an index built by an older vicerpf is
 refused until `refs <game> build` or `search <game> build` is run again. `whatis` of a hash that no name has
 looks in these full-text indexes: a label's hash answers with the table it is a label of and its text, a
-PSIN field's hash with the files that write it. Eight or sixteen digits of 0 to 9 can be hex or decimal:
+PSIN field's hash with the files that write it (`whatis` takes no game folder: it reads the index of every
+game folder built beside the name list, and does not say which one a path is from). Eight or sixteen digits of 0 to 9 can be hex or decimal:
 both are looked up and each answer says which reading it is.
 
 `find`'s package index (`index`) is kept beside the name list and used only while no archive (and not the name list) has
@@ -790,9 +793,11 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
 - Platforms: what may differ on PC or PS5 (the executable's name and container, how its keys are found, the
   extension letter, texture tiling and format codes, and the texture stores' magic, tile modes and level
-  counts) is kept in one place (`vicerpf_core::platform`): a second platform is one more value there, which
-  tests with a made-up one show (an executable of another container, a store of another magic), and no
-  other file needs an edit. But only Xbox Series is filled in, because no PC or PS5 file has been seen. An executable or archive of another
+  counts) is kept in one place (`vicerpf_core::platform`): a second platform is one more value there, and
+  tests with a made-up one show that the value is what is read (an executable of another container, a store
+  of another magic, its letter, extensions and keys). They do not decode, lay out or write a texture of that
+  platform: the store's chunk layout and the texture code are Xbox's, so a platform that lays those out
+  otherwise needs code beside its value. Only Xbox Series is filled in, because no PC or PS5 file has been seen. An executable or archive of another
   platform is refused with what was found; docs/FORMAT.md "Platforms" says what the Xbox executable shows
   of the others.
 - The game accepts written archives only with its signature check off (the mod loader does this).

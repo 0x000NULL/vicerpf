@@ -487,7 +487,7 @@ mod tests {
         put(&mut d, 0x40, &v(0x60));
         put(&mut d, 0x60 + 0x18, &0x6000_0000u64.to_le_bytes());
         put(&mut d, 0x60 + 0x30, &v(0xB0));
-        put(&mut d, 0xB8, b"blank_black ");
+        put(&mut d, 0xB8, b"blank_black\0");
         assert_eq!(text_of(&XBOX_SERIES, &d, "t.ztd", 0x100, &dict, false).as_deref(), Some("blank_black 3fb347dace547ef9"));
     }
 }

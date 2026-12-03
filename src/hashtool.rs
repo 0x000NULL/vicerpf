@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use vicerpf_core::{hash, names::{self, Names}};
 
 /// The one hash a kind word asks for, as printed bare.
@@ -107,7 +107,7 @@ pub fn whatis(h: &str, names: &Names, exe: Option<&Path>, json_out: bool) -> Res
                 }
             }
             if hits.len() > MENTIONS && !json_out {
-                println!("... and {} more entries: `vicerpf search <game> {v:x}` lists them", hits.len() - MENTIONS);
+                println!("... and {} more entries: `vicerpf search <game folder> {v:x}` lists them", hits.len() - MENTIONS);
             }
             any |= !hits.is_empty();
         }
@@ -119,26 +119,29 @@ pub fn whatis(h: &str, names: &Names, exe: Option<&Path>, json_out: bool) -> Res
     Ok(())
 }
 
-/// The names of every list under `<data folder>/third_party` (`.txt` files at any depth, read as
-/// `export --missing-from` reads a list), each as the hashes entries are named by, with the file it is in
-/// (the first that holds it).
-fn third_party(names: &Names) -> Result<std::collections::HashMap<u64, String>> {
-    let Some(root) = names.path.as_deref().and_then(Path::parent).map(|d| d.join("third_party")) else { return Ok(Default::default()) };
+/// The names of every list under `third_party` in the data folder, and in the folder beside the name list
+/// when that is another (`.txt` files at any depth, read as `export --missing-from` reads a list), each as
+/// the hashes entries are named by, with the file it is in (the first that holds it).
+fn third_party(names: &Names, data: Option<PathBuf>) -> Result<std::collections::HashMap<u64, String>> {
+    let mut roots: Vec<PathBuf> = names.path.as_deref().and_then(Path::parent).map(|d| d.join("third_party")).into_iter().collect();
+    roots.extend(data.map(|d| d.join("third_party")).filter(|d| !roots.contains(d)));
     let mut held = std::collections::HashMap::new();
-    let mut stack = vec![root.clone()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        let mut files: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
-        files.sort();
-        for p in files {
-            if p.is_dir() {
-                if p.file_name().is_some_and(|n| n != ".git") {
-                    stack.push(p);
-                }
-            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")) {
-                let label = format!("third_party/{}", p.strip_prefix(&root).unwrap_or(&p).to_string_lossy().replace('\\', "/"));
-                for h in listed(&p)? {
-                    held.entry(h).or_insert_with(|| label.clone());
+    for root in roots {
+        let mut stack = vec![root.clone()];
+        while let Some(d) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            let mut files: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+            files.sort();
+            for p in files {
+                if p.is_dir() {
+                    if p.file_name().is_some_and(|n| n != ".git") {
+                        stack.push(p);
+                    }
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt")) {
+                    let label = format!("third_party/{}", p.strip_prefix(&root).unwrap_or(&p).to_string_lossy().replace('\\', "/"));
+                    for h in listed(&p)? {
+                        held.entry(h).or_insert_with(|| label.clone());
+                    }
                 }
             }
         }
@@ -172,9 +175,13 @@ fn listed(p: &Path) -> Result<Vec<u64>> {
 /// own); with it every name, each with its source: the list's file, else `vicerpf names build`. With
 /// `missing_from`, only the names that list lacks.
 pub fn export(names: &Names, out: &Path, missing_from: Option<&Path>, all: bool) -> Result<()> {
+    export_with(names, Names::data_dir(), out, missing_from, all)
+}
+
+fn export_with(names: &Names, data: Option<PathBuf>, out: &Path, missing_from: Option<&Path>, all: bool) -> Result<()> {
     use std::io::Write;
     let have: std::collections::HashSet<u64> = missing_from.map_or(Ok(Vec::new()), listed)?.into_iter().collect();
-    let theirs = third_party(names)?;
+    let theirs = third_party(names, data)?;
     let mut list: Vec<(&str, &str)> = names.all().filter(|n| !have.contains(&hash::name64(n))).map(|n| (n, theirs.get(&hash::name64(n)).map_or("vicerpf names build", String::as_str))).filter(|(_, src)| all || src.starts_with("vicerpf")).collect();
     list.sort_unstable();
     let mut text = String::from("# name list from vicerpf names build: path<TAB>where the path string was found\n");
@@ -213,25 +220,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("third_party/db/sub")).unwrap();
         std::fs::create_dir_all(dir.join("third_party/db/.git")).unwrap();
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
         let names = dir.join("names.txt");
-        std::fs::write(&names, "alpha
-beta
-gamma
-").unwrap();
+        std::fs::write(&names, "alpha\nbeta\ngamma\n").unwrap();
+        std::fs::copy(&names, dir.join("elsewhere/names.txt")).unwrap();
         // their names keep the extension; a `#` line and a source column are not names; .git is not looked in
-        std::fs::write(dir.join("third_party/db/sub/a.txt"), "# header
-alpha.awc	somewhere
-").unwrap();
-        std::fs::write(dir.join("third_party/db/.git/b.txt"), "gamma
-").unwrap();
-        let n = Names::load(Some(names)).unwrap();
-        let read = |all| {
+        std::fs::write(dir.join("third_party/db/sub/a.txt"), "# header\nalpha.awc\tsomewhere\n").unwrap();
+        std::fs::write(dir.join("third_party/db/.git/b.txt"), "gamma\n").unwrap();
+        // the lists are those beside the name list and those in the data folder, wherever the list given is
+        let read = |list: &str, data: &str, all| {
+            let n = Names::load(Some(dir.join(list))).unwrap();
             let out = dir.join("out.txt");
-            super::export(&n, &out, None, all).unwrap();
+            super::export_with(&n, Some(dir.join(data)), &out, None, all).unwrap();
             std::fs::read_to_string(out).unwrap().lines().skip(1).map(String::from).collect::<Vec<_>>()
         };
-        assert_eq!(read(false), ["beta	vicerpf names build", "gamma	vicerpf names build"]);
-        assert_eq!(read(true), ["alpha	third_party/db/sub/a.txt", "beta	vicerpf names build", "gamma	vicerpf names build"]);
+        let own = ["beta\tvicerpf names build", "gamma\tvicerpf names build"];
+        let every = ["alpha\tthird_party/db/sub/a.txt", "beta\tvicerpf names build", "gamma\tvicerpf names build"];
+        assert_eq!(read("names.txt", "none", false), own);
+        assert_eq!(read("names.txt", "none", true), every);
+        assert_eq!(read("elsewhere/names.txt", ".", false), own);
+        assert_eq!(read("elsewhere/names.txt", ".", true), every);
+        assert_eq!(read("elsewhere/names.txt", "none", false).len(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

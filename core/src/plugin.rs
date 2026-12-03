@@ -161,14 +161,11 @@ pub fn load(dir: &Path) -> Result<Vec<CommandPlugin>> {
     files.sort();
     let mut plugins = Vec::new();
     for f in &files {
-        if f.extension().is_some_and(|x| x == "py") {
-            // a .py that fails to load (syntax error, missing module) may be a helper: it must not stop every command
-            match hook(f) {
-                Ok(p) => plugins.extend(p),
-                Err(e) => eprintln!("vicerpf: skipping plugin {}: {e:#}", f.display()),
-            }
-        } else {
-            plugins.push(parse(f).with_context(|| format!("plugin {}", f.display()))?);
+        // a plugin that fails to load (a manifest refused, a .py with a syntax error or a missing module: it may
+        // be a helper) is left out with its reason; it must not stop every command
+        match if f.extension().is_some_and(|x| x == "py") { hook(f) } else { parse(f).map(Some) } {
+            Ok(p) => plugins.extend(p),
+            Err(e) => eprintln!("vicerpf: skipping plugin {}: {e:#}", f.display()),
         }
     }
     Ok(plugins)
@@ -252,35 +249,12 @@ mod tests {
     fn a_python_hook_converts_and_back() {
         let dir = std::env::temp_dir().join(format!("vicerpf-hook-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("up.py"), "MATCH = '*.txt'
-EXT = 'up'
-MAGIC = b'ab'
-def convert(name, data):
-    print('noise')
-    return name.encode() + b':' + data.upper()
-def back(name, original, data):
-    return original[:1] + data.lower()
-").unwrap();
-        std::fs::write(dir.join("bad.py"), "MATCH = '*.bad'
-EXT = 'x'
-def convert(name, data):
-    raise ValueError('no good')
-").unwrap();
-        std::fs::write(dir.join("helper.py"), "X = 1
-").unwrap();
-        std::fs::write(dir.join("helper2.py"), "def convert(d):
-    return d
-").unwrap();
-        std::fs::write(dir.join("broken.py"), "import missing_module_xyz
-").unwrap();
-        std::fs::write(dir.join("fd.py"), "import os
-MATCH = '*.fd'
-EXT = 'x'
-MAGIC = 'ab'
-def convert(name, data):
-    os.write(1, b'JUNK')
-    return b'ok'
-").unwrap();
+        std::fs::write(dir.join("up.py"), "MATCH = '*.txt'\nEXT = 'up'\nMAGIC = b'ab'\ndef convert(name, data):\n    print('noise')\n    return name.encode() + b':' + data.upper()\ndef back(name, original, data):\n    return original[:1] + data.lower()\n").unwrap();
+        std::fs::write(dir.join("bad.py"), "MATCH = '*.bad'\nEXT = 'x'\ndef convert(name, data):\n    raise ValueError('no good')\n").unwrap();
+        std::fs::write(dir.join("helper.py"), "X = 1\n").unwrap();
+        std::fs::write(dir.join("helper2.py"), "def convert(d):\n    return d\n").unwrap();
+        std::fs::write(dir.join("broken.py"), "import missing_module_xyz\n").unwrap();
+        std::fs::write(dir.join("fd.py"), "import os\nMATCH = '*.fd'\nEXT = 'x'\nMAGIC = 'ab'\ndef convert(name, data):\n    os.write(1, b'JUNK')\n    return b'ok'\n").unwrap();
         let p = load(&dir).unwrap();
         if python().is_none() {
             eprintln!("no Python on this machine: the hook test is skipped");
@@ -339,7 +313,10 @@ def convert(name, data):
         let dir = std::env::temp_dir().join(format!("vicerpf-plugin-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.json"), r#"{ "name": "t", "match": "*.zdr", "magic": "4d5a", "ext": "obj", "convert": ["python", "x.py"], "back": [] }"#).unwrap();
+        // a manifest that is refused is left out, not an error for the folder
+        std::fs::write(dir.join("b.json"), r#"{ "name": "d", "match": "*.zdr", "ext": "lf.txt", "convert": ["x"] }"#).unwrap();
         let p = load(&dir).unwrap();
+        assert_eq!(p.len(), 1);
         assert_eq!((p[0].name.as_str(), p[0].ext.as_str(), p[0].magic.as_slice(), p[0].convert.len()), ("t", "obj", &b"MZ"[..], 2));
         assert!(p[0].handles("a.zdr", b"MZ..") && !p[0].handles("a.zdr", b"..") && p[0].back("a", b"", b"").is_none());
         std::fs::remove_dir_all(&dir).unwrap();

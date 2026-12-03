@@ -43,7 +43,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Parser)]
 #[command(version, about = "List, extract, convert, verify and rebuild GTA VI RPF9 archives")]
 struct Cli {
-    /// The game executable the keys are read from (default: game_scarlett_master.exe above the archive)
+    /// The game executable the keys are read from (default: the game's executable above the archive)
     #[arg(long, global = true)]
     exe: Option<PathBuf>,
     /// The name list (default: VICERPF_NAMES, else names.txt in the vicerpf data folder)
@@ -220,7 +220,7 @@ enum Cmd {
         /// A name (picador), an entry path, a name64 or a 32-bit hash (0x...); "build" builds the index
         what: String,
         /// Also list, among the names an entry uses, joaat matches and text matches of names under 6
-        /// characters (some are chance matches)
+        /// characters or shared by more than 8 entries (some are chance matches)
         #[arg(long)]
         all: bool,
         /// With build: skip entries larger than this many MB
@@ -504,13 +504,14 @@ fn desktop_folder() -> Option<PathBuf> {
     if let Some(d) = known_game_folder(&here, &saved) {
         return Some(d);
     }
-    println!("Choose the GTA VI game folder (the one that holds game_scarlett_master.exe) in the dialog.");
+    let exe = vicerpf_core::platform::PLATFORMS.iter().map(|p| p.exe).collect::<Vec<_>>().join(" or ");
+    println!("Choose the GTA VI game folder (the one that holds {exe}) in the dialog.");
     fn fail(msg: String) -> ! {
         eprintln!("{msg} Press Enter to close.");
         let _ = std::io::stdin().read_line(&mut String::new());
         std::process::exit(1);
     }
-    let picked = match browse_folder("vicerpf: choose the GTA VI game folder (the one that holds game_scarlett_master.exe)") {
+    let picked = match browse_folder(&format!("vicerpf: choose the GTA VI game folder (the one that holds {exe})")) {
         Ok(Some(p)) => p,
         Ok(None) => std::process::exit(0), // cancelled
         Err(e) => fail(e.into()),
@@ -521,7 +522,7 @@ fn desktop_folder() -> Option<PathBuf> {
             let _ = std::fs::write(&saved, d.display().to_string());
             Some(d)
         }
-        None => fail(format!("{} is not the game folder: neither it nor a folder above it holds game_scarlett_master.exe and archives (.rpf).", picked.display())),
+        None => fail(format!("{} is not the game folder: neither it nor a folder above it holds {exe} and archives (.rpf).", picked.display())),
     }
 }
 
