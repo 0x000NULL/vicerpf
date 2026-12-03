@@ -21,7 +21,7 @@ vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1 --unnamed   # archives and entry 
 vicerpf info  common.rpf
 vicerpf ls    levels.rpf -r -l              # -r: inside nested archives, -l: sizes and storage
 vicerpf cat   common.rpf/data/version.txt
-vicerpf cat   --raw appdata0.rpf/3a83f72986f72d09   # stored bytes, undecoded; unnamed entries by hash
+vicerpf cat   --raw appdata0.rpf/092df78629f7833a   # stored bytes, undecoded; unnamed entries by hash
 vicerpf extract data.rpf -o out -r          # -r: nested archives' contents instead of the .rpf files
 vicerpf extract common.rpf -p "*.meta"
 vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"
@@ -175,8 +175,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   every texture as DDS instead of PNG. A DDS holds every level the texture has (its mip chain, DX10
   header, the texture's own DXGI format), so it holds all of the texture's stored pixels. BCn blocks are
   decoded by bcpack-rs; the 4 KiB Gfx10 detiling is ported from it. All 2,612 dictionaries of 1.0.2.1:
-  6,561 textures convert; 177 arrays and volumes (2 to 156 slices) are left out with a message, and the
-  rest of their dictionary converts. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
+  6,561 textures convert; 177 arrays and volumes (2 to 156 slices) are left out with a message and
+  counted as failed (so `convert` of textures.rpf ends with status 1), and the rest of their dictionary
+  converts. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
   builds before this one left out, 14 convert now and 118 are volumes.
 - Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack- or zlib-compressed) go to a folder with one
   PNG per texture, named by the name list or by the 16 hex digits of the texture's hash (src/ttpf.rs;
@@ -452,7 +453,7 @@ of each shader is read so far.
 and builds a full-text index ([tantivy](https://github.com/quickwit-oss/tantivy)) of each entry's path
 and decoded text: PSIN and RBF0 files as the XML `convert` writes, text tables as label and text, the names of a
 texture dictionary's textures with their name64 (so a texture's hash finds its dictionary; a dictionary
-whose textures do not all decode, 18 of the 2,612 in 1.0.2.1, is indexed by its path only), and entries
+whose textures do not all decode, 9 of the 2,612 in 1.0.2.1, is indexed by its path only), and entries
 that are UTF-8 text. `search <game> <words>` lists the entries whose path or text holds all the words
 (whole words, any case; `"two words"` in quotes is a phrase), each with the line that matched. Han, kana
 and hangul are written without spaces, so there each character is a word and a run of them in the query
@@ -496,8 +497,8 @@ vicerpf repack  common.rpf out/common.rpf -o mods/common.rpf      # every file u
 vicerpf replace data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt writing.zmt -o mods/data.rpf
 ```
 
-Each writes a new copy of the archive on disk (never the original), rebuilding nested archives on the
-way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
+Each writes a new copy of the archive on disk (never the original; the folder given to `-o` must
+exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
 stored, encryption included. New contents are stored unencrypted, in the storage form of the entry they
 replace (docs/FORMAT.md, "Storage forms"): a resource as 16 zero bytes and chunks cut at its memory
 blocks, an ordinary file as 64 KiB chunks, a sound or nested archive as it is. A replaced entry keeps
@@ -684,8 +685,8 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 | `names build` (reads every entry up to 32 MB) | 7 min 32 s |
 | `refs build` (every entry up to 64 MB: 59.6 million references, an 850 MB index) | 2 min 42 s |
 | `refs picador` (168 entries that mention it) | 0.8 s |
-| `search build` (every entry up to 64 MB but models and collision: a 590 MB index) | 1 min 5 s |
-| `search picador` (321 entries) | 0.2 s; 0.25 to 0.3 s with the index not in the OS cache |
+| `search build` (every entry up to 64 MB but models and collision: a 1,023 MB index) | 1 min 19 s |
+| `search picador` (329 entries) | 0.5 s |
 
 Archive files are memory-mapped once and read in parallel (rayon).
 
