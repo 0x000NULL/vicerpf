@@ -32,7 +32,7 @@
 //! root and the maps were read (earlier builds): it starts at the first block and shows maps as hex,
 //! and is applied that way. A `block` that is not the root's block is refused.
 
-mod resource;
+pub(crate) mod resource;
 
 use crate::psin::Dict;
 use anyhow::{bail, ensure, Context, Result};

@@ -47,18 +47,21 @@ fn kind(d: &[u8]) -> Option<&'static str> {
         _ if d.starts_with(crate::rbf::MAGIC) => "an RBF0 file",
         _ if d.starts_with(b"ADAT") => "an AWC file",
         _ if d.starts_with(b"9FPR") => "an RPF9 archive",
+        _ if crate::convert::pso_resource(d) => "a PSO resource",
         _ if texttable::is_table(d) => "a text table",
         _ => return None,
     })
 }
 
 /// What the readers of `convert` find in `d` (the entry `name`, `virt` bytes of virtual block): its
-/// format, what it holds, and how many of them, or why it does not read.
-fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<(&'static str, &'static str, Result<usize>)> {
+/// format, what it holds, and how many of them, or why it does not read. `0DRP` at +0x10 is read as a
+/// text table when `table`, else as a PSO resource of another kind (the entry's kind decides).
+fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool) -> Option<(&'static str, &'static str, Result<usize>)> {
     let v = virt as usize;
     Some(match () {
         _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::pso::to_xml(d, virt, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
         _ if d.starts_with(crate::rbf::MAGIC) => ("an RBF0 file", "documents", crate::rbf::to_xml(d).map(|_| 1)),
+        _ if texttable::is_table(d) && !table => ("a PSO resource", "documents", crate::pso::to_xml(d, virt, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
         _ if texttable::is_table(d) => ("a text table", "texts", texttable::entries(d).map(|l| l.map_or(0, |l| l.len()))),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => ("a texture dictionary", "textures", crate::texture::dictionary(pf, d, v).map(|t| t.len())),
         _ if name.ends_with(&pf.ext("vert")) && virt > 0 => ("a vertex buffer dictionary", "vertex buffers", crate::model::vertex_sets(d, v).map(|m| m.len())),
@@ -74,7 +77,9 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<(&
 fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], path: &str, r: &mut Report) {
     let Ok(old) = a.read(&ctx.exe, e) else { return };
     let name = ctx.name(e);
-    let other = kind(&old).filter(|&k| kind(bytes) != Some(k));
+    // a text table's header with a body that does not read is told by contents() below
+    let other = kind(&old).filter(|&k| kind(bytes) != Some(k) && !(k == "a text table" && texttable::is_table(bytes)));
+    let table = !crate::convert::pso_resource(&old);
     if let Some(k) = other {
         r.errors.push(format!("{path}: the entry is {k}, the file is not"));
     } else if a.is_archive(e) {
@@ -82,9 +87,9 @@ fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8],
         check_archive(ctx, Archive::open_source(&ctx.exe, src, Path::new(""), 0, bytes.len() as u64, name.clone()), path, r);
     }
     // a body of garbage behind the right header, or of the right size, is not the entry's format
-    if let (None, Some((k, what, Ok(n)))) = (other, contents(ctx.exe.platform, &old, &name, e.virt).filter(|c| c.2.as_ref().is_ok_and(|&n| n > 0))) {
+    if let (None, Some((k, what, Ok(n)))) = (other, contents(ctx.exe.platform, &old, &name, e.virt, table).filter(|c| c.2.as_ref().is_ok_and(|&n| n > 0))) {
         let virt = if e.virt > 0 { (bytes.len() as u64).saturating_sub(e.size - e.virt) } else { 0 };
-        match contents(ctx.exe.platform, bytes, &name, virt) {
+        match contents(ctx.exe.platform, bytes, &name, virt, table) {
             Some((_, _, Ok(m))) if m > 0 => {}
             Some((_, _, Err(err))) => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file does not read as one: {err:#}")),
             _ => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file holds none")),
@@ -444,6 +449,22 @@ pub(crate) mod tests {
         let toc = raw_errors(&ctx, &a, "inner.rpf", &inner[..0x40], &dir);
         assert!(toc.len() == 1 && toc[0].contains("reading the TOC"), "{toc:?}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A raw replacement is checked as what the entry is: a PSO resource that is not a text table is
+    /// "a PSO resource" whose data must read, not "a text table" of no texts, and a text table given
+    /// for it is another kind.
+    #[test]
+    fn a_pso_resource_is_checked_as_one() {
+        let pf = Exe::empty().platform;
+        let (d, virt) = crate::pso::resource::tests::resource(&[(0xB2, 4, &[(0x61, 0, 21, 0, 0)])], (0xE1, &[]), &[(0xB2, 7u32.to_le_bytes().to_vec())], 1);
+        assert_eq!((kind(&d), kind(&table())), (Some("a PSO resource"), Some("a text table")));
+        let c = contents(pf, &d, "x.zmt", virt, false).unwrap();
+        assert_eq!((c.0, c.1, c.2.unwrap()), ("a PSO resource", "documents", 1));
+        let mut bad = d.clone();
+        bad[0x40..].fill(0xFF);
+        assert_eq!(kind(&bad), Some("a PSO resource"));
+        assert!(contents(pf, &bad, "x.zmt", virt, false).unwrap().2.is_err());
     }
 
     /// A whole file for an entry that `convert` reads must read as the same format: a text table's

@@ -71,7 +71,7 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::{apply, to_xml};
     use crate::psin::Dict;
     use std::collections::BTreeMap;
@@ -80,7 +80,7 @@ mod tests {
     /// one enum, regions (type, bytes), the root's reference; laid out as the game's are (root, then
     /// schemas, then data), the last region in the physical block.
     #[allow(clippy::type_complexity)]
-    fn resource(structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], en: (u32, &[(i64, u32)]), regions: &[(u32, Vec<u8>)], root: u64) -> (Vec<u8>, u64) {
+    pub(crate) fn resource(structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], en: (u32, &[(i64, u32)]), regions: &[(u32, Vec<u8>)], root: u64) -> (Vec<u8>, u64) {
         let p = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
         let mut d = vec![0u8; 0x60];
         d[0x10..0x15].copy_from_slice(b"0DRP\x7a");
