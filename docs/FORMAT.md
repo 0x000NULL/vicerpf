@@ -2117,7 +2117,7 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   found.
 - vicerpf gives a vehicle fragment (all three levels of detail) the colour of its vehicle's first recipe
   as the base colour factor of every material of the paint shader (name hash 0x4AA38282, its name is not
-  known) that names 0x5D7A3A87CC19967D (no texture) as its DiffuseTex: 9 of the 34 materials of
+  known; of a vehicle without it, of every material) that names 0x5D7A3A87CC19967D (no texture) as its DiffuseTex: 9 of the 34 materials of
   picador_hi.zft with its wheels, 8 of the 32 of phoenix_hi.zft (every untextured shader was painted
   before: 13 of 35 and 12 of 33). The shader is told by what it carries: 320 of the 324 `_hi`
   fragments of one-word names (the vehicles) have it, and in them it is the untextured shader with most
@@ -2125,7 +2125,8 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   each shader's materials in a colour of its own, the body, doors and bonnet are its, and so is the
   number plate. The other untextured shaders get no colour: 0x03B27476 (255 vehicles), 0x469EBE36 (120),
   0x4D2B05E7 (233: on the phoenix the front lamp panels and a trim strip), 0xBD71BDBF (no parameter,
-  the wiper sweep) and six rarer ones; four vehicles have only those and stay plain. When that colour is 0xFFFF00FF the vehicle is not painted (22 vehicles; the next recipe's
+  the wiper sweep) and six rarer ones; the four vehicles that have only those (rhode, dzy, dzy80,
+  dzy200) get every untextured material painted, the lamps too. When that colour is 0xFFFF00FF the vehicle is not painted (22 vehicles; the next recipe's
   colour is not taken). The four bytes / 255 are the factor, taken as linear values as glTF's factor
   is. Whether the game draws the body with this colour, and whether it takes the bytes as linear, was
   not followed in the executable. What speaks for linear: read as sRGB, 155 of the 285 first colours

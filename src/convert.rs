@@ -328,7 +328,7 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     let missed: Vec<String> = groups.iter().flat_map(|(a, g)| g.iter().filter(|(i, _)| !matched[*i]).map(|(_, p)| format!("no model of {} matches {p}", a.label))).collect();
     ensure!(missed.is_empty(), "--join: {}", missed.join("; "));
     if !boxes.is_empty() {
-        eprintln!("left out {} stand-in boxes (half a metre wide at the origin: what the ped archives hold for a hair they do not draw as a model): {}", boxes.len(), boxes.join(", "));
+        eprintln!("left out {} stand-in boxes (half a metre wide at the origin: what the ped archives hold for a hair or an accessory they do not draw as a model): {}", boxes.len(), boxes.join(", "));
     }
     ensure!(!parts.is_empty(), "the models {} matches hold no drawable", patterns.join(" or "));
     eprintln!("joined {} parts: {}", took.len(), took.join(", "));

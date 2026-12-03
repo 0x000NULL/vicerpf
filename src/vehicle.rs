@@ -36,8 +36,8 @@ const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
 /// the bonnet are its. The other untextured shaders are 0x03B27476 (255 vehicles), 0x469EBE36 (120),
 /// 0x4D2B05E7 (233: on the phoenix, the front lamp panels and a trim strip), 0xBD71BDBF (no parameter:
 /// the wiper sweep) and six rarer ones: none is painted. Four of the 324 have untextured shaders of
-/// those and none of this one: they stay unpainted. A number plate has the body's shader and the body's
-/// paint.
+/// those and none of this one: there every untextured shader is painted, as the lamps are not told
+/// apart. A number plate has the body's shader and the body's paint.
 const PAINT: u32 = 0x4AA3_8282;
 /// The name hash of the shader of window glass: the panes of six vehicles of five archives have it,
 /// and its diffuse texture carries the glass's alpha.
@@ -136,15 +136,17 @@ pub fn colour(d: &[u8], vehicle: u32) -> Result<Option<[u8; 4]>> {
 
 /// The glTF binary `glb` of `ds` with `rgba` as the base colour factor of every material of the paint
 /// shader (`names`: the shader name hashes of each drawable, model::shader_names) that names no diffuse
-/// texture; a shader no primitive uses has no material. The four bytes are taken as linear values, which
+/// texture; of a model without that shader, every material that names none; a shader no primitive uses
+/// has no material. The four bytes are taken as linear values, which
 /// is what glTF's factor is (the recipes' colours are dark: their brightest channel's median is 30 of
 /// 255, against 102 and 123 in the palettes the same member `colour` holds, as linear values of such
 /// colours would be; not checked against the executable).
 pub fn paint(glb: &[u8], ds: &[Drawable], names: &[Vec<u32>], rgba: [u8; 4]) -> Result<Vec<u8>> {
     let factor = format!("\"baseColorFactor\":[{:?},{:?},{:?},{:?}],", rgba[0] as f64 / 255.0, rgba[1] as f64 / 255.0, rgba[2] as f64 / 255.0, rgba[3] as f64 / 255.0);
+    let any = names.iter().flatten().any(|&h| h == PAINT);
     edit(glb, |js| {
         for (di, d) in ds.iter().enumerate() {
-            for si in (0..d.diffuse.len()).filter(|&si| d.diffuse[si] == Some(NO_TEXTURE) && names.get(di).and_then(|n| n.get(si)) == Some(&PAINT)) {
+            for si in (0..d.diffuse.len()).filter(|&si| d.diffuse[si] == Some(NO_TEXTURE) && (!any || names.get(di).and_then(|n| n.get(si)) == Some(&PAINT))) {
                 // model::glb names a material after its drawable and shader
                 let name = format!("\"name\":\"drawable{di}_shader{si}\"");
                 if let Some(at) = js.find(&name).and_then(|at| Some(at + js[at..].find("\"pbrMetallicRoughness\":{")? + 24)) {
@@ -662,8 +664,8 @@ pub fn painted(exe: &Exe, game: &Path, name: &str, data: &[u8], virt: usize, ds:
     let names = match crate::model::shader_names(data, virt) {
         Ok(names) => names,
         Err(err) => {
-            eprintln!("{name}: shaders: {err:#}");
-            return glb;
+            eprintln!("{name}: shaders: {err:#}: painted without telling the paint shader");
+            Vec::new()
         }
     };
     if names.iter().flatten().any(|&h| h == GLASS) {
@@ -672,7 +674,7 @@ pub fn painted(exe: &Exe, game: &Path, name: &str, data: &[u8], virt: usize, ds:
             Err(err) => eprintln!("{name}: glass: {err:#}"),
         }
     }
-    if !names.iter().flatten().any(|&h| h == PAINT) || !ds.iter().any(|d| d.diffuse.contains(&Some(NO_TEXTURE))) {
+    if !ds.iter().any(|d| d.diffuse.contains(&Some(NO_TEXTURE))) {
         return glb;
     }
     let got = metadata(exe, game, &format!("{vehicle}/vehicleinfo")).and_then(|d| d.map_or(Ok(None), |d| colour(&d, hash::joaat(vehicle))));
@@ -756,6 +758,12 @@ mod tests {
         let doc: Value = serde_json::from_slice(&out[20..20 + n]).unwrap();
         let factors: Vec<&Value> = doc["materials"].as_array().unwrap().iter().map(|m| &m["pbrMetallicRoughness"]["baseColorFactor"]).collect();
         assert_eq!(factors, [&serde_json::json!([0.2, 0.4, 0.0, 1.0]), &Value::Null, &Value::Null, &Value::Null]);
+        // a model without the paint shader: every material that names no texture
+        let out = paint(&glb, &ds, &[vec![0x4D2B_05E7; 5]], [51, 102, 0, 255]).unwrap();
+        let n = u32::from_le_bytes(out[12..16].try_into().unwrap()) as usize;
+        let doc: Value = serde_json::from_slice(&out[20..20 + n]).unwrap();
+        let painted: Vec<bool> = doc["materials"].as_array().unwrap().iter().map(|m| !m["pbrMetallicRoughness"]["baseColorFactor"].is_null()).collect();
+        assert_eq!(painted, [true, false, false, true]);
         let old = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         assert_eq!(&out[20 + n..], &glb[20 + old..]); // the binary chunk as it was
         let text = String::from_utf8(out[20..20 + n].to_vec()).unwrap().replace("\"baseColorFactor\":[0.2,0.4,0.0,1.0],", "");

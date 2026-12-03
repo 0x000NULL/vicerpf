@@ -226,7 +226,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   vehicle `_hi` fragments have it, and in them it holds 34.8 of the 35.9 million vertices of untextured
   shaders; in a picture of a vehicle with each shader's materials in a colour of its own, the body, the
   doors and the bonnet are its. Lamp panels, trim strips and every other untextured shader get no
-  colour (white, glTF's default); the 4 vehicles of the 324 without that shader stay plain; a number
+  colour (white, glTF's default); the 4 vehicles of the 324 without that shader (rhode, dzy, dzy80,
+  dzy200) have every untextured material painted, lamps too; a number
   plate has the body's shader and so the body's colour. Whether the game paints the body
   with exactly that colour, and reads its bytes as linear values, was not followed in the executable
   (docs/FORMAT.md, "A vehicle's colour and wheels"). 17,189 materials (15%) have their image; 319
@@ -302,12 +303,15 @@ Each entry goes to its own path under the output folder, by what it holds:
     `metaped_fragments.rpf` (a ped's definition names it: `metapeds.zmt`, above).
   - Face: `head_fr1_lat_035_m_full+hi.zdd` is the face (8,983 vertices, 18 cm wide);
     `head_fr1_lat_035_m_eyes_full+hi.zdd` is only the eye region (434 vertices, 8 cm wide) and carries
-    the eyes. One pattern, `head_fr1_lat_035_m_*full+hi.zdd`, takes both. A part of `metapeds_e.rpf`
+    the eyes. One pattern, `head_fr1_lat_035_m_*full+hi.zdd`, takes both. That face, like every head
+    that is not a base head, comes out plain grey; for a textured face take
+    `head_fr1_base_000_m_*full+hi.zdd` instead. A part of `metapeds_e.rpf`
     (`eyes_fr1_000+hi.zdd`) is a second pair of eyes on top of them.
   - Skin: `hand_fr1_000_nude_cull+hi.zdd` of `metapeds_hand.rpf` is the skin from the neck to the hands
     (torso and arms), not the hands alone; `feet_fr1_000_nude_cull+hi.zdd` of `metapeds_f.rpf` is the legs;
     `hand_fr1_000_tshirt_a02+hi.zdd` is the arms for a T-shirt. Skin has a texture where a kit lists
-    the part (the base heads of the ambient peds, arms and legs), else it is plain.
+    the part (the base heads of most ambient peds, their arms and legs; the overweight male's `mo1` base
+    head, hands and feet are plain too), else it is plain.
   - Clothes: tops in `metapeds_t.rpf`, trousers in `metapeds_p.rpf`, shoes in `metapeds_s.rpf`; hair in
     `metapeds_hair.rpf`, whose parts are stand-ins (below).
 
@@ -338,8 +342,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   lists them either), and hair (the game draws it from strand data that vicerpf does not read, and the
   ped archives hold stand-ins: of the 553 models of `metapeds_hair.rpf`, 531 are one triangle 1.5 cm
   across and 7 a cube half a metre wide on the origin, which a ped would wear as a box at the pelvis;
-  `--join` leaves such a cube out and names it, so a ped joined with a hair is bald unless the hair is
-  a real model).
+  `metapeds_s.rpf` has one such cube too, an accessory; `--join` leaves such a cube out and names it,
+  so a ped joined with a hair is bald unless the hair is a real model).
 
 `convert` prints how many entries it wrote, how many it did not convert (a form it has no converter for,
 or one of the limits above that vicerpf does not read, array and volume textures and sounds of a codec it
