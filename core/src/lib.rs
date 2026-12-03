@@ -1,7 +1,7 @@
 //! GTA VI RPF9 archives: open, decrypt and decode them (`rpf`), with keys and cipher tables taken from
 //! the user's own `game_scarlett_master.exe` (`exe`); name their entries (`hash`, `names`); check them
-//! (`verify`); and write changed copies (`write`). The format is described in docs/FORMAT.md of the
-//! repository. Nothing from the game is part of this crate.
+//! (`verify`); and write changed copies (`write`). What differs per platform is in `platform`. The
+//! format is described in docs/FORMAT.md of the repository. Nothing from the game is part of this crate.
 //!
 //! ```no_run
 //! use vicerpf_core::{exe::Exe, rpf::Archive};
@@ -18,6 +18,7 @@ pub mod crypto;
 pub mod exe;
 pub mod hash;
 pub mod names;
+pub mod platform;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod plugin;
 pub mod rpf;

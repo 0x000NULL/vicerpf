@@ -100,6 +100,7 @@ pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict
 /// One entry: what it converts to, written under `base` (its own path in the output folder).
 fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, n: &mut Count) -> Result<()> {
     use vicerpf_core::plugin::Converter;
+    let pf = ctx.exe.platform;
     if let Some(p) = ctx.plugins.iter().find(|p| p.handles(name, data)) {
         write(&with_ext(base, p.ext()), &p.convert(name, data)?)?;
         n.plugin += 1;
@@ -116,8 +117,8 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             }
             _ => n.skipped += 1,
         }
-    } else if name.ends_with(".ztd") && virt > 0 {
-        for t in texture::dictionary(data, virt as usize)? {
+    } else if name.ends_with(&pf.ext("td")) && virt > 0 {
+        for t in texture::dictionary(pf, data, virt as usize)? {
             let lv0 = match texture::level0(&t) {
                 Ok(b) => b,
                 Err(err) => {
@@ -137,8 +138,8 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 n.dds += 1;
             }
         }
-    } else if [".zdr", ".zdd", ".zft", ".zvert"].iter().any(|x| name.ends_with(x)) && virt > 0 {
-        let ds = if name.ends_with(".zvert") { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
+    } else if ["dr", "dd", "ft", "vert"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 {
+        let ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
         if ds.is_empty() {
             n.skipped += 1;
             return Ok(());

@@ -16,6 +16,7 @@
 //!   compressed entry read: it is the set that makes the entry's first chunk inflate.
 
 use anyhow::{bail, ensure, Context, Result};
+use crate::platform::{Platform, PLATFORMS, XBOX_SERIES};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -52,6 +53,8 @@ pub struct Exe {
     keys: HashMap<u32, Key>,           // flags-2 keys by id
     rsa: HashMap<u32, Rsa>,            // flags-5 keys by id
     exts: Vec<String>,
+    /// The platform the executable is built for, named by its extension table.
+    pub platform: &'static Platform,
 }
 
 fn u32le(b: &[u8], o: usize) -> u32 {
@@ -120,6 +123,55 @@ fn parse_rsa(der: &[u8]) -> Option<Rsa> {
     (n.len() >= 128).then_some(Rsa { n, e })
 }
 
+/// Key records, RSA keys and the offsets of the cipher tables' input sets.
+pub type Found = (HashMap<u32, Key>, HashMap<u32, Rsa>, Vec<usize>);
+
+/// The keys and cipher tables of an Xbox Series executable's `.rdata` (at `va`), found by their shapes.
+pub(crate) fn scan(va: u64, rd: &[u8]) -> Result<Found> {
+    let at = |addr: u64, len: usize| -> Option<&[u8]> {
+        let o = addr.checked_sub(va)? as usize;
+        rd.get(o..o.checked_add(len)?)
+    };
+    // key records
+    let (mut keys, mut rsa) = (HashMap::new(), HashMap::new());
+    for o in (0..rd.len().saturating_sub(24)).step_by(8) {
+        let (tag, blob, len) = (u64le(rd, o), u64le(rd, o + 8), u64le(rd, o + 16));
+        let (id, flags) = ((tag >> 32) as u32, (tag >> 24) & 0xFF);
+        if tag & 0xFF_FFFF != 0 {
+            continue;
+        }
+        if flags == 2 && len == BLOB_LEN {
+            let Some(b) = at(blob, BLOB_LEN as usize) else { continue };
+            let magic = u32le(b, 0);
+            if magic == MAGIC_DEC || magic == MAGIC_ENC {
+                keys.insert(id, Key {
+                    magic,
+                    rk: std::array::from_fn(|w| u32le(b, 4 + w * 4)),
+                    fin: (0..16).map(|t| b[244 + t * 256..244 + (t + 1) * 256].try_into().unwrap()).collect(),
+                });
+            }
+        } else if flags == 5 && (128..=1024).contains(&len) {
+            if let Some(k) = at(blob, len as usize).filter(|b| b[0] == 0x30).and_then(parse_rsa) {
+                rsa.insert(id, k);
+            }
+        }
+    }
+    ensure!(keys.contains_key(&0x1000_0001), "no archive keys found (not a GTA VI executable?)");
+    // the input-table sets (16-byte aligned; key blobs' own tables are not)
+    let mut sets = Vec::new();
+    let mut o = 0;
+    while o + 0x1000 + 16 * 1024 <= rd.len() {
+        if permutations(rd, o) {
+            sets.push(o);
+            o += 0x1000;
+        } else {
+            o += 16;
+        }
+    }
+    ensure!(sets.len() >= 2, "no cipher tables found");
+    Ok((keys, rsa, sets))
+}
+
 impl Exe {
     pub fn load(path: &Path) -> Result<Exe> {
         use std::io::{Read, Seek, SeekFrom};
@@ -142,32 +194,7 @@ impl Exe {
             let o = addr.checked_sub(va)? as usize;
             rd.get(o..o.checked_add(len)?)
         };
-        // key records
-        let (mut keys, mut rsa) = (HashMap::new(), HashMap::new());
-        for o in (0..rd.len().saturating_sub(24)).step_by(8) {
-            let (tag, blob, len) = (u64le(&rd, o), u64le(&rd, o + 8), u64le(&rd, o + 16));
-            let (id, flags) = ((tag >> 32) as u32, (tag >> 24) & 0xFF);
-            if tag & 0xFF_FFFF != 0 {
-                continue;
-            }
-            if flags == 2 && len == BLOB_LEN {
-                let Some(b) = at(blob, BLOB_LEN as usize) else { continue };
-                let magic = u32le(b, 0);
-                if magic == MAGIC_DEC || magic == MAGIC_ENC {
-                    keys.insert(id, Key {
-                        magic,
-                        rk: std::array::from_fn(|w| u32le(b, 4 + w * 4)),
-                        fin: (0..16).map(|t| b[244 + t * 256..244 + (t + 1) * 256].try_into().unwrap()).collect(),
-                    });
-                }
-            } else if flags == 5 && (128..=1024).contains(&len) {
-                if let Some(k) = at(blob, len as usize).filter(|b| b[0] == 0x30).and_then(parse_rsa) {
-                    rsa.insert(id, k);
-                }
-            }
-        }
-        ensure!(keys.contains_key(&0x1000_0001), "no archive keys found (not a GTA VI executable?)");
-        // the extension table
+        // the extension table, whose first letters name the platform
         let short = |p: u64| -> Option<String> {
             let b = at(p, 8)?;
             let n = b.iter().position(|&c| c == 0)?;
@@ -181,20 +208,10 @@ impl Exe {
                 }
                 (0..EXT_TYPES).map(|t| short(u64le(&rd, o + t * 8))).collect::<Option<Vec<_>>>()
             })
-            .context("no file type table found")?;
-        // the input-table sets (16-byte aligned; key blobs' own tables are not)
-        let mut sets = Vec::new();
-        let mut o = 0;
-        while o + 0x1000 + 16 * 1024 <= rd.len() {
-            if permutations(&rd, o) {
-                sets.push(o);
-                o += 0x1000;
-            } else {
-                o += 16;
-            }
-        }
-        ensure!(sets.len() >= 2, "no cipher tables found");
-        Ok(Exe { rdata: rd, sets, dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys, rsa, exts })
+            .context("no file type table found (not a GTA VI executable?)")?;
+        let platform = crate::platform::by_letter(exts[1].as_bytes()[0]).with_context(|| format!("the executable's extensions are {}", exts.join(" ")))?;
+        let (keys, rsa, sets) = (platform.keys)(va, &rd)?;
+        Ok(Exe { rdata: rd, sets, dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys, rsa, exts, platform })
     }
 
     fn table_set(&self, o: usize) -> TableSet {
@@ -285,20 +302,19 @@ impl Exe {
     /// No keys or tables: enough for archives in the clear (tests).
     #[doc(hidden)]
     pub fn empty() -> Exe {
-        Exe { rdata: Vec::new(), sets: Vec::new(), dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys: HashMap::new(), rsa: HashMap::new(), exts: Vec::new() }
+        Exe { rdata: Vec::new(), sets: Vec::new(), dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys: HashMap::new(), rsa: HashMap::new(), exts: Vec::new(), platform: &XBOX_SERIES }
     }
 
     /// The executable beside or above `start` (an archive or the game folder).
     pub fn find(start: &Path) -> Result<PathBuf> {
         let mut dir = if start.is_dir() { Some(start) } else { start.parent() };
         while let Some(d) = dir {
-            let p = d.join("game_scarlett_master.exe");
-            if p.is_file() {
+            if let Some(p) = PLATFORMS.iter().map(|p| d.join(p.exe)).find(|p| p.is_file()) {
                 return Ok(p);
             }
             dir = d.parent();
         }
-        bail!("game_scarlett_master.exe not found above {}: pass --exe", start.display())
+        bail!("{} not found above {}: pass --exe", PLATFORMS.map(|p| p.exe).join(" or "), start.display())
     }
 }
 

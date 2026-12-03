@@ -9,7 +9,7 @@ use crate::{texttable, unconvert, Ctx};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use vicerpf_core::{rpf::Archive, write};
+use vicerpf_core::{platform::Platform, rpf::Archive, write};
 
 /// The files under `dir`, by their path relative to it (with '/').
 pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
@@ -52,14 +52,14 @@ fn kind(d: &[u8]) -> Option<&'static str> {
 
 /// What the readers of `convert` find in `d` (the entry `name`, `virt` bytes of virtual block): its
 /// format, what it holds, and how many of them, or why it does not read.
-fn contents(d: &[u8], name: &str, virt: u64) -> Option<(&'static str, &'static str, Result<usize>)> {
+fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<(&'static str, &'static str, Result<usize>)> {
     let v = virt as usize;
     Some(match () {
         _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::pso::to_xml(d, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
         _ if texttable::is_table(d) => ("a text table", "texts", texttable::entries(d).map(|l| l.map_or(0, |l| l.len()))),
-        _ if name.ends_with(".ztd") && virt > 0 => ("a texture dictionary", "textures", crate::texture::dictionary(d, v).map(|t| t.len())),
-        _ if name.ends_with(".zvert") && virt > 0 => ("a vertex buffer dictionary", "vertex buffers", crate::model::vertex_sets(d, v).map(|m| m.len())),
-        _ if [".zdr", ".zdd", ".zft"].iter().any(|x| name.ends_with(x)) && virt > 0 => ("a model", "drawables", crate::model::drawables(d, v).map(|m| m.len())),
+        _ if name.ends_with(&pf.ext("td")) && virt > 0 => ("a texture dictionary", "textures", crate::texture::dictionary(pf, d, v).map(|t| t.len())),
+        _ if name.ends_with(&pf.ext("vert")) && virt > 0 => ("a vertex buffer dictionary", "vertex buffers", crate::model::vertex_sets(d, v).map(|m| m.len())),
+        _ if ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 => ("a model", "drawables", crate::model::drawables(d, v).map(|m| m.len())),
         _ if d.starts_with(b"ADAT") => ("an AWC file", "sounds", crate::awc::streams(d).map(|s| s.len())),
         _ => return None,
     })
@@ -79,9 +79,9 @@ fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8],
         check_archive(ctx, Archive::open_source(&ctx.exe, src, Path::new(""), 0, bytes.len() as u64, name.clone()), path, r);
     }
     // a body of garbage behind the right header, or of the right size, is not the entry's format
-    if let (None, Some((k, what, Ok(n)))) = (other, contents(&old, &name, e.virt).filter(|c| c.2.as_ref().is_ok_and(|&n| n > 0))) {
+    if let (None, Some((k, what, Ok(n)))) = (other, contents(ctx.exe.platform, &old, &name, e.virt).filter(|c| c.2.as_ref().is_ok_and(|&n| n > 0))) {
         let virt = if e.virt > 0 { (bytes.len() as u64).saturating_sub(e.size - e.virt) } else { 0 };
-        match contents(bytes, &name, virt) {
+        match contents(ctx.exe.platform, bytes, &name, virt) {
             Some((_, _, Ok(m))) if m > 0 => {}
             Some((_, _, Err(err))) => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file does not read as one: {err:#}")),
             _ => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file holds none")),
@@ -92,7 +92,7 @@ fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8],
         if (bytes.len() as u64) < phys + 16 || (bytes.len() as u64 - phys) % 16 != 0 {
             r.errors.push(format!("{path}: a resource whose physical block is {phys} bytes; this file ({} bytes) does not keep it", bytes.len()));
         }
-        if path.ends_with(".ztd") {
+        if path.ends_with(&ctx.exe.platform.ext("td")) {
             r.warnings.push(format!("{path}: a whole texture dictionary replaced; PNGs in {path}/ replace single textures, in the game's own format"));
         }
     }
@@ -194,7 +194,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             Some((_, bytes)) => bytes,
             None => a.read(&ctx.exe, e)?,
         };
-        match unconvert::entry(&ctx.plugins, &base, &name, e.virt, &files) {
+        match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, e.virt, &files) {
             Ok(bytes) => changes.push((format!("{}/{name}", a.label), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }

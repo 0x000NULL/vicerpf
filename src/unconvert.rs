@@ -13,6 +13,7 @@
 use crate::{awc, texttable, texture};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::PathBuf;
+use vicerpf_core::platform::Platform;
 use vicerpf_core::plugin::{CommandPlugin, Converter};
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`).
@@ -20,7 +21,7 @@ pub const WHOLE: &[&str] = &["json", "opus", "xml"];
 
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
-pub fn entry(plugins: &[CommandPlugin], data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
+pub fn entry(plugins: &[CommandPlugin], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     // a plugin that makes this extension of this entry, and converts back
     if let [(m, p)] = files {
@@ -46,8 +47,8 @@ pub fn entry(plugins: &[CommandPlugin], data: &[u8], name: &str, virt: u64, file
             let xml = String::from_utf8(read(p)?).context("the XML is not UTF-8")?;
             crate::pso::apply(data, &xml)
         }
-        _ if name.ends_with(".ztd") && virt > 0 => {
-            let texs = texture::dictionary(data, virt as usize)?;
+        _ if name.ends_with(&platform.ext("td")) && virt > 0 => {
+            let texs = texture::dictionary(platform, data, virt as usize)?;
             let mut out = data.to_vec();
             for (m, p) in files {
                 let stem = m.strip_suffix(".png").with_context(|| format!("{m}: a texture is replaced by a .png"))?;
@@ -83,18 +84,18 @@ mod tests {
     #[test]
     fn two_xml_files_for_one_entry_are_refused() {
         let files = vec![(".xml".to_string(), PathBuf::from("a/x.xml")), (".xml".to_string(), PathBuf::from("b/x.xml"))];
-        let err = format!("{:#}", entry(&[], b"PSIN", "x.pso", 0, &files).unwrap_err());
+        let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, b"PSIN", "x.pso", 0, &files).unwrap_err());
         assert!(err.contains("more than one .xml") && err.contains("a/x.xml") && err.contains("b/x.xml"), "{err}");
     }
 
     #[test]
     fn two_files_for_one_stream_are_refused() {
         let files = vec![("000_0427cff8.opus".to_string(), PathBuf::from("s/000_0427cff8.opus")), ("001_aa.opus".to_string(), PathBuf::from("s/001_aa.opus")), ("000_03bdb978.opus".to_string(), PathBuf::from("s/000_03bdb978.opus"))];
-        let err = format!("{:#}", entry(&[], b"ADAT", "s.awc", 0, &files).unwrap_err());
+        let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, b"ADAT", "s.awc", 0, &files).unwrap_err());
         assert!(err.contains("two files for stream 0") && err.contains("000_0427cff8") && err.contains("000_03bdb978"), "{err}");
         // two mods' folders: not refused here (it goes on to read the files, which do not exist)
         let files = vec![("000_a.opus".to_string(), PathBuf::from("m1/s/000_a.opus")), ("000_a.opus".to_string(), PathBuf::from("m2/s/000_a.opus"))];
-        let err = format!("{:#}", entry(&[], b"ADAT", "s.awc", 0, &files).unwrap_err());
+        let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, b"ADAT", "s.awc", 0, &files).unwrap_err());
         assert!(!err.contains("two files") && err.contains("m1"), "{err}");
     }
 }

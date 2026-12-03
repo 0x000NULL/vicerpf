@@ -1,7 +1,7 @@
 //! Textures: texture dictionaries (`.ztd` resources) and RDS5 texture stores (`.ttpf`) to PNG or DDS.
 //!
-//! The Gfx10 mip chain and detiling below are from bcpack-rs by Ahmet Dedeler
-//! (https://github.com/Ahmet-Dedeler/bcpack-rs, src/ttpf.rs, MIT OR Apache-2.0), which keeps them
+//! The detiling below and the Gfx10 mip chain (in `vicerpf_core::platform`) are from bcpack-rs by
+//! Ahmet Dedeler (https://github.com/Ahmet-Dedeler/bcpack-rs, src/ttpf.rs, MIT OR Apache-2.0), which keeps them
 //! private for formats other than BC1; here they also take 1x1 elements (uncompressed pixels).
 //! BCn blocks are decoded to pixels, and BCPack stores read, by bcpack-rs itself.
 //!
@@ -10,14 +10,13 @@
 //! layout ViceViewerVI documents for the PS5 build. On Xbox every texture seen uses tile mode 5:
 //! Gfx10 4 KiB tiles. The 2- and 4-byte element patterns were found from the data: of every way to
 //! assign the tile's address bits to x and y, they are the ones that give smooth images (heightmaps,
-//! shore-wave data), with their sizes matching the stored ones.
+//! shore-wave data), with their sizes matching the stored ones. The tile modes, their patterns and mip
+//! chain, and the format codes are the platform's (`vicerpf_core::platform`).
 
 use anyhow::{bail, ensure, Context, Result};
 use bcpack::format::Mode;
 use bcpack::pixels;
-
-/// Tile mode of every Xbox dictionary texture: 4 KiB Gfx10 tiles.
-pub const TILE_4K: u8 = 5;
+use vicerpf_core::platform::{Format, Place, Platform};
 
 /// One texture of a dictionary.
 pub struct Texture {
@@ -26,8 +25,10 @@ pub struct Texture {
     pub height: u32,
     pub depth: u32,
     pub levels: u32,
-    pub dxgi: u32,
+    /// What the format code (+0x3F) stands for on `platform`.
+    pub format: Format,
     pub tile_mode: u8,
+    pub platform: &'static Platform,
     /// The texture's stored bytes (all levels), from the physical block.
     pub data: Vec<u8>,
     /// Where `data` starts in the entry.
@@ -44,8 +45,8 @@ fn u64_(d: &[u8], o: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(d.get(o..o + 8).context("texture dictionary: read past the end")?.try_into()?))
 }
 
-/// The textures of a decoded `.ztd` entry whose virtual block is `virt` bytes.
-pub fn dictionary(d: &[u8], virt: usize) -> Result<Vec<Texture>> {
+/// The textures of a decoded `.ztd` entry of `platform` whose virtual block is `virt` bytes.
+pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<Vec<Texture>> {
     let v = |p: u64| -> Result<usize> {
         ensure!((0x5000_0000..0x5000_0000 + virt as u64).contains(&p), "pointer 0x{p:x} is not in the virtual block");
         Ok((p - 0x5000_0000) as usize)
@@ -60,7 +61,7 @@ pub fn dictionary(d: &[u8], virt: usize) -> Result<Vec<Texture>> {
     for i in 0..n {
         let t = v(u64_(d, texs + 8 * i)?)?;
         let (width, height) = (u16_(d, t + 0x38)? as u32, u16_(d, t + 0x3A)? as u32);
-        let dxgi = *d.get(t + 0x3F).context("short texture header")? as u32;
+        let code = *d.get(t + 0x3F).context("short texture header")?;
         let elems = u32_(d, t + 8)? as usize;
         let size = elems.checked_mul(u16_(d, t + 0xC)? as usize & 0xFFF).context("texture size overflow")?;
         let data = u64_(d, t + 0x18)?;
@@ -80,107 +81,14 @@ pub fn dictionary(d: &[u8], virt: usize) -> Result<Vec<Texture>> {
             height,
             depth: (u16_(d, t + 0x3C)? as u32).max(1),
             levels: d[t + 0x42].max(1) as u32,
-            dxgi,
+            format: (platform.format)(code),
             tile_mode: d[t + 0x40],
+            platform,
             data: d.get(at..at + size).with_context(|| format!("texture {i}: pixels past the end"))?.to_vec(),
             at,
         });
     }
     Ok(out)
-}
-
-/// Bytes of one element (a 4x4 block, or a pixel) of the formats handled.
-fn element_bytes(dxgi: u32) -> Option<usize> {
-    Some(match dxgi {
-        70..=72 | 79..=81 => 8,                    // BC1, BC4
-        73..=78 | 82..=84 | 94..=99 => 16,         // BC2, BC3, BC5, BC6H, BC7
-        27..=32 | 87..=93 => 4,                     // R8G8B8A8, B8G8R8A8/X8
-        53..=57 => 2,                               // R16
-        _ => return None,
-    })
-}
-
-fn bc(dxgi: u32) -> bool {
-    matches!(dxgi, 70..=84 | 94..=99)
-}
-
-/// The 4 KiB tile's address bits (lowest first) for elements of `bytes`: the BCn ones from bcpack-rs,
-/// the pixel ones found from the data (module docs).
-fn pattern(bytes: usize, block: bool) -> Option<&'static str> {
-    Some(match (bytes, block) {
-        (16, true) => "yyxxyxyx",
-        (8, true) => "xyyxxyxyx",
-        (4, false) => "xxyyyxyxyx",
-        (2, false) => "xxxyyyxyxyx",
-        _ => return None,
-    })
-}
-
-fn tile_dims(pat: &str) -> (u32, u32) {
-    let xs = pat.bytes().filter(|&c| c == b'x').count() as u32;
-    (1 << xs, 1 << (pat.len() as u32 - xs))
-}
-
-/// Placement of one level in the texture's bytes, in elements.
-struct Place {
-    w: u32,
-    h: u32,
-    off: u64,
-    len: u64,
-    pw: u32,
-    ph: u32,
-    ox: u32,
-    oy: u32,
-}
-
-/// The Gfx10 4 KiB mip chain (bcpack-rs `mip_chain`, levels in elements of `bd` pixels square).
-fn mip_chain(pat: &str, elem: u64, bd: u32, w: u32, h: u32, mips: u32) -> Option<(Vec<Place>, u64)> {
-    if w == 0 || h == 0 || mips == 0 || mips > 32 {
-        return None;
-    }
-    let (bw, bh) = tile_dims(pat);
-    let tile_bytes = bw as u64 * bh as u64 * elem;
-    let max_in_tail = 8;
-    let px = |i: u32| ((w >> i).max(1), (h >> i).max(1));
-    let el = |i: u32| (px(i).0.div_ceil(bd), px(i).1.div_ceil(bd));
-    let mut tail = mips;
-    if mips > 1 {
-        for i in 0..mips {
-            if el(i).0 <= bw / 2 && el(i).1 <= bh && mips - i <= max_in_tail {
-                tail = i;
-                break;
-            }
-        }
-    }
-    let (mw, mh) = (64 / elem as u32, 4); // a 256-byte micro block
-    let mut levels: Vec<Option<Place>> = (0..mips).map(|_| None).collect();
-    let mut pos = 0;
-    if tail < mips {
-        pos = tile_bytes;
-        for i in tail..mips {
-            let slot = max_in_tail - 1 - (i - tail);
-            let at: u32 = if slot > 6 { 16 << slot } else { slot << 8 };
-            let morton = at >> 8;
-            let (mut mx, mut my) = (0u32, 0u32);
-            for bit in 0..8 {
-                my |= ((morton >> (2 * bit)) & 1) << bit;
-                mx |= ((morton >> (2 * bit + 1)) & 1) << bit;
-            }
-            let (ox, oy) = (mx * mw, my * mh);
-            if ox + el(i).0 > bw || oy + el(i).1 > bh {
-                return None;
-            }
-            levels[i as usize] = Some(Place { w: el(i).0, h: el(i).1, off: 0, len: tile_bytes, pw: bw, ph: bh, ox, oy });
-        }
-    }
-    for i in (0..tail).rev() {
-        let (ew, eh) = el(i);
-        let (nx, ny) = (ew.div_ceil(bw), eh.div_ceil(bh));
-        let len = (nx as u64).checked_mul(ny as u64)?.checked_mul(tile_bytes)?;
-        levels[i as usize] = Some(Place { w: ew, h: eh, off: pos, len, pw: nx * bw, ph: ny * bh, ox: 0, oy: 0 });
-        pos = pos.checked_add(len)?;
-    }
-    Some((levels.into_iter().map(Option::unwrap).collect(), pos))
 }
 
 /// Stored level bytes -> its elements, row-major and cropped (bcpack-rs `detile`).
@@ -204,12 +112,12 @@ fn detile(data: &[u8], p: &Place, pat: &str, elem: usize) -> Vec<u8> {
 /// Level 0 of `t`, detiled: its elements row-major. The level layout must account for exactly the
 /// stored bytes, which checks the tile pattern and mip rules against the data.
 pub fn level0(t: &Texture) -> Result<Vec<u8>> {
-    ensure!(t.tile_mode == TILE_4K, "tile mode {} is not supported", t.tile_mode);
+    let tiling = (t.platform.tiling)(t.tile_mode).with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
     ensure!(t.depth == 1, "arrays and volumes ({} slices) are not supported", t.depth);
-    let elem = element_bytes(t.dxgi).with_context(|| format!("DXGI format {} is not supported", t.dxgi))?;
-    let block = bc(t.dxgi);
-    let pat = pattern(elem, block).with_context(|| format!("no tile pattern for DXGI format {}", t.dxgi))?;
-    let (levels, total) = mip_chain(pat, elem as u64, if block { 4 } else { 1 }, t.width, t.height, t.levels)
+    let elem = t.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.format.dxgi))?;
+    let block = t.format.block;
+    let pat = (tiling.pattern)(elem, block).with_context(|| format!("no tile pattern for DXGI format {}", t.format.dxgi))?;
+    let (levels, total) = (tiling.mips)(pat, elem as u64, if block { 4 } else { 1 }, t.width, t.height, t.levels)
         .context("unsupported mip layout")?;
     ensure!(total == t.data.len() as u64, "mip layout ({total} bytes) does not match the stored {} bytes", t.data.len());
     let p = &levels[0];
@@ -228,10 +136,10 @@ pub struct Image {
 /// Level 0 as pixels, when its format decodes to 8-bit RGBA or 16-bit grey (not BC6H).
 pub fn pixels(t: &Texture, lv0: &[u8]) -> Result<Image> {
     let (w, h) = (t.width, t.height);
-    let (px, grey16) = match t.dxgi {
+    let (px, grey16) = match t.format.dxgi {
         53..=57 => (lv0.to_vec(), true),
         27..=32 => (lv0.to_vec(), false),
-        87..=93 => (lv0.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], if matches!(t.dxgi, 88 | 92 | 93) { 255 } else { p[3] }]).collect(), false),
+        87..=93 => (lv0.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], if matches!(t.format.dxgi, 88 | 92 | 93) { 255 } else { p[3] }]).collect(), false),
         d => {
             let (mode, signed) = pixels::mode_from_dxgi(d).with_context(|| format!("DXGI format {d} has no PNG form (written as DDS)"))?;
             let (bw, bh) = (w.div_ceil(4) as usize, h.div_ceil(4) as usize);
@@ -379,17 +287,16 @@ pub fn replace(entry: &mut [u8], t: &Texture, img: &Image) -> Result<bool> {
     if pixels(t, &lv0).is_ok_and(|old| old == *img) {
         return Ok(false);
     }
-    let elem = element_bytes(t.dxgi).unwrap();
-    let block = bc(t.dxgi);
-    let pat = pattern(elem, block).unwrap();
-    let (levels, _) = mip_chain(pat, elem as u64, if block { 4 } else { 1 }, t.width, t.height, t.levels).unwrap();
+    let (tiling, elem, block) = ((t.platform.tiling)(t.tile_mode).unwrap(), t.format.bytes.unwrap(), t.format.block);
+    let pat = (tiling.pattern)(elem, block).unwrap();
+    let (levels, _) = (tiling.mips)(pat, elem as u64, if block { 4 } else { 1 }, t.width, t.height, t.levels).unwrap();
     let stored = &mut entry[t.at..t.at + t.data.len()];
     let mut level = Image { width: img.width, height: img.height, grey16: img.grey16, px: img.px.clone() };
     for (i, p) in levels.iter().enumerate() {
         if i > 0 {
             level = half(&level);
         }
-        let elems = encode(t.dxgi, &level)?;
+        let elems = encode(t.format.dxgi, &level)?;
         retile(&mut stored[p.off as usize..(p.off + p.len) as usize], p, pat, elem, &elems);
     }
     Ok(true)
@@ -401,10 +308,10 @@ pub fn dds(t: &Texture, lv0: &[u8]) -> Vec<u8> {
     let mut put = |v: u32| d.extend_from_slice(&v.to_le_bytes());
     put(0x2053_4444); // "DDS "
     put(124);
-    put(0x1 | 0x2 | 0x4 | 0x1000 | if bc(t.dxgi) { 0x80000 } else { 0x8 }); // CAPS HEIGHT WIDTH PIXELFORMAT LINEARSIZE|PITCH
+    put(0x1 | 0x2 | 0x4 | 0x1000 | if t.format.block { 0x80000 } else { 0x8 }); // CAPS HEIGHT WIDTH PIXELFORMAT LINEARSIZE|PITCH
     put(t.height);
     put(t.width);
-    put(if bc(t.dxgi) { lv0.len() as u32 } else { lv0.len() as u32 / t.height.max(1) });
+    put(if t.format.block { lv0.len() as u32 } else { lv0.len() as u32 / t.height.max(1) });
     put(0);
     put(1);
     for _ in 0..11 {
@@ -420,7 +327,7 @@ pub fn dds(t: &Texture, lv0: &[u8]) -> Vec<u8> {
     for _ in 0..4 {
         put(0);
     }
-    put(t.dxgi);
+    put(t.format.dxgi);
     put(3); // TEXTURE2D
     put(0);
     put(1);
@@ -444,20 +351,25 @@ pub fn store_png(store: &bcpack::ttpf::Store, tex: &bcpack::ttpf::Texture) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vicerpf_core::platform::{Tiling, XBOX_SERIES};
+
+    fn gfx10() -> &'static Tiling {
+        (XBOX_SERIES.tiling)(5).unwrap()
+    }
 
     /// An image put into a texture with a full mip chain reads back as level 0, in a pixel format and
     /// a block one (BC7 is lossy: a flat colour, which it keeps exactly).
     #[test]
     fn replace_reads_back() {
         for (dxgi, elem, block) in [(28u32, 4usize, false), (98, 16, true)] {
-            let pat = pattern(elem, block).unwrap();
+            let pat = (gfx10().pattern)(elem, block).unwrap();
             // the first full chain the tail rules take
             let (w, h, levels, total) = [(256u32, 128u32), (512, 512), (256, 256), (128, 128), (64, 64)]
                 .into_iter()
                 .flat_map(|(w, h)| (2..=10).rev().map(move |l| (w, h, l)))
-                .find_map(|(w, h, l)| Some((w, h, l, mip_chain(pat, elem as u64, if block { 4 } else { 1 }, w, h, l)?.1)))
+                .find_map(|(w, h, l)| Some((w, h, l, (gfx10().mips)(pat, elem as u64, if block { 4 } else { 1 }, w, h, l)?.1)))
                 .unwrap();
-            let t = Texture { name: "t".into(), width: w, height: h, depth: 1, levels, dxgi, tile_mode: TILE_4K, data: vec![0; total as usize], at: 16 };
+            let t = Texture { name: "t".into(), width: w, height: h, depth: 1, levels, format: (XBOX_SERIES.format)(dxgi as u8), tile_mode: 5, platform: &XBOX_SERIES, data: vec![0; total as usize], at: 16 };
             let mut entry = vec![0u8; 16 + total as usize];
             let n = (w * h) as usize;
             let px = if block { [200u8, 40, 90, 255].repeat(n) } else { (0..n * 4).map(|i| (i * 7 % 251) as u8).collect() };
@@ -472,8 +384,8 @@ mod tests {
     /// A 128x64 BC1 texture (32x16 blocks: one 4 KiB tile) detiles to the blocks the tile mapping put in.
     #[test]
     fn detiling_inverts_the_tile_pattern() {
-        let pat = pattern(8, true).unwrap();
-        let (levels, total) = mip_chain(pat, 8, 4, 128, 64, 1).unwrap();
+        let pat = (gfx10().pattern)(8, true).unwrap();
+        let (levels, total) = (gfx10().mips)(pat, 8, 4, 128, 64, 1).unwrap();
         assert_eq!(total, 4096);
         let p = &levels[0];
         let n = (total / 8) as usize;
@@ -508,9 +420,9 @@ mod tests {
             put(t + 0xC, &unit.to_le_bytes());
             put(t + 0x18, &p(at));
             put(t + 0x38, &[side.to_le_bytes(), side.to_le_bytes(), 1u16.to_le_bytes()].concat());
-            put(t + 0x3F, &[dxgi, TILE_4K, 0, 1]);
+            put(t + 0x3F, &[dxgi, 5, 0, 1]);
         }
-        let ts = dictionary(&d, VIRT).unwrap();
+        let ts = dictionary(&XBOX_SERIES, &d, VIRT).unwrap();
         assert_eq!(ts.iter().map(|t| (t.data.len(), t.at)).collect::<Vec<_>>(), [(4096, VIRT), (4096, VIRT + 0x1000)]);
         assert!(level0(&ts[0]).is_err() && level0(&ts[1]).unwrap().len() == 4096);
     }
@@ -518,15 +430,17 @@ mod tests {
     /// Every texture of every `.ztd` of the package (VICERPF_GAME_DIR; virtual blocks only, the pixels
     /// zeros): `dictionary` reads each, with the level count of the whole byte at +0x42 and the stored
     /// size of the u32 at +0x08 times the low 12 bits of the u16 at +0x0C, as the game's texture
-    /// constructor 0x140325090 does. Prints per format the u16, what the DXGI table of `element_bytes`
-    /// gives, and the bits of +0x42 above the low 5, and the textures where that table and +0x0C differ.
+    /// constructor 0x140325090 does. Prints per format the u16, what the platform's format table gives,
+    /// and the bits of +0x42 above the low 5, the textures where that table and +0x0C differ, and the
+    /// tile modes (+0x40) found.
     #[test]
     #[ignore]
     fn the_games_level_counts_and_element_sizes_agree_with_the_ones_read() {
         let (mut n, mut seen, mut table, mut differ) = (0, std::collections::BTreeMap::<(u8, u16, Option<usize>, u8), usize>::new(), Vec::new(), Vec::new());
+        let mut modes = std::collections::BTreeMap::<u8, usize>::new();
         crate::tests::virtual_blocks(&[5], |name, _, d, virt| {
             let v = |o: usize| u64_(d, o).ok().filter(|p| (0x5000_0000..0x5000_0000 + virt as u64).contains(p)).map(|p| (p - 0x5000_0000) as usize);
-            let ts = match dictionary(d, virt) {
+            let ts = match dictionary(&XBOX_SERIES, d, virt) {
                 Ok(ts) => ts,
                 Err(e) => {
                     differ.push(format!("{name}: {e:#}"));
@@ -537,8 +451,10 @@ mod tests {
                 let t = v(v(0x30).unwrap() + 8 * i).unwrap();
                 let (dxgi, unit, levels) = (d[t + 0x3F], u16_(d, t + 0xC).unwrap(), d[t + 0x42]);
                 n += 1;
-                *seen.entry((dxgi, unit, element_bytes(dxgi as u32), levels >> 5)).or_default() += 1;
-                if element_bytes(dxgi as u32) != Some(unit as usize & 0xFFF) {
+                *modes.entry(d[t + 0x40]).or_default() += 1;
+                let bytes = (XBOX_SERIES.format)(dxgi).bytes;
+                *seen.entry((dxgi, unit, bytes, levels >> 5)).or_default() += 1;
+                if bytes != Some(unit as usize & 0xFFF) {
                     table.push(format!("{name}: texture {i}: DXGI {dxgi}, +0x0C 0x{unit:04x}"));
                 }
                 if tex.levels != levels.max(1) as u32 || tex.data.len() != u32_(d, t + 8).unwrap() as usize * (unit as usize & 0xFFF) {
@@ -548,6 +464,7 @@ mod tests {
         });
         let dicts: std::collections::BTreeSet<&str> = table.iter().map(|x| x.split(": ").next().unwrap()).collect();
         println!("{n} textures; {} in {} dictionaries where the DXGI table and +0x0C differ; {} read otherwise than the game reads them", table.len(), dicts.len(), differ.len());
+        println!("  tile modes (+0x40): {modes:?}");
         for ((dxgi, unit, table, above), k) in &seen {
             println!("  DXGI {dxgi}: +0x0C 0x{unit:04x}, table {table:?}, +0x42 >> 5 = {above}: {k}");
         }

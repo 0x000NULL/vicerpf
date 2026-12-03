@@ -252,6 +252,52 @@ tables (16 x 256) and T-tables (16 x 1 KB) are at 0x146036F30 / 0x146037F30 (dec
 0x2718CE5D encrypt), 60 round-key words, 16 x 256 last-round output tables. Key table: 24 entries
 of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled by 0x1456C9600).
 
+## Platforms
+
+Only the Xbox Series build has been seen. No PC or PS5 file was on hand, so this section says what the
+Xbox executable shows of other platforms, not how their files look. vicerpf keeps what may differ in one
+value per platform (`vicerpf_core::platform`); only Xbox Series is filled in, and an executable or an
+archive of another platform is refused with what was found.
+
+What the value holds, and where the Xbox Series facts come from:
+
+- The executable's name: `game_scarlett_master.exe`, the file of this build.
+- How the keys and cipher tables are found: by their shapes in `.rdata` (The cipher). The extension
+  table is found first; the first letter of its type 1 names the platform.
+- The first letter of the resource extensions: `z`, row 0 of both extension tables (below). Header +0x18
+  is 0x7A00 in all 4,373 archives, so byte +0x19 is `z`; vicerpf reads that byte as the archive's
+  platform. That is vicerpf's reading, not a check the game was seen to make: no instruction of `.text`
+  compares a byte at +0x19 with 0x7A or a u16 at +0x18 with 0x7A00.
+- The texture tile layout: tile mode 5 (Texture dictionaries), with its tile patterns and mip chain. All
+  6,738 dictionary textures have mode 5. A texture of another mode is refused.
+- The texture format codes: the byte at +0x3F of a texture header is a DXGI number, which gives the size
+  of an element and whether it is a 4x4 block (Texture dictionaries).
+
+What the executable shows of other platforms:
+
+- Both extension tables have three rows: 0x1462FCD30 has 3 rows of 19 `char*` (0x98 bytes a row),
+  0x14618D9E0 3 rows of 52 (0x1A0 bytes a row); the next `char*` after each is not an extension. Row 1 is
+  row 0 with `i` in place of every leading `z` (`rpf imf idr ift idd itd ibn ibd ipd ibs isd imt isc ics
+  idatb ibdr ibdd ibft ivert`), row 2 with `#` (`rpf #mf #dr #ft #dd #td ...`). The extensions without
+  a `z` are the same in every row (`rpf`; `mrf cut gfx iasf rdb`). The executable names no platform
+  beside the rows, so which platform `i` and `#` stand for is not known.
+- How the row is chosen: the readers take it as an argument and multiply it by the row size (0x144EBBC60:
+  `row * 0x98`; 0x144EBBCF0: `row * 0x1A0`), both reached through 0x144EBBC30. 37 of the 38 calls of
+  0x144EBBC30 set the row to 0 just before the call. The 38th (0x1409ED5BE in 0x1409ED530) passes its
+  fifth argument, only when it is not 0, and every caller of 0x1409ED530 (0x142A8997F, and 0x1409ED4E1
+  in 0x1409ED4D0, whose two callers 0x1409ED480 and 0x141FBF160 pass 0) passes 0. So this build uses row
+  0 alone, fixed in its code; nothing was found that picks a row at run time.
+- The tile mode: no check of the byte at +0x40 of a texture header was found. The texture constructor
+  0x140325090 and the size functions it calls (0x140979820, 0x140979850, 0x140979890) do not read it;
+  0x14193DE10 copies the header's 14 bytes from +0x38 whole (0x14193E33F) and passes them to 0x145837EC0,
+  whose size routines (0x145837F40, 0x141AF5440) read width, height, depth, kind, format and levels but
+  not +0x40. Which tile modes the game accepts is not known.
+- Texture stores (`.ttpf`) carry their own tile mode (Texture stores); vicerpf reads them through
+  bcpack-rs, outside the platform value.
+- Of the PS5 build, only what ViceViewerVI's notes say is known here: a texture dictionary is a
+  dictionary of texture headers whose pixels are in the physical block, as on Xbox. Its tile layout,
+  format codes, extension letter, executable name and keys are not known.
+
 ## Writing (vicerpf's choices, not the game's format)
 
 - The TOC is written in the clear: header +0x2E = 0, and chunk 1 dropped, since the game decrypts the

@@ -48,7 +48,7 @@ fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<Vec<u8>> 
         Some(raw) => raw,
         None => a.read(&ctx.exe, &e)?,
     };
-    unconvert::entry(&ctx.plugins, &base, &ctx.name(&e), e.virt, &edits)
+    unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &ctx.name(&e), e.virt, &edits)
 }
 
 /// Writes `bytes` over `target` in the rebuilt archive under `out`, when it has room for exactly them.

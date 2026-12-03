@@ -487,6 +487,11 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
 
 - Tested on one build, Xbox Series 1.0.2.1. No address in the executable is fixed (keys, tables and IVs
   are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
+- Platforms: what may differ on PC or PS5 (the executable's name, how its keys are found, the extension
+  letter, texture tiling and format codes) is kept in one place (`vicerpf_core::platform`), but only Xbox
+  Series is filled in, because no PC or PS5 file has been seen. An executable or archive of another
+  platform is refused with what was found; docs/FORMAT.md "Platforms" says what the Xbox executable shows
+  of the others.
 - The game accepts written archives only with its signature check off (the mod loader does this).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
 - Writing refuses: 407 nested archives (levels.rpf 388, story000.rpf 10, shared_minigame000.rpf 9)

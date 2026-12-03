@@ -120,9 +120,9 @@ impl App<'_> {
             "psin"
         } else if texttable::is_table(&d) {
             "table"
-        } else if p.ends_with(".ztd") && self.virt(p)? > 0 {
-            let texs = texture::dictionary(&d, self.virt(p)? as usize)?;
-            v["textures"] = texs.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": t.name, "file": crate::safe(&t.name), "w": t.width, "h": t.height, "dxgi": t.dxgi, "levels": t.levels })).collect();
+        } else if p.ends_with(&self.ctx.exe.platform.ext("td")) && self.virt(p)? > 0 {
+            let texs = texture::dictionary(self.ctx.exe.platform, &d, self.virt(p)? as usize)?;
+            v["textures"] = texs.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": t.name, "file": crate::safe(&t.name), "w": t.width, "h": t.height, "dxgi": t.format.dxgi, "levels": t.levels })).collect();
             "textures"
         } else if d.starts_with(b"ADAT") {
             let ss = awc::streams(&d)?;
@@ -155,7 +155,7 @@ impl App<'_> {
 
     fn tex(&self, p: &str, i: usize, staged: bool) -> Result<Reply> {
         let d = self.bytes(p)?;
-        let texs = texture::dictionary(&d, self.virt(p)? as usize)?;
+        let texs = texture::dictionary(self.ctx.exe.platform, &d, self.virt(p)? as usize)?;
         let t = texs.get(i).context("no such texture")?;
         let file = format!("{}.png", crate::safe(&t.name));
         // the card shows the staged replacement (what the mod will hold); its PNG button gets the game's own

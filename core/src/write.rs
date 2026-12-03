@@ -573,7 +573,7 @@ pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
     b[..4].copy_from_slice(b"9FPR");
     b[4..8].copy_from_slice(&(size as u32).to_le_bytes());
     b[8..12].copy_from_slice(&(size as u32).to_le_bytes());
-    b[0x18..0x1A].copy_from_slice(&0x7A00u16.to_le_bytes());
+    b[0x19] = crate::platform::XBOX_SERIES.letter;
     b[0x20..0x22].copy_from_slice(&(cols.len() as u16).to_le_bytes());
     b[0x2C] = 1;
     b[0x2D] = 0x0F;

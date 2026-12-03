@@ -573,7 +573,7 @@ mod tests {
         let other = Stream { hash: 0, packets: vec![vec![0xF8, 7, 7]; 3], samples: None, src: None, music: None };
         let file = std::env::temp_dir().join(format!("vicerpf-awc-{}.opus", std::process::id()));
         std::fs::write(&file, ogg_opus(&other).unwrap()).unwrap();
-        let e = crate::unconvert::entry(&[], &d, "s.awc", 0, &[("001_bbbb0002.opus".into(), file.clone())]);
+        let e = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "s.awc", 0, &[("001_bbbb0002.opus".into(), file.clone())]);
         let _ = std::fs::remove_file(file);
         let s = streams(&e.unwrap()).unwrap();
         assert_eq!((s[0].packets.len(), s[1].packets.clone()), (1, other.packets));

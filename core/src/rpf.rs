@@ -2,6 +2,7 @@
 
 use crate::crypto;
 use crate::exe::{Exe, MAGIC_DEC, MAGIC_ENC};
+use crate::platform::Platform;
 use anyhow::{bail, ensure, Context, Result};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -147,6 +148,8 @@ pub struct Archive {
     pub len: u64,                      // bytes the archive spans (the file, or the parent's entry)
     /// TOC chunks (section B) by id, decrypted: 1 = key of the rest, 6 = signature, ...
     pub toc_chunks: Vec<(u16, Vec<u8>)>,
+    /// The platform named by header byte +0x19.
+    pub platform: &'static Platform,
 }
 
 pub fn rd16(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
@@ -216,6 +219,11 @@ impl Archive {
     pub fn open_source(exe: &Exe, src: Arc<dyn Source>, path: &Path, base: u64, len: u64, label: String) -> Result<Archive> {
         let raw: [u8; 0x40] = src.read_at(base, 0x40).with_context(|| format!("reading the header of {label}"))?.try_into().map_err(|_| anyhow::anyhow!("short header"))?;
         ensure!(&raw[..4] == b"9FPR", "{label} is not an RPF9 archive");
+        // 'z' (0x7A) in all 4,373 archives of Xbox Series 1.0.2.1, the first letter of that executable's
+        // resource extensions. That it names the platform is vicerpf's reading: no instruction of the
+        // executable compares it with 0x7A, and no archive of another platform was seen (docs/FORMAT.md, Platforms).
+        let platform = crate::platform::by_letter(raw[0x19]).with_context(|| format!("{label}: header byte +0x19"))?;
+        ensure!(std::ptr::eq(platform, exe.platform), "{label} is an archive for {}, the executable is for {}", platform.name, exe.platform.name);
         let header = Header { raw };
         let size = header.toc_size() as usize;
         ensure!((0x40..1 << 28).contains(&size), "{label}: implausible TOC size 0x{size:X}");
@@ -223,7 +231,7 @@ impl Archive {
         decrypt_toc(exe, &header, &mut buf).with_context(|| format!("decrypting the TOC of {label}"))?;
         let (entries, columns, _) = parse_toc(&header, &buf, false).with_context(|| format!("parsing the TOC of {label}"))?;
         let toc_chunks = toc_chunks(&header, &buf);
-        Ok(Archive { path: path.to_path_buf(), src, base, label, header, entries, columns, len, toc_chunks })
+        Ok(Archive { path: path.to_path_buf(), src, base, label, header, entries, columns, len, toc_chunks, platform })
     }
 
     /// The header and decrypted TOC, read again, and each entry's column values as stored (by column

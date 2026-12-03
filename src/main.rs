@@ -430,7 +430,7 @@ fn known_game_folder(here: &Path, saved: &Path) -> Option<PathBuf> {
 #[cfg(any(windows, test))]
 fn game_folder(d: &Path) -> Option<PathBuf> {
     let rpf = |e: std::fs::DirEntry| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf"));
-    d.ancestors().find(|d| d.is_absolute() && d.join("game_scarlett_master.exe").is_file() && std::fs::read_dir(d).is_ok_and(|mut r| r.any(|e| e.is_ok_and(rpf)))).map(Path::to_path_buf)
+    d.ancestors().find(|d| d.is_absolute() && vicerpf_core::platform::PLATFORMS.iter().any(|p| d.join(p.exe).is_file()) && std::fs::read_dir(d).is_ok_and(|mut r| r.any(|e| e.is_ok_and(rpf)))).map(Path::to_path_buf)
 }
 
 /// Started by a double click (no arguments, and a console of its own rather than a shell's): the game
@@ -1085,6 +1085,7 @@ fn info(ctx: &Ctx, a: &Archive) -> Result<()> {
         return emit(&mut std::io::stdout(), serde_json::json!({
             "archive": a.label,
             "id": format!("{:016x}", h.id()),
+            "platform": a.platform.name,
             "entries": a.entries.len(),
             "toc_size": h.toc_size(),
             "toc_end": h.toc_end(),
@@ -1099,6 +1100,7 @@ fn info(ctx: &Ctx, a: &Archive) -> Result<()> {
     }
     println!("{}", a.label);
     println!("  id          {:016x}", h.id());
+    println!("  platform    {}", a.platform.name);
     println!("  entries     {}", h.entries());
     println!("  TOC         0x{:X} bytes (ends 0x{:X})", h.toc_size(), h.toc_end());
     println!("  TOC cipher  0x{:02X}", h.crypt());
