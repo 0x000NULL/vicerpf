@@ -430,7 +430,13 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
             st.mods.insert(at, m.clone());
         }
     }
-    deploy(ctx, game, &mut st, Some((&name, src))).map_err(|e| e.context(NotBuilt))?;
+    let existed = root.exists();
+    if let Err(e) = deploy(ctx, game, &mut st, Some((&name, src))) {
+        if !existed {
+            let _ = std::fs::remove_dir(root);
+        }
+        return Err(e.context(NotBuilt));
+    }
     // the listed files copied in beside, then swapped with an older copy
     let pkg = st.package(&name);
     let (staging, old) = (pkg.with_file_name(format!("{name}~new")), pkg.with_file_name(format!("{name}~old")));
@@ -827,6 +833,10 @@ mod tests {
         let e = install(&ctx, &g, &root, &bad, false).unwrap_err();
         assert!(e.is::<NotBuilt>(), "{e:#}");
         assert_eq!(snapshot(&root), before);
+        // into a mods folder that was not there: still not there
+        let fresh = dir.join("fresh");
+        assert!(install(&ctx, &g, &fresh, &bad, false).is_err());
+        assert!(!fresh.exists());
         // a stopped command's leftovers go at the next one
         std::fs::write(root.join("rpf").join("b.rpf.partial"), b"half").unwrap();
         std::fs::create_dir_all(root.join("vicerpf").join("packages").join("ghost")).unwrap();

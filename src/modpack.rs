@@ -419,6 +419,11 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     if let Err(e) = r {
         for b in &built {
             let _ = std::fs::remove_file(&b.tmp);
+            // and the folders made for it, when empty (`out` too)
+            let mut d = b.tmp.parent();
+            while let Some(dir) = d.filter(|d| d.starts_with(out) && std::fs::remove_dir(d).is_ok()) {
+                d = dir.parent();
+            }
         }
         return Err(e);
     }
