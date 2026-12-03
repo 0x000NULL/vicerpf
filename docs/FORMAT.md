@@ -69,8 +69,8 @@ neither can vicerpf. Rebuilt archives do not carry it, and their header +0x0C is
                  6  signature (below)
                  7, 8, 11, 12  in some archives; not decoded
                  9  { u8 count, u8 types[count] }: the types of the archive's entries, sorted, 0xFF for
-                    untyped (data.rpf: 03 00 0b 0e = rpf, zmt, zdatb); types past 0x12 are registered
-                    at run time. 8 or 16 bytes.
+                    untyped (data.rpf: 03 00 0b 0e = rpf, zmt, zdatb); types 0x40 to 0x73 have a
+                    second extension table (Entry types). 8 or 16 bytes.
 align16       C  column descriptors: { u64 name hash, u32 distinct values, u32 data offset, u16 stride, u16, u32 }
 align(width)  D  per entry, per main column: index of its value (all ones = none)
 align8        E  column values (main columns)
@@ -160,9 +160,11 @@ An entry is found by its type and either its 64-bit name hash or its joaat (0x14
 Names are paths relative to the archive's mount point (`data/ui/loose/map/data/gps`), or bare names in
 most nested archives (`picador`), lowercase. A typed entry's name has no extension: the type supplies it
 from the table of `char*` at 0x1462FCD30 (row 0, Xbox Series: `rpf zmf zdr zft zdd ztd zbn zbd zpd zbs
-zsd zmt zsc zcs zdatb zbdr zbdd zbft zvert` for types 0 to 0x12; 0x144EBBC60). Type 0xFF = none: the name
-keeps its own extension (`setup2.xml`). Nested archives are type 0. The archives hold no names; the game
-keeps hash -> string tables only at run time (0x14553D070, 0x144DA8040).
+zsd zmt zsc zcs zdatb zbdr zbdd zbft zvert` for types 0 to 0x12; 0x144EBBC60). Types 0x40 to 0x73 take
+theirs from a second table (0x14618D9E0, 0x144EBBCF0), which vicerpf does not read. Type 0xFF = none:
+the name keeps its own extension (`setup2.xml`). Nested archives are type 0. What the game does with
+each type is in Entry types. The archives hold no names; the game keeps hash -> string tables only at
+run time (0x14553D070, 0x144DA8040).
 
 ## File data (0x1428CD3B0, 0x1413307E0)
 
@@ -278,10 +280,10 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
   points at. That is 407 nested archives (Array columns); the message says which column.
 - A change replaces the entry of its name and type. Two entries of an archive may share a name hash:
   6,705 entries in 310 archives share one with an earlier entry, none also its type (a `.ztd` and an
-  untyped file of one name, for example). A change without a type (a name without one of the
-  executable's extensions) also replaces the entry of that name whose type has no extension (466,359
-  entries have a type of 64 to 115), which keeps its type; when two such entries share the name, the
-  change is refused, since which one is meant is not known.
+  untyped file of one name, for example). A change without a type (a name without one of the 19
+  extensions vicerpf reads from the executable) also replaces the entry of that name whose type is not
+  one of those 19 (466,359 entries have a type of 64 to 115; Entry types), which keeps its type; when
+  two such entries share the name, the change is refused, since which one is meant is not known.
 - New contents take the form of the entry they replace (Storage forms):
   - resource: 16 zero bytes, then the chunks of the virtual block and of the physical block, each cut
     as in Memory map of a resource, in the entry's own format; each chunk is zlib when that is smaller,
@@ -347,101 +349,483 @@ out.json -I <ImHex>/includes`): its 418 names and joaats are the ones `vicerpf l
 first location is `data/glass/0x0_crack_0.txt` (offset 0x81430, stored 48, size 92). Chunks an archive
 lacks (chunk 1 in a rebuilt one) come out as empty arrays.
 
+## Entry types
+
+The type byte of an entry's location (Columns) names the handler the game gives the entry to. A
+handler is called a store here. Each has a name string in the executable; this document gives the
+stores by their addresses, not by those names.
+
+- A store object: +0x00 vtable (the base class's is 0x14658FE50), +0x08 the number of its first slot,
+  +0x0C its place in the store array, +0x10 how many slots it has, +0x18 its name, +0x2C a second number
+  (3 for the store of type 5, 0xB1 for those of types 2 and 4; not decoded), +0x30 its type. The base
+  constructor 0x1419CA0B0 writes +0x10, the name, +0x2C and +0x30 from its arguments; other
+  constructors have the same writes inlined.
+- Registration (0x1419C2430) appends the store to the array at `[0x14ABCD210]` (its count is the u16 at
+  0x14ABCD218) and files it under its type in a table of 256 pointers at 0x14764AA10, unless the type is
+  0xFF. 0x1455AEC90 returns the store of a type from that table; 0x1455AECB0 returns the store of a
+  request from the array (bits 5 to 10 of the request word).
+- 0x142593560 takes the request's store (0x1455AECB0, called at 0x142593584). When the chunks are in
+  memory it calls the store's vtable slot +0x18, the place function (at 0x142593E8E), and then slot
+  +0x20, the used size (at 0x142593EA7; Text tables and other PSO resources). The base class's slot
+  +0x20 is 0x14503F490, which returns 0: nothing is trimmed. Of the stores below only the PSO ones
+  replace it. This is not the loader 0x142593450 of File data and Memory map, which is the function
+  before it (it ends with the `ret` at 0x14259355A): that one takes the request's store too, at
+  0x1425934C4, and calls neither slot.
+- A place function gets a pointer to the memory map as its third argument; the root object, the start
+  of the virtual block, is `[[argument] + 8]`. The ones read here call 0x1450F7620, then the root
+  object's constructor, then 0x1450F75C0 and 0x1450F7570. A root's constructor starts with the base
+  constructor 0x144DA6330 (it fills the page map the root's +0x08 points at), writes the object's vtable
+  to +0x00 (0 in the file) and passes the address of each pointer field to a fix-up (0x144DA62A0,
+  0x140038160; 0x144DA62D0 gives the distance a pointer moves). So a root constructor lists the root's
+  pointer fields.
+
+The 19 types of the first extension table (0x1462FCD30; Names and types), with the entries of
+1.0.2.1 (1,255,039 in all, counted from the tables of contents):
+
+| Type | Extension | Holds | Entries, stored as | Store: constructor, handler vtable | Place function (slot +0x18) | vicerpf |
+|---|---|---|---|---|---|---|
+| 0 | rpf | a nested archive (RPF9, this document) | 4,351 files, no chunk table | 0x145B55850, 0x1461CF360 | 0x1423D8E70 | opens it in place; writes it |
+| 1 | zmf | not known | none | none | | lists |
+| 2 | zdr | a drawable: four lists of models (Models) | 167,897 resources | 0x141DC40C0, 0x1461CE820 | 0x14054BB90, through the pointer at 0x147528AF8 to 0x14054BCA0; root constructor 0x1452FC3F0 | converts to glTF |
+| 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models); the rest is not decoded | 55,488 resources | 0x141DC87D0, 0x1461CEB40 | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF |
+| 4 | zdd | a dictionary of drawables | 48,584 resources | 0x141DC41A0, 0x1461CE930 | 0x1423CC5C0, through 0x147528B08 to 0x1450EA770 | converts to glTF |
+| 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 | 0x1423C5540 | converts to PNG or DDS, and back from PNG |
+| 6 | zbn | not decoded | 92,199 resources | 0x141E0D790, 0x1461CF5A0 | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | lists |
+| 7, 8, 9, 10 | zbd, zpd, zbs, zsd | not known | none | none | | lists |
+| 11 | zmt | data described by a schema: a PSO resource, or a PSIN file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0 | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN files to XML and back; the resources are listed |
+| 12, 13 | zsc, zcs | not known | none | none | | lists |
+| 14 | zdatb | not decoded | 2 files | 0x145C7C920, 0x146554B30 | 0x143E3F880 | lists |
+| 15 | zbdr | not decoded; the root's pointer fields are below | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | lists |
+| 16 | zbdd | not decoded; by its root a dictionary (below) | 22,382 resources | 0x145B92BD0, 0x1461CF9F0 | 0x140935880, through 0x147528D40 to 0x1409358A0 | lists |
+| 17 | zbft | not decoded; the root type of type 15 | 22,440 resources | 0x145BA62D0, 0x1461CFB10 | 0x141F6DC90, through 0x147528D50 to 0x1404B2160, the function of type 15 | lists |
+| 18 | zvert | a dictionary of vertex buffers | 611 resources | 0x145978780, 0x1461CFC30 | 0x1423C5010; root constructor 0x1443C70F0 | converts to glTF points |
+
+- The six pointers 0x147528AF8 to 0x147528D50 are set together by 0x141D65F10.
+- Types 1, 7, 8, 9, 10, 12 and 13 have an extension and nothing else: no entry of the package has one of
+  them, no store constructor sets one of them as its type (a store constructor writes the base vtable
+  0x14658FE50; the 48 stores found that way have the types 0, 2 to 6, 11, 14 to 18, 0xFF and 33 of the
+  types 64 to 115), and their extension strings are referenced by the table alone.
+- What the root constructors show of the types vicerpf does not decode. Types 15 and 17 have one root
+  type (object vtable 0x1465F6488): pointers at +0x18, +0x20, +0x28, +0x30 and +0x38, flags in the u16 at
+  +0x12. Type 16 is a dictionary of the shape of a texture dictionary (object vtable 0x14619BB68: hash
+  array +0x20, pointer array +0x30, count u16 +0x38), each element placed by 0x140935950.
+
+Types 64 to 115 have a second extension table: 52 `char*` a platform at 0x14618D9E0, read by
+0x144EBBCF0, which 0x145813FA0 puts in the list of lookups (0x1478F68C8, count at 0x1478F68C4) that
+0x144EBBC60 tries for a type past 0x12. vicerpf reads only the first table, so it lists these entries
+without an extension (`--json`: type null). Row 0 (Xbox Series), with the store whose constructor
+sets the type, and the resources of 1.0.2.1 (462,585; another 3,774 entries of these types are files):
+
+| Type | Extension | Store: constructor | Resources |
+|---|---|---|---|
+| 64 | mrf | 0x145BBBC60 | |
+| 66 | gfx | 0x145C6C4C0 | |
+| 67 | zcd | 0x145BADF30 | 62,384 |
+| 69 | zpmd | 0x145B92B00 | 1 |
+| 70 | zpm | 0x145B54EA0 | 8,443 |
+| 72 | zpt | 0x145C37770 | 226 |
+| 73 | zmap | 0x145BECA30 | 166,072 |
+| 74 | ztyp | 0x145BB1EE0 | 6,308 |
+| 77 | zjd | 0x145CA7860 | 3 |
+| 78 | zad | 0x145BAE100 | 25,608 |
+| 79 | znv | 0x142575FD0, called at 0x143A8DE01 | 27,644 |
+| 86 | zfd | 0x145CA77B0 | 11 |
+| 87 | zas | the call at 0x142B8FE37 | 15,067 |
+| 88 | zsm | 0x141DB51A0 | 40,019 |
+| 89 | zscript | 0x145CD9BA0 | 746 |
+| 93, 94 | zfc, zlfc | the call at 0x1459A86BE and the jump at 0x1459A86DB | |
+| 95 | zcg | 0x145B8CFA0 | 518 |
+| 96 | zasd | 0x145CEFEC0 | |
+| 99 | zcps | 0x145CF1850 | 98 |
+| 100 | zsp | 0x14257B340 | 27,482 |
+| 101 | ztsl | 0x145B92CD0 | 5 |
+| 102 | zmmd | 0x145B40DF0 | 142 |
+| 103 | zfid | 0x145BA6990 | 6,762 |
+| 104 | zmsk | 0x145BBBB50 | |
+| 105 | zhdat | 0x145BBBD70 | |
+| 108 | zascd | 0x142227710 | 32,878 |
+| 109 | zrd | 0x145CA7910 | 4 |
+| 110 | zsmam | 0x145BAC0F0 | 5 |
+| 111 | zldbmt | the call at 0x145BBDB18 | 30,511 |
+| 113 | zkit | the call at 0x141ED3AF1 | 2,715 |
+| 114 | zcgc | 0x145B8D050 | 518 |
+| 115 | zcov | the call at 0x1459215EA | 8,415 |
+
+The other 19 have an extension and no store that was found: 65 cut, 68 zld, 71 zed, 75 zch, 76 zldb,
+80 znvs, 81 zpl, 82 znd, 83 zvr, 84 zwr, 85 znh, 90 zascript, 91 zsma, 92 iasf, 97 rdb, 98 zfbs, 106 and
+112 znmd, 107 zsmm. The stores given by a call (six here, and the one of type 11) are PSO
+stores built by 0x141CA01B0, which sets the handler vtable 0x1461CF6B0. Text tables are type 111: one
+language archive holds 1,114 resources of type 111 and one file of type 11, and its chunk 9 is
+`02 0b 6f`. Type 89 (zscript) has a store and type 12 (zsc) has none. Of these types vicerpf decodes
+the text tables and nothing else.
+
+Entries without a type (0xFF) keep their own extension, and the table of stores has none for them
+(0x1455AEC90 returns no store for 0xFF). `convert` reads one kind of them: AWC sounds (below).
+
 ## Entry formats `convert` reads
 
-These are the formats inside the entries, not RPF9 itself; each module's doc comment has the details.
+These are the formats inside the entries, not RPF9 itself. Each part ends with what it was checked
+against: an address of the executable where the game's own code was read, or the source it came from.
+The sources other than the executable:
 
-- **Texture dictionaries** (`.ztd`, src/texture.rs): pgDictionary in the virtual block, grcTexture
-  headers (width +0x38, height +0x3A, depth +0x3C, DXGI +0x3F, tile mode +0x40, levels +0x42 & 0x1F,
-  elements +0x08, pixels +0x18 in the physical block, which follows the virtual block: the resource
-  location's u32[0] & 0x7FFFFFF0 bytes). Every Xbox texture seen uses tile mode 5, Gfx10 4 KiB tiles
-  with the mip tail of bcpack-rs; element bit patterns (lowest address bit first): 16-byte blocks
-  `yyxxyxyx`, 8-byte blocks `xyyxxyxyx`, 4-byte pixels `xxyyyxyxyx`, 2-byte pixels `xxxyyyxyxyx`.
-  The dictionary's root: +0x08 page map, +0x20 hash array,
-  +0x30 pointer array, count u16 +0x38; the game places it in 0x1423C5540 (Memory map of a resource).
-- **Text tables** (`data/lang`, src/texttable.rs): a resource with `0DRP` at +0x10 and regions
-  { u32 kind, u32 size, u64 pointer } listed at +0x38, their count the u16 at +0x4C (the u32 at +0x48
-  counts kinds: 4). Kinds: 0x10 a page of strings (UTF-8, 0-terminated; one page per MiB of text, in
-  order: american_final.rpf's `global` has three), 0xA8478889 the values (16 bytes; the second u64 =
-  string offset << 20 | (4 + page)), 0x0101 a hash map (control bytes, then slots { u32 label hash,
-  u32 0, u64 value index << 24 | 1 }; one slot per value), 0x99331089 16 bytes whose second u32 is the
-  number of values. The labels are 32-bit hashes; their text is not stored. A text table is a PSO
-  resource; its root object at offset 0 has +0x08 a pointer to the page map block (0x10 bytes + 8 per
-  memory block; the base constructor 0x144DA6330 fills one 8-byte entry per block at load, so a rebuilt
-  table must not have more blocks than the original), +0x10 `0DRP`, 0x7A, +0x20 the root structure's id
-  (2), +0x28 structure schemas (count u16 +0x48), +0x30 enum schemas (count u16 +0x4A), +0x38 the
-  structure arrays vicerpf calls regions (count u16 +0x4C), +0x40 a pointer to 8 zero bytes after the
-  schemas, +0x4E u16 = the used size in 4 KiB pages, 0 when all pages are in use. A string is
-  referenced as `offset << 20 | (region index + 1)`, resolved through the region list, which is the only
-  place a string page's address is held; the game's own tables put regions past the +0x40 target
-  (japanese and russian `global`: a region in the remainder block). After placing a resource the loader
-  (0x142593560, after the call at 0x142593E8E) asks the type's handler for a used size (vtable slot
-  +0x20) and frees what lies past it. For PSO resources (handler vtables 0x1461CED80, 0x1461CF6B0,
-  0x14633C5E0; functions 0x14089AE90, 0x142221680) that size is `u16[root + 0x4E] << 12`, and 0 skips
-  the trim. One virtual block larger than 64 KiB is never trimmed; one of 64 KiB or less is cut to the
-  used size; with two virtual blocks a used size inside the first drops the second. In 52 of 52 tables
-  sampled +0x4E is `ceil(end of the region data / 4096)` when that is less than the block's page count,
-  else 0 (46 of the 52 have 0). Writing back (vicerpf): changed texts are appended to the last page,
-  which moves to the end of the resource; its region record gets the new size and pointer, and the
-  values their new offsets; the resource is zero-padded to a multiple of 64 KiB (its virtual block is
-  then one chunk) and must stay under 32 MiB; +0x4E is written as 0, so nothing is trimmed (a nonzero
-  +0x4E on a small padded table would free the moved page).
-- **AWC** (src/awc.rs): codec 0x0B is Opus, as u16 length + packet in 2 KiB pages (20 ms CELT
-  fullband frames seen), with 312 samples of encoder delay and up to a packet of padding past the
-  header's sample count. Header changes from GTA V: with flag 0x10000 a u16 per stream gives its
-  first tag, followed by (2n + 1) u32 and the tags; flag 0x400000 adds a u32 before them. A sound's
-  tags: 0x55 data, 0x76 format (32 bytes: u32 samples, u32 loop (-1), u16 rate 48000, s16 headroom,
-  u32 samples again, ..., u16 +0x1A the first peak, u8 +0x1C codec, u8 +0x1D 1), 0xA3 seek table
-  (u32 per page: the page's first sample, then the last packet's first sample), 0x36 peaks (u16 per
-  4096 samples after the first: floor(samples / 4096) - 1 of them), 0xBD markers (rare). Music
-  streams have 0x48 (blocks) instead of 0x76: { u32 blocks, u32 block size, u32 channels }, then per
-  channel 16 bytes { hash, u32 length in units, s16 headroom, u16 48000, u8 codec, u8 Opus channels,
-  u16 }; a unit is a sample times the Opus stream's channels. Each block (smaller than the block size,
-  the last cut to its pages): per channel 24 bytes { -1, pages, skip (units), units, 0, 0 }, a u32 per
+- forge9 by nineforge0 (https://github.com/nineforge0/forge9, `src/rpf9/psin.rs`, MIT): the PSIN section
+  chain and the reader of the binary-XML kind; vicerpf's src/psin.rs is adapted from it. Its node layout
+  is, by its own comment, from the rage9-re format notes.
+- bcpack-rs by Ahmet Dedeler (https://github.com/Ahmet-Dedeler/bcpack-rs, `src/ttpf.rs`, MIT OR
+  Apache-2.0): the RDS5 store, BCPack, the BCn decoders, and the Gfx10 mip chain and tile order. Its own
+  sources, by its header: the SixNG format notes and paryzius' ttpf-viewer.
+- vgmstream's reader of GTA V's AWC files: the header without flag 0x10000 and the tag word.
+- ViceViewerVI's notes on the PS5 build (github.com/rpfexplorer/ViceViewerVI): a texture dictionary is a
+  dictionary of texture headers whose pixels are in the physical block.
+- "From the data" means found by trying layouts on the game's files until they fit, with the count or
+  the check that says they fit.
+
+### Resources
+
+A resource's decoded bytes are its virtual block, then its physical block. The virtual block is
+`u32[0] & 0x7FFFFFF0` bytes of the resource location (Columns). A pointer is a u64: 0x50000000 + an
+offset into the virtual block, or 0x60000000 + an offset into the physical block; 0 is null (the source
+bases of Memory map of a resource). The root object is at offset 0: +0x00 is 0 (the game writes the
+vtable there), +0x08 points at the page map block.
+
+Checked against: the map builder 0x144EFC910 and the root constructors of Entry types.
+
+### Texture dictionaries (`.ztd`, type 5; src/texture.rs)
+
+The root is a dictionary: +0x20 a pointer to the hashes (u32 each, count u16 +0x28), +0x30 a pointer to
+the texture pointers, +0x38 their count (u16; the two counts are equal). A texture header, in the
+virtual block:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x08 | u32 | elements stored, over all levels |
+| 0x0C | u16 | low 12 bits: bytes an element |
+| 0x18 | pointer | the pixels, in the physical block |
+| 0x28 | pointer | an object the game fills at load |
+| 0x30 | pointer | the name record. In a dictionary its +8 is the name, text ending in 0; in a model's texture reference its +8 is a 64-bit hash (Models) |
+| 0x38 | u16 | width |
+| 0x3A | u16 | height |
+| 0x3C | u16 | depth or array size |
+| 0x3E | u8 | kind. 3: each level is multiplied by its own depth, +0x3C shifted right by the level's number, at least 1. Any other: the whole size is multiplied by +0x3C |
+| 0x3F | u8 | format, a DXGI number |
+| 0x40 | u8 | tile mode: 5 on every Xbox dictionary texture seen |
+| 0x42 | u8 | levels (vicerpf takes the low 5 bits) |
+
+A texture's stored bytes are `elements * bytes an element`. An element is a 4x4 block of the block
+formats (8 bytes: DXGI 70 to 72 and 79 to 81; 16 bytes: 73 to 78, 82 to 84, 94 to 99) or one pixel
+(4 bytes: 27 to 32, 87 to 93; 2 bytes: 53 to 57). A texture without a name is named by its hash.
+
+Tile mode 5 is Gfx10 with 4 KiB tiles. Inside a tile the element number's bits, lowest first, go to x
+or y by a pattern: 16-byte blocks `yyxxyxyx`, 8-byte blocks `xyyxxyxyx`, 4-byte pixels `xxyyyxyxyx`,
+2-byte pixels `xxxyyyxyxyx` (so a tile is 16 x 16, 32 x 16, 32 x 32 or 64 x 32 elements). The tiles of
+a level are stored row by row.
+
+The levels (sizes in elements; a level is the texture's size shifted right by its number, at least 1,
+divided by 4 and rounded up for block formats):
+
+- The tail is the first level that is at most half a tile wide and one tile high with at most 8 levels
+  from it on. It and every level after it share one tile, which is stored first. A texture of one level
+  has no tail.
+- In the tail tile, level `tail + k` has slot `7 - k`. A slot's byte offset is `slot << 8` for slots 0
+  to 6 and `16 << 7` for slot 7. The offset divided by 256 is a Morton number whose even bits are y and
+  odd bits x, in units of a 256-byte micro block: `64 / bytes an element` elements wide and 4 high. Once
+  the tile's elements are put in order, the level is the rectangle that starts at that x and y.
+- The levels before the tail follow the tail tile, smallest first, level 0 last, each as whole tiles.
+- The layout must account for exactly the stored bytes; vicerpf refuses a texture where it does not.
+
+Writing back (vicerpf): a PNG's pixels are encoded to the texture's own format and put in every level,
+each made from the one before by a box filter; the padding and the other levels of a shared tile keep
+their bytes; the resource keeps its length. A PNG that is already level 0's pixels changes nothing.
+
+Checked against:
+- the root: the place function 0x1423C5540 (base constructor, object vtable 0x146623780, fix-ups at
+  +0x20 and +0x30, a loop over the u16 at +0x38 that places each texture pointer with 0x140324F20);
+- the header: the texture constructor 0x140325090, reached from 0x140324F20 through 0x140325060. It
+  multiplies the u32 at +0x08 by the low 12 bits of the u16 at +0x0C, reads the pixel pointer at +0x18
+  and the object at +0x28, and passes +0x38 to 0x140979820, which sums over the u8 at +0x42 levels
+  (0x140979850) a level's size (0x140979890): from the u16s at +0x38 and +0x3A and the format byte at
+  +0x3F, times the level's depth, which is 1 unless the byte at +0x3E is 3 and then the u16 at +0x3C
+  shifted right by the level's number, at least 1 (0x140979900, a jump to 0x145151EF0). Unless that
+  byte is 3, 0x140979820 multiplies the sum by the u16 at +0x3C. The constructor lowers the level count
+  while that sum is more than the stored bytes;
+- the tile mode byte, the tile patterns and the level order: not found in the executable. The 8- and
+  16-byte patterns and the mip chain are bcpack-rs's; the 2- and 4-byte patterns are from the data (of
+  every way to give the tile's bits to x and y they are the ones that give smooth images, and their
+  sizes match the stored ones). The pointer layout is the one ViceViewerVI documents.
+
+### Texture stores (`.ttpf`, loose files under `data/ttdb`; read through bcpack-rs)
+
+A store is a file beside the archives, not an entry. The models' textures are in the stores, keyed by
+the 64-bit hash of a texture's name record.
+
+- Header: `RDS5`, u32 n at +0x04, the virtual size in the low 40 bits of the u64 at +0x08, then at +0x10
+  n words of 8 bytes, `{ u32 a, u32 b }` each.
+- The first word is the index: its `a << 8` is the file offset of the `ETPF` block.
+- The other n - 1 words are the chunks, in order. A chunk starts at file offset `(a & 0x3FFFFFF) << 8`
+  and at virtual offset `((a >> 30) | (b & 0xFFFFF) << 2) << 12`, and runs to the next word's in both
+  (the last chunk's end is the word after the table); its last `b >> 20` stored bytes are padding. Codec
+  `(a >> 24) & 0x3C`: 0x00 stored, 0x20 zlib, 0x04 BCPack of BC1, 0x08 to 0x1C BCPack of the other block
+  formats.
+- Index: `ETPF`, a u32 count t at +0x08, then t descriptors of 16 bytes and t hashes of 8 bytes. A
+  descriptor's u32s: d0 = width - 1 in bits 0 to 13, height - 1 in bits 14 to 27, levels - 1 from bit 28;
+  d1 = DXGI format in bits 3 to 9, array size - 1 in bits 10 to 19, tile mode in bits 24 to 27; d2 = the
+  texture's virtual offset / 4096 in bits 0 to 20. A texture's bytes run to the next texture's offset,
+  laid out as a dictionary texture's (tile mode 0 is 64 KiB tiles, with other patterns; bcpack-rs has
+  them).
+
+Checked against:
+- bcpack-rs, which this description follows and which vicerpf calls to read a store;
+- the game's reader 0x140F435F0: it reads the first 4 KiB, compares the first u32 with `RDS5`
+  (0x140F4369B), keeps the low 40 bits of the u64 at +0x08 and the u32 at +0x04, and copies n words of 8
+  bytes from +0x10 as one table, then the 16 bytes after them. A file without the magic gets no
+  table;
+- the game's index reader 0x143BDD340: it reads 16 bytes, compares them with `ETPF` (0x143BDD4E4) and
+  wants bit 1 of the byte at +0x05, then reads count * 16 bytes and count * 8 bytes, the count being the
+  u32 at +0x08; it adds the u32 at +0x0C to the file position after the hashes;
+- the chunk word's bit fields, the codecs and the descriptor's bit fields: bcpack-rs only.
+
+### Text tables and other PSO resources (types 111 and 11 as a resource; src/texttable.rs)
+
+A PSO resource holds structures laid out by schemas it carries. Its root object at offset 0:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x08 | pointer | the page map block: 0x10 bytes + 8 for each memory block. The base constructor 0x144DA6330 fills one 8-byte entry a block at load, so a rebuilt table must not have more blocks than the original |
+| 0x10 | char[4], u8 | `0DRP`, 0x7A |
+| 0x20 | u32 | the root structure's id (2 in a text table) |
+| 0x28 | pointer | structure schemas, count u16 +0x48 |
+| 0x30 | pointer | enum schemas, count u16 +0x4A |
+| 0x38 | pointer | the structure arrays vicerpf calls regions, count u16 +0x4C: 16 bytes each, `{ u32 kind, u32 size, u64 pointer }` |
+| 0x40 | pointer | 8 zero bytes after the schemas |
+| 0x4E | u16 | the used size in 4 KiB pages, 0 when all pages are in use |
+
+The regions of a text table (`data/lang`):
+
+- 0x10: a page of strings, UTF-8, each ending in 0. One page a MiB of text, in order (american_final's
+  `global` has three).
+- 0xA8478889: the values, 16 bytes each. The second u64 is `string offset << 20 | (region index + 1)`:
+  a string is found through the region list, which is the only place a string page's address is held.
+  vicerpf reads the low bits as 4 + the page's number: the string pages are regions 3 and up in the
+  tables seen. The game's own tables put regions past the +0x40 target (japanese and russian `global`:
+  a region in the remainder block).
+- 0x0101: a hash map: control bytes (0x80 = empty), then 16-byte slots `{ u32 label hash, u32 0,
+  u64 value index << 24 | 1 }`, one slot a value.
+- 0x99331089: 16 bytes whose second u32 is the number of values.
+
+The labels are 32-bit hashes; their text is not stored. vicerpf takes any resource with `0DRP` at +0x10
+as a table and converts it when it has these regions; a PSO resource of another kind (type 11) is
+listed and not converted.
+
+The used size. After placing a resource 0x142593560 (Entry types) asks the store for a used size (vtable
+slot +0x20, after the call at 0x142593E8E) and frees what lies past it. For the PSO stores that size is
+`u16[root + 0x4E] << 12`, and 0 skips the trim: 0x142221680 for the stores with the handler vtable
+0x1461CF6B0 (types 11, 111 and five more) and 0x14633C5E0 (type 108), 0x14089AE90 for 0x1461CED80
+(type 73). One virtual block larger than 64 KiB is never trimmed; one of 64 KiB or less is cut to the
+used size; with two virtual blocks a used size inside the first drops the second. In 52 of 52 tables
+sampled +0x4E is `ceil(end of the region data / 4096)` when that is less than the block's page count,
+else 0 (46 of the 52 have 0).
+
+Writing back (vicerpf): changed texts are appended to the last page, which moves to the end of the
+resource; its region record gets the new size and pointer, and the values their new offsets; the
+resource is zero-padded to a multiple of 64 KiB (its virtual block is then one chunk) and must stay
+under 32 MiB; +0x4E is written as 0, so nothing is trimmed (a nonzero +0x4E on a small padded table
+would free the moved page). Labels must be the table's own: a new one would mean rehashing the map.
+
+Checked against:
+- the root: the constructor 0x140788530 of an empty object of this kind writes `0DRP` to +0x10 and 0x7A
+  to +0x14; the base constructor 0x144DA6330 fills the page map; the fields +0x20 to +0x4C are from the
+  data (52 tables);
+- the stores: the one of type 0x6F is built by the call at 0x145BBDB18, the one of type 0xB by the call
+  at 0x145C0B5BA; their place function is 0x142221460;
+- the used size: 0x142221680 and 0x14089AE90, which end in `movzx eax, word [root + 0x4E]` and a shift
+  by 12;
+- the region kinds, the value word and the hash map: from the data. Every label of every table reads
+  back, and an edited table read by the game showed its texts in memory (Writing).
+
+### PSIN (`.zmt` stored as a file, type 11; src/psin.rs, src/pso.rs)
+
+A file of sections, each a 4-byte tag, a u32 length in big-endian order that includes these 8 bytes,
+and the body. The files of 1.0.2.1 have, in this order: `PSIN` (the data), `LSCH` (structure schemas),
+`LENM` (enum schemas), `LSNS`, `LGID`, `LRSC` (it holds a `0DRP` resource of its own) and `CHKS`.
+Numbers inside the bodies are little-endian.
+
+- `LSCH`: first a header of 32 bytes for each structure: u32 name hash, u32 signature, 8 bytes, 8 bytes
+  of 0xAA, u32 size at +0x18, u16 at +0x1C, u16 member count at +0x1E. Then every structure's members
+  back to back, in header order, 16 bytes each: u32 name hash, u32 offset, u8 type, u8 sub, u16 ref,
+  u32 extra. A member named 0x100 describes the element of the container member whose `ref` is its
+  index.
+- `LENM`: first a header of 24 bytes for each enum: u32 name hash, 4 bytes, 8 bytes of 0xEE, u32 count
+  at +0x10. Then the values, 16 bytes each: s64 value, u64 name.
+- `PSIN`: a table of blocks, 16 bytes each `{ u32 type hash, u32 size, 0xAA x 8 }`, then the blocks, each
+  starting at a file offset that is a multiple of 16. The first block holds the root structure. A
+  reference is a u64: block number (from 1) in the low 12 bits, byte offset in the block from bit 20; 0
+  is null.
+- `CHKS`: `{ u32 BE file length, u32 BE checksum, 0x7A707070 }`. The checksum is joaat over signed bytes
+  (movsx), seeded 0x3FAC7125, of the whole file with those two fields zeroed.
+
+Member types (sizes from 57,105 structures, values checked against the data):
+
+| Type | Value |
+|---|---|
+| 1 | bool |
+| 16 to 23 | s8, u8, s16, u16, s32, u32, s64, u64 |
+| 32, 33, 48 | f16, f32, f64 |
+| 49, 50, 51, 52 | 3, 2, 4 and 4 floats (16, 8, 16 and 16 bytes) |
+| 53, 54 | 3x4 and 4x4 floats |
+| 74, 75 | 32-bit name hash (joaat) |
+| 96, 97, 98 | enum of 1, 2, 4 bytes; extra = the enum's hash (`LENM`) |
+| 5 | a structure inside this one; extra = its hash |
+| 7 | a reference to a structure (the block's type says which) |
+| 80 | a fixed array of `extra` elements |
+| 82 | array `{ u64 reference, u16 count, u16 capacity }` |
+| 92 | array `{ u32 count, u32 capacity, u64 reference }` |
+
+Other types (8, 12, 66, 68, 77, 79, 83, 99, 101, 113, 117 and more) are not decoded; vicerpf shows
+their bytes as hex.
+
+The binary-XML kind (forge9's reader; script.rpf's placement files). When the schemas have a structure
+named 0xDE396FE2 and a block of that type, that block is a document. It holds five arrays, each
+`{ u32 count, 4 bytes, u64 reference }`: attributes at +0x00, strings at +0x10 (not read), vectors of
+three floats at +0x20, u64s at +0x30 and nodes at +0x40. An attribute is 16 bytes: u32 name hash, u32
+value hash, u32 raw value, u8 type (0 string, 1 vector, 2 float, 3 integer, 4 bool, 5 64-bit hash). A
+node is 16 bytes: u32 name hash, then u16 parent, first child, next sibling, previous sibling and first
+attribute, and a u8 attribute count.
+
+Writing back (vicerpf): the XML holds one element a value, in order; converting back walks the same
+order and writes only the values whose text changed, in place, then the checksum. Array sizes and
+references cannot change. An unedited file gives the same bytes.
+
+Checked against:
+- the reader 0x14407E700 (the only caller is 0x1409DFC30, from 0x1409DF9D0, from 0x1409DF920, which
+  compares the first four bytes with `PSIN`): it compares each section tag, read big-endian, with 23
+  constants: PSIN, PSIM, PSIG, PSCH, PSCG, PMAP, LSCH, LENM, LENL, LSNS, LSNR, LGID, LRSC, LRSB, GUID,
+  CHKS, STRD, STRE, STRF, STFM, STFN, STNS, STDN. Only the seven above were seen in the files;
+- the checksum: the seed 0x3FAC7125 is loaded at 0x14407EB92 and the hash 0x144DD1900 called at
+  0x14407EC47, in that reader, which checks it when its caller asks;
+- the schema, block and reference layouts and the type table: forge9 for the section chain, the schema
+  records and the document; the type table from the data (every PSIN of data.rpf that converts comes
+  back byte for byte). The game's own schema reader was not read.
+
+### Models (`.zdr`, `.zdd`, `.zft`, types 2, 4, 3; src/model.rs) and `.zvert` (type 18)
+
+Resources (Resources above). vicerpf finds drawables by their shape, at any multiple of 16 in the
+virtual block: a model list at +0x50 whose models have geometries of the shape below. So it reads a
+dictionary's or a fragment's drawables without their own roots.
+
+- Drawable: +0x10 shader group, +0x30 and +0x40 bounds, +0x50, +0x58, +0x60 and +0x68 four model lists
+  `{ pointer to model pointers, u16 count at +8 }`; +0x50 is the high-detail one, the one vicerpf reads.
+  A drawable without a shader group (a fragment's child) uses the first one's.
+- Dictionary of drawables (type 4 root): hash array +0x20, pointer array +0x30, count u16 +0x38, as a
+  texture dictionary.
+- Shader group: +0x10 shader pointers, +0x18 u16 count. Shader: +0x00 name hash, +0x08 parameter values,
+  +0x10 texture pointers, +0x20 parameter table `{ u8, u8 texture count, ... }` then 8-byte `{ joaat of
+  the name, u32 }`: for a texture, the second word / 4 is its place among the texture pointers
+  (0xC8E8C282 `DiffuseTex`, 0x1E77BF4C `BumpTex`, 0xC6F46E79 `SpecularTex`). A texture object's +0x30
+  points to its name record, whose +8 is the hash the texture stores are keyed by; 0x5D7A3A87CC19967D
+  stands for no texture.
+- Model: +0x08 geometry pointers, +0x10 u16 count, +0x18 bounds, +0x20 a pointer to a u16 shader index
+  for each geometry.
+- Geometry: +0x08 vertex buffer, +0x40 a pointer to the meshlet object `{ pointer to a buffer, u16
+  meshlets, u16 triangles, ... }`.
+- Buffer (vertex data, meshlets): +0x08 u32 length in units, +0x0C u16 whose low 12 bits are the bytes
+  of a unit (4), +0x18 the data (physical block). A vertex buffer adds +0x40, a pointer to its
+  declaration.
+- Declaration: 52 slots: u32 offsets into the vertex data at +0x00, u8 sizes at +0xD0, u8 formats (DXGI
+  numbers) at +0x104; 0x138 bytes. The vertex data is a header, then one stream a slot (structure of
+  arrays). Slots seen: 0 position, 4 normal (4 bytes, packing not known), 9 or 11 tangent, 16, 17, 20
+  and 21 skinning, 24 to 26 colours (R8G8B8A8), 28 to 31 texture coordinates (size 4, format 0x26: two
+  signed 16-bit integers, 8192 a texture; size 8, format 0x10: two floats), 33.
+- Position, size 8, format 0x10: one 64-bit word, fields A = bits 8 to 31, B = bits 32 to 47 above bits
+  0 to 7, C = bits 48 to 63; a value is `field * scale + offset`, with three float offsets at +0x60 of
+  the vertex data and three scales at +0x70. The u32 at +0x6C says which axis the 16-bit field C is:
+  0: (A, B, C) = (z, y, x); 1: (z, x, y); 2: (x, y, z). Size 12, format 6: three floats, after a header
+  of 0x60 bytes.
+- Meshlets (physical block): `{ u16 count, u16, u32 triangles, u32 vertex references }`, then 16 bytes
+  a meshlet `{ u16, u16, u16 first reference, u16 first triangle, u32, u16, u16 }` (the two firsts wrap
+  at 65,536), then the triangles (u32: three 7-bit indices into the meshlet's references, the meshlet's
+  number above them), then the references (u16 vertex numbers; a meshlet has up to 128). vicerpf reads
+  the references as u32 when the layout with u16 does not fit the buffer's stated length.
+- `.zvert` root: +0x10 a pointer to vertex buffer pointers, +0x18 u16 count. The buffers have the shape
+  above and no meshlets; vicerpf writes their positions as points.
+- The game's axes are Z up; glTF's are Y up.
+
+Not read by vicerpf: normals, tangents, colours, skinning, the lower levels of detail, a fragment's
+physics.
+
+Checked against:
+- the drawable: its base constructor 0x14054BF10 (under the root constructor 0x1452FC3F0). It tests the
+  pointer at +0x10, and walks the four lists at +0x50 to +0x68 with the u16 at +8 as the count and a
+  model's geometry pointers at +0x08. It takes the number of a model's geometries from the u16 at
+  +0x36 of the model; vicerpf reads the u16 at +0x10. Whether the two always agree was not measured;
+- the dictionary root: 0x1450EA770 (object vtable 0x14619BB68, fix-ups at +0x20 and +0x30, a loop over
+  the u16 at +0x38 that places each drawable pointer with 0x140225930);
+- the fragment root: 0x1407946F0 and its base 0x1407947A0 (object vtable 0x14618CD18) fix pointers at
+  +0x18 (count u16 +0x30), +0x20, +0x28 (count u16 +0x36), +0x98 (count u8 +0xDA) and +0xF0. Where its
+  drawables hang was not followed; vicerpf finds them by shape;
+- the `.zvert` root: 0x1443C70F0 (object vtable 0x1465F6FA8, a fix-up at +0x10, a loop over the u16 at
+  +0x18 that places each pointer with 0x144EC5860; it zeroes +0x20 and +0x28);
+- the buffer: the vertex buffer constructor 0x144EC59A0 fixes the pointer at +0x40, and its base
+  0x144EC59E0 multiplies the u32 at +0x08 by the low 12 bits of the u16 at +0x0C. vicerpf multiplies by
+  the whole u16, for the vertex data and for the meshlet buffer. The two agree while the four bits
+  above are 0; whether they always are was not measured;
+- the shader group, shader, model's shader indices, declaration, position packing and meshlets: from
+  the data, not from the executable. The checks: Blender's bounds of a converted vehicle equal the
+  drawable's own, and vicerpf refuses a meshlet whose indices leave its references.
+
+### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
+
+69,285 entries, stored as they are (Storage forms).
+
+- Header: `ADAT`, u32 flags, u32 stream count n, u32 end of the header. The low 16 bits of the flags
+  are 1; the files have 0xFF in the top byte.
+- After the header, each when its flag is set: bit 22 (0x400000) one u32; bit 16 (0x10000) n u16, each
+  stream's first tag as an index into the tags; bit 21 (0x200000) one u32 and n u32. Then n u32 for the
+  streams, `id (29 bits) | tag count << 29`, then the tags up to the end of the header.
+- vicerpf does not read the header that way in every case. With bit 16 it does not test bit 21 and
+  reads (2n + 1) u32 after the u16s: in the files looked at (flags 0xFF210001, 0xFF250001, 0xFF610001)
+  bit 21 comes with bit 16. With bit 16 it also takes a stream's number from the first n of those u32,
+  which are the block of bit 21 and not the stream words; it uses the number only in the names of the
+  files `convert` writes and as the Ogg stream's serial number. Without bit 16 it starts the stream
+  words at 0x10 and counts a stream's tags by its word (GTA V's layout), and tests neither bit 22 nor
+  bit 21: a file with one of them and without bit 16 would be misread. Whether the package has such a
+  file was not counted.
+- Tag: u64 = `type << 56 | size << 28 | offset`. 0x55 data, 0x76 sound format, 0x48 music format, 0xA3
+  seek table, 0x36 peaks, 0xBD markers (rare).
+- Sound format (0x76, 32 bytes): u32 samples, u32 loop (-1), u16 rate (48000) at +0x08, s16 headroom,
+  u32 samples again at +0x0C, u16 the first peak at +0x1A, u8 codec at +0x1C, u8 1 at +0x1D.
+- Codec 0x0B is Opus. The data is pages of 2 KiB: u16 length and an Opus packet, repeated until a zero
+  length or a packet that does not fit (20 ms CELT fullband frames seen). The packets decode to 312
+  samples more than the header's count at the start (the encoder's delay) and up to a packet of padding
+  at the end.
+- Seek table (0xA3) of a sound: a u32 for each page, the page's first sample, then the last packet's
+  first sample. Peaks (0x36): a u16 for each 4096 samples after the first, `floor(samples / 4096) - 1`
+  of them.
+- Music has 0x48 instead of 0x76: `{ u32 blocks, u32 block size, u32 channels }`, then 16 bytes a channel
+  `{ u32 hash, u32 length in units, s16 headroom, u16 48000, u8 codec, u8 Opus channels, u16 }`; a unit
+  is a sample times the channels of the Opus stream. The data is blocks of the block size (the last cut
+  to its pages). A block: 24 bytes a channel `{ -1, pages, skip (units), units, 0, 0 }`, a u32 for each
   page (its first unit, from the stream's start), padding to 2 KiB, then each channel's pages (packets
-  stop 2 bytes short of a page's end). Tag 0xA3 holds each block's first unit. The game pages each
-  channel continuously and repeats a page that crosses a block's start (its skip says how far in the
-  block starts); a channel's last block does not count its last packet. Writing back (vicerpf): new pages, seek table and peaks
-  go at the end of the file and their tags point there; the format's two sample counts are updated.
-- **PSIN** (src/psin.rs): sections PSIN, LSCH (struct schema: 32-byte headers { name, signature, ...,
-  0xAA x 8, size, ..., u16 members }, then 16-byte members { name, offset, u8 type, u8 sub, u16 ref,
-  u32 extra }), LENM, LSNS, LGID, LRSC (holds its own `0DRP` resource) and CHKS. Members named 0x100
-  describe the element type of the container member that follows them. Type codes seen: 21 and 33
-  (4 bytes), 32 (2 bytes), 80 (a fixed array of the element before it), 5, 7, 74, 92, 117 (16 bytes:
-  a container). The PSIN section: a table of blocks { u32 type hash, u32 size, 0xAA x 8 }, then the
-  blocks aligned to 16, the first holding the root struct. References are u64: block number (from 1)
-  in the low 12 bits, offset in it from bit 20. Arrays: type 82 { u64 ref, u16 count, u16 capacity },
-  type 92 { u32 count, u32 capacity, u64 ref }; the full type table is in src/pso.rs. CHKS: { u32 BE
-  file length, u32 BE checksum, 0x7A707070 }, the checksum joaat over signed bytes (movsx), seeded
-  0x3FAC7125, of the whole file with those two fields zeroed (0x144DD1900, from the reader at
-  0x14407E6B0, which checks it when its caller asks).
-- **Models** (`.zdr`, `.zdd`, `.zft`; src/model.rs): resources as for textures (virtual-block
-  pointers 0x50000000 + offset, physical 0x60000000 + offset).
-  - Drawable: +0x10 shader group, +0x30/+0x40 bounds, +0x50 the high-detail model list { pointer to
-    model pointers, u16 count }. A dictionary or fragment holds drawables inside other structures.
-  - Shader group: +0x10 shader pointers, +0x18 u16 count. Shader: +0x00 name hash, +0x08 parameter
-    values, +0x10 texture pointers, +0x20 parameter table { u8, u8 texture count, ... } then 8-byte
-    { joaat of the name, u32 }: for a texture, the second word / 4 is its place among the texture
-    pointers (0xC8E8C282 `DiffuseTex`, 0x1E77BF4C `BumpTex`, 0xC6F46E79 `SpecularTex`). A texture
-    object's +0x30 points to its name record, whose +8 is the 64-bit hash the texture stores
-    (`.ttpf`, ETPF index) are keyed by; 0x5D7A3A87CC19967D stands for no texture.
-  - Model: +0x08 geometry pointers, +0x10 u16 count, +0x18 bounds, +0x20 u16 shader index per geometry.
-  - Geometry: +0x08 vertex buffer { +0x08 u32 length in units, +0x0C u16 unit (4), +0x18 data
-    (physical), +0x40 declaration }, +0x40 meshlet object { pointer to a buffer of the same shape,
-    u16 meshlets, u16 triangles, ... }.
-  - Declaration: 52 slots: u32 offsets (into the vertex data), then u8 sizes at +0xD0 and u8 formats
-    (DXGI numbers) at +0x104. The vertex data is one stream per slot (structure of arrays) after a
-    header. Slots seen: 0 position, 4 normal (4 bytes, packing not known), 9 or 11 tangent, 16-17
-    and 20-21 skinning, 24-26 colours (R8G8B8A8), 28-31 texture coordinates (format 0x26: two
-    signed 16-bit integers, 8192 a texture), 33.
-  - Position, format 0x10 with 8 bytes: one 64-bit word, fields A = bits 8-31, B = bits 32-47 above
-    bits 0-7, C = bits 48-63; a value is field * scale + offset, with three float offsets at header
-    +0x60 and scales at +0x70. Header +0x6C says which axis the 16-bit field C is: 0: (A, B, C) =
-    (z, y, x); 1: (z, x, y); 2: (x, y, z). Format 6 with 12 bytes: three floats, header 0x60 bytes.
-    Blender's bounds of a converted vehicle equal the drawable's own.
-  - Meshlets (physical): { u16 count, u16, u32 triangles, u32 vertex references }, then 16 bytes a
-    meshlet { u16, u16, u16 first reference, u16 first triangle, u32, u16, u16 }, then the triangles
-    (u32: three 7-bit indices into the meshlet's references, the meshlet's number above them), then
-    the references (u16 vertex numbers; a meshlet has up to 128).
-  - `.zvert`: a dictionary (+0x10 pointers, +0x18 u16 count) of vertex buffers of that shape, with
-    no meshlets.
+  stop 2 bytes short of a page's end). Tag 0xA3 holds each block's first unit. The game's files page
+  each channel without a break and repeat a page that crosses a block's start (its skip says how far in
+  the block starts); a channel's last block does not count its last packet.
+
+Writing back (vicerpf): an Ogg Opus file's packets go into new pages. A sound's pages, seek table and
+peaks go at the end of the file and their tags point there; the format's two sample counts are updated;
+the peaks are the old ones cut or extended, not measured. A music stream is laid out again block by
+block, each block starting on a packet.
+
+Checked against:
+- the header: the game's reader 0x1401107C0. It takes `ADAT` in either byte order (0x144EE8680) with
+  the low 16 bits of the flags equal to 1, reads the u32 at +0x10 when bit 22 is set (0x144F13680), n
+  u16 when bit 16 is (0x144F135A0, n from 0x144F135D0: the u32 at +0x08), one u32 and n u32 when bit 21
+  is (0x141F8B8D0), and keeps the address after them as the stream table;
+- the stream words of a header with bit 16: from the data. In the four files with bit 16 looked at
+  (the three flag values above), read as the game's reader walks them, the tag counts add up to the
+  number of tags before the header's end, each stream's first tag by that sum is its u16, and the ids
+  ascend;
+- the tag word and the header without bit 16: vgmstream's GTA V layout;
+- codec 0x0B, the pages, the format and music headers, the seek table and the peaks: from the data.
+  Where the game picks a decoder by the codec byte was not found. Each packet's first byte reads as an
+  Opus table-of-contents byte (RFC 6716, 3.1), and the packets decode to the header's sample count plus
+  312 and at most one packet more. A music stream of one channel laid out again by vicerpf gives its own
+  data and block table byte for byte.
