@@ -5,12 +5,24 @@ use serde_json::json;
 use std::path::Path;
 use vicerpf_core::{hash, names::{self, Names}};
 
+/// The one hash a kind word asks for, as printed bare.
+fn one(kind: &str, t: &str) -> (String, String) {
+    if kind == "joaat" { ("joaat".into(), format!("0x{:08X}", hash::joaat(t))) } else { ("name64".into(), format!("0x{:016X}", hash::name64(t))) }
+}
+
 pub fn hash(texts: &[String], json_out: bool) {
-    // `joaat|murmur|name64 <text>`: one hash, bare so it can be piped; a single word is always text
+    // `joaat|murmur|name64 <text>...`: one bare hash line per text, so it can be piped; a single word is always text
     if let Some((kind, rest)) = texts.split_first().filter(|(k, r)| !r.is_empty() && ["joaat", "murmur", "name64"].contains(&k.as_str())) {
-        let t = rest.join(" ");
-        let (name, hex) = if kind == "joaat" { ("joaat", format!("0x{:08X}", hash::joaat(&t))) } else { ("name64", format!("0x{:016X}", hash::name64(&t))) };
-        if json_out { println!("{}", json!({ "text": t, name: hex })) } else { println!("{hex}") }
+        for t in rest {
+            let (name, hex) = one(kind, t);
+            if json_out {
+                let mut v = json!({ "text": t, name: hex });
+                if kind == "joaat" { v["joaat_signed"] = (hash::joaat(t) as i32).into() }
+                println!("{v}")
+            } else {
+                println!("{hex}")
+            }
+        }
         return;
     }
     for t in texts {
@@ -112,6 +124,12 @@ pub fn export(names: &Names, out: &Path, missing_from: Option<&Path>) -> Result<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kind_word_hashes_each_text_alone() {
+        assert_eq!(super::one("joaat", "a b").1, "0x".to_string() + &format!("{:08X}", vicerpf_core::hash::joaat("a b")));
+        assert_eq!(super::one("murmur", "x").0, "name64");
+    }
+
     #[test]
     fn hashes_parse_as_typed() {
         assert_eq!(super::parse("0x7C407083").unwrap(), 0x7C40_7083);

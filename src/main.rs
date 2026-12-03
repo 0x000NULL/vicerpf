@@ -208,7 +208,8 @@ enum Cmd {
         max_mb: u64,
     },
     /// The game's hashes of text: joaat (32-bit: labels, script and model names) and name64
-    /// (64-bit: archive entry names, of the lowercase name without its extension)
+    /// (64-bit: archive entry names, of the lowercase name without its extension). A first word `joaat`,
+    /// `murmur` or `name64` followed by texts prints only that hash, one bare line per text: `hash joaat <text>...`
     Hash { texts: Vec<String> },
     /// The names whose joaat or name64 is a hash (hex, or decimal: negative for a signed joaat), from
     /// the name list and, with --exe, the executable's strings
@@ -1467,5 +1468,16 @@ mod tests {
         let (bad, _) = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &copy).unwrap(), false);
         let _ = std::fs::remove_file(&copy); // shortcut: may fail while mapped (Windows); a temp file
         assert_eq!(bad, ["signature does not match the archive"]);
+        // an archive vicerpf wrote has its TOC in the clear: its signature never matches, which is a note, not a problem
+        let out = std::env::temp_dir().join(format!("vicerpf-note-{}.rpf", std::process::id()));
+        let mut buf = Vec::new();
+        let first = &a.entries[0];
+        let change = write::Change { name: first.name, hash32: first.hash32, ty: first.ty, bytes: a.read(&ctx.exe, first).unwrap(), raw: false };
+        write::rebuild(&ctx.exe, &a, vec![change], &mut buf).unwrap();
+        std::fs::write(&out, buf).unwrap();
+        let (bad, notes) = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &out).unwrap(), false);
+        let _ = std::fs::remove_file(&out);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert!(notes.iter().any(|n| n.starts_with("signature does not match (TOC in the clear")), "{notes:?}");
     }
 }
