@@ -14,11 +14,16 @@
 //! The index is a folder beside the refs index (`index/<key>.text` in the name list's folder).
 //! Queries go through tantivy's query parser: all words must be there, "quoted words" are a phrase;
 //! a word matches whole words of the text, which are split at every character that is not a letter or
-//! a digit and compared without case.
+//! a digit and compared without case. Han, kana and hangul are written without spaces, so each of
+//! those characters is a word of its own, and a run of them in a query is a phrase. A `0x` before hex
+//! digits is left out, so a hash is found written either way.
+//!
+//! The index records the version of what it holds and the archives it was built from: an index of
+//! another version is refused, and a search warns when an archive changed since.
 
 use crate::psin::Dict;
 use crate::{convert, refs, texttable, texture, Ctx};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,11 +32,98 @@ use vicerpf_core::hash;
 use tantivy::collector::DocSetCollector;
 use tantivy::query::QueryParser;
 use tantivy::indexer::NoMergePolicy;
-use tantivy::schema::{Schema, Value, STORED, TEXT};
+use tantivy::schema::{IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value};
+use tantivy::tokenizer::{Token, TokenStream, Tokenizer};
 use tantivy::{Index, IndexWriter, ReloadPolicy, TantivyDocument};
+
+/// What the index holds and how its words are split. A change to either, a decoder's output included,
+/// bumps it, and an index of another version is then refused.
+const VERSION: u32 = 2;
+/// The file in the index folder that records the version and the archives it was built from.
+const STAMP: &str = "vicerpf.stamp";
 
 fn index_path(names: Option<&Path>, dir: &Path) -> Result<PathBuf> {
     Ok(refs::index_path(names, dir)?.with_extension("text"))
+}
+
+/// What an index of `dir` built now records: the version, then `package::stamps`.
+fn stamp(names: Option<&Path>, dir: &Path) -> Result<String> {
+    Ok(format!("#vicerpf search {VERSION}\n{}", crate::package::stamps(names, dir)?.join("\n")))
+}
+
+/// The index of `dir`, and whether the archives are still those it was built from; an error when
+/// there is none, or it is of another version.
+fn open(names: Option<&Path>, dir: &Path) -> Result<(PathBuf, bool)> {
+    let path = index_path(names, dir)?;
+    anyhow::ensure!(path.is_dir(), "no full-text index for {}: run `vicerpf search {} build`", dir.display(), dir.display());
+    let then = std::fs::read_to_string(path.join(STAMP)).unwrap_or_default();
+    let now = stamp(names, dir)?;
+    anyhow::ensure!(then.lines().next() == now.lines().next(), "the full-text index {} is of another version of vicerpf (or was not finished): run `vicerpf search {} build`", path.display(), dir.display());
+    Ok((path, then == now))
+}
+
+/// Whether `c` belongs to a script written without spaces between words (Han, kana, hangul, Yi).
+fn cjk(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11FF}' | '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7AF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF66}'..='\u{FFDC}' | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// The byte ranges of the words of `text` (see the module comment).
+fn spans(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut chars = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        let (from, c) = chars.find(|&(_, c)| c.is_alphanumeric())?;
+        let mut to = from + c.len_utf8();
+        while let Some(&(i, d)) = chars.peek().filter(|&&(_, d)| !cjk(c) && d.is_alphanumeric() && !cjk(d)) {
+            to = i + d.len_utf8();
+            chars.next();
+        }
+        Some((from, to))
+    })
+}
+
+/// A word without a `0x` before hex digits.
+fn unprefixed(w: &str) -> &str {
+    match w.get(..2).filter(|p| p.eq_ignore_ascii_case("0x")) {
+        Some(_) if w.len() > 2 && w.bytes().skip(2).all(|b| b.is_ascii_hexdigit()) => &w[2..],
+        _ => w,
+    }
+}
+
+/// A word as the index has it: without a `0x` before hex digits, in lower case.
+fn norm(w: &str) -> String {
+    unprefixed(w).to_lowercase()
+}
+
+/// Whether the word `w` of a text is the word `q` of `norm`, without allocating for ASCII.
+fn same(w: &str, q: &str) -> bool {
+    let w = unprefixed(w);
+    if w.is_ascii() { w.eq_ignore_ascii_case(q) } else { w.to_lowercase() == q }
+}
+
+/// `spans` and `norm` as a tantivy tokenizer (registered as "words"): no length limit, unlike
+/// tantivy's default, which leaves out words of 40 bytes or more from the index and from queries alike.
+#[derive(Clone)]
+struct Words;
+struct WordStream(std::vec::IntoIter<Token>, Token);
+
+impl Tokenizer for Words {
+    type TokenStream<'a> = WordStream;
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> WordStream {
+        let tokens: Vec<Token> = spans(text).enumerate().map(|(position, (offset_from, offset_to))| Token { offset_from, offset_to, position, text: norm(&text[offset_from..offset_to]), position_length: 1 }).collect();
+        WordStream(tokens.into_iter(), Token::default())
+    }
+}
+
+impl TokenStream for WordStream {
+    fn advance(&mut self) -> bool {
+        self.0.next().map(|t| self.1 = t).is_some()
+    }
+    fn token(&self) -> &Token {
+        &self.1
+    }
+    fn token_mut(&mut self) -> &mut Token {
+        &mut self.1
+    }
 }
 
 /// The text of an entry, when it has one (see the module comment).
@@ -53,17 +145,19 @@ fn text_of(data: &[u8], name: &str, virt: u64, dict: &Dict) -> Option<String> {
 
 fn schema() -> Schema {
     let mut b = Schema::builder();
-    b.add_text_field("path", TEXT | STORED);
-    b.add_text_field("text", TEXT | STORED);
+    let text = TextOptions::default().set_stored().set_indexing_options(TextFieldIndexing::default().set_tokenizer("words").set_index_option(IndexRecordOption::WithFreqsAndPositions));
+    b.add_text_field("path", text.clone());
+    b.add_text_field("text", text);
     b.build()
 }
 
-/// Indexes `docs` (path, text) into a new index at `path`.
-fn write_index(path: &Path, docs: impl ParallelIterator<Item = (String, Option<String>)>) -> Result<()> {
+/// Indexes `docs` (path, text) into a new index at `path`, which records `stamp` when it is done.
+fn write_index(path: &Path, stamp: &str, docs: impl ParallelIterator<Item = (String, Option<String>)>) -> Result<()> {
     let schema = schema();
     let (pf, tf) = (schema.get_field("path")?, schema.get_field("text")?);
     std::fs::create_dir_all(path)?;
     let index = Index::create_in_dir(path, schema)?;
+    index.tokenizers().register("words", Words);
     let mut w: IndexWriter = index.writer(512 << 20)?;
     w.set_merge_policy(Box::new(NoMergePolicy));
     docs.try_for_each(|(p, t)| -> Result<()> {
@@ -79,11 +173,13 @@ fn write_index(path: &Path, docs: impl ParallelIterator<Item = (String, Option<S
     // one segment: opening the 13 the package's index is written as took 0.6 s from a cold cache
     w.merge(&index.searchable_segment_ids()?).wait()?;
     w.wait_merging_threads()?;
+    std::fs::write(path.join(STAMP), stamp)?;
     Ok(())
 }
 
 pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
     let t0 = std::time::Instant::now();
+    let stamp = stamp(ctx.names.path.as_deref(), dir)?;
     let archives = ctx.archives(dir)?;
     let jobs: Vec<_> = archives.iter().flat_map(|a| a.entries.iter().filter(|e| !a.is_archive(e)).map(move |e| (a, e))).collect();
     let names = convert::joaat_names(exe)?;
@@ -106,7 +202,7 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
     let path = index_path(ctx.names.path.as_deref(), dir)?;
     let tmp = path.with_extension("text.partial");
     let _ = std::fs::remove_dir_all(&tmp);
-    write_index(&tmp, docs)?;
+    write_index(&tmp, &stamp, docs)?;
     let _ = std::fs::remove_dir_all(&path);
     crate::mods::patiently(|| std::fs::rename(&tmp, &path))?;
     let [none, psin, table, ztd, text] = kinds.map(AtomicUsize::into_inner);
@@ -114,11 +210,37 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
     Ok(())
 }
 
-/// The line of `text` holding the most of `words` (the first such), at most 200 characters; empty
-/// when none holds one.
-fn best_line(text: &str, words: &[String]) -> String {
-    let score = |l: &str| words.iter().filter(|w| l.split(|c: char| !c.is_alphanumeric()).any(|t| t.eq_ignore_ascii_case(w))).count();
-    let (n, line) = text.lines().map(|l| (score(l), l)).fold((0, ""), |best, x| if x.0 > best.0 { x } else { best });
+/// The words of a query for `best_line`: a run of CJK characters is one, which a line must hold as a run.
+fn query_words(query: &str) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut last = usize::MAX;
+    for (from, to) in spans(query) {
+        let w = norm(&query[from..to]);
+        let run = from == last && w.chars().all(cjk) && out.last().is_some_and(|g| g[0].chars().all(cjk));
+        match out.last_mut() {
+            Some(g) if run => g.push(w),
+            _ => out.push(vec![w]),
+        }
+        last = to;
+    }
+    out
+}
+
+/// The line of `text` holding the most of the words `query` (the first such), at most 200 characters;
+/// empty when none holds one.
+fn best_line(text: &str, query: &[Vec<String>]) -> String {
+    let (mut n, mut line) = (0, "");
+    let mut ws = Vec::new();
+    // a line that holds an ASCII word holds it as bytes in any case: a quick test before splitting it
+    let maybe = |l: &str| query.iter().flatten().any(|q| !q.is_ascii() || l.as_bytes().windows(q.len()).any(|b| b.eq_ignore_ascii_case(q.as_bytes())));
+    for l in text.lines().filter(|l| maybe(l)) {
+        ws.clear();
+        ws.extend(spans(l).map(|(a, b)| &l[a..b]));
+        let score = query.iter().filter(|q| ws.windows(q.len()).any(|run| run.iter().zip(q.iter()).all(|(w, q)| same(w, q)))).count();
+        if score > n {
+            (n, line) = (score, l);
+        }
+    }
     let line = if n == 0 { "" } else { line.trim() };
     line.char_indices().nth(200).map_or(line, |(i, _)| &line[..i]).to_string()
 }
@@ -126,12 +248,13 @@ fn best_line(text: &str, words: &[String]) -> String {
 /// The entries whose path or text match `query`, sorted by path, each with its best line.
 fn find(path: &Path, query: &str) -> Result<Vec<(String, String)>> {
     let index = Index::open_in_dir(path)?;
+    index.tokenizers().register("words", Words);
     let schema = index.schema();
     let (pf, tf) = (schema.get_field("path")?, schema.get_field("text")?);
     let searcher = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?.searcher();
     let mut parser = QueryParser::for_index(&index, vec![pf, tf]);
     parser.set_conjunction_by_default();
-    let words: Vec<String> = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    let words = query_words(query);
     let mut rows = Vec::new();
     for at in searcher.search(&parser.parse_query_lenient(query).0, &DocSetCollector)? {
         let d: TantivyDocument = searcher.doc(at)?;
@@ -145,14 +268,16 @@ fn find(path: &Path, query: &str) -> Result<Vec<(String, String)>> {
 /// The texture dictionaries that hold a texture whose name has the name64 `hash`; an error when there
 /// is no index.
 pub fn dictionaries(names: Option<&Path>, dir: &Path, hash: u64) -> Result<Vec<String>> {
-    Ok(find(&index_path(names, dir)?, &format!("{hash:016x}"))?.into_iter().map(|r| r.0).filter(|p| p.ends_with(".ztd")).collect())
+    Ok(find(&open(names, dir)?.0, &format!("{hash:016x}"))?.into_iter().map(|r| r.0).filter(|p| p.ends_with(".ztd")).collect())
 }
 
 /// `vicerpf search <dir> <query>`: prints the entries that match, and returns how many.
 pub fn search(names: Option<&Path>, dir: &Path, query: &str, json: bool, out: &mut dyn Write) -> Result<usize> {
-    let path = index_path(names, dir)?;
-    anyhow::ensure!(path.is_dir(), "no full-text index for {}: run `vicerpf search {} build`", dir.display(), dir.display());
-    let rows = find(&path, query)?;
+    let (path, same) = open(names, dir)?;
+    if !same {
+        eprintln!("an archive or the name list changed since the full-text index was built: `vicerpf search {} build` brings it up to date", dir.display());
+    }
+    let rows = find(&path, query).with_context(|| format!("the full-text index {} cannot be read: run `vicerpf search {} build`", path.display(), dir.display()))?;
     for (p, line) in &rows {
         if json {
             writeln!(out, "{}", serde_json::json!({ "path": p, "line": line }))?;
@@ -184,14 +309,28 @@ mod tests {
             ("a.rpf/lang/table".to_string(), Some("0x00000001: \"The red picador\"\n0x00000002: \"Blue sky\"".to_string())),
             ("b.rpf/picador_hi.zft".to_string(), None),
             ("c.rpf/t.ztd".to_string(), Some("blank_black 3fb347dace547ef9".to_string())),
+            ("d.rpf/ru".to_string(), Some("0x0000000A: \"Picador «Глюконавт»\"".to_string())),
+            ("d.rpf/zh".to_string(), Some(format!("0x0000000C: \"士牛斗\"\n0x0000000B: \"'72斗牛士\"\n{}", "a".repeat(60)))),
         ];
-        write_index(&dir, docs.into_par_iter()).unwrap();
+        write_index(&dir, &stamp(Some(&names), &game).unwrap(), docs.into_par_iter()).unwrap();
         let q = |s: &str| find(&dir, s).unwrap();
         assert_eq!(q("picador"), [
             ("a.rpf/cars.xml".to_string(), "<car name=\"picador\" colour=\"red\" />".to_string()),
             ("a.rpf/lang/table".to_string(), "0x00000001: \"The red picador\"".to_string()),
             ("b.rpf/picador_hi.zft".to_string(), String::new()),
+            ("d.rpf/ru".to_string(), "0x0000000A: \"Picador «Глюконавт»\"".to_string()),
         ]);
+        // any case beyond ASCII, with its line
+        assert_eq!(q("ГЛЮКОНАВТ"), [("d.rpf/ru".to_string(), "0x0000000A: \"Picador «Глюконавт»\"".to_string())]);
+        // Han inside a run: each character a word, the query's run a phrase, its line the one with the run
+        assert_eq!(q("斗牛士"), [("d.rpf/zh".to_string(), "0x0000000B: \"'72斗牛士\"".to_string())]);
+        assert!(q("牛斗士").is_empty());
+        // a word of 60 letters is indexed, and kept in a query
+        assert_eq!(q(&"a".repeat(60)).len(), 1);
+        assert!(q(&format!("picador {}", "a".repeat(60))).is_empty());
+        // a hash with or without 0x
+        assert_eq!(q("0x3FB347DACE547EF9")[0].0, "c.rpf/t.ztd");
+        assert_eq!(q("0000000b")[0].0, "d.rpf/zh");
         assert_eq!(q("picador red").len(), 2); // all words
         assert_eq!(q("\"red picador\"")[0].0, "a.rpf/lang/table"); // a phrase
         assert_eq!(q("\"red picador\"").len(), 1);
@@ -201,6 +340,9 @@ mod tests {
         assert_eq!(search(Some(&names), &game, "blue", false, &mut out).unwrap(), 1);
         assert_eq!(search(Some(&names), &game, "zft", true, &mut out).unwrap(), 1);
         assert_eq!(String::from_utf8(out).unwrap(), "a.rpf/lang/table: 0x00000002: \"Blue sky\"\n{\"line\":\"\",\"path\":\"b.rpf/picador_hi.zft\"}\n");
+        // an index of another version, or whose build did not finish, is refused
+        std::fs::write(dir.join(STAMP), "#vicerpf search 1\n").unwrap();
+        assert!(search(Some(&names), &game, "blue", false, &mut Vec::new()).unwrap_err().to_string().contains("another version"));
         std::fs::remove_dir_all(&game).unwrap();
     }
 

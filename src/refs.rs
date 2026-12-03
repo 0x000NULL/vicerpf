@@ -27,7 +27,7 @@ const KINDS: [&str; 3] = ["text", "joaat", "name64"];
 /// The refs index of the game folder `dir`, in the folder of the name list `names`.
 pub fn index_path(names: Option<&Path>, dir: &Path) -> Result<PathBuf> {
     let base = names.and_then(|p| p.parent()).context("no data folder: pass --names")?;
-    let key = std::fs::canonicalize(dir)?.to_string_lossy().to_ascii_lowercase();
+    let key = std::fs::canonicalize(dir).with_context(|| dir.display().to_string())?.to_string_lossy().to_ascii_lowercase();
     Ok(base.join("index").join(format!("{:016x}.refs", hash::name64(&key))))
 }
 
@@ -191,9 +191,16 @@ pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) 
     // a model: the textures its shaders name, and where each is held
     let mut textures = None;
     if let Some(id) = entry.filter(|&id| [".zdr", ".zdd", ".zft"].iter().any(|x| ix.paths[id].ends_with(x))) {
-        let (a, e) = ctx.open(&format!("{}/{}", dir.display(), ix.paths[id]))?;
-        let e = e.context("not an entry")?;
-        let ds = model::drawables(&a.read(&ctx.exe, &e)?, e.virt as usize)?;
+        let ds = ctx.open(&format!("{}/{}", dir.display(), ix.paths[id])).and_then(|(a, e)| {
+            let e = e.context("not an entry")?;
+            model::drawables(&a.read(&ctx.exe, &e)?, e.virt as usize)
+        });
+        // a model that does not decode keeps the lists above, and says so
+        let decoded = ds.is_ok();
+        let ds = ds.unwrap_or_else(|err| {
+            eprintln!("{}: its textures cannot be listed: {err:#}", ix.paths[id]);
+            Vec::new()
+        });
         let stores = model::Stores::open(dir);
         // dictionaries come from the full-text index (`search`), which has their textures' hashes; None without it
         let dicts = |h: u64| crate::search::dictionaries(ctx.names.path.as_deref(), dir, h).ok();
@@ -210,10 +217,10 @@ pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) 
                 writeln!(out, "texture  {name}  {}", if at.is_empty() { none } else { at.join(", ") })?;
             }
         }
-        textures = Some(list.len());
+        textures = decoded.then_some(list.len());
     }
     if !ctx.json {
-        let tex = textures.map_or(String::new(), |n| format!("; its shaders name {n} textures"));
+        let tex = textures.map_or(String::new(), |n| format!("; its shaders name {n} texture{}", if n == 1 { "" } else { "s" }));
         writeln!(out, "{} entries use it{}{tex}", users.len(), if entry.is_some() { format!("; it uses {uses}{}", if all { "" } else { " (--all adds joaat matches)" }) } else { String::new() })?;
     }
     if users.is_empty() && uses == 0 && entry.is_none() && !ix.paths.iter().any(|p| key_of(p) == key) {

@@ -371,12 +371,18 @@ of each shader is read so far.
 `search build` reads every entry once (up to 64 MB; models, collision and vertex buffers are not read)
 and builds a full-text index ([tantivy](https://github.com/quickwit-oss/tantivy)) of each entry's path
 and decoded text: PSIN files as the XML `convert` writes, text tables as label and text, the names of a
-texture dictionary's textures with their name64 (so a texture's hash finds its dictionary), and entries
+texture dictionary's textures with their name64 (so a texture's hash finds its dictionary; a dictionary
+whose textures do not all decode, 18 of the 2,612 in 1.0.2.1, is indexed by its path only), and entries
 that are UTF-8 text. `search <game> <words>` lists the entries whose path or text holds all the words
-(whole words, any case; `"two words"` in quotes is a phrase), each with the line that matched. Both
-indexes are kept in `index` beside the name list (`--names` moves them with it).
+(whole words, any case; `"two words"` in quotes is a phrase), each with the line that matched. Han, kana
+and hangul are written without spaces, so there each character is a word and a run of them in the query
+is a phrase. A hash is found with or without its `0x`. A query that begins with `-` (a word left out)
+goes after `--`: `search <game> -- -word other`. Both indexes are kept in `index` beside the name list
+(`--names` moves them with it). Neither is rebuilt by itself when an archive changes: `refs` does not
+check, and `search` says so and answers from the index it has; a full-text index built by an older
+vicerpf is refused until `search <game> build` is run again.
 
-The index is kept beside the name list and used only while no archive (and not the name list) has
+`find`'s package index (`index`) is kept beside the name list and used only while no archive (and not the name list) has
 changed since it was built. `diff` matches entries by name and calls an entry changed when its trailer
 digest or size differs, so it reads no file data; each side's keys come from its own executable.
 Names are kept by hash, so the list made for one build names the same entries of the next; when a new
@@ -578,8 +584,8 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 | `names build` (reads every entry up to 32 MB) | 7 min 32 s |
 | `refs build` (every entry up to 64 MB: 59.6 million references, an 850 MB index) | 2 min 42 s |
 | `refs picador` (168 entries that mention it) | 0.8 s |
-| `search build` (every entry up to 64 MB but models and collision: a 600 MB index) | 1 min 16 s to 1 min 26 s |
-| `search picador` (321 entries) | 0.3 s; 0.4 to 0.7 s with the index not in the OS cache |
+| `search build` (every entry up to 64 MB but models and collision: a 590 MB index) | 1 min 5 s |
+| `search picador` (321 entries) | 0.2 s; 0.25 to 0.3 s with the index not in the OS cache |
 
 Archive files are memory-mapped once and read in parallel (rayon).
 

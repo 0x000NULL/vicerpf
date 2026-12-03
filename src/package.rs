@@ -46,7 +46,7 @@ fn index_path(ctx: &Ctx, dir: &Path) -> Result<PathBuf> {
 }
 
 /// What an index was built from: each archive file's size and modification time, and the name list's.
-fn stamps(ctx: &Ctx, dir: &Path) -> Result<Vec<String>> {
+pub fn stamps(names: Option<&Path>, dir: &Path) -> Result<Vec<String>> {
     let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     let mut files = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -58,7 +58,7 @@ fn stamps(ctx: &Ctx, dir: &Path) -> Result<Vec<String>> {
     }
     files.sort();
     let mut out: Vec<String> = files.iter().map(|f| format!("#file\t{}\t{}\t{}", f.strip_prefix(dir).unwrap_or(f).display(), std::fs::metadata(f).map_or(0, |m| m.len()), mtime(f))).collect();
-    out.push(format!("#names\t{}", ctx.names.path.as_deref().map_or(0, mtime)));
+    out.push(format!("#names\t{}", names.map_or(0, mtime)));
     Ok(out)
 }
 
@@ -66,7 +66,7 @@ pub fn build_index(ctx: &Ctx, dir: &Path) -> Result<PathBuf> {
     let path = index_path(ctx, dir)?;
     let rows = rows(ctx, dir, None)?;
     let mut text = String::from("#vicerpf index 1\n");
-    for s in stamps(ctx, dir)? {
+    for s in stamps(ctx.names.path.as_deref(), dir)? {
         text.push_str(&s);
         text.push('\n');
     }
@@ -87,7 +87,7 @@ pub fn build_index(ctx: &Ctx, dir: &Path) -> Result<PathBuf> {
 /// per entry), if there is one and nothing changed since it was built.
 pub fn indexed(ctx: &Ctx, dir: &Path) -> Result<Option<String>> {
     let Ok(text) = std::fs::read_to_string(index_path(ctx, dir)?) else { return Ok(None) };
-    let now = stamps(ctx, dir)?;
+    let now = stamps(ctx.names.path.as_deref(), dir)?;
     let then: Vec<&str> = text.lines().skip(1).take_while(|l| l.starts_with('#')).collect();
     Ok((then == now).then_some(text))
 }
