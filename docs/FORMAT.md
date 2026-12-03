@@ -1299,9 +1299,9 @@ the root's reference (0x14407ED70), its structures and enums from `PSCH` (0x145B
 regions from `PMAP` (0x145DE2500), and swaps each block's values by that schema (0x145B925D0, through
 0x145B4C5B0). vicerpf reads the file the same way but does not swap: it reads the numbers big-endian,
 by the widths 0x145B4C5B0 swaps (u16, u32, u64; vectors and matrices as u32s), and shows types 48 and
-50, which it swaps otherwise, as hex. The 62 files use, as (type, subtype): bool, u8, s32, u32 (0 and
-1), f32 (0 and 2), the vectors 8, 9, 10, 19, 20 and 36, strings 2, 3, 7, 8 and 14, structures 0, 3 and
-4, arrays 0, 1, 4 and 10, enums 1, bitsets 0 and 1, maps 1 (data.rpf's 56 files).
+50, which it swaps otherwise, as hex. data.rpf's 56 files use, as (type, subtype): bool, u8, s32, u32
+(0 and 1), f32 (0 and 2), the vectors 8, 9, 10, 19, 20 and 36, strings 2, 3, 7, 8 and 14, structures
+0, 3 and 4, arrays 0, 1, 4 and 10, enums 1, bitsets 0 and 1, maps 1.
 
 The binary-XML kind (forge9's reader; script.rpf's placement files). When the schemas have a structure
 named 0xDE396FE2 and a block of that type, that block is a document. It holds five arrays, each
