@@ -297,10 +297,10 @@ enum ModCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Copy the mod loader (vicerpf_mods.dll, which a release zip holds beside the program) into the
+    /// Copy the mod loader (vicerpf_mods.dll, which the Windows x64 release zip will hold from the next release on) into the
     /// mods folder, so the game opens rebuilt archives
     Loader {
-        /// The mods folder (default: %LOCALAPPDATA%ictory\mods)
+        /// The mods folder (default: %LOCALAPPDATA%\victory\mods)
         #[arg(long)]
         mods: Option<PathBuf>,
     },

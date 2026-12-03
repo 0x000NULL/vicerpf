@@ -43,7 +43,10 @@ pub fn game_build(game: &Path) -> Result<String> {
 /// A warning when the mod loader is not in `root`: without its signature switch the game stops on
 /// the first rebuilt archive it opens (an assertion in System Init).
 pub fn loader_missing(root: &Path) -> Option<String> {
-    (!root.join(LOADER).is_file()).then(|| format!("the mod loader ({LOADER}) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches). `vicerpf mod loader` copies it from beside the program (a release zip holds it); otherwise build it from tools/modloader", root.display()))
+    (!root.join(LOADER).is_file()).then(|| {
+        let fix = if loader_beside().is_some() { format!("`vicerpf mod loader --mods \"{}\"` copies it from beside the program.", root.display()) } else { "It is not beside the program: the Windows x64 release zip will hold it from the next release on; until then build it from tools/modloader.".into() };
+        format!("the mod loader ({LOADER}) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches). {fix}", root.display())
+    })
 }
 
 const LOADER: &str = "vicerpf_mods.dll";
@@ -63,9 +66,11 @@ pub fn install_loader(root: &Path, from: &Path) -> Result<PathBuf> {
 
 /// `mod loader`: put the loader from beside the program into the mods folder.
 pub fn loader(root: &Path) -> Result<()> {
-    let from = loader_beside().with_context(|| format!("{LOADER} is not beside the program: a release zip holds it, or build it from tools/modloader (its README)"))?;
+    let from = loader_beside().with_context(|| format!("{LOADER} is not beside the program: the Windows x64 release zip will hold it from the next release on; until then build it from tools/modloader (its README)"))?;
+    let old = std::fs::read(root.join(LOADER)).ok();
     let to = install_loader(root, &from)?;
-    println!("copied {} to {}", from.display(), to.display());
+    let note = match old { Some(o) if o != std::fs::read(&to)? => " (replacing a different loader)", _ => "" };
+    println!("copied {} to {}{note}", from.display(), to.display());
     Ok(())
 }
 
@@ -487,7 +492,8 @@ mod tests {
         let from = d.join("built.dll");
         std::fs::write(&from, b"MZ loader").unwrap();
         let root = d.join("mods").join("sub");
-        assert!(loader_missing(&root).is_some());
+        let w = loader_missing(&root).unwrap();
+        assert!(w.contains(&root.display().to_string()) && !w.contains("release zip holds"));
         let to = install_loader(&root, &from).unwrap();
         assert_eq!(to, root.join("vicerpf_mods.dll"));
         assert_eq!(std::fs::read(&to).unwrap(), b"MZ loader");
