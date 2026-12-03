@@ -889,8 +889,9 @@ Type 102's root is the third level: 0x141697D30 (from the place function 0x14169
 object vtable 0x1466801C8, items +0x70 that point at type-67 objects (0x141697E45), buckets +0x80, and
 items +0xA0 (count u16 +0xA8) whose byte +0x0C of 1 makes them point at type-70 objects (0x14088AC00,
 called at 0x141697F01), with a last set of buckets at +0xB0 (u32 +0xB8, chained through +0x08). In the
-20 read (all 142 are in anim.rpf): the name's joaat at +0x68 in 20 of 20, 11 buckets in each of the first two sets, 13
-items at +0x70 in all, each with the byte 0, and no item at +0xA0 (u16 +0xA8 is 0 in 20 of 20). What
+20 read (all 142 are in anim.rpf): the name's joaat at +0x68 in 20 of 20, 11 buckets in each of the first two sets, items
+at +0x70 in 5 (u16 +0x78 is 0 in 15, 1 in 1, 2 in 2 and 4 in 2; over all 142 it is 0 in 114, 1 in 4, 2
+in 16 and 4 in 8), each item with the byte 0, and no item at +0xA0 (u16 +0xA8 is 0 in 20 of 20). What
 the nodes' objects of types 69, 70, 102 and 109 hold is not decoded.
 
 #### Type 100 (zsp): a hash map and an array
@@ -919,7 +920,9 @@ The root constructor 0x1458C1B30 (from the place function 0x1458C1AA0 through 0x
 object vtable 0x1465C3408 and passes +0x10 to 0x141BD83A0, and +0x20, +0x30, +0x40 and +0x50 to
 0x140B597D0. Each is a map `{ u32 groups, u32 entries, u64 pointer }` of type 100's kind: 0x141BD83A0
 fixes the pointer and walks groups of 0x210 bytes, 16 control bytes and 16 slots of 32 bytes, passing
-+0x10 of each used slot to 0x140F30AE0 (0x141BD8405 to 0x141BD8433); 0x140B597D0 walks slots of 24 bytes
++0x08 of each used slot to 0x140F30AE0 (0x141BD8405 to 0x141BD8433: the group's pointer plus 8, 0x10
+and 32 a slot), which calls 0x140F30D20, 0x140F30BF0 and 0x140F30B10 on the slot's +0x08, +0x10 and
++0x18; 0x140B597D0 walks slots of 24 bytes
 (0x140B59849) and fixes a pointer at +0x10 of each used slot. In the 5 entries (all; in five archives)
 the used control bytes are the entries of every map there, with those slot sizes; the map +0x10 has 2
 to 512 groups, and one entry has three of the other four. What the slots hold is not decoded.
@@ -982,7 +985,9 @@ The place function 0x1429816E0 jumps to 0x141038990, which calls the root constr
 to 0x141038B20, 0x141038CC0, 0x1410390A0 and 0x141039470; buckets at +0x40 and +0x58 (u32 +0x48 and
 +0x60 of them), each a chain of nodes linked through +0x10. Of the 226 entries 147 are in data.rpf, 77 in
 story000.rpf and 2 elsewhere. In the 20 read +0x10 to +0x38 point into the virtual block (20 of 20), and
-the bucket counts are 0 or 29 (+0x48) and 0 or 11 (+0x60). The four objects and the physical block (223
+u32 +0x48 is 0 in 14, 29 in 5 and 11 in 1, and u32 +0x60 is 0 in 14 and 11 in 6. Over all 226, +0x48
+is 0 in 154, 11 in 43, 29 in 22, 53 in 4, 103 in 2 and 211 in 1, and +0x60 is 0 in 180, 11 in 43 and 29
+in 3, so the bucket counts are not fixed. The four objects and the physical block (223
 of the 226 have one) are not decoded.
 
 #### Type 89 (zscript)
@@ -1201,9 +1206,11 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
   descriptors of 16 bytes and t hashes of 8 bytes (ascending in all 57 stores). A descriptor's u32s: d0 = width - 1 in
   bits 0 to 13, height - 1 in bits 14 to 27; d1 = DXGI format in bits 3 to 9, array size - 1 in bits 10
   to 20, tile mode in bits 24 to 27; d2 = the texture's virtual start / 4096 in bits 0 to 20; d3: the
-  game reads bits 19 and 20, which, when either is set, make it lay out a texture of tile mode 0 in 4 KiB
-  tiles instead of 64 KiB (Checked against, below; the test at 0x1451FB818 of the mask
-  0x18000000000000 over d2 and d3 as one u64). They are set in 178,260 of the 357,115 textures and in
+  game reads bits 19 and 20 (the test at 0x1451FB818 of the mask 0x18000000000000 over d2 and d3 as
+  one u64): the swizzle mode it passes to 0x14501F4A0 is 9 only for a texture of tile mode 0 with both
+  bits clear, else 5 (0x1451FB858 to 0x1451FB879); that 9 is a 64 KiB layout and 5 a 4 KiB one is
+  the Gfx10 naming of Checked against below, not read from the executable. They are set in 178,260 of
+  the 357,115 textures and in
   none of the 39,283 of tile mode 0, so in 1.0.2.1 the tile mode alone gives the layout; vicerpf does
   not read d3, and the rest of d3 is not decoded. The levels
   the store holds are d0's bits 28 to 31 plus d1's bits 0 to 2. bcpack-rs reads d0's bits plus 1, which
