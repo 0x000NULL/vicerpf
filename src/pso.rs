@@ -1,11 +1,12 @@
 //! PSIN instance data (the LSCH kind: every PSIN in data.rpf) to XML and back.
 //!
 //! The PSIN section starts with a table of blocks, 16 bytes each { u32 type hash, u32 size, 0xAA x 8 },
-//! then the blocks, each aligned to 16; the first block holds the root struct. A reference is a u64:
-//! block number (from 1) in the low 12 bits, byte offset in the block from bit 20; 0 is null. The
-//! LSCH schema gives each struct's members { name, offset, u8 type, u8 sub, u16 ref, u32 extra }; a
-//! container's element is the member named 0x100 at index `ref`. Types (sizes from 57,105 structs,
-//! values checked against the data):
+//! then the blocks, each aligned to 16. A reference is a u64: block number (from 1) in the low 20
+//! bits, byte offset in the block in the next 36; null when its low 56 bits are 0 (0x145161330). The
+//! root struct is where the reference at +0x18 of the LRSC section points, of its block's type
+//! (0x1409DFCCA). The LSCH schema gives each struct's members { name, offset, u8 type, u8 sub, u16
+//! ref, u32 extra }; a container's element is the member named 0x100 at index `ref`. Types (sizes
+//! from 57,105 structs, values checked against the data):
 //!
 //! | type | value |
 //! |---|---|
@@ -20,11 +21,14 @@
 //! | 80 | fixed array: extra elements |
 //! | 82 | array { u64 ref, u16 count, u16 capacity } |
 //! | 92 | array { u32 count, u32 capacity, u64 ref } |
+//! | 113 | map { u8 1, 7 bytes, u64 ref, u16 count, u16 capacity }: count structs of the type of the block ref points into |
 //!
-//! Other types (8, 12, 66, 68, 77, 79, 83, 99, 101, 113, 117, ...) are shown as hex. The XML holds
+//! Other types (8, 12, 66, 68, 77, 79, 83, 99, 101, 117, ...) are shown as hex. The XML holds
 //! one element per value, in order; converting back walks the same order and writes only the values
-//! whose text changed, in place, so an unedited file gives the same bytes. Array sizes and references
-//! can not change.
+//! whose text changed, in place, so an unedited file gives the same bytes. Array and map sizes and
+//! references can not change. XML whose root element has no `block` attribute was written before the
+//! root and the maps were read (earlier builds): it starts at the first block and shows maps as hex,
+//! and is applied that way.
 
 use crate::psin::Dict;
 use anyhow::{bail, ensure, Context, Result};
@@ -46,6 +50,8 @@ struct Doc<'a> {
     structs: HashMap<u32, (u32, Vec<Member>)>,
     enums: HashMap<u32, Vec<(i64, u32)>>,
     blocks: Vec<(u32, usize, usize)>,
+    /// (type, where it is, block number) of the root struct
+    root: Option<(u32, usize, usize)>,
 }
 
 fn rd<const N: usize>(d: &[u8], o: usize) -> Result<[u8; N]> {
@@ -63,6 +69,11 @@ struct Leaf {
 struct Out<'a> {
     xml: Option<(String, &'a Dict<'a>)>,
     leaves: Vec<Leaf>,
+    /// as XML without `block` has the values: maps as hex
+    old: bool,
+    /// where every value and container is, for the survey's blocks reached
+    #[cfg(test)]
+    seen: Vec<usize>,
 }
 
 fn size(ty: u8) -> Option<usize> {
@@ -194,16 +205,39 @@ impl<'a> Doc<'a> {
             blocks.push((t, at, n));
             at = (at + n).next_multiple_of(16);
         }
-        let doc = Doc { d, structs, enums, blocks };
-        Ok(doc.blocks.first().filter(|b| doc.structs.contains_key(&b.0)).is_some().then_some(doc))
+        let mut doc = Doc { d, structs, enums, blocks, root: None };
+        // LRSC holds a 0DRP resource header whose +0x10 is the root's reference: 0x1420ACB90 copies it
+        // to +0x20 of the resource, which 0x1409DFCCA reads. A root that is a 0xDE396FE2 document is
+        // the binary-XML kind, psin.rs's.
+        if let Some(&(o, n)) = secs.get(b"LRSC") {
+            if n >= 0x20 {
+                let r = u64::from_le_bytes(rd(d, o + 0x18)?);
+                let x = doc.reference(r)?.filter(|x| x.0 != 0xDE39_6FE2 && doc.structs.contains_key(&x.0));
+                doc.root = x.map(|x| (x.0, x.1, (r & 0xF_FFFF) as usize));
+            }
+        }
+        Ok(Some(doc))
+    }
+
+    /// The first block, where XML without `block` starts.
+    fn first(&self) -> Option<(u32, usize)> {
+        self.blocks.first().filter(|b| self.structs.contains_key(&b.0)).map(|b| (b.0, b.1))
+    }
+
+    /// The values from the root, or (`old`) as XML without `block` has them.
+    fn walk(&self, old: bool) -> Result<Out<'static>> {
+        let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
+        let mut out = Out { xml: None, leaves: Vec::new(), old, #[cfg(test)] seen: Vec::new() };
+        self.walk_struct(t, at, 0, &mut out)?;
+        Ok(out)
     }
 
     /// (block type, where it points, where its block ends), None for null.
     fn reference(&self, r: u64) -> Result<Option<(u32, usize, usize)>> {
-        if r == 0 {
+        if r << 8 == 0 {
             return Ok(None);
         }
-        let (bi, off) = ((r & 0xFFF) as usize, (r >> 20) as usize);
+        let (bi, off) = ((r & 0xF_FFFF) as usize, (r >> 20 & 0xF_FFFF_FFFF) as usize);
         let &(t, at, n) = self.blocks.get(bi.wrapping_sub(1)).with_context(|| format!("reference 0x{r:x}: no block {bi}"))?;
         ensure!(off <= n, "reference 0x{r:x} past its block");
         Ok(Some((t, at + off, at + n)))
@@ -255,6 +289,8 @@ impl<'a> Doc<'a> {
     #[allow(clippy::too_many_arguments)]
     fn walk_value(&self, m: &Member, mems: &[Member], at: usize, room: usize, tag: &str, depth: usize, out: &mut Out) -> Result<()> {
         let d = depth + 1;
+        #[cfg(test)]
+        out.seen.push(at);
         let name_of = |out: &Out, h: u32| match &out.xml { Some((_, dict)) => xml_name(dict, h), None => String::new() };
         match m.ty {
             5 if self.structs.contains_key(&m.extra) => {
@@ -273,8 +309,8 @@ impl<'a> Doc<'a> {
                 }
                 Some(_) => self.leaf(out, d, tag, at, 0, 8, 0),
             },
-            80 | 82 | 92 => {
-                let el = mems.get(m.refi as usize).filter(|e| e.name == 0x100).copied();
+            80 | 82 | 92 | 113 if !(out.old && m.ty == 113) => {
+                let mut el = mems.get(m.refi as usize).filter(|e| e.name == 0x100).copied();
                 let (count, base) = match m.ty {
                     80 => (m.extra as usize, Some(at)),
                     82 => {
@@ -282,10 +318,18 @@ impl<'a> Doc<'a> {
                         let n = u16::from_le_bytes(rd(self.d, at + 8)?) as usize;
                         (n, self.reference(r)?.map(|x| x.1))
                     }
-                    _ => {
+                    92 => {
                         let n = u32::from_le_bytes(rd(self.d, at)?) as usize;
                         let r = u64::from_le_bytes(rd(self.d, at + 8)?);
                         (n, self.reference(r)?.map(|x| x.1))
+                    }
+                    _ => {
+                        // a map: 0x140C0FB90 takes its reference at +8, 0x14407CAF0 swaps it and the
+                        // u16 count and capacity after it; its pairs are structs of the type of the block
+                        // it points into (the data: all 5,649 non-empty maps of data.rpf's files)
+                        let r = self.reference(u64::from_le_bytes(rd(self.d, at + 8)?))?;
+                        el = r.map(|x| Member { name: 0x100, off: 0, ty: 5, refi: 0, extra: x.0 });
+                        (u16::from_le_bytes(rd(self.d, at + 16)?) as usize, r.map(|x| x.1))
                     }
                 };
                 let stride = el.as_ref().and_then(|e| self.stride(e));
@@ -299,11 +343,12 @@ impl<'a> Doc<'a> {
                         self.close(out, d, tag);
                     }
                     (_, _, _) if count == 0 => self.empty(out, d, tag, " n=\"0\""),
-                    _ => self.leaf(out, d, tag, at, 0, if m.ty == 80 { room } else { 16 }, 0),
+                    _ => self.leaf(out, d, tag, at, 0, if matches!(m.ty, 80 | 113) { room } else { 16 }, 0),
                 }
             }
             t if size(t).is_some() => self.leaf(out, d, tag, at, t, size(t).unwrap(), m.extra),
-            _ => self.leaf(out, d, tag, at, 0, room.min(self.d.len() - at), 0),
+            // hex; the member type is kept for the survey (show and parse_value treat it as hex)
+            t => self.leaf(out, d, tag, at, t, room.min(self.d.len() - at), 0),
         }
         Ok(())
     }
@@ -402,14 +447,14 @@ impl<'a> Doc<'a> {
 /// The data of a PSIN entry as XML; None when it is not of the kind decoded here.
 pub fn to_xml(d: &[u8], dict: &Dict) -> Result<Option<String>> {
     let Some(doc) = Doc::parse(d)? else { return Ok(None) };
-    let root = doc.blocks[0].0;
-    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new() };
+    let Some((root, at, block)) = doc.root else { return Ok(None) };
+    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), old: false, #[cfg(test)] seen: Vec::new() };
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         x.push_str("<?xml version=\"1.0\"?>\n<!-- PSIN data (vicerpf): values may be edited; array sizes and references may not -->\n");
-        let _ = writeln!(x, "<{t} type=\"{t}\">");
+        let _ = writeln!(x, "<{t} type=\"{t}\" block=\"{block}\">");
     }
-    doc.walk_struct(root, doc.blocks[0].1, 0, &mut out)?;
+    doc.walk_struct(root, at, 0, &mut out)?;
     let (mut x, _) = out.xml.unwrap();
     let _ = writeln!(x, "</{t}>");
     Ok(Some(x))
@@ -418,17 +463,16 @@ pub fn to_xml(d: &[u8], dict: &Dict) -> Result<Option<String>> {
 /// `d` with the values of `xml` (as `to_xml` wrote it, edited) put in, in place.
 pub fn apply(d: &[u8], xml: &str) -> Result<Vec<u8>> {
     let doc = Doc::parse(d)?.context("this PSIN file is not of the kind whose data converts")?;
-    let mut out = Out { xml: None, leaves: Vec::new() };
-    doc.walk_struct(doc.blocks[0].0, doc.blocks[0].1, 0, &mut out)?;
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
+    let leaves = doc.walk(!x.root_element().has_attribute("block"))?.leaves;
     let texts: Vec<(String, roxmltree::Node)> = x
         .descendants()
         .filter(|n| n.is_element() && !n.children().any(|c| c.is_element()) && !["n", "type", "null"].iter().any(|a| n.has_attribute(*a)))
         .map(|n| (n.text().unwrap_or("").to_string(), n))
         .collect();
-    ensure!(texts.len() == out.leaves.len(), "the XML has {} values, the entry {}: only values can change, not array sizes or references", texts.len(), out.leaves.len());
+    ensure!(texts.len() == leaves.len(), "the XML has {} values, the entry {}: only values can change, not array sizes or references", texts.len(), leaves.len());
     let mut res = d.to_vec();
-    for ((text, node), l) in texts.iter().zip(&out.leaves) {
+    for ((text, node), l) in texts.iter().zip(&leaves) {
         // unchanged: the same text as written (names aside), or the same bytes
         if doc.show(l.at, l.ty, l.len, l.extra, None) == text.trim() {
             continue;
@@ -470,42 +514,184 @@ fn checksum(d: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, HashSet};
 
-    /// With VICERPF_PSIN_DIR (PSIN files, e.g. `vicerpf extract data.rpf -p "*.zmt" -r`): every file
-    /// that converts comes back byte for byte, and an edited value reads back.
+    /// With VICERPF_GAME_DIR: every PSIN file of the package (type 11 entries stored as files), by top
+    /// archive: roots that are not the first block; files whose XML leaves blocks unreached (none of
+    /// its values or containers in them), before (from the first block, maps as hex) and after, and
+    /// those blocks; every file that converts comes back byte for byte and an edited value reads back;
+    /// and the values shown as hex, by member type.
     #[test]
-    #[ignore]
-    fn psin_files_round_trip() {
-        let Some(dir) = std::env::var_os("VICERPF_PSIN_DIR") else { return };
+    #[ignore = "reads every PSIN file of the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn psin_survey() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
         let none = |_: u32| None;
         let dict = Dict(&none);
-        let (mut n, mut conv, mut edited) = (0, 0, 0);
-        let mut stack = vec![std::path::PathBuf::from(dir)];
-        while let Some(d) = stack.pop() {
-            for f in std::fs::read_dir(&d).unwrap() {
-                let p = f.unwrap().path();
-                if p.is_dir() { stack.push(p); continue }
-                let data = std::fs::read(&p).unwrap();
+        let cols = ["PSIN files", "with a schema", "binary XML", "root not block 1", "XML before", "files with blocks unreached before", "XML after", "files with blocks unreached after", "back byte for byte", "edited", "blocks unreached before", "after"];
+        let (mut rows, mut hex, mut failed) = (BTreeMap::<String, [usize; 12]>::new(), BTreeMap::<u8, [usize; 2]>::new(), Vec::new());
+        for a in ctx.archives(&dir).unwrap() {
+            let row = rows.entry(a.label.split('/').next().unwrap().to_string()).or_default();
+            for e in a.entries.iter().filter(|e| e.ty == Some(11) && e.virt == 0 && !a.is_archive(e)) {
+                let what = format!("{}/{:016x}", a.label, e.name);
+                let data = match a.read(&ctx.exe, e) {
+                    Ok(d) => d,
+                    Err(x) => { failed.push(format!("{what}: {x:#}")); continue }
+                };
                 if !data.starts_with(b"PSIN") { continue }
-                n += 1;
-                let Some(x) = to_xml(&data, &dict).unwrap_or_else(|e| panic!("{}: {e:#}", p.display())) else { continue };
-                conv += 1;
-                assert!(apply(&data, &x).unwrap() == data, "{}", p.display());
+                row[0] += 1;
+                if crate::psin::PsinContainer::parse(&data).is_ok_and(|c| c.dom.is_some()) { row[2] += 1 }
+                let Some(doc) = Doc::parse(&data).unwrap_or_else(|x| panic!("{what}: {x:#}")) else { continue };
+                row[1] += 1;
+                row[3] += doc.root.is_some_and(|r| r.1 != doc.blocks[0].1) as usize;
+                for (i, (old, ok)) in [(true, doc.first().is_some()), (false, doc.root.is_some())].into_iter().enumerate() {
+                    if !ok { continue }
+                    let out = doc.walk(old).unwrap_or_else(|x| panic!("{what}: {x:#}"));
+                    // blocks of some bytes that no value or container of the XML is in
+                    let hit: HashSet<usize> = out.seen.iter().map(|&at| doc.blocks.partition_point(|b| b.1 <= at)).collect();
+                    let unreached = (1..=doc.blocks.len()).filter(|&i| doc.blocks[i - 1].2 > 0 && !hit.contains(&i)).count();
+                    row[4 + 2 * i] += 1;
+                    row[5 + 2 * i] += (unreached > 0) as usize;
+                    row[10 + i] += unreached;
+                    for l in out.leaves.iter().filter(|l| size(l.ty).is_none()) {
+                        hex.entry(l.ty).or_default()[i] += 1;
+                    }
+                }
+                let Some(x) = to_xml(&data, &dict).unwrap_or_else(|x| panic!("{what}: {x:#}")) else { continue };
+                assert!(apply(&data, &x).unwrap() == data, "{what}");
                 let mut c = data.clone();
                 checksum(&mut c);
-                assert!(c == data, "{}: checksum", p.display());
-                // the first float, changed, reads back
+                assert!(c == data, "{what}: checksum");
+                row[8] += 1;
+                // the first 1, changed, reads back
                 if let Some(i) = x.find(">1<") {
                     let y = format!("{}>2<{}", &x[..i], &x[i + 3..]);
                     if let Ok(e) = apply(&data, &y) {
-                        assert!(e != data && to_xml(&e, &dict).unwrap().unwrap() == y, "{}", p.display());
-                        edited += 1;
+                        assert!(e != data && to_xml(&e, &dict).unwrap().unwrap() == y, "{what}");
+                        row[9] += 1;
                     }
                 }
             }
         }
-        eprintln!("{n} PSIN files, {conv} converted and back, {edited} edited");
-        assert!(conv > 0);
+        rows.retain(|_, r| r[0] > 0);
+        println!("| archive | {} |\n|---|{}", cols.join(" | "), "---|".repeat(cols.len()));
+        for (a, r) in &rows {
+            println!("| {a} | {} |", r.map(|n| n.to_string()).join(" | "));
+        }
+        println!("\n| member type (0: a reference or container not followed) | values as hex before | after |\n|---|---|---|");
+        for (t, [b, a]) in &hex {
+            println!("| {t} | {b} | {a} |");
+        }
+        for f in &failed { println!("FAILED {f}") }
+        assert!(failed.is_empty() && rows.values().any(|r| r[8] > 0));
+    }
+
+    /// A PSIN file: blocks (type, bytes); structs (name, size, members (name, offset, type, ref, extra));
+    /// the root's reference in LRSC; a checksum.
+    fn psin(blocks: &[(u32, Vec<u8>)], structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], root: u64) -> Vec<u8> {
+        let mut p = b"PSIN\0\0\0\0".to_vec();
+        for (t, b) in blocks {
+            p.extend(t.to_le_bytes());
+            p.extend((b.len() as u32).to_le_bytes());
+            p.extend([0xAA; 8]);
+        }
+        for (_, b) in blocks {
+            p.resize(p.len().next_multiple_of(16), 0);
+            p.extend(b);
+        }
+        p.resize(p.len().next_multiple_of(16), 0);
+        let n = p.len() as u32;
+        p[4..8].copy_from_slice(&n.to_be_bytes());
+        let mut s = Vec::new();
+        for (name, size, mems) in structs {
+            s.extend(name.to_le_bytes());
+            s.extend([0; 12]);
+            s.extend([0xAA; 8]);
+            s.extend(size.to_le_bytes());
+            s.extend([0, 0]);
+            s.extend((mems.len() as u16).to_le_bytes());
+        }
+        for &(_, _, mems) in structs {
+            for &(name, off, ty, refi, extra) in mems {
+                s.extend(name.to_le_bytes());
+                s.extend(off.to_le_bytes());
+                s.extend([ty, 0]);
+                s.extend(refi.to_le_bytes());
+                s.extend(extra.to_le_bytes());
+            }
+        }
+        let mut r = b"0DRP\x7a\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+        r.extend(root.to_le_bytes());
+        r.resize(0x50, 0);
+        for (tag, body) in [(b"LSCH", s), (b"LRSC", r), (b"CHKS", vec![0, 0, 0, 0, 0, 0, 0, 0, 0x7A, 0x70, 0x70, 0x70])] {
+            p.extend(tag);
+            p.extend((body.len() as u32 + 8).to_be_bytes());
+            p.extend(body);
+        }
+        checksum(&mut p);
+        p
+    }
+
+    fn u32s(v: &[u32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    /// The colour table's form: the root in the third block, with four u32 inline and two maps whose
+    /// pairs are the first and second blocks (the second map from the second pair on).
+    #[test]
+    fn the_root_is_where_lrsc_points_and_maps_decode() {
+        let pairs: Vec<u8> = (0..3).flat_map(|i| u32s(&[0x1000 + i, 10 * i + 1, 0x0A0B_0C0D, 10 * i + 3, 10 * i + 4])).collect();
+        let mut root = u32s(&[7, 8, 9, 10]);
+        root.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        root.extend(1u64.to_le_bytes());
+        root.extend([3, 0, 3, 0, 0, 0, 0, 0]);
+        root.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        root.extend((2u64 | 8 << 20).to_le_bytes());
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        let four: &[_] = &[(0x100, 0, 21, 0, 0), (0x11, 0, 80, 0, 4)];
+        let pair: &[_] = &[(0x21, 0, 74, 0, 0), (0x22, 4, 5, 0, 0xA)];
+        let names: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let top: &[_] = &[(0x41, 0, 5, 0, 0xA), (0x100, 0, 74, 0, 0), (0x100, 0, 5, 0, 0xA), (0x42, 0x10, 113, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0), (0x43, 0x28, 113, 0, 0x50004)];
+        let d = psin(&[(0x100, pairs), (0x101, u32s(&[0x51, 0x52, 0x53, 0x54])), (0xC0, root)], &[(0xA, 0x10, four), (0xC0, 0x40, top), (0x100, 0x14, pair), (0x101, 8, names)], 3);
+        let none = |_: u32| None;
+        let x = to_xml(&d, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains("<_0x000000C0 type=\"_0x000000C0\" block=\"3\">"), "{x}");
+        assert!(x.contains("<_0x00000042 n=\"3\">") && x.contains("<_0x00000043 n=\"1\">") && x.contains("<Item type=\"_0x00000100\">"), "{x}");
+        assert!(x.contains("<_0x00000031>0x00000053</_0x00000031>") && !x.contains("0x00000051"), "{x}");
+        assert_eq!(apply(&d, &x).unwrap(), d);
+        // the second pair's second colour: its four bytes change, and the checksum
+        let y = x.replacen("<Item>168496141</Item>", "<Item>99</Item>", 2).replacen("<Item>99</Item>", "<Item>168496141</Item>", 1);
+        let e = apply(&d, &y).unwrap();
+        let at = 0x40 + 0x14 + 8;
+        let chks = d.len() - 8;
+        let diff: Vec<usize> = (0..d.len()).filter(|&i| d[i] != e[i]).collect();
+        assert!(diff.iter().all(|&i| (at..at + 4).contains(&i) || (chks..chks + 4).contains(&i)) && e[at..at + 4] == 99u32.to_le_bytes(), "{diff:x?}");
+        assert_eq!(to_xml(&e, &Dict(&none)).unwrap().unwrap(), y);
+        // XML of before the root rule: the first block's first pair, applied where it was
+        let old = "<?xml version=\"1.0\"?>\n<_0x00000100 type=\"_0x00000100\">\n  <_0x00000021>0x00001000</_0x00000021>\n  <_0x00000022 type=\"_0x0000000A\">\n    <_0x00000011 n=\"4\">\n      <Item>1</Item>\n      <Item>168496141</Item>\n      <Item>3</Item>\n      <Item>4</Item>\n    </_0x00000011>\n  </_0x00000022>\n</_0x00000100>\n";
+        assert_eq!(apply(&d, old).unwrap(), d);
+        assert_eq!(apply(&d, &old.replace(">3<", ">5<")).unwrap()[0x40 + 12], 5);
+    }
+
+    /// A root in the first block with a map: XML of before (the map as hex) still applies, byte for byte.
+    #[test]
+    fn old_xml_with_a_map_as_hex_applies() {
+        let mut root = 5u32.to_le_bytes().to_vec();
+        root.extend([0; 4]);
+        root.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        root.extend(2u64.to_le_bytes());
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 8, 113, 0, 0x30002), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        let names: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let d = psin(&[(0xC1, root), (0x101, u32s(&[0x71, 0x72]))], &[(0xC1, 0x20, top), (0x101, 8, names)], 1);
+        let none = |_: u32| None;
+        let x = to_xml(&d, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains("<_0x00000032>0x00000072</_0x00000032>"), "{x}");
+        assert_eq!(apply(&d, &x).unwrap(), d);
+        let old = "<?xml version=\"1.0\"?>\n<_0x000000C1 type=\"_0x000000C1\">\n  <_0x00000061>5</_0x00000061>\n  <_0x00000062 hex=\"1\">010000000000000002000000000000000100010000000000</_0x00000062>\n</_0x000000C1>\n";
+        assert_eq!(apply(&d, old).unwrap(), d);
+        assert_eq!(apply(&d, &old.replace(">5<", ">6<")).unwrap()[0x30], 6);
+        // the new XML without `block` is read as the old one: refused, not misplaced
+        assert!(apply(&d, &x.replace(" block=\"1\"", "")).unwrap_err().to_string().contains("the XML has 3 values, the entry 2"));
     }
 
     #[test]

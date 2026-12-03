@@ -731,9 +731,10 @@ Checked against:
 ### PSIN (`.zmt` stored as a file, type 11; src/psin.rs, src/pso.rs)
 
 A file of sections, each a 4-byte tag, a u32 length in big-endian order that includes these 8 bytes,
-and the body. The files of 1.0.2.1 have, in this order: `PSIN` (the data), `LSCH` (structure schemas),
-`LENM` (enum schemas), `LSNS`, `LGID`, `LRSC` (it holds a `0DRP` resource of its own) and `CHKS`.
-Numbers inside the bodies are little-endian.
+and the body. 2,517 of data.rpf's 2,573 PSIN files have, in this order: `PSIN` (the data), `LSCH`
+(structure schemas), `LENM` (enum schemas), `LSNS`, `LGID`, `LRSC` (the root) and `CHKS`. The other 56
+are of an older form, `PSIN`, `PMAP`, `PSCH`, `PSIG`, (`STDN` or `STFN`,) `STNS`, `CHKS`, which vicerpf
+does not decode. Numbers inside the bodies are little-endian.
 
 - `LSCH`: first a header of 32 bytes for each structure: u32 name hash, u32 signature, 8 bytes, 8 bytes
   of 0xAA, u32 size at +0x18, u16 at +0x1C, u16 member count at +0x1E. Then every structure's members
@@ -743,9 +744,16 @@ Numbers inside the bodies are little-endian.
 - `LENM`: first a header of 24 bytes for each enum: u32 name hash, 4 bytes, 8 bytes of 0xEE, u32 count
   at +0x10. Then the values, 16 bytes each: s64 value, u64 name.
 - `PSIN`: a table of blocks, 16 bytes each `{ u32 type hash, u32 size, 0xAA x 8 }`, then the blocks, each
-  starting at a file offset that is a multiple of 16. The first block holds the root structure. A
-  reference is a u64: block number (from 1) in the low 12 bits, byte offset in the block from bit 20; 0
-  is null.
+  starting at a file offset that is a multiple of 16. A block's type is the structure (or, for a type
+  below 0x100, the member type) of the records it holds. A reference is a u64: block number (from 1) in
+  the low 20 bits, byte offset in the block in the next 36 bits; it is null when its low 56 bits are 0.
+- `LRSC`: a `0DRP` resource header of 0x50 bytes (in all 2,517 files): `0DRP`, u32 0x7A, 8 bytes, the
+  root's reference at +0x10, five 8-byte slots of 0xBB (+0x18 to +0x37, and +0x40), then u16 counts at
+  +0x38 (structures in `LSCH`), +0x3A (enums in `LENM`) and +0x3C (blocks), which match the sections in
+  all 2,517 files.
+- The root is the structure the `LRSC` reference points to, of its block's type. It is not the first
+  block in 1,404 of the 2,517 files (main_colortable.zmt: block 3 of 3). A root of type 0xDE396FE2 is
+  the binary-XML kind below (all 1,012 of script.rpf's files).
 - `CHKS`: `{ u32 BE file length, u32 BE checksum, 0x7A707070 }`. The checksum is joaat over signed bytes
   (movsx), seeded 0x3FAC7125, of the whole file with those two fields zeroed.
 
@@ -765,9 +773,33 @@ Member types (sizes from 57,105 structures, values checked against the data):
 | 80 | a fixed array of `extra` elements |
 | 82 | array `{ u64 reference, u16 count, u16 capacity }` |
 | 92 | array `{ u32 count, u32 capacity, u64 reference }` |
+| 113 | map `{ u8, 7 bytes, u64 reference, u16 count, u16 capacity }` (24 bytes): `count` pairs, each a structure of the type of the block the reference points into |
 
-Other types (8, 12, 66, 68, 77, 79, 83, 99, 101, 113, 117 and more) are not decoded; vicerpf shows
-their bytes as hex.
+A map's first byte is 1 in all 23,986 maps of data.rpf's files. Its pairs are structures with names
+0x100 to 0xCFF in every non-empty map there (5,649): a key and a value, which are the members at the
+map member's `extra & 0xFFFF` and `extra >> 16` (5,622; in the other 27 the value is an array, whose
+element is a third member). The keys of all 4,087 maps of more than one 4-byte key are in ascending
+order.
+
+Other types are not decoded; vicerpf shows their bytes as hex. What the game does with them, from the
+structure-walking functions named below (values: the members of these types in the XML of every PSIN
+file of the package, from the survey `psin_survey` in src/pso.rs):
+
+| Type | Bytes 0x145B4C5B0 swaps | Reference in 0x140C0F8E0's list | Values |
+|---|---|---|---|
+| 8, 79 | one u64 | no | 253,729; 757,463 |
+| 12 | one u32 | yes (kind 4) | 47,464 |
+| 13, 34 | four u32 | no | 12,970; 1,346 |
+| 64, 99 | none | no | 7,296; 116,023 |
+| 66, 90 | one u32, as type 7 | yes, at +0 (kind 2, as type 7) | 363,694; 81 |
+| 68 | a u32 at +0, two u16 at +8 (when the byte at +0xF has its top bit clear) | yes (kind 0xA) | 26,393 |
+| 77 | one u32 | no | 2,084,911 |
+| 83 | its elements, then a u32 count after them | an array in place (kind 0xC, with `extra` and the element size), as type 80 | 8,345 |
+| 84 | a u32 count at +4, its elements from +8 | the same, as type 80 | 1,532 |
+| 100, 101, 104 | `ref` bits, in u16, u32 or u64 words | no | 41,125; 973,467; 13,012 |
+| 115, 117, 118, 119 | two u32 at +0, a u32 at +8 | yes (kind 9) | 2,249; 66,748; 251; 721 |
+
+A reference or array that leads to a type outside the schema is hex as well (126,671 values).
 
 The binary-XML kind (forge9's reader; script.rpf's placement files). When the schemas have a structure
 named 0xDE396FE2 and a block of that type, that block is a document. It holds five arrays, each
@@ -777,20 +809,41 @@ value hash, u32 raw value, u8 type (0 string, 1 vector, 2 float, 3 integer, 4 bo
 node is 16 bytes: u32 name hash, then u16 parent, first child, next sibling, previous sibling and first
 attribute, and a u8 attribute count.
 
-Writing back (vicerpf): the XML holds one element a value, in order; converting back walks the same
-order and writes only the values whose text changed, in place, then the checksum. Array sizes and
-references cannot change. An unedited file gives the same bytes.
+Writing back (vicerpf): the XML starts at the root (its root element's `block` attribute names the
+root's block) and holds one element a value, in order; converting back walks the same order and writes
+only the values whose text changed, in place, then the checksum. Array and map sizes and references
+cannot change. An unedited file gives the same bytes. XML from earlier builds has no `block`: it
+started at the first block and showed maps as hex, and it is applied that way, so the values it holds
+go where they went before.
 
 Checked against:
 - the reader 0x14407E700 (the only caller is 0x1409DFC30, from 0x1409DF9D0, from 0x1409DF920, which
   compares the first four bytes with `PSIN`): it compares each section tag, read big-endian, with 23
   constants: PSIN, PSIM, PSIG, PSCH, PSCG, PMAP, LSCH, LENM, LENL, LSNS, LSNR, LGID, LRSC, LRSB, GUID,
-  CHKS, STRD, STRE, STRF, STFM, STFN, STNS, STDN. Only the seven above were seen in the files;
+  CHKS, STRD, STRE, STRF, STFM, STFN, STNS, STDN. Only those of the two forms above were seen in the
+  files;
 - the checksum: the seed 0x3FAC7125 is loaded at 0x14407EB92 and the hash 0x144DD1900 called at
   0x14407EC47, in that reader, which checks it when its caller asks;
-- the schema, block and reference layouts and the type table: forge9 for the section chain, the schema
-  records and the document; the type table from the data (every PSIN of data.rpf that converts comes
-  back byte for byte). The game's own schema reader was not read.
+- the root: when the file has `LRSC`, that reader calls 0x1420ACB90, which makes a 0x60-byte resource
+  (0x140788530 writes `0DRP` at +0x10 and 0x7A at +0x14), copies the `LRSC` body but its last 8 bytes
+  to its +0x10, and fills the slots: +0x28 the `LSCH` body, +0x30 `LENM`, +0x38 the block table (each
+  entry's 0xAA bytes become its block's address), +0x40 `LSNS`, +0x50 `LGID`, with the counts at +0x48,
+  +0x4A and +0x4C. Then
+  0x1409DFCCA reads the root's reference at +0x20 (the body's +0x10), takes the block `r & 0xFFFFF`
+  and that block's type from the table (0x1409DFCF2), and passes the type to 0x144E95640; for a
+  reference whose low 56 bits are 0 it takes a fixed value instead (0x1409DFCDF, 0x1409DFD1D);
+- the reference form: 0x145161330 (an array's elements) tests `r << 8` for null, takes the block
+  `r & 0xFFFFF` and adds bits 20 to 55 (`bextr` 0x2414) to the block's address; it reads an array's
+  reference at +0 for types 82, 86, 88 and 90 and at +8 for 92 and 94, and takes the elements in place
+  for 80 and 83;
+- the map (113): 0x140C0F8E0 lists the members that hold references, as `offset << 8 | kind`; for 113
+  it lists +8 with kind 5 (0x140C0FB90), the kind of an array 82's reference at +0 (0x140C0F955).
+  0x145B4C5B0 swaps a member's bytes by its type; for 113 it swaps the u32 at +8 and the u16 at +0x10
+  and +0x12 (0x14407CAF0), and leaves the first byte. The pairs' type and order are from the data,
+  above;
+- the other types: forge9 for the section chain, the schema records and the document; the meaning of
+  each decoded type from the data. Every PSIN file of the package that converts comes back byte for
+  byte (17,704 files, `psin_survey`).
 
 ### Models (`.zdr`, `.zdd`, `.zft`, types 2, 4, 3; src/model.rs) and `.zvert` (type 18)
 

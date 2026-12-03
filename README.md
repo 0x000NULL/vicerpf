@@ -136,11 +136,14 @@ vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<
 
 Each entry goes to its own path under the output folder, by what it holds:
 
-- PSIN (compiled game data) goes to XML: its data, decoded with the schema each file carries (every
-  value of data.rpf's PSIN files but a few rare types, which come out as hex: 2,493 of 2,573 files),
-  or with forge9's parser for the binary-XML kind (script.rpf's 1,012 placement files), else the
-  schema alone. Names are those of the executable's strings whose joaat matches; most member names
-  are not among them, so they show as `_0x` and their hash.
+- PSIN (compiled game data) goes to XML: its data, from the root the file names (its `LRSC` section;
+  the root is not the first block in 1,404 of data.rpf's files), decoded with the schema each file
+  carries: 2,517 of data.rpf's 2,573 files; the other 56 are of an older form that is not decoded.
+  Arrays and maps (the colour table's 1,010 colour records are a map) come out as their elements;
+  some member types come out as hex (docs/FORMAT.md lists them). The binary-XML kind (script.rpf's
+  1,012 placement files) goes through forge9's parser, else the schema alone. Names are those of the
+  executable's strings whose joaat matches; most member names are not among them, so they show as
+  `_0x` and their hash.
 - Text tables (the `data/lang/*.rpf` archives: dialogue, UI) go to JSON, label hash -> text, UTF-8 for
   every language (american_final.rpf: 1,114 tables). The labels themselves are not stored.
 - Texture dictionaries (`.ztd`) go to a folder with one PNG per texture (BC1/3/4/5/7 and B8G8R8A8,
@@ -233,9 +236,12 @@ BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
 **And back.** Edit what `convert` wrote and give it to `mod pack` (or `mod install`) in the same layout:
 the original entry is the template, and an unedited file gives back the entry's own bytes.
 
-- `<entry>.xml`: a PSIN file's values (numbers, vectors, names, enums), written in place; array sizes
-  and references can not change. The file's checksum (CHKS) is recomputed. All 2,493 come back byte
-  for byte unedited.
+- `<entry>.xml`: a PSIN file's values (numbers, vectors, names, enums), written in place; array and
+  map sizes and references can not change. The file's checksum (CHKS) is recomputed. All 2,517 come
+  back byte for byte unedited. A map's keys are stored in ascending order (in every map of data.rpf);
+  an edited key is written as given. XML from earlier builds (its root element has no `block`
+  attribute) started at the first block and showed maps as hex; it is still applied that way, so old
+  mod folders give the same bytes as before.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
   (a table keeps up to 1 MiB of text per page). Labels must be the table's own.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
@@ -576,8 +582,8 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
-- PSIN: values change, structure (array sizes, references) does not; 80 of data.rpf's 2,573 files
-  convert to their schema only. The vehicle and ped metadata under packs.rpf are `0DRP` resources,
+- PSIN: values change, structure (array and map sizes, references) does not; 56 of data.rpf's 2,573
+  files (an older form) are not decoded, and some member types show as hex. The vehicle and ped metadata under packs.rpf are `0DRP` resources,
   not PSIN, and do not convert yet. Text tables cannot gain labels; a
   replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
 - Models convert out only (no glTF back to a drawable), without normals. A ped's parts are joined to
