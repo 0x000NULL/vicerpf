@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 
 /// joaat("DiffuseTex"): the shader parameter of the base colour map.
 const DIFFUSE: u32 = 0xC8E8_C282;
+/// The texture hash a shader names for "no texture" (docs/FORMAT.md, "Models").
+pub const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
 
 pub struct Geometry {
     pub positions: Vec<[f32; 3]>,
@@ -239,20 +241,22 @@ fn bind(r: &R, m: usize, bones: &mut Vec<Bone>, g: &mut Geometry) -> Result<()> 
     Ok(())
 }
 
-/// Per shader of the shader group at `sg`, its diffuse texture's hash.
+/// Per shader of the shader group at `sg`, its diffuse texture's hash: `NO_TEXTURE` for a DiffuseTex
+/// parameter without a texture (the skin shaders of ped heads), None for a shader without one.
 fn shaders(r: &R, sg: usize) -> Result<Vec<Option<u64>>> {
     let (Some(a), n) = (r.v(sg + 0x10), r.u16(sg + 0x18)? as usize) else { return Ok(Vec::new()) };
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let found = (|| -> Option<u64> {
             let s = r.v(a + 8 * i)?;
-            let (texs, params) = (r.v(s + 0x10)?, r.v(s + 0x20)?);
+            let (texs, params) = (r.v(s + 0x10), r.v(s + 0x20)?);
             let count = *r.d.get(params + 1)? as usize;
             (0..count).find_map(|k| {
                 let e = params + 8 + 8 * k;
                 (r.u32(e).ok()? == DIFFUSE).then_some(())?;
-                let t = r.v(texs + 8 * (r.u32(e + 4).ok()? as usize / 4))?;
-                r.u64(r.v(t + 0x30)? + 8).ok() // the texture's name record: its hash
+                let t = texs.and_then(|texs| r.v(texs + 8 * (r.u32(e + 4).ok()? as usize / 4)));
+                // the texture's name record: its hash
+                Some(t.and_then(|t| r.u64(r.v(t + 0x30)? + 8).ok()).unwrap_or(NO_TEXTURE))
             })
         })();
         out.push(found);
@@ -530,6 +534,52 @@ fn affine(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     c
 }
 
+/// The base colour texture of a ped's part, for the shaders of the part that name none of their own:
+/// `<set>_c0_000_ab` (name64), where `<set>` is the part's entry name without `+hi`/`+lo`, its
+/// extension and its last word (two when the last is a number: `_cull_00`). The part's own textures
+/// are named that way (`_ab` DiffuseTex, `_nm` the normal map, `_muv_id` and `_muv_nm` the material
+/// maps of the clothes' shaders, joaat 0xD5ED50F4): in the 980 part entries of four ped archives, of 1,037
+/// shader slots for which a texture of that name and kind is in a store, 1,020 hold it. The game
+/// builds no such name (it gives a part its base colour at run time, 0x1435B5170), so the albedo is
+/// taken only when `data`, the decoded entry, names a texture of the same set (an aligned u64 equal
+/// to its name64: a texture's name record is 8-aligned).
+pub fn part_albedo(name: &str, data: &[u8]) -> Option<u64> {
+    let w: Vec<&str> = part_stem(name).split('_').collect();
+    let cut = if w.len() > 2 && w[w.len() - 1].bytes().all(|c| c.is_ascii_digit()) { 2 } else { 1 };
+    let set = w[..w.len().checked_sub(cut).filter(|&n| n > 0)?].join("_");
+    let named = |kind: &str| names(data, vicerpf_core::hash::name64(&format!("{set}_c0_000_{kind}")));
+    ["nm", "muv_id", "muv_nm"].into_iter().any(named).then(|| vicerpf_core::hash::name64(&format!("{set}_c0_000_ab")))
+}
+
+/// The base colour a ped kit gives a part. The kits (`character_kits_streamed.zmt`, a PSIN file; `kits`
+/// is the file) list each part with its textures in a 56-byte structure (0x147FDAB5; parser record
+/// 0x146C565F8): +0x00 the name64 of the part's name (as `part_stem`), +0x08 the base colour, +0x10
+/// the normal map, +0x18 the material, +0x20 a map of more. A part has several when it comes in
+/// several colours (skin tones, chosen per ped at run time); the one taken is the first whose normal
+/// map the part itself names (`data`, its decoded entry), else the first. In 43 parts of four ped
+/// archives that are in a kit and whose own shader names a DiffuseTex, 33 name a kit's base colour.
+/// The game takes the base colour of a part from its component at run time (0x1435B5170 puts the
+/// component's +0x60 texture where 0x140293C10 sets DiffuseTex); that +0x60 is the kit's +0x08 was
+/// not traced in the executable.
+pub fn kit_albedo(kits: &[u8], name: &str, data: &[u8]) -> Option<u64> {
+    let part = vicerpf_core::hash::name64(part_stem(name)).to_le_bytes();
+    let word = |i: usize| kits.get(8 * i..8 * i + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+    let entries: Vec<(u64, u64)> = kits.chunks_exact(8).enumerate().filter(|(_, c)| *c == part).filter_map(|(i, _)| Some((word(i + 1)?, word(i + 2)?))).filter(|&(a, n)| a != 0 && n != 0).collect();
+    entries.iter().find(|&&(_, n)| names(data, n)).or(entries.first()).map(|&(a, _)| a)
+}
+
+/// A part's entry name without its folder, extension and `+hi`/`+lo`.
+fn part_stem(name: &str) -> &str {
+    let stem = name.rsplit('/').next().unwrap_or(name);
+    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+    stem.strip_suffix("+hi").or_else(|| stem.strip_suffix("+lo")).unwrap_or(stem)
+}
+
+/// Whether `data` holds `hash` as an aligned u64 (a texture's name record is 8-aligned).
+fn names(data: &[u8], hash: u64) -> bool {
+    data.chunks_exact(8).any(|c| c == hash.to_le_bytes())
+}
+
 /// The package's texture stores, by texture hash. Only a store's tables are read (src/ttpf.rs, which
 /// `convert` of a store uses too), and then the chunks a wanted texture covers.
 pub struct Stores {
@@ -600,6 +650,11 @@ impl Stores {
         let got = self.decode(hash).map_err(|e| eprintln!("texture {hash:016x}: {e:#}")).ok().flatten();
         self.png.insert(hash, got.clone());
         got
+    }
+
+    /// Whether a store holds the texture `hash`, under its own hash or through a duplicates table.
+    pub fn holds(&self, hash: u64) -> bool {
+        self.index.contains_key(&self.stored(hash))
     }
 
     /// The hash the stores hold the texture `hash` under: its own, else the one a duplicates table names.
@@ -975,6 +1030,41 @@ mod tests {
         let step = [1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 1.0, 0.0, 0.0, 9.0];
         assert_eq!(&affine(&turn, &step)[12..15], &[0.0, 1.0, 0.0]);
         assert_eq!(&affine(&turn, &step)[..3], &[0.0, 1.0, 0.0]);
+    }
+
+    /// A part's albedo is its set's `_c0_000_ab`, the set being the name without its last word (two
+    /// with a number), and only when the part names another texture of that set.
+    #[test]
+    fn a_part_names_its_albedo_by_its_set() {
+        use vicerpf_core::hash::name64;
+        let with = |t: &str| [vec![0u8; 8], name64(t).to_le_bytes().to_vec()].concat();
+        let ab = name64("shirt_mr1_000_regular_c0_000_ab");
+        assert_eq!(part_albedo("a.rpf/shirt_mr1_000_regular_full+hi.zdd", &with("shirt_mr1_000_regular_c0_000_muv_id")), Some(ab));
+        assert_eq!(part_albedo("shirt_mr1_000_regular_cull_00+lo.zdd", &with("shirt_mr1_000_regular_c0_000_nm")), Some(ab));
+        assert_eq!(part_albedo("shirt_mr1_000_regular_full.zdd", &with("shirt_mr1_000_regular_c0_000_muv_nm")), Some(ab));
+        // the part names no texture of the set, or names it off the 8-byte grid
+        assert_eq!(part_albedo("shirt_mr1_000_regular_full.zdd", &with("shirt_mr1_001_regular_c0_000_nm")), None);
+        assert_eq!(part_albedo("shirt_mr1_000_regular_full.zdd", &with("shirt_mr1_000_regular_c0_000_nm")[1..]), None);
+        assert_eq!(part_albedo("full.zdd", &with("_c0_000_nm")), None);
+    }
+
+    /// A kit gives a part the base colour of its entry whose normal map the part names, else of its
+    /// first entry; entries of other parts and with a zero texture are passed over.
+    #[test]
+    fn a_kit_gives_a_part_its_base_colour() {
+        use vicerpf_core::hash::name64;
+        let (hand, foot) = (name64("hand_mr1_000_nude_cull"), name64("foot"));
+        let mut kits = vec![0u64, 7];
+        for e in [[foot, 1, 2], [hand, 0, 3], [hand, 10, 11], [hand, 20, 21]] {
+            kits.extend(e);
+            kits.extend([0, 0]); // +0x18 and the map
+        }
+        let kits: Vec<u8> = kits.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let part = |normal: u64| [5u64, normal].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        assert_eq!(kit_albedo(&kits, "x.rpf/hand_mr1_000_nude_cull+hi.zdd", &part(21)), Some(20));
+        assert_eq!(kit_albedo(&kits, "hand_mr1_000_nude_cull.zdd", &part(99)), Some(10));
+        assert_eq!(kit_albedo(&kits, "hand_mr1_000_nude_cull.zdd", &part(3)), Some(10)); // its albedo is 0
+        assert_eq!(kit_albedo(&kits, "head.zdd", &part(2)), None);
     }
 
     /// A drawable built by hand (one model, one geometry, one meshlet of one triangle, positions

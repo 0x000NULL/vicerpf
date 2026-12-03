@@ -1532,6 +1532,75 @@ dictionary's or a fragment's drawables without their own roots.
   of the bone names looked for are not in the executable, nor their hashes in six kit and ped
   definition files or in the 488 entries of the compute graph, compute scheme, face engine and
   secondary motion asset map archives and the generated secondary motion file).
+- A ped's textures. Most ped parts name no base colour: in 980 part entries of four ped archives
+  (the player's, the hands', one cutscene archive, metapeds_a.rpf) 486 shader instances have no
+  DiffuseTex parameter (joaat 0xD5ED50F4 224, 0xEA8D09D0 160, 0x39DDB9CA 96, two more 6), the
+  clothes' shaders, whose textures are SpecularTex, BumpTex, 0x739E3D0D and 0x8ADB8480 (a BC4
+  material ID map, values 0 to 27 in the one looked at); the skin shader 0x379EFCEF of heads has the
+  parameter and nine texture slots, all without a texture in 75 of 99 instances. The game sets a
+  part's textures when it builds the ped (from the executable): 0x1403AE7E0 walks the ped's parts
+  (a count at +0x1C of the ped's part data, 0x50-byte records at +0x30 with three drawable and
+  shader group pairs) and calls 0x140293C10 for each shader group, which sets, by name, DiffuseTex
+  from +0x00 of the part's 0x80-byte texture record, 0xD7C38241 from +0x10, 0xC1C01CC4 from +0x18,
+  0x0149D3C3 from +0x20, 0x12F4EBEB from +0x28, and 0x0814A7FC and 0x127E25E2 from +0x48. It goes
+  through 0x145160E40 to 0x140293E90, which walks the group's shaders (+0x10, count u16 +0x18) and
+  sets the texture only on a shader that has a parameter of that hash (looked up by 0x144F29860):
+  a clothes' shader gets no DiffuseTex. 0x1435B5170 fills the record from the part's 0x110-byte
+  component: +0x00 from the component's texture at +0x60 (0x1452D1B00), +0x10 from +0x68
+  (0x1452D1B60), +0x18 to +0x48 from the textures the component lists by role (a count at +0xC4,
+  pairs at +0xC8, looked up by 0x1404D3930) under 0x179EB44A, 0x4CF41EF4, 0x7AFAFB01, 0xAEADD0AC,
+  0xC849B74A, 0xC8126724, 0x8F64B946 and 0x31364412; a texture not loaded yet is replaced by a
+  default. A component with a description at +0x08 whose byte +0x26 is 1 goes to 0x1404D36F0
+  instead, which gives seven of these textures to 0x1404D3AF0: that makes one texture at run time
+  (kept in a table under a hash of a 0xF00-byte description), stores its number at +0x74 of the
+  record and a word of the description at +0x128 + 4 x part of the ped's texture object (0 when
+  no texture is made); 0x140293C10 sets nothing on a part whose word there is not 0. Clothes are drawn that way, in colours the game composes; the images
+  vicerpf writes are the parts' own (below).
+- Where the data names a part's textures:
+  - The kits: `packs/base/data/character_kits_streamed.zmt` (PSIN) and the 2,715 resources of
+    `character_kits_streamed.rpf` (PSO resources with their schemas inside: `0DRP` at +0x10, +0x20 the
+    number of the root's region, +0x28 the structure schemas, count u16 +0x48, 32 bytes each with
+    the members behind a pointer at +0x10, +0x38 the regions, count u16 +0x4C, `{ u32 type, u32 size,
+    u64 pointer }`). They list a part with its textures in a 56-byte structure 0x147FDAB5 (parser
+    record 0x146C565F8, member offsets 0, 8, 0x10, 0x18, 0x20): +0x00 the name64 of the part's
+    entry name (without `+hi`/`+lo`), +0x08 a base colour, +0x10 a normal map, +0x18 a key of the
+    texture catalogues' map 0x3F87D01A (4,961 of 7,229 non-zero ones), +0x20 a map of role (joaat)
+    to a structure of more textures. The .zmt holds 17,741 of them, 7,227 with a part, 2,171
+    different parts; a part has several when it comes in several colours (a hand in five skin
+    tones). Of 2,756 different (part, base colour, normal map) of parts of the ped archives, the base
+    colour is in 1,309 the same black 512 x 512 stand-in (the clothes', whose shaders have no
+    DiffuseTex), in 106 the part's set's `_ab` (next), 768 another store texture, and 551 in no
+    store; the normal map is the set's `_muv_nm` in 1,160 and `_nm` in 412. Where a part's own
+    shader names a DiffuseTex and a kit lists the part (43 parts), 33 name a base colour of the kit.
+    That 0x1435B5170's +0x60 is the kit's +0x08 was not traced in the executable.
+  - Texture names: a part's textures are named `<set>_c<n>_<nnn>_<kind>`, where the set is the
+    part's entry name without its last word (`_full` in 2,789 of the parts where some such texture
+    is in a store, two words `_cull_NN` in 345 and `_alt_NN` in 141) and kind is `ab` (base colour),
+    `nm` (normal map), `muv_id` and `muv_nm` (the clothes' material ID and normal maps). 61 of the 63
+    ped texture names the name list holds have this form; of the 9,146 part names of the ped archives,
+    3,477 have a store texture `<set>_c0_000_<kind>`. In the 980 part entries above, of the 1,037
+    shader slots (DiffuseTex, BumpTex, 0x8ADB8480) for which the set's texture of that kind is in a
+    store, 1,020 hold it; the other 17 are two armour parts that name another set's textures and
+    five beards and lashes whose DiffuseTex is a 16 x 16 texture. The executable builds no such name (no format
+    string of this form in it): the clothes' `_ab` is a base colour the game does not draw.
+  - The texture catalogues `packs/base/models/metaped_textures_<archive>.zmt` (28) and
+    `packs/base/compound_textures/character_textures_<group>.zmt` (18), PSIN, root 0x1EDEE47E: five
+    hash tables of type 117, here `{ u32 groups, u32 entries, u64 reference to the groups }`, a group
+    being 16 tag bytes (below 128: the slot is in use) and 16 slots `{ u64 key, value }` (in the 46
+    files, the slots in use are the entries every time). The value 0x28689F25 holds tags (0xE6657B17,
+    joaat to joaats), a map 0x53760AF2 of role (joaat) to texture (u64), and 0x8E9261BB, a colour
+    0xAABBGGRR near the texture's mean (the player's T-shirt base colour: 0xFF5498E4, its image's
+    mean 228, 136, 83). Map 0x4EEB5CCD lists base colours and material ID maps, 0xEBC1D7A8 normal maps, 0x3F87D01A the
+    inputs of the made textures by role (0x179EB44A and 0x4CF41EF4: the T-shirt's SpecularTex and
+    0x739E3D0D textures), 0xFE2D8293 one more. They name no part.
+  - Not a part's base colour: `packs/base/data/settings.zmt` (PSIN) gives 1,281 parts two u64, the
+    second one of five textures shared by all (region masks: bands of red, green and blue over
+    the part's layout; one is an array of three layers); the ped definitions, kit settings and kit
+    ped definitions hold no texture a store holds; the untyped 131,312-byte entries beside heads
+    (240 bytes virtual; 4 of the player's head, 10 of others) and the 234 entries of
+    facial_identity.rpf hold none either. Where the player's head and the other heads whose skin
+    shader names no texture get their base colour from was not found: no kit lists the player's
+    head.
 - In the glTF a bone is a node under its parent with its translation, rotation and scale. The bones of
   a drawable hang under one node and make one skin, with the inverse bind matrices of the entry. The
   geometries with bone numbers are a second mesh on a node with that skin; the others stay as they
@@ -1542,13 +1611,20 @@ dictionary's or a fragment's drawables without their own roots.
   the one skin, and a bone the skeleton lacks is added after its bones, with the parent and the place
   a part's own skeleton gives it (no parent for the top ones: see above) or none. The face rig's top
   bone (joaat 0x54532D85) is hung on the head bone (joaat 0x34C53E77) with its place unchanged, and the
-  inverse bind matrices of it and the bones under it are taken after the head bone's.
+  inverse bind matrices of it and the bones under it are taken after the head bone's. A `--join`
+  pattern `<archive>/<pattern>` takes parts of another archive. Under `--join` a shader whose own
+  base colour no store holds gets, when its shader has a DiffuseTex parameter, the base colour of the
+  kits' 0x147FDAB5 for the part (the first whose normal map the part names as an aligned u64, else
+  the first), else, with or without the parameter, the part's set's `<set>_c0_000_ab` when the part
+  names one of the set's `_nm`, `_muv_id` or `_muv_nm`. A part converted by itself is unchanged.
 - The game's axes are Z up; glTF's are Y up.
 
 Not read by vicerpf: tangents, colours, the lower levels of detail, a fragment's physics, a
 part's skeletons behind +0xA0 of its drawable. A ped's part is joined to the ped's skeleton only when
 `convert` is told the fragment that holds it; of a part's own bones only the face rig's top bone is
-hung on the ped's.
+hung on the ped's. The textures the game makes for a ped at run time (0x1404D3AF0) are not made: a
+part gets the base colour of its kit or set, not the composed one; normal and other maps are not
+written.
 
 Checked against:
 - the drawable: its base constructor 0x14054BF10 (under the root constructor 0x1452FC3F0). It tests the
@@ -1612,6 +1688,15 @@ Checked against:
   0.52 on the child's. Turning the left upper arm 45 degrees moves 158 of the body's 775 vertices
   and 979 of the jacket's 4,592, the ones with a weight on it or on a bone under it, and none of the
   heads' or eyes'.
+- a ped's textures: the setting of a part's textures and the record they come from, from the
+  executable (0x1403AE7E0, 0x140293C10, 0x140293E90, 0x1435B5170, 0x1404D36F0, 0x1404D3AF0, the
+  kit's parser record 0x146C565F8); the kits' base colours, the texture names and the catalogues from
+  the data, with the counts above. In Blender, the player joined from seven patterns (head, eyes and
+  eye cap, hair, T-shirt, jeans, boots, and the arms and hands of metapeds_hand.rpf) shows the
+  T-shirt orange, the jeans blue with their belt and pockets, the boots tan, the arms and hands in
+  skin from a kit, the eyes from their own shader; the head stays plain. An ambient man of six
+  archives as a kit lists his parts (base head and its eyes, T-shirt, chinos, sneakers, hands, feet) shows
+  every part with its image, the head's from a kit.
 
 #### A vehicle's colour and wheels (src/vehicle.rs)
 

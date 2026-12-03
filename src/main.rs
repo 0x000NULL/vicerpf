@@ -85,7 +85,9 @@ enum Cmd {
         dds: bool,
         /// Write the models of the archive whose name matches (* and ?) into one glTF, named after
         /// the pattern, on the bones of --skeleton: a ped's parts ("cs_name_*+hi.zdd") as one model
-        /// with one armature. Give it several times to pick the parts (head, shirt, trousers, ...)
+        /// with one armature. Give it several times to pick the parts (head, shirt, trousers, ...);
+        /// "<archive>/<pattern>" takes parts of another archive (the arms of metapeds_hand.rpf). A
+        /// part whose shaders name no base colour gets its texture set's albedo (<set>_c0_000_ab)
         #[arg(long, value_name = "PATTERN", requires = "skeleton", conflicts_with_all = ["recursive", "dds"])]
         join: Vec<String>,
         /// With --join: the entry that holds the skeleton, by its full path. A ped's is a fragment

@@ -206,29 +206,57 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
 
 /// `--join`: the models of `a` whose name matches one of `patterns`, in one glTF named after the first
 /// pattern, on the bones of the entry `skeleton` (a ped's parts on the fragment that holds the ped's
-/// skeleton).
+/// skeleton). A pattern with a `/` is `<archive>/<pattern>`: parts of another archive (a ped's arms are
+/// in metapeds_hand.rpf). A shader that names no base colour of its own gets the part's albedo
+/// (`model::part_albedo`).
 fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Path, dict: &Dict) -> Result<()> {
     let (sa, se) = ctx.open(skeleton)?;
     let se = se.with_context(|| format!("{skeleton} is an archive, not an entry"))?;
     let bones = model::drawables(&sa.read(&ctx.exe, &se)?, se.virt as usize)?.into_iter().map(|d| d.bones).find(|b| b.iter().any(|b| b.parent.is_some())).with_context(|| format!("{skeleton} holds no skeleton (no bone with a parent)"))?;
+    let mut others = Vec::new();
+    for (dir, p) in patterns.iter().filter_map(|p| p.rsplit_once('/')) {
+        let (o, e) = ctx.open(dir)?;
+        ensure!(e.is_none(), "--join {dir}/{p}: {dir} is an entry, not an archive");
+        others.push((o, vec![p.to_string()]));
+    }
+    let here: Vec<String> = patterns.iter().filter(|p| !p.contains('/')).cloned().collect();
+    let game = GAME.get().cloned();
+    let kits = game.as_ref().and_then(|g| {
+        let (k, e) = ctx.open(&format!("{}/packs.rpf/packs/base/data/character_kits_streamed.zmt", g.display())).ok()?;
+        k.read(&ctx.exe, &e?).ok()
+    });
     let (own, mut parts) = (bones.len(), Vec::new());
-    for e in a.entries.iter().filter(|e| !a.is_archive(e) && e.virt > 0) {
-        let name = ctx.name(e);
-        if !patterns.iter().any(|p| crate::glob(p, &name)) || !["dr", "dd", "ft"].iter().any(|x| name.ends_with(&ctx.exe.platform.ext(x))) {
-            continue;
-        }
-        let ds = a.read(&ctx.exe, e).and_then(|d| model::drawables(&d, e.virt as usize)).with_context(|| format!("{}/{name}", a.label))?;
-        for (k, d) in ds.into_iter().enumerate() {
-            parts.push(model::Drawable { name: format!("{}_{k}", crate::safe(&name)), ..d });
+    let mut stores = STORES.lock().unwrap();
+    for (a, patterns) in std::iter::once((a, &here)).chain(others.iter().map(|(o, p)| (o, p))) {
+        for e in a.entries.iter().filter(|e| !a.is_archive(e) && e.virt > 0) {
+            let name = ctx.name(e);
+            if !patterns.iter().any(|p| crate::glob(p, &name)) || !["dr", "dd", "ft"].iter().any(|x| name.ends_with(&ctx.exe.platform.ext(x))) {
+                continue;
+            }
+            let data = a.read(&ctx.exe, e).with_context(|| format!("{}/{name}", a.label))?;
+            let ds = model::drawables(&data, e.virt as usize).with_context(|| format!("{}/{name}", a.label))?;
+            let (kit, set) = (kits.as_ref().and_then(|k| model::kit_albedo(k, &name, &data)), model::part_albedo(&name, &data));
+            for (k, mut d) in ds.into_iter().enumerate() {
+                if let Some(s) = game.as_ref().map(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g))) {
+                    // a shader's own texture first; the kit's only where the shader has a DiffuseTex
+                    // (the game sets it by that name: 0x140293E90), so not on the material shaders,
+                    // whose kit base colour is a black stand-in; else the texture set's
+                    for t in d.diffuse.iter_mut().filter(|t| !t.is_some_and(|h| s.holds(h))) {
+                        *t = t.and(kit).filter(|&h| s.holds(h)).or(set).or(*t);
+                    }
+                }
+                parts.push(model::Drawable { name: format!("{}_{k}", crate::safe(&name)), ..d });
+            }
         }
     }
+    drop(stores);
     ensure!(!parts.is_empty(), "no model of {} matches {}", a.label, patterns.join(" or "));
     let ds = model::join(bones, parts)?;
     if ds[0].bones.len() > own {
         eprintln!("{} bones of the parts are not in {skeleton}: they stay where the parts put them", ds[0].bones.len() - own);
     }
     let mut base = out.to_path_buf();
-    base.extend(a.label.split('/').chain([&*patterns[0]]).map(crate::safe));
+    base.extend(a.label.split('/').chain(patterns[0].rsplit('/').next()).map(crate::safe));
     glb(ctx, ds, &patterns[0], &base, dict)
 }
 
