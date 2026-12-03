@@ -150,12 +150,17 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             }
         }
     } else if ["dr", "dd", "ft", "vert"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 {
-        let ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
+        let mut ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
         if ds.is_empty() {
             n.skipped += 1;
             return Ok(());
         }
-        glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict)?;
+        // a vehicle's rims and tyres are models of their own: they go into the same file, after its own drawables
+        let own = ds.len();
+        if let Some(g) = GAME.get() {
+            ds.extend(crate::vehicle::wheels_of(&ctx.exe, g, name, data, virt as usize, &ds, &ctx.names));
+        }
+        glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict, Some((data, virt as usize, own)))?;
         n.glb += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
@@ -188,8 +193,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
     Ok(())
 }
 
-/// The drawables as `<base>.glb`, with their textures from the stores.
-fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &Dict) -> Result<()> {
+/// The drawables as `<base>.glb`, with their textures from the stores. `frag` is a single entry's
+/// decoded bytes, virtual size and count of its own drawables (the rest are its wheels): a vehicle
+/// fragment's glass and paint are found from them.
+fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &Dict, frag: Option<(&[u8], usize, usize)>) -> Result<()> {
     // a bone that a model names by hash alone: its name when the executable's strings have it
     for b in ds.iter_mut().flat_map(|d| &mut d.bones).filter(|b| b.name.is_empty()) {
         b.name = (dict.0)(b.hash).unwrap_or_default();
@@ -198,8 +205,8 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
     let game = GAME.get().cloned();
     let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
     let mut glb = model::glb(&crate::safe(name), &ds, &mut tex)?;
-    if let Some(g) = &game {
-        glb = crate::vehicle::painted(&ctx.exe, g, name, &ds, glb);
+    if let (Some(g), Some((data, virt, own))) = (&game, frag) {
+        glb = crate::vehicle::painted(&ctx.exe, g, name, data, virt, &ds[..own], glb);
     }
     write(&with_ext(base, "glb"), &glb)
 }
@@ -269,7 +276,7 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     }
     let mut base = out.to_path_buf();
     base.extend(a.label.split('/').chain(patterns[0].rsplit(['/', '\\']).next()).map(crate::safe));
-    glb(ctx, ds, &patterns[0], &base, dict)
+    glb(ctx, ds, &patterns[0], &base, dict, None)
 }
 
 /// `--join` patterns by archive, as (pattern number, glob): the base archive's, and each other archive's,

@@ -241,6 +241,30 @@ fn bind(r: &R, m: usize, bones: &mut Vec<Bone>, g: &mut Geometry) -> Result<()> 
     Ok(())
 }
 
+/// Per drawable of a decoded entry, in the order of `drawables`, the name hashes of its shaders (the
+/// u32 a shader starts with): what tells a glass shader from a paint shader. A drawable without a
+/// shader group has the first one's, as its materials do.
+pub fn shader_names(d: &[u8], virt: usize) -> Result<Vec<Vec<u32>>> {
+    ensure!(virt <= d.len(), "virtual block past the end");
+    let r = R { d, virt };
+    let mut out: Vec<Vec<u32>> = Vec::new();
+    for o in (0..virt.saturating_sub(0x60)).step_by(16) {
+        if r.v(o + 0x50).and_then(|l| r.models(l)).is_none() {
+            continue;
+        }
+        let names = match r.v(o + 0x10) {
+            Some(sg) => match r.v(sg + 0x10) {
+                Some(a) => (0..r.u16(sg + 0x18)? as usize).map(|i| r.v(a + 8 * i).and_then(|s| r.u32(s).ok()).unwrap_or(0)).collect(),
+                None => Vec::new(),
+            },
+            None if r.u64(o + 0x10)? == 0 => out.first().cloned().unwrap_or_default(),
+            None => continue,
+        };
+        out.push(names);
+    }
+    Ok(out)
+}
+
 /// Per shader of the shader group at `sg`, its diffuse texture's hash: `NO_TEXTURE` for a DiffuseTex
 /// parameter without a texture (the skin shaders of ped heads), None for a shader without one.
 fn shaders(r: &R, sg: usize) -> Result<Vec<Option<u64>>> {

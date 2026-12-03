@@ -225,13 +225,22 @@ Each entry goes to its own path under the output folder, by what it holds:
   of the archive folder writes every one. A ped's textures are assigned by the game when it builds
   the ped, so a part converted by itself has only the images its own shaders name: about half of the
   heads come out untextured (cutscene archive: 135 of 246 head models have an image), and so do most
-  clothes of the regular peds; `--join` (below) gives them stand-ins from the game's data. A vehicle's wheels
-  and bolt-on parts (bumpers, exhausts, spoilers) are models of their own, which the game attaches
-  when it builds the vehicle; `convert` writes each model by itself. The fragment names where the
-  wheels go (`wheel_lf`, `hub_lf`, ...) and the vehicle's recipes name the rim and tyre (models of
-  vehicles_wheels.rpf), but those are generic models that the game sizes through their bones from
-  values not decoded yet (no single scale of them fits every vehicle), so a converted vehicle has no
-  wheels.
+  clothes of the regular peds; `--join` (below) gives them stand-ins from the game's data.
+  A vehicle fragment comes with its wheels: the rim and the tyre its first recipe names (models of
+  `levels.rpf/levels/americas/vehicles/vehicles_wheels.rpf`, the same for every vehicle) are written
+  into the vehicle's file at each wheel bone, at the size the game works out: the tyre's radius and
+  width from the wheel's bound in the fragment and the recipe's size features, the rim's radius as
+  the part of the tyre the recipe gives (picador: tyres of 0.3125 m, rims 0.7 of that). 260 of the 307
+  vehicles with recipes get wheels, 2 to 18 each. The sizes and the scaling follow the game's code;
+  which two bones of a tyre follow the rim, and when a right wheel's models are mirrored, are taken
+  from the models, the metadata and a picture of the game, not from the code. The wheels have no colour (their shaders
+  hold none, as the paint shaders), are not moved along the axle as some recipes ask, and come without
+  calipers and brakes; a level-of-detail fragment gets the wheel models of its level when the name
+  list has their names. Window glass (one shader) is marked to blend, so the panes show the alpha of
+  their texture; the wipers' sweep on a windscreen, a mesh whose shader has no parameter, stays
+  opaque. Bolt-on parts (bumpers, exhausts, spoilers) are models of their own, which the game
+  attaches when it builds the vehicle; `convert` writes each by itself
+  (docs/FORMAT.md, "A vehicle's colour and wheels").
   Vertex buffer
   dictionaries (`.zvert`: other vertices for a model's triangles, used by the static vehicle props)
   go to glTF points, as they hold no triangles.

@@ -1745,22 +1745,79 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   the blue ones among that vehicle's 13 recipe colours are 04 09 0E (three recipes) and 03 08 0E,
   black when read as sRGB (under 0.5 % in every channel), a dark blue when read as linear. The bodies
   come out maroon, orange, brown, taupe in Blender (banshee, ganado, picador, mule).
-- The wheels: a recipe's mods include a rim and a tyre named as the models of
-  `levels.rpf/levels/americas/vehicles/vehicles_wheels.rpf` (233 of the 307 first recipes name a rim),
-  each an object of a file of `_common/`. Those models are generic: a rim (one measured) is 1 unit
-  across and 0.5 wide, a tyre 1.58 across, and both are skinned to a rig of bones (a rim scale, a
-  width mover, tyre profile bones, a rim offset mover) by which the game sizes them. The recipe's other
-  mods name size features (structure 0x9A172293) with values such as 0.7 (member 0x3D37E0DF of the
-  picador's rim size), 0.0125 (0x50A76E0E, wheel size) and 0.03 (width). The vehicle's own object
-  0xE59AA857 holds two floats, members 0x933301BE and 0x76706238 (type 33): picador 0.261 and 0.261,
-  ganado 0.2144 twice, banshee 0.2967 twice, bus2 0.297 twice, airbus 0.283 and 0.28. They behave as a
-  wheel size: tried against each vehicle's body (eight vehicles, the `_hi` fragment), the tyre must
-  reach below the body's lowest vertex and stay inside the wheel well above the wheel bone, which
-  bounds the tyre's radius over this value: the bus2 needs more than 1.47, the banshee's front less
-  than 1.40, the akane's front less than 1.43. So no single scale of the generic rim and tyre fits every
-  vehicle; the tyre's profile, which other features set, has to be applied too, and how the game turns
-  these values into the bones' moves is not known. vicerpf writes no wheels.
-- Not decoded: what the other mods do, the 20 files without recipes, a text file of common.rpf's
+- The wheels. A recipe's member 0xE89B8540 lists parts by the joaat of their names. A part (structure
+  0x0CAEF606, in the vehicle's own file or in the archive's `common_vehicle.zmt`, 16 MB, which holds
+  what the 375 files of `_common/` hold) has a slot (member joaat("slot")), elements and features
+  (arrays of names). The part in the slot joaat("rims") is the rim, joaat("tyres") the tyre: 260 of the
+  307 first recipes have one of each. An element (0x77F2B89E) holds at member 0x8605BF0E the name64 of
+  a model of `levels.rpf/levels/americas/vehicles/vehicles_wheels.rpf` (1,941 models: every rim, tyre,
+  caliper and brake has a low, a `_mid` and a `_hi` one). These models are the same for every vehicle:
+  a rim is 1 across and up to 0.5 wide, a tyre (one measured) 1.58 across, each skinned to the same
+  15 bones. A feature is one of several structures: a set of more names (0xF5E9D7DF, member
+  0xBF340AAB), a size feature, an attachment, or another kind that vicerpf passes over.
+- An attachment (0xCFFA35BD) holds at member 0xA8F2CFB7 the joaat of a bone of the vehicle (a wheel
+  bone) and, 16 bytes on, four floats; it has a bool member 0x54603423 and a member joaat("flags").
+  The floats are a unit axis and an angle of 0 or pi in all 7,723 attachments of the 586 rim parts
+  and 61 tyre parts of the common file: (0, 0, 1, 0), (0, 0, 1, pi), a half turn about the upright
+  axis, or (1, 0, 0, pi), a half turn about the axle. Bit 0 of the flags is set on every attachment
+  of a rim to a left wheel but 9 and clear on every one to a right wheel. At the front right wheel
+  502 rims are turned about the axle with the bool clear, 46 about the upright with the bool set and
+  14 about the upright with it clear (those 14 are turned about the upright at the left wheels too);
+  every tyre is turned about the upright at the right wheels, with the bool clear.
+- A size feature (0x9A172293, runtime size 0x48) has an axle (0xA12D16C3: 0 front, 1 middle, 2 rear,
+  3 all), a rim radius (0xAF61C6DA), the rim's radius as a part of the tyre's (0x3D37E0DF: 0.6 to 0.86
+  in the first recipes, 0.7 for the picador), a tyre radius (0x50A76E0E) and a tyre width (`width`),
+  both in metres, five more floats (`spacing`, 0x534C819F, 0x9C11C059, 0x851FC0E3, 0x44028028: places
+  along the axle, not decoded), two that are 1 in every first recipe, a wheel it is for alone
+  (0xBA434B0E, 0 in every first recipe) and a flag (0x0341FF8F): the values are added to what is there
+  when it is set, else they replace it. The 307 first recipes hold 534 size features.
+- How the game sizes a wheel: the tyre's radius and half width start as those of the wheel's bound in
+  the fragment. The fragment's root has groups (0x70 bytes each from the pointer at +0x20, their count
+  u16 +0x34, the joaat of the group's bone at +0x08 and the number of its child u16 at +0x1A) and
+  children (0x50 bytes each from +0x28, the number of the child's bound u16 at +0x4A); the bounds are
+  the pointers at +0x70 of the object at [[root + 0x10] + 0x20], and a wheel's bound has its half width
+  at +0x20 and its radius at +0x28 (picador: 0.0975 and 0.3). The rim's radius starts as the vehicle's
+  own value: the structure 0xE59AA857 of the vehicle's file has three floats one after the other,
+  0x933301BE for the front wheels, 0x76706238 for the rear and 0x3D6B297A for middle ones when it is
+  above 0 (picador 0.261 twice and -1). Then every size feature of the axle is applied in turn, and at
+  the end a part of the tyre, when one was given, becomes the rim's radius: picador 0.7 x (0.3 +
+  0.0125) = 0.21875. The rim is kept under 0.99 of the tyre. For nine vehicles of six archives this
+  gives tyres of 0.30 m (a motorbike's front) to 0.50 m (a bus) and rims of 0.65 to 0.78 of them, and
+  every one lies inside the bounds the vehicle unit measured on the bodies. Over all 260 vehicles:
+  1,084 wheels, tyres of 0.07 to 1.0 m; 15 vehicles have a wheel whose rim is under 0.45 or over 0.93
+  of the tyre, aircraft, tractors and a wheelchair among them.
+- How the game places and scales the two models: each attachment makes an instance with the bone, the
+  four floats and a scale. A rim's scale is (twice the rim's width, r, r) with r = the rim's radius /
+  half the height of the model's box; the rim's width is the tyre's unless a per-vehicle override
+  gives another (not read). A tyre's scale is (twice the tyre's width, t, t) with t = the tyre's
+  radius / half the height of its model's box, and two of the tyre's bones are then scaled by (1, r /
+  t, r / t), so that what follows them has the rim's scale across the axle and not the tyre's.
+- vicerpf writes, into the vehicle's glTF, the rim and the tyre of the first recipe at every wheel bone
+  that both parts attach to, that the executable's table of wheels has and that the fragment has a
+  bound for: 260 vehicles, 2 to 18 wheels each (181 have 4). The models are written without bones,
+  their vertices scaled as above (a tyre's by their weights on the two sidewall bones), turned by the
+  attachment's axis and angle and moved to the wheel bone. A `_hi` or `_mid` fragment gets the `_hi` or
+  `_mid` wheel models when the name list has the model's name, else the low ones. What is not from
+  the executable: (a) which two bones of a tyre are scaled: the game reads their names from an object
+  that was not found (it holds eight bone names; the ninth, 0xE64382B5, is in the code), and vicerpf
+  takes the two that carry the sidewalls, 0xE11EB2E5 and 0xEB2B8E36, the two bones of the tyre's four
+  whose vertices reach its inner edge, which then sits at 0.99 of the rim's radius (one tyre
+  measured); (b) the reading of the four floats as an axis and an angle, and how a right rim comes
+  to face out: a rim's face is on its left, a half turn about the axle leaves it there, and the
+  game's picture of a ganado shows right rims facing out. vicerpf mirrors a model across the wheel's
+  plane where its attachment has flag bit 0 and the bool both clear: with that rule the 502 rims, the
+  46 and the 14 each face the same way on both sides (the 14 inwards, as the rear rims of a truck
+  with twin wheels do), which no rule without the bool gives. How the game builds the instance's
+  matrix, where it would use the two, was not followed. Not applied: the five floats that place a wheel along the axle (in 73 of the 534
+  features), a rim's per-vehicle width, the other bones of the rig, the calipers and brakes. The rim
+  and the tyre come without a colour: their shaders name no diffuse texture, as the paint shaders, and
+  which colour a recipe gives them was not decoded.
+- Glass: the panes of six vehicles of five archives use the shader with the name hash 0xFA9CC069 (18
+  textures), whose diffuse texture is dark with an alpha of about a half where the glass is clear (127 of 255
+  in the picador's) and 255 at its edge. vicerpf marks the materials of that shader in a fragment `"alphaMode": "BLEND"`, so that
+  the texture's alpha shows. The same windscreens carry a second mesh (184 to 351 vertices, the shape
+  of the wipers' sweep) with the shader 0xBD71BDBF, which has no parameter at all: it stays opaque.
+- Not decoded: what the other parts do, the 20 files without recipes, a text file of common.rpf's
   `data/vehicles` (per vehicle and combination of recipes, palettes of u16 values).
 
 Checked against:
@@ -1771,8 +1828,32 @@ Checked against:
   after it 1. Of the 3,829 records in the executable with type byte 6 followed by `01 00 FF FF`, 195
   have a 1 there, among them the joaats of "color", "colour", "col", "color1", "color2", "tint" and
   "c0" to "c3", and 3,634 have 0;
-- the rest of this part (schemas, regions, recipes, the byte order, the linear reading, the wheel
-  models' bones and sizes, the wheel size bounds): from the data, not from the executable.
+- the size feature: its structure record at 0x146AEC120 (size 0x48, the members at +0x10 to +0x44),
+  registered by 0x145D485B0 with the factory 0x1432DE490 (the class's type is 0xD56894A0). The getters
+  of its members are 0x1405F0B50 (+0x10), 0x1453317A0 (+0x14), 0x1405F0EB0 (+0x18), 0x145331810
+  (+0x1C), 0x1405F0ED0 to 0x1405F0FD0 (+0x20 to +0x40) and 0x1453317C0 (+0x44). 0x1405F0BC0 applies
+  one feature to a wheel's sizes (14 floats: +0x00 rim radius, +0x04 and +0x08 the rim's part of the
+  tyre, replacing and adding, +0x0C tyre radius, +0x10 rim width, +0x14 tyre width, +0x2C the rim's
+  new radius over its first); 0x145331270 walks the vehicle's features for a wheel by the feature's
+  axle and ends with the rim's radius; 0x145330DD0 sets the sizes a wheel starts with (the vehicle's
+  values through 0x1405F0790, which reads the model's +0x1F4 and +0x1F8; the bound's +0x28 and twice
+  its +0x20 through the group 0x1453BBAF0 finds for the bone); 0x1405EF6F0 stores the tyre's radius
+  and the smaller of the rim's and 0.99 of the tyre's in the wheel (+0x1290, +0x1294), between 0.05
+  and 5 and 0.04 and 4.99. The table of wheels is at 0x146C31470: 28 entries of 12 bytes `{ u32
+  number, joaat of the bone, u8 front, u8 left, u8 middle, u8 }`, 22 of them with a number. That the
+  model's +0x1F4 and +0x1F8 are the file's 0x933301BE and 0x76706238 was not followed: they are the
+  two floats before the third in the structure's record, as front and rear are in the code;
+- the instances: 0x140275F80 makes one from each attachment (structure record 0x146AE49C8, type
+  0x06F3EC1C: the bone and the four floats through 0x145577A70, the bool through 0x145577A90, flag
+  bit 0 through 0x145577AB0 and bit 1 through 0x144E96780);
+  0x140AFED70 measures a model (its box's width, and half its height); 0x140EEB470 sets a rim's
+  scale and 0x140AFEF10 a tyre's; 0x140AFF260 scales the two bones of a tyre (their names at +0x1E4
+  and +0x1E8 of the object, the two it leaves at +0x1EC and +0x1F0) by the rim's radius over the rim
+  model's radius, times the tyre model's radius over the tyre's; 0x140EEBE30 does the like for a rim
+  when its size changes and holds the one bone name in the code;
+- the rest of this part (schemas, regions, recipes, the byte order, the linear reading, the parts,
+  sets and elements, the slots' names, the attachments' values, the glass shader, the counts): from
+  the data, not from the executable.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
