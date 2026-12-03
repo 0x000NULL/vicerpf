@@ -139,7 +139,11 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             }
         }
     } else if ["dr", "dd", "ft", "vert"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 {
-        let ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
+        let mut ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
+        // a bone that a model names by hash alone: its name when the executable's strings have it
+        for b in ds.iter_mut().flat_map(|d| &mut d.bones).filter(|b| b.name.is_empty()) {
+            b.name = (dict.0)(b.hash).unwrap_or_default();
+        }
         if ds.is_empty() {
             n.skipped += 1;
             return Ok(());

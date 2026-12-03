@@ -157,14 +157,23 @@ Each entry goes to its own path under the output folder, by what it holds:
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
   entry, its texture coordinates, and a material per shader with its diffuse texture, taken from the
   texture stores beside the executable (`data/ttdb`) and embedded as PNG. A flags archive: 402 models
-  in 5 s; a map archive: 1,514 in 200 s, no failures. No normals (Blender computes them), skeleton,
-  skinning or lower levels of detail yet. Vehicle paint is a colour, not a texture, so bodies come
+  in 5 s; a map archive: 1,514 in 200 s, no failures. No normals (Blender computes them) or lower
+  levels of detail yet. Vehicle paint is a colour, not a texture, so bodies come
   out plain; a ped's skin and head textures are assigned by the game when it builds the ped, so
   heads come out untextured while clothes and whole-body models are textured. A vehicle's wheels and
   bolt-on parts (bumpers, exhausts, spoilers) are models of their own, which the game attaches when
   it builds the vehicle; `convert` writes each model by itself. Vertex buffer
   dictionaries (`.zvert`: other vertices for a model's triangles, used by the static vehicle props)
   go to glTF points, as they hold no triangles.
+- A model with a skeleton (vehicles, weapons, props) comes into Blender with an armature: a bone for
+  each of the skeleton's, with its name, its parent and its place, and the parts of the mesh that
+  follow bones are skinned to them (up to eight bones a vertex), so a door or a bonnet turns with its
+  bone. Those parts are an object of their own (`..._skinned`) beside the rest of the mesh. A ped is
+  split over entries: its skeleton is a fragment of its own (in `metaped_fragments.rpf`; the adult
+  male body's converts to an armature of 560 bones), and its body parts name their bones by hash
+  alone. A body part therefore comes in with weights but with its bones at the origin, named by the
+  hash (8 hex digits) where the executable's strings do not have the name; `convert` does not join
+  the two, because a part does not say which skeleton it belongs to.
 
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
@@ -505,7 +514,8 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   convert to their schema only. The vehicle and ped metadata under packs.rpf are `0DRP` resources,
   not PSIN, and do not convert yet. Text tables cannot gain labels; a
   replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
-- Models convert out only (no glTF back to a drawable), without normals, skeletons or skinning.
+- Models convert out only (no glTF back to a drawable), without normals. A ped's body parts are not
+  joined to the ped's skeleton, which is in another entry.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
   identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or
   decoded bytes, unseeded or seeded with the entry's name hash),

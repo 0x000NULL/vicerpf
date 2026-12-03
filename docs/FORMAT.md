@@ -820,10 +820,45 @@ dictionary's or a fragment's drawables without their own roots.
   the references as u32 when the layout with u16 does not fit the buffer's stated length.
 - `.zvert` root: +0x10 a pointer to vertex buffer pointers, +0x18 u16 count. The buffers have the shape
   above and no meshlets; vicerpf writes their positions as points.
+- Skeleton: the pointer at +0x18 of a drawable, null when it has none. +0x18 and +0x1C two u32 (0x400
+  and 592 with 296 bones, 0x800 and 1,120 with 560: the second is twice the bones), +0x20 a table (not
+  decoded), +0x28 the bones, 0x50 bytes each, +0x30 a matrix a bone from model space to the bone's (the
+  inverse bind matrix), +0x38 a matrix a bone of its place under its parent, +0x40 an i16 a bone, its
+  parent, +0x48, +0x50 and +0x58 pointers (not decoded), +0x60 three u32 (not decoded), +0x6C u16 the
+  number of bones. A matrix is 16 floats with the translation in floats 12 to 14; floats 3, 7, 11 and
+  15 are not 0, 0, 0, 1 (in the +0x38 matrices the last one is the bone's name hash).
+- Bone: +0x00 rotation, a quaternion (x, y, z, w), +0x10 translation, +0x20 scale (three floats each),
+  all three relative to the parent; +0x1C joaat of the name, +0x30 a pointer to the name (a string in
+  the virtual block), +0x38 a pointer (null in the two skeletons looked at bone by bone), +0x40 u32
+  flags (not decoded), +0x44 i16 the next bone of the same parent, +0x46 i16 the parent (-1 for none;
+  a parent comes before its children), +0x48 and +0x4C u16 the bone's own number, +0x4A u16 (not
+  decoded), +0x4E u16 the number after its last descendant. A skeleton can have several bones without
+  a parent (16 of the 560 of one ped skeleton).
+- Skin: slots 20 and 21 of the declaration hold a vertex's bone numbers, slots 16 and 17 their weights
+  (size 4, format 0x1C: four bytes of 255). Slot 20 of size 1 (format 0x3E) or 2 (0x39) is one number
+  and comes without weights: the vertex follows that bone alone. Size 4 (0x1E) is four bytes, size 8
+  (0x0C) four u16, size 16 (0x03) four u32 whose low 12 bits are the number; the 20 bits above are not
+  decoded (they are set in parts of cloth: a canopy, a shirt). With slots 17 and 21 a vertex has eight
+  bones. A vertex's weights add up to 255, or to less in some vertices that use all of four bones
+  (4,483 of 713,679 vertices of one ped archive, 26 of 5,138,752 of the weapons archive).
+- What a bone number means is said by the model: +0x14 u16 the number of bones it uses (each of its
+  geometries repeats it as the u32 at +0x2C), +0x28 a pointer, +0x31 a flag byte. With +0x31 = 0x05 or
+  0x0D (the parts of peds) the pointer leads to +0x14 joaat hashes of bone names, in rising order, and
+  a bone number is a place in that list. A ped's part does not hold the ped's skeleton: it has no
+  skeleton, or one of bones of its own, and the ped's is in a fragment of its own. In every other
+  model seen a bone number is a bone of the drawable's own skeleton; the pointer is null with +0x31 =
+  0x21, 0x25, 0x29 and 0x2D (weapons, props), leads to something else (not decoded) with 0x11, 0x31
+  and 0x39 (vehicles) and to one zero word with 0x01 (the skeletons of peds). vicerpf reads the list
+  when bit 2 of +0x31 is set and bits 4 and 5 are not.
+- In the glTF a bone is a node under its parent with its translation, rotation and scale. The bones of
+  a drawable hang under one node and make one skin, with the inverse bind matrices of the entry. The
+  geometries with bone numbers are a second mesh on a node with that skin; the others stay as they
+  were. A bone that only a model's hash list names has no place: it is a node at the origin, named by
+  the hash in hex unless a string of the executable has that joaat.
 - The game's axes are Z up; glTF's are Y up.
 
-Not read by vicerpf: normals, tangents, colours, skinning, the lower levels of detail, a fragment's
-physics.
+Not read by vicerpf: normals, tangents, colours, the lower levels of detail, a fragment's physics. A
+ped's part is not joined to the ped's skeleton: the part does not say which fragment holds it.
 
 Checked against:
 - the drawable: its base constructor 0x14054BF10 (under the root constructor 0x1452FC3F0). It tests the
@@ -835,8 +870,11 @@ Checked against:
 - the dictionary root: 0x1450EA770 (object vtable 0x14619BB68, fix-ups at +0x20 and +0x30, a loop over
   the u16 at +0x38 that places each drawable pointer with 0x140225930);
 - the fragment root: 0x1407946F0 and its base 0x1407947A0 (object vtable 0x14618CD18) fix pointers at
-  +0x18 (count u16 +0x30), +0x20, +0x28 (count u16 +0x36), +0x98 (count u8 +0xDA) and +0xF0. Where its
-  drawables hang was not followed; vicerpf finds them by shape;
+  +0x18 (count u16 +0x30), +0x20, +0x28 (count u16 +0x36), +0x98 (count u8 +0xDA) and +0xF0. The
+  pointer at +0x18 leads to the fragment's drawable, the one with the skeleton, in 1,482 of 1,482
+  fragments of five archives; vicerpf still finds drawables by shape, which also takes a lower model
+  list of a drawable (+0x60 looks like the +0x50 of a drawable 16 bytes on) for a drawable without
+  shaders and without a skeleton;
 - the `.zvert` root: 0x1443C70F0 (object vtable 0x1465F6FA8, a fix-up at +0x10, a loop over the u16 at
   +0x18 that places each pointer with 0x144EC5860; it zeroes +0x20 and +0x28);
 - the buffer: the vertex buffer constructor 0x144EC59A0 fixes the pointer at +0x40, and its base
@@ -845,7 +883,28 @@ Checked against:
   of those models and of every `.zvert` (the same test);
 - the shader group, shader, model's shader indices, declaration, position packing and meshlets: from
   the data, not from the executable. The checks: Blender's bounds of a converted vehicle equal the
-  drawable's own, and vicerpf refuses a meshlet whose indices leave its references.
+  drawable's own, and vicerpf refuses a meshlet whose indices leave its references;
+- the skeleton: the drawable's base constructor 0x14054BF10 passes the address of +0x18 to 0x1452F3810
+  (the call at 0x14054BF4A), which moves the pointer and goes on, through 0x1405364E0, to the
+  skeleton's constructor 0x1405364F0 (object vtable 0x1465A20B8). That one passes +0x20, +0x28, +0x30,
+  +0x38, +0x40, +0x48, +0x50 and +0x58 to pointer fix-ups, then walks the records at the +0x28 pointer
+  in steps of 0x50, as many as the u16 at +0x6C, and gives each to 0x144E774A0, which fixes the
+  pointers at +0x30 and +0x38 of a record. What the fields hold is from the data. In the 296 bones of
+  a vehicle and the 560 of a ped skeleton every name's joaat is the u32 at +0x1C, the +0x38 matrix is
+  the bone's translation, rotation and scale (to 0.0000001), the i16 at +0x40 is the bone's +0x46, and
+  the +0x30 matrix times the bone's place worked out from the bones' own values is the unit matrix
+  (to 0.00001). In 2,162 skeletons of seven archives every parent comes before its children and
+  every bone has a name;
+- the skin: from the data, not from the executable. In 1,931 models with bone numbers (the same seven
+  archives: vehicles, boats, weapons, props, peds) no number reaches the model's +0x14 when read as
+  above. The 716 of them with +0x31 = 0x05 or 0x0D have a list in rising order (629 lists) or of one
+  word (87; one of those words is 0), and no other model has such a list. The 173 hashes of one ped
+  body's list are all names of bones of a ped skeleton fragment, and the body's vertices lie 0.09 (the
+  median) from the bone of their heaviest weight, against 0.73 from another bone of the list. In
+  Blender the 296 bones of a vehicle lie inside its bounds (the four wheel bones left and right, 1.53
+  ahead of and 1.52 behind the middle, 0.18 above the lowest vertex), and turning one bone moves the
+  vertices with a weight on it or on a bone under it and no others: 2,431 of 106,975 for a vehicle's
+  bonnet, 158 of 775 for the upper arm of the ped body bound to that fragment's skeleton.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
