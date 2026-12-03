@@ -67,7 +67,7 @@ enum Cmd {
         #[arg(short, long)]
         long: bool,
     },
-    /// Convert entries to formats other tools read: PSIN to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus, models to glTF
+    /// Convert entries to formats other tools read: PSIN to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds to WAV), models to glTF
     Convert {
         /// An entry, or an archive (all its entries)
         path: String,
@@ -254,7 +254,7 @@ enum ModCmd {
     /// Rebuild the archives that a folder of loose files goes into (laid out like the package:
     /// common.rpf/data/version.txt, nested archives included) into the mods folder. Files as `convert`
     /// writes them go back into their entries: <entry>.json (text tables), <entry>.ztd/<texture>.png,
-    /// <entry>.opus or <entry>/<NNN_hash>.opus (AWC sounds)
+    /// <entry>.opus or <entry>/<NNN_hash>.opus, or .wav for a PCM sound (AWC sounds)
     Pack {
         /// The game folder
         game: PathBuf,

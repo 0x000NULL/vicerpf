@@ -229,7 +229,7 @@ async function select(row, path) {
     <div class="tabs"><button class="on" data-t="preview">Preview</button><button data-t="hex">Hex</button><button data-t="refs">Used by</button></div>
     <div id="pane"></div>
     <div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : ''}</div>`;
-  const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'audio' && f.name.endsWith('.opus') && info.streams.length === 1 ? '.opus' : '';
+  const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'audio' && /\.(opus|wav)$/.test(f.name) && info.streams.length === 1 ? f.name.slice(f.name.lastIndexOf('.')) : '';
   $('#replace').onclick = () => pick('', f => stageFile(path, asFor(f), f));
   dropTarget($('#zone'), f => stageFile(path, asFor(f), f));
   v.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
@@ -260,19 +260,21 @@ async function preview(path, info) {
     });
   } else if (info.kind === 'audio') {
     const one = info.streams.length === 1;
+    const pcm = s => s.codec === 0 || s.codec === 2, ext = s => pcm(s) ? 'wav' : 'opus';
     pane.innerHTML = `<div class="grid">${info.streams.map(s => `
       <div class="card" data-i="${s.i}">
         <div class="n">${String(s.i).padStart(3, '0')} · ${s.hash}</div>
-        <div class="d">${s.samples ? (s.samples / 48000).toFixed(2) + ' s · ' : ''}${s.packets} packets${s.music ? ' · music channel' : ''}</div>
-        <audio controls preload="none" src="/api/audio?p=${enc(path)}&i=${s.i}"></audio>
-        <div class="acts"><a href="/api/audio?p=${enc(path)}&i=${s.i}" download="${String(s.i).padStart(3, '0')}_${s.hash}.opus"><button>Ogg Opus</button></a>
-        <button class="rep">Replace…</button></div>
+        <div class="d">${s.samples ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? (s.codec ? '32-bit float' : '16-bit') + ' PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}</div>
+        ${pcm(s) || s.codec === 11 ? `<audio controls preload="none" src="/api/audio?p=${enc(path)}&i=${s.i}"></audio>
+        <div class="acts"><a href="/api/audio?p=${enc(path)}&i=${s.i}" download="${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}"><button>${pcm(s) ? 'WAV' : 'Ogg Opus'}</button></a>
+        <button class="rep">Replace…</button></div>` : ''}
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {
       const s = info.streams[c.dataset.i];
-      const as = one ? '.opus' : `/${String(s.i).padStart(3, '0')}_${s.hash}.opus`;
+      if (!pcm(s) && s.codec !== 11) return;
+      const as = one ? '.' + ext(s) : `/${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}`;
       const go = f => stageFile(path, as, f);
-      c.querySelector('.rep').onclick = () => pick('.opus,.ogg,audio/ogg', go);
+      c.querySelector('.rep').onclick = () => pick(pcm(s) ? '.wav,audio/wav' : '.opus,.ogg,audio/ogg', go);
       dropTarget(c, go);
     });
   } else if (info.kind === 'table') {

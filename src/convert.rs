@@ -15,7 +15,7 @@
 
 use crate::psin::{Dict, PsinContainer};
 use crate::{awc, model, texttable, texture, Ctx};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -73,6 +73,7 @@ struct Count {
     png: usize,
     dds: usize,
     opus: usize,
+    wav: usize,
     glb: usize,
     plugin: usize,
     skipped: usize,
@@ -96,7 +97,7 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
     entry(ctx, data, name, virt, base, dict, false, &mut n)?;
-    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} glTF, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.glb, n.plugin, base.display()))
+    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, base.display()))
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder).
@@ -150,13 +151,28 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         n.glb += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
+        let mut undecoded = None;
         for (i, s) in streams.iter().enumerate() {
-            if s.packets.is_empty() {
+            let pcm = matches!(s.codec, 0x00 | 0x02);
+            if s.packets.is_empty() && s.pcm.is_empty() {
+                if s.codec != 0x0B {
+                    undecoded.get_or_insert(s.codec);
+                }
                 continue;
             }
-            let file = if streams.len() == 1 { with_ext(base, "opus") } else { base.join(format!("{i:03}_{:08x}.opus", s.hash)) };
-            write(&file, &awc::ogg_opus(s)?)?;
-            n.opus += 1;
+            let ext = if pcm { "wav" } else { "opus" };
+            let file = if streams.len() == 1 { with_ext(base, ext) } else { base.join(format!("{i:03}_{:08x}.{ext}", s.hash)) };
+            if pcm {
+                write(&file, &awc::wav(s)?)?;
+                n.wav += 1;
+            } else {
+                write(&file, &awc::ogg_opus(s)?)?;
+                n.opus += 1;
+            }
+        }
+        // the rest of the pack is written; the entry still counts as failed, so the codec is not missed
+        if let Some(c) = undecoded {
+            bail!("AWC codec 0x{c:02X} is not decoded: only Opus (0x0B), 16-bit PCM (0x00) and float PCM (0x02) are");
         }
     } else {
         n.skipped += 1;
@@ -306,9 +322,9 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "glb": n.glb, "plugin": n.plugin, "skipped": n.skipped, "failed": n.failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "plugin": n.plugin, "skipped": n.skipped, "failed": n.failed }));
     } else {
-        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} glTF, {} by plugins written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.glb, n.plugin, n.skipped, n.failed);
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, n.skipped, n.failed);
     }
     Ok(())
 }

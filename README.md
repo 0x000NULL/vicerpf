@@ -101,8 +101,8 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 the web browser on Linux, or with `--browser`) for the whole package: archives as folders, search,
 and a preview of each entry: texture dictionaries as a grid of images, sounds with players, text tables
 as an editable list, PSIN as XML, text, and hex. Extract with the buttons or by dragging an entry out of
-the window; replace by dropping a file on an entry, a texture or a sound (PNG, Ogg Opus, JSON or the raw
-file). Staged changes are kept until **Build and install** makes them a mod and installs it with the mod
+the window; replace by dropping a file on an entry, a texture or a sound (PNG, Ogg Opus or WAV, JSON or the
+raw file). Staged changes are kept until **Build and install** makes them a mod and installs it with the mod
 manager (below). It is served on 127.0.0.1 only and refuses requests from other pages; `--serve` only
 serves it, for any browser.
 
@@ -129,7 +129,7 @@ vicerpf convert script.rpf -o out -r                       # PSIN entries to XML
 vicerpf convert data.rpf/data/lang/american_final.rpf -o out   # text tables to JSON
 vicerpf convert textures.rpf -o out -r                      # texture dictionaries to PNG (--dds: also DDS)
 vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
-vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus
+vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
@@ -155,6 +155,11 @@ Each entry goes to its own path under the output folder, by what it holds:
   from the wrong place (docs/FORMAT.md, texture stores).
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
+  Sounds of codec 0x00 (16-bit PCM) and 0x02 (32-bit float PCM) go to a mono WAV file of the same samples
+  (`<pack>.awc.wav` for a pack of one sound, `NNN_hash.wav` in the pack's folder else); 19 sounds of
+  three packs (vehicles.horns.awc among them) are 16-bit and 227 sounds of 43 packs are float. A sound of another codec
+  is not converted: the message names the codec (0x05, 1,818 sounds of 151 packs, is not decoded), and the
+  other sounds of the pack are written.
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
@@ -235,6 +240,10 @@ the original entry is the template, and an unedited file gives back the entry's 
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
   filter), encoded in the texture's own format (BC1-5 and BC7 by block_compression, RGBA/BGRA, 16-bit
   R from 16-bit grey) and tiled the way the console reads it.
+- `<entry>.wav`, or `<entry>/<NNN_hash>.wav` for one sound of a pack, when `convert` wrote a WAV for it
+  (a PCM sound): the WAV's samples replace the sound's, and the header's sample count and rate follow the
+  file. The WAV must be mono and of the sound's own kind (16-bit PCM, or 32-bit float for a float sound);
+  a WAV of another kind, a `.wav` for an Opus sound and an `.opus` for a PCM sound are refused.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). NNN picks the
   sound; the hash is the stream's id, there for people (builds up to d0e58a3 wrote another number for
@@ -245,7 +254,10 @@ the original entry is the template, and an unedited file gives back the entry's 
 
 Tested: a 36,888-label table, a BC3 dictionary of 45 textures and a 28-sound AWC come back byte for byte
 unedited; edits read back as made (an ffmpeg-encoded sound decodes to the same PCM as the file given).
-`vicerpf mod check` lists what would not go back before anything is written.
+`vicerpf mod check` lists what would not go back before anything is written. Six packs with PCM sounds
+(three 16-bit, two float, and horns, whose other 155 sounds are Opus) converted and packed unedited gave
+their own bytes; a 16-bit sound replaced by a WAV of 1,000 samples at 24 kHz and a float sound by one of
+5,000 samples read back as given.
 
 ### Plugins
 
@@ -453,10 +465,10 @@ loader reads, and deletes the ones no longer needed. Converted forms merge: two 
 different labels of a table, different textures of a dictionary or different sounds of an AWC both take
 effect; where two change the same thing, or replace the same raw file, the later one wins, and `install`
 and `list` name the entries more than one mod changes. When one entry gets both a whole-file replacement
-and converted edits (png, json, xml, opus), the mod order decides: converted edits from a later mod are
+and converted edits (png, json, xml, opus, wav), the mod order decides: converted edits from a later mod are
 applied on top of the raw file; a raw file from a later mod replaces the entry and the earlier edits are
 dropped. The conflict report says which. Two `.xml` files for one entry are an error, and so are two
-`.opus` files for one sound in one mod's folder (an old and a new `NNN_hash` name of one stream) and a
+`.opus` or `.wav` files for one sound in one mod's folder (an old and a new `NNN_hash` name of one stream) and a
 whole file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files

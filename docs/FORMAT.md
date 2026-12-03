@@ -1086,7 +1086,7 @@ count of 69,285 here did not say what it counted).
   stream's first tag as an index into the tags; bit 21 (0x200000) one u32 and n u32. Then n u32 for the
   streams, `id (29 bits) | tag count << 29`, then the tags up to the end of the header. vicerpf reads
   it this way (src/awc.rs `tags`); a stream's id is the number in the names of the files `convert`
-  writes (`NNN_id.opus`) and the Ogg stream's serial number. `mod pack` goes by NNN alone.
+  writes (`NNN_id.opus`, or `NNN_id.wav` for a PCM sound) and the Ogg stream's serial number. `mod pack` goes by NNN alone.
 - The flags of the 71,676 files: 0xFF020001 (65,563), 0xFF210001 (1,406), 0xFF250001 (3,781) and
   0xFF610001 (926). The reader 0x1401107C0 tests no other bit; what bits 17 and 18 mean is not known.
   In every file the stream words' tag counts add up to the number of tags before the header's end, and
@@ -1104,6 +1104,32 @@ count of 69,285 here did not say what it counted).
   length or a packet that does not fit (20 ms CELT fullband frames seen). The packets decode to 312
   samples more than the header's count at the start (the encoder's delay) and up to a packet of padding
   at the end.
+- The codec byte of the 71,676 files (one count per stream; the ignored test `awc::tests::every_awc_codec`
+  reads the header and the format headers of each): 0x0B Opus, 1,833,438 sounds in 67,699 files and
+  3,781 music streams (all of the music); 0x05, 1,818 sounds in 151 files, at 32,000 Hz (1,812; five other
+  rates differ by a few Hz); 0x02, 227 sounds in 43 files, all 48,000 Hz; 0x00, 19 sounds in 3 files (18 at
+  48,000 Hz, one at 44,100). One file mixes codecs: vehicles.horns.awc has 17 sounds of codec 0x00 (and
+  two more streams have no data tag) among 155 Opus ones, so the codec is a property of the sound, not of the file.
+  The sample rates of the Opus sounds (11,025 to 48,000) are the header's and do not matter: Opus
+  decodes at 48 kHz.
+- Codec 0x00 is 16-bit PCM, little-endian, mono: in all 19 sounds the data size is the header's sample
+  count times 2, and the little-endian reading is the smoother one (mean step against mean level) in
+  all 19. The data is the samples and nothing else (no pages). Tags are 0x55 and 0x76, and 0x36 on 4.
+- Codec 0x02 is 32-bit IEEE float PCM, little-endian, mono: in all 227 sounds the data size is the
+  header's sample count times 4, all of the first 4 KiB reads as finite floats, and the one examined in
+  full (car_interior_generic.awc: 40,960 samples, 48,000 Hz) is a decaying noise burst (block RMS 0.8 at the
+  start, 0.0005 after 10,000 samples, then silence), which is what a reverb impulse response looks
+  like. Its tags are 0x55 and 0x76, and 0x36 on 181 of the 227.
+- Codec 0x05 (32,000 Hz, a few hundred bytes of data per 1,000 samples: 14,336 bytes for 45,568 samples in
+  the one looked at) is compressed, in 2 KiB blocks, and vicerpf does not decode it. vgmstream's table
+  gives 0x05 as XMA2; nothing here confirms or refutes that.
+- Where the numbers come from: vgmstream's AWC reader (src/meta/awc.c) gives 0x00 and 0x01 as 16-bit PCM
+  and 0x05 as XMA2, and reads the codec of a 0x76 header at +0x1C and of a 0x48 channel at +0x0C of its
+  16-byte entry; it has no 0x02 and no 0x0B (its Opus is 0x0D). Codec 0x02 as float PCM and 0x0B as Opus
+  are from the data above. In the game the header reader 0x1401104C0 copies each music channel's entry
+  into a 32-byte record (sample count to +0, the u16 at +0x0A to +0x08, the codec byte of +0x0C to +0x1C,
+  the byte of +0x0D to +0x1D, which it sets to 1 when it is 0 or 0x10); where the game then picks a decoder
+  by that byte was not found.
 - Seek table (0xA3) of a sound: a u32 for each page, the page's first sample, then the last packet's
   first sample. Peaks (0x36): a u16 for each 4096 samples after the first, `floor(samples / 4096) - 1`
   of them.
@@ -1116,7 +1142,10 @@ count of 69,285 here did not say what it counted).
   each channel without a break and repeat a page that crosses a block's start (its skip says how far in
   the block starts); a channel's last block does not count its last packet.
 
-Writing back (vicerpf): an Ogg Opus file's packets go into new pages. A sound's pages, seek table and
+Writing back (vicerpf): a WAV file (mono, 16-bit integer for codec 0x00 or 32-bit float for 0x02) for a
+PCM sound replaces its data at the end of the file and its tag points there; the two sample counts and
+the rate of the format header follow the file; the peaks (0x36) are left as they are. A sound of codec
+0x05 is not replaced. An Ogg Opus file's packets go into new pages. A sound's pages, seek table and
 peaks go at the end of the file and their tags point there; the format's two sample counts are updated;
 the peaks are the old ones cut or extended, not measured. A music stream is laid out again block by
 block, each block starting on a packet.

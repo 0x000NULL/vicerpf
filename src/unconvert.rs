@@ -8,7 +8,8 @@
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
 //!   have the texture's size.
 //! - `<entry>.opus`, or `<entry>/<index>_<hash>.opus` when it has more than one (AWC audio): a sound's
-//!   Opus packets, `awc::import`; for a music stream, one file per channel replaced.
+//!   Opus packets, `awc::import`; for a music stream, one file per channel replaced. `.wav` the same
+//!   way for a PCM sound's samples.
 
 use crate::{awc, texttable, texture};
 use anyhow::{bail, ensure, Context, Result};
@@ -17,7 +18,7 @@ use vicerpf_core::platform::Platform;
 use vicerpf_core::plugin::{CommandPlugin, Converter};
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`).
-pub const WHOLE: &[&str] = &["json", "opus", "xml"];
+pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml"];
 
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
@@ -62,7 +63,7 @@ pub fn entry(plugins: &[CommandPlugin], platform: &'static Platform, data: &[u8]
         _ if data.starts_with(b"ADAT") => {
             let idx = files
                 .iter()
-                .map(|(m, _)| if m == ".opus" { Ok(0) } else { m.split('_').next().and_then(|n| n.parse().ok()).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus)")) })
+                .map(|(m, _)| if m == ".opus" || m == ".wav" { Ok(0) } else { m.split('_').next().and_then(|n| n.parse().ok()).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus or NNN_hash.wav)")) })
                 .collect::<Result<Vec<usize>>>()?;
             // convert's hash for a stream changed once, so a folder converted again can hold an old and a new name for
             // one stream; in different folders (two installed mods) the later one wins
@@ -86,6 +87,13 @@ mod tests {
         let files = vec![(".xml".to_string(), PathBuf::from("a/x.xml")), (".xml".to_string(), PathBuf::from("b/x.xml"))];
         let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, b"PSIN", "x.pso", 0, &files).unwrap_err());
         assert!(err.contains("more than one .xml") && err.contains("a/x.xml") && err.contains("b/x.xml"), "{err}");
+    }
+
+    #[test]
+    fn an_opus_and_a_wav_file_for_one_stream_are_refused() {
+        let files = vec![("000_0427cff8.opus".to_string(), PathBuf::from("s/000_0427cff8.opus")), ("000_0427cff8.wav".to_string(), PathBuf::from("s/000_0427cff8.wav"))];
+        let err = format!("{:#}", entry(&[], b"ADAT", "s.awc", 0, &files).unwrap_err());
+        assert!(err.contains("two files for stream 0"), "{err}");
     }
 
     #[test]

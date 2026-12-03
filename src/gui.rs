@@ -9,8 +9,9 @@
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
-//! &staged=1 the staged replacement), /api/audio?p=&i= (Ogg Opus), /api/staged, /api/loader (why the
-//! mod loader is missing, or null, and whether it lies beside the program); POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it),
+//! &staged=1 the staged replacement), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
+//! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program); POST
+//! /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it),
 //! /api/build?name=.
 
 use crate::dav::{pct_decode, Node, Tree};
@@ -126,7 +127,7 @@ impl App<'_> {
             "textures"
         } else if d.starts_with(b"ADAT") {
             let ss = awc::streams(&d)?;
-            v["streams"] = ss.iter().enumerate().map(|(i, s)| json!({ "i": i, "hash": format!("{:08x}", s.hash), "samples": s.samples, "packets": s.packets.len(), "music": s.src.is_none(), "n": ss.len() })).collect();
+            v["streams"] = ss.iter().enumerate().map(|(i, s)| json!({ "i": i, "hash": format!("{:08x}", s.hash), "samples": s.samples, "codec": s.codec, "rate": s.rate, "packets": s.packets.len(), "music": s.src.is_none(), "n": ss.len() })).collect();
             "audio"
         } else if std::str::from_utf8(&d[..d.len().min(4096)]).is_ok_and(|s| !s.contains('\0')) && !d.is_empty() {
             "text"
@@ -172,10 +173,11 @@ impl App<'_> {
         let d = self.bytes(p)?;
         let ss = awc::streams(&d)?;
         let s = ss.get(i).context("no such stream")?;
-        Ok(Reply { status: "200 OK", kind: "audio/ogg", body: awc::ogg_opus(s)?, name: Some(format!("{i:03}_{:08x}.opus", s.hash)) })
+        let (kind, body, ext) = if matches!(s.codec, 0x00 | 0x02) { ("audio/wav", awc::wav(s)?, "wav") } else { ("audio/ogg", awc::ogg_opus(s)?, "opus") };
+        Ok(Reply { status: "200 OK", kind, body, name: Some(format!("{i:03}_{:08x}.{ext}", s.hash)) })
     }
 
-    /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus` for a
+    /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
     /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
         self.file(p)?;
@@ -293,13 +295,15 @@ impl App<'_> {
     }
 }
 
-/// A texture is replaced by a PNG file and a sound by an Ogg file: anything else dropped there would
+/// A texture is replaced by a PNG file and a sound by an Ogg file (a PCM sound by a WAV file): anything else dropped there would
 /// fail only at the build, so it is refused when staged, by its first bytes.
 fn converted_form(as_: &str, body: &[u8]) -> Result<()> {
     if as_.ends_with(".png") {
         ensure!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "a texture is replaced by a PNG file, and this is not one");
     } else if as_.ends_with(".opus") {
         ensure!(body.starts_with(b"OggS"), "a sound is replaced by an Ogg Opus file, and this is not one");
+    } else if as_.ends_with(".wav") {
+        ensure!(body.starts_with(b"RIFF"), "a PCM sound is replaced by a WAV file, and this is not one");
     }
     Ok(())
 }
