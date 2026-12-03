@@ -338,7 +338,7 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     }
     let mut base = out.to_path_buf();
     base.extend(a.label.split('/').chain(first.as_deref().unwrap_or_default().split('/')).map(crate::safe));
-    glb(ctx, ds, &patterns[0], &base, dict, None)
+    glb(ctx, ds, first.as_deref().unwrap_or_default(), &base, dict, None)
 }
 
 /// The kits file under the game folder `g`, the executable's: empty when the path given was relative.
