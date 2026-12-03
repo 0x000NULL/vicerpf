@@ -619,7 +619,8 @@ fn split(path: &str) -> Result<(PathBuf, Vec<String>)> {
     let parts: Vec<&str> = path.split(['/', '\\']).collect();
     let mut file = PathBuf::new();
     for (i, p) in parts.iter().enumerate() {
-        file.push(if i == 0 && p.ends_with(':') { format!("{p}\\") } else { p.to_string() });
+        // an empty first part is the root of an absolute path (/home/..., or \dir on the current drive)
+        file.push(if i == 0 && p.ends_with(':') { format!("{p}\\") } else if i == 0 && p.is_empty() { "/".to_string() } else { p.to_string() });
         if file.is_file() {
             return Ok((file, parts[i + 1..].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()));
         }
@@ -1281,6 +1282,17 @@ mod tests {
     fn unsafe_path_parts_are_replaced() {
         assert_eq!(safe("a:b?"), "a_b_");
         assert_eq!(safe(".."), "_");
+    }
+
+    /// The archive file of an absolute path is found on every system: a leading '/' is the root, not
+    /// a part to drop.
+    #[test]
+    fn an_absolute_path_keeps_its_root() {
+        let file = std::env::temp_dir().join(format!("vicerpf-split-{}.rpf", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let (found, rest) = split(&format!("{}/dir/name", file.display())).unwrap();
+        assert_eq!((found.canonicalize().unwrap(), rest), (file.canonicalize().unwrap(), vec!["dir".to_string(), "name".to_string()]));
+        let _ = std::fs::remove_file(file);
     }
 
     fn game() -> Option<(PathBuf, Ctx)> {
