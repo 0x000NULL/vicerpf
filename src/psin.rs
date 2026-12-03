@@ -285,7 +285,8 @@ pub fn parse_lenm(body: &[u8]) -> Result<Vec<EnumDef>> {
     }
     // Now read values
     for (name_hash, count) in headers {
-        let mut values = Vec::with_capacity(count);
+        // a count past the section's end is not reserved for (the loop stops at the end)
+        let mut values = Vec::with_capacity(count.min(body.len().saturating_sub(pos) / 16));
         for _ in 0..count {
             if pos + 16 > body.len() { break; }
             let val = i64::from_le_bytes(body[pos..pos + 8].try_into().unwrap());

@@ -34,8 +34,20 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
         ensure!(at < d.len() as u64, "PSO resource: pointer 0x{p:x} at +0x{o:x} is outside the resource");
         Ok(at as usize)
     };
-    // the records of a table (pointer at `o`, `n` records of `size` bytes); a table of none may be null
-    let table = |o: usize, n: usize, size: usize| -> Result<Vec<usize>> { Ok(if n == 0 { Vec::new() } else { (0..n).map(|i| ptr(o).map(|at| at + size * i)).collect::<Result<_>>()? }) };
+    // the records of a table (pointer at `o`, `n` records of `size` bytes), checked to lie in the
+    // resource before any is taken; a table of none may be null. `left` is what the tables read so far
+    // leave of the resource's size: together they fit in it in every resource of the package
+    // (pso_resource_survey), so a table that does not is damaged.
+    let mut left = d.len();
+    let mut table = |o: usize, n: usize, size: usize| -> Result<Vec<usize>> {
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let at = ptr(o)?;
+        ensure!(at + n * size <= d.len() && n * size <= left, "PSO resource: {n} records of the table at +0x{o:x} do not fit in the resource");
+        left -= n * size;
+        Ok((0..n).map(|i| at + size * i).collect())
+    };
     let mut structs = HashMap::new();
     for s in table(0x28, u16_(0x48)?, 32)? {
         let mems = table(s + 16, u16_(s + 30)?, 16)?.into_iter().map(|m| member(d, m)).collect::<Result<_>>()?;
@@ -67,6 +79,7 @@ mod tests {
     /// A resource and its virtual size: schemas (name, size, members (name, offset, type, ref, extra)),
     /// one enum, regions (type, bytes), the root's reference; laid out as the game's are (root, then
     /// schemas, then data), the last region in the physical block.
+    #[allow(clippy::type_complexity)]
     fn resource(structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], en: (u32, &[(i64, u32)]), regions: &[(u32, Vec<u8>)], root: u64) -> (Vec<u8>, u64) {
         let p = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
         let mut d = vec![0u8; 0x60];
@@ -155,6 +168,12 @@ mod tests {
         // without its physical block the root region points past the end: an error, not a read past it
         let err = to_xml(&d[..virt as usize], virt, &Dict(&names)).unwrap_err().to_string();
         assert!(err.contains("outside the resource"), "{err}");
+        // an enum's value count of 0xFFFFFFFF: refused before a record is collected
+        let e = u64::from_le_bytes(d[0x30..0x38].try_into().unwrap()) as usize - 0x5000_0000;
+        let mut bad = d.clone();
+        bad[e + 16..e + 20].copy_from_slice(&u32::MAX.to_le_bytes());
+        let err = to_xml(&bad, virt, &Dict(&names)).unwrap_err().to_string();
+        assert!(err.contains("do not fit in the resource"), "{err}");
     }
 
     /// With VICERPF_GAME_DIR: the PSO resources of the package (`0DRP` at +0x10), by top archive and

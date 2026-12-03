@@ -70,6 +70,11 @@ pub fn psin_xml(data: &[u8], dict: &Dict) -> Result<String> {
     Ok(x)
 }
 
+/// Whether `data` is a PSO resource that is not a text table: `convert` writes its data as XML.
+pub fn pso_resource(data: &[u8]) -> bool {
+    texttable::is_table(data) && !matches!(texttable::entries(data), Ok(Some(_)))
+}
+
 #[derive(Default)]
 struct Count {
     xml: usize,

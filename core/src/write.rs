@@ -196,7 +196,8 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
     // A change replaces the entry of its name and type: two entries of an archive may share a name hash
     // (6,705 entries share one with an earlier entry, none also its type). A change without a type (a
     // name without one of the executable's extensions) also replaces the entry of its name whose type
-    // has no extension (466,359 entries have a type of 64 to 115), and that entry keeps its type.
+    // has no extension (types 64 to 115 when the executable's second table is not found), and that
+    // entry keeps its type.
     let extless = |e: &crate::rpf::Entry| e.ty.is_some_and(|t| exe.ext(t).is_none());
     let mut by_name: HashMap<(u64, Option<u8>), Change> = changes.into_iter().map(|c| ((c.name, c.ty), c)).collect();
     let mut picked: Vec<Option<Change>> = a.entries.iter().map(|e| by_name.remove(&(e.name, e.ty))).collect();

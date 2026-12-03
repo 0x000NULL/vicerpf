@@ -148,7 +148,7 @@ impl App<'_> {
         }
         let d = self.bytes(p)?;
         let mut v = json!({ "path": p, "size": d.len() });
-        let kind = if d.starts_with(b"PSIN") {
+        let kind = if d.starts_with(b"PSIN") || convert::pso_resource(&d) {
             "psin"
         } else if texttable::is_table(&d) {
             "table"
@@ -175,6 +175,8 @@ impl App<'_> {
         let dict = crate::psin::Dict(&lookup);
         let (body, kind) = if d.starts_with(b"PSIN") {
             (convert::psin_xml(&d, &dict)?.into_bytes(), "application/xml")
+        } else if convert::pso_resource(&d) {
+            (crate::pso::to_xml(&d, self.virt(p)?, &dict)?.context("its data does not decode")?.into_bytes(), "application/xml")
         } else if texttable::is_table(&d) {
             let list = texttable::entries(&d)?.unwrap_or_default();
             let map: serde_json::Map<String, Value> = list.into_iter().map(|(k, v)| (lookup(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();

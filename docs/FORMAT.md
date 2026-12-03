@@ -165,10 +165,10 @@ Names are paths relative to the archive's mount point (`data/ui/loose/map/data/g
 most nested archives (`picador`), lowercase. A typed entry's name has no extension: the type supplies it
 from the table of `char*` at 0x1462FCD30 (row 0, Xbox Series: `rpf zmf zdr zft zdd ztd zbn zbd zpd zbs
 zsd zmt zsc zcs zdatb zbdr zbdd zbft zvert` for types 0 to 0x12; 0x144EBBC60). Types 0x40 to 0x73 take
-theirs from a second table (0x14618D9E0, 0x144EBBCF0), which vicerpf does not read. Type 0xFF = none:
-the name keeps its own extension (`setup2.xml`). Nested archives are type 0. What the game does with
-each type is in Entry types. The archives hold no names; the game keeps hash -> string tables only at
-run time (0x14553D070, 0x144DA8040).
+theirs from a second table (0x14618D9E0, 0x144EBBCF0), which vicerpf reads too (Entry types). Type 0xFF
+= none: the name keeps its own extension (`setup2.xml`). Nested archives are type 0. What the game does
+with each type is in Entry types. The archives hold no names; the game keeps hash -> string tables only
+at run time (0x14553D070, 0x144DA8040).
 
 ## File data (0x1428CD3B0, 0x1413307E0)
 
@@ -336,10 +336,10 @@ What the executable shows of other platforms:
   points at. That is 407 nested archives (Array columns); the message says which column.
 - A change replaces the entry of its name and type. Two entries of an archive may share a name hash:
   6,705 entries in 310 archives share one with an earlier entry, none also its type (a `.ztd` and an
-  untyped file of one name, for example). A change without a type (a name without one of the 19
-  extensions vicerpf reads from the executable) also replaces the entry of that name whose type is not
-  one of those 19 (466,359 entries have a type of 64 to 115; Entry types), which keeps its type; when
-  two such entries share the name, the change is refused, since which one is meant is not known.
+  untyped file of one name, for example). A change without a type (a name without one of the
+  extensions vicerpf reads from the executable's two tables; Entry types) also replaces the entry of
+  that name whose type has no extension there, which keeps its type; when two such entries share the
+  name, the change is refused, since which one is meant is not known.
 - New contents take the form of the entry they replace (Storage forms):
   - resource: 16 zero bytes, then the chunks of the virtual block and of the physical block, each cut
     as in Memory map of a resource, in the entry's own format; each chunk is zlib when that is smaller,
@@ -479,8 +479,13 @@ The 19 types of the first extension table (0x1462FCD30; Names and types), with t
 
 Types 64 to 115 have a second extension table: 52 `char*` a platform at 0x14618D9E0, read by
 0x144EBBCF0, which 0x145813FA0 puts in the list of lookups (0x1478F68C8, count at 0x1478F68C4) that
-0x144EBBC60 tries for a type past 0x12. vicerpf reads only the first table, so it lists these entries
-without an extension (`--json`: type null). Row 0 (Xbox Series), with the entries of 1.0.2.1 (462,585
+0x144EBBC60 tries for a type past 0x12. vicerpf reads it as well, found by its shape (core/src/exe.rs):
+three rows of 52 pointers to strings start with `mrf` (0x14618D9E0, 0x14618DB80, 0x14618DD20), and it
+takes the one whose type-73 extension starts with the letter of type 1's (`z`: row 0). So these
+entries have their extension (`<name>.zmap`), and two of one name and different types are two names:
+in 1.0.2.1, 1,742 names are each held by a type-73 and a type-74 entry (levels.rpf 1,676, the archives
+under `pack` 66) and 518 by a type-95 and a type-114 entry, which earlier builds showed, extracted and
+converted under one name. Row 0 (Xbox Series), with the entries of 1.0.2.1 (462,585
 resources and 3,774 files, counted from the tables of contents). The store column gives the store's
 constructor and its handler vtable; the caller named in brackets is the function that calls the
 constructor and then writes that vtable over the one the constructor wrote. The place function is the
@@ -1140,7 +1145,7 @@ No resource of types 93 and 94 was found. The values shown as hex, by member typ
 99: 62,736,235; 79: 16,364,909; 77: 10,350,117; 8: 5,827,725; 101: 3,109,642; 103: 926,301; 0:
 852,947; 117: 783,279; 68: 704,144; 90: 45,120; 115: 33,889; 100: 19,618; 66: 1,308; 86: 785; 83:
 696; 84: 133. Where a container of a type not decoded (117, 115, 90) holds most of a file, most of it
-does not reach the XML: under the root of `anim.rpf/anim/animscenes/gesture/gesture.rpf/core_5708`
+does not reach the XML: under the root of an entry of `anim.rpf/anim/animscenes/gesture/gesture.rpf`
 there is one value, a type-117 container shown as hex.
 
 The parser records. The executable also describes the structures it reads, in `.data`, one record after
@@ -1150,22 +1155,21 @@ structure record `{ u64 pointer to its member list, u32 name, u32 size, u16 (not
 }`; its member list `{ u8, u16 count, u16 offset of each member's record from the list }`; a member
 record of 0x28 bytes or more with the name at +0x18, the type at +0x1C and the subtype at +0x1D in the
 older PSIN form's numbering (the parser's own), +0x00 to +0x17 zero in the file. A member's offset in
-the structure is the structure record's offset of the same index. Examples: 0x51019114 (a vehicle
-recipe): record 0x146AF2C00, member list 0x146AF285E, 17 members, the first record at 0x146AF2883;
-0xAF8B78F0: record 0x146AF2828, member list 0x146AF25E2, 9 members. Checked against the schemas the
-resources carry, mapping each record's type through 0x1402948A0: 0x51019114 in picador's
-`vehicleinfo.zmt` (17 of 17 members agree in name, offset and type), 0xAF8B78F0 in data.rpf's
-`common_vehicle.zmt` (9 of 9), and the 13 structures of a map file of levels.rpf
-(`ss_metadata.rpf/ss_67_instances_4`: 11 records found, all agree). Over all 182 structures of
-`common_vehicle.zmt`, 71 records are found by this shape (a record of the structure's name and size
-whose member count is the schema's, members named 0x100 not counted), 65 agree member for member and 6
-do not: a bitset of subtype 2 that 0x1402948A0 makes 99 is 101 in the resource, two strings of subtype
-14 (79) are 77 in the resource, and in 3 the record's offsets and types are those of the resource's
-members shifted by one (not explained). So a resource's own schema is not always the executable's, and
-vicerpf reads a resource by its own schema. What reaches these records (a table of structures, the code
-that reads them) was not found: the executable holds no 8-byte pointer to the two structure records
-above and no rip-relative instruction addresses them. Converting does not need it: each resource
-carries its schemas.
+the structure is the structure record's offset of the same index. Examples: the structure of a
+vehicle's recipe: record 0x146AF2C00, member list 0x146AF285E, 17 members, the first record at
+0x146AF2883; another: record 0x146AF2828, member list 0x146AF25E2, 9 members. Checked against the
+schemas the resources carry, mapping each record's type through 0x1402948A0: the first in picador's
+vehicle metadata (17 of 17 members agree in name, offset and type), the second in a vehicle metadata
+file of data.rpf (9 of 9), and the 13 structures of a map file of levels.rpf (11 records found, all
+agree). Over all 182 structures of that data.rpf file, 71 records are found by this shape (a record of
+the structure's name and size whose member count is the schema's, members named 0x100 not counted), 65
+agree member for member and 6 do not: a bitset of subtype 2 that 0x1402948A0 makes 99 is 101 in the
+resource, two strings of subtype 14 (79) are 77 in the resource, and in 3 the record's offsets and types
+are those of the resource's members shifted by one (not explained). So a resource's own schema is not
+always the executable's, and vicerpf reads a resource by its own schema. What reaches these records (a
+table of structures, the code that reads them) was not found: the executable holds no 8-byte pointer to
+the two structure records above and no rip-relative instruction addresses them. Converting does not need
+it: each resource carries its schemas.
 
 ### PSIN (`.zmt` stored as a file, type 11; src/psin.rs, src/pso.rs)
 
@@ -1210,8 +1214,7 @@ the data):
 | 1 | bool |
 | 16 to 23 | s8, u8, s16, u16, s32, u32, s64, u64 |
 | 32, 33 | f16, f32 |
-| 48 | 2 floats (8 bytes). vicerpf reads it as one f64 (below) |
-| 49, 50, 51, 52 | 3, 3, 4 and 4 floats (16, 12, 16 and 16 bytes). vicerpf reads 50 as 2 floats (below) |
+| 48, 49, 50, 51, 52 | 2, 3, 3, 4 and 4 floats (8, 16, 12, 16 and 16 bytes) |
 | 53, 54 | 3x4 and 4x4 floats |
 | 74, 75 | 32-bit name hash (joaat) |
 | 96, 97, 98 | enum of 1, 2, 4 bytes; extra = the enum's hash (`LENM`) |
@@ -1221,6 +1224,17 @@ the data):
 | 82 | array `{ u64 reference, u16 count, u16 capacity }` |
 | 92 | array `{ u32 count, u32 capacity, u64 reference }` |
 | 113 | map `{ u8, 7 bytes, u64 reference, u16 count, u16 capacity }` (24 bytes): `count` pairs, each a structure of the type of the block the reference points into |
+
+Types 48 and 50: the game swaps a value of type 48 as two u32 (0x14407C9F0) and one of type 50 as
+three (0x14407CA10, the u32s at +0, +4 and +8) when it reads the older form (0x145B4C5B0). In the
+schemas of data.rpf's PSIN and resource files and of the 8,359 resources of three archives
+(`cine.rpf` of anim.rpf, `vehicle_metadata.rpf` of packs.rpf, `ss_metadata.rpf` of levels.rpf), the
+member after one of type 50 starts 12 bytes on in 9,196 of 9,196 cases and the member after one of
+type 48 8 bytes on in 4,503 of 4,504 (16 in the other). A map file's positions of type 50 read as
+three floats end in a height, and type-48 values read as two floats are pairs such as (-6.28, -6.28)
+where an f64 gives -12779.53 or a denormal. Builds before this one read 48 as an f64
+and 50 as two floats (8 bytes); their XML still applies where such a value is unedited, and an edited
+one is refused with that reason.
 
 A map's first byte is 1 in all 23,986 maps of data.rpf's files. In every non-empty map there (5,649)
 the pairs are structures named 0x100 to 0xCFF that hold a key and a value, of the types of the members
@@ -1298,8 +1312,8 @@ the root's reference (0x14407ED70), its structures and enums from `PSCH` (0x145B
 0x145B60BA0, a member 0x145B60E90, which fills `ref` and `extra` by the type's high nibble), its
 regions from `PMAP` (0x145DE2500), and swaps each block's values by that schema (0x145B925D0, through
 0x145B4C5B0). vicerpf reads the file the same way but does not swap: it reads the numbers big-endian,
-by the widths 0x145B4C5B0 swaps (u16, u32, u64; vectors and matrices as u32s), and shows types 48 and
-50, which it swaps otherwise, as hex. data.rpf's 56 files use, as (type, subtype): bool, u8, s32, u32
+by the widths 0x145B4C5B0 swaps (u16, u32, u64; vectors and matrices as u32s, types 48 and 50 among
+them). data.rpf's 56 files use, as (type, subtype): bool, u8, s32, u32
 (0 and 1), f32 (0 and 2), the vectors 8, 9, 10, 19, 20 and 36, strings 2, 3, 7, 8 and 14, structures
 0, 3 and 4, arrays 0, 1, 4 and 10, enums 1, bitsets 0 and 1, maps 1.
 

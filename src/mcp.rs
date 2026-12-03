@@ -154,6 +154,8 @@ fn call(ctx: &Ctx, dir: &Path, name: &str, args: &Value) -> Result<String> {
             }
             let text = if d.starts_with(b"PSIN") {
                 crate::convert::psin_xml(&d, &dict)?
+            } else if crate::convert::pso_resource(&d) {
+                crate::pso::to_xml(&d, e.virt, &dict)?.context("its data does not decode")?
             } else if crate::texttable::is_table(&d) {
                 let list = crate::texttable::entries(&d)?.unwrap_or_default();
                 let map: serde_json::Map<String, Value> = list.into_iter().map(|(k, v)| (lookup(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();

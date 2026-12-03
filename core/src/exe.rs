@@ -8,7 +8,8 @@
 //! No address is fixed: everything is found by its shape in `.rdata`, so other builds load too.
 //! - key records `{ u64 id << 32 | flags << 24, u64 blob VA, u64 length }`: AES blobs (flags 2, 4340
 //!   bytes, magic 0x4E3B9B8E or 0x2718CE5D) and RSA public keys (flags 5, DER);
-//! - the extension table: 19 pointers to short strings, the first "rpf";
+//! - the extension table: 19 pointers to short strings, the first "rpf"; the second (types 64 to
+//!   115): rows of 52, the first "mrf";
 //! - the cipher tables: 16 consecutive 256-byte permutations (input tables), the T-tables after them.
 //!   The executable holds several such sets. The one that decrypts, and the fixed IVs of the TOC, are
 //!   settled on the first archive opened: the right set and IV turn its first encrypted block into a
@@ -200,7 +201,7 @@ impl Exe {
             let n = b.iter().position(|&c| c == 0)?;
             (2..=6).contains(&n).then(|| String::from_utf8_lossy(&b[..n]).into_owned())
         };
-        let exts = (0..rd.len().saturating_sub(EXT_TYPES * 8))
+        let mut exts = (0..rd.len().saturating_sub(EXT_TYPES * 8))
             .step_by(8)
             .find_map(|o| {
                 if short(u64le(&rd, o)).as_deref() != Some("rpf") {
@@ -209,6 +210,25 @@ impl Exe {
                 (0..EXT_TYPES).map(|t| short(u64le(&rd, o + t * 8))).collect::<Option<Vec<_>>>()
             })
             .context("no file type table found (not a GTA VI executable?)")?;
+        // the second extension table (types 64 to 115): rows of 52 pointers, one row a platform, each
+        // starting "mrf"; this executable's row is the one whose type-73 extension starts with the
+        // letter type 1's does. Without it these types have no extension, as before.
+        let word = |p: u64| -> Option<String> {
+            let b = at(p, 16)?;
+            let n = b.iter().position(|&c| c == 0)?;
+            (2..=10).contains(&n).then(|| String::from_utf8_lossy(&b[..n]).into_owned())
+        };
+        let second = (0..rd.len().saturating_sub(52 * 8)).step_by(8).find_map(|o| {
+            if word(u64le(&rd, o)).as_deref() != Some("mrf") {
+                return None;
+            }
+            let row = (0..52).map(|t| word(u64le(&rd, o + t * 8))).collect::<Option<Vec<_>>>()?;
+            (row[9].as_bytes()[0] == exts[1].as_bytes()[0]).then_some(row)
+        });
+        if let Some(row) = second {
+            exts.resize(64, String::new());
+            exts.extend(row);
+        }
         let platform = crate::platform::by_letter(exts[1].as_bytes()[0]).with_context(|| format!("the executable's file type 1 is .{}", exts[1]))?;
         let (keys, rsa, sets) = (platform.keys)(va, &rd)?;
         Ok(Exe { rdata: rd, sets, dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys, rsa, exts, platform })
@@ -293,10 +313,10 @@ impl Exe {
         self.rsa.get(&id)
     }
 
-    /// The extension of file type `ty` ("rpf", "ztd", ...). Types past the table are registered at run
-    /// time by the game and have none here.
+    /// The extension of file type `ty` ("rpf", "ztd", ...; "zmap" ... for types 64 to 115). Types in
+    /// neither table have none here.
     pub fn ext(&self, ty: u8) -> Option<&str> {
-        self.exts.get(ty as usize).map(String::as_str)
+        self.exts.get(ty as usize).filter(|x| !x.is_empty()).map(String::as_str)
     }
 
     /// No keys or tables: enough for archives in the clear (tests).
@@ -347,6 +367,8 @@ mod tests {
         let exe = Exe::load(&Path::new(&dir).join("game_scarlett_master.exe")).unwrap();
         assert_eq!(exe.ext(1), Some("zmf"));
         assert_eq!(exe.ext(0x12), Some("zvert"));
+        // the second table's row 0 (at 0x14618D9E0), not row 1 (0x14618DB80)
+        assert_eq!((exe.ext(0x13), exe.ext(64), exe.ext(73), exe.ext(74), exe.ext(115), exe.ext(116)), (None, Some("mrf"), Some("zmap"), Some("ztyp"), Some("zcov"), None));
         assert_eq!(exe.rsa(1).map(|k| (k.n.len(), k.e.clone())), Some((256, vec![1, 0, 1])));
         // the decrypting tables at 0x146036F30, those for encryption at 0x146040F30 (.rdata at 0x145F41000)
         assert!(exe.sets.contains(&(0x603_6F30 - 0x5F4_1000)) && exe.sets.contains(&(0x604_0F30 - 0x5F4_1000)));

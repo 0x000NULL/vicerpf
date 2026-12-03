@@ -101,7 +101,7 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 the web browser on Linux, or with `--browser`) for the whole package: archives as folders, the
 texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search, and a
 preview of each entry: texture dictionaries and stores as a grid of images, sounds with players (a sound
-of a codec vicerpf does not decode has none), text tables as an editable list, PSIN as XML, text, and
+of a codec vicerpf does not decode has none), text tables as an editable list, PSIN and PSO resources as XML, text, and
 hex (RBF0 layouts too: `convert` writes those as XML). A store's texture is replaced as a dictionary's
 (Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole (its row has no
 Extract, Replace... or drag). Extract with the buttons or by dragging an entry out of the window (the page
@@ -150,7 +150,7 @@ vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<
 Each entry goes to its own path under the output folder, by what it holds:
 
 - PSIN (compiled game data) goes to XML: its data, from the root the file names (its `LRSC` section;
-  the root is not the first block in 1,404 of data.rpf's files), decoded with the schema each file
+  the root is not the first block in 1,457 of data.rpf's files), decoded with the schema each file
   carries: all 2,573 of data.rpf's files, among them 56 of an older, big-endian form (`PMAP` and
   `PSCH` sections), read through the member types the game gives them. Arrays and maps (the colour
   table's 1,010 colour records are a map) come out as their elements; some member types come out as
@@ -163,7 +163,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   290,294 PSO resources, 30,511 are text tables, which go to JSON (next); the other 259,783 all
   convert (12,138 without a value shown as hex) and come back byte for byte. Of data.rpf's 5,321
   `.zmt` entries, 2,573 are PSIN and 1,286 resources; the 1,462 that start with `RBF0` convert as
-  the next bullet says.
+  the next bullet says. Entries of types 64 to 115 are named with the extension the executable's second
+  table gives them (`<name>.zmap.xml`), so a map file and a type file of one name (1,742 names in the
+  package) are two files.
 - RBF0 files go to XML, every element, attribute, value and text of the file (1,493 entries of the
   package, among them every one of the 1,168 menu and HUD layouts of `ui_content.rpf`, the credits and
   tuning files). Other `.zmt` entries are PSIN files or PSO resources, which convert as above. An attribute's value carries its kind when it is not a string (`int:12`,
@@ -315,14 +317,16 @@ the original entry is the template, and an unedited file gives back the entry's 
 - `<entry>.xml`: a PSIN file's or a PSO resource's values (numbers, vectors, names, enums), written
   in place; array and map sizes and references can not change. A PSIN file's checksum (CHKS) is
   recomputed; a resource has none. All 2,573 PSIN files of data.rpf come back byte for byte unedited
-  (17,766 in the package), and so do all 259,783 PSO resources that are not text tables. In every map
+  (17,766 in the package), and so do all 259,783 PSO resources that are not text tables (converted
+  and applied in memory; many map metadata archives cannot be rebuilt, Limits). In every map
   of data.rpf the keys are in ascending order (some repeat a key; a few enum keys are in order only
   as signed numbers); an edited key is written as given and its order is not checked (whether the
   game needs it is not known). XML from earlier builds (its root element has no `block` attribute)
   started at the first block and showed maps as hex; it is still applied that way, so old mod folders
   give the same bytes as before. A `block` that is not the root's block is refused, and so is XML
   without `block` for an older-form file (earlier builds wrote its schema only, an empty `<psin>`
-  element) or a resource.
+  element) or a resource. Earlier builds showed member type 48 as one number and 50 as two (they are
+  two and three floats): such a value applies unedited, and is refused when edited.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings of
   any length, text and attributes change, and elements can be added or removed (a string up to 65,535
   bytes; an integer must be an integer, 4 bytes in a file without a version word). What it does not
@@ -488,7 +492,8 @@ vicerpf --json ls common.rpf | jq -r 'select(.size > 100000) | .path'
 ```
 
 `vicerpf mcp <game folder>` is a Model Context Protocol server on stdio, with `list`, `info`, `read`,
-`find`, `extract`, `convert` (PSIN as XML and text tables as JSON returned, textures and sounds written),
+`find`, `extract`, `convert` (PSIN and PSO resources as XML and text tables as JSON returned, textures
+and sounds written),
 `refs` and `hash` tools, so an AI agent can browse the package. For Claude Code:
 
 ```

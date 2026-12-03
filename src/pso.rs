@@ -14,8 +14,8 @@
 //! |---|---|
 //! | 1 | bool |
 //! | 16, 17, 18, 19, 20, 21, 22, 23 | s8, u8, s16, u16, s32, u32, s64, u64 |
-//! | 32, 33, 48 | f16, f32, f64 |
-//! | 49, 50, 51, 52, 53, 54 | 3, 2, 4, 4 floats (16, 8, 16, 16 bytes), 3x4 and 4x4 floats |
+//! | 32, 33 | f16, f32 |
+//! | 48, 49, 50, 51, 52, 53, 54 | 2, 3, 3, 4, 4 floats (8, 16, 12, 16, 16 bytes), 3x4 and 4x4 floats |
 //! | 74, 75 | 32-bit name hash (joaat) |
 //! | 96, 97, 98 | enum of 1, 2, 4 bytes; extra = the enum's hash (LENM) |
 //! | 5 | struct inside this one; extra = its hash |
@@ -116,14 +116,13 @@ fn older_type(t: u8, sub: u8) -> u8 {
 
 /// The width of the numbers the game swaps in a value of this type when it reads the older form
 /// (0x145B4C5B0: 0x14407C9C0 swaps a u16, 0x14407C9D0 a u32, 0x14407C9E0 a u64, 0x14407CA30,
-/// 0x14407CA50 and 0x14407CA80 16, 48 and 64 bytes as u32s). Type 48 it swaps as two u32 and 50 as
-/// three (0x14407C9F0, 0x14407CA10), which is not what an f64 or two floats need; vicerpf shows those
-/// as hex in that form.
+/// 0x14407CA50 and 0x14407CA80 16, 48 and 64 bytes as u32s, 0x14407C9F0 two u32 for type 48 and
+/// 0x14407CA10 three for type 50).
 fn width(ty: u8) -> Option<usize> {
     Some(match ty {
         1 | 16 | 17 | 96 => 1,
         18 | 19 | 32 | 97 => 2,
-        20 | 21 | 33 | 74 | 75 | 98 | 49 | 51 | 52 | 53 | 54 => 4,
+        20 | 21 | 33 | 74 | 75 | 98 | 48..=54 => 4,
         22 | 23 => 8,
         _ => return None,
     })
@@ -140,6 +139,9 @@ struct Leaf {
 struct Out<'a> {
     xml: Option<(String, &'a Dict<'a>)>,
     leaves: Vec<Leaf>,
+    /// values and containers walked, plus the values' bytes: arrays and references that repeat one
+    /// another (or elements of no size) could otherwise make an XML of any size from a small file
+    cost: usize,
     /// as XML without `block` has the values: maps as hex
     old: bool,
     /// where every value and container is, for the survey's blocks reached
@@ -152,7 +154,8 @@ fn size(ty: u8) -> Option<usize> {
         1 | 16 | 17 | 96 => 1,
         18 | 19 | 32 | 97 => 2,
         20 | 21 | 33 | 74 | 75 | 98 => 4,
-        22 | 23 | 48 | 50 | 7 => 8,
+        22 | 23 | 48 | 7 => 8,
+        50 => 12,
         49 | 51 | 52 | 82 | 92 => 16,
         53 => 48,
         54 => 64,
@@ -392,7 +395,7 @@ impl<'a> Doc<'a> {
     /// The values from the root, or (`old`) as XML without `block` has them.
     fn walk(&self, old: bool) -> Result<Out<'static>> {
         let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
-        let mut out = Out { xml: None, leaves: Vec::new(), old, #[cfg(test)] seen: Vec::new() };
+        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new() };
         self.walk_struct(t, at, 0, &mut out)?;
         Ok(out)
     }
@@ -419,7 +422,7 @@ impl<'a> Doc<'a> {
         let real: Vec<u32> = mems.iter().filter(|m| m.name != 0x100).map(|m| m.off).collect();
         for m in mems.iter().filter(|m| m.name != 0x100) {
             // a value's room: up to the next member, or the struct's end
-            let room = real.iter().copied().filter(|&o| o > m.off).min().unwrap_or(*sz) - m.off;
+            let room = real.iter().copied().filter(|&o| o > m.off).min().unwrap_or(*sz).saturating_sub(m.off);
             let tag = match &out.xml { Some((_, dict)) => xml_name(dict, m.name), None => String::new() };
             self.walk_value(m, mems, at + m.off as usize, room as usize, &tag, depth, out)?;
         }
@@ -442,18 +445,27 @@ impl<'a> Doc<'a> {
         }
     }
 
-    fn leaf(&self, out: &mut Out, depth: usize, tag: &str, at: usize, ty: u8, len: usize, extra: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn leaf(&self, out: &mut Out, depth: usize, tag: &str, at: usize, ty: u8, len: usize, extra: u32) -> Result<()> {
+        // a member's offset is not checked against its struct's size
+        ensure!(at + len <= self.d.len(), "PSIN: a value past the end");
+        out.cost += len;
         if let Some((x, dict)) = &mut out.xml {
             let text = self.show(at, ty, len, extra, Some(dict));
             let hex = if !self.decoded(ty) { " hex=\"1\"" } else { "" };
             let _ = writeln!(x, "{}<{tag}{hex}>{}</{tag}>", "  ".repeat(depth), esc(&text));
         }
         out.leaves.push(Leaf { at, ty, len, extra });
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     fn walk_value(&self, m: &Member, mems: &[Member], at: usize, room: usize, tag: &str, depth: usize, out: &mut Out) -> Result<()> {
         let d = depth + 1;
+        // a file's values each have bytes of their own, so 8 walks and value bytes per byte of the file
+        // means repeats; every PSIN file and PSO resource of the package stays under it (the surveys)
+        out.cost += 1;
+        ensure!(out.cost <= 8 * self.d.len() + 1024, "PSIN: more values than the file holds bytes (arrays or references that repeat one another, or elements of no size)");
         #[cfg(test)]
         out.seen.push(at);
         let name_of = |out: &Out, h: u32| match &out.xml { Some((_, dict)) => xml_name(dict, h), None => String::new() };
@@ -472,7 +484,7 @@ impl<'a> Doc<'a> {
                     self.walk_struct(t, p, d, out)?;
                     self.close(out, d, tag);
                 }
-                Some(_) => self.leaf(out, d, tag, at, 0, 8, 0),
+                Some(_) => self.leaf(out, d, tag, at, 0, 8, 0)?,
             },
             80 | 82 | 92 | 113 if !(out.old && m.ty == 113) => {
                 let mut el = mems.get(m.refi as usize).filter(|e| e.name == 0x100).copied();
@@ -501,12 +513,12 @@ impl<'a> Doc<'a> {
                         self.close(out, d, tag);
                     }
                     (_, _, _) if count == 0 => self.empty(out, d, tag, " n=\"0\""),
-                    _ => self.leaf(out, d, tag, at, 0, if matches!(m.ty, 80 | 113) { room } else { 16 }, 0),
+                    _ => self.leaf(out, d, tag, at, 0, if matches!(m.ty, 80 | 113) { room } else { 16 }, 0)?,
                 }
             }
-            t if size(t).is_some() => self.leaf(out, d, tag, at, t, size(t).unwrap(), m.extra),
+            t if size(t).is_some() => self.leaf(out, d, tag, at, t, size(t).unwrap(), m.extra)?,
             // hex; the member type is kept for the survey (show and parse_value treat it as hex)
-            t => self.leaf(out, d, tag, at, t, room.min(self.d.len() - at), 0),
+            t => self.leaf(out, d, tag, at, t, room.min(self.d.len().saturating_sub(at)), 0)?,
         }
         Ok(())
     }
@@ -532,9 +544,8 @@ impl<'a> Doc<'a> {
             17 | 19 | 21 | 23 => int(false).to_string(),
             32 => format!("{}", f16_to_f32(u16::from_le_bytes([b[0], b[1]]))),
             33 => format!("{}", f(0)),
-            48 => format!("{}", f64::from_le_bytes(b.try_into().unwrap())),
-            49 => floats(3),
-            50 => floats(2),
+            48 => floats(2),
+            49 | 50 => floats(3),
             51 | 52 => floats(4),
             53 => floats(12),
             54 => floats(16),
@@ -561,7 +572,8 @@ impl<'a> Doc<'a> {
         let cur = self.le(l.ty, &self.d[l.at..l.at + l.len]);
         let floats = |n: usize, len: usize| -> Result<Vec<u8>> {
             let v: Vec<f32> = t.split(',').map(|x| x.trim().parse::<f32>()).collect::<std::result::Result<_, _>>().with_context(|| format!("{t:?}: not {n} numbers"))?;
-            ensure!(v.len() == n, "{t:?}: {n} numbers expected");
+            let before = if matches!(l.ty, 48 | 50) { " (builds before this one showed type 48 as one number and 50 as two: convert the entry again)" } else { "" };
+            ensure!(v.len() == n, "{t:?}: {n} numbers expected{before}");
             let mut out: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
             out.extend_from_slice(&cur[out.len()..len]); // padding as it was
             Ok(out)
@@ -583,9 +595,9 @@ impl<'a> Doc<'a> {
             17 | 19 | 21 | 23 => int(false)?,
             32 => f32_to_f16(t.parse::<f32>().with_context(|| format!("{t:?}: not a number"))?).to_le_bytes().to_vec(),
             33 => t.parse::<f32>().with_context(|| format!("{t:?}: not a number"))?.to_le_bytes().to_vec(),
-            48 => t.parse::<f64>().with_context(|| format!("{t:?}: not a number"))?.to_le_bytes().to_vec(),
+            48 => floats(2, 8)?,
             49 => floats(3, 16)?,
-            50 => floats(2, 8)?,
+            50 => floats(3, 12)?,
             51 | 52 => floats(4, 16)?,
             53 => floats(12, 48)?,
             54 => floats(16, 64)?,
@@ -607,13 +619,25 @@ impl<'a> Doc<'a> {
         };
         Ok(self.le(l.ty, &v))
     }
+
+    /// The text builds before this one gave a value of type 48 (one f64) or 50 (two floats), which in
+    /// their XML, unedited, changes nothing.
+    fn shown_before(&self, l: &Leaf) -> Option<String> {
+        let b = self.d.get(l.at..l.at + 8).filter(|_| !self.be)?;
+        let f = |o: usize| f32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        match l.ty {
+            48 => Some(format!("{}", f64::from_le_bytes(b.try_into().unwrap()))),
+            50 => Some(format!("{}, {}", f(0), f(4))),
+            _ => None,
+        }
+    }
 }
 
 /// The data of a PSIN entry or a PSO resource as XML; None when it is not of the kind decoded here.
 pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(None) };
     let Some((root, at, block)) = doc.root else { return Ok(None) };
-    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), old: false, #[cfg(test)] seen: Vec::new() };
+    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new() };
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
@@ -647,8 +671,8 @@ pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
     ensure!(texts.len() == leaves.len(), "the XML has {} values, the entry {}: only values can change, not array sizes or references{old}", texts.len(), leaves.len());
     let mut res = d.to_vec();
     for ((text, node), l) in texts.iter().zip(&leaves) {
-        // unchanged: the same text as written (names aside), or the same bytes
-        if doc.show(l.at, l.ty, l.len, l.extra, None) == text.trim() {
+        // unchanged: the same text as written (names aside, or as builds before wrote it), or the same bytes
+        if doc.show(l.at, l.ty, l.len, l.extra, None) == text.trim() || doc.shown_before(l).is_some_and(|s| s == text.trim()) {
             continue;
         }
         let bytes = doc.parse_value(text, l).with_context(|| format!("<{}> (line {})", node.tag_name().name(), x.text_pos_at(node.range().start).row))?;
@@ -763,6 +787,7 @@ mod tests {
 
     /// A PSIN file: blocks (type, bytes); structs (name, size, members (name, offset, type, ref, extra));
     /// the root's reference in LRSC; a checksum.
+    #[allow(clippy::type_complexity)]
     fn psin(blocks: &[(u32, Vec<u8>)], structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], root: u64) -> Vec<u8> {
         let mut p = b"PSIN\0\0\0\0".to_vec();
         for (t, b) in blocks {
@@ -874,9 +899,69 @@ mod tests {
         assert!(e.contains("the XML has 3 values, the entry 2") && e.contains("no `block` attribute"), "{e}");
     }
 
+    /// Type 48 is two floats (8 bytes), 50 three (12 bytes): the game swaps them as two and three u32
+    /// (0x14407C9F0, 0x14407CA10). XML of the builds before (48 as one f64, 50 as two floats) applies
+    /// unedited, and an edited value of that shape is refused with the reason.
+    #[test]
+    fn vectors_of_two_and_three_floats() {
+        let mut b: Vec<u8> = [-2.5f32, 1.5, 1.0, 2.0, 3.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+        b.extend(9u32.to_le_bytes());
+        let top: &[_] = &[(0x61, 0, 48, 0, 0), (0x62, 8, 50, 0, 0), (0x63, 20, 21, 0, 0)];
+        let d = psin(&[(0xC1, b)], &[(0xC1, 24, top)], 1);
+        let none = |_: u32| None;
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains(">-2.5, 1.5<") && x.contains(">1, 2, 3<") && x.contains(">9<"), "{x}");
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        // the third float of the 50: its four bytes change, and the checksum
+        let e = apply(&d, 0, &x.replace(">1, 2, 3<", ">1, 2, 4<")).unwrap();
+        let chks = d.len() - 8;
+        let diff: Vec<usize> = (0..d.len()).filter(|&i| d[i] != e[i] && !(chks..chks + 4).contains(&i)).collect();
+        assert!(diff.iter().all(|&i| (0x30..0x34).contains(&i)) && e[0x30..0x34] == 4f32.to_le_bytes(), "{diff:x?}");
+        let old48 = format!("{}", f64::from_le_bytes(d[0x20..0x28].try_into().unwrap()));
+        let old = x.replace(">-2.5, 1.5<", &format!(">{old48}<")).replace(">1, 2, 3<", ">1, 2<");
+        assert_eq!(apply(&d, 0, &old).unwrap(), d);
+        let err = format!("{:#}", apply(&d, 0, &old.replace(">1, 2<", ">1, 5<")).unwrap_err());
+        assert!(err.contains("3 numbers expected (builds before this one"), "{err}");
+    }
+
+    /// Damaged files give an error, not a panic, an allocation of the size of a count, or an XML of any
+    /// size: a member past the file, an enum count of 0xFFFFFFFF in LENM, a million elements of no
+    /// size, and arrays whose elements repeat one block (100 x 100 x 100 values from 4 KB).
+    #[test]
+    fn damaged_files_are_refused() {
+        let none = |_: u32| None;
+        let err = |d: &[u8]| to_xml(d, 0, &Dict(&none)).unwrap_err().to_string();
+        let far: &[_] = &[(0x61, 0x10000, 21, 0, 0)];
+        let d = psin(&[(0xC1, vec![0; 8])], &[(0xC1, 8, far)], 1);
+        assert!(err(&d).contains("a value past the end"), "{}", err(&d));
+        let mut lenm = 0xE1u32.to_le_bytes().to_vec();
+        lenm.extend([0; 4]);
+        lenm.extend([0xEE; 8]);
+        lenm.extend(u32::MAX.to_le_bytes());
+        lenm.extend([0; 4]);
+        lenm.extend([5; 16]);
+        assert_eq!(crate::psin::parse_lenm(&lenm).unwrap()[0].values.len(), 1);
+        let nothing: &[(u32, u32, u8, u16, u32)] = &[];
+        let top: &[_] = &[(0x61, 0, 92, 1, 0), (0x100, 0, 5, 0, 0xA1)];
+        let b = [1_000_000u32.to_le_bytes(), 1_000_000u32.to_le_bytes(), [2, 0, 0, 0], [0; 4]].concat();
+        let d = psin(&[(0xB1, b), (0xA1, vec![0; 16])], &[(0xA1, 0, nothing), (0xB1, 16, top)], 1);
+        assert!(err(&d).contains("more values than the file holds bytes"), "{}", err(&d));
+        let levels = |n: u32| {
+            let head = |block: u64| [n.to_le_bytes(), n.to_le_bytes()].concat().into_iter().chain(block.to_le_bytes()).collect::<Vec<u8>>();
+            // each level an array of elements of the next level's struct, all in one block
+            let level = |name: u32, el: u32| [(name + 0x10, 0, 92, 1, 0), (0x100, 0, 5, 0, el)];
+            let (a0, a1, a2, a3) = (level(0xA0, 0xA1), level(0xA1, 0xA2), level(0xA2, 0xA3), [(0x71, 0, 21, 0, 0)]);
+            psin(&[(0xA0, head(2)), (0xA1, head(3).repeat(100)), (0xA2, head(4).repeat(100)), (0xA3, vec![7; 400])], &[(0xA0, 16, &a0), (0xA1, 16, &a1), (0xA2, 16, &a2), (0xA3, 4, &a3)], 1)
+        };
+        let d = levels(100);
+        assert!(d.len() < 4100 && err(&d).contains("more values than the file holds bytes"), "{}", err(&d));
+        assert_eq!(to_xml(&levels(2), 0, &Dict(&none)).unwrap().unwrap().matches(">117901063<").count(), 8);
+    }
+
     /// A PSIN file of the older form (big-endian): blocks (type, bytes) at 16-byte steps from +0x10 of
     /// PSIN, the root block, structures (name, size, members (name, type, subtype, offset, reference)),
     /// enums (name, values (name, value)); a checksum.
+    #[allow(clippy::type_complexity)]
     fn older(blocks: &[(u32, Vec<u8>)], root: u32, structs: &[(u32, u32, &[(u32, u8, u8, u16, u32)])], enums: &[(u32, &[(u32, i64)])]) -> Vec<u8> {
         let mut p = b"PSIN\0\0\0\0".to_vec();
         let mut map = Vec::new();
