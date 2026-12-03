@@ -94,9 +94,9 @@ mod tests {
         let p = std::env::temp_dir().join(format!("vicerpf-rbf-{}.xml", std::process::id()));
         std::fs::write(&p, "<rbf><A/></rbf>").unwrap();
         let files = vec![(".xml".to_string(), p.clone())];
-        let r = entry(&[], d, "x.zmt", 0, &files);
+        let r = entry(&[], &vicerpf_core::platform::XBOX_SERIES, d, "x.zmt", 0, &files);
         std::fs::write(&p, "<rbf><A n=\"int:1\"/></rbf>").unwrap();
-        let e = entry(&[], d, "x.zmt", 0, &files).unwrap();
+        let e = entry(&[], &vicerpf_core::platform::XBOX_SERIES, d, "x.zmt", 0, &files).unwrap();
         let _ = std::fs::remove_file(&p);
         assert_eq!(r.unwrap(), d);
         assert_eq!(e.len(), d.len() + 2 + 2 + 1 + 4, "an attribute: token, name length, name, 4 bytes");

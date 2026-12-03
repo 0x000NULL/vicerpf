@@ -456,7 +456,7 @@ The 19 types of the first extension table (0x1462FCD30; Names and types), with t
 | 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 | 0x1423C5540 | converts to PNG or DDS, and back from PNG |
 | 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | lists |
 | 7, 8, 9, 10 | zbd, zpd, zbs, zsd | not known | none | none | | lists |
-| 11 | zmt | data described by a schema: a PSO resource, or a PSIN file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0 | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN files to XML and back; the resources are listed |
+| 11 | zmt | data described by a schema: a PSO resource, or a PSIN file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0 | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files to XML and back; the resources are listed |
 | 12, 13 | zsc, zcs | not known | none | none | | lists |
 | 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 | 0x143E3F880 | lists |
 | 15 | zbdr | blobs in the physical block, one transform each, named like a drawable; the blobs are not decoded (below) | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | lists |
@@ -959,8 +959,8 @@ Checked against:
 ### PSIN (`.zmt` stored as a file, type 11; src/psin.rs, src/pso.rs)
 
 Not every `.zmt` file is PSIN. Of data.rpf's 5,321 `.zmt` entries, 2,573 are PSIN files (they start
-with `PSIN`), 1,462 start with `RBF0` and 1,286 are resources (`0DRP` at +0x10); vicerpf converts only
-the PSIN files.
+with `PSIN`), 1,462 start with `RBF0` and 1,286 are resources (`0DRP` at +0x10); vicerpf converts the
+PSIN files and the RBF0 files (RBF0, below), not the resources.
 
 A file of sections, each a 4-byte tag, a u32 length in big-endian order that includes these 8 bytes,
 and the body. 2,517 of data.rpf's 2,573 PSIN files have, in this order: `PSIN` (the data), `LSCH`
