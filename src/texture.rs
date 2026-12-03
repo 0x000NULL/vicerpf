@@ -336,6 +336,21 @@ pub fn dds(t: &Texture, lv0: &[u8]) -> Vec<u8> {
     d
 }
 
+/// The textures of a store's ETPF index (at `st.etpf_off` of `st.data`), with the level count the game
+/// uses: bits 28 to 31 of a descriptor's first word plus the low 3 bits of its second (0x1451FB83B to
+/// 0x1451FB84B). bcpack-rs takes bits 28 to 31 plus 1, wrong when those 3 bits are not 1, and then
+/// looks for level 0 in the wrong place (a 4 x 4 texture of one level read from an empty mip tail slot
+/// came out black). With the game's count every texture's levels fill its page exactly (docs/FORMAT.md).
+pub fn store_textures(st: &bcpack::ttpf::Store) -> Result<Vec<bcpack::ttpf::Texture>> {
+    let mut ts = st.textures()?;
+    let word = |o: usize| u32::from_le_bytes(st.data[o..o + 4].try_into().unwrap());
+    for t in &mut ts {
+        let o = st.etpf_off as usize + 16 + 16 * t.index;
+        t.mips = (word(o) >> 28) + (word(o + 4) & 7);
+    }
+    Ok(ts)
+}
+
 /// Level 0 of a texture of a `.ttpf` store as PNG: BCPack and zlib chunks decoded by bcpack-rs.
 pub fn store_png(store: &bcpack::ttpf::Store, tex: &bcpack::ttpf::Texture) -> Result<Vec<u8>> {
     let (window, quads) = (bcpack::bc1::Window::default_table(), bcpack::bc1::QuadTable::default_table());
@@ -379,6 +394,32 @@ mod tests {
             assert!(pixels(&t2, &level0(&t2).unwrap()).unwrap() == img, "DXGI {dxgi}");
             assert!(!replace(&mut entry, &t2, &img).unwrap(), "the same image again changes nothing");
         }
+    }
+
+    /// A store's level count is bits 28 to 31 of a descriptor plus the low 3 bits of its second word. A
+    /// 4x4 BC1 texture of one level (1 + 0) is the white block `ffffffff 00000000` at the start of its
+    /// page; with bcpack-rs's count (1 + 1) level 0 is read from an empty mip tail slot, black.
+    #[test]
+    fn a_store_texture_has_the_games_level_count() {
+        use bcpack::ttpf::{Chunk, Store, CODEC_STORED};
+        let mut data = vec![0u8; 4096];
+        data[..4].copy_from_slice(&[0xff; 4]);
+        // the ETPF index after the page: two descriptors, then their hashes
+        data.extend_from_slice(b"ETPF\0\0\0\0\x02\0\0\0\0\0\0\0");
+        let desc = |d0: u32, d1: u32| [d0, d1, 0, 0].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        data.extend(desc(3 | 3 << 14 | 1 << 28, 72 << 3 | 1 << 24)); // 4x4 BC1, tile mode 1, 1 + 0 levels
+        data.extend(desc(1023 | 1023 << 14, 72 << 3 | 1 << 24 | 3)); // 1024x1024, 0 + 3 levels
+        data.extend([1u64, 2].iter().flat_map(|h| h.to_le_bytes()));
+        let chunk = Chunk { index: 0, file_off: 0, file_len: 4096, pad: 0, vstart: 0, vlen: 4096, codec: CODEC_STORED };
+        let store = Store { data, vsize: 4096, chunks: vec![chunk], etpf_off: 4096 };
+        assert_eq!(store.textures().unwrap().iter().map(|t| t.mips).collect::<Vec<_>>(), [2, 1]);
+        let ts = store_textures(&store).unwrap();
+        assert_eq!(ts.iter().map(|t| t.mips).collect::<Vec<_>>(), [1, 3]);
+        let img = read_png(&store_png(&store, &ts[0]).unwrap()).unwrap();
+        assert_eq!((img.width, img.height), (4, 4));
+        assert!(img.px.chunks(4).all(|p| p == [255, 255, 255, 255]));
+        let black = read_png(&store_png(&store, &store.textures().unwrap()[0]).unwrap()).unwrap();
+        assert!(black.px.chunks(4).all(|p| p[..3] == [0, 0, 0]), "the old count reads the empty slot");
     }
 
     /// A 128x64 BC1 texture (32x16 blocks: one 4 KiB tile) detiles to the blocks the tile mapping put in.

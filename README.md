@@ -149,7 +149,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   formats (R8, A8, R16G16B16A16 float and four more: 132 textures in 9 dictionaries) are left out with a
   message, and the rest of their dictionary converts.
 - Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack-compressed) go to PNG through bcpack-rs. A
-  store is read whole (the largest is 2.8 GB).
+  store is read whole (the largest is 2.8 GB). vicerpf gives bcpack-rs each texture's number of levels
+  as the game counts it, which places level 0 right in 48,824 textures that bcpack-rs alone reads
+  from the wrong place (docs/FORMAT.md, texture stores).
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
@@ -165,8 +167,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   Vehicle paint is not a texture: of the 115,309 materials of the 38,335 vehicle models, 94,641
   (82%) name no texture as their diffuse map, and the paint shaders hold no colour of their own
   (measured on five vehicles), so the colour the game paints a vehicle with is not in the model and
-  bodies come out plain. 17,189 materials (15%) have their image; 2,617 name a texture the stores
-  hold in a format that is not decoded yet (8-bit alpha, signed RGBA).
+  bodies come out plain. 17,189 materials (15%) have their image; 319 of these are 4 x 4
+  placeholders, not pictures, that the duplicates tables name. 2,617 name a texture
+  the stores hold in a format that is not decoded yet (8-bit alpha, signed RGBA).
   A ped is several models, each its own entry (body, head, eyes, hair, each garment), and `convert`
   of the archive folder writes every one. A ped's skin textures are assigned by the game when it
   builds the ped, so about half of the heads come out untextured (cutscene archive: 135 of 246 head

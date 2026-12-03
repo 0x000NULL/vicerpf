@@ -639,11 +639,20 @@ the 64-bit hash of a texture's name record.
   `(a >> 24) & 0x3C`: 0x00 stored, 0x20 zlib, 0x04 BCPack of BC1, 0x08 to 0x1C BCPack of the other block
   formats.
 - Index: `ETPF`, a u32 count t at +0x08, then t descriptors of 16 bytes and t hashes of 8 bytes. A
-  descriptor's u32s: d0 = width - 1 in bits 0 to 13, height - 1 in bits 14 to 27, levels - 1 from bit 28;
-  d1 = DXGI format in bits 3 to 9, array size - 1 in bits 10 to 19, tile mode in bits 24 to 27; d2 = the
-  texture's virtual offset / 4096 in bits 0 to 20. A texture's bytes run to the next texture's offset,
+  descriptor's u32s: d0 = width - 1 in bits 0 to 13, height - 1 in bits 14 to 27; d1 = DXGI format in
+  bits 3 to 9, array size - 1 in bits 10 to 20, tile mode in bits 24 to 27; d2 = the texture's virtual
+  offset / 4096 in bits 0 to 20. The number of levels is d0's bits 28 to 31 plus d1's bits 0 to 2 (a
+  sum; d1's bits 0 to 2 are 0 to 3 in the stores). A texture's bytes run to the next texture's offset,
   laid out as a dictionary texture's (tile mode 0 is 64 KiB tiles, with other patterns; bcpack-rs has
   them).
+- bcpack-rs takes d0's bits 28 to 31 plus 1 as the levels, which is the game's number only when d1's
+  bits 0 to 2 are 1. Of the 353,469 textures of one layer, a block format and tile mode 0 to 3 in the
+  stores beside the executable, every one fills its bytes exactly with the game's number of levels;
+  with bcpack-rs's, level 0 lies elsewhere for 48,824 of them (tile mode 0: 283, 1: 25,223, 2: 22,296,
+  3: 1,022), 1,690 of them 4 x 4. A 4 x 4 texture of one level has its block at +0, and bcpack-rs's
+  two levels read it from an empty mip tail slot: black. Larger ones held a strip of their other
+  levels. vicerpf
+  passes the game's number to bcpack-rs (`texture::store_textures`).
 
 Checked against:
 - bcpack-rs, which this description follows and which vicerpf calls to read a store;
@@ -654,7 +663,12 @@ Checked against:
 - the game's index reader 0x143BDD340: it reads 16 bytes, compares them with `ETPF` (0x143BDD4E4) and
   wants bit 1 of the byte at +0x05, then reads count * 16 bytes and count * 8 bytes, the count being the
   u32 at +0x08; it adds the u32 at +0x0C to the file position after the hashes;
-- the chunk word's bit fields, the codecs and the descriptor's bit fields: bcpack-rs only.
+- the game's descriptor reader 0x1451FB680, called for each descriptor from 0x143BDD7B5: width
+  `(d0 & 0x3FFF) + 1` (0x1451FB82E), height from bits 14 to 27 plus 1 (0x1451FB829), array size from
+  d1's bits 10 to 20 plus 1 (0x1451FB824), DXGI format from d1's bits 3 to 9 (0x1451FB847), and the
+  levels `(d0 >> 28) + (d1 & 7)` (0x1451FB83B, 0x1451FB838, 0x1451FB84B), which it passes on to
+  0x14501F4A0;
+- the chunk word's bit fields, the codecs, d1's tile mode and d2: bcpack-rs only.
 
 ### Text tables and other PSO resources (types 111 and 11 as a resource; src/texttable.rs)
 
@@ -812,6 +826,9 @@ dictionary's or a fragment's drawables without their own roots.
   does not decode. 1,002 named a hash no store holds before the duplicates tables below were read, 0
   after. Of 94,056 of those no-texture materials (a count that leaves out a fragment's children without
   shader group), 83,767 leave the slot 0x2C8D7182 (`TintPaletteTex`) empty and 10,289 put a texture in it.
+  Of the 341 materials the duplicates tables gave an image, 319 name a 4 x 4 texture, a placeholder
+  rather than a picture (227 one texture and 83 another, each a single colour; 9 two more), and 22 a
+  texture of 512 x 256 or larger.
 - Duplicates tables, `ttdb/globalduplicates.ztdup` (a file without a type, in textures.rpf and in the
   packs' archives): `EDUP`, a u32 count n, then n pairs `{ u64 hash a model names, u64 hash the stores
   hold }`, sorted by the first. The game's reader 0x141ACD830 loads them: it keeps the two columns as

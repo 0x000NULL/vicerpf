@@ -193,7 +193,7 @@ fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
 fn store(path: &Path, out: &Path, names: &vicerpf_core::names::Names, n: &mut Count) -> Result<()> {
     let st = bcpack::ttpf::Store::open(path).with_context(|| format!("reading {}", path.display()))?;
     let dir = out.join(crate::safe(&path.file_name().unwrap_or_default().to_string_lossy()));
-    for t in st.textures()? {
+    for t in texture::store_textures(&st)? {
         let name = names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash));
         match texture::store_png(&st, &t) {
             Ok(png) => {

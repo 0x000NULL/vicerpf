@@ -434,7 +434,7 @@ fn meta(p: &Path) -> Result<Meta> {
     let t = u32::from_le_bytes(e[8..12].try_into()?) as usize;
     ensure!(t < 1 << 20, "ETPF index too large");
     let index = bcpack::ttpf::Store { data: read_at(&mut f, head.etpf_off, 16 + 24 * t)?, vsize: head.vsize, chunks: Vec::new(), etpf_off: 0 };
-    Ok(Meta { vsize: head.vsize, textures: index.textures()?, chunks: head.chunks })
+    Ok(Meta { vsize: head.vsize, textures: crate::texture::store_textures(&index)?, chunks: head.chunks })
 }
 
 impl Stores {
@@ -484,6 +484,7 @@ impl Stores {
 
     /// A texture as PNG, when a store has it and it decodes.
     pub fn png(&mut self, hash: u64) -> Option<Vec<u8>> {
+        let hash = self.stored(hash); // one image per stored texture, however many names reach it
         if let Some(p) = self.png.get(&hash) {
             return p.clone();
         }
