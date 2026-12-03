@@ -249,7 +249,7 @@ mod tests {
     /// its dictionary.
     #[test]
     fn a_models_texture_and_where_it_is() {
-        let d = model::Drawable { geometries: Vec::new(), diffuse: vec![Some(0xAB), None, Some(NO_TEXTURE), Some(0xAB)] };
+        let d = model::Drawable { geometries: Vec::new(), diffuse: vec![Some(0xAB), None, Some(NO_TEXTURE), Some(0xAB)], bones: Vec::new(), name: String::new() };
         let store = PathBuf::from("data/ttdb/a.ttpf");
         let got = model_textures(&[d], |h| (h == 0xAB).then_some(store.as_path()), |h| if h == 0xAB { vec!["x.rpf/t.ztd".into()] } else { Vec::new() });
         assert_eq!(got, [(0xAB, Some(store.as_path()), vec!["x.rpf/t.ztd".to_string()])]);

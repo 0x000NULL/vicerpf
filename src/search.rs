@@ -29,6 +29,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use vicerpf_core::hash;
+use vicerpf_core::platform::Platform;
 use tantivy::collector::DocSetCollector;
 use tantivy::query::QueryParser;
 use tantivy::indexer::NoMergePolicy;
@@ -127,7 +128,7 @@ impl TokenStream for WordStream {
 }
 
 /// The text of an entry, when it has one (see the module comment).
-fn text_of(data: &[u8], name: &str, virt: u64, dict: &Dict) -> Option<String> {
+fn text_of(pf: &'static Platform, data: &[u8], name: &str, virt: u64, dict: &Dict) -> Option<String> {
     if data.starts_with(b"PSIN") {
         return convert::psin_xml(data, dict).ok();
     }
@@ -135,8 +136,8 @@ fn text_of(data: &[u8], name: &str, virt: u64, dict: &Dict) -> Option<String> {
         let lines: Vec<String> = texttable::entries(data).ok()??.into_iter().map(|(k, v)| format!("{}: {}", (dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")), serde_json::Value::from(v))).collect();
         return Some(lines.join("\n"));
     }
-    if name.ends_with(".ztd") && virt > 0 {
-        let names: Vec<String> = texture::dictionary(data, virt as usize).ok()?.into_iter().map(|t| format!("{} {:016x}", t.name, hash::name64(&t.name))).collect();
+    if name.ends_with(&pf.ext("td")) && virt > 0 {
+        let names: Vec<String> = texture::dictionary(pf, data, virt as usize).ok()?.into_iter().map(|t| format!("{} {:016x}", t.name, hash::name64(&t.name))).collect();
         return (!names.is_empty()).then(|| names.join("\n"));
     }
     let s = std::str::from_utf8(data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)).ok()?;
@@ -193,7 +194,7 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
         let text = if e.size > max_mb << 20 || matches!(e.ty, Some(2 | 3 | 4 | 6 | 15 | 16 | 17 | 18)) {
             None
         } else {
-            a.read(&ctx.exe, e).ok().and_then(|d| text_of(&d, &name, e.virt, &Dict(&lookup)).map(|t| (t, d)))
+            a.read(&ctx.exe, e).ok().and_then(|d| text_of(ctx.exe.platform, &d, &name, e.virt, &Dict(&lookup)).map(|t| (t, d)))
         };
         let kind = text.as_ref().map_or(0, |(_, d)| if d.starts_with(b"PSIN") { 1 } else if texttable::is_table(d) { 2 } else if e.virt > 0 { 3 } else { 4 });
         kinds[kind].fetch_add(1, Ordering::Relaxed);
@@ -349,14 +350,15 @@ mod tests {
     /// Which entries have text, and what it is.
     #[test]
     fn text_of_entries() {
+        use vicerpf_core::platform::XBOX_SERIES;
         let none = |_| None;
         let dict = Dict(&none);
-        assert_eq!(text_of(b"\xEF\xBB\xBFkey = value\r\n", "a.ini", 0, &dict).as_deref(), Some("key = value\r\n"));
-        assert_eq!(text_of(b"abc\0def", "a.bin", 0, &dict), None);
-        assert_eq!(text_of(&[0xFF, 0xFE, b'a', 0], "a.txt", 0, &dict), None);
+        assert_eq!(text_of(&XBOX_SERIES, b"\xEF\xBB\xBFkey = value\r\n", "a.ini", 0, &dict).as_deref(), Some("key = value\r\n"));
+        assert_eq!(text_of(&XBOX_SERIES, b"abc\0def", "a.bin", 0, &dict), None);
+        assert_eq!(text_of(&XBOX_SERIES, &[0xFF, 0xFE, b'a', 0], "a.txt", 0, &dict), None);
         let table = crate::texttable::tests::table();
-        assert_eq!(text_of(&table, "t", table.len() as u64, &dict).as_deref(), Some("0x7C407083: \"Cash\""));
-        assert_eq!(text_of(&[0u8; 0x40], "t.ztd", 0x40, &dict), None); // a dictionary of no textures: path only
+        assert_eq!(text_of(&XBOX_SERIES, &table, "t", table.len() as u64, &dict).as_deref(), Some("0x7C407083: \"Cash\""));
+        assert_eq!(text_of(&XBOX_SERIES, &[0u8; 0x40], "t.ztd", 0x40, &dict), None); // a dictionary of no textures: path only
         // a dictionary of one texture (no pixels) named blank_black: its name and name64
         let mut d = vec![0u8; 0x100];
         let put = |d: &mut Vec<u8>, o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
@@ -368,6 +370,6 @@ mod tests {
         put(&mut d, 0x60 + 0x18, &0x6000_0000u64.to_le_bytes());
         put(&mut d, 0x60 + 0x30, &v(0xB0));
         put(&mut d, 0xB8, b"blank_black ");
-        assert_eq!(text_of(&d, "t.ztd", 0x100, &dict).as_deref(), Some("blank_black 3fb347dace547ef9"));
+        assert_eq!(text_of(&XBOX_SERIES, &d, "t.ztd", 0x100, &dict).as_deref(), Some("blank_black 3fb347dace547ef9"));
     }
 }
