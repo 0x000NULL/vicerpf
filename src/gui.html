@@ -179,8 +179,8 @@ function renderStaged() {
     li.innerHTML = `<button title="Remove">✕</button><span>${esc(f)}</span>`;
     li.querySelector('button').onclick = async () => {
       staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); renderStaged();
-      // the open entry may show what was just removed (a replaced texture)
-      if (selected && f.startsWith(selected.slice(1))) select($('.row.sel') || document.createElement('div'), selected);
+      // a replaced texture's card shows what was just removed; nothing else is redrawn (a table's typed edits stay)
+      if (selected && f.startsWith(selected.slice(1) + '/') && f.endsWith('.png')) select($('.row.sel') || document.createElement('div'), selected);
     };
     ul.append(li);
   }

@@ -444,8 +444,15 @@ fn desktop_folder() -> Option<PathBuf> {
         return Some(d);
     }
     println!("Choose the GTA VI game folder (the one that holds game_scarlett_master.exe) in the dialog.");
-    let Some(picked) = browse_folder("vicerpf: choose the GTA VI game folder (the one that holds game_scarlett_master.exe)") else {
-        std::process::exit(0); // cancelled
+    fn fail(msg: String) -> ! {
+        eprintln!("{msg} Press Enter to close.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+        std::process::exit(1);
+    }
+    let picked = match browse_folder("vicerpf: choose the GTA VI game folder (the one that holds game_scarlett_master.exe)") {
+        Ok(Some(p)) => p,
+        Ok(None) => std::process::exit(0), // cancelled
+        Err(e) => fail(e.into()),
     };
     match game_folder(&picked) {
         Some(d) => {
@@ -453,20 +460,17 @@ fn desktop_folder() -> Option<PathBuf> {
             let _ = std::fs::write(&saved, d.display().to_string());
             Some(d)
         }
-        None => {
-            eprintln!("{} is not the game folder: neither it nor a folder above it holds game_scarlett_master.exe and archives (.rpf). Press Enter to close.", picked.display());
-            let _ = std::io::stdin().read_line(&mut String::new());
-            std::process::exit(1);
-        }
+        None => fail(format!("{} is not the game folder: neither it nor a folder above it holds game_scarlett_master.exe and archives (.rpf).", picked.display())),
     }
 }
 
-/// The system's folder dialog (in this process: no other program to find, start or trust); None when
-/// it is cancelled.
+/// The system's folder dialog (in this process: no other program to find, start or trust): the folder
+/// chosen, or the path typed into its box when that is no folder; None when it is cancelled.
 #[cfg(windows)]
-fn browse_folder(title: &str) -> Option<PathBuf> {
-    use std::ffi::c_void;
+fn browse_folder(title: &str) -> std::result::Result<Option<PathBuf>, &'static str> {
+    use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    type Callback = extern "system" fn(*mut c_void, u32, isize, isize) -> i32;
     #[repr(C)]
     struct BrowseInfo {
         owner: *mut c_void,
@@ -474,35 +478,57 @@ fn browse_folder(title: &str) -> Option<PathBuf> {
         display: *mut u16,
         title: *const u16,
         flags: u32,
-        callback: *const c_void,
+        callback: Option<Callback>,
         param: isize,
         image: i32,
     }
     #[link(name = "shell32")]
     extern "system" {
-        fn SHBrowseForFolderW(info: *const BrowseInfo) -> *mut c_void;
-        fn SHGetPathFromIDListW(list: *const c_void, path: *mut u16) -> i32;
+        fn SHBrowseForFolderW(info: *mut BrowseInfo) -> *mut c_void;
+        fn SHGetPathFromIDListEx(list: *const c_void, path: *mut u16, len: u32, opts: u32) -> i32;
     }
     #[link(name = "ole32")]
     extern "system" {
         fn CoInitializeEx(reserved: *const c_void, model: u32) -> i32;
         fn CoTaskMemFree(p: *mut c_void);
     }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> i32;
+    }
+    unsafe fn wide(p: *const u16) -> PathBuf {
+        OsString::from_wide(std::slice::from_raw_parts(p, (0..).take_while(|&i| *p.add(i) != 0).count())).into()
+    }
+    // BFFM_VALIDATEFAILEDW (4): the path typed into the box is no folder; keep it to name it, close the dialog
+    extern "system" fn typed(_: *mut c_void, msg: u32, text: isize, out: isize) -> i32 {
+        if msg == 4 {
+            unsafe { *(out as *mut Option<PathBuf>) = Some(wide(text as *const u16)) };
+        }
+        0
+    }
+    let mut bad: Option<PathBuf> = None;
     let title: Vec<u16> = std::ffi::OsStr::new(title).encode_wide().chain([0]).collect();
-    let (mut display, mut path) = ([0u16; 260], [0u16; 260]);
-    // folders on disk only (1), a box to type or paste the path in (0x10), the resizable dialog (0x40), no New Folder button (0x200)
-    let info = BrowseInfo { owner: std::ptr::null_mut(), root: std::ptr::null(), display: display.as_mut_ptr(), title: title.as_ptr(), flags: 0x251, callback: std::ptr::null(), param: 0, image: 0 };
+    let mut display = [0u16; 260];
+    let mut path = vec![0u16; 32768]; // a game folder may lie deeper than 259 characters
+    // folders on disk only (1), a box to type or paste the path in (0x10) checked (0x20), the resizable dialog (0x40), no New Folder button (0x200)
+    let mut info = BrowseInfo { owner: std::ptr::null_mut(), root: std::ptr::null(), display: display.as_mut_ptr(), title: title.as_ptr(), flags: 0x271, callback: Some(typed), param: &mut bad as *mut _ as isize, image: 0 };
     unsafe {
+        // drawn sharp on a scaled display: per-monitor v2 (-4), what the window sets later anyway
+        SetProcessDpiAwarenessContext(-4);
         // the resizable dialog needs COM in a single-threaded apartment, which the window's WebView wants too
         CoInitializeEx(std::ptr::null(), 2);
-        let list = SHBrowseForFolderW(&info);
-        if list.is_null() {
-            return None;
+        let list = SHBrowseForFolderW(&mut info);
+        // after a failed check the dialog still returns the folder selected in the tree: the typed path wins
+        if list.is_null() || bad.is_some() {
+            CoTaskMemFree(list);
+            return Ok(bad);
         }
-        let ok = SHGetPathFromIDListW(list, path.as_mut_ptr()) != 0;
+        let ok = SHGetPathFromIDListEx(list, path.as_mut_ptr(), path.len() as u32, 0) != 0;
         CoTaskMemFree(list);
-        let n = path.iter().position(|&c| c == 0)?;
-        ok.then(|| PathBuf::from(std::ffi::OsString::from_wide(&path[..n])))
+        if !ok {
+            return Err("the folder dialog gave no path on disk for the folder chosen.");
+        }
+        Ok(Some(wide(path.as_ptr())))
     }
 }
 
@@ -524,6 +550,10 @@ fn main() {
         }
         eprintln!("error: {e:#}");
         if desktop.is_some() {
+            // a remembered folder that cannot be read fails the same way at every start: ask again next time
+            if Names::default_path().is_some_and(|p| std::fs::remove_file(p.with_file_name("gui-folder.txt")).is_ok()) {
+                eprintln!("The next start asks for the game folder again.");
+            }
             // the console closes with the program: leave the message up until it is read
             eprintln!("Press Enter to close.");
             let _ = std::io::stdin().read_line(&mut String::new());
