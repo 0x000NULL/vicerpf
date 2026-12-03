@@ -140,9 +140,14 @@ Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size)
 ### Array columns
 
 The six array columns hold `{ u32 offset of an array from the value's own address, u32 count }` (the
-chunk column has the same shape). For 0x97C27D the game reads it at 0x1404657B0: `value address +
-[value]`, `count = [value+4] & 0x1FFFFFFF`; an element is `[value+4] >> 29` bytes (2 in 118,639 values,
-1 in 16,285). The other five have 0 in those bits; their elements measure 8 bytes (0x14BB5E) or 4. The
+chunk column has the same shape). For 0x97C27D the game reads it in 0x1404657A0 (the column's hash is
+loaded at 0x1404657B0): `value address + [value]`, `count = [value+4] & 0x1FFFFFFF`. It does not read
+the top three bits of `[value+4]`: the object whose slot +0x3F8 gave the value (0x1404657BD) returns
+for 4 from its slot +0x3E8 (0x1404657D9) something whose byte +4 is the element's width, and the
+function reads elements of 1, 2 or 4 bytes with
+0x1428D4B90, 0x1428D4BD0 or 0x1428D4C10. In the data `[value+4] >> 29` is 2 in 118,639 values and 1 in
+16,285, and vicerpf takes it as the element's size in bytes (from the data, not from the executable).
+The other five have 0 in those bits; their elements measure 8 bytes (0x14BB5E) or 4. The
 columns are in 1,519 of the 4,373 archives (378,069 entries; all nested: levels.rpf 1,325, anim.rpf 81,
 story000.rpf 63, packs.rpf 33, shared_minigame000.rpf 9, data.rpf 3, others 5). Four of the six are
 trailer columns in 175 archives (0x14BB5E 91, 0x14DCDA 70, 0x24555172 13, 0xF87F70 1).
@@ -465,25 +470,27 @@ stores by their addresses, not by those names.
   pointer fields.
 
 The 19 types of the first extension table (0x1462FCD30; Names and types), with the entries of
-1.0.2.1 (1,255,039 in all, counted from the tables of contents):
+1.0.2.1 (1,255,039 in all, counted from the tables of contents). The store column gives the store's
+constructor and its handler vtable; the function named in brackets calls the constructor (which writes
+the base vtable 0x14658FE50, itself or through 0x1419CA0B0) and then writes the handler vtable over it:
 
 | Type | Extension | Holds | Entries, stored as | Store: constructor, handler vtable | Place function (slot +0x18) | vicerpf |
 |---|---|---|---|---|---|---|
-| 0 | rpf | a nested archive (RPF9, this document) | 4,351 files, no chunk table | 0x145B55850, 0x1461CF360 | 0x1423D8E70 | opens it in place; writes it |
+| 0 | rpf | a nested archive (RPF9, this document) | 4,351 files, no chunk table | 0x145B55850, 0x1461CF360, written by the constructor (0x145B55890) | 0x1423D8E70 | opens it in place; writes it |
 | 1 | zmf | not known: no entry has the type | none | none: only the table 0x1462FCD30 refers to the extension | | lists |
-| 2 | zdr | a drawable: four lists of models (Models) | 167,897 resources | 0x141DC40C0, 0x1461CE820 | 0x14054BB90, through the pointer at 0x147528AF8 to 0x14054BCA0; root constructor 0x1452FC3F0 | converts to glTF |
-| 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models); the rest is not decoded | 55,488 resources | 0x141DC87D0, 0x1461CEB40 | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF |
-| 4 | zdd | a dictionary of drawables | 48,584 resources | 0x141DC41A0, 0x1461CE930 | 0x1423CC5C0, through 0x147528B08 to 0x1450EA770 | converts to glTF |
-| 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 | 0x1423C5540 | converts to PNG or DDS, and back from either |
-| 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | lists |
+| 2 | zdr | a drawable: four lists of models (Models) | 167,897 resources | 0x141DC40C0, 0x1461CE820 (0x145BBD880) | 0x14054BB90, through the pointer at 0x147528AF8 to 0x14054BCA0; root constructor 0x1452FC3F0 | converts to glTF |
+| 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models); the rest is not decoded | 55,488 resources | 0x141DC87D0, 0x1461CEB40 (0x145BC52E0) | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF |
+| 4 | zdd | a dictionary of drawables | 48,584 resources | 0x141DC41A0, 0x1461CE930 (0x145BBD8B0) | 0x1423CC5C0, through 0x147528B08 to 0x1450EA770 | converts to glTF |
+| 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 (0x145BC3FC0) | 0x1423C5540 | converts to PNG or DDS, and back from either |
+| 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 (0x145C1CFE0) | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | lists |
 | 7, 8, 9, 10 | zbd, zpd, zbs, zsd | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
-| 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0 | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files and the resources to XML and back |
+| 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0, written by 0x141CA01B0 (0x141CA01C1) | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files and the resources to XML and back |
 | 12, 13 | zsc, zcs | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
-| 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 | 0x143E3F880 | lists |
-| 15 | zbdr | blobs in the physical block, one transform each, named like a drawable; the blobs are not decoded (below) | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | lists |
-| 16 | zbdd | a dictionary with the hashes of a drawable dictionary, whose elements name type-15 entries (below) | 22,382 resources | 0x145B92BD0, 0x1461CF9F0 | 0x140935880, through 0x147528D40 to 0x1409358A0 | lists |
-| 17 | zbft | the root of type 15, named like a fragment (below) | 22,440 resources | 0x145BA62D0, 0x1461CFB10 | 0x141F6DC90, through 0x147528D50 to 0x1404B2160, the function of type 15 | lists |
-| 18 | zvert | a dictionary of vertex buffers | 611 resources | 0x145978780, 0x1461CFC30 | 0x1423C5010; root constructor 0x1443C70F0 | converts to glTF points |
+| 14 | zdatb | a file the store keeps as it is: nothing is placed (below) | 2 files | 0x145C7C920, 0x146554B30 (0x145C7C8C0, the second of its two writes, at 0x145C7C907) | 0x143E3F880 | lists |
+| 15 | zbdr | blobs in the physical block, one transform each, named like a drawable; the blobs are not decoded (below) | 250,434 resources | 0x145BA61F0, 0x1461CF8D0 (0x145BA61C0) | 0x1404B2140, through 0x147528D30 to 0x1404B2160; root constructor 0x1404B21C0 | lists |
+| 16 | zbdd | a dictionary with the hashes of a drawable dictionary, whose elements name type-15 entries (below) | 22,382 resources | 0x145B92BD0, 0x1461CF9F0 (0x145B92BB0) | 0x140935880, through 0x147528D40 to 0x1409358A0 | lists |
+| 17 | zbft | the root of type 15, named like a fragment (below) | 22,440 resources | 0x145BA62D0, 0x1461CFB10 (0x145BA62A0) | 0x141F6DC90, through 0x147528D50 to 0x1404B2160, the function of type 15 | lists |
+| 18 | zvert | a dictionary of vertex buffers | 611 resources | 0x145978780, 0x1461CFC30 (0x141C88F90) | 0x1423C5010; root constructor 0x1443C70F0 | converts to glTF points |
 
 - The six pointers 0x147528AF8 to 0x147528D50 are set together by 0x141D65F10.
 - Types 1, 7, 8, 9, 10, 12 and 13 have an extension and nothing else: no entry of the package has one of
@@ -505,52 +512,60 @@ resources and 3,774 files, counted from the tables of contents). The store colum
 constructor and its handler vtable; the caller named in brackets is the function that calls the
 constructor and then writes that vtable over the one the constructor wrote. The place function is the
 vtable's slot +0x18. What the entries hold is from N entries read with `vicerpf cat`, N spread evenly
-over all entries of the type (20, or all of a type with fewer); "a resource, not decoded" means the
-root has no `0DRP` at +0x10 in any of them and its layout was not read:
+over all entries of the type (20, or all of a type with fewer), and from the place function and the root
+constructor, which Inside the other types below gives for each type. `cat <archive>/<hash>` reads the
+first entry of that hash, and some entries share their name hash with an entry of another type in the
+same archive: 75 of the 87 of type 66 (with a texture dictionary), 1,647 of the 6,762 of type 103 (with a
+drawable dictionary), every entry of types 95 and 114 (with one of the other type), and 3,068 of type 73
+and 1,742 of type 74. For types 66, 95, 103 and 114 the entries read are ones that come first among those
+of their hash, each checked by its length against the table of contents, and 8 more of type 66 were
+taken by name with `extract`. No entry read of types 64, 66, 69, 70, 72, 77, 78, 86, 89, 95, 96, 99 to
+105, 109, 110 and 114 has `0DRP` at +0x10: they are not PSO resources, the PSO reader (Text tables and
+other PSO resources) does not apply to them, and vicerpf lists them:
 
 | Type | Extension | Holds | Entries | Store: constructor, handler vtable | Place function (slot +0x18) | vicerpf |
 |---|---|---|---|---|---|---|
-| 64 | mrf | files that begin `MoVE` (20 of 20); not decoded | 443 files | 0x145BBBC60, 0x1461CF240 (0x145BBBC00) | 0x1423C74A0 | lists |
+| 64 | mrf | files: `MoVE`, version 19 and a header of eight u32; the store reads them from memory (Types 64, 104 and 105 below) | 443 files | 0x145BBBC60, 0x1461CF240 (0x145BBBC00) | 0x1423C74A0 | lists |
 | 65 | cut | no entry | none | none | | |
-| 66 | gfx | files: 18 of 20 are laid out as a resource's virtual block (+0x00 0, +0x08 a pointer to 0x50000000 and up), 2 begin `GFX*`; not decoded | 87 files | 0x145C6C4C0, 0x1465689A0 (0x145C6C480) | 0x144033BD0 | lists |
+| 66 | gfx | files that begin `GFX` and the byte 0x2A, then their length (15 of 15; Type 66 below) | 87 files | 0x145C6C4C0, 0x1465689A0 (0x145C6C480) | 0x144033BD0 | lists |
 | 67 | zcd | a resource (Type 67 below) | 62,384 resources | 0x145BADF30, 0x1461CE500 (0x145BADE10) | 0x14023C3F0 | lists |
 | 68 | zld | no entry | none | none | | |
-| 69 | zpmd | a resource, not decoded (1 of 1) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | lists |
-| 70 | zpm | a resource, not decoded | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | lists |
+| 69 | zpmd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 1 resource | 0x145B92B00, 0x1461CF460 (0x145B92AE0) | 0x145AEB550 | lists |
+| 70 | zpm | a resource: a named dictionary of the shape of type 67 (Types 78, 69, 109, 67, 70 and 102 below) | 8,443 resources | 0x145B54EA0, 0x1461D1130 (0x145B54D80) | 0x14088ABA0 | lists |
 | 71 | zed | no entry | none | none | | |
-| 72 | zpt | a resource, not decoded | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | lists |
+| 72 | zpt | a resource: four objects and two tables of chains (Type 72 below) | 226 resources, 223 with a physical block | 0x145C37770, 0x146306520 (0x145C37660) | 0x1429816E0 | lists |
 | 73 | zmap | a PSO resource (Type 73 below) | 166,072 resources, 138,827 with a physical block | 0x145BECA30, 0x1461CED80 (0x145BEC8B0) | 0x1404659B0 | to XML and back |
 | 74 | ztyp | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 32; the place function places the root with 0x140465A70, as type 73's does | 6,308 resources | 0x145BB1EE0, 0x1461CEEA0 (0x145BB1EA0) | 0x144E8B270 | to XML and back |
 | 75, 76 | zch, zldb | no entry | none | none | | |
-| 77 | zjd | a resource, not decoded (1 read) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | lists |
-| 78 | zad | a resource, not decoded | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | lists |
+| 77 | zjd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | lists |
+| 78 | zad | a resource: a named dictionary of nodes, each node an object that names a `.anim` (Types 78, 69, 109, 67, 70 and 102 below) | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | lists |
 | 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | lists |
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
-| 86 | zfd | a resource, not decoded (6 read) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | lists |
+| 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | lists |
 | 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
 | 88 | zsm | a resource (Type 88 below) | 40,019 resources, 20,046 with a physical block | 0x141DB51A0, 0x14633DA60 (0x145BAC0B0) | 0x142BAEC50 | lists |
-| 89 | zscript | a resource, not decoded | 746 resources | 0x145CD9BA0, 0x146309050 (0x1429918F0) | 0x142994AA0 | lists |
+| 89 | zscript | a resource: a root with arrays of records (Type 89 below) | 746 resources | 0x145CD9BA0, 0x146309050 (0x1429918F0) | 0x142994AA0 | lists |
 | 90, 91, 92 | zascript, zsma, iasf | no entry | none | none | | |
 | 93 | zfc | PSIN files (20 of 20) | 211 files | 0x141CA01B0, called at 0x1459A86BE; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | PSIN to XML and back |
 | 94 | zlfc | PSIN files (20 of 20) | 80 files | 0x141CA01B0, jumped to at 0x1459A86DB; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | PSIN to XML and back |
-| 95 | zcg | a resource, not decoded | 518 resources | 0x145B8CFA0, 0x14633C920 (0x145B8CF70) | 0x141FCA920 | lists |
-| 96 | zasd | a file, not decoded (2,702,384 bytes, the first 16 of them 0) | 1 file | 0x145CEFEC0, 0x14633C800 (0x142B8FB20) | 0x145AD02B0 | lists |
+| 95 | zcg | a resource: one block of bytes (Types 95 and 114 below) | 518 resources | 0x145B8CFA0, 0x14633C920 (0x145B8CF70) | 0x141FCA920 | lists |
+| 96 | zasd | a file: an object at its start with a table of 30,683 offsets the store turns into pointers (Type 96 below) | 1 file | 0x145CEFEC0, 0x14633C800 (0x142B8FB20) | 0x145AD02B0 | lists |
 | 97, 98 | rdb, zfbs | no entry | none | none | | |
-| 99 | zcps | a resource, not decoded | 98 resources | 0x145CF1850, 0x14633D7E0 (0x142B94140) | 0x141855600 | lists |
-| 100 | zsp | a resource, not decoded | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | lists |
-| 101 | ztsl | a resource, not decoded (2 read) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | lists |
-| 102 | zmmd | a resource, not decoded | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
-| 103 | zfid | a resource, not decoded | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | lists |
-| 104 | zmsk | files that begin `01 00 01 02` (20 of 20); not decoded | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | lists |
-| 105 | zhdat | files that begin `PAMH` (20 of 20); not decoded | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | lists |
+| 99 | zcps | a resource: two records of array pointers (Type 99 below) | 98 resources | 0x145CF1850, 0x14633D7E0 (0x142B94140) | 0x141855600 | lists |
+| 100 | zsp | a resource: a hash map and an array (Type 100 below) | 27,482 resources | 0x14257B340, 0x1461FD4E0, written by the constructor | 0x1412E82B0 | lists |
+| 101 | ztsl | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 5 resources, 5 with a physical block | 0x145B92CD0, 0x14633A6C0 (0x145B92CB0) | 0x14582EA60 | lists |
+| 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102 below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
+| 103 | zfid | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | lists |
+| 104 | zmsk | files of 1 to 4 parts of records and u16 values; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | lists |
+| 105 | zhdat | files: `PAMH`, a 64 x 64 grid over a box and its data; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | lists |
 | 106, 107 | znmd, zsmm | no entry | none | none | | |
 | 108 | zascd | a PSO resource (Type 108 below) | 32,878 resources | 0x142227710, 0x14633C5E0 (0x142227670) | 0x142221460 | to XML and back |
-| 109 | zrd | a resource, not decoded (1 read) | 4 resources | 0x145CA7910, 0x1461D1FA0 (0x1423C2D20, at 0x1423C3A12) | 0x14591ACA0 | lists |
-| 110 | zsmam | a resource, not decoded (2 read) | 5 resources | 0x145BAC0F0, 0x14633D950 (0x145BAC0B0) | 0x1458C1AA0 | lists |
+| 109 | zrd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 4 resources | 0x145CA7910, 0x1461D1FA0 (0x1423C2D20, at 0x1423C3A12) | 0x14591ACA0 | lists |
+| 110 | zsmam | a resource: five hash maps (Type 110 below) | 5 resources | 0x145BAC0F0, 0x14633D950 (0x145BAC0B0) | 0x1458C1AA0 | lists |
 | 111 | zldbmt | a text table, a PSO resource (Type 111 below) | 30,511 resources | 0x141CA01B0, called at 0x145BBDB18; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to JSON and back |
 | 112 | znmd | no entry | none | none | | |
 | 113 | zkit | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 9 in 18 | 2,715 resources | 0x141CA01B0, called at 0x141ED3AF1; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
-| 114 | zcgc | a resource, not decoded | 518 resources, 490 with a physical block | 0x145B8D050, 0x14633D6B0 (0x145B8CF70) | 0x141621400 | lists |
+| 114 | zcgc | a resource: a buffer in the physical block, or a block of bytes (Types 95 and 114, and 101, 103 and 114 below) | 518 resources, 490 with a physical block | 0x145B8D050, 0x14633D6B0 (0x145B8CF70) | 0x141621400 | lists |
 | 115 | zcov | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure id 3 in 17 and 2 in 3 | 8,415 resources | 0x141CA01B0, called at 0x1459215EA; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
 
 - The 19 types without a store (65, 68, 71, 75, 76, 80 to 85, 90, 91, 92, 97, 98, 106, 107, 112; 106 and
@@ -577,10 +592,12 @@ Entries without a type (0xFF) keep their own extension, and the table of stores 
 ### Inside the other types
 
 What the entries vicerpf lists without converting hold: the five types of the first table that had no
-description, and the six largest types of the second. Each part gives the store's place function and the
-root's constructor, which lists the root's pointer fields, and then what real entries (`vicerpf cat`)
-showed, with the entries looked at and how many agreed. A pointer is a u64 into the virtual (V+) or the
-physical (P+) block (Resources). "Not decoded" means the bytes were seen and not understood.
+description, and every type of the second that has entries and is not PSIN. Each part gives the store's
+place function and the root's constructor, which lists the root's pointer fields, and then what real
+entries (`vicerpf cat`) showed, with the entries looked at and how many agreed. A pointer is a u64 into
+the virtual (V+) or the physical (P+) block (Resources). "Not decoded" means the bytes were seen and not
+understood. The parts of types 6, 15 and 17, 67, 79 and 88 end with what of them is decoded and what is
+not.
 
 #### Type 6 (zbn): shapes
 
@@ -636,6 +653,12 @@ is a mesh of polygons:
   offset at +0xA0, lies inside the shape's box for every vertex of 27 of 27 children (17 entries of
   levels.rpf and story000.rpf). +0x88 points at what is 16 bytes a polygon in the 9 of those children
   where the next array follows it directly; it is not decoded.
+
+Decoded: the fields all kinds share, which kind a byte builds, kind 6's children and matrices, and kind
+5's vertices (the placement 0x14017DF60, the table 0x14676D700, the constructors 0x1447CAAA0, 0x140834C60
+and 0x140834BA0, and the data). Not decoded: the kinds other than 5 and 6 beyond their constructors'
+addresses, the float +0x14, the u32s +0x4C and +0x5C, kind 5's 16 bytes a polygon (+0x88), the u64 values
+at +0xF0 and the byte a polygon at +0x118.
 
 #### Type 14 (zdatb): a file kept as it is
 
@@ -697,7 +720,10 @@ of core_bvh4.rpf and shared_minigame000_bvh4.rpf give N for every entry, by its 
 | 25 | 1936 | 0 | 1 |
 | 89 | 6544 | 2 | 1 |
 
-The blobs' format is not decoded.
+Decoded: the root (the constructor 0x1404B21C0 and the data), the number of blobs N and their sizes, the
+48-byte transforms, and N from the virtual size. Not decoded: the blobs themselves (their format), the
+second u32 of each size record, the u64 at +0x40, and what the ranges at `[0x149E1DAC0]` and
+`[0x149E1DAD0]` that 0x1404B21C0 moves +0x20 between are.
 
 #### Type 16 (zbdd): which type-15 entry goes with which drawable
 
@@ -751,7 +777,13 @@ clip archives and the 6 of a sixth (206 in all), and in a first pass the first 6
 those five and 6 of a seventh archive. In all of them the name is the entry's own name and +0x68 its joaat,
 each has one item with the byte 1, and none has a physical block. In the 206, u32 +0x50 is 11 in 139,
 29 in 47, 53 in 11, 103 in 5, 211 in 3 and 409 in 1, and u32 +0x88 is 11 in 195, 29 in 9 and 53 in 2;
-so the bucket counts are not fixed. What the item's object leads to is not decoded.
+so the bucket counts are not fixed.
+
+Decoded: the name, its joaat, the two sets of buckets and the items (the root constructor 0x14023C450),
+and that an item with the byte 1 is an object of type 78's root class (0x140008D30 to 0x144DB8180; Types
+78, 69, 109 and 67, 70, 102 below). Not decoded: what the item's object holds beyond that layout, what
+the nodes' objects of the root hold (0x144F56780 places them), the u32 of an item, and the structure at
++0xA0.
 
 #### Type 88 (zsm)
 
@@ -767,8 +799,11 @@ pointer at +0x10 fixed by 0x140B59340). The byte +0x1A then chooses one of five 
   more), 4 at 0x140B592A1 (vtable 0x1465C3740), 5 at 0x140B58E05 (vtable 0x1465C3748).
 
 In 150 resources of each of the two largest archives of packs.rpf's secondary motion folder (all of
-type 88) the byte +0x1A is 3 in 136, 2 in 110, 5 in 52 and 1 in 2. The layouts are not decoded beyond
-the pointers their constructors fix.
+type 88) the byte +0x1A is 3 in 136, 2 in 110, 5 in 52 and 1 in 2.
+
+Decoded: which layout the byte +0x1A picks and the pointers each layout's constructor fixes (0x140B58C40,
+0x140B59310, the table 0x146765C88). Not decoded: the layouts' other fields and what the pointers lead
+to, and the physical block that 20,046 of the 40,019 have.
 
 #### Type 108 (zascd)
 
@@ -804,6 +839,209 @@ From 41 resources (1 of navmeshes1.rpf, 40 of navmeshes4.rpf; no physical block 
   each (40 of 40), as many as +0x80 (40 of 40); +0x98 44 bytes each (40 of 40), and their number is u32
   +0xC4 of the root (40 of 40). What the elements hold is not decoded.
 - +0xA0 points at a structure that 0x141F899D0 passes on to 0x1404414E0; not decoded.
+
+Decoded: the root's pointer fields (the constructor 0x14157C9F0), and the paged arrays' layout, element
+sizes and counts (from the data). Not decoded: what the elements hold, the
+structure at +0xA0, the fields +0x78, +0xA8 to +0xB8 and +0xE0, and the floats +0x20 to +0x67 beyond the
+one entry looked at.
+
+#### Types 78, 69, 109 and 67, 70, 102 (zad, zpmd, zrd, zcd, zpm, zmmd): named dictionaries
+
+Six types share one root layout, built in levels. The first level is the class of 0x144DB8180 (type
+78's root: the place function 0x1423CD670 calls it through 0x140008D30), of 0x141D3E5D0 (type 69's,
+from 0x145AEB550 through 0x145AEB570 and 0x145AEB5D0) and of 0x141C2EED0 (type 109's, from 0x14591ACA0
+through 0x14591ACC0 and 0x14591AD30). Each writes the object vtable 0x146560770 and:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x38 | pointer | the name, length u16 +0x40 (u16 +0x42 is the length + 1); when the byte +0x47 is negative the text is inline from +0x38 (0x140008D40) |
+| 0x48 | pointer | buckets, u32 +0x50 of them, each a chain of nodes `{ u32 key, u32, pointer, pointer to the next }`; the constructor passes each node's +0x08 to a function of its type: 0x144DB8290 (78), 0x145B67620 (69), 0x140FB7530 (109) |
+| 0x54 | u32 | set to 0 by the constructor |
+| 0x58 | u32 | the number of nodes (25 of 25 entries read of the three types); the byte +0x5F is 1 in all |
+| 0x60 | pointer | passed to 0x144E774F0; null in all |
+| 0x68 | u32 | the joaat of the name, which the constructor computes (0x144FC21D0) when it is 0; it is the name's joaat in 25 of 25 |
+| 0x6C | u8 | the constructor sets bit 2 |
+
+Type 78's root then gets the object vtable 0x1465603A8 (0x144DB826A), and so does type 69's
+(0x145AEB5ED). In the 20 of type 78 (25,341 of the 25,608 are in story000.rpf, the rest in
+story000_restofworld.rpf) the buckets are 11 and the nodes 1 to 4; each node's object has 0 at +0x00
+and +0x08, a pointer back to the root at +0x18 and at +0x30 a text that ends `.anim`, whose file name
+without the extension has the node's key as its joaat (29 of 29 nodes). The rest of the object and what
+it points at are not decoded. Type 69 (its one entry): 11 buckets, one node. Type 109 (all 4): 29 to
+2,591 buckets, 22 to 2,076 nodes. All of types 69 and 109 are in anim.rpf.
+
+The second level is type 67's root (0x14023C450; Type 67 above): the fields above (its node function
+0x144F56780), then the object vtable 0x146560760 and +0x70 items of 16 bytes (count u16 +0x78: a pointer,
+a u32, a byte at +0x0C), where an item whose byte is 1 points at a first-level object (placed by
+0x140008D30, 0x144DB8180), a second set of buckets at +0x80 (u32 +0x88 of them, chained through +0x08),
+the object vtable 0x14655F370 and +0xA0 passed to 0x1440AED90.
+
+Type 70's root is the same layout with its own functions: the constructor 0x14088AC10 (from the place
+function 0x14088ABA0 through 0x14088AC00), the object vtables 0x14667FA38, 0x14667FA28 and 0x14667ECF8,
+the node function 0x14037C640, and an item whose byte is 1 points at a type-67 object (0x14023C450,
+called at 0x14088AD25). In the 20 read (8,440 of the 8,443 are in anim.rpf): the name's joaat at +0x68
+and the node count at +0x58 in 20 of 20; 11 or 29 buckets of each set; the items are as many as the
+nodes of the second set (20 of 20) and the byte of every item (58) is 0; each node object of the first
+set (48) has the root at +0x18, the node's key at +0x28 and the root's joaat at +0x2C.
+
+Type 102's root is the third level: 0x141697D30 (from the place function 0x141697CC0 through
+0x141697D20) builds type 70's first level (vtable 0x14667FA38, node function 0x14155A0B0), then the
+object vtable 0x1466801C8, items +0x70 that point at type-67 objects (0x141697E45), buckets +0x80, and
+items +0xA0 (count u16 +0xA8) whose byte +0x0C of 1 makes them point at type-70 objects (0x14088AC00,
+called at 0x141697F01), with a last set of buckets at +0xB0 (u32 +0xB8, chained through +0x08). In the
+20 read (all 142 are in anim.rpf): the name's joaat at +0x68 in 20 of 20, 11 buckets in each of the first two sets, 13
+items at +0x70 in all, each with the byte 0, and no item at +0xA0 (u16 +0xA8 is 0 in 20 of 20). What
+the nodes' objects of types 69, 70, 102 and 109 hold is not decoded.
+
+#### Type 100 (zsp): a hash map and an array
+
+The place function 0x1412E82B0 calls the root constructor 0x1412E8310 (0x1412E8320 for a root that is not
+null): the base constructor, the object vtable 0x1461FD410, +0x18 fixed, the u32 +0x38 set to 0, and
++0x20 fixed when it is not null. All 27,482 entries are in 11 archives of navmeshes.rpf, of 2,656 to
+649,440 bytes, none with a physical block. From 20:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0x10 | u32 | G, the map's groups: 8, 256, 512 or 1,024 |
+| 0x14 | u32 | N, the map's entries; the u32 at +0x50 is N again (20 of 20) |
+| 0x18 | pointer | the map, at V+0x60: G groups of 272 bytes, each 16 control bytes (0x80 empty, below 0x80 used) and 16 slots `{ u64 key, u64 value }`. The used control bytes are N (20 of 20); the values are 0 to N - 1, each once (20 of 20): an index into +0x20 |
+| 0x20 | pointer | N u32, from the end of the groups (20 of 20) to the page map (16 bytes aligned) |
+| 0x28, 0x2C, 0x30 | u32 | one value three times: 128, 256 or 1,024 |
+| 0x34 | u32 | not decoded (103,608 to 181,960) |
+| 0x40, 0x44 | float | multiples of 128 (20 of 20) |
+| 0x48 | float | 0, -128 or -512 |
+
+The keys (from 1 up) and the u32 values of the array are not decoded.
+
+#### Type 110 (zsmam): five hash maps
+
+The root constructor 0x1458C1B30 (from the place function 0x1458C1AA0 through 0x1458C1AC0) writes the
+object vtable 0x1465C3408 and passes +0x10 to 0x141BD83A0, and +0x20, +0x30, +0x40 and +0x50 to
+0x140B597D0. Each is a map `{ u32 groups, u32 entries, u64 pointer }` of type 100's kind: 0x141BD83A0
+fixes the pointer and walks groups of 0x210 bytes, 16 control bytes and 16 slots of 32 bytes, passing
++0x10 of each used slot to 0x140F30AE0 (0x141BD8405 to 0x141BD8433); 0x140B597D0 walks slots of 24 bytes
+(0x140B59849) and fixes a pointer at +0x10 of each used slot. In the 5 entries (all; in five archives)
+the used control bytes are the entries of every map there, with those slot sizes; the map +0x10 has 2
+to 512 groups, and one entry has three of the other four. What the slots hold is not decoded.
+
+#### Types 101, 103 and 114 (ztsl, zfid, zcgc): a buffer
+
+Type 103's root constructor 0x140CDF7B0 (from the place function 0x140CDF750) writes the object vtable
+0x14633A540, passes +0x10 to 0x140CDF810, which fixes a pointer, and fixes +0x20, +0x30, +0x40 and +0x50.
+Type 101's 0x14582EAE0 (from 0x14582EA60 through 0x14582EA80) writes 0x14633A6B0 and passes +0x10 to
+0x140CDF810 alone. Type 114's 0x141621460 (from 0x141621400) writes 0x14655FCC8, fixes +0x10 and passes
+the object there to 0x144EC5390, and fixes +0x18 when it is not null.
+
++0x10 points at an object laid out as the first fields of a texture header (Texture dictionaries): u32
++0x08 the number of elements, the low 12 bits of u16 +0x0C the bytes of an element, +0x18 a pointer to
+the physical block, +0x28 a pointer. 0x144EC5390 reads it so (+0x08 and +0x0C at 0x144EC53CA to
+0x144EC53D9, +0x28 at 0x144EC53A7) and writes the object vtable 0x1461E0360. From the data:
+
+- type 103 (20 read; 6,758 of the 6,762 are in packs.rpf): the virtual block is 240 bytes
+  (all 6,762), the object is at V+0x70, an element is 4 bytes, +0x18 points at P+0 and the elements'
+  bytes rounded up to 16 are the physical block (20 of 20); +0x20 to +0x50 are null;
+- type 101 (all 5, one archive of packs.rpf): the virtual block is 160 bytes, the object at V+0x20, and
+  the same rule (5 of 5);
+- type 114 (20 read; all 518 in two archives of packs.rpf): 18 have the object at V+0x30, 4 bytes an
+  element, +0x18 at P+0 and the u64 +0x28 of the root equal to the elements' bytes; 2 have no physical
+  block, +0x10 null and +0x18 pointing at V+0x30, where the u64 +0x28 of the root counts bytes that end
+  before the page map (490 of the 518 have a physical block).
+
+What the elements are is not decoded.
+
+#### Types 95 and 114 (zcg, zcgc)
+
+Each of the 518 entries of either type shares its name hash with an entry of the other type in its
+archive. Type 95's place function 0x141FCA920 places the root itself: the base constructor, the object
+vtable 0x14633CB40, +0x18 fixed, 16 bytes at +0x20 cleared. In the 20 read the u32s +0x10 and +0x14 hold
+one length, +0x18 points at V+0x60 and that many bytes from there end before the page map (20 of 20); the
+u64 at +0x50 is 0x70007 in 19. The bytes are not decoded. Type 114: above.
+
+#### Types 77 and 86 (zjd, zfd): dictionaries
+
+The root constructors 0x141C84AC0 (type 77, from the place function 0x145966D60 through 0x145966D80) and
+0x141B14380 (type 86, from 0x14583ECE0 through 0x14583ED00) write the object vtables 0x1461D07E0 and
+0x1461D0380, fix +0x20, pass +0x30 to 0x145CA7AC0 and each of the u16 +0x38 pointers there to 0x14546A680
+(77) or 0x14157D2A0 (86): the shape of a texture dictionary (Type 16 above). In all 3 and all 11
+(anim.rpf): the u64 +0x18 is 1, +0x20 points at u16 +0x28 hashes in ascending order, as many as the
+pointers, and every pointer leads into the virtual block. What the elements hold is not decoded.
+
+#### Type 99 (zcps)
+
+The place function 0x141855600 places the root itself: the base constructor, the object vtable
+0x1465602F0, and two records of 0xD0 bytes, at +0x18 and +0xE8, each passed to 0x141855690, which fixes
+its pointers +0x08, +0x18, +0x28 and every 16 bytes from +0x48 to +0xC8. In the 20 read (all 98 are in
+one archive of packs.rpf) the u32s +0x10 and +0x14 hold one value (20 of 20), each of the 24 pointers is
+null or points into the virtual block (480 of 480), and the first record's +0x08, +0x18 and +0x28 are
+set in all 20. What the arrays hold is not decoded.
+
+#### Type 72 (zpt)
+
+The place function 0x1429816E0 jumps to 0x141038990, which calls the root constructor 0x1410389F0
+(0x141038A00): the object vtable 0x1466D1698; +0x10 passed to 0x144E774D0; +0x20, +0x28, +0x30 and +0x38
+to 0x141038B20, 0x141038CC0, 0x1410390A0 and 0x141039470; buckets at +0x40 and +0x58 (u32 +0x48 and
++0x60 of them), each a chain of nodes linked through +0x10. Of the 226 entries 147 are in data.rpf, 77 in
+story000.rpf and 2 elsewhere. In the 20 read +0x10 to +0x38 point into the virtual block (20 of 20), and
+the bucket counts are 0 or 29 (+0x48) and 0 or 11 (+0x60). The four objects and the physical block (223
+of the 226 have one) are not decoded.
+
+#### Type 89 (zscript)
+
+The place function 0x142994AA0 calls 0x143E091C0: the base constructor 0x14209E200, the object vtable
+0x14654FD08, then +0x30 (u32 +0x2C records of 0x88 bytes, each passed to 0x14558EA70), +0x40 (u32 +0x3C
+records of 16 bytes, the first u64 of each a pointer), the pointers +0x50, +0x60, +0x70, +0x80, +0x90,
++0x98, +0xA0, +0xA8, +0xB0, +0xE8, +0xF0, +0x100, +0x148 and +0x170, +0x108 through 0x143E09340; it
+clears bit 6 of the byte +0x110 and calls 0x143E09470. In the 20 read (745 of the 746 are in
+story000_script.rpf, 1 in script.rpf): the u32s +0x14 = 1, +0x18 = 0x6F, +0x1C = 0xEADBCE67 and +0x20 =
+0x5936CAB2 (20 of 20), and before each count a u32 equal to it (+0x28 and +0x2C, +0x38 and +0x3C, +0x48
+and +0x4C, +0x58 and +0x5C: 20 of 20). The records are not decoded.
+
+#### Type 96 (zasd)
+
+One file, 2,702,384 bytes, in script.rpf. The place function 0x145AD02B0 builds the object in place at
+the file's start (0x145AD0330: 0x145AD0360 writes the object vtable 0x14655E520), then 0x141D2D910: when
+the u32 +0x10 is 0 (else `int3`, 0x141D2D9B0) it adds the object's address to each of u32 +0x14 u64
+values from +0x28, so that offsets become pointers. In the file +0x10 is 0 and +0x14 is 30,683, and the
+offsets ascend from 0x3BF00, where their table ends, to 0x293C00. What they point at is not decoded.
+
+#### Types 64, 104 and 105 (mrf, zmsk, zhdat): files the store reads from memory
+
+The three place functions (0x1423C74A0, 0x1423CBA60, 0x14264E210; one shape) call the store's slot
++0x110, which for these stores is 0x1414E7E60: it makes a name for the data in memory (0x1414E7EB0, from
+its address and size) and passes it to the store's slot +0x118 (0x1414E7FA0, 0x1414E8130, 0x1414E7F30),
+which allocates an object and reads it from that name (0x1414E8550, 0x1414E82A0, 0x1414E8030). The place
+function then files the object under the entry's slot (the low 22 bits of the request word) in an
+open-addressed table at store +0xC8 (its size at +0xC8, its count at +0xCC, 16-byte records from
+`[store + 0xD0]`, the slot in a record's low 22 bits and the object at +0x08), the place found by
+MurmurHash3's 32-bit finalizer of the slot (0x1423C75D6 to 0x1423C75F3); type 14's store files its
+entries at +0xC8 too (Type 14 above).
+
+- Type 64 (all 443: 324 in anim.rpf, 119 in story000.rpf; 114 to 71,099 bytes): 0x1414E8550 reads eight
+  u32 (0x142111C10) and wants `MoVE`, 19, and 0 at +0x08 and at +0x10 (0x1414E859C to 0x1414E85C3); it
+  keeps +0x14 and allocates +0x18 + +0x1C - 12 bytes, then reads counts and arrays of u32 from +0x20. The
+  20 read have the four values. Beyond the header it is not decoded.
+- Type 104 (all 1,476 in one archive of levels.rpf; 32 to 32,766 bytes): 0x1414E8340 reads 8 bytes; the
+  byte +0x02 is the number of parts (1 to 4), and bit 0 of the byte +0x00 picks the part reader
+  (0x1414E8470, else 0x142985B40). 0x1414E8470 reads 24 bytes, then (u16 +0x0A - u16 +0x08) records of
+  16 bytes and u32 +0x14 u16 values. The 20 read begin `01 00 01 02 80 00 80 00` (one part, read by
+  0x1414E8470) and their parts end where the file ends (20 of 20); 15 have an empty part (32 bytes in
+  all). What the records and the values hold is not decoded.
+- Type 105 (all 1,476 in one archive of levels.rpf, 8,748 bytes each): 0x1414E81A0 reads a header of
+  0x2C bytes, then u32 +0x28 bytes: u16 +0x0C and +0x0E a grid's width and height, the floats +0x10 to
+  +0x18 a box's minimum and +0x1C to +0x24 its maximum, from which it computes a cell's size; when bit 0
+  of the u32 +0x08 is set it splits the data into u16 +0x0E records of 8 bytes and two halves of the rest.
+  In the 20 read: `PAMH` at +0x00 (the reader does not test it), a 64 x 64 grid, a box 512 by 512 (8 a
+  cell) from -302 to 404 in height, +0x28 = 8,704 = 64 x 8 + 2 x 4,096, bit 0 set; +0x04 to +0x0B hold
+  a byte 1 and characters. What the records and the two halves hold is not decoded.
+
+#### Type 66 (gfx)
+
+The place function 0x144033BD0 finds the entry's record in the store (0x14003B530), writes a name for
+the data in memory at the record's +0x14 (0x1414E7EB0, as for type 64) and passes it to 0x145A99D30
+(0x144033C89); what that returns goes to the record's +0x08 (0x144033C98). All 87 entries are in 7
+archives of data.rpf, 75 of them with a texture dictionary of the same name. The 15 different ones read
+begin `GFX` and the byte 0x2A, and their u32 at +0x04 is the file's length (15 of 15). Beyond that they
+are not decoded.
 
 ## Entry formats `convert` reads
 
@@ -962,7 +1200,12 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
 - Index: `ETPF`, a u32 count t at +0x08, a u32 at +0x0C (the size of what follows the hashes), then t
   descriptors of 16 bytes and t hashes of 8 bytes (ascending in all 57 stores). A descriptor's u32s: d0 = width - 1 in
   bits 0 to 13, height - 1 in bits 14 to 27; d1 = DXGI format in bits 3 to 9, array size - 1 in bits 10
-  to 20, tile mode in bits 24 to 27; d2 = the texture's virtual start / 4096 in bits 0 to 20. The levels
+  to 20, tile mode in bits 24 to 27; d2 = the texture's virtual start / 4096 in bits 0 to 20; d3: the
+  game reads bits 19 and 20, which, when either is set, make it lay out a texture of tile mode 0 in 4 KiB
+  tiles instead of 64 KiB (Checked against, below; the test at 0x1451FB818 of the mask
+  0x18000000000000 over d2 and d3 as one u64). They are set in 178,260 of the 357,115 textures and in
+  none of the 39,283 of tile mode 0, so in 1.0.2.1 the tile mode alone gives the layout; vicerpf does
+  not read d3, and the rest of d3 is not decoded. The levels
   the store holds are d0's bits 28 to 31 plus d1's bits 0 to 2. bcpack-rs reads d0's bits plus 1, which
   differs for 254,029 of the 352,586 textures vicerpf reads (d1's bits 0 to 2 are 3 on 205,749 of them,
   0 on 48,279, 2 on 1, 1 on 98,557). With its count level 0 lies elsewhere for 48,824 of the 353,469
@@ -2110,7 +2353,9 @@ horns with a sound replaced by 5,000 samples and another by 30,000: 31,984 bytes
 the data less 16 of padding, no gap above 12 as in the original).
 
 Checked against:
-- the header: the game's reader 0x1401107C0. It takes `ADAT` in either byte order (0x144EE8680) with
+- the header: the game's reader 0x1401107C0. It takes `ADAT` in either byte order (its compares at
+  0x1401107EB and 0x1401107F3; 0x144EE8680, which it calls first, tests the one stored order and the
+  flags word is byte-swapped when it fails; 0x144EE8690 is a test of both orders in one function) with
   the low 16 bits of the flags equal to 1, reads the u32 at +0x10 when bit 22 is set (0x144F13680), n
   u16 when bit 16 is (0x144F135A0, n from 0x144F135D0: the u32 at +0x08), one u32 and n u32 when bit 21
   is (0x141F8B8D0), and keeps the address after them as the stream table;
