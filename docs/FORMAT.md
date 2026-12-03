@@ -1008,7 +1008,8 @@ Checked against:
 
 The fragment holds neither. Both are named by the vehicle's metadata, packs.rpf's
 `packs/base/data/vehicles/vehicle_metadata.rpf` (1,962 entries): a folder a vehicle, named as the
-fragment without `_hi` (`picador/` for `picador_hi.zft`), and `_common/` with 375 files shared by all.
+fragment without `_hi` or `_mid` (`picador/` for `picador.zft`, `picador_mid.zft` and
+`picador_hi.zft`; 327 vehicles have all three), and `_common/` with 375 files shared by all.
 Each is a PSO resource (Text tables and other PSO resources), read as follows:
 
 - Structure schemas (+0x28, count u16 +0x48), 32 bytes each: `{ u64 name, 8 bytes, u64 pointer to the
@@ -1021,36 +1022,47 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
 - `<vehicle>/vehicleinfo.zmt` (327 files): among its objects are the vehicle's recipes, objects of a
   structure with a member 0xFB1F80FF (type 74) that holds the joaat of the vehicle's name, a member
   0xE89B8540 (an array of joaat names: the mods the recipe is built of) and the member joaat("colour")
-  0x5BDC13E3 (type 21, u32). 307 of the 327 files have recipes of their own vehicle (3,879 recipes,
-  picador 21); the other 20 (trains, trailers, a few more) have none. In all 327 the recipes lie in the
-  regions in the order of the root's list.
-- The colour's four bytes are red, green, blue and alpha. `_common/colours.zmt` holds 151 objects with
+  0x5BDC13E3 (type 21, u32). The 327 files hold 3,879 such objects; 307 files have recipes of their
+  own vehicle (3,723 recipes, picador 21), the other 20 (trains, trailers, a few more) have none. In all
+  327 the recipes lie in the regions in the order of the root's list.
+- The colour's four bytes are red, green, blue and alpha. A file of `_common/` holds 151 objects with
   the same member `colour` and a member 0x79D35E47 whose values are the joaats of "Black", "Grey",
   "Silver", "White", "Red", "Pink", "Blue", "Green", "Beige", "Yellow", "Brown" and "Orange"; the Red
   ones have their largest value in the first byte (0xFF0606E2: E2 06 06 FF). The recipes' colours are
-  dark: the median of a colour's largest channel is 30 of 255, against 123 in colours.zmt and 102 in
-  albedopalettes.zmt (1,523 colours). 117 of the 3,879 are 0xFFFF00FF (magenta); 28 vehicles have it in
-  their first recipe.
-- vicerpf gives a vehicle fragment the colour of its vehicle's first recipe, skipping 0xFFFF00FF, as the
-  base colour factor of every material whose shader names 0x5D7A3A87CC19967D (no texture) as its
+  dark: the median of a colour's largest channel is 30 of 255, against 123 in that file and 102 in
+  another of `_common/` (1,523 colours). 117 of the 3,879 objects are 0xFFFF00FF (magenta), 100 of the
+  3,723 recipes of their own vehicle; 22 vehicles have it in their first recipe, 16 of them in every
+  recipe (most are aircraft, boats and trailers). What it stands for (a placeholder, a livery) was not
+  found.
+- vicerpf gives a vehicle fragment (all three levels of detail) the colour of its vehicle's first recipe
+  as the base colour factor of every material whose shader names 0x5D7A3A87CC19967D (no texture) as its
   DiffuseTex: 13 of the 27 materials of picador_hi.zft, the shaders vehtex found to be the paint
-  shaders. The four bytes / 255 are the factor, taken as linear values as glTF's factor is. Whether
-  the game draws the body with this colour, and whether it takes the bytes as linear, was not followed
-  in the executable; the dark values fit linear ones, and the bodies come out maroon, orange, brown,
-  taupe in Blender (banshee, ganado, picador, mule).
+  shaders. When that colour is 0xFFFF00FF the vehicle is not painted (22 vehicles; the next recipe's
+  colour is not taken). The four bytes / 255 are the factor, taken as linear values as glTF's factor
+  is. Whether the game draws the body with this colour, and whether it takes the bytes as linear, was
+  not followed in the executable. What speaks for linear: read as sRGB, 155 of the 285 first colours
+  that vicerpf paints would reflect under 2 % of the light in every channel, nearly black; read as
+  linear, 22 would. And the game's own picture of a ganado (the fifth launch) shows a faded blue body;
+  the blue ones among that vehicle's 13 recipe colours are 04 09 0E (three recipes) and 03 08 0E,
+  black when read as sRGB (under 0.5 % in every channel), a dark blue when read as linear. The bodies
+  come out maroon, orange, brown, taupe in Blender (banshee, ganado, picador, mule).
 - The wheels: a recipe's mods include a rim and a tyre named as the models of
-  `levels.rpf/levels/americas/vehicles/vehicles_wheels.rpf` (picador's first recipe: rim_offroad_013,
-  tyre_car_001; 233 of the 307 first recipes name a rim), each an object of `_common/wheels.zmt`. Those
-  models are generic: rim_muscle_003_hi is 1 unit across and 0.5 wide, tyre_car_001_hi 1.58 across,
-  and both are skinned to bones `rim_scale_lf`, `wheel_width_mover_lf`, `tyre_profile_inside_lf`,
-  `rim_offset_mover_lf` and more, by which the game sizes them. The sizes come from other mods of the
-  recipe (`_common/wheel_rim_sizes.zmt`, `wheel_sizes.zmt`, `wheel_widths.zmt`, `wheel_spacings.zmt`),
-  whose features (structure 0x9A172293) hold values such as 0.7 (member 0x3D37E0DF of picador's rim
-  size), 0.0125 (0x50A76E0E, wheel size) and 0.03 (width), not lengths of the wheel; the vehicle's own
-  object 0xE59AA857 holds two floats 0.261 (0x933301BE, 0x76706238). How the game turns these into the
-  bones' moves is not known, so vicerpf writes no wheels.
-- Not decoded: what the other mods do, the 20 files without recipes, `compressedrecipetints.meta` of
-  common.rpf (text: per vehicle and combination of recipes, palettes of u16 values).
+  `levels.rpf/levels/americas/vehicles/vehicles_wheels.rpf` (233 of the 307 first recipes name a rim),
+  each an object of a file of `_common/`. Those models are generic: a rim (one measured) is 1 unit
+  across and 0.5 wide, a tyre 1.58 across, and both are skinned to a rig of bones (a rim scale, a
+  width mover, tyre profile bones, a rim offset mover) by which the game sizes them. The recipe's other
+  mods name size features (structure 0x9A172293) with values such as 0.7 (member 0x3D37E0DF of the
+  picador's rim size), 0.0125 (0x50A76E0E, wheel size) and 0.03 (width). The vehicle's own object
+  0xE59AA857 holds two floats, members 0x933301BE and 0x76706238 (type 33): picador 0.261 and 0.261,
+  ganado 0.2144 twice, banshee 0.2967 twice, bus2 0.297 twice, airbus 0.283 and 0.28. They behave as a
+  wheel size: tried against each vehicle's body (eight vehicles, the `_hi` fragment), the tyre must
+  reach below the body's lowest vertex and stay inside the wheel well above the wheel bone, which
+  bounds the tyre's radius over this value: the bus2 needs more than 1.47, the banshee's front less
+  than 1.40, the akane's front less than 1.43. So no single scale of the generic rim and tyre fits every
+  vehicle; the tyre's profile, which other features set, has to be applied too, and how the game turns
+  these values into the bones' moves is not known. vicerpf writes no wheels.
+- Not decoded: what the other mods do, the 20 files without recipes, a text file of common.rpf's
+  `data/vehicles` (per vehicle and combination of recipes, palettes of u16 values).
 
 Checked against:
 - the colour member: the executable's parser records of the recipe structure, 40 bytes a member from
@@ -1060,8 +1072,8 @@ Checked against:
   after it 1. Of the 3,829 records in the executable with type byte 6 followed by `01 00 FF FF`, 195
   have a 1 there, among them the joaats of "color", "colour", "col", "color1", "color2", "tint" and
   "c0" to "c3", and 3,634 have 0;
-- the rest of this part (schemas, regions, recipes, the byte order, the wheel models' bones and sizes):
-  from the data, not from the executable.
+- the rest of this part (schemas, regions, recipes, the byte order, the linear reading, the wheel
+  models' bones and sizes, the wheel size bounds): from the data, not from the executable.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 

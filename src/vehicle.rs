@@ -5,12 +5,13 @@
 //! `vehicleinfo.zmt` is a PSO resource whose objects include the vehicle's recipes: each holds the
 //! vehicle's joaat (member 0xFB1F80FF), the parts it is built of, and joaat("colour"), a u32 whose bytes
 //! are red, green, blue and alpha. The first recipe's colour becomes the base colour factor of the
-//! materials whose shader names no diffuse texture (the paint shaders). 0xFFFF00FF (magenta), the
-//! colour of 117 of the package's 3,879 recipes, is skipped as a placeholder.
+//! materials whose shader names no diffuse texture (the paint shaders). When it is 0xFFFF00FF
+//! (magenta: the first recipe of 22 vehicles, every recipe of 16 of them), whose meaning was not
+//! found, the vehicle is not painted.
 //!
 //! shortcut: no wheels. The recipes name a rim and a tyre of vehicles_wheels.rpf, but those are
-//! generic models (a rim 1 unit across, a tyre 1.58) that the game sizes through their bones from
-//! values vicerpf does not decode; write them once those sizes are known.
+//! generic models that the game sizes through their bones from values vicerpf does not decode (no
+//! single scale of them fits every vehicle's wheel arches); write them once those sizes are known.
 
 use crate::model::Drawable;
 use anyhow::{ensure, Context, Result};
@@ -21,21 +22,23 @@ use vicerpf_core::{exe::Exe, hash, rpf::Archive};
 const COLOUR: u32 = 0x5BDC_13E3;
 /// The member of a recipe that holds the joaat of its vehicle's name.
 const VEHICLE: u32 = 0xFB1F_80FF;
-/// Magenta, taken for a placeholder: the colour of 117 of the package's 3,879 recipes.
+/// Magenta: the first recipe's colour of 22 vehicles, not painted (what it stands for was not found).
 const UNSET: u32 = 0xFFFF_00FF;
 /// The texture hash a shader names when it has no texture (docs/FORMAT.md, "Models").
 const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
 
-/// The vehicle a fragment entry is a model of: `picador` for `picador.zft` and `picador_hi.zft`.
+/// The vehicle a fragment entry is a model of: `picador` for `picador.zft`, `picador_mid.zft` and
+/// `picador_hi.zft` (each of the 327 vehicles has these three).
 fn vehicle_of(name: &str) -> Option<&str> {
     let stem = name.rsplit('/').next()?.strip_suffix(".zft")?;
-    Some(stem.strip_suffix("_hi").unwrap_or(stem))
+    Some(stem.strip_suffix("_hi").or_else(|| stem.strip_suffix("_mid")).unwrap_or(stem))
 }
 
-/// The first colour, as its four bytes (red, green, blue, alpha), of the recipes of the vehicle whose
-/// name has the joaat `vehicle`, in a PSO resource. A recipe is an object of a structure with a u32
-/// (PSO type 21) member `COLOUR` and a name hash (type 74) member `VEHICLE`; the objects of a
-/// structure lie in the regions of its kind, in the order of the root's list (327 of 327 files).
+/// The colour, as its four bytes (red, green, blue, alpha), of the first recipe of the vehicle whose
+/// name has the joaat `vehicle`, in a PSO resource; None when that colour is magenta. A recipe is an
+/// object of a structure with a u32 (PSO type 21) member `COLOUR` and a name hash (type 74) member
+/// `VEHICLE`; the objects of a structure lie in the regions of its kind, in the order of the root's
+/// list (327 of 327 files).
 pub fn colour(d: &[u8], vehicle: u32) -> Result<Option<[u8; 4]>> {
     ensure!(d.get(0x10..0x14) == Some(b"0DRP"), "not a PSO resource");
     let u16_ = |o: usize| -> Result<usize> { Ok(u16::from_le_bytes(d.get(o..o + 2).context("PSO: read past the end")?.try_into()?) as usize) };
@@ -63,8 +66,8 @@ pub fn colour(d: &[u8], vehicle: u32) -> Result<Option<[u8; 4]>> {
         for &(_, size, c, v) in recipes.iter().filter(|x| x.0 == kind) {
             let at = ptr(r + 8)?;
             for o in (0..bytes / size).map(|j| at + j * size) {
-                if u32_(o + v)? == vehicle && u32_(o + c)? != UNSET {
-                    return Ok(Some(u32_(o + c)?.to_le_bytes()));
+                if u32_(o + v)? == vehicle {
+                    return Ok(Some(u32_(o + c)?).filter(|&c| c != UNSET).map(u32::to_le_bytes));
                 }
             }
         }
@@ -150,9 +153,9 @@ mod tests {
     }
 
     /// A PSO resource built by hand: a recipe structure (size 0x10: vehicle at +4, colour at +8) and
-    /// a structure without a colour; two regions of recipes. The first recipe of the vehicle whose
-    /// colour is not magenta gives the colour; another vehicle's recipe and the other structure's
-    /// objects are not read; a vehicle without a recipe has none.
+    /// a structure without a colour; two regions of recipes. The vehicle's first recipe gives the
+    /// colour, none when it is magenta (not the next recipe's); another vehicle's recipe and the other
+    /// structure's objects are not read; a vehicle without a recipe has none.
     #[test]
     fn a_recipe_gives_the_vehicle_colour() {
         let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
@@ -176,7 +179,7 @@ mod tests {
             d[m + 8] = ty;
         }
         let car = hash::joaat("car");
-        for (r, kind, at, objects) in [(0xA0, 0xBBBB_0002u32, 0x120, vec![(car, 0xFF00_00FF)]), (0xB0, 0xAAAA_0001, 0x140, vec![(7, 0xFF11_2233), (car, UNSET), (car, 0xFF44_5566)]), (0xC0, 0xAAAA_0001, 0x180, vec![(car, 0xFF77_8899)])] {
+        for (r, kind, at, objects) in [(0xA0, 0xBBBB_0002u32, 0x120, vec![(car, 0xFF00_00FF)]), (0xB0, 0xAAAA_0001, 0x140, vec![(7, 0xFF11_2233), (car, 0xFF44_5566), (car, UNSET)]), (0xC0, 0xAAAA_0001, 0x180, vec![(car, 0xFF77_8899), (9, UNSET), (9, 0xFF00_00AA)])] {
             put(&mut d, r, &kind.to_le_bytes());
             put(&mut d, r + 4, &(0x10 * objects.len() as u32).to_le_bytes());
             put(&mut d, r + 8, &v(at));
@@ -188,6 +191,7 @@ mod tests {
         assert_eq!(colour(&d, car).unwrap(), Some([0x66, 0x55, 0x44, 0xFF]));
         assert_eq!(colour(&d, 7).unwrap(), Some([0x33, 0x22, 0x11, 0xFF]));
         assert_eq!(colour(&d, 8).unwrap(), None);
+        assert_eq!(colour(&d, 9).unwrap(), None); // a magenta first recipe: not painted
         put(&mut d, 0x38, &v(0x1000)); // a pointer out of the resource
         assert!(colour(&d, car).is_err());
         assert!(colour(&d[..0x10], car).is_err());
@@ -217,6 +221,7 @@ mod tests {
     fn a_fragment_names_its_vehicle() {
         assert_eq!(vehicle_of("picador_hi.zft"), Some("picador"));
         assert_eq!(vehicle_of("a/b/picador.zft"), Some("picador"));
+        assert_eq!(vehicle_of("picador_mid.zft"), Some("picador"));
         assert_eq!(vehicle_of("picador_hi.zdr"), None);
     }
 }

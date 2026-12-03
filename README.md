@@ -169,11 +169,12 @@ Each entry goes to its own path under the output folder, by what it holds:
   (82%) name no texture as their diffuse map, and the paint shaders hold no colour of their own
   (measured on five vehicles). The colour is in the vehicle's metadata, `<vehicle>/vehicleinfo.zmt`
   of packs.rpf's `packs/base/data/vehicles/vehicle_metadata.rpf`, whose recipes each carry one (307
-  vehicles have recipes): a vehicle fragment (`picador_hi.zft`) gets its first recipe's colour,
-  magenta placeholders skipped, on the materials without a texture. Whether the game paints the
-  body with exactly that colour was not followed in the executable (docs/FORMAT.md, "A vehicle's
-  colour and wheels"). 17,189 materials (15%) have their image; 319 of these are 4 x 4
-  placeholders, not pictures, that the duplicates tables name. 2,617 name a texture
+  vehicles have recipes): a vehicle fragment (`picador.zft`, `picador_mid.zft`, `picador_hi.zft`)
+  gets its first recipe's colour on the materials without a texture, unless that colour is magenta
+  (22 vehicles, what it stands for not known: those stay plain). Whether the game paints the body
+  with exactly that colour, and reads its bytes as linear values, was not followed in the executable
+  (docs/FORMAT.md, "A vehicle's colour and wheels"). 17,189 materials (15%) have their image; 319
+  of these are 4 x 4 placeholders, not pictures, that the duplicates tables name. 2,617 name a texture
   the stores hold in a format that is not decoded yet (8-bit alpha, signed RGBA).
   A ped is several models, each its own entry (body, head, eyes, hair, each garment), and `convert`
   of the archive folder writes every one. A ped's skin textures are assigned by the game when it
@@ -183,7 +184,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   when it builds the vehicle; `convert` writes each model by itself. The fragment names where the
   wheels go (`wheel_lf`, `hub_lf`, ...) and the vehicle's recipes name the rim and tyre (models of
   vehicles_wheels.rpf), but those are generic models that the game sizes through their bones from
-  values not decoded yet, so a converted vehicle has no wheels.
+  values not decoded yet (no single scale of them fits every vehicle), so a converted vehicle has no
+  wheels.
   Vertex buffer
   dictionaries (`.zvert`: other vertices for a model's triangles, used by the static vehicle props)
   go to glTF points, as they hold no triangles.
