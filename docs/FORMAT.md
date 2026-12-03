@@ -908,8 +908,8 @@ dictionary's or a fragment's drawables without their own roots.
   fragment's entry name. The 2,714 values are 280 of the 330 fragments; 1,491 definitions name the
   adult male body and 906 the adult female one. The file does not hold the name hash of the one
   part looked for, and the parts of that cutscene ped begin with a name no definition has, so
-  vicerpf is told the fragment (`convert --join ... --skeleton <entry>`). Five other male body
-  fragments compared with the adult male body's bone by bone hold their bones in the same places
+  vicerpf is told the fragment (`convert --join ... --skeleton <entry>`). The nine other male body
+  fragments, compared with the adult male body's bone by bone, hold their bones in the same places
   (552 or 560 bones; one translation differs in one of them); the female body's differ from the
   male's in 318 of 557 bones of the same name, the child's in 360 of 454. A part's own bones (a face
   rig of 43 bones in the eyes and in one kind of head, the garment bones of clothes: 25,485 of the
