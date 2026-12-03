@@ -72,6 +72,36 @@ pub fn placement(e: &Entry) -> Option<String> {
     sizes.next().map(|_| "more chunks than its memory blocks hold".into())
 }
 
+/// Problems of `a`'s table of contents, the signature left aside: entries past the archive's end or
+/// overlapping, resources the game cannot place, names that disagree with their joaat column.
+pub fn toc(names: &Names, a: &Archive) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut spans: Vec<(u64, u64, u64)> = a.entries.iter().filter(|e| e.stored > 0).map(|e| (e.offset, e.offset + e.stored, e.name)).collect();
+    spans.sort_unstable();
+    for (i, &(start, end, name)) in spans.iter().enumerate() {
+        if end > a.len {
+            bad.push(format!("{name:016x}: ends at 0x{end:X}, past the archive (0x{:X})", a.len));
+        }
+        if let Some(&(_, prev_end, prev)) = i.checked_sub(1).map(|j| &spans[j]) {
+            if start < prev_end {
+                bad.push(format!("{name:016x} overlaps {prev:016x}"));
+            }
+        }
+    }
+    for e in &a.entries {
+        if let Some(why) = placement(e) {
+            let name = names.get(e.name).map_or(format!("{:016x}", e.name), str::to_string);
+            bad.push(format!("{name}: the game cannot place this resource: {why}"));
+        }
+        if let (Some(n), Some(h)) = (names.get(e.name), e.hash32) {
+            if hash::joaat(n) != h {
+                bad.push(format!("{n}: joaat column {h:08x} does not match the name"));
+            }
+        }
+    }
+    bad
+}
+
 /// Problems found in `a`, one line each, and notes: facts that are not faults (the signature of an archive
 /// vicerpf wrote, whose TOC is in the clear, never matches).
 pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> (Vec<String>, Vec<String>) {
@@ -103,29 +133,7 @@ pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> (Vec<String
             }
         }
     }
-    let mut spans: Vec<(u64, u64, u64)> = a.entries.iter().filter(|e| e.stored > 0).map(|e| (e.offset, e.offset + e.stored, e.name)).collect();
-    spans.sort_unstable();
-    for (i, &(start, end, name)) in spans.iter().enumerate() {
-        if end > a.len {
-            bad.push(format!("{name:016x}: ends at 0x{end:X}, past the archive (0x{:X})", a.len));
-        }
-        if let Some(&(_, prev_end, prev)) = i.checked_sub(1).map(|j| &spans[j]) {
-            if start < prev_end {
-                bad.push(format!("{name:016x} overlaps {prev:016x}"));
-            }
-        }
-    }
-    for e in &a.entries {
-        if let Some(why) = placement(e) {
-            let name = names.get(e.name).map_or(format!("{:016x}", e.name), str::to_string);
-            bad.push(format!("{name}: the game cannot place this resource: {why}"));
-        }
-        if let (Some(n), Some(h)) = (names.get(e.name), e.hash32) {
-            if hash::joaat(n) != h {
-                bad.push(format!("{n}: joaat column {h:08x} does not match the name"));
-            }
-        }
-    }
+    bad.extend(toc(names, a));
     if data {
         bad.extend(a.entries.par_iter().filter(|e| e.ty != Some(0) && !a.is_archive(e)).filter_map(|e| match a.read(exe, e) {
             Ok(d) if d.len() as u64 == e.size => None,

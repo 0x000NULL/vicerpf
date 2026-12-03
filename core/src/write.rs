@@ -666,6 +666,30 @@ mod tests {
         assert!(format!("{err}").contains("multiple of 16"), "{err}");
     }
 
+    /// Whatever its block sizes, a replaced resource comes out as the game can place it
+    /// (`verify::placement`), compressed or stored, under format 2 or 4: across the 64 KiB parts and
+    /// the 8 and 32 MiB caps.
+    #[test]
+    fn replaced_resources_can_be_placed() {
+        for (virt, phys) in [(16, 0), (0xFFF0, 0), (0x1_0000, 0x1_0010), (0x1_2340, 0x80_0000), (0x80_0010, 0xFFF0), (0x200_0010, 0x10)] {
+            for (fmt, raw) in [(2, false), (2, true), (4, false), (4, true)] {
+                let mut loc = vec![0u8; 24];
+                loc[..4].copy_from_slice(&(0x8000_0003 | virt as u32).to_le_bytes());
+                loc[4..8].copy_from_slice(&(phys as u32 | 3).to_le_bytes());
+                let bytes: Vec<u8> = (0..virt + phys).map(|i| (i % 251) as u8).collect();
+                let c = Change { name: 1, hash32: None, ty: Some(5), bytes, raw };
+                let it = new_item(vec![(COL_LOC_RSC, loc)], c, Form::Resource(fmt), &|c| c == COL_CHUNKS, 16).unwrap();
+                let virt_now = (rd32(&it.raw.iter().find(|r| r.0 == COL_LOC_RSC).unwrap().1, 0) & 0x7FFF_FFF0) as u64;
+                let (_, chunks) = table_of(&it);
+                let e = crate::rpf::Entry {
+                    name: 1, hash32: None, ty: Some(5), offset: 0, size: (virt + phys) as u64, stored: stored_len(&it),
+                    cipher: None, chunks, chunk_fmt: fmt, digest: None, virt: virt_now,
+                };
+                assert_eq!(crate::verify::placement(&e), None, "virtual {virt:#x}, physical {phys:#x}, format {fmt}, stored {raw}");
+            }
+        }
+    }
+
     /// Format-2 and format-4 descriptors as the game's archives have them (data.rpf and levels.rpf
     /// listings) decode, and are written back, bit for bit.
     #[test]

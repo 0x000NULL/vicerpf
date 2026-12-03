@@ -50,13 +50,41 @@ fn kind(d: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// A raw replacement's problems: contents of another kind than the entry's, or a resource whose
-/// physical block (pixels, vertices) would not keep its size.
+/// What the readers of `convert` find in `d` (the entry `name`, `virt` bytes of virtual block): its
+/// format, what it holds, and how many of them, or why it does not read.
+fn contents(d: &[u8], name: &str, virt: u64) -> Option<(&'static str, &'static str, Result<usize>)> {
+    let v = virt as usize;
+    Some(match () {
+        _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::pso::to_xml(d, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
+        _ if texttable::is_table(d) => ("a text table", "texts", texttable::entries(d).map(|l| l.map_or(0, |l| l.len()))),
+        _ if name.ends_with(".ztd") && virt > 0 => ("a texture dictionary", "textures", crate::texture::dictionary(d, v).map(|t| t.len())),
+        _ if name.ends_with(".zvert") && virt > 0 => ("a vertex buffer dictionary", "vertex buffers", crate::model::vertex_sets(d, v).map(|m| m.len())),
+        _ if [".zdr", ".zdd", ".zft"].iter().any(|x| name.ends_with(x)) && virt > 0 => ("a model", "drawables", crate::model::drawables(d, v).map(|m| m.len())),
+        _ if d.starts_with(b"ADAT") => ("an AWC file", "sounds", crate::awc::streams(d).map(|s| s.len())),
+        _ => return None,
+    })
+}
+
+/// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
+/// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
+/// would not keep its size.
 fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], path: &str, r: &mut Report) {
     let Ok(old) = a.read(&ctx.exe, e) else { return };
-    if let Some(k) = kind(&old) {
-        if kind(bytes) != Some(k) {
-            r.errors.push(format!("{path}: the entry is {k}, the file is not"));
+    let name = ctx.name(e);
+    let other = kind(&old).filter(|&k| kind(bytes) != Some(k));
+    if let Some(k) = other {
+        r.errors.push(format!("{path}: the entry is {k}, the file is not"));
+    } else if a.is_archive(e) {
+        let src = std::sync::Arc::new(Bytes(bytes.to_vec()));
+        check_archive(ctx, Archive::open_source(&ctx.exe, src, Path::new(""), 0, bytes.len() as u64, name.clone()), path, r);
+    }
+    // a body of garbage behind the right header, or of the right size, is not the entry's format
+    if let (None, Some((k, what, Ok(n)))) = (other, contents(&old, &name, e.virt).filter(|c| c.2.as_ref().is_ok_and(|&n| n > 0))) {
+        let virt = if e.virt > 0 { (bytes.len() as u64).saturating_sub(e.size - e.virt) } else { 0 };
+        match contents(bytes, &name, virt) {
+            Some((_, _, Ok(m))) if m > 0 => {}
+            Some((_, _, Err(err))) => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file does not read as one: {err:#}")),
+            _ => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file holds none")),
         }
     }
     if e.virt > 0 {
@@ -67,6 +95,32 @@ fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8],
         if path.ends_with(".ztd") {
             r.warnings.push(format!("{path}: a whole texture dictionary replaced; PNGs in {path}/ replace single textures, in the game's own format"));
         }
+    }
+}
+
+/// A file's bytes as an archive's source. Not `Archive::open`: it maps the file for the life of the
+/// process, and `mod live` and the window go on while the author changes the files checked.
+struct Bytes(Vec<u8>);
+
+impl vicerpf_core::rpf::Source for Bytes {
+    fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
+        let at = usize::try_from(off)?;
+        Ok(self.0.get(at..at.checked_add(len).context("range overflow")?).with_context(|| format!("0x{off:X}+0x{len:X} is past the end of the file"))?.to_vec())
+    }
+}
+
+/// The problems `verify` finds in the table of contents of `a` (a file given for a nested archive,
+/// shown as `path`) and of the archives nested in it. The signature is left aside: a rebuilt
+/// archive's never matches, and the mod loader switches the check off.
+fn check_archive(ctx: &Ctx, a: Result<Archive>, path: &str, r: &mut Report) {
+    let a = match a {
+        Ok(a) => a,
+        Err(err) => return r.errors.push(format!("{path}: {err:#}")),
+    };
+    r.errors.extend(vicerpf_core::verify::toc(&ctx.names, &a).into_iter().map(|p| format!("{path}: {p}")));
+    for e in a.entries.iter().filter(|e| a.is_archive(e)) {
+        let name = ctx.name(e);
+        check_archive(ctx, a.nested(&ctx.exe, e, &name), &format!("{path}/{name}"), r);
     }
 }
 
@@ -302,6 +356,54 @@ pub(crate) mod tests {
         write::empty_archive(&start, cols);
         let changes = entries.into_iter().map(|(n, ty, bytes)| write::Change { name: hash::name64(n), hash32: None, ty, bytes, raw: ty == Some(0) }).collect();
         write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &start).unwrap(), changes, &mut std::fs::File::create(path).unwrap()).unwrap();
+    }
+
+    /// The errors `rebuild` finds in `bytes` given as the whole file for `entry` of `a`.
+    fn raw_errors(ctx: &Ctx, a: &Archive, entry: &str, bytes: &[u8], dir: &Path) -> Vec<String> {
+        let file = dir.join("given");
+        std::fs::write(&file, bytes).unwrap();
+        let mut r = Report::default();
+        rebuild(ctx, a, vec![(vec![entry.to_string()], file)], None, &mut r).unwrap();
+        r.errors
+    }
+
+    /// A file for a nested archive must be an archive whose table of contents holds, as `verify`
+    /// checks it: a cut-off one is refused, the archive as it was is not.
+    #[test]
+    fn a_cut_off_archive_for_a_nested_one_is_refused() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cols = [(COL_LOC, 24), (COL_NAME, 8)];
+        archive(&ctx, &dir.join("inner.rpf"), &cols, vec![("hello.txt", None, vec![7; 0x3000])]);
+        let inner = std::fs::read(dir.join("inner.rpf")).unwrap();
+        archive(&ctx, &dir.join("outer.rpf"), &cols, vec![("inner.rpf", Some(0), inner.clone())]);
+        let a = Archive::open(&ctx.exe, &dir.join("outer.rpf")).unwrap();
+        assert_eq!(raw_errors(&ctx, &a, "inner.rpf", &inner, &dir), Vec::<String>::new());
+        let cut = raw_errors(&ctx, &a, "inner.rpf", &inner[..inner.len() - 16], &dir);
+        assert!(cut.len() == 1 && cut[0].starts_with("outer.rpf/inner.rpf: ") && cut[0].contains("past the archive"), "{cut:?}");
+        let toc = raw_errors(&ctx, &a, "inner.rpf", &inner[..0x40], &dir);
+        assert!(toc.len() == 1 && toc[0].contains("reading the TOC"), "{toc:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A whole file for an entry that `convert` reads must read as the same format: a text table's
+    /// header with garbage or zeros behind it is refused, the table itself is not.
+    #[test]
+    fn a_whole_file_must_read_as_the_entrys_format() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-garbage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let a = Archive::open(&ctx.exe, &dir.join("x.rpf")).unwrap();
+        assert_eq!(raw_errors(&ctx, &a, "lang", &table(), &dir), Vec::<String>::new());
+        for fill in [0xFF, 0] {
+            let mut bad = table();
+            bad[0x60..].fill(fill);
+            let errors = raw_errors(&ctx, &a, "lang", &bad, &dir);
+            assert!(errors.len() == 1 && errors[0].contains("the entry is a text table (texts: 1); the file does not read as one"), "{errors:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A raw file and converted edits of one entry follow the mod order: edits after the raw file go on
