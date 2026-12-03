@@ -101,7 +101,7 @@ pub fn build(ctx: &Ctx, dir: &Path, max_mb: u64) -> Result<()> {
         f.write_all(&(*id | (*kind as u32) << 30).to_le_bytes())?;
     }
     f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-    std::fs::rename(&tmp, &path)?;
+    crate::mods::patiently(|| std::fs::rename(&tmp, &path))?;
     println!("{} references from {} entries in {:.0?}: {}", recs.len(), jobs.len(), t0.elapsed(), path.display());
     Ok(())
 }

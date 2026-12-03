@@ -286,7 +286,7 @@ pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, ou
         }
         f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         Archive::open(&ctx.exe, &tmp).context("reading back the archive written")?;
-        std::fs::rename(&tmp, &dest).with_context(|| format!("replacing {}", dest.display()))?;
+        crate::mods::patiently(|| std::fs::rename(&tmp, &dest)).with_context(|| format!("replacing {}", dest.display()))?;
         if ctx.json {
             println!("{}", serde_json::json!({ "archive": rel, "written": dest, "files": n? }));
         } else {

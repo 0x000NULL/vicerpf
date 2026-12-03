@@ -46,6 +46,19 @@ pub fn loader_missing(root: &Path) -> Option<String> {
     (!root.join("vicerpf_mods.dll").is_file()).then(|| format!("the mod loader (vicerpf_mods.dll) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches)", root.display()))
 }
 
+/// `f`, tried again for three seconds while it is refused: Windows refuses to rename or remove a file or
+/// folder while another program still has it open, and a virus scanner opens what was just written.
+pub(crate) fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..30 {
+        match f() {
+            // 32 is Windows' sharing violation, which has no kind of its own
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && e.raw_os_error() == Some(32)) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            r => return r,
+        }
+    }
+    f()
+}
+
 fn read_json(p: &Path) -> Result<Value> {
     serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?).with_context(|| format!("{} is not JSON", p.display()))
 }
@@ -208,7 +221,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State) -> Result<()> {
     for old in st.deployed.iter().filter(|d| !written.contains(d)) {
         let p = rpf.join(old);
         if p.is_file() {
-            std::fs::remove_file(&p).with_context(|| format!("removing {}", p.display()))?;
+            patiently(|| std::fs::remove_file(&p)).with_context(|| format!("removing {}", p.display()))?;
         }
         // and the folders it was in, when empty
         let mut d = p.parent();
@@ -238,18 +251,25 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
     let mut st = State::load(root)?;
     // copy the listed files (an upgrade replaces the old copy and keeps its place in the load order)
     let pkg = st.package(&name);
-    let staging = pkg.with_extension("new");
+    let staging = pkg.with_file_name(format!("{name}.new"));
     let _ = std::fs::remove_dir_all(&staging);
-    for f in m["files"].as_array().unwrap().iter().filter_map(Value::as_str) {
-        let to = staging.join(f);
-        std::fs::create_dir_all(to.parent().unwrap())?;
-        std::fs::copy(src.join(f), &to).with_context(|| format!("copying {f}"))?;
+    let staged = (|| -> Result<()> {
+        for f in m["files"].as_array().unwrap().iter().filter_map(Value::as_str) {
+            let to = staging.join(f);
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            std::fs::copy(src.join(f), &to).with_context(|| format!("copying {f}"))?;
+        }
+        write_json(&staging.join(MANIFEST), &m)?;
+        if pkg.exists() {
+            patiently(|| std::fs::remove_dir_all(&pkg)).with_context(|| format!("removing {}", pkg.display()))?;
+        }
+        patiently(|| std::fs::rename(&staging, &pkg)).with_context(|| format!("moving the mod's files to {}", pkg.display()))
+    })();
+    if staged.is_err() {
+        // an install that failed leaves nothing behind
+        let _ = std::fs::remove_dir_all(&staging);
     }
-    write_json(&staging.join(MANIFEST), &m)?;
-    if pkg.exists() {
-        std::fs::remove_dir_all(&pkg).with_context(|| format!("removing {}", pkg.display()))?;
-    }
-    std::fs::rename(&staging, &pkg)?;
+    staged?;
     match st.position(&name) {
         Some(i) => st.mods[i] = m,
         None => st.mods.push(m),
@@ -273,7 +293,7 @@ pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<()> 
     st.save()?;
     r?;
     if pkg.exists() {
-        std::fs::remove_dir_all(&pkg).with_context(|| format!("removing {}", pkg.display()))?;
+        patiently(|| std::fs::remove_dir_all(&pkg)).with_context(|| format!("removing {}", pkg.display()))?;
     }
     st.save()?;
     println!("uninstalled {}", State::name(&m));
@@ -422,6 +442,18 @@ fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal is tried again until it passes; any other error comes back at once.
+    #[test]
+    fn a_refused_rename_is_tried_again() {
+        use std::io::{Error, ErrorKind};
+        let mut calls = 0;
+        let r = patiently(|| { calls += 1; if calls < 3 { Err(Error::from(ErrorKind::PermissionDenied)) } else { Ok(calls) } });
+        assert_eq!(r.unwrap(), 3);
+        let mut calls = 0;
+        let r: std::io::Result<()> = patiently(|| { calls += 1; Err(Error::from(ErrorKind::NotFound)) });
+        assert_eq!((r.unwrap_err().kind(), calls), (ErrorKind::NotFound, 1));
+    }
 
     #[test]
     fn files_name_the_entries_they_change() {
