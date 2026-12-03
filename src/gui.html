@@ -80,6 +80,7 @@
 <div id="changes">
   <b>Staged changes</b>
   <div class="meta">They become a mod, installed for the mod loader in your mods folder.</div>
+  <div class="meta staged" id="loader" style="word-break: break-all" hidden></div>
   <ul id="staged"></ul>
   <div class="bar"><input id="modname" placeholder="mod name" value="my-mod"><button class="primary" id="build">Build and install</button></div>
 </div>
@@ -176,13 +177,19 @@ function renderStaged() {
   for (const f of staged) {
     const li = document.createElement('li');
     li.innerHTML = `<button title="Remove">✕</button><span>${esc(f)}</span>`;
-    li.querySelector('button').onclick = async () => { staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); renderStaged(); };
+    li.querySelector('button').onclick = async () => {
+      staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); renderStaged();
+      // the open entry may show what was just removed (a replaced texture)
+      if (selected && f.startsWith(selected.slice(1))) select($('.row.sel') || document.createElement('div'), selected);
+    };
     ul.append(li);
   }
   if (!staged.length) ul.innerHTML = '<li style="color:var(--dim)">None yet: drop files on entries, textures or sounds, or edit a text table.</li>';
   $('#build').disabled = !staged.length;
 }
-$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; };
+// the mods folder without the mod loader is said in the panel, before a build, not only after one
+const loader = () => api('/api/loader').then(r => r.json()).then(w => { $('#loader').textContent = w ? 'Warning: ' + w : ''; $('#loader').hidden = !w; });
+$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; loader(); };
 $('#build').onclick = async () => {
   const b = $('#build'); b.disabled = true; b.textContent = 'Building…';
   try {
@@ -229,7 +236,7 @@ async function preview(path, info) {
   const pane = $('#pane');
   pane.innerHTML = '<div class="meta">Decoding…</div>';
   if (info.kind === 'textures') {
-    // a replaced texture's picture is fetched anew (its address is the one the original was shown from)
+    // a replaced texture's card shows the staged file (&staged=, new each time); its PNG button the game's texture
     const rep = t => staged.includes(path.slice(1) + '/' + t.file + '.png');
     pane.innerHTML = `<div class="grid">${info.textures.map(t => `
       <div class="card" data-i="${t.i}">
@@ -313,9 +320,11 @@ async function hex(path) {
 }
 
 loadRoot();
-// #/path/to/entry opens that entry
-if (location.hash.startsWith('#/')) select(document.createElement('div'), decodeURIComponent(location.hash.slice(1)));
-api('/api/staged').then(r => r.json()).then(s => { staged = s; renderStaged(); });
+loader();
+// #/path/to/entry opens that entry, once the staged list is known (a replaced texture is drawn as one)
+api('/api/staged').then(r => r.json()).then(s => { staged = s; renderStaged(); }).finally(() => {
+  if (location.hash.startsWith('#/')) select(document.createElement('div'), decodeURIComponent(location.hash.slice(1)));
+});
 </script>
 </body>
 </html>

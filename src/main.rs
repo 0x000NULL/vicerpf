@@ -414,8 +414,15 @@ fn emit(out: &mut dyn Write, v: serde_json::Value) -> Result<()> {
 /// else the one in `saved`, written when one was last chosen.
 #[cfg(any(windows, test))]
 fn known_game_folder(here: &Path, saved: &Path) -> Option<PathBuf> {
-    let game = |d: &Path| Exe::find(d).ok().and_then(|e| e.parent().map(Path::to_path_buf));
-    game(here).or_else(|| game(Path::new(std::fs::read_to_string(saved).ok()?.trim())))
+    game_folder(here).or_else(|| game_folder(Path::new(std::fs::read_to_string(saved).ok()?.trim())))
+}
+
+/// `d` or the folder above it that holds the game: the executable and at least one archive (a copy of
+/// the executable alone, kept for study, is not the game).
+#[cfg(any(windows, test))]
+fn game_folder(d: &Path) -> Option<PathBuf> {
+    let rpf = |e: std::fs::DirEntry| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf"));
+    d.ancestors().find(|d| d.is_absolute() && d.join("game_scarlett_master.exe").is_file() && std::fs::read_dir(d).is_ok_and(|mut r| r.any(|e| e.is_ok_and(rpf)))).map(Path::to_path_buf)
 }
 
 /// Started by a double click (no arguments, and a console of its own rather than a shell's): the game
@@ -437,24 +444,65 @@ fn desktop_folder() -> Option<PathBuf> {
         return Some(d);
     }
     println!("Choose the GTA VI game folder (the one that holds game_scarlett_master.exe) in the dialog.");
-    // shortcut: the folder dialog is PowerShell's, as one dialog does not earn a dialog crate; take rfd when a second is needed
-    let ask = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (New-Object -ComObject Shell.Application).BrowseForFolder(0, 'vicerpf: choose the GTA VI game folder (the one that holds game_scarlett_master.exe)', 0x250, 0).Self.Path";
-    let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", ask]).output().ok()?;
-    let picked = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    if picked.as_os_str().is_empty() {
-        return None; // cancelled
-    }
-    match Exe::find(&picked).ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+    let Some(picked) = browse_folder("vicerpf: choose the GTA VI game folder (the one that holds game_scarlett_master.exe)") else {
+        std::process::exit(0); // cancelled
+    };
+    match game_folder(&picked) {
         Some(d) => {
             let _ = saved.parent().map(std::fs::create_dir_all);
             let _ = std::fs::write(&saved, d.display().to_string());
             Some(d)
         }
         None => {
-            eprintln!("{} is not the game folder: no game_scarlett_master.exe in or above it. Press Enter to close.", picked.display());
+            eprintln!("{} is not the game folder: neither it nor a folder above it holds game_scarlett_master.exe and archives (.rpf). Press Enter to close.", picked.display());
             let _ = std::io::stdin().read_line(&mut String::new());
             std::process::exit(1);
         }
+    }
+}
+
+/// The system's folder dialog (in this process: no other program to find, start or trust); None when
+/// it is cancelled.
+#[cfg(windows)]
+fn browse_folder(title: &str) -> Option<PathBuf> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    #[repr(C)]
+    struct BrowseInfo {
+        owner: *mut c_void,
+        root: *const c_void,
+        display: *mut u16,
+        title: *const u16,
+        flags: u32,
+        callback: *const c_void,
+        param: isize,
+        image: i32,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHBrowseForFolderW(info: *const BrowseInfo) -> *mut c_void;
+        fn SHGetPathFromIDListW(list: *const c_void, path: *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *const c_void, model: u32) -> i32;
+        fn CoTaskMemFree(p: *mut c_void);
+    }
+    let title: Vec<u16> = std::ffi::OsStr::new(title).encode_wide().chain([0]).collect();
+    let (mut display, mut path) = ([0u16; 260], [0u16; 260]);
+    // folders on disk only (1), a box to type or paste the path in (0x10), the resizable dialog (0x40), no New Folder button (0x200)
+    let info = BrowseInfo { owner: std::ptr::null_mut(), root: std::ptr::null(), display: display.as_mut_ptr(), title: title.as_ptr(), flags: 0x251, callback: std::ptr::null(), param: 0, image: 0 };
+    unsafe {
+        // the resizable dialog needs COM in a single-threaded apartment, which the window's WebView wants too
+        CoInitializeEx(std::ptr::null(), 2);
+        let list = SHBrowseForFolderW(&info);
+        if list.is_null() {
+            return None;
+        }
+        let ok = SHGetPathFromIDListW(list, path.as_mut_ptr()) != 0;
+        CoTaskMemFree(list);
+        let n = path.iter().position(|&c| c == 0)?;
+        ok.then(|| PathBuf::from(std::ffi::OsString::from_wide(&path[..n])))
     }
 }
 
@@ -1422,17 +1470,22 @@ mod tests {
     }
 
     /// A start from the desktop finds the game folder the program is in or under, else the one saved.
+    /// A folder with the executable but no archive is not the game.
     #[test]
     fn a_double_click_finds_the_game_folder() {
         let dir = std::env::temp_dir().join(format!("vicerpf-desktop-{}", std::process::id()));
         let (game, tools, other, saved) = (dir.join("game"), dir.join("game").join("tools"), dir.join("other"), dir.join("saved.txt"));
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::create_dir_all(&other).unwrap();
+        // a game folder above the temp folder on this machine is what every folder here finds first
+        let outside = known_game_folder(&dir, &saved);
         std::fs::write(game.join("game_scarlett_master.exe"), b"").unwrap();
+        std::fs::write(game.join("common.rpf"), b"").unwrap();
+        std::fs::write(other.join("game_scarlett_master.exe"), b"").unwrap();
         assert_eq!(known_game_folder(&tools, &saved), Some(game.clone()));
-        assert_eq!(known_game_folder(&other, &saved), None);
+        assert_eq!(known_game_folder(&other, &saved), outside);
         std::fs::write(&saved, format!("{}\n", game.display())).unwrap();
-        assert_eq!(known_game_folder(&other, &saved), Some(game));
+        assert_eq!(known_game_folder(&other, &saved), outside.or(Some(game)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -8,9 +8,10 @@
 //! mod installed for the mod loader (`mods.rs`).
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
-//! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG),
-//! /api/audio?p=&i= (Ogg Opus), /api/staged; POST /api/stage?p=&as= (body: the file),
-//! /api/unstage?f=, /api/build?name=.
+//! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
+//! &staged=1 the staged replacement), /api/audio?p=&i= (Ogg Opus), /api/staged, /api/loader (why the
+//! mod loader is missing, or null); POST /api/stage?p=&as= (body: the file), /api/unstage?f=,
+//! /api/build?name=.
 
 use crate::dav::{pct_decode, Node, Tree};
 use crate::{awc, convert, mods, modpack, texttable, texture, Ctx};
@@ -152,17 +153,19 @@ impl App<'_> {
         Ok(Reply { status: "200 OK", kind, body, name: None })
     }
 
-    fn tex(&self, p: &str, i: usize) -> Result<Reply> {
+    fn tex(&self, p: &str, i: usize, staged: bool) -> Result<Reply> {
         let d = self.bytes(p)?;
         let texs = texture::dictionary(&d, self.virt(p)? as usize)?;
         let t = texs.get(i).context("no such texture")?;
-        // a staged replacement is what the mod will hold, so that is the picture shown
-        let staged = self.work.join(p.trim_start_matches('/')).join(format!("{}.png", crate::safe(&t.name)));
-        let png = match std::fs::read(staged) {
-            Ok(png) => png,
-            Err(_) => texture::png(t, &texture::level0(t)?)?,
+        let file = format!("{}.png", crate::safe(&t.name));
+        // the card shows the staged replacement (what the mod will hold); its PNG button gets the game's own
+        let png = if staged {
+            ensure!(!file.contains("..") && !file.contains(['/', '\\']), "bad name");
+            std::fs::read(self.work.join(p.trim_start_matches('/')).join(&file))?
+        } else {
+            texture::png(t, &texture::level0(t)?)?
         };
-        Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(format!("{}.png", crate::safe(&t.name))) })
+        Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(file) })
     }
 
     fn audio(&self, p: &str, i: usize) -> Result<Reply> {
@@ -177,6 +180,7 @@ impl App<'_> {
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
         self.file(p)?;
         ensure!(!as_.contains("..") && !as_.contains('\\'), "bad name");
+        converted_form(as_, body)?;
         let rel = format!("{}{as_}", p.trim_start_matches('/'));
         let to = self.work.join(&rel);
         std::fs::create_dir_all(to.parent().unwrap())?;
@@ -217,9 +221,10 @@ impl App<'_> {
             ("GET", "/api/info") => ok_json(self.info(p)?),
             ("GET", "/api/raw") => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: self.bytes(p)?.to_vec(), name: Some(p.rsplit('/').next().unwrap_or("entry").to_string()) }),
             ("GET", "/api/text") => self.text(p),
-            ("GET", "/api/tex") => self.tex(p, i()?),
+            ("GET", "/api/tex") => self.tex(p, i()?, q.contains_key("staged")),
             ("GET", "/api/audio") => self.audio(p, i()?),
             ("GET", "/api/staged") => ok_json(self.staged()?),
+            ("GET", "/api/loader") => ok_json(json!(mods::loader_missing(&self.mods_root))),
             ("GET", "/api/refs") => {
                 // entries that mention this one (refs index; empty when there is none)
                 let mut out = Vec::new();
@@ -279,6 +284,17 @@ impl App<'_> {
     }
 }
 
+/// A texture is replaced by a PNG file and a sound by an Ogg file: anything else dropped there would
+/// fail only at the build, so it is refused when staged, by its first bytes.
+fn converted_form(as_: &str, body: &[u8]) -> Result<()> {
+    if as_.ends_with(".png") {
+        ensure!(body.starts_with(b"\x89PNG\r\n\x1a\n"), "a texture is replaced by a PNG file, and this is not one");
+    } else if as_.ends_with(".opus") {
+        ensure!(body.starts_with(b"OggS"), "a sound is replaced by an Ogg Opus file, and this is not one");
+    }
+    Ok(())
+}
+
 /// How the page is shown.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Open {
@@ -325,6 +341,26 @@ fn window(url: &str) -> Result<()> {
     let event_loop = EventLoop::new();
     let window = tao::window::WindowBuilder::new().with_title("vicerpf").with_inner_size(tao::dpi::LogicalSize::new(1400.0, 900.0)).build(&event_loop)?;
     let _view = wry::WebViewBuilder::new().with_url(url).build(&window)?;
+    // started with no arguments is the double click (main's desktop_folder): its console has shown the
+    // reading of the archives and goes out of the way now. It is hidden, not freed, so what the program
+    // prints still has somewhere to go. Windows Terminal (the default terminal of Windows 11) ignores
+    // SW_HIDE for its window and only minimizes it (checked with Terminal 1.25), so both are asked for.
+    #[cfg(windows)]
+    if std::env::args_os().len() == 1 {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetConsoleWindow() -> *mut std::ffi::c_void;
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn ShowWindow(window: *mut std::ffi::c_void, show: i32) -> i32;
+        }
+        unsafe {
+            let console = GetConsoleWindow();
+            ShowWindow(console, 6); // SW_MINIMIZE
+            ShowWindow(console, 0); // SW_HIDE
+        }
+    }
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
@@ -344,5 +380,20 @@ fn open_browser(url: &str) -> Result<()> {
     println!("Ctrl+C stops");
     loop {
         std::thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file staged for a texture must be a PNG and one for a sound an Ogg file; a whole entry takes anything.
+    #[test]
+    fn a_texture_takes_a_png_and_a_sound_an_ogg_file() {
+        assert!(converted_form("/a.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").is_ok());
+        assert!(converted_form("/a.png", b"\xff\xd8\xff\xe0\0\x10JFIF").is_err());
+        assert!(converted_form(".opus", b"OggS\0\x02").is_ok());
+        assert!(converted_form("/000_0badf00d.opus", b"RIFF\0\0\0\0WAVE").is_err());
+        assert!(converted_form("", b"anything").is_ok());
     }
 }
