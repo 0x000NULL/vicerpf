@@ -5,7 +5,7 @@
 //! - drawables: pointer to the shader group at +0x10, the high-detail model list at +0x50; found by
 //!   that shape, so dictionaries and fragments (whose drawables sit inside other structures) need no
 //!   parsing of their own. A drawable without shaders (a fragment's child) uses the first one's.
-//! - models: geometries (+0x08, count +0x10) and their shader indices (+0x20, u16 each).
+//! - models: geometries (+0x08, count +0x36) and their shader indices (+0x20, u16 each).
 //! - geometries: a vertex buffer (+0x08: data +0x18, declaration +0x40: 52 stream offsets, sizes and
 //!   formats) and meshlets (+0x40: buffer with a header, 16-byte meshlets, 32-bit triangles of three
 //!   7-bit local indices, and u16 vertex references).
@@ -80,7 +80,7 @@ impl R<'_> {
         let ms: Option<Vec<usize>> = (0..n).map(|i| self.v(a + 8 * i)).collect();
         let ms = ms?;
         for &m in &ms {
-            let (ga, gn) = (self.v(m + 8)?, self.u16(m + 0x10).ok()? as usize);
+            let (ga, gn) = (self.v(m + 8)?, self.u16(m + 0x36).ok()? as usize);
             if gn == 0 || gn > 1024 || !(0..gn).all(|i| self.v(ga + 8 * i).is_some_and(|g| self.geometry_like(g))) {
                 return None;
             }
@@ -106,7 +106,7 @@ pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
         first_shaders.get_or_insert_with(|| diffuse.clone());
         let mut geometries = Vec::new();
         for m in models {
-            let (ga, gn) = (r.v(m + 8).unwrap(), r.u16(m + 0x10)? as usize);
+            let (ga, gn) = (r.v(m + 8).unwrap(), r.u16(m + 0x36)? as usize);
             let map = r.v(m + 0x20);
             for i in 0..gn {
                 let shader = match map {
@@ -149,7 +149,7 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
     let decl = r.v(vb + 0x40).context("no vertex declaration")?;
     let ml = r.v(r.v(g + 0x40).context("no meshlets")?).context("no meshlet buffer")?;
     let md = r.p(ml + 0x18).context("meshlets not in the physical block")?;
-    let md_len = r.u32(ml + 8)? as usize * r.u16(ml + 0xC)? as usize;
+    let md_len = r.u32(ml + 8)? as usize * (r.u16(ml + 0xC)? & 0xFFF) as usize;
 
     // meshlets: { u16 count, u16, u32 triangles, u32 references }, 16 bytes each, triangles, references
     let (cnt, ntri, nref) = (r.u16(md)? as usize, r.u32(md + 4)? as usize, r.u32(md + 8)? as usize);
@@ -238,7 +238,7 @@ pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
         ensure!(decl + 0x138 <= r.virt, "vertex declaration past the virtual block");
         // the positions run to the next stream, or to the end of the buffer
         let start = r.u32(decl)? as usize;
-        let bytes = r.u32(vb + 8)? as usize * r.u16(vb + 0xC)? as usize;
+        let bytes = r.u32(vb + 8)? as usize * (r.u16(vb + 0xC)? & 0xFFF) as usize;
         let end = (1..52).filter(|&s| r.d[decl + 0xD0 + s] != 0).filter_map(|s| r.u32(decl + 4 * s).ok()).map(|o| o as usize).filter(|&o| o > start).min().unwrap_or(bytes);
         let size = r.d[decl + 0xD0].max(1) as usize;
         let positions = positions(&r, vd, decl, end.saturating_sub(start) / size).with_context(|| format!("vertex buffer {i}"))?;
@@ -490,10 +490,11 @@ mod tests {
         put(&mut d, 0x50, &v(0x100)); // drawable: model list
         put(&mut d, 0x100, &v(0x110));
         put(&mut d, 0x108, &1u16.to_le_bytes());
-        put(&mut d, 0x110, &v(0x120)); // the model
-        put(&mut d, 0x128, &v(0x150));
+        put(&mut d, 0x110, &v(0x120)); // the model: geometry pointers, their count (+0x10 and +0x36)
+        put(&mut d, 0x128, &v(0x158));
         put(&mut d, 0x130, &1u16.to_le_bytes());
-        put(&mut d, 0x150, &v(0x160)); // the geometry
+        put(&mut d, 0x156, &1u16.to_le_bytes());
+        put(&mut d, 0x158, &v(0x160)); // the geometry
         put(&mut d, 0x168, &v(0x1C0));
         put(&mut d, 0x1A0, &v(0x210));
         put(&mut d, 0x1D8, &p(0)); // vertex buffer: data, declaration
@@ -545,5 +546,54 @@ mod tests {
         let doc: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
         assert_eq!(doc["accessors"][0]["count"], 3);
         assert_eq!(doc["accessors"][0]["min"][1], 5.0); // z up became y up
+    }
+
+    /// Every model and `.zvert` of the package (VICERPF_GAME_DIR; virtual blocks only): a model's
+    /// geometry count at +0x10 against the one the game's drawable constructor 0x14054BF10 takes at
+    /// +0x36, in the four model lists of every drawable found by its shape (a model list at +0x50, as
+    /// `drawables` finds them); and the bits above the low 12 of a buffer's u16 at +0x0C, which the
+    /// game's buffer constructor 0x144EC59E0 masks off.
+    #[test]
+    #[ignore]
+    fn the_games_counts_agree_with_the_ones_read() {
+        let (mut models, mut counts, mut buffers, mut high) = (0, Vec::new(), 0, Vec::new());
+        crate::tests::virtual_blocks(&[2, 3, 4, 18], |name, ty, d, virt| {
+            let r = R { d, virt };
+            let mut bufs = std::collections::BTreeSet::new();
+            if ty == 18 {
+                if let Some(a) = r.v(0x10) {
+                    bufs.extend((0..r.u16(0x18).unwrap() as usize).filter_map(|i| r.v(a + 8 * i)));
+                }
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for o in (0..virt.saturating_sub(0x60)).step_by(16).filter(|o| ty != 18 && r.v(o + 0x50).and_then(|l| r.models(l)).is_some()) {
+                for l in [0x50, 0x58, 0x60, 0x68] {
+                    for m in r.v(o + l).and_then(|l| r.models(l)).unwrap_or_default().into_iter().filter(|&m| seen.insert(m)) {
+                        let (n, game) = (r.u16(m + 0x10).unwrap(), r.u16(m + 0x36).unwrap());
+                        models += 1;
+                        if n != game {
+                            counts.push(format!("{name}: model at 0x{m:x}: +0x10 {n}, +0x36 {game}"));
+                        }
+                        for i in 0..n.max(game) as usize {
+                            let Some(g) = r.v(r.v(m + 8).unwrap() + 8 * i) else { continue };
+                            bufs.extend(r.v(g + 8));
+                            bufs.extend(r.v(g + 0x40).and_then(|x| r.v(x)));
+                        }
+                    }
+                }
+            }
+            for b in bufs {
+                buffers += 1;
+                let u = r.u16(b + 0xC).unwrap();
+                if u >> 12 != 0 {
+                    high.push(format!("{name}: buffer at 0x{b:x}: u16 0x{u:04x}"));
+                }
+            }
+        });
+        println!("{models} models, {} with +0x10 != +0x36; {buffers} buffers, {} with bits above the low 12 set", counts.len(), high.len());
+        for x in counts.iter().take(20).chain(high.iter().take(20)) {
+            println!("  {x}");
+        }
+        assert!(models > 0 && counts.is_empty() && high.is_empty());
     }
 }

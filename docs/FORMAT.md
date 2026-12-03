@@ -523,11 +523,15 @@ virtual block:
 | 0x3E | u8 | kind. 3: each level is multiplied by its own depth, +0x3C shifted right by the level's number, at least 1. Any other: the whole size is multiplied by +0x3C |
 | 0x3F | u8 | format, a DXGI number |
 | 0x40 | u8 | tile mode: 5 on every Xbox dictionary texture seen |
-| 0x42 | u8 | levels (vicerpf takes the low 5 bits) |
+| 0x42 | u8 | levels (the top 3 bits are 0 in all 6,738 dictionary textures) |
 
-A texture's stored bytes are `elements * bytes an element`. An element is a 4x4 block of the block
-formats (8 bytes: DXGI 70 to 72 and 79 to 81; 16 bytes: 73 to 78, 82 to 84, 94 to 99) or one pixel
-(4 bytes: 27 to 32, 87 to 93; 2 bytes: 53 to 57). A texture without a name is named by its hash.
+A texture's stored bytes are `elements * bytes an element`, both from the header. The formats vicerpf
+decodes have an element of a 4x4 block (8 bytes: DXGI 70 to 72 and 79 to 81; 16 bytes: 73 to 78, 82 to
+84, 94 to 99) or one pixel (4 bytes: 27 to 32, 87 to 93; 2 bytes: 53 to 57), and +0x0C gives those
+sizes in every texture of them. 132 textures in 9 dictionaries have other formats (DXGI 10, 24, 34, 41,
+49, 61 and 65). vicerpf up to d0e58a3 took 16 bytes an element for them and could not read those 9
+dictionaries; now it reads them and leaves out those 132 textures. A texture without a name is named
+by its hash.
 
 Tile mode 5 is Gfx10 with 4 KiB tiles. Inside a tile the element number's bits, lowest first, go to x
 or y by a pattern: 16-byte blocks `yyxxyxyx`, 8-byte blocks `xyyxxyxyx`, 4-byte pixels `xxyyyxyxyx`,
@@ -561,7 +565,9 @@ Checked against:
   +0x3F, times the level's depth, which is 1 unless the byte at +0x3E is 3 and then the u16 at +0x3C
   shifted right by the level's number, at least 1 (0x140979900, a jump to 0x145151EF0). Unless that
   byte is 3, 0x140979820 multiplies the sum by the u16 at +0x3C. The constructor lowers the level count
-  while that sum is more than the stored bytes;
+  while that sum is more than the stored bytes. vicerpf reads +0x08, +0x0C and +0x42 as it does; the
+  ignored test `texture::tests::the_games_level_counts_and_element_sizes_agree_with_the_ones_read`
+  checks them on every dictionary texture of the package;
 - the tile mode byte, the tile patterns and the level order: not found in the executable. The 8- and
   16-byte patterns and the mip chain are bcpack-rs's; the 2- and 4-byte patterns are from the data (of
   every way to give the tile's bits to x and y they are the ones that give smooth images, and their
@@ -738,7 +744,8 @@ dictionary's or a fragment's drawables without their own roots.
   points to its name record, whose +8 is the hash the texture stores are keyed by; 0x5D7A3A87CC19967D
   stands for no texture.
 - Model: +0x08 geometry pointers, +0x10 u16 count, +0x18 bounds, +0x20 a pointer to a u16 shader index
-  for each geometry.
+  for each geometry, +0x36 u16 the geometry count the game takes (the same as +0x10 in every model of
+  the package).
 - Geometry: +0x08 vertex buffer, +0x40 a pointer to the meshlet object `{ pointer to a buffer, u16
   meshlets, u16 triangles, ... }`.
 - Buffer (vertex data, meshlets): +0x08 u32 length in units, +0x0C u16 whose low 12 bits are the bytes
@@ -770,7 +777,9 @@ Checked against:
 - the drawable: its base constructor 0x14054BF10 (under the root constructor 0x1452FC3F0). It tests the
   pointer at +0x10, and walks the four lists at +0x50 to +0x68 with the u16 at +8 as the count and a
   model's geometry pointers at +0x08. It takes the number of a model's geometries from the u16 at
-  +0x36 of the model; vicerpf reads the u16 at +0x10. Whether the two always agree was not measured;
+  +0x36 of the model, and so does vicerpf. The u16 at +0x10 is the same in all 494,735 models of the
+  drawables found in every `.zdr`, `.zdd` and `.zft` of the package (in the four model lists; the
+  ignored test `model::tests::the_games_counts_agree_with_the_ones_read` reads the virtual blocks);
 - the dictionary root: 0x1450EA770 (object vtable 0x14619BB68, fix-ups at +0x20 and +0x30, a loop over
   the u16 at +0x38 that places each drawable pointer with 0x140225930);
 - the fragment root: 0x1407946F0 and its base 0x1407947A0 (object vtable 0x14618CD18) fix pointers at
@@ -779,30 +788,34 @@ Checked against:
 - the `.zvert` root: 0x1443C70F0 (object vtable 0x1465F6FA8, a fix-up at +0x10, a loop over the u16 at
   +0x18 that places each pointer with 0x144EC5860; it zeroes +0x20 and +0x28);
 - the buffer: the vertex buffer constructor 0x144EC59A0 fixes the pointer at +0x40, and its base
-  0x144EC59E0 multiplies the u32 at +0x08 by the low 12 bits of the u16 at +0x0C. vicerpf multiplies by
-  the whole u16, for the vertex data and for the meshlet buffer. The two agree while the four bits
-  above are 0; whether they always are was not measured;
+  0x144EC59E0 multiplies the u32 at +0x08 by the low 12 bits of the u16 at +0x0C, and so does vicerpf,
+  for the vertex data and for the meshlet buffer. The four bits above are 0 in all 8,675,038 buffers
+  of those models and of every `.zvert` (the same test);
 - the shader group, shader, model's shader indices, declaration, position packing and meshlets: from
   the data, not from the executable. The checks: Blender's bounds of a converted vehicle equal the
   drawable's own, and vicerpf refuses a meshlet whose indices leave its references.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
-69,285 entries, stored as they are (Storage forms).
+69,285 entries, stored as they are (Storage forms). 71,676 entries stored as they are (no chunk table,
+no cipher) begin with `ADAT`.
 
 - Header: `ADAT`, u32 flags, u32 stream count n, u32 end of the header. The low 16 bits of the flags
   are 1; the files have 0xFF in the top byte.
 - After the header, each when its flag is set: bit 22 (0x400000) one u32; bit 16 (0x10000) n u16, each
   stream's first tag as an index into the tags; bit 21 (0x200000) one u32 and n u32. Then n u32 for the
-  streams, `id (29 bits) | tag count << 29`, then the tags up to the end of the header.
-- vicerpf does not read the header that way in every case. With bit 16 it does not test bit 21 and
-  reads (2n + 1) u32 after the u16s: in the files looked at (flags 0xFF210001, 0xFF250001, 0xFF610001)
-  bit 21 comes with bit 16. With bit 16 it also takes a stream's number from the first n of those u32,
-  which are the block of bit 21 and not the stream words; it uses the number only in the names of the
-  files `convert` writes and as the Ogg stream's serial number. Without bit 16 it starts the stream
-  words at 0x10 and counts a stream's tags by its word (GTA V's layout), and tests neither bit 22 nor
-  bit 21: a file with one of them and without bit 16 would be misread. Whether the package has such a
-  file was not counted.
+  streams, `id (29 bits) | tag count << 29`, then the tags up to the end of the header. vicerpf reads
+  it this way (src/awc.rs `tags`); a stream's id is the number in the names of the files `convert`
+  writes (`NNN_id.opus`) and the Ogg stream's serial number. `mod pack` goes by NNN alone.
+- The flags of the 71,676 files: 0xFF020001 (65,563), 0xFF210001 (1,406), 0xFF250001 (3,781) and
+  0xFF610001 (926). The reader 0x1401107C0 tests no other bit; what bits 17 and 18 mean is not known.
+  In every file the stream words' tag counts add up to the number of tags before the header's end, and
+  with bit 16 each stream's first tag by those counts is its u16. Two files (in story000.rpf) have
+  5,880 and 5,887 streams.
+- vicerpf up to d0e58a3 read a header with bit 16 as `(2n + 1)` u32 after the u16s and took a
+  stream's number from the first n of them, which are the block of bit 21: 6,111 of the 6,113 files
+  with bit 16 got other numbers in their file names (the packets were the same). It refused the two
+  files of more than 4,095 streams.
 - Tag: u64 = `type << 56 | size << 28 | offset`. 0x55 data, 0x76 sound format, 0x48 music format, 0xA3
   seek table, 0x36 peaks, 0xBD markers (rare).
 - Sound format (0x76, 32 bytes): u32 samples, u32 loop (-1), u16 rate (48000) at +0x08, s16 headroom,
@@ -833,10 +846,9 @@ Checked against:
   the low 16 bits of the flags equal to 1, reads the u32 at +0x10 when bit 22 is set (0x144F13680), n
   u16 when bit 16 is (0x144F135A0, n from 0x144F135D0: the u32 at +0x08), one u32 and n u32 when bit 21
   is (0x141F8B8D0), and keeps the address after them as the stream table;
-- the stream words of a header with bit 16: from the data. In the four files with bit 16 looked at
-  (the three flag values above), read as the game's reader walks them, the tag counts add up to the
-  number of tags before the header's end, each stream's first tag by that sum is its u16, and the ids
-  ascend;
+- the stream words: from the data. Every AWC file of the package, read as the game's reader walks
+  it, accounts for its tags as above (the ignored test
+  `awc::tests::every_awc_header_reads_as_the_games_reader_walks_it` reads the header bytes of each);
 - the tag word and the header without bit 16: vgmstream's GTA V layout;
 - codec 0x0B, the pages, the format and music headers, the seek table and the peaks: from the data.
   Where the game picks a decoder by the codec byte was not found. Each packet's first byte reads as an

@@ -1,10 +1,10 @@
 //! AWC audio to Ogg Opus, without decoding: GTA VI's AWC streams (codec 0x0B) carry Opus packets, which
 //! the console's audio processor (xapu) decodes. They go into an Ogg Opus file as they are.
 //!
-//! - Header: "ADAT", u32 flags (0xFF00_0001 masked), u32 stream count n, u32 end of the tags. Without
-//!   flag 0x10000 (vgmstream's layout, GTA V): n u32 = hash (29 bits) | tag count << 29, then the tags.
-//!   With it: (flag 0x400000: one u32 first), n u16 = each stream's first tag, (2n + 1) u32, then the
-//!   tags up to the header's end.
+//! - Header: "ADAT", u32 flags (0xFF00_0001 masked), u32 stream count n, u32 end of the tags; then,
+//!   each when its flag is set, one u32 (0x400000), n u16 = each stream's first tag (0x10000), one u32
+//!   and n u32 (0x200000); then n u32 = hash (29 bits) | tag count << 29, then the tags. Without the
+//!   three flags this is vgmstream's layout (GTA V).
 //! - Tag: u64 = type << 56 | size << 28 | offset. 0x55 data, 0x48 music header (blocked data), 0x76
 //!   sound header (u32 samples, u16 rate at +8, codec at +0x1C).
 //! - Data: 2 KiB pages of u16 length + Opus packet, until a zero length. Music data is blocks of the
@@ -32,9 +32,6 @@ pub struct Stream {
     pub music: Option<(usize, usize)>,
 }
 
-fn rd16(d: &[u8], o: usize) -> Result<u16> {
-    Ok(u16::from_le_bytes(d.get(o..o + 2).context("AWC: read past the end")?.try_into()?))
-}
 fn rd32(d: &[u8], o: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(d.get(o..o + 4).context("AWC: read past the end")?.try_into()?))
 }
@@ -55,41 +52,38 @@ fn page(d: &[u8], out: &mut Vec<Vec<u8>>) {
     }
 }
 
-/// Each stream's tags: (hash, [(type, size, offset, where the tag is)]).
+/// Each stream's tags: (hash, [(type, size, offset, where the tag is)]). The header is walked as the
+/// game's reader 0x1401107C0 walks it: after 16 bytes, one u32 when flag 0x400000 is set, n u16 (each
+/// stream's first tag) when 0x10000 is, one u32 and n u32 when 0x200000 is; then the stream words.
+/// In all 71,676 AWC files of the package the stream words' tag counts add up to the tags before the
+/// header's end, and with 0x10000 each stream's first tag by them is its u16, so the u16s are not read.
 fn tags(d: &[u8]) -> Result<Vec<(u32, Vec<Tag>)>> {
     ensure!(d.starts_with(b"ADAT"), "not an AWC file");
     let flags = rd32(d, 4)?;
     ensure!(flags & 0xFF00_FFFF == 0xFF00_0001, "AWC flags 0x{flags:08X} are not known");
     let (n, end) = (rd32(d, 8)? as usize, rd32(d, 12)? as usize);
-    ensure!(n < 4096 && end <= d.len(), "AWC header out of range");
+    ensure!(n <= end / 4 && end <= d.len(), "AWC header out of range");
     let tag = |o: usize| -> Result<Tag> {
         let v = rd64(d, o)?;
         Ok(((v >> 56) as u8, ((v >> 28) & 0xFFF_FFFF) as usize, (v & 0xFFF_FFFF) as usize, o))
     };
+    let mut at = 0x10;
+    for (flag, skip) in [(0x40_0000, 4), (0x1_0000, 2 * n), (0x20_0000, 4 + 4 * n)] {
+        if flags & flag != 0 {
+            at += skip;
+        }
+    }
+    let mut t = at + 4 * n;
+    ensure!(t <= end, "AWC tags out of range");
     let mut out = Vec::new();
-    if flags & 0x1_0000 == 0 {
-        let mut t = 0x10 + 4 * n;
-        for i in 0..n {
-            let v = rd32(d, 0x10 + 4 * i)?;
-            let mut list = Vec::new();
-            for _ in 0..v >> 29 {
-                list.push(tag(t)?);
-                t += 8;
-            }
-            out.push((v & 0x1FFF_FFFF, list));
+    for i in 0..n {
+        let v = rd32(d, at + 4 * i)?;
+        let mut list = Vec::new();
+        for _ in 0..v >> 29 {
+            list.push(tag(t)?);
+            t += 8;
         }
-    } else {
-        let at = 0x10 + if flags & 0x40_0000 != 0 { 4 } else { 0 };
-        let starts: Vec<usize> = (0..n).map(|i| rd16(d, at + 2 * i).map(usize::from)).collect::<Result<_>>()?;
-        let hashes = at + 2 * n;
-        let first = hashes + 4 * (2 * n + 1);
-        ensure!(first <= end, "AWC tags out of range");
-        let count = (end - first) / 8;
-        for i in 0..n {
-            let stop = if i + 1 < n { starts[i + 1] } else { count };
-            ensure!(starts[i] <= stop && stop <= count, "AWC tag starts out of order");
-            out.push((rd32(d, hashes + 4 * i)?, (starts[i]..stop).map(|k| tag(first + 8 * k)).collect::<Result<_>>()?));
-        }
+        out.push((v & 0x1FFF_FFFF, list));
     }
     Ok(out)
 }
@@ -469,6 +463,55 @@ mod tests {
         assert!(n > 0);
     }
 
+    /// Every AWC header of the package (VICERPF_GAME_DIR; the header bytes of each untyped entry
+    /// alone): walked as the game's reader 0x1401107C0 walks it, the stream counts account for every
+    /// tag before the header's end (and with bit 16 each stream's first tag is its u16), and `tags`
+    /// gives the same ids and tags. Prints, per flags value: files, read the same, same tags (ids
+    /// aside), accounted for.
+    #[test]
+    #[ignore]
+    fn every_awc_header_reads_as_the_games_reader_walks_it() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let mut seen = std::collections::BTreeMap::<u32, [usize; 4]>::new();
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
+                let head = a.src.read_at(a.base + e.offset, 16).unwrap();
+                if !head.starts_with(b"ADAT") {
+                    continue;
+                }
+                let d = a.src.read_at(a.base + e.offset, (rd32(&head, 12).unwrap() as u64).min(e.size) as usize).unwrap();
+                let (flags, n) = (rd32(&d, 4).unwrap(), rd32(&d, 8).unwrap() as usize);
+                // the game's walk: each stream's (id, where its tags are), and whether it accounts for them
+                let walk = || -> Option<(Vec<(u32, Vec<usize>)>, bool)> {
+                    let mut at = 0x10 + if flags & 0x40_0000 != 0 { 4 } else { 0 };
+                    let starts = if flags & 0x1_0000 != 0 { Some((0..n).map(|i| d.get(at + 2 * i..at + 2 * i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))).collect::<Option<Vec<u16>>>()?) } else { None };
+                    at += if starts.is_some() { 2 * n } else { 0 } + if flags & 0x20_0000 != 0 { 4 + 4 * n } else { 0 };
+                    let first = at + 4 * n;
+                    let (mut out, mut run, mut firsts) = (Vec::new(), 0, Vec::new());
+                    for i in 0..n {
+                        let w = rd32(&d, at + 4 * i).ok()?;
+                        firsts.push(run as u16);
+                        out.push((w & 0x1FFF_FFFF, (run..run + (w >> 29) as usize).map(|k| first + 8 * k).collect()));
+                        run += (w >> 29) as usize;
+                    }
+                    Some((out, first + 8 * run == d.len() && starts.is_none_or(|s| s == firsts)))
+                };
+                let (game, accounted) = walk().unwrap_or_default();
+                let ours: Option<Vec<(u32, Vec<usize>)>> = tags(&d).ok().map(|t| t.into_iter().map(|(h, l)| (h, l.iter().map(|x| x.3).collect())).collect());
+                let s = seen.entry(flags).or_default();
+                s[0] += 1;
+                s[1] += (ours.as_ref() == Some(&game)) as usize;
+                s[2] += ours.is_some_and(|o| o.iter().map(|x| &x.1).eq(game.iter().map(|x| &x.1))) as usize;
+                s[3] += accounted as usize;
+            }
+        }
+        for (flags, s) in &seen {
+            println!("flags 0x{flags:08X}: {} files, {} read the same, {} with the same tags, {} accounted for", s[0], s[1], s[2], s[3]);
+        }
+        println!("{} AWC files", seen.values().map(|s| s[0]).sum::<usize>());
+        assert!(!seen.is_empty() && seen.values().all(|s| s[0] == s[1] && s[0] == s[3]));
+    }
+
     /// A one-sound AWC (vgmstream layout) with two 20 ms mono packets in one page.
     #[test]
     fn a_sound_becomes_an_ogg_opus_stream() {
@@ -504,5 +547,35 @@ mod tests {
         let s = streams(&e).unwrap();
         assert_eq!((s[0].packets.len(), s[0].samples), (200, Some(200 * 960 - 312)));
         assert!(s[0].packets.iter().all(|p| p == &other.packets[0]));
+    }
+
+    /// A two-sound AWC with flags 0x400000, 0x10000 and 0x200000: the streams' hashes are their ids
+    /// from the stream words, not the u32s of the 0x200000 block, and a stream file of a mod folder
+    /// named with the hash vicerpf gave before (that block's u32) still replaces its stream.
+    #[test]
+    fn a_header_with_every_flag_reads_as_the_games_reader_walks_it() {
+        let mut d = b"ADAT".to_vec();
+        for v in [0xFF61_0001u32, 2, 0x3C, 0, 0x1_0000, 0xAAAA_0001, 0xBBBB_0002, 0xCCCC_0003, 0x1111 | 1 << 29, 0x2222 | 1 << 29] {
+            d.extend_from_slice(&v.to_le_bytes()); // flags, n, end; 0x400000; u16 starts 0 and 1; 0x200000; stream words
+        }
+        for at in [0x800u64, 0x1000] {
+            d.extend_from_slice(&(0x55u64 << 56 | 0x800 << 28 | at).to_le_bytes());
+        }
+        for k in 0..2u8 {
+            d.resize(0x800 * (k as usize + 1), 0);
+            d.extend_from_slice(&3u16.to_le_bytes());
+            d.extend_from_slice(&[0xF8, k, k]);
+        }
+        d.resize(0x1800, 0);
+        let s = streams(&d).unwrap();
+        assert_eq!(s.iter().map(|s| (s.hash, s.packets.clone())).collect::<Vec<_>>(), [(0x1111, vec![vec![0xF8, 0, 0]]), (0x2222, vec![vec![0xF8, 1, 1]])]);
+
+        let other = Stream { hash: 0, packets: vec![vec![0xF8, 7, 7]; 3], samples: None, src: None, music: None };
+        let file = std::env::temp_dir().join(format!("vicerpf-awc-{}.opus", std::process::id()));
+        std::fs::write(&file, ogg_opus(&other).unwrap()).unwrap();
+        let e = crate::unconvert::entry(&[], &d, "s.awc", 0, &[("001_bbbb0002.opus".into(), file.clone())]);
+        let _ = std::fs::remove_file(file);
+        let s = streams(&e.unwrap()).unwrap();
+        assert_eq!((s[0].packets.len(), s[1].packets.clone()), (1, other.packets));
     }
 }

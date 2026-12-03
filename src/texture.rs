@@ -62,7 +62,7 @@ pub fn dictionary(d: &[u8], virt: usize) -> Result<Vec<Texture>> {
         let (width, height) = (u16_(d, t + 0x38)? as u32, u16_(d, t + 0x3A)? as u32);
         let dxgi = *d.get(t + 0x3F).context("short texture header")? as u32;
         let elems = u32_(d, t + 8)? as usize;
-        let size = elems.checked_mul(element_bytes(dxgi).unwrap_or(16)).context("texture size overflow")?;
+        let size = elems.checked_mul(u16_(d, t + 0xC)? as usize & 0xFFF).context("texture size overflow")?;
         let data = u64_(d, t + 0x18)?;
         ensure!(data >= 0x6000_0000, "texture {i}: pixels not in the physical block");
         let at = virt + (data - 0x6000_0000) as usize;
@@ -79,7 +79,7 @@ pub fn dictionary(d: &[u8], virt: usize) -> Result<Vec<Texture>> {
             width,
             height,
             depth: (u16_(d, t + 0x3C)? as u32).max(1),
-            levels: (d[t + 0x42] & 0x1F).max(1) as u32,
+            levels: d[t + 0x42].max(1) as u32,
             dxgi,
             tile_mode: d[t + 0x40],
             data: d.get(at..at + size).with_context(|| format!("texture {i}: pixels past the end"))?.to_vec(),
@@ -487,5 +487,73 @@ mod tests {
         for (k, b) in lin.chunks_exact(8).enumerate() {
             assert_eq!(u64::from_le_bytes(b.try_into().unwrap()), k as u64);
         }
+    }
+
+    /// A dictionary of a 64x64 R8 texture (DXGI 61, which vicerpf does not decode; 1 byte an element at
+    /// +0x0C) and a 32x32 R8G8B8A8 one: both read with the stored sizes, and the second decodes.
+    #[test]
+    fn a_format_vicerpf_does_not_decode_keeps_its_own_size() {
+        const VIRT: usize = 0x200;
+        let mut d = vec![0u8; VIRT + 0x2000];
+        let mut put = |o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
+        let (v, p) = (|o: u64| (0x5000_0000 + o).to_le_bytes(), |o: u64| (0x6000_0000 + o).to_le_bytes());
+        put(0x20, &v(0x40)); // hashes, count, texture pointers, count
+        put(0x28, &2u16.to_le_bytes());
+        put(0x30, &v(0x50));
+        put(0x38, &2u16.to_le_bytes());
+        put(0x50, &v(0x60));
+        put(0x58, &v(0x100));
+        for (t, side, unit, dxgi, at) in [(0x60, 64u16, 1u16, 61u8, 0u64), (0x100, 32, 4, 28, 0x1000)] {
+            put(t + 8, &(side as u32 * side as u32).to_le_bytes());
+            put(t + 0xC, &unit.to_le_bytes());
+            put(t + 0x18, &p(at));
+            put(t + 0x38, &[side.to_le_bytes(), side.to_le_bytes(), 1u16.to_le_bytes()].concat());
+            put(t + 0x3F, &[dxgi, TILE_4K, 0, 1]);
+        }
+        let ts = dictionary(&d, VIRT).unwrap();
+        assert_eq!(ts.iter().map(|t| (t.data.len(), t.at)).collect::<Vec<_>>(), [(4096, VIRT), (4096, VIRT + 0x1000)]);
+        assert!(level0(&ts[0]).is_err() && level0(&ts[1]).unwrap().len() == 4096);
+    }
+
+    /// Every texture of every `.ztd` of the package (VICERPF_GAME_DIR; virtual blocks only, the pixels
+    /// zeros): `dictionary` reads each, with the level count of the whole byte at +0x42 and the stored
+    /// size of the u32 at +0x08 times the low 12 bits of the u16 at +0x0C, as the game's texture
+    /// constructor 0x140325090 does. Prints per format the u16, what the DXGI table of `element_bytes`
+    /// gives, and the bits of +0x42 above the low 5, and the textures where that table and +0x0C differ.
+    #[test]
+    #[ignore]
+    fn the_games_level_counts_and_element_sizes_agree_with_the_ones_read() {
+        let (mut n, mut seen, mut table, mut differ) = (0, std::collections::BTreeMap::<(u8, u16, Option<usize>, u8), usize>::new(), Vec::new(), Vec::new());
+        crate::tests::virtual_blocks(&[5], |name, _, d, virt| {
+            let v = |o: usize| u64_(d, o).ok().filter(|p| (0x5000_0000..0x5000_0000 + virt as u64).contains(p)).map(|p| (p - 0x5000_0000) as usize);
+            let ts = match dictionary(d, virt) {
+                Ok(ts) => ts,
+                Err(e) => {
+                    differ.push(format!("{name}: {e:#}"));
+                    return;
+                }
+            };
+            for (i, tex) in ts.iter().enumerate() {
+                let t = v(v(0x30).unwrap() + 8 * i).unwrap();
+                let (dxgi, unit, levels) = (d[t + 0x3F], u16_(d, t + 0xC).unwrap(), d[t + 0x42]);
+                n += 1;
+                *seen.entry((dxgi, unit, element_bytes(dxgi as u32), levels >> 5)).or_default() += 1;
+                if element_bytes(dxgi as u32) != Some(unit as usize & 0xFFF) {
+                    table.push(format!("{name}: texture {i}: DXGI {dxgi}, +0x0C 0x{unit:04x}"));
+                }
+                if tex.levels != levels.max(1) as u32 || tex.data.len() != u32_(d, t + 8).unwrap() as usize * (unit as usize & 0xFFF) {
+                    differ.push(format!("{name}: texture {i}: read {} levels, {} bytes", tex.levels, tex.data.len()));
+                }
+            }
+        });
+        let dicts: std::collections::BTreeSet<&str> = table.iter().map(|x| x.split(": ").next().unwrap()).collect();
+        println!("{n} textures; {} in {} dictionaries where the DXGI table and +0x0C differ; {} read otherwise than the game reads them", table.len(), dicts.len(), differ.len());
+        for ((dxgi, unit, table, above), k) in &seen {
+            println!("  DXGI {dxgi}: +0x0C 0x{unit:04x}, table {table:?}, +0x42 >> 5 = {above}: {k}");
+        }
+        for x in table.iter().take(20).chain(differ.iter().take(20)) {
+            println!("  {x}");
+        }
+        assert!(n > 0 && differ.is_empty());
     }
 }

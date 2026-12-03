@@ -1528,10 +1528,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn game() -> Option<(PathBuf, Ctx)> {
+    pub(crate) fn game() -> Option<(PathBuf, Ctx)> {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
         Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }))
+    }
+
+    /// Every resource of the types `tys` in VICERPF_GAME_DIR as `f(path, type, bytes, virtual size)`,
+    /// decoded only as far as its virtual block (the rest is zeros): the surveys of model.rs and
+    /// texture.rs read about 2.5 GB this way instead of the 60 GB the whole entries take.
+    pub(crate) fn virtual_blocks(tys: &[u8], mut f: impl FnMut(&str, u8, &[u8], usize)) {
+        use std::io::Read;
+        let Some((dir, ctx)) = game() else { return };
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.ty.is_some_and(|t| tys.contains(&t)) && e.virt > 0 && e.cipher.is_none()) {
+                let virt = e.virt as usize;
+                let mut d = vec![0u8; e.size as usize];
+                let (mut at, mut pos) = (0, e.stored - e.chunks.iter().map(|c| (c.stored + c.pad) as u64).sum::<u64>());
+                for c in &e.chunks {
+                    if at >= virt {
+                        break;
+                    }
+                    let piece = a.src.read_at(a.base + e.offset + pos, c.stored as usize).unwrap();
+                    let want = (virt - at).min(c.size as usize);
+                    match c.codec {
+                        0 => d[at..at + want].copy_from_slice(&piece[..want]),
+                        3 => flate2::read::ZlibDecoder::new(&piece[..]).read_exact(&mut d[at..at + want]).unwrap(),
+                        x => panic!("{}/{}: codec {x}", a.label, ctx.name(e)),
+                    }
+                    (at, pos) = (at + c.size as usize, pos + (c.stored + c.pad) as u64);
+                }
+                f(&format!("{}/{}", a.label, ctx.name(e)), e.ty.unwrap(), &d, virt);
+            }
+        }
     }
 
     /// Decodes up to 300 entries (under 64 MB) of every archive and nested archive in VICERPF_GAME_DIR.

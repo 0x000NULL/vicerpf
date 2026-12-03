@@ -145,7 +145,9 @@ Each entry goes to its own path under the output folder, by what it holds:
 - Texture dictionaries (`.ztd`) go to a folder with one PNG per texture (BC1/3/4/5/7 and B8G8R8A8,
   R8G8B8A8, 16-bit R as 16-bit grey), and DDS for BC6H (HDR), which has no PNG form here; `--dds` writes
   DDS for all. BCn blocks are decoded by bcpack-rs; the 4 KiB Gfx10 detiling is ported from it. A
-  sample of 200 dictionaries from across the package: 255 PNG, 180 DDS, 0 failures.
+  sample of 200 dictionaries from across the package: 255 PNG, 180 DDS, 0 failures. Textures in other
+  formats (R8, A8, R16G16B16A16 float and four more: 132 textures in 9 dictionaries) are left out with a
+  message, and the rest of their dictionary converts.
 - Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack-compressed) go to PNG through bcpack-rs. A
   store is read whole (the largest is 2.8 GB).
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
@@ -179,7 +181,9 @@ the original entry is the template, and an unedited file gives back the entry's 
   filter), encoded in the texture's own format (BC1-5 and BC7 by block_compression, RGBA/BGRA, 16-bit
   R from 16-bit grey) and tiled the way the console reads it.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
-  sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). The packets go
+  sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). NNN picks the
+  sound; the hash is the stream's id, there for people (builds up to d0e58a3 wrote another number for
+  packs with flag 0x10000, and their folders still go back). The packets go
   into 2 KiB pages with a new seek table and sample count. Music streams (radio songs, score stems) take
   one file per channel and are laid out again block by block; a one-channel stream laid out from its
   own packets is byte for byte the stored one (all 243 music streams of a sample check out).
