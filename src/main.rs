@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Parser)]
-#[command(version, about = "List and extract GTA VI RPF9 archives")]
+#[command(version, about = "List, extract, convert, verify and rebuild GTA VI RPF9 archives")]
 struct Cli {
     /// The game executable the keys are read from (default: game_scarlett_master.exe above the archive)
     #[arg(long, global = true)]
@@ -66,7 +66,7 @@ enum Cmd {
         #[arg(short, long)]
         long: bool,
     },
-    /// Convert entries to formats other tools read: PSIN to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus
+    /// Convert entries to formats other tools read: PSIN to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus, models to glTF
     Convert {
         /// An entry, or an archive (all its entries)
         path: String,
@@ -256,7 +256,8 @@ enum ModCmd {
     },
     /// Check a mod folder without writing anything: every file names an entry or a converted form
     /// of one, converted files go back (image sizes, labels, sound channels), raw files keep their
-    /// entry's kind and a resource's physical block. Lists every problem; exits non-zero on errors
+    /// entry's kind and a resource's physical block and read as its format (a file for a nested archive
+    /// as an archive that passes verify's table checks). Lists every problem; exits non-zero on errors
     Check {
         /// The game folder
         game: PathBuf,

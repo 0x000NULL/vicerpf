@@ -41,7 +41,9 @@ Status, Xbox 1.0.2.1 under VIctory: on 2026-12-01 a rebuilt archive with one cha
 (vicerpf up to 0.2.1); a later launch that day, with rebuilt data.rpf, audio.rpf and textures.rpf from
 the current writer, ran for about 13 minutes with 813,549 DirectStorage requests and none failed. The
 game read the rebuilt text table, PSIN file and texture dictionaries, and drew a texture edited while
-it ran (the main README, "Mods", has the details and what was not shown). The run of 2026-12-01: with a rebuilt `common.rpf` the log shows
+it ran (the main README, "Mods", has the details and what was not shown). A fourth launch, on archives
+rebuilt by `mod install` of two mods, stayed on the start screen because the screen was locked: 9,767
+requests, none failed, and both mods' texts and the edited PSIN values in the game's memory. The run of 2026-12-01: with a rebuilt `common.rpf` the log shows
 
 ```
 archive signature switch RVA 0x8EC200

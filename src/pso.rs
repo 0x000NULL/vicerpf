@@ -446,7 +446,7 @@ pub fn apply(d: &[u8], xml: &str) -> Result<Vec<u8>> {
 
 /// Rewrites the CHKS section: { u32 BE file length, u32 BE checksum, 0x7A707070 }, the checksum being
 /// joaat over signed bytes, seeded 0x3FAC7125, of the whole file with those two fields zeroed (the
-/// reader 0x14407E6B0 checks it when asked to, hashing with 0x144DD1900).
+/// reader 0x14407E700 checks it when asked to, hashing with 0x144DD1900).
 fn checksum(d: &mut [u8]) {
     let Some(i) = d.windows(4).rposition(|w| w == b"CHKS") else { return };
     if i + 16 > d.len() {

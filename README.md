@@ -4,8 +4,8 @@
 
 Project page, release mirror and the RPF9 format write-up: **[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
 
-An OpenIV-style command line tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1): extract, search,
-mount and repack game files. It decrypts the archive tables and file data, decompresses them, walks nested
+An OpenIV-style tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1): a command line program, with
+a desktop window (below, "Desktop app"), to extract, search, mount, convert and repack game files. It decrypts the archive tables and file data, decompresses them, walks nested
 archives, shows entries by name, and writes changed copies of archives.
 
 The keys and cipher tables come from your own `game_scarlett_master.exe` when the tool runs (found
@@ -16,6 +16,7 @@ above the archive, or `--exe`). Nothing from the game is in this repository.
 ```
 vicerpf names build H:\GTA6\GTA6.Xbox.v1.0.2.1     # once: collect names from your copy (about 8 min)
 vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1     # how many entries of each archive have a name
+vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1 --unnamed   # archives and entry types by unnamed entries
 
 vicerpf info  common.rpf
 vicerpf ls    levels.rpf -r -l              # -r: inside nested archives, -l: sizes and storage
@@ -29,6 +30,8 @@ vicerpf verify H:\GTA6\GTA6.Xbox.v1.0.2.1        # signatures, layout, names; --
 
 A path names an archive on disk, then entries inside it, through nested archives:
 `levels.rpf/levels/americas/vehicles/vehicles_cars_sedan.rpf/stanierg2_roofext_taxi_cv_01.zft`.
+The archive is the shortest leading part of the path that is a file, so any form the system takes
+works (a drive, a folder relative to here, `/home/...`, `\\server\share\...`, `\\?\H:\...`).
 Extracted entries go to their own paths under the output folder.
 
 ### Names
@@ -104,10 +107,16 @@ manager (below). It is served on 127.0.0.1 only and refuses requests from other 
 serves it, for any browser.
 
 On Windows a double click on `vicerpf.exe` opens the same window, so a mod can be made without a
-terminal: it opens the game folder the program is in (or under), else the one chosen last time, else it
-asks for the game folder once and remembers it (`gui-folder.txt` beside the name list). A replaced
-texture shows its new picture, and **Build and install** says in the window when the mod loader is not
-in the mods folder (the game stops on a rebuilt archive without it).
+terminal. It opens the game folder the program is in (or under), else the one chosen last time, else it
+asks for it once with the Windows folder dialog and remembers the answer (`gui-folder.txt` beside the
+name list); a folder counts as the game folder when it holds `game_scarlett_master.exe` and at least one
+`.rpf`, and Cancel closes the program. The console shows `reading the archives ...` and is hidden when
+the window opens (under Windows Terminal, the default on Windows 11, it is minimized instead; closing
+it closes the app). In the window a texture is replaced only by a PNG and a sound only by an Ogg file,
+checked when the file is given; a replaced texture shows its new picture, and its PNG button still saves
+the game's own. The Changes panel says so whenever the mod loader is not in the mods folder, and
+**Build and install** says it again: the game stops on a rebuilt archive without `vicerpf_mods.dll`,
+which is not shipped as a binary and is built from `tools\modloader` (its README says how).
 
 ### Convert
 
@@ -145,7 +154,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   in 5 s; a map archive: 1,514 in 200 s, no failures. No normals (Blender computes them), skeleton,
   skinning or lower levels of detail yet. Vehicle paint is a colour, not a texture, so bodies come
   out plain; a ped's skin and head textures are assigned by the game when it builds the ped, so
-  heads come out untextured while clothes and whole-body models are textured. Vertex buffer
+  heads come out untextured while clothes and whole-body models are textured. A vehicle's wheels and
+  bolt-on parts (bumpers, exhausts, spoilers) are models of their own, which the game attaches when
+  it builds the vehicle; `convert` writes each model by itself. Vertex buffer
   dictionaries (`.zvert`: other vertices for a model's triangles, used by the static vehicle props)
   go to glTF points, as they hold no triangles.
 
@@ -215,6 +226,7 @@ vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 build        # once: what every entry m
 vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 picador      # entries that mention it; for an entry path,
                                                     # also the entries it mentions
 vicerpf hash  picador                                 # joaat and name64 of a text
+vicerpf hash  joaat picador                           # only that hash, bare (also murmur, name64)
 vicerpf whatis 0x59E0FBF3 --exe game_scarlett_master.exe   # names with that hash
 ```
 
@@ -226,6 +238,10 @@ matches out (a u32 matches one of a million names by chance about once in 4,000 
 The index is kept beside the name list and used only while no archive (and not the name list) has
 changed since it was built. `diff` matches entries by name and calls an entry changed when its trailer
 digest or size differs, so it reads no file data; each side's keys come from its own executable.
+Names are kept by hash, so the list made for one build names the same entries of the next; when a new
+build adds entries the list does not name, `diff` and its changelog end by saying how many, and that
+`names build <new folder>` adds the new build's names to the same list. `--mods` names each installed
+mod that changes an entry the new build changed or removed, whole files and converted edits alike.
 
 ### Scripting and AI agents
 
@@ -293,14 +309,28 @@ did not:
   again (its three chunk requests, 74 seconds after the first read and 27 seconds after the edit) and
   drew the painted icons of the menu's first page, without a restart. The other one,
   pausemenu_map.ztd, was read once, after the edit, and the map screen still showed its filter icons
-  unpainted. Why is not known: the game may draw them from a texture store (data\ttdb\ui).
+  unpainted. Why is not known.
 - Two mods: both were installed together, the install named the text table both change and said that
   the later mod wins where they change the same label, and the scan found the texts of both. Which text
   the shared label has in the game was not read back there (the rebuilt table decodes to the later
-  mod's). Uninstalling them left the mods folder as it was.
+  mod's). After `mod uninstall` of both, and with the `mod live` pack's archive and the loader taken out
+  by hand, the mods folder listed as before (names and sizes).
 - Not shown: the replaced sound and the replaced loading spinner texture, which the game did not ask
-  for in that session (it read 383 other sounds of the rebuilt audio.rpf without error); and a texture
+  for in that session (its requests fell in 383 other sound packs of the rebuilt audio.rpf, 324 of them
+  read whole, none failed); and a texture
   stored in zlib chunks by `mod pack`, since the textures drawn were `mod live`'s.
+
+A fourth launch that day (16:52 to 17:05) ran on a data.rpf, audio.rpf and textures.rpf rebuilt by
+`mod install` of two mods (labels of the text table, one of them changed by both; the colour table; two
+pause menu dictionaries, 110 textures stored in zlib chunks; one sound). The screen was locked, so no key
+reached the game and it stayed on its start screen until it was closed: 9,767 DirectStorage requests,
+none failed. On that screen the game had read the rebuilt `global` (one zlib chunk, 1,435,708 stored
+bytes for 3,932,160) and the rebuilt colour table whole. A scan of the process found the label texts of
+both mods in the string page, with the later mod's text for the label both change and not the earlier
+mod's, and the edited colours inside the game's own colour table, between its other groups and not behind
+the file's header: the PSIN file was parsed, not only read. The textures and the sound were not asked for
+on that screen, and no edited label was on screen. `mod uninstall` of both mods then removed everything
+vicerpf had put into the mods folder: its listing (names, sizes, times) was the one taken before.
 
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
@@ -344,7 +374,10 @@ applied on top of the raw file; a raw file from a later mod replaces the entry a
 dropped. The conflict report says which. Two `.xml` files for one entry are an error, and so is a whole
 file for an archive together with files that go inside it. Uninstalling the last mod leaves nothing behind.
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown
-labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), resources
+labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files
+that do not read as the entry's format (a file for a nested archive has to open as an archive whose table
+of contents passes `verify`'s checks, in the archives nested in it too; a file for a PSIN file, a text
+table, a texture dictionary, a model or a sound has to read as one), resources
 whose physical block would change, every refusal of the writer (it runs the writer's checks on each
 archive the mod touches, nested ones included, without copying them) and a missing mod loader (without it the game stops on the first
 rebuilt archive).
@@ -353,11 +386,13 @@ rebuilt archive).
 
 `vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC
 chunk 6) that do not verify under the executable's RSA key (the game's own check: docs/FORMAT.md,
-"Signature"; archives vicerpf wrote fail it, by necessity), entries outside their
+"Signature"; an archive vicerpf wrote cannot pass it, so for an archive whose table is in the clear this
+is a note, printed and counted apart from the problems), entries outside their
 archive or overlapping another, resources the game could not place in memory (it replays how the game
 fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of a resource"), named
 entries whose joaat column disagrees, and with `--data` entries that do not decode to their size (zlib's
-Adler-32 covers compressed contents). It exits with 1 if any. The whole 1.0.2.1 package (1,255,039
+Adler-32 covers compressed contents). It exits with 1 if there is a problem; notes alone leave it at 0,
+so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039
 entries) checks in about 2 s without `--data` and has no problem; an archive written by vicerpf 0.2.1
 or older with a changed resource is reported (`the game cannot place this resource`), which is the form
 that stopped the game.
@@ -448,5 +483,6 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
 cargo build --release
 ```
 
-The format is in [docs/FORMAT.md](docs/FORMAT.md). `tools/rpfdump` is the one-run VIctory mod that
+The format is in [docs/FORMAT.md](docs/FORMAT.md), with every entry type, the game address of its
+handler, and the formats `convert` reads. `tools/rpfdump` is the one-run VIctory mod that
 dumped the decrypted tables used to confirm it.

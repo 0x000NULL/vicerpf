@@ -330,14 +330,28 @@ did not:
   again (its three chunk requests, 74 seconds after the first read and 27 seconds after the edit) and
   drew the painted icons of the menu's first page, without a restart. The other one,
   pausemenu_map.ztd, was read once, after the edit, and the map screen still showed its filter icons
-  unpainted. Why is not known: the game may draw them from a texture store (data\ttdb\ui).
+  unpainted. Why is not known.
 - Two mods: both were installed together, the install named the text table both change and said that
   the later mod wins where they change the same label, and the scan found the texts of both. Which text
   the shared label has in the game was not read back there (the rebuilt table decodes to the later
-  mod's). Uninstalling them left the mods folder as it was.
+  mod's). After `mod uninstall` of both, and with the `mod live` pack's archive and the loader taken out
+  by hand, the mods folder listed as before (names and sizes).
 - Not shown: the replaced sound and the replaced loading spinner texture, which the game did not ask
-  for in that session (it read 383 other sounds of the rebuilt audio.rpf without error); and a texture
+  for in that session (its requests fell in 383 other sound packs of the rebuilt audio.rpf, 324 of them
+  read whole, none failed); and a texture
   stored in zlib chunks by `mod pack`, since the textures drawn were `mod live`'s.
+
+A fourth launch that day (16:52 to 17:05) ran on a data.rpf, audio.rpf and textures.rpf rebuilt by
+`mod install` of two mods (labels of the text table, one of them changed by both; the colour table; two
+pause menu dictionaries, 110 textures stored in zlib chunks; one sound). The screen was locked, so no key
+reached the game and it stayed on its start screen until it was closed: 9,767 DirectStorage requests,
+none failed. On that screen the game had read the rebuilt `global` (one zlib chunk, 1,435,708 stored
+bytes for 3,932,160) and the rebuilt colour table whole. A scan of the process found the label texts of
+both mods in the string page, with the later mod's text for the label both change and not the earlier
+mod's, and the edited colours inside the game's own colour table, between its other groups and not behind
+the file's header: the PSIN file was parsed, not only read. The textures and the sound were not asked for
+on that screen, and no edited label was on screen. `mod uninstall` of both mods then removed everything
+vicerpf had put into the mods folder: its listing (names, sizes, times) was the one taken before.
 
 ## Looking at a TOC
 
