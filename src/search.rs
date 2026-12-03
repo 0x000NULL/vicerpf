@@ -7,6 +7,7 @@
 //!
 //! - PSIN and RBF0 files: the XML `convert` writes;
 //! - text tables: label and text, one a line (the lines of `convert`'s JSON);
+//! - other PSO resources, with `--resources`: the XML `convert` writes;
 //! - texture dictionaries: the names of their textures, each with its name64 in hex (the hash a
 //!   model names a texture by), one a line;
 //! - entries that are text already: UTF-8 without control bytes other than tab and line ends.
@@ -39,7 +40,7 @@ use tantivy::{Index, IndexWriter, ReloadPolicy, TantivyDocument};
 
 /// What the index holds and how its words are split. A change to either, a decoder's output included,
 /// bumps it, and an index of another version is then refused.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// The file in the index folder that records the version and the archives it was built from.
 const STAMP: &str = "vicerpf.stamp";
 
@@ -127,8 +128,8 @@ impl TokenStream for WordStream {
     }
 }
 
-/// The text of an entry, when it has one (see the module comment).
-fn text_of(pf: &'static Platform, data: &[u8], name: &str, virt: u64, dict: &Dict) -> Option<String> {
+/// The text of an entry, when it has one (see the module comment); a PSO resource's only with `resources`.
+fn text_of(pf: &'static Platform, data: &[u8], name: &str, virt: u64, dict: &Dict, resources: bool) -> Option<String> {
     if data.starts_with(b"PSIN") {
         return convert::psin_xml(data, dict).ok();
     }
@@ -136,7 +137,10 @@ fn text_of(pf: &'static Platform, data: &[u8], name: &str, virt: u64, dict: &Dic
         return crate::rbf::to_xml(data).ok();
     }
     if texttable::is_table(data) {
-        let lines: Vec<String> = texttable::entries(data).ok()??.into_iter().map(|(k, v)| format!("{}: {}", (dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")), serde_json::Value::from(v))).collect();
+        let Ok(Some(list)) = texttable::entries(data) else {
+            return if resources { crate::pso::to_xml(data, virt, dict).ok().flatten() } else { None };
+        };
+        let lines: Vec<String> = list.into_iter().map(|(k, v)| format!("{}: {}", (dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")), serde_json::Value::from(v))).collect();
         return Some(lines.join("\n"));
     }
     if name.ends_with(&pf.ext("td")) && virt > 0 {
@@ -185,7 +189,7 @@ fn write_index(path: &Path, stamp: &str, docs: impl ParallelIterator<Item = (Str
     Ok(())
 }
 
-pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
+pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64, resources: bool) -> Result<()> {
     let t0 = std::time::Instant::now();
     let stamp = stamp(ctx.names.path.as_deref(), dir)?;
     let archives = ctx.archives(dir)?;
@@ -193,19 +197,21 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
     let names = convert::joaat_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     eprintln!("{} entries; reading ...", jobs.len());
-    // what each entry was indexed as: name only, PSIN, text table, texture dictionary, text, RBF0
-    let kinds: [AtomicUsize; 6] = Default::default();
+    // what each entry was indexed as: name only, PSIN, text table, texture dictionary, text, RBF0, other
+    // PSO resource, or a PSO resource by name only (without `resources`)
+    let kinds: [AtomicUsize; 8] = Default::default();
     let docs = || jobs.par_iter().map(|(a, e)| {
         let name = ctx.name(e);
         // zdr, zft, zdd, zbn, zbdr, zbdd, zbft, zvert: models, collision and vertex buffers hold no text
-        let text = if e.size > max_mb << 20 || matches!(e.ty, Some(2 | 3 | 4 | 6 | 15 | 16 | 17 | 18)) {
-            None
-        } else {
-            a.read(&ctx.exe, e).ok().and_then(|d| text_of(ctx.exe.platform, &d, &name, e.virt, &Dict(&lookup)).map(|t| (t, d)))
+        let data = if e.size > max_mb << 20 || matches!(e.ty, Some(2 | 3 | 4 | 6 | 15 | 16 | 17 | 18)) { None } else { a.read(&ctx.exe, e).ok() };
+        let text = data.as_ref().and_then(|d| text_of(ctx.exe.platform, d, &name, e.virt, &Dict(&lookup), resources));
+        let kind = match (&data, &text) {
+            (Some(d), Some(_)) => if d.starts_with(b"PSIN") { 1 } else if d.starts_with(crate::rbf::MAGIC) { 5 } else if convert::pso_resource(d) { 6 } else if texttable::is_table(d) { 2 } else if e.virt > 0 { 3 } else { 4 },
+            (Some(d), None) if convert::pso_resource(d) => 7,
+            _ => 0,
         };
-        let kind = text.as_ref().map_or(0, |(_, d)| if d.starts_with(b"PSIN") { 1 } else if d.starts_with(crate::rbf::MAGIC) { 5 } else if texttable::is_table(d) { 2 } else if e.virt > 0 { 3 } else { 4 });
         kinds[kind].fetch_add(1, Ordering::Relaxed);
-        (format!("{}/{name}", a.label), text.map(|t| t.0))
+        (format!("{}/{name}", a.label), text)
     });
     let path = index_path(ctx.names.path.as_deref(), dir)?;
     // one folder per process: builds started together (same names list, same folder) must not clear each other's files
@@ -228,8 +234,9 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
     }
     let _ = std::fs::remove_dir_all(&path);
     crate::mods::patiently(|| std::fs::rename(&tmp, &path))?;
-    let [none, psin, table, ztd, text, rbf] = kinds.map(AtomicUsize::into_inner);
-    println!("{} entries in {:.0?}: {psin} PSIN, {table} text tables, {ztd} texture dictionaries, {text} text files, {rbf} RBF0 layouts, {none} by path only: {}", jobs.len(), t0.elapsed(), path.display());
+    let [none, psin, table, ztd, text, rbf, pso, left] = kinds.map(AtomicUsize::into_inner);
+    let why = if left > 0 { format!(" ({left} of them PSO resources: --resources indexes their XML too)") } else { String::new() };
+    println!("{} entries in {:.0?}: {psin} PSIN, {table} text tables, {pso} other PSO resources, {ztd} texture dictionaries, {text} text files, {rbf} RBF0 layouts, {} by path only{why}: {}", jobs.len(), t0.elapsed(), none + left, path.display());
     Ok(())
 }
 
@@ -375,18 +382,23 @@ mod tests {
         use vicerpf_core::platform::XBOX_SERIES;
         let none = |_| None;
         let dict = Dict(&none);
-        assert_eq!(text_of(&XBOX_SERIES, b"\xEF\xBB\xBFkey = value\r\n", "a.ini", 0, &dict).as_deref(), Some("key = value\r\n"));
-        assert_eq!(text_of(&XBOX_SERIES, b"abc\0def", "a.bin", 0, &dict), None);
-        assert_eq!(text_of(&XBOX_SERIES, &[0xFF, 0xFE, b'a', 0], "a.txt", 0, &dict), None);
+        assert_eq!(text_of(&XBOX_SERIES, b"\xEF\xBB\xBFkey = value\r\n", "a.ini", 0, &dict, false).as_deref(), Some("key = value\r\n"));
+        assert_eq!(text_of(&XBOX_SERIES, b"abc\0def", "a.bin", 0, &dict, false), None);
+        assert_eq!(text_of(&XBOX_SERIES, &[0xFF, 0xFE, b'a', 0], "a.txt", 0, &dict, false), None);
         let table = crate::texttable::tests::table();
-        assert_eq!(text_of(&XBOX_SERIES, &table, "t", table.len() as u64, &dict).as_deref(), Some("0x7C407083: \"Cash\""));
+        assert_eq!(text_of(&XBOX_SERIES, &table, "t", table.len() as u64, &dict, false).as_deref(), Some("0x7C407083: \"Cash\""));
+        // a PSO resource that is not a text table: its XML with `resources`, else by path only
+        let (res, virt) = crate::pso::resource::tests::resource(&[(0xB2, 4, &[(0x61, 0, 21, 0, 0)])], (0xE1, &[]), &[(0xB2, 7u32.to_le_bytes().to_vec())], 1);
+        assert_eq!(text_of(&XBOX_SERIES, &res, "r.zmap", virt, &dict, false), None);
+        assert_eq!(text_of(&XBOX_SERIES, &res, "r.zmap", virt, &dict, true), crate::pso::to_xml(&res, virt, &dict).unwrap());
+        assert_eq!(text_of(&XBOX_SERIES, &table, "t", table.len() as u64, &dict, true).as_deref(), Some("0x7C407083: \"Cash\""));
         // an RBF0 layout as the XML `convert` writes
         let rbf = crate::rbf::tests::sample(None);
-        let xml = text_of(&XBOX_SERIES, &rbf, "l.zmt", 0, &dict).unwrap();
+        let xml = text_of(&XBOX_SERIES, &rbf, "l.zmt", 0, &dict, false).unwrap();
         assert_eq!(xml, crate::rbf::to_xml(&rbf).unwrap());
         assert!(xml.contains("Alpha"), "{xml}");
-        assert_eq!(text_of(&XBOX_SERIES, b"RBF0 not a layout", "l.zmt", 0, &dict), None);
-        assert_eq!(text_of(&XBOX_SERIES, &[0u8; 0x40], "t.ztd", 0x40, &dict), None); // a dictionary of no textures: path only
+        assert_eq!(text_of(&XBOX_SERIES, b"RBF0 not a layout", "l.zmt", 0, &dict, false), None);
+        assert_eq!(text_of(&XBOX_SERIES, &[0u8; 0x40], "t.ztd", 0x40, &dict, false), None); // a dictionary of no textures: path only
         // a dictionary of one texture (no pixels) named blank_black: its name and name64
         let mut d = vec![0u8; 0x100];
         let put = |d: &mut Vec<u8>, o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
@@ -398,6 +410,6 @@ mod tests {
         put(&mut d, 0x60 + 0x18, &0x6000_0000u64.to_le_bytes());
         put(&mut d, 0x60 + 0x30, &v(0xB0));
         put(&mut d, 0xB8, b"blank_black ");
-        assert_eq!(text_of(&XBOX_SERIES, &d, "t.ztd", 0x100, &dict).as_deref(), Some("blank_black 3fb347dace547ef9"));
+        assert_eq!(text_of(&XBOX_SERIES, &d, "t.ztd", 0x100, &dict, false).as_deref(), Some("blank_black 3fb347dace547ef9"));
     }
 }

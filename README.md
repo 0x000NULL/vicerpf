@@ -467,7 +467,10 @@ and builds a full-text index ([tantivy](https://github.com/quickwit-oss/tantivy)
 and decoded text: PSIN and RBF0 files as the XML `convert` writes, text tables as label and text, the names of a
 texture dictionary's textures with their name64 (so a texture's hash finds its dictionary; a dictionary
 whose textures do not all decode, 9 of the 2,612 in 1.0.2.1, is indexed by its path only), and entries
-that are UTF-8 text. `search <game> <words>` lists the entries whose path or text holds all the words
+that are UTF-8 text. The other PSO resources (259,783 in 1.0.2.1: map files, vehicle metadata ...) are
+indexed by their path only, and the summary says how many; `search <game> build --resources` indexes
+their XML too. It is not the default: they decode to about 47 GiB, against the 1,078 MB index of the
+rest. `search <game> <words>` lists the entries whose path or text holds all the words
 (whole words, any case; `"two words"` in quotes is a phrase), each with the line that matched. Han, kana
 and hangul are written without spaces, so there each character is a word and a run of them in the query
 is a phrase. A hash is found with or without its `0x`. A query that begins with `-` (a word left out)

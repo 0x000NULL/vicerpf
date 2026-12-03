@@ -238,6 +238,10 @@ enum Cmd {
         /// With build: skip entries larger than this many MB
         #[arg(long, default_value_t = 64)]
         max_mb: u64,
+        /// With build: also index the XML of the PSO resources that are not text tables (map files,
+        /// vehicle metadata ...), which are otherwise found by their path only
+        #[arg(long)]
+        resources: bool,
     },
     /// The game's hashes of text: joaat (32-bit: labels, script and model names) and name64
     /// (64-bit: archive entry names, of the lowercase name without its extension). A first word `joaat`,
@@ -720,7 +724,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
-        Cmd::Search { dir, max_mb, .. } => search::build(&ctx, &exe_path, &dir, max_mb),
+        Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir } => mcp::serve(&ctx, &dir),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
