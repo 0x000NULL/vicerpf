@@ -202,7 +202,7 @@ language. `convert` runs the first with the entry on stdin and writes its stdout
 ```
 
 A Python file in the same folder is a plugin by itself (a hook). It names what it takes and makes in
-module-level names (`MATCH`, `EXT`, optionally `MAGIC` as bytes) and defines `convert(name, data)` and,
+module-level names (`MATCH`, `EXT`, optionally `MAGIC` as bytes; one of `MATCH` and `MAGIC` is needed) and defines `convert(name, data)` and,
 to go back, `back(name, original, data)`; both return bytes. vicerpf runs it with the system's Python
 (`python`, else `python3`) through a runner it carries, so it needs no manifest:
 
@@ -215,9 +215,12 @@ def back(name, original, data):   # mod pack: the edited <entry>.rev gives the e
     return data[::-1]
 ```
 
-What a hook prints goes to stderr, and a hook that raises fails its entry with the exception's message. A
-`.py` file without `convert` is left alone (it may be the helper of a command plugin). A machine without
-Python says so once and keeps the built-in converters.
+What a hook prints, and anything it or a program it starts writes to standard output, goes to stderr; a hook
+that raises fails its entry with the exception's message. A `.py` file without `convert`, or with neither
+`MATCH` nor `MAGIC`, is left alone (it may be the helper of a command plugin); one that fails to load is
+skipped with a message and does not stop other commands. When a hook and a manifest both take an entry, the
+one earlier by file name runs. Each call starts Python, so a hook adds about a quarter of a second to every
+run and to every converted entry. A machine without Python says so once and keeps the built-in converters.
 
 Programs built on vicerpf-core implement `vicerpf_core::plugin::Converter` instead.
 

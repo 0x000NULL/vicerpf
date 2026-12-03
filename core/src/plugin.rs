@@ -19,9 +19,10 @@
 //!
 //! A `.py` file in the plugins folder is a plugin by itself (a Python hook): the module-level names
 //! `MATCH`, `EXT` and optionally `MAGIC` (bytes) say what it takes and makes, `convert(name, data)` and
-//! optionally `back(name, original, data)` return bytes. It runs through a small runner (`hook.py`) on the
-//! system's Python, `python` else `python3`; a `.py` file without `convert` is left alone, it may be the
-//! helper of a command plugin. Without Python the hooks are skipped, with one note.
+//! optionally `back(name, original, data)` return bytes (a `MAGIC` given as `str` is taken as its UTF-8). It runs through a small runner (`hook.py`) on the
+//! system's Python, `python` else `python3`; a `.py` file without `convert`, or with neither `MATCH` nor `MAGIC`, is left alone (it may be the
+//! helper of a command plugin), and one that fails to load is skipped with a message. When a hook and a
+//! command plugin both take an entry, the one earlier by file name runs. Without Python the hooks are skipped, with one note.
 
 use anyhow::{bail, ensure, Context, Result};
 use std::io::Write;
@@ -136,8 +137,15 @@ pub fn load(dir: &Path) -> Result<Vec<CommandPlugin>> {
     files.sort();
     let mut plugins = Vec::new();
     for f in &files {
-        let p = if f.extension().is_some_and(|x| x == "py") { hook(f) } else { parse(f).map(Some) };
-        plugins.extend(p.with_context(|| format!("plugin {}", f.display()))?);
+        if f.extension().is_some_and(|x| x == "py") {
+            // a .py that fails to load (syntax error, missing module) may be a helper: it must not stop every command
+            match hook(f) {
+                Ok(p) => plugins.extend(p),
+                Err(e) => eprintln!("vicerpf: skipping plugin {}: {e:#}", f.display()),
+            }
+        } else {
+            plugins.push(parse(f).with_context(|| format!("plugin {}", f.display()))?);
+        }
     }
     Ok(plugins)
 }
@@ -160,6 +168,9 @@ fn hook(path: &Path) -> Result<Option<CommandPlugin>> {
         return Ok(None);
     }
     let Some(py) = python() else { return Ok(None) };
+    // the runner runs in the hook's folder: a path relative to the cwd would be wrong there
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = abs.as_path();
     let dir = path.parent().unwrap_or(Path::new("."));
     let argv = |mode: &str| [py, "-c", HOOK_RUNNER, &path.to_string_lossy(), mode].map(String::from).to_vec();
     let mut v: serde_json::Value = serde_json::from_slice(&run(dir, &argv("info"), "", b"", None)?).context("the runner's answer is not JSON")?;
@@ -231,13 +242,27 @@ def convert(name, data):
 ").unwrap();
         std::fs::write(dir.join("helper.py"), "X = 1
 ").unwrap();
+        std::fs::write(dir.join("helper2.py"), "def convert(d):
+    return d
+").unwrap();
+        std::fs::write(dir.join("broken.py"), "import missing_module_xyz
+").unwrap();
+        std::fs::write(dir.join("fd.py"), "import os
+MATCH = '*.fd'
+EXT = 'x'
+MAGIC = 'ab'
+def convert(name, data):
+    os.write(1, b'JUNK')
+    return b'ok'
+").unwrap();
         let p = load(&dir).unwrap();
         if python().is_none() {
             eprintln!("no Python on this machine: the hook test is skipped");
             assert!(p.is_empty());
         } else {
-            assert_eq!(p.len(), 2, "helper.py has no convert and is left alone");
-            let (bad, up) = (&p[0], &p[1]);
+            assert_eq!(p.len(), 3, "helpers and a broken file are left alone");
+            let (bad, fd, up) = (&p[0], &p[1], &p[2]);
+            assert!(fd.handles("a.fd", b"ab") && fd.convert("a.fd", b"").unwrap() == b"ok", "fd 1 is not the result");
             assert!(up.handles("a.txt", b"abc") && !up.handles("a.txt", b"xbc") && !up.handles("a.zdr", b"abc"));
             assert_eq!(up.convert("a.txt", b"abc").unwrap(), b"a.txt:ABC");
             assert_eq!(up.back("a.txt", b"Q", b"XYZ").unwrap().unwrap(), b"Qxyz");
