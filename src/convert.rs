@@ -181,7 +181,7 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
 fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Path, dict: &Dict) -> Result<()> {
     let (sa, se) = ctx.open(skeleton)?;
     let se = se.with_context(|| format!("{skeleton} is an archive, not an entry"))?;
-    let bones = model::drawables(&sa.read(&ctx.exe, &se)?, se.virt as usize)?.into_iter().map(|d| d.bones).find(|b| !b.is_empty()).with_context(|| format!("{skeleton} holds no skeleton"))?;
+    let bones = model::drawables(&sa.read(&ctx.exe, &se)?, se.virt as usize)?.into_iter().map(|d| d.bones).find(|b| b.iter().any(|b| b.parent.is_some())).with_context(|| format!("{skeleton} holds no skeleton (no bone with a parent)"))?;
     let (own, mut parts) = (bones.len(), Vec::new());
     for e in a.entries.iter().filter(|e| !a.is_archive(e) && e.virt > 0) {
         let name = ctx.name(e);
@@ -252,6 +252,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let dict = Dict(&lookup);
     let mut n = Count::default();
     if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() {
+        ensure!(join.is_none(), "--join takes an archive: {path} is a texture store");
         store(Path::new(path), out, &ctx.names, &mut n)?;
         return report(ctx, &n);
     }

@@ -916,9 +916,11 @@ dictionary's or a fragment's drawables without their own roots.
   26,421 bones of the player archive's 897 part skeletons have no parent) are given in the frame of
   a bone of the ped's skeleton that the part does not name: the eye bones of two peds lie 0.73 from
   the vertices they carry as the part places them and 0.001 from them when hung on the head bone,
-  the parent of the rig's top bone in the 45 animal fragments that hold it; the left and the right calf bones of one
+  the parent of the rig's top bone in the 45 animal fragments that hold it (that top bone has 17
+  bones under it, the eye bones among them; the rig's other top bone, with 26, is in no fragment);
+  the left and the right calf bones of one
   pair of trousers are given 0.012 apart, so they are in the frames of different bones. Where the
-  game takes their parents from was not found (not in the bone records or the skeleton's tables; two
+  game takes their parents from was not found, beyond that top bone (not in the bone records or the skeleton's tables; two
   of the bone names looked for are not in the executable, nor their hashes in six kit and ped
   definition files or in the 488 entries of the compute graph, compute scheme, face engine and
   secondary motion asset map archives and the generated secondary motion file).
@@ -930,12 +932,15 @@ dictionary's or a fragment's drawables without their own roots.
   pattern names go into one file under one skeleton, the one of the entry `--skeleton` names: a part's
   bones become that skeleton's bones of the same joaat, each part is a mesh of its own on a node with
   the one skin, and a bone the skeleton lacks is added after its bones, with the parent and the place
-  a part's own skeleton gives it (no parent for the top ones: see above) or none.
+  a part's own skeleton gives it (no parent for the top ones: see above) or none. The face rig's top
+  bone (joaat 0x54532D85) is hung on the head bone (joaat 0x34C53E77) with its place unchanged, and the
+  inverse bind matrices of it and the bones under it are taken after the head bone's.
 - The game's axes are Z up; glTF's are Y up.
 
 Not read by vicerpf: normals, tangents, colours, the lower levels of detail, a fragment's physics, a
 part's skeletons behind +0xA0 of its drawable. A ped's part is joined to the ped's skeleton only when
-`convert` is told the fragment that holds it; a part's own bones are not hung on the ped's.
+`convert` is told the fragment that holds it; of a part's own bones only the face rig's top bone is
+hung on the ped's.
 
 Checked against:
 - the drawable: its base constructor 0x14054BF10 (under the root constructor 0x1452FC3F0). It tests the

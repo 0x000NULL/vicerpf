@@ -409,7 +409,8 @@ pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
 /// of a part is the skeleton's bone of the same name hash; the game's skeletons hold a table from
 /// that hash to the bone (+0x20). A bone the skeleton lacks is added after the skeleton's, with
 /// the place and the parent the part gives it, or without a place when no part has it in a
-/// skeleton of its own.
+/// skeleton of its own. The face rig's top bone, which no part gives a parent, is hung on the head
+/// bone (`FACE_ROOT`).
 pub fn join(mut bones: Vec<Bone>, mut parts: Vec<Drawable>) -> Result<Vec<Drawable>> {
     let skeleton = bones.len();
     for d in &mut parts {
@@ -419,7 +420,8 @@ pub fn join(mut bones: Vec<Bone>, mut parts: Vec<Drawable>) -> Result<Vec<Drawab
             let b = Bone { parent: b.parent.and_then(|p| place.get(p).copied()), ..b };
             place.push(match bones.iter().position(|s| s.hash == b.hash) {
                 Some(i) => {
-                    if i >= skeleton && bones[i].name.is_empty() && !b.name.is_empty() {
+                    // the parent must not be under the bone itself, or the bones make a loop
+                    if i >= skeleton && bones[i].name.is_empty() && !b.name.is_empty() && !b.parent.is_some_and(|p| under(&bones, p, i)) {
                         bones[i] = b; // a part before this one only named the bone; this one holds it
                     }
                     i
@@ -439,8 +441,48 @@ pub fn join(mut bones: Vec<Bone>, mut parts: Vec<Drawable>) -> Result<Vec<Drawab
             }
         }
     }
+    let (face, head) = (FACE_ROOT.0, FACE_ROOT.1);
+    if let (Some(f), Some(h)) = (bones.iter().position(|b| b.hash == face && b.parent.is_none()), bones[..skeleton].iter().position(|b| b.hash == head)) {
+        // the rig is given in the head bone's frame: its model space is the head bone's space
+        let to_head = bones[h].inverse_bind;
+        bones[f].parent = Some(h);
+        let rig: Vec<usize> = (0..bones.len()).filter(|&i| under(&bones, i, f)).collect();
+        for i in rig {
+            bones[i].inverse_bind = affine(&bones[i].inverse_bind, &to_head);
+        }
+    }
     parts.insert(0, Drawable { geometries: Vec::new(), diffuse: Vec::new(), bones, name: String::new() });
     Ok(parts)
+}
+
+/// joaat of the face rig's top bone and of the head bone, its parent in the 45 fragments that hold
+/// it; the eye bones lie 0.001 from their vertices hung there (docs/FORMAT.md, "A ped's skeleton").
+const FACE_ROOT: (u32, u32) = (0x5453_2D85, 0x34C5_3E77);
+
+/// Whether bone `i` is `top` or under it.
+fn under(bones: &[Bone], mut i: usize, top: usize) -> bool {
+    for _ in 0..=bones.len() {
+        if i == top {
+            return true;
+        }
+        match bones[i].parent {
+            Some(p) => i = p,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// `a` after `b`, as matrices of 16 floats by columns whose fourth row is taken as 0, 0, 0, 1 (the
+/// entries' inverse bind matrices have other values there).
+fn affine(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut c = *a;
+    for col in 0..4 {
+        for r in 0..3 {
+            c[col * 4 + r] = (0..3).map(|k| a[k * 4 + r] * b[col * 4 + k]).sum::<f32>() + if col == 3 { a[12 + r] } else { 0.0 };
+        }
+    }
+    c
 }
 
 /// A store's chunk table and texture index, without its data.
@@ -905,6 +947,25 @@ mod tests {
         // a bone number past a part's bones is refused
         let bad = part("bad", vec![bone("", 2, None, 0.0)], [1, 0, 0, 0, 0, 0, 0, 0]);
         assert!(join(vec![bone("root", 1, None, 0.0)], vec![bad]).is_err());
+
+        // the face rig's top bone hangs on the head bone, and the rig's inverse bind matrices take the head's
+        let skeleton = vec![bone("root", 1, None, 0.0), bone("head", FACE_ROOT.1, Some(0), 1.0)];
+        let eyes = part("eyes", vec![bone("face", FACE_ROOT.0, None, 0.0), bone("eye", 5, Some(0), 2.0)], [1, 0, 0, 0, 0, 0, 0, 0]);
+        let ds = join(skeleton, vec![eyes]).unwrap();
+        assert_eq!(ds[0].bones.iter().map(|b| b.parent).collect::<Vec<_>>(), [None, Some(0), Some(1), Some(2)]);
+        assert_eq!((ds[0].bones[2].inverse_bind[12], ds[0].bones[3].inverse_bind[12]), (-1.0, -3.0));
+
+        // a later part's parent under the bone it would place is not taken: that would be a loop
+        let a = part("a", vec![bone("", 4, None, 0.0), bone("c", 6, Some(0), 1.0)], [0; 8]);
+        let b = part("b", vec![bone("c", 6, None, 1.0), bone("x", 4, Some(0), 2.0)], [0; 8]);
+        let ds = join(vec![bone("root", 1, None, 0.0)], vec![a, b]).unwrap();
+        assert_eq!(ds[0].bones.iter().map(|b| (b.hash, b.parent)).collect::<Vec<_>>(), [(1, None), (4, None), (6, Some(1))]);
+
+        // the fourth row is taken as 0, 0, 0, 1: a quarter turn about z after a step along x is a step along y
+        let turn = [0.0, 1.0, 0.0, 9.0, -1.0, 0.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 0.0, 0.0, 0.0, 9.0];
+        let step = [1.0, 0.0, 0.0, 9.0, 0.0, 1.0, 0.0, 9.0, 0.0, 0.0, 1.0, 9.0, 1.0, 0.0, 0.0, 9.0];
+        assert_eq!(&affine(&turn, &step)[12..15], &[0.0, 1.0, 0.0]);
+        assert_eq!(&affine(&turn, &step)[..3], &[0.0, 1.0, 0.0]);
     }
 
     /// A drawable built by hand (one model, one geometry, one meshlet of one triangle, positions

@@ -131,7 +131,7 @@ vicerpf convert textures.rpf -o out -r                      # texture dictionari
 vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
-vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/ambient_malebody.zft   # a ped's parts as one glTF on its skeleton
+vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
 
 Each entry goes to its own path under the output folder, by what it holds:
@@ -197,18 +197,21 @@ Each entry goes to its own path under the output folder, by what it holds:
   the skeleton's bone whose name has the same hash. A part does not say which skeleton is its ped's,
   so you name it: a fragment of `metaped_fragments.rpf`. The game's ped definitions say which
   (`packs/base/data/metapeds.zmt` in packs.rpf converts to XML: each of its 2,714 definitions holds
-  the name hash of its fragment in the member `_0x93124EBD`; 1,491 name `ambient_malebody` and 906
-  `ambient_femalebody`). The male body fragments hold the same bones in the same places, the
+  the name hash of its fragment in the member `_0x93124EBD`; 1,491 name the adult male body's and
+  906 the adult female body's). The male body fragments hold the same bones in the same places, the
   female, child and infant ones do not; on the wrong one the bones do not lie in the limbs (a male
   body's vertices are 0.09 from their bones on the male skeleton, 0.52 on the child's). Five parts
   of a cutscene ped (body, jacket, two heads, eyes): 1.5 s, a file of 1.9 MB, an armature of 604
   bones, and turning the upper arm bone turns the sleeve and the arm in it. Bones a part holds
-  itself and the skeleton lacks stay where the part puts them, at the top of the armature, because
-  the part gives them in the frame of one of the skeleton's bones and does not say which: the face
-  rig of a pair of eyes (43 bones), and the garment bones of the player's clothes (219 with the
-  face rig for a head, its eyes, a shirt, trousers and boots). Such a part stands right, eyes in
-  the head, but does not follow the body's bones when you pose them; `convert` prints how many
-  bones that is. A part whose shader names no diffuse texture stays plain.
+  itself and the skeleton lacks are given in the frame of one of the skeleton's bones that the part
+  does not name. The face rig (43 bones in the eyes and in one kind of head) has two top bones; the
+  one the game's fragments hold, under their head bone, is hung on the head bone with its 17 bones,
+  the eyeballs among them: turning the head turns the eyes with it (434 of 434 eye vertices). The
+  others stay where the part puts them, at the top of the armature: the rig's other top bone with
+  its 26 bones (60 of the 302 vertices of one kind of head follow them), and the garment bones of
+  clothes. Such a part stands right but does not follow the body's bones when you pose them (the player's T-shirt,
+  trousers and boots follow garment bones only); `convert` prints how many bones a file has that
+  the skeleton lacks. A part whose shader names no diffuse texture stays plain.
 
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
@@ -550,8 +553,8 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   not PSIN, and do not convert yet. Text tables cannot gain labels; a
   replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
 - Models convert out only (no glTF back to a drawable), without normals. A ped's parts are joined to
-  the ped's skeleton only with `--join` and `--skeleton`, which you name; the bones a part holds
-  itself (a face rig, garment bones) are not hung on the ped's bones.
+  the ped's skeleton only with `--join` and `--skeleton`, which you name; of the bones a part holds
+  itself only the face rig is hung on the ped's bones (on the head), not garment bones.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
   identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or
   decoded bytes, unseeded or seeded with the entry's name hash),
