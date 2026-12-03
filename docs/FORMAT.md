@@ -1612,11 +1612,16 @@ dictionary's or a fragment's drawables without their own roots.
   a part's own skeleton gives it (no parent for the top ones: see above) or none. The face rig's top
   bone (joaat 0x54532D85) is hung on the head bone (joaat 0x34C53E77) with its place unchanged, and the
   inverse bind matrices of it and the bones under it are taken after the head bone's. A `--join`
-  pattern `<archive>/<pattern>` takes parts of another archive. Under `--join` a shader whose own
-  base colour no store holds gets, when its shader has a DiffuseTex parameter, the base colour of the
-  kits' 0x147FDAB5 for the part (the first whose normal map the part names as an aligned u64, else
-  the first), else, with or without the parameter, the part's set's `<set>_c0_000_ab` when the part
-  names one of the set's `_nm`, `_muv_id` or `_muv_nm`. A part converted by itself is unchanged.
+  pattern `<archive>/<pattern>` (cut at its last `/` or `\`) takes parts of another archive; an
+  entry reached by two patterns is taken once, and a pattern that matches no model is an error.
+  Under `--join` a shader whose own base colour no store holds gets, when its shader has a
+  DiffuseTex parameter, the base colour of the kits' 0x147FDAB5 for the part (the first whose
+  normal map the part names as an aligned u64, else the first), else, with or without the
+  parameter, the part's set's `<set>_c0_000_ab` when the part names one of the set's `_nm`,
+  `_muv_id` or `_muv_nm`. Both are stand-ins: which of a part's skin
+  tones a ped has is picked at run time and was not found (the first stands in, so a ped's head,
+  hands and feet can differ: a female hand is listed in four tones, the feet in three), and the
+  clothes' `_ab` is not drawn by the game (above). A part converted by itself is unchanged.
 - The game's axes are Z up; glTF's are Y up.
 
 Not read by vicerpf: tangents, colours, the lower levels of detail, a fragment's physics, a

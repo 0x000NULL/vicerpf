@@ -225,7 +225,7 @@ Each entry goes to its own path under the output folder, by what it holds:
   of the archive folder writes every one. A ped's textures are assigned by the game when it builds
   the ped, so a part converted by itself has only the images its own shaders name: about half of the
   heads come out untextured (cutscene archive: 135 of 246 head models have an image), and so do most
-  clothes of the regular peds; `--join` (below) gives them the images the game's data ties to them. A vehicle's wheels
+  clothes of the regular peds; `--join` (below) gives them stand-ins from the game's data. A vehicle's wheels
   and bolt-on parts (bumpers, exhausts, spoilers) are models of their own, which the game attaches
   when it builds the vehicle; `convert` writes each model by itself. The fragment names where the
   wheels go (`wheel_lf`, `hub_lf`, ...) and the vehicle's recipes name the rim and tyre (models of
@@ -265,16 +265,19 @@ Each entry goes to its own path under the output folder, by what it holds:
   its 26 bones (60 of the 302 vertices of one kind of head follow them), and the garment bones of
   clothes. Such a part stands right but does not follow the body's bones when you pose them (the player's T-shirt,
   trousers and boots follow garment bones only); `convert` prints how many bones a file has that
-  the skeleton lacks. A pattern `<archive>/<pattern>` takes parts of another archive: a ped is spread
+  the skeleton lacks. A pattern `<archive>/<pattern>` (`/` or `\`) takes parts of another archive,
+  and a pattern that matches no model is an error, so no part goes missing unsaid: a ped is spread
   over several (arms and hands in `metapeds_hand.rpf`, legs and feet in `metapeds_f.rpf`, heads in
   `metapeds_head_*.rpf`, a garment in the archive of its first letter, the player's own parts in
   `metapeds_player.rpf`). Which parts make a ped is not listed in one place: the game's kits
   (`packs/base/data/character_kits_streamed.zmt`) list, per slot, the parts a ped is picked from,
   and the game picks; you name the parts.
-  A part whose shaders name no base colour the texture stores hold gets the one the game's data
-  ties to it: the base colour the kits list for the part (the skin of arms, hands, legs and of the
-  base head of ambient peds; with several, the one whose normal map the part names, else the
-  first), else the base colour of its texture set. A part's textures are named
+  A part whose shaders name no base colour the texture stores hold gets a stand-in from the game's
+  data, not the image the game draws: the base colour the kits list for the part (the skin of arms,
+  hands, legs and of the base head of ambient peds), else the base colour of its texture set. A
+  part the kits list in several skin tones takes the one whose normal map it names, else the first
+  in the file: the game picks the tone per ped, and how was not found, so one ped's head, hands and
+  feet can come out in different tones. A part's textures are named
   `<set>_c0_000_<kind>`, the set being the part's name without its last word (`_full`, `_cull_00`):
   `_ab` the base colour, `_nm` the normal map, `_muv_id` and `_muv_nm` the material maps of the
   clothes' shaders. The set's `_ab` is taken only when the part itself names a texture of the set.
@@ -282,9 +285,11 @@ Each entry goes to its own path under the output folder, by what it holds:
   material textures), not from that image; the `_ab` is the set's own base colour, so a shirt shows
   the colour of its set. Joined whole, the player's 110 high-detail parts have 99 objects with an
   image (7 before) and metapeds_t.rpf's 465 (T-shirts, tank tops) have 414 (16 before); 1.3 s for the player in a
-  T-shirt, jeans, boots, arms and hands. Not textured: a head whose shaders name no texture and
-  that no kit lists (the player's head), and hair, which the ped archives hold as a stand-in of one
-  triangle (the game draws hair from strand data that vicerpf does not read).
+  T-shirt, jeans, boots, arms and hands. Not textured: a head whose shaders name no texture, that
+  no kit lists and whose set has no `_ab` (the player's head, and nearly every cutscene ped's head
+  that names no image of its own: no kit lists those), a child's head, hands and feet (no kit
+  lists them either), and hair, which the ped archives hold as a stand-in of one triangle (the
+  game draws hair from strand data that vicerpf does not read).
 
 `convert` prints how many entries it wrote, how many it did not convert (a form it has no converter for:
 not a failure) and how many failed, and exits with status 1 when at least one failed.
@@ -725,9 +730,12 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   name are refused (none in the game's files).
 - Models convert out only (no glTF back to a drawable). A ped's parts are joined to
   the ped's skeleton only with `--join` and `--skeleton`, which you name; of the bones a part holds
-  itself only the face rig is hung on the ped's bones (on the head), not garment bones. Clothes
-  come out in their texture set's base colour, not in the colours the game composes for them, and
-  a head that no kit lists and whose shaders name no texture (the player's) stays plain.
+  itself only the face rig is hung on the ped's bones (on the head), not garment bones. A joined
+  ped's colours are stand-ins: clothes come out in their texture set's base colour, not in the
+  colours the game composes for them, and skin in one of the tones a kit lists, by file order where
+  the part's normal map does not pick one, so head, hands and feet can differ. A head that no kit
+  lists and whose shaders name no texture (the player's, a cutscene head that names none of its
+  own) and a child's skin stay plain.
 - `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
   identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or
   decoded bytes, unseeded or seeded with the entry's name hash),

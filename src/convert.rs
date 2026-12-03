@@ -206,20 +206,22 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
 
 /// `--join`: the models of `a` whose name matches one of `patterns`, in one glTF named after the first
 /// pattern, on the bones of the entry `skeleton` (a ped's parts on the fragment that holds the ped's
-/// skeleton). A pattern with a `/` is `<archive>/<pattern>`: parts of another archive (a ped's arms are
-/// in metapeds_hand.rpf). A shader that names no base colour of its own gets the part's albedo
-/// (`model::part_albedo`).
+/// skeleton). A pattern with a `/` or `\` is `<archive>/<pattern>`: parts of another archive (a ped's
+/// arms are in metapeds_hand.rpf). A pattern that matches no model is refused. A shader that names no
+/// base colour of its own gets the part's albedo (`model::part_albedo`).
 fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Path, dict: &Dict) -> Result<()> {
     let (sa, se) = ctx.open(skeleton)?;
     let se = se.with_context(|| format!("{skeleton} is an archive, not an entry"))?;
     let bones = model::drawables(&sa.read(&ctx.exe, &se)?, se.virt as usize)?.into_iter().map(|d| d.bones).find(|b| b.iter().any(|b| b.parent.is_some())).with_context(|| format!("{skeleton} holds no skeleton (no bone with a parent)"))?;
+    let (here, dirs) = by_archive(patterns);
     let mut others = Vec::new();
-    for (dir, p) in patterns.iter().filter_map(|p| p.rsplit_once('/')) {
+    for (dir, globs) in dirs {
         let (o, e) = ctx.open(dir)?;
-        ensure!(e.is_none(), "--join {dir}/{p}: {dir} is an entry, not an archive");
-        others.push((o, vec![p.to_string()]));
+        ensure!(e.is_none(), "--join {dir}/{}: {dir} is an entry, not an archive", globs[0].1);
+        others.push((o, globs));
     }
-    let here: Vec<String> = patterns.iter().filter(|p| !p.contains('/')).cloned().collect();
+    let groups: Vec<(&Archive, &[(usize, &str)])> = std::iter::once((a, &here[..])).chain(others.iter().map(|(o, g)| (o, &g[..]))).collect();
+    let (mut matched, mut taken) = (vec![false; patterns.len()], std::collections::HashSet::new());
     let game = GAME.get().cloned();
     let kits = game.as_ref().and_then(|g| {
         let (k, e) = ctx.open(&format!("{}/packs.rpf/packs/base/data/character_kits_streamed.zmt", g.display())).ok()?;
@@ -227,10 +229,17 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     });
     let (own, mut parts) = (bones.len(), Vec::new());
     let mut stores = STORES.lock().unwrap();
-    for (a, patterns) in std::iter::once((a, &here)).chain(others.iter().map(|(o, p)| (o, p))) {
+    for &(a, globs) in &groups {
+        let file = std::fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
         for e in a.entries.iter().filter(|e| !a.is_archive(e) && e.virt > 0) {
             let name = ctx.name(e);
-            if !patterns.iter().any(|p| crate::glob(p, &name)) || !["dr", "dd", "ft"].iter().any(|x| name.ends_with(&ctx.exe.platform.ext(x))) {
+            if !["dr", "dd", "ft"].iter().any(|x| name.ends_with(&ctx.exe.platform.ext(x))) {
+                continue;
+            }
+            let hits: Vec<usize> = globs.iter().filter(|(_, p)| crate::glob(p, &name)).map(|&(i, _)| i).collect();
+            hits.iter().for_each(|&i| matched[i] = true);
+            // an entry once, however many patterns or names of its archive reach it
+            if hits.is_empty() || !taken.insert((file.clone(), a.base + e.offset)) {
                 continue;
             }
             let data = a.read(&ctx.exe, e).with_context(|| format!("{}/{name}", a.label))?;
@@ -250,14 +259,33 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
         }
     }
     drop(stores);
-    ensure!(!parts.is_empty(), "no model of {} matches {}", a.label, patterns.join(" or "));
+    // a pattern that matches nothing is refused: the ped would come out without that part
+    let missed: Vec<String> = groups.iter().flat_map(|(a, g)| g.iter().filter(|(i, _)| !matched[*i]).map(|(_, p)| format!("no model of {} matches {p}", a.label))).collect();
+    ensure!(missed.is_empty(), "--join: {}", missed.join("; "));
+    ensure!(!parts.is_empty(), "the models {} matches hold no drawable", patterns.join(" or "));
     let ds = model::join(bones, parts)?;
     if ds[0].bones.len() > own {
         eprintln!("{} bones of the parts are not in {skeleton}: they stay where the parts put them", ds[0].bones.len() - own);
     }
     let mut base = out.to_path_buf();
-    base.extend(a.label.split('/').chain(patterns[0].rsplit('/').next()).map(crate::safe));
+    base.extend(a.label.split('/').chain(patterns[0].rsplit(['/', '\\']).next()).map(crate::safe));
     glb(ctx, ds, &patterns[0], &base, dict)
+}
+
+/// `--join` patterns by archive, as (pattern number, glob): the base archive's, and each other archive's,
+/// a pattern `<archive>/<glob>` being cut at its last `/` or `\` (a Windows path), one archive once.
+fn by_archive(patterns: &[String]) -> (Vec<(usize, &str)>, Vec<(&str, Vec<(usize, &str)>)>) {
+    let (mut here, mut others) = (Vec::new(), Vec::<(&str, Vec<(usize, &str)>)>::new());
+    for (i, p) in patterns.iter().enumerate() {
+        match p.rsplit_once(['/', '\\']) {
+            None => here.push((i, p.as_str())),
+            Some((dir, glob)) => match others.iter_mut().find(|o| o.0 == dir) {
+                Some(o) => o.1.push((i, glob)),
+                None => others.push((dir, vec![(i, glob)])),
+            },
+        }
+    }
+    (here, others)
 }
 
 /// The game folder (the executable's), whose texture stores models take their textures from.
@@ -382,4 +410,18 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     }
     ensure!(n.failed == 0, "{} entries failed", n.failed);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `--join` pattern with a `/` or `\` names another archive; patterns of one archive go together.
+    #[test]
+    fn join_patterns_go_by_archive() {
+        let p = ["head*.zdd", r"H:\g\packs.rpf\hand.rpf\hand*.zdd", "g/packs.rpf/f.rpf/feet*.zdd", r"H:\g\packs.rpf\hand.rpf\arm.zdd", "eyes*.zdd"].map(String::from);
+        let (here, others) = by_archive(&p);
+        assert_eq!(here, [(0, "head*.zdd"), (4, "eyes*.zdd")]);
+        assert_eq!(others, [(r"H:\g\packs.rpf\hand.rpf", vec![(1, "hand*.zdd"), (3, "arm.zdd")]), ("g/packs.rpf/f.rpf", vec![(2, "feet*.zdd")])]);
+    }
 }
