@@ -19,7 +19,7 @@
 
 use crate::psin::{Dict, PsinContainer};
 use crate::{awc, model, texttable, texture, Ctx};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

@@ -182,7 +182,9 @@ pub(crate) mod tests {
     /// resources sampled to be PSO); of every other resource type the first 20 of each archive, to show
     /// they hold none. Each is a text table (stays JSON), or converts whole
     /// (no value as hex), or in part (values as hex, counted by member type), or not at all (why); every
-    /// one that converts comes back byte for byte, and an edited value reads back.
+    /// one that converts comes back byte for byte, and an edited value reads back. With
+    /// VICERPF_SURVEY_EVERY=n only every n-th resource of the PSO types of each top archive and type is
+    /// read (the first of each among them), and no other type.
     #[test]
     #[ignore = "reads the PSO resources of the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn pso_resource_survey() {
@@ -220,12 +222,19 @@ pub(crate) mod tests {
         };
         let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
         let t0 = std::time::Instant::now();
+        let every: usize = std::env::var("VICERPF_SURVEY_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let mut seen = BTreeMap::<(String, u8), usize>::new();
         for a in ctx.archives(&dir).unwrap() {
             use rayon::prelude::*;
             let top = a.label.split('/').next().unwrap().to_string();
             let mut per = BTreeMap::<u8, usize>::new();
             let mut todo: Vec<_> = a.entries.iter().filter(|e| e.virt > 0 && !a.is_archive(e)).filter(|e| {
                 let Some(ty) = e.ty else { return false };
+                if every > 1 {
+                    let s = seen.entry((top.clone(), ty)).or_default();
+                    *s += 1;
+                    return pso.contains(&ty) && (*s - 1) % every == 0;
+                }
                 let k = per.entry(ty).or_default();
                 *k += 1;
                 pso.contains(&ty) || *k <= 20

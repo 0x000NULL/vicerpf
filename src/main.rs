@@ -275,7 +275,7 @@ enum Cmd {
 enum ModCmd {
     /// Rebuild the archives that a folder of loose files goes into (laid out like the package:
     /// common.rpf/data/version.txt, nested archives included) into the mods folder. Files as `convert`
-    /// writes them go back into their entries: <entry>.xml (PSIN and RBF0 files), <entry>.json (text tables),
+    /// writes them go back into their entries: <entry>.xml (PSIN and RBF0 files, other PSO resources), <entry>.json (text tables),
     /// <entry>.ztd/<texture>.png or .dds, <store>.ttpf/<texture>.png or .dds (texture stores),
     /// <entry>.opus or <entry>/<NNN_hash>.opus, or .wav for a PCM sound (AWC sounds)
     Pack {
