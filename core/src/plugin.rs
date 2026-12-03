@@ -229,7 +229,7 @@ fn from_value(path: &Path, v: &serde_json::Value) -> Result<CommandPlugin> {
     }
     ensure!(!p.glob.is_empty() || !p.magic.is_empty(), "match or magic is needed");
     // a converted file is found by the text after the last dot of its name
-    ensure!(!p.ext.contains('.'), "ext {:?}: the extension has no dot in it (`obj`, not `.obj` or `lf.txt`)", p.ext);
+    ensure!(!p.ext.contains(['.', '/', '\\']), "ext {:?}: the extension has no dot in it, and no / or \\ (`obj`, not `.obj` or `lf.txt`)", p.ext);
     Ok(p)
 }
 
@@ -302,7 +302,7 @@ mod tests {
     fn an_extension_has_no_dot() {
         let v = |ext: &str| serde_json::json!({ "name": "t", "match": "*.zdr", "ext": ext, "convert": ["x"] });
         assert!(from_value(Path::new("a.json"), &v("obj")).is_ok());
-        for bad in [".obj", "lf.txt"] {
+        for bad in [".obj", "lf.txt", "a/b", "a\\b"] {
             let e = format!("{:#}", from_value(Path::new("a.json"), &v(bad)).err().unwrap());
             assert!(e.contains("no dot"), "{e}");
         }

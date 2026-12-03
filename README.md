@@ -690,20 +690,46 @@ entry for one dictionary, the pause menu's (it read it again when the menu was o
 not for another read just after its edit, the map's filter icons (above). Textures the game keeps
 loaded were not tried. An edit that changes an entry's size (most text and sound edits) needs a restart, which
 `mod live` says. A store's texture is packed in stored chunks, so every edit of it is written in place.
+Each edit reads the archive's table of contents again from the file; when something else has rebuilt the
+archive since (an install, the window's build) and the entry has moved, `mod live` stops and says so
+rather than write. Into the mods folder's `rpf` (the default) the installed mods are packed together with
+the live folder (it comes last in the load order) and the archives are listed in `mods.json`; when
+`mod live` is stopped with Ctrl+C it rebuilds them from the installed mods alone (killed otherwise, the
+next `mod install`, `uninstall` or `redeploy` does). A raw file that is the entry itself (`x.xml` of the
+game's own `x.xml`) is edited live like any other.
 
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
-manifest, `vicerpf-mod.json` (name, version, author, description, the game version it is for, and its
-files), which `mod init` writes:
+manifest, `vicerpf-mod.json` (name, version, author, description, the game version it is for, its
+files, and optionally `order`: the place in the load order it asks for, 1 being the first), which
+`mod init` writes (`--order N` for the place):
 
 ```
 vicerpf mod init    mymod --name my-mod --game H:\GTA6\GTA6.Xbox.v1.0.2.1
 vicerpf mod check   H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # every problem, nothing written
-vicerpf mod install H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # into %LOCALAPPDATA%\victory\mods (--mods)
+vicerpf mod install H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # into VIctory's mods folder (--mods)
 vicerpf mod list    --game H:\GTA6\GTA6.Xbox.v1.0.2.1    # load order; entries changed by more than one
 vicerpf mod order   H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod 1  # 1 = first, lowest priority
 vicerpf mod uninstall H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod
 vicerpf mod redeploy  H:\GTA6\GTA6.Xbox.v1.0.2.1         # after a game update
 ```
+
+VIctory's mods folder is `mods` in the folder `VICTORY_HOME` names when that is set (VIctory's own
+rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`; the window and every `mod`
+command take it, and `--mods` names another. The load order is kept there, in `vicerpf\mods.json`: a new
+mod goes to the place its manifest asks for, else last; an upgrade keeps its place; `mod order` moves it.
+The files of a mod are the ones its manifest lists (a file in the folder it does not list is left out, and
+`check`, `pack` and `install` say so); a file in no folder named as an archive or texture store of the
+game (a readme.txt or Thumbs.db at the top of the folder) is left out with a warning by `mod init`,
+`check`, `pack` and `install` alike. A manifest's files are relative paths of plain names, and a mod's name
+is one Windows keeps apart from every other (no trailing dot or space, no device name such as `CON`, not
+an installed name in other letter case). Paths that differ only in letter case (`COMMON.RPF/...`,
+`common.rpf/...`) are one archive and one entry, as they are for the game.
+
+An install is all or nothing: every archive is built beside its place (`.partial`) and read back, and
+only when all are built are they put in place, the mod's files copied in and the mod listed; when any
+step fails, the mods folder is as it was. An uninstall rebuilds the other mods first and changes nothing
+when that fails. What a command that was stopped leaves (`.partial` files, packages the list does not
+name) is removed by the next `mod` command, which says so, and `mods.json` is written beside and renamed.
 
 Every change rebuilds the archives of all installed mods together, in load order, into the folder the
 loader reads, and deletes the ones no longer needed. Converted forms merge: two mods that change
@@ -721,8 +747,11 @@ that do not read as the entry's format (a file for a nested archive has to open 
 of contents passes `verify`'s checks, in the archives nested in it too; a file for a PSIN file, a text
 table, a texture dictionary, a model or a sound has to read as one), resources
 whose physical block would change, every refusal of the writer (it runs the writer's checks on each
-archive the mod touches, nested ones included, without copying them) and a missing mod loader (without it the game stops on the first
-rebuilt archive).
+archive the mod touches, nested ones included, without copying them; a file cut short is one line), a
+converted form of another kind than the entry's (it names the form the entry takes) and, with `--mods`,
+a missing mod loader in that folder (without it the game stops on the first rebuilt archive).
+`diff --mods` writes the installed mods an update touches into the `--changelog` file too, each with what
+to do (`mod check`, then `mod redeploy`).
 
 ### Verify
 

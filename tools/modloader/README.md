@@ -31,7 +31,10 @@ whole: the store of the same name in `pack\core_restofworld\data\ttdb\ui` is ano
 redirected (a path without a drive is taken as relative to the game folder). The game opens a store
 twice, both through `CreateFileW`: its DirectStorage file, and a plain handle that reads the header and
 chunk table and is closed. `mods\vicerpf_mods.log` lists the rebuilt files found, the hooks, every
-`.rpf` and `.ttpf` the game opens (the first 400) and each redirect.
+`.rpf` and `.ttpf` the game opens (the first 400) and each redirect. The rebuilt files are listed once,
+when the loader is loaded: when one of them does not open later (removed or locked by an uninstall or a
+rebuild while the game runs), the game is given its own file and the log says so (`... did not open
+(error 2): the game's own G:\common.rpf is opened`).
 
 How: VIctory maps the title image (seen with `LdrRegisterDllNotification`), resolves its imports, then
 calls its entry point. VIctory's copy has its entry point and import directory cleared, so the loader
@@ -78,8 +81,8 @@ in the rebuilt archive. (The version is not shown on screen.)
 The stand-in check (`test\`): with `game` as the current folder, the harness opens `common.rpf` (also
 as `C:common.rpf`, a path with a drive), `other.rpf`, `.\data\ttdb\ui\x.ttpf` and
 `pack\p\data\ttdb\ui\x.ttpf` through a DLL named `victory-image-test.dll`; the first and the store must
-read the rebuilt copies, the others their own, and the stand-in's copy of the signature switch must be
-patched. Pass the stand-in copied to `orig.exe` as a second argument to check the
+read the rebuilt copies, the others their own, `gone.rpf`, whose rebuilt copy is removed after the loader
+listed it, the game's own, and the stand-in's copy of the signature switch must be patched. Pass the stand-in copied to `orig.exe` as a second argument to check the
 original-executable path too.
 
 Build (Visual Studio 2022, CMake 3.21+):
@@ -87,5 +90,5 @@ Build (Visual Studio 2022, CMake 3.21+):
 ```
 cmake -S . -B build -A x64
 cmake --build build --config Release
-build\Release\harness.exe build\Release     # PASS: common.rpf read MOD (with a drive MOD), other.rpf read OTHER, the store read STORE, the pack's store of that name read PACKSTORE, signature check off
+build\Release\harness.exe build\Release     # PASS: common.rpf read MOD (with a drive MOD), other.rpf read OTHER, the store read STORE, the pack's store of that name read PACKSTORE, a rebuilt file removed after load read GAMEGONE, signature check off
 ```

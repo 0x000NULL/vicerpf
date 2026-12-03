@@ -268,7 +268,7 @@ enum Cmd {
         /// Where staged changes are kept (default: vicerpf/gui-work in the local data folder)
         #[arg(long)]
         work: Option<PathBuf>,
-        /// The mods folder mods are installed into (default: %LOCALAPPDATA%\victory\mods)
+        /// The mods folder mods are installed into (default: VICTORY_HOME\mods when VICTORY_HOME is set, else %LOCALAPPDATA%\victory\mods)
         #[arg(long)]
         mods: Option<PathBuf>,
         /// Open in the web browser instead of a window
@@ -310,8 +310,12 @@ enum ModCmd {
         game: PathBuf,
         /// The mod folder
         src: PathBuf,
+        /// The mods folder it is for: also say when the mod loader is not there
+        #[arg(long)]
+        mods: Option<PathBuf>,
     },
-    /// Write a mod's manifest (vicerpf-mod.json), listing every file in the folder
+    /// Write a mod's manifest (vicerpf-mod.json), listing every file in the folder (but those at its top,
+    /// and with --game those in no folder named as one of the game's archives or texture stores)
     Init {
         /// The mod folder (files laid out as for `mod pack`)
         dir: PathBuf,
@@ -329,15 +333,20 @@ enum ModCmd {
         /// The game folder, for the version
         #[arg(long)]
         game: Option<PathBuf>,
+        /// The place in the load order the mod asks for (1 = first, lowest priority), which `mod install`
+        /// gives it (`mod order` still moves it); without it, it goes last
+        #[arg(long)]
+        order: Option<u64>,
     },
-    /// Install a mod (a folder with vicerpf-mod.json) at the end of the load order, or upgrade it in
-    /// place, and rebuild the archives of every installed mod for the mod loader
+    /// Install a mod (a folder with vicerpf-mod.json) at the place in the load order its manifest asks
+    /// for, else at the end, or upgrade it in place, and rebuild the archives of every installed mod for
+    /// the mod loader; all or nothing: when anything fails the mods folder is as it was
     Install {
         /// The game folder
         game: PathBuf,
         /// The mod folder
         src: PathBuf,
-        /// The mods folder (default: %LOCALAPPDATA%\victory\mods)
+        /// The mods folder (default: VICTORY_HOME\mods when VICTORY_HOME is set, else %LOCALAPPDATA%\victory\mods)
         #[arg(long)]
         mods: Option<PathBuf>,
         /// Install a mod made for another game version
@@ -347,7 +356,7 @@ enum ModCmd {
     /// Copy the mod loader (vicerpf_mods.dll, which the Windows x64 release zip will hold from the next release on) into the
     /// mods folder, so the game opens rebuilt archives
     Loader {
-        /// The mods folder (default: %LOCALAPPDATA%\victory\mods)
+        /// The mods folder (default: VICTORY_HOME\mods when VICTORY_HOME is set, else %LOCALAPPDATA%\victory\mods)
         #[arg(long)]
         mods: Option<PathBuf>,
     },
@@ -374,7 +383,8 @@ enum ModCmd {
         game: PathBuf,
         /// The mod folder
         src: PathBuf,
-        /// Where the rebuilt archives go (default: rpf in the mods folder)
+        /// Where the rebuilt archives go (default: rpf in the mods folder; there the installed mods are
+        /// packed with it, and get their own archives back when it stops)
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
@@ -637,15 +647,23 @@ fn run(cli: Cli) -> Result<()> {
     // mod commands that need no game executable
     let mods_root = |m: &Option<PathBuf>| m.clone().map_or_else(mods::default_root, Ok);
     match &cli.cmd {
-        Cmd::Mod { cmd: ModCmd::Init { dir, name, version, author, description, build, game } } => {
+        Cmd::Mod { cmd: ModCmd::Init { dir, name, version, author, description, build, game, order } } => {
             let build = match (build, game) {
                 (Some(b), _) => b.clone(),
                 (None, Some(g)) => mods::game_build(g)?,
                 (None, None) => bail!("give --build or --game"),
             };
-            return mods::init(dir, name, version, author, description, &build);
+            let mut m = serde_json::json!({ "name": name, "version": version, "author": author, "description": description, "build": build });
+            if let Some(o) = order {
+                m["order"] = (*o).into();
+            }
+            return mods::init_with(dir, m, game.as_deref());
         }
-        Cmd::Mod { cmd: ModCmd::List { mods, game } } => return mods::list(cli.json, &mods_root(mods)?, game.as_deref()),
+        Cmd::Mod { cmd: ModCmd::List { mods, game } } => {
+            // a plugin's converted file conflicts with its entry: the plugins' extensions
+            let exts: Vec<String> = plugins()?.iter().map(|p| p.ext().to_string()).collect();
+            return mods::list(cli.json, &mods_root(mods)?, game.as_deref(), &exts);
+        }
         Cmd::Mod { cmd: ModCmd::Loader { mods } } => return mods::loader(&mods_root(mods)?),
         Cmd::Hash { texts } => {
             hashtool::hash(texts, cli.json);
@@ -758,9 +776,9 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name),
         Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position),
         Cmd::Mod { cmd: ModCmd::Redeploy { game, mods } } => mods::redeploy(&ctx, &game, &mods_root(&mods)?),
-        Cmd::Mod { cmd: ModCmd::Check { game, src } } => modpack::check(&ctx, &game, &src),
+        Cmd::Mod { cmd: ModCmd::Check { game, src, mods } } => modpack::check(&ctx, &game, &src, mods.as_deref()),
         Cmd::Mod { cmd: ModCmd::Reads { game, mods } } => mods::reads(&ctx, &game, &mods_root(&mods)?),
-        Cmd::Mod { cmd: ModCmd::Live { game, src, out } } => live::live(&ctx, &game, &src, &match out { Some(o) => o, None => mods::default_root()?.join("rpf") }),
+        Cmd::Mod { cmd: ModCmd::Live { game, src, out } } => live::live(&ctx, &game, &src, out.as_deref()),
         Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, work, mods_root(&mods)?, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
@@ -776,6 +794,11 @@ fn run(cli: Cli) -> Result<()> {
             // two archives compare under one name
             let label = old.is_file().then(|| old.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let d = package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?);
+            // the installed mods the update touches, said on stderr and in the changelog
+            let hit = match mods {
+                Some(m) => mods::affected(&if m.as_os_str().is_empty() { mods::default_root()? } else { m }, &d, &mods::plugin_exts(&ctx))?,
+                None => Vec::new(),
+            };
             if let Some(p) = changelog {
                 let mut f = std::io::BufWriter::new(std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?);
                 let name = |p: &Path| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -786,11 +809,13 @@ fn run(cli: Cli) -> Result<()> {
                     (o, n) = (up(&old, &o), up(&new, &n));
                 }
                 package::changelog(&d, &o, &n, &mut f)?;
+                if !hit.is_empty() {
+                    writeln!(f, "\n## Installed mods the update touches\n")?;
+                    for l in &hit {
+                        writeln!(f, "- {l}")?;
+                    }
+                }
                 f.flush()?;
-            }
-            if let Some(m) = mods {
-                let root = if m.as_os_str().is_empty() { mods::default_root()? } else { m };
-                mods::affected(&root, &d)?;
             }
             package::print_diff(&d, json)
         }
@@ -885,10 +910,25 @@ impl std::fmt::Display for NoEntry {
 }
 impl std::error::Error for NoEntry {}
 
-/// Windows-safe path part.
-fn safe(part: &str) -> String {
-    let s: String = part.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
-    if s == ".." || s == "." { "_".into() } else { s }
+/// A name from data (an entry's, a texture's) as a relative path that stays in the folder it is joined
+/// to and names no other file there: '/' and '\' separate its parts (written with '/'), empty parts and a
+/// root are dropped, and in each part `<>:"|?*` and control characters become '_', as do trailing dots and
+/// spaces (Windows drops them: `x.` would be `x`, `..` the folder above), and a Windows device name
+/// (`CON`, `nul.txt`) gets a '_' in front.
+fn safe(name: &str) -> String {
+    let parts: Vec<String> = name
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let mut s: String = p.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
+            let kept = s.trim_end_matches(['.', ' ']).len();
+            s.replace_range(kept.., &"_".repeat(s.len() - kept));
+            let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+            let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+            if device { format!("_{s}") } else { s }
+        })
+        .collect();
+    if parts.is_empty() { "_".into() } else { parts.join("/") }
 }
 
 impl Ctx {
@@ -919,8 +959,18 @@ impl Ctx {
     /// The archive a path names, and the entry when it names one. Names may hold '/', so each step takes
     /// the longest run of path parts that names an entry.
     fn open(&self, path: &str) -> Result<(Archive, Option<Entry>)> {
+        self.open_from(path, false)
+    }
+
+    /// `open`, the archive file read as it is on disk now rather than through the memory map kept of it
+    /// (`modpack::Unmapped`): for a file this process may have seen before it was written again.
+    fn open_unmapped(&self, path: &str) -> Result<(Archive, Option<Entry>)> {
+        self.open_from(path, true)
+    }
+
+    fn open_from(&self, path: &str, unmapped: bool) -> Result<(Archive, Option<Entry>)> {
         let (file, parts) = split(path)?;
-        let mut a = Archive::open(&self.exe, &file)?;
+        let mut a = if unmapped { modpack::open_unmapped(self, &file)? } else { Archive::open(&self.exe, &file)? };
         let mut i = 0;
         while i < parts.len() {
             let found = (i + 1..=parts.len()).rev().find_map(|j| {
@@ -1060,10 +1110,7 @@ impl Ctx {
             if e.ty.is_none() && self.names.get(e.name).is_none() {
                 name = format!("{name}.{}", sniff(&data));
             }
-            let mut p = dir.to_path_buf();
-            for part in name.split('/') {
-                p.push(safe(part));
-            }
+            let p = dir.join(safe(&name));
             std::fs::create_dir_all(p.parent().unwrap())?;
             std::fs::write(&p, &data)?;
             Ok(())
@@ -1075,10 +1122,7 @@ impl Ctx {
     }
 
     fn extract(&self, a: &Archive, out: &Path, pattern: &str, recursive: bool, n: &Stats) {
-        let mut dir = out.to_path_buf();
-        for part in a.label.split('/') {
-            dir.push(safe(part));
-        }
+        let dir = out.join(safe(&a.label));
         let (nested, files): (Vec<&Entry>, Vec<&Entry>) = a.entries.iter().partition(|e| recursive && a.is_archive(e));
         files.par_iter().filter(|e| glob(pattern, &self.name(e))).for_each(|e| self.extract_one(a, e, &dir, n));
         for e in nested {
@@ -1587,7 +1631,26 @@ mod tests {
     #[test]
     fn unsafe_path_parts_are_replaced() {
         assert_eq!(safe("a:b?"), "a_b_");
-        assert_eq!(safe(".."), "_");
+        assert_eq!(safe(".."), "__");
+        // what a texture or entry name may hold: it stays below the folder it is joined to, and aliases nothing
+        assert_eq!(safe(r"..\..\..\..\ESC1"), "__/__/__/__/ESC1");
+        assert_eq!(safe("/etc/passwd"), "etc/passwd");
+        assert_eq!(safe(r"\\server\share\x"), "server/share/x");
+        assert_eq!(safe(r"C:\Windows\x.dll"), "C_/Windows/x.dll");
+        assert_eq!(safe("a/./b//c"), "a/_/b/c");
+        assert_eq!(safe("x. "), "x__");
+        assert_eq!(safe("CON"), "_CON");
+        assert_eq!(safe("data/nul.txt"), "data/_nul.txt");
+        assert_eq!(safe("com1"), "_com1");
+        assert_eq!(safe("console"), "console");
+        assert_eq!(safe("stream:ads"), "stream_ads");
+        assert_eq!(safe(""), "_");
+        assert_eq!(safe("common.rpf/data/x.xml"), "common.rpf/data/x.xml");
+        let base = Path::new("out");
+        for hostile in [r"..\..\x", "../../x", "/x", r"\x", r"C:\x", "C:x", r"\\?\C:\x", "..", ".", "a/../../b"] {
+            let p = base.join(safe(hostile));
+            assert!(p.components().skip(1).all(|c| matches!(c, std::path::Component::Normal(_))), "{hostile} -> {}", p.display());
+        }
     }
 
     /// The archive file is the shortest prefix of the path text that is a file, so a root, a UNC share and

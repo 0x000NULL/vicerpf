@@ -167,19 +167,29 @@ BOOL WINAPI hkClose(HANDLE h) {
     return g_close(h);
 }
 
+// A rebuilt file listed at load that does not open now (removed or locked since, by an uninstall or a
+// rebuild while the game runs): the game gets its own file, and the log says so.
+bool fallBack(HANDLE h, const wchar_t* mod, const wchar_t* path) {
+    if (!mod || h != INVALID_HANDLE_VALUE) return false;
+    logf(L"  %s did not open (error %lu): the game's own %s is opened", mod, GetLastError(), path);
+    return true;
+}
+
 HANDLE WINAPI hkCreateW(LPCWSTR path, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl) {
     const wchar_t* mod = modFor(path, access);
     // rebuilt archives are shared for writing: vicerpf mod live writes same-size edits into them
-    if (mod) share |= FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    HANDLE h = g_createW(mod ? mod : path, access, share, sa, disp, flags, tmpl);
+    DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
+    HANDLE h = g_createW(mod ? mod : path, access, modShare, sa, disp, flags, tmpl);
+    if (fallBack(h, mod, path)) return g_createW(path, access, share, sa, disp, flags, tmpl);
     remember(h, mod);
     return h;
 }
 
 HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, void* params) {
     const wchar_t* mod = modFor(path, access);
-    if (mod) share |= FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-    HANDLE h = g_create2(mod ? mod : path, access, share, disp, params);
+    DWORD modShare = mod ? share | FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE : share;
+    HANDLE h = g_create2(mod ? mod : path, access, modShare, disp, params);
+    if (fallBack(h, mod, path)) return g_create2(path, access, share, disp, params);
     remember(h, mod);
     return h;
 }

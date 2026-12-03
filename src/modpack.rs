@@ -30,6 +30,43 @@ pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(out)
 }
 
+/// The files of the mod folder `src` that `mod check`, `pack` and `install` take: the ones its manifest
+/// lists when it has one (a file there that the manifest does not name is left out, said in a warning),
+/// else every file but the manifest.
+pub fn mod_files(src: &Path, warnings: &mut Vec<String>) -> Result<Vec<(String, PathBuf)>> {
+    let all: Vec<_> = files(src)?.into_iter().filter(|f| f.0 != crate::mods::MANIFEST).collect();
+    let path = src.join(crate::mods::MANIFEST);
+    let Ok(m) = std::fs::read(&path) else { return Ok(all) };
+    let m: serde_json::Value = serde_json::from_slice(&m).with_context(|| format!("{} is not JSON", path.display()))?;
+    let listed: Vec<&str> = m["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
+    let (kept, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| listed.iter().any(|l| l.eq_ignore_ascii_case(&f.0)));
+    warnings.extend(left.into_iter().map(|f| format!("{}: not in the files of {}, so it is left out (add it there, or run `mod init` again)", f.1.display(), crate::mods::MANIFEST)));
+    Ok(kept)
+}
+
+/// A file's bytes read from the file each time, not from a memory map: `Archive::open` maps a file once
+/// for the life of the process, and an archive this process writes again (`mod live`, the window, a
+/// second build of one path) must be read as it is now.
+pub struct Unmapped(pub PathBuf);
+
+impl vicerpf_core::rpf::Source for Unmapped {
+    fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
+        use std::io::{Read, Seek};
+        let mut f = std::fs::File::open(&self.0).with_context(|| format!("opening {}", self.0.display()))?;
+        f.seek(std::io::SeekFrom::Start(off))?;
+        let mut b = vec![0; len];
+        f.read_exact(&mut b).with_context(|| format!("0x{off:X}+0x{len:X} is past the end of {}", self.0.display()))?;
+        Ok(b)
+    }
+}
+
+/// The archive at `path` as it is on disk now (`Unmapped`).
+pub fn open_unmapped(ctx: &Ctx, path: &Path) -> Result<Archive> {
+    let len = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?.len();
+    let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Archive::open_source(&ctx.exe, std::sync::Arc::new(Unmapped(path.to_path_buf())), path, 0, len, label)
+}
+
 /// What a pack or a check found: errors stop a pack, warnings do not.
 #[derive(Default)]
 pub struct Report {
@@ -69,6 +106,18 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
         _ if d.starts_with(b"ADAT") => ("an AWC file", "sounds", crate::awc::streams(d).map(|s| s.len())),
         _ => return None,
     })
+}
+
+/// The converted form `convert` writes for the entry `name` (`d`, `virt` bytes of virtual block), for a
+/// message that refuses another.
+fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
+    match () {
+        _ if texttable::is_table(d) => format!("{name}.json"),
+        _ if d.starts_with(b"PSIN") || d.starts_with(crate::rbf::MAGIC) => format!("{name}.xml"),
+        _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
+        _ if d.starts_with(b"ADAT") => format!("{name}.opus or .wav, or {name}/<NNN_hash>.opus or .wav for one of its sounds"),
+        _ => "no converted form: a whole file of its own kind replaces it".into(),
+    }
 }
 
 /// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
@@ -125,7 +174,14 @@ fn check_archive(ctx: &Ctx, a: Result<Archive>, path: &str, r: &mut Report) {
         Ok(a) => a,
         Err(err) => return r.errors.push(format!("{path}: {err:#}")),
     };
-    r.errors.extend(vicerpf_core::verify::toc(&ctx.names, &a).into_iter().map(|p| format!("{path}: {p}")));
+    // a file cut short leaves every entry after the cut past its end: one line says so
+    let (past, other): (Vec<String>, Vec<String>) = vicerpf_core::verify::toc(&ctx.names, &a).into_iter().partition(|p| p.contains("past the archive"));
+    match &past[..] {
+        [one] => r.errors.push(format!("{path}: {one}")),
+        [first, ..] => r.errors.push(format!("{path}: the file is cut short: {} of its entries end past its end (the first: {first})", past.len())),
+        [] => {}
+    }
+    r.errors.extend(other.into_iter().map(|p| format!("{path}: {p}")));
     for e in a.entries.iter().filter(|e| a.is_archive(e)) {
         let name = ctx.name(e);
         check_archive(ctx, a.nested(&ctx.exe, e, &name), &format!("{path}/{name}"), r);
@@ -180,7 +236,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
                 let plugin_ext = |x: &str| ctx.plugins.iter().any(|p| vicerpf_core::plugin::Converter::ext(p) == x);
-                let whole = path.rsplit_once('.').filter(|(_, ext)| unconvert::WHOLE.contains(ext) || plugin_ext(ext)).and_then(|_| {
+                // `<entry>.png` too: a converted form, of another kind than the entry's, is refused as one, not added
+                let form = |x: &str| unconvert::WHOLE.contains(&x.to_ascii_lowercase().as_str()) || ["png", "dds"].contains(&x.to_ascii_lowercase().as_str()) || plugin_ext(x);
+                let whole = path.rsplit_once('.').filter(|(_, ext)| form(ext)).and_then(|_| {
                     let rel = parts.join("/");
                     let (stem, ext) = rel.rsplit_once('.')?;
                     Some((find(stem)?, ext.to_string()))
@@ -204,6 +262,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         };
         match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, e.virt, &files) {
             Ok(bytes) => changes.push((format!("{}/{name}", a.label), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
+            Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{name}: {err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
     }
@@ -238,8 +297,8 @@ fn is_store(rel: &str) -> bool {
     rel.to_ascii_lowercase().ends_with(".ttpf")
 }
 
-/// The texture store `src` (`rel` in the package) with `files` (`<texture>.png` or `.dds`) put in, into `dest`
-/// (none: only checked), then read back: every problem goes into `r`, and stops a write.
+/// The texture store `src` (`rel` in the package) with `files` (`<texture>.png` or `.dds`) put in, written to
+/// `dest` (none: only checked), then read back: every problem goes into `r`, and stops a write.
 fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option<&Path>, r: &mut Report) -> Result<()> {
     let st = ttpf::Store::open(src).with_context(|| format!("reading {}", src.display()))?;
     let mut members = Vec::new();
@@ -256,24 +315,16 @@ fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option
     if !r.errors.is_empty() {
         bail!("{}", r.errors.join("\n"));
     }
-    // written beside, then renamed, as an archive is
-    let tmp = dest.with_extension("ttpf.partial");
-    let written = (|| -> Result<()> {
-        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
-        ttpf::write(&st, &edits, &mut f)?;
-        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        ttpf::read_back(&tmp, &edits).context("reading back the store written")
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written?;
-    crate::mods::patiently(|| std::fs::rename(&tmp, dest)).with_context(|| format!("replacing {}", dest.display()))?;
-    Ok(())
+    let mut f = std::io::BufWriter::new(std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?);
+    ttpf::write(&st, &edits, &mut f)?;
+    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    ttpf::read_back(dest, &edits).context("reading back the store written")
 }
 
 pub fn pack(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
-    let list: Vec<_> = files(src)?.into_iter().filter(|f| f.0 != crate::mods::MANIFEST).collect();
+    let mut w = Vec::new();
+    let list = mod_files(src, &mut w)?;
+    print_warnings(&Report { warnings: w, ..Report::default() });
     if list.is_empty() {
         bail!("{} holds no files", src.display());
     }
@@ -281,20 +332,26 @@ pub fn pack(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
 }
 
 /// The files by the archive on disk they go into (the longest leading path that is a file of the
-/// package): archive -> (its path in the package, [(path inside it, file)]).
-type Plan = BTreeMap<PathBuf, (String, Vec<(Vec<String>, PathBuf)>)>;
+/// package), the archive's path in the package without case (`COMMON.RPF` is `common.rpf`, as for the
+/// game and the loader) -> (the archive, its path in the package as first spelled, [(path inside it, file)]).
+type Plan = BTreeMap<String, (PathBuf, String, Vec<(Vec<String>, PathBuf)>)>;
 
-fn plan(game: &Path, files: Vec<(String, PathBuf)>) -> Result<Plan> {
+/// The plan of `files`, and a warning for each file left out: one under no folder named as an archive
+/// or store of the game (a readme.txt or Thumbs.db at the top of the mod folder).
+fn plan(game: &Path, files: Vec<(String, PathBuf)>) -> (Plan, Vec<String>) {
     let mut by = Plan::new();
+    let mut left = Vec::new();
     for (rel, file) in files {
         let parts: Vec<&str> = rel.split('/').collect();
         let Some(k) = (1..parts.len()).rev().find(|&k| game.join(parts[..k].join("/")).is_file()) else {
-            bail!("{rel}: no archive of {} at the start of this path", game.display());
+            left.push(format!("{}: not in a folder named as an archive or texture store of {}, so it is left out", file.display(), game.display()));
+            continue;
         };
-        let slot = by.entry(game.join(parts[..k].join("/"))).or_insert_with(|| (parts[..k].join("/"), Vec::new()));
-        slot.1.push((parts[k..].iter().map(|s| s.to_string()).collect(), file));
+        let at = parts[..k].join("/");
+        let slot = by.entry(at.to_ascii_lowercase()).or_insert_with(|| (game.join(&at), at, Vec::new()));
+        slot.2.push((parts[k..].iter().map(|s| s.to_string()).collect(), file));
     }
-    Ok(by)
+    (by, left)
 }
 
 fn print_warnings(r: &Report) {
@@ -314,56 +371,89 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 
 /// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
-    let mut written = Vec::new();
-    for (archive, (rel, files)) in plan(game, files)? {
-        let dest = out.join(&rel);
-        ensure!(dest.canonicalize().ok() != Some(archive.canonicalize()?), "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
-        std::fs::create_dir_all(dest.parent().unwrap())?;
-        if is_store(&rel) {
+    commit(ctx, build(ctx, game, files, out, stored)?)
+}
+
+/// An archive or texture store written beside its place, `<dest>.partial`, and read back.
+pub struct Built {
+    /// its path in the package (and under the output folder)
+    pub rel: String,
+    tmp: PathBuf,
+    dest: PathBuf,
+    files: usize,
+}
+
+/// Every archive and store `files` go into, written beside its place under `out` and read back; on any
+/// error none of them is left, and nothing in `out` has changed (`commit` puts them in place).
+pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<Built>> {
+    let (plan, left) = plan(game, files);
+    print_warnings(&Report { warnings: left, ..Report::default() });
+    let mut built: Vec<Built> = Vec::new();
+    let r = (|| -> Result<()> {
+        for (_, (archive, rel, files)) in plan {
+            let dest = out.join(&rel);
+            ensure!(dest.canonicalize().ok() != Some(archive.canonicalize()?), "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
+            std::fs::create_dir_all(dest.parent().unwrap())?;
             let mut r = Report { stored, ..Report::default() };
             let n = files.len();
-            store(&archive, &rel, files, Some(&dest), &mut r)?;
-            if ctx.json {
-                println!("{}", serde_json::json!({ "store": rel, "written": dest, "files": n }));
-            } else {
-                println!("{rel}: {n} files -> {}", dest.display());
+            let tmp = PathBuf::from(format!("{}.partial", dest.display()));
+            built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest, files: n });
+            if is_store(&rel) {
+                store(&archive, &rel, files, Some(&tmp), &mut r)?;
+                continue;
             }
-            written.push(rel);
-            continue;
+            let a = Archive::open(&ctx.exe, &archive)?;
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+            let n = rebuild(ctx, &a, files, Some(&mut f), &mut r);
+            print_warnings(&r);
+            if n.is_ok() && !r.errors.is_empty() {
+                bail!("{}", r.errors.join("\n"));
+            }
+            built.last_mut().unwrap().files = n?;
+            f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+            // as it is on disk: a map of an earlier file of this path would be read otherwise
+            open_unmapped(ctx, &tmp).context("reading back the archive written")?;
         }
-        let a = Archive::open(&ctx.exe, &archive)?;
-        // written beside, then renamed: the mod loader never sees half an archive
-        let tmp = dest.with_extension("rpf.partial");
-        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
-        let mut r = Report { stored, ..Report::default() };
-        let n = rebuild(ctx, &a, files, Some(&mut f), &mut r);
-        print_warnings(&r);
-        if n.is_err() || !r.errors.is_empty() {
-            drop(f);
-            let _ = std::fs::remove_file(&tmp);
-            n?;
-            bail!("{}", r.errors.join("\n"));
+        Ok(())
+    })();
+    if let Err(e) = r {
+        for b in &built {
+            let _ = std::fs::remove_file(&b.tmp);
         }
-        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        Archive::open(&ctx.exe, &tmp).context("reading back the archive written")?;
-        crate::mods::patiently(|| std::fs::rename(&tmp, &dest)).with_context(|| format!("replacing {}", dest.display()))?;
+        return Err(e);
+    }
+    Ok(built)
+}
+
+/// Puts what `build` wrote in place, each renamed over the file before it (the mod loader never sees half
+/// an archive); returns their paths relative to the output folder.
+pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
+    let mut written = Vec::new();
+    for (i, b) in built.iter().enumerate() {
+        if let Err(e) = crate::mods::patiently(|| std::fs::rename(&b.tmp, &b.dest)) {
+            for rest in &built[i..] {
+                let _ = std::fs::remove_file(&rest.tmp);
+            }
+            return Err(e).with_context(|| format!("replacing {}", b.dest.display()));
+        }
         if ctx.json {
-            println!("{}", serde_json::json!({ "archive": rel, "written": dest, "files": n? }));
+            println!("{}", serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest, "files": b.files }));
         } else {
-            println!("{rel}: {} files -> {}", n?, dest.display());
+            println!("{}: {} files -> {}", b.rel, b.files, b.dest.display());
         }
-        written.push(rel);
+        written.push(b.rel.clone());
     }
     Ok(written)
 }
 
-/// `vicerpf mod check`: every problem `mod pack` would meet, without writing. Fails when there are errors.
-pub fn check(ctx: &Ctx, game: &Path, src: &Path) -> Result<()> {
-    let list: Vec<_> = files(src)?.into_iter().filter(|f| f.0 != crate::mods::MANIFEST).collect();
+/// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
+/// `mods`, the mods folder it is for, when given). Fails when there are errors.
+pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<()> {
+    let mut r = Report::default();
+    let list = mod_files(src, &mut r.warnings)?;
     if list.is_empty() {
         bail!("{} holds no files", src.display());
     }
-    let mut r = Report::default();
     if let Ok(m) = std::fs::read(src.join(crate::mods::MANIFEST)) {
         let m: serde_json::Value = serde_json::from_slice(&m).unwrap_or_default();
         let (want, have) = (m["build"].as_str().unwrap_or_default().to_string(), crate::mods::game_build(game)?);
@@ -371,22 +461,19 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path) -> Result<()> {
             r.warnings.push(format!("the manifest says game version {want:?}, the game is {have}"));
         }
     }
-    if let Some(w) = crate::mods::default_root().ok().and_then(|r| crate::mods::loader_missing(&r)) {
+    if let Some(w) = mods.and_then(crate::mods::loader_missing) {
         r.warnings.push(w);
     }
     let n = list.len();
-    match plan(game, list) {
-        Ok(p) => {
-            for (archive, (rel, files)) in p {
-                if is_store(&rel) {
-                    store(&archive, &rel, files, None, &mut r)?;
-                    continue;
-                }
-                let a = Archive::open(&ctx.exe, &archive)?;
-                rebuild(ctx, &a, files, None, &mut r)?;
-            }
+    let (p, left) = plan(game, list);
+    r.warnings.extend(left);
+    for (_, (archive, rel, files)) in p {
+        if is_store(&rel) {
+            store(&archive, &rel, files, None, &mut r)?;
+            continue;
         }
-        Err(e) => r.errors.push(format!("{e:#}")),
+        let a = Archive::open(&ctx.exe, &archive)?;
+        rebuild(ctx, &a, files, None, &mut r)?;
     }
     if ctx.json {
         println!("{}", serde_json::json!({ "files": n, "errors": r.errors, "warnings": r.warnings }));
@@ -448,6 +535,47 @@ pub(crate) mod tests {
         assert!(cut.len() == 1 && cut[0].starts_with("outer.rpf/inner.rpf: ") && cut[0].contains("past the archive"), "{cut:?}");
         let toc = raw_errors(&ctx, &a, "inner.rpf", &inner[..0x40], &dir);
         assert!(toc.len() == 1 && toc[0].contains("reading the TOC"), "{toc:?}");
+        // cut through several entries: one line says so, not one per entry
+        archive(&ctx, &dir.join("inner3.rpf"), &cols, (0..3).map(|i| (["a", "b", "c"][i], None, vec![i as u8; 0x3000])).collect());
+        let inner3 = std::fs::read(dir.join("inner3.rpf")).unwrap();
+        archive(&ctx, &dir.join("outer3.rpf"), &cols, vec![("inner.rpf", Some(0), inner3.clone())]);
+        let a3 = Archive::open(&ctx.exe, &dir.join("outer3.rpf")).unwrap();
+        let cut = raw_errors(&ctx, &a3, "inner.rpf", &inner3[..inner3.len() - 0x5000], &dir);
+        assert!(cut.len() == 1 && cut[0].contains("the file is cut short: 2 of its entries end past its end"), "{cut:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file at the top of the mod folder (readme.txt) is left out with a warning, not a failure; a file
+    /// the manifest does not list is left out with a warning too; a converted form of another kind than
+    /// the entry's (a .png for a text table) is refused, naming the form the entry takes.
+    #[test]
+    fn loose_files_are_left_out_and_wrong_forms_named() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-loose-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        std::fs::write(src.join("readme.txt"), b"hi").unwrap();
+        std::fs::write(src.join("x.rpf").join("lang.json"), br#"{"0x7C407083": "Edit"}"#).unwrap();
+        let (p, left) = plan(&game, files(&src).unwrap());
+        assert_eq!(p.keys().collect::<Vec<_>>(), ["x.rpf"]);
+        assert!(left.len() == 1 && left[0].contains("readme.txt") && left[0].contains("left out"), "{left:?}");
+        pack(&ctx, &game, &src, &dir.join("out")).unwrap();
+        // the manifest's list is the mod's
+        std::fs::write(src.join(crate::mods::MANIFEST), br#"{"name": "m", "files": ["x.rpf/lang.json"]}"#).unwrap();
+        let mut w = Vec::new();
+        assert_eq!(mod_files(&src, &mut w).unwrap().len(), 1);
+        assert!(w.len() == 1 && w[0].contains("readme.txt") && w[0].contains("not in the files of"), "{w:?}");
+        // a .png for a text table
+        let png = dir.join("lang.png");
+        std::fs::write(&png, b"\x89PNG").unwrap();
+        let a = Archive::open(&ctx.exe, &game.join("x.rpf")).unwrap();
+        let mut r = Report::default();
+        rebuild(&ctx, &a, vec![(vec!["lang.png".into()], png)], None, &mut r).unwrap();
+        let lang = format!("{:016x}", vicerpf_core::hash::name64("lang"));
+        assert!(r.errors.len() == 1 && r.errors[0].ends_with(&format!("{lang} takes {lang}.json")), "{:?}", r.errors);
         let _ = std::fs::remove_dir_all(dir);
     }
 

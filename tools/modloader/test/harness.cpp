@@ -38,7 +38,11 @@ int wmain(int argc, wchar_t** argv) {
     put(dir + sep + L"game" + sep + L"other.rpf", "OTHER");
     put(dir + sep + L"game" + sep + store, "GAMESTORE");
     put(dir + sep + L"game" + sep + L"pack" + sep + L"p" + sep + store, "PACKSTORE");
+    put(dir + sep + L"rpf" + sep + L"gone.rpf", "GONE");
+    put(dir + sep + L"game" + sep + L"gone.rpf", "GAMEGONE");
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
+    // listed at load, removed before the game opens it (an uninstall while the game runs)
+    DeleteFileW((dir + sep + L"rpf" + sep + L"gone.rpf").c_str());
     HMODULE game = LoadLibraryW((dir + sep + L"victory-image-test.dll").c_str());
     if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
     using Open = HANDLE (*)(const wchar_t*);
@@ -52,11 +56,12 @@ int wmain(int argc, wchar_t** argv) {
     std::string b = first(open(L"other.rpf"));
     std::string s = first(open((L"." + sep + store).c_str()));
     std::string p = first(open((L"pack" + sep + L"p" + sep + store).c_str()));
+    std::string g = first(open(L"gone.rpf"));
     using Sig = const unsigned char* (*)();
     const unsigned char* sig = reinterpret_cast<Sig>(GetProcAddress(game, "sigSwitch"))();
     bool patched = sig[5] == 0x30 && sig[6] == 0xD2 && sig[7] == 0x90;  // sete dl -> xor dl,dl; nop
-    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && patched;
-    printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, signature check %s\n",
-           ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), patched ? "off" : "on");
+    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched;
+    printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s\n",
+           ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     return ok ? 0 : 1;
 }

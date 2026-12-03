@@ -302,21 +302,15 @@ impl App<'_> {
         ensure!(!name.contains(['/', '\\', ':']) && !aliased(name), "{name:?}: a mod name is a plain folder name (no / \\ :, no trailing dot or space, no device name)");
         let build = mods::game_build(&self.game)?;
         mods::init(&self.work, name, "1.0", "", "made in vicerpf gui", &build)?;
-        if let Err(e) = mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false) {
-            // a mod whose archives cannot be built stays installed and fails every later build too, and the window has no way to remove it;
-            // an install that failed before it registered the mod changed nothing, and an earlier mod of that name stays
-            if e.is::<mods::NotBuilt>() {
-                let _ = mods::uninstall(self.ctx, &self.game, &self.mods_root, name);
-            }
-            return Err(e);
-        }
+        // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
+        mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false)?;
         // the page shows the warning: nobody reads the console of a window they double-clicked
         Ok(json!({ "installed": name, "mods": self.mods_root, "warning": mods::loader_missing(&self.mods_root) }))
     }
 
     /// The installed mods (the manager's `mod list`), and the folder they are in.
     fn mods(&self) -> Result<Value> {
-        let list: Vec<Value> = mods::installed(&self.mods_root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
+        let list: Vec<Value> = mods::manifests(&self.mods_root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
         Ok(json!({ "root": self.mods_root, "mods": list }))
     }
 
