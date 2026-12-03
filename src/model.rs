@@ -691,12 +691,13 @@ mod tests {
         put(&mut d, 0x50, &v(0x100));
         put(&mut d, 0x100, &v(0x110));
         put(&mut d, 0x108, &1u16.to_le_bytes());
-        put(&mut d, 0x110, &v(0x120)); // the model: one geometry, a list of three hashes
+        put(&mut d, 0x110, &v(0x120)); // the model: one geometry (+0x10 and +0x36), a list of three hashes
         put(&mut d, 0x128, &v(0x158));
         put(&mut d, 0x130, &1u16.to_le_bytes());
         put(&mut d, 0x134, &3u16.to_le_bytes());
         put(&mut d, 0x148, &v(0x260));
         d[0x151] = 0x05;
+        put(&mut d, 0x156, &1u16.to_le_bytes());
         put(&mut d, 0x158, &v(0x160)); // the geometry
         put(&mut d, 0x168, &v(0x1C0));
         put(&mut d, 0x1A0, &v(0x210));
