@@ -169,10 +169,10 @@ Each entry goes to its own path under the output folder, by what it holds:
   PNG per texture, named by the name list or by the 16 hex digits of the texture's hash (src/ttpf.rs;
   BCPack and BCn decoded by bcpack-rs); `<store>.ttpf/<texture>` converts one. Only each texture's own
   chunks are read. The levels a texture holds are counted as the game counts them (docs/FORMAT.md,
-  "Texture stores"); bcpack-rs counts otherwise for 254,029 of the 352,586 textures, and builds up to
-  d0e58a3, which used its count, read level 0 of 48,824 of them from the wrong place (a 4 x 4 texture
-  came out black). Textures of the 57 stores in other formats (pixel formats, arrays, cube maps:
-  4,529) are not converted.
+  "Texture stores"), here and for a model's textures alike; bcpack-rs counts otherwise for 254,029 of
+  the 352,586 textures, and builds up to d0e58a3, which used its count, read level 0 of 48,824 of them
+  from the wrong place (a 4 x 4 texture came out black). Textures of the 57 stores in other formats
+  (pixel formats, arrays, cube maps: 4,529) are not converted.
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
   Sounds of codec 0x00 (16-bit PCM: 19 sounds of three packs, vehicles.horns.awc among them) go to a mono

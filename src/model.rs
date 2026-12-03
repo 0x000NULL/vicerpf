@@ -485,46 +485,15 @@ fn affine(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     c
 }
 
-/// A store's chunk table and texture index, without its data.
-struct Meta {
-    vsize: u64,
-    chunks: Vec<bcpack::ttpf::Chunk>,
-    textures: Vec<bcpack::ttpf::Texture>,
-}
-
-/// The package's texture stores, by texture hash. Only a store's tables are read, and then the
-/// chunks a wanted texture covers.
+/// The package's texture stores, by texture hash. Only a store's tables are read (src/ttpf.rs, which
+/// `convert` of a store uses too), and then the chunks a wanted texture covers.
 pub struct Stores {
     files: Vec<PathBuf>,
     index: HashMap<u64, usize>,
-    meta: HashMap<usize, Meta>,
+    stores: HashMap<usize, crate::ttpf::Store>,
     png: HashMap<u64, Option<Vec<u8>>>,
     /// Duplicate texture hash -> the hash the stores hold the texture under.
     alias: HashMap<u64, u64>,
-}
-
-fn read_at(f: &mut std::fs::File, at: u64, len: usize) -> Result<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    f.seek(SeekFrom::Start(at))?;
-    let mut b = vec![0u8; len];
-    f.read_exact(&mut b)?;
-    Ok(b)
-}
-
-/// A store's tables: the header and chunk table, then the ETPF index it points to.
-fn meta(p: &Path) -> Result<Meta> {
-    let mut f = std::fs::File::open(p)?;
-    let h = read_at(&mut f, 0, 0x18)?;
-    ensure!(&h[..4] == b"RDS5", "not an RDS5 store");
-    let n = u32::from_le_bytes(h[4..8].try_into()?) as usize;
-    ensure!(n < 1 << 24, "chunk table too large");
-    let head = bcpack::ttpf::Store::from_bytes(read_at(&mut f, 0, 0x18 + 8 * n)?)?;
-    let e = read_at(&mut f, head.etpf_off, 16)?;
-    ensure!(&e[..4] == b"ETPF", "no ETPF index");
-    let t = u32::from_le_bytes(e[8..12].try_into()?) as usize;
-    ensure!(t < 1 << 20, "ETPF index too large");
-    let index = bcpack::ttpf::Store { data: read_at(&mut f, head.etpf_off, 16 + 24 * t)?, vsize: head.vsize, chunks: Vec::new(), etpf_off: 0 };
-    Ok(Meta { vsize: head.vsize, textures: crate::texture::store_textures(&index)?, chunks: head.chunks })
 }
 
 impl Stores {
@@ -546,19 +515,19 @@ impl Stores {
             }
         }
         files.sort();
-        let (mut index, mut metas) = (HashMap::new(), HashMap::new());
+        let (mut index, mut stores) = (HashMap::new(), HashMap::new());
         for (i, f) in files.iter().enumerate() {
-            match meta(f) {
-                Ok(m) => {
-                    for t in &m.textures {
+            match crate::ttpf::Store::open(f) {
+                Ok(st) => {
+                    for t in &st.textures {
                         index.entry(t.hash).or_insert(i);
                     }
-                    metas.insert(i, m);
+                    stores.insert(i, st);
                 }
                 Err(err) => eprintln!("{}: {err:#}", f.display()),
             }
         }
-        Stores { files, index, meta: metas, png: HashMap::new(), alias: HashMap::new() }
+        Stores { files, index, stores, png: HashMap::new(), alias: HashMap::new() }
     }
 
     /// Adds a duplicates table (`ttdb/globalduplicates.ztdup` of an archive): `EDUP`, a u32 count, that
@@ -596,23 +565,8 @@ impl Stores {
     fn decode(&self, hash: u64) -> Result<Option<Vec<u8>>> {
         let hash = self.stored(hash);
         let Some(&i) = self.index.get(&hash) else { return Ok(None) };
-        let m = &self.meta[&i];
-        let t = m.textures.iter().find(|t| t.hash == hash).unwrap();
-        // the texture's virtual range ends where the next one starts
-        let end = m.textures.iter().map(|x| x.vstart).filter(|&v| v > t.vstart).min().unwrap_or(m.vsize);
-        let first = m.chunks.partition_point(|c| c.vstart <= t.vstart).checked_sub(1).context("texture before the first chunk")?;
-        let last = m.chunks.partition_point(|c| c.vstart < end).max(first + 1);
-        let base = m.chunks[first].file_off;
-        let len = m.chunks[last - 1].file_off + m.chunks[last - 1].file_len - base;
-        ensure!(len < 1 << 30, "texture of {len} stored bytes");
-        let mut f = std::fs::File::open(&self.files[i])?;
-        let mut chunks = m.chunks.clone();
-        for c in &mut chunks {
-            // chunks outside the range read are put out of reach
-            c.file_off = if (first..last).contains(&c.index) { c.file_off - base } else { u64::MAX / 2 };
-        }
-        let part = bcpack::ttpf::Store { data: read_at(&mut f, base, len as usize)?, vsize: m.vsize, chunks, etpf_off: 0 };
-        Ok(Some(crate::texture::store_png(&part, t)?))
+        let st = &self.stores[&i];
+        Ok(Some(st.png(st.textures.iter().find(|t| t.hash == hash).unwrap())?))
     }
 }
 
@@ -1102,7 +1056,7 @@ mod tests {
             t.extend_from_slice(&held.to_le_bytes());
         }
         t.extend_from_slice(&[0xAA; 12]); // data after the pairs is not read
-        let mut s = Stores { files: Vec::new(), index: HashMap::from([(100, 0), (7, 0)]), meta: HashMap::new(), png: HashMap::new(), alias: HashMap::new() };
+        let mut s = Stores { files: Vec::new(), index: HashMap::from([(100, 0), (7, 0)]), stores: HashMap::new(), png: HashMap::new(), alias: HashMap::new() };
         assert_eq!(s.stored(5), 5);
         s.duplicates(&t).unwrap();
         assert_eq!((s.stored(5), s.stored(100), s.stored(9)), (100, 100, 9));

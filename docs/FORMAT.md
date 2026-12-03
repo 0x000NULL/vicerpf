@@ -888,8 +888,9 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
   textures of one layer, a block format and tile mode 0 to 3 (tile mode 0: 283, 1: 25,223, 2: 22,296,
   3: 1,022), and there `convert` and the models' textures took it from the wrong place up to these
   versions: 1,690 of them are 4 x 4, whose one level has its block at +0, and bcpack-rs's two levels
-  read it from an empty mip tail slot (black); larger ones held a strip of their other levels. A store
-  holds the largest levels: the 2,751 textures of tile mode 1 in
+  read it from an empty mip tail slot (black); larger ones held a strip of their other levels. vicerpf
+  reads a store's tables and textures in one place (src/ttpf.rs), for `convert` of a store and for a
+  model's textures alike. A store holds the largest levels: the 2,751 textures of tile mode 1 in
   `data/ttdb/ui/ttdb_ui.ttpf` hold level 0 alone (`filter_story`: 128 x 128 in the store, a 64 x 64 copy
   in `pausemenu_map.ztd`).
 - A texture's bytes start at its virtual start: its levels smallest first (the mip tail, then each level
