@@ -730,11 +730,17 @@ Checked against:
 
 ### PSIN (`.zmt` stored as a file, type 11; src/psin.rs, src/pso.rs)
 
+Not every `.zmt` file is PSIN. Of data.rpf's 5,321 `.zmt` entries, 2,573 are PSIN files (they start
+with `PSIN`), 1,462 start with `RBF0` and 1,286 are resources (`0DRP` at +0x10); vicerpf converts only
+the PSIN files.
+
 A file of sections, each a 4-byte tag, a u32 length in big-endian order that includes these 8 bytes,
 and the body. 2,517 of data.rpf's 2,573 PSIN files have, in this order: `PSIN` (the data), `LSCH`
-(structure schemas), `LENM` (enum schemas), `LSNS`, `LGID`, `LRSC` (the root) and `CHKS`. The other 56
-are of an older form, `PSIN`, `PMAP`, `PSCH`, `PSIG`, (`STDN` or `STFN`,) `STNS`, `CHKS`, which vicerpf
-does not decode. Numbers inside the bodies are little-endian.
+(structure schemas), `LENM` (enum schemas), `LSNS`, `LGID`, `LRSC` (the root) and `CHKS`. Numbers
+inside their bodies are little-endian. The other 56 are of an older form, `PSIN`, `PMAP`, `PSCH`,
+`PSIG`, `STNS`, `CHKS` (52 files; 3 have `STDN` and 1 `STFN` before `STNS`), whose numbers are
+big-endian (the first u32 of `PSCH` is a small count read that way in all 56). vicerpf does not decode
+it: these files have no `LSCH` or `LENM`, so `convert` writes them as an empty `<psin>` element.
 
 - `LSCH`: first a header of 32 bytes for each structure: u32 name hash, u32 signature, 8 bytes, 8 bytes
   of 0xAA, u32 size at +0x18, u16 at +0x1C, u16 member count at +0x1E. Then every structure's members
@@ -753,7 +759,8 @@ does not decode. Numbers inside the bodies are little-endian.
   all 2,517 files.
 - The root is the structure the `LRSC` reference points to, of its block's type. It is not the first
   block in 1,404 of the 2,517 files (main_colortable.zmt: block 3 of 3). A root of type 0xDE396FE2 is
-  the binary-XML kind below (all 1,012 of script.rpf's files).
+  the binary-XML kind below (1,025 files of the package: all 1,012 of script.rpf's and 13 in the
+  archives under `pack`).
 - `CHKS`: `{ u32 BE file length, u32 BE checksum, 0x7A707070 }`. The checksum is joaat over signed bytes
   (movsx), seeded 0x3FAC7125, of the whole file with those two fields zeroed.
 
@@ -775,11 +782,16 @@ Member types (sizes from 57,105 structures, values checked against the data):
 | 92 | array `{ u32 count, u32 capacity, u64 reference }` |
 | 113 | map `{ u8, 7 bytes, u64 reference, u16 count, u16 capacity }` (24 bytes): `count` pairs, each a structure of the type of the block the reference points into |
 
-A map's first byte is 1 in all 23,986 maps of data.rpf's files. Its pairs are structures with names
-0x100 to 0xCFF in every non-empty map there (5,649): a key and a value, which are the members at the
-map member's `extra & 0xFFFF` and `extra >> 16` (5,622; in the other 27 the value is an array, whose
-element is a third member). The keys of all 4,087 maps of more than one 4-byte key are in ascending
-order.
+A map's first byte is 1 in all 23,986 maps of data.rpf's files. In every non-empty map there (5,649)
+the pairs are structures named 0x100 to 0xCFF that hold a key and a value, of the types of the members
+at the map member's `extra & 0xFFFF` and `extra >> 16`. In 5,623 maps the pair structure has just
+those two members; in the other 26 the value is an array (13) or a map (13), and the pair structure
+also has the members named 0x100 that describe that container's elements (3, 4 or 6 members in all).
+In all 4,472 maps of more than one pair the keys are in ascending order, but not strictly: of 4,087
+maps with hash or u32 keys, 16 have two equal keys next to each other; of 56 with 8-byte keys, 5; of
+327 with 4-byte enum keys, 38, and 4 are in order only when read as signed numbers (the other two
+have a 1-byte enum key and a type-77 key, in strict order). Whether the game needs the
+order (a binary search, say) is not known; vicerpf writes an edited key as given, unchecked.
 
 Other types are not decoded; vicerpf shows their bytes as hex. What the game does with them, from the
 structure-walking functions named below (values: the members of these types in the XML of every PSIN
@@ -814,7 +826,7 @@ root's block) and holds one element a value, in order; converting back walks the
 only the values whose text changed, in place, then the checksum. Array and map sizes and references
 cannot change. An unedited file gives the same bytes. XML from earlier builds has no `block`: it
 started at the first block and showed maps as hex, and it is applied that way, so the values it holds
-go where they went before.
+go where they went before. A `block` that is not the root's block is refused.
 
 Checked against:
 - the reader 0x14407E700 (the only caller is 0x1409DFC30, from 0x1409DF9D0, from 0x1409DF920, which

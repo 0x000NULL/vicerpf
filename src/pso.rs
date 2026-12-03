@@ -28,7 +28,7 @@
 //! whose text changed, in place, so an unedited file gives the same bytes. Array and map sizes and
 //! references can not change. XML whose root element has no `block` attribute was written before the
 //! root and the maps were read (earlier builds): it starts at the first block and shows maps as hex,
-//! and is applied that way.
+//! and is applied that way. A `block` that is not the root's block is refused.
 
 use crate::psin::Dict;
 use anyhow::{bail, ensure, Context, Result};
@@ -464,13 +464,18 @@ pub fn to_xml(d: &[u8], dict: &Dict) -> Result<Option<String>> {
 pub fn apply(d: &[u8], xml: &str) -> Result<Vec<u8>> {
     let doc = Doc::parse(d)?.context("this PSIN file is not of the kind whose data converts")?;
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
-    let leaves = doc.walk(!x.root_element().has_attribute("block"))?.leaves;
+    let block = x.root_element().attribute("block");
+    if let (Some(b), Some(r)) = (block, doc.root) {
+        ensure!(b == r.2.to_string(), "the XML's root element says block {b}, the entry's root is block {}: convert the entry again", r.2);
+    }
+    let leaves = doc.walk(block.is_none())?.leaves;
+    let old = if block.is_none() { " (XML whose root element has no `block` attribute is read as earlier builds wrote it: from the first block, maps as hex)" } else { "" };
     let texts: Vec<(String, roxmltree::Node)> = x
         .descendants()
         .filter(|n| n.is_element() && !n.children().any(|c| c.is_element()) && !["n", "type", "null"].iter().any(|a| n.has_attribute(*a)))
         .map(|n| (n.text().unwrap_or("").to_string(), n))
         .collect();
-    ensure!(texts.len() == leaves.len(), "the XML has {} values, the entry {}: only values can change, not array sizes or references", texts.len(), leaves.len());
+    ensure!(texts.len() == leaves.len(), "the XML has {} values, the entry {}: only values can change, not array sizes or references{old}", texts.len(), leaves.len());
     let mut res = d.to_vec();
     for ((text, node), l) in texts.iter().zip(&leaves) {
         // unchanged: the same text as written (names aside), or the same bytes
@@ -670,6 +675,9 @@ mod tests {
         let old = "<?xml version=\"1.0\"?>\n<_0x00000100 type=\"_0x00000100\">\n  <_0x00000021>0x00001000</_0x00000021>\n  <_0x00000022 type=\"_0x0000000A\">\n    <_0x00000011 n=\"4\">\n      <Item>1</Item>\n      <Item>168496141</Item>\n      <Item>3</Item>\n      <Item>4</Item>\n    </_0x00000011>\n  </_0x00000022>\n</_0x00000100>\n";
         assert_eq!(apply(&d, old).unwrap(), d);
         assert_eq!(apply(&d, &old.replace(">3<", ">5<")).unwrap()[0x40 + 12], 5);
+        // a `block` that is not the root's is refused
+        let e = apply(&d, &x.replace(" block=\"3\"", " block=\"1\"")).unwrap_err().to_string();
+        assert!(e.contains("says block 1, the entry's root is block 3"), "{e}");
     }
 
     /// A root in the first block with a map: XML of before (the map as hex) still applies, byte for byte.
@@ -690,8 +698,9 @@ mod tests {
         let old = "<?xml version=\"1.0\"?>\n<_0x000000C1 type=\"_0x000000C1\">\n  <_0x00000061>5</_0x00000061>\n  <_0x00000062 hex=\"1\">010000000000000002000000000000000100010000000000</_0x00000062>\n</_0x000000C1>\n";
         assert_eq!(apply(&d, old).unwrap(), d);
         assert_eq!(apply(&d, &old.replace(">5<", ">6<")).unwrap()[0x30], 6);
-        // the new XML without `block` is read as the old one: refused, not misplaced
-        assert!(apply(&d, &x.replace(" block=\"1\"", "")).unwrap_err().to_string().contains("the XML has 3 values, the entry 2"));
+        // the new XML without `block` is read as the old one: refused, not misplaced, and the message says why
+        let e = apply(&d, &x.replace(" block=\"1\"", "")).unwrap_err().to_string();
+        assert!(e.contains("the XML has 3 values, the entry 2") && e.contains("no `block` attribute"), "{e}");
     }
 
     #[test]

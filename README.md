@@ -138,12 +138,14 @@ Each entry goes to its own path under the output folder, by what it holds:
 
 - PSIN (compiled game data) goes to XML: its data, from the root the file names (its `LRSC` section;
   the root is not the first block in 1,404 of data.rpf's files), decoded with the schema each file
-  carries: 2,517 of data.rpf's 2,573 files; the other 56 are of an older form that is not decoded.
-  Arrays and maps (the colour table's 1,010 colour records are a map) come out as their elements;
-  some member types come out as hex (docs/FORMAT.md lists them). The binary-XML kind (script.rpf's
-  1,012 placement files) goes through forge9's parser, else the schema alone. Names are those of the
-  executable's strings whose joaat matches; most member names are not among them, so they show as
-  `_0x` and their hash.
+  carries: 2,517 of data.rpf's 2,573 files; the other 56 are of an older form that is not decoded
+  (their XML is an empty `<psin>` element). PSIN is one kind of `.zmt` of three: of data.rpf's 5,321
+  `.zmt` entries, 2,573 are PSIN, and the 1,462 that start with `RBF0` and the 1,286 resources are
+  not converted. Arrays and maps (the colour table's 1,010 colour records are a map) come out as
+  their elements; some member types come out as hex (docs/FORMAT.md lists them). The binary-XML kind
+  (script.rpf's 1,012 placement files) goes through forge9's parser, else the schema alone. Names are
+  those of the executable's strings whose joaat matches; most member names are not among them, so
+  they show as `_0x` and their hash.
 - Text tables (the `data/lang/*.rpf` archives: dialogue, UI) go to JSON, label hash -> text, UTF-8 for
   every language (american_final.rpf: 1,114 tables). The labels themselves are not stored.
 - Texture dictionaries (`.ztd`) go to a folder with one PNG per texture (BC1/3/4/5/7 and B8G8R8A8,
@@ -238,10 +240,12 @@ the original entry is the template, and an unedited file gives back the entry's 
 
 - `<entry>.xml`: a PSIN file's values (numbers, vectors, names, enums), written in place; array and
   map sizes and references can not change. The file's checksum (CHKS) is recomputed. All 2,517 come
-  back byte for byte unedited. A map's keys are stored in ascending order (in every map of data.rpf);
-  an edited key is written as given. XML from earlier builds (its root element has no `block`
-  attribute) started at the first block and showed maps as hex; it is still applied that way, so old
-  mod folders give the same bytes as before.
+  back byte for byte unedited. In every map of data.rpf the keys are in ascending order (some repeat a
+  key; a few enum keys are in order only as signed numbers); an edited key is written as given and its
+  order is not checked (whether the game needs it is not known). XML from earlier builds (its root
+  element has no `block` attribute) started at the first block and showed maps as hex; it is still
+  applied that way, so old mod folders give the same bytes as before. A `block` that is not the
+  root's block is refused.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
   (a table keeps up to 1 MiB of text per page). Labels must be the table's own.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
@@ -583,8 +587,9 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
 - PSIN: values change, structure (array and map sizes, references) does not; 56 of data.rpf's 2,573
-  files (an older form) are not decoded, and some member types show as hex. The vehicle and ped metadata under packs.rpf are `0DRP` resources,
-  not PSIN, and do not convert yet. Text tables cannot gain labels; a
+  files (an older form) are not decoded, and some member types show as hex. The `.zmt` files that
+  start with `RBF0` (1,462 in data.rpf) and the vehicle and ped metadata under packs.rpf, which are
+  `0DRP` resources, not PSIN, do not convert yet. Text tables cannot gain labels; a
   replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
 - Models convert out only (no glTF back to a drawable), without normals. A ped's parts are joined to
   the ped's skeleton only with `--join` and `--skeleton`, which you name; of the bones a part holds
