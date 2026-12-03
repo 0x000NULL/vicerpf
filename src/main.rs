@@ -202,14 +202,18 @@ enum Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// Check archives: signatures, entry layout, names against their joaat, and with --data every
-    /// entry's contents. Exits non-zero when anything fails.
+    /// Check archives: signatures, entry layout, names against their joaat, with --data that every entry
+    /// decodes, with --deep also that it reads as what it is. Exits non-zero when anything fails.
     Verify {
         /// An archive (nested ones included), a folder of them, or a texture store (.ttpf)
         path: String,
         /// Also decode every entry
         #[arg(long)]
         data: bool,
+        /// Also decode every entry and read each of a kind vicerpf reads (text tables, PSIN and PSO, RBF0,
+        /// texture dictionaries, AWC, models) as `convert` does: about three times as long as --data
+        #[arg(long)]
+        deep: bool,
     },
     /// Build or inspect the name list
     Names {
@@ -855,7 +859,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             ctx.write(chain, a, changes, &out)
         }
-        Cmd::Verify { path, data } => {
+        Cmd::Verify { path, data, deep } => {
             let archives = if Path::new(&path).is_dir() {
                 ctx.archives(Path::new(&path))?
             } else {
@@ -867,8 +871,17 @@ fn run(cli: Cli) -> Result<()> {
             };
             let (mut problems, mut notes) = (ctx.failed.load(Ordering::Relaxed), 0);
             let out = &mut std::io::stdout().lock();
+            // with --deep an entry of a kind vicerpf reads must also read as one, as `convert` and `mod check` read it
+            let data = data || deep;
+            let read = |e: &Entry, d: &[u8]| -> Option<String> {
+                if !deep {
+                    return None;
+                }
+                let name = ctx.name(e);
+                modpack::unreadable(ctx.exe.platform, d, &name, e.virt).map(|p| format!("{name}: {p}"))
+            };
             for a in &archives {
-                let (bad, note) = verify::archive(&ctx.exe, &ctx.names, a, data);
+                let (bad, note) = verify::archive(&ctx.exe, &ctx.names, a, data.then_some(&read as &(dyn Fn(&Entry, &[u8]) -> Option<String> + Sync)));
                 for (p, kind) in bad.iter().map(|p| (p, "problem")).chain(note.iter().map(|p| (p, "note"))) {
                     if ctx.json { emit(out, serde_json::json!({ "archive": a.label, kind: p }))? } else { writeln!(out, "{}: {}{p}", a.label, if kind == "note" { "note: " } else { "" })? }
                 }
@@ -876,9 +889,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             let entries: usize = archives.iter().map(|a| a.entries.len()).sum();
             if ctx.json {
-                emit(out, serde_json::json!({ "archives": archives.len(), "entries": entries, "decoded": data, "problems": problems, "notes": notes }))?;
+                emit(out, serde_json::json!({ "archives": archives.len(), "entries": entries, "decoded": data, "read": deep, "problems": problems, "notes": notes }))?;
             } else {
-                writeln!(out, "{} archives, {entries} entries{}: {problems} problems{}", archives.len(), if data { " decoded" } else { "" }, if notes > 0 { format!(", {notes} notes") } else { String::new() })?;
+                writeln!(out, "{} archives, {entries} entries{}: {problems} problems{}", archives.len(), if deep { " decoded and read" } else if data { " decoded" } else { "" }, if notes > 0 { format!(", {notes} notes") } else { String::new() })?;
             }
             if problems > 0 { bail!("{problems} problems") }
             Ok(())
@@ -1789,12 +1802,12 @@ mod tests {
         let (_, e) = ctx.open(&format!("{}/data/version.txt", dir.join("common.rpf").display())).unwrap();
         assert!(e.is_some());
         // its signature verifies, and stops verifying when a signed byte (in the trailer) changes
-        assert!(verify::archive(&ctx.exe, &ctx.names, &a, false).0.is_empty());
+        assert!(verify::archive(&ctx.exe, &ctx.names, &a, None).0.is_empty());
         let copy = std::env::temp_dir().join(format!("vicerpf-sig-{}.rpf", std::process::id()));
         let mut bytes = std::fs::read(&a.path).unwrap();
         bytes[a.header.toc_end() as usize] ^= 1;
         std::fs::write(&copy, bytes).unwrap();
-        let (bad, _) = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &copy).unwrap(), false);
+        let (bad, _) = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &copy).unwrap(), None);
         let _ = std::fs::remove_file(&copy); // shortcut: may fail while mapped (Windows); a temp file
         assert_eq!(bad, ["signature does not match the archive"]);
         // an archive vicerpf wrote has its TOC in the clear: its signature never matches, which is a note, not a problem
@@ -1804,7 +1817,7 @@ mod tests {
         let change = write::Change { name: first.name, hash32: first.hash32, ty: first.ty, bytes: a.read(&ctx.exe, first).unwrap(), raw: false };
         write::rebuild(&ctx.exe, &a, vec![change], &mut buf).unwrap();
         std::fs::write(&out, buf).unwrap();
-        let (bad, notes) = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &out).unwrap(), false);
+        let (bad, notes) = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &out).unwrap(), None);
         let _ = std::fs::remove_file(&out);
         assert!(bad.is_empty(), "{bad:?}");
         assert!(notes.iter().any(|n| n.starts_with("signature does not match (TOC in the clear")), "{notes:?}");

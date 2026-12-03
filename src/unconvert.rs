@@ -16,12 +16,28 @@
 
 use crate::{awc, texttable, texture};
 use anyhow::{bail, ensure, Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use vicerpf_core::platform::Platform;
 use vicerpf_core::plugin::Converter;
 
-/// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`).
-pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml"];
+/// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`). `ogg` is none:
+/// it is here so that such a file is refused with what to do, not added as a new entry.
+pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg"];
+
+/// The extensions of converted forms, taken in any letter case (`.PNG` is `.png`).
+const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "png", "dds"];
+
+/// A text file a modder saved, as UTF-8: a leading byte order mark (Notepad and PowerShell write one) is
+/// skipped; UTF-16 and other encodings are refused with what to do.
+fn utf8(b: &[u8], p: &Path) -> Result<String> {
+    let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
+    // UTF-16 has a NUL beside every ASCII character, and text has none
+    let utf16 = b.starts_with(b"\xFF\xFE") || b.starts_with(b"\xFE\xFF") || b.contains(&0);
+    match std::str::from_utf8(b) {
+        Ok(s) if !utf16 => Ok(s.to_string()),
+        _ => bail!("{} is {}: save it as UTF-8", p.display(), if utf16 { "UTF-16 (Unicode)" } else { "not UTF-8 (another encoding)" }),
+    }
+}
 
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
@@ -36,23 +52,28 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             bail!("{name}: plugin {} does not convert back", pl.name());
         }
     }
-    match files {
+    let lower = |m: &String| match m.rsplit_once('.') {
+        Some((stem, ext)) if FORMS.contains(&ext.to_ascii_lowercase().as_str()) => format!("{stem}.{}", ext.to_ascii_lowercase()),
+        _ => m.clone(),
+    };
+    let files: Vec<(String, PathBuf)> = files.iter().map(|(m, p)| (lower(m), p.clone())).collect();
+    match &files[..] {
         // PSIN values are written in place from one file; two would leave the first one's edits out
         _ if files.iter().filter(|f| f.0 == ".xml").count() > 1 => bail!("{name}: more than one .xml file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
         // several (one per mod): applied in order, each changing only the texts it differs from the game in
         _ if files.iter().all(|f| f.0 == ".json") && texttable::is_table(data) => {
             let mut edits = Vec::new();
-            for (_, p) in files {
-                edits.extend(texttable::from_json(&read(p)?).with_context(|| format!("reading {}", p.display()))?);
+            for (_, p) in &files {
+                edits.extend(texttable::from_json(utf8(&read(p)?, p)?.as_bytes()).with_context(|| format!("reading {}", p.display()))?);
             }
             texttable::apply(data, &edits)
         }
         [(m, p)] if m == ".xml" && (data.starts_with(b"PSIN") || texttable::is_table(data)) => {
-            let xml = String::from_utf8(read(p)?).context("the XML is not UTF-8")?;
+            let xml = utf8(&read(p)?, p)?;
             crate::pso::apply(data, virt, &xml)
         }
         [(m, p)] if m == ".xml" && data.starts_with(crate::rbf::MAGIC) => {
-            let xml = String::from_utf8(read(p)?).context("the XML is not UTF-8")?;
+            let xml = utf8(&read(p)?, p)?;
             crate::rbf::apply(&xml).with_context(|| name.to_string())
         }
         _ if name.ends_with(&platform.ext("td")) && virt > 0 => {
@@ -63,9 +84,14 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             }
             let texs = texture::dictionary(platform, data, virt as usize)?;
             let mut out = data.to_vec();
-            for (m, p) in files {
-                let stem = m.strip_suffix(".png").or(m.strip_suffix(".dds")).with_context(|| format!("{m}: a texture is replaced by a .png or a .dds"))?;
-                let t = texs.iter().find(|t| crate::safe(&t.name) == stem).with_context(|| format!("{name} has no texture {stem}"))?;
+            for (m, p) in &files {
+                let stem = m.strip_suffix(".png").or(m.strip_suffix(".dds")).with_context(|| format!("{}: a texture is replaced by a .png or a .dds file named after it", p.display()))?;
+                let Some(t) = texs.iter().find(|t| crate::safe(&t.name) == stem) else {
+                    match texs.iter().find(|t| crate::safe(&t.name).eq_ignore_ascii_case(stem)) {
+                        Some(t) => bail!("{name} has no texture {stem}, but has {}: texture names are case sensitive, so name the file {}{}", t.name, crate::safe(&t.name), &m[stem.len()..]),
+                        None => bail!("{name} has no texture {stem}"),
+                    }
+                };
                 let file = read(p)?;
                 if m.ends_with(".dds") {
                     let levels = texture::read_dds(t, &file).with_context(|| format!("reading {}", p.display()))?;
@@ -79,9 +105,22 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             Ok(out)
         }
         _ if data.starts_with(b"ADAT") => {
+            // a file that does not read is refused by awc::import
+            let hashes = awc::names(data).unwrap_or_default();
             let idx = files
                 .iter()
-                .map(|(m, _)| if m == ".opus" || m == ".wav" { Ok(0) } else { m.split('_').next().and_then(|n| n.parse().ok()).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus or NNN_hash.wav)")) })
+                .map(|(m, p)| {
+                    let (stem, ext) = m.rsplit_once('.').unwrap_or((m, ""));
+                    ensure!(ext == "opus" || ext == "wav", "{}: a sound is replaced by an Ogg Opus file named .opus, or a .wav{}", p.display(), if ext == "ogg" { ": rename it .opus" } else { "" });
+                    if stem.is_empty() {
+                        return Ok(0);
+                    }
+                    let (i, hash) = stem.split_once('_').and_then(|(n, h)| Some((n.parse::<usize>().ok()?, h))).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus or NNN_hash.wav)"))?;
+                    if let Some(ok) = hashes.get(i) {
+                        ensure!(u32::from_str_radix(hash, 16).is_ok_and(|h| ok.contains(&h)), "{}: stream {i} is {:08x}, not {hash}: name the file {i:03}_{:08x}.{ext}, as convert does", p.display(), ok[0], ok[0]);
+                    }
+                    Ok(i)
+                })
                 .collect::<Result<Vec<usize>>>()?;
             // convert's hash for a stream changed once, so a folder converted again can hold an old and a new name for
             // one stream; in different folders (two installed mods) the later one wins
@@ -89,8 +128,12 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             if let Some((a, b)) = (0..idx.len()).flat_map(|a| (a + 1..idx.len()).map(move |b| (a, b))).find(|&(a, b)| same(a, b)) {
                 bail!("{name}: two files for stream {} ({}, {}); only one can be applied", idx[a], files[a].1.display(), files[b].1.display());
             }
-            let edits = idx.into_iter().zip(files).map(|(i, (_, p))| Ok((i, read(p)?))).collect::<Result<Vec<_>>>()?;
-            awc::import(data, &edits)
+            let edits = idx.into_iter().zip(&files).map(|(i, (_, p))| Ok((i, read(p)?))).collect::<Result<Vec<_>>>()?;
+            // a refusal names the file: the one that is refused alone
+            awc::import(data, &edits).map_err(|err| match edits.iter().zip(&files).find_map(|(e, f)| awc::import(data, std::slice::from_ref(e)).err().map(|x| (x, f))) {
+                Some((x, (_, p))) => x.context(p.display().to_string()),
+                None => err,
+            })
         }
         _ => bail!("{name}: {} is not a converted form of this entry", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
     }
@@ -178,6 +221,49 @@ mod tests {
 level 0 back from the PNG: {pngs:?}
 without a DDS: {left:#?}");
         assert!(!dicts.is_empty());
+    }
+
+    /// A JSON saved with a byte order mark (Notepad, PowerShell) and an upper-case extension is taken;
+    /// UTF-16 and another encoding are refused with the file and what to do.
+    #[test]
+    fn a_json_with_a_byte_order_mark_is_taken() {
+        let d = crate::texttable::tests::table();
+        let p = std::env::temp_dir().join(format!("vicerpf-bom-{}.json", std::process::id()));
+        let run = |bytes: &[u8]| {
+            std::fs::write(&p, bytes).unwrap();
+            entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "t", 0, &[(".JSON".to_string(), p.clone())]).map_err(|e| format!("{e:#}"))
+        };
+        let want = crate::texttable::apply(&d, &[(0x7C40_7083, "Money".into())]).unwrap();
+        assert_eq!(run(b"\xEF\xBB\xBF{\r\n  \"0x7C407083\": \"Money\"\r\n}\r\n").unwrap(), want);
+        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("{\"0x7C407083\": \"Money\"}".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let err = run(&utf16).unwrap_err();
+        assert!(err.contains(&p.display().to_string()) && err.contains("is UTF-16 (Unicode): save it as UTF-8"), "{err}");
+        assert!(run(b"{\"0x7C407083\": \"Tom\xE1s\"}").unwrap_err().contains("is not UTF-8 (another encoding): save it as UTF-8"));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// A texture named in another letter case than the dictionary's says so, with the name to give.
+    #[test]
+    fn a_texture_name_in_another_letter_case_is_named() {
+        const VIRT: usize = 0x200;
+        let mut d = vec![0u8; VIRT + 0x1000];
+        let mut put = |o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
+        let v = |o: u64| (0x5000_0000 + o).to_le_bytes();
+        put(0x20, &v(0x40)); // hashes, count, texture pointers, count
+        put(0x28, &1u16.to_le_bytes());
+        put(0x30, &v(0x50));
+        put(0x38, &1u16.to_le_bytes());
+        put(0x50, &v(0x60));
+        put(0x68, &1024u32.to_le_bytes()); // 32x32 RGBA8
+        put(0x6C, &4u16.to_le_bytes());
+        put(0x78, &0x6000_0000u64.to_le_bytes());
+        put(0x90, &v(0x120)); // the name, 8 bytes in
+        put(0x128, b"Busy\0");
+        put(0x98, &[32, 0, 32, 0, 1, 0]);
+        put(0x9F, &[28, 5, 0, 1]);
+        let files = vec![("busy.PNG".to_string(), PathBuf::from("m/x.ztd/busy.PNG"))];
+        let err = format!("{:#}", entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "x.ztd", VIRT as u64, &files).unwrap_err());
+        assert!(err.contains("x.ztd has no texture busy, but has Busy: texture names are case sensitive, so name the file Busy.png"), "{err}");
     }
 
     #[test]

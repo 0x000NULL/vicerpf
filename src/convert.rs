@@ -428,8 +428,10 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     }
     if let Some((file, stem)) = path.rsplit_once(['/', '\\']).filter(|(f, _)| f.to_ascii_lowercase().ends_with(".ttpf") && Path::new(f).is_file()) {
         ensure!(join.is_none(), "--join takes an archive: {path} is a texture of a store");
-        let stem = stem.strip_suffix(".png").or(stem.strip_suffix(".dds")).unwrap_or(stem);
-        store(Path::new(file), Some(stem), out, &ctx.names, dds_too, &mut n)?;
+        // `<hash>.dds` asks for the DDS, as --dds does
+        let dds = dds_too || stem.to_ascii_lowercase().ends_with(".dds");
+        let stem = stem.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map_or(stem, |x| x.0);
+        store(Path::new(file), Some(stem), out, &ctx.names, dds, &mut n)?;
         return report(ctx, &n);
     }
     let names = joaat_names(exe)?;

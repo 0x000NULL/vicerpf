@@ -1724,8 +1724,11 @@ of type 1 to 4 is `<name value="int:5"/>`, of type 5 `<name x="float:1.0" y="flo
 Text is the element's content when it is the only child and is a UTF-8 string with its NUL and no
 other NUL; any other text is `<rbf-text>` (the same) or `<rbf-bytes>` (hex pairs) among the children.
 Back, the file is written whole from the XML: names in order of first use, an element's attribute count
-and a string's length from what is there. Edits taken: any value, string (up to 65,535 bytes) and text,
-elements and attributes added, removed or renamed, any version word. Elements nested more than 256 deep are
+and a string's length from what is there. Edits taken: any value, an attribute's string up to 65,535
+bytes (its u16 length), text of any length (its u32 length: the loop's 0xFFFD case, 0x14128bf0d, reads
+the u32 into +0xA8 and hands the text on in pieces of the reader's buffer, the size at +0x78, until it
+is used up), elements and attributes added, removed or renamed, the version word 1 or none (the game's
+files; another is refused, as what it would mean is not known). Elements nested more than 256 deep are
 refused both ways (the deepest of the game's files has 37), so a damaged file or a hand-made XML is an
 error, not a stack overflow. Refused, with the element and line
 or the offset: an integer of another kind than its prefix (above 9,223,372,036,854,775,807, or beyond 4 bytes in a file without version
@@ -2303,7 +2306,10 @@ count of 69,285 here did not say what it counted).
 - Codec 0x0B is Opus. The data is pages of 2 KiB: u16 length and an Opus packet, repeated until a zero
   length or a packet that does not fit (20 ms CELT fullband frames seen). The packets decode to 312
   samples more than the header's count at the start (the encoder's delay) and up to a packet of padding
-  at the end.
+  at the end. No field of the file holds that delay (an Ogg Opus file's pre-skip): vicerpf writes 312
+  in the OpusHead it makes and takes back only an Ogg Opus file whose pre-skip is 312, since another
+  (libopus's low-delay mode and 2.5 ms frames give 120) would move the sound against the file given.
+  Where the game drops the 312 samples was not found.
 - The codec byte of the 71,676 files (one count per stream; the ignored test `awc::tests::every_awc_codec`
   reads the header and the format headers of each): 0x0B Opus, 1,833,438 sounds in 67,699 files and
   3,781 music streams (all of the music); 0x05, 1,818 sounds in 151 files, at 32,000 Hz (1,812; five other

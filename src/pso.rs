@@ -392,7 +392,8 @@ impl<'a> Doc<'a> {
         self.blocks.first().filter(|b| self.structs.contains_key(&b.0)).map(|b| (b.0, b.1))
     }
 
-    /// The values from the root, or (`old`) as XML without `block` has them.
+    /// The values from the root, or (`old`) as XML without `block` has them (`apply` walks them with its XML).
+    #[cfg(test)]
     fn walk(&self, old: bool) -> Result<Out<'static>> {
         let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
         let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new() };
@@ -570,8 +571,14 @@ impl<'a> Doc<'a> {
             return (0..l.len).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16)).collect::<std::result::Result<_, _>>().context("not hex");
         }
         let cur = self.le(l.ty, &self.d[l.at..l.at + l.len]);
+        // a number past a float's range would become infinity
+        let float = |x: &str, max: f32, what: &str| -> Result<f32> {
+            let v = x.trim().parse::<f32>().with_context(|| format!("{x:?}: not a number"))?;
+            ensure!(v.is_finite() && v.abs() <= max, "{}: out of range for {what} (-{max:e} to {max:e})", x.trim());
+            Ok(v)
+        };
         let floats = |n: usize, len: usize| -> Result<Vec<u8>> {
-            let v: Vec<f32> = t.split(',').map(|x| x.trim().parse::<f32>()).collect::<std::result::Result<_, _>>().with_context(|| format!("{t:?}: not {n} numbers"))?;
+            let v: Vec<f32> = t.split(',').map(|x| float(x, f32::MAX, "a 32-bit float")).collect::<Result<_>>().with_context(|| format!("{t:?}: not {n} numbers"))?;
             let before = if matches!(l.ty, 48 | 50) { " (builds before this one showed type 48 as one number and 50 as two: convert the entry again)" } else { "" };
             ensure!(v.len() == n, "{t:?}: {n} numbers expected{before}");
             let mut out: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -581,8 +588,8 @@ impl<'a> Doc<'a> {
         let int = |signed: bool| -> Result<Vec<u8>> {
             let v: i128 = t.parse().with_context(|| format!("{t:?}: not a whole number"))?;
             let bits = 8 * l.len as u32;
-            let ok = if signed { v >= -(1i128 << (bits - 1)) && v < 1i128 << (bits - 1) } else { v >= 0 && v < 1i128 << bits };
-            ensure!(ok, "{t}: out of range for {} {bits}-bit", if signed { "a signed" } else { "an unsigned" });
+            let (lo, hi) = if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) };
+            ensure!((lo..=hi).contains(&v), "{t}: out of range for {} {bits}-bit integer ({lo} to {hi})", if signed { "a signed" } else { "an unsigned" });
             Ok(v.to_le_bytes()[..l.len].to_vec())
         };
         let v = match l.ty {
@@ -593,8 +600,8 @@ impl<'a> Doc<'a> {
             },
             16 | 18 | 20 | 22 => int(true)?,
             17 | 19 | 21 | 23 => int(false)?,
-            32 => f32_to_f16(t.parse::<f32>().with_context(|| format!("{t:?}: not a number"))?).to_le_bytes().to_vec(),
-            33 => t.parse::<f32>().with_context(|| format!("{t:?}: not a number"))?.to_le_bytes().to_vec(),
+            32 => f32_to_f16(float(t, 65504.0, "a 16-bit float")?).to_le_bytes().to_vec(),
+            33 => float(t, f32::MAX, "a 32-bit float")?.to_le_bytes().to_vec(),
             48 => floats(2, 8)?,
             49 => floats(3, 16)?,
             50 => floats(3, 12)?,
@@ -605,16 +612,15 @@ impl<'a> Doc<'a> {
                 Some(h) => h.to_le_bytes().to_vec(),
                 None => joaat(t).to_le_bytes().to_vec(),
             },
-            96..=98 => {
-                let v = match t.parse::<i64>() {
-                    Ok(v) => v,
-                    Err(_) => {
-                        let h = joaat(t);
-                        self.enums.get(&l.extra).and_then(|vals| vals.iter().find(|x| x.1 == h)).map(|x| x.0).with_context(|| format!("{t:?}: not a value of this enum"))?
-                    }
-                };
-                v.to_le_bytes()[..l.len].to_vec()
-            }
+            96..=98 => match t.parse::<i128>() {
+                // a number as it is shown: signed
+                Ok(_) => int(true)?,
+                Err(_) => {
+                    let h = joaat(t);
+                    let v = self.enums.get(&l.extra).and_then(|vals| vals.iter().find(|x| x.1 == h)).map(|x| x.0).with_context(|| format!("{t:?}: not a value of this enum"))?;
+                    v.to_le_bytes()[..l.len].to_vec()
+                }
+            },
             t => unreachable!("type {t} has no size"),
         };
         Ok(self.le(l.ty, &v))
@@ -661,8 +667,18 @@ pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
     if let (Some(b), Some(r)) = (block, doc.root) {
         ensure!(b == r.2.to_string(), "the XML's root element says block {b}, the entry's root is block {}: convert the entry again", r.2);
     }
-    let leaves = doc.walk(block.is_none())?.leaves;
+    // the entry's own XML without names, which the given one must match but for the values
+    let none = |_: u32| None;
+    let dict = Dict(&none);
+    let (t, at) = if block.is_none() { doc.first() } else { doc.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
+    let tn = xml_name(&dict, t);
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new() };
+    doc.walk_struct(t, at, 0, &mut out)?;
+    let (mut own, _) = out.xml.unwrap();
+    own.push_str(&format!("</{tn}>\n"));
+    let leaves = out.leaves;
     let old = if block.is_none() { " (XML whose root element has no `block` attribute is read as earlier builds wrote it: from the first block, maps as hex)" } else { "" };
+    same_shape(&x, x.root_element(), roxmltree::Document::parse(&own).context("the entry's own XML")?.root_element()).map_err(|e| anyhow::anyhow!("{e}{old}"))?;
     let texts: Vec<(String, roxmltree::Node)> = x
         .descendants()
         .filter(|n| n.is_element() && !n.children().any(|c| c.is_element()) && !["n", "type", "null"].iter().any(|a| n.has_attribute(*a)))
@@ -685,6 +701,30 @@ pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
         checksum(&mut res);
     }
     Ok(res)
+}
+
+/// That `given` (an element of `x`, as a modder edited it) has the names, array sizes, types and
+/// elements of `own` (the entry's XML without names): a value is taken by its place, so a tag that is
+/// not the member's, or a changed count or type, would be taken silently.
+fn same_shape(x: &roxmltree::Document, given: roxmltree::Node, own: roxmltree::Node) -> Result<()> {
+    // a tag or type as the entry's XML has it: `_0x` and the hash, or a name whose joaat is that hash
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || b.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|h| joaat(a) == h);
+    let (g, o) = (given.tag_name().name(), own.tag_name().name());
+    let at = || format!("<{g}> (line {})", x.text_pos_at(given.range().start).row);
+    const ONLY: &str = "only values can change, not names, array sizes or types (convert the entry again to see it as it is)";
+    ensure!(same(g, o), "{}: the entry has <{o}> here; {ONLY}", at());
+    match (given.attribute("type"), own.attribute("type")) {
+        (Some(a), Some(b)) if same(a, b) => {}
+        (None, None) => {}
+        (a, b) => bail!("{}: type {}, the entry's is {}; {ONLY}", at(), a.unwrap_or("none"), b.unwrap_or("none")),
+    }
+    for a in ["n", "null"] {
+        let (ga, oa) = (given.attribute(a), own.attribute(a));
+        ensure!(ga == oa, "{}: {a}=\"{}\", the entry's is {}; {ONLY}", at(), ga.unwrap_or(""), oa.map_or("none".into(), |v| format!("\"{v}\"")));
+    }
+    let (gk, ok): (Vec<_>, Vec<_>) = (given.children().filter(|n| n.is_element()).collect(), own.children().filter(|n| n.is_element()).collect());
+    ensure!(gk.len() == ok.len(), "{} holds {} elements, the entry {}; {ONLY}", at(), gk.len(), ok.len());
+    gk.into_iter().zip(ok).try_for_each(|(g, o)| same_shape(x, g, o))
 }
 
 /// Rewrites the CHKS section: { u32 BE file length, u32 BE checksum, 0x7A707070 }, the checksum being
@@ -896,7 +936,36 @@ mod tests {
         assert_eq!(apply(&d, 0, &old.replace(">5<", ">6<")).unwrap()[0x30], 6);
         // the new XML without `block` is read as the old one: refused, not misplaced, and the message says why
         let e = apply(&d, 0, &x.replace(" block=\"1\"", "")).unwrap_err().to_string();
-        assert!(e.contains("the XML has 3 values, the entry 2") && e.contains("no `block` attribute"), "{e}");
+        assert!(e.contains("<_0x00000062> (line 5): n=\"1\", the entry's is none") && e.contains("no `block` attribute"), "{e}");
+    }
+
+    /// What the XML may not change is refused with the member and line, not taken by position: a tag that
+    /// is not the member's, an array's count, a structure's type, an element dropped; a number past its
+    /// member's range (an enum's too) and a float past a float's. A member's name for its hash is taken.
+    #[test]
+    fn only_values_change() {
+        let mut b = u32s(&[7, 0x10]);
+        b.extend([0, 0, 0x80, 0x3F, 2, 0, 0, 0]);
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 4, 98, 0, 0x77), (0x63, 8, 33, 0, 0), (0x64, 12, 80, 4, 2), (0x100, 0, 16, 0, 0)];
+        let d = psin(&[(0xC1, b)], &[(0xC1, 16, top)], 1);
+        let none = |_: u32| None;
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains("<_0x00000064 n=\"2\">") && x.contains("<_0x00000062>16</_0x00000062>"), "{x}");
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        let e = |y: String| format!("{:#}", apply(&d, 0, &y).unwrap_err());
+        assert!(e(x.replace("_0x00000061>", "Bogus>")).contains("<Bogus> (line 4): the entry has <_0x00000061> here; only values can change"));
+        assert!(e(x.replace("n=\"2\"", "n=\"3\"")).contains("n=\"3\", the entry's is \"2\""));
+        assert!(e(x.replace("type=\"_0x000000C1\"", "type=\"_0x11111111\"")).contains("type _0x11111111, the entry's is _0x000000C1"));
+        assert!(e(x.replacen("    <Item>2</Item>\n", "", 1)).contains("holds 1 elements, the entry 2"));
+        assert!(e(x.replace(">16<", ">99999999999<")).contains("<_0x00000062> (line 5): 99999999999: out of range for a signed 32-bit integer (-2147483648 to 2147483647)"));
+        assert!(e(x.replace(">7<", ">4294967296<")).contains("out of range for an unsigned 32-bit integer (0 to 4294967295)"));
+        assert!(e(x.replace(">1<", ">1e39<")).contains("1e39: out of range for a 32-bit float"));
+        // the name of a member's hash is the member
+        let name = "colour";
+        let h = joaat(name);
+        let named = psin(&[(0xC1, u32s(&[5]))], &[(0xC1, 4, &[(h, 0, 21, 0, 0)])], 1);
+        let y = to_xml(&named, 0, &Dict(&none)).unwrap().unwrap().replace(&format!("_0x{h:08X}>5<"), "Colour>6<").replace(&format!("/_0x{h:08X}>"), "/Colour>");
+        assert_eq!(apply(&named, 0, &y).unwrap(), psin(&[(0xC1, u32s(&[6]))], &[(0xC1, 4, &[(h, 0, 21, 0, 0)])], 1));
     }
 
     /// Type 48 is two floats (8 bytes), 50 three (12 bytes): the game swaps them as two and three u32

@@ -153,6 +153,15 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
     Ok(out)
 }
 
+/// Each stream's (as `streams` gives them) hashes a stream file's name may carry: the one `convert` writes,
+/// and for a sound of a file with flag 0x200000 the one builds before 2026-12-02 wrote (that block's u32
+/// of its stream), which older mod folders still hold.
+pub fn names(d: &[u8]) -> Result<Vec<Vec<u32>>> {
+    let (flags, n) = (rd32(d, 4)?, rd32(d, 8)? as usize);
+    let block = (flags & 0x20_0000 != 0).then(|| 0x10 + if flags & 0x40_0000 != 0 { 4 } else { 0 } + if flags & 0x1_0000 != 0 { 2 * n } else { 0 });
+    Ok(streams(d)?.iter().map(|s| [Some(s.hash), block.zip(s.src).and_then(|(b, k)| rd32(d, b + 4 * k).ok())].into_iter().flatten().collect()).collect())
+}
+
 /// Samples at 48 kHz in one Opus packet (RFC 6716 3.1), or None if it is malformed.
 fn packet_samples(p: &[u8]) -> Option<u64> {
     let toc = *p.first()?;
@@ -227,14 +236,19 @@ pub fn wav(s: &Stream) -> Result<Vec<u8>> {
 }
 
 /// A WAV file's (format tag, channels, rate, bits, data). Only the plain `fmt ` and `data` chunks are read.
+/// The extensible form (tag 0xFFFE) gives the tag of its sub-format.
 fn read_wav(b: &[u8]) -> Result<(u16, u16, u32, u16, &[u8])> {
     ensure!(b.len() >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WAVE", "not a WAV file");
     let (mut fmt, mut at) = (None, 12);
     while at + 8 <= b.len() {
         let size = rd32(b, at + 4)? as usize;
         let body = b.get(at + 8..(at + 8 + size).min(b.len())).context("WAV: a chunk past the end")?;
+        let tag = |body: &[u8]| match u16::from_le_bytes([body[0], body[1]]) {
+            0xFFFE if body.len() >= 26 => u16::from_le_bytes([body[24], body[25]]),
+            t => t,
+        };
         match &b[at..at + 4] {
-            b"fmt " if body.len() >= 16 => fmt = Some((u16::from_le_bytes([body[0], body[1]]), u16::from_le_bytes([body[2], body[3]]), rd32(body, 4)?, u16::from_le_bytes([body[14], body[15]]))),
+            b"fmt " if body.len() >= 16 => fmt = Some((tag(body), u16::from_le_bytes([body[2], body[3]]), rd32(body, 4)?, u16::from_le_bytes([body[14], body[15]]))),
             b"data" => {
                 let (tag, channels, rate, bits) = fmt.context("WAV: no fmt chunk before the data")?;
                 return Ok((tag, channels, rate, bits, body));
@@ -249,18 +263,27 @@ fn read_wav(b: &[u8]) -> Result<(u16, u16, u32, u16, &[u8])> {
 /// The packets, the samples per channel (pre-skip removed, from the last granule position) and the
 /// channel count of an Ogg Opus file.
 pub fn read_ogg(bytes: &[u8]) -> Result<(Vec<Vec<u8>>, u64, u8)> {
+    const AGAIN: &str = "export the sound again as one Ogg Opus stream";
+    let bad = || format!("not one whole Ogg Opus stream (cut short, damaged, or streams chained): {AGAIN}");
     let mut r = ogg::PacketReader::new(std::io::Cursor::new(bytes));
-    let head = r.read_packet()?.context("an empty Ogg file")?;
-    ensure!(head.data.starts_with(b"OpusHead") && head.data.len() >= 19, "not an Ogg Opus file");
+    let head = r.read_packet().with_context(bad)?.with_context(|| format!("an empty file: {AGAIN}"))?;
+    ensure!(head.data.starts_with(b"OpusHead") && head.data.len() >= 19, "not an Ogg Opus file (Vorbis, or another codec): {AGAIN}");
     let (channels, pre_skip) = (head.data[9], u16::from_le_bytes([head.data[10], head.data[11]]));
-    let tags = r.read_packet()?.context("no OpusTags")?;
-    ensure!(tags.data.starts_with(b"OpusTags"), "no OpusTags");
+    // An AWC stream has no place for a pre-skip (its sound header gives samples, loop start, rate and codec):
+    // its packets are read with libopus's 312, so another one would move the sound
+    ensure!(
+        pre_skip == PRE_SKIP,
+        "its pre-skip is {pre_skip} samples, and an AWC stream is read with {PRE_SKIP}, so the sound would move by {} samples: encode it with libopus's default application and frames of 10 ms or more (ffmpeg -c:a libopus, without -application lowdelay)",
+        PRE_SKIP.abs_diff(pre_skip)
+    );
+    let tags = r.read_packet().with_context(bad)?.with_context(|| format!("no OpusTags: {AGAIN}"))?;
+    ensure!(tags.data.starts_with(b"OpusTags"), "no OpusTags: {AGAIN}");
     let (mut packets, mut end) = (Vec::new(), 0);
-    while let Some(p) = r.read_packet()? {
+    while let Some(p) = r.read_packet().with_context(bad)? {
         end = p.absgp_page();
         packets.push(p.data);
     }
-    ensure!(!packets.is_empty(), "no audio packets");
+    ensure!(!packets.is_empty(), "no audio packets: {AGAIN}");
     Ok((packets, end.saturating_sub(pre_skip as u64), channels))
 }
 
@@ -460,10 +483,16 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
         let s = ss.get(*i).with_context(|| format!("there is no stream {i}"))?;
         let is_wav = file.starts_with(b"RIFF");
         if s.codec == 0x00 {
-            ensure!(is_wav, "stream {i} is PCM (codec 0x00): it is replaced by a .wav file, not an .opus one");
-            let (tag, channels, rate, bits, data) = read_wav(file)?;
-            ensure!((tag, bits) == (1, 16), "stream {i}: the WAV is {}, the stream is 16-bit PCM", if tag == 3 { format!("{bits}-bit float") } else { format!("format {tag}, {bits}-bit") });
-            ensure!(channels == 1, "stream {i}: the WAV has {channels} channels, the stream has 1");
+            const WAV: &str = "save it as a 16-bit PCM mono WAV";
+            ensure!(is_wav, "stream {i} is PCM (16-bit, mono) and the file is not a WAV file: {WAV}");
+            let (tag, channels, rate, bits, data) = read_wav(file).map_err(|e| anyhow::anyhow!("{e}: {WAV}"))?;
+            let kind = match tag {
+                1 => format!("{bits}-bit PCM"),
+                3 => format!("{bits}-bit float"),
+                t => format!("of format {t}, not PCM"),
+            };
+            ensure!((tag, bits) == (1, 16), "stream {i}: the WAV is {kind}, the stream 16-bit PCM: {WAV}");
+            ensure!(channels == 1, "stream {i}: the WAV has {channels} channels, the stream 1: {WAV}");
             ensure!(rate <= u16::MAX as u32, "stream {i}: a sample rate of {rate} does not fit the header");
             let samples = data.len() as u64 / 2;
             ensure!(samples > 0 && samples <= u32::MAX as u64, "stream {i}: the WAV holds {samples} samples");
@@ -888,6 +917,33 @@ mod tests {
         assert_eq!(read_wav(&odd).unwrap().4, &[1, 0, 2][..]);
     }
 
+    /// An Ogg Opus file of another pre-skip than 312 (libopus's low-delay mode, or 2.5 ms frames) is
+    /// refused with what to do, and so is one cut short.
+    #[test]
+    fn an_opus_file_of_another_pre_skip_is_refused() {
+        let file = |pre_skip: u16| {
+            use ogg::writing::{PacketWriteEndInfo as End, PacketWriter};
+            let mut f = Vec::new();
+            let mut w = PacketWriter::new(&mut f);
+            let mut head = b"OpusHead\x01\x01".to_vec();
+            head.extend_from_slice(&pre_skip.to_le_bytes());
+            head.extend_from_slice(&48_000u32.to_le_bytes());
+            head.extend_from_slice(&[0, 0, 0]);
+            w.write_packet(head, 1, End::EndPage, 0).unwrap();
+            w.write_packet(b"OpusTags\0\0\0\0\0\0\0\0".to_vec(), 1, End::EndPage, 0).unwrap();
+            w.write_packet(vec![0xF8, 1, 2], 1, End::EndStream, 960).unwrap();
+            drop(w);
+            f
+        };
+        assert_eq!(read_ogg(&file(312)).unwrap(), (vec![vec![0xF8, 1, 2]], 960 - 312, 1));
+        let err = format!("{:#}", read_ogg(&file(120)).unwrap_err());
+        assert!(err.contains("pre-skip is 120") && err.contains("by 192 samples") && err.contains("-c:a libopus"), "{err}");
+        let f = file(312);
+        let err = format!("{:#}", read_ogg(&f[..f.len() - 2]).unwrap_err());
+        assert!(err.contains("export the sound again as one Ogg Opus stream"), "{err}");
+        assert!(format!("{:#}", read_ogg(b"").unwrap_err()).contains("export the sound again"));
+    }
+
     #[test]
     fn a_wav_of_the_wrong_kind_is_refused() {
         let d = pack(&[(0x00, 2, 48000, pcm16(&[1, 2])), (0x02, 1, 48000, vec![0; 4]), (0x05, 9, 32000, vec![7; 64])]);
@@ -896,13 +952,28 @@ mod tests {
         let w = wav(&s[0]).unwrap();
         // an Ogg file for a PCM stream, a float WAV for a 16-bit one, two channels, streams of codecs not decoded
         assert!(err(0, b"OggS".to_vec()).contains("is PCM"));
+        // an empty file is not a WAV file, and each refusal says what to save
+        assert!(err(0, Vec::new()).contains("is not a WAV file: save it as a 16-bit PCM mono WAV"));
         let mut float = w.clone();
         float[20] = 3;
         float[34] = 32;
-        assert!(err(0, float).contains("the WAV is 32-bit float, the stream is 16-bit PCM"));
+        assert!(err(0, float).contains("the WAV is 32-bit float, the stream 16-bit PCM: save it as a 16-bit PCM mono WAV"));
         let mut two = w.clone();
         two[22] = 2;
-        assert!(err(0, two).contains("2 channels, the stream has 1"));
+        assert!(err(0, two).contains("2 channels, the stream 1"));
+        // the extensible form (0xFFFE, a fmt chunk of 40 bytes) of 16-bit PCM is taken, of float it is not
+        let ext = |sub: u8| {
+            let mut x = w[..12].to_vec();
+            x.extend_from_slice(b"fmt \x28\0\0\0");
+            x.extend_from_slice(&w[20..36]);
+            x[20..22].copy_from_slice(&0xFFFEu16.to_le_bytes());
+            x.extend_from_slice(&[22, 0, 16, 0, 4, 0, 0, 0, sub, 0]);
+            x.extend_from_slice(&[0; 14]);
+            x.extend_from_slice(&w[36..]);
+            x
+        };
+        assert_eq!(import(&d, &[(0, ext(1))]).unwrap(), d);
+        assert!(err(0, ext(3)).contains("the WAV is 16-bit float"));
         assert!(err(1, w.clone()).contains("codec 0x02"));
         assert!(err(2, w.clone()).contains("codec 0x05"));
         // and a WAV for an Opus stream
@@ -1055,5 +1126,12 @@ mod tests {
         let _ = std::fs::remove_file(file);
         let s = streams(&e.unwrap()).unwrap();
         assert_eq!((s[0].packets.len(), s[1].packets.clone()), (1, other.packets));
+        // a stream file whose hash part is neither of the stream's, or that is named .ogg, is refused
+        // before it is read
+        assert_eq!(names(&d).unwrap(), [vec![0x1111, 0xAAAA_0001], vec![0x2222, 0xBBBB_0002]]);
+        let err = |m: &str| format!("{:#}", crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "s.awc", 0, &[(m.into(), std::path::PathBuf::from(format!("s.awc/{m}")))]).unwrap_err());
+        assert!(err("001_11111111.opus").contains("s.awc/001_11111111.opus: stream 1 is 00002222, not 11111111: name the file 001_00002222.opus"));
+        assert!(err("001_00002222.ogg").contains("s.awc/001_00002222.ogg: a sound is replaced by an Ogg Opus file named .opus, or a .wav: rename it .opus"));
+        assert!(err("001_00002222.OPUS").contains("reading s.awc/001_00002222.OPUS"), "an upper-case extension is taken");
     }
 }

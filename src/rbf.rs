@@ -520,6 +520,8 @@ pub fn apply(xml: &str) -> Result<Vec<u8>> {
     let r = x.root_element();
     ensure!(r.tag_name().name() == "rbf", "the XML's root element is <{}>, not <rbf>", r.tag_name().name());
     let version = r.attribute("version").map(|v| v.parse::<u16>().with_context(|| format!("version {v:?} is not a number up to 65,535"))).transpose()?;
+    // the game's reader takes any word, but every game file has 1 or none, and what another means is not known
+    ensure!(matches!(version, None | Some(1)), "<rbf version=\"{}\">: the game's files have version 1 (8-byte numbers) or no version (4-byte numbers); give one of those", version.unwrap_or(0));
     let mut kids = r.children().filter(|c| c.is_element());
     let (Some(root), None) = (kids.next(), kids.next()) else { bail!("<rbf> must hold exactly one element") };
     ensure!(!r.children().any(|c| c.is_text() && !c.text().unwrap_or("").trim().is_empty()), "<rbf> holds text");
@@ -592,6 +594,7 @@ pub(crate) mod tests {
         assert!(e(&x.replace("n=\"int:-3\"", "n=\"int:three\"")).contains("<Root> n"), "int");
         assert!(e(&x.replace("<Empty/>", "<Empty>stray<x/></Empty>")).contains("<Empty>"));
         assert!(e(&x.replace("<rbf version=\"1\">", "<rbf version=\"x\">")).contains("version"));
+        assert!(e(&x.replace("<rbf version=\"1\">", "<rbf version=\"9\">")).contains("version 1 (8-byte numbers) or no version"));
         assert!(e(&x.replace("n=\"int:-3\"", "n=\"int:18446744073709551615\"")).contains("<Root> n"), "above i64");
         let narrow = to_xml(&sample(None)).unwrap().replace("int:255", "int:99999999999");
         assert!(e(&narrow).contains("<Alpha>"));

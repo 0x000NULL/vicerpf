@@ -25,7 +25,7 @@ vicerpf cat   --raw appdata0.rpf/092df78629f7833a   # stored bytes, undecoded; u
 vicerpf extract data.rpf -o out -r          # -r: nested archives' contents instead of the .rpf files
 vicerpf extract common.rpf -p "*.meta"
 vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"
-vicerpf verify H:\GTA6\GTA6.Xbox.v1.0.2.1        # signatures, layout, names; --data decodes everything
+vicerpf verify H:\GTA6\GTA6.Xbox.v1.0.2.1        # signatures, layout, names; --data decodes everything, --deep reads it
 ```
 
 A path names an archive on disk, then entries inside it, through nested archives:
@@ -370,7 +370,10 @@ bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahm
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
 
 **And back.** Edit what `convert` wrote and give it to `mod pack` (or `mod install`) in the same layout:
-the original entry is the template, and an unedited file gives back the entry's own bytes.
+the original entry is the template, and an unedited file gives back the entry's own bytes. Extensions are
+taken in any letter case (`.PNG` is `.png`). A JSON or XML file saved with a byte order mark (Notepad,
+PowerShell) is taken; UTF-16 or another encoding is refused with the file and the sentence to save it as
+UTF-8. A refusal names the file and says what to give instead.
 
 - `<entry>.xml`: a PSIN file's or a PSO resource's values (numbers, vectors, names, enums), written
   in place; array and map sizes and references can not change. A PSIN file's checksum (CHKS) is
@@ -384,18 +387,30 @@ the original entry is the template, and an unedited file gives back the entry's 
   give the same bytes as before. A `block` that is not the root's block is refused, and so is XML
   without `block` for an older-form file (earlier builds wrote its schema only, an empty `<psin>`
   element) or a resource. Earlier builds showed member type 48 as one number and 50 as two (they are
-  two and three floats): such a value applies unedited, and is refused when edited.
-- `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings of
-  any length, text and attributes change, and elements can be added or removed (a string up to 65,535
-  bytes; an integer must be an integer, 4 bytes in a file without a version word). What it does not
-  take is refused with the element and line: text beside child elements outside `<rbf-text>`, a
-  value of the wrong kind, elements nested more than 256 deep. All 1,493 come back byte for byte unedited.
+  two and three floats): such a value applies unedited, and is refused when edited. A value is taken
+  by its place, so what is not a value is checked against the entry and refused with the member and
+  line: a tag that is not the member's (its name, or `_0x` and its hash), a changed `n` or `type`, an
+  element added or dropped. So is a number its member cannot hold: an integer or enum past its width
+  (with the range), a float past ±3.4e38 (±65,504 for a 16-bit float), which would become infinity.
+- `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
+  text and attributes change, and elements can be added or removed. An attribute's string holds up to
+  65,535 bytes (its length is a u16); an element's text any length (a u32, which the game's reader
+  takes in pieces: docs/FORMAT.md, "RBF0"); an integer must be an integer, 4 bytes in a file without
+  a version word; `<rbf version>` is 1 or absent, as in the game's files. What it does not take is
+  refused with the element and line: text beside child elements outside `<rbf-text>`, a value of the
+  wrong kind, elements nested more than 256 deep. All 1,493 come back byte for byte unedited.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
-  (a table keeps up to 1 MiB of text per page). Labels must be the table's own.
+  (a table keeps up to 1 MiB of text per page). Labels must be the table's own. A label left out of the
+  JSON keeps its text; a label given twice takes the last text given.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
   filter), encoded in the texture's own format (BC1-5 and BC7 by block_compression, RGBA/BGRA, 16-bit
   R from 16-bit grey, and the pixel formats from the PNG form `convert` writes, the exact inverse) and
-  tiled the way the console reads it.
+  tiled the way the console reads it. Only what the image changes is encoded again: a block of 4x4
+  (a pixel, in a pixel format) keeps its stored bytes when none of the level-0 pixels it is made from
+  changed, so a painted square changes its own blocks and the mip blocks made from them, and the rest
+  of the texture, the game's own mip levels included, stays as it was. A 16-bit PNG of an 8-bit
+  texture's own pixels changes nothing. A texture name that differs from the dictionary's only in
+  letter case is refused with the name to give.
 - `<entry>.ztd/<texture>.dds`: a texture as DDS, taken without decoding when it has the texture's own
   size and format: its levels' bytes become the texture's. The DX10 header is taken, and the FourCC
   forms of the same formats (DXT1, DXT3, DXT5, ATI1/BC4U, BC4S, ATI2/BC5U, BC5S, and the D3DFMT numbers
@@ -410,8 +425,8 @@ the original entry is the template, and an unedited file gives back the entry's 
 - `<entry>.wav`, or `<entry>/<NNN_hash>.wav` for one sound of a pack, when `convert` wrote a WAV for it
   (a PCM sound): the WAV's samples replace the sound's, and the header's sample count and rate follow the
   file; a loop start the new length does not reach is cleared, and the sound's peak levels are measured
-  again. The WAV must be mono and 16-bit PCM; a WAV of another kind, a `.wav` for an Opus sound, an
-  `.opus` for a PCM sound and any file for a sound of codec 0x02 or 0x05 are refused.
+  again. The WAV must be mono and 16-bit PCM (its extensible form too); a WAV of another kind, a `.wav`
+  for an Opus sound, an `.opus` for a PCM sound and any file for a sound of codec 0x02 or 0x05 are refused.
 - `<store>.ttpf/<texture>.png` (a loose texture store, `data/ttdb/ui/ttdb_ui.ttpf/filter_story.png`):
   a store's texture, at its size, in the store's own format, every level the store holds made from the
   image as above. Its chunks are written again as zlib; every other texture keeps its stored bytes. An
@@ -419,9 +434,12 @@ the original entry is the template, and an unedited file gives back the entry's 
   is taken as a dictionary's DDS is; of the 2,547 store textures read through src/texture.rs (not
   bcpack-rs), each one's own DDS and PNG change nothing (an ignored test).
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
-  sound was (any encoder: `ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). NNN picks the
-  sound; the hash is the stream's id, there for people (builds up to d0e58a3 wrote another number for
-  packs with flag 0x10000, and their folders still go back). The packets go
+  sound was (`ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). An AWC stream has no place
+  for the Opus pre-skip and is read with libopus's 312 samples, so a file of another pre-skip (libopus's
+  low-delay mode, or 2.5 ms frames: 120) is refused, as it would play 192 samples off. NNN picks the
+  sound; the hash is the stream's id and must be it (builds up to d0e58a3 wrote another number for
+  packs with flag 0x10000, which is taken too, so their folders still go back). An `.ogg` is refused
+  with the sentence to name it `.opus`. The packets go
   into 2 KiB pages with a new seek table and sample count. Music streams (radio songs, score stems) take
   one file per channel and are laid out again block by block; a one-channel stream laid out from its
   own packets is byte for byte the stored one (all 243 music streams of a sample check out).
@@ -793,8 +811,12 @@ chunk 6) that do not verify under the executable's RSA key (the game's own check
 is a note, printed and counted apart from the problems), entries outside their
 archive or overlapping another, resources the game could not place in memory (it replays how the game
 fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of a resource"), named
-entries whose joaat column disagrees, and with `--data` entries that do not decode to their size (zlib's
-Adler-32 covers compressed contents). It exits with 1 if there is a problem; notes alone leave it at 0,
+entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
+Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
+read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
+texture table, an AWC file's header and pages, a model's header), each with the reason `convert` would
+give. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
+of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039
 entries) checks in 1.7 s without `--data` and has no problem; an archive written by vicerpf 0.2.1
 or older with a changed resource is reported (`the game cannot place this resource`), which is the form
@@ -847,6 +869,7 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 |---|---|
 | `verify` (every table, signature and entry location) | 1.7 s |
 | `verify --data` (decode every entry) | 2 min 28 s, 0 problems |
+| `verify --deep` (decode every entry and read those vicerpf reads) | 8 min 58 s, 0 problems |
 | `find` without an index / with one | 1.7 s / 0.7 s |
 | `index` | 2.4 s |
 | `extract common.rpf` (418 entries) | 0.6 s |

@@ -7,7 +7,8 @@
 //! - the game could place every resource in memory (`placement`): the check that tells an archive the
 //!   game loads from one it stops on;
 //! - named entries agree with their joaat column;
-//! - with `--data`, every entry decodes to its size (zlib's Adler-32 checks compressed contents).
+//! - with `--data`, every entry decodes to its size (zlib's Adler-32 checks compressed contents), and
+//!   reads as what it is (the caller's reader: vicerpf's readers live in the program).
 
 use crate::exe::Exe;
 use crate::hash;
@@ -104,7 +105,8 @@ pub fn toc(names: &Names, a: &Archive) -> Vec<String> {
 
 /// Problems found in `a`, one line each, and notes: facts that are not faults (the signature of an archive
 /// vicerpf wrote, whose TOC is in the clear, never matches).
-pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> (Vec<String>, Vec<String>) {
+/// With `data`, every entry is also decoded and given to it, which says why it does not read, if it does not.
+pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: Option<&(dyn Fn(&Entry, &[u8]) -> Option<String> + Sync)>) -> (Vec<String>, Vec<String>) {
     let (mut bad, mut notes) = (Vec::new(), Vec::new());
     match a.toc_chunks.iter().find(|c| c.0 == 6) {
         None => bad.push("no signature chunk".into()),
@@ -134,9 +136,9 @@ pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: bool) -> (Vec<String
         }
     }
     bad.extend(toc(names, a));
-    if data {
+    if let Some(read) = data {
         bad.extend(a.entries.par_iter().filter(|e| e.ty != Some(0) && !a.is_archive(e)).filter_map(|e| match a.read(exe, e) {
-            Ok(d) if d.len() as u64 == e.size => None,
+            Ok(d) if d.len() as u64 == e.size => read(e, &d).map(|p| format!("{:016x}: {p}", e.name)),
             Ok(d) => Some(format!("{:016x}: decodes to {} bytes, not {}", e.name, d.len(), e.size)),
             Err(err) => Some(format!("{:016x}: {err:#}", e.name)),
         }).collect::<Vec<_>>());

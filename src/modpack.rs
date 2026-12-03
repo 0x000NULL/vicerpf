@@ -100,7 +100,7 @@ fn kind(d: &[u8]) -> Option<&'static str> {
 fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool) -> Option<(&'static str, &'static str, Result<usize>)> {
     let v = virt as usize;
     Some(match () {
-        _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::pso::to_xml(d, virt, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
+        _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::convert::psin_xml(d, &crate::psin::Dict(&|_| None)).map(|_| 1)),
         _ if d.starts_with(crate::rbf::MAGIC) => ("an RBF0 file", "documents", crate::rbf::to_xml(d).map(|_| 1)),
         _ if texttable::is_table(d) && !table => ("a PSO resource", "documents", crate::pso::to_xml(d, virt, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
         _ if texttable::is_table(d) => ("a text table", "texts", texttable::entries(d).map(|l| l.map_or(0, |l| l.len()))),
@@ -121,6 +121,16 @@ fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
         _ if d.starts_with(b"ADAT") => format!("{name}.opus or .wav, or {name}/<NNN_hash>.opus or .wav for one of its sounds"),
         _ => "no converted form: a whole file of its own kind replaces it".into(),
+    }
+}
+
+/// Why `d` (the entry `name`, `virt` bytes of virtual block) does not read as what it is, as `convert`
+/// reads it; None when it reads, or is of a kind vicerpf does not read. `verify --deep` asks it of every
+/// entry, `mod check` and `mod pack` of every entry they write.
+pub(crate) fn unreadable(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
+    match contents(pf, d, name, virt, !crate::convert::pso_resource(d)) {
+        Some((k, _, Err(err))) => Some(format!("{k} that does not read: {err:#}")),
+        _ => None,
     }
 }
 
@@ -265,7 +275,11 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             None => a.read(&ctx.exe, e)?,
         };
         match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, e.virt, &files) {
-            Ok(bytes) => changes.push((format!("{}/{name}", a.label), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
+            // what is written must read as what it is (verify --deep's reading)
+            Ok(bytes) => match unreadable(ctx.exe.platform, &bytes, &name, if e.virt > 0 { (bytes.len() as u64).saturating_sub(e.size - e.virt) } else { 0 }) {
+                Some(p) => r.errors.push(format!("{}/{name}: as written, {p}", a.label)),
+                None => changes.push((format!("{}/{name}", a.label), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
+            },
             Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
@@ -670,6 +684,10 @@ pub(crate) mod tests {
         bad[0x40..].fill(0xFF);
         assert_eq!(kind(&bad), Some("a PSO resource"));
         assert!(contents(pf, &bad, "x.zmt", virt, false).unwrap().2.is_err());
+        // what verify --deep says of an entry: nothing when it reads, why when it does not
+        assert_eq!((unreadable(pf, &d, "x.zmt", virt), unreadable(pf, &table(), "t", 0), unreadable(pf, b"text", "x.txt", 0)), (None, None, None));
+        assert!(unreadable(pf, &bad, "x.zmt", virt).is_some_and(|p| p.starts_with("a PSO resource that does not read: ")));
+        assert!(unreadable(pf, b"ADAT\x01\x00\x00\xFF", "x.awc", 0).is_some_and(|p| p.starts_with("an AWC file that does not read: ")));
     }
 
     /// A whole file for an entry that `convert` reads must read as the same format: a text table's

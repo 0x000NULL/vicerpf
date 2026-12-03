@@ -221,7 +221,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let mut by: Vec<(u64, Vec<&(String, PathBuf)>)> = Vec::new();
     for f in files {
-        let Some(stem) = f.0.strip_suffix(".png").or(f.0.strip_suffix(".dds")) else {
+        let Some(stem) = f.0.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map(|x| x.0) else {
             errors.push(format!("{}: a texture of a store is replaced by a .png or a .dds", f.0));
             continue;
         };
@@ -245,7 +245,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
             for (m, p) in &fs {
                 let file = std::fs::read(p)?;
                 let mut bytes = tex.data.clone();
-                changed |= if m.ends_with(".dds") {
+                changed |= if m.to_ascii_lowercase().ends_with(".dds") {
                     texture::replace_dds(&mut bytes, &tex, &texture::read_dds(&tex, &file).with_context(|| format!("reading {}", p.display()))?)?
                 } else {
                     texture::replace(&mut bytes, &tex, &texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?)?
