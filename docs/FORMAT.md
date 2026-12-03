@@ -585,8 +585,7 @@ set to 0.04 (0x3D23D70A). The fields all kinds share:
 | 0x4C, 0x5C | u32 | passed through `[0x14A9B33C0]` as above; not decoded |
 
 The kind 5 constructor adds the margin to +0x20 and takes it from +0x30 (0x140834BED to 0x140834C19).
-In the 326 entries of three archives of levels.rpf (a terrain archive and two interior ones; a sample
-of the 92,199) every root is kind 6 and each of its 855 children is kind 5.
+In the 326 entries of three archives of levels.rpf (a sample of the 92,199) every root is kind 6 and each of its 855 children is kind 5.
 
 Kind 6 (0x1447CAAA0) holds other shapes:
 
@@ -1835,7 +1834,7 @@ Checked against:
   its name) and the structure record at 0x146AF2C08 (0x51019114, the low 32 bits of the structure's
   name, and its size 0x90). The record of 0x5BDC13E3 at 0x146AF2A8F has type byte 6 (u32) and the byte
   after it 1. Of the 3,829 records in the executable with type byte 6 followed by `01 00 FF FF`, 195
-  have a 1 there, among them the joaats of `colour` and of ten more colour and tint words, and 3,634
+  have a 1 there, among them the joaats of `colour` and of nine more colour and tint words, and 3,634
   have 0;
 - the size feature: its structure record at 0x146AEC120 (size 0x48, the members at +0x10 to +0x44),
   registered by 0x145D485B0 with the factory 0x1432DE490 (the class's type is 0xD56894A0). The getters
