@@ -18,8 +18,12 @@ pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
-            let p = f?.path();
-            if p.is_dir() {
+            let f = f?;
+            let p = f.path();
+            // a junction or link in a mod or work folder would bring in files from outside it
+            if f.file_type()?.is_symlink() {
+                eprintln!("warning: {}: a link, not followed, so it is left out", p.display());
+            } else if p.is_dir() {
                 stack.push(p);
             } else {
                 out.push((p.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"), p));
@@ -112,8 +116,8 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64, table: bool)
 /// message that refuses another.
 fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
     match () {
+        _ if d.starts_with(b"PSIN") || d.starts_with(crate::rbf::MAGIC) || crate::convert::pso_resource(d) => format!("{name}.xml"),
         _ if texttable::is_table(d) => format!("{name}.json"),
-        _ if d.starts_with(b"PSIN") || d.starts_with(crate::rbf::MAGIC) => format!("{name}.xml"),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => format!("{name}/<texture>.png or .dds"),
         _ if d.starts_with(b"ADAT") => format!("{name}.opus or .wav, or {name}/<NNN_hash>.opus or .wav for one of its sounds"),
         _ => "no converted form: a whole file of its own kind replaces it".into(),
@@ -601,6 +605,22 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A link in a mod folder is not followed: the files of the folder it names are not the mod's.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_a_mod_folder_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-link-{}", std::process::id()));
+        let (src, outside) = (dir.join("src"), dir.join("outside"));
+        std::fs::create_dir_all(src.join("common.rpf")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(src.join("common.rpf/a.txt"), b"a").unwrap();
+        std::fs::write(outside.join("secret.txt"), b"s").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("common.rpf/linked")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), src.join("common.rpf/b.txt")).unwrap();
+        assert_eq!(files(&src).unwrap().into_iter().map(|f| f.0).collect::<Vec<_>>(), ["common.rpf/a.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A file at the top of the mod folder (readme.txt) is left out with a warning, not a failure; a file
     /// the manifest does not list is left out with a warning too; a converted form of another kind than
     /// the entry's (a .png for a text table) is refused, naming the form the entry takes.
@@ -645,6 +665,7 @@ pub(crate) mod tests {
         assert_eq!((kind(&d), kind(&table())), (Some("a PSO resource"), Some("a text table")));
         let c = contents(pf, &d, "x.zmt", virt, false).unwrap();
         assert_eq!((c.0, c.1, c.2.unwrap()), ("a PSO resource", "documents", 1));
+        assert_eq!((taken(pf, &d, "x.zmt", virt), taken(pf, &table(), "t", 0)), ("x.zmt.xml".to_string(), "t.json".to_string()));
         let mut bad = d.clone();
         bad[0x40..].fill(0xFF);
         assert_eq!(kind(&bad), Some("a PSO resource"));

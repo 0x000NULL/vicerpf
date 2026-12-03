@@ -113,7 +113,7 @@ fn write_json(p: &Path, v: &Value) -> Result<()> {
 
 /// A mod name that is a folder of its own on every system: no trailing '.' or space and no device name
 /// (Windows takes `x.` for `x`, `CON` for the console).
-fn check_name(name: &str) -> Result<()> {
+pub fn check_name(name: &str) -> Result<()> {
     let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_. ".contains(c)) && !name.starts_with('.') && crate::safe(name) == name;
     ensure!(ok, "mod name {name:?}: letters, digits, '-', '_', '.' and spaces, not starting with '.', not ending in '.' or a space, and not a name Windows keeps for a device (CON, NUL, COM1, ...)");
     Ok(())
@@ -189,6 +189,8 @@ struct State {
     /// the mods' files that name a game entry whole though they end as a converted form does (the game's
     /// own `w_fog.xml`), as the last deploy found them in the game
     entries: Vec<String>,
+    /// the executable's entry type extensions as the last deploy read them (`x` and `x.zldbmt` name one entry)
+    types: Vec<String>,
     /// the folder `mod live` packed into the archives with the mods (it runs, or it ended without Ctrl+C)
     live: Option<String>,
     /// a change under way: the archives it puts in place or removes, each with whether one was there before
@@ -268,6 +270,7 @@ impl State {
             deployed: strings("deployed"),
             built_for: v["built_for"].as_str().unwrap_or_default().to_string(),
             entries: strings("entries"),
+            types: strings("types"),
             live: v["live"].as_str().map(String::from),
             undo: v["undo"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_bool()?))).collect(),
         })
@@ -281,7 +284,7 @@ impl State {
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             return Ok(());
         }
-        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "entries": self.entries, "live": self.live, "undo": self.undo }))
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo }))
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
@@ -400,6 +403,19 @@ fn conflicts(st: &State, is_entry: &dyn Fn(&str) -> Result<bool>, exts: &[String
             }
         }
     }
+    // `x` and `x.<type extension>` are one entry, as a name without its extension finds the entry
+    // (`global.json` of builds before the second extension table, `global.zldbmt.json` now)
+    // shortcut: a stem two entries of different types share is merged into the first of them, which can only add a conflict line
+    for k in by.keys().cloned().collect::<Vec<_>>() {
+        let Some((stem, ext)) = k.rsplit_once('.') else { continue };
+        if !st.types.iter().any(|t| t == ext) || !by.contains_key(stem) {
+            continue;
+        }
+        let mut v = by.remove(stem).unwrap();
+        v.extend(by.remove(&k).unwrap());
+        v.sort_by_key(|m| st.position(&m.0));
+        by.insert(k, v);
+    }
     by.retain(|_, v| v.iter().any(|m| m.0 != v[0].0));
     Ok(by)
 }
@@ -497,6 +513,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
     st.deployed = written.into_iter().chain(kept).collect();
     st.built_for = game_build(game)?;
     st.entries = entries;
+    st.types = (0..=255).filter_map(|t| ctx.exe.ext(t)).map(String::from).collect();
     st.live = None;
     report_conflicts(ctx.json, st, &|f| Ok(holds(&st.entries, f)), &exts)
 }
@@ -889,6 +906,25 @@ mod tests {
         assert_eq!(outcome(&c["common.rpf/data/tune/c.meta"]), "b's whole file replaces what the mods before it did");
         assert!(holds(&["COMMON.RPF".to_string()], "common.rpf") && !holds(&["common.rpf".to_string()], "data.rpf"));
         assert_eq!(target("data.rpf/UI/X.ZTD/TEX.PNG", &[]), "data.rpf/UI/X.ZTD");
+    }
+
+    /// A text table's JSON named as before the second extension table (`global.json`) and as now
+    /// (`global.zldbmt.json`) is one entry: one conflict, in load order; two entries of one stem stay two.
+    #[test]
+    fn a_name_with_and_without_its_extension_is_one_entry() {
+        let t = "data.rpf/data/lang/american_final.rpf/global";
+        let mods = vec![json!({ "name": "a", "files": [format!("{t}.zldbmt.json")] }), json!({ "name": "b", "files": [format!("{t}.json")] }), json!({ "name": "c", "files": [format!("{t}.zldbmt.json")] })];
+        let types = ["ztd", "zmap", "ztyp", "zldbmt"].map(String::from).to_vec();
+        let st = State { mods, types: types.clone(), ..State::default() };
+        let c = conflicts(&st, &|_| Ok(false), &[]).unwrap();
+        assert_eq!(c.keys().collect::<Vec<_>>(), [&format!("{t}.zldbmt")]);
+        assert_eq!(c[&format!("{t}.zldbmt")].iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(outcome(&c[&format!("{t}.zldbmt")]), "their edits merge; c wins where two change the same thing");
+        let mods = vec![json!({ "name": "a", "files": ["a.rpf/m.zmap.xml"] }), json!({ "name": "b", "files": ["a.rpf/m.ztyp.xml"] })];
+        assert!(conflicts(&State { mods, types: types.clone(), ..State::default() }, &|_| Ok(false), &[]).unwrap().is_empty());
+        // an extension that is no entry type's names another entry (`c.meta.lf` is not `c.meta`)
+        let mods = vec![json!({ "name": "a", "files": ["a.rpf/c.meta.lf"] }), json!({ "name": "b", "files": ["a.rpf/c.meta"] })];
+        assert!(conflicts(&State { mods, types, ..State::default() }, &|_| Ok(false), &[]).unwrap().is_empty());
     }
 
     /// A synthetic game: appxmanifest.xml, a.rpf with hello.txt, b.rpf with a text table `lang`.

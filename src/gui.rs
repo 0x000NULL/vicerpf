@@ -299,7 +299,8 @@ impl App<'_> {
 
     fn build(&self, name: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
-        ensure!(!name.contains(['/', '\\', ':']) && !aliased(name), "{name:?}: a mod name is a plain folder name (no / \\ :, no trailing dot or space, no device name)");
+        // the manager's rule, so that the window and `mod install` refuse the same names
+        mods::check_name(name).with_context(|| format!("{name:?}: a mod name is a plain folder name"))?;
         let build = mods::game_build(&self.game)?;
         mods::init(&self.work, name, "1.0", "", "made in vicerpf gui", &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
