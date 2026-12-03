@@ -610,7 +610,13 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(p) = changelog {
                 let mut f = std::io::BufWriter::new(std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?);
                 let name = |p: &Path| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
-                package::changelog(&d, &name(&old), &name(&new), &mut f)?;
+                let (mut o, mut n) = (name(&old), name(&new));
+                if o == n {
+                    // same final name: tell them apart by the folder above
+                    let up = |p: &Path, s: &str| p.parent().and_then(|d| d.file_name()).map_or_else(|| s.to_string(), |d| format!("{}/{s}", d.to_string_lossy()));
+                    (o, n) = (up(&old, &o), up(&new, &n));
+                }
+                package::changelog(&d, &o, &n, &mut f)?;
                 f.flush()?;
             }
             if let Some(m) = mods {
@@ -755,6 +761,10 @@ impl Ctx {
             let (j, e) = found.ok_or_else(|| NoEntry(format!("{} is not in {}", parts[i..].join("/"), a.label)))?;
             if j == parts.len() && !a.is_archive(&e) {
                 return Ok((a, Some(e)));
+            }
+            if !a.is_archive(&e) {
+                // a file below a file (a converted form such as a texture in a .ztd): no entry of its own
+                return Err(NoEntry(format!("{} is not in {}", parts[j..].join("/"), self.name(&e))).into());
             }
             a = a.nested(&self.exe, &e, &self.name(&e))?;
             i = j;
