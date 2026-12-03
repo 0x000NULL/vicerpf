@@ -403,13 +403,76 @@ fn emit(out: &mut dyn Write, v: serde_json::Value) -> Result<()> {
     Ok(())
 }
 
+/// The game folder a start from the desktop opens without asking: the one the program is in (or under),
+/// else the one in `saved`, written when one was last chosen.
+#[cfg(any(windows, test))]
+fn known_game_folder(here: &Path, saved: &Path) -> Option<PathBuf> {
+    let game = |d: &Path| Exe::find(d).ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    game(here).or_else(|| game(Path::new(std::fs::read_to_string(saved).ok()?.trim())))
+}
+
+/// Started by a double click (no arguments, and a console of its own rather than a shell's): the game
+/// folder the desktop app opens, asked for once.
+#[cfg(windows)]
+fn desktop_folder() -> Option<PathBuf> {
+    use std::io::IsTerminal;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+    }
+    let mut ids = [0u32; 2];
+    if std::env::args_os().len() != 1 || !std::io::stdout().is_terminal() || unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } != 1 {
+        return None;
+    }
+    let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let saved = Names::default_path()?.with_file_name("gui-folder.txt");
+    if let Some(d) = known_game_folder(&here, &saved) {
+        return Some(d);
+    }
+    println!("Choose the GTA VI game folder (the one that holds game_scarlett_master.exe) in the dialog.");
+    // shortcut: the folder dialog is PowerShell's, as one dialog does not earn a dialog crate; take rfd when a second is needed
+    let ask = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (New-Object -ComObject Shell.Application).BrowseForFolder(0, 'vicerpf: choose the GTA VI game folder (the one that holds game_scarlett_master.exe)', 0x250, 0).Self.Path";
+    let out = std::process::Command::new("powershell").args(["-NoProfile", "-Command", ask]).output().ok()?;
+    let picked = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    if picked.as_os_str().is_empty() {
+        return None; // cancelled
+    }
+    match Exe::find(&picked).ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        Some(d) => {
+            let _ = saved.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(&saved, d.display().to_string());
+            Some(d)
+        }
+        None => {
+            eprintln!("{} is not the game folder: no game_scarlett_master.exe in or above it. Press Enter to close.", picked.display());
+            let _ = std::io::stdin().read_line(&mut String::new());
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn desktop_folder() -> Option<PathBuf> {
+    None
+}
+
 fn main() {
-    if let Err(e) = run(Cli::parse()) {
+    let desktop = desktop_folder();
+    let cli = match &desktop {
+        Some(d) => Cli::parse_from([std::ffi::OsString::from("vicerpf"), "gui".into(), d.clone().into_os_string()]),
+        None => Cli::parse(),
+    };
+    if let Err(e) = run(cli) {
         // output piped into a program that stopped reading (`| head`) is not an error
         if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)) {
             return;
         }
         eprintln!("error: {e:#}");
+        if desktop.is_some() {
+            // the console closes with the program: leave the message up until it is read
+            eprintln!("Press Enter to close.");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
         std::process::exit(1);
     }
 }
@@ -1293,6 +1356,21 @@ mod tests {
         let (found, rest) = split(&format!("{}/dir/name", file.display())).unwrap();
         assert_eq!((found.canonicalize().unwrap(), rest), (file.canonicalize().unwrap(), vec!["dir".to_string(), "name".to_string()]));
         let _ = std::fs::remove_file(file);
+    }
+
+    /// A start from the desktop finds the game folder the program is in or under, else the one saved.
+    #[test]
+    fn a_double_click_finds_the_game_folder() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-desktop-{}", std::process::id()));
+        let (game, tools, other, saved) = (dir.join("game"), dir.join("game").join("tools"), dir.join("other"), dir.join("saved.txt"));
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(game.join("game_scarlett_master.exe"), b"").unwrap();
+        assert_eq!(known_game_folder(&tools, &saved), Some(game.clone()));
+        assert_eq!(known_game_folder(&other, &saved), None);
+        std::fs::write(&saved, format!("{}\n", game.display())).unwrap();
+        assert_eq!(known_game_folder(&other, &saved), Some(game));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn game() -> Option<(PathBuf, Ctx)> {

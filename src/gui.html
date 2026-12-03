@@ -187,7 +187,7 @@ $('#build').onclick = async () => {
   const b = $('#build'); b.disabled = true; b.textContent = 'Building…';
   try {
     const r = await (await api('/api/build?name=' + enc($('#modname').value.trim()), { method: 'POST' })).json();
-    toast(`Installed ${r.installed}: the archives are rebuilt for the mod loader.`, 6000);
+    toast(`Installed ${r.installed}: the archives are rebuilt for the mod loader.` + (r.warning ? ' Warning: ' + r.warning : ''), r.warning ? 20000 : 6000);
   } catch (e) { toast('Build failed: ' + e.message, 9000); }
   b.textContent = 'Build and install'; b.disabled = !staged.length;
 };
@@ -229,11 +229,13 @@ async function preview(path, info) {
   const pane = $('#pane');
   pane.innerHTML = '<div class="meta">Decoding…</div>';
   if (info.kind === 'textures') {
+    // a replaced texture's picture is fetched anew (its address is the one the original was shown from)
+    const rep = t => staged.includes(path.slice(1) + '/' + t.file + '.png');
     pane.innerHTML = `<div class="grid">${info.textures.map(t => `
       <div class="card" data-i="${t.i}">
-        <img loading="lazy" src="/api/tex?p=${enc(path)}&i=${t.i}" alt="">
+        <img loading="lazy" src="/api/tex?p=${enc(path)}&i=${t.i}${rep(t) ? '&staged=' + Date.now() : ''}" alt="">
         <div class="n">${esc(t.name)}</div>
-        <div class="d">${t.w}×${t.h} · DXGI ${t.dxgi} · ${t.levels} mip${t.levels > 1 ? 's' : ''}${staged.includes(path.slice(1) + '/' + t.file + '.png') ? ' · <span class="staged">replaced</span>' : ''}</div>
+        <div class="d">${t.w}×${t.h} · DXGI ${t.dxgi} · ${t.levels} mip${t.levels > 1 ? 's' : ''}${rep(t) ? ' · <span class="staged">replaced</span>' : ''}</div>
         <div class="acts"><a href="/api/tex?p=${enc(path)}&i=${t.i}" download="${esc(t.file)}.png"><button>PNG</button></a><button class="rep">Replace…</button></div>
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {

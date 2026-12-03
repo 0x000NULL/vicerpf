@@ -103,6 +103,12 @@ file). Staged changes are kept until **Build and install** makes them a mod and 
 manager (below). It is served on 127.0.0.1 only and refuses requests from other pages; `--serve` only
 serves it, for any browser.
 
+On Windows a double click on `vicerpf.exe` opens the same window, so a mod can be made without a
+terminal: it opens the game folder the program is in (or under), else the one chosen last time, else it
+asks for the game folder once and remembers it (`gui-folder.txt` beside the name list). A replaced
+texture shows its new picture, and **Build and install** says in the window when the mod loader is not
+in the mods folder (the game stops on a rebuilt archive without it).
+
 ### Convert
 
 ```

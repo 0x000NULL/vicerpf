@@ -156,7 +156,12 @@ impl App<'_> {
         let d = self.bytes(p)?;
         let texs = texture::dictionary(&d, self.virt(p)? as usize)?;
         let t = texs.get(i).context("no such texture")?;
-        let png = texture::png(t, &texture::level0(t)?)?;
+        // a staged replacement is what the mod will hold, so that is the picture shown
+        let staged = self.work.join(p.trim_start_matches('/')).join(format!("{}.png", crate::safe(&t.name)));
+        let png = match std::fs::read(staged) {
+            Ok(png) => png,
+            Err(_) => texture::png(t, &texture::level0(t)?)?,
+        };
         Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(format!("{}.png", crate::safe(&t.name))) })
     }
 
@@ -197,7 +202,8 @@ impl App<'_> {
         let build = mods::game_build(&self.game)?;
         mods::init(&self.work, name, "1.0", "", "made in vicerpf gui", &build)?;
         mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false)?;
-        Ok(json!({ "installed": name, "mods": self.mods_root }))
+        // the page shows the warning: nobody reads the console of a window they double-clicked
+        Ok(json!({ "installed": name, "mods": self.mods_root, "warning": mods::loader_missing(&self.mods_root) }))
     }
 
     fn route(&self, method: &str, target: &str, body: &[u8]) -> Result<Reply> {
