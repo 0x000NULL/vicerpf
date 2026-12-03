@@ -578,8 +578,8 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 | `names build` (reads every entry up to 32 MB) | 7 min 32 s |
 | `refs build` (every entry up to 64 MB: 59.6 million references, an 850 MB index) | 2 min 42 s |
 | `refs picador` (168 entries that mention it) | 0.8 s |
-| `search build` (every entry up to 64 MB but models and collision: a 600 MB index) | 1 min 16 s |
-| `search picador` (321 entries) | 0.35 s; 0.45 s with the index not in the OS cache |
+| `search build` (every entry up to 64 MB but models and collision: a 600 MB index) | 1 min 16 s to 1 min 26 s |
+| `search picador` (321 entries) | 0.3 s; 0.4 to 0.7 s with the index not in the OS cache |
 
 Archive files are memory-mapped once and read in parallel (rayon).
 
