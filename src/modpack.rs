@@ -43,6 +43,7 @@ pub struct Report {
 fn kind(d: &[u8]) -> Option<&'static str> {
     Some(match () {
         _ if d.starts_with(b"PSIN") => "a PSIN file",
+        _ if d.starts_with(crate::rbf::MAGIC) => "an RBF0 file",
         _ if d.starts_with(b"ADAT") => "an AWC file",
         _ if d.starts_with(b"9FPR") => "an RPF9 archive",
         _ if texttable::is_table(d) => "a text table",
@@ -56,6 +57,7 @@ fn contents(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<(&
     let v = virt as usize;
     Some(match () {
         _ if d.starts_with(b"PSIN") => ("a PSIN file", "documents", crate::pso::to_xml(d, &crate::psin::Dict(&|_| None)).and_then(|x| x.map(|_| 1).context("its data does not decode"))),
+        _ if d.starts_with(crate::rbf::MAGIC) => ("an RBF0 file", "documents", crate::rbf::to_xml(d).map(|_| 1)),
         _ if texttable::is_table(d) => ("a text table", "texts", texttable::entries(d).map(|l| l.map_or(0, |l| l.len()))),
         _ if name.ends_with(&pf.ext("td")) && virt > 0 => ("a texture dictionary", "textures", crate::texture::dictionary(pf, d, v).map(|t| t.len())),
         _ if name.ends_with(&pf.ext("vert")) && virt > 0 => ("a vertex buffer dictionary", "vertex buffers", crate::model::vertex_sets(d, v).map(|m| m.len())),

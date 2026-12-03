@@ -17,6 +17,7 @@ mod mods;
 mod package;
 mod psin;
 mod pso;
+mod rbf;
 mod refs;
 mod texttable;
 mod texture;
@@ -67,7 +68,7 @@ enum Cmd {
         #[arg(short, long)]
         long: bool,
     },
-    /// Convert entries to formats other tools read: PSIN to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds to WAV), models to glTF
+    /// Convert entries to formats other tools read: PSIN and RBF0 files (menu and HUD layouts) to XML, text tables to JSON, textures to PNG/DDS (also loose .ttpf stores), AWC audio to Ogg Opus (PCM sounds to WAV), models to glTF
     Convert {
         /// An entry, or an archive (all its entries)
         path: String,

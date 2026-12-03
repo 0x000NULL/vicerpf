@@ -126,6 +126,7 @@ from `tools\modloader` (its README says how) and put it beside the program or in
 
 ```
 vicerpf convert script.rpf -o out -r                       # PSIN entries to XML
+vicerpf convert data.rpf/data/ui/ui_content.rpf -o out     # RBF0 entries (menu and HUD layouts) to XML
 vicerpf convert data.rpf/data/lang/american_final.rpf -o out   # text tables to JSON
 vicerpf convert textures.rpf -o out -r                      # texture dictionaries to PNG (--dds: also DDS)
 vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
@@ -140,12 +141,18 @@ Each entry goes to its own path under the output folder, by what it holds:
   the root is not the first block in 1,404 of data.rpf's files), decoded with the schema each file
   carries: 2,517 of data.rpf's 2,573 files; the other 56 are of an older form that is not decoded
   (their XML is an empty `<psin>` element). PSIN is one kind of `.zmt` of three: of data.rpf's 5,321
-  `.zmt` entries, 2,573 are PSIN, and the 1,462 that start with `RBF0` and the 1,286 resources are
-  not converted. Arrays and maps (the colour table's 1,010 colour records are a map) come out as
-  their elements; some member types come out as hex (docs/FORMAT.md lists them). The binary-XML kind
-  (script.rpf's 1,012 placement files) goes through forge9's parser, else the schema alone. Names are
-  those of the executable's strings whose joaat matches; most member names are not among them, so
-  they show as `_0x` and their hash.
+  `.zmt` entries, 2,573 are PSIN, the 1,462 that start with `RBF0` convert as the next bullet says,
+  and the 1,286 resources are not converted. Arrays and maps (the colour table's 1,010 colour
+  records are a map) come out as their elements; some member types come out as hex (docs/FORMAT.md
+  lists them). The binary-XML kind (script.rpf's 1,012 placement files) goes through forge9's
+  parser, else the schema alone. Names are those of the executable's strings whose joaat matches;
+  most member names are not among them, so they show as `_0x` and their hash.
+- RBF0 files go to XML, every element, attribute, value and text of the file (1,493 entries of the
+  package, among them every one of the 1,168 menu and HUD layouts of `ui_content.rpf`, the credits and
+  tuning files). Other `.zmt` entries are PSIN files, which convert as above, or resources, which do
+  not convert yet. An attribute's value carries its kind when it is not a string (`int:12`,
+  `float:0.5`, `bool:true`), and a node the file stores as one value is `<name value="int:5"/>`;
+  docs/FORMAT.md ("RBF0") has the rest.
 - Text tables (the `data/lang/*.rpf` archives: dialogue, UI) go to JSON, label hash -> text, UTF-8 for
   every language (american_final.rpf: 1,114 tables). The labels themselves are not stored.
 - Texture dictionaries (`.ztd`) go to a folder with one PNG per texture (BC1/3/4/5/7 and B8G8R8A8,
@@ -246,6 +253,11 @@ the original entry is the template, and an unedited file gives back the entry's 
   element has no `block` attribute) started at the first block and showed maps as hex; it is still
   applied that way, so old mod folders give the same bytes as before. A `block` that is not the
   root's block is refused.
+- `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings of
+  any length, text and attributes change, and elements can be added or removed (a string up to 65,535
+  bytes; an integer must be an integer, 4 bytes in a file without a version word). What it does not
+  take is refused with the element and line: text beside child elements outside `<rbf-text>`, a
+  value of the wrong kind. All 1,493 come back byte for byte unedited.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
   (a table keeps up to 1 MiB of text per page). Labels must be the table's own.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
@@ -587,10 +599,13 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
 - PSIN: values change, structure (array and map sizes, references) does not; 56 of data.rpf's 2,573
-  files (an older form) are not decoded, and some member types show as hex. The `.zmt` files that
-  start with `RBF0` (1,462 in data.rpf) and the vehicle and ped metadata under packs.rpf, which are
-  `0DRP` resources, not PSIN, do not convert yet. Text tables cannot gain labels; a
-  replaced sound keeps the old peak levels (resized), as measuring them needs an Opus decoder.
+  files (an older form) are not decoded, and some member types show as hex. The vehicle and ped
+  metadata under packs.rpf are `0DRP` resources, not PSIN, and do not convert yet. Text tables cannot
+  gain labels; a replaced sound keeps the old peak levels (resized), as measuring them needs an Opus
+  decoder.
+- RBF0: the binary text of the 30 float arrays (an element with a `content` attribute) is shown as
+  hex, its element type is not read; a comment token and an element with words other than 0 after its
+  name are refused (none in the game's files).
 - Models convert out only (no glTF back to a drawable), without normals. A ped's parts are joined to
   the ped's skeleton only with `--join` and `--skeleton`, which you name; of the bones a part holds
   itself only the face rig is hung on the ped's bones (on the head), not garment bones.

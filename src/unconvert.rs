@@ -4,6 +4,7 @@
 //!
 //! - `<entry>.json` (text table): texts by label, `texttable::apply`.
 //! - `<entry>.xml` (PSIN data): values, written in place, `pso::apply`.
+//! - `<entry>.xml` (RBF0 data): the file written again from the XML, `rbf::apply`.
 //! - `<entry>/<texture>.png` (texture dictionary): the texture's pixels, every mip level made from
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
 //!   have the texture's size.
@@ -48,6 +49,10 @@ pub fn entry(plugins: &[CommandPlugin], platform: &'static Platform, data: &[u8]
             let xml = String::from_utf8(read(p)?).context("the XML is not UTF-8")?;
             crate::pso::apply(data, &xml)
         }
+        [(m, p)] if m == ".xml" && data.starts_with(crate::rbf::MAGIC) => {
+            let xml = String::from_utf8(read(p)?).context("the XML is not UTF-8")?;
+            crate::rbf::apply(&xml).with_context(|| name.to_string())
+        }
         _ if name.ends_with(&platform.ext("td")) && virt > 0 => {
             let texs = texture::dictionary(platform, data, virt as usize)?;
             let mut out = data.to_vec();
@@ -81,6 +86,21 @@ pub fn entry(plugins: &[CommandPlugin], platform: &'static Platform, data: &[u8]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_rbf_entry_is_written_again_from_its_xml() {
+        // RBF0, no version word, the element A with no attributes and nothing in it
+        let d = b"RBF0\x00\x00\x01\x00A\x00\x00\x00\x00\x00\x00\xFF\xFF";
+        let p = std::env::temp_dir().join(format!("vicerpf-rbf-{}.xml", std::process::id()));
+        std::fs::write(&p, "<rbf><A/></rbf>").unwrap();
+        let files = vec![(".xml".to_string(), p.clone())];
+        let r = entry(&[], d, "x.zmt", 0, &files);
+        std::fs::write(&p, "<rbf><A n=\"int:1\"/></rbf>").unwrap();
+        let e = entry(&[], d, "x.zmt", 0, &files).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(r.unwrap(), d);
+        assert_eq!(e.len(), d.len() + 2 + 2 + 1 + 4, "an attribute: token, name length, name, 4 bytes");
+    }
 
     #[test]
     fn two_xml_files_for_one_entry_are_refused() {

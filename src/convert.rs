@@ -3,6 +3,7 @@
 //! - PSIN (compiled game data) to XML, with forge9's parser (src/psin.rs): the document when the
 //!   entry is a binary-XML DOM, else its schema (structs, members, enums). Names are resolved through
 //!   the joaat hashes of the executable's strings.
+//! - RBF0 files (menu and HUD layouts, credits) to XML (src/rbf.rs).
 //! - Text tables (data/lang) to JSON: label hash -> text (src/texttable.rs).
 //! - Texture dictionaries (`.ztd`) to one PNG per texture, DDS for BC6H (src/texture.rs, with
 //!   bcpack-rs); RDS5 texture stores (`.ttpf`, loose files) likewise, through bcpack-rs.
@@ -109,6 +110,9 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         n.plugin += 1;
     } else if data.starts_with(b"PSIN") {
         write(&with_ext(base, "xml"), psin_xml(data, dict)?.as_bytes())?;
+        n.xml += 1;
+    } else if data.starts_with(crate::rbf::MAGIC) {
+        write(&with_ext(base, "xml"), crate::rbf::to_xml(data)?.as_bytes())?;
         n.xml += 1;
     } else if texttable::is_table(data) {
         match texttable::entries(data)? {

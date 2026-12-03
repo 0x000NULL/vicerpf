@@ -1085,6 +1085,105 @@ Checked against:
   each decoded type from the data. Every PSIN file of the package that converts comes back byte for
   byte (17,704 files, `psin_survey`).
 
+### RBF0 (`.zmt` stored as a file, type 11; src/rbf.rs)
+
+The game's binary XML: a tree of named elements with attributes, values and text. 1,493 entries of the
+package begin with the four bytes `RBF0` (a survey of the zmt entries of every archive and of every
+other entry stored as it is; 1,462 in data.rpf: 1,168 in the UI content archive, 156 in the credits
+archive, 125 in a third, 1 in a fourth and 12 in data.rpf itself; 31 elsewhere: 11 in packs.rpf, 9 in
+a levels.rpf archive, 6 and 3 in the story and rest-of-world pack archives, 1 each in anim.rpf and
+textures.rpf). They are the menus, HUD layouts, credits and tuning files; the other .zmt of
+data.rpf are PSIN files (above) and resources. All numbers are little-endian. The file is:
+
+```
+"RBF0"
+[ u16 0xFFFB, u16 version ]     the version word is missing in 3 of the 1,462 files of data.rpf
+element                         exactly one; the file ends with its last byte
+```
+
+A token is a u16 `type << 12 | id`; when the u16 is 0xFFFE a u32 `type << 28 | id` follows. `id` is an
+index into the file's name table, which grows as the file is read: the first use of a name is the next
+free index and is followed by `{ u16 length, bytes }` (no terminator); later uses are the token alone.
+Element names, attribute names and value names share the table. The writer gives indexes in order of
+first use. A token with type 0xF is one of these:
+
+| Token | What follows |
+|---|---|
+| 0xFFFB | u16 version. 1: integers and floats below are 8 bytes (an s64 and a double). Without the token, or any other version: 4 bytes (an s32 and a float). |
+| 0xFFFC | u32 length, bytes: a comment. The game's reader skips it. Not in any file seen; vicerpf refuses it. |
+| 0xFFFD | u32 length, bytes: text of the element it is in. |
+| 0xFFFF | the end of the element. |
+
+Any other token is a named node, by its type:
+
+| Type | Node |
+|---|---|
+| 0 | element: u16, u16 (0 in every file; the reader drops them), u16 attribute count, the attributes, then nodes up to its 0xFFFF |
+| 1 | integer, as many bytes as above |
+| 2, 3 | true, false (no bytes) |
+| 4 | float, as many bytes as above |
+| 5 | three f32 (not in any file seen) |
+
+An attribute is a token and a value: type 1 and 4 as above, 2 and 3 with no bytes, 6 a string `{ u16
+length, bytes }`. Types 1 to 5 as a node stand for an element with the attribute `value` (x, y and z for
+type 5), which is how the game's reader builds them: the writer stores an element with no children whose
+only attribute is a `value` of type 1, 2, 3 or 4, or only x, y and z, as one token.
+
+In data.rpf: 536,374 elements; attributes: 109,607 strings, 1,111 integers and 474 floats, none of the
+other kinds; nodes: 29,351 integers, 3,623 true, 3,738 false, 38,794 floats, none of type 5; 287,145
+texts, each the only child of its element, 287,115 of them a UTF-8 string with its NUL (the length
+counts the NUL). The other 30 are binary: the element has an attribute named `content` and its value is
+arrays of floats (64 to 288 bytes). The game compares an attribute's name with `content` when it reads
+and when it writes and keeps a code made from its value (0x14080e45b to 0x14080e475, 0x144065c17 to
+0x144065c3c), which the text writer uses to cut the data to a multiple of its element size (0x1440660e0);
+what the code means was not read, so vicerpf keeps such text as bytes. 1,459 files have the version
+word (1), 3 do not. Negative integers occur (1,038). Names are ASCII letters, digits and `_`, but for a colon in an
+attribute name of one file, and a file has up to 204 names.
+
+vicerpf writes the XML `<rbf version="1">` around the root element (no `version` for a file without
+the word). Names are the file's; a character that is not a letter, digit or `_` in a name is written
+`_xHHHH_` (its code point in hex), as is a leading digit or a `_` that begins such an escape. An
+attribute value is text; other kinds carry a prefix, `int:12`, `float:0.5` and `bool:true` (a float
+whose text would not read back to the same bits is written as its bits, `float:0x7FF8000000000000`); a
+string that itself begins `int:`, `float:`, `bool:` or `str:` is written with `str:` before it. A node
+of type 1 to 4 is `<name value="int:5"/>`, of type 5 `<name x="float:1.0" y="float:2.0" z="float:3.0"/>`.
+Text is the element's content when it is the only child and is a UTF-8 string with its NUL and no
+other NUL; any other text is `<rbf-text>` (the same) or `<rbf-bytes>` (hex pairs) among the children.
+Back, the file is written whole from the XML: names in order of first use, an element's attribute count
+and a string's length from what is there. Edits taken: any value, string (up to 65,535 bytes) and text,
+elements and attributes added, removed or renamed, any version word. Refused, with the element and line
+or the offset: an integer of another kind than its prefix (or beyond 4 bytes in a file without version
+1), text beside child elements outside `<rbf-text>`, an element with words other than 0 where the game
+has them, a comment token, a second root. `to_xml` reads its own XML back and writes it again, and
+refuses a file that would not give the same bytes; none of the 1,493 is refused.
+
+Checked against:
+- the registration of the format: 0x145a7de40 registers the document kinds xml, json, rbf and pso (kinds
+  1 to 4). For `rbf` (string 0x1467816a7) it gives the test 0x14135a290 (`cmp ecx, 0x30464252`), two
+  makers of a reader (0x1416b31c0, 0x144065860) and two of a writer (0x1440658c0, 0x144065900);
+- the writer (vtable 0x1465a0790): header 0x144065a10 (`RBF0`, 0xFFFB, 1), comment 0x144065a80, element
+  0x144065af0 (the two zero words, the count and the attributes by type), leaf or element 0x144065cf0 (the
+  one-token forms), text 0x144065ee0 (0xFFFD, u32 length, patched afterwards when the text comes in
+  pieces), end 0x144066040 (0xFFFF), names 0x144066130 (the table, `type << 12 | id` up to 0x1FFF, else
+  0xFFFE and the u32). The writer's short form for ids 0x1000 to 0x1FFF overlaps the type bits, so the
+  reader would take another type and id; vicerpf writes the long form from 0x1000;
+- the reader (vtable 0x1465a0740): the token 0x1451d2070 (0xFFFE, `>> 12`, `& 0xFFF`, a new name when the
+  id equals the count), the loop 0x14128be20 (jump table 0x146762ed0: 0xFFFB sets the width flag at +0xB0,
+  0xFFFC is skipped by 0x144066720, 0xFFFD is delivered as text, 0xFFFF ends an element), an element's
+  words and attributes 0x14080e220 (table 0x146762f54), the one-token nodes 0x1453eb1d0 (table
+  0x146762f3c). Integers and floats are 8 bytes when the flag is 1 (0x14080e35b, 0x14080e3c9);
+- the layout is also, for the first byte pair of a token, CodeWalker's (https://github.com/dexyfex/CodeWalker,
+  `CodeWalker.Core/GameFiles/MetaTypes/Rbf.cs`, by Neodymium, MIT), which reads GTA V's `RBF0`: a byte for
+  the name index and a byte for the type (0x00 element, 0x10 u32, 0x20 true, 0x30 false, 0x40 f32, 0x50
+  three f32, 0x60 string), a name defined at its first use as `{ u16 length, bytes }`, 0xFD 0xFF and a
+  s32 length for bytes, 0xFF 0xFF as the end, and an element's two dropped words and attribute count. For
+  ids below 256 those two bytes are this game's u16 token. What differs here: ids up to 0xFFF and the long
+  token, the header word and with it 8-byte numbers (signed integers, doubles), the comment token, and
+  that the same name is used with several types (a name's type is the token's, not fixed at its first
+  use). That source was read for the layout; no code was taken;
+- all 1,493 entries parse to their last byte and come back byte for byte from their XML (the surveys in
+  src/rbf.rs).
+
 ### Models (`.zdr`, `.zdd`, `.zft`, types 2, 4, 3; src/model.rs) and `.zvert` (type 18)
 
 Resources (Resources above). vicerpf finds drawables by their shape, at any multiple of 16 in the
