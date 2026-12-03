@@ -531,11 +531,11 @@ pub fn apply(xml: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One of everything, in the 8-byte form: names reused, a long name table slot, binary text.
-    fn sample(version: Option<u16>) -> Vec<u8> {
+    pub(crate) fn sample(version: Option<u16>) -> Vec<u8> {
         let mut e = Elem { name: "Root".into(), attrs: vec![("type".into(), Value::Str(b"int:7".to_vec())), ("n".into(), Value::Int(-3)), ("f".into(), Value::Float(0.25)), ("on".into(), Value::Bool(true)), ("off".into(), Value::Bool(false))], kids: vec![] };
         let item = Elem { name: "Item".into(), attrs: vec![("key".into(), Value::Str(b"0".to_vec()))], kids: vec![Item::Text(b"a < b & \"c\"\r\n\0".to_vec())] };
         e.kids.push(Item::Elem(item.clone()));

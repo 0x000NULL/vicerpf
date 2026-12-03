@@ -132,6 +132,9 @@ fn text_of(pf: &'static Platform, data: &[u8], name: &str, virt: u64, dict: &Dic
     if data.starts_with(b"PSIN") {
         return convert::psin_xml(data, dict).ok();
     }
+    if data.starts_with(crate::rbf::MAGIC) {
+        return crate::rbf::to_xml(data).ok();
+    }
     if texttable::is_table(data) {
         let lines: Vec<String> = texttable::entries(data).ok()??.into_iter().map(|(k, v)| format!("{}: {}", (dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")), serde_json::Value::from(v))).collect();
         return Some(lines.join("\n"));
@@ -161,7 +164,7 @@ fn write_index(path: &Path, stamp: &str, docs: impl ParallelIterator<Item = (Str
     index.tokenizers().register("words", Words);
     let mut w: IndexWriter = index.writer(512 << 20)?;
     w.set_merge_policy(Box::new(NoMergePolicy));
-    docs.try_for_each(|(p, t)| -> Result<()> {
+    let added = docs.try_for_each(|(p, t)| -> Result<()> {
         let mut d = TantivyDocument::default();
         d.add_text(pf, &p);
         if let Some(t) = t {
@@ -169,7 +172,11 @@ fn write_index(path: &Path, stamp: &str, docs: impl ParallelIterator<Item = (Str
         }
         w.add_document(d)?;
         Ok(())
-    })?;
+    });
+    // a worker that died says only "killed" to the adder; its own error comes out of the commit
+    if let Err(killed) = added {
+        return Err(w.commit().err().map_or(killed, |cause| anyhow::Error::new(cause).context("the index writer's worker failed")));
+    }
     w.commit()?;
     // one segment: opening the 13 the package's index is written as took 0.6 s from a cold cache
     w.merge(&index.searchable_segment_ids()?).wait()?;
@@ -186,9 +193,9 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
     let names = convert::joaat_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     eprintln!("{} entries; reading ...", jobs.len());
-    // what each entry was indexed as: name only, PSIN, text table, texture dictionary, text
-    let kinds: [AtomicUsize; 5] = Default::default();
-    let docs = jobs.par_iter().map(|(a, e)| {
+    // what each entry was indexed as: name only, PSIN, text table, texture dictionary, text, RBF0
+    let kinds: [AtomicUsize; 6] = Default::default();
+    let docs = || jobs.par_iter().map(|(a, e)| {
         let name = ctx.name(e);
         // zdr, zft, zdd, zbn, zbdr, zbdd, zbft, zvert: models, collision and vertex buffers hold no text
         let text = if e.size > max_mb << 20 || matches!(e.ty, Some(2 | 3 | 4 | 6 | 15 | 16 | 17 | 18)) {
@@ -196,18 +203,29 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
         } else {
             a.read(&ctx.exe, e).ok().and_then(|d| text_of(ctx.exe.platform, &d, &name, e.virt, &Dict(&lookup)).map(|t| (t, d)))
         };
-        let kind = text.as_ref().map_or(0, |(_, d)| if d.starts_with(b"PSIN") { 1 } else if texttable::is_table(d) { 2 } else if e.virt > 0 { 3 } else { 4 });
+        let kind = text.as_ref().map_or(0, |(_, d)| if d.starts_with(b"PSIN") { 1 } else if d.starts_with(crate::rbf::MAGIC) { 5 } else if texttable::is_table(d) { 2 } else if e.virt > 0 { 3 } else { 4 });
         kinds[kind].fetch_add(1, Ordering::Relaxed);
         (format!("{}/{name}", a.label), text.map(|t| t.0))
     });
     let path = index_path(ctx.names.path.as_deref(), dir)?;
     let tmp = path.with_extension("text.partial");
-    let _ = std::fs::remove_dir_all(&tmp);
-    write_index(&tmp, &stamp, docs)?;
+    // Windows now and then refuses a worker the file of a new segment ("Access is denied", seen with three
+    // builds at once): the index is written again, up to twice
+    for attempt in 1..=3 {
+        kinds.iter().for_each(|k| k.store(0, Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&tmp);
+        match write_index(&tmp, &stamp, docs()) {
+            Err(err) if attempt < 3 => eprintln!("{err:#}; writing the index again"),
+            done => {
+                done?;
+                break;
+            }
+        }
+    }
     let _ = std::fs::remove_dir_all(&path);
     crate::mods::patiently(|| std::fs::rename(&tmp, &path))?;
-    let [none, psin, table, ztd, text] = kinds.map(AtomicUsize::into_inner);
-    println!("{} entries in {:.0?}: {psin} PSIN, {table} text tables, {ztd} texture dictionaries, {text} text files, {none} by path only: {}", jobs.len(), t0.elapsed(), path.display());
+    let [none, psin, table, ztd, text, rbf] = kinds.map(AtomicUsize::into_inner);
+    println!("{} entries in {:.0?}: {psin} PSIN, {table} text tables, {ztd} texture dictionaries, {text} text files, {rbf} RBF0 layouts, {none} by path only: {}", jobs.len(), t0.elapsed(), path.display());
     Ok(())
 }
 
@@ -268,8 +286,8 @@ fn find(path: &Path, query: &str) -> Result<Vec<(String, String)>> {
 
 /// The texture dictionaries that hold a texture whose name has the name64 `hash`; an error when there
 /// is no index.
-pub fn dictionaries(names: Option<&Path>, dir: &Path, hash: u64) -> Result<Vec<String>> {
-    Ok(find(&open(names, dir)?.0, &format!("{hash:016x}"))?.into_iter().map(|r| r.0).filter(|p| p.ends_with(".ztd")).collect())
+pub fn dictionaries(pf: &Platform, names: Option<&Path>, dir: &Path, hash: u64) -> Result<Vec<String>> {
+    Ok(find(&open(names, dir)?.0, &format!("{hash:016x}"))?.into_iter().map(|r| r.0).filter(|p| p.ends_with(&pf.ext("td"))).collect())
 }
 
 /// `vicerpf search <dir> <query>`: prints the entries that match, and returns how many.
@@ -337,7 +355,7 @@ mod tests {
         assert_eq!(q("\"red picador\"").len(), 1);
         assert_eq!(q("SKY")[0].1, "0x00000002: \"Blue sky\"");
         assert!(q("nothing").is_empty());
-        assert_eq!(dictionaries(Some(&names), &game, 0x3FB3_47DA_CE54_7EF9).unwrap(), ["c.rpf/t.ztd"]);
+        assert_eq!(dictionaries(&vicerpf_core::platform::XBOX_SERIES, Some(&names), &game, 0x3FB3_47DA_CE54_7EF9).unwrap(), ["c.rpf/t.ztd"]);
         assert_eq!(search(Some(&names), &game, "blue", false, &mut out).unwrap(), 1);
         assert_eq!(search(Some(&names), &game, "zft", true, &mut out).unwrap(), 1);
         assert_eq!(String::from_utf8(out).unwrap(), "a.rpf/lang/table: 0x00000002: \"Blue sky\"\n{\"line\":\"\",\"path\":\"b.rpf/picador_hi.zft\"}\n");
@@ -358,6 +376,12 @@ mod tests {
         assert_eq!(text_of(&XBOX_SERIES, &[0xFF, 0xFE, b'a', 0], "a.txt", 0, &dict), None);
         let table = crate::texttable::tests::table();
         assert_eq!(text_of(&XBOX_SERIES, &table, "t", table.len() as u64, &dict).as_deref(), Some("0x7C407083: \"Cash\""));
+        // an RBF0 layout as the XML `convert` writes
+        let rbf = crate::rbf::tests::sample(None);
+        let xml = text_of(&XBOX_SERIES, &rbf, "l.zmt", 0, &dict).unwrap();
+        assert_eq!(xml, crate::rbf::to_xml(&rbf).unwrap());
+        assert!(xml.contains("Alpha"), "{xml}");
+        assert_eq!(text_of(&XBOX_SERIES, b"RBF0 not a layout", "l.zmt", 0, &dict), None);
         assert_eq!(text_of(&XBOX_SERIES, &[0u8; 0x40], "t.ztd", 0x40, &dict), None); // a dictionary of no textures: path only
         // a dictionary of one texture (no pixels) named blank_black: its name and name64
         let mut d = vec![0u8; 0x100];

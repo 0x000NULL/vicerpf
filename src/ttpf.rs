@@ -99,7 +99,8 @@ impl Store {
         let mut textures = bcpack::ttpf::Store { data: data.clone(), vsize: 0, chunks: Vec::new(), etpf_off: 0 }.textures()?;
         for (i, t) in textures.iter_mut().enumerate() {
             // the levels the store holds: bits 28 to 31 of d0 plus bits 0 to 2 of d1, as the game counts them
-            // (0x1451FB838 to 0x1451FB84B); bcpack-rs takes d0's bits + 1, which differs for 1 texture in 7
+            // (0x1451FB838 to 0x1451FB84B); bcpack-rs takes d0's bits + 1, which differs for 254,029 of
+            // 352,586 (level 0 moves for 48,824 of them, 1 in 7)
             t.mips = (d(i, 0) >> 28) + (d(i, 1) & 7);
         }
         Ok(Store { path: path.to_path_buf(), words, textures })
@@ -234,7 +235,11 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
         };
         match st.find(stem) {
             Some(t) => match by.iter_mut().find(|b| b.0 == t.hash) {
-                Some(b) => b.1.push(f),
+                // one folder names a texture once (`<hash>.png` or `<name>.png`); a later mod's folder may replace it
+                Some(b) => match b.1.iter().find(|o| o.1.parent() == f.1.parent()) {
+                    Some(o) => errors.push(format!("{}: {stem} is also given by {}; only one file can replace a texture", f.0, o.0)),
+                    None => b.1.push(f),
+                },
                 None => by.push((t.hash, vec![f])),
             },
             None => errors.push(format!("{}: {} has no texture {stem}", f.0, st.path.display())),
@@ -517,6 +522,13 @@ pub(crate) mod tests {
         assert!(errors.len() == 1 && errors[0].contains("the image is 256x256, the texture 64x64"), "{errors:?}");
         let (_, errors) = edits(&st, &[("nothing.png".into(), own.clone())], false);
         assert!(errors.len() == 1 && errors[0].contains("has no texture nothing"), "{errors:?}");
+        // one texture given twice (by hash and by name on disk): in one folder an error, in two mods' folders the later wins
+        let (m, other) = (dir.join("a.png"), dir.join("m2/b.png"));
+        let same = [("0000000000000001.png".to_string(), magenta.clone()), ("0000000000000001.png".to_string(), m)];
+        let (_, errors) = edits(&st, &same, false);
+        assert!(errors.len() == 1 && errors[0].contains("also given by 0000000000000001.png"), "{errors:?}");
+        let (_, errors) = edits(&st, &[same[0].clone(), ("0000000000000001.png".to_string(), other)], false);
+        assert!(errors.iter().all(|e| !e.contains("also given")), "{errors:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

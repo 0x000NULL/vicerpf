@@ -190,7 +190,7 @@ pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) 
     }
     // a model: the textures its shaders name, and where each is held
     let mut textures = None;
-    if let Some(id) = entry.filter(|&id| [".zdr", ".zdd", ".zft"].iter().any(|x| ix.paths[id].ends_with(x))) {
+    if let Some(id) = entry.filter(|&id| ["dr", "dd", "ft"].iter().any(|x| ix.paths[id].ends_with(&ctx.exe.platform.ext(x)))) {
         let ds = ctx.open(&format!("{}/{}", dir.display(), ix.paths[id])).and_then(|(a, e)| {
             let e = e.context("not an entry")?;
             model::drawables(&a.read(&ctx.exe, &e)?, e.virt as usize)
@@ -203,7 +203,7 @@ pub fn query(ctx: &Ctx, dir: &Path, what: &str, all: bool, out: &mut dyn Write) 
         });
         let stores = model::Stores::open(dir);
         // dictionaries come from the full-text index (`search`), which has their textures' hashes; None without it
-        let dicts = |h: u64| crate::search::dictionaries(ctx.names.path.as_deref(), dir, h).ok();
+        let dicts = |h: u64| crate::search::dictionaries(ctx.exe.platform, ctx.names.path.as_deref(), dir, h).ok();
         let list = model_textures(&ds, |h| stores.file(h), dicts);
         for (h, store, dicts) in &list {
             let name = ctx.names.get(*h);

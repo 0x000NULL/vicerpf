@@ -16,7 +16,7 @@
 use crate::model::Drawable;
 use anyhow::{ensure, Context, Result};
 use std::path::Path;
-use vicerpf_core::{exe::Exe, hash, rpf::Archive};
+use vicerpf_core::{exe::Exe, hash, platform::Platform, rpf::Archive};
 
 /// joaat("colour"): a recipe's colour.
 const COLOUR: u32 = 0x5BDC_13E3;
@@ -29,8 +29,8 @@ const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
 
 /// The vehicle a fragment entry is a model of: `picador` for `picador.zft`, `picador_mid.zft` and
 /// `picador_hi.zft` (each of the 327 vehicles has these three).
-fn vehicle_of(name: &str) -> Option<&str> {
-    let stem = name.rsplit('/').next()?.strip_suffix(".zft")?;
+fn vehicle_of<'a>(pf: &Platform, name: &'a str) -> Option<&'a str> {
+    let stem = name.rsplit('/').next()?.strip_suffix(pf.ext("ft").as_str())?;
     Some(stem.strip_suffix("_hi").or_else(|| stem.strip_suffix("_mid")).unwrap_or(stem))
 }
 
@@ -128,7 +128,7 @@ fn metadata(exe: &Exe, game: &Path, vehicle: &str) -> Result<Option<Vec<u8>>> {
 /// For `convert`: the glTF binary of a fragment entry `name` (its drawables `ds`) with the paint colour
 /// of its vehicle, when the package's vehicle metadata has one; else `glb` as it is.
 pub fn painted(exe: &Exe, game: &Path, name: &str, ds: &[Drawable], glb: Vec<u8>) -> Vec<u8> {
-    let Some(vehicle) = vehicle_of(name) else { return glb };
+    let Some(vehicle) = vehicle_of(exe.platform, name) else { return glb };
     if !ds.iter().any(|d| d.diffuse.contains(&Some(NO_TEXTURE))) {
         return glb;
     }
@@ -147,6 +147,7 @@ pub fn painted(exe: &Exe, game: &Path, name: &str, ds: &[Drawable], glb: Vec<u8>
 mod tests {
     use super::*;
     use serde_json::Value;
+    use vicerpf_core::platform::XBOX_SERIES;
 
     fn put(d: &mut [u8], o: usize, b: &[u8]) {
         d[o..o + b.len()].copy_from_slice(b);
@@ -219,9 +220,9 @@ mod tests {
 
     #[test]
     fn a_fragment_names_its_vehicle() {
-        assert_eq!(vehicle_of("picador_hi.zft"), Some("picador"));
-        assert_eq!(vehicle_of("a/b/picador.zft"), Some("picador"));
-        assert_eq!(vehicle_of("picador_mid.zft"), Some("picador"));
-        assert_eq!(vehicle_of("picador_hi.zdr"), None);
+        assert_eq!(vehicle_of(&XBOX_SERIES, "picador_hi.zft"), Some("picador"));
+        assert_eq!(vehicle_of(&XBOX_SERIES, "a/b/picador.zft"), Some("picador"));
+        assert_eq!(vehicle_of(&XBOX_SERIES, "picador_mid.zft"), Some("picador"));
+        assert_eq!(vehicle_of(&XBOX_SERIES, "picador_hi.zdr"), None);
     }
 }

@@ -288,9 +288,6 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     if let Some(g) = exe.parent() {
         let _ = GAME.set(g.to_path_buf());
     }
-    let names = joaat_names(exe)?;
-    let lookup = |h: u32| names.get(&h).cloned();
-    let dict = Dict(&lookup);
     let mut n = Count::default();
     if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() {
         ensure!(join.is_none(), "--join takes an archive: {path} is a texture store");
@@ -303,6 +300,9 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         store(Path::new(file), Some(stem), out, &ctx.names, dds_too, &mut n)?;
         return report(ctx, &n);
     }
+    let names = joaat_names(exe)?;
+    let lookup = |h: u32| names.get(&h).cloned();
+    let dict = Dict(&lookup);
     let (a, e) = ctx.open(path)?;
     if let Some((patterns, skeleton)) = join {
         ensure!(e.is_none(), "--join takes an archive: {path} is an entry");
@@ -352,5 +352,6 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     } else {
         println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written; {} entries not converted, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, n.skipped, n.failed);
     }
+    ensure!(n.failed == 0, "{} entries failed", n.failed);
     Ok(())
 }

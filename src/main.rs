@@ -222,7 +222,7 @@ enum Cmd {
         #[arg(long, default_value_t = 64)]
         max_mb: u64,
     },
-    /// Entries whose path or decoded text (PSIN as XML, text tables, texture names, text files) holds
+    /// Entries whose path or decoded text (PSIN and RBF0 as XML, text tables, texture names, text files) holds
     /// all the words, or a "quoted phrase", each with the line that matched; `search <game> build`
     /// first builds the full-text index
     Search {
@@ -651,10 +651,12 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
     };
-    let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start)? };
+    // a texture store needs no executable (and no key): without one the platform is the only one there is
+    let store = matches!(&cli.cmd, Cmd::Convert { path, .. } if [Path::new(path), Path::new(path).parent().unwrap_or(Path::new(""))].iter().any(|p| p.to_string_lossy().to_ascii_lowercase().ends_with(".ttpf") && p.is_file()));
+    let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start).or_else(|err| if store { Ok(PathBuf::new()) } else { Err(err) })? };
     let names_path = cli.names.clone().or_else(Names::default_path);
     let names = Names::load(names_path)?;
-    let ctx = Ctx { exe: Exe::load(&exe_path)?, plugins: plugins(&names)?, names, failed: AtomicUsize::new(0), json: cli.json };
+    let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins(&names)?, names, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Ls { path, recursive, long } => {

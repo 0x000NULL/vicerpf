@@ -266,6 +266,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   trousers and boots follow garment bones only); `convert` prints how many bones a file has that
   the skeleton lacks. A part whose shader names no diffuse texture stays plain.
 
+`convert` prints how many entries it wrote, how many it did not convert (a form it has no converter for:
+not a failure) and how many failed, and exits with status 1 when at least one failed.
+
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
 
@@ -415,7 +418,7 @@ of each shader is read so far.
 
 `search build` reads every entry once (up to 64 MB; models, collision and vertex buffers are not read)
 and builds a full-text index ([tantivy](https://github.com/quickwit-oss/tantivy)) of each entry's path
-and decoded text: PSIN files as the XML `convert` writes, text tables as label and text, the names of a
+and decoded text: PSIN and RBF0 files as the XML `convert` writes, text tables as label and text, the names of a
 texture dictionary's textures with their name64 (so a texture's hash finds its dictionary; a dictionary
 whose textures do not all decode, 18 of the 2,612 in 1.0.2.1, is indexed by its path only), and entries
 that are UTF-8 text. `search <game> <words>` lists the entries whose path or text holds all the words
@@ -695,8 +698,8 @@ change and with one entry replaced, comparing every array of the 1,519 archives 
 - PSIN: values change, structure (array and map sizes, references) does not; 56 of data.rpf's 2,573
   files (an older form) are not decoded, and some member types show as hex. The vehicle and ped
   metadata under packs.rpf are `0DRP` resources, not PSIN, and do not convert yet. Text tables cannot
-  gain labels; a replaced sound keeps the old peak levels (resized), as measuring them needs an Opus
-  decoder.
+  gain labels; a replaced Opus sound keeps the old peak levels (resized), as measuring them needs an Opus
+  decoder (a PCM sound's are measured again).
 - RBF0: the binary text of the 30 float arrays (an element with a `content` attribute) is shown as
   hex, its element type is not read; a comment token and an element with words other than 0 after its
   name are refused (none in the game's files).
