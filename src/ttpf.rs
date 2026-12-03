@@ -522,7 +522,7 @@ pub(crate) mod tests {
         assert!(errors.len() == 1 && errors[0].contains("the image is 256x256, the texture 64x64"), "{errors:?}");
         let (_, errors) = edits(&st, &[("nothing.png".into(), own.clone())], false);
         assert!(errors.len() == 1 && errors[0].contains("has no texture nothing"), "{errors:?}");
-        // one texture given twice (by hash and by name on disk): in one folder an error, in two mods' folders the later wins
+        // one texture given twice (the same file name; a hash against a name is not covered, the test store has no name that hashes to a texture): in one folder an error, in two mods' folders the later wins
         let (m, other) = (dir.join("a.png"), dir.join("m2/b.png"));
         let same = [("0000000000000001.png".to_string(), magenta.clone()), ("0000000000000001.png".to_string(), m)];
         let (_, errors) = edits(&st, &same, false);

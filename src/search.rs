@@ -5,7 +5,7 @@
 //! that hold no text, models, collision and vertex buffers, are not read) and indexes each entry's path
 //! and its text:
 //!
-//! - PSIN files: the XML `convert` writes;
+//! - PSIN and RBF0 files: the XML `convert` writes;
 //! - text tables: label and text, one a line (the lines of `convert`'s JSON);
 //! - texture dictionaries: the names of their textures, each with its name64 in hex (the hash a
 //!   model names a texture by), one a line;
@@ -39,7 +39,7 @@ use tantivy::{Index, IndexWriter, ReloadPolicy, TantivyDocument};
 
 /// What the index holds and how its words are split. A change to either, a decoder's output included,
 /// bumps it, and an index of another version is then refused.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// The file in the index folder that records the version and the archives it was built from.
 const STAMP: &str = "vicerpf.stamp";
 
@@ -208,7 +208,8 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
         (format!("{}/{name}", a.label), text.map(|t| t.0))
     });
     let path = index_path(ctx.names.path.as_deref(), dir)?;
-    let tmp = path.with_extension("text.partial");
+    // one folder per process: builds started together (same names list, same folder) must not clear each other's files
+    let tmp = path.with_extension(format!("text.partial{}", std::process::id()));
     // Windows now and then refuses a worker the file of a new segment ("Access is denied", seen with three
     // builds at once): the index is written again, up to twice
     for attempt in 1..=3 {
@@ -217,6 +218,9 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64) -> Result<()> {
         match write_index(&tmp, &stamp, docs()) {
             Err(err) if attempt < 3 => eprintln!("{err:#}; writing the index again"),
             done => {
+                if done.is_err() {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                }
                 done?;
                 break;
             }
