@@ -357,7 +357,7 @@ enum ModCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Copy the mod loader (vicerpf_mods.dll, which the Windows x64 release zip will hold from the next release on) into the
+    /// Copy the mod loader (vicerpf_mods.dll, which the Windows x64 release zip holds from 0.3.0 on) into the
     /// mods folder, so the game opens rebuilt archives
     Loader {
         /// The mods folder (default: VICTORY_HOME\mods when VICTORY_HOME is set, else %LOCALAPPDATA%\victory\mods)

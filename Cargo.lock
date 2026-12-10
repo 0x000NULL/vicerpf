@@ -4213,7 +4213,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vicerpf"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bcpack-rs",
@@ -4236,7 +4236,7 @@ dependencies = [
 
 [[package]]
 name = "vicerpf-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -4250,7 +4250,7 @@ dependencies = [
 
 [[package]]
 name = "vicerpf-py"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "pyo3",
@@ -4259,7 +4259,7 @@ dependencies = [
 
 [[package]]
 name = "vicerpf-web"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "serde_json",

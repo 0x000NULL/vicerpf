@@ -63,7 +63,7 @@ SOFTWARE.
 
 `tools/modloader` (`vicerpf_mods.dll`, the mod loader) links MinHook v1.3.3 (https://github.com/TsudaKageyu/minhook,
 by Tsuda Kageyu), which comes with the Hacker Disassembler Engine. It is fetched when the loader is built and is
-in the loader the release zip of Windows x64 will hold from the next release on. Its license file, as shipped:
+in the loader the Windows x64 release zip holds (from 0.3.0 on). Its license file, as shipped:
 
 ```
 MinHook - The Minimalistic API Hooking Library for x64/x86

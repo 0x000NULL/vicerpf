@@ -12,7 +12,7 @@ game install.
    loader here** in the Changes panel of the window (it shows while the loader is missing).
 
 The release workflow builds it (`cmake -S tools/modloader -B <dir> -A x64`, then `cmake --build <dir>
---config Release`) and packs it beside `vicerpf.exe` in the Windows x64 zip from the next release on.
+--config Release`) and packs it beside `vicerpf.exe` in the Windows x64 zip (from 0.3.0 on).
 MinHook's license is in `THIRD_PARTY_NOTICES.md`.
 
 The log also records every read of a rebuilt archive made through `ReadFile` (its offset and length, the

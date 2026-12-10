@@ -148,7 +148,7 @@ that copies it into the mods folder (making the folder) and the warning goes awa
 [--mods <folder>]` does the same from a terminal. When it is not beside the program the warning has a
 button, **Choose vicerpf_mods.dll...**, which copies the file you choose into the mods folder (a file that
 is not the loader is refused). The release workflow packs `vicerpf_mods.dll` beside
-`vicerpf.exe` in the Windows x64 zip from the next release on; until then, and for other builds, build it
+`vicerpf.exe` in the Windows x64 zip from 0.3.0 on; for other builds, build it
 from `tools\modloader` (its README says how) and put it beside the program, choose it, or put it into the mods folder.
 
 ### Convert
