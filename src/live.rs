@@ -156,9 +156,9 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>) -> Result<()
         }
         Some(o) => (o.to_path_buf(), o.parent().filter(|r| o.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf")) && r.join("vicerpf").join("mods.json").is_file()).map(Path::to_path_buf)),
     };
-    let mut files = match &root {
-        Some(r) => mods::installed(r)?,
-        None => Vec::new(),
+    let (lock, mut files) = match &root {
+        Some(r) => mods::installed(r).map(|(l, f)| (Some(l), f))?,
+        None => (None, Vec::new()),
     };
     if !files.is_empty() {
         println!("the installed mods are packed with it ({} files), under it in the load order; they get their own archives back when mod live stops", files.len());
@@ -166,9 +166,11 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>) -> Result<()
     files.extend(list);
     stop_on_ctrl_c();
     let written = modpack::pack_files_with(ctx, game, files, &out, true)?;
-    if let Some(r) = &root {
-        mods::track(r, game, src, &written)?;
+    if let (Some(r), Some(l)) = (&root, &lock) {
+        mods::track(l, r, game, src, &written)?;
     }
+    // watching runs unlocked: an install meanwhile rebuilds the archives, and watch stops on that
+    drop(lock);
     let r = watch(ctx, game, src, &out);
     if let Some(r) = &root {
         mods::redeploy(ctx, game, r)?;

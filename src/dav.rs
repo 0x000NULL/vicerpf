@@ -99,8 +99,8 @@ pub fn pct_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+        if b[i] == b'%' {
+            if let Some(v) = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -310,5 +310,7 @@ mod tests {
         assert_eq!(pct_encode(p), "/levels.rpf/cin%40int_air%20%5Bp1%5D.zmt");
         assert_eq!(pct_decode(&pct_encode(p)), p);
         assert_eq!(pct_decode("/a%2"), "/a%2");
+        assert_eq!(pct_decode("/a%41"), "/aA");
+        assert_eq!(pct_decode("?x=%a\u{e9}&y=%+1"), "?x=%a\u{e9}&y=%+1");
     }
 }

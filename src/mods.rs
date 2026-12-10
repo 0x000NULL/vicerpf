@@ -53,7 +53,7 @@ pub fn game_build(game: &Path) -> Result<String> {
 /// the first rebuilt archive it opens (an assertion in System Init).
 pub fn loader_missing(root: &Path) -> Option<String> {
     (!root.join(LOADER).is_file()).then(|| {
-        let fix = if loader_beside().is_some() { format!("`vicerpf mod loader --mods \"{}\"` copies it from beside the program.", root.display()) } else { "It is not beside the program: the Windows x64 release zip will hold it from the next release on; until then build it from tools/modloader.".into() };
+        let fix = if loader_beside().is_some() { format!("`vicerpf mod loader --mods \"{}\"` copies it from beside the program.", root.display()) } else { "It is not beside the program: it comes in the Windows x64 release zip (0.3.0 and later), or build it from tools/modloader.".into() };
         format!("the mod loader ({LOADER}) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches). {fix}", root.display())
     })
 }
@@ -75,7 +75,7 @@ pub fn install_loader(root: &Path, from: &Path) -> Result<PathBuf> {
 
 /// `mod loader`: put the loader from beside the program into the mods folder.
 pub fn loader(root: &Path) -> Result<()> {
-    let from = loader_beside().with_context(|| format!("{LOADER} is not beside the program: the Windows x64 release zip will hold it from the next release on; until then build it from tools/modloader (its README)"))?;
+    let from = loader_beside().with_context(|| format!("{LOADER} is not beside the program: it comes in the Windows x64 release zip (0.3.0 and later), or build it from tools/modloader (its README)"))?;
     let old = std::fs::read(root.join(LOADER)).ok();
     let to = install_loader(root, &from)?;
     let note = match old { Some(o) if o != std::fs::read(&to)? => " (replacing a different loader)", _ => "" };
@@ -139,6 +139,12 @@ fn checked(dir: &Path, m: Value) -> Result<Value> {
     for f in files {
         let f = f.as_str().context("files: not a string")?;
         ensure!(plain(f), "{f}: a file of the manifest is a path relative to the mod folder, of plain names with '/' between them (no root, drive, '\\', ':', '.' or '..', no name ending in '.' or a space, no device name such as CON)");
+        // a link or junction on the way would bring in a file from outside the mod folder (mod pack leaves them out)
+        let mut p = dir.to_path_buf();
+        for s in f.split('/') {
+            p.push(s);
+            ensure!(!p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()), "{f}: {} is a link or junction, which would bring in files from outside the mod folder", p.display());
+        }
         ensure!(dir.join(f).is_file(), "{f} is listed in the manifest but missing");
     }
     ensure!(m.get("order").is_none_or(|o| o.as_u64().is_some_and(|o| o >= 1)), "order: the place in the load order the mod asks for, a number from 1 (first, lowest priority)");
@@ -201,7 +207,7 @@ struct State {
 
 /// The mods folder `root` taken by one mod command at a time (a file lock on `vicerpf\lock`), so that one
 /// does not remove what another is building. Dropped with nothing installed, it removes what it made.
-struct Lock {
+pub struct Lock {
     _file: std::fs::File,
     root: PathBuf,
     made: bool,
@@ -350,6 +356,10 @@ fn change(root: &Path, f: impl FnOnce(&mut State) -> Result<()>) -> Result<()> {
     let _lock = lock(root)?;
     let mut st = State::load(root)?;
     st.tidy(true)?;
+    // an upgrade's old copy tidy could not remove would be put back over the package if this change fails
+    if let Some(d) = std::fs::read_dir(st.dir().join("packages")).into_iter().flatten().flatten().find(|d| d.file_name().to_string_lossy().ends_with("~old")) {
+        bail!("{} is left from an earlier upgrade and could not be removed (a file in it may be open): remove it, then run this again", d.path().display());
+    }
     let r = f(&mut st);
     let t = State::load(root).and_then(|mut s| s.tidy(false));
     match (r, t) {
@@ -672,19 +682,18 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
 }
 
 /// For `mod live` into the mods folder `root`: the installed mods' files in load order, which it packs
-/// before its own.
-pub fn installed(root: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let _lock = lock(root)?;
+/// before its own, and the folder's lock, held until its archives are packed and tracked.
+pub fn installed(root: &Path) -> Result<(Lock, Vec<(String, PathBuf)>)> {
+    let lock = lock(root)?;
     let mut st = State::load(root)?;
     st.tidy(true)?;
-    Ok(mod_files(&st, None))
+    Ok((lock, mod_files(&st, None)))
 }
 
 /// For `mod live` of `src`: the archives it wrote under `root`'s rpf are listed as deployed, so that the
 /// next deploy (its own when it stops, or an install, uninstall or redeploy) rebuilds or removes them,
 /// and `mod list` says that they hold the live folder's edits.
-pub fn track(root: &Path, game: &Path, src: &Path, rels: &[String]) -> Result<()> {
-    let _lock = lock(root)?;
+pub fn track(_held: &Lock, root: &Path, game: &Path, src: &Path, rels: &[String]) -> Result<()> {
     let mut st = State::load(root)?;
     st.built_for = game_build(game)?;
     st.live = Some(src.display().to_string());
@@ -1062,6 +1071,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An upgrade's old copy that could not be removed stops the next change before it starts, rather
+    /// than being put back over the package when that change fails.
+    #[cfg(windows)]
+    #[test]
+    fn a_stale_old_copy_stops_the_next_change() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-staleold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
+        let before = snapshot(&root);
+        let old = root.join("vicerpf").join("packages").join("m1~old");
+        std::fs::create_dir_all(&old).unwrap();
+        // held without sharing: tidy cannot remove it
+        let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(old.join("x")).unwrap();
+        let e = install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"m1 again")]), false).unwrap_err();
+        assert!(format!("{e:#}").contains("left from an earlier upgrade"), "{e:#}");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&old);
+        assert_eq!(snapshot(&root), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A manifest that lists a file through a link is refused: the file is not the mod folder's.
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_file_through_a_link_is_refused() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-maniflink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = a_mod(&dir, "m", &[("a.rpf/hello.txt", b"x")]);
+        std::fs::create_dir_all(dir.join("outside")).unwrap();
+        std::fs::write(dir.join("outside/secret.txt"), b"s").unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), src.join("a.rpf/j")).unwrap();
+        let m = json!({ "name": "m", "build": "1.0.2.1", "files": ["a.rpf/j/secret.txt"] });
+        let e = checked(&src, m).unwrap_err();
+        assert!(format!("{e:#}").contains("link or junction"), "{e:#}");
+        checked(&src, json!({ "name": "m", "files": ["a.rpf/hello.txt"] })).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// One command at a time: while one holds the folder, another change is refused and `mod list` removes
     /// nothing it is building. A mods.json of another shape is refused, not read as "nothing installed".
     #[test]
@@ -1118,7 +1169,7 @@ mod tests {
         let e = install(&ctx, &g, &root, &a_mod(&dir, "loose", &[("readme.txt", b"hi")]), false).unwrap_err();
         assert!(format!("{e:#}").contains("nothing to install"), "{e:#}");
         assert!(!root.join("vicerpf").join("packages").join("loose").exists());
-        track(&root, &g, &dir.join("live"), &["a.rpf".into()]).unwrap();
+        track(&lock(&root).unwrap(), &root, &g, &dir.join("live"), &["a.rpf".into()]).unwrap();
         assert!(State::load(&root).unwrap().live.is_some());
         redeploy(&ctx, &g, &root).unwrap();
         assert!(State::load(&root).unwrap().live.is_none());
