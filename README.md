@@ -6,6 +6,14 @@ Project page, release mirror and the RPF9 format write-up: **[projects.ethanaldr
 
 GTA VI archive mods for the vicerpf modloader: **[gta6mods.sh](https://gta6mods.sh)**
 
+[中文说明](README.zh-CN.md)
+
+**Also for GTA VI**, by the same author:
+
+- [ViceHook](https://github.com/0x000NULL/vicehook): a script hook, .asi plugin loader and ViceMenu mod menu (trainer) for GTA VI story mode on Xbox Series under VIctory. [Project page](https://projects.ethanaldrich.net/vicehook/)
+- [GTA VI save editor](https://projects.ethanaldrich.net/gta6-save-editor/): edit GTA VI story saves in your browser, nothing to install.
+- Formats, decoded: [RPF9 archives](https://projects.ethanaldrich.net/vicerpf/FORMAT.txt.html) (also [docs/FORMAT.md](docs/FORMAT.md)), [NATIVES.txt](https://projects.ethanaldrich.net/vicehook/NATIVES.txt.html) (GTA VI's natives and script VM), [save files](https://projects.ethanaldrich.net/gta6-save-editor/FORMAT.txt.html)
+
 An OpenIV-style tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1): a desktop window and a command line
 program to extract, search, mount, convert and repack game files. It decrypts the archive tables and file data, decompresses them, walks nested
 archives, shows entries by name, and writes changed copies of archives.
