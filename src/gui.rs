@@ -415,7 +415,7 @@ impl App<'_> {
                     self.route(&method, &target, &body)
                 }
             };
-            let reply = reply.unwrap_or_else(|e| Reply { status: "500 Internal Server Error", kind: "text/plain; charset=utf-8", body: format!("{e:#}").into_bytes(), name: None });
+            let reply = reply.unwrap_or_else(|e| Reply { status: "500 Internal Server Error", kind: "text/plain; charset=utf-8", body: crate::explain(&e).into_bytes(), name: None });
             let mut h = format!("HTTP/1.1 {}\r\nServer: vicerpf\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n", reply.status, reply.kind, reply.body.len());
             if let Some(n) = &reply.name {
                 h.push_str(&format!("Content-Disposition: inline; filename=\"{}\"\r\n", n.replace('"', "")));

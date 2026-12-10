@@ -348,7 +348,7 @@ impl Exe {
             }
             dir = d.parent();
         }
-        bail!("{} not found above {}: pass --exe", PLATFORMS.map(|p| p.exe).join(" or "), start.display())
+        bail!("{} not found in {} or a folder above it: name a file or folder inside the game folder, or pass --exe <path to the executable>", PLATFORMS.map(|p| p.exe).join(" or "), start.display())
     }
 }
 

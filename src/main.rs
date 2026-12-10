@@ -618,8 +618,28 @@ fn desktop_folder() -> Option<PathBuf> {
     None
 }
 
+/// An error as shown to a person: its chain, and what to do when the cause is one a person can fix.
+pub(crate) fn explain(e: &anyhow::Error) -> String {
+    let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>());
+    let hint = match io.map(|io| (io.kind(), io.raw_os_error())) {
+        // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+        Some((_, Some(32 | 33))) if cfg!(windows) => " (a program has the file open: close the game, or the program showing the file, and try again)",
+        Some((std::io::ErrorKind::PermissionDenied, _)) => " (access refused: the file may be open in the game or another program, or read-only)",
+        Some((std::io::ErrorKind::StorageFull, _)) => " (the disk is full: a rebuilt archive needs as much free space as the original, 28.5 GB for audio.rpf)",
+        _ => "",
+    };
+    format!("{e:#}{hint}")
+}
+
 fn main() {
     let desktop = desktop_folder();
+    // a first start from the desktop: without a name list every entry shows as a hash, so it is built first, once
+    if let Some(d) = desktop.as_ref().filter(|_| Names::default_path().is_some_and(|p| !p.exists())) {
+        println!("First start: building the name list, once. It takes several minutes and downloads ViceViewerVI's public name list; without it entries show as hashes.");
+        if let Err(e) = run(Cli::parse_from([std::ffi::OsString::from("vicerpf"), "names".into(), "build".into(), d.clone().into_os_string()])) {
+            eprintln!("warning: the name list was not built ({}); entries show as hashes. `vicerpf names build <game folder>` makes it later.", explain(&e));
+        }
+    }
     let cli = match &desktop {
         Some(d) => Cli::parse_from([std::ffi::OsString::from("vicerpf"), "gui".into(), d.clone().into_os_string()]),
         None => Cli::parse(),
@@ -629,7 +649,7 @@ fn main() {
         if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)) {
             return;
         }
-        eprintln!("error: {e:#}");
+        eprintln!("error: {}", explain(&e));
         if desktop.is_some() {
             // a remembered folder that cannot be read fails the same way at every start: ask again next time
             if Names::default_path().is_some_and(|p| std::fs::remove_file(p.with_file_name("gui-folder.txt")).is_ok()) {
@@ -1706,6 +1726,18 @@ mod tests {
         }
         assert!(split("no-such-dir/x.rpf/y").is_err());
         let _ = std::fs::remove_file(file);
+    }
+
+    /// A cause a person can fix gets what to do; any other error is shown as it is.
+    #[test]
+    fn an_error_says_what_to_do() {
+        let e = |io: std::io::Error| explain(&anyhow::Error::from(io).context("writing x.rpf"));
+        assert!(e(std::io::ErrorKind::StorageFull.into()).contains("the disk is full"));
+        assert!(e(std::io::ErrorKind::PermissionDenied.into()).contains("access refused"));
+        assert_eq!(e(std::io::ErrorKind::NotFound.into()), "writing x.rpf: entity not found");
+        if cfg!(windows) {
+            assert!(e(std::io::Error::from_raw_os_error(32)).contains("close the game"));
+        }
     }
 
     /// A start from the desktop finds the game folder the program is in or under, else the one saved.
