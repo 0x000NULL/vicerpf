@@ -4,6 +4,8 @@
 
 Project page, release mirror and the RPF9 format write-up: **[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
 
+GTA VI archive mods for the vicerpf modloader: **[gta6mods.sh](https://gta6mods.sh)**
+
 An OpenIV-style tool for the RPF9 archives of GTA VI (Xbox Series 1.0.2.1): a command line program, with
 a desktop window (below, "Desktop app"), to extract, search, mount, convert and repack game files. It decrypts the archive tables and file data, decompresses them, walks nested
 archives, shows entries by name, and writes changed copies of archives.
