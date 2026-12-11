@@ -388,7 +388,9 @@ UTF-8. A refusal names the file and says what to give instead.
   refused with the element and line: text beside child elements outside `<rbf-text>`, a value of the
   wrong kind, elements nested more than 256 deep. All 1,493 come back byte for byte unedited.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
-  (a table keeps up to 1 MiB of text per page). Labels must be the table's own. A label left out of the
+  (a table keeps up to 1 MiB of text per page). A label the table does not have is added (by its name,
+  which is hashed with joaat as the game's scripts hash it, or as `0x` and 8 hex digits), up to 7/8 of
+  its map (`global`: 20,456 more); whether the game shows an added label has not been tried. A label left out of the
   JSON keeps its text; a label given twice takes the last text given.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
   filter), encoded in the texture's own format (BC1-5 and BC7 by block_compression, RGBA/BGRA, 16-bit
@@ -926,7 +928,7 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
   added entity was drawn in the sixth launch (one of a building, under a low-detail parent, was not
   seen). Also
   some member types show as hex (in the older PSIN form also the vectors the game gives no type).
-  Text tables cannot gain labels; a replaced Opus sound keeps the old peak levels (resized), as
+  Text tables gain labels only up to 7/8 of their map; a replaced Opus sound keeps the old peak levels (resized), as
   measuring them needs an Opus decoder (a PCM sound's are measured again).
 - RBF0: the binary text of the 30 float arrays (an element with a `content` attribute) is shown as
   hex, its element type is not read; a comment token and an element with words other than 0 after its

@@ -458,7 +458,7 @@ async function showPreview(path, info) {
   } else if (info.kind === 'table') {
     const map = await (await api('/api/text?p=' + enc(path))).json();
     const keys = Object.keys(map);
-    pane.innerHTML = `<div class="bar"><input id="tf" placeholder="Filter ${keys.length} labels…"><button class="primary" id="tsave" disabled>Stage edits</button></div>
+    pane.innerHTML = `<div class="bar"><input id="tf" placeholder="Filter ${keys.length} labels…"><button id="tadd" title="A label this table does not have yet: by its name (hashed as the game's scripts hash it) or 0x and 8 hex digits">Add a label…</button><button class="primary" id="tsave" disabled>Stage edits</button></div>
       <table><thead><tr><th>Label</th><th>Text (click to edit)</th></tr></thead><tbody></tbody></table>`;
     const tb = pane.querySelector('tbody'); const edits = {};
     const draw = f => {
@@ -477,6 +477,15 @@ async function showPreview(path, info) {
     };
     draw('');
     $('#tf').oninput = e => draw(e.target.value.toLowerCase());
+    $('#tadd').onclick = () => {
+      const k = (prompt('The new label\'s name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:') || '').trim();
+      if (!k) return;
+      if (k in map || k in edits) return toast(`${k} is in this table already: filter for it and edit its text.`, 6000);
+      const t = prompt(`The text of ${k}:`);
+      if (t === null) return;
+      keys.unshift(k); map[k] = ''; edits[k] = t; $('#tsave').disabled = false;
+      $('#tf').value = k; draw(k.toLowerCase());
+    };
     $('#tsave').onclick = () => stageFile(path, '.json', new Blob([JSON.stringify({ ...map, ...edits }, null, 1)]));
   } else if (info.kind === 'xml') {
     // the XML convert writes, edited here: Stage takes it back as mod pack does (values; items added at the end of an array)

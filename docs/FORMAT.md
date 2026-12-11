@@ -1370,9 +1370,24 @@ The regions of a text table (`data/lang`):
   vicerpf reads the low bits as 4 + the page's number: the string pages are regions 3 and up in the
   tables seen. The game's own tables put regions past the +0x40 target (japanese and russian `global`:
   a region in the remainder block).
-- 0x0101: a hash map: control bytes (0x80 = empty), then 16-byte slots `{ u32 label hash, u32 0,
-  u64 value index << 24 | 1 }`, one slot a value.
-- 0x99331089: 16 bytes whose second u32 is the number of values.
+- 0x0101: a hash map in groups of 16, a power of two of them (4,096 in `global`): 16 control bytes
+  (0x80 empty, else the label hash's low 7 bits), then 16 slots `{ u32 label hash, u32 0, u64 value index
+  << 24 | 1 }`. A label's home group is `(hash >> 7) & (groups - 1)`; it sits in the first group from its
+  home (one group on at a time) that had an empty slot, which is where a lookup stops. In `global`
+  36,819 of 36,888 labels are in their home group, 66 one group on and 3 two groups on, each past full
+  groups only. A slot ending in 5 rather than 1 (`index << 24 | 5`; 50 of the 362 slots of one table)
+  does not point at a string value. The ignored test
+  `texttable::tests::every_table_s_map_is_laid_out_as_this_module_writes_it` checks all of this on
+  every text table of the package: 61,022 tables (every language), 15,066,894 slots, each table then
+  taking three new labels that the lookup finds.
+- 0x99331089: the root, `{ u32 groups, u32 slots in use, u32 string pages, u32 0 }` (`global`: 4,096,
+  36,888, 3).
+
+Writing (vicerpf's choice): a label the table does not have is added. Its text goes at the end of the
+last string page (as an edited text's), a value `{ 0, string word }` at the end of the values, which
+move to the end of the resource, its hash into the map's first empty slot from its home group, and the
+root's count goes up. A map is not filled past 7/8 (the table refuses more). Not yet shown in the game:
+whether it finds an added label.
 
 The labels are 32-bit hashes; their text is not stored. vicerpf converts a resource with `0DRP` at +0x10
 to JSON when it has these regions, and any other to XML, as a PSIN file (below).
