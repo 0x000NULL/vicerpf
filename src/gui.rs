@@ -3,27 +3,33 @@
 //! in the web browser elsewhere.
 //!
 //! Browse archives (nested ones as folders) and the texture stores beside them (`data/ttdb/**/*.ttpf`,
-//! shown as their textures), search, preview (text, hex, text tables, PSIN as XML, textures, audio),
-//! extract (buttons, or drag an entry out of the window), replace (drop a file on an entry, a texture
-//! or a sound: the converted forms of `mod pack`), and build the changes into a mod installed for the
-//! mod loader (`mods.rs`).
+//! shown as their textures), search names or (with the full-text index) the text inside entries,
+//! preview (text, hex, text tables, PSIN, PSO and RBF0 data as XML, textures, audio, models in a WebGL
+//! view), edit (text tables, the XML of PSIN, PSO and RBF0 data), extract (buttons, drag an entry out of
+//! the window, a model as glTF), replace (drop a file on an entry, a texture or a sound: the converted
+//! forms of `mod pack`), build the changes into a mod installed for the mod loader (`mods.rs`), order,
+//! check, redeploy and keep a mod live, and run the long commands (verify, diff, the name list and the
+//! indexes) as jobs: this program again, with arguments the server makes (`job_args`).
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement, a staged DDS's level 0), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
-//! mods); POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
-//! in the body), /api/build?name=, /api/uninstall?name=.
+//! mods), /api/staged-file?f=, /api/glb?p= (a model as glTF binary), /api/search?q= (full-text hits), /api/jobs,
+//! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
+//! in the body), /api/build?name=&version=&author=&description=, /api/uninstall?name=, /api/order?name=&to=,
+//! /api/job?kind=[&other=], /api/job-stop?id=.
 //!
 //! Only this page may call the API: the page is served with a token made at start, every /api/ request carries it
 //! (`&t=`), the Host must be this server's own address and an Origin its own page. All of that is checked, and the
 //! length a route takes is capped, before a body is read.
 
 use crate::dav::{pct_decode, Node, Tree};
-use crate::{awc, convert, mods, modpack, texttable, texture, ttpf, Ctx};
+use crate::{awc, convert, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -37,6 +43,11 @@ const STORE: usize = usize::MAX;
 struct App<'a> {
     ctx: &'a Ctx,
     game: PathBuf,
+    /// the executable and the name list this window was started with: its jobs get the same
+    exe: PathBuf,
+    names: Option<PathBuf>,
+    /// the commands run for the page (`job_args`), in the order they were started
+    jobs: Mutex<Vec<Arc<Job>>>,
     tree: Tree,
     /// staged changes, laid out as a mod folder
     work: PathBuf,
@@ -158,10 +169,15 @@ impl App<'_> {
         }
         let d = self.bytes(p)?;
         let mut v = json!({ "path": p, "size": d.len() });
-        let kind = if d.starts_with(b"PSIN") || convert::pso_resource(&d) {
-            "psin"
+        let pf = self.ctx.exe.platform;
+        // a text table is a PSO resource too: pso_resource leaves it out, is_table takes any resource
+        let kind = if d.starts_with(b"PSIN") || convert::pso_resource(&d) || d.starts_with(crate::rbf::MAGIC) {
+            v["what"] = (if d.starts_with(b"PSIN") { "compiled game data (PSIN)" } else if d.starts_with(crate::rbf::MAGIC) { "menu or HUD layout (RBF0)" } else { "game data (PSO resource)" }).into();
+            "xml"
         } else if texttable::is_table(&d) {
             "table"
+        } else if ["dr", "dd", "ft"].iter().any(|x| p.ends_with(&pf.ext(x))) && self.virt(p)? > 0 {
+            "model"
         } else if p.ends_with(&self.ctx.exe.platform.ext("td")) && self.virt(p)? > 0 {
             let texs = texture::dictionary(self.ctx.exe.platform, &d, self.virt(p)? as usize)?;
             v["textures"] = texs.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": t.name, "file": crate::safe(&t.name), "w": t.width, "h": t.height, "dxgi": t.format.dxgi, "levels": t.levels })).collect();
@@ -187,6 +203,8 @@ impl App<'_> {
             (convert::psin_xml(&d, &dict)?.into_bytes(), "application/xml")
         } else if convert::pso_resource(&d) {
             (crate::pso::to_xml(&d, self.virt(p)?, &dict)?.context("its data does not decode")?.into_bytes(), "application/xml")
+        } else if d.starts_with(crate::rbf::MAGIC) {
+            (crate::rbf::to_xml(&d)?.into_bytes(), "application/xml")
         } else if texttable::is_table(&d) {
             let list = texttable::entries(&d)?.unwrap_or_default();
             let map: serde_json::Map<String, Value> = list.into_iter().map(|(k, v)| (lookup(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();
@@ -278,6 +296,17 @@ impl App<'_> {
                 ensure!((img.width, img.height) == (t.width, t.height), "the image is {}x{}, and texture {} takes {}x{}: give a PNG of exactly that size", img.width, img.height, t.name, t.width, t.height);
             }
         }
+        // a converted form of the whole entry, or of one sound, is taken back here as `mod pack` takes it: a
+        // broken XML or JSON (an added map entity it cannot copy, a value out of range) is refused now, not at Build
+        if [".xml", ".json", ".opus", ".wav"].iter().any(|x| as_.ends_with(x)) {
+            let (_, ent) = self.tree.entry(a, e);
+            let tmp = std::env::temp_dir().join(format!("vicerpf-gui-check-{}-{}", std::process::id(), as_.rsplit(['/', '.']).next().unwrap_or("x")));
+            std::fs::write(&tmp, body)?;
+            let m = as_.strip_prefix('/').unwrap_or(as_).to_string();
+            let back = unconvert::entry(&self.ctx.plugins, self.ctx.exe.platform, &self.bytes(p)?, &self.ctx.name(ent), ent.virt, &[(m, tmp.clone())]);
+            let _ = std::fs::remove_file(&tmp);
+            back?;
+        }
         // a whole file for an entry is judged as `mod check` judges it
         if as_.is_empty() {
             let (arch, ent) = self.tree.entry(a, e);
@@ -304,12 +333,14 @@ impl App<'_> {
         self.staged()
     }
 
-    fn build(&self, name: &str) -> Result<Value> {
+    fn build(&self, name: &str, version: &str, author: &str, description: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         // the manager's rule, so that the window and `mod install` refuse the same names
         mods::check_name(name).with_context(|| format!("{name:?}: a mod name is a plain folder name"))?;
         let build = mods::game_build(&self.game)?;
-        mods::init(&self.work, name, "1.0", "", "made in vicerpf gui", &build)?;
+        let version = if version.trim().is_empty() { "1.0" } else { version.trim() };
+        let description = if description.trim().is_empty() { "made in vicerpf gui" } else { description.trim() };
+        mods::init(&self.work, name, version, author.trim(), description, &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
         mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false)?;
         // the page shows the warning: nobody reads the console of a window they double-clicked
@@ -318,8 +349,84 @@ impl App<'_> {
 
     /// The installed mods (the manager's `mod list`), and the folder they are in.
     fn mods(&self) -> Result<Value> {
-        let list: Vec<Value> = mods::manifests(&self.mods_root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
-        Ok(json!({ "root": self.mods_root, "mods": list }))
+        let list: Vec<Value> = mods::manifests(&self.mods_root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
+        let live = self.jobs.lock().unwrap().iter().any(|j| j.kind == "live" && j.running());
+        Ok(json!({ "root": self.mods_root, "mods": list, "live": live }))
+    }
+
+    /// `mod order`: `name` to place `to` (1 = first, lowest priority), its archives rebuilt.
+    fn order(&self, name: &str, to: usize) -> Result<Value> {
+        let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        mods::order(self.ctx, &self.game, &self.mods_root, name, to)?;
+        self.mods()
+    }
+
+    /// A model as glTF binary, as `convert` writes it (its textures in it as PNG).
+    fn glb(&self, p: &str) -> Result<Reply> {
+        let d = self.bytes(p)?;
+        let (a, e) = self.file(p)?;
+        let (_, ent) = self.tree.entry(a, e);
+        let dir = std::env::temp_dir().join(format!("vicerpf-gui-glb-{}-{:x}", std::process::id(), vicerpf_core::hash::joaat(p)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let lookup = |h: u32| self.dict.get(&h).cloned();
+        let made = convert::entry_to(self.ctx, &d, &self.ctx.name(ent), ent.virt, &dir.join("m"), &crate::psin::Dict(&lookup));
+        let glb = made.and_then(|_| std::fs::read(dir.join("m.glb")).context("the model has no drawable vicerpf reads"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let name = format!("{}.glb", p.rsplit('/').next().unwrap_or("model"));
+        Ok(Reply { status: "200 OK", kind: "model/gltf-binary", body: glb?, name: Some(name) })
+    }
+
+    /// Entries whose decoded text holds the words of `q` (the full-text index of `vicerpf search`).
+    fn search(&self, q: &str) -> Value {
+        let mut out = Vec::new();
+        match search::search(self.names.as_deref(), &self.game, q, true, &mut out) {
+            Ok(_) => {
+                let hits: Vec<Value> = String::from_utf8_lossy(&out).lines().filter_map(|l| serde_json::from_str(l).ok()).take(500).collect();
+                json!({ "built": true, "hits": hits })
+            }
+            Err(e) => json!({ "built": false, "why": crate::explain(&e) }),
+        }
+    }
+
+    /// Starts a job of `kind` (`job_args`); `other` is the folder of the build to compare with, for diff.
+    fn start_job(&self, kind: &str, other: Option<&str>) -> Result<Value> {
+        let other = match (kind, other) {
+            ("diff", Some(o)) if !o.is_empty() => Some(PathBuf::from(o)),
+            #[cfg(windows)]
+            ("diff", _) => match crate::browse_folder("vicerpf: choose the other build's game folder (compared as the older one)") {
+                Ok(Some(p)) => Some(p),
+                Ok(None) => return Ok(json!({ "cancelled": true })),
+                Err(e) => bail!(Refused(e.to_string())),
+            },
+            _ => None,
+        };
+        let other = other.map(|o| crate::game_folder(&o).ok_or_else(|| anyhow::Error::new(Refused(format!("{} is not a game folder: neither it nor a folder above it holds the game's executable and archives", o.display()))))).transpose()?;
+        let args = job_args(kind, &self.game, &self.work, &self.mods_root, other.as_deref()).map_err(|e| anyhow::Error::new(Refused(e.to_string())))?;
+        if kind == "live" {
+            ensure!(self.mods_root.join("vicerpf").join("mods.json").is_file(), Refused("live edits go into the mods folder's archives with the installed mods: build and install the mod once first".into()));
+            ensure!(self.work.is_dir() && !self.staged()?.as_array().is_some_and(Vec::is_empty), Refused("nothing is staged to keep live".into()));
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        if let Some(j) = jobs.iter().find(|j| j.kind == kind && j.running()) {
+            bail!(Refused(format!("a {kind} job is running already (job {})", j.id)));
+        }
+        let mut all: Vec<OsString> = vec!["--exe".into(), self.exe.clone().into()];
+        if let Some(n) = &self.names {
+            all.extend(["--names".into(), n.clone().into()]);
+        }
+        all.extend(args);
+        let job = Arc::new(Job::start(jobs.len(), kind, &all)?);
+        jobs.push(job.clone());
+        Ok(json!({ "id": job.id }))
+    }
+
+    fn jobs(&self) -> Value {
+        json!(self.jobs.lock().unwrap().iter().map(|j| j.summary()).collect::<Vec<_>>())
+    }
+
+    fn job(&self, id: usize) -> Result<Arc<Job>> {
+        self.jobs.lock().unwrap().get(id).cloned().context("no such job")
     }
 
     /// `mod uninstall`: the mod and its archives go, the others are rebuilt.
@@ -360,6 +467,11 @@ impl App<'_> {
             ("GET", "/api/tex") => self.tex(p, i()?, q.contains_key("staged")),
             ("GET", "/api/audio") => self.audio(p, i()?),
             ("GET", "/api/staged") => ok_json(self.staged()?),
+            // a staged file's own bytes (the XML editor shows a staged edit again)
+            ("GET", "/api/staged-file") => {
+                let f = under(&self.work, q.get("f").map(String::as_str).unwrap_or(""))?;
+                Ok(Reply { status: "200 OK", kind: "text/plain; charset=utf-8", body: std::fs::read(&f).with_context(|| format!("{} is not staged", f.display()))?, name: None })
+            }
             ("GET", "/api/loader") => ok_json(self.loader()),
             ("GET", "/api/mods") => ok_json(self.mods()?),
             ("POST", "/api/loader") => {
@@ -382,7 +494,26 @@ impl App<'_> {
             ("POST", "/api/stage") => ok_json(self.stage(p, q.get("as").map(String::as_str).unwrap_or(""), body)?),
             ("POST", "/api/unstage") => ok_json(self.unstage(q.get("f").map(String::as_str).unwrap_or(""))?),
             ("POST", "/api/uninstall") => ok_json(self.uninstall(q.get("name").map(String::as_str).unwrap_or(""))?),
-            ("POST", "/api/build") => ok_json(self.build(q.get("name").map(String::as_str).filter(|n| !n.is_empty()).unwrap_or("gui-mod"))?),
+            ("POST", "/api/build") => {
+                let f = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
+                ok_json(self.build(Some(f("name")).filter(|n| !n.is_empty()).unwrap_or("gui-mod"), f("version"), f("author"), f("description"))?)
+            }
+            ("POST", "/api/order") => {
+                let to = q.get("to").and_then(|t| t.parse().ok()).context("to: a number")?;
+                ok_json(self.order(q.get("name").map(String::as_str).unwrap_or(""), to)?)
+            }
+            ("GET", "/api/glb") => self.glb(p),
+            ("GET", "/api/search") => ok_json(self.search(q.get("q").map(String::as_str).unwrap_or(""))),
+            ("POST", "/api/job") => ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str))?),
+            ("GET", "/api/jobs") => ok_json(self.jobs()),
+            ("GET", "/api/job-log") => {
+                let from = q.get("from").and_then(|f| f.parse().ok()).unwrap_or(0);
+                ok_json(self.job(q.get("id").and_then(|i| i.parse().ok()).context("id: a number")?)?.log_from(from))
+            }
+            ("POST", "/api/job-stop") => {
+                self.job(q.get("id").and_then(|i| i.parse().ok()).context("id: a number")?)?.stop();
+                ok_json(self.jobs())
+            }
             _ => Ok(Reply { status: "404 Not Found", kind: "text/plain", body: b"not found".to_vec(), name: None }),
         }
     }
@@ -471,6 +602,122 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
+/// The arguments of a job of `kind` for the game `game`, the window's staged changes `work` and mods folder
+/// `mods`; `other` is the other build's game folder, for diff. Nothing the page sent but the kind (and that
+/// folder, checked as a game folder) goes into them.
+fn job_args(kind: &str, game: &Path, work: &Path, mods: &Path, other: Option<&Path>) -> Result<Vec<OsString>> {
+    let (g, w, m) = (game.as_os_str().to_owned(), work.as_os_str().to_owned(), mods.as_os_str().to_owned());
+    let s = |x: &str| OsString::from(x);
+    Ok(match kind {
+        "verify" => vec![s("verify"), g],
+        "verify-deep" => vec![s("verify"), g, s("--deep")],
+        // the other build is the older one: what this game changed since it
+        "diff" => vec![s("diff"), other.context("diff needs the other build's game folder")?.as_os_str().to_owned(), g],
+        "names-build" => vec![s("names"), s("build"), g],
+        "search-build" => vec![s("search"), g, s("build")],
+        "refs-build" => vec![s("refs"), g, s("build")],
+        "mod-check" => vec![s("mod"), s("check"), g, w, s("--mods"), m],
+        "redeploy" => vec![s("mod"), s("redeploy"), g, s("--mods"), m],
+        "live" => vec![s("mod"), s("live"), g, w, s("-o"), mods.join("rpf").into_os_string(), s("--stop-on-stdin-close")],
+        _ => bail!("{kind:?} is not a job the window runs"),
+    })
+}
+
+/// A command run for the page: this program again (`job_args`), its output kept line by line.
+struct Job {
+    id: usize,
+    kind: String,
+    child: Mutex<std::process::Child>,
+    log: Arc<Mutex<Vec<String>>>,
+    /// how it ended, once it has
+    ended: Mutex<Option<String>>,
+    /// Stop was asked for: a job killed reports exit 1 on Windows, and is "stopped", not "failed"
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl Job {
+    fn start(id: usize, kind: &str, args: &[OsString]) -> Result<Job> {
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: a window double-clicked has no console to show it in
+        }
+        let mut child = cmd.spawn().context("starting vicerpf for the job")?;
+        let log = Arc::new(Mutex::new(vec![format!("vicerpf {}", args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "))]));
+        for out in [child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>), child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>)].into_iter().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || keep_lines(out, &log));
+        }
+        Ok(Job { id, kind: kind.to_string(), child: Mutex::new(child), log, ended: Mutex::new(None), stopped: Default::default() })
+    }
+
+    fn running(&self) -> bool {
+        let mut ended = self.ended.lock().unwrap();
+        if ended.is_none() {
+            if let Ok(Some(st)) = self.child.lock().unwrap().try_wait() {
+                let asked = self.stopped.load(std::sync::atomic::Ordering::SeqCst);
+                *ended = Some(match st.code() { Some(0) if asked => "stopped (cleanly)".into(), Some(0) => "done".into(), _ if asked => "stopped".into(), Some(c) => format!("failed (exit {c})"), None => "stopped".into() });
+            }
+        }
+        ended.is_none()
+    }
+
+    fn summary(&self) -> Value {
+        let running = self.running();
+        json!({ "id": self.id, "kind": self.kind, "running": running, "ended": *self.ended.lock().unwrap(), "lines": self.log.lock().unwrap().len() })
+    }
+
+    fn log_from(&self, from: usize) -> Value {
+        let (lines, next) = {
+            let log = self.log.lock().unwrap();
+            (log.get(from..).unwrap_or_default().to_vec(), log.len())
+        };
+        json!({ "lines": lines, "next": next, "running": self.running() })
+    }
+
+    /// `mod live` is stopped by closing its input (it then rebuilds the archives without its edits); any other job is killed.
+    fn stop(&self) {
+        self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut c = self.child.lock().unwrap();
+        if self.kind == "live" {
+            drop(c.stdin.take());
+        } else {
+            let _ = c.kill();
+        }
+    }
+}
+
+/// Reads `out` into `log`, a line at each `\n` or `\r` (progress lines rewrite themselves with `\r`), keeping
+/// the last 20,000 lines.
+fn keep_lines(mut out: Box<dyn Read + Send>, log: &Mutex<Vec<String>>) {
+    let (mut buf, mut line) = ([0u8; 8192], Vec::new());
+    while let Ok(n) = out.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if b == b'\n' || b == b'\r' {
+                if !line.is_empty() {
+                    let mut l = log.lock().unwrap();
+                    l.push(String::from_utf8_lossy(&line).into_owned());
+                    if l.len() > 20_000 {
+                        l.drain(1..5_000);
+                    }
+                }
+                line.clear();
+            } else {
+                line.push(b);
+            }
+        }
+    }
+    if !line.is_empty() {
+        log.lock().unwrap().push(String::from_utf8_lossy(&line).into_owned());
+    }
+}
+
 /// The status of a failed request: 400 for one the server will not take, else 500.
 fn status_of(e: &anyhow::Error) -> &'static str {
     if e.is::<Refused>() { "400 Bad Request" } else { "500 Internal Server Error" }
@@ -547,8 +794,10 @@ pub enum Open {
     No,
 }
 
-pub fn run(ctx: &Ctx, game: &Path, exe: &Path, work: Option<PathBuf>, mods_root: PathBuf, open: Open) -> Result<()> {
+pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Option<PathBuf>, mods_root: PathBuf, open: Open) -> Result<()> {
     eprintln!("reading the archives of {} ...", game.display());
+    // a vehicle's model comes with its wheels, which convert finds in the game folder
+    let _ = convert::GAME.set(game.to_path_buf());
     let mut tree = Tree::build(ctx, game)?;
     // the texture stores, at their paths in the game folder
     let mut stores = Vec::new();
@@ -572,7 +821,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, work: Option<PathBuf>, mods_root:
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()) };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()) };
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     std::thread::scope(|scope| -> Result<()> {
@@ -664,6 +913,32 @@ mod tests {
             assert!(e.contains("drop it on that texture's picture"), "{e}");
             assert!(converted_form("", image, || Ok(true)).is_ok());
         }
+    }
+
+    /// A job's arguments hold the server's paths and nothing else; an unknown kind and a diff without its
+    /// other folder are refused; live stops on its input closing.
+    #[test]
+    fn a_job_runs_only_what_the_server_puts_together() {
+        let (g, w, m) = (Path::new("G"), Path::new("W"), Path::new("M"));
+        let a = |k: &str, o: Option<&Path>| job_args(k, g, w, m, o).map(|v| v.iter().map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        assert_eq!(a("verify-deep", None).unwrap(), ["verify", "G", "--deep"]);
+        assert_eq!(a("diff", Some(Path::new("Old"))).unwrap(), ["diff", "Old", "G"]);
+        assert_eq!(a("mod-check", None).unwrap(), ["mod", "check", "G", "W", "--mods", "M"]);
+        let live = a("live", None).unwrap();
+        assert_eq!(live[..4], ["mod", "live", "G", "W"]);
+        assert!(live.contains(&Path::new("M").join("rpf").to_string_lossy().into_owned()) && live.last().unwrap() == "--stop-on-stdin-close");
+        assert!(a("diff", None).is_err());
+        for bad in ["", "rm", "verify; rm", "../verify"] {
+            assert!(a(bad, None).is_err(), "{bad}");
+        }
+    }
+
+    /// A job's output becomes lines at each line end or carriage return (a progress line rewriting itself).
+    #[test]
+    fn a_jobs_output_is_kept_line_by_line() {
+        let log = Mutex::new(Vec::new());
+        keep_lines(Box::new(&b"one\ntwo\r\nthree 10%\rthree 20%\rlast"[..]), &log);
+        assert_eq!(*log.lock().unwrap(), ["one", "two", "three 10%", "three 20%", "last"]);
     }
 
     /// A file the server will not take is the caller's error (400), with its reason; a failure of its own is 500.

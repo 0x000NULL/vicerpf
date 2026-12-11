@@ -142,7 +142,7 @@ fn stop_on_ctrl_c() {
 
 /// `mod live` of `src` into `out` (none: the managed mods folder's rpf). An `rpf` folder beside a mods
 /// folder's `vicerpf\mods.json` is managed too.
-pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>) -> Result<()> {
+pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdin_close: bool) -> Result<()> {
     let mut warnings = Vec::new();
     let list = modpack::mod_files(src, &mut warnings)?;
     for w in &warnings {
@@ -165,6 +165,13 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>) -> Result<()
     }
     files.extend(list);
     stop_on_ctrl_c();
+    if stop_on_stdin_close {
+        // the window that started it holds the other end: closing it (or the window ending) stops it as Ctrl+C does
+        std::thread::spawn(|| {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            STOP.store(true, Ordering::SeqCst);
+        });
+    }
     let written = modpack::pack_files_with(ctx, game, files, &out, true)?;
     if let (Some(r), Some(l)) = (&root, &lock) {
         mods::track(l, r, game, src, &written)?;

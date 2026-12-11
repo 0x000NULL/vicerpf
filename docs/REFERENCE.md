@@ -71,25 +71,40 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 
 `vicerpf gui <game folder>` opens a window (the system WebView: WebView2 on Windows, WKWebView on macOS;
 the web browser on Linux, or with `--browser`) for the whole package: archives as folders, the
-texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search, and a
-preview of each entry: texture dictionaries and stores as a grid of images, sounds with players (a sound
-of a codec vicerpf does not decode has none), text tables as an editable list, PSIN and PSO resources as XML, text, and
-hex (RBF0 layouts too: `convert` writes those as XML). A store's texture is replaced as a dictionary's
+texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search by name or
+(**Text**, with the full-text index of `vicerpf search`) by the text inside entries, each hit with the line
+that matched, and a preview of each entry: texture dictionaries and stores as a grid of images, sounds with
+players (a sound of a codec vicerpf does not decode has none), text tables as an editable list, PSIN data,
+PSO resources (map files among them) and RBF0 layouts as XML in an editor (**Stage edits** stages the
+`.xml`; values change, and items are added at the end of an array by copying its last `<Item>` and raising
+`n`, as for `mod pack`), models (`.zdr`, `.zdd`, `.zft`, a vehicle with its wheels) in a 3D view (WebGL2:
+drag to turn, wheel to zoom; **Export glTF** gives the file `convert` writes), text, and hex. A store's texture is replaced as a dictionary's
 (Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole (its row has no
 Extract, Replace... or drag). Extract with the buttons or by dragging an entry out of the window (the page
 puts a download address into the drag; checked in headless Chrome only as the drag's data and that the
 address gives the entry's bytes, not that WebView2 or WKWebView hand it to the desktop, which may not take
 it); replace by dropping a file on a texture's picture (PNG or DDS), on a sound (Ogg Opus, or WAV for a PCM
-sound) or on an entry (the JSON of a text table, or the raw file). A PNG or a DDS dropped on a whole
+sound) or on an entry (the JSON of a text table, the edited XML of PSIN, PSO or RBF0 data, or the raw file). A PNG or a DDS dropped on a whole
 entry, a file of the wrong kind on a texture or a sound, an image of another size than its texture (a
 DDS also of another format), any file that `mod check` would refuse for a whole entry (a text file on a
-texture dictionary, say) and any file on a store are refused when given, in one sentence that says what
-the entry takes. Staged changes are listed in the Changes panel (the x removes one; they stay there
-after a build, so a second build repeats them) until **Build and install** makes them a mod and installs it
-with the mod manager (below), and the toast says which folder it went into and that the mod loader there
+texture dictionary, say), an XML, JSON or sound file that does not go back into its entry (taken back as
+`mod pack` takes it: a stale `n`, an item it cannot copy, a value out of range, a line and its reason) and
+any file on a store are refused when given, in one sentence that says what the entry takes. Staged changes are listed in the Changes panel (the x removes one; they stay there
+after a build, so a second build repeats them) until **Build and install** makes them a mod (its name, version, author and
+description from the fields above it) and installs it with the mod manager (below); **Check** reads them
+as `mod check` does first, and the toast says which folder it went into and that the mod loader there
 is how the game gets it; a build that fails says why and installs nothing. Below the staged changes the
-panel lists the installed mods (`mod list`), each with an **Uninstall** button (`mod uninstall`: the mod
-goes and the archives it went into are rebuilt from the others). It is served on 127.0.0.1 only. The page is served with
+panel lists the installed mods (`mod list`), each with up and down buttons (`mod order`) and an **Uninstall**
+button (`mod uninstall`: the mod goes and the archives it went into are rebuilt from the others), and
+**Redeploy all** (`mod redeploy`); **Live** keeps the staged changes in step with the running game (`mod
+live` into the mods folder with the installed mods; turning it off gives them their own archives back).
+The **Tools** panel runs Verify, Verify deeply, Compare with another build (`diff`, the other build chosen
+in the system's folder dialog on Windows, as the older one), Build name list, Build search index and Build
+reference index. These, Check, Redeploy and Live are jobs: the window starts `vicerpf` again with
+arguments it makes itself (this game folder, its work and mods folders, the executable and name list it
+was started with; nothing the page sends but which job, and for diff a folder that must be a game folder),
+shows each one's output as it comes and its end, and Stop ends one (Live by closing its input, so it
+cleans up as Ctrl+C makes it do). It is served on 127.0.0.1 only. The page is served with
 a token made at each start, every `/api/` request must carry it, and a request is refused (before its body
 is read) when its Host is not this server's own address, its Origin is another page, or its body is longer
 than the route takes; a path the page names (a staged file) must be relative and stay below the work

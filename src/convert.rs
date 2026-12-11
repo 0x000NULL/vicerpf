@@ -375,7 +375,7 @@ fn by_archive(patterns: &[String]) -> (Vec<(usize, &str)>, Vec<(&str, Vec<(usize
 }
 
 /// The game folder (the executable's), whose texture stores models take their textures from.
-static GAME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub(crate) static GAME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(None);
 
 /// The texture stores beside the executable, and the duplicates tables (`ttdb/globalduplicates.ztdup`)

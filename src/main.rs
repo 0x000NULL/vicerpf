@@ -391,6 +391,9 @@ enum ModCmd {
         /// packed with it, and get their own archives back when it stops)
         #[arg(short, long)]
         out: Option<PathBuf>,
+        /// Stop (as Ctrl+C does) when standard input closes: how the desktop window stops it
+        #[arg(long, hide = true)]
+        stop_on_stdin_close: bool,
     },
     /// Which entries of the rebuilt archives the game read in its last run (from the mod loader's log),
     /// and which of those mods changed: whether a mod was used
@@ -500,7 +503,7 @@ fn known_game_folder(here: &Path, saved: &Path) -> Option<PathBuf> {
 /// `d` or the folder above it that holds the game: the executable and at least one archive (a copy of
 /// the executable alone, kept for study, is not the game).
 #[cfg(any(windows, test))]
-fn game_folder(d: &Path) -> Option<PathBuf> {
+pub(crate) fn game_folder(d: &Path) -> Option<PathBuf> {
     let rpf = |e: std::fs::DirEntry| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf"));
     d.ancestors().find(|d| d.is_absolute() && vicerpf_core::platform::PLATFORMS.iter().any(|p| d.join(p.exe).is_file()) && std::fs::read_dir(d).is_ok_and(|mut r| r.any(|e| e.is_ok_and(rpf)))).map(Path::to_path_buf)
 }
@@ -548,7 +551,7 @@ fn desktop_folder() -> Option<PathBuf> {
 /// The system's folder dialog (in this process: no other program to find, start or trust): the folder
 /// chosen, or the path typed into its box when that is no folder; None when it is cancelled.
 #[cfg(windows)]
-fn browse_folder(title: &str) -> std::result::Result<Option<PathBuf>, &'static str> {
+pub(crate) fn browse_folder(title: &str) -> std::result::Result<Option<PathBuf>, &'static str> {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     type Callback = extern "system" fn(*mut c_void, u32, isize, isize) -> i32;
@@ -732,7 +735,7 @@ fn run(cli: Cli) -> Result<()> {
     let store = matches!(&cli.cmd, Cmd::Convert { path, .. } if [Path::new(path), Path::new(path).parent().unwrap_or(Path::new(""))].iter().any(|p| p.to_string_lossy().to_ascii_lowercase().ends_with(".ttpf") && p.is_file()));
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start).or_else(|err| if store { Ok(PathBuf::new()) } else { Err(err) })? };
     let names_path = cli.names.clone().or_else(Names::default_path);
-    let names = Names::load(names_path)?;
+    let names = Names::load(names_path.clone())?;
     let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
@@ -802,8 +805,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Redeploy { game, mods } } => mods::redeploy(&ctx, &game, &mods_root(&mods)?),
         Cmd::Mod { cmd: ModCmd::Check { game, src, mods } } => modpack::check(&ctx, &game, &src, mods.as_deref()),
         Cmd::Mod { cmd: ModCmd::Reads { game, mods } } => mods::reads(&ctx, &game, &mods_root(&mods)?),
-        Cmd::Mod { cmd: ModCmd::Live { game, src, out } } => live::live(&ctx, &game, &src, out.as_deref()),
-        Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, work, mods_root(&mods)?, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
+        Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => live::live(&ctx, &game, &src, out.as_deref(), stop_on_stdin_close),
+        Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods_root(&mods)?, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {

@@ -71,13 +71,28 @@
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #252a35; border: 1px solid var(--line);
            padding: 8px 14px; border-radius: 8px; display: none; max-width: 70vw; white-space: pre-line; }
   .empty { color: var(--dim); margin-top: 30vh; text-align: center; }
+  textarea.xml { width: 100%; height: calc(100vh - 270px); resize: vertical; font: 12px/1.5 Consolas, "Cascadia Mono", monospace;
+                 color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; white-space: pre; tab-size: 2; }
+  textarea.xml.edited { border-color: var(--warn); }
+  canvas.model { width: 100%; height: calc(100vh - 270px); background: radial-gradient(#2a2e38, #15171c); border-radius: 8px; cursor: grab; display: block; }
+  #tools { position: fixed; right: 16px; top: 52px; width: 620px; max-height: 80vh; overflow: auto; background: var(--panel);
+           border: 1px solid var(--line); border-radius: 10px; padding: 14px; box-shadow: 0 10px 40px #0008; display: none; }
+  #tools pre { max-height: 40vh; font-size: 11px; }
+  #jobs li { display: flex; gap: 8px; align-items: center; padding: 3px 0; cursor: pointer; }
+  #jobs li.on { color: var(--accent2); }
+  #jobs { list-style: none; padding: 0; margin: 8px 0; }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
+  .fields input { min-width: 0; }
+  .hit .ln { color: var(--dim); font: 11px Consolas, monospace; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
 <header>
   <b>vicerpf</b>
+  <select id="qmode" title="Search entry names, or the text inside entries (the full-text index)"><option value="names">Names</option><option value="text">Text</option></select>
   <input id="q" placeholder="Search entries (name contains)…" autocomplete="off">
   <button id="changes-btn">Changes <span id="nstaged">0</span></button>
+  <button id="tools-btn">Tools</button>
 </header>
 <nav id="tree"></nav>
 <main id="view"><div class="empty">Choose an entry on the left. Drag an entry out of the list to extract it; drop a file on an entry to replace it.</div></main>
@@ -86,10 +101,35 @@
   <div class="meta">They become a mod, installed for the mod loader in your mods folder.</div>
   <div class="meta staged" id="loader" style="word-break: break-all" hidden></div>
   <ul id="staged"></ul>
-  <div class="bar"><input id="modname" placeholder="mod name" value="my-mod"><button class="primary" id="build">Build and install</button></div>
+  <div class="fields">
+    <input id="modname" placeholder="mod name" value="my-mod" title="A plain folder name">
+    <input id="modver" placeholder="version (1.0)">
+    <input id="modauthor" placeholder="author">
+    <input id="moddesc" placeholder="description">
+  </div>
+  <div class="bar"><button id="check" title="Read every staged file as mod check does, without building">Check</button><button class="primary" id="build">Build and install</button>
+    <button id="live" title="Keep the staged files in step with the running game: an edit that keeps an entry's size is written into the rebuilt archives at once (mod live)">Live: off</button></div>
   <h4>Installed mods</h4>
   <div class="meta" id="modsroot"></div>
   <ul id="mods"></ul>
+  <div class="bar"><button id="redeploy" title="Rebuild every installed mod's archives from the game as it is now (after a game update)">Redeploy all</button></div>
+</div>
+<div id="tools">
+  <b>Tools</b>
+  <div class="meta">Each runs vicerpf on this game folder in the background; its output shows below.</div>
+  <div class="bar">
+    <button data-job="verify" title="Signatures, layout and name hashes of every archive">Verify</button>
+    <button data-job="verify-deep" title="Also read every entry vicerpf knows as its format (slow)">Verify deeply</button>
+    <button id="diff" title="What this game changed since another build: choose that build's game folder">Compare with another build…</button>
+  </div>
+  <div class="bar">
+    <button data-job="names-build" title="Collect names from the game's files (about 8 minutes); restart the window to use them">Build name list</button>
+    <button data-job="search-build" title="The full-text index the Text search uses">Build search index</button>
+    <button data-job="refs-build" title="The index the Used by tab uses">Build reference index</button>
+  </div>
+  <ul id="jobs"></ul>
+  <div class="bar" id="jobbar" hidden><b id="jobname"></b><button id="jobstop">Stop</button></div>
+  <pre id="joblog" hidden></pre>
 </div>
 <div id="toast"></div>
 <script>
@@ -152,11 +192,12 @@ async function loadRoot() {
 }
 
 let qTimer;
-$('#q').addEventListener('input', e => {
+const runSearch = () => {
   clearTimeout(qTimer);
-  const q = e.target.value.trim();
+  const q = $('#q').value.trim();
   qTimer = setTimeout(async () => {
     if (!q) return loadRoot();
+    if ($('#qmode').value === 'text') return textSearch(q);
     const hits = await (await api('/api/find?q=' + enc(q))).json();
     const tree = $('#tree'); tree.innerHTML = '';
     for (const h of hits) {
@@ -166,7 +207,29 @@ $('#q').addEventListener('input', e => {
     }
     if (!hits.length) tree.innerHTML = '<div class="row" style="color:var(--dim)">nothing found</div>';
   }, 250);
-});
+};
+$('#q').addEventListener('input', runSearch);
+$('#qmode').onchange = () => { $('#q').placeholder = $('#qmode').value === 'text' ? 'Search the text inside entries (words, "a phrase")…' : 'Search entries (name contains)…'; runSearch(); };
+// the full-text index (vicerpf search): each hit with the line that matched; without an index, the job that builds it
+async function textSearch(q) {
+  const tree = $('#tree');
+  tree.innerHTML = '<div class="row" style="color:var(--dim)">Searching…</div>';
+  const r = await (await api('/api/search?q=' + enc(q))).json();
+  tree.innerHTML = '';
+  if (!r.built) {
+    tree.innerHTML = `<div style="padding:10px;color:var(--dim)">${esc(r.why)}<br><br><button id="buildsearch">Build the search index</button></div>`;
+    $('#buildsearch').onclick = () => startJob('search-build');
+    return;
+  }
+  for (const h of r.hits) {
+    const p = '/' + h.path, d = document.createElement('div');
+    d.className = 'row hit'; d.style.display = 'block';
+    d.innerHTML = `<div>${esc(h.path)}</div>${h.line ? `<div class="ln">${esc(h.line)}</div>` : ''}`;
+    d.onclick = () => select(d, p);
+    tree.append(d);
+  }
+  if (!r.hits.length) tree.innerHTML = '<div class="row" style="color:var(--dim)">nothing found</div>';
+}
 
 // ---- drop / stage ----
 function dropTarget(el, onFile) {
@@ -223,10 +286,20 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
 const installed = () => api('/api/mods').then(r => r.json()).then(l => {
   $('#modsroot').textContent = 'In ' + l.root;
   const ul = $('#mods'); ul.innerHTML = '';
-  for (const m of l.mods) {
+  liveOn = l.live; $('#live').textContent = 'Live: ' + (l.live ? 'on' : 'off');
+  l.mods.forEach((m, i) => {
     const li = document.createElement('li');
-    li.innerHTML = `<span>${esc(m.name)} ${esc(m.version || '')} · ${m.files} file${m.files === 1 ? '' : 's'} · game ${esc(m.build || '?')}</span><button class="go" title="Remove this mod and rebuild the others">Uninstall</button>`;
-    const b = li.querySelector('button');
+    li.innerHTML = `<button class="up" title="Earlier in the load order (a later mod wins where two change the same thing)" ${i ? '' : 'disabled'}>↑</button><button class="dn" title="Later in the load order" ${i < l.mods.length - 1 ? '' : 'disabled'}>↓</button>
+      <span title="${esc(m.description || '')}">${esc(m.name)} ${esc(m.version || '')}${m.author ? ' by ' + esc(m.author) : ''} · ${m.files} file${m.files === 1 ? '' : 's'} · game ${esc(m.build || '?')}</span><button class="go" title="Remove this mod and rebuild the others">Uninstall</button>`;
+    const move = async to => {
+      li.querySelectorAll('button').forEach(x => x.disabled = true);
+      try { await api(`/api/order?name=${enc(m.name)}&to=${to}`, { method: 'POST' }); toast(`${m.name} is now ${to} of ${l.mods.length}.`); }
+      catch (e) { toast('Not moved: ' + e.message, 9000); }
+      installed();
+    };
+    li.querySelector('.up').onclick = () => move(i);
+    li.querySelector('.dn').onclick = () => move(i + 2);
+    const b = li.querySelector('.go');
     b.onclick = async () => {
       b.disabled = true; b.textContent = 'Uninstalling…';
       try { await api('/api/uninstall?name=' + enc(m.name), { method: 'POST' }); toast(`Uninstalled ${m.name}.`, 6000); }
@@ -234,18 +307,71 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
       installed(); loader();
     };
     ul.append(li);
-  }
+  });
   if (!l.mods.length) ul.innerHTML = '<li style="color:var(--dim)">None installed.</li>';
 }).catch(e => { $('#mods').textContent = e.message; });
-$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; loader(); installed(); };
+$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; $('#tools').style.display = 'none'; loader(); installed(); };
 $('#build').onclick = async () => {
   const b = $('#build'); b.disabled = true; b.textContent = 'Building…';
   try {
-    const r = await (await api('/api/build?name=' + enc($('#modname').value.trim()), { method: 'POST' })).json();
+    const f = id => enc($(id).value.trim());
+    const r = await (await api(`/api/build?name=${f('#modname')}&version=${f('#modver')}&author=${f('#modauthor')}&description=${f('#moddesc')}`, { method: 'POST' })).json();
     toast(`Installed ${r.installed} in ${r.mods}. ` + (r.warning ? 'The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: the Changes panel copies it there; then start the game as usual.' : 'The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.'), r.warning ? 20000 : 8000);
     loader(); installed();
   } catch (e) { toast('Build failed: ' + e.message, 9000); }
   b.textContent = 'Build and install'; b.disabled = !staged.length;
+};
+$('#check').onclick = () => startJob('mod-check');
+$('#redeploy').onclick = () => startJob('redeploy');
+let liveOn = false;
+$('#live').onclick = async () => {
+  if (!liveOn) return startJob('live').then(installed);
+  const j = (await (await api('/api/jobs')).json()).find(j => j.kind === 'live' && j.running);
+  if (j) { await api('/api/job-stop?id=' + j.id, { method: 'POST' }); toast('Live stopping: the installed mods get their own archives back.', 6000); }
+  setTimeout(installed, 1500);
+};
+
+// ---- jobs: vicerpf run in the background for the page (Tools panel, Check, Redeploy, Live) ----
+let shownJob = null, logNext = 0, jobTimer = null;
+async function startJob(kind, other) {
+  try {
+    const r = await (await api(`/api/job?kind=${kind}` + (other !== undefined ? '&other=' + enc(other) : ''), { method: 'POST' })).json();
+    if (r.cancelled) return;
+    $('#tools').style.display = 'block'; showJob(r.id);
+  } catch (e) { toast('Not started: ' + e.message, 9000); }
+}
+function showJob(id) { shownJob = id; logNext = 0; $('#joblog').textContent = ''; $('#joblog').hidden = false; $('#jobbar').hidden = false; pollJobs(); }
+async function pollJobs() {
+  clearTimeout(jobTimer);
+  const jobs = await (await api('/api/jobs')).json();
+  const ul = $('#jobs'); ul.innerHTML = '';
+  for (const j of jobs.slice().reverse()) {
+    const li = document.createElement('li');
+    li.className = j.id === shownJob ? 'on' : '';
+    li.textContent = `${j.id + 1}. ${j.kind} · ${j.running ? 'running' : j.ended}`;
+    li.onclick = () => showJob(j.id);
+    ul.append(li);
+  }
+  if (shownJob !== null) {
+    const r = await (await api(`/api/job-log?id=${shownJob}&from=${logNext}`)).json();
+    const pre = $('#joblog'), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+    if (r.lines.length) { pre.textContent += r.lines.join('\n') + '\n'; if (atEnd) pre.scrollTop = pre.scrollHeight; }
+    logNext = r.next;
+    const j = jobs.find(j => j.id === shownJob);
+    $('#jobname').textContent = j ? `${j.kind}: ${j.running ? 'running' : j.ended}` : '';
+    $('#jobstop').hidden = !(j && j.running);
+  }
+  if (jobs.some(j => j.running) || $('#tools').style.display === 'block') jobTimer = setTimeout(pollJobs, 1000);
+  if (!jobs.some(j => j.running && j.kind === 'live') && liveOn) installed();
+}
+$('#jobstop').onclick = () => shownJob !== null && api('/api/job-stop?id=' + shownJob, { method: 'POST' }).then(pollJobs);
+$('#tools-btn').onclick = () => { const t = $('#tools'); t.style.display = t.style.display === 'block' ? 'none' : 'block'; $('#changes').style.display = 'none'; pollJobs(); };
+document.querySelectorAll('[data-job]').forEach(b => b.onclick = () => startJob(b.dataset.job));
+// the other build: the system's folder dialog (on Windows, from the server), or a path typed in
+$('#diff').onclick = () => {
+  const typed = navigator.platform.startsWith('Win') ? undefined : prompt('The other build\'s game folder (compared as the older one):');
+  if (typed === null) return;
+  startJob('diff', typed);
 };
 
 // ---- entry view ----
@@ -261,18 +387,19 @@ async function select(row, path) {
   if (selected !== path) return;
   const name = path.split('/').pop();
   const store = info.what === 'texture store';   // its bytes are not served and it is not replaced whole: no Extract, Hex, Replace or drop zone
-  const kinds = { psin: 'compiled game data (PSIN)', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', text: 'text', binary: 'binary' };
+  const kinds = { xml: 'game data', table: 'text table', textures: 'texture dictionary', audio: 'audio (AWC)', model: 'model', text: 'text', binary: 'binary' };
   v.innerHTML = `<h2>${esc(path.slice(1))}</h2>
     <div class="meta">${info.what || kinds[info.kind]} · ${fmt(info.size)}</div>
     <div class="bar">
       ${store ? '' : `<a href="${u('/api/raw?p=' + enc(path))}" download="${esc(name)}"><button>Extract</button></a>`}
-      ${['psin', 'table'].includes(info.kind) ? `<a href="${u('/api/text?p=' + enc(path))}" download="${esc(name)}.${info.kind === 'psin' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'psin' ? 'XML' : 'JSON'}</button></a>` : ''}
+      ${['xml', 'table'].includes(info.kind) ? `<a href="${u('/api/text?p=' + enc(path))}" download="${esc(name)}.${info.kind === 'xml' ? 'xml' : 'json'}"><button>Extract as ${info.kind === 'xml' ? 'XML' : 'JSON'}</button></a>` : ''}
+      ${info.kind === 'model' ? `<a href="${u('/api/glb?p=' + enc(path))}" download="${esc(name)}.glb"><button>Export glTF</button></a>` : ''}
       ${store ? '' : '<button id="replace">Replace…</button>'}
     </div>
     <div class="tabs"><button class="on" data-t="preview">Preview</button>${store ? '' : '<button data-t="hex">Hex</button>'}<button data-t="refs">Used by</button></div>
     <div id="pane"></div>
-    ${store ? '' : `<div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : info.kind === 'textures' ? ' (a texture dictionary file: a PNG or DDS goes on one texture above)' : ''}</div>`}`;
-  const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'audio' && /\.(opus|wav)$/.test(f.name) && info.streams.length === 1 ? f.name.slice(f.name.lastIndexOf('.')) : '';
+    ${store ? '' : `<div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : info.kind === 'xml' ? ' (or its edited .xml)' : info.kind === 'textures' ? ' (a texture dictionary file: a PNG or DDS goes on one texture above)' : ''}</div>`}`;
+  const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'xml' && /\.xml$/i.test(f.name) ? '.xml' : info.kind === 'audio' && /\.(opus|wav)$/.test(f.name) && info.streams.length === 1 ? f.name.slice(f.name.lastIndexOf('.')) : '';
   if (!store) {
     $('#replace').onclick = () => pick('', f => stageFile(path, asFor(f), f));
     dropTarget($('#zone'), f => stageFile(path, asFor(f), f));
@@ -284,7 +411,12 @@ async function select(row, path) {
   preview(path, info);
 }
 
+// a preview that fails says why, rather than staying on "Decoding…"
 async function preview(path, info) {
+  try { await showPreview(path, info); }
+  catch (e) { const pane = $('#pane'); if (pane) pane.innerHTML = `<div class="meta">Not shown: ${esc(e.message)}</div>`; }
+}
+async function showPreview(path, info) {
   const pane = $('#pane');
   pane.innerHTML = '<div class="meta">Decoding…</div>';
   if (info.kind === 'textures') {
@@ -346,10 +478,142 @@ async function preview(path, info) {
     draw('');
     $('#tf').oninput = e => draw(e.target.value.toLowerCase());
     $('#tsave').onclick = () => stageFile(path, '.json', new Blob([JSON.stringify({ ...map, ...edits }, null, 1)]));
-  } else if (info.kind === 'psin' || info.kind === 'text') {
+  } else if (info.kind === 'xml') {
+    // the XML convert writes, edited here: Stage takes it back as mod pack does (values; items added at the end of an array)
+    const t = await (await api('/api/text?p=' + enc(path))).text();
+    const mine = staged.includes(path.slice(1) + '.xml') ? await fetch(u('/api/staged-file?f=' + enc(path.slice(1) + '.xml'))).then(r => r.ok ? r.text() : null) : null;
+    if (t.length > 8 << 20) { pane.innerHTML = '<div class="meta">Too long to edit here: Extract as XML, edit it, and drop it below.</div><pre></pre>'; pane.lastChild.textContent = t.slice(0, 400000) + '\n…'; return; }
+    pane.innerHTML = `<div class="bar"><button class="primary" id="xsave" disabled>Stage edits</button><button id="xreset">Back to the game's</button>
+      <span class="meta" style="margin:0">Values can change; in an array, copy the last &lt;Item&gt; to add one and raise n.${mine !== null ? ' <span class="staged">Showing your staged edit.</span>' : ''}</span></div><textarea class="xml" spellcheck="false"></textarea>`;
+    const ta = pane.querySelector('textarea'); ta.value = mine ?? t;
+    ta.oninput = () => { ta.classList.add('edited'); $('#xsave').disabled = false; };
+    ta.onkeydown = e => { if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); ta.oninput(); } };
+    $('#xsave').onclick = async () => { await stageFile(path, '.xml', new Blob([ta.value])); if (staged.includes(path.slice(1) + '.xml')) { ta.classList.remove('edited'); $('#xsave').disabled = true; } };
+    $('#xreset').onclick = () => { ta.value = t; ta.oninput(); };
+  } else if (info.kind === 'model') {
+    pane.innerHTML = '<div class="meta">Drag to turn, wheel to zoom.</div><canvas class="model"></canvas>';
+    try { await viewModel(pane.querySelector('canvas'), await (await api('/api/glb?p=' + enc(path))).arrayBuffer()); }
+    catch (e) { pane.innerHTML = '<div class="meta">' + esc(e.message) + '</div>'; }
+  } else if (info.kind === 'text') {
     const t = await (await api('/api/text?p=' + enc(path))).text();
     pane.innerHTML = '<pre></pre>'; pane.firstChild.textContent = t.length > 400000 ? t.slice(0, 400000) + '\n…' : t;
   } else hex(path);
+}
+
+// ---- model viewer: the glTF binary convert writes, drawn with WebGL2 (every mesh, its base-colour texture, lit by its faces) ----
+const M4 = {
+  mul: (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; },
+  id: () => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+  trs: (t = [0, 0, 0], q = [0, 0, 0, 1], s = [1, 1, 1]) => {
+    const [x, y, z, w] = q;
+    return new Float32Array([(1 - 2 * (y * y + z * z)) * s[0], 2 * (x * y + z * w) * s[0], 2 * (x * z - y * w) * s[0], 0,
+      2 * (x * y - z * w) * s[1], (1 - 2 * (x * x + z * z)) * s[1], 2 * (y * z + x * w) * s[1], 0,
+      2 * (x * z + y * w) * s[2], 2 * (y * z - x * w) * s[2], (1 - 2 * (x * x + y * y)) * s[2], 0, t[0], t[1], t[2], 1]);
+  },
+  persp: (fov, asp, n, f) => { const t = 1 / Math.tan(fov / 2); return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]); },
+  look: (e, c, up) => {
+    const sub = (a, b) => a.map((v, i) => v - b[i]), nrm = v => { const l = Math.hypot(...v) || 1; return v.map(x => x / l); };
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const z = nrm(sub(e, c)), x = nrm(cross(up, z)), y = cross(z, x);
+    return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]);
+  },
+  apply: (m, p) => [0, 1, 2].map(i => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i]),
+};
+async function viewModel(canvas, buf) {
+  const dv = new DataView(buf);
+  if (dv.getUint32(0, true) !== 0x46546C67) throw new Error('not a glTF binary');
+  let json, bin, o = 12;
+  while (o < buf.byteLength) {
+    const len = dv.getUint32(o, true), type = dv.getUint32(o + 4, true);
+    if (type === 0x4E4F534A) json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, o + 8, len)));
+    else if (type === 0x004E4942) bin = new Uint8Array(buf, o + 8, len);
+    o += 8 + len;
+  }
+  const gl = canvas.getContext('webgl2', { antialias: true });
+  if (!gl) throw new Error('this window has no WebGL2: use Export glTF and open it in Blender');
+  const SIZE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 }, TYPES = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
+  // an accessor read into a packed array (floats for attributes, integers for indices), its stride and normalisation applied
+  const read = (i, asIndex) => {
+    const a = json.accessors[i], v = json.bufferViews[a.bufferView], n = SIZE[a.type], T = TYPES[a.componentType];
+    const base = (v.byteOffset || 0) + (a.byteOffset || 0), stride = v.byteStride || n * T.BYTES_PER_ELEMENT;
+    const out = asIndex ? new Uint32Array(a.count * n) : new Float32Array(a.count * n);
+    const src = new DataView(bin.buffer, bin.byteOffset);
+    const get = { 5120: 'getInt8', 5121: 'getUint8', 5122: 'getInt16', 5123: 'getUint16', 5125: 'getUint32', 5126: 'getFloat32' }[a.componentType];
+    const div = a.normalized ? { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 }[a.componentType] || 1 : 1;
+    for (let k = 0; k < a.count; k++) for (let c = 0; c < n; c++) out[k * n + c] = src[get](base + k * stride + c * T.BYTES_PER_ELEMENT, true) / div;
+    return out;
+  };
+  const vs = `#version 300 es
+    in vec3 p; in vec2 t; uniform mat4 mvp, model; out vec3 w; out vec2 uv;
+    void main() { w = (model * vec4(p, 1.0)).xyz; uv = t; gl_Position = mvp * vec4(p, 1.0); }`;
+  const fs = `#version 300 es
+    precision highp float; in vec3 w; in vec2 uv; uniform sampler2D tex; uniform vec4 col; uniform bool hasTex; out vec4 o;
+    void main() {
+      vec3 n = normalize(cross(dFdx(w), dFdy(w)));
+      vec4 c = col * (hasTex ? texture(tex, uv) : vec4(1.0));
+      if (c.a < 0.3) discard;
+      float l = 0.35 + 0.65 * abs(dot(n, normalize(vec3(0.4, 0.8, 0.5))));
+      o = vec4(c.rgb * l, 1.0);
+    }`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  const prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog);
+  const U = n => gl.getUniformLocation(prog, n);
+  // the base-colour images, decoded by the browser from the PNGs in the file
+  const images = await Promise.all((json.images || []).map(im => {
+    const v = json.bufferViews[im.bufferView];
+    return createImageBitmap(new Blob([bin.subarray(v.byteOffset || 0, (v.byteOffset || 0) + v.byteLength)], { type: im.mimeType })).then(b => {
+      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, b); gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      return t;
+    }, () => null);
+  }));
+  const draws = [], lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  const visit = (ni, parent) => {
+    const nd = json.nodes[ni];
+    const m = M4.mul(parent, nd.matrix ? new Float32Array(nd.matrix) : M4.trs(nd.translation, nd.rotation, nd.scale));
+    if (nd.mesh !== undefined) for (const pr of json.meshes[nd.mesh].primitives) {
+      if (pr.attributes.POSITION === undefined || (pr.mode !== undefined && pr.mode !== 4)) continue;
+      const pos = read(pr.attributes.POSITION), uv = pr.attributes.TEXCOORD_0 !== undefined ? read(pr.attributes.TEXCOORD_0) : new Float32Array(pos.length / 3 * 2);
+      for (let k = 0; k < pos.length; k += 3) { const w = M4.apply(m, [pos[k], pos[k + 1], pos[k + 2]]); for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], w[c]); hi[c] = Math.max(hi[c], w[c]); } }
+      const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+      const attr = (name, data, n) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); const l = gl.getAttribLocation(prog, name); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 0, 0); };
+      attr('p', pos, 3); attr('t', uv, 2);
+      const idx = pr.indices !== undefined ? read(pr.indices, true) : Uint32Array.from({ length: pos.length / 3 }, (_, i) => i);
+      const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+      const mat = pr.material !== undefined ? json.materials[pr.material] : {}, pbr = mat.pbrMetallicRoughness || {};
+      const ti = pbr.baseColorTexture ? json.textures[pbr.baseColorTexture.index].source : undefined;
+      draws.push({ vao, n: idx.length, m, tex: ti !== undefined ? images[ti] : null, col: pbr.baseColorFactor || [0.8, 0.8, 0.82, 1] });
+    }
+    for (const c of nd.children || []) visit(c, m);
+  };
+  const scene = json.scenes ? json.scenes[json.scene || 0] : { nodes: json.nodes.map((_, i) => i) };
+  for (const n of scene.nodes) visit(n, M4.id());
+  if (!draws.length) throw new Error('nothing to draw in this model');
+  const centre = lo.map((v, i) => (v + hi[i]) / 2), radius = Math.max(Math.hypot(...hi.map((v, i) => v - lo[i])) / 2, 0.01);
+  let yaw = 0.7, pitch = 0.35, dist = radius * 2.6;
+  const draw = () => {
+    const w = canvas.clientWidth * devicePixelRatio, h = canvas.clientHeight * devicePixelRatio;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+    const eye = [centre[0] + dist * Math.cos(pitch) * Math.sin(yaw), centre[1] + dist * Math.sin(pitch), centre[2] + dist * Math.cos(pitch) * Math.cos(yaw)];
+    const vp = M4.mul(M4.persp(0.8, w / h, radius / 100, radius * 50), M4.look(eye, centre, [0, 1, 0]));
+    gl.useProgram(prog);
+    for (const d of draws) {
+      gl.uniformMatrix4fv(U('mvp'), false, M4.mul(vp, d.m)); gl.uniformMatrix4fv(U('model'), false, d.m);
+      gl.uniform4fv(U('col'), d.col); gl.uniform1i(U('hasTex'), d.tex ? 1 : 0);
+      if (d.tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, d.tex); gl.uniform1i(U('tex'), 0); }
+      gl.bindVertexArray(d.vao); gl.drawElements(gl.TRIANGLES, d.n, gl.UNSIGNED_INT, 0);
+    }
+  };
+  let drag = null;
+  canvas.onpointerdown = e => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = e => { if (!drag) return; yaw -= (e.clientX - drag[0]) * 0.01; pitch = Math.max(-1.5, Math.min(1.5, pitch + (e.clientY - drag[1]) * 0.01)); drag = [e.clientX, e.clientY]; draw(); };
+  canvas.onpointerup = () => drag = null;
+  canvas.onwheel = e => { e.preventDefault(); dist = Math.max(radius * 0.2, Math.min(radius * 20, dist * (e.deltaY > 0 ? 1.12 : 0.89))); draw(); };
+  new ResizeObserver(draw).observe(canvas);
+  draw();
+  return { draws: draws.length, radius };
 }
 
 async function refs(path) {
