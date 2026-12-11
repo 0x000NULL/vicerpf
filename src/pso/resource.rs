@@ -176,6 +176,62 @@ pub(crate) mod tests {
         assert!(err.contains("do not fit in the resource"), "{err}");
     }
 
+    /// An item added at the end of an array (a copy of the last one, edited): the array moves, with it,
+    /// to a copy of its region at the end of the virtual block; the physical block keeps its length (its
+    /// bytes but the array's reference and counts), the used size is 0, and the resource reads back as the XML given. `n` left as it was, and an item
+    /// taken away, are refused with the reason.
+    #[test]
+    fn an_item_added_to_an_array() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 4, 98, 0, 0xE1), (0x63, 8, 82, 3, 0), (0x100, 0, 5, 0, 0xA1)];
+        let recs: Vec<u8> = [7u32.to_le_bytes(), 1.5f32.to_le_bytes(), 9u32.to_le_bytes(), 2.5f32.to_le_bytes()].concat();
+        let mut root = [0xDEAD_BEEFu32.to_le_bytes(), 2u32.to_le_bytes()].concat();
+        root.extend(1u64.to_le_bytes());
+        root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
+        let (mut d, virt) = resource(&[(0xA1, 8, rec), (0xB2, 0x18, top)], (0xE1, &[(1, 0x71)]), &[(0xA1, recs), (0xB2, root)], 2);
+        d[0x4E] = 1; // a used size, which would free the moved region
+        let none = |_: u32| None;
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        let i = x[..x.rfind("<Item").unwrap()].rfind('\n').unwrap() + 1;
+        let j = i + x[i..].find("</Item>\n").unwrap() + 8;
+        let added = format!("{}{}{}", &x[..j], x[i..j].replace(">9<", ">11<"), &x[j..]).replace("n=\"2\"", "n=\"3\"");
+        let e = apply(&d, virt, &added).unwrap();
+        let phys = d.len() - virt as usize;
+        let nv = e.len() - phys;
+        // the physical block keeps its length; of its bytes only the array's reference and counts (in the root) change
+        let diff: Vec<usize> = (0..phys).filter(|&k| e[nv + k] != d[virt as usize + k]).collect();
+        assert!(nv > virt as usize && nv % 16 == 0 && e[0x4E..0x50] == [0, 0] && diff.iter().all(|&k| (8..20).contains(&k)), "{diff:?}");
+        assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), added);
+        let err = |y: &str| format!("{:#}", apply(&d, virt, y).unwrap_err());
+        assert!(err(&added.replace("n=\"3\"", "n=\"2\"")).contains("n=\"2\", but it holds 3 items: n is the number of items"));
+        let fewer = format!("{}{}", &x[..i], &x[j..]).replace("n=\"2\"", "n=\"1\"");
+        assert!(err(&fewer).contains("holds 1 items, the entry's 2: items cannot be removed"));
+    }
+
+    /// An item added to an array of references (as a map file's entities are): the struct the last
+    /// item points at is copied into its region, the new item points at the copy, and the old item and
+    /// its struct read as before.
+    #[test]
+    fn an_item_added_to_an_array_of_references() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x63, 8, 82, 2, 0), (0x100, 0, 7, 0, 0)];
+        let recs: Vec<u8> = [7u32.to_le_bytes(), 1.5f32.to_le_bytes()].concat();
+        let refs = 1u64.to_le_bytes().to_vec(); // region 1, offset 0
+        let mut root = [5u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        root.extend(2u64.to_le_bytes()); // region 2, offset 0
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        let (d, virt) = resource(&[(0xA1, 8, rec), (0xB2, 0x18, top)], (0xE1, &[(1, 0x71)]), &[(0xA1, recs), (0xC3, refs), (0xB2, root)], 3);
+        let none = |_: u32| None;
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains("<_0x00000063 n=\"1\">") && x.contains("<Item type=\"_0x000000A1\">"), "{x}");
+        let i = x[..x.rfind("<Item").unwrap()].rfind('\n').unwrap() + 1;
+        let j = i + x[i..].find("</Item>\n").unwrap() + 8;
+        let added = format!("{}{}{}", &x[..j], x[i..j].replace(">1.5<", ">-3<"), &x[j..]).replace("n=\"1\"", "n=\"2\"");
+        let e = apply(&d, virt, &added).unwrap();
+        let nv = e.len() - (d.len() - virt as usize);
+        assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), added);
+    }
+
     /// With VICERPF_GAME_DIR: the PSO resources of the package (`0DRP` at +0x10), by top archive and
     /// entry type. Read whole: every resource of the types whose stores are PSO stores (11, 73, 87, 93,
     /// 94, 108, 111, 113, 115; docs/FORMAT.md, Entry types) and of type 74 (a first pass found all of its

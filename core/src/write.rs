@@ -29,6 +29,10 @@ pub struct Change {
     /// store the chunks as they are, uncompressed (nested archives, mod live); a resource still gets
     /// its 16 zero bytes and its chunk table
     pub raw: bool,
+    /// a resource's new virtual size, when the one who made `bytes` knows it (a converted form that grew
+    /// the virtual block): then a resource with a physical block takes another length, as long as its
+    /// physical block keeps its own
+    pub virt: Option<u64>,
 }
 
 const CHUNK: usize = 0x10000;
@@ -324,12 +328,13 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
             // u32[0] & 0x7FFFFFF0 = virtual block bytes, u32[1] & ~0xF = physical block bytes. Bit 31
             // and the low bits take one value per resource type (36 types, 1,153,560 resources; u32[1]
             // & 0xF eight values) and stay, as the type does. The file does not say where the virtual
-            // block ends, so a resource with a physical block takes contents of its old length only;
-            // one without (text tables) takes any length as its virtual block.
+            // block ends, so a resource with a physical block takes contents of its old length only,
+            // unless the change says it (`Change::virt`); one without (text tables) takes any length
+            // as its virtual block.
             let r = raw.iter_mut().find(|r| r.0 == COL_LOC_RSC).context("a resource without a resource location")?;
             let (w0, phys) = (rd32(&r.1, 0), (rd32(&r.1, 4) & 0xFFFF_FFF0) as u64);
             let old = (w0 & 0x7FFF_FFF0) as u64 + phys;
-            ensure!(phys == 0 || size == old, "a resource with a physical block takes contents of its old length ({old} bytes), not {size}: where its virtual block would end is not known");
+            ensure!(phys == 0 || size == old || c.virt == Some(size.wrapping_sub(phys)), "a resource with a physical block takes contents of its old length ({old} bytes), not {size}: where its virtual block would end is not known");
             let virt = size - phys;
             ensure!(virt % 16 == 0 && virt > 0 && virt <= 0x7FFF_FFF0, "a resource's virtual block is a multiple of 16 bytes, from 16 to 0x7FFFFFF0, not {virt}");
             r.1[..4].copy_from_slice(&((w0 & 0x8000_000F) | virt as u32).to_le_bytes());
@@ -642,7 +647,7 @@ mod tests {
         loc[..4].copy_from_slice(&(0x8000_0003 | virt as u32).to_le_bytes()); // with flag bits
         loc[4..8].copy_from_slice(&(phys as u32 | 3).to_le_bytes());
         for (raw, fmt) in [(false, 2), (true, 2), (false, 4)] {
-            let c = Change { name: 1, hash32: None, ty: Some(5), bytes: bytes.clone(), raw };
+            let c = Change { virt: None, name: 1, hash32: None, ty: Some(5), bytes: bytes.clone(), raw };
             let it = new_item(vec![(COL_NAME, vec![1; 8]), (COL_LOC_RSC, loc.clone())], c, Form::Resource(fmt), &|c| c == COL_CHUNKS, 16).unwrap();
             let Err(stored) = &it.src else { panic!("new contents") };
             let (head, chunks) = table_of(&it);
@@ -661,18 +666,26 @@ mod tests {
         // with a physical block, contents of another length are refused: where the virtual block would
         // end is not known
         for n in [phys, virt + phys + 16, virt + phys - 16] {
-            let c = Change { name: 1, hash32: None, ty: Some(5), bytes: vec![0; n], raw: false };
+            let c = Change { virt: None, name: 1, hash32: None, ty: Some(5), bytes: vec![0; n], raw: false };
             let err = new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).err().unwrap();
             assert!(format!("{err}").contains("old length"), "{err}");
         }
+        // unless the change says where its virtual block ends, and the physical block keeps its length
+        let grown = virt + 0x40;
+        let c = Change { virt: Some(grown as u64), name: 1, hash32: None, ty: Some(5), bytes: vec![0; grown + phys], raw: false };
+        let it = new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).unwrap();
+        assert_eq!(rd32(&it.raw.iter().find(|r| r.0 == COL_LOC_RSC).unwrap().1, 0), 0x8000_0003 | grown as u32);
+        assert_eq!(table_of(&it).1.iter().map(|c| c.size as usize).collect::<Vec<_>>(), [grown, 0x2_0000, 0x40]);
+        let c = Change { virt: Some(grown as u64), name: 1, hash32: None, ty: Some(5), bytes: vec![0; grown + phys + 16], raw: false };
+        assert!(new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).is_err());
         // without one (a text table), any length is its virtual block
         let mut text = vec![0u8; 24];
         text[..4].copy_from_slice(&0x0000_1004u32.to_le_bytes());
-        let c = Change { name: 1, hash32: None, ty: Some(5), bytes: bytes.clone(), raw: false };
+        let c = Change { virt: None, name: 1, hash32: None, ty: Some(5), bytes: bytes.clone(), raw: false };
         let it = new_item(vec![(COL_LOC_RSC, text.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).unwrap();
         assert_eq!(rd32(&it.raw.iter().find(|r| r.0 == COL_LOC_RSC).unwrap().1, 0), 4 | (virt + phys) as u32);
         // but a multiple of 16
-        let c = Change { name: 1, hash32: None, ty: Some(5), bytes: vec![0; 0x1238], raw: false };
+        let c = Change { virt: None, name: 1, hash32: None, ty: Some(5), bytes: vec![0; 0x1238], raw: false };
         let err = new_item(vec![(COL_LOC_RSC, text)], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).err().unwrap();
         assert!(format!("{err}").contains("multiple of 16"), "{err}");
     }
@@ -688,7 +701,7 @@ mod tests {
                 loc[..4].copy_from_slice(&(0x8000_0003 | virt as u32).to_le_bytes());
                 loc[4..8].copy_from_slice(&(phys as u32 | 3).to_le_bytes());
                 let bytes: Vec<u8> = (0..virt + phys).map(|i| (i % 251) as u8).collect();
-                let c = Change { name: 1, hash32: None, ty: Some(5), bytes, raw };
+                let c = Change { virt: None, name: 1, hash32: None, ty: Some(5), bytes, raw };
                 let it = new_item(vec![(COL_LOC_RSC, loc)], c, Form::Resource(fmt), &|c| c == COL_CHUNKS, 16).unwrap();
                 let virt_now = (rd32(&it.raw.iter().find(|r| r.0 == COL_LOC_RSC).unwrap().1, 0) & 0x7FFF_FFF0) as u64;
                 let (_, chunks) = table_of(&it);
@@ -729,7 +742,7 @@ mod tests {
             (COL_CHUNKS, vec![5; 16]),
             (COL_DIGEST, vec![6; 8]),
         ];
-        let c = Change { name: 1, hash32: None, ty: None, bytes: b"new".to_vec(), raw: false };
+        let c = Change { virt: None, name: 1, hash32: None, ty: None, bytes: b"new".to_vec(), raw: false };
         let it = new_item(raw.clone(), c, Form::Chunks(3), &|c| c == COL_CHUNKS, 16).unwrap();
         let kept: Vec<_> = it.raw.iter().filter(|r| r.0 != COL_CHUNKS).cloned().collect();
         assert_eq!(kept, raw[1..5].to_vec());
@@ -740,7 +753,7 @@ mod tests {
     #[test]
     fn files_keep_their_form() {
         let bytes: Vec<u8> = (0..150_000u32).map(|i| (i / 3 % 251) as u8).collect();
-        let item = |form, raw| new_item(vec![(COL_NAME, vec![1; 8]), (COL_LOC, vec![0; 24])], Change { name: 1, hash32: None, ty: None, bytes: bytes.clone(), raw }, form, &|c| c == COL_CHUNKS, 16).unwrap();
+        let item = |form, raw| new_item(vec![(COL_NAME, vec![1; 8]), (COL_LOC, vec![0; 24])], Change { virt: None, name: 1, hash32: None, ty: None, bytes: bytes.clone(), raw }, form, &|c| c == COL_CHUNKS, 16).unwrap();
         // an ordinary file: 64 KB chunks under format 3, zlib where that is smaller
         let it = item(Form::Chunks(3), false);
         let Err(stored) = &it.src else { panic!() };
@@ -757,12 +770,12 @@ mod tests {
         assert!(table_of(&it).1.iter().all(|c| c.codec == 0));
         assert_eq!((&stored[..150_000], &raw_stored(&bytes, 0).unwrap()), (&bytes[..], stored));
         // under a format-4 table a file is one chunk; a larger one is refused (not seen in the game's archives)
-        let small = Change { name: 1, hash32: None, ty: None, bytes: bytes[..3000].to_vec(), raw: false };
+        let small = Change { virt: None, name: 1, hash32: None, ty: None, bytes: bytes[..3000].to_vec(), raw: false };
         let it = new_item(vec![(COL_LOC, vec![0; 24])], small, Form::Chunks(4), &|c| c == COL_CHUNKS, 16).unwrap();
         let Err(stored) = &it.src else { panic!() };
         let (head, chunks) = table_of(&it);
         assert_eq!((head, unpack(stored, 0, &chunks)), ((1, 8, 4), bytes[..3000].to_vec()));
-        let big = Change { name: 1, hash32: None, ty: None, bytes: bytes.clone(), raw: false };
+        let big = Change { virt: None, name: 1, hash32: None, ty: None, bytes: bytes.clone(), raw: false };
         assert!(new_item(vec![(COL_LOC, vec![0; 24])], big, Form::Chunks(4), &|c| c == COL_CHUNKS, 16).is_err());
         // a sound or a nested archive: no chunk table, whatever the archive's columns
         let it = item(Form::Plain, false);
@@ -785,7 +798,7 @@ mod tests {
     /// An item with new contents `bytes` in `form`, named `name`, with the values `raw` besides its name.
     fn item(name: u64, ty: Option<u8>, mut raw: RawValues, bytes: &[u8], form: Form) -> Item {
         raw.push((COL_NAME, name.to_le_bytes().to_vec()));
-        new_item(raw, Change { name, hash32: None, ty, bytes: bytes.to_vec(), raw: false }, form, &|c| c == COL_CHUNKS, 16).unwrap()
+        new_item(raw, Change { virt: None, name, hash32: None, ty, bytes: bytes.to_vec(), raw: false }, form, &|c| c == COL_CHUNKS, 16).unwrap()
     }
 
     /// A location record of `kind` (24 bytes, or 20 for a resource of `virt` and `phys` bytes) of type
@@ -890,8 +903,8 @@ mod tests {
         assert_eq!(before, want.into_iter().collect());
         // the other entry replaced and a third added: the values move, the blocks are found again
         let changes = vec![
-            Change { name: 0x22, hash32: None, ty: None, bytes: b"TWO!".to_vec(), raw: false },
-            Change { name: 0x33, hash32: None, ty: None, bytes: b"three".to_vec(), raw: false },
+            Change { virt: None, name: 0x22, hash32: None, ty: None, bytes: b"TWO!".to_vec(), raw: false },
+            Change { virt: None, name: 0x33, hash32: None, ty: None, bytes: b"three".to_vec(), raw: false },
         ];
         rebuild(&exe, &a0, changes, &mut std::fs::File::create(&p1).unwrap()).unwrap();
         let a1 = Archive::open(&exe, &p1).unwrap();
@@ -959,8 +972,8 @@ mod tests {
         assert!(err.contains("among the chunk tables"), "{err}");
 
         let changes = || vec![
-            Change { name: 0x22, hash32: None, ty: None, bytes: b"TWO!".to_vec(), raw: false },
-            Change { name: 0x55, hash32: None, ty: None, bytes: b"five".to_vec(), raw: false },
+            Change { virt: None, name: 0x22, hash32: None, ty: None, bytes: b"TWO!".to_vec(), raw: false },
+            Change { virt: None, name: 0x55, hash32: None, ty: None, bytes: b"five".to_vec(), raw: false },
         ];
         check(&exe, &a0, changes()).unwrap();
         rebuild(&exe, &a0, changes(), &mut std::fs::File::create(&p1).unwrap()).unwrap();
@@ -1037,7 +1050,7 @@ mod tests {
         assert_eq!(form_of(&a.entries[3], &vec![(COL_LOC_ALT, alt)]), Form::Deflate);
         // the chunk table format an added entry of type `ty` gets (None: no table)
         let added = |a: &Archive, ty: u8, raw: bool| -> Result<Option<u8>> {
-            let c = Change { name: 0x100 + ty as u64, hash32: None, ty: Some(ty), bytes: vec![b'x'; 100], raw };
+            let c = Change { virt: None, name: 0x100 + ty as u64, hash32: None, ty: Some(ty), bytes: vec![b'x'; 100], raw };
             let (_, items, _) = plan(&exe, a, vec![c])?;
             Ok(items.last().unwrap().raw.iter().find(|r| r.0 == COL_CHUNKS).map(|t| t.1[7]))
         };
@@ -1059,11 +1072,11 @@ mod tests {
         let new_pixels: Vec<u8> = pixels.iter().map(|b| b ^ 0x5A).collect();
         let text: Vec<u8> = (0..0x1230u32).map(|i| (i % 7) as u8).collect();
         let changes = || vec![
-            Change { name: 5, hash32: None, ty: Some(5), bytes: new_pixels.clone(), raw: false },
+            Change { virt: None, name: 5, hash32: None, ty: Some(5), bytes: new_pixels.clone(), raw: false },
             // without a type: names the one entry of its name whose type has no extension (none has
             // one under Exe::empty), which keeps its type
-            Change { name: 6, hash32: None, ty: None, bytes: text.clone(), raw: false },
-            Change { name: 7, hash32: None, ty: Some(11), bytes: b"noise".to_vec(), raw: false },
+            Change { virt: None, name: 6, hash32: None, ty: None, bytes: text.clone(), raw: false },
+            Change { virt: None, name: 7, hash32: None, ty: Some(11), bytes: b"noise".to_vec(), raw: false },
         ];
         check(&exe, &a, changes()).unwrap();
         rebuild(&exe, &a, changes(), &mut std::fs::File::create(&p1).unwrap()).unwrap();
@@ -1074,7 +1087,7 @@ mod tests {
         assert_eq!((b.read(&exe, e5).unwrap(), e5.virt, e5.chunks.len()), (new_pixels.clone(), 0x40, 2));
         assert_eq!((b.read(&exe, e6).unwrap(), e6.virt, e6.ty), (text, 0x1230, Some(7)));
         // two entries of the name have types without an extension: which one is meant is not known
-        let both = vec![Change { name: 7, hash32: None, ty: None, bytes: b"which".to_vec(), raw: false }];
+        let both = vec![Change { virt: None, name: 7, hash32: None, ty: None, bytes: b"which".to_vec(), raw: false }];
         let err = format!("{:#}", check(&exe, &a, both).err().unwrap());
         assert!(err.contains("0.rpf: entry 0000000000000007") && err.contains("which one is meant"), "{err}");
         // of two entries with one name, the one of the change's type is replaced
@@ -1082,9 +1095,9 @@ mod tests {
         assert_eq!(named7, [b"file".to_vec(), b"noise".to_vec()]);
         assert_eq!(e5.stored - e5.chunks.iter().map(|c| (c.stored + c.pad) as u64).sum::<u64>(), 16);
         // another length for the one with a physical block: check and rebuild refuse it alike
-        let longer = vec![Change { name: 5, hash32: None, ty: Some(5), bytes: vec![0; pixels.len() + 16], raw: false }];
+        let longer = vec![Change { virt: None, name: 5, hash32: None, ty: Some(5), bytes: vec![0; pixels.len() + 16], raw: false }];
         let e1 = format!("{:#}", check(&exe, &a, longer).err().unwrap());
-        let longer = vec![Change { name: 5, hash32: None, ty: Some(5), bytes: vec![0; pixels.len() + 16], raw: false }];
+        let longer = vec![Change { virt: None, name: 5, hash32: None, ty: Some(5), bytes: vec![0; pixels.len() + 16], raw: false }];
         let e2 = format!("{:#}", rebuild(&exe, &a, longer, &mut std::io::sink()).err().unwrap());
         assert!(e1 == e2 && e1.contains("0.rpf: entry 0000000000000005") && e1.contains("old length"), "{e1} / {e2}");
         let _ = std::fs::remove_dir_all(dir);
@@ -1150,7 +1163,7 @@ mod tests {
                 } else if n.1 < 300 && e.size <= 8 << 20 && (n.1 < 40 || e.name % 97 == 0) {
                     n.1 += 1;
                     let bytes = a.read(exe, e).unwrap();
-                    let it = new_item(raw.clone(), Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes: bytes.clone(), raw: false }, form, &|c| c == COL_CHUNKS, 16).unwrap();
+                    let it = new_item(raw.clone(), Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes: bytes.clone(), raw: false }, form, &|c| c == COL_CHUNKS, 16).unwrap();
                     let Err(stored) = &it.src else { panic!() };
                     match form {
                         Form::Resource(_) | Form::Chunks(_) => {
@@ -1213,7 +1226,7 @@ mod tests {
                         n[3] += before.len();
                         assert_eq!(arrays(&plan(exe, a, vec![]).unwrap().0), before, "{}: no change", a.label);
                         if let Some(e) = a.entries.iter().find(|e| !e.chunks.is_empty() && e.stored <= 1 << 20) {
-                            let c = Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes: a.read(exe, e).unwrap(), raw: false };
+                            let c = Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes: a.read(exe, e).unwrap(), raw: false };
                             assert_eq!(arrays(&plan(exe, a, vec![c]).unwrap().0), before, "{}: {:016x} replaced", a.label, e.name);
                             n[4] += 1;
                         }
@@ -1260,8 +1273,8 @@ mod tests {
         let big: Vec<u8> = (0..200_000u32).map(|i| (i / 7 % 251) as u8).collect();
         let (n1, n2) = (crate::hash::name64("data/big"), crate::hash::name64("small.txt"));
         let add = vec![
-            Change { name: n1, hash32: Some(crate::hash::joaat("data/big")), ty: Some(11), bytes: big.clone(), raw: false },
-            Change { name: n2, hash32: None, ty: None, bytes: b"hi".to_vec(), raw: false },
+            Change { virt: None, name: n1, hash32: Some(crate::hash::joaat("data/big")), ty: Some(11), bytes: big.clone(), raw: false },
+            Change { virt: None, name: n2, hash32: None, ty: None, bytes: b"hi".to_vec(), raw: false },
         ];
         rebuild(&exe, &a0, add, &mut std::fs::File::create(&p1).unwrap()).unwrap();
         let a1 = Archive::open(&exe, &p1).unwrap();
@@ -1271,7 +1284,7 @@ mod tests {
         let e1 = a1.entries.iter().find(|e| e.name == n1).unwrap();
         assert_eq!((e1.ty, e1.chunks.len(), e1.hash32), (Some(11), 4, Some(crate::hash::joaat("data/big"))));
         // replace one: the other keeps its stored bytes
-        let rep = vec![Change { name: n2, hash32: None, ty: None, bytes: b"changed".to_vec(), raw: true }];
+        let rep = vec![Change { virt: None, name: n2, hash32: None, ty: None, bytes: b"changed".to_vec(), raw: true }];
         rebuild(&exe, &a1, rep, &mut std::fs::File::create(&p2).unwrap()).unwrap();
         let a2 = Archive::open(&exe, &p2).unwrap();
         assert_eq!((get(&a2, n1), get(&a2, n2)), (big, b"changed".to_vec()));

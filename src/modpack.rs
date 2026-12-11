@@ -205,7 +205,7 @@ fn check_archive(ctx: &Ctx, a: Result<Archive>, path: &str, r: &mut Report) {
 /// What the writer refuses in `a` with `changes` (`paths`: the file each came from), as errors against
 /// the files that cause them; the whole archive when it refuses with no change at all.
 fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], paths: &[String], r: &mut Report) {
-    let dup = |c: &write::Change| write::Change { name: c.name, hash32: c.hash32, ty: c.ty, bytes: c.bytes.clone(), raw: c.raw };
+    let dup = |c: &write::Change| write::Change { virt: c.virt, name: c.name, hash32: c.hash32, ty: c.ty, bytes: c.bytes.clone(), raw: c.raw };
     let Err(e) = write::check(&ctx.exe, a, changes.iter().map(dup).collect()) else { return };
     if let Err(e) = write::check(&ctx.exe, a, Vec::new()) {
         r.errors.push(format!("{}: {e:#}", a.label));
@@ -263,7 +263,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 }
                 r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
                 let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
-                changes.push((path, write::Change { name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) || r.stored }));
+                changes.push((path, write::Change { virt: None, name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) || r.stored }));
             }
         }
     }
@@ -276,10 +276,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         };
         match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, e.virt, &files) {
             // what is written must read as what it is (verify --deep's reading)
-            Ok(bytes) => match unreadable(ctx.exe.platform, &bytes, &name, if e.virt > 0 { (bytes.len() as u64).saturating_sub(e.size - e.virt) } else { 0 }) {
-                Some(p) => r.errors.push(format!("{}/{name}: as written, {p}", a.label)),
-                None => changes.push((format!("{}/{name}", a.label), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
-            },
+            Ok(bytes) => {
+                // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)
+                let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
+                match unreadable(ctx.exe.platform, &bytes, &name, virt.unwrap_or(0)) {
+                    Some(p) => r.errors.push(format!("{}/{name}: as written, {p}", a.label)),
+                    None => changes.push((format!("{}/{name}", a.label), write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
+                }
+            }
             Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
@@ -291,7 +295,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             r.errors.push(format!("{path}: a whole file for an archive that other files go into: give the archive or the files inside it, not both"));
             continue;
         }
-        changes.push((path, write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
+        changes.push((path, write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
     let mut n = changes.len();
     for (i, files) in nested {
@@ -299,7 +303,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
         let mut bytes = Vec::new();
         n += rebuild(ctx, &inner, files, out.is_some().then_some(&mut bytes as &mut dyn std::io::Write), r)?;
-        changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
+        changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
     }
     let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
     match out {
@@ -579,7 +583,7 @@ pub(crate) mod tests {
     pub(crate) fn archive(ctx: &Ctx, path: &Path, cols: &[(u64, u16)], entries: Vec<(&str, Option<u8>, Vec<u8>)>) {
         let start = path.with_extension("start");
         write::empty_archive(&start, cols);
-        let changes = entries.into_iter().map(|(n, ty, bytes)| write::Change { name: hash::name64(n), hash32: None, ty, bytes, raw: ty == Some(0) }).collect();
+        let changes = entries.into_iter().map(|(n, ty, bytes)| write::Change { virt: None, name: hash::name64(n), hash32: None, ty, bytes, raw: ty == Some(0) }).collect();
         write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &start).unwrap(), changes, &mut std::fs::File::create(path).unwrap()).unwrap();
     }
 

@@ -847,7 +847,7 @@ fn run(cli: Cli) -> Result<()> {
             let (chain, a, e) = ctx.chain(&path)?;
             let e = e.context("name an entry, not an archive")?;
             let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
-            let c = write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) };
+            let c = write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) };
             ctx.write(chain, a, vec![c], &out)
         }
         Cmd::Add { archive, name, file, out } => {
@@ -855,7 +855,7 @@ fn run(cli: Cli) -> Result<()> {
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
             let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
             let (name, ty, hash32) = write::naming(&ctx.exe, &name);
-            ctx.write(chain, a, vec![write::Change { name, hash32, ty, bytes, raw: ty == Some(0) }], &out)
+            ctx.write(chain, a, vec![write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) }], &out)
         }
         Cmd::Repack { archive, dir, out } => {
             let (chain, a, e) = ctx.chain(&archive)?;
@@ -874,7 +874,7 @@ fn run(cli: Cli) -> Result<()> {
                         Some(e) => (e.name, e.ty, e.hash32),
                         None => (name, ty, hash32),
                     };
-                    changes.push(write::Change { name, hash32, ty, bytes: std::fs::read(&p)?, raw: ty == Some(0) });
+                    changes.push(write::Change { virt: None, name, hash32, ty, bytes: std::fs::read(&p)?, raw: ty == Some(0) });
                 }
             }
             ctx.write(chain, a, changes, &out)
@@ -1079,7 +1079,7 @@ impl Ctx {
         while let Some((parent, e)) = chain.pop() {
             let mut inner = Vec::new();
             write::rebuild(&self.exe, &current, changes, &mut inner)?;
-            changes = vec![write::Change { name: e.name, hash32: e.hash32, ty: e.ty, bytes: inner, raw: true }];
+            changes = vec![write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes: inner, raw: true }];
             current = parent;
         }
         if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -1846,7 +1846,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("vicerpf-note-{}.rpf", std::process::id()));
         let mut buf = Vec::new();
         let first = &a.entries[0];
-        let change = write::Change { name: first.name, hash32: first.hash32, ty: first.ty, bytes: a.read(&ctx.exe, first).unwrap(), raw: false };
+        let change = write::Change { virt: None, name: first.name, hash32: first.hash32, ty: first.ty, bytes: a.read(&ctx.exe, first).unwrap(), raw: false };
         write::rebuild(&ctx.exe, &a, vec![change], &mut buf).unwrap();
         std::fs::write(&out, buf).unwrap();
         let (bad, notes) = verify::archive(&ctx.exe, &ctx.names, &Archive::open(&ctx.exe, &out).unwrap(), None);

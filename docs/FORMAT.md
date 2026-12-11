@@ -366,9 +366,11 @@ What the executable shows of other platforms:
     else stored. The new virtual size goes into the location's u32[0]; its flag bits are kept (a
     replacement keeps the type). A resource with a physical block must keep its length: the file does
     not say where the virtual block ends, so another length cannot be split, and the change is
-    refused. The new virtual block must be a nonzero multiple of 16 bytes (the low 4 bits of the size
-    field are flags); other lengths are refused. Texture edits keep a resource's length; PSIN and text
-    edits keep or only grow the virtual block. So nothing vicerpf produces itself is refused.
+    refused, unless the change itself gives the new virtual size and the physical block keeps its
+    length (a converted form: items added to a PSO resource grow its virtual block only). The new
+    virtual block must be a nonzero multiple of 16 bytes (the low 4 bits of the size field are flags);
+    other lengths are refused. Texture edits keep a resource's length; PSIN, PSO and text edits keep
+    or only grow the virtual block. So nothing vicerpf produces itself is refused.
   - file with a chunk table: chunks of 64 KiB, the format-3 offset field set. Under format 4 only one
     chunk of at most 64 KiB is written; a larger file is refused.
   - file without a table: the bytes as they are.
@@ -1403,6 +1405,24 @@ the root at +0x20, the same member types, XML and writing back (values in place;
 pointers of the root and of the schema and region tables point into the virtual block (0x50000000 +
 an offset) or the physical block (0x60000000 + an offset, which needs the entry's virtual size): the
 map files of type 73 keep regions there.
+
+Items added (vicerpf's choice). XML may add items at the end of an array (types 82 and 92) as
+copies of its last item, edited: a map file's entities are added so. A reference is a region and an
+offset in it, so the region of the array is copied to the end of the virtual block (at a multiple of
+16), the array's elements and the new ones after the copy, and the region's record gets the new size
+and pointer and the array its new count, capacity and reference; nothing else moves, and the
+physical block keeps its length. An item that is a reference (a map file's entities are an array of
+references to the entity structs) gets a copy of the struct it points at, added the same way to the
+struct's region. The virtual block is padded to a whole 64 KiB when it would otherwise take one
+memory block more than before (the page map has a slot for each), and the used size (+0x4E) is
+written as 0, since a nonzero one would free the moved regions (Text tables, the used size). Not
+taken: items taken away (the items after would move, and what points at them by index, as a
+parent entity may, would not follow), items for an empty
+array, and copies of an item whose struct holds non-empty arrays or references of its own. One map
+file (ss_09_slod1_24_1026_1529.zmap of suburbs_south's ss_metadata.rpf) was rebuilt with a second
+entity, a copy of its first 25 m away with its own ID: `verify --deep` finds no problem in the
+rebuilt archive, the map file converts back to the XML given, and the other 5,760 entries are their
+own bytes. Whether the game draws an added entity has not been tried.
 
 The PSO resources of the package (`pso_resource_survey` in src/pso/resource.rs; every resource of the
 types below read whole, and the first 20 of each archive of every other resource type, 85,992 in all,

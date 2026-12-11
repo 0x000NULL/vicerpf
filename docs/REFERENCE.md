@@ -147,7 +147,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   under packs.rpf, the map metadata of type 73 in levels.rpf and more) go to XML the same way: such a
   resource is what the game makes of a PSIN file, and it carries its schemas. Of the package's
   290,294 PSO resources, 30,511 are text tables, which go to JSON (next); the other 259,783 all
-  convert (12,138 without a value shown as hex) and come back byte for byte. Of data.rpf's 5,321
+  convert (12,138 without a value shown as hex) and come back byte for byte. Their XML may also add
+  items at the end of an array, such as an entity of a map file: copy the last `<Item>`, edit it
+  (a new ID and position), and set the array's `n` to the number of items. Of data.rpf's 5,321
   `.zmt` entries, 2,573 are PSIN and 1,286 resources; the 1,462 that start with `RBF0` convert as
   the next bullet says. Entries of types 64 to 115 are named with the extension the executable's second
   table gives them (`<name>.zmap.xml`), so a map file and a type file of one name (1,742 names in the
@@ -870,7 +872,11 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
   under 4 GiB (the game reads its offsets in 32 bits). Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
   package's 1,026,833 chunks are zlib), but a store written by vicerpf has not been loaded by the game.
-- PSIN and PSO resources: values change, structure (array and map sizes, references) does not, and
+- PSIN and PSO resources: values change, structure (array and map sizes, references) does not, but
+  for items added at the end of an array of a PSO resource (a map file's entities: copy the last
+  `<Item>`, edit it, set `n`); items cannot be taken away (move an entity away instead), an empty
+  array gets none, and an item whose struct holds arrays or references of its own is not copied. A
+  map file with an added entity has not been loaded by the game. Also
   some member types show as hex (in the older PSIN form also the vectors the game gives no type).
   Text tables cannot gain labels; a replaced Opus sound keeps the old peak levels (resized), as
   measuring them needs an Opus decoder (a PCM sound's are measured again).

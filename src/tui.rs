@@ -227,7 +227,7 @@ mod tests {
         let (p0, p1) = (dir.join("empty.rpf"), dir.join("t.rpf"));
         write::empty_archive(&p0, &[(COL_LOC, 24), (COL_NAME, 8)]);
         let mut ctx = Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() };
-        let change = |n: &str, b: &[u8]| write::Change { name: hash::name64(n), hash32: None, ty: None, bytes: b.to_vec(), raw: false };
+        let change = |n: &str, b: &[u8]| write::Change { virt: None, name: hash::name64(n), hash32: None, ty: None, bytes: b.to_vec(), raw: false };
         let a0 = Archive::open(&ctx.exe, &p0).unwrap();
         write::rebuild(&ctx.exe, &a0, vec![change("data/hello.txt", b"hi there"), change("readme", b"\x00\x01binary")], &mut std::fs::File::create(&p1).unwrap()).unwrap();
         ctx.names.add("data/hello.txt");
