@@ -501,8 +501,7 @@ fn known_game_folder(here: &Path, saved: &Path) -> Option<PathBuf> {
 }
 
 /// `d` or the folder above it that holds the game: the executable and at least one archive (a copy of
-/// the executable alone, kept for study, is not the game).
-#[cfg(any(windows, test))]
+/// the executable alone, kept for study, is not the game). The window checks a build to compare with by it, on any system.
 pub(crate) fn game_folder(d: &Path) -> Option<PathBuf> {
     let rpf = |e: std::fs::DirEntry| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf"));
     d.ancestors().find(|d| d.is_absolute() && vicerpf_core::platform::PLATFORMS.iter().any(|p| d.join(p.exe).is_file()) && std::fs::read_dir(d).is_ok_and(|mut r| r.any(|e| e.is_ok_and(rpf)))).map(Path::to_path_buf)
