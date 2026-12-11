@@ -89,7 +89,7 @@ after a build, so a second build repeats them) until **Build and install** makes
 with the mod manager (below), and the toast says which folder it went into and that the mod loader there
 is how the game gets it; a build that fails says why and installs nothing. Below the staged changes the
 panel lists the installed mods (`mod list`), each with an **Uninstall** button (`mod uninstall`: the mod
-goes and the archives of the others are rebuilt). It is served on 127.0.0.1 only. The page is served with
+goes and the archives it went into are rebuilt from the others). It is served on 127.0.0.1 only. The page is served with
 a token made at each start, every `/api/` request must carry it, and a request is refused (before its body
 is read) when its Host is not this server's own address, its Origin is another page, or its body is longer
 than the route takes; a path the page names (a staged file) must be relative and stay below the work
@@ -128,6 +128,7 @@ vicerpf convert data.rpf/data/lang/american_final.rpf -o out   # text tables to 
 vicerpf convert textures.rpf -o out -r                      # texture dictionaries to PNG (--dds: DDS instead)
 vicerpf convert data/ttdb/ui/platform.ttpf -o out           # a loose texture store to PNG
 vicerpf convert data/ttdb/ui/ttdb_ui.ttpf/filter_story -o out   # one texture of a store (name or hash)
+vicerpf convert textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd/index_map -o out   # one texture of a dictionary (index_map.dds: as DDS)
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
@@ -777,8 +778,11 @@ command (`mod list` too), which says so and removes what it left (`.partial` and
 the list does not name). One command at a time changes a mods folder (a lock on `vicerpf\lock`): another
 says so and stops, and `mod list` then only reads.
 
-Every change rebuilds the archives of all installed mods together, in load order, into the folder the
-loader reads, and deletes the ones no longer needed. Converted forms merge: two mods that change
+Every change rebuilds the archives it touches (those of the mod installed, upgraded, removed or moved),
+each from all installed mods' files for it, in load order, into the folder the loader reads, and deletes
+the ones no longer needed; the other rebuilt archives stay as they are (installing a texture mod does not
+write a 28 GB audio.rpf again). `mod redeploy` rebuilds them all, as does any change after a game update,
+after `mod live` wrote into them, or when one is missing. Converted forms merge: two mods that change
 different labels of a table, different textures of a dictionary or different sounds of an AWC both take
 effect; where two change the same thing, or replace the same raw file, the later one wins, and `install`
 and `list` name the entries more than one mod changes. When one entry gets both a whole-file replacement

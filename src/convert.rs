@@ -134,12 +134,14 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 /// For the MCP server: one entry converted under `base`, and what was written.
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
-    entry(ctx, data, name, virt, base, dict, false, &mut n)?;
+    entry(ctx, data, name, virt, base, dict, false, None, &mut n)?;
     Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, base.display()))
 }
 
-/// One entry: what it converts to, written under `base` (its own path in the output folder).
-fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, n: &mut Count) -> Result<()> {
+/// One entry: what it converts to, written under `base` (its own path in the output folder); of a
+/// texture dictionary, with `only`, just that texture (its name, without case).
+#[allow(clippy::too_many_arguments)]
+fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, only: Option<&str>, n: &mut Count) -> Result<()> {
     use vicerpf_core::plugin::Converter;
     let pf = ctx.exe.platform;
     if let Some(p) = ctx.plugins.iter().find(|p| p.handles(name, data)) {
@@ -170,7 +172,12 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             },
         }
     } else if name.ends_with(&pf.ext("td")) && virt > 0 {
-        for t in texture::dictionary(pf, data, virt as usize)? {
+        let mut texs = texture::dictionary(pf, data, virt as usize)?;
+        if let Some(stem) = only {
+            texs.retain(|t| t.name.eq_ignore_ascii_case(stem) || crate::safe(&t.name).eq_ignore_ascii_case(stem));
+            ensure!(!texs.is_empty(), "{name} has no texture {stem}");
+        }
+        for t in texs {
             let levels = match texture::levels(&t) {
                 Ok(b) => b,
                 Err(err) => {
@@ -437,7 +444,21 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let names = joaat_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = Dict(&lookup);
-    let (a, e) = ctx.open(path)?;
+    // `<dictionary>.ztd/<texture>` (`.png` or `.dds` after it too): that texture alone, as of a store
+    let mut only = None;
+    let opened = match ctx.open(path) {
+        Err(err) if err.is::<crate::NoEntry>() => match path.rsplit_once(['/', '\\']) {
+            Some((d, stem)) if d.to_ascii_lowercase().ends_with(&ctx.exe.platform.ext("td")) && matches!(ctx.open(d), Ok((_, Some(_)))) => {
+                let dds = stem.to_ascii_lowercase().ends_with(".dds");
+                only = Some((stem.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map_or(stem, |x| x.0), dds));
+                ctx.open(d)?
+            }
+            _ => return Err(err),
+        },
+        r => r?,
+    };
+    let (a, e) = opened;
+    let dds_too = dds_too || only.is_some_and(|o| o.1);
     if let Some((patterns, skeleton)) = join {
         ensure!(e.is_none(), "--join takes an archive: {path} is an entry");
         joined(ctx, &a, patterns, skeleton, out, &dict)?;
@@ -471,7 +492,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
             for part in a.label.split('/').chain(name.split('/')) {
                 base.push(crate::safe(part));
             }
-            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, &mut n)) {
+            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, only.map(|o| o.0), &mut n)) {
                 n.miss(&format!("{}/{name}", a.label), err);
             }
         }
@@ -494,6 +515,26 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `<dictionary>.ztd/<texture>` converts that texture alone, by its name without case, as a DDS
+    /// with `.dds`; a name the dictionary does not hold is a failure (VICERPF_GAME_DIR).
+    #[test]
+    #[ignore]
+    fn one_texture_of_a_dictionary() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let out = std::env::temp_dir().join(format!("vicerpf-onetex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let d = format!("{}/textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd", dir.display());
+        let exe = dir.join("game_scarlett_master.exe");
+        run(&ctx, &exe, &format!("{d}/index_map"), &out, false, false, None).unwrap();
+        run(&ctx, &exe, &format!("{d}/INDEX_SETTINGS.dds"), &out, false, false, None).unwrap();
+        // the folders as the name list gives them (none here): the files, in the dictionary's own folder
+        let got: Vec<String> = crate::modpack::files(&out).unwrap().into_iter().map(|f| f.0).collect();
+        assert_eq!(got.iter().map(|f| f.rsplit('/').next().unwrap()).collect::<Vec<_>>(), ["index_map.png", "index_settings.dds"]);
+        assert_eq!(got[0].rsplit_once('/').unwrap().0, got[1].rsplit_once('/').unwrap().0);
+        assert!(run(&ctx, &exe, &format!("{d}/nope"), &out, false, false, None).is_err());
+        let _ = std::fs::remove_dir_all(out);
+    }
 
     /// The kits file is found from the executable's folder, which is empty for a relative entry path
     /// (it was `/packs.rpf/...`, the drive's root, and the skin images were dropped without a word).

@@ -21,7 +21,7 @@
 use crate::{modpack, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::platform::PLATFORMS;
 
@@ -488,14 +488,32 @@ fn mod_files(st: &State, from: Option<(&str, &Path)>) -> Vec<(String, PathBuf)> 
     files
 }
 
-/// Rebuilds every archive the installed mods go into, and deletes the ones no longer needed: all of
+/// The archive or texture store of the game a mod file goes into, as `modpack::build` groups them
+/// (lower case: the game and the loader take paths without case); none outside every archive.
+fn archive_of(game: &Path, f: &str) -> Option<String> {
+    let k = modpack::archive_parts(game, f)?;
+    Some(f.split('/').take(k).collect::<Vec<_>>().join("/").to_ascii_lowercase())
+}
+
+/// The archives `m`'s files go into: what installing, removing or moving that mod can change.
+fn archives_of(game: &Path, m: &Value) -> BTreeSet<String> {
+    m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|f| archive_of(game, f)).collect()
+}
+
+/// Rebuilds the archives the installed mods go into, and deletes the ones no longer needed: all of
 /// them are built first (`.partial`), what is about to change is listed in mods.json (`State::undo`),
 /// then they are put in place, each archive they replace or remove kept aside. The caller's save keeps
 /// the change; until then a failure or a stop is undone (`change`, `State::tidy`). The mod `from` names
-/// is built from that folder (an install, before its copy is in place).
-fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -> Result<()> {
+/// is built from that folder (an install, before its copy is in place). With `only`, just those
+/// archives are rebuilt (from every mod's files that go into them) and the others stay as they are,
+/// unless all must be: `mod live` wrote into them, the game version changed, or one is missing.
+fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, only: Option<BTreeSet<String>>) -> Result<()> {
     let rpf = st.root.join("rpf");
-    let files = mod_files(st, from);
+    let all = st.live.is_some() || st.built_for != game_build(game)? || st.deployed.iter().any(|d| !rpf.join(d).is_file());
+    let only = only.filter(|_| !all);
+    let rebuilt = |a: &str| only.as_ref().is_none_or(|o| o.contains(&a.to_ascii_lowercase()));
+    let mut files = mod_files(st, from);
+    files.retain(|(f, _)| archive_of(game, f).is_none_or(|a| rebuilt(&a)));
     let built = if files.is_empty() { Vec::new() } else { modpack::build(ctx, game, files, &rpf, false)? };
     let exts = plugin_exts(ctx);
     let mut entries: Vec<String> = Vec::new();
@@ -504,7 +522,8 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
             entries.push(f.to_string());
         }
     }
-    let gone: Vec<String> = st.deployed.iter().filter(|d| !built.iter().any(|b| b.rel.eq_ignore_ascii_case(d))).cloned().collect();
+    let gone: Vec<String> = st.deployed.iter().filter(|d| rebuilt(d) && !built.iter().any(|b| b.rel.eq_ignore_ascii_case(d))).cloned().collect();
+    let untouched: Vec<String> = st.deployed.iter().filter(|d| !rebuilt(d)).cloned().collect();
     let mut was = State::load(&st.root)?;
     was.undo = built.iter().map(|b| b.rel.clone()).chain(gone.iter().cloned()).map(|r| (r.clone(), rpf.join(&r).is_file())).collect();
     was.save()?;
@@ -520,7 +539,8 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>) -
             }
         }
     }
-    st.deployed = written.into_iter().chain(kept).collect();
+    st.deployed = untouched.into_iter().chain(written).chain(kept).collect();
+    st.deployed.sort_by_key(|d| d.to_ascii_lowercase());
     st.built_for = game_build(game)?;
     st.entries = entries;
     st.types = (0..=255).filter_map(|t| ctx.exe.ext(t)).map(String::from).collect();
@@ -563,9 +583,11 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
         if let Some(other) = st.mods.iter().map(State::name).find(|o| *o != name && o.eq_ignore_ascii_case(&name)) {
             bail!("{name}: {other} is installed, and Windows does not tell their folders apart: give this mod another name, or spell it {other} to replace that one");
         }
+        // the archives it changes: its own, and those of the version it replaces
+        let mut touched = archives_of(game, &m);
         // an upgrade keeps its place in the load order; a new mod goes where its manifest asks, else last
         match st.position(&name) {
-            Some(i) => st.mods[i] = m.clone(),
+            Some(i) => touched.extend(archives_of(game, &std::mem::replace(&mut st.mods[i], m.clone()))),
             None => {
                 let at = m["order"].as_u64().map_or(st.mods.len(), |o| (o as usize - 1).min(st.mods.len()));
                 st.mods.insert(at, m.clone());
@@ -580,7 +602,7 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
         }
         write_json(&staging.join(MANIFEST), &m)?;
         // built from the mod's own folder: a message names its files, not the copy's
-        deploy(ctx, game, st, Some((&name, src))).context(NotBuilt)?;
+        deploy(ctx, game, st, Some((&name, src)), Some(touched)).context(NotBuilt)?;
         if pkg.exists() {
             patiently(|| std::fs::rename(&pkg, &old)).with_context(|| format!("moving {} aside", pkg.display()))?;
         }
@@ -600,7 +622,7 @@ pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<()> 
     change(root, |st| {
         let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
         let m = st.mods.remove(i);
-        deploy(ctx, game, st, None).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
+        deploy(ctx, game, st, None, Some(archives_of(game, &m))).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
         // its package, no longer listed, goes with what the change kept aside
         st.save()?;
         println!("uninstalled {}", State::name(&m));
@@ -614,8 +636,9 @@ pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Resu
         let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
         ensure!(to >= 1 && to <= st.mods.len(), "position {to}: there are {} mods", st.mods.len());
         let m = st.mods.remove(i);
+        let touched = archives_of(game, &m);
         st.mods.insert(to - 1, m);
-        deploy(ctx, game, st, None)?;
+        deploy(ctx, game, st, None, Some(touched))?;
         st.save()
     })
 }
@@ -676,7 +699,7 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
         if !stale.is_empty() {
             eprintln!("warning: made for another game version, check them: {}", stale.join(", "));
         }
-        deploy(ctx, game, st, None)?;
+        deploy(ctx, game, st, None, None)?;
         st.save()
     })
 }
@@ -1001,19 +1024,30 @@ mod tests {
         let mut m = read_json(&first.join(MANIFEST)).unwrap();
         m["order"] = json!(1);
         write_json(&first.join(MANIFEST), &m).unwrap();
+        let a_rpf = root.join("rpf").join("a.rpf");
+        let when = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let a_was = when(&a_rpf);
         install(&ctx, &g, &root, &first, false).unwrap();
         let st = State::load(&root).unwrap();
         assert_eq!(st.mods.iter().map(State::name).collect::<Vec<_>>(), ["m0", "m1"]);
         assert_eq!(st.deployed, ["a.rpf", "b.rpf"]);
-        // an uninstall whose rebuild of the others fails changes nothing
+        // a mod that goes into b.rpf alone leaves the a.rpf m1 made as it was
+        assert_eq!(when(&a_rpf), a_was, "a.rpf was rebuilt for a mod of b.rpf");
+        // a rebuild that fails changes nothing (redeploy rebuilds every archive)
         let pkg = root.join("vicerpf").join("packages").join("m0").join("b.rpf").join("lang.json");
         std::fs::write(&pkg, b"{ broken").unwrap();
         let now = snapshot(&root);
-        assert!(uninstall(&ctx, &g, &root, "m1").is_err());
+        assert!(redeploy(&ctx, &g, &root).is_err());
         assert_eq!(snapshot(&root), now);
+        // an uninstall rebuilds only the archives of the mod it removes: not b.rpf, which m0's broken file goes into
+        let b_rpf = root.join("rpf").join("b.rpf");
+        let b_was = (when(&b_rpf), std::fs::read(&b_rpf).unwrap());
+        uninstall(&ctx, &g, &root, "m1").unwrap();
+        assert!(!a_rpf.exists());
+        assert_eq!((when(&b_rpf), std::fs::read(&b_rpf).unwrap()), b_was);
+        assert_eq!(State::load(&root).unwrap().deployed, ["b.rpf"]);
         std::fs::write(&pkg, br#"{"0x7C407083": "Edit"}"#).unwrap();
         uninstall(&ctx, &g, &root, "m0").unwrap();
-        uninstall(&ctx, &g, &root, "m1").unwrap();
         assert!(!root.exists() || snapshot(&root).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }

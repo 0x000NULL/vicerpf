@@ -246,6 +246,25 @@ impl App<'_> {
     /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
     /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
+        // what is wrong with the request (no such entry, a file of the wrong form or size) is the caller's: 400
+        self.check_stage(p, as_, body).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
+        let rel = format!("{}{as_}", p.trim_start_matches('/'));
+        let to = under(&self.work, &rel)?;
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        // a texture's PNG and DDS replace each other: the build refuses both
+        for (a, b) in [(".png", ".dds"), (".dds", ".png")] {
+            if let Some(stem) = rel.strip_suffix(a) {
+                let _ = std::fs::remove_file(self.work.join(format!("{stem}{b}")));
+            }
+        }
+        // a link in the work folder is replaced, not written through to the file it names
+        let _ = std::fs::remove_file(&to);
+        std::fs::write(&to, body).with_context(|| format!("writing {}", to.display()))?;
+        self.staged()
+    }
+
+    /// Whether `body` may be staged for `p` as `as_`: an entry of the package, in a form it takes.
+    fn check_stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<()> {
         let (a, e) = self.file(p)?;
         ensure!(a != STORE || as_.ends_with(".png") || as_.ends_with(".dds"), "a texture store is not replaced whole: give a PNG or a DDS to one of its textures");
         converted_form(as_, body, || Ok(self.bytes(p)?.starts_with(PNG) || self.bytes(p)?.starts_with(DDS)))?;
@@ -269,19 +288,7 @@ impl App<'_> {
                 bail!("{first}{hint}");
             }
         }
-        let rel = format!("{}{as_}", p.trim_start_matches('/'));
-        let to = under(&self.work, &rel)?;
-        std::fs::create_dir_all(to.parent().unwrap())?;
-        // a texture's PNG and DDS replace each other: the build refuses both
-        for (a, b) in [(".png", ".dds"), (".dds", ".png")] {
-            if let Some(stem) = rel.strip_suffix(a) {
-                let _ = std::fs::remove_file(self.work.join(format!("{stem}{b}")));
-            }
-        }
-        // a link in the work folder is replaced, not written through to the file it names
-        let _ = std::fs::remove_file(&to);
-        std::fs::write(&to, body).with_context(|| format!("writing {}", to.display()))?;
-        self.staged()
+        Ok(())
     }
 
     fn staged(&self) -> Result<Value> {
@@ -415,7 +422,9 @@ impl App<'_> {
                     self.route(&method, &target, &body)
                 }
             };
-            let reply = reply.unwrap_or_else(|e| Reply { status: "500 Internal Server Error", kind: "text/plain; charset=utf-8", body: crate::explain(&e).into_bytes(), name: None });
+            let reply = reply.unwrap_or_else(|e| {
+                Reply { status: status_of(&e), kind: "text/plain; charset=utf-8", body: crate::explain(&e).into_bytes(), name: None }
+            });
             let mut h = format!("HTTP/1.1 {}\r\nServer: vicerpf\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n", reply.status, reply.kind, reply.body.len());
             if let Some(n) = &reply.name {
                 h.push_str(&format!("Content-Disposition: inline; filename=\"{}\"\r\n", n.replace('"', "")));
@@ -450,6 +459,22 @@ fn aliased(c: &str) -> bool {
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const DDS: &[u8] = b"DDS ";
+
+/// A request the server will not take (a file of the wrong size, form or entry), answered 400 with
+/// its reason; any other failure is the server's, 500.
+#[derive(Debug)]
+struct Refused(String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refused {}
+
+/// The status of a failed request: 400 for one the server will not take, else 500.
+fn status_of(e: &anyhow::Error) -> &'static str {
+    if e.is::<Refused>() { "400 Bad Request" } else { "500 Internal Server Error" }
+}
 
 /// The status and reason of a request that is not taken, judged by its head alone: only this page may call. The Host must be
 /// this server's own address (a page that made its own name point here is refused: DNS rebinding), an Origin its own page, and
@@ -639,6 +664,14 @@ mod tests {
             assert!(e.contains("drop it on that texture's picture"), "{e}");
             assert!(converted_form("", image, || Ok(true)).is_ok());
         }
+    }
+
+    /// A file the server will not take is the caller's error (400), with its reason; a failure of its own is 500.
+    #[test]
+    fn a_refused_file_is_a_bad_request() {
+        let e = anyhow::Error::new(Refused("the image is 10x10, and texture t takes 64x64".into()));
+        assert_eq!((status_of(&e), e.to_string().as_str()), ("400 Bad Request", "the image is 10x10, and texture t takes 64x64"));
+        assert_eq!(status_of(&anyhow::anyhow!("writing x: the disk is full")), "500 Internal Server Error");
     }
 
     /// The names the reviewer's scripts sent: nothing outside the folder is taken, and what is taken lands below it.

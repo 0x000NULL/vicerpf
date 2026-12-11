@@ -343,8 +343,8 @@ enum ModCmd {
         order: Option<u64>,
     },
     /// Install a mod (a folder with vicerpf-mod.json) at the place in the load order its manifest asks
-    /// for, else at the end, or upgrade it in place, and rebuild the archives of every installed mod for
-    /// the mod loader; all or nothing: when anything fails the mods folder is as it was
+    /// for, else at the end, or upgrade it in place, and rebuild for the mod loader the archives it goes
+    /// into, from every installed mod's files for them; all or nothing: when anything fails the mods folder is as it was
     Install {
         /// The game folder
         game: PathBuf,
