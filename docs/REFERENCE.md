@@ -665,7 +665,35 @@ sound as Ogg Opus): 132,873 DirectStorage requests, none failed. What it showed:
 - `mod uninstall` of both mods left the mods folder as it was (the same names, sizes and times).
 - Not shown in the game: a replaced sound (the sound chosen is in one of the 4 of the 231 packs of
   `sfx/core.resident.rpf` that the game does not read at start), a texture made from a DDS, an edit of a
-  texture store, an edit of an RBF0 layout, and a mod made in the desktop window.
+  texture store, an edit of an RBF0 layout, and a mod made in the desktop window (all but the layout
+  shown in the sixth launch, below).
+
+A sixth launch (2026-12-11 08:32 to 08:45) ran VIctory from a home of its own (`VICTORY_HOME`: its own
+mods folder, a copy of a test save) with the mod loader from the v0.3.0 release zip, on a data.rpf,
+levels.rpf (76 GB), textures.rpf, audio.rpf and `data\ttdb\ui\ttdb_ui.ttpf` rebuilt by `mod install` of six
+mods: 23 labels of the text table (JSON); two pause menu icons as DDS; 60 textures of the texture store
+(PNG); the pause menu's music, its 8 channels replaced by tones (Ogg Opus); a map file
+(`ss_07_hd_11_104_154.zmap` of suburbs_south's `ss_metadata.rpf`) with four entities added, copies 25 m
+above originals with IDs of their own; and a mod made through the desktop window's server (two icons
+staged as PNGs and built with its Build, driven over its HTTP API rather than by hand): 443,973
+DirectStorage requests, none failed, and no error in VIctory's log. What it showed:
+
+- Map file (XML, items added), on screen: a copy of a portable cabin stood on the elevated metro track,
+  25 m above the original, which stood on the ground below it. The game read the map file from the rebuilt
+  map metadata archive (one request of its 11,820 stored bytes, 2,434 requests in that archive). The copy
+  of a building (`ss_07_boatyard`, whose entity has a low-detail parent) was not seen; the camera could not
+  be turned towards it, so whether it was drawn is not known.
+- Texture store (PNG), on screen: every filter icon of the map screen carried the square painted into its
+  PNG (2,384 requests on the rebuilt store).
+- DDS, on screen: the pause menu's map icon was the DDS given.
+- The window's mod, on screen: the pause menu's settings icon was the PNG staged in the window's server.
+  Its icon and the DDS one are in the same dictionary: the two mods' edits merged.
+- Text table (JSON), on screen: the labels of the pause menu and of the map screen's tabs.
+- Sound: the game read the replaced music stream while the pause menu was open (33 requests, 16.8 MB of
+  its 64.3 MB) and logged no decoder error; the tones were not heard, as VIctory's sound recorder
+  (`VICTORY_AUDIO_CAPTURE`) is only in a build with its `diagnostics` feature.
+- `mod uninstall` of all six left the mods folder as it was (the same names, sizes and times).
+- Not shown in the game: an edit of an RBF0 layout.
 
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
@@ -688,8 +716,8 @@ after it is written, and removed by `uninstall`; two mods that change textures o
 effect, the later one where they change the same texture, and `install` and `list` name the store. The
 mod loader gives the game a file under `rpf` for the one at the same path below the game folder,
 archives and stores alike (the whole path: `data\ttdb\ui\ttdb_ui.ttpf` and the store of that name in
-`pack\core_restofworld` are different files). Not shown in the game yet: no rebuilt store has been
-loaded by it.
+`pack\core_restofworld` are different files). In the game: the sixth launch drew the map screen's
+filter icons from a store rebuilt this way (above).
 
 **Live edits.** `vicerpf mod live <game folder> <mod folder>` packs the mod for the loader, then watches
 the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
@@ -861,7 +889,7 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
 - Only zlib and stored chunks; other codecs (if any turn up) are reported, not decoded.
 - Writing refuses: an archive with a table column vicerpf does not know (none in 1.0.2.1: the array
   columns of 1,926 archives, the map metadata archives' among them, are carried; docs/FORMAT.md,
-  "Array columns"; a rebuilt map metadata archive has not been loaded by the game); a replacement of a resource that has a physical block
+  "Array columns"; a rebuilt map metadata archive loaded in the sixth launch); a replacement of a resource that has a physical block
   with contents of another length or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
@@ -871,12 +899,13 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
   added or resized; a store must stay
   under 4 GiB (the game reads its offsets in 32 bits). Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
-  package's 1,026,833 chunks are zlib), but a store written by vicerpf has not been loaded by the game.
+  package's 1,026,833 chunks are zlib); a store written by vicerpf was drawn in the sixth launch.
 - PSIN and PSO resources: values change, structure (array and map sizes, references) does not, but
   for items added at the end of an array of a PSO resource (a map file's entities: copy the last
   `<Item>`, edit it, set `n`); items cannot be taken away (move an entity away instead), an empty
-  array gets none, and an item whose struct holds arrays or references of its own is not copied. A
-  map file with an added entity has not been loaded by the game. Also
+  array gets none, and an item whose struct holds arrays or references of its own is not copied. An
+  added entity was drawn in the sixth launch (one of a building, under a low-detail parent, was not
+  seen). Also
   some member types show as hex (in the older PSIN form also the vectors the game gives no type).
   Text tables cannot gain labels; a replaced Opus sound keeps the old peak levels (resized), as
   measuring them needs an Opus decoder (a PCM sound's are measured again).

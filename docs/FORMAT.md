@@ -348,7 +348,8 @@ What the executable shows of other platforms:
   archive (6 entries, a map file and a type file of one name among them) was rebuilt with an integer
   of a map file edited from XML: `verify --data` finds no problem, the edited entry differs in that
   byte alone, the other five are their own bytes, and every 0x5A9C2E block, 0x2B551F and 0xEA2E64
-  array reads as before. Whether the game loads such an archive has not been tried.
+  array reads as before. A map metadata archive rebuilt with an added entity loaded in the sixth
+  launch (below).
 - An archive is refused when it has a column outside the known ones (the first eight of the table, the
   six array columns, the three above, 0x90456C0FBC4D5746, 0x354D34A2F99040D1, 0xEACDFB5A68C99445,
   0x658E1EF6E7B629CA and 0x938FA71DA04CF30D), since what such a column points at cannot be moved, or
@@ -441,6 +442,16 @@ memory. The map's filter icons stayed unpainted (the store, above). Uninstalling
 folder as it was. Not shown in the game: a replaced sound (the one chosen is in a pack the game did not
 read), a texture made from a DDS, an edit of a texture store, an edit of an RBF0 layout, a mod made in the
 desktop window.
+
+A sixth launch (2026-12-11 08:32 to 08:45, VIctory in a home of its own, the loader of the v0.3.0 release)
+ran on five files rebuilt by `mod install` of six mods: 443,973 DirectStorage requests, none failed. On
+screen: an added map entity (a copy of a portable cabin 25 m above the original, on the metro track; the
+map file was read from the rebuilt map metadata archive, one request of its 11,820 stored bytes; the copy
+of a building whose entity has a low-detail parent was not seen, the camera could not be turned to it),
+the map screen's filter icons from a rebuilt texture store, a DDS icon, an icon from a mod made through
+the desktop window's server, and edited labels. The replaced music stream was read (33 requests, 16.8 MB)
+with no decoder error, but not heard: VIctory's sound recorder is only in its diagnostics build.
+Uninstalling all six left the mods folder as it was. Not shown: an edit of an RBF0 layout.
 
 ## Looking at a TOC
 
@@ -1308,7 +1319,8 @@ written (through bcpack-rs too, for a format it decodes). Of the 2,547 textures 
 each one's own DDS, and its PNG where it has one, changes nothing (the ignored test
 `ttpf::tests::store_textures_bcpack_does_not_decode_come_back_from_their_dds_and_png`). Refused: a
 texture vicerpf does not read (above), an image or DDS of another size or format, a store that
-would reach 4 GiB. Not shown in the game yet: no store written by vicerpf has been loaded by it.
+would reach 4 GiB. In the game: the sixth launch drew the map screen's filter icons from `ttdb_ui.ttpf`
+written this way (2,384 requests on it, none failed).
 
 ### DDS (written and read by vicerpf; src/texture.rs `dds`, `read_dds`)
 
@@ -1422,7 +1434,10 @@ array, and copies of an item whose struct holds non-empty arrays or references o
 file (ss_09_slod1_24_1026_1529.zmap of suburbs_south's ss_metadata.rpf) was rebuilt with a second
 entity, a copy of its first 25 m away with its own ID: `verify --deep` finds no problem in the
 rebuilt archive, the map file converts back to the XML given, and the other 5,760 entries are their
-own bytes. Whether the game draws an added entity has not been tried.
+own bytes. In the game (the sixth launch): copies of four entities of `ss_07_hd_11_104_154.zmap`, 25 m
+above their originals, were added the same way; the copy of a portable cabin was drawn on the metro track
+above the original, and the copy of a building with a low-detail parent (`_0xD89231BD` 9) was not seen,
+the camera could not be turned to it.
 
 The PSO resources of the package (`pso_resource_survey` in src/pso/resource.rs; every resource of the
 types below read whole, and the first 20 of each archive of every other resource type, 85,992 in all,
