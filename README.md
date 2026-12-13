@@ -6,8 +6,6 @@
 
 Project page, release mirror and the RPF9 format write-up: **[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
 
-GTA VI archive mods for the vicerpf modloader: **[gta6mods.sh](https://gta6mods.sh)**
-
 [中文说明](README.zh-CN.md)
 
 **Also for GTA VI**, by the same author:

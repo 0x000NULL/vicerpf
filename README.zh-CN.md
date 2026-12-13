@@ -8,8 +8,6 @@
 
 项目页面、发布镜像和 RPF9 格式说明：**[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
 
-用于 vicerpf 模组加载器的 GTA VI 归档模组：**[gta6mods.sh](https://gta6mods.sh)**
-
 **同一作者的其他 GTA VI 工具：**
 
 - [ViceHook](https://github.com/0x000NULL/vicehook)：GTA VI 故事模式的脚本钩子、.asi 插件加载器和 ViceMenu 内置菜单（修改器），适用于任意 Xbox 兼容层下的 Xbox Series 版。[项目页面](https://projects.ethanaldrich.net/vicehook/)
