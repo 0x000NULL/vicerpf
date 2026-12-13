@@ -14,7 +14,11 @@ add_library(minhook STATIC ${minhook_SOURCE_DIR}/src/buffer.c ${minhook_SOURCE_D
 target_include_directories(minhook PUBLIC ${minhook_SOURCE_DIR}/include)
 add_library(vicerpf_mods SHARED vicerpf_mods.cpp)
 target_link_libraries(vicerpf_mods PRIVATE minhook)
-target_compile_options(vicerpf_mods PRIVATE /W4 /EHsc)
+if(MSVC)
+  target_compile_options(vicerpf_mods PRIVATE /W4 /EHsc)
+else()
+  target_compile_options(vicerpf_mods PRIVATE -Wall -Wextra)
+endif()
 
 # A check without the game: build/Release/harness.exe build/Release (see test/harness.cpp)
 add_library(fakegame SHARED test/fakegame.cpp)

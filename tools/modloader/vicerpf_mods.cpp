@@ -14,6 +14,7 @@
 // first 200,000) reads of the rebuilt files: their offsets show which entries the game used.
 #include <windows.h>
 #include <winternl.h>
+#include <share.h>
 #include <MinHook.h>
 #include <algorithm>
 #include <atomic>
@@ -29,6 +30,7 @@
 namespace {
 
 std::wstring g_dir;
+std::wstring g_gameDir;
 FILE* g_log = nullptr;
 std::mutex g_lock;
 std::vector<std::pair<std::wstring, std::wstring>> g_mods;  // (path below the game folder, rebuilt file)
@@ -69,11 +71,9 @@ void findMods(const std::wstring& dir, const std::wstring& rel) {
     FindClose(h);
 }
 
-// `path` below the game folder, as the keys are: lowercase, a backslash before each part, "." parts left
-// out. VIctory gives the title the game folder as a drive (G:\common.rpf, G:\.\data\ttdb\ui\ttdb_ui.ttpf),
-// so a path with a drive is taken from after it; one without is relative to the game folder.
-std::wstring belowGame(const wchar_t* path) {
+std::wstring normParts(const wchar_t* path) {
     std::wstring p = lower(path), out;
+    if (p.compare(0, 4, L"\\\\?\\") == 0 || p.compare(0, 4, L"\\??\\") == 0) p.erase(0, 4);
     size_t at = p.find(L':');
     at = at == std::wstring::npos ? 0 : at + 1;
     while (at < p.size()) {
@@ -82,6 +82,18 @@ std::wstring belowGame(const wchar_t* path) {
         std::wstring part = p.substr(at, end - at);
         if (!part.empty() && part != L".") out += kSep + part;
         at = end + 1;
+    }
+    return out;
+}
+
+// `path` below the game folder, as the keys are: lowercase, a backslash before each part, "." parts left
+// out. Layers give the title the game folder as a drive (G:\common.rpf, G:\.\data\ttdb\ui\ttdb_ui.ttpf)
+// or open real host paths under the game folder (C:\Games\...\game\common.rpf).
+std::wstring belowGame(const wchar_t* path) {
+    std::wstring out = normParts(path);
+    if (!g_gameDir.empty() && out.size() > g_gameDir.size() &&
+        out.compare(0, g_gameDir.size(), g_gameDir) == 0 && out[g_gameDir.size()] == kSep) {
+        out.erase(0, g_gameDir.size());
     }
     return out;
 }
@@ -194,19 +206,42 @@ HANDLE WINAPI hkCreate2(LPCWSTR path, DWORD access, DWORD share, DWORD disp, voi
     return h;
 }
 
-// The RVA of the import table slot for `name` in the image mapped at `hdr`, or 0.
-DWORD importSlot(const uint8_t* hdr, const char* name) {
+const uint8_t* rvaPtr(const uint8_t* hdr, size_t fileSize, DWORD rva, bool asFile) {
+    if (!asFile) return hdr + rva;
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr);
+    if (fileSize < sizeof(IMAGE_DOS_HEADER) || dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + dos->e_lfanew);
+    if (rva < nt->OptionalHeader.SizeOfHeaders) return rva < fileSize ? hdr + rva : nullptr;
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+        DWORD va = sec[i].VirtualAddress;
+        DWORD span = (std::max)(sec[i].Misc.VirtualSize, sec[i].SizeOfRawData);
+        if (rva >= va && rva < va + span) {
+            DWORD off = rva - va;
+            if (off >= sec[i].SizeOfRawData) return nullptr;
+            size_t fileOff = static_cast<size_t>(sec[i].PointerToRawData) + off;
+            return fileOff < fileSize ? hdr + fileOff : nullptr;
+        }
+    }
+    return nullptr;
+}
+
+// The RVA of the import table slot for `name` in the image at `hdr`, or 0.
+DWORD importSlot(const uint8_t* hdr, size_t fileSize, bool asFile, const char* name) {
     auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr);
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + dos->e_lfanew);
     auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!dir.VirtualAddress) return 0;
-    for (auto d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(hdr + dir.VirtualAddress); d->Name; d++) {
+    auto d = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(rvaPtr(hdr, fileSize, dir.VirtualAddress, asFile));
+    if (!d) return 0;
+    for (; d->Name; d++) {
         DWORD first = d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk;
-        auto names = reinterpret_cast<const IMAGE_THUNK_DATA64*>(hdr + first);
+        auto names = reinterpret_cast<const IMAGE_THUNK_DATA64*>(rvaPtr(hdr, fileSize, first, asFile));
+        if (!names) continue;
         for (DWORD i = 0; names[i].u1.AddressOfData; i++) {
             if (IMAGE_SNAP_BY_ORDINAL64(names[i].u1.Ordinal)) continue;
-            auto by = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(hdr + names[i].u1.AddressOfData);
-            if (strcmp(reinterpret_cast<const char*>(by->Name), name) == 0) return d->FirstThunk + i * 8;
+            auto by = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(rvaPtr(hdr, fileSize, static_cast<DWORD>(names[i].u1.AddressOfData), asFile));
+            if (by && strcmp(reinterpret_cast<const char*>(by->Name), name) == 0) return d->FirstThunk + i * 8;
         }
     }
     return 0;
@@ -265,24 +300,62 @@ void readLayout(const uint8_t* mapped) {
     logf(L"command line: %s", line.c_str());
     std::vector<std::wstring> args = splitArgs(line);
     const uint8_t* hdr = mapped;
-    HMODULE orig = nullptr;
-    // the title's executable: an argument after the program's own that names an existing .exe
-    for (size_t i = 1; i < args.size() && !orig; i++) {
+    size_t fileSize = 0;
+    bool asFile = false;
+    HANDLE hFile = INVALID_HANDLE_VALUE, hMap = nullptr;
+    const void* fileView = nullptr;
+    // Read the original .exe via a plain MEM_MAPPED data view rather than LoadLibraryExW(LOAD_LIBRARY_AS_IMAGE_RESOURCE),
+    // which briefly maps a second MEM_IMAGE view of the title that concurrent VirtualQuery mod scanners (e.g. LarpFPV)
+    // can mistake for the live game image right before FreeLibrary unmaps it.
+    for (size_t i = 1; i < args.size() && !fileView; i++) {
         const std::wstring& a = args[i];
         if (a.size() > 4 && _wcsicmp(a.c_str() + a.size() - 4, L".exe") == 0 && GetFileAttributesW(a.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            orig = LoadLibraryExW(a.c_str(), nullptr, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-            logf(L"original executable %s: %s", a.c_str(), orig ? L"mapped" : L"NOT mapped");
-            if (orig) hdr = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(orig) & ~uintptr_t(3));
+            wchar_t full[MAX_PATH * 4] = {};
+            DWORD n = GetFullPathNameW(a.c_str(), MAX_PATH * 4, full, nullptr);
+            std::wstring exePath = (n > 0 && n < MAX_PATH * 4) ? std::wstring(full, n) : a;
+            size_t slash = exePath.find_last_of(L"/\x5C");
+            if (slash != std::wstring::npos) {
+                g_gameDir = normParts(exePath.substr(0, slash).c_str());
+                logf(L"game folder key: %s", g_gameDir.c_str());
+            }
+            hFile = g_createW ? g_createW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr)
+                              : CreateFileW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            LARGE_INTEGER sz{};
+            if (hFile != INVALID_HANDLE_VALUE && GetFileSizeEx(hFile, &sz) && sz.QuadPart > 0x1000) {
+                hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
+                if (hMap) fileView = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0);
+            }
+            logf(L"original executable %s: %s", a.c_str(), fileView ? L"read (MEM_MAPPED)" : L"NOT read");
+            if (fileView) {
+                hdr = static_cast<const uint8_t*>(fileView);
+                fileSize = static_cast<size_t>(sz.QuadPart);
+                asFile = true;
+            }
         }
     }
     auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(hdr + reinterpret_cast<const IMAGE_DOS_HEADER*>(hdr)->e_lfanew);
     g_entryRva = nt->OptionalHeader.AddressOfEntryPoint;
-    g_slotW = importSlot(hdr, "CreateFileW");
-    g_slot2 = importSlot(hdr, "CreateFile2");
+    g_slotW = importSlot(hdr, fileSize, asFile, "CreateFileW");
+    g_slot2 = importSlot(hdr, fileSize, asFile, "CreateFile2");
     logf(L"entry RVA 0x%X, CreateFileW slot 0x%X, CreateFile2 slot 0x%X", g_entryRva, g_slotW, g_slot2);
-    g_sigRva = findCode(hdr, kSigCheck, sizeof kSigCheck);
+    g_sigRva = findCode(mapped, kSigCheck, sizeof kSigCheck);
+    if (!g_sigRva && asFile) {
+        auto sec = IMAGE_FIRST_SECTION(nt);
+        DWORD found = 0, hits = 0;
+        for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+            if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+            DWORD len = sec[i].SizeOfRawData;
+            if (static_cast<size_t>(sec[i].PointerToRawData) + len > fileSize) continue;
+            const uint8_t* p = hdr + sec[i].PointerToRawData;
+            for (DWORD j = 0; j + sizeof kSigCheck <= len; j++)
+                if (p[j] == kSigCheck[0] && memcmp(p + j, kSigCheck, sizeof kSigCheck) == 0) { found = sec[i].VirtualAddress + j; hits++; }
+        }
+        if (hits == 1) g_sigRva = found;
+    }
     logf(L"archive signature switch RVA 0x%X", g_sigRva);
-    if (orig) FreeLibrary(orig);
+    if (fileView) UnmapViewOfFile(fileView);
+    if (hMap) CloseHandle(hMap);
+    if (hFile != INVALID_HANDLE_VALUE) CloseHandle(hFile);
 }
 
 // The archive signature check. Mounting an archive runs `check = !(device->flags & 1)` and, when set,
@@ -382,24 +455,35 @@ std::atomic<bool> g_done{false};
 // the copy, so the title is also known by its CodeView record: game_<platform>_master.pdb.
 const wchar_t* const kImagePrefixes[] = {L"victory-image-", L"darner-image-", L"larp-image-"};
 
-bool namesGamePdb(const uint8_t* base, size_t size) {
-    __try {
-        auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-        auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
-        if (!dir.VirtualAddress || uint64_t(dir.VirtualAddress) + dir.Size > size) return false;
-        auto e = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(base + dir.VirtualAddress);
-        for (DWORD i = 0; i < dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY); i++, e++) {
-            DWORD rva = e->AddressOfRawData, n = e->SizeOfData;
-            if (e->Type != IMAGE_DEBUG_TYPE_CODEVIEW || !rva || n <= 24 || uint64_t(rva) + n > size || memcmp(base + rva, "RSDS", 4) != 0) continue;
-            auto path = reinterpret_cast<const char*>(base + rva + 24);
-            size_t len = strnlen(path, n - 24), at = len;
-            while (at && path[at - 1] != '\\' && path[at - 1] != '/') at--;
-            size_t fl = len - at;
-            if (fl > 16 && _strnicmp(path + at, "game_", 5) == 0 && _stricmp(path + len - 11, "_master.pdb") == 0) return true;
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+bool namesGamePdbBody(const uint8_t* base, size_t size) {
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (size < sizeof(IMAGE_DOS_HEADER) || dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || size_t(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > size) return false;
+    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    if (!dir.VirtualAddress || uint64_t(dir.VirtualAddress) + dir.Size > size) return false;
+    auto e = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(base + dir.VirtualAddress);
+    for (DWORD i = 0; i < dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY); i++, e++) {
+        DWORD rva = e->AddressOfRawData, n = e->SizeOfData;
+        if (e->Type != IMAGE_DEBUG_TYPE_CODEVIEW || !rva || n <= 24 || uint64_t(rva) + n > size || memcmp(base + rva, "RSDS", 4) != 0) continue;
+        auto path = reinterpret_cast<const char*>(base + rva + 24);
+        size_t len = strnlen(path, n - 24), at = len;
+        while (at && path[at - 1] != '\\' && path[at - 1] != '/') at--;
+        size_t fl = len - at;
+        if (fl > 16 && _strnicmp(path + at, "game_", 5) == 0 && _stricmp(path + len - 11, "_master.pdb") == 0) return true;
     }
     return false;
+}
+
+bool namesGamePdb(const uint8_t* base, size_t size) {
+#ifdef _MSC_VER
+    __try {
+        return namesGamePdbBody(base, size);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+#else
+    return namesGamePdbBody(base, size);
+#endif
 }
 
 VOID CALLBACK onDll(ULONG reason, const NotifyData* d, PVOID) {
