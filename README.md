@@ -1,5 +1,7 @@
 # vicerpf: OpenIV-style tool for GTA VI RPF9 archives
 
+[![Latest release](https://img.shields.io/github/v/release/0x000NULL/vicerpf?label=release)](https://github.com/0x000NULL/vicerpf/releases/latest) [![GitHub downloads](https://img.shields.io/github/downloads/0x000NULL/vicerpf/total?label=GitHub%20downloads)](https://github.com/0x000NULL/vicerpf/releases) [![License: MIT](https://img.shields.io/github/license/0x000NULL/vicerpf)](LICENSE)
+
 ![vicerpf](assets/social-preview.png)
 
 Project page, release mirror and the RPF9 format write-up: **[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
