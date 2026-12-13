@@ -12,7 +12,7 @@
 
 **同一作者的其他 GTA VI 工具：**
 
-- [ViceHook](https://github.com/0x000NULL/vicehook)：GTA VI 故事模式的脚本钩子、.asi 插件加载器和 ViceMenu 内置菜单（修改器），适用于 VIctory 下的 Xbox Series 版。[项目页面](https://projects.ethanaldrich.net/vicehook/)
+- [ViceHook](https://github.com/0x000NULL/vicehook)：GTA VI 故事模式的脚本钩子、.asi 插件加载器和 ViceMenu 内置菜单（修改器），适用于任意 Xbox 兼容层下的 Xbox Series 版。[项目页面](https://projects.ethanaldrich.net/vicehook/)
 - [GTA VI 存档编辑器](https://projects.ethanaldrich.net/gta6-save-editor/)：在浏览器中编辑 GTA VI 故事模式存档，无需安装（[源代码](https://github.com/0x000NULL/gta6-save-editor)，MIT）。
 - 格式解析（英文）：[RPF9 归档](https://projects.ethanaldrich.net/vicerpf/FORMAT.txt.html)（也见 [docs/FORMAT.md](docs/FORMAT.md) 和博文 [Reverse-engineering GTA VI's RPF9 archive format](https://ethanaldrich.org/blog/rpf9-format)）、[NATIVES.txt](https://projects.ethanaldrich.net/vicehook/NATIVES.txt.html)（GTA VI 的原生函数和脚本虚拟机）、[存档文件](https://projects.ethanaldrich.net/gta6-save-editor/FORMAT.txt.html)
 
@@ -25,7 +25,7 @@
 
 ## 5 分钟做出第一个模组
 
-适用于在 Windows 上通过 VIctory 运行的 Xbox Series 版 GTA VI（1.0.2.1）。
+适用于在 Windows 上通过任意 Xbox 兼容层（VIctory、darner、larp 及其分支）运行的 Xbox Series 版 GTA VI（1.0.2.1）。
 
 1. 从 [releases](https://github.com/0x000NULL/vicerpf/releases) 下载 `vicerpf-<version>-windows-x64.zip`，
    解压到任意位置。
@@ -36,8 +36,8 @@
 4. 在搜索框中输入 `pausemenu_textures`，打开这个纹理字典。点击某个纹理的 **PNG** 把它保存下来。
 5. 修改这个 PNG（保持尺寸不变），然后把它拖放到该纹理的图片上。**Changes** 现在显示 1。
 6. 在 Changes 面板中为模组命名，然后点击 **Build and install**。它会被放进 VIctory 的 mods 文件夹
-   （`%LOCALAPPDATA%\victory\mods`）。
-7. 像平常一样在 VIctory 下启动游戏并打开暂停菜单：菜单第一页的图标来自这个字典，所以你修改过的图标会显示在那里。
+   （`%LOCALAPPDATA%\victory\mods`）；其他兼容层请用 `--layer larp`、`darner` 或 `vodka` 启动 vicerpf，或用 `--mods` 指定。
+7. 像平常一样在你的兼容层下启动游戏并打开暂停菜单：菜单第一页的图标来自这个字典，所以你修改过的图标会显示在那里。
 
 要撤销，在 Changes 面板中点击该模组旁边的 **Uninstall**。文本（某个表的标签）、声音和其他条目也用同样的方法替换：
 [Desktop app](docs/REFERENCE.md#desktop-app) 和 [Mods](docs/REFERENCE.md#mods)（英文）说明了每种条目接受什么。

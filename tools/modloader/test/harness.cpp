@@ -2,7 +2,8 @@
 // store rpf\data\ttdb\ui\x.ttpf, then the stand-in title image, whose CreateFileW of a path below its
 // game folder (<folder>\game, the current folder: VIctory gives the title its folder as a drive, G:\)
 // must open the rebuilt copy instead, and of a store of the same name elsewhere (pack\p\...) its own.
-// Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll>
+// Usage: harness.exe <folder with vicerpf_mods.dll and victory-image-test.dll> [image file name]
+// The image name is the layer's: victory-image-test.dll (default), larp-image-test.dll, darner-image-test.dll.
 #include <windows.h>
 #include <cstdio>
 #include <string>
@@ -43,7 +44,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!LoadLibraryW((dir + sep + L"vicerpf_mods.dll").c_str())) { printf("FAIL: vicerpf_mods.dll did not load\n"); return 1; }
     // listed at load, removed before the game opens it (an uninstall while the game runs)
     DeleteFileW((dir + sep + L"rpf" + sep + L"gone.rpf").c_str());
-    HMODULE game = LoadLibraryW((dir + sep + L"victory-image-test.dll").c_str());
+    HMODULE game = LoadLibraryW((dir + sep + (argc > 2 ? argv[2] : L"victory-image-test.dll")).c_str());
     if (!game) { printf("FAIL: the stand-in image did not load\n"); return 1; }
     using Open = HANDLE (*)(const wchar_t*);
     auto open = reinterpret_cast<Open>(GetProcAddress(game, "openIt"));

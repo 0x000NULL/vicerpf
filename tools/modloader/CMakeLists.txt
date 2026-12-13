@@ -19,4 +19,8 @@ target_compile_options(vicerpf_mods PRIVATE /W4 /EHsc)
 # A check without the game: build/Release/harness.exe build/Release (see test/harness.cpp)
 add_library(fakegame SHARED test/fakegame.cpp)
 set_target_properties(fakegame PROPERTIES OUTPUT_NAME "victory-image-test")
+# the same stand-in under the names larp and darner give the title (harness.exe <folder> larp-image-test.dll)
+add_custom_command(TARGET fakegame POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:fakegame> $<TARGET_FILE_DIR:fakegame>/larp-image-test.dll
+  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:fakegame> $<TARGET_FILE_DIR:fakegame>/darner-image-test.dll)
 add_executable(harness test/harness.cpp)

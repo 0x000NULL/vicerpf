@@ -617,8 +617,10 @@ change size; one with a physical block (pixels, vertices) keeps its length.
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's
 loose files go into (laid out like the package: `common.rpf\data\version.txt`, nested archives
-included), each once. `tools\modloader` is a VIctory mod (`vicerpf_mods.dll`) that makes the game open
-those rebuilt archives in place of its own, so the install is never changed; see its README.
+included), each once. `tools\modloader` is a mod (`vicerpf_mods.dll`) for every Xbox layer (VIctory and its
+forks, darner, larp and its forks) that makes the game open those rebuilt archives in place of its own, so the
+install is never changed; see its README. Which layers it was run under, and when: ViceHook's
+[docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md).
 
 In the game so far (Xbox Series 1.0.2.1 under VIctory): on 2026-12-01 a rebuilt archive with one changed
 ordinary file (`data\version.txt`) loaded. On 2026-12-02 two launches crashed on resources written by the
@@ -764,7 +766,7 @@ files, and optionally `order`: the place in the load order it asks for, 1 being 
 vicerpf extract common.rpf -p data/version.txt -o mymod   # a mod folder: the files it changes, as laid out in the package
 vicerpf mod init    mymod --name my-mod --game H:\GTA6\GTA6.Xbox.v1.0.2.1
 vicerpf mod check   H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # every problem, nothing written
-vicerpf mod install H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # into VIctory's mods folder (--mods)
+vicerpf mod install H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # into VIctory's mods folder (--layer, --mods)
 vicerpf mod list    --game H:\GTA6\GTA6.Xbox.v1.0.2.1    # load order; entries changed by more than one
 vicerpf mod order   H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod 1  # 1 = first, lowest priority
 vicerpf mod uninstall H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod
@@ -773,7 +775,9 @@ vicerpf mod redeploy  H:\GTA6\GTA6.Xbox.v1.0.2.1         # after a game update
 
 VIctory's mods folder is `mods` in the folder `VICTORY_HOME` names when that is set (VIctory's own
 rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`; the window and every `mod`
-command take it, and `--mods` names another. The load order is kept there, in `vicerpf\mods.json`: a new
+command take it. `--layer` takes another layer's, by the rules ViceHook's installer uses: `larp`
+`%LOCALAPPDATA%\larp\mods`, `darner` `DARNER_HOME\mods` else `%LOCALAPPDATA%\darner\mods`, `vodka`
+`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`). `--mods` names any folder. The load order is kept there, in `vicerpf\mods.json`: a new
 mod goes to the place its manifest asks for, else last; an upgrade keeps its place; `mod order` moves it.
 The files of a mod are the ones its manifest lists (a file in the folder it does not list is left out, and
 `check`, `pack` and `install` say so); a file in no folder named as an archive or texture store of the

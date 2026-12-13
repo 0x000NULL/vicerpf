@@ -1,7 +1,9 @@
 # vicerpf_mods
 
-A VIctory mod that makes GTA VI open rebuilt archives in place of its own, so mods need no change to the
-game install.
+A mod for every Xbox layer (VIctory and its forks such as foxhound, darner, larp and its forks such as VODKA,
+GIMZZY's and Nerr) that makes GTA VI open rebuilt archives in place of its own, so mods need no change to the
+game install. Which layers it was run under, and when: ViceHook's
+[docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md).
 
 1. Lay out the files to change like the package (nested archives included):
    `mymod\common.rpf\data\version.txt`, `mymod\data.rpf\data\credits\credits.rpf\scroll_final\writing.zmt`.
@@ -43,6 +45,13 @@ reads both from the original `.exe` named on the process command line (read from
 imports are bound and hooks the `CreateFileW` and `CreateFile2` the title imports: VIctory's own,
 through which its DirectStorage `OpenFile` goes too. (The command line is split by hand: shell32's
 `CommandLineToArgvW` returns nothing during a DLL load notification.)
+
+darner and larp (and the forks of each) do the same: they map a copy of the title with its entry point and
+import directory cleared, as `darner-image-*.dll` and `larp-image-*.dll`, load the mods first, bind the
+original import slots and call the entry point themselves; larp's DirectStorage `OpenFile` calls its own
+`CreateFileW`, the one the title imports. A layer that renames the copy is still found: the loader also
+knows the title by its CodeView record, `game_<platform>_master.pdb`. On a PC build, where the title is the
+process's own exe and is bound before any mod loads, it hooks at once (not tried: no PC build exists).
 
 The archive signature: mounting an archive checks chunk 6 unless bit 0 of the mounting device's flags is
 set (`mov al,[rdx+8]; test al,1; sete dl; jmp <open>`, 0x1408EC200 in Xbox 1.0.2.1), and a failed check

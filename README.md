@@ -12,7 +12,7 @@ GTA VI archive mods for the vicerpf modloader: **[gta6mods.sh](https://gta6mods.
 
 **Also for GTA VI**, by the same author:
 
-- [ViceHook](https://github.com/0x000NULL/vicehook): a script hook, .asi plugin loader and ViceMenu mod menu (trainer) for GTA VI story mode on Xbox Series under VIctory. [Project page](https://projects.ethanaldrich.net/vicehook/)
+- [ViceHook](https://github.com/0x000NULL/vicehook): a script hook, .asi plugin loader and ViceMenu mod menu (trainer) for GTA VI story mode on Xbox Series under any Xbox compatibility layer. [Project page](https://projects.ethanaldrich.net/vicehook/)
 - [GTA VI save editor](https://projects.ethanaldrich.net/gta6-save-editor/): edit GTA VI story saves in your browser, nothing to install ([source](https://github.com/0x000NULL/gta6-save-editor), MIT).
 - Formats, decoded: [RPF9 archives](https://projects.ethanaldrich.net/vicerpf/FORMAT.txt.html) (also [docs/FORMAT.md](docs/FORMAT.md) and the write-up [Reverse-engineering GTA VI's RPF9 archive format](https://ethanaldrich.org/blog/rpf9-format)), [NATIVES.txt](https://projects.ethanaldrich.net/vicehook/NATIVES.txt.html) (GTA VI's natives and script VM), [save files](https://projects.ethanaldrich.net/gta6-save-editor/FORMAT.txt.html)
 
@@ -25,7 +25,8 @@ above the archive, or `--exe`). Nothing from the game is in this repository.
 
 ## First mod in 5 minutes
 
-For GTA VI for Xbox Series (1.0.2.1) under VIctory, on Windows.
+For GTA VI for Xbox Series (1.0.2.1) under any Xbox compatibility layer (VIctory, darner, larp and their forks), on
+Windows.
 
 1. Download `vicerpf-<version>-windows-x64.zip` from the
    [releases](https://github.com/0x000NULL/vicerpf/releases) and unpack it anywhere.
@@ -38,8 +39,9 @@ For GTA VI for Xbox Series (1.0.2.1) under VIctory, on Windows.
    **PNG** to save it.
 5. Paint the PNG (keep its size) and drop it on the texture's picture. **Changes** now counts 1.
 6. Name the mod in the Changes panel and click **Build and install**. It goes into VIctory's mods
-   folder (`%LOCALAPPDATA%\victory\mods`).
-7. Start the game under VIctory as usual and open the pause menu: the icons of its first page come
+   folder (`%LOCALAPPDATA%\victory\mods`); for another layer start vicerpf with `--layer larp`, `darner` or
+   `vodka`, or give `--mods`.
+7. Start the game under your layer as usual and open the pause menu: the icons of its first page come
    from this dictionary, so a painted one shows there.
 
 To undo it, click **Uninstall** beside the mod in the Changes panel. Texts (a table's labels), sounds

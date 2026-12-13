@@ -27,11 +27,38 @@ use vicerpf_core::platform::PLATFORMS;
 
 pub const MANIFEST: &str = "vicerpf-mod.json";
 
-/// The mods folder the loader reads, by VIctory's own rule: `mods` in the folder `VICTORY_HOME` names when
-/// it is set (VIctory's home moved, as its README tells people with a full C: drive), else
-/// %LOCALAPPDATA%\victory\mods.
+/// The layer the game runs under (`--layer`): it decides the default mods folder. The loader works the same
+/// under each (it finds the game by its image's name or PDB name).
+#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum)]
+pub enum Layer {
+    Victory,
+    Larp,
+    Darner,
+    Vodka,
+}
+static LAYER: std::sync::OnceLock<Layer> = std::sync::OnceLock::new();
+pub fn set_layer(l: Layer) {
+    let _ = LAYER.set(l);
+}
+
+/// The mods folder the loader reads, by each layer's own rule (as ViceHook's install.ps1 finds them).
+/// VIctory (the default): `mods` in the folder `VICTORY_HOME` names when it is set (VIctory's home moved, as
+/// its README tells people with a full C: drive), else %LOCALAPPDATA%\victory\mods. larp:
+/// %LOCALAPPDATA%\larp\mods. darner: DARNER_HOME\mods, else %LOCALAPPDATA%\darner\mods. VODKA: LARP_MODS_DIR
+/// (its other folder is beside vodka.exe: give --mods).
 pub fn default_root() -> Result<PathBuf> {
-    root_from(std::env::var_os("VICTORY_HOME"), std::env::var_os("LOCALAPPDATA"))
+    layer_root(*LAYER.get().unwrap_or(&Layer::Victory), |k| std::env::var_os(k))
+}
+
+fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
+    let set = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let local = |dir: &str| Ok::<_, anyhow::Error>(set("LOCALAPPDATA").context("LOCALAPPDATA is not set: give --mods")?.join(dir).join("mods"));
+    match layer {
+        Layer::Victory => root_from(env("VICTORY_HOME"), env("LOCALAPPDATA")),
+        Layer::Larp => local("larp"),
+        Layer::Darner => set("DARNER_HOME").map_or_else(|| local("darner"), |h| Ok(h.join("mods"))),
+        Layer::Vodka => set("LARP_MODS_DIR").context("VODKA's mods folder is beside vodka.exe: give --mods (or set LARP_MODS_DIR)"),
+    }
 }
 
 fn root_from(home: Option<std::ffi::OsString>, local: Option<std::ffi::OsString>) -> Result<PathBuf> {
@@ -907,6 +934,25 @@ mod tests {
         assert_eq!(root_from(s(""), s("C:/l")).unwrap(), Path::new("C:/l").join("victory").join("mods"));
         assert_eq!(root_from(None, s("C:/l")).unwrap(), Path::new("C:/l").join("victory").join("mods"));
         assert!(root_from(None, None).is_err());
+    }
+
+    /// Each layer's mods folder, as ViceHook's install.ps1 finds them.
+    #[test]
+    fn each_layer_has_its_mods_folder() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| std::ffi::OsString::from(p.1))
+        };
+        let l = env(&[("LOCALAPPDATA", "C:/l")]);
+        assert_eq!(layer_root(Layer::Victory, &l).unwrap(), Path::new("C:/l").join("victory").join("mods"));
+        assert_eq!(layer_root(Layer::Larp, &l).unwrap(), Path::new("C:/l").join("larp").join("mods"));
+        assert_eq!(layer_root(Layer::Darner, &l).unwrap(), Path::new("C:/l").join("darner").join("mods"));
+        assert!(layer_root(Layer::Vodka, &l).is_err(), "VODKA's folder is beside vodka.exe: --mods");
+        let set = env(&[("LOCALAPPDATA", "C:/l"), ("DARNER_HOME", "D:/d"), ("LARP_MODS_DIR", "E:/v/mods"), ("VICTORY_HOME", "F:/vh")]);
+        assert_eq!(layer_root(Layer::Darner, &set).unwrap(), Path::new("D:/d").join("mods"));
+        assert_eq!(layer_root(Layer::Vodka, &set).unwrap(), Path::new("E:/v/mods"));
+        assert_eq!(layer_root(Layer::Victory, &set).unwrap(), Path::new("F:/vh").join("mods"));
+        assert_eq!(layer_root(Layer::Larp, &set).unwrap(), Path::new("C:/l").join("larp").join("mods"));
+        assert!(layer_root(Layer::Larp, env(&[])).is_err());
     }
 
     /// Manifest paths and mod names that would leave the mods folder, or be another folder's alias, are refused.

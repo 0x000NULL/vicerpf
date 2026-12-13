@@ -349,7 +349,8 @@ void* hkEntry(void* a, void* b, void* c, void* d) {
     return g_entry(a, b, c, d);
 }
 
-void install(uint8_t* base) {
+// bound: the title's imports are bound already (a PC build), so the files are hooked now, not at its entry point.
+void install(uint8_t* base, bool bound = false) {
     g_base = base;
     logf(L"game image at %p", base);
     readLayout(base);
@@ -362,6 +363,7 @@ void install(uint8_t* base) {
         logf(L"MinHook did not start");
         return;
     }
+    if (bound) return hookFiles();
     void* entry = base + g_entryRva;
     MH_STATUS st = MH_CreateHook(entry, reinterpret_cast<void*>(&hkEntry), reinterpret_cast<void**>(&g_entry));
     if (st == MH_OK) st = MH_EnableHook(entry);
@@ -374,11 +376,39 @@ using Callback = VOID(CALLBACK*)(ULONG reason, const NotifyData* data, PVOID ctx
 using Register = LONG(NTAPI*)(ULONG flags, Callback cb, PVOID ctx, PVOID* cookie);
 std::atomic<bool> g_done{false};
 
+// The layers map a patched copy of the title through the Windows loader as <layer>-image-<hash>.dll
+// (VIctory and its forks such as foxhound; darner; larp and its forks such as VODKA, GIMZZY's and Nerr), with
+// its entry point and imports cleared, and call it themselves once they have bound its imports. Layers rename
+// the copy, so the title is also known by its CodeView record: game_<platform>_master.pdb.
+const wchar_t* const kImagePrefixes[] = {L"victory-image-", L"darner-image-", L"larp-image-"};
+
+bool namesGamePdb(const uint8_t* base, size_t size) {
+    __try {
+        auto nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+        auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+        if (!dir.VirtualAddress || uint64_t(dir.VirtualAddress) + dir.Size > size) return false;
+        auto e = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(base + dir.VirtualAddress);
+        for (DWORD i = 0; i < dir.Size / sizeof(IMAGE_DEBUG_DIRECTORY); i++, e++) {
+            DWORD rva = e->AddressOfRawData, n = e->SizeOfData;
+            if (e->Type != IMAGE_DEBUG_TYPE_CODEVIEW || !rva || n <= 24 || uint64_t(rva) + n > size || memcmp(base + rva, "RSDS", 4) != 0) continue;
+            auto path = reinterpret_cast<const char*>(base + rva + 24);
+            size_t len = strnlen(path, n - 24), at = len;
+            while (at && path[at - 1] != '\\' && path[at - 1] != '/') at--;
+            size_t fl = len - at;
+            if (fl > 16 && _strnicmp(path + at, "game_", 5) == 0 && _stricmp(path + len - 11, "_master.pdb") == 0) return true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return false;
+}
+
 VOID CALLBACK onDll(ULONG reason, const NotifyData* d, PVOID) {
-    if (reason != 1 || g_done || !d->BaseDllName || !d->BaseDllName->Buffer) return;  // 1: loaded
+    if (reason != 1 || g_done || !d->BaseDllName || !d->BaseDllName->Buffer || d->SizeOfImage < (64u << 20)) return;  // 1: loaded
     size_t len = d->BaseDllName->Length / sizeof(wchar_t);
-    if (len < 14 || _wcsnicmp(d->BaseDllName->Buffer, L"victory-image-", 14) != 0 || d->SizeOfImage < (64u << 20)) return;
-    if (g_done.exchange(true)) return;
+    bool title = namesGamePdb(static_cast<const uint8_t*>(d->DllBase), d->SizeOfImage);
+    for (const wchar_t* p : kImagePrefixes)
+        title = title || (len >= wcslen(p) && _wcsnicmp(d->BaseDllName->Buffer, p, wcslen(p)) == 0);
+    if (!title || g_done.exchange(true)) return;
     install(static_cast<uint8_t*>(d->DllBase));
 }
 
@@ -395,7 +425,16 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void*) {
     findMods(g_dir + kSep + L"rpf", L"");
     logf(L"vicerpf_mods: %zu rebuilt files under %s", g_mods.size(), (g_dir + kSep + L"rpf").c_str());
     for (auto& m : g_mods) logf(L"  %s", m.first.c_str());
-    // VIctory loads mods before it maps the title image
+    // A PC build: the title is this process's own exe, mapped and bound before any mod loads (an ASI loader's
+    // proxy DLL loads this one before the entry point runs). shortcut: untested until a PC build exists.
+    auto exe = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr));
+    auto exeNt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exe + reinterpret_cast<const IMAGE_DOS_HEADER*>(exe)->e_lfanew);
+    if (namesGamePdb(exe, exeNt->OptionalHeader.SizeOfImage) && !g_done.exchange(true)) {
+        logf(L"the game is this process's own executable (a PC build)");
+        install(exe, true);
+        return TRUE;
+    }
+    // The layers load mods before they map the title image
     auto reg = reinterpret_cast<Register>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification"));
     PVOID cookie = nullptr;
     LONG s = reg ? reg(0, onDll, nullptr, &cookie) : -1;

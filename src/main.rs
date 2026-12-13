@@ -52,6 +52,9 @@ struct Cli {
     /// Output JSON: one object per line for lists, one object for summaries
     #[arg(long, global = true)]
     json: bool,
+    /// The layer the game runs under, for the default mods folder: victory (the default), larp, darner or vodka
+    #[arg(long, global = true, value_enum)]
+    layer: Option<mods::Layer>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -272,7 +275,7 @@ enum Cmd {
         /// Where staged changes are kept (default: vicerpf/gui-work in the local data folder)
         #[arg(long)]
         work: Option<PathBuf>,
-        /// The mods folder mods are installed into (default: VICTORY_HOME\mods when VICTORY_HOME is set, else %LOCALAPPDATA%\victory\mods)
+        /// The mods folder mods are installed into (default: the --layer's; VIctory's, VICTORY_HOME\mods or %LOCALAPPDATA%\victory\mods, without one)
         #[arg(long)]
         mods: Option<PathBuf>,
         /// Open in the web browser instead of a window
@@ -350,7 +353,7 @@ enum ModCmd {
         game: PathBuf,
         /// The mod folder
         src: PathBuf,
-        /// The mods folder (default: VICTORY_HOME\mods when VICTORY_HOME is set, else %LOCALAPPDATA%\victory\mods)
+        /// The mods folder (default: the --layer's; VIctory's, VICTORY_HOME\mods or %LOCALAPPDATA%\victory\mods, without one)
         #[arg(long)]
         mods: Option<PathBuf>,
         /// Install a mod made for another game version
@@ -360,7 +363,7 @@ enum ModCmd {
     /// Copy the mod loader (vicerpf_mods.dll, which the Windows x64 release zip holds from 0.3.0 on) into the
     /// mods folder, so the game opens rebuilt archives
     Loader {
-        /// The mods folder (default: VICTORY_HOME\mods when VICTORY_HOME is set, else %LOCALAPPDATA%\victory\mods)
+        /// The mods folder (default: the --layer's; VIctory's, VICTORY_HOME\mods or %LOCALAPPDATA%\victory\mods, without one)
         #[arg(long)]
         mods: Option<PathBuf>,
     },
@@ -666,6 +669,9 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if let Some(l) = cli.layer {
+        mods::set_layer(l);
+    }
     // a list asked for by name must exist (without one, names show as hashes): only `names build` makes it
     if let Some(p) = cli.names.as_ref().filter(|p| !p.is_file() && !matches!(cli.cmd, Cmd::Names { cmd: NamesCmd::Build { .. } })) {
         bail!("--names {}: no such file (`vicerpf names build <game> --names {}` makes one)", p.display(), p.display());
