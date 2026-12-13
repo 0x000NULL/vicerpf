@@ -11,8 +11,8 @@
 **同一作者的其他 GTA VI 工具：**
 
 - [ViceHook](https://github.com/0x000NULL/vicehook)：GTA VI 故事模式的脚本钩子、.asi 插件加载器和 ViceMenu 内置菜单（修改器），适用于 VIctory 下的 Xbox Series 版。[项目页面](https://projects.ethanaldrich.net/vicehook/)
-- [GTA VI 存档编辑器](https://projects.ethanaldrich.net/gta6-save-editor/)：在浏览器中编辑 GTA VI 故事模式存档，无需安装。
-- 格式解析（英文）：[RPF9 归档](https://projects.ethanaldrich.net/vicerpf/FORMAT.txt.html)（也见 [docs/FORMAT.md](docs/FORMAT.md)）、[NATIVES.txt](https://projects.ethanaldrich.net/vicehook/NATIVES.txt.html)（GTA VI 的原生函数和脚本虚拟机）、[存档文件](https://projects.ethanaldrich.net/gta6-save-editor/FORMAT.txt.html)
+- [GTA VI 存档编辑器](https://projects.ethanaldrich.net/gta6-save-editor/)：在浏览器中编辑 GTA VI 故事模式存档，无需安装（[源代码](https://github.com/0x000NULL/gta6-save-editor)，MIT）。
+- 格式解析（英文）：[RPF9 归档](https://projects.ethanaldrich.net/vicerpf/FORMAT.txt.html)（也见 [docs/FORMAT.md](docs/FORMAT.md) 和博文 [Reverse-engineering GTA VI's RPF9 archive format](https://ethanaldrich.org/blog/rpf9-format)）、[NATIVES.txt](https://projects.ethanaldrich.net/vicehook/NATIVES.txt.html)（GTA VI 的原生函数和脚本虚拟机）、[存档文件](https://projects.ethanaldrich.net/gta6-save-editor/FORMAT.txt.html)
 
 一个类似 OpenIV 的工具，用于 GTA VI（Xbox Series 1.0.2.1）的 RPF9 归档：包括桌面窗口和命令行程序，可以提取、
 搜索、挂载、转换和重新打包游戏文件。它解密归档的文件表和文件数据，解压缩，遍历嵌套归档，按名称显示条目，并写出
