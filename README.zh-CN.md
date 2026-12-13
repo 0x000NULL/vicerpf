@@ -2,6 +2,8 @@
 
 > 本文是 [英文 README](README.md) 的中文翻译，内容以英文版为准。如两者不一致，请以英文版为准。
 
+[![Latest release](https://img.shields.io/github/v/release/0x000NULL/vicerpf?label=release)](https://github.com/0x000NULL/vicerpf/releases/latest) [![GitHub downloads](https://img.shields.io/github/downloads/0x000NULL/vicerpf/total?label=GitHub%20downloads)](https://github.com/0x000NULL/vicerpf/releases) [![License: MIT](https://img.shields.io/github/license/0x000NULL/vicerpf)](LICENSE)
+
 ![vicerpf](assets/social-preview.png)
 
 项目页面、发布镜像和 RPF9 格式说明：**[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
