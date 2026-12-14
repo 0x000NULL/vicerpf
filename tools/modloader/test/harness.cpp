@@ -51,6 +51,7 @@ int wmain(int argc, wchar_t** argv) {
     SetCurrentDirectoryW((dir + sep + L"game").c_str());
     wchar_t cwd[MAX_PATH];
     GetCurrentDirectoryW(MAX_PATH, cwd);
+    std::wstring gameDir(cwd);
     std::wstring drive(cwd, 2);  // "C:": "C:common.rpf" is common.rpf in the current folder, as VIctory's G:\common.rpf
     std::string a = first(open(L"common.rpf"));
     std::string d = first(open((drive + L"common.rpf").c_str()));
@@ -58,10 +59,22 @@ int wmain(int argc, wchar_t** argv) {
     std::string s = first(open((L"." + sep + store).c_str()));
     std::string p = first(open((L"pack" + sep + L"p" + sep + store).c_str()));
     std::string g = first(open(L"gone.rpf"));
+    bool hasExeArg = false;
+    for (int i = 2; i < argc; i++) {
+        size_t alen = wcslen(argv[i]);
+        if (alen > 4 && _wcsicmp(argv[i] + alen - 4, L".exe") == 0) hasExeArg = true;
+    }
+    bool hostOk = true;
+    if (hasExeArg) {
+        std::string ha = first(open((gameDir + sep + L"common.rpf").c_str()));
+        std::string hs = first(open((L"\\\\?\\" + gameDir + sep + store).c_str()));
+        std::string hp = first(open((gameDir + sep + L"pack" + sep + L"p" + sep + store).c_str()));
+        hostOk = (ha == "MOD" && hs == "STORE" && hp == "PACKSTORE");
+    }
     using Sig = const unsigned char* (*)();
     const unsigned char* sig = reinterpret_cast<Sig>(GetProcAddress(game, "sigSwitch"))();
     bool patched = sig[5] == 0x30 && sig[6] == 0xD2 && sig[7] == 0x90;  // sete dl -> xor dl,dl; nop
-    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched;
+    bool ok = a == "MOD" && d == "MOD" && b == "OTHER" && s == "STORE" && p == "PACKSTORE" && g == "GAMEGONE" && patched && hostOk;
     printf("%s: common.rpf read %s (with a drive %s), other.rpf read %s, the store read %s, the pack's store of that name read %s, a rebuilt file removed after load read %s, signature check %s\n",
            ok ? "PASS" : "FAIL", a.c_str(), d.c_str(), b.c_str(), s.c_str(), p.c_str(), g.c_str(), patched ? "off" : "on");
     return ok ? 0 : 1;
