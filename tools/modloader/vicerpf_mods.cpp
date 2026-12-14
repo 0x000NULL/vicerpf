@@ -318,8 +318,7 @@ void readLayout(const uint8_t* mapped) {
                 g_gameDir = normParts(exePath.substr(0, slash).c_str());
                 logf(L"game folder key: %s", g_gameDir.c_str());
             }
-            hFile = g_createW ? g_createW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr)
-                              : CreateFileW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            hFile = CreateFileW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
             LARGE_INTEGER sz{};
             if (hFile != INVALID_HANDLE_VALUE && GetFileSizeEx(hFile, &sz) && sz.QuadPart > 0x1000) {
                 hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);

@@ -95,8 +95,12 @@ The stand-in check (`test\`): with `game` as the current folder, the harness ope
 as `C:common.rpf`, a path with a drive), `other.rpf`, `.\data\ttdb\ui\x.ttpf` and
 `pack\p\data\ttdb\ui\x.ttpf` through a DLL named `victory-image-test.dll`; the first and the store must
 read the rebuilt copies, the others their own, `gone.rpf`, whose rebuilt copy is removed after the loader
-listed it, the game's own, and the stand-in's copy of the signature switch must be patched. Pass the stand-in copied to `orig.exe` as a second argument to check the
-original-executable path too.
+listed it, the game's own, and the stand-in's copy of the signature switch must be patched. The second
+argument names the stand-in as another layer gives the title (`larp-image-test.dll`,
+`darner-image-test.dll`). A third, `<folder>\game\title.exe`, checks the original-executable path too:
+the harness copies the stand-in there, the loader reads the title's layout and game folder from it, and
+the files are also opened by their full paths (`C:\...\game\common.rpf`, `\\?\C:\...`), as Larp and
+VODKA open them. CI runs all six.
 
 Build (Visual Studio 2022, CMake 3.21+):
 
@@ -104,4 +108,5 @@ Build (Visual Studio 2022, CMake 3.21+):
 cmake -S . -B build -A x64
 cmake --build build --config Release
 build\Release\harness.exe build\Release     # PASS: common.rpf read MOD (with a drive MOD), other.rpf read OTHER, the store read STORE, the pack's store of that name read PACKSTORE, a rebuilt file removed after load read GAMEGONE, signature check off
+build\Release\harness.exe build\Release larp-image-test.dll %CD%\build\Release\game\title.exe     # ...; by full path: common.rpf read MOD, the store (\\?\) read STORE, the pack's store read PACKSTORE
 ```

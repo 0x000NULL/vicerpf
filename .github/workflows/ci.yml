@@ -16,3 +16,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --release --workspace --exclude vicerpf-py
+
+  modloader:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cmake -S tools/modloader -B modloader-build -A x64
+          cmake --build modloader-build --config Release
+      - name: harness (each layer's image name, relative and full paths)
+        shell: pwsh
+        run: |
+          $d = "$PWD\modloader-build\Release"
+          foreach ($img in 'victory', 'larp', 'darner') {
+            & "$d\harness.exe" $d "$img-image-test.dll"; if ($LASTEXITCODE) { exit 1 }
+            & "$d\harness.exe" $d "$img-image-test.dll" "$d\game\title.exe"; if ($LASTEXITCODE) { exit 1 }
+          }
