@@ -1655,8 +1655,15 @@ attribute, and a u8 attribute count.
 
 Writing back (vicerpf): the XML starts at the root (its root element's `block` attribute names the
 root's block) and holds one element a value, in order; converting back walks the same order and writes
-only the values whose text changed, in place, then the checksum. Array and map sizes and references
-cannot change. An unedited file gives the same bytes. XML from earlier builds has no `block`: it
+only the values whose text changed, in place, then the checksum. References cannot change. Items may
+be added to an array (82, 92) or a map (113), anywhere in it (a sorted map's new key at its place):
+the array is written again, the old items and the new ones, at the end of its own block, which grows
+in place; every later block and section moves on by the same multiple of 16, the block's size in the
+table and the `PSIN` section's length follow, and the count, capacity and reference are set. A
+reference is a block number and an offset in its block, so none other changes. The old items stay in
+the block, unused. Not for the older form. Seen in game: the colour table (`main_colortable.zmt`,
+data.rpf `aeedada88c420773.zmt`) grown from 1,010 to 1,018 colours, all 1,010 stock ones kept; the
+eight new names drew in a phone screen. An unedited file gives the same bytes. XML from earlier builds has no `block`: it
 started at the first block and showed maps as hex, and it is applied that way, so the values it holds
 go where they went before. A `block` that is not the root's block is refused, and so is XML without
 `block` for a file of the older form (earlier builds wrote its schema only) or a resource.
