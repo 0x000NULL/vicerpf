@@ -1,12 +1,12 @@
 # vicerpf web
 
-vicerpf in the browser: pick your game folder, browse every archive (nested ones as folders), preview
-entries as text or hex and extract them. Nothing is installed and nothing is uploaded: a worker reads
-your own files a range at a time (`FileReaderSync` over `File.slice`) and a WebAssembly build of
-vicerpf-core decrypts and decompresses them, with the keys of your own `game_scarlett_master.exe`.
-Your `names.txt` (from `vicerpf names build`) can be picked too, for entry names.
+This is vicerpf in the browser. You pick your game folder, browse every archive (nested ones show as folders),
+preview entries as text or hex, and extract them. Nothing gets installed and nothing gets uploaded. A worker reads
+your own files a range at a time (`FileReaderSync` over `File.slice`), and a WebAssembly build of vicerpf-core
+decrypts and decompresses them with the keys from your own `game_scarlett_master.exe`. You can also pick your
+`names.txt` (from `vicerpf names build`) to get entry names.
 
-Build and serve (any static server; the page needs `vicerpf_web.wasm` beside it):
+Build and serve it with any static server. The page needs `vicerpf_web.wasm` next to it:
 
 ```
 rustup target add wasm32-unknown-unknown
@@ -15,16 +15,16 @@ cp target/wasm32-unknown-unknown/release/vicerpf_web.wasm web/
 python -m http.server -d web 8000        # then open http://127.0.0.1:8000/
 ```
 
-The module has a plain C interface (no generated glue): it imports `env.js_read(file, offset, len,
-dst)` and exports `exe_names` (the executables' names, one per platform: what the page looks for in the
-folder), `load_exe`, `load_names`, `open_archive`, `list`, `open_nested` and `read_entry`, whose
-results are read with `out_ptr`/`out_len`; see `src/lib.rs`. `node web/test.mjs <wasm> <game folder>`
-drives it the way the worker does, against the real files.
+The module has a plain C interface with no generated glue. It imports `env.js_read(file, offset, len, dst)`. It
+exports `exe_names` (the executables' names, one per platform, which is what the page looks for in the folder),
+`load_exe`, `load_names`, `open_archive`, `list`, `open_nested` and `read_entry`. Their results are read with
+`out_ptr`/`out_len`. See `src/lib.rs`. `node web/test.mjs <wasm> <game folder>` drives it the same way the worker
+does, against the real files.
 
-The page is `index.html`, `app.js` and `worker.js`; a Content-Security-Policy in `index.html` lets the page
-load only those, the module and `blob:` downloads, and connect to nothing but its own origin, so that
-"nothing is uploaded" is held by the browser and not only by what the code does (a policy in a page does
-not bind the worker's own requests: that is the code of `worker.js`, whose one `fetch` is the module).
+The page is `index.html`, `app.js` and `worker.js`. A Content-Security-Policy in `index.html` only lets the page load
+those, the module and `blob:` downloads, and it can't connect to anything but its own origin. So "nothing is
+uploaded" is enforced by the browser and doesn't just depend on what the code does. A policy in a page doesn't cover
+the worker's own requests, though. For those you have to look at `worker.js`, and its one `fetch` is the module.
 
-Chromium browsers and Firefox allow picking a folder (`webkitdirectory`); a 209 GB package lists at
-once, since only the tables of contents are read until an entry is opened.
+Chromium browsers and Firefox let you pick a folder (`webkitdirectory`). A 209 GB package lists right away, because
+only the tables of contents get read until you open an entry.
