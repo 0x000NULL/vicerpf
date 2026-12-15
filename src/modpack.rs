@@ -262,8 +262,23 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     continue;
                 }
                 r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
-                let (name, ty, hash32) = write::naming(&ctx.exe, &parts.join("/"));
-                changes.push((path, write::Change { virt: None, name, hash32, ty, bytes: read(&file)?, raw: ty == Some(0) || r.stored }));
+                let rel = parts.join("/");
+                // RBF0 XML (as `convert` writes it) is added as the file it describes, named without `.xml`
+                let rbf = rel.len() > 4 && rel[rel.len() - 4..].eq_ignore_ascii_case(".xml") && std::fs::read(&file).ok().and_then(|b| String::from_utf8(b).ok()).is_some_and(|x| roxmltree::Document::parse(&x).is_ok_and(|d| d.root_element().tag_name().name() == "rbf"));
+                let (rel, bytes) = if rbf {
+                    let xml = String::from_utf8(read(&file)?)?;
+                    match crate::rbf::apply(&xml) {
+                        Ok(b) => (&rel[..rel.len() - 4], b),
+                        Err(e) => {
+                            r.errors.push(format!("{path}: {e:#}"));
+                            continue;
+                        }
+                    }
+                } else {
+                    (&rel[..], read(&file)?)
+                };
+                let (name, ty, hash32) = write::naming(&ctx.exe, rel);
+                changes.push((path, write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
     }
@@ -739,6 +754,30 @@ pub(crate) mod tests {
         assert_eq!((on_top[0xF0], text(&on_top)), (0xAA, "Edit".to_string()));
         let replaced = packed(vec![e, r], "b");
         assert_eq!((replaced, text(&raw)), (raw, "Cash".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file for no entry is added under the name of its path; RBF0 XML is added as the RBF0 file it
+    /// describes, named without `.xml`, and any other file as it is.
+    #[test]
+    fn an_added_rbf0_xml_is_added_as_the_file_it_describes() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-addxml-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let xml = "<?xml version=\"1.0\"?>\n<rbf version=\"1\">\n  <Root>\n    <ID>app_new</ID>\n  </Root>\n</rbf>\n";
+        let (xf, other) = (dir.join("new.xml"), dir.join("note.xml"));
+        std::fs::write(&xf, xml).unwrap();
+        std::fs::write(&other, "<note/>").unwrap();
+        let out = dir.join("out");
+        pack_files(&ctx, &game, vec![("x.rpf/ui/new.xml".into(), xf), ("x.rpf/ui/note.xml".into(), other)], &out).unwrap();
+        let a = Archive::open(&ctx.exe, &out.join("x.rpf")).unwrap();
+        let get = |n: &str| a.entries.iter().find(|e| e.name == hash::name64(n)).map(|e| a.read(&ctx.exe, e).unwrap());
+        let added = get("ui/new").expect("added as ui/new");
+        assert!(added.starts_with(crate::rbf::MAGIC) && crate::rbf::to_xml(&added).unwrap().contains("<ID>app_new</ID>"));
+        assert!(get("ui/new.xml").is_none());
+        assert_eq!(get("ui/note.xml").unwrap(), b"<note/>");
         let _ = std::fs::remove_dir_all(dir);
     }
 

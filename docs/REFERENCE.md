@@ -387,6 +387,10 @@ UTF-8. A refusal names the file and says what to give instead.
   a version word; `<rbf version>` is 1 or absent, as in the game's files. What it does not take is
   refused with the element and line: text beside child elements outside `<rbf-text>`, a value of the
   wrong kind, elements nested more than 256 deep. All 1,493 come back byte for byte unedited.
+- A file that names no entry is added under its path's name (`data.rpf/7586dd004de05e68.rpf/phone/app_x/flow/app_x.zmt`
+  is name64 of `phone/app_x/flow/app_x`, type `zmt`); RBF0 XML (`<rbf>`, as `convert` writes it) is added
+  as the RBF0 file it describes, named without `.xml`. Seen in game: a phone app's flow and screen
+  added this way opened from the launcher.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
   (a table keeps up to 1 MiB of text per page). A label the table does not have is added (by its name,
   which is hashed with joaat as the game's scripts hash it, or as `0x` and 8 hex digits), up to 7/8 of
