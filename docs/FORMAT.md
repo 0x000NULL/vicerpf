@@ -1319,7 +1319,17 @@ written (through bcpack-rs too, for a format it decodes). Of the 2,547 textures 
 each one's own DDS, and its PNG where it has one, changes nothing (the ignored test
 `ttpf::tests::store_textures_bcpack_does_not_decode_come_back_from_their_dds_and_png`). Refused: a
 texture vicerpf does not read (above), an image or DDS of another size or format, a store that
-would reach 4 GiB. In the game: the sixth launch drew the map screen's filter icons from `ttdb_ui.ttpf`
+would reach 4 GiB. A PNG named for a texture the store does not have (its name, or 16 hex digits) adds one:
+it takes the form (DXGI format, tile mode, levels, chunk cuts, descriptor) of a texture of the store of the
+same size that vicerpf reads, one with alpha first (BC7, then BC3), else of the form most of that size
+have, and its chunks go after the last chunk, in the virtual space after the old end. The head is written
+again: the table with the new words before the end word, the index (moved to after the table, on 256
+bytes, past the 16 bytes the reader copies after the table) with the new descriptors and hashes put in
+hash order and its count raised, then the bytes after the hashes and up to the first chunk as they were
+(the reader skips the first; what the rest is, is not known); the head grows by whole 4 KiB, so every
+chunk keeps its place in a page. The header's count and virtual size follow. Seen in game: three
+textures added to `data/ttdb/ui/ttdb_ui.ttpf` (10,013 to 10,016; 512 x 512 and two 128 x 128, BC7) drew
+in a phone screen by their names, each declared in the screen's flow as a tiled texture resource. In the game: the sixth launch drew the map screen's filter icons from `ttdb_ui.ttpf`
 written this way (2,384 requests on it, none failed).
 
 ### DDS (written and read by vicerpf; src/texture.rs `dds`, `read_dds`)
