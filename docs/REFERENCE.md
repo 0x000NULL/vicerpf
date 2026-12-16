@@ -377,8 +377,10 @@ UTF-8. A refusal names the file and says what to give instead.
   element) or a resource. Earlier builds showed member type 48 as one number and 50 as two (they are
   two and three floats): such a value applies unedited, and is refused when edited. A value is taken
   by its place, so what is not a value is checked against the entry and refused with the member and
-  line: a tag that is not the member's (its name, or `_0x` and its hash), a changed `n` or `type`, an
-  element added or dropped. So is a number its member cannot hold: an integer or enum past its width
+  line: a tag that is not the member's (its name, or `_0x` and its hash), a changed `type`, an
+  element added or dropped. Items may be added to an array or a map (copy an `<Item>`, raise `n`),
+  anywhere in it (a sorted map's new key at its place); the old items stay in the file, unused. Seen
+  in game: the colour table (`aeedada88c420773.zmt`) with 8 colours added to its 1,010. So is a number its member cannot hold: an integer or enum past its width
   (with the range), a float past ±3.4e38 (±65,504 for a 16-bit float), which would become infinity.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
