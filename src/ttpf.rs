@@ -107,8 +107,8 @@ impl Store {
     }
 
     /// The texture a new one of `w` x `h` takes its form from (format, tile mode, levels, chunk cuts):
-    /// one vicerpf reads, of that size, in a format with alpha when the store has one (BC7, then BC3),
-    /// of the form most textures of that size have.
+    /// one vicerpf reads, of that size, BC7 sRGB (DXGI 99) before BC7 (98), BC3 sRGB (78), BC3 (77) and
+    /// any other format; among those of one format, the form most textures of that size have.
     fn donor(&self, w: u32, h: u32) -> Option<&bcpack::ttpf::Texture> {
         let same: Vec<_> = self.textures.iter().filter(|t| t.width == w && t.height == h && readable(self.platform, t)).collect();
         let count = |t: &&bcpack::ttpf::Texture| same.iter().filter(|x| (x.dxgi, x.tile_mode, x.mips) == (t.dxgi, t.tile_mode, t.mips)).count();
@@ -272,7 +272,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
                 let mut split = stem.rsplitn(3, '_');
                 if let (Some(n), Some(i), Some(base)) = (split.next(), split.next(), split.next()) {
                     if let (Ok(n), Ok(i)) = (n.parse::<u64>(), i.parse::<u64>()) {
-                        if (n + 1).is_power_of_two() && i <= n && hash & n != i {
+                        if n.checked_add(1).is_some_and(u64::is_power_of_two) && i <= n && hash & n != i {
                             errors.push(format!("{}: texture {hash:016x} belongs in {base}_{}_{n}.ttpf: {stem}.ttpf holds only the textures whose hash & {n} is {i}", f.0, hash & n));
                             continue;
                         }

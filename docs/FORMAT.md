@@ -1677,7 +1677,8 @@ root's block) and holds one element a value, in order; converting back walks the
 only the values whose text changed, in place, then the checksum. References cannot change. Items may
 be added to an array (82, 92) or a map (113), anywhere in it (a sorted map's new key at its place):
 the array is written again, the old items and the new ones, at the end of its own block, which grows
-in place; every later block and section moves on by the same multiple of 16, the block's size in the
+in place; every later block and section moves on by what the block gained (a multiple of 16; after
+the section's last block, that and its padding to 16), the block's size in the
 table and the `PSIN` section's length follow, and the count, capacity and reference are set. A
 reference is a block number and an offset in its block, so none other changes. The old items stay in
 the block, unused. Not for the older form. What is not taken, and what an item put in before the end

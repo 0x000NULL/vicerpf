@@ -720,7 +720,7 @@ fn own_arrays(doc: &Doc) -> Result<(String, Vec<Option<Arr>>)> {
     Ok((own, out.arrays.unwrap()))
 }
 
-/// `d` with the items `x` adds at the end of its arrays, as copies of each array's last item (their
+/// `d` with the items `x` adds to its arrays and maps, as copies of each array's last item (their
 /// values are put in after, as any value), and its new virtual size; None when it adds none. A
 /// reference is a region and an offset in it, so the array moves, with its new items, to the end of a
 /// copy of its region. In a PSO resource that copy is put at the end of the virtual block; the region's
