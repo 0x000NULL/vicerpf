@@ -94,7 +94,7 @@ pub fn loader_beside() -> Option<PathBuf> {
 
 /// The loader release this vicerpf takes, from the loader's own repository, and that file's SHA-256.
 pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.1.0/vicerpf_mods.dll";
-const LOADER_SHA256: &str = "PENDING-v0.1.0";
+const LOADER_SHA256: &str = "0d09b392b65ce32cadcd727a5a9a7bc158ed28572deb2f0e100a0cea0310ea69";
 
 /// `bytes`, when their SHA-256 is the pinned release's.
 fn pinned(bytes: Vec<u8>, sha256: &str) -> Result<Vec<u8>> {
@@ -118,6 +118,14 @@ pub fn install_loader(root: &Path, from: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
+/// `bytes` written into the mods folder `root` (made if it is not there) as the loader; returns where.
+pub fn write_loader(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
+    let to = root.join(LOADER);
+    std::fs::write(&to, bytes).with_context(|| format!("writing {}", to.display()))?;
+    Ok(to)
+}
+
 /// `mod loader`: put the loader into the mods folder, from `from` or else downloaded after asking (`yes` skips the question).
 pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
     let old = std::fs::read(root.join(LOADER)).ok();
@@ -133,9 +141,7 @@ pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
             fetch_loader()?
         }
     };
-    std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
-    let to = root.join(LOADER);
-    std::fs::write(&to, &bytes).with_context(|| format!("writing {}", to.display()))?;
+    let to = write_loader(root, &bytes)?;
     let note = match old { Some(o) if o != bytes => " (replacing a different loader)", _ => "" };
     println!("wrote {}{note}", to.display());
     Ok(())

@@ -28,14 +28,6 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
-      # the mod loader (a VIctory mod, x64 only; MinHook comes by FetchContent): the zip holds it beside vicerpf.exe
-      - name: mod loader
-        if: matrix.name == 'windows-x64'
-        shell: bash
-        run: |
-          cmake -S tools/modloader -B modloader-build -A x64
-          cmake --build modloader-build --config Release
-          test -f modloader-build/Release/vicerpf_mods.dll
       - name: package
         shell: bash
         run: |
@@ -46,7 +38,6 @@ jobs:
           cp docs/REFERENCE.md "$dir"/docs/
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             cp target/${{ matrix.target }}/release/vicerpf.exe "$dir"/
-            if [[ "${{ matrix.name }}" == windows-x64 ]]; then cp modloader-build/Release/vicerpf_mods.dll "$dir"/; fi
             7z a "$dir.zip" "$dir" > /dev/null
           else
             cp target/${{ matrix.target }}/release/vicerpf "$dir"/

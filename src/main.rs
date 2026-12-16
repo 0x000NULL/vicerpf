@@ -285,7 +285,7 @@ enum Cmd {
         #[arg(long)]
         serve: bool,
     },
-    /// Mods for the mod loader (tools/modloader)
+    /// Mods for the mod loader (vicerpf_mods.dll, github.com/0x000NULL/vicerpf-modloader)
     Mod {
         #[command(subcommand)]
         cmd: ModCmd,

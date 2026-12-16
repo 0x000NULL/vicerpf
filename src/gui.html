@@ -267,7 +267,7 @@ function renderStaged() {
 const loader = () => api('/api/loader').then(r => r.json()).then(l => {
   const el = $('#loader'); el.hidden = !l.warning;
   // not beside the program: the person chooses the file (the server takes it only if it is the loader)
-  el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game stops on a rebuilt archive. It is not beside the program (it comes in the release zip, or build tools/modloader): choose the file you have, to copy it there.`);
+  el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game stops on a rebuilt archive. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.`);
   if (l.warning) {
     const b = document.createElement('button');
     const done = () => { toast('Mod loader copied.', 4000); loader(); };
@@ -276,6 +276,10 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
       b.id = 'copy-loader'; b.textContent = 'Copy the mod loader here';
       b.onclick = () => api('/api/loader', { method: 'POST' }).then(done).catch(fail);
     } else {
+      const dl = document.createElement('button');
+      dl.id = 'download-loader'; dl.textContent = 'Download the mod loader';
+      dl.onclick = () => { dl.disabled = true; api('/api/loader', { method: 'POST' }).then(done).catch(e => { dl.disabled = false; fail(e); }); };
+      el.append(' ', dl);
       b.id = 'choose-loader'; b.textContent = 'Choose vicerpf_mods.dll…';
       b.onclick = () => pick('.dll', f => api('/api/loader', { method: 'POST', body: f }).then(done).catch(fail));
     }

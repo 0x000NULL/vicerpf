@@ -41,7 +41,7 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
    解压到任意位置。
 2. 双击 `vicerpf.exe`。按提示选择游戏文件夹（包含 `game_scarlett_master.exe` 的文件夹）；它会被记住。第一次启动
    还会构建一次名称列表（需要几分钟），这样条目会按名称显示。
-3. 在窗口中点击 **Changes**。如果它警告模组加载器缺失，点击 **Copy the mod loader here**：mods 文件夹中没有
+3. 在窗口中点击 **Changes**。如果它警告模组加载器缺失，点击 **Download the mod loader**（下载加载器并校验）：mods 文件夹中没有
    `vicerpf_mods.dll` 时，游戏遇到重建的归档会停止。
 4. 在搜索框中输入 `pausemenu_textures`，打开这个纹理字典。点击某个纹理的 **PNG** 把它保存下来。
 5. 修改这个 PNG（保持尺寸不变），然后把它拖放到该纹理的图片上。**Changes** 现在显示 1。

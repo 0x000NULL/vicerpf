@@ -476,7 +476,11 @@ impl App<'_> {
             ("GET", "/api/mods") => ok_json(self.mods()?),
             ("POST", "/api/loader") => {
                 if body.is_empty() {
-                    mods::install_loader(&self.mods_root, &mods::loader_beside().context("the loader is not beside the program: choose the file")?)?;
+                    // beside the program (a release zip up to 0.3.4) it is copied; else the pinned release is downloaded and checked
+                    match mods::loader_beside() {
+                        Some(f) => drop(mods::install_loader(&self.mods_root, &f)?),
+                        None => drop(mods::write_loader(&self.mods_root, &mods::fetch_loader()?)?),
+                    }
                 } else {
                     self.loader_from(body)?;
                 }

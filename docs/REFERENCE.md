@@ -126,13 +126,14 @@ file (a PCM sound by a WAV file), checked when the file is given; a PNG and a DD
 replace each other. A replaced texture shows its new picture (a DDS's level 0, where its format has a PNG
 form), and its PNG button still saves the game's own. The Changes panel says so whenever the mod loader is not in the mods folder, and
 **Build and install** says it again: the game stops on a rebuilt archive without `vicerpf_mods.dll`.
-When that file lies beside the running program, the warning has a button, **Copy the mod loader here**,
-that copies it into the mods folder (making the folder) and the warning goes away; `vicerpf mod loader
-[--mods <folder>]` does the same from a terminal. When it is not beside the program the warning has a
-button, **Choose vicerpf_mods.dll...**, which copies the file you choose into the mods folder (a file that
-is not the loader is refused). The release workflow packs `vicerpf_mods.dll` beside
-`vicerpf.exe` in the Windows x64 zip from 0.3.0 on; for other builds, build it
-from `tools\modloader` (its README says how) and put it beside the program, choose it, or put it into the mods folder.
+When that file lies beside the running program (release zips up to 0.3.4), the warning's button **Copy the
+mod loader here** copies it into the mods folder (making the folder) and the warning goes away. Otherwise the
+warning has **Download the mod loader**, which downloads the loader release this vicerpf names from
+[vicerpf-modloader](https://github.com/0x000NULL/vicerpf-modloader) and writes it only when its SHA-256 is the one
+built into vicerpf, and **Choose vicerpf_mods.dll...**, which copies a file you choose (a file that is not the
+loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a terminal: it asks before it
+downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have. From 0.4.0 the release zips do not
+carry the loader; it is built and released, with its proof of origin, in its own repository.
 
 ## Convert
 
@@ -640,7 +641,7 @@ change size; one with a physical block (pixels, vertices) keeps its length.
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's
 loose files go into (laid out like the package: `common.rpf\data\version.txt`, nested archives
-included), each once. `tools\modloader` is a mod (`vicerpf_mods.dll`) for every Xbox layer (VIctory and its
+included), each once. The mod loader ([vicerpf-modloader](https://github.com/0x000NULL/vicerpf-modloader)) is a mod (`vicerpf_mods.dll`) for every Xbox layer (VIctory and its
 forks, darner, larp and its forks) that makes the game open those rebuilt archives in place of its own, so the
 install is never changed; see its README. Which layers it was run under, and when: ViceHook's
 [docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md).

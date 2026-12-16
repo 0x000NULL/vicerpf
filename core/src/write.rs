@@ -12,7 +12,7 @@
 //! written as 0: it gives the length of a block after the last entry, encrypted under key 0x10000003
 //! that the executable does not hold, and that block is not written. Header +0x28 is kept. The old
 //! signature (chunk 6) is kept but no longer matches: the game loads the archive only with its
-//! signature check off (tools/modloader).
+//! signature check off (github.com/0x000NULL/vicerpf-modloader).
 
 use crate::exe::Exe;
 use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS};

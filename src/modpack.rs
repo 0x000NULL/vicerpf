@@ -1,6 +1,6 @@
 //! `vicerpf mod pack`: loose files laid out like the package (`common.rpf/data/version.txt`,
 //! `data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt`) into rebuilt archives, for the mod
-//! loader (tools/modloader) to give the game in place of its own. Each archive is rebuilt once, with
+//! loader (vicerpf_mods.dll, github.com/0x000NULL/vicerpf-modloader) to give the game in place of its own. Each archive is rebuilt once, with
 //! every file meant for it and for the archives nested in it. `vicerpf mod check` does the same work
 //! without writing the archives (the writer's own checks run, `write::check`), and lists every problem
 //! instead of stopping at the first. A texture store (`data/ttdb/**/*.ttpf`, a loose file) is written
