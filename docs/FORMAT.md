@@ -1309,8 +1309,8 @@ Checked against:
 Writing (vicerpf, `<store>.ttpf/<texture>.png` or `.dds` in a mod folder): the textures named are decoded from
 their chunks, their pixels replaced (every level made from the image and encoded in the texture's own
 format, or a DDS's levels taken as they are, as in a dictionary), and their chunks written again with the same virtual bounds, as zlib (codec
-8, best compression) or, for `mod live`, stored. The header, the index and everything before the first
-chunk stay as they were; every other chunk keeps its stored bytes, codec and pad, and its place within
+8, best compression) or, for `mod live`, stored. Unless a texture is added, the header, the index and
+everything before the first chunk stay as they were; every other chunk keeps its stored bytes, codec and pad, and its place within
 a 4 KiB page (a replaced chunk's pad makes up the difference, up to 4,095 bytes); the chunk words get
 the new offsets and the end word the new size. A PNG that is already the texture's level 0 changes
 nothing: an unedited round trip of `ttdb_ui.ttpf` gives the store's own bytes. A store written is read
@@ -1319,15 +1319,18 @@ written (through bcpack-rs too, for a format it decodes). Of the 2,547 textures 
 each one's own DDS, and its PNG where it has one, changes nothing (the ignored test
 `ttpf::tests::store_textures_bcpack_does_not_decode_come_back_from_their_dds_and_png`). Refused: a
 texture vicerpf does not read (above), an image or DDS of another size or format, a store that
-would reach 4 GiB. A PNG named for a texture the store does not have (its name, or 16 hex digits) adds one:
+would reach 4 GiB, more than 65,535 textures (0x143BDD92B), a virtual space that would reach 8 GiB (a
+descriptor's page has 21 bits); `mod check` reports these too. A PNG named for a texture the store does not have (its name, or 16 hex digits) adds one:
 it takes the form (DXGI format, tile mode, levels, chunk cuts, descriptor) of a texture of the store of the
-same size that vicerpf reads, one with alpha first (BC7, then BC3), else of the form most of that size
-have, and its chunks go after the last chunk, in the virtual space after the old end. The head is written
+same size that vicerpf reads: the first DXGI format among them of BC7 sRGB, BC7, BC3 sRGB and BC3, else
+any, and of that format the form most of them have, and its chunks go after the last chunk, in the virtual space after the old end. The head is written
 again: the table with the new words before the end word, the index (moved to after the table, on 256
 bytes, past the 16 bytes the reader copies after the table) with the new descriptors and hashes put in
 hash order and its count raised, then the bytes after the hashes and up to the first chunk as they were
 (the reader skips the first; what the rest is, is not known); the head grows by whole 4 KiB, so every
-chunk keeps its place in a page. The header's count and virtual size follow. Seen in game: three
+chunk keeps its place in a page. The header's count and virtual size follow. A store named `_i_n` takes
+only a texture whose hash & n is i (the index reader, above); one of another is refused, naming the
+store it belongs in. `mod pack` and `mod check` warn of each texture added (a misspelt name adds one). Seen in game: three
 textures added to `data/ttdb/ui/ttdb_ui.ttpf` (10,013 to 10,016; 512 x 512 and two 128 x 128, BC7) drew
 in a phone screen by their names, each declared in the screen's flow as a tiled texture resource. In the game: the sixth launch drew the map screen's filter icons from `ttdb_ui.ttpf`
 written this way (2,384 requests on it, none failed).

@@ -5,9 +5,10 @@
 //! The game finds a texture's bytes through the chunk table alone (0x144FFD520), and what it checks is
 //! kept: chunk words in ascending virtual order (a binary search, 0x144FFD5B0); a compressed chunk read
 //! whole and from its start (0x144FFD65A, 0x144FFD66C), so a replaced texture keeps its chunks' virtual
-//! bounds and the index (ETPF) is not touched; a chunk's stored size the gap to the next word's offset
-//! less its pad (0x144FFD6DC to 0x144FFD6FB); file offsets computed in 32 bits (0x144FFD6FD), so a store
-//! stays under 4 GiB. A replaced chunk is written as zlib (codec 8, as 918,223 of the package's 1,026,833
+//! bounds and the index (ETPF) is not touched unless a texture is added; a chunk's stored size the gap to
+//! the next word's offset less its pad (0x144FFD6DC to 0x144FFD6FB); file offsets computed in 32 bits
+//! (0x144FFD6FD), so a store stays under 4 GiB; at most 65,535 textures (0x143BDD92B) and a virtual space
+//! under 8 GiB (a descriptor's 21-bit page). A replaced chunk is written as zlib (codec 8, as 918,223 of the package's 1,026,833
 //! chunks are) or stored (codec 0, `mod live`), never BCPack, which vicerpf cannot encode. Every other
 //! chunk keeps its bytes and its place within a 4 KiB page.
 
@@ -231,6 +232,15 @@ pub struct Edit {
     chunks: Vec<Vec<u8>>,
     /// level 0's elements as they now are (texture.rs), for reading the store back
     level0: Vec<u8>,
+    /// the member it comes from (the last file of the texture)
+    file: String,
+}
+
+impl Edit {
+    /// The member that adds a texture the store did not have; None for a replacement.
+    pub fn added(&self) -> Option<&str> {
+        self.new.as_ref().map(|_| self.file.as_str())
+    }
 }
 
 /// The textures `files` (`<texture>.png` or `.dds`, in mod order: a later file of one texture wins)
@@ -257,14 +267,33 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
             Some(t) => (t, false),
             None => {
                 let f = fs.last().unwrap();
-                let size = (!f.0.to_ascii_lowercase().ends_with(".dds")).then(|| std::fs::read(&f.1).ok().and_then(|b| texture::read_png(&b).ok())).flatten().map(|p| (p.width, p.height));
-                match size.and_then(|(w, h)| st.donor(w, h)) {
+                // a store named `_<i>_<n>` holds the textures whose hash & n is i (docs/FORMAT.md, the index reader)
+                let stem = st.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut split = stem.rsplitn(3, '_');
+                if let (Some(n), Some(i), Some(base)) = (split.next(), split.next(), split.next()) {
+                    if let (Ok(n), Ok(i)) = (n.parse::<u64>(), i.parse::<u64>()) {
+                        if (n + 1).is_power_of_two() && i <= n && hash & n != i {
+                            errors.push(format!("{}: texture {hash:016x} belongs in {base}_{}_{n}.ttpf: {stem}.ttpf holds only the textures whose hash & {n} is {i}", f.0, hash & n));
+                            continue;
+                        }
+                    }
+                }
+                if f.0.to_ascii_lowercase().ends_with(".dds") {
+                    errors.push(format!("{}: {} has no texture {hash:016x}; a new one is added from a PNG", f.0, st.path.display()));
+                    continue;
+                }
+                let png = std::fs::read(&f.1).map_err(anyhow::Error::from).and_then(|b| texture::read_png(&b)).with_context(|| format!("reading {}", f.1.display()));
+                let (w, h) = match png {
+                    Ok(p) => (p.width, p.height),
+                    Err(e) => {
+                        errors.push(format!("{}: {e:#}", f.0));
+                        continue;
+                    }
+                };
+                match st.donor(w, h) {
                     Some(d) => (d, true),
                     None => {
-                        errors.push(match size {
-                            None => format!("{}: {} has no texture {hash:016x}; a new one is added from a PNG", f.0, st.path.display()),
-                            Some((w, h)) => format!("{}: {} has no texture {hash:016x}, and none of {w} x {h} vicerpf reads to take a new one's form from", f.0, st.path.display()),
-                        });
+                        errors.push(format!("{}: {} has no texture {hash:016x}, and none of {w} x {h} vicerpf reads to take a new one's form from", f.0, st.path.display()));
                         continue;
                     }
                 }
@@ -309,7 +338,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
                 (st.index[i..i + 16].try_into().unwrap(), k.clone().map(|k| vstart(st.words[k + 1]) - vstart(st.words[k])).collect())
             });
             let k = if new.is_some() { 0..0 } else { k };
-            Ok(Some(Edit { hash, k, new, codec: if stored { 0 } else { ZLIB }, chunks, level0 }))
+            Ok(Some(Edit { hash, k, new, codec: if stored { 0 } else { ZLIB }, chunks, level0, file: fs.last().unwrap().0.clone() }))
         };
         match one() {
             Ok(e) => out.extend(e),
@@ -322,12 +351,23 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
 
 /// A warning for each of `edits` that adds a texture: a misspelt name adds one too, and nothing reads it.
 pub fn added(edits: &[Edit]) -> Vec<String> {
-    edits.iter().filter(|e| e.new.is_some()).map(|e| format!("{:016x}: no such texture, so it is added; the game reads it only where something names it", e.hash)).collect()
+    edits.iter().filter_map(|e| Some(format!("{}: no such texture, so it is added as {:016x}; the game reads it only where something names it", e.added()?, e.hash))).collect()
 }
 
 /// `st` with `edits` (from `edits`) into `out`: the header, table and index as they were but for the
-/// chunk words, every chunk in table order, each one not replaced copied as it is.
+/// chunk words (unless a texture is added: see `added_head`), every chunk in table order, each one not
+/// replaced copied as it is. Refused: a store of 4 GiB or more, more than 65,535 textures, a virtual
+/// space of 8 GiB or more.
 pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
+    write_or_check(st, edits, Some(out))
+}
+
+/// What `write` would refuse (`mod check`), with no chunk read or written.
+pub fn check(st: &Store, edits: &[Edit]) -> Result<()> {
+    write_or_check(st, edits, None)
+}
+
+fn write_or_check(st: &Store, edits: &[Edit], out: Option<&mut dyn Write>) -> Result<()> {
     let n = st.words.len();
     let mut words = st.words.clone();
     let mut f = std::fs::File::open(&st.path)?;
@@ -388,6 +428,7 @@ pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
     for (i, w) in words.iter().enumerate() {
         head[0x10 + 8 * i..0x18 + 8 * i].copy_from_slice(&w.to_le_bytes());
     }
+    let Some(out) = out else { return Ok(()) };
     out.write_all(&head)?;
     for p in plan {
         match p {
@@ -665,7 +706,7 @@ pub(crate) mod tests {
         // the index stays in hash order and the textures there keep their bytes
         let (e, errors) = edits(&st, &[("0000000000000000.png".into(), magenta.clone())], false);
         assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
-        assert_eq!(super::added(&e), ["0000000000000000: no such texture, so it is added; the game reads it only where something names it"]);
+        assert_eq!(super::added(&e), ["0000000000000000.png: no such texture, so it is added as 0000000000000000; the game reads it only where something names it"]);
         let added = dir.join("added.ttpf");
         write(&st, &e, &mut std::fs::File::create(&added).unwrap()).unwrap();
         read_back(&added, &e).unwrap();
@@ -688,6 +729,64 @@ pub(crate) mod tests {
         assert!(errors.len() == 1 && errors[0].contains("two files for texture 0000000000000001 in one folder"), "{errors:?}");
         let (_, errors) = edits(&st, &[same[0].clone(), ("0000000000000001.png".to_string(), other)], false);
         assert!(errors.iter().all(|e| !e.contains("two files")), "{errors:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two textures added in one write with a replacement: their pages follow the old end in file order,
+    /// the header's virtual size is the new end; added in stored chunks (`mod live`'s first pack), one
+    /// then takes a new image in place. A split store (`_<i>_<n>`) refuses a texture of another split,
+    /// naming the store it belongs in; an unreadable PNG for a new texture is told as unreadable.
+    #[test]
+    fn textures_are_added_with_a_replacement_stored_and_by_split() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpfadd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("s.ttpf");
+        store(&src);
+        let st = Store::open(&src).unwrap();
+        let (magenta, red) = (dir.join("magenta.png"), dir.join("red.png"));
+        std::fs::write(&magenta, flat_png(64, [255, 0, 255, 255])).unwrap();
+        std::fs::write(&red, flat_png(64, [255, 0, 0, 255])).unwrap();
+        let px = |st: &Store, i: usize, c: [u8; 4]| texture::read_png(&st.png(&st.textures[i]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == c);
+        let files = [("0000000000000000.png".to_string(), magenta.clone()), ("0000000000000003.png".to_string(), magenta.clone()), ("0000000000000001.png".to_string(), red.clone())];
+        let (e, errors) = edits(&st, &files, false);
+        assert!(e.len() == 3 && errors.is_empty(), "{errors:?}");
+        assert_eq!(e.iter().map(|e| e.added()).collect::<Vec<_>>(), [Some("0000000000000000.png"), Some("0000000000000003.png"), None]);
+        let out = dir.join("two.ttpf");
+        write(&st, &e, &mut std::fs::File::create(&out).unwrap()).unwrap();
+        read_back(&out, &e).unwrap();
+        let new = Store::open(&out).unwrap();
+        assert_eq!(new.textures.iter().map(|t| (t.hash, t.vstart)).collect::<Vec<_>>(), [(0, 0x12000), (1, 0x1000), (2, 0x2000), (3, 0x13000)]);
+        assert!(px(&new, 0, [255, 0, 255, 255]) && px(&new, 1, [255, 0, 0, 255]) && px(&new, 3, [255, 0, 255, 255]));
+        assert_eq!(new.png(&new.textures[2]).unwrap(), st.png(&st.textures[1]).unwrap());
+        let bytes = std::fs::read(&out).unwrap();
+        let end = vstart(*new.words.last().unwrap());
+        assert_eq!((u64::from_le_bytes(bytes[8..16].try_into().unwrap()) & 0xFF_FFFF_FFFF, end), (0x14000, 0x14000));
+
+        // stored, as `mod live` packs first; then edited in place
+        let (e, errors) = edits(&st, &files[..1], true);
+        assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+        let live = dir.join("live.ttpf");
+        write(&st, &e, &mut std::fs::File::create(&live).unwrap()).unwrap();
+        read_back(&live, &e).unwrap();
+        let new = Store::open(&live).unwrap();
+        assert_eq!(codec(new.words[new.word_at(new.textures[0].vstart).unwrap()]), 0);
+        write_in_place(&live, &[("0000000000000000.png".into(), red.clone())]).unwrap();
+        assert!(px(&Store::open(&live).unwrap(), 0, [255, 0, 0, 255]));
+
+        // a split store: hash & 3 must be 1
+        let split = dir.join("x_1_3.ttpf");
+        store(&split);
+        let sp = Store::open(&split).unwrap();
+        let (_, errors) = edits(&sp, &files[..1], false);
+        assert!(errors.len() == 1 && errors[0].contains("texture 0000000000000000 belongs in x_0_3.ttpf"), "{errors:?}");
+        let (e, errors) = edits(&sp, &[("0000000000000005.png".into(), magenta)], false);
+        assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+
+        // an unreadable PNG for a texture the store does not have
+        let bad = dir.join("bad.png");
+        std::fs::write(&bad, b"\x89PNG broken").unwrap();
+        let (_, errors) = edits(&st, &[("0000000000000000.png".into(), bad)], false);
+        assert!(errors.len() == 1 && errors[0].contains("not a whole PNG") && !errors[0].contains("a new one is added"), "{errors:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

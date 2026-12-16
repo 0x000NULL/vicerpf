@@ -348,7 +348,12 @@ fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option
     let (edits, errors) = ttpf::edits(&st, &members, r.stored);
     r.errors.extend(errors.into_iter().map(|e| format!("{rel}/{e}")));
     r.warnings.extend(ttpf::added(&edits).into_iter().map(|w| format!("{rel}/{w}")));
-    let Some(dest) = dest else { return Ok(()) };
+    let Some(dest) = dest else {
+        if let Err(e) = ttpf::check(&st, &edits) {
+            r.errors.push(format!("{rel}: {e:#}"));
+        }
+        return Ok(());
+    };
     print_warnings(r);
     if !r.errors.is_empty() {
         bail!("{}", r.errors.join("\n"));
@@ -800,6 +805,34 @@ pub(crate) mod tests {
         rebuild(&ctx, &a, files, None, &mut r).unwrap();
         assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
         assert!(r.errors[0].starts_with("outer.rpf/inner.rpf: a whole file for an archive"), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A texture added to a store is told by a warning, in check and pack; check reports what the store's
+    /// writer refuses (here a virtual space past 8 GiB).
+    #[test]
+    fn an_added_texture_is_warned_and_check_reports_the_store_limits() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-storeadd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("s.ttpf");
+        let mut bytes = ttpf::tests::store(&src);
+        let png = dir.join("a.png");
+        std::fs::write(&png, ttpf::tests::flat_png(64, [255, 0, 255, 255])).unwrap();
+        let files = || vec![(vec!["my_sign.png".to_string()], png.clone())];
+        let warned = |r: &Report| r.warnings.len() == 1 && r.warnings[0].starts_with("data/ttdb/s.ttpf/my_sign.png: no such texture, so it is added as ");
+        let mut r = Report::default();
+        store(&src, "data/ttdb/s.ttpf", files(), None, &mut r).unwrap();
+        assert!(r.errors.is_empty() && warned(&r), "{:?} {:?}", r.errors, r.warnings);
+        let mut r = Report::default();
+        store(&src, "data/ttdb/s.ttpf", files(), Some(&dir.join("out.ttpf")), &mut r).unwrap();
+        assert!(r.errors.is_empty() && warned(&r), "{:?} {:?}", r.errors, r.warnings);
+        // the end word's virtual start just under 8 GiB: one more page passes it
+        let w = u64::from_le_bytes(bytes[0x30..0x38].try_into().unwrap());
+        bytes[0x30..0x38].copy_from_slice(&((w & !0x000F_FFFF_C000_0000) | 0x1F_FFFF << 30).to_le_bytes());
+        std::fs::write(&src, &bytes).unwrap();
+        let mut r = Report::default();
+        store(&src, "data/ttdb/s.ttpf", files(), None, &mut r).unwrap();
+        assert!(r.errors.len() == 1 && r.errors[0].starts_with("data/ttdb/s.ttpf: ") && r.errors[0].contains("8 GiB"), "{:?}", r.errors);
         let _ = std::fs::remove_dir_all(dir);
     }
 

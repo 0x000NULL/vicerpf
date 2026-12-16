@@ -435,9 +435,14 @@ UTF-8. A refusal names the file and says what to give instead.
   unedited PNG changes nothing: `ttdb_ui.ttpf` (845 MB) comes back byte for byte. `<store>.ttpf/<texture>.dds`
   is taken as a dictionary's DDS is; of the 2,547 store textures read through src/texture.rs (not
   bcpack-rs), each one's own DDS and PNG change nothing (an ignored test). A PNG for a texture the store
-  does not have adds one under that name, in the form of a texture of the same size (BC7 or BC3 first);
-  a size the store has no readable texture of is refused. `mod pack` warns for each one added, naming
-  the store and the hash, since a misspelt name adds a texture nothing reads. Seen in game: three added to `ttdb_ui.ttpf`,
+  does not have adds one under that name, in the form of a
+  texture of the same size that vicerpf reads: of those, the ones of the first DXGI format found of BC7
+  sRGB (99), BC7 (98), BC3 sRGB (78) and BC3 (77), else all, and of them the form (format, tile mode,
+  levels) most have, then the first in the store. So one BC7 sRGB texture of that size gives the added
+  one its sRGB form, even beside many BC7 ones. A size the store has no readable texture of is refused,
+  and in a store named `_<i>_<n>` (`ttdb_maps_3_7`) a texture whose hash & n is not i: the error names
+  the store it belongs in. `mod pack` and `mod check` warn for each one added, naming the file and the hash,
+  since a misspelt name adds a texture nothing reads. Seen in game: three added to `ttdb_ui.ttpf`,
   drawn by name in a phone screen (each declared in its flow as a tiled texture resource).
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (`ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). An AWC stream has no place
@@ -937,8 +942,9 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
 - Texture stores: textures of one slice only, not the pixel formats of 2, 4 and 8 bytes in 64 KiB tiles
   nor BC6H in BCPack chunks (Convert), replaced by PNG or DDS of their own size; textures cannot be
-  added or resized; a store must stay
-  under 4 GiB (the game reads its offsets in 32 bits). Its replaced chunks are zlib, not BCPack, which
+  resized (one is added in the form of one of its size, above); a store must stay
+  under 4 GiB (the game reads its offsets in 32 bits), hold at most 65,535 textures and keep a virtual
+  space under 8 GiB; `mod check` reports these. Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
   package's 1,026,833 chunks are zlib); a store written by vicerpf was drawn in the sixth launch.
 - PSIN and PSO resources: values change, references do not; items can be added to an array or a
