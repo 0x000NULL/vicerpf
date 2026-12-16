@@ -1443,8 +1443,9 @@ pointers of the root and of the schema and region tables point into the virtual 
 an offset) or the physical block (0x60000000 + an offset, which needs the entry's virtual size): the
 map files of type 73 keep regions there.
 
-Items added (vicerpf's choice). XML may add items at the end of an array (types 82 and 92) as
-copies of its last item, edited: a map file's entities are added so. A reference is a region and an
+Items added (vicerpf's choice). XML may add items to an array (types 82 and 92) or a map (113),
+anywhere in it: the new items are copies of its last item, and the XML's values then go in by place
+(a map file's entities are added so). A reference is a region and an
 offset in it, so the region of the array is copied to the end of the virtual block (at a multiple of
 16), the array's elements and the new ones after the copy, and the region's record gets the new size
 and pointer and the array its new count, capacity and reference; nothing else moves, and the
@@ -1455,7 +1456,12 @@ memory block more than before (the page map has a slot for each), and the used s
 written as 0, since a nonzero one would free the moved regions (Text tables, the used size). Not
 taken: items taken away (the items after would move, and what points at them by index, as a
 parent entity may, would not follow), items for an empty
-array, and copies of an item whose struct holds non-empty arrays or references of its own. One map
+array, and copies of an item whose struct holds non-empty arrays or references of its own (a fixed
+array, type 80, is copied whole). An item put in before the end moves the items after it in the same
+way, and nothing renumbers what points at them by index: the mod's author must. When the items hold
+arrays of their own, new items go at the end: the given items are paired with the entry's by place,
+so after one put in the middle each is compared with its old neighbour, and nested arrays of other
+sizes are refused (as items taken away, or as items for an empty array). One map
 file (ss_09_slod1_24_1026_1529.zmap of suburbs_south's ss_metadata.rpf) was rebuilt with a second
 entity, a copy of its first 25 m away with its own ID: `verify --deep` finds no problem in the
 rebuilt archive, the map file converts back to the XML given, and the other 5,760 entries are their
@@ -1671,7 +1677,8 @@ the array is written again, the old items and the new ones, at the end of its ow
 in place; every later block and section moves on by the same multiple of 16, the block's size in the
 table and the `PSIN` section's length follow, and the count, capacity and reference are set. A
 reference is a block number and an offset in its block, so none other changes. The old items stay in
-the block, unused. Not for the older form. Seen in game: the colour table (`main_colortable.zmt`,
+the block, unused. Not for the older form. What is not taken, and what an item put in before the end
+means for indices and for items that hold arrays, is as for a resource (Resources, Items added). Seen in game: the colour table (`main_colortable.zmt`,
 data.rpf `aeedada88c420773.zmt`) grown from 1,010 to 1,018 colours, all 1,010 stock ones kept; the
 eight new names drew in a phone screen. An unedited file gives the same bytes. XML from earlier builds has no `block`: it
 started at the first block and showed maps as hex, and it is applied that way, so the values it holds

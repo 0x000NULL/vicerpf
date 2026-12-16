@@ -76,7 +76,7 @@ texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game f
 that matched, and a preview of each entry: texture dictionaries and stores as a grid of images, sounds with
 players (a sound of a codec vicerpf does not decode has none), text tables as an editable list, PSIN data,
 PSO resources (map files among them) and RBF0 layouts as XML in an editor (**Stage edits** stages the
-`.xml`; values change, and items are added at the end of an array by copying its last `<Item>` and raising
+`.xml`; values change, and items are added to an array or a map by copying an `<Item>` and raising
 `n`, as for `mod pack`), models (`.zdr`, `.zdd`, `.zft`, a vehicle with its wheels) in a 3D view (WebGL2:
 drag to turn, wheel to zoom; **Export glTF** gives the file `convert` writes), text, and hex. A store's texture is replaced as a dictionary's
 (Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole (its row has no
@@ -164,7 +164,7 @@ Each entry goes to its own path under the output folder, by what it holds:
   resource is what the game makes of a PSIN file, and it carries its schemas. Of the package's
   290,294 PSO resources, 30,511 are text tables, which go to JSON (next); the other 259,783 all
   convert (12,138 without a value shown as hex) and come back byte for byte. Their XML may also add
-  items at the end of an array, such as an entity of a map file: copy the last `<Item>`, edit it
+  items to an array or a map, such as an entity of a map file: copy the last `<Item>`, edit it
   (a new ID and position), and set the array's `n` to the number of items. Of data.rpf's 5,321
   `.zmt` entries, 2,573 are PSIN and 1,286 resources; the 1,462 that start with `RBF0` convert as
   the next bullet says. Entries of types 64 to 115 are named with the extension the executable's second
@@ -364,7 +364,8 @@ PowerShell) is taken; UTF-16 or another encoding is refused with the file and th
 UTF-8. A refusal names the file and says what to give instead.
 
 - `<entry>.xml`: a PSIN file's or a PSO resource's values (numbers, vectors, names, enums), written
-  in place; array and map sizes and references can not change. A PSIN file's checksum (CHKS) is
+  in place; references can not change, and items may be added to arrays and maps (below). A PSIN
+  file's checksum (CHKS) is
   recomputed; a resource has none. All 2,573 PSIN files of data.rpf come back byte for byte unedited
   (17,766 in the package), and so do all 259,783 PSO resources that are not text tables (converted
   and applied in memory). In every map
@@ -378,10 +379,15 @@ UTF-8. A refusal names the file and says what to give instead.
   two and three floats): such a value applies unedited, and is refused when edited. A value is taken
   by its place, so what is not a value is checked against the entry and refused with the member and
   line: a tag that is not the member's (its name, or `_0x` and its hash), a changed `type`, an
-  element added or dropped. Items may be added to an array or a map (copy an `<Item>`, raise `n`),
-  anywhere in it (a sorted map's new key at its place); the old items stay in the file, unused. Seen
-  in game: the colour table (`aeedada88c420773.zmt`) with 8 colours added to its 1,010. So is a number its member cannot hold: an integer or enum past its width
+  element added or dropped. So is a number its member cannot hold: an integer or enum past its width
   (with the range), a float past ±3.4e38 (±65,504 for a 16-bit float), which would become infinity.
+  Items may be added to an array or a map (copy an `<Item>`, raise `n`), anywhere in it (a sorted
+  map's new key at its place); the old items stay in the file, unused. An item put in before the end
+  moves every item after it one place on, and nothing else is renumbered: a value elsewhere that
+  points at those items by their index (a parent index, for example) must be changed by hand. When
+  the items hold arrays of their own, add new items at the end: an item put in the middle is compared
+  with the wrong neighbour and can be refused. Seen in game: the colour table
+  (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
   65,535 bytes (its length is a u16); an element's text any length (a u32, which the game's reader
@@ -935,10 +941,13 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
   under 4 GiB (the game reads its offsets in 32 bits). Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
   package's 1,026,833 chunks are zlib); a store written by vicerpf was drawn in the sixth launch.
-- PSIN and PSO resources: values change, structure (array and map sizes, references) does not, but
-  for items added at the end of an array of a PSO resource (a map file's entities: copy the last
-  `<Item>`, edit it, set `n`); items cannot be taken away (move an entity away instead), an empty
-  array gets none, and an item whose struct holds arrays or references of its own is not copied. An
+- PSIN and PSO resources: values change, references do not; items can be added to an array or a
+  map, anywhere in it (a map file's entities: copy the last `<Item>`, edit it, set `n`), but not in a
+  PSIN file of the older form. Items cannot be taken away (move an entity away instead), an empty
+  array gets none, and an item whose struct holds arrays or references of its own (non-empty) is not
+  copied; fixed arrays are copied whole. An item put in before the end moves the later ones, so a
+  value that points at them by index (a parent index) must be renumbered by hand; items that hold
+  arrays of their own go at the end. An
   added entity was drawn in the sixth launch (one of a building, under a low-detail parent, was not
   seen). Also
   some member types show as hex (in the older PSIN form also the vectors the game gives no type).

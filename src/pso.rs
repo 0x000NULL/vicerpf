@@ -27,8 +27,8 @@
 //!
 //! Other types (8, 12, 66, 68, 77, 79, 83, 99, 101, 117, ...) are shown as hex. The XML holds
 //! one element per value, in order; converting back walks the same order and writes only the values
-//! whose text changed, in place, so an unedited file gives the same bytes. Array and map sizes and
-//! references can not change. XML whose root element has no `block` attribute was written before the
+//! whose text changed, in place, so an unedited file gives the same bytes. References can not change;
+//! items may be added to an array or a map, anywhere in it (`grown`). XML whose root element has no `block` attribute was written before the
 //! root and the maps were read (earlier builds): it starts at the first block and shows maps as hex,
 //! and is applied that way. A `block` that is not the root's block is refused.
 
@@ -147,7 +147,7 @@ struct Out<'a> {
     /// where every value and container is, for the survey's blocks reached
     #[cfg(test)]
     seen: Vec<usize>,
-    /// when collected: every container shown with `n`, in the XML's order (None: a fixed array or a map)
+    /// when collected: every container shown with `n`, in the XML's order (None: a fixed array)
     arrays: Option<Vec<Option<Arr>>>,
     /// non-empty arrays and maps, and non-null references, walked
     links: usize,
@@ -816,6 +816,8 @@ fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec
     let (mut out, nv, moved_to, (from, by)) = append(doc, d, virt, bi, items)?;
     let h = if a.at >= from { a.at + by } else { a.at };
     let r = (a.refr & 0xFF00_0000_0000_0000) | (moved_to as u64) << 20 | bi as u64;
+    // the walk reads the count, not the capacity after it: a damaged file may end before it
+    ensure!(h + match a.ty { 82 => 12, 113 => 20, _ => 16 } <= out.len(), "an array's header is past the end");
     if a.ty == 82 {
         out[h..h + 8].copy_from_slice(&r.to_le_bytes());
         out[h + 8..h + 10].copy_from_slice(&(count as u16).to_le_bytes());
@@ -1184,6 +1186,79 @@ mod tests {
         let mut c = g.clone();
         checksum(&mut c);
         assert_eq!(c, g, "the checksum holds");
+    }
+
+    /// A PSIN array of references (82) gets an item at its end while an array of numbers (92) gets one
+    /// in the middle: the struct the last reference points at is copied, three blocks grow and the root
+    /// after them moves; the file reads back as the XML given, and its checksum holds.
+    #[test]
+    fn a_psin_array_of_references_and_a_second_array_grow() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 82, 2, 0), (0x62, 0x10, 92, 3, 0), (0x100, 0, 7, 0, 0), (0x100, 0, 21, 0, 0)];
+        let mut root = 2u64.to_le_bytes().to_vec(); // block 2, offset 0
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        root.extend(u32s(&[2, 2]));
+        root.extend(3u64.to_le_bytes());
+        let recs = [7u32.to_le_bytes(), 1.5f32.to_le_bytes()].concat();
+        let d = psin(&[(0xA1, recs), (0xB3, 1u64.to_le_bytes().to_vec()), (0xB4, u32s(&[10, 20])), (0xC1, root)], &[(0xA1, 8, rec), (0xC1, 0x20, top)], 4);
+        let none = |_: u32| None;
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains("<_0x00000061 n=\"1\">") && x.contains("<_0x00000062 n=\"2\">") && x.contains("    <Item>20</Item>\n"), "{x}");
+        let i = x[..x.find("<Item type=").unwrap()].rfind('\n').unwrap() + 1;
+        let j = i + x[i..].find("</Item>\n").unwrap() + 8;
+        let y = format!("{}{}{}", &x[..j], x[i..j].replace(">1.5<", ">-3<"), &x[j..]).replace("n=\"1\"", "n=\"2\"").replace("n=\"2\">\n    <Item>10", "n=\"3\">\n    <Item>10").replace("    <Item>20</Item>\n", "    <Item>15</Item>\n    <Item>20</Item>\n");
+        let g = apply(&d, 0, &y).unwrap();
+        assert_eq!(to_xml(&g, 0, &Dict(&none)).unwrap().unwrap(), y);
+        let mut c = g.clone();
+        checksum(&mut c);
+        assert_eq!(c, g, "the checksum holds");
+    }
+
+    /// A map of a PSO resource gets a pair in the middle: its pairs' region moves to the end of the
+    /// virtual block, the physical block (the root) keeps its length, and the resource reads back as the
+    /// XML given.
+    #[test]
+    fn a_resource_map_gets_a_pair() {
+        let mut root = 5u32.to_le_bytes().to_vec();
+        root.extend([0; 4]);
+        root.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        root.extend(1u64.to_le_bytes());
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 8, 113, 0, 0x30002), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        let pair: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let (d, virt) = resource::tests::resource(&[(0xC1, 0x20, top), (0x101, 8, pair)], (0xE1, &[]), &[(0x101, u32s(&[0x71, 0x72])), (0xC1, root)], 2);
+        let none = |_: u32| None;
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        let item = "    <Item type=\"_0x00000101\">\n      <_0x00000031>0x00000071</_0x00000031>\n      <_0x00000032>0x00000072</_0x00000032>\n    </Item>\n";
+        assert!(x.contains(item), "{x}");
+        let first = item.replace("0x00000071", "0x00000011").replace("0x00000072", "0x00000012");
+        let y = x.replace(item, &(first + item)).replace("n=\"1\"", "n=\"2\"").replace(">5<", ">6<");
+        let e = apply(&d, virt, &y).unwrap();
+        let phys = d.len() - virt as usize;
+        let nv = e.len() - phys;
+        assert!(nv > virt as usize && nv % 16 == 0, "{nv:x}");
+        assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y);
+    }
+
+    /// An array (82) or a map (113) whose header ends at its count, the file's last bytes, and that gets an
+    /// item: its capacity would be past the end, so an error, not a panic.
+    #[test]
+    fn a_header_past_the_end_is_refused_when_it_grows() {
+        let pair: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let map: &[_] = &[(0x62, 0, 113, 0, 0)];
+        let arr: &[_] = &[(0x63, 0, 82, 1, 0), (0x100, 0, 5, 0, 0x101)];
+        let map_head = [[1, 0, 0, 0, 0, 0, 0, 0], 1u64.to_le_bytes()].concat().into_iter().chain([1, 0]).collect::<Vec<u8>>();
+        let arr_head = 1u64.to_le_bytes().into_iter().chain([1, 0]).collect::<Vec<u8>>();
+        for (top, head) in [(map, map_head), (arr, arr_head)] {
+            let (d, virt) = resource::tests::resource(&[(0xC1, head.len() as u32, top), (0x101, 8, pair)], (0xE1, &[]), &[(0x101, u32s(&[0x71, 0x72])), (0xC1, head)], 2);
+            let none = |_: u32| None;
+            let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+            let i = x[..x.find("<Item type=").unwrap()].rfind('\n').unwrap() + 1;
+            let j = i + x[i..].find("</Item>\n").unwrap() + 8;
+            let y = format!("{}{}", &x[..j], &x[i..]).replace("n=\"1\"", "n=\"2\"");
+            let err = format!("{:#}", apply(&d, virt, &y).unwrap_err());
+            assert!(err.contains("an array's header is past the end"), "{err}");
+        }
     }
 
     /// A root in the first block with a map: XML of before (the map as hex) still applies, byte for byte.
