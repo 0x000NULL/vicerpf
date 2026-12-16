@@ -84,10 +84,21 @@ jobs:
   publish:
     needs: [build, wheels]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
+      - name: proof of origin
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            vicerpf-v*.zip
+            vicerpf-v*.tar.gz
+            *.whl
       - name: checksums and upload
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,3 +108,34 @@ jobs:
           gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes ""
           gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber vicerpf-v*.zip vicerpf-v*.tar.gz *.whl SHA256SUMS
+
+  # Off until the repo variable PUBLISH_REGISTRIES is "yes". Both use trusted publishing (no stored token):
+  # crates.io and PyPI each need this repo and release.yml added as a trusted publisher first.
+  crates:
+    needs: publish
+    if: vars.PUBLISH_REGISTRIES == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - run: cargo publish -p vicerpf-core
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  pypi:
+    needs: publish
+    if: vars.PUBLISH_REGISTRIES == 'yes'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
