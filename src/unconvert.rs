@@ -29,7 +29,7 @@ const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "png", "dds"];
 
 /// A text file a modder saved, as UTF-8: a leading byte order mark (Notepad and PowerShell write one) is
 /// skipped; UTF-16 and other encodings are refused with what to do.
-fn utf8(b: &[u8], p: &Path) -> Result<String> {
+pub(crate) fn utf8(b: &[u8], p: &Path) -> Result<String> {
     let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
     // UTF-16 has a NUL beside every ASCII character, and text has none
     let utf16 = b.starts_with(b"\xFF\xFE") || b.starts_with(b"\xFE\xFF") || b.contains(&0);

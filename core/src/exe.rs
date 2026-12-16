@@ -339,6 +339,12 @@ impl Exe {
         Exe { rdata: Vec::new(), sets: Vec::new(), dec: OnceLock::new(), enc: OnceLock::new(), ivs: Mutex::new(HashMap::new()), keys: HashMap::new(), rsa: HashMap::new(), exts: Vec::new(), platform: &XBOX_SERIES }
     }
 
+    /// `empty`, with `exts` as the extensions of file types 0, 1, ... ("" for none) (tests).
+    #[doc(hidden)]
+    pub fn with_exts(exts: &[&str]) -> Exe {
+        Exe { exts: exts.iter().map(|x| x.to_string()).collect(), ..Exe::empty() }
+    }
+
     /// The executable beside or above `start` (an archive or the game folder).
     pub fn find(start: &Path) -> Result<PathBuf> {
         let mut dir = if start.is_dir() { Some(start) } else { start.parent() };

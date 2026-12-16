@@ -263,21 +263,35 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 }
                 r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
                 let rel = parts.join("/");
-                // RBF0 XML (as `convert` writes it) is added as the file it describes, named without `.xml`
-                let rbf = rel.len() > 4 && rel[rel.len() - 4..].eq_ignore_ascii_case(".xml") && std::fs::read(&file).ok().and_then(|b| String::from_utf8(b).ok()).is_some_and(|x| roxmltree::Document::parse(&x).is_ok_and(|d| d.root_element().tag_name().name() == "rbf"));
-                let (rel, bytes) = if rbf {
-                    let xml = String::from_utf8(read(&file)?)?;
-                    match crate::rbf::apply(&xml) {
+                // RBF0 XML (as `convert` writes it) is added as the file it describes, named without `.xml`;
+                // an XML file is read as a replacement's is (UTF-16 is refused)
+                let bytes = read(&file)?;
+                let xml = match (rel.len() > 4 && rel.get(rel.len() - 4..).is_some_and(|x| x.eq_ignore_ascii_case(".xml"))).then(|| unconvert::utf8(&bytes, &file)) {
+                    Some(Err(e)) => {
+                        r.errors.push(format!("{path}: {e:#}"));
+                        continue;
+                    }
+                    Some(Ok(x)) => Some(x).filter(|x| roxmltree::Document::parse(x).is_ok_and(|d| d.root_element().tag_name().name() == "rbf")),
+                    None => None,
+                };
+                let (rel, bytes) = match xml {
+                    Some(x) => match crate::rbf::apply(&x) {
                         Ok(b) => (&rel[..rel.len() - 4], b),
                         Err(e) => {
                             r.errors.push(format!("{path}: {e:#}"));
                             continue;
                         }
-                    }
-                } else {
-                    (&rel[..], read(&file)?)
+                    },
+                    None => (&rel[..], bytes),
                 };
                 let (name, ty, hash32) = write::naming(&ctx.exe, rel);
+                // `<16 hex digits>[.<type>]` (an unnamed entry as vicerpf shows it) is that hash, as names_entry
+                // reads it; its 32-bit hash is not known, so it has none
+                let stem = rel.rsplit_once('.').filter(|_| ty.is_some()).map_or(rel, |(s, _)| s);
+                let (name, hash32) = match u64::from_str_radix(stem, 16).ok().filter(|_| stem.len() == 16) {
+                    Some(h) => (h, None),
+                    None => (name, hash32),
+                };
                 changes.push((path, write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
@@ -594,7 +608,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::texttable::{self, tests::table};
     use std::sync::atomic::AtomicUsize;
-    use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{COL_LOC, COL_LOC_RSC, COL_NAME}};
+    use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{COL_HASH32, COL_LOC, COL_LOC_RSC, COL_NAME}};
 
     pub(crate) fn ctx() -> Ctx {
         Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }
@@ -784,6 +798,46 @@ pub(crate) mod tests {
         assert!(added.starts_with(crate::rbf::MAGIC) && crate::rbf::to_xml(&added).unwrap().contains("<ID>app_new</ID>"));
         assert!(get("ui/new.xml").is_none());
         assert_eq!(get("ui/note.xml").unwrap(), b"<note/>");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An added `<name>.zmt.xml` is the zmt `<name>` (name64, type, joaat); `<16 hex digits>.zmt.xml` is
+    /// the zmt of that hash, with no 32-bit hash; a name with non-ASCII letters is added; a `.xml` that is
+    /// not UTF-8, or an `<rbf>` that does not read, is refused.
+    #[test]
+    fn an_added_file_is_named_as_its_path_says() {
+        let mut exts = vec![""; 12];
+        exts[11] = "zmt";
+        let ctx = Ctx { exe: Exe::with_exts(&exts), ..ctx() };
+        let dir = std::env::temp_dir().join(format!("vicerpf-addname-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8), (COL_HASH32, 4)], vec![("lang", None, table())]);
+        let xml = "<rbf version=\"1\"><Root><ID>app_new</ID></Root></rbf>";
+        let file = |n: &str, b: &[u8]| {
+            std::fs::write(dir.join(n), b).unwrap();
+            dir.join(n)
+        };
+        let out = dir.join("out");
+        let added = vec![("x.rpf/ui/new2.zmt.xml".into(), file("a", xml.as_bytes())), ("x.rpf/4f3db8e29dfc7de2.zmt.xml".into(), file("b", xml.as_bytes())), ("x.rpf/ui/über".into(), file("c", b"u"))];
+        pack_files(&ctx, &game, added, &out).unwrap();
+        let a = Archive::open(&ctx.exe, &out.join("x.rpf")).unwrap();
+        let get = |name: u64| a.entries.iter().find(|e| e.name == name).map(|e| (e.ty, e.hash32, a.read(&ctx.exe, e).unwrap()));
+        let (ty, h32, d) = get(hash::name64("ui/new2")).expect("added as ui/new2");
+        assert_eq!((ty, h32, d.starts_with(crate::rbf::MAGIC)), (Some(11), Some(hash::joaat("ui/new2")), true));
+        let (ty, h32, d) = get(0x4f3db8e29dfc7de2).expect("added as its hash");
+        assert_eq!((ty, h32, d.starts_with(crate::rbf::MAGIC)), (Some(11), None, true));
+        assert_eq!(get(hash::name64("ui/über")).map(|x| x.2), Some(b"u".to_vec()));
+        let errors = |rel: &str, b: &[u8]| {
+            let mut r = Report::default();
+            rebuild(&ctx, &a, vec![(rel.split('/').map(String::from).collect(), file("d", b))], None, &mut r).unwrap();
+            r.errors
+        };
+        let utf16: Vec<u8> = b"\xFF\xFE".iter().copied().chain(xml.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let e = errors("ui/new3.zmt.xml", &utf16);
+        assert!(e.len() == 1 && e[0].starts_with("x.rpf/ui/new3.zmt.xml: ") && e[0].ends_with("is UTF-16 (Unicode): save it as UTF-8"), "{e:?}");
+        let e = errors("ui/bad.zmt.xml", b"<rbf version=\"2\"><Root/></rbf>");
+        assert!(e.len() == 1 && e[0].starts_with("x.rpf/ui/bad.zmt.xml: <rbf version=\"2\">"), "{e:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

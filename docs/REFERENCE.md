@@ -398,7 +398,9 @@ UTF-8. A refusal names the file and says what to give instead.
 - A file that names no entry is added under its path's name (`data.rpf/7586dd004de05e68.rpf/phone/app_x/flow/app_x.zmt`
   is name64 of `phone/app_x/flow/app_x`, type `zmt`); RBF0 XML (`<rbf>`, as `convert` writes it) is added
   as the RBF0 file it describes, named without `.xml`. Seen in game: a phone app's flow and screen
-  added this way opened from the launcher.
+  added this way opened from the launcher. A name of 16 hex digits (`4f3db8e29dfc7de2.zmt.xml`) is
+  taken as the hash it spells, as for a replacement; such an entry gets no 32-bit hash, which is not known.
+  An added `.xml` must be UTF-8, as a replacement must; an `<rbf>` file that does not read is refused, not added as text.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
   (a table keeps up to 1 MiB of text per page). A label the table does not have is added (by its name,
   which is hashed with joaat as the game's scripts hash it, or as `0x` and 8 hex digits), up to 7/8 of
