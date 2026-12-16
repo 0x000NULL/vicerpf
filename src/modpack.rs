@@ -332,6 +332,7 @@ fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option
     }
     let (edits, errors) = ttpf::edits(&st, &members, r.stored);
     r.errors.extend(errors.into_iter().map(|e| format!("{rel}/{e}")));
+    r.warnings.extend(ttpf::added(&edits).into_iter().map(|w| format!("{rel}/{w}")));
     let Some(dest) = dest else { return Ok(()) };
     print_warnings(r);
     if !r.errors.is_empty() {

@@ -320,6 +320,11 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
     (out, errors)
 }
 
+/// A warning for each of `edits` that adds a texture: a misspelt name adds one too, and nothing reads it.
+pub fn added(edits: &[Edit]) -> Vec<String> {
+    edits.iter().filter(|e| e.new.is_some()).map(|e| format!("{:016x}: no such texture, so it is added; the game reads it only where something names it", e.hash)).collect()
+}
+
 /// `st` with `edits` (from `edits`) into `out`: the header, table and index as they were but for the
 /// chunk words, every chunk in table order, each one not replaced copied as it is.
 pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
@@ -358,7 +363,7 @@ pub fn write(st: &Store, edits: &[Edit], out: &mut dyn Write) -> Result<()> {
             k += 1;
         }
     }
-    // added textures: their chunks after the last, at the end of the virtual space too, in index order
+    // added textures: their chunks after the last, at the end of the virtual space too, in `adds` order (the order `added_head` gives their pages)
     let mut v = vstart(st.words[n - 1]);
     let mut tail = Vec::new();
     for e in &adds {
@@ -631,6 +636,7 @@ pub(crate) mod tests {
         std::fs::write(&magenta_dds, texture::dds(&tex, &[[0x1F, 0xF8, 0x1F, 0xF8, 0, 0, 0, 0].repeat(16 * 16)])).unwrap();
         let (e, errors) = edits(&st, &[("0000000000000001.dds".into(), magenta_dds)], false);
         assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+        assert!(super::added(&e).is_empty(), "a replaced texture is not added");
         let rebuilt = dir.join("dds.ttpf");
         write(&st, &e, &mut std::fs::File::create(&rebuilt).unwrap()).unwrap();
         read_back(&rebuilt, &e).unwrap();
@@ -659,6 +665,7 @@ pub(crate) mod tests {
         // the index stays in hash order and the textures there keep their bytes
         let (e, errors) = edits(&st, &[("0000000000000000.png".into(), magenta.clone())], false);
         assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+        assert_eq!(super::added(&e), ["0000000000000000: no such texture, so it is added; the game reads it only where something names it"]);
         let added = dir.join("added.ttpf");
         write(&st, &e, &mut std::fs::File::create(&added).unwrap()).unwrap();
         read_back(&added, &e).unwrap();

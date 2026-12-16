@@ -424,7 +424,8 @@ UTF-8. A refusal names the file and says what to give instead.
   is taken as a dictionary's DDS is; of the 2,547 store textures read through src/texture.rs (not
   bcpack-rs), each one's own DDS and PNG change nothing (an ignored test). A PNG for a texture the store
   does not have adds one under that name, in the form of a texture of the same size (BC7 or BC3 first);
-  a size the store has no readable texture of is refused. Seen in game: three added to `ttdb_ui.ttpf`,
+  a size the store has no readable texture of is refused. `mod pack` warns for each one added, naming
+  the store and the hash, since a misspelt name adds a texture nothing reads. Seen in game: three added to `ttdb_ui.ttpf`,
   drawn by name in a phone screen (each declared in its flow as a tiled texture resource).
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (`ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). An AWC stream has no place
