@@ -2,7 +2,11 @@
 
 [![Latest release](https://img.shields.io/github/v/release/0x000NULL/vicerpf?label=release)](https://github.com/0x000NULL/vicerpf/releases/latest) [![GitHub downloads](https://img.shields.io/github/downloads/0x000NULL/vicerpf/total?label=GitHub%20downloads)](https://github.com/0x000NULL/vicerpf/releases) [![License: MIT](https://img.shields.io/github/license/0x000NULL/vicerpf)](LICENSE)
 
-![vicerpf](assets/social-preview.png)
+![A first mod in the vicerpf desktop window: a texture replaced with a PNG, then Build and install](https://projects.ethanaldrich.net/vicerpf/screenshots/first-mod.gif)
+
+| A model in 3D, with glTF export | A map file as XML, ready to edit |
+|---|---|
+| ![The vicerpf window with a model open in 3D](https://projects.ethanaldrich.net/vicerpf/screenshots/window-model.png) | ![The vicerpf window with a map file open as XML](https://projects.ethanaldrich.net/vicerpf/screenshots/window-xml.png) |
 
 [中文说明](README.zh-CN.md)
 
@@ -22,7 +26,7 @@ The project page, a mirror of the releases and the RPF9 format write-up are at
 This is for GTA VI for Xbox Series (1.0.2.1) on Windows, under any Xbox compatibility layer. That's VIctory, darner,
 larp and their forks.
 
-1. Download `vicerpf-<version>-windows-x64.zip` from the
+1. Download `vicerpf-v<version>-windows-x64.zip` from the
    [releases](https://github.com/0x000NULL/vicerpf/releases) and unpack it anywhere.
 2. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with `game_scarlett_master.exe` in
    it. It remembers it. The first start also builds the name list, so entries show by name. That only happens once.

@@ -4,7 +4,11 @@
 
 [![Latest release](https://img.shields.io/github/v/release/0x000NULL/vicerpf?label=release)](https://github.com/0x000NULL/vicerpf/releases/latest) [![GitHub downloads](https://img.shields.io/github/downloads/0x000NULL/vicerpf/total?label=GitHub%20downloads)](https://github.com/0x000NULL/vicerpf/releases) [![License: MIT](https://img.shields.io/github/license/0x000NULL/vicerpf)](LICENSE)
 
-![vicerpf](assets/social-preview.png)
+![在 vicerpf 桌面窗口里做第一个模组：用 PNG 替换一张贴图，然后 Build and install](https://projects.ethanaldrich.net/vicerpf/screenshots/first-mod.gif)
+
+| 3D 模型预览，可导出 glTF | 地图文件以 XML 打开，可直接编辑 |
+|---|---|
+| ![vicerpf 窗口中打开的 3D 模型](https://projects.ethanaldrich.net/vicerpf/screenshots/window-model.png) | ![vicerpf 窗口中以 XML 打开的地图文件](https://projects.ethanaldrich.net/vicerpf/screenshots/window-xml.png) |
 
 项目页面、发布镜像和 RPF9 格式说明：**[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
 
@@ -25,7 +29,7 @@
 
 适用于在 Windows 上通过任意 Xbox 兼容层（VIctory、darner、larp 及其分支）运行的 Xbox Series 版 GTA VI（1.0.2.1）。
 
-1. 从 [releases](https://github.com/0x000NULL/vicerpf/releases) 下载 `vicerpf-<version>-windows-x64.zip`，
+1. 从 [releases](https://github.com/0x000NULL/vicerpf/releases) 下载 `vicerpf-v<version>-windows-x64.zip`，
    解压到任意位置。
 2. 双击 `vicerpf.exe`。按提示选择游戏文件夹（包含 `game_scarlett_master.exe` 的文件夹）；它会被记住。第一次启动
    还会构建一次名称列表（需要几分钟），这样条目会按名称显示。
