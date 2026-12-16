@@ -106,6 +106,11 @@ formats `convert` reads. I also wrote it up on my blog:
 [Reverse-engineering GTA VI's RPF9 archive format](https://ethanaldrich.org/blog/rpf9-format). `tools/rpfdump` is the
 one-run VIctory mod that dumped the decrypted tables I used to confirm it.
 
+## Help
+
+Ask in the [Discord server](https://discord.gg/JMUHz5CDF3). If you're pretty sure it's a bug, open an
+[issue](https://github.com/0x000NULL/vicerpf/issues). For the mod loader, attach `mods\vicerpf_mods.log`.
+
 ## Also for GTA VI
 
 - [ViceHook](https://github.com/0x000NULL/vicehook) is a script hook, .asi plugin loader and mod menu (ViceMenu) for
