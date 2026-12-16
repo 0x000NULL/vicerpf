@@ -360,12 +360,19 @@ enum ModCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Copy the mod loader (vicerpf_mods.dll, which the Windows x64 release zip holds from 0.3.0 on) into the
-    /// mods folder, so the game opens rebuilt archives
+    /// Put the mod loader (vicerpf_mods.dll) into the mods folder, so the game opens rebuilt archives: the
+    /// release this vicerpf names, downloaded from github.com/0x000NULL/vicerpf-modloader after asking and
+    /// checked against its SHA-256, or a file you give with --from
     Loader {
         /// The mods folder (default: the --layer's; VIctory's, VICTORY_HOME\mods or %LOCALAPPDATA%\victory\mods, without one)
         #[arg(long)]
         mods: Option<PathBuf>,
+        /// The loader file to copy, instead of downloading it (a build of your own)
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Download without asking
+        #[arg(long)]
+        yes: bool,
     },
     /// Remove an installed mod and rebuild (or delete) the archives it went into
     Uninstall {
@@ -696,7 +703,7 @@ fn run(cli: Cli) -> Result<()> {
             let exts: Vec<String> = plugins()?.iter().map(|p| p.ext().to_string()).collect();
             return mods::list(cli.json, &mods_root(mods)?, game.as_deref(), &exts);
         }
-        Cmd::Mod { cmd: ModCmd::Loader { mods } } => return mods::loader(&mods_root(mods)?),
+        Cmd::Mod { cmd: ModCmd::Loader { mods, from, yes } } => return mods::loader(&mods_root(mods)?, from.as_deref(), *yes),
         Cmd::Hash { texts } => {
             hashtool::hash(texts, cli.json);
             return Ok(());

@@ -80,16 +80,34 @@ pub fn game_build(game: &Path) -> Result<String> {
 /// the first rebuilt archive it opens (an assertion in System Init).
 pub fn loader_missing(root: &Path) -> Option<String> {
     (!root.join(LOADER).is_file()).then(|| {
-        let fix = if loader_beside().is_some() { format!("`vicerpf mod loader --mods \"{}\"` copies it from beside the program.", root.display()) } else { "It is not beside the program: it comes in the Windows x64 release zip (0.3.0 and later), or build it from tools/modloader.".into() };
+        let fix = format!("`vicerpf mod loader --mods \"{}\"` downloads it (it asks first) and checks it.", root.display());
         format!("the mod loader ({LOADER}) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches). {fix}", root.display())
     })
 }
 
 const LOADER: &str = "vicerpf_mods.dll";
 
-/// The loader lying beside the running program, where a release zip puts it.
+/// The loader lying beside the running program, where release zips up to 0.3.4 put it.
 pub fn loader_beside() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name(LOADER)).filter(|p| p.is_file())
+}
+
+/// The loader release this vicerpf takes, from the loader's own repository, and that file's SHA-256.
+pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.1.0/vicerpf_mods.dll";
+const LOADER_SHA256: &str = "PENDING-v0.1.0";
+
+/// `bytes`, when their SHA-256 is the pinned release's.
+fn pinned(bytes: Vec<u8>, sha256: &str) -> Result<Vec<u8>> {
+    use sha2::Digest;
+    let got: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    ensure!(got.eq_ignore_ascii_case(sha256), "the downloaded loader's SHA-256 is {got}, not {sha256}: it was not written");
+    Ok(bytes)
+}
+
+/// The pinned loader release, downloaded and checked.
+pub fn fetch_loader() -> Result<Vec<u8>> {
+    let bytes = ureq::get(LOADER_URL).call().with_context(|| format!("downloading {LOADER_URL}"))?.body_mut().with_config().limit(16 << 20).read_to_vec()?;
+    pinned(bytes, LOADER_SHA256)
 }
 
 /// Copy the loader `from` into the mods folder `root` (made if it is not there); returns where it went.
@@ -100,13 +118,26 @@ pub fn install_loader(root: &Path, from: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
-/// `mod loader`: put the loader from beside the program into the mods folder.
-pub fn loader(root: &Path) -> Result<()> {
-    let from = loader_beside().with_context(|| format!("{LOADER} is not beside the program: it comes in the Windows x64 release zip (0.3.0 and later), or build it from tools/modloader (its README)"))?;
+/// `mod loader`: put the loader into the mods folder, from `from` or else downloaded after asking (`yes` skips the question).
+pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
     let old = std::fs::read(root.join(LOADER)).ok();
-    let to = install_loader(root, &from)?;
-    let note = match old { Some(o) if o != std::fs::read(&to)? => " (replacing a different loader)", _ => "" };
-    println!("copied {} to {}{note}", from.display(), to.display());
+    let bytes = match from {
+        Some(f) => std::fs::read(f).with_context(|| format!("reading {}", f.display()))?,
+        None => {
+            if !yes {
+                eprint!("Download the mod loader from {LOADER_URL} and check its SHA-256? [y/N] ");
+                let mut a = String::new();
+                std::io::stdin().read_line(&mut a)?;
+                ensure!(a.trim().eq_ignore_ascii_case("y") || a.trim().eq_ignore_ascii_case("yes"), "not downloaded; --from takes a loader file you have");
+            }
+            fetch_loader()?
+        }
+    };
+    std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
+    let to = root.join(LOADER);
+    std::fs::write(&to, &bytes).with_context(|| format!("writing {}", to.display()))?;
+    let note = match old { Some(o) if o != bytes => " (replacing a different loader)", _ => "" };
+    println!("wrote {}{note}", to.display());
     Ok(())
 }
 
@@ -919,7 +950,22 @@ mod tests {
         assert_eq!(std::fs::read(&to).unwrap(), b"MZ loader");
         assert!(loader_missing(&root).is_none());
         assert!(install_loader(&root, &d.join("none.dll")).is_err());
+        // --from replaces it and says so; nothing is asked or downloaded
+        std::fs::write(&from, b"MZ loader 2").unwrap();
+        loader(&root, Some(&from), false).unwrap();
+        assert_eq!(std::fs::read(root.join("vicerpf_mods.dll")).unwrap(), b"MZ loader 2");
+        assert!(loader(&root, Some(&d.join("none.dll")), true).is_err());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A download is kept only when its SHA-256 is the pinned one.
+    #[test]
+    fn only_the_pinned_loader_is_taken() {
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(pinned(b"abc".to_vec(), abc).unwrap(), b"abc");
+        assert_eq!(pinned(b"abc".to_vec(), &abc.to_uppercase()).unwrap(), b"abc");
+        assert!(format!("{:#}", pinned(b"abd".to_vec(), abc).unwrap_err()).contains("not written"));
+        assert!(LOADER_URL.starts_with("https://github.com/0x000NULL/vicerpf-modloader/releases/download/"));
     }
 
     #[test]
