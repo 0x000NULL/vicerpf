@@ -738,6 +738,22 @@ DirectStorage requests, none failed, and no error in VIctory's log. What it show
 - `mod uninstall` of all six left the mods folder as it was (the same names, sizes and times).
 - Not shown in the game: an edit of an RBF0 layout.
 
+A seventh launch (2026-12-16, VIctory-NVIDIA 14:46 to 14:50, larp 15:01 to 15:08) ran each layer from a home of its own
+with a copy of a test save, the mod loader from the v0.3.4 release zip, and `data\ttdb\ui\ttdb_ui.ttpf` rebuilt by
+`mod install` of one mod that adds two textures the store does not have (`index_help` and `index_photomode`, 128 x
+128 PNGs painted green). What it showed:
+
+- Under both layers the loader served the rebuilt store, the game read its new head (the table and the index with
+  the two added textures in hash order), went into the world and opened the pause menu. Under VIctory the game made
+  164 DirectStorage requests on the rebuilt store, none failed: its other textures still read through the rewritten
+  index.
+- Not shown: an added texture on screen. The pause menu draws those two icons from its dictionary
+  (`pausemenu_textures.ztd`) and never asks the store for them, so the green ones did not appear and no request fell
+  in the added bytes. A UI asks a store for a texture its flow declares as a tiled texture resource; the textures
+  added that way to a phone screen drew in the game, as the change's author reported (Texture stores, below).
+- The loader's logs, the request log and the pictures are in `H:\GTA6\layers\results\vicerpf-p9-victory-20261216-144642`
+  and `vicerpf-p9-larp-20261216-150153`.
+
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
