@@ -733,6 +733,47 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
 
 /// For `mod live` into the mods folder `root`: the installed mods' files in load order, which it packs
 /// before its own, and the folder's lock, held until its archives are packed and tracked.
+/// `mod install` of a zip: unpacked into a temporary folder, the mod folder found in it (`mod_in`),
+/// installed as a folder is, and the temporary folder removed whatever happened.
+pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool) -> Result<()> {
+    let tmp = std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let r = unzip(zip, &tmp).and_then(|_| install(ctx, game, root, &mod_in(&tmp)?, force));
+    let _ = std::fs::remove_dir_all(&tmp);
+    r.with_context(|| format!("installing {}", zip.display()))
+}
+
+/// Unpack `zip` into `to`. An entry whose path leaves `to` (a root, a drive, `..`) or that is a link is
+/// refused, so a zip cannot write outside the folder.
+fn unzip(zip: &Path, to: &Path) -> Result<()> {
+    let mut a = zip::ZipArchive::new(std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?).with_context(|| format!("{} is not a zip file", zip.display()))?;
+    for i in 0..a.len() {
+        let mut f = a.by_index(i)?;
+        let name = String::from_utf8_lossy(f.name_raw()).into_owned();
+        let rel = f.enclosed_name().with_context(|| format!("{name}: its path leaves the zip's folder"))?;
+        ensure!(!f.is_symlink(), "{name}: a link, which could point outside the zip's folder");
+        let out = to.join(rel);
+        if f.is_dir() {
+            std::fs::create_dir_all(&out)?;
+            continue;
+        }
+        std::fs::create_dir_all(out.parent().unwrap())?;
+        std::io::copy(&mut f, &mut std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?).with_context(|| format!("unpacking {name}"))?;
+    }
+    Ok(())
+}
+
+/// The mod folder in an unpacked zip: the folder with `vicerpf-mod.json`, at its top, in `data\` (a
+/// ViceHook package, vicemod.json) or in its one top folder.
+fn mod_in(dir: &Path) -> Result<PathBuf> {
+    let tops: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let mut places = vec![dir.to_path_buf(), dir.join("data")];
+    if let [one] = tops.as_slice() {
+        places.extend([one.clone(), one.join("data")]);
+    }
+    places.into_iter().find(|p| p.join(MANIFEST).is_file()).with_context(|| format!("the zip has no {MANIFEST} at its top, in data\\ or in its one top folder"))
+}
+
 pub fn installed(root: &Path) -> Result<(Lock, Vec<(String, PathBuf)>)> {
     let lock = lock(root)?;
     let mut st = State::load(root)?;
@@ -1273,5 +1314,55 @@ mod tests {
         assert_eq!(m(&[("a", true), ("b", false)]), "b's whole file replaces what the mods before it did");
         assert_eq!(m(&[("a", false), ("b", true), ("c", true)]), "a's whole file is the entry; the edits of b, c are applied on top of it");
         assert_eq!(m(&[("a", false), ("b", false), ("c", true)]), "b's whole file replaces what the mods before it did; the edits of c are applied on top of it");
+    }
+
+    /// A zip of `files` (path, contents), deflated.
+    fn a_zip(path: &Path, files: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (n, b) in files {
+            z.start_file(*n, o).unwrap();
+            z.write_all(b).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    /// A zip installs as its folder does, with the mod at its top, in data\ (a ViceHook package) or in its
+    /// one top folder; no copy is left behind; a zip with no manifest, or a path that leaves the folder, is
+    /// refused before anything is written.
+    #[test]
+    fn a_zip_installs_as_its_folder_does() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-zip-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
+        for (i, (man, file)) in [("vicerpf-mod.json", "a.rpf/hello.txt"), ("data/vicerpf-mod.json", "data/a.rpf/hello.txt"), ("top/vicerpf-mod.json", "top/a.rpf/hello.txt"), ("top/data/vicerpf-mod.json", "top/data/a.rpf/hello.txt")].into_iter().enumerate() {
+            let z = dir.join(format!("z{i}.zip"));
+            let name = format!("z{i}");
+            let body = format!("from {name}");
+            let manifest = m(&name);
+            let mut files: Vec<(&str, &[u8])> = vec![(man, &manifest), (file, body.as_bytes())];
+            if i == 1 {
+                files.push(("vicemod.json", b"{}"));
+            }
+            a_zip(&z, &files);
+            install_zip(&ctx, &g, &root, &z, false).unwrap();
+            assert_eq!(std::fs::read(root.join("vicerpf/packages").join(&name).join("a.rpf/hello.txt")).unwrap(), body.as_bytes());
+        }
+        assert!(!std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id())).exists());
+        let before = snapshot(&root);
+        let z = dir.join("none.zip");
+        a_zip(&z, &[("readme.txt", b"hi")]);
+        assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("no vicerpf-mod.json"));
+        a_zip(&z, &[("../evil.txt", b"x"), ("vicerpf-mod.json", &m("evil"))]);
+        assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("leaves the zip"));
+        assert!(!std::env::temp_dir().join("evil.txt").exists());
+        std::fs::write(&z, b"not a zip").unwrap();
+        assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("not a zip"));
+        assert_eq!(snapshot(&root), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

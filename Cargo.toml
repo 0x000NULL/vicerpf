@@ -28,6 +28,7 @@ memmap2 = "0.9"
 roxmltree = "0.21.2"
 # `search`'s full-text index; without the default zstd compression (C code) and stemmer
 tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 # the gui window: the system WebView (WebView2, WKWebView); elsewhere the gui opens in the browser
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

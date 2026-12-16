@@ -345,13 +345,13 @@ enum ModCmd {
         #[arg(long)]
         order: Option<u64>,
     },
-    /// Install a mod (a folder with vicerpf-mod.json) at the place in the load order its manifest asks
+    /// Install a mod (a folder with vicerpf-mod.json, or a zip of one) at the place in the load order its manifest asks
     /// for, else at the end, or upgrade it in place, and rebuild for the mod loader the archives it goes
     /// into, from every installed mod's files for them; all or nothing: when anything fails the mods folder is as it was
     Install {
         /// The game folder
         game: PathBuf,
-        /// The mod folder
+        /// The mod folder, or a .zip with vicerpf-mod.json at its top, in data\ or in its one top folder
         src: PathBuf,
         /// The mods folder (default: the --layer's; VIctory's, VICTORY_HOME\mods or %LOCALAPPDATA%\victory\mods, without one)
         #[arg(long)]
@@ -804,6 +804,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
+        Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } if src.is_file() && src.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) => mods::install_zip(&ctx, &game, &mods_root(&mods)?, &src, force),
         Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } => mods::install(&ctx, &game, &mods_root(&mods)?, &src, force),
         Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name),
         Cmd::Mod { cmd: ModCmd::Order { game, name, position, mods } } => mods::order(&ctx, &game, &mods_root(&mods)?, &name, position),

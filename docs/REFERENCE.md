@@ -790,11 +790,17 @@ vicerpf extract common.rpf -p data/version.txt -o mymod   # a mod folder: the fi
 vicerpf mod init    mymod --name my-mod --game H:\GTA6\GTA6.Xbox.v1.0.2.1
 vicerpf mod check   H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # every problem, nothing written
 vicerpf mod install H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod     # into VIctory's mods folder (--layer, --mods)
+vicerpf mod install H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod.zip # the same from a zip
 vicerpf mod list    --game H:\GTA6\GTA6.Xbox.v1.0.2.1    # load order; entries changed by more than one
 vicerpf mod order   H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod 1  # 1 = first, lowest priority
 vicerpf mod uninstall H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod
 vicerpf mod redeploy  H:\GTA6\GTA6.Xbox.v1.0.2.1         # after a game update
 ```
+
+`mod install` also takes a `.zip`. The mod folder in it is the one with `vicerpf-mod.json`: at the zip's
+top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in its one top folder. The zip is
+unpacked into a temporary folder, installed from there, and the copy is removed. A zip entry whose path
+leaves the folder, or that is a link, is refused before anything is installed.
 
 VIctory's mods folder is `mods` in the folder `VICTORY_HOME` names when that is set (VIctory's own
 rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`; the window and every `mod`
