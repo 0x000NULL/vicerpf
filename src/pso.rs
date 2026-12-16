@@ -742,10 +742,11 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
     fn adds(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, out: &mut Vec<(usize, usize, u32)>) -> Result<()> {
         let (gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
         if let Some(&i) = index.get(&o.id()) {
-            let line = x.text_pos_at(g.range().start).row;
-            ensure!(gk.len() >= ok.len(), "<{}> (line {line}) holds {} items, the entry's {}: items cannot be removed (move an entity away instead)", g.tag_name().name(), gk.len(), ok.len());
+            // text_pos_at reads the text from its start: only for an array that is reported, not for each one
+            let line = || x.text_pos_at(g.range().start).row;
+            ensure!(gk.len() >= ok.len(), "<{}> (line {}) holds {} items, the entry's {}: items cannot be removed (move an entity away instead)", g.tag_name().name(), line(), gk.len(), ok.len());
             if gk.len() > ok.len() {
-                out.push((i, gk.len() - ok.len(), line));
+                out.push((i, gk.len() - ok.len(), line()));
             }
         }
         gk.into_iter().zip(ok).try_for_each(|(g, o)| adds(x, g, o, index, out))
