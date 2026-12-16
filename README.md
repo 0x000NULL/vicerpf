@@ -21,6 +21,15 @@ archive, or you can give `--exe`. Nothing from the game is in this repository.
 The project page, a mirror of the releases and the RPF9 format write-up are at
 [projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/).
 
+## Where to download
+
+vicerpf only comes from two places: the [releases on GitHub](https://github.com/0x000NULL/vicerpf/releases) and the
+mirror at [projects.ethanaldrich.net/vicerpf/releases](https://projects.ethanaldrich.net/vicerpf/releases/). Both list
+each file's SHA-256 in `SHA256SUMS`. A copy from anywhere else isn't from me.
+
+Some GitHub repos that show up next to the real GTA VI tools look like malware. Two are named OpenIV and one says it's
+a PC port. They link to installers. Don't run them.
+
 ## First mod in 5 minutes
 
 This is for GTA VI for Xbox Series (1.0.2.1) on Windows, under any Xbox compatibility layer. That's VIctory, darner,

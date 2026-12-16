@@ -25,6 +25,14 @@
 密钥和密码表在工具运行时从你自己的 `game_scarlett_master.exe` 读取（在归档上层目录中查找，或用 `--exe` 指定）。
 本仓库中不包含任何来自游戏的内容。
 
+## 下载地址
+
+vicerpf 只从两个地方发布：[GitHub 上的 releases](https://github.com/0x000NULL/vicerpf/releases) 和
+[projects.ethanaldrich.net/vicerpf/releases](https://projects.ethanaldrich.net/vicerpf/releases/) 上的镜像。两处都在
+`SHA256SUMS` 里列出每个文件的 SHA-256。从其他地方拿到的副本不是我发布的。
+
+GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶意软件：两个叫 OpenIV，一个自称 PC 移植版。它们链接到安装程序。不要运行。
+
 ## 5 分钟做出第一个模组
 
 适用于在 Windows 上通过任意 Xbox 兼容层（VIctory、darner、larp 及其分支）运行的 Xbox Series 版 GTA VI（1.0.2.1）。
