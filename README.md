@@ -115,6 +115,14 @@ one-run VIctory mod that dumped the decrypted tables I used to confirm it.
 Ask in the [Discord server](https://discord.gg/JMUHz5CDF3). If you're pretty sure it's a bug, open an
 [issue](https://github.com/0x000NULL/vicerpf/issues). For the mod loader, attach `mods\vicerpf_mods.log`.
 
+I use an AI coding agent for a lot of this project. Pull requests made with one are fine. Say
+so in the PR, and test it in the game first.
+
+## How it's built
+
+Most of this code is written by an AI coding agent. I set the goals and the rules, write some
+of the code myself and review the rest. I test releases in the game before they ship.
+
 ## Also for GTA VI
 
 - [ViceHook](https://github.com/0x000NULL/vicehook) is a script hook, .asi plugin loader and mod menu (ViceMenu) for
