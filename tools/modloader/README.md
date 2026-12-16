@@ -1,9 +1,10 @@
 # vicerpf_mods
 
-A mod for every Xbox layer that makes GTA VI open rebuilt archives in place of its own, so mods don't need any change
+A mod for every Xbox layer. It makes GTA VI open rebuilt archives in place of its own, so mods don't need any change
 to the game install. It works under VIctory and its forks (foxhound for example), darner, and larp and its forks
-(VODKA, GIMZZY's and Nerr). Which layers it was run under, and when, is in ViceHook's
-[docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md).
+(VODKA, GIMZZY's and Nerr). ViceHook's
+[docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md) has which layers it was run under,
+and when.
 
 ## Using it
 
@@ -12,65 +13,65 @@ to the game install. It works under VIctory and its forks (foxhound for example)
 2. Run `vicerpf mod pack H:\GTA6\GTA6.Xbox.v1.0.2.1 mymod -o %LOCALAPPDATA%\victory\mods\rpf`. It rebuilds each
    archive those files go into, once, with all of them.
 3. Copy `vicerpf_mods.dll` into `%LOCALAPPDATA%\victory\mods`. If the DLL is next to `vicerpf.exe`,
-   `vicerpf mod loader` does it for you, and so does the "Copy the mod loader here" button in the Changes panel of
-   the window (the button shows while the loader is missing).
+   `vicerpf mod loader` does it for you. So does the "Copy the mod loader here" button in the Changes panel of the
+   window. The button shows while the loader is missing.
 
-The release workflow builds it (`cmake -S tools/modloader -B <dir> -A x64`, then `cmake --build <dir>
---config Release`) and packs it next to `vicerpf.exe` in the Windows x64 zip (from 0.3.0 on). MinHook's license is in
-`THIRD_PARTY_NOTICES.md`.
+The release workflow builds it with `cmake -S tools/modloader -B <dir> -A x64`, then
+`cmake --build <dir> --config Release`. It packs it next to `vicerpf.exe` in the Windows x64 zip, from 0.3.0 on.
+MinHook's license is in `THIRD_PARTY_NOTICES.md`.
 
 ## Which files get redirected
 
-When the game opens a file for reading, and its path below the game folder matches a file's path under `mods\rpf`, it
+The game opens a file for reading. If its path below the game folder matches a file's path under `mods\rpf`, it
 gets the rebuilt one. For example `G:\common.rpf` and `mods\rpf\common.rpf`, or `G:\.\data\ttdb\ui\ttdb_ui.ttpf` and
 `mods\rpf\data\ttdb\ui\ttdb_ui.ttpf`. That covers archives, and the texture stores that `mod pack` rebuilds.
 
 VIctory gives the title the game folder as a drive, so the whole path after the drive is compared. The store with the
-same name in `pack\core_restofworld\data\ttdb\ui` is a different file and doesn't get redirected. (A path without a
-drive is taken as relative to the game folder.) The game opens a store twice, both times through `CreateFileW`: once
-as its DirectStorage file, and once as a plain handle that reads the header and chunk table and then gets closed.
+same name in `pack\core_restofworld\data\ttdb\ui` is a different file. It doesn't get redirected. A path without a
+drive is taken as relative to the game folder. The game opens a store twice, both times through `CreateFileW`. The
+first time is as its DirectStorage file. The second is a plain handle that reads the header and chunk table and then
+gets closed.
 
-The rebuilt files are listed once, when the loader is loaded. If one of them doesn't open later (because an uninstall
-or a rebuild removed or locked it while the game was running), the game is given its own file and the log says so
-(`... did not open (error 2): the game's own G:\common.rpf is opened`).
+The rebuilt files are listed once, when the loader is loaded. One of them might not open later, because an uninstall
+or a rebuild removed or locked it while the game was running. Then the game is given its own file and the log says
+so (`... did not open (error 2): the game's own G:\common.rpf is opened`).
 
 ## The log
 
-`mods\vicerpf_mods.log` lists the rebuilt files it found, the hooks, every `.rpf` and `.ttpf` the game opens (the
-first 400) and each redirect.
+`mods\vicerpf_mods.log` lists the rebuilt files it found, the hooks and each redirect. It also lists every `.rpf`
+and `.ttpf` the game opens (the first 400).
 
 It also records every read of a rebuilt archive made through `ReadFile`, with its offset and length (the first
-200,000). `vicerpf mod reads <game folder>` turns those into the entries the game read, and names the ones mods
+200,000). `vicerpf mod reads <game folder>` turns those into the entries the game read. It names the ones mods
 changed. It doesn't see DirectStorage reads. VIctory serves those with `NtReadFile` on handles it reopens, and
 resources are read that way. To log them, run the game with `victory play ... --set VICTORY_DSTORAGE_LOG=<file>`.
-That records every request (file, offset, source size, destination size, options, result). A zlib request has to end
+That records every request: file, offset, source size, destination size, options, result. A zlib request has to end
 inside its source bytes and fit the destination.
 
 ## How it hooks
 
-VIctory maps the title image (the loader sees that with `LdrRegisterDllNotification`), resolves its imports, and then
-calls its entry point. VIctory's copy has its entry point and import directory cleared, so the loader reads both from
-the original `.exe` named on the process command line. It reads the command line from the PEB, because the title's
-`GetCommandLineW` is VIctory's and returns the title's own. A hook on the entry point runs once the imports are
-bound, and it hooks the `CreateFileW` and `CreateFile2` that the title imports. Those are VIctory's own, and its
-DirectStorage `OpenFile` goes through them too. (The command line is split by hand, because shell32's
-`CommandLineToArgvW` returns nothing during a DLL load notification.)
+VIctory maps the title image. The loader sees that with `LdrRegisterDllNotification`. VIctory then resolves the
+title's imports and calls its entry point. VIctory's copy has its entry point and import directory cleared. So the
+loader reads both from the original `.exe` named on the process command line. It reads the command line from the
+PEB, because the title's `GetCommandLineW` is VIctory's and returns the title's own. A hook on the entry point runs
+once the imports are bound. It hooks the `CreateFileW` and `CreateFile2` that the title imports. Those are VIctory's
+own, and its DirectStorage `OpenFile` goes through them too. The command line is split by hand, because shell32's
+`CommandLineToArgvW` returns nothing during a DLL load notification.
 
-darner and larp (and the forks of each) do the same thing. They map a copy of the title with its entry point and
-import directory cleared, as `darner-image-*.dll` and `larp-image-*.dll`, load the mods first, bind the original
+darner and larp, and the forks of each, do the same thing. They map a copy of the title with its entry point and
+import directory cleared, as `darner-image-*.dll` and `larp-image-*.dll`. They load the mods first, bind the original
 import slots, and call the entry point themselves. larp's DirectStorage `OpenFile` calls its own `CreateFileW`, which
-is the one the title imports. A layer that renames the copy is still found, because the loader also knows the title
-by its CodeView record, `game_<platform>_master.pdb`. On a PC build, where the title is the process's own exe and is
-bound before any mod loads, it hooks right away. That hasn't been tried, since there's no PC build.
+is the one the title imports. A layer that renames the copy is still found. The loader also knows the title by its
+CodeView record, `game_<platform>_master.pdb`. On a PC build the title is the process's own exe and is bound before
+any mod loads, so it hooks right away. That hasn't been tried, since there's no PC build.
 
 ## The archive signature
 
 Mounting an archive checks chunk 6 unless bit 0 of the mounting device's flags is set (`mov al,[rdx+8]; test al,1;
-sete dl; jmp <open>`, 0x1408EC200 in Xbox 1.0.2.1). If the check fails, the open fails, and the game then stops in
-System Init on an assertion (`int3`). A rebuilt archive keeps the old signature, which doesn't match anymore. So the
-loader finds those bytes (by pattern, in the original executable) and changes `sete dl` to `xor dl,dl` in memory
-before the title starts. That means no archive's signature is checked while the loader is installed. Nothing on disk
-changes.
+sete dl; jmp <open>`, 0x1408EC200 in Xbox 1.0.2.1). If the check fails, the open fails. The game then stops in System
+Init on an assertion (`int3`). A rebuilt archive keeps the old signature, which doesn't match anymore. So the loader
+finds those bytes by pattern in the original executable. It changes `sete dl` to `xor dl,dl` in memory before the
+title starts. That means no archive's signature is checked while the loader is installed. Nothing on disk changes.
 
 ## What's been run
 
@@ -123,13 +124,13 @@ DLL named `victory-image-test.dll`. What it checks:
 
 The second argument names the stand-in the way another layer names the title (`larp-image-test.dll`,
 `darner-image-test.dll`). A third argument, `<folder>\game\title.exe`, checks the original-executable path too. The
-harness copies the stand-in there, the loader reads the title's layout and game folder from it, and the files are
-also opened by their full paths (`C:\...\game\common.rpf`, `\\?\C:\...`), the way Larp and VODKA open them. CI runs
-all six.
+harness copies the stand-in there. The loader reads the title's layout and game folder from it. The files are also
+opened by their full paths (`C:\...\game\common.rpf`, `\\?\C:\...`), the way Larp and VODKA open them. CI runs all
+six.
 
 ## Build
 
-Visual Studio 2022, CMake 3.21+:
+You need Visual Studio 2022 and CMake 3.21+:
 
 ```
 cmake -S . -B build -A x64
