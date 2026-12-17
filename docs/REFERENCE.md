@@ -175,10 +175,17 @@ vicerpf convert data/ttdb/ui/ttdb_ui.ttpf/filter_story -o out   # one texture of
 vicerpf convert textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd/index_map -o out   # one texture of a dictionary (index_map.dds: as DDS)
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
+vicerpf convert pack/story000/story000_script.rpf -o out -r   # script programs to listings (.asm)
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
 
 Each entry goes to its own path under the output folder, by what it holds:
+
+- A script program (`.zscript`) goes to a listing of its bytecode (`.asm`): each instruction at its code
+  offset, labels where branches and switches go, calls by module and offset, and natives by name when
+  `VICERPF_NATIVES` points at ViceHook's native table (`data/natives-<build>.json`), else by address.
+  All 746 programs of the package list (32,703,447 instructions, in 16 s). The listing can't be turned
+  back into a program yet, and nothing is decompiled. docs/FORMAT.md (Type 89) has the format.
 
 - PSIN (compiled game data) goes to XML: its data, from the root the file names (its `LRSC` section;
   the root is not the first block in 1,457 of data.rpf's files), decoded with the schema each file

@@ -97,6 +97,7 @@ struct Count {
     opus: usize,
     wav: usize,
     glb: usize,
+    asm: usize,
     plugin: usize,
     skipped: usize,
     /// of the skipped: why, for what vicerpf does not read
@@ -135,7 +136,7 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
     entry(ctx, data, name, virt, base, dict, false, false, None, &mut n)?;
-    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, base.display()))
+    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} script listings, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.asm, n.plugin, base.display()))
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder); of a
@@ -150,6 +151,9 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
     } else if data.starts_with(b"PSIN") {
         write(&with_ext(base, "xml"), psin_xml(data, dict)?.as_bytes())?;
         n.xml += 1;
+    } else if crate::script::is_program(data) {
+        write(&with_ext(base, "asm"), crate::script::disassemble(data, crate::script::named())?.as_bytes())?;
+        n.asm += 1;
     } else if data.starts_with(crate::rbf::MAGIC) {
         write(&with_ext(base, "xml"), crate::rbf::to_xml(data)?.as_bytes())?;
         n.xml += 1;
@@ -552,11 +556,11 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "asm": n.asm, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
     } else {
         let why: Vec<String> = n.not_read.iter().map(|(r, c)| format!("{c} {r}")).collect();
         let why = if why.is_empty() { String::new() } else { format!(" (among them {}: not read by vicerpf)", why.join(", ")) };
-        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, n.skipped, n.failed);
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} script listings, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.asm, n.plugin, n.skipped, n.failed);
     }
     ensure!(n.failed == 0, "{} entries failed", n.failed);
     Ok(())

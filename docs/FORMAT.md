@@ -1067,6 +1067,30 @@ story000_script.rpf, 1 in script.rpf): the u32s +0x14 = 1, +0x18 = 0x6F, +0x1C =
 0x5936CAB2 (20 of 20), and before each count a u32 equal to it (+0x28 and +0x2C, +0x38 and +0x3C, +0x48
 and +0x4C, +0x58 and +0x5C: 20 of 20). The records are not decoded.
 
+The code (src/script.rs; `convert` writes `<entry>.asm`, a listing):
+
+- +0x10 the program's hash, +0xE8 a pointer to the code, +0xF8 its size, +0xF0 a pointer to the data
+  (switch tables, string objects), +0x144 and +0x148 the imported programs, 24 bytes each with the
+  program's hash at +8 (the first is the program itself). Pointers are 0x50000000 + the file offset.
+- An instruction is a u16 opcode and its operands. When bit 0 of +0x111 is set (coded), the opcode is the
+  u16 times 0x3315 (the interpreter 0x143DE2550 at its dispatch 0x143DE2671; its jump table 0x146553900
+  has 530 cases), and operand byte i is `(b ^ key[i]) * 0x6D`. The 16 keys are at 0x146178EE0 (85 94 A7
+  B6 C1 D0 E3 F2 0D 1C 2F 3E 49 58 6B 7A), the multiplier at 0x14615957C.
+- Lengths: the package uses 438 opcodes. For 381 the files fix the length: the walk of the 745 story
+  programs with any other length hits an opcode past 529 or runs past the code. The other 57 come from the
+  interpreter's cases: each case moves the code pointer past its operands (`inc rsi` is a length of 3,
+  `add rsi, 5` of 7, a branch not taken adds 4). 63 more lengths come from their cases. 29 opcodes are
+  not known; none is in the package.
+- A branch goes to its own offset + 2 + an i32 (an i8 for opcodes 157, 160 and 163). A switch (158) has a
+  count and a data offset: an i32 per case there, from the switch's offset + 2. A call (133) names a
+  module (0 itself, else an import) and a code offset. A native call (139) gives the handler's address
+  in the executable (an RVA) and two u8s.
+- All 746 programs list: 32,703,447 instructions and 1,310,990 native calls, every one named from
+  ViceHook's native table (`VICERPF_NATIVES`), in 16 seconds (`script::tests::every_script_program_lists`).
+- Where these came from: ScriptHook VI (GPL-3.0) first gave the codec and a length table to this
+  project's own research. Every value vicerpf uses was then taken again from the executable or the
+  files, as above. The opcode names are this project's, from what each case does.
+
 #### Type 96 (zasd)
 
 One file, 2,702,384 bytes, in script.rpf. The place function 0x145AD02B0 builds the object in place at

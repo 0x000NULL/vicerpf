@@ -25,6 +25,7 @@ mod psin;
 mod pso;
 mod rbf;
 mod refs;
+mod script;
 mod search;
 mod sound;
 mod texttable;
