@@ -237,6 +237,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     let mut nested: BTreeMap<usize, Vec<(Vec<String>, PathBuf)>> = BTreeMap::new();
     // converted forms (unconvert.rs): `<entry>.json`, or files in a folder named after the entry
     let mut converted: BTreeMap<usize, Vec<(String, PathBuf)>> = BTreeMap::new();
+    // `<entry>.delete` takes the entry out, `<entry>.rename` (holding the new name) renames it
+    let mut edits = write::Edits::default();
     let find = |s: &str| a.entries.iter().position(|e| ctx.names_entry(s, e));
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     for (parts, file) in files {
@@ -254,6 +256,26 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
                 let rel = parts.join("/");
+                if let Some((stem, what)) = edit_of(&rel) {
+                    let Some(i) = find(stem) else {
+                        r.errors.push(format!("{path}: {stem} is not in the game, so it cannot be {what}"));
+                        continue;
+                    };
+                    let e = &a.entries[i];
+                    if what == "taken out" {
+                        edits.delete.push((e.name, e.ty));
+                    } else {
+                        let new = unconvert::utf8(&read(&file)?, &file)?.trim().replace('\\', "/");
+                        let new = new.rsplit('/').next().unwrap_or_default().to_string();
+                        if new.is_empty() {
+                            r.errors.push(format!("{path}: give the new name in the file"));
+                            continue;
+                        }
+                        let (name, _, hash32) = write::naming(&ctx.exe, &new);
+                        edits.rename.push(((e.name, e.ty), name, hash32.or(Some(vicerpf_core::hash::joaat(new.rsplit_once('.').map_or(new.as_str(), |x| x.0))))));
+                    }
+                    continue;
+                }
                 if let Some(stem) = crate::patch::stem(&rel) {
                     match find(stem) {
                         Some(i) => converted.entry(i).or_default().push((crate::patch::SUFFIX.to_string(), file)),
@@ -347,7 +369,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
     }
     let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+    let edited = !edits.delete.is_empty() || !edits.rename.is_empty();
     match out {
+        Some(out) if r.errors.is_empty() && edited => write::rebuild_edits(&ctx.exe, a, changes, &edits, out)?,
+        None if edited => {
+            if let Err(e) = write::check_edits(&ctx.exe, a, changes, &edits) {
+                r.errors.push(format!("{}: {e:#}", a.label));
+            }
+        }
         // in place when every change fits its entry: the signature still holds, so the game needs no switch for it
         Some(out) if r.errors.is_empty() => match (r.stored, write::patch_plan(&ctx.exe, a, &changes)) {
             (false, Ok(plan)) if !plan.is_empty() => {
@@ -365,6 +394,13 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         None => refusals(ctx, a, &changes, &paths, r),
     }
     Ok(n)
+}
+
+/// A mod file that takes out (`<entry>.delete`) or renames (`<entry>.rename`) the entry it names: the entry,
+/// and what is done to it.
+pub fn edit_of(rel: &str) -> Option<(&str, &'static str)> {
+    let lower = rel.to_ascii_lowercase();
+    [(".delete", "taken out"), (".rename", "renamed")].into_iter().find_map(|(x, what)| lower.ends_with(x).then(|| (&rel[..rel.len() - x.len()], what)))
 }
 
 /// Whether a file of the package that mod files go into is a texture store (`.ttpf`), not an archive.

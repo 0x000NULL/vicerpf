@@ -500,7 +500,7 @@ pub fn plugin_exts(ctx: &Ctx) -> Vec<String> {
 /// -> `.../x.ztd`); a texture of a store names the store (`data/ttdb/ui/ttdb_ui.ttpf/tex.png` ->
 /// `data/ttdb/ui/ttdb_ui.ttpf`).
 pub fn target(f: &str, exts: &[String]) -> String {
-    if let Some(stem) = crate::patch::stem(f) {
+    if let Some(stem) = crate::patch::stem(f).or(modpack::edit_of(f).map(|x| x.0)) {
         return stem.to_string();
     }
     let lower = f.to_ascii_lowercase();
@@ -1791,6 +1791,32 @@ mod tests {
         put("game/mods/off.disabled/data/a/hello.txt", b"x");
         let st = State::load(&root).unwrap();
         assert_eq!(or_loader_clashes(&st, &g, &[]), [("a.rpf/hello.txt".to_string(), "LML Hello".to_string(), "or-weather".to_string())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    /// `<entry>.delete` takes an entry out of an archive and `<entry>.rename` gives it the name the file holds; an
+    /// entry the game does not have is refused; uninstalling puts both back.
+    #[test]
+    fn entries_are_taken_out_and_renamed_by_a_mod() {
+        use vicerpf_core::hash::name64;
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-entry-edits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let names = |root: &Path| {
+            let a = crate::modpack::open_unmapped(&ctx, &root.join("rpf/a.rpf")).unwrap();
+            let mut v: Vec<(u64, Vec<u8>)> = a.entries.iter().map(|e| (e.name, a.read(&ctx.exe, e).unwrap())).collect();
+            v.sort();
+            v
+        };
+        install(&ctx, &g, &root, &a_mod(&dir, "edits", &[("a.rpf/w.xml.delete", b""), ("a.rpf/hello.txt.rename", b"hi.txt\n")]), false).unwrap();
+        assert_eq!(names(&root), [(name64("hi.txt"), b"hello".to_vec())]);
+        let bad = a_mod(&dir, "bad", &[("a.rpf/nope.txt.delete", b"")]);
+        assert!(format!("{:#}", install(&ctx, &g, &root, &bad, false).unwrap_err()).contains("nope.txt is not in the game, so it cannot be taken out"));
+        uninstall(&ctx, &g, &root, "edits").unwrap();
+        assert!(!root.join("rpf/a.rpf").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -197,8 +197,33 @@ pub fn check(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<()> {
     plan(exe, a, changes).map(|_| ())
 }
 
+/// Entries taken out of an archive, and entries given another name, by (name, type): a renamed entry keeps its
+/// contents and its other columns, and takes the new 64-bit name and, where the archive has the column, the
+/// joaat of the new name.
+#[derive(Default)]
+pub struct Edits {
+    pub delete: Vec<(u64, Option<u8>)>,
+    pub rename: Vec<((u64, Option<u8>), u64, Option<u32>)>,
+}
+
+/// `check` with `edits`.
+pub fn check_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Result<()> {
+    plan_edits(exe, a, changes, edits).map(|_| ())
+}
+
 /// The new TOC of `a` with `changes`, its items and where each goes.
 fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<Item>, Vec<u64>)> {
+    plan_edits(exe, a, changes, &Edits::default())
+}
+
+fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Result<(Vec<u8>, Vec<Item>, Vec<u64>)> {
+    let hit = |k: &(u64, Option<u8>), e: &crate::rpf::Entry| k.0 == e.name && (k.1.is_none() || k.1 == e.ty);
+    for k in edits.delete.iter().chain(edits.rename.iter().map(|r| &r.0)) {
+        ensure!(a.entries.iter().any(|e| hit(k, e)), "{}: entry {:016x} is not in it", a.label, k.0);
+    }
+    for r in &edits.rename {
+        ensure!(!a.entries.iter().any(|e| e.name == r.1) && !changes.iter().any(|c| c.name == r.1), "{}: entry {:016x} cannot take the name {:016x}: another entry has it", a.label, r.0 .0, r.1);
+    }
     let (toc, raws) = a.raw_toc(exe)?;
     let runs = array_runs(&a.header, &toc).with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
     let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
@@ -225,7 +250,20 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
     let mut items = Vec::new();
     // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
-    for ((e, raw), c) in a.entries.iter().zip(raws).zip(picked) {
+    for ((e, mut raw), c) in a.entries.iter().zip(raws).zip(picked) {
+        if edits.delete.iter().any(|k| hit(k, e)) {
+            ensure!(c.is_none(), "{}: entry {:016x} is both replaced and taken out", a.label, e.name);
+            continue;
+        }
+        if let Some(r) = edits.rename.iter().find(|r| hit(&r.0, e)) {
+            for v in raw.iter_mut() {
+                match v.0 {
+                    COL_NAME => v.1 = r.1.to_le_bytes().to_vec(),
+                    COL_HASH32 => v.1 = r.2.context("a renamed entry's joaat is not known")?.to_le_bytes().to_vec(),
+                    _ => {}
+                }
+            }
+        }
         let align = (1u64 << e.offset.trailing_zeros().min(16)).max(16);
         let form = form_of(e, &raw);
         let f = typed.entry(e.ty).or_insert(form);
@@ -294,7 +332,12 @@ fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)])
 
 /// Writes `a` with `changes` applied to `out`.
 pub fn rebuild(exe: &Exe, a: &Archive, changes: Vec<Change>, out: &mut dyn Write) -> Result<()> {
-    let (toc_bytes, items, offsets) = plan(exe, a, changes)?;
+    rebuild_edits(exe, a, changes, &Edits::default(), out)
+}
+
+/// `rebuild` with entries taken out or renamed.
+pub fn rebuild_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits, out: &mut dyn Write) -> Result<()> {
+    let (toc_bytes, items, offsets) = plan_edits(exe, a, changes, edits)?;
     out.write_all(&toc_bytes)?;
     let mut pos = toc_bytes.len() as u64;
     let mut src = std::fs::File::open(&a.path)?;
@@ -1131,6 +1174,35 @@ mod tests {
     /// is a resource is refused. A resource with a physical block is replaced only by contents of its
     /// length. Resources read back through rebuild and Archive::read. A change replaces the entry of
     /// its name and type. check says what rebuild does.
+    #[test]
+    fn entries_are_taken_out_and_renamed() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-edits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p0, p1) = (dir.join("0.rpf"), dir.join("1.rpf"));
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_HASH32, 4), (COL_CHUNKS, 8)];
+        let items = vec![
+            item(1, Some(7), vec![loc(COL_LOC, 7, 0, 0, false), (COL_HASH32, 11u32.to_le_bytes().to_vec())], b"one", Form::Chunks(3)),
+            item(2, Some(7), vec![loc(COL_LOC, 7, 0, 0, false), (COL_HASH32, 22u32.to_le_bytes().to_vec())], b"two", Form::Chunks(3)),
+            item(3, Some(7), vec![loc(COL_LOC, 7, 0, 0, false), (COL_HASH32, 33u32.to_le_bytes().to_vec())], b"three", Form::Chunks(3)),
+        ];
+        synthetic(&p0, &cols, 0, items, &[], &[]);
+        let a = Archive::open(&exe, &p0).unwrap();
+        let edits = Edits { delete: vec![(2, None)], rename: vec![((3, Some(7)), 9, Some(99))] };
+        let mut out = Vec::new();
+        rebuild_edits(&exe, &a, vec![], &edits, &mut out).unwrap();
+        std::fs::write(&p1, &out).unwrap();
+        let b = Archive::open(&exe, &p1).unwrap();
+        let got: Vec<(u64, Option<u32>, Vec<u8>)> = b.entries.iter().map(|e| (e.name, e.hash32, b.read(&exe, e).unwrap())).collect();
+        assert_eq!(got, [(1, Some(11), b"one".to_vec()), (9, Some(99), b"three".to_vec())]);
+        let err = |e: Edits| format!("{:#}", check_edits(&exe, &a, vec![], &e).unwrap_err());
+        assert!(err(Edits { delete: vec![(5, None)], ..Default::default() }).contains("entry 0000000000000005 is not in it"));
+        assert!(err(Edits { rename: vec![((3, None), 1, Some(1))], ..Default::default() }).contains("another entry has it"));
+        let c = Change { name: 2, hash32: None, ty: Some(7), bytes: b"x".to_vec(), raw: false, virt: None };
+        assert!(format!("{:#}", check_edits(&exe, &a, vec![c], &Edits { delete: vec![(2, None)], ..Default::default() }).unwrap_err()).contains("both replaced and taken out"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn in_place_writes_keep_the_table() {
         let exe = Exe::empty();
