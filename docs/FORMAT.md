@@ -64,7 +64,7 @@ neither can vicerpf. Rebuilt archives do not carry it, and their header +0x0C is
               B  chunk data, by id:
                  1  { u32 key, u16 alg, iv[16] }: key and IV of the rest of the TOC and the trailer
                  3  linked "\0\0\09VFPR" files { name[0x100], u64 id }
-                 4  { u32 count, u32 2, u64[count] } sorted 64-bit hashes (1,398 archives)
+                 4  { u32 count, u32 index width, u64[count] } sorted texture hashes (1,398 archives; Writing)
                  5  { u32 key 0x10000003, u16 alg 0x10, iv[16] }, the same in every archive: the key of the trailing block (above)
                  6  signature (below)
                  7, 8, 11, 12  in some archives; not decoded
@@ -81,8 +81,8 @@ A value: `base + offset + stride * index` (0x1455B2600), base = E for the first
 `columns - trailer columns` columns, the trailer data otherwise.
 
 Checked against: the places of the sections, the layout function above; chunks 1, 5 and 6, the parts
-below. Chunk 3's records, chunk 4's hashes and chunk 9's types (and the link records header +0x10 is
-compared with) are from the data, not checked against the executable.
+below; chunk 4, its one reader (Writing). Chunk 3's records and chunk 9's types (and the link records
+header +0x10 is compared with) are from the data, not checked against the executable.
 
 ## Encryption of the TOC (0x1408EC200 -> 0x140A34890, 0x1406BD040)
 
@@ -133,7 +133,7 @@ test al,1; sete dl`), and a failed check fails the open; vicerpf's mod loader tu
 | 0x354D34A2F99040D1, 0xEACDFB5A68C99445 | 28, 4 | (trailer, 970 and 315 archives) not decoded; nothing in them points into the TOC: no u32 field of their 92,120 and 2,749 rows resolves into the area after the rows |
 | 0x658E1EF6E7B629CA, 0x938FA71DA04CF30D | 80, 96 | (trailer, 316 and 59 archives) not decoded; neither hash is in the executable (as 8 bytes), so the game does not read them |
 | 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0) |
-| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, on all 1,255,039 entries, not identified. Not of the decoded contents alone: in common.rpf eight entries decode to the same 1398 bytes and have eight different values (each is encrypted with its own IV, so the stored bytes differ). Not xxh64, XXH3-64/128, MurmurHash3, FNV-1a, CRC32/Adler or a truncated MD5/SHA-1/2/3/BLAKE2 of the stored or decoded bytes, unseeded or seeded with the name hash. The game never looks the column up (its hash is not in the executable); the signature covers it |
+| 0xB6F5BDB2C66DA2E9 | 8 | (trailer) the digest, on all 1,255,039 entries: the low 64 bits of MurmurHash3_x64_128, seed 0x7FFFFFFF, over the entry's stored bytes as they are in the archive (still encrypted and compressed, with the padding to 16 and any lead bytes), with one change: the finalization XORs in the length's low byte (`len & 0xFF`), not the whole length. The stored bytes `FORCE_EMPTY_RPF\0` (16 bytes) give 0xA0AE9368507B47E3. Checked on all 790,426 entries of the 2,550 archives vicerpf lists (top-level and nested, every storage form, 16 bytes to 14 GB); the entries of the other nested archives were not checked. The name plays no part (2,085 groups of entries with one digest have different names), and the same contents encrypted with another IV give another digest (the eight common.rpf entries that decode to the same 1398 bytes have eight values). The game never looks the column up (its hash is not in the executable, as 8 bytes or as either half); the signature covers it |
 
 Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size), 0x14056ED70 (type).
 
@@ -297,18 +297,53 @@ What the executable shows of other platforms:
   a `z` are the same in every row (`rpf`; `mrf cut gfx iasf rdb`). The executable names no platform
   beside the rows, so which platform `i` and `#` stand for is not known.
 - How the row is chosen: the readers take it as an argument and multiply it by the row size (0x144EBBC60:
-  `row * 0x98`; 0x144EBBCF0: `row * 0x1A0`), both reached through 0x144EBBC30. 37 of the 38 calls of
-  0x144EBBC30 set the row to 0 just before the call. The 38th (0x1409ED5BE in 0x1409ED530) passes its
-  fifth argument, only when it is not 0, and every direct caller of 0x1409ED530 (0x142A8997F, and
-  0x1409ED4E1 in 0x1409ED4D0, whose direct callers 0x1409ED480 and 0x141FBF160 pass 0) passes 0. But
-  0x1409ED480, 0x141FBF160, 0x142A89930, 0x1409ED4D0 and 0x1409ED530 are also consecutive slots of a
-  vtable (0x14631D080 to 0x14631D0A0), and its virtual callers were not followed: a virtual call may
-  pass another row. Nothing was found that picks a row at run time.
-- The tile mode: no check of the byte at +0x40 of a texture header was found. The texture constructor
-  0x140325090 and the size functions it calls (0x140979820, 0x140979850, 0x140979890) do not read it;
-  0x14193DE10 copies the header's 14 bytes from +0x38 whole (0x14193E33F) and passes them to 0x145837EC0,
-  whose size routines (0x145837F40, 0x141AF5440) read width, height, depth, kind, format and levels but
-  not +0x40. Which tile modes the game accepts is not known.
+  `row * 0x98`; 0x144EBBCF0: `row * 0x1A0`), both reached through 0x144EBBC30, which returns nothing
+  for type 0xFF or row 0xFFFF (0x144EBBC36 to 0x144EBBC44) and passes the row unchanged to the handler
+  of the higher types (list 0x1478F68C8, 0x144EBBCF0 registered by 0x145813FA0). 37 of the 38 calls of
+  0x144EBBC30 set the row to 0 just before the call. The 38th (0x1409ED5BE in 0x1409ED530) passes
+  0x1409ED530's fifth argument, which is a flag and the row in one: with 0 the entry's stored name is
+  returned as it is (0x1409ED577), else the extension after the `.` is read back to a type (0x14056EE50)
+  and replaced by that row's (0x1409ED5BA to 0x1409ED5F1). So this path never asks for row 0. 0x1409ED530
+  and 0x1409ED4D0, which passes its fifth argument on, are slots +0x2D0 and +0x2C8 of the vtable
+  0x14631CDD0 (the slots 0x14631D080 to 0x14631D0A0; its only code reference is the constructor
+  0x141DD1AE7 in 0x141DD1AD0), whose object is a 0x27C0-byte singleton kept at 0x147BC7FC0
+  (0x145BD6A30 to 0x145BD6A62); the build has no RTTI, so no class name. Of the calls through +0x2C8
+  (105) and +0x2D0 (31) in `.text` (`call [reg + disp32]`, `mov reg, [reg + disp32]` then `call reg` or
+  `jmp reg`, `jmp [reg + disp32]`), two have this method's arguments (a 0x100-byte stack buffer):
+  0x1402B8158 and 0x14544345E, and both pass 0. The others pass pointers or other sizes, so they call
+  other classes' methods at those offsets. Not searched: calls through the second vtable 0x14631D1E0
+  (written at +8 by the constructor) or with an adjusted `this`, SIB forms, and a fifth argument set more
+  than 45 instructions before the call.
+- The tables are read by four functions only (each RIP-relative reference decoded): the two readers
+  above, and 0x14056EE50 (0x1462FCD30) and 0x1455AA770 (0x14618D9E0), which turn an extension back into
+  a type by trying rows 0, 1 and 2 in turn (0x14056EFF4 to 0x14056F00F; 0x1455AA783, 0x1455AA7A8,
+  0x1455AA7C7) and return the type, not the row. So a name with an `i` or `#` extension parses to the
+  same type as its `z` one. No row 1 or row 2 string is referenced from code, and nothing outside the
+  tables points at one. Nothing was found that picks a row at run time.
+- The executable names no other platform: `.rdata` has no `prospero`, `orbis`, `durango`, `win64` or
+  `ps5` string. Its platform strings are Xbox ones (`:xbsx` 0x146778A40, `:scarlett` 0x146779B78,
+  `:xbox` 0x146778A51), tried in turn when a name is looked up (0x141A42F00, 0x14580F960), away from the
+  extension code. Which platform `i` and `#` stand for is still not known; a PC or PS5 executable would
+  show its own row 0.
+- The tile mode: the game accepts any value at +0x40 of a texture header and checks none. The 14 bytes
+  from +0x38 are a block (its fields named by 0x14501F4A0, which builds one: width +0, height +2, depth
+  +4, kind +6, format +7, tile mode +8, sample count +9, levels +0xA) that two builders of a D3D12
+  resource description read, 0x144ECC940 (also through 0x144ECC7F0) and 0x140C4B030 (also through
+  0x140C4B010). They write the description's layout (+0x2C) as `0x100 | mode` (0x144ECCB32 to
+  0x144ECCB3C); only 0 (0x100) and 0xFF have code of their own. 0xFF calls 0x145F3FF50, the import
+  thunk of `xg_xs.dll!XGSuggestSwizzleMode` (slot 0x146793F68), to choose a mode; a set bit 4 of +0x44
+  forces 0x10A. There is no table and no range check, and 0x144E9B660, which looks at the result, only
+  acts on device errors. A dictionary texture takes this path: the constructor 0x140325090 calls
+  0x14193DE10, which with the values every file has (+0x0E = 8, +0x10 & 0x18 = 0) only keeps the pixel
+  pointer and returns (0x14193E01A), so the copy at 0x14193E33F is a buffer path the dictionaries never
+  take; then 0x14501F530 (called at 0x1403251DA) builds the view with 0x144ECC940 (apply 1, the flags from
+  +0x0E; 0x14501F6E8) and 0x144ECC800 hands it to method 0x230 of the device at 0x148759D00. So the 5 of
+  every dictionary texture becomes layout 0x105. Stores feed the same field (5 or 9, 0x1451FB879). That
+  the numbers are Gfx10 swizzle modes (5 = 4 KiB S, 9 = 64 KiB S, as AMD's AddrLib numbers them) is
+  that library's numbering, agreeing with the tiling in the data; the executable does not name them.
+  What the driver does with a mode it cannot use is in the system's D3D12, not in this executable. Byte
+  +0x41 is a sample count: the builders look `byte - 1` up in the table at 0x1461EDB14 (0x144ECC961). All
+  6,738 dictionary textures have +0x0E = 8, +0x12 = 0, +0x40 = 5, +0x41 = 0 and +0x44 = 0.
 - Texture stores (`.ttpf`) carry their own tile mode (Texture stores): the game gives mode 0 Gfx10's
   64 KiB S swizzle and the others the 4 KiB one of the dictionaries (0x1451FB801 to 0x1451FB879);
   vicerpf reads them with `GFX10_64K` and the dictionaries' 4 KiB tiling (src/ttpf.rs).
@@ -365,14 +400,26 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   rest of a TOC whenever chunk 1 is there (0x1408EC210 -> 0x1406BD050). Chunk 9 is rewritten to list the types of
   the entries written. Each chunk is padded to 8 and the section B to 16. Header +0x30 is kept as it was
   even when it no longer matches; only decryption (0x140A34890) reads it, and a clear TOC is not
-  decrypted. Chunk 4 is copied as it is and an added entry's name is not put in it; what the game uses
-  it for beyond 0x97C27D's indices is not known.
+  decrypted. Chunk 4 is copied as it is and an added entry's name is not put in it, which is what the game
+  needs: chunk 4 holds no entry names. Its hashes are the archive's texture hashes, the 64-bit keys of
+  the textures its models' shaders name (of 294,990 distinct ones, 288,408 are keys of the 57 `.ttpf`
+  stores and 6,545 more of the `globalduplicates.ztdup` tables; in 156 models sampled, all 8,239 their
+  indices give are in the model's bytes, 8,233 as a shader texture parameter). It is in exactly the
+  1,398 archives with column 0x97C27D, sorted, every hash used. Its u32 at +4 is the width of an index
+  (1 in 647 archives, 2 in 751), as `[value+4] >> 29` of the column. The game never
+  keeps or searches it: chunks are found by id when needed (0x144E6F740, a linear search of A, through
+  the archive's slot +0x3E8 = 0x145568B00 of vtable 0x1462FD480), and of the 44 calls through that slot
+  only 0x1404657D9 asks for 4 (none of the 21 through has-chunk, +0x3E0). 0x1404657A0 copies
+  `chunk4[index]` for each index of the entry's 0x97C27D array (no bounds check; a width other than 1, 2
+  or 4 stops on `int3` at 0x1404658A7), for its one caller 0x14528F2E0, which passes the list (sorted,
+  duplicates dropped, 0x143E429C0) to 0x14528F760; what that does was not followed. An added entry has
+  no 0x97C27D value, so the count is 0 (0x14518C4C0) and the list is skipped (0x14528F378); a replaced
+  model keeps its old texture list.
 - Header +0x0C is written as 0: the block it sizes is not written (Chunk 5 and the trailing block).
   +0x28 is kept as it was.
 - Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the
   descriptor's u16). A replaced entry keeps every column it had except three: the cipher (the new
-  contents are not encrypted), the chunk table (rebuilt) and the digest (an unknown function of the old
-  contents; the game never reads it). Column 0x90456C0FBC4D5746 is kept.
+  contents are not encrypted), the chunk table (rebuilt) and the digest (a hash of the stored bytes, Columns; the game never reads it). Column 0x90456C0FBC4D5746 is kept.
 - Values are dictionaries: equal values share a row, except locations and chunk values (each points at
   its own chunk table, written after the main column values). Index width: the smallest of 1, 2 or 4
   bytes whose all-ones value is above the number of rows.
@@ -1233,7 +1280,8 @@ Checked against:
   checks them on every dictionary texture of the package;
 - the name record at +0x30 (a dictionary's name text, a model's 64-bit hash): from the data, not
   checked against the executable;
-- the tile mode byte, the tile patterns and the level order: not found in the executable. The 8- and
+- the tile mode byte: passed on as the GPU resource's layout, `0x100 | mode`, unchecked (Platforms);
+- the tile patterns and the level order: not found in the executable. The 8- and
   16-byte patterns and the mip chain are bcpack-rs's; the 1-, 2- and 4-byte patterns are from the data (of
   every way to give the tile's bits to x and y they are the ones that give smooth images, and their
   sizes match the stored ones; for 1 byte the smoothest of every way that fits the stored size, for
@@ -1271,14 +1319,9 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
 - Index: `ETPF`, a u32 count t at +0x08, a u32 at +0x0C (the size of what follows the hashes), then t
   descriptors of 16 bytes and t hashes of 8 bytes (ascending in all 57 stores). A descriptor's u32s: d0 = width - 1 in
   bits 0 to 13, height - 1 in bits 14 to 27; d1 = DXGI format in bits 3 to 9, array size - 1 in bits 10
-  to 20, tile mode in bits 24 to 27; d2 = the texture's virtual start / 4096 in bits 0 to 20; d3: the
-  game reads bits 19 and 20 (the test at 0x1451FB818 of the mask 0x18000000000000 over d2 and d3 as
-  one u64): the swizzle mode it passes to 0x14501F4A0 is 9 only for a texture of tile mode 0 with both
-  bits clear, else 5 (0x1451FB858 to 0x1451FB879); that 9 is a 64 KiB layout and 5 a 4 KiB one is
-  the Gfx10 naming of Checked against below, not read from the executable. They are set in 178,260 of
-  the 357,115 textures and in
-  none of the 39,283 of tile mode 0, so in 1.0.2.1 the tile mode alone gives the layout; vicerpf does
-  not read d3, and the rest of d3 is not decoded. The levels
+  to 20, tile mode in bits 24 to 27; d2 = the texture's virtual start / 4096 in bits 0 to 20;
+  d2's bits 21 to 31 and d3 hold the chunk sizes and two counts (Checked against, below; there d2 and
+  d3 are one u64, q = d2 | d3 << 32, as 0x1451FB680 gets them). The levels
   the store holds are d0's bits 28 to 31 plus d1's bits 0 to 2. bcpack-rs reads d0's bits plus 1, which
   differs for 254,029 of the 352,586 textures vicerpf reads (d1's bits 0 to 2 are 3 on 205,749 of them,
   0 on 48,279, 2 on 1, 1 on 98,557). With its count level 0 lies elsewhere for 48,824 of the 353,469
@@ -1354,6 +1397,33 @@ Checked against:
   mode 9 (Gfx10 64 KiB S) when d1's bits 24 to 26 and d3's bits 19 and 20 are 0, else 5 (4 KiB S)
   (0x1451FB801 to 0x1451FB879); all of it goes to 0x14501F4A0. The index reader keeps the virtual page
   (`d2 & 0x1FFFFF`, 0x143BDD7DF);
+- q's bits 21 to 40 (d2's bits 21 to 31, d3's bits 0 to 8): four 5-bit fields F1 to F4 at bits 21, 26,
+  31 and 36, each an index into the 29 sizes at 0x1465352F0 (0, 0x1000 to 0x8000 by 0x1000, 0xB000,
+  0xC000, 0x10000, 0x18000, 0x20000, 0x30000, 0x40000, 0x80000, 0x100000, 0x200000, 0x400000, 0x16000,
+  0x12000, 0x50000, 0x60000, 0x90000, 0xC0000, 0x110000, 0x180000, 0x210000), read when any of q's bits
+  21 to 50 is set (0x1451FB993; the fields at 0x1451FB9B0 to 0x1451FB9F9). Fk is the virtual length of
+  the texture's k-th chunk from its start, for k = 1 to its levels' chunk count n = (d1 & 7) +
+  (d0 >> 28 != 0), and 0 past n (in all 267,867 textures with a field set). The game keeps them as
+  page offsets (+0x18) and counts (+0x20) in the texture's 0x38-byte record (at 0x149C3E1D0;
+  0x1451FBA61, 0x1451FBA76), which size its reads (0x140122EC3, 0x14012300C). The 89,248 others (all
+  39,283 of tile mode 0, and those of tile mode 1 in one chunk) have all four 0, and the game takes one
+  chunk of the size it computes (0x1451FBA80 to 0x1451FBA8C);
+- d3's bits 19 and 20 (b): the number of the first chunks, each under 64 KiB, that share the texture's
+  first 64 KiB. The game reads them only in the swizzle test at 0x1451FB818 (mask 0x18000000000000): 9
+  only for a texture of tile mode 0 with b = 0, else 5 (0x1451FB858 to 0x1451FB879). b is set in 178,260
+  textures, none of tile mode 0, so in 1.0.2.1 the tile mode alone gives the layout. For tile modes 1 to
+  3, b is set exactly when the chunks add up to more than 0x18000 (no exception), the size above which
+  the game rounds the texture up to 64 KiB (0x1451FB96B). The 567 cube maps have b = 0, 453 of them
+  above 0x18000; why is not known;
+- d3's bits 21 to 24 (c): 4 KiB pages of padding before the texture. 0x1451FB8C0 keeps c << 12 at record
+  +0x30, and the game puts the texture that far into its allocation (0x140122F4E, 0x140122E6E,
+  0x1443C4C85). In all 178,260 textures with b set, the first b chunks and c pages make exactly
+  0x10000 bytes, so the larger levels start on 64 KiB; c is 0 where b is 0. d3's bits 9 to 18 and 25 to 31
+  are 0 in all 357,115 textures;
+- the record is cached (0x1451FB6BE to 0x1451FB7C1) by d0, d1 and q's bits 37 to 63 only: two textures
+  that differ only in F1 to F3 would share the first one's chunk sizes. In 1.0.2.1 no two do (809 keys,
+  one set of fields each). vicerpf's added textures copy a donor's descriptor whole but for the page, so
+  their chunks are the donor's;
 - bcpack-rs for the BCPack codecs, the tile patterns and the mip chain.
 
 Writing (vicerpf, `<store>.ttpf/<texture>.png` or `.dds` in a mod folder): the textures named are decoded from
