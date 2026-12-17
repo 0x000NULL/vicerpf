@@ -1262,6 +1262,12 @@ that every chunk descriptor of the 22 archives re-encodes exactly
 change and with one entry replaced, comparing every array and block of the 1,926 archives that have
 array columns (`the_games_arrays_come_out_as_they_went_in`).
 
+Every texture of the package converts as `convert` writes it. `every_store_texture_converts` (run in parts with
+`VICERPF_STORES=<part of a path>`) takes the 57 texture stores: 356,415 PNG and 699 DDS, 1 not read (a store array
+laid out in a way vicerpf does not know), none failed. `every_dictionary_texture_converts` (`VICERPF_ARCHIVES=` for
+parts) takes the 2,612 dictionaries of 4,373 archives: 6,557 PNG and 173 DDS, 8 volumes not read, none failed.
+Both as of 2026-12-17.
+
 ## Limits
 
 - Tested on one build, Xbox Series 1.0.2.1. No address in the executable is fixed (keys, tables and IVs
