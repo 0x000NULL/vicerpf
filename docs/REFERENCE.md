@@ -557,6 +557,15 @@ given, the entry gaining exactly the change in the data and the padding of the g
 music stream whose eight channels were replaced by Opus files of the same packets came back at its own
 length, differing only inside the packets.
 
+**Blender add-on.** `tools/blender/vicerpf_import.py` adds File > Import > GTA VI model (vicerpf) to Blender (4.2 or
+newer; checked on 5.1). It runs vicerpf on your game folder to convert one model, a vehicle with its wheels and
+paint, a prop or a ped part, with an animation clip if you give one, and imports the glTF. Install it with Edit >
+Preferences > Add-ons > Install from Disk, then set vicerpf.exe (empty: the one on PATH) and the game folder in its
+preferences. From Blender, File > Export gives FBX and OBJ of what came in; vicerpf itself writes glTF only.
+`blender -b --factory-startup -P tools/blender/test_import.py -- <vicerpf.exe> <game folder> [model] [picture.png]`
+imports a model with it headless and says what came in: picador_hi.zft gives 11 meshes, 147,531 vertices, 34
+materials and 9 images.
+
 ## Plugins
 
 A format vicerpf does not know can be added without changing it. Plugins are programs, and they run with
