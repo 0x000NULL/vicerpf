@@ -17,55 +17,24 @@ pub fn decode(bytes: &[u8]) -> Result<Pcm> {
     if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         wav(bytes)
     } else if bytes.starts_with(b"fLaC") {
-        let mut r =
-            claxon::FlacReader::new(Cursor::new(bytes)).context("not a FLAC file vicerpf reads")?;
+        let mut r = claxon::FlacReader::new(Cursor::new(bytes)).context("not a FLAC file vicerpf reads")?;
         let info = r.streaminfo();
         let scale = (1u64 << (info.bits_per_sample - 1)) as f32;
-        let samples = r
-            .samples()
-            .map(|s| s.map(|s| s as f32 / scale))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .context("reading the FLAC samples")?;
-        Ok(Pcm {
-            samples,
-            channels: info.channels as usize,
-            rate: info.sample_rate,
-        })
+        let samples = r.samples().map(|s| s.map(|s| s as f32 / scale)).collect::<std::result::Result<Vec<_>, _>>().context("reading the FLAC samples")?;
+        Ok(Pcm { samples, channels: info.channels as usize, rate: info.sample_rate })
     } else if bytes.starts_with(b"OggS") && bytes.windows(7).take(64).any(|w| w == b"\x01vorbis") {
-        let mut r = lewton::inside_ogg::OggStreamReader::new(Cursor::new(bytes))
-            .context("not an Ogg Vorbis file vicerpf reads")?;
-        let (channels, rate) = (
-            r.ident_hdr.audio_channels as usize,
-            r.ident_hdr.audio_sample_rate,
-        );
+        let mut r = lewton::inside_ogg::OggStreamReader::new(Cursor::new(bytes)).context("not an Ogg Vorbis file vicerpf reads")?;
+        let (channels, rate) = (r.ident_hdr.audio_channels as usize, r.ident_hdr.audio_sample_rate);
         let mut samples = Vec::new();
-        while let Some(p) = r
-            .read_dec_packet_itl()
-            .context("reading the Vorbis packets")?
-        {
+        while let Some(p) = r.read_dec_packet_itl().context("reading the Vorbis packets")? {
             samples.extend(p.into_iter().map(|s| s as f32 / 32768.0));
         }
-        Ok(Pcm {
-            samples,
-            channels,
-            rate,
-        })
-    } else if bytes.starts_with(b"ID3")
-        || (bytes.len() > 1 && bytes[0] == 0xFF && bytes[1] & 0xE0 == 0xE0)
-    {
-        let (header, it) = puremp3::read_mp3(Cursor::new(bytes))
-            .map_err(|e| anyhow::anyhow!("not an MP3 file vicerpf reads: {e:?}"))?;
+        Ok(Pcm { samples, channels, rate })
+    } else if bytes.starts_with(b"ID3") || (bytes.len() > 1 && bytes[0] == 0xFF && bytes[1] & 0xE0 == 0xE0) {
+        let (header, it) = puremp3::read_mp3(Cursor::new(bytes)).map_err(|e| anyhow::anyhow!("not an MP3 file vicerpf reads: {e:?}"))?;
         let channels = header.channels.num_channels();
-        let samples: Vec<f32> = if channels == 1 {
-            it.map(|(l, _)| l).collect()
-        } else {
-            it.flat_map(|(l, r)| [l, r]).collect()
-        };
-        Ok(Pcm {
-            samples,
-            channels,
-            rate: header.sample_rate.hz(),
-        })
+        let samples: Vec<f32> = if channels == 1 { it.map(|(l, _)| l).collect() } else { it.flat_map(|(l, r)| [l, r]).collect() };
+        Ok(Pcm { samples, channels, rate: header.sample_rate.hz() })
     } else if bytes.starts_with(b"OggS") {
         bail!("an Ogg file that is not Vorbis: for Opus give it as .opus")
     } else {
@@ -87,9 +56,7 @@ fn wav(b: &[u8]) -> Result<Pcm> {
         }
         at += 8 + len + (len & 1);
     }
-    let fmt = fmt
-        .filter(|f| f.len() >= 16)
-        .context("a WAV without a format chunk")?;
+    let fmt = fmt.filter(|f| f.len() >= 16).context("a WAV without a format chunk")?;
     let data = data.context("a WAV without a data chunk")?;
     let mut tag = u16::from_le_bytes([fmt[0], fmt[1]]);
     let channels = u16::from_le_bytes([fmt[2], fmt[3]]) as usize;
@@ -98,41 +65,17 @@ fn wav(b: &[u8]) -> Result<Pcm> {
     if tag == 0xFFFE && fmt.len() >= 26 {
         tag = u16::from_le_bytes([fmt[24], fmt[25]]);
     }
-    ensure!(
-        channels > 0 && rate > 0,
-        "a WAV of {channels} channels at {rate} Hz"
-    );
+    ensure!(channels > 0 && rate > 0, "a WAV of {channels} channels at {rate} Hz");
     let samples: Vec<f32> = match (tag, bits) {
         (1, 8) => data.iter().map(|&v| (v as f32 - 128.0) / 128.0).collect(),
-        (1, 16) => data
-            .chunks_exact(2)
-            .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0)
-            .collect(),
-        (1, 24) => data
-            .chunks_exact(3)
-            .map(|s| (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f32 / 8_388_608.0)
-            .collect(),
-        (1, 32) => data
-            .chunks_exact(4)
-            .map(|s| i32::from_le_bytes(s.try_into().unwrap()) as f32 / 2_147_483_648.0)
-            .collect(),
-        (3, 32) => data
-            .chunks_exact(4)
-            .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
-            .collect(),
-        (3, 64) => data
-            .chunks_exact(8)
-            .map(|s| f64::from_le_bytes(s.try_into().unwrap()) as f32)
-            .collect(),
-        _ => {
-            bail!("a WAV of format {tag} with {bits}-bit samples: give PCM (8 to 32 bits) or float")
-        }
+        (1, 16) => data.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0).collect(),
+        (1, 24) => data.chunks_exact(3).map(|s| (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f32 / 8_388_608.0).collect(),
+        (1, 32) => data.chunks_exact(4).map(|s| i32::from_le_bytes(s.try_into().unwrap()) as f32 / 2_147_483_648.0).collect(),
+        (3, 32) => data.chunks_exact(4).map(|s| f32::from_le_bytes(s.try_into().unwrap())).collect(),
+        (3, 64) => data.chunks_exact(8).map(|s| f64::from_le_bytes(s.try_into().unwrap()) as f32).collect(),
+        _ => bail!("a WAV of format {tag} with {bits}-bit samples: give PCM (8 to 32 bits) or float"),
     };
-    Ok(Pcm {
-        samples,
-        channels,
-        rate,
-    })
+    Ok(Pcm { samples, channels, rate })
 }
 
 /// `p` with `channels` channels (mono is the average; one channel is copied to two) at `rate` Hz.
@@ -157,27 +100,14 @@ pub fn conform(p: &Pcm, channels: usize, rate: u32) -> Pcm {
         let (a, b) = (frame(i.min(frames - 1)), frame((i + 1).min(frames - 1)));
         samples.extend(a.iter().zip(&b).map(|(a, b)| a + (b - a) * t));
     }
-    Pcm {
-        samples,
-        channels,
-        rate,
-    }
+    Pcm { samples, channels, rate }
 }
 
 /// `p` (at 48 kHz) as Ogg Opus: 20 ms frames, the encoder's lookahead as the pre-skip.
 pub fn ogg_opus(p: &Pcm) -> Result<Vec<u8>> {
-    ensure!(
-        p.rate == 48_000 && (1..=2).contains(&p.channels),
-        "Opus is written from 48 kHz mono or stereo"
-    );
-    let ch = if p.channels == 2 {
-        ropus::Channels::Stereo
-    } else {
-        ropus::Channels::Mono
-    };
-    let mut enc = ropus::Encoder::builder(48_000, ch, ropus::Application::Audio)
-        .build()
-        .map_err(|e| anyhow::anyhow!("making the Opus encoder: {e:?}"))?;
+    ensure!(p.rate == 48_000 && (1..=2).contains(&p.channels), "Opus is written from 48 kHz mono or stereo");
+    let ch = if p.channels == 2 { ropus::Channels::Stereo } else { ropus::Channels::Mono };
+    let mut enc = ropus::Encoder::builder(48_000, ch, ropus::Application::Audio).build().map_err(|e| anyhow::anyhow!("making the Opus encoder: {e:?}"))?;
     let pre_skip = enc.lookahead() as u16;
     let mut out = Vec::new();
     let mut w = ogg::PacketWriter::new(&mut out);
@@ -203,25 +133,10 @@ pub fn ogg_opus(p: &Pcm) -> Result<Vec<u8>> {
         let from = f * FRAME * p.channels;
         let have = p.samples.len().saturating_sub(from).min(pcm.len());
         pcm[..have].copy_from_slice(&p.samples[from..from + have]);
-        let n = enc
-            .encode_float(&pcm, &mut buf)
-            .map_err(|e| anyhow::anyhow!("encoding Opus: {e:?}"))?;
+        let n = enc.encode_float(&pcm, &mut buf).map_err(|e| anyhow::anyhow!("encoding Opus: {e:?}"))?;
         let last = f + 1 == frames;
-        let granule = if last {
-            (total + pre_skip as usize) as u64
-        } else {
-            ((f + 1) * FRAME) as u64
-        };
-        w.write_packet(
-            buf[..n].to_vec(),
-            serial,
-            if last {
-                ogg::PacketWriteEndInfo::EndStream
-            } else {
-                ogg::PacketWriteEndInfo::NormalPacket
-            },
-            granule,
-        )?;
+        let granule = if last { (total + pre_skip as usize) as u64 } else { ((f + 1) * FRAME) as u64 };
+        w.write_packet(buf[..n].to_vec(), serial, if last { ogg::PacketWriteEndInfo::EndStream } else { ogg::PacketWriteEndInfo::NormalPacket }, granule)?;
     }
     drop(w);
     Ok(out)
@@ -229,19 +144,12 @@ pub fn ogg_opus(p: &Pcm) -> Result<Vec<u8>> {
 
 /// Opus packets (as an AWC stream holds them) decoded to 16-bit samples at 48 kHz, interleaved.
 pub fn decode_opus(packets: &[Vec<u8>], channels: usize) -> Result<Vec<i16>> {
-    let ch = if channels == 2 {
-        ropus::Channels::Stereo
-    } else {
-        ropus::Channels::Mono
-    };
-    let mut dec = ropus::Decoder::new(48_000, ch)
-        .map_err(|e| anyhow::anyhow!("making the Opus decoder: {e:?}"))?;
+    let ch = if channels == 2 { ropus::Channels::Stereo } else { ropus::Channels::Mono };
+    let mut dec = ropus::Decoder::new(48_000, ch).map_err(|e| anyhow::anyhow!("making the Opus decoder: {e:?}"))?;
     let mut out = Vec::new();
     let mut buf = vec![0i16; 5760 * channels];
     for p in packets {
-        let n = dec
-            .decode(p, &mut buf, ropus::DecodeMode::Normal)
-            .map_err(|e| anyhow::anyhow!("decoding an Opus packet: {e:?}"))?;
+        let n = dec.decode(p, &mut buf, ropus::DecodeMode::Normal).map_err(|e| anyhow::anyhow!("decoding an Opus packet: {e:?}"))?;
         out.extend_from_slice(&buf[..n * channels]);
     }
     Ok(out)
@@ -262,9 +170,7 @@ pub fn for_stream(s: &crate::awc::Stream, ext: &str, bytes: Vec<u8>) -> Result<V
             ogg_opus(&conform(&p, if stereo { 2 } else { 1 }, 48_000))
         }
         0x00 => {
-            let plain = bytes.len() >= 36
-                && u16::from_le_bytes([bytes[20], bytes[21]]) == 1
-                && u16::from_le_bytes([bytes[34], bytes[35]]) == 16;
+            let plain = bytes.len() >= 36 && u16::from_le_bytes([bytes[20], bytes[21]]) == 1 && u16::from_le_bytes([bytes[34], bytes[35]]) == 16;
             if plain && p.channels == 1 && p.rate == s.rate as u32 {
                 return Ok(bytes);
             }
@@ -276,11 +182,7 @@ pub fn for_stream(s: &crate::awc::Stream, ext: &str, bytes: Vec<u8>) -> Result<V
 
 /// 16-bit PCM WAV of `p`.
 pub fn wav16(p: &Pcm) -> Vec<u8> {
-    let data: Vec<u8> = p
-        .samples
-        .iter()
-        .flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes())
-        .collect();
+    let data: Vec<u8> = p.samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()).collect();
     let mut w = b"RIFF".to_vec();
     w.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
     w.extend_from_slice(b"WAVEfmt ");
@@ -304,18 +206,7 @@ mod tests {
     /// A 440 Hz tone at half scale, `secs` long.
     fn tone(rate: u32, channels: usize, secs: f32) -> Pcm {
         let n = (rate as f32 * secs) as usize;
-        Pcm {
-            samples: (0..n)
-                .flat_map(|i| {
-                    vec![
-                        0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin();
-                        channels
-                    ]
-                })
-                .collect(),
-            channels,
-            rate,
-        }
+        Pcm { samples: (0..n).flat_map(|i| vec![0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin(); channels]).collect(), channels, rate }
     }
 
     /// A tone through WAV, the rate change and Opus comes back as a tone of about the same loudness.
@@ -340,41 +231,22 @@ mod tests {
     #[test]
     #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn a_game_sound_is_replaced_from_a_wav() {
-        let Some((dir, ctx)) = crate::tests::game() else {
-            return;
-        };
-        let (a, e) = ctx
-            .open(&format!(
-                "{}/audio.rpf/sfx/core.streams.rpf/02d70d891ec849a9",
-                dir.display()
-            ))
-            .unwrap();
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (a, e) = ctx.open(&format!("{}/audio.rpf/sfx/core.streams.rpf/02d70d891ec849a9", dir.display())).unwrap();
         let d = a.read(&ctx.exe, &e.unwrap()).unwrap();
         let ss = crate::awc::streams(&d).unwrap();
         assert!(ss.len() >= 2 && ss.iter().all(|s| s.codec == 0x0B));
         for s in &ss {
             let ch = if s.packets[0][0] & 4 != 0 { 2 } else { 1 };
             let pcm = decode_opus(&s.packets, ch).unwrap();
-            assert!(
-                pcm.len() / ch >= s.samples.unwrap_or(0) as usize,
-                "{:08x}",
-                s.hash
-            );
+            assert!(pcm.len() / ch >= s.samples.unwrap_or(0) as usize, "{:08x}", s.hash);
         }
         let tmp = std::env::temp_dir().join(format!("vicerpf-sound-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let f = tmp.join("tone.wav");
         std::fs::write(&f, wav16(&tone(44_100, 2, 3.0))).unwrap();
         let name = format!("000_{:08x}.wav", ss[0].hash);
-        let out = crate::unconvert::entry(
-            &[],
-            &vicerpf_core::platform::XBOX_SERIES,
-            &d,
-            "music.awc",
-            0,
-            &[(name, f)],
-        )
-        .unwrap();
+        let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "music.awc", 0, &[(name, f)]).unwrap();
         let back = crate::awc::streams(&out).unwrap();
         let ch = if back[0].packets[0][0] & 4 != 0 { 2 } else { 1 };
         let pcm = decode_opus(&back[0].packets, ch).unwrap();
@@ -382,14 +254,8 @@ mod tests {
         assert!((2.9..3.2).contains(&secs), "{secs} s");
         let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap() as f32 / 32768.0;
         assert!((0.45..0.56).contains(&peak), "peak {peak}");
-        assert_eq!(
-            back[1].packets, ss[1].packets,
-            "the other streams keep their packets"
-        );
-        println!(
-            "{} streams; stream 0 now {secs:.2} s at peak {peak:.2}",
-            ss.len()
-        );
+        assert_eq!(back[1].packets, ss[1].packets, "the other streams keep their packets");
+        println!("{} streams; stream 0 now {secs:.2} s at peak {peak:.2}", ss.len());
         let _ = std::fs::remove_dir_all(tmp);
     }
 }

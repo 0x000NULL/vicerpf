@@ -26,46 +26,28 @@ type Group = Vec<(String, PathBuf)>;
 
 /// The mod's files grouped by the entry they change (its path in the package). A file whose path names
 /// an entry of the game is that entry's whole file whatever its extension (`is_entry`, kept in `known`).
-fn groups(
-    ctx: &Ctx,
-    game: &Path,
-    src: &Path,
-    known: &mut BTreeMap<String, bool>,
-) -> Result<BTreeMap<String, Group>> {
+fn groups(ctx: &Ctx, game: &Path, src: &Path, known: &mut BTreeMap<String, bool>) -> Result<BTreeMap<String, Group>> {
     let exts = mods::plugin_exts(ctx);
     let mut by: BTreeMap<String, Group> = BTreeMap::new();
-    for (rel, file) in modpack::files(src)?
-        .into_iter()
-        .filter(|f| f.0 != mods::MANIFEST)
-    {
+    for (rel, file) in modpack::files(src)?.into_iter().filter(|f| f.0 != mods::MANIFEST) {
         let mut t = mods::target(&rel, &exts);
         if t != rel {
             let whole = match known.get(&rel) {
                 Some(&w) => w,
-                None => *known
-                    .entry(rel.clone())
-                    .or_insert(mods::is_entry(ctx, game, &rel)?),
+                None => *known.entry(rel.clone()).or_insert(mods::is_entry(ctx, game, &rel)?),
             };
             if whole {
                 t = rel.clone();
             }
         }
-        let member = if t == rel {
-            String::new()
-        } else if let Some(m) = rel.strip_prefix(&format!("{t}/")) {
-            m.to_string()
-        } else {
-            rel[t.len()..].to_string()
-        };
+        let member = if t == rel { String::new() } else if let Some(m) = rel.strip_prefix(&format!("{t}/")) { m.to_string() } else { rel[t.len()..].to_string() };
         by.entry(t).or_default().push((member, file));
     }
     Ok(by)
 }
 
 fn stamp(g: &Group) -> Vec<Option<SystemTime>> {
-    g.iter()
-        .map(|(_, f)| std::fs::metadata(f).and_then(|m| m.modified()).ok())
-        .collect()
+    g.iter().map(|(_, f)| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
 }
 
 /// The new contents of `target` from its files. A whole file is the base the edits go on, as in
@@ -84,14 +66,7 @@ fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<Vec<u8>> 
         Some(raw) => raw,
         None => a.read(&ctx.exe, &e)?,
     };
-    unconvert::entry(
-        &ctx.plugins,
-        ctx.exe.platform,
-        &base,
-        &ctx.name(&e),
-        e.virt,
-        &edits,
-    )
+    unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &ctx.name(&e), e.virt, &edits)
 }
 
 /// The archive under `out` was rebuilt by something else since `mod live` packed it.
@@ -114,40 +89,21 @@ fn place(ctx: &Ctx, out: &Path, target: &str) -> Result<(u64, u64)> {
 
 /// Writes `bytes` over `target` in the rebuilt archive under `out`, when it has room for exactly them
 /// and the entry is still at `packed` (where `place` found it after the pack).
-fn write_in_place(
-    ctx: &Ctx,
-    out: &Path,
-    target: &str,
-    bytes: &[u8],
-    packed: Option<(u64, u64)>,
-) -> Result<()> {
+fn write_in_place(ctx: &Ctx, out: &Path, target: &str, bytes: &[u8], packed: Option<(u64, u64)>) -> Result<()> {
     let (a, e) = ctx.open_unmapped(&format!("{}/{target}", out.display()))?;
     let e = e.with_context(|| format!("{target} is an archive"))?;
     if packed.is_some_and(|p| p != (a.base + e.offset, e.stored)) {
         bail!(Rebuilt(format!("{}: rebuilt since mod live packed it ({target} has moved): mod live stops; start it again", a.path.display())));
     }
     if bytes.len() as u64 != e.size {
-        bail!(
-            "{target} is now {} bytes, {} before: restart the game (mod live packs it again)",
-            bytes.len(),
-            e.size
-        );
+        bail!("{target} is now {} bytes, {} before: restart the game (mod live packs it again)", bytes.len(), e.size);
     }
     // The form `mod live` packed it in: the contents as they are (after 16 zero bytes for a resource),
     // in stored chunks if in any.
     let stored = vicerpf_core::write::raw_stored(bytes, e.virt)?;
-    let plain = e.cipher.is_none()
-        && stored.len() as u64 == e.stored
-        && e.chunks.iter().all(|c| c.codec == 0)
-        && (e.virt == 0 || !e.chunks.is_empty());
-    ensure!(
-        plain,
-        "{target} is not stored for live edits in the rebuilt archive: run mod live again"
-    );
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&a.path)
-        .with_context(|| format!("opening {}", a.path.display()))?;
+    let plain = e.cipher.is_none() && stored.len() as u64 == e.stored && e.chunks.iter().all(|c| c.codec == 0) && (e.virt == 0 || !e.chunks.is_empty());
+    ensure!(plain, "{target} is not stored for live edits in the rebuilt archive: run mod live again");
+    let mut f = std::fs::OpenOptions::new().write(true).open(&a.path).with_context(|| format!("opening {}", a.path.display()))?;
     f.seek(SeekFrom::Start(a.base + e.offset))?;
     f.write_all(&stored)?;
     f.sync_data()?;
@@ -186,13 +142,7 @@ fn stop_on_ctrl_c() {
 
 /// `mod live` of `src` into `out` (none: the managed mods folder's rpf). An `rpf` folder beside a mods
 /// folder's `vicerpf\mods.json` is managed too.
-pub fn live(
-    ctx: &Ctx,
-    game: &Path,
-    src: &Path,
-    out: Option<&Path>,
-    stop_on_stdin_close: bool,
-) -> Result<()> {
+pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdin_close: bool) -> Result<()> {
     let mut warnings = Vec::new();
     let list = modpack::mod_files(src, &mut warnings)?;
     for w in &warnings {
@@ -204,15 +154,7 @@ pub fn live(
             let r = mods::default_root()?;
             (r.join("rpf"), Some(r))
         }
-        Some(o) => (
-            o.to_path_buf(),
-            o.parent()
-                .filter(|r| {
-                    o.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf"))
-                        && r.join("vicerpf").join("mods.json").is_file()
-                })
-                .map(Path::to_path_buf),
-        ),
+        Some(o) => (o.to_path_buf(), o.parent().filter(|r| o.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf")) && r.join("vicerpf").join("mods.json").is_file()).map(Path::to_path_buf)),
     };
     let (lock, mut files) = match &root {
         Some(r) => mods::installed(r).map(|(l, f)| (Some(l), f))?,
@@ -239,10 +181,7 @@ pub fn live(
     let r = watch(ctx, game, src, &out);
     if let Some(r) = &root {
         mods::redeploy(ctx, game, r)?;
-        println!(
-            "mod live stopped: the archives in {} are the installed mods' again",
-            out.display()
-        );
+        println!("mod live stopped: the archives in {} are the installed mods' again", out.display());
     }
     r
 }
@@ -252,22 +191,12 @@ pub fn live(
 fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
     let mut known = BTreeMap::new();
     let first = groups(ctx, game, src, &mut known)?;
-    let mut seen: BTreeMap<String, Vec<Option<SystemTime>>> =
-        first.iter().map(|(t, g)| (t.clone(), stamp(g))).collect();
-    let packed: BTreeMap<String, (u64, u64)> = first
-        .keys()
-        .filter(|t| !t.to_ascii_lowercase().ends_with(".ttpf"))
-        .filter_map(|t| Some((t.clone(), place(ctx, out, t).ok()?)))
-        .collect();
-    println!(
-        "watching {} (Ctrl+C stops); same-size edits go into the running game's archives",
-        src.display()
-    );
+    let mut seen: BTreeMap<String, Vec<Option<SystemTime>>> = first.iter().map(|(t, g)| (t.clone(), stamp(g))).collect();
+    let packed: BTreeMap<String, (u64, u64)> = first.keys().filter(|t| !t.to_ascii_lowercase().ends_with(".ttpf")).filter_map(|t| Some((t.clone(), place(ctx, out, t).ok()?))).collect();
+    println!("watching {} (Ctrl+C stops); same-size edits go into the running game's archives", src.display());
     while !STOP.load(Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(700));
-        let Ok(now) = groups(ctx, game, src, &mut known) else {
-            continue;
-        };
+        let Ok(now) = groups(ctx, game, src, &mut known) else { continue };
         for (t, g) in &now {
             let st = stamp(g);
             if seen.get(t) == Some(&st) {
@@ -277,8 +206,7 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
             let done = if t.to_ascii_lowercase().ends_with(".ttpf") {
                 crate::ttpf::write_in_place(&out.join(t), g)
             } else {
-                contents(ctx, game, t, g)
-                    .and_then(|b| write_in_place(ctx, out, t, &b, packed.get(t).copied()))
+                contents(ctx, game, t, g).and_then(|b| write_in_place(ctx, out, t, &b, packed.get(t).copied()))
             };
             match done {
                 Ok(()) => println!("updated {t}"),
@@ -304,12 +232,7 @@ mod tests {
         let ctx = ctx();
         let dir = std::env::temp_dir().join(format!("vicerpf-livebase-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        archive(
-            &ctx,
-            &dir.join("x.rpf"),
-            &[(COL_LOC, 24), (COL_NAME, 8)],
-            vec![("lang", None, table())],
-        );
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
         let mut raw = table();
         raw[0xF0] = 0xAA; // a byte of the whole file that the game's table does not have
         let (raw_f, edit_f) = (dir.join("lang.raw"), dir.join("lang.json"));
@@ -317,13 +240,7 @@ mod tests {
         std::fs::write(&edit_f, br#"{"0x7C407083": "Edit"}"#).unwrap();
         let g: Group = vec![(String::new(), raw_f), (".json".to_string(), edit_f)];
         let got = contents(&ctx, &dir, "x.rpf/lang", &g).unwrap();
-        assert_eq!(
-            (
-                got[0xF0],
-                texttable::entries(&got).unwrap().unwrap()[0].1.clone()
-            ),
-            (0xAA, "Edit".to_string())
-        );
+        assert_eq!((got[0xF0], texttable::entries(&got).unwrap().unwrap()[0].1.clone()), (0xAA, "Edit".to_string()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -337,37 +254,17 @@ mod tests {
         let (game, out, src) = (dir.join("game"), dir.join("out"), dir.join("src"));
         std::fs::create_dir_all(src.join("x.rpf")).unwrap();
         std::fs::create_dir_all(&game).unwrap();
-        archive(
-            &ctx,
-            &game.join("x.rpf"),
-            &[(COL_LOC, 24), (COL_NAME, 8)],
-            vec![
-                ("a.xml", None, vec![b'a'; 3000]),
-                ("b.txt", None, vec![b'b'; 3000]),
-            ],
-        );
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("a.xml", None, vec![b'a'; 3000]), ("b.txt", None, vec![b'b'; 3000])]);
         let a_file = src.join("x.rpf").join("a.xml");
         std::fs::write(&a_file, vec![b'1'; 3000]).unwrap();
         let mut known = BTreeMap::new();
         let g = groups(&ctx, &game, &src, &mut known).unwrap();
         assert_eq!(g.keys().collect::<Vec<_>>(), ["x.rpf/a.xml"]);
-        modpack::pack_files_with(
-            &ctx,
-            &game,
-            vec![("x.rpf/a.xml".into(), a_file.clone())],
-            &out,
-            true,
-        )
-        .unwrap();
+        modpack::pack_files_with(&ctx, &game, vec![("x.rpf/a.xml".into(), a_file.clone())], &out, true).unwrap();
         let packed = place(&ctx, &out, "x.rpf/a.xml").unwrap();
         let read = |name: &str| {
             let a = modpack::open_unmapped(&ctx, &out.join("x.rpf")).unwrap();
-            let e = a
-                .entries
-                .iter()
-                .find(|e| ctx.names_entry(name, e))
-                .unwrap()
-                .clone();
+            let e = a.entries.iter().find(|e| ctx.names_entry(name, e)).unwrap().clone();
             a.read(&ctx.exe, &e).unwrap()
         };
         write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'2'; 3000], Some(packed)).unwrap();
@@ -377,35 +274,15 @@ mod tests {
         // another pack into the same folder (b.txt grows)
         let b_file = dir.join("b.txt");
         std::fs::write(&b_file, vec![b'c'; 9000]).unwrap();
-        modpack::pack_files_with(
-            &ctx,
-            &game,
-            vec![
-                ("x.rpf/b.txt".into(), b_file),
-                ("x.rpf/a.xml".into(), a_file),
-            ],
-            &out,
-            true,
-        )
-        .unwrap();
+        modpack::pack_files_with(&ctx, &game, vec![("x.rpf/b.txt".into(), b_file), ("x.rpf/a.xml".into(), a_file)], &out, true).unwrap();
         let now = place(&ctx, &out, "x.rpf/a.xml").unwrap();
         let before = std::fs::read(out.join("x.rpf")).unwrap();
-        let e = write_in_place(
-            &ctx,
-            &out,
-            "x.rpf/a.xml",
-            &[b'3'; 3000],
-            Some((now.0 + 16, now.1)),
-        )
-        .unwrap_err();
+        let e = write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'3'; 3000], Some((now.0 + 16, now.1))).unwrap_err();
         assert!(e.is::<Rebuilt>(), "{e:#}");
         assert_eq!(std::fs::read(out.join("x.rpf")).unwrap(), before);
         // written where the file says it is now: the other entry is untouched
         write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'3'; 3000], Some(now)).unwrap();
-        assert_eq!(
-            (read("a.xml"), read("b.txt")),
-            (vec![b'3'; 3000], vec![b'c'; 9000])
-        );
+        assert_eq!((read("a.xml"), read("b.txt")), (vec![b'3'; 3000], vec![b'c'; 9000]));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

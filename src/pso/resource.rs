@@ -31,10 +31,7 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
             0x6000_0000..0x7000_0000 => (p - 0x6000_0000).saturating_add(virt as u64),
             _ => u64::MAX,
         };
-        ensure!(
-            at < d.len() as u64,
-            "PSO resource: pointer 0x{p:x} at +0x{o:x} is outside the resource"
-        );
+        ensure!(at < d.len() as u64, "PSO resource: pointer 0x{p:x} at +0x{o:x} is outside the resource");
         Ok(at as usize)
     };
     // the records of a table (pointer at `o`, `n` records of `size` bytes), checked to lie in the
@@ -47,27 +44,18 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
             return Ok(Vec::new());
         }
         let at = ptr(o)?;
-        ensure!(
-            at + n * size <= d.len() && n * size <= left,
-            "PSO resource: {n} records of the table at +0x{o:x} do not fit in the resource"
-        );
+        ensure!(at + n * size <= d.len() && n * size <= left, "PSO resource: {n} records of the table at +0x{o:x} do not fit in the resource");
         left -= n * size;
         Ok((0..n).map(|i| at + size * i).collect())
     };
     let mut structs = HashMap::new();
     for s in table(0x28, u16_(0x48)?, 32)? {
-        let mems = table(s + 16, u16_(s + 30)?, 16)?
-            .into_iter()
-            .map(|m| member(d, m))
-            .collect::<Result<_>>()?;
+        let mems = table(s + 16, u16_(s + 30)?, 16)?.into_iter().map(|m| member(d, m)).collect::<Result<_>>()?;
         structs.insert(u32_(s)?, (u32_(s + 24)?, mems));
     }
     let mut enums = HashMap::new();
     for e in table(0x30, u16_(0x4A)?, 24)? {
-        let vals = table(e + 8, u32_(e + 16)? as usize, 16)?
-            .into_iter()
-            .map(|v| Ok((i64::from_le_bytes(rd(d, v)?), u32_(v + 8)?)))
-            .collect::<Result<_>>()?;
+        let vals = table(e + 8, u32_(e + 16)? as usize, 16)?.into_iter().map(|v| Ok((i64::from_le_bytes(rd(d, v)?), u32_(v + 8)?))).collect::<Result<_>>()?;
         enums.insert(u32_(e)?, vals);
     }
     let mut blocks = Vec::new();
@@ -77,16 +65,8 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
         ensure!(at + n <= d.len(), "PSO resource: region past the end");
         blocks.push((t, at, n));
     }
-    let mut doc = Doc {
-        d,
-        structs,
-        enums,
-        blocks,
-        root: None,
-        be: false,
-    };
-    doc.set_root(u64::from_le_bytes(rd(d, 0x20)?))
-        .context("PSO resource: the root")?;
+    let mut doc = Doc { d, structs, enums, blocks, root: None, be: false };
+    doc.set_root(u64::from_le_bytes(rd(d, 0x20)?)).context("PSO resource: the root")?;
     Ok(doc)
 }
 
@@ -100,12 +80,7 @@ pub(crate) mod tests {
     /// one enum, regions (type, bytes), the root's reference; laid out as the game's are (root, then
     /// schemas, then data), the last region in the physical block.
     #[allow(clippy::type_complexity)]
-    pub(crate) fn resource(
-        structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])],
-        en: (u32, &[(i64, u32)]),
-        regions: &[(u32, Vec<u8>)],
-        root: u64,
-    ) -> (Vec<u8>, u64) {
+    pub(crate) fn resource(structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], en: (u32, &[(i64, u32)]), regions: &[(u32, Vec<u8>)], root: u64) -> (Vec<u8>, u64) {
         let p = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
         let mut d = vec![0u8; 0x60];
         d[0x10..0x15].copy_from_slice(b"0DRP\x7a");
@@ -155,12 +130,7 @@ pub(crate) mod tests {
         for (i, (t, b)) in regions.iter().enumerate() {
             d.resize(d.len().next_multiple_of(16), 0);
             let at = d.len();
-            let ptr = if i + 1 < regions.len() {
-                p(at)
-            } else {
-                virt = at;
-                0x6000_0000u64.to_le_bytes()
-            };
+            let ptr = if i + 1 < regions.len() { p(at) } else { virt = at; 0x6000_0000u64.to_le_bytes() };
             d[rg + 16 * i..rg + 16 * i + 4].copy_from_slice(&t.to_le_bytes());
             d[rg + 16 * i + 4..rg + 16 * i + 8].copy_from_slice(&(b.len() as u32).to_le_bytes());
             d[rg + 16 * i + 8..rg + 16 * i + 16].copy_from_slice(&ptr);
@@ -175,65 +145,28 @@ pub(crate) mod tests {
     #[test]
     fn a_resource_converts_and_comes_back() {
         let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
-        let top: &[_] = &[
-            (0x61, 0, 21, 0, 0),
-            (0x62, 4, 98, 0, 0xE1),
-            (0x63, 8, 82, 3, 0),
-            (0x100, 0, 5, 0, 0xA1),
-        ];
-        let recs: Vec<u8> = [
-            7u32.to_le_bytes(),
-            1.5f32.to_le_bytes(),
-            9u32.to_le_bytes(),
-            2.5f32.to_le_bytes(),
-        ]
-        .concat();
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 4, 98, 0, 0xE1), (0x63, 8, 82, 3, 0), (0x100, 0, 5, 0, 0xA1)];
+        let recs: Vec<u8> = [7u32.to_le_bytes(), 1.5f32.to_le_bytes(), 9u32.to_le_bytes(), 2.5f32.to_le_bytes()].concat();
         let mut root = [0xDEAD_BEEFu32.to_le_bytes(), 2u32.to_le_bytes()].concat();
         root.extend(1u64.to_le_bytes());
         root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
         let two = vicerpf_core::hash::joaat("two");
-        let (d, virt) = resource(
-            &[(0xA1, 8, rec), (0xB2, 0x18, top)],
-            (0xE1, &[(1, 0x71), (2, two)]),
-            &[(0xA1, recs), (0xB2, root)],
-            2,
-        );
+        let (d, virt) = resource(&[(0xA1, 8, rec), (0xB2, 0x18, top)], (0xE1, &[(1, 0x71), (2, two)]), &[(0xA1, recs), (0xB2, root)], 2);
         let names = |h: u32| (h == two).then(|| "two".to_string());
         let x = to_xml(&d, virt, &Dict(&names)).unwrap().unwrap();
-        assert!(
-            x.contains("PSO resource data")
-                && x.contains("<_0x000000B2 type=\"_0x000000B2\" block=\"2\">"),
-            "{x}"
-        );
-        assert!(
-            x.contains("<_0x00000061>3735928559</_0x00000061>")
-                && x.contains("<_0x00000062>two</_0x00000062>"),
-            "{x}"
-        );
-        assert!(
-            x.contains("<_0x00000063 n=\"2\">") && x.contains("<_0x00000052>2.5</_0x00000052>"),
-            "{x}"
-        );
+        assert!(x.contains("PSO resource data") && x.contains("<_0x000000B2 type=\"_0x000000B2\" block=\"2\">"), "{x}");
+        assert!(x.contains("<_0x00000061>3735928559</_0x00000061>") && x.contains("<_0x00000062>two</_0x00000062>"), "{x}");
+        assert!(x.contains("<_0x00000063 n=\"2\">") && x.contains("<_0x00000052>2.5</_0x00000052>"), "{x}");
         assert_eq!(apply(&d, virt, &x).unwrap(), d);
         let e = apply(&d, virt, &x.replace(">2.5<", ">4<")).unwrap();
         let diff: Vec<usize> = (0..d.len()).filter(|&i| d[i] != e[i]).collect();
         let at = d.len() - 0x18 - 16 + 12;
-        assert!(
-            diff.iter().all(|&i| (at..at + 4).contains(&i)) && e[at..at + 4] == 4f32.to_le_bytes(),
-            "{diff:x?}"
-        );
-        assert_eq!(
-            to_xml(&e, virt, &Dict(&names)).unwrap().unwrap(),
-            x.replace(">2.5<", ">4<")
-        );
-        let err = apply(&d, virt, &x.replace(" block=\"2\"", ""))
-            .unwrap_err()
-            .to_string();
+        assert!(diff.iter().all(|&i| (at..at + 4).contains(&i)) && e[at..at + 4] == 4f32.to_le_bytes(), "{diff:x?}");
+        assert_eq!(to_xml(&e, virt, &Dict(&names)).unwrap().unwrap(), x.replace(">2.5<", ">4<"));
+        let err = apply(&d, virt, &x.replace(" block=\"2\"", "")).unwrap_err().to_string();
         assert!(err.contains("no `block` attribute"), "{err}");
         // without its physical block the root region points past the end: an error, not a read past it
-        let err = to_xml(&d[..virt as usize], virt, &Dict(&names))
-            .unwrap_err()
-            .to_string();
+        let err = to_xml(&d[..virt as usize], virt, &Dict(&names)).unwrap_err().to_string();
         assert!(err.contains("outside the resource"), "{err}");
         // an enum's value count of 0xFFFFFFFF: refused before a record is collected
         let e = u64::from_le_bytes(d[0x30..0x38].try_into().unwrap()) as usize - 0x5000_0000;
@@ -250,53 +183,27 @@ pub(crate) mod tests {
     #[test]
     fn an_item_added_to_an_array() {
         let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
-        let top: &[_] = &[
-            (0x61, 0, 21, 0, 0),
-            (0x62, 4, 98, 0, 0xE1),
-            (0x63, 8, 82, 3, 0),
-            (0x100, 0, 5, 0, 0xA1),
-        ];
-        let recs: Vec<u8> = [
-            7u32.to_le_bytes(),
-            1.5f32.to_le_bytes(),
-            9u32.to_le_bytes(),
-            2.5f32.to_le_bytes(),
-        ]
-        .concat();
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 4, 98, 0, 0xE1), (0x63, 8, 82, 3, 0), (0x100, 0, 5, 0, 0xA1)];
+        let recs: Vec<u8> = [7u32.to_le_bytes(), 1.5f32.to_le_bytes(), 9u32.to_le_bytes(), 2.5f32.to_le_bytes()].concat();
         let mut root = [0xDEAD_BEEFu32.to_le_bytes(), 2u32.to_le_bytes()].concat();
         root.extend(1u64.to_le_bytes());
         root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
-        let (mut d, virt) = resource(
-            &[(0xA1, 8, rec), (0xB2, 0x18, top)],
-            (0xE1, &[(1, 0x71)]),
-            &[(0xA1, recs), (0xB2, root)],
-            2,
-        );
+        let (mut d, virt) = resource(&[(0xA1, 8, rec), (0xB2, 0x18, top)], (0xE1, &[(1, 0x71)]), &[(0xA1, recs), (0xB2, root)], 2);
         d[0x4E] = 1; // a used size, which would free the moved region
         let none = |_: u32| None;
         let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
         let i = x[..x.rfind("<Item").unwrap()].rfind('\n').unwrap() + 1;
         let j = i + x[i..].find("</Item>\n").unwrap() + 8;
-        let added = format!("{}{}{}", &x[..j], x[i..j].replace(">9<", ">11<"), &x[j..])
-            .replace("n=\"2\"", "n=\"3\"");
+        let added = format!("{}{}{}", &x[..j], x[i..j].replace(">9<", ">11<"), &x[j..]).replace("n=\"2\"", "n=\"3\"");
         let e = apply(&d, virt, &added).unwrap();
         let phys = d.len() - virt as usize;
         let nv = e.len() - phys;
         // the physical block keeps its length; of its bytes only the array's reference and counts (in the root) change
-        let diff: Vec<usize> = (0..phys)
-            .filter(|&k| e[nv + k] != d[virt as usize + k])
-            .collect();
-        assert!(
-            nv > virt as usize
-                && nv % 16 == 0
-                && e[0x4E..0x50] == [0, 0]
-                && diff.iter().all(|&k| (8..20).contains(&k)),
-            "{diff:?}"
-        );
+        let diff: Vec<usize> = (0..phys).filter(|&k| e[nv + k] != d[virt as usize + k]).collect();
+        assert!(nv > virt as usize && nv % 16 == 0 && e[0x4E..0x50] == [0, 0] && diff.iter().all(|&k| (8..20).contains(&k)), "{diff:?}");
         assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), added);
         let err = |y: &str| format!("{:#}", apply(&d, virt, y).unwrap_err());
-        assert!(err(&added.replace("n=\"3\"", "n=\"2\""))
-            .contains("n=\"2\", but it holds 3 items: n is the number of items"));
+        assert!(err(&added.replace("n=\"3\"", "n=\"2\"")).contains("n=\"2\", but it holds 3 items: n is the number of items"));
         let fewer = format!("{}{}", &x[..i], &x[j..]).replace("n=\"2\"", "n=\"1\"");
         assert!(err(&fewer).contains("holds 1 items, the entry's 2: items cannot be removed"));
     }
@@ -307,32 +214,19 @@ pub(crate) mod tests {
     #[test]
     fn an_item_added_to_an_array_of_references() {
         let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
-        let top: &[_] = &[
-            (0x61, 0, 21, 0, 0),
-            (0x63, 8, 82, 2, 0),
-            (0x100, 0, 7, 0, 0),
-        ];
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x63, 8, 82, 2, 0), (0x100, 0, 7, 0, 0)];
         let recs: Vec<u8> = [7u32.to_le_bytes(), 1.5f32.to_le_bytes()].concat();
         let refs = 1u64.to_le_bytes().to_vec(); // region 1, offset 0
         let mut root = [5u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
         root.extend(2u64.to_le_bytes()); // region 2, offset 0
         root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
-        let (d, virt) = resource(
-            &[(0xA1, 8, rec), (0xB2, 0x18, top)],
-            (0xE1, &[(1, 0x71)]),
-            &[(0xA1, recs), (0xC3, refs), (0xB2, root)],
-            3,
-        );
+        let (d, virt) = resource(&[(0xA1, 8, rec), (0xB2, 0x18, top)], (0xE1, &[(1, 0x71)]), &[(0xA1, recs), (0xC3, refs), (0xB2, root)], 3);
         let none = |_: u32| None;
         let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
-        assert!(
-            x.contains("<_0x00000063 n=\"1\">") && x.contains("<Item type=\"_0x000000A1\">"),
-            "{x}"
-        );
+        assert!(x.contains("<_0x00000063 n=\"1\">") && x.contains("<Item type=\"_0x000000A1\">"), "{x}");
         let i = x[..x.rfind("<Item").unwrap()].rfind('\n').unwrap() + 1;
         let j = i + x[i..].find("</Item>\n").unwrap() + 8;
-        let added = format!("{}{}{}", &x[..j], x[i..j].replace(">1.5<", ">-3<"), &x[j..])
-            .replace("n=\"1\"", "n=\"2\"");
+        let added = format!("{}{}{}", &x[..j], x[i..j].replace(">1.5<", ">-3<"), &x[j..]).replace("n=\"1\"", "n=\"2\"");
         let e = apply(&d, virt, &added).unwrap();
         let nv = e.len() - (d.len() - virt as usize);
         assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), added);
@@ -350,141 +244,67 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "reads the PSO resources of the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn pso_resource_survey() {
-        let Some((dir, ctx)) = crate::tests::game() else {
-            return;
-        };
+        let Some((dir, ctx)) = crate::tests::game() else { return };
         let none = |_: u32| None;
         let pso = [11u8, 73, 74, 87, 93, 94, 108, 111, 113, 115];
-        let cols = [
-            "resources read",
-            "0DRP",
-            "text tables",
-            "whole",
-            "in part",
-            "not at all",
-            "back byte for byte",
-            "edited",
-        ];
-        let (mut rows, mut hex, mut why, mut sampled) = (
-            BTreeMap::<(String, u8), [usize; 8]>::new(),
-            BTreeMap::<u8, usize>::new(),
-            BTreeMap::<String, usize>::new(),
-            BTreeMap::<u8, [usize; 2]>::new(),
-        );
+        let cols = ["resources read", "0DRP", "text tables", "whole", "in part", "not at all", "back byte for byte", "edited"];
+        let (mut rows, mut hex, mut why, mut sampled) = (BTreeMap::<(String, u8), [usize; 8]>::new(), BTreeMap::<u8, usize>::new(), BTreeMap::<String, usize>::new(), BTreeMap::<u8, [usize; 2]>::new());
         let mut failed = Vec::new();
         // what one entry gave: 0 not 0DRP, 1 text table, 2 whole, 3 in part, 4 not at all (why), 5 a read
         // failure; back byte for byte; edited; values as hex by member type
         type Got = (u8, String, bool, bool, Vec<u8>);
         let one = |data: &[u8], virt: u64, what: &str| -> Got {
             let dict = Dict(&none);
-            if data.get(0x10..0x14) != Some(b"0DRP") || data.starts_with(b"PSIN") {
-                return (0, String::new(), false, false, Vec::new());
-            }
-            if crate::texttable::entries(data).is_ok_and(|t| t.is_some()) {
-                return (1, String::new(), false, false, Vec::new());
-            }
+            if data.get(0x10..0x14) != Some(b"0DRP") || data.starts_with(b"PSIN") { return (0, String::new(), false, false, Vec::new()) }
+            if crate::texttable::entries(data).is_ok_and(|t| t.is_some()) { return (1, String::new(), false, false, Vec::new()) }
             let x = match to_xml(data, virt, &dict) {
                 Ok(Some(x)) => x,
                 Ok(None) => return (4, "no root structure".into(), false, false, Vec::new()),
                 // the reason without its numbers, so that alike ones count together
-                Err(err) => {
-                    return (
-                        4,
-                        format!("{err:#}")
-                            .split(' ')
-                            .map(|w| if w.contains("0x") { "N" } else { w })
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                        false,
-                        false,
-                        Vec::new(),
-                    )
-                }
+                Err(err) => return (4, format!("{err:#}").split(' ').map(|w| if w.contains("0x") { "N" } else { w }).collect::<Vec<_>>().join(" "), false, false, Vec::new()),
             };
             let doc = super::super::Doc::parse(data, virt).unwrap().unwrap();
-            let hex: Vec<u8> = doc
-                .walk(false)
-                .unwrap()
-                .leaves
-                .iter()
-                .filter(|l| !doc.decoded(l.ty))
-                .map(|l| l.ty)
-                .collect();
+            let hex: Vec<u8> = doc.walk(false).unwrap().leaves.iter().filter(|l| !doc.decoded(l.ty)).map(|l| l.ty).collect();
             assert!(apply(data, virt, &x).unwrap() == data, "{what}");
             let mut edited = false;
             if let Some(i) = x.find(">1<") {
                 let y = format!("{}>2<{}", &x[..i], &x[i + 3..]);
                 if let Ok(e) = apply(data, virt, &y) {
-                    assert!(
-                        e != data && to_xml(&e, virt, &dict).unwrap().unwrap() == y,
-                        "{what}"
-                    );
+                    assert!(e != data && to_xml(&e, virt, &dict).unwrap().unwrap() == y, "{what}");
                     edited = true;
                 }
             }
-            (
-                if hex.is_empty() { 2 } else { 3 },
-                String::new(),
-                true,
-                edited,
-                hex,
-            )
+            (if hex.is_empty() { 2 } else { 3 }, String::new(), true, edited, hex)
         };
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
-            .build()
-            .unwrap();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
         let t0 = std::time::Instant::now();
-        let every: usize = std::env::var("VICERPF_SURVEY_EVERY")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1);
+        let every: usize = std::env::var("VICERPF_SURVEY_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
         let mut seen = BTreeMap::<(String, u8), usize>::new();
         for a in ctx.archives(&dir).unwrap() {
             use rayon::prelude::*;
             let top = a.label.split('/').next().unwrap().to_string();
             let mut per = BTreeMap::<u8, usize>::new();
-            let mut todo: Vec<_> = a
-                .entries
-                .iter()
-                .filter(|e| e.virt > 0 && !a.is_archive(e))
-                .filter(|e| {
-                    let Some(ty) = e.ty else { return false };
-                    if every > 1 {
-                        let s = seen.entry((top.clone(), ty)).or_default();
-                        *s += 1;
-                        return pso.contains(&ty) && (*s - 1) % every == 0;
-                    }
-                    let k = per.entry(ty).or_default();
-                    *k += 1;
-                    pso.contains(&ty) || *k <= 20
-                })
-                .collect();
+            let mut todo: Vec<_> = a.entries.iter().filter(|e| e.virt > 0 && !a.is_archive(e)).filter(|e| {
+                let Some(ty) = e.ty else { return false };
+                if every > 1 {
+                    let s = seen.entry((top.clone(), ty)).or_default();
+                    *s += 1;
+                    return pso.contains(&ty) && (*s - 1) % every == 0;
+                }
+                let k = per.entry(ty).or_default();
+                *k += 1;
+                pso.contains(&ty) || *k <= 20
+            }).collect();
             todo.sort_by_key(|e| e.offset);
-            let got: Vec<(u8, Result<Got, String>)> = pool.install(|| {
-                todo.par_iter()
-                    .map(|e| {
-                        let what = format!("{}/{:016x}", a.label, e.name);
-                        let t = std::time::Instant::now();
-                        let g = a
-                            .read(&ctx.exe, e)
-                            .map(|d| one(&d, e.virt, &what))
-                            .map_err(|x| format!("{what}: {x:#}"));
-                        if t.elapsed().as_secs() >= 10 {
-                            eprintln!("slow: {what} {:?}", t.elapsed())
-                        }
-                        (e.ty.unwrap(), g)
-                    })
-                    .collect()
-            });
+            let got: Vec<(u8, Result<Got, String>)> = pool.install(|| todo.par_iter().map(|e| {
+                let what = format!("{}/{:016x}", a.label, e.name);
+                let t = std::time::Instant::now();
+                let g = a.read(&ctx.exe, e).map(|d| one(&d, e.virt, &what)).map_err(|x| format!("{what}: {x:#}"));
+                if t.elapsed().as_secs() >= 10 { eprintln!("slow: {what} {:?}", t.elapsed()) }
+                (e.ty.unwrap(), g)
+            }).collect());
             for (ty, g) in got {
-                let (k, w, back, edited, hx) = match g {
-                    Ok(g) => g,
-                    Err(f) => {
-                        failed.push(f);
-                        continue;
-                    }
-                };
+                let (k, w, back, edited, hx) = match g { Ok(g) => g, Err(f) => { failed.push(f); continue } };
                 if !pso.contains(&ty) {
                     let s = sampled.entry(ty).or_default();
                     s[0] += 1;
@@ -492,45 +312,27 @@ pub(crate) mod tests {
                 }
                 let row = rows.entry((top.clone(), ty)).or_default();
                 row[0] += 1;
-                if k == 0 {
-                    continue;
-                }
+                if k == 0 { continue }
                 row[1] += 1;
                 row[k as usize + 1] += 1;
                 row[6] += back as usize;
                 row[7] += edited as usize;
-                if k == 4 {
-                    *why.entry(w).or_default() += 1
-                }
+                if k == 4 { *why.entry(w).or_default() += 1 }
                 hx.into_iter().for_each(|t| *hex.entry(t).or_default() += 1);
             }
-            if !todo.is_empty() {
-                eprintln!("{:?} {} {}", t0.elapsed(), a.label, todo.len())
-            }
+            if !todo.is_empty() { eprintln!("{:?} {} {}", t0.elapsed(), a.label, todo.len()) }
         }
         rows.retain(|_, r| r[1] > 0);
-        println!(
-            "| archive | type | {} |\n|---|---|{}",
-            cols.join(" | "),
-            "---|".repeat(cols.len())
-        );
+        println!("| archive | type | {} |\n|---|---|{}", cols.join(" | "), "---|".repeat(cols.len()));
         for ((a, t), r) in &rows {
             println!("| {a} | {t} | {} |", r.map(|n| n.to_string()).join(" | "));
         }
         println!("\n| member type | values as hex |\n|---|---|");
-        for (t, n) in &hex {
-            println!("| {t} | {n} |")
-        }
+        for (t, n) in &hex { println!("| {t} | {n} |") }
         println!("\n| not converted, why | resources |\n|---|---|");
-        for (w, n) in &why {
-            println!("| {w} | {n} |")
-        }
-        println!(
-            "\nother resource types, read / with 0DRP (the first 20 of each archive): {sampled:?}"
-        );
-        for f in &failed {
-            println!("FAILED {f}")
-        }
+        for (w, n) in &why { println!("| {w} | {n} |") }
+        println!("\nother resource types, read / with 0DRP (the first 20 of each archive): {sampled:?}");
+        for f in &failed { println!("FAILED {f}") }
         assert!(failed.is_empty() && rows.values().any(|r| r[6] > 0));
     }
 }

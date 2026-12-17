@@ -92,88 +92,39 @@ impl Store {
 
     /// `open` for a store of one of `platforms`, the one whose magic it starts with.
     fn open_in(platforms: &[&'static Platform], path: &Path) -> Result<Store> {
-        let mut f =
-            std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let size = f.metadata()?.len();
-        let magics = || {
-            platforms
-                .iter()
-                .map(|p| format!("{} for {}", String::from_utf8_lossy(p.store_magic), p.name))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let h = read_at(&mut f, 0, 0x18)
-            .with_context(|| format!("not a texture store ({})", magics()))?;
-        let platform = platforms
-            .iter()
-            .find(|p| h[..4] == p.store_magic[..])
-            .map(|p| p.stores)
-            .with_context(|| format!("not a texture store ({})", magics()))?;
+        let magics = || platforms.iter().map(|p| format!("{} for {}", String::from_utf8_lossy(p.store_magic), p.name)).collect::<Vec<_>>().join(", ");
+        let h = read_at(&mut f, 0, 0x18).with_context(|| format!("not a texture store ({})", magics()))?;
+        let platform = platforms.iter().find(|p| h[..4] == p.store_magic[..]).map(|p| p.stores).with_context(|| format!("not a texture store ({})", magics()))?;
         let n = u32::from_le_bytes(h[4..8].try_into()?) as usize;
         ensure!((3..1 << 24).contains(&n), "a chunk table of {n} words");
         let t = read_at(&mut f, 0x10, 8 * n).context("the chunk table runs past the end")?;
-        let words: Vec<u64> = t
-            .chunks_exact(8)
-            .map(|w| u64::from_le_bytes(w.try_into().unwrap()))
-            .collect();
-        ensure!(
-            size < 1 << 32,
-            "{size} bytes: the game reads a store's offsets in 32 bits"
-        );
+        let words: Vec<u64> = t.chunks_exact(8).map(|w| u64::from_le_bytes(w.try_into().unwrap())).collect();
+        ensure!(size < 1 << 32, "{size} bytes: the game reads a store's offsets in 32 bits");
         let end = words[n - 1];
-        ensure!(
-            off(end) == size,
-            "the end word says {} bytes, the file is {size}",
-            off(end)
-        );
+        ensure!(off(end) == size, "the end word says {} bytes, the file is {size}", off(end));
         for k in 1..n - 1 {
             let (w, next) = (words[k], words[k + 1]);
-            ensure!(
-                vstart(next) > vstart(w),
-                "chunk {k}: virtual starts not ascending"
-            );
-            ensure!(
-                off(next) > off(w) && pad(w) < off(next) - off(w),
-                "chunk {k}: no stored bytes"
-            );
-            ensure!(
-                codec(w) <= ZLIB,
-                "chunk {k}: codec {} is not one the game's stores use",
-                codec(w)
-            );
+            ensure!(vstart(next) > vstart(w), "chunk {k}: virtual starts not ascending");
+            ensure!(off(next) > off(w) && pad(w) < off(next) - off(w), "chunk {k}: no stored bytes");
+            ensure!(codec(w) <= ZLIB, "chunk {k}: codec {} is not one the game's stores use", codec(w));
         }
-        ensure!(
-            off(words[1]) >= 0x10 + 8 * n as u64,
-            "the first chunk overlaps the table"
-        );
+        ensure!(off(words[1]) >= 0x10 + 8 * n as u64, "the first chunk overlaps the table");
         // the index: `ETPF`, bit 1 of byte +5 (0x143BDD4EE), the count at +8, then 16-byte descriptors and the hashes
         let at = (words[0] & 0xFFFF_FFFF) << 8;
         let e = read_at(&mut f, at, 16).context("no ETPF index")?;
-        ensure!(
-            &e[..4] == b"ETPF" && e[5] & 2 != 0,
-            "no ETPF index at 0x{at:X}"
-        );
+        ensure!(&e[..4] == b"ETPF" && e[5] & 2 != 0, "no ETPF index at 0x{at:X}");
         let count = u32::from_le_bytes(e[8..12].try_into()?) as usize;
-        ensure!(
-            count < 1 << 20 && at + 16 + 24 * count as u64 <= off(words[1]),
-            "an index of {count} textures"
-        );
+        ensure!(count < 1 << 20 && at + 16 + 24 * count as u64 <= off(words[1]), "an index of {count} textures");
         let data = read_at(&mut f, at, 16 + 24 * count)?;
-        let d = |i: usize, k: usize| {
-            u32::from_le_bytes(data[16 + 16 * i + 4 * k..][..4].try_into().unwrap())
-        };
+        let d = |i: usize, k: usize| u32::from_le_bytes(data[16 + 16 * i + 4 * k..][..4].try_into().unwrap());
         let mut textures = textures_of(&data);
         for (i, t) in textures.iter_mut().enumerate() {
             // the levels the store holds, as the game counts them (the platform's `store_levels`)
             t.mips = (platform.store_levels)(d(i, 0), d(i, 1));
         }
-        Ok(Store {
-            path: path.to_path_buf(),
-            words,
-            textures,
-            platform,
-            index: data,
-        })
+        Ok(Store { path: path.to_path_buf(), words, textures, platform, index: data })
     }
 
     /// The texture a file stem names: 16 hex digits, or a name (its name64, the store's key).
@@ -186,25 +137,10 @@ impl Store {
     /// one vicerpf reads, of that size, BC7 sRGB (DXGI 99) before BC7 (98), BC3 sRGB (78), BC3 (77) and
     /// any other format; among those of one format, the form most textures of that size have.
     fn donor(&self, w: u32, h: u32) -> Option<&bcpack::ttpf::Texture> {
-        let same: Vec<_> = self
-            .textures
-            .iter()
-            .filter(|t| t.width == w && t.height == h && readable(self.platform, t))
-            .collect();
-        let count = |t: &&bcpack::ttpf::Texture| {
-            same.iter()
-                .filter(|x| (x.dxgi, x.tile_mode, x.mips) == (t.dxgi, t.tile_mode, t.mips))
-                .count()
-        };
-        let rank = |t: &&bcpack::ttpf::Texture| {
-            [99, 98, 78, 77]
-                .iter()
-                .position(|&f| f == t.dxgi)
-                .unwrap_or(4)
-        };
-        same.iter()
-            .copied()
-            .min_by_key(|t| (rank(&t), std::cmp::Reverse(count(&t)), t.index))
+        let same: Vec<_> = self.textures.iter().filter(|t| t.width == w && t.height == h && readable(self.platform, t)).collect();
+        let count = |t: &&bcpack::ttpf::Texture| same.iter().filter(|x| (x.dxgi, x.tile_mode, x.mips) == (t.dxgi, t.tile_mode, t.mips)).count();
+        let rank = |t: &&bcpack::ttpf::Texture| [99, 98, 78, 77].iter().position(|&f| f == t.dxgi).unwrap_or(4);
+        same.iter().copied().min_by_key(|t| (rank(&t), std::cmp::Reverse(count(&t)), t.index))
     }
 
     /// `t` for texture.rs (without its bytes), and the chunk words its levels fill.
@@ -222,29 +158,12 @@ impl Store {
             data: Vec::new(),
             at: 0,
         };
-        let tiling = (self.platform.tiling)(tex.tile_mode)
-            .with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
-        let elem = tex
-            .format
-            .bytes
-            .with_context(|| format!("DXGI format {} is not supported", t.dxgi))?;
-        let pat = (tiling.pattern)(elem, tex.format.block)
-            .with_context(|| format!("no tile pattern for DXGI format {}", t.dxgi))?;
-        let (_, total) = (tiling.mips)(
-            pat,
-            elem as u64,
-            if tex.format.block { 4 } else { 1 },
-            t.width,
-            t.height,
-            t.mips,
-        )
-        .context("unsupported mip layout")?;
-        let k0 = self
-            .word_at(t.vstart)
-            .context("the texture does not start a chunk")?;
-        let k1 = self
-            .word_at(t.vstart + total)
-            .context("the texture's levels do not end a chunk")?;
+        let tiling = (self.platform.tiling)(tex.tile_mode).with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
+        let elem = tex.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.dxgi))?;
+        let pat = (tiling.pattern)(elem, tex.format.block).with_context(|| format!("no tile pattern for DXGI format {}", t.dxgi))?;
+        let (_, total) = (tiling.mips)(pat, elem as u64, if tex.format.block { 4 } else { 1 }, t.width, t.height, t.mips).context("unsupported mip layout")?;
+        let k0 = self.word_at(t.vstart).context("the texture does not start a chunk")?;
+        let k1 = self.word_at(t.vstart + total).context("the texture's levels do not end a chunk")?;
         Ok((tex, k0..k1))
     }
 
@@ -257,12 +176,8 @@ impl Store {
             .iter()
             .filter_map(|t| {
                 let k0 = self.word_at(t.vstart)?;
-                let end = starts[starts.partition_point(|&v| v <= t.vstart)..]
-                    .first()
-                    .copied()
-                    .unwrap_or(u64::MAX);
-                let k1 = (1 + self.words[1..].partition_point(|&w| vstart(w) < end))
-                    .min(self.words.len() - 1);
+                let end = starts[starts.partition_point(|&v| v <= t.vstart)..].first().copied().unwrap_or(u64::MAX);
+                let k1 = (1 + self.words[1..].partition_point(|&w| vstart(w) < end)).min(self.words.len() - 1);
                 Some((t.hash, off(self.words[k0])..off(self.words[k1])))
             })
             .collect()
@@ -270,52 +185,30 @@ impl Store {
 
     /// The word whose chunk starts at virtual offset `v` (the end word for the end).
     fn word_at(&self, v: u64) -> Option<usize> {
-        self.words[1..]
-            .binary_search_by_key(&v, |&w| vstart(w))
-            .ok()
-            .map(|i| i + 1)
+        self.words[1..].binary_search_by_key(&v, |&w| vstart(w)).ok().map(|i| i + 1)
     }
 
     /// The decoded bytes of chunks `k` (stored, zlib, or BCPack of the texture's block format `mode`).
-    fn read(
-        &self,
-        f: &mut std::fs::File,
-        k: Range<usize>,
-        mode: Option<bcpack::format::Mode>,
-    ) -> Result<Vec<u8>> {
-        let (window, quads) = (
-            bcpack::bc1::Window::default_table(),
-            bcpack::bc1::QuadTable::default_table(),
-        );
+    fn read(&self, f: &mut std::fs::File, k: Range<usize>, mode: Option<bcpack::format::Mode>) -> Result<Vec<u8>> {
+        let (window, quads) = (bcpack::bc1::Window::default_table(), bcpack::bc1::QuadTable::default_table());
         let mut out = Vec::new();
         for k in k {
             let (w, next) = (self.words[k], self.words[k + 1]);
             let vlen = (vstart(next) - vstart(w)) as usize;
             let raw = read_at(f, off(w), (off(next) - off(w)) as usize)?;
             let bytes = match codec(w) {
-                0 => raw
-                    .get(..vlen)
-                    .context("a stored chunk shorter than its virtual size")?
-                    .to_vec(),
+                0 => raw.get(..vlen).context("a stored chunk shorter than its virtual size")?.to_vec(),
                 ZLIB => {
                     let mut v = Vec::with_capacity(vlen);
-                    flate2::read::ZlibDecoder::new(&raw[..raw.len() - pad(w) as usize])
-                        .take(vlen as u64)
-                        .read_to_end(&mut v)?;
+                    flate2::read::ZlibDecoder::new(&raw[..raw.len() - pad(w) as usize]).take(vlen as u64).read_to_end(&mut v)?;
                     v
                 }
                 c => {
                     let m = mode.filter(|m| m.codec() as u64 == c << 2).with_context(|| format!("chunk {k} is BCPack (codec {c}), which bcpack-rs does not decode for this texture's format"))?;
-                    bcpack::decode_chunk(m, &raw, vlen / m.block_bytes(), &window, &quads)
-                        .map_err(|e| anyhow::anyhow!("chunk {k}: {e}"))?
-                        .blocks
+                    bcpack::decode_chunk(m, &raw, vlen / m.block_bytes(), &window, &quads).map_err(|e| anyhow::anyhow!("chunk {k}: {e}"))?.blocks
                 }
             };
-            ensure!(
-                bytes.len() == vlen,
-                "chunk {k}: {} bytes decoded, {vlen} expected",
-                bytes.len()
-            );
+            ensure!(bytes.len() == vlen, "chunk {k}: {} bytes decoded, {vlen} expected", bytes.len());
             out.extend_from_slice(&bytes);
         }
         Ok(out)
@@ -347,40 +240,15 @@ impl Store {
 
 /// An array or a cube map of a store as DDS: every slice (cube faces +X, -X, +Y, -Y, +Z, -Z) with its levels,
 /// bcpack-rs's decoding and layout. texture.rs lays out one slice only.
-pub fn slices_dds(
-    up: &(bcpack::ttpf::Store, Vec<bcpack::ttpf::Texture>),
-    hash: u64,
-) -> Result<Vec<u8>> {
-    let tex =
-        up.1.iter()
-            .find(|x| x.hash == hash)
-            .context("bcpack-rs does not list the texture")?;
-    ensure!(
-        (1..=2048).contains(&tex.array_size),
-        "{} slices",
-        tex.array_size
-    );
-    let (window, quads) = (
-        bcpack::bc1::Window::default_table(),
-        bcpack::bc1::QuadTable::default_table(),
-    );
+pub fn slices_dds(up: &(bcpack::ttpf::Store, Vec<bcpack::ttpf::Texture>), hash: u64) -> Result<Vec<u8>> {
+    let tex = up.1.iter().find(|x| x.hash == hash).context("bcpack-rs does not list the texture")?;
+    ensure!((1..=2048).contains(&tex.array_size), "{} slices", tex.array_size);
+    let (window, quads) = (bcpack::bc1::Window::default_table(), bcpack::bc1::QuadTable::default_table());
     let surfaces = bcpack::TextureDecoder::new(&up.0, &window, &quads).subresources(tex)?;
-    let m = surfaces
-        .first()
-        .and_then(|l| l.first())
-        .context("no slices")?;
-    let chains: Vec<Vec<&[u8]>> = surfaces
-        .iter()
-        .map(|l| l.iter().map(|m| m.blocks.as_slice()).collect())
-        .collect();
+    let m = surfaces.first().and_then(|l| l.first()).context("no slices")?;
+    let chains: Vec<Vec<&[u8]>> = surfaces.iter().map(|l| l.iter().map(|m| m.blocks.as_slice()).collect()).collect();
     let refs: Vec<&[&[u8]]> = chains.iter().map(Vec::as_slice).collect();
-    Ok(bcpack::ttpf::dds_subresources(
-        &refs,
-        m.width,
-        m.height,
-        tex.dxgi,
-        tex.is_cube(),
-    )?)
+    Ok(bcpack::ttpf::dds_subresources(&refs, m.width, m.height, tex.dxgi, tex.is_cube())?)
 }
 
 /// Whether vicerpf reads `t` of a store of `platform`: one slice, a tile mode the platform lays out (0 to 3
@@ -389,10 +257,7 @@ pub fn slices_dds(
 /// not known) are not read.
 fn readable(platform: &Platform, t: &bcpack::ttpf::Texture) -> bool {
     let f = (platform.format)(t.dxgi as u8);
-    t.array_size == 1
-        && f.bytes
-            .zip((platform.tiling)(t.tile_mode as u8))
-            .is_some_and(|(b, tl)| (tl.pattern)(b, f.block).is_some())
+    t.array_size == 1 && f.bytes.zip((platform.tiling)(t.tile_mode as u8)).is_some_and(|(b, tl)| (tl.pattern)(b, f.block).is_some())
 }
 
 /// The hash a file stem names: 16 hex digits, or a name (its name64, the store's key).
@@ -423,10 +288,7 @@ pub struct Edit {
 impl Edit {
     /// The member that adds a texture the store did not have; None for a replacement.
     pub fn added(&self) -> Option<&str> {
-        self.new
-            .as_ref()
-            .filter(|_| !self.replaces)
-            .map(|_| self.file.as_str())
+        self.new.as_ref().filter(|_| !self.replaces).map(|_| self.file.as_str())
     }
 }
 
@@ -438,10 +300,7 @@ impl Edit {
 fn file_size(path: &Path) -> Result<(u32, u32)> {
     let b = std::fs::read(path)?;
     if b.starts_with(b"DDS ") && b.len() >= 20 {
-        return Ok((
-            u32::from_le_bytes(b[16..20].try_into()?),
-            u32::from_le_bytes(b[12..16].try_into()?),
-        ));
+        return Ok((u32::from_le_bytes(b[16..20].try_into()?), u32::from_le_bytes(b[12..16].try_into()?)));
     }
     let p = texture::read_png(&b)?;
     Ok((p.width, p.height))
@@ -451,15 +310,8 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let mut by: Vec<(u64, Vec<&(String, PathBuf)>)> = Vec::new();
     for f in files {
-        let Some(stem) =
-            f.0.rsplit_once('.')
-                .filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str()))
-                .map(|x| x.0)
-        else {
-            errors.push(format!(
-                "{}: a texture of a store is replaced by a .png or a .dds",
-                f.0
-            ));
+        let Some(stem) = f.0.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map(|x| x.0) else {
+            errors.push(format!("{}: a texture of a store is replaced by a .png or a .dds", f.0));
             continue;
         };
         let hash = key(stem);
@@ -485,35 +337,21 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
             None => {
                 let f = fs.last().unwrap();
                 // a store named `_<i>_<n>` holds the textures whose hash & n is i (docs/FORMAT.md, the index reader)
-                let stem = st
-                    .path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let stem = st.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let mut split = stem.rsplitn(3, '_');
                 if let (Some(n), Some(i), Some(base)) = (split.next(), split.next(), split.next()) {
                     if let (Ok(n), Ok(i)) = (n.parse::<u64>(), i.parse::<u64>()) {
-                        if n.checked_add(1).is_some_and(u64::is_power_of_two)
-                            && i <= n
-                            && hash & n != i
-                        {
+                        if n.checked_add(1).is_some_and(u64::is_power_of_two) && i <= n && hash & n != i {
                             errors.push(format!("{}: texture {hash:016x} belongs in {base}_{}_{n}.ttpf: {stem}.ttpf holds only the textures whose hash & {n} is {i}", f.0, hash & n));
                             continue;
                         }
                     }
                 }
                 if f.0.to_ascii_lowercase().ends_with(".dds") {
-                    errors.push(format!(
-                        "{}: {} has no texture {hash:016x}; a new one is added from a PNG",
-                        f.0,
-                        st.path.display()
-                    ));
+                    errors.push(format!("{}: {} has no texture {hash:016x}; a new one is added from a PNG", f.0, st.path.display()));
                     continue;
                 }
-                let png = std::fs::read(&f.1)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|b| texture::read_png(&b))
-                    .with_context(|| format!("reading {}", f.1.display()));
+                let png = std::fs::read(&f.1).map_err(anyhow::Error::from).and_then(|b| texture::read_png(&b)).with_context(|| format!("reading {}", f.1.display()));
                 let (w, h) = match png {
                     Ok(p) => (p.width, p.height),
                     Err(e) => {
@@ -530,12 +368,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
                 }
             }
         };
-        if let Some((a, b)) = fs.iter().enumerate().find_map(|(i, a)| {
-            fs[i + 1..]
-                .iter()
-                .find(|b| b.1.parent() == a.1.parent())
-                .map(|b| (a, b))
-        }) {
+        if let Some((a, b)) = fs.iter().enumerate().find_map(|(i, a)| fs[i + 1..].iter().find(|b| b.1.parent() == a.1.parent()).map(|b| (a, b))) {
             errors.push(format!("{}: two files for texture {hash:016x} in one folder ({}, {}); only one can be applied", b.0, a.1.display(), b.1.display()));
             continue;
         }
@@ -546,19 +379,9 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
                 let file = std::fs::read(p)?;
                 let mut bytes = tex.data.clone();
                 changed |= if m.to_ascii_lowercase().ends_with(".dds") {
-                    texture::replace_dds(
-                        &mut bytes,
-                        &tex,
-                        &texture::read_dds(&tex, &file)
-                            .with_context(|| format!("reading {}", p.display()))?,
-                    )?
+                    texture::replace_dds(&mut bytes, &tex, &texture::read_dds(&tex, &file).with_context(|| format!("reading {}", p.display()))?)?
                 } else {
-                    texture::replace(
-                        &mut bytes,
-                        &tex,
-                        &texture::read_png(&file)
-                            .with_context(|| format!("reading {}", p.display()))?,
-                    )?
+                    texture::replace(&mut bytes, &tex, &texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?)?
                 };
                 tex.data = bytes;
             }
@@ -569,38 +392,22 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
             let mut chunks = Vec::new();
             let mut at = 0;
             for k in k.clone() {
-                let piece =
-                    &tex.data[at..at + (vstart(st.words[k + 1]) - vstart(st.words[k])) as usize];
+                let piece = &tex.data[at..at + (vstart(st.words[k + 1]) - vstart(st.words[k])) as usize];
                 at += piece.len();
                 chunks.push(if stored {
                     piece.to_vec()
                 } else {
-                    let mut z =
-                        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+                    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
                     z.write_all(piece)?;
                     z.finish()?
                 });
             }
             let new = new.then(|| {
                 let i = 16 + 16 * t.index;
-                (
-                    st.index[i..i + 16].try_into().unwrap(),
-                    k.clone()
-                        .map(|k| vstart(st.words[k + 1]) - vstart(st.words[k]))
-                        .collect(),
-                )
+                (st.index[i..i + 16].try_into().unwrap(), k.clone().map(|k| vstart(st.words[k + 1]) - vstart(st.words[k])).collect())
             });
             let k = if new.is_some() { 0..0 } else { k };
-            Ok(Some(Edit {
-                hash,
-                k,
-                new,
-                codec: if stored { 0 } else { ZLIB },
-                chunks,
-                level0,
-                file: fs.last().unwrap().0.clone(),
-                replaces,
-            }))
+            Ok(Some(Edit { hash, k, new, codec: if stored { 0 } else { ZLIB }, chunks, level0, file: fs.last().unwrap().0.clone(), replaces }))
         };
         match one() {
             Ok(e) => out.extend(e),
@@ -676,14 +483,8 @@ fn write_or_check(st: &Store, edits: &[Edit], out: Option<&mut dyn Write>) -> Re
             v += vlen;
         }
     }
-    ensure!(
-        pos < 1 << 32,
-        "the store would be {pos} bytes: the game reads a store's offsets in 32 bits"
-    );
-    ensure!(
-        v >> 12 < 1 << 21,
-        "the store's virtual space would pass 8 GiB"
-    );
+    ensure!(pos < 1 << 32, "the store would be {pos} bytes: the game reads a store's offsets in 32 bits");
+    ensure!(v >> 12 < 1 << 21, "the store's virtual space would pass 8 GiB");
     words.truncate(n - 1);
     words.extend(&tail);
     words.push((st.words[n - 1] & !0x000F_FFFF_C0FF_FFFF) | (v >> 12) << 30 | pos >> 8);
@@ -708,22 +509,13 @@ fn write_or_check(st: &Store, edits: &[Edit], out: Option<&mut dyn Write>) -> Re
             Err((i, j)) => {
                 let (e, c) = (&edits[i], &edits[i].chunks[j]);
                 out.write_all(c)?;
-                out.write_all(&vec![
-                    0;
-                    (off(words[e.k.start + j + 1]) - off(words[e.k.start + j]))
-                        as usize
-                        - c.len()
-                ])?;
+                out.write_all(&vec![0; (off(words[e.k.start + j + 1]) - off(words[e.k.start + j])) as usize - c.len()])?;
             }
         }
     }
     for c in adds.iter().flat_map(|e| &e.chunks) {
         out.write_all(c)?;
-        out.write_all(&vec![
-            0;
-            (c.len() as u64).next_multiple_of(256) as usize
-                - c.len()
-        ])?;
+        out.write_all(&vec![0; (c.len() as u64).next_multiple_of(256) as usize - c.len()])?;
     }
     Ok(())
 }
@@ -747,12 +539,7 @@ fn added_head(st: &Store, head: &[u8], adds: &[&Edit]) -> Result<Vec<u8>> {
     let count = st.textures.len();
     let after = at + 16 + 24 * count;
     let mut descs: Vec<([u8; 16], u64)> = (0..count)
-        .map(|i| {
-            (
-                st.index[16 + 16 * i..32 + 16 * i].try_into().unwrap(),
-                u64::from_le_bytes(st.index[16 + 16 * count + 8 * i..][..8].try_into().unwrap()),
-            )
-        })
+        .map(|i| (st.index[16 + 16 * i..32 + 16 * i].try_into().unwrap(), u64::from_le_bytes(st.index[16 + 16 * count + 8 * i..][..8].try_into().unwrap())))
         .collect();
     let mut v = vstart(st.words[st.words.len() - 1]);
     for e in adds {
@@ -770,24 +557,16 @@ fn added_head(st: &Store, head: &[u8], adds: &[&Edit]) -> Result<Vec<u8>> {
         v += vlens.iter().sum::<u64>();
     }
     descs.sort_by_key(|x| x.1);
-    ensure!(
-        descs.len() <= 0xFFFF,
-        "a store holds at most 65,535 textures (0x143BDD92B)"
-    );
+    ensure!(descs.len() <= 0xFFFF, "a store holds at most 65,535 textures (0x143BDD92B)");
     let mut out = head[..0x10].to_vec();
     out.resize(index_at(n) as usize, 0);
     out.extend_from_slice(&head[at..at + 16]);
     out[index_at(n) as usize + 8..][..4].copy_from_slice(&(descs.len() as u32).to_le_bytes());
     descs.iter().for_each(|x| out.extend_from_slice(&x.0));
-    descs
-        .iter()
-        .for_each(|x| out.extend_from_slice(&x.1.to_le_bytes()));
+    descs.iter().for_each(|x| out.extend_from_slice(&x.1.to_le_bytes()));
     out.extend_from_slice(&head[after..]);
     let first = head.len();
-    out.resize(
-        first + (out.len().saturating_sub(first)).next_multiple_of(0x1000),
-        0,
-    );
+    out.resize(first + (out.len().saturating_sub(first)).next_multiple_of(0x1000), 0);
     Ok(out)
 }
 
@@ -797,24 +576,12 @@ fn added_head(st: &Store, head: &[u8], adds: &[&Edit]) -> Result<Vec<u8>> {
 pub fn read_back(path: &Path, edits: &[Edit]) -> Result<()> {
     let st = Store::open(path)?;
     for e in edits {
-        let t = st
-            .textures
-            .iter()
-            .find(|t| t.hash == e.hash)
-            .context("a replaced texture is missing")?;
+        let t = st.textures.iter().find(|t| t.hash == e.hash).context("a replaced texture is missing")?;
         let (tex, _) = st.texture(t)?;
         let lv0 = texture::level0(&tex)?;
-        ensure!(
-            lv0 == e.level0,
-            "texture {:016x} does not read back as written",
-            e.hash
-        );
+        ensure!(lv0 == e.level0, "texture {:016x} does not read back as written", e.hash);
         if let Ok(px) = texture::pixels(&tex, &lv0) {
-            ensure!(
-                texture::read_png(&st.png(t)?)? == px,
-                "texture {:016x} does not read back as written",
-                e.hash
-            );
+            ensure!(texture::read_png(&st.png(t)?)? == px, "texture {:016x} does not read back as written", e.hash);
         }
     }
     Ok(())
@@ -826,18 +593,10 @@ pub fn write_in_place(rebuilt: &Path, files: &[(String, PathBuf)]) -> Result<()>
     let st = Store::open(rebuilt)?;
     let (edits, errors) = edits(&st, files, true);
     ensure!(errors.is_empty(), "{}", errors.join("; "));
-    ensure!(
-        edits.iter().all(|e| e.new.is_none()),
-        "a texture the store does not have is added by mod pack, not live: run mod live again"
-    );
+    ensure!(edits.iter().all(|e| e.new.is_none()), "a texture the store does not have is added by mod pack, not live: run mod live again");
     let mut f = std::fs::OpenOptions::new().write(true).open(rebuilt)?;
     for e in &edits {
-        ensure!(
-            e.k.clone().all(|k| codec(st.words[k]) == 0),
-            "texture {:016x} is not stored for live edits in {}: run mod live again",
-            e.hash,
-            rebuilt.display()
-        );
+        ensure!(e.k.clone().all(|k| codec(st.words[k]) == 0), "texture {:016x} is not stored for live edits in {}: run mod live again", e.hash, rebuilt.display());
         for (k, c) in e.k.clone().zip(&e.chunks) {
             f.seek(SeekFrom::Start(off(st.words[k])))?;
             f.write_all(c)?;
@@ -854,10 +613,7 @@ pub fn verify(path: &Path) -> Result<Vec<String>> {
     for t in st.textures.iter().filter(|t| readable(st.platform, t)) {
         if let Err(e) = st.layout(t) {
             {
-                problems.push(format!(
-                    "texture {:016x} ({}x{}, {} levels, DXGI {}, tile mode {}): {e:#}",
-                    t.hash, t.width, t.height, t.mips, t.dxgi, t.tile_mode
-                ));
+                problems.push(format!("texture {:016x} ({}x{}, {} levels, DXGI {}, tile mode {}): {e:#}", t.hash, t.width, t.height, t.mips, t.dxgi, t.tile_mode));
             }
         }
     }
@@ -867,10 +623,7 @@ pub fn verify(path: &Path) -> Result<Vec<String>> {
 /// The store a mod path goes into, and the texture file in it: (`data/ttdb/ui/x.ttpf`, `tex.png`).
 pub fn split(rel: &str) -> Option<(&str, &str)> {
     let (store, member) = rel.rsplit_once('/')?;
-    store
-        .to_ascii_lowercase()
-        .ends_with(".ttpf")
-        .then_some((store, member))
+    store.to_ascii_lowercase().ends_with(".ttpf").then_some((store, member))
 }
 
 #[cfg(test)]
@@ -881,35 +634,19 @@ pub(crate) mod tests {
     /// A made-up second platform: its stores start with other bytes, count levels from d0 alone and number
     /// their tile modes differently. Only these values name it: the store reads as the platform it starts
     /// with, with no edit in this file.
-    static OTHER: Platform = Platform {
-        name: "Made-up",
-        letter: b'q',
-        store_magic: b"QDS9",
-        store_levels: |d0, _| d0 >> 28,
-        stores: &OTHER_STORE,
-        ..XBOX_SERIES
-    };
-    static OTHER_STORE: Platform = Platform {
-        name: "Made-up store",
-        tiling: |mode| (XBOX_SERIES.stores.tiling)(mode).filter(|_| mode == 1),
-        stores: &OTHER_STORE,
-        ..OTHER
-    };
+    static OTHER: Platform = Platform { name: "Made-up", letter: b'q', store_magic: b"QDS9", store_levels: |d0, _| d0 >> 28, stores: &OTHER_STORE, ..XBOX_SERIES };
+    static OTHER_STORE: Platform = Platform { name: "Made-up store", tiling: |mode| (XBOX_SERIES.stores.tiling)(mode).filter(|_| mode == 1), stores: &OTHER_STORE, ..OTHER };
 
     #[test]
     fn a_store_reads_as_the_platform_it_starts_with() {
-        let dir =
-            std::env::temp_dir().join(format!("vicerpf-ttpf-platform-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpf-platform-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let xbox = dir.join("x.ttpf");
         let mut bytes = store(&xbox);
         let platforms: [&'static Platform; 2] = [&XBOX_SERIES, &OTHER];
         let st = Store::open_in(&platforms, &xbox).unwrap();
         assert!(std::ptr::eq(st.platform, XBOX_SERIES.stores));
-        assert_eq!(
-            st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(),
-            [1, 1]
-        );
+        assert_eq!(st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(), [1, 1]);
         assert!(st.textures.iter().all(|t| readable(st.platform, t)));
         // the same bytes under the other's magic: its levels, and only the tile mode it numbers
         bytes[..4].copy_from_slice(b"QDS9");
@@ -917,38 +654,21 @@ pub(crate) mod tests {
         std::fs::write(&other, &bytes).unwrap();
         let st = Store::open_in(&platforms, &other).unwrap();
         assert!(std::ptr::eq(st.platform, OTHER.stores));
-        assert_eq!(
-            st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(),
-            [1, 0]
-        );
-        assert_eq!(
-            st.textures
-                .iter()
-                .map(|t| readable(st.platform, t))
-                .collect::<Vec<_>>(),
-            [true, false]
-        );
+        assert_eq!(st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(), [1, 0]);
+        assert_eq!(st.textures.iter().map(|t| readable(st.platform, t)).collect::<Vec<_>>(), [true, false]);
         // a platform that is not among those given does not read it
-        let e = format!(
-            "{:#}",
-            Store::open_in(&[&XBOX_SERIES], &other).err().unwrap()
-        );
-        assert!(
-            e.contains("not a texture store") && e.contains("RDS5 for Xbox Series"),
-            "{e}"
-        );
+        let e = format!("{:#}", Store::open_in(&[&XBOX_SERIES], &other).err().unwrap());
+        assert!(e.contains("not a texture store") && e.contains("RDS5 for Xbox Series"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
 
     /// A PNG of `side` x `side` pixels of one colour.
     pub(crate) fn flat_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut enc = png::Encoder::new(&mut out, side, side);
         enc.set_color(png::ColorType::Rgba);
-        enc.write_header()
-            .unwrap()
-            .write_image_data(&rgba.repeat((side * side) as usize))
-            .unwrap();
+        enc.write_header().unwrap().write_image_data(&rgba.repeat((side * side) as usize)).unwrap();
         out
     }
 
@@ -957,60 +677,23 @@ pub(crate) mod tests {
     pub(crate) fn store(path: &Path) -> Vec<u8> {
         let tiled = |w: u32, tm: u8, px: Vec<u8>| {
             let tiling = (XBOX_SERIES.stores.tiling)(tm).unwrap();
-            let total = (tiling.mips)((tiling.pattern)(8, true).unwrap(), 8, 4, w, w, 1)
-                .unwrap()
-                .1 as usize;
-            let t = texture::Texture {
-                name: String::new(),
-                width: w,
-                height: w,
-                depth: 1,
-                levels: 1,
-                format: (XBOX_SERIES.stores.format)(71),
-                tile_mode: tm,
-                platform: XBOX_SERIES.stores,
-                data: vec![0; total],
-                at: 0,
-            };
+            let total = (tiling.mips)((tiling.pattern)(8, true).unwrap(), 8, 4, w, w, 1).unwrap().1 as usize;
+            let t = texture::Texture { name: String::new(), width: w, height: w, depth: 1, levels: 1, format: (XBOX_SERIES.stores.format)(71), tile_mode: tm, platform: XBOX_SERIES.stores, data: vec![0; total], at: 0 };
             let mut bytes = t.data.clone();
-            texture::replace(
-                &mut bytes,
-                &t,
-                &texture::Image {
-                    width: w,
-                    height: w,
-                    kind: texture::Px::Rgba8,
-                    px,
-                },
-            )
-            .unwrap();
+            texture::replace(&mut bytes, &t, &texture::Image { width: w, height: w, kind: texture::Px::Rgba8, px }).unwrap();
             bytes
         };
         let a = tiled(64, 1, [200, 40, 90, 255].repeat(64 * 64));
-        let b = tiled(
-            256,
-            0,
-            (0..256 * 256)
-                .flat_map(|i| [(i % 256) as u8 & 0xF8, (i / 256) as u8 & 0xFC, 0, 255])
-                .collect(),
-        );
+        let b = tiled(256, 0, (0..256 * 256).flat_map(|i| [(i % 256) as u8 & 0xF8, (i / 256) as u8 & 0xFC, 0, 255]).collect());
         assert_eq!((a.len(), b.len()), (0x1000, 0x10000));
         let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
         z.write_all(&a).unwrap();
         let za = z.finish().unwrap();
         // the header and 5 words, the index of 2 textures at 0x100, the chunks from 0x200
-        let word = |off: u64, v: u64, codec: u64, pad: u64| {
-            (v >> 12) << 30 | pad << 52 | codec << 26 | off >> 8
-        };
+        let word = |off: u64, v: u64, codec: u64, pad: u64| (v >> 12) << 30 | pad << 52 | codec << 26 | off >> 8;
         let pad_a = 0x100 - za.len() as u64 % 0x100;
         let at = [0x200, 0x200 + za.len() as u64 + pad_a];
-        let words = [
-            0x1,
-            word(at[0], 0x1000, ZLIB, pad_a),
-            word(at[1], 0x2000, 0, 0),
-            word(at[1] + 0x8000, 0xA000, 0, 0),
-            word(at[1] + 0x10000, 0x12000, 1, 0),
-        ];
+        let words = [0x1, word(at[0], 0x1000, ZLIB, pad_a), word(at[1], 0x2000, 0, 0), word(at[1] + 0x8000, 0xA000, 0, 0), word(at[1] + 0x10000, 0x12000, 1, 0)];
         let mut f = b"RDS5".to_vec();
         f.extend_from_slice(&5u32.to_le_bytes());
         f.extend_from_slice(&0x12000u64.to_le_bytes());
@@ -1021,16 +704,9 @@ pub(crate) mod tests {
         f.extend_from_slice(b"ETPF\x7a\x02\0\0\x02\0\0\0\0\0\0\0");
         // one level each, counted as the game counts them: d0's top bits plus d1's low 3 (1 + 0 for the
         // first, as the tile mode 1 icons of ttdb_ui have it, which bcpack-rs would read as 2 levels; 0 + 1)
-        for (side, tm, v, top, low) in
-            [(64u32, 1u32, 0x1000u32, 1u32, 0u32), (256, 0, 0x2000, 0, 1)]
-        {
+        for (side, tm, v, top, low) in [(64u32, 1u32, 0x1000u32, 1u32, 0u32), (256, 0, 0x2000, 0, 1)] {
             // d1 bit 21: a 2D texture (dimension 1), as every one of the game's stores has it
-            for d in [
-                (side - 1) | (side - 1) << 14 | top << 28,
-                71 << 3 | 1 << 21 | tm << 24 | low,
-                v >> 12,
-                0,
-            ] {
+            for d in [(side - 1) | (side - 1) << 14 | top << 28, 71 << 3 | 1 << 21 | tm << 24 | low, v >> 12, 0] {
                 f.extend_from_slice(&d.to_le_bytes());
             }
         }
@@ -1055,10 +731,7 @@ pub(crate) mod tests {
         let src = dir.join("s.ttpf");
         let orig = store(&src);
         let st = Store::open(&src).unwrap();
-        assert_eq!(
-            st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(),
-            [1, 1]
-        );
+        assert_eq!(st.textures.iter().map(|t| t.mips).collect::<Vec<_>>(), [1, 1]);
         let own = dir.join("0000000000000002.png");
         std::fs::write(&own, st.png(&st.textures[1]).unwrap()).unwrap();
         let (e, errors) = edits(&st, &[("0000000000000002.png".into(), own.clone())], false);
@@ -1068,56 +741,23 @@ pub(crate) mod tests {
         assert!(out == orig, "an unedited round trip changes the store");
         let (tex, _) = st.texture(&st.textures[1]).unwrap();
         let own_dds = dir.join("0000000000000002.dds");
-        std::fs::write(
-            &own_dds,
-            texture::dds(&tex, &texture::levels(&tex).unwrap()),
-        )
-        .unwrap();
-        let (e, errors) = edits(
-            &st,
-            &[("0000000000000002.dds".into(), own_dds.clone())],
-            false,
-        );
+        std::fs::write(&own_dds, texture::dds(&tex, &texture::levels(&tex).unwrap())).unwrap();
+        let (e, errors) = edits(&st, &[("0000000000000002.dds".into(), own_dds.clone())], false);
         assert!(e.is_empty() && errors.is_empty(), "{errors:?}");
-        let (_, errors) = edits(
-            &st,
-            &[
-                ("0000000000000002.png".into(), own.clone()),
-                ("0000000000000002.dds".into(), own_dds),
-            ],
-            false,
-        );
-        assert!(
-            errors.len() == 1
-                && errors[0].contains("two files for texture 0000000000000002 in one folder"),
-            "{errors:?}"
-        );
+        let (_, errors) = edits(&st, &[("0000000000000002.png".into(), own.clone()), ("0000000000000002.dds".into(), own_dds)], false);
+        assert!(errors.len() == 1 && errors[0].contains("two files for texture 0000000000000002 in one folder"), "{errors:?}");
         // a DDS of BC1 blocks of one colour (magenta) for texture 1, written as it is
         let (tex, _) = st.texture(&st.textures[0]).unwrap();
         let magenta_dds = dir.join("magenta.dds");
-        std::fs::write(
-            &magenta_dds,
-            texture::dds(
-                &tex,
-                &[[0x1F, 0xF8, 0x1F, 0xF8, 0, 0, 0, 0].repeat(16 * 16)],
-            ),
-        )
-        .unwrap();
+        std::fs::write(&magenta_dds, texture::dds(&tex, &[[0x1F, 0xF8, 0x1F, 0xF8, 0, 0, 0, 0].repeat(16 * 16)])).unwrap();
         let (e, errors) = edits(&st, &[("0000000000000001.dds".into(), magenta_dds)], false);
         assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
-        assert!(
-            super::added(&e).is_empty(),
-            "a replaced texture is not added"
-        );
+        assert!(super::added(&e).is_empty(), "a replaced texture is not added");
         let rebuilt = dir.join("dds.ttpf");
         write(&st, &e, &mut std::fs::File::create(&rebuilt).unwrap()).unwrap();
         read_back(&rebuilt, &e).unwrap();
         let new = Store::open(&rebuilt).unwrap();
-        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap())
-            .unwrap()
-            .px
-            .chunks_exact(4)
-            .all(|p| p == [255, 0, 255, 255]));
+        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [255, 0, 255, 255]));
 
         let magenta = dir.join("magenta.png");
         std::fs::write(&magenta, flat_png(64, [255, 0, 255, 255])).unwrap();
@@ -1128,92 +768,43 @@ pub(crate) mod tests {
         write(&st, &e, &mut std::fs::File::create(&rebuilt).unwrap()).unwrap();
         read_back(&rebuilt, &e).unwrap();
         let new = Store::open(&rebuilt).unwrap();
-        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap())
-            .unwrap()
-            .px
-            .chunks_exact(4)
-            .all(|p| p == [255, 0, 255, 255]));
+        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [255, 0, 255, 255]));
         assert_eq!(codec(new.words[1]), ZLIB);
         assert_eq!((off(new.words[2]) - off(st.words[2])) % 4096, 0);
         let bytes = std::fs::read(&rebuilt).unwrap();
-        assert_eq!(
-            &bytes[off(new.words[2]) as usize..],
-            &orig[off(st.words[2]) as usize..]
-        );
-        assert_eq!(
-            &bytes[0x100..0x200],
-            &orig[0x100..0x200],
-            "the index is kept"
-        );
+        assert_eq!(&bytes[off(new.words[2]) as usize..], &orig[off(st.words[2]) as usize..]);
+        assert_eq!(&bytes[0x100..0x200], &orig[0x100..0x200], "the index is kept");
 
         // a 256 x 256 image for the 64 x 64 texture gives it that size (a_texture_takes_a_new_size)
         let (e, errors) = edits(&st, &[("0000000000000001.png".into(), own.clone())], false);
-        assert!(
-            e.len() == 1 && e[0].replaces && errors.is_empty(),
-            "{errors:?}"
-        );
+        assert!(e.len() == 1 && e[0].replaces && errors.is_empty(), "{errors:?}");
         // a texture the store does not have is added in the form of one of its size, after the others;
         // the index stays in hash order and the textures there keep their bytes
-        let (e, errors) = edits(
-            &st,
-            &[("0000000000000000.png".into(), magenta.clone())],
-            false,
-        );
+        let (e, errors) = edits(&st, &[("0000000000000000.png".into(), magenta.clone())], false);
         assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
         assert_eq!(super::added(&e), ["0000000000000000.png: no such texture, so it is added as 0000000000000000; the game reads it only where something names it"]);
         let added = dir.join("added.ttpf");
         write(&st, &e, &mut std::fs::File::create(&added).unwrap()).unwrap();
         read_back(&added, &e).unwrap();
         let new = Store::open(&added).unwrap();
-        assert_eq!(
-            new.textures.iter().map(|t| t.hash).collect::<Vec<_>>(),
-            [0, 1, 2]
-        );
-        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap())
-            .unwrap()
-            .px
-            .chunks_exact(4)
-            .all(|p| p == [255, 0, 255, 255]));
-        assert_eq!(
-            new.png(&new.textures[2]).unwrap(),
-            st.png(&st.textures[1]).unwrap()
-        );
+        assert_eq!(new.textures.iter().map(|t| t.hash).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [255, 0, 255, 255]));
+        assert_eq!(new.png(&new.textures[2]).unwrap(), st.png(&st.textures[1]).unwrap());
         assert_eq!(new.textures[0].vstart, 0x12000);
         assert_eq!((off(new.words[1]) - off(st.words[1])) % 4096, 0);
-        let (_, errors) = edits(
-            &st,
-            &[("nothing.png".into(), {
-                let p = dir.join("32.png");
-                std::fs::write(&p, flat_png(32, [0, 0, 0, 255])).unwrap();
-                p
-            })],
-            false,
-        );
-        assert!(
-            errors.len() == 1 && errors[0].contains("none of 32 x 32"),
-            "{errors:?}"
-        );
+        let (_, errors) = edits(&st, &[("nothing.png".into(), {
+            let p = dir.join("32.png");
+            std::fs::write(&p, flat_png(32, [0, 0, 0, 255])).unwrap();
+            p
+        })], false);
+        assert!(errors.len() == 1 && errors[0].contains("none of 32 x 32"), "{errors:?}");
         // one texture given twice (the same file name; a hash against a name is not covered, the test store has no name that hashes to a texture): in one folder an error, in two mods' folders the later wins
         let (m, other) = (dir.join("a.png"), dir.join("m2/b.png"));
-        let same = [
-            ("0000000000000001.png".to_string(), magenta.clone()),
-            ("0000000000000001.png".to_string(), m),
-        ];
+        let same = [("0000000000000001.png".to_string(), magenta.clone()), ("0000000000000001.png".to_string(), m)];
         let (_, errors) = edits(&st, &same, false);
-        assert!(
-            errors.len() == 1
-                && errors[0].contains("two files for texture 0000000000000001 in one folder"),
-            "{errors:?}"
-        );
-        let (_, errors) = edits(
-            &st,
-            &[same[0].clone(), ("0000000000000001.png".to_string(), other)],
-            false,
-        );
-        assert!(
-            errors.iter().all(|e| !e.contains("two files")),
-            "{errors:?}"
-        );
+        assert!(errors.len() == 1 && errors[0].contains("two files for texture 0000000000000001 in one folder"), "{errors:?}");
+        let (_, errors) = edits(&st, &[same[0].clone(), ("0000000000000001.png".to_string(), other)], false);
+        assert!(errors.iter().all(|e| !e.contains("two files")), "{errors:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1231,57 +822,21 @@ pub(crate) mod tests {
         let (magenta, red) = (dir.join("magenta.png"), dir.join("red.png"));
         std::fs::write(&magenta, flat_png(64, [255, 0, 255, 255])).unwrap();
         std::fs::write(&red, flat_png(64, [255, 0, 0, 255])).unwrap();
-        let px = |st: &Store, i: usize, c: [u8; 4]| {
-            texture::read_png(&st.png(&st.textures[i]).unwrap())
-                .unwrap()
-                .px
-                .chunks_exact(4)
-                .all(|p| p == c)
-        };
-        let files = [
-            ("0000000000000000.png".to_string(), magenta.clone()),
-            ("0000000000000003.png".to_string(), magenta.clone()),
-            ("0000000000000001.png".to_string(), red.clone()),
-        ];
+        let px = |st: &Store, i: usize, c: [u8; 4]| texture::read_png(&st.png(&st.textures[i]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == c);
+        let files = [("0000000000000000.png".to_string(), magenta.clone()), ("0000000000000003.png".to_string(), magenta.clone()), ("0000000000000001.png".to_string(), red.clone())];
         let (e, errors) = edits(&st, &files, false);
         assert!(e.len() == 3 && errors.is_empty(), "{errors:?}");
-        assert_eq!(
-            e.iter().map(|e| e.added()).collect::<Vec<_>>(),
-            [
-                Some("0000000000000000.png"),
-                Some("0000000000000003.png"),
-                None
-            ]
-        );
+        assert_eq!(e.iter().map(|e| e.added()).collect::<Vec<_>>(), [Some("0000000000000000.png"), Some("0000000000000003.png"), None]);
         let out = dir.join("two.ttpf");
         write(&st, &e, &mut std::fs::File::create(&out).unwrap()).unwrap();
         read_back(&out, &e).unwrap();
         let new = Store::open(&out).unwrap();
-        assert_eq!(
-            new.textures
-                .iter()
-                .map(|t| (t.hash, t.vstart))
-                .collect::<Vec<_>>(),
-            [(0, 0x12000), (1, 0x1000), (2, 0x2000), (3, 0x13000)]
-        );
-        assert!(
-            px(&new, 0, [255, 0, 255, 255])
-                && px(&new, 1, [255, 0, 0, 255])
-                && px(&new, 3, [255, 0, 255, 255])
-        );
-        assert_eq!(
-            new.png(&new.textures[2]).unwrap(),
-            st.png(&st.textures[1]).unwrap()
-        );
+        assert_eq!(new.textures.iter().map(|t| (t.hash, t.vstart)).collect::<Vec<_>>(), [(0, 0x12000), (1, 0x1000), (2, 0x2000), (3, 0x13000)]);
+        assert!(px(&new, 0, [255, 0, 255, 255]) && px(&new, 1, [255, 0, 0, 255]) && px(&new, 3, [255, 0, 255, 255]));
+        assert_eq!(new.png(&new.textures[2]).unwrap(), st.png(&st.textures[1]).unwrap());
         let bytes = std::fs::read(&out).unwrap();
         let end = vstart(*new.words.last().unwrap());
-        assert_eq!(
-            (
-                u64::from_le_bytes(bytes[8..16].try_into().unwrap()) & 0xFF_FFFF_FFFF,
-                end
-            ),
-            (0x14000, 0x14000)
-        );
+        assert_eq!((u64::from_le_bytes(bytes[8..16].try_into().unwrap()) & 0xFF_FFFF_FFFF, end), (0x14000, 0x14000));
 
         // stored, as `mod live` packs first; then edited in place
         let (e, errors) = edits(&st, &files[..1], true);
@@ -1290,10 +845,7 @@ pub(crate) mod tests {
         write(&st, &e, &mut std::fs::File::create(&live).unwrap()).unwrap();
         read_back(&live, &e).unwrap();
         let new = Store::open(&live).unwrap();
-        assert_eq!(
-            codec(new.words[new.word_at(new.textures[0].vstart).unwrap()]),
-            0
-        );
+        assert_eq!(codec(new.words[new.word_at(new.textures[0].vstart).unwrap()]), 0);
         write_in_place(&live, &[("0000000000000000.png".into(), red.clone())]).unwrap();
         assert!(px(&Store::open(&live).unwrap(), 0, [255, 0, 0, 255]));
 
@@ -1302,11 +854,7 @@ pub(crate) mod tests {
         store(&split);
         let sp = Store::open(&split).unwrap();
         let (_, errors) = edits(&sp, &files[..1], false);
-        assert!(
-            errors.len() == 1
-                && errors[0].contains("texture 0000000000000000 belongs in x_0_3.ttpf"),
-            "{errors:?}"
-        );
+        assert!(errors.len() == 1 && errors[0].contains("texture 0000000000000000 belongs in x_0_3.ttpf"), "{errors:?}");
         let (e, errors) = edits(&sp, &[("0000000000000005.png".into(), magenta)], false);
         assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
 
@@ -1314,12 +862,7 @@ pub(crate) mod tests {
         let bad = dir.join("bad.png");
         std::fs::write(&bad, b"\x89PNG broken").unwrap();
         let (_, errors) = edits(&st, &[("0000000000000000.png".into(), bad)], false);
-        assert!(
-            errors.len() == 1
-                && errors[0].contains("not a whole PNG")
-                && !errors[0].contains("a new one is added"),
-            "{errors:?}"
-        );
+        assert!(errors.len() == 1 && errors[0].contains("not a whole PNG") && !errors[0].contains("a new one is added"), "{errors:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1337,38 +880,19 @@ pub(crate) mod tests {
         std::fs::write(&big, flat_png(256, [0, 255, 0, 255])).unwrap();
         let (e, errors) = edits(&st, &[("0000000000000001.png".into(), big.clone())], false);
         assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
-        assert!(
-            e[0].added().is_none() && added(&e).is_empty(),
-            "a new size is not an added texture"
-        );
+        assert!(e[0].added().is_none() && added(&e).is_empty(), "a new size is not an added texture");
         let out = dir.join("big.ttpf");
         write(&st, &e, &mut std::fs::File::create(&out).unwrap()).unwrap();
         read_back(&out, &e).unwrap();
         let new = Store::open(&out).unwrap();
-        assert_eq!(
-            new.textures
-                .iter()
-                .map(|t| (t.hash, t.width, t.height))
-                .collect::<Vec<_>>(),
-            [(1, 256, 256), (2, 256, 256)]
-        );
-        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap())
-            .unwrap()
-            .px
-            .chunks_exact(4)
-            .all(|p| p == [0, 255, 0, 255]));
-        assert_eq!(
-            new.png(&new.textures[1]).unwrap(),
-            st.png(&st.textures[1]).unwrap()
-        );
+        assert_eq!(new.textures.iter().map(|t| (t.hash, t.width, t.height)).collect::<Vec<_>>(), [(1, 256, 256), (2, 256, 256)]);
+        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [0, 255, 0, 255]));
+        assert_eq!(new.png(&new.textures[1]).unwrap(), st.png(&st.textures[1]).unwrap());
         // no texture of 128 x 128 to take the form of
         let mid = dir.join("mid.png");
         std::fs::write(&mid, flat_png(128, [0, 0, 255, 255])).unwrap();
         let (e, errors) = edits(&st, &[("0000000000000001.png".into(), mid)], false);
-        assert!(
-            e.is_empty() && errors.len() == 1 && errors[0].contains("is 64 x 64; at 128 x 128"),
-            "{errors:?}"
-        );
+        assert!(e.is_empty() && errors.len() == 1 && errors[0].contains("is 64 x 64; at 128 x 128"), "{errors:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1389,34 +913,22 @@ pub(crate) mod tests {
         let len = std::fs::metadata(&rebuilt).unwrap().len();
         write_in_place(&rebuilt, &[("0000000000000001.png".into(), red.clone())]).unwrap();
         let new = Store::open(&rebuilt).unwrap();
-        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap())
-            .unwrap()
-            .px
-            .chunks_exact(4)
-            .all(|p| p == [255, 0, 0, 255]));
+        assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [255, 0, 0, 255]));
         assert_eq!(std::fs::metadata(&rebuilt).unwrap().len(), len);
         let err = write_in_place(&src, &[("0000000000000001.png".into(), red)]).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("not stored for live edits"),
-            "{err:#}"
-        );
+        assert!(format!("{err:#}").contains("not stored for live edits"), "{err:#}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The package's stores (VICERPF_GAME_DIR), from the game folder down.
     fn game_stores() -> Vec<PathBuf> {
-        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else {
-            return Vec::new();
-        };
+        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return Vec::new() };
         let (mut out, mut dirs) = (Vec::new(), vec![PathBuf::from(dir)]);
         while let Some(d) = dirs.pop() {
             for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
                 if p.is_dir() {
                     dirs.push(p);
-                } else if p
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("ttpf"))
-                {
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttpf")) {
                     out.push(p);
                 }
             }
@@ -1433,17 +945,9 @@ pub(crate) mod tests {
     #[test]
     #[ignore]
     fn a_texture_of_the_ui_store_takes_a_new_size() {
-        let Some(p) = game_stores().into_iter().find(|p| {
-            p.ends_with("data/ttdb/ui/ttdb_ui.ttpf") || p.ends_with("data\\ttdb\\ui\\ttdb_ui.ttpf")
-        }) else {
-            return;
-        };
+        let Some(p) = game_stores().into_iter().find(|p| p.ends_with("data/ttdb/ui/ttdb_ui.ttpf") || p.ends_with("data\\ttdb\\ui\\ttdb_ui.ttpf")) else { return };
         let st = Store::open(&p).unwrap();
-        let t = st
-            .textures
-            .iter()
-            .find(|t| (t.width, t.height) == (128, 128) && st.layout(t).is_ok())
-            .unwrap();
+        let t = st.textures.iter().find(|t| (t.width, t.height) == (128, 128) && st.layout(t).is_ok()).unwrap();
         let dir = std::env::temp_dir().join(format!("vicerpf-uisize-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("big.png");
@@ -1458,12 +962,7 @@ pub(crate) mod tests {
         let n = new.textures.iter().find(|x| x.hash == t.hash).unwrap();
         assert_eq!((n.width, n.height), (256, 256));
         // the others: the same pixels, a sample of 200 spread through the store
-        for o in st
-            .textures
-            .iter()
-            .filter(|o| o.hash != t.hash && st.layout(o).is_ok())
-            .step_by(st.textures.len() / 200 + 1)
-        {
+        for o in st.textures.iter().filter(|o| o.hash != t.hash && st.layout(o).is_ok()).step_by(st.textures.len() / 200 + 1) {
             let m = new.textures.iter().find(|x| x.hash == o.hash).unwrap();
             assert_eq!(new.png(m).ok(), st.png(o).ok(), "{:016x}", o.hash);
         }
@@ -1475,44 +974,20 @@ pub(crate) mod tests {
     #[ignore]
     fn every_store_reads_as_the_game_reads_it() {
         let stores = game_stores();
-        let (mut all, mut laid, mut bad) =
-            (0, 0, std::collections::BTreeMap::<String, usize>::new());
+        let (mut all, mut laid, mut bad) = (0, 0, std::collections::BTreeMap::<String, usize>::new());
         for p in &stores {
             let st = Store::open(p).unwrap();
             let problems = verify(p).unwrap();
             for x in &problems {
                 // the kind: tile mode and whether square, and the message
-                let t = st
-                    .textures
-                    .iter()
-                    .find(|t| x.contains(&format!("{:016x}", t.hash)))
-                    .unwrap();
-                *bad.entry(format!(
-                    "tile mode {}, {}: {}",
-                    t.tile_mode,
-                    if t.width == t.height {
-                        "square"
-                    } else {
-                        "not square"
-                    },
-                    x.rsplit(": ").next().unwrap()
-                ))
-                .or_default() += 1;
+                let t = st.textures.iter().find(|t| x.contains(&format!("{:016x}", t.hash))).unwrap();
+                *bad.entry(format!("tile mode {}, {}: {}", t.tile_mode, if t.width == t.height { "square" } else { "not square" }, x.rsplit(": ").next().unwrap())).or_default() += 1;
             }
             let n = st.textures.iter().filter(|t| st.layout(t).is_ok()).count();
-            println!(
-                "{}: {} chunks, {} textures, {n} laid out, {} problems",
-                p.display(),
-                st.words.len() - 2,
-                st.textures.len(),
-                problems.len()
-            );
+            println!("{}: {} chunks, {} textures, {n} laid out, {} problems", p.display(), st.words.len() - 2, st.textures.len(), problems.len());
             (all, laid) = (all + st.textures.len(), laid + n);
         }
-        println!(
-            "{} stores, {all} textures, {laid} laid out by vicerpf; problems: {bad:#?}",
-            stores.len()
-        );
+        println!("{} stores, {all} textures, {laid} laid out by vicerpf; problems: {bad:#?}", stores.len());
         assert!(!stores.is_empty() && bad.is_empty());
     }
 
@@ -1521,29 +996,19 @@ pub(crate) mod tests {
     #[test]
     #[ignore]
     fn store_textures_read_through_texture_rs_as_bcpack_reads_them() {
-        let step: usize = std::env::var("VICERPF_STEP")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(50);
+        let step: usize = std::env::var("VICERPF_STEP").ok().and_then(|s| s.parse().ok()).unwrap_or(50);
         let (mut n, mut by) = (0, std::collections::BTreeMap::<(u32, u32), usize>::new());
         for p in game_stores() {
             let st = Store::open(&p).unwrap();
             for t in st.textures.iter().step_by(step) {
-                let Ok((tex, _)) = st.texture(t) else {
-                    continue;
-                };
+                let Ok((tex, _)) = st.texture(t) else { continue };
                 let Ok(png) = st.png(t) else { continue };
                 let ours = texture::pixels(&tex, &texture::level0(&tex).unwrap()).unwrap();
                 let theirs = texture::read_png(&png).unwrap();
                 if ours != theirs {
                     let (a, b) = (&ours.px, &theirs.px);
                     let diff = a.iter().zip(b.iter()).filter(|(x, y)| x != y).count();
-                    let max = a
-                        .iter()
-                        .zip(b.iter())
-                        .map(|(x, y)| (*x as i32 - *y as i32).abs())
-                        .max()
-                        .unwrap_or(0);
+                    let max = a.iter().zip(b.iter()).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap_or(0);
                     panic!("{}: {:016x} dxgi {} tile {} {}x{} mips {}: {} of {} bytes differ, by at most {max}; sizes {}x{} {:?} and {}x{} {:?}; first {:?} {:?}", p.display(), t.hash, t.dxgi, t.tile_mode, t.width, t.height, t.mips, diff, a.len(), ours.width, ours.height, ours.kind, theirs.width, theirs.height, theirs.kind, &a[..8.min(a.len())], &b[..8.min(b.len())]);
                 }
                 n += 1;
@@ -1564,26 +1029,15 @@ pub(crate) mod tests {
         let (mut packed, mut plain, mut failed) = (0, 0, Vec::new());
         for p in game_stores() {
             let st = Store::open(&p).unwrap();
-            for t in st
-                .textures
-                .iter()
-                .filter(|t| readable(st.platform, t) && (t.dxgi == 95 || t.dxgi == 96))
-            {
+            for t in st.textures.iter().filter(|t| readable(st.platform, t) && (t.dxgi == 95 || t.dxgi == 96)) {
                 let one = || -> Result<bool> {
                     let (tex, k) = st.texture(t)?;
-                    let bcpack = k
-                        .clone()
-                        .any(|k| codec(st.words[k]) != 0 && codec(st.words[k]) != ZLIB);
+                    let bcpack = k.clone().any(|k| codec(st.words[k]) != 0 && codec(st.words[k]) != ZLIB);
                     let dds = dir.join(format!("{:016x}.dds", t.hash));
                     std::fs::write(&dds, texture::dds(&tex, &texture::levels(&tex)?))?;
-                    let (e, errors) =
-                        edits(&st, &[(format!("{:016x}.dds", t.hash), dds.clone())], false);
+                    let (e, errors) = edits(&st, &[(format!("{:016x}.dds", t.hash), dds.clone())], false);
                     let _ = std::fs::remove_file(&dds);
-                    ensure!(
-                        e.is_empty() && errors.is_empty(),
-                        "{errors:?}, {} edits",
-                        e.len()
-                    );
+                    ensure!(e.is_empty() && errors.is_empty(), "{errors:?}, {} edits", e.len());
                     Ok(bcpack)
                 };
                 match one() {
@@ -1594,10 +1048,7 @@ pub(crate) mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
-        println!(
-            "BC6H read: {packed} in BCPack chunks, {plain} in zlib or stored chunks; failed: {}",
-            failed.len()
-        );
+        println!("BC6H read: {packed} in BCPack chunks, {plain} in zlib or stored chunks; failed: {}", failed.len());
         for f in failed.iter().take(10) {
             println!("  {f}");
         }
@@ -1612,55 +1063,32 @@ pub(crate) mod tests {
         for p in game_stores() {
             let st = Store::open(&p).unwrap();
             let up = st.upstream().unwrap();
-            for t in st
-                .textures
-                .iter()
-                .filter(|t| t.array_size > 1 || t.is_cube())
-            {
+            for t in st.textures.iter().filter(|t| t.array_size > 1 || t.is_cube()) {
                 let one = || -> Result<bool> {
                     let d = slices_dds(&up, t.hash)?;
                     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
-                    ensure!(
-                        &d[..4] == b"DDS " && &d[84..88] == b"DX10",
-                        "no DX10 header"
-                    );
+                    ensure!(&d[..4] == b"DDS " && &d[84..88] == b"DX10", "no DX10 header");
                     let cube = u(136) & 4 != 0;
                     ensure!(cube == t.is_cube(), "cube flag {cube}");
-                    ensure!(
-                        u(140) * if cube { 6 } else { 1 } == t.array_size,
-                        "array size {} of {}",
-                        u(140),
-                        t.array_size
-                    );
+                    ensure!(u(140) * if cube { 6 } else { 1 } == t.array_size, "array size {} of {}", u(140), t.array_size);
                     // all of the pixel bytes zero would say the slices were not found
                     Ok(d[148..].iter().all(|&b| b == 0))
                 };
                 match one() {
                     Ok(zero) => {
                         blank += zero as u32;
-                        if t.is_cube() {
-                            cubes += 1
-                        } else {
-                            arrays += 1
-                        }
+                        if t.is_cube() { cubes += 1 } else { arrays += 1 }
                     }
                     Err(e) => failed.push(format!("{}: {:016x}: {e:#}", p.display(), t.hash)),
                 }
             }
         }
-        println!(
-            "arrays: {arrays}, cube maps: {cubes}, all zero: {blank}; failed: {}",
-            failed.len()
-        );
+        println!("arrays: {arrays}, cube maps: {cubes}, all zero: {blank}; failed: {}", failed.len());
         for f in failed.iter().take(10) {
             println!("  {f}");
         }
         // shortcut: 13 arrays and cubes of pixel formats (DXGI 10, 28, 54, 87) are left out: bcpack-rs lays out block formats only
-        assert!(
-            arrays + cubes > 0
-                && failed.len() <= 13
-                && failed.iter().all(|f| f.contains("unsupported DXGI format"))
-        );
+        assert!(arrays + cubes > 0 && failed.len() <= 13 && failed.iter().all(|f| f.contains("unsupported DXGI format")));
     }
 
     /// Every texture of every store that vicerpf lays out but bcpack-rs does not decode (the pixel formats,
@@ -1672,76 +1100,44 @@ pub(crate) mod tests {
     fn store_textures_bcpack_does_not_decode_come_back_from_their_dds_and_png() {
         let dir = std::env::temp_dir().join(format!("vicerpf-ttpfback-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (mut by, mut failed) = (
-            std::collections::BTreeMap::<(u32, u32, &str), usize>::new(),
-            std::collections::BTreeMap::<String, usize>::new(),
-        );
+        let (mut by, mut failed) = (std::collections::BTreeMap::<(u32, u32, &str), usize>::new(), std::collections::BTreeMap::<String, usize>::new());
         for p in game_stores() {
             let st = Store::open(&p).unwrap();
-            for t in st.textures.iter().filter(|t| {
-                readable(st.platform, t) && bcpack::pixels::mode_from_dxgi(t.dxgi).is_none()
-            }) {
+            for t in st.textures.iter().filter(|t| readable(st.platform, t) && bcpack::pixels::mode_from_dxgi(t.dxgi).is_none()) {
                 let one = || -> Result<&str> {
                     let (tex, _) = st.texture(t)?;
                     let dds = dir.join("t.dds");
                     std::fs::write(&dds, texture::dds(&tex, &texture::levels(&tex)?))?;
                     let mut files = vec![(format!("{:016x}.dds", t.hash), dds)];
-                    let png = st
-                        .png(t)
-                        .ok()
-                        .map(|b| std::fs::write(dir.join("t.png"), b))
-                        .transpose()?
-                        .is_some();
+                    let png = st.png(t).ok().map(|b| std::fs::write(dir.join("t.png"), b)).transpose()?.is_some();
                     if png {
-                        files.push((
-                            format!("{:016x}.png", t.hash),
-                            dir.join("png").join("t.png"),
-                        ));
+                        files.push((format!("{:016x}.png", t.hash), dir.join("png").join("t.png")));
                         std::fs::create_dir_all(dir.join("png"))?;
                         std::fs::rename(dir.join("t.png"), dir.join("png").join("t.png"))?;
                     }
                     let (e, errors) = edits(&st, &files, false);
-                    ensure!(
-                        e.is_empty() && errors.is_empty(),
-                        "{errors:?}, {} edits",
-                        e.len()
-                    );
+                    ensure!(e.is_empty() && errors.is_empty(), "{errors:?}, {} edits", e.len());
                     Ok(if png { "DDS and PNG" } else { "DDS" })
                 };
                 match one() {
                     Ok(how) => *by.entry((t.dxgi, t.tile_mode, how)).or_default() += 1,
                     Err(e) => {
                         let why = format!("{e:#}");
-                        assert!(
-                            why.contains("is BCPack"),
-                            "{}: {:016x}: {why}",
-                            p.display(),
-                            t.hash
-                        );
-                        *failed
-                            .entry(format!(
-                                "DXGI {}, tile mode {}: BCPack",
-                                t.dxgi, t.tile_mode
-                            ))
-                            .or_default() += 1
+                        assert!(why.contains("is BCPack"), "{}: {:016x}: {why}", p.display(), t.hash);
+                        *failed.entry(format!("DXGI {}, tile mode {}: BCPack", t.dxgi, t.tile_mode)).or_default() += 1
                     }
                 }
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
-        println!(
-            "no change from their own files, by (DXGI, tile mode, files): {by:?}
-not read: {failed:?}"
-        );
+        println!("no change from their own files, by (DXGI, tile mode, files): {by:?}
+not read: {failed:?}");
         assert!(!by.is_empty());
     }
 
     #[test]
     fn mod_paths_name_their_store() {
-        assert_eq!(
-            split("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png"),
-            Some(("data/ttdb/ui/ttdb_ui.ttpf", "filter_story.png"))
-        );
+        assert_eq!(split("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png"), Some(("data/ttdb/ui/ttdb_ui.ttpf", "filter_story.png")));
         assert_eq!(split("data.rpf/x.ztd/a.png"), None);
     }
 }

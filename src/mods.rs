@@ -47,44 +47,25 @@ pub fn set_layer(l: Layer) {
 /// %LOCALAPPDATA%\larp\mods. darner: DARNER_HOME\mods, else %LOCALAPPDATA%\darner\mods. VODKA: LARP_MODS_DIR
 /// (its other folder is beside vodka.exe: give --mods).
 pub fn default_root() -> Result<PathBuf> {
-    layer_root(*LAYER.get().unwrap_or(&Layer::Victory), |k| {
-        std::env::var_os(k)
-    })
+    layer_root(*LAYER.get().unwrap_or(&Layer::Victory), |k| std::env::var_os(k))
 }
 
 fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
     let set = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let local = |dir: &str| {
-        Ok::<_, anyhow::Error>(
-            set("LOCALAPPDATA")
-                .context("LOCALAPPDATA is not set: give --mods")?
-                .join(dir)
-                .join("mods"),
-        )
-    };
+    let local = |dir: &str| Ok::<_, anyhow::Error>(set("LOCALAPPDATA").context("LOCALAPPDATA is not set: give --mods")?.join(dir).join("mods"));
     match layer {
         Layer::Victory => root_from(env("VICTORY_HOME"), env("LOCALAPPDATA")),
         Layer::Larp => local("larp"),
         Layer::Darner => set("DARNER_HOME").map_or_else(|| local("darner"), |h| Ok(h.join("mods"))),
-        Layer::Vodka => set("LARP_MODS_DIR")
-            .context("VODKA's mods folder is beside vodka.exe: give --mods (or set LARP_MODS_DIR)"),
+        Layer::Vodka => set("LARP_MODS_DIR").context("VODKA's mods folder is beside vodka.exe: give --mods (or set LARP_MODS_DIR)"),
     }
 }
 
-fn root_from(
-    home: Option<std::ffi::OsString>,
-    local: Option<std::ffi::OsString>,
-) -> Result<PathBuf> {
+fn root_from(home: Option<std::ffi::OsString>, local: Option<std::ffi::OsString>) -> Result<PathBuf> {
     if let Some(h) = home.filter(|h| !h.is_empty()) {
         return Ok(PathBuf::from(h).join("mods"));
     }
-    Ok(PathBuf::from(
-        local
-            .filter(|l| !l.is_empty())
-            .context("neither VICTORY_HOME nor LOCALAPPDATA is set: give --mods")?,
-    )
-    .join("victory")
-    .join("mods"))
+    Ok(PathBuf::from(local.filter(|l| !l.is_empty()).context("neither VICTORY_HOME nor LOCALAPPDATA is set: give --mods")?).join("victory").join("mods"))
 }
 
 /// The game's version (appxmanifest.xml, Identity Version). A game folder with no appxmanifest.xml (a PC
@@ -95,41 +76,19 @@ pub fn game_build(game: &Path) -> Result<String> {
         let exe = std::fs::read_dir(game)
             .with_context(|| format!("reading {}", game.display()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .find(|p| {
-                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    let n = n.to_ascii_lowercase();
-                    n.starts_with("game_") && n.ends_with("_master.exe")
-                })
-            })
-            .with_context(|| {
-                format!(
-                    "{} has no appxmanifest.xml and no game_*_master.exe",
-                    game.display()
-                )
-            })?;
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let n = n.to_ascii_lowercase();
+                n.starts_with("game_") && n.ends_with("_master.exe")
+            }))
+            .with_context(|| format!("{} has no appxmanifest.xml and no game_*_master.exe", game.display()))?;
         let b = std::fs::read(&exe).with_context(|| format!("reading {}", exe.display()))?;
-        let pe = b
-            .get(0x3C..0x40)
-            .map(|x| u32::from_le_bytes(x.try_into().unwrap()) as usize)
-            .unwrap_or(usize::MAX);
-        let stamp = b
-            .get(pe..pe + 12)
-            .filter(|h| &h[..4] == b"PE\0\0")
-            .context("the game executable is not a PE file")?;
-        return Ok(format!(
-            "pe-{}",
-            u32::from_le_bytes(stamp[8..12].try_into().unwrap())
-        ));
+        let pe = b.get(0x3C..0x40).map(|x| u32::from_le_bytes(x.try_into().unwrap()) as usize).unwrap_or(usize::MAX);
+        let stamp = b.get(pe..pe + 12).filter(|h| &h[..4] == b"PE\0\0").context("the game executable is not a PE file")?;
+        return Ok(format!("pe-{}", u32::from_le_bytes(stamp[8..12].try_into().unwrap())));
     }
-    let x = std::fs::read_to_string(&manifest)
-        .with_context(|| format!("reading {}", manifest.display()))?;
-    let id = &x[x
-        .find("<Identity")
-        .context("appxmanifest.xml has no Identity")?..];
-    let v = &id[id
-        .find("Version=\"")
-        .context("appxmanifest.xml Identity has no Version")?
-        + 9..];
+    let x = std::fs::read_to_string(&manifest).with_context(|| format!("reading {}", manifest.display()))?;
+    let id = &x[x.find("<Identity").context("appxmanifest.xml has no Identity")?..];
+    let v = &id[id.find("Version=\"").context("appxmanifest.xml Identity has no Version")? + 9..];
     Ok(v[..v.find('"').unwrap_or(0)].to_string())
 }
 
@@ -150,33 +109,20 @@ pub fn loader_beside() -> Option<PathBuf> {
 }
 
 /// The loader release this vicerpf takes, from the loader's own repository, and that file's SHA-256.
-pub const LOADER_URL: &str =
-    "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.1.0/vicerpf_mods.dll";
+pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.1.0/vicerpf_mods.dll";
 const LOADER_SHA256: &str = "0d09b392b65ce32cadcd727a5a9a7bc158ed28572deb2f0e100a0cea0310ea69";
 
 /// `bytes`, when their SHA-256 is the pinned release's.
 fn pinned(bytes: Vec<u8>, sha256: &str) -> Result<Vec<u8>> {
     use sha2::Digest;
-    let got: String = sha2::Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    ensure!(
-        got.eq_ignore_ascii_case(sha256),
-        "the downloaded loader's SHA-256 is {got}, not {sha256}: it was not written"
-    );
+    let got: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    ensure!(got.eq_ignore_ascii_case(sha256), "the downloaded loader's SHA-256 is {got}, not {sha256}: it was not written");
     Ok(bytes)
 }
 
 /// The pinned loader release, downloaded and checked.
 pub fn fetch_loader() -> Result<Vec<u8>> {
-    let bytes = ureq::get(LOADER_URL)
-        .call()
-        .with_context(|| format!("downloading {LOADER_URL}"))?
-        .body_mut()
-        .with_config()
-        .limit(16 << 20)
-        .read_to_vec()?;
+    let bytes = ureq::get(LOADER_URL).call().with_context(|| format!("downloading {LOADER_URL}"))?.body_mut().with_config().limit(16 << 20).read_to_vec()?;
     pinned(bytes, LOADER_SHA256)
 }
 
@@ -184,8 +130,7 @@ pub fn fetch_loader() -> Result<Vec<u8>> {
 pub fn install_loader(root: &Path, from: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
     let to = root.join(LOADER);
-    std::fs::copy(from, &to)
-        .with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
+    std::fs::copy(from, &to).with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
     Ok(to)
 }
 
@@ -207,19 +152,13 @@ pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
                 eprint!("Download the mod loader from {LOADER_URL} and check its SHA-256? [y/N] ");
                 let mut a = String::new();
                 std::io::stdin().read_line(&mut a)?;
-                ensure!(
-                    a.trim().eq_ignore_ascii_case("y") || a.trim().eq_ignore_ascii_case("yes"),
-                    "not downloaded; --from takes a loader file you have"
-                );
+                ensure!(a.trim().eq_ignore_ascii_case("y") || a.trim().eq_ignore_ascii_case("yes"), "not downloaded; --from takes a loader file you have");
             }
             fetch_loader()?
         }
     };
     let to = write_loader(root, &bytes)?;
-    let note = match old {
-        Some(o) if o != bytes => " (replacing a different loader)",
-        _ => "",
-    };
+    let note = match old { Some(o) if o != bytes => " (replacing a different loader)", _ => "" };
     println!("wrote {}{note}", to.display());
     Ok(())
 }
@@ -230,12 +169,7 @@ pub(crate) fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io
     for _ in 0..30 {
         match f() {
             // 32 is Windows' sharing violation, which has no kind of its own
-            Err(e)
-                if e.kind() == std::io::ErrorKind::PermissionDenied
-                    || (cfg!(windows) && e.raw_os_error() == Some(32)) =>
-            {
-                std::thread::sleep(std::time::Duration::from_millis(100))
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && e.raw_os_error() == Some(32)) => std::thread::sleep(std::time::Duration::from_millis(100)),
             r => return r,
         }
     }
@@ -243,16 +177,14 @@ pub(crate) fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io
 }
 
 fn read_json(p: &Path) -> Result<Value> {
-    serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?)
-        .with_context(|| format!("{} is not JSON", p.display()))
+    serde_json::from_slice(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?).with_context(|| format!("{} is not JSON", p.display()))
 }
 
 /// Written beside and renamed: a stop or a full disk leaves the file as it was, never half a new one.
 fn write_json(p: &Path, v: &Value) -> Result<()> {
     std::fs::create_dir_all(p.parent().unwrap())?;
     let tmp = PathBuf::from(format!("{}.partial", p.display()));
-    let r = std::fs::write(&tmp, serde_json::to_string_pretty(v)? + "\n")
-        .and_then(|_| patiently(|| std::fs::rename(&tmp, p)));
+    let r = std::fs::write(&tmp, serde_json::to_string_pretty(v)? + "\n").and_then(|_| patiently(|| std::fs::rename(&tmp, p)));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -262,12 +194,7 @@ fn write_json(p: &Path, v: &Value) -> Result<()> {
 /// A mod name that is a folder of its own on every system: no trailing '.' or space and no device name
 /// (Windows takes `x.` for `x`, `CON` for the console).
 pub fn check_name(name: &str) -> Result<()> {
-    let ok = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_. ".contains(c))
-        && !name.starts_with('.')
-        && crate::safe(name) == name;
+    let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_. ".contains(c)) && !name.starts_with('.') && crate::safe(name) == name;
     ensure!(ok, "mod name {name:?}: letters, digits, '-', '_', '.' and spaces, not starting with '.', not ending in '.' or a space, and not a name Windows keeps for a device (CON, NUL, COM1, ...)");
     Ok(())
 }
@@ -287,9 +214,7 @@ fn manifest(dir: &Path) -> Result<Value> {
 
 fn checked(dir: &Path, m: Value) -> Result<Value> {
     check_name(m["name"].as_str().context("the manifest has no name")?)?;
-    let files = m["files"]
-        .as_array()
-        .context("the manifest has no files list")?;
+    let files = m["files"].as_array().context("the manifest has no files list")?;
     ensure!(!files.is_empty(), "the manifest lists no files");
     for f in files {
         let f = f.as_str().context("files: not a string")?;
@@ -300,19 +225,11 @@ fn checked(dir: &Path, m: Value) -> Result<Value> {
             p.push(s);
             ensure!(!p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()), "{f}: {} is a link or junction, which would bring in files from outside the mod folder", p.display());
         }
-        ensure!(
-            dir.join(f).is_file(),
-            "{f} is listed in the manifest but missing"
-        );
+        ensure!(dir.join(f).is_file(), "{f} is listed in the manifest but missing");
     }
     ensure!(m.get("order").is_none_or(|o| o.as_u64().is_some_and(|o| o >= 1)), "order: the place in the load order the mod asks for, a number from 1 (first, lowest priority)");
     for k in RELATIONS {
-        ensure!(
-            m.get(k).is_none_or(|v| v
-                .as_array()
-                .is_some_and(|a| a.iter().all(|n| n.as_str().is_some_and(|n| !n.is_empty())))),
-            "{k}: a list of mod names"
-        );
+        ensure!(m.get(k).is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|n| n.as_str().is_some_and(|n| !n.is_empty())))), "{k}: a list of mod names");
     }
     Ok(m)
 }
@@ -322,10 +239,7 @@ fn checked(dir: &Path, m: Value) -> Result<Value> {
 const RELATIONS: [&str; 4] = ["requires", "conflicts", "load_after", "load_before"];
 
 fn names_in<'a>(m: &'a Value, k: &str) -> impl Iterator<Item = &'a str> {
-    m[k].as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
+    m[k].as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
 fn names(m: &Value, k: &str, other: &str) -> bool {
@@ -338,9 +252,7 @@ fn broken(st: &State) -> Option<String> {
     for (i, m) in st.mods.iter().enumerate() {
         let me = State::name(m);
         if let Some(r) = names_in(m, "requires").find(|r| st.position(r).is_none()) {
-            return Some(format!(
-                "{me} requires {r}, which is not installed: install {r} first"
-            ));
+            return Some(format!("{me} requires {r}, which is not installed: install {r} first"));
         }
         for (j, o) in st.mods.iter().enumerate().filter(|(j, _)| *j != i) {
             let other = State::name(o);
@@ -356,19 +268,8 @@ fn broken(st: &State) -> Option<String> {
 }
 
 /// `mod init`: a manifest for a folder, listing every file in it.
-pub fn init(
-    dir: &Path,
-    name: &str,
-    version: &str,
-    author: &str,
-    description: &str,
-    build: &str,
-) -> Result<()> {
-    init_with(
-        dir,
-        json!({ "name": name, "version": version, "author": author, "description": description, "build": build }),
-        None,
-    )
+pub fn init(dir: &Path, name: &str, version: &str, author: &str, description: &str, build: &str) -> Result<()> {
+    init_with(dir, json!({ "name": name, "version": version, "author": author, "description": description, "build": build }), None)
 }
 
 /// Files the system makes in any folder, which no game archive holds.
@@ -381,19 +282,10 @@ const SYSTEM_FILES: [&str; 3] = ["thumbs.db", "desktop.ini", ".ds_store"];
 pub fn init_with(dir: &Path, mut m: Value, game: Option<&Path>) -> Result<()> {
     let mut files = Vec::new();
     for (rel, p) in modpack::files(dir)?.into_iter().filter(|f| f.0 != MANIFEST) {
-        let file = rel
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let file = rel.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
         if SYSTEM_FILES.contains(&file.as_str()) {
-            eprintln!(
-                "warning: {}: a file the system makes, so it is left out",
-                p.display()
-            );
-        } else if rel.contains('/')
-            && game.is_none_or(|g| modpack::archive_parts(g, &rel).is_some())
-        {
+            eprintln!("warning: {}: a file the system makes, so it is left out", p.display());
+        } else if rel.contains('/') && game.is_none_or(|g| modpack::archive_parts(g, &rel).is_some()) {
             files.push(rel);
         } else {
             eprintln!("warning: {}: not in a folder named as an archive or texture store of the game, so it is left out", p.display());
@@ -441,12 +333,7 @@ fn lock(root: &Path) -> Result<Lock> {
     let made = !root.exists();
     let dir = root.join("vicerpf");
     std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("lock"))
-        .with_context(|| format!("opening {}", dir.join("lock").display()))?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock")).with_context(|| format!("opening {}", dir.join("lock").display()))?;
     match file.try_lock() {
         Ok(()) => Ok(Lock { _file: file, root: root.to_path_buf(), made }),
         Err(std::fs::TryLockError::WouldBlock) => bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, the window's Build and install): run this again when it has finished", root.display()),
@@ -495,20 +382,10 @@ impl State {
     }
     fn load(root: &Path) -> Result<State> {
         let p = root.join("vicerpf").join("mods.json");
-        let v = if p.is_file() {
-            read_json(&p)?
-        } else {
-            json!({ "mods": [] })
-        };
+        let v = if p.is_file() { read_json(&p)? } else { json!({ "mods": [] }) };
         // another shape (`[]`, `{}`) read as "nothing installed" would let tidy remove every package
         ensure!(v["mods"].is_array(), "{} is not the list of installed mods vicerpf writes (it has no \"mods\" list); nothing was changed", p.display());
-        let strings = |k: &str| {
-            v[k].as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|d| d.as_str().map(String::from))
-                .collect()
-        };
+        let strings = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect();
         Ok(State {
             root: root.to_path_buf(),
             mods: v["mods"].as_array().cloned().unwrap_or_default(),
@@ -517,12 +394,7 @@ impl State {
             entries: strings("entries"),
             types: strings("types"),
             live: v["live"].as_str().map(String::from),
-            undo: v["undo"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_bool()?)))
-                .collect(),
+            undo: v["undo"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_bool()?))).collect(),
         })
     }
     fn save(&self) -> Result<()> {
@@ -534,18 +406,13 @@ impl State {
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             return Ok(());
         }
-        write_json(
-            &p,
-            &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo }),
-        )
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo }))
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
     }
     fn position(&self, name: &str) -> Option<usize> {
-        self.mods
-            .iter()
-            .position(|m| Self::name(m).eq_ignore_ascii_case(name))
+        self.mods.iter().position(|m| Self::name(m).eq_ignore_ascii_case(name))
     }
 
     /// Puts right what a mod command that did not finish left (under the lock): a change mods.json still
@@ -557,68 +424,41 @@ impl State {
         let undo = std::mem::take(&mut self.undo);
         for (rel, had) in &undo {
             let p = rpf.join(rel);
-            modpack::put_back(&p, *had).with_context(|| {
-                format!(
-                    "putting back {} as it was before a mod command that did not finish",
-                    p.display()
-                )
-            })?;
+            modpack::put_back(&p, *had).with_context(|| format!("putting back {} as it was before a mod command that did not finish", p.display()))?;
         }
         let mut gone = Vec::new();
-        for d in std::fs::read_dir(self.dir().join("packages"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
+        for d in std::fs::read_dir(self.dir().join("packages")).into_iter().flatten().flatten() {
             let n = d.file_name().to_string_lossy().into_owned();
             // an upgrade undone: its old copy goes back
-            if let Some(m) = n
-                .strip_suffix("~old")
-                .filter(|m| !undo.is_empty() && self.position(m).is_some())
-            {
+            if let Some(m) = n.strip_suffix("~old").filter(|m| !undo.is_empty() && self.position(m).is_some()) {
                 let pkg = self.package(m);
                 if pkg.exists() {
-                    patiently(|| std::fs::remove_dir_all(&pkg))
-                        .with_context(|| format!("removing {}", pkg.display()))?;
+                    patiently(|| std::fs::remove_dir_all(&pkg)).with_context(|| format!("removing {}", pkg.display()))?;
                 }
-                patiently(|| std::fs::rename(d.path(), &pkg))
-                    .with_context(|| format!("putting back {}", pkg.display()))?;
+                patiently(|| std::fs::rename(d.path(), &pkg)).with_context(|| format!("putting back {}", pkg.display()))?;
                 continue;
             }
-            if self.position(&n).is_none()
-                && patiently(|| std::fs::remove_dir_all(d.path())).is_ok()
-            {
+            if self.position(&n).is_none() && patiently(|| std::fs::remove_dir_all(d.path())).is_ok() {
                 gone.push(d.path());
             }
         }
         if !undo.is_empty() {
             self.save()?;
             if say {
-                eprintln!(
-                    "put back the archives of a mod command that did not finish: {}",
-                    undo.iter()
-                        .map(|u| u.0.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
+                eprintln!("put back the archives of a mod command that did not finish: {}", undo.iter().map(|u| u.0.as_str()).collect::<Vec<_>>().join(", "));
             }
         }
         for d in [rpf.clone(), self.dir()] {
             for (rel, p) in modpack::files(&d).unwrap_or_default() {
                 // `.old` only in rpf: a mod's own file may end so
-                if (rel.ends_with(".partial") || (d == rpf && rel.ends_with(".old")))
-                    && remove_file_and_folders(&p, &rpf)
-                {
+                if (rel.ends_with(".partial") || (d == rpf && rel.ends_with(".old"))) && remove_file_and_folders(&p, &rpf) {
                     gone.push(p);
                 }
             }
         }
         if say {
             for p in gone {
-                eprintln!(
-                    "removed {}: left by a mod command that did not finish",
-                    p.display()
-                );
+                eprintln!("removed {}: left by a mod command that did not finish", p.display());
             }
         }
         Ok(())
@@ -633,12 +473,7 @@ fn change(root: &Path, f: impl FnOnce(&mut State) -> Result<()>) -> Result<()> {
     let mut st = State::load(root)?;
     st.tidy(true)?;
     // an upgrade's old copy tidy could not remove would be put back over the package if this change fails
-    if let Some(d) = std::fs::read_dir(st.dir().join("packages"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .find(|d| d.file_name().to_string_lossy().ends_with("~old"))
-    {
+    if let Some(d) = std::fs::read_dir(st.dir().join("packages")).into_iter().flatten().flatten().find(|d| d.file_name().to_string_lossy().ends_with("~old")) {
         bail!("{} is left from an earlier upgrade and could not be removed (a file in it may be open): remove it, then run this again", d.path().display());
     }
     let r = f(&mut st);
@@ -670,22 +505,13 @@ pub fn target(f: &str, exts: &[String]) -> String {
     }
     let lower = f.to_ascii_lowercase();
     if let Some((dir, file)) = lower.rsplit_once('/') {
-        let member = ((PLATFORMS.iter().any(|p| dir.ends_with(&p.ext("td")))
-            || crate::ttpf::split(f).is_some())
-            && (file.ends_with(".png") || file.ends_with(".dds")))
-            || ((file.ends_with(".opus") || file.ends_with(".wav"))
-                && file.as_bytes().get(3) == Some(&b'_'));
+        let member = ((PLATFORMS.iter().any(|p| dir.ends_with(&p.ext("td"))) || crate::ttpf::split(f).is_some()) && (file.ends_with(".png") || file.ends_with(".dds"))) || ((file.ends_with(".opus") || file.ends_with(".wav")) && file.as_bytes().get(3) == Some(&b'_'));
         if member {
             return f[..dir.len()].to_string();
         }
     }
     match f.rsplit_once('.') {
-        Some((stem, ext))
-            if crate::unconvert::WHOLE.contains(&ext.to_ascii_lowercase().as_str())
-                || exts.iter().any(|x| x == ext) =>
-        {
-            stem.to_string()
-        }
+        Some((stem, ext)) if crate::unconvert::WHOLE.contains(&ext.to_ascii_lowercase().as_str()) || exts.iter().any(|x| x == ext) => stem.to_string(),
         _ => f.to_string(),
     }
 }
@@ -694,31 +520,15 @@ pub fn target(f: &str, exts: &[String]) -> String {
 /// whether the file is a converted form rather than a whole file). A path that names an entry itself
 /// (`is_entry`, e.g. one of the game's own .xml files) is a whole file whatever its extension, as
 /// modpack::rebuild takes it. Paths are compared without case (`COMMON.RPF/...` is `common.rpf/...`).
-fn conflicts(
-    st: &State,
-    is_entry: &dyn Fn(&str) -> Result<bool>,
-    exts: &[String],
-) -> Result<BTreeMap<String, Vec<(String, bool)>>> {
+fn conflicts(st: &State, is_entry: &dyn Fn(&str) -> Result<bool>, exts: &[String]) -> Result<BTreeMap<String, Vec<(String, bool)>>> {
     let mut by: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for m in &st.mods {
         let mut seen = std::collections::BTreeSet::new();
-        for f in m["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let converted = target(f, exts) != f && !is_entry(f)?;
-            let key = if converted {
-                target(f, exts)
-            } else {
-                f.to_string()
-            }
-            .to_ascii_lowercase();
+            let key = if converted { target(f, exts) } else { f.to_string() }.to_ascii_lowercase();
             if seen.insert((key.clone(), converted)) {
-                by.entry(key)
-                    .or_default()
-                    .push((State::name(m).to_string(), converted));
+                by.entry(key).or_default().push((State::name(m).to_string(), converted));
             }
         }
     }
@@ -726,9 +536,7 @@ fn conflicts(
     // (`global.json` of builds before the second extension table, `global.zldbmt.json` now)
     // shortcut: a stem two entries of different types share is merged into the first of them, which can only add a conflict line
     for k in by.keys().cloned().collect::<Vec<_>>() {
-        let Some((stem, ext)) = k.rsplit_once('.') else {
-            continue;
-        };
+        let Some((stem, ext)) = k.rsplit_once('.') else { continue };
         if !st.types.iter().any(|t| t == ext) || !by.contains_key(stem) {
             continue;
         }
@@ -746,50 +554,26 @@ fn conflicts(
 /// top of it (modpack::rebuild).
 fn outcome(mods: &[(String, bool)]) -> String {
     let Some(k) = mods.iter().rposition(|m| !m.1) else {
-        return format!(
-            "their edits merge; {} wins where two change the same thing",
-            mods.last().unwrap().0
-        );
+        return format!("their edits merge; {} wins where two change the same thing", mods.last().unwrap().0);
     };
-    let mut s = if k == 0 {
-        format!("{}'s whole file is the entry", mods[0].0)
-    } else {
-        format!(
-            "{}'s whole file replaces what the mods before it did",
-            mods[k].0
-        )
-    };
+    let mut s = if k == 0 { format!("{}'s whole file is the entry", mods[0].0) } else { format!("{}'s whole file replaces what the mods before it did", mods[k].0) };
     if k + 1 < mods.len() {
         let mut later: Vec<_> = mods[k + 1..].iter().map(|m| m.0.as_str()).collect();
         later.dedup();
-        s += &format!(
-            "; the edits of {} are applied on top of it",
-            later.join(", ")
-        );
+        s += &format!("; the edits of {} are applied on top of it", later.join(", "));
     }
     s
 }
 
-fn report_conflicts(
-    json_out: bool,
-    st: &State,
-    is_entry: &dyn Fn(&str) -> Result<bool>,
-    exts: &[String],
-) -> Result<()> {
+fn report_conflicts(json_out: bool, st: &State, is_entry: &dyn Fn(&str) -> Result<bool>, exts: &[String]) -> Result<()> {
     for (entry, mods) in conflicts(st, is_entry, exts)? {
         let what = outcome(&mods);
         let mut names: Vec<_> = mods.into_iter().map(|m| m.0).collect();
         names.dedup();
         if json_out {
-            println!(
-                "{}",
-                json!({ "conflict": entry, "mods": names, "wins": names.last(), "outcome": what })
-            );
+            println!("{}", json!({ "conflict": entry, "mods": names, "wins": names.last(), "outcome": what }));
         } else {
-            eprintln!(
-                "conflict: {entry} is changed by {}; {what}",
-                names.join(", ")
-            );
+            eprintln!("conflict: {entry} is changed by {}; {what}", names.join(", "));
         }
     }
     Ok(())
@@ -815,17 +599,9 @@ fn mod_files(st: &State, from: Option<(&str, &Path)>) -> Vec<(String, PathBuf)> 
             Some((n, d)) if n == State::name(m) => d.to_path_buf(),
             _ => st.package(State::name(m)),
         };
-        for f in m["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             // part by part: a message names the file with the system's own separators
-            files.push((
-                f.to_string(),
-                f.split('/').fold(dir.clone(), |p, s| p.join(s)),
-            ));
+            files.push((f.to_string(), f.split('/').fold(dir.clone(), |p, s| p.join(s))));
         }
     }
     files
@@ -835,24 +611,12 @@ fn mod_files(st: &State, from: Option<(&str, &Path)>) -> Vec<(String, PathBuf)> 
 /// (lower case: the game and the loader take paths without case); none outside every archive.
 fn archive_of(game: &Path, f: &str) -> Option<String> {
     let k = modpack::archive_parts(game, f)?;
-    Some(
-        f.split('/')
-            .take(k)
-            .collect::<Vec<_>>()
-            .join("/")
-            .to_ascii_lowercase(),
-    )
+    Some(f.split('/').take(k).collect::<Vec<_>>().join("/").to_ascii_lowercase())
 }
 
 /// The archives `m`'s files go into: what installing, removing or moving that mod can change.
 fn archives_of(game: &Path, m: &Value) -> BTreeSet<String> {
-    m["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|f| archive_of(game, f))
-        .collect()
+    m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|f| archive_of(game, f)).collect()
 }
 
 /// Rebuilds the archives the installed mods go into, and deletes the ones no longer needed: all of
@@ -862,61 +626,25 @@ fn archives_of(game: &Path, m: &Value) -> BTreeSet<String> {
 /// is built from that folder (an install, before its copy is in place). With `only`, just those
 /// archives are rebuilt (from every mod's files that go into them) and the others stay as they are,
 /// unless all must be: `mod live` wrote into them, the game version changed, or one is missing.
-fn deploy(
-    ctx: &Ctx,
-    game: &Path,
-    st: &mut State,
-    from: Option<(&str, &Path)>,
-    only: Option<BTreeSet<String>>,
-) -> Result<()> {
+fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, only: Option<BTreeSet<String>>) -> Result<()> {
     let rpf = st.root.join("rpf");
-    let all = st.live.is_some()
-        || st.built_for != game_build(game)?
-        || st.deployed.iter().any(|d| !rpf.join(d).is_file());
+    let all = st.live.is_some() || st.built_for != game_build(game)? || st.deployed.iter().any(|d| !rpf.join(d).is_file());
     let only = only.filter(|_| !all);
-    let rebuilt = |a: &str| {
-        only.as_ref()
-            .is_none_or(|o| o.contains(&a.to_ascii_lowercase()))
-    };
+    let rebuilt = |a: &str| only.as_ref().is_none_or(|o| o.contains(&a.to_ascii_lowercase()));
     let mut files = mod_files(st, from);
     files.retain(|(f, _)| archive_of(game, f).is_none_or(|a| rebuilt(&a)));
-    let built = if files.is_empty() {
-        Vec::new()
-    } else {
-        modpack::build(ctx, game, files, &rpf, false)?
-    };
+    let built = if files.is_empty() { Vec::new() } else { modpack::build(ctx, game, files, &rpf, false)? };
     let exts = plugin_exts(ctx);
     let mut entries: Vec<String> = Vec::new();
-    for f in st.mods.iter().flat_map(|m| {
-        m["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-    }) {
+    for f in st.mods.iter().flat_map(|m| m["files"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
         if target(f, &exts) != f && !holds(&entries, f) && is_entry(ctx, game, f)? {
             entries.push(f.to_string());
         }
     }
-    let gone: Vec<String> = st
-        .deployed
-        .iter()
-        .filter(|d| rebuilt(d) && !built.iter().any(|b| b.rel.eq_ignore_ascii_case(d)))
-        .cloned()
-        .collect();
-    let untouched: Vec<String> = st
-        .deployed
-        .iter()
-        .filter(|d| !rebuilt(d))
-        .cloned()
-        .collect();
+    let gone: Vec<String> = st.deployed.iter().filter(|d| rebuilt(d) && !built.iter().any(|b| b.rel.eq_ignore_ascii_case(d))).cloned().collect();
+    let untouched: Vec<String> = st.deployed.iter().filter(|d| !rebuilt(d)).cloned().collect();
     let mut was = State::load(&st.root)?;
-    was.undo = built
-        .iter()
-        .map(|b| b.rel.clone())
-        .chain(gone.iter().cloned())
-        .map(|r| (r.clone(), rpf.join(&r).is_file()))
-        .collect();
+    was.undo = built.iter().map(|b| b.rel.clone()).chain(gone.iter().cloned()).map(|r| (r.clone(), rpf.join(&r).is_file())).collect();
     was.save()?;
     let written = modpack::commit(ctx, built)?;
     let mut kept = Vec::new();
@@ -934,10 +662,7 @@ fn deploy(
     st.deployed.sort_by_key(|d| d.to_ascii_lowercase());
     st.built_for = game_build(game)?;
     st.entries = entries;
-    st.types = (0..=255)
-        .filter_map(|t| ctx.exe.ext(t))
-        .map(String::from)
-        .collect();
+    st.types = (0..=255).filter_map(|t| ctx.exe.ext(t)).map(String::from).collect();
     st.live = None;
     report_conflicts(ctx.json, st, &|f| Ok(holds(&st.entries, f)), &exts)?;
     report_or_loader(ctx.json, st, game, &exts);
@@ -960,18 +685,10 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
     // another tool's package: made into a mod folder of vicerpf's own first
     if crate::foreign::kind(src).is_some() {
         let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-{}", std::process::id()));
-        let r = crate::foreign::convert(ctx, game, src, &tmp)
-            .and_then(|d| install(ctx, game, root, &d, force));
+        let r = crate::foreign::convert(ctx, game, src, &tmp).and_then(|d| install(ctx, game, root, &d, force));
         let _ = std::fs::remove_dir_all(&tmp);
-        for f in std::fs::read_dir(std::env::temp_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if f.file_name()
-                .to_string_lossy()
-                .starts_with(&format!("vicerpf-foreign-{}-patch", std::process::id()))
-            {
+        for f in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+            if f.file_name().to_string_lossy().starts_with(&format!("vicerpf-foreign-{}-patch", std::process::id())) {
                 let _ = std::fs::remove_file(f.path());
             }
         }
@@ -981,9 +698,7 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
     let name = State::name(&m).to_string();
     let (want, have) = (m["build"].as_str().unwrap_or_default(), game_build(game)?);
     if want != have && !force {
-        bail!(
-            "{name} is for game version {want:?}, this game is {have}: --force installs it anyway"
-        );
+        bail!("{name} is for game version {want:?}, this game is {have}: --force installs it anyway");
     }
     let mut left = Vec::new();
     modpack::mod_files(src, &mut left)?;
@@ -991,45 +706,26 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
         eprintln!("warning: {w}");
     }
     // a listed file in no archive of the game is said here, once, and not copied in
-    let (files, loose): (Vec<&str>, Vec<&str>) = m["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .partition(|f| modpack::archive_parts(game, f).is_some());
+    let (files, loose): (Vec<&str>, Vec<&str>) = m["files"].as_array().unwrap().iter().filter_map(Value::as_str).partition(|f| modpack::archive_parts(game, f).is_some());
     for f in &loose {
         eprintln!("warning: {}: not in a folder named as an archive or texture store of the game, so it is left out", src.join(f).display());
     }
     ensure!(!files.is_empty(), "{name}: none of its files is in a folder named as an archive or texture store of the game, so there is nothing to install");
     m["files"] = json!(files);
     change(root, |st| {
-        if let Some(other) = st
-            .mods
-            .iter()
-            .map(State::name)
-            .find(|o| *o != name && o.eq_ignore_ascii_case(&name))
-        {
+        if let Some(other) = st.mods.iter().map(State::name).find(|o| *o != name && o.eq_ignore_ascii_case(&name)) {
             bail!("{name}: {other} is installed, and Windows does not tell their folders apart: give this mod another name, or spell it {other} to replace that one");
         }
         // the archives it changes: its own, and those of the version it replaces
         let mut touched = archives_of(game, &m);
         // an upgrade keeps its place in the load order; a new mod goes where its manifest asks, else last
         match st.position(&name) {
-            Some(i) => touched.extend(archives_of(
-                game,
-                &std::mem::replace(&mut st.mods[i], m.clone()),
-            )),
+            Some(i) => touched.extend(archives_of(game, &std::mem::replace(&mut st.mods[i], m.clone()))),
             None => {
-                let mut at = m["order"]
-                    .as_u64()
-                    .map_or(st.mods.len(), |o| (o as usize - 1).min(st.mods.len()));
+                let mut at = m["order"].as_u64().map_or(st.mods.len(), |o| (o as usize - 1).min(st.mods.len()));
                 // after the mods it loads after, before those it loads before (or that load after it)
-                let after = |o: &Value| {
-                    names(&m, "load_after", State::name(o)) || names(o, "load_before", &name)
-                };
-                let before = |o: &Value| {
-                    names(&m, "load_before", State::name(o)) || names(o, "load_after", &name)
-                };
+                let after = |o: &Value| names(&m, "load_after", State::name(o)) || names(o, "load_before", &name);
+                let before = |o: &Value| names(&m, "load_before", State::name(o)) || names(o, "load_after", &name);
                 if let Some(k) = st.mods.iter().rposition(after) {
                     at = at.max(k + 1);
                 }
@@ -1044,40 +740,24 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
         }
         // the listed files copied in beside first: a name or a disk that does not take them stops here
         let pkg = st.package(&name);
-        let (staging, old) = (
-            pkg.with_file_name(format!("{name}~new")),
-            pkg.with_file_name(format!("{name}~old")),
-        );
-        for f in m["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-        {
+        let (staging, old) = (pkg.with_file_name(format!("{name}~new")), pkg.with_file_name(format!("{name}~old")));
+        for f in m["files"].as_array().unwrap().iter().filter_map(Value::as_str) {
             let to = staging.join(f);
-            std::fs::create_dir_all(to.parent().unwrap())
-                .and_then(|_| std::fs::copy(src.join(f), &to))
-                .with_context(|| format!("copying {f} to {}", staging.display()))?;
+            std::fs::create_dir_all(to.parent().unwrap()).and_then(|_| std::fs::copy(src.join(f), &to)).with_context(|| format!("copying {f} to {}", staging.display()))?;
         }
         write_json(&staging.join(MANIFEST), &m)?;
         // built from the mod's own folder: a message names its files, not the copy's
         deploy(ctx, game, st, Some((&name, src)), Some(touched)).context(NotBuilt)?;
         if pkg.exists() {
-            patiently(|| std::fs::rename(&pkg, &old))
-                .with_context(|| format!("moving {} aside", pkg.display()))?;
+            patiently(|| std::fs::rename(&pkg, &old)).with_context(|| format!("moving {} aside", pkg.display()))?;
         }
-        patiently(|| std::fs::rename(&staging, &pkg))
-            .with_context(|| format!("moving the mod's files to {}", pkg.display()))?;
+        patiently(|| std::fs::rename(&staging, &pkg)).with_context(|| format!("moving the mod's files to {}", pkg.display()))?;
         // the change is kept from here
         st.save()?;
         if let Some(w) = loader_missing(root) {
             eprintln!("warning: {w}");
         }
-        println!(
-            "installed {name} ({} of {} in load order)",
-            st.position(&name).unwrap() + 1,
-            st.mods.len()
-        );
+        println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
         Ok(())
     })
 }
@@ -1085,19 +765,12 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
 /// Removes an installed mod: the others are rebuilt first, and when that fails nothing has changed.
 pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<()> {
     change(root, |st| {
-        let i = st
-            .position(name)
-            .with_context(|| format!("{name} is not installed"))?;
+        let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
         let m = st.mods.remove(i);
         if let Some(why) = broken(st) {
             bail!("{} stays installed: {why}", State::name(&m));
         }
-        deploy(ctx, game, st, None, Some(archives_of(game, &m))).with_context(|| {
-            format!(
-                "{} stays installed: the other mods' archives could not be built without it",
-                State::name(&m)
-            )
-        })?;
+        deploy(ctx, game, st, None, Some(archives_of(game, &m))).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
         // its package, no longer listed, goes with what the change kept aside
         st.save()?;
         println!("uninstalled {}", State::name(&m));
@@ -1108,14 +781,8 @@ pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<()> 
 /// Moves `name` to `to` (1 = first, lowest priority) in the load order.
 pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Result<()> {
     change(root, |st| {
-        let i = st
-            .position(name)
-            .with_context(|| format!("{name} is not installed"))?;
-        ensure!(
-            to >= 1 && to <= st.mods.len(),
-            "position {to}: there are {} mods",
-            st.mods.len()
-        );
+        let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
+        ensure!(to >= 1 && to <= st.mods.len(), "position {to}: there are {} mods", st.mods.len());
         let m = st.mods.remove(i);
         let touched = archives_of(game, &m);
         st.mods.insert(to - 1, m);
@@ -1157,18 +824,9 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
     for (i, m) in st.mods.iter().enumerate() {
         let n = m["files"].as_array().map_or(0, Vec::len);
         if json_out {
-            println!(
-                "{}",
-                json!({ "order": i + 1, "name": m["name"], "version": m["version"], "build": m["build"], "files": n })
-            );
+            println!("{}", json!({ "order": i + 1, "name": m["name"], "version": m["version"], "build": m["build"], "files": n }));
         } else {
-            println!(
-                "{:>3}  {}  {}  (game {}, {n} files)",
-                i + 1,
-                State::name(m),
-                m["version"].as_str().unwrap_or("-"),
-                m["build"].as_str().unwrap_or("?")
-            );
+            println!("{:>3}  {}  {}  (game {}, {n} files)", i + 1, State::name(m), m["version"].as_str().unwrap_or("-"), m["build"].as_str().unwrap_or("?"));
         }
     }
     if st.mods.is_empty() && !json_out {
@@ -1189,12 +847,7 @@ fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, S
     let theirs = crate::foreign::or_loader_mods(game);
     let mut out = Vec::new();
     for m in &st.mods {
-        for f in m["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let entry = target(f, exts).to_ascii_lowercase();
             for (other, _) in theirs.iter().filter(|o| o.1.contains(&entry)) {
                 out.push((entry.clone(), State::name(m).to_string(), other.clone()));
@@ -1208,10 +861,7 @@ fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, S
 fn report_or_loader(json_out: bool, st: &State, game: &Path, exts: &[String]) {
     for (entry, ours, other) in or_loader_clashes(st, game, exts) {
         if json_out {
-            println!(
-                "{}",
-                json!({ "clash": entry, "mod": ours, "or_loader_mod": other, "wins": other })
-            );
+            println!("{}", json!({ "clash": entry, "mod": ours, "or_loader_mod": other, "wins": other }));
         } else {
             eprintln!("clash: {entry} is changed by {ours} and by {other} (or_loader.dll, {}\\mods); the game reads {other}'s", game.display());
         }
@@ -1225,18 +875,11 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
         let now = game_build(game)?;
         for m in &st.mods {
             if m["build"].as_str() != Some(now.as_str()) {
-                stale.push(format!(
-                    "{} (made for {})",
-                    State::name(m),
-                    m["build"].as_str().unwrap_or("?")
-                ));
+                stale.push(format!("{} (made for {})", State::name(m), m["build"].as_str().unwrap_or("?")));
             }
         }
         if !stale.is_empty() {
-            eprintln!(
-                "warning: made for another game version, check them: {}",
-                stale.join(", ")
-            );
+            eprintln!("warning: made for another game version, check them: {}", stale.join(", "));
         }
         deploy(ctx, game, st, None, None)?;
         st.save()
@@ -1264,31 +907,15 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     let name = State::name(&m);
     let out = match out {
         Some(o) => o.to_path_buf(),
-        None => dir.with_file_name(format!(
-            "{name}-{}.zip",
-            m["version"].as_str().unwrap_or("1.0")
-        )),
+        None => dir.with_file_name(format!("{name}-{}.zip", m["version"].as_str().unwrap_or("1.0"))),
     };
     let tmp = PathBuf::from(format!("{}.partial", out.display()));
     let r = (|| -> Result<()> {
-        let mut z = zip::ZipWriter::new(
-            std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?,
-        );
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .large_file(true);
-        for f in std::iter::once(MANIFEST).chain(
-            m["files"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(Value::as_str),
-        ) {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
+        for f in std::iter::once(MANIFEST).chain(m["files"].as_array().unwrap().iter().filter_map(Value::as_str)) {
             z.start_file(f, opts)?;
-            std::io::copy(
-                &mut std::fs::File::open(dir.join(f)).with_context(|| format!("reading {f}"))?,
-                &mut z,
-            )?;
+            std::io::copy(&mut std::fs::File::open(dir.join(f)).with_context(|| format!("reading {f}"))?, &mut z)?;
         }
         z.finish()?;
         Ok(())
@@ -1298,41 +925,24 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
         return Err(e);
     }
     std::fs::rename(&tmp, &out).with_context(|| format!("writing {}", out.display()))?;
-    println!(
-        "{name}: {} files -> {}",
-        m["files"].as_array().unwrap().len(),
-        out.display()
-    );
+    println!("{name}: {} files -> {}", m["files"].as_array().unwrap().len(), out.display());
     Ok(out)
 }
 
 fn unzip(zip: &Path, to: &Path) -> Result<()> {
-    let mut a = zip::ZipArchive::new(
-        std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?,
-    )
-    .with_context(|| format!("{} is not a zip file", zip.display()))?;
+    let mut a = zip::ZipArchive::new(std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?).with_context(|| format!("{} is not a zip file", zip.display()))?;
     for i in 0..a.len() {
         let mut f = a.by_index(i)?;
         let name = String::from_utf8_lossy(f.name_raw()).into_owned();
-        let rel = f
-            .enclosed_name()
-            .with_context(|| format!("{name}: its path leaves the zip's folder"))?;
-        ensure!(
-            !f.is_symlink(),
-            "{name}: a link, which could point outside the zip's folder"
-        );
+        let rel = f.enclosed_name().with_context(|| format!("{name}: its path leaves the zip's folder"))?;
+        ensure!(!f.is_symlink(), "{name}: a link, which could point outside the zip's folder");
         let out = to.join(rel);
         if f.is_dir() {
             std::fs::create_dir_all(&out)?;
             continue;
         }
         std::fs::create_dir_all(out.parent().unwrap())?;
-        std::io::copy(
-            &mut f,
-            &mut std::fs::File::create(&out)
-                .with_context(|| format!("writing {}", out.display()))?,
-        )
-        .with_context(|| format!("unpacking {name}"))?;
+        std::io::copy(&mut f, &mut std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?).with_context(|| format!("unpacking {name}"))?;
     }
     Ok(())
 }
@@ -1340,9 +950,7 @@ fn unzip(zip: &Path, to: &Path) -> Result<()> {
 /// The mod folder in an unpacked zip: the folder with `vicerpf-mod.json`, at its top, in `data\` (a
 /// ViceHook package, vicemod.json) or in its one top folder.
 fn mod_in(dir: &Path) -> Result<PathBuf> {
-    let tops: Vec<PathBuf> = std::fs::read_dir(dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .collect();
+    let tops: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
     let mut places = vec![dir.to_path_buf(), dir.join("data")];
     if let [one] = tops.as_slice() {
         places.extend([one.clone(), one.join("data")]);
@@ -1385,35 +993,13 @@ pub fn affected(root: &Path, d: &crate::package::Diff, exts: &[String]) -> Resul
 /// (mod, entry, "changed" or "removed") for each entry of `d` a mod's files change. A file whose path is
 /// one of the update's own entries (the game's `dlclist.xml`) names it whole, whatever its extension, as
 /// modpack::rebuild takes it; any other file is a converted form of the entry `target` gives.
-fn hit_by(
-    st: &State,
-    d: &crate::package::Diff,
-    exts: &[String],
-) -> Vec<(String, String, &'static str)> {
-    let lower: BTreeMap<String, &str> = d
-        .changed
-        .iter()
-        .map(|(o, _)| (o.path.to_ascii_lowercase(), "changed"))
-        .chain(
-            d.removed
-                .iter()
-                .map(|r| (r.path.to_ascii_lowercase(), "removed")),
-        )
-        .collect();
+fn hit_by(st: &State, d: &crate::package::Diff, exts: &[String]) -> Vec<(String, String, &'static str)> {
+    let lower: BTreeMap<String, &str> = d.changed.iter().map(|(o, _)| (o.path.to_ascii_lowercase(), "changed")).chain(d.removed.iter().map(|r| (r.path.to_ascii_lowercase(), "removed"))).collect();
     let mut out = Vec::new();
     for m in &st.mods {
         let mut seen = std::collections::BTreeSet::new();
-        for f in m["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            let t = if lower.contains_key(&f.to_ascii_lowercase()) {
-                f.to_string()
-            } else {
-                target(f, exts)
-            };
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let t = if lower.contains_key(&f.to_ascii_lowercase()) { f.to_string() } else { target(f, exts) };
             if let Some(k) = lower.get(&t.to_ascii_lowercase()) {
                 if seen.insert(t.clone()) {
                     out.push((State::name(m).to_string(), t, *k));
@@ -1427,8 +1013,7 @@ fn hit_by(
 /// The reads of VIctory's DirectStorage request log (`F <id> <path>` names a file, `R <queue> <kind> <id>
 /// <offset> <size> ...` is a request), as (the file's path as the title names it, start, end).
 fn dstorage_reads(log: &Path) -> Result<Vec<(String, u64, u64)>> {
-    let text =
-        std::fs::read_to_string(log).with_context(|| format!("reading {}", log.display()))?;
+    let text = std::fs::read_to_string(log).with_context(|| format!("reading {}", log.display()))?;
     let mut files = std::collections::HashMap::new();
     let mut out = Vec::new();
     for l in text.lines() {
@@ -1438,9 +1023,7 @@ fn dstorage_reads(log: &Path) -> Result<Vec<(String, u64, u64)>> {
                 files.insert(id.to_string(), path.to_string());
             }
             ["R", _, _, id, off, size, ..] => {
-                if let (Some(p), Ok(off), Ok(size)) =
-                    (files.get(id), off.parse::<u64>(), size.parse::<u64>())
-                {
+                if let (Some(p), Ok(off), Ok(size)) = (files.get(id), off.parse::<u64>(), size.parse::<u64>()) {
                     out.push((p.clone(), off, off + size));
                 }
             }
@@ -1454,10 +1037,7 @@ fn dstorage_reads(log: &Path) -> Result<Vec<(String, u64, u64)>> {
 fn title_rel(p: &str) -> String {
     let p = p.replace('\\', "/");
     let p = p.split_once(':').map_or(p.as_str(), |x| x.1);
-    p.split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect::<Vec<_>>()
-        .join("/")
+    p.split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/")
 }
 
 /// `mod reads`: from the loader's log (reads of the rebuilt files) and, with `dstorage`, VIctory's request
@@ -1470,32 +1050,18 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>) -> Re
     match std::fs::read_to_string(&log) {
         Ok(text) => {
             for l in text.lines() {
-                let Some(rest) = l.strip_prefix("read ") else {
-                    continue;
-                };
+                let Some(rest) = l.strip_prefix("read ") else { continue };
                 let mut it = rest.rsplitn(3, ' ');
                 let (len, off, path) = (it.next(), it.next(), it.next());
-                let parse = |s: Option<&str>, p: &str| {
-                    s.and_then(|s| s.strip_prefix(p)).and_then(|h| {
-                        u64::from_str_radix(h.trim_start_matches("0x").trim_start_matches("0X"), 16)
-                            .ok()
-                    })
-                };
-                if let (Some(len), Some(off), Some(path)) = (parse(len, "+"), parse(off, ""), path)
-                {
+                let parse = |s: Option<&str>, p: &str| s.and_then(|s| s.strip_prefix(p)).and_then(|h| u64::from_str_radix(h.trim_start_matches("0x").trim_start_matches("0X"), 16).ok());
+                if let (Some(len), Some(off), Some(path)) = (parse(len, "+"), parse(off, ""), path) {
                     let p = Path::new(path);
-                    let rel = p
-                        .strip_prefix(&rpf)
-                        .unwrap_or(p)
-                        .to_string_lossy()
-                        .replace('\\', "/");
+                    let rel = p.strip_prefix(&rpf).unwrap_or(p).to_string_lossy().replace('\\', "/");
                     by.entry(rel).or_default().push((off, off + len));
                 }
             }
         }
-        Err(e) if dstorage.is_none() => {
-            return Err(e).with_context(|| format!("reading {}", log.display()))
-        }
+        Err(e) if dstorage.is_none() => return Err(e).with_context(|| format!("reading {}", log.display())),
         Err(_) => {}
     }
     if let Some(d) = dstorage {
@@ -1506,55 +1072,26 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>) -> Re
             }
         }
     }
-    ensure!(
-        !by.is_empty(),
-        "no reads of rebuilt archives in {}{} (an older loader, or the game read none)",
-        log.display(),
-        dstorage
-            .map(|d| format!(" or {}", d.display()))
-            .unwrap_or_default()
-    );
+    ensure!(!by.is_empty(), "no reads of rebuilt archives in {}{} (an older loader, or the game read none)", log.display(), dstorage.map(|d| format!(" or {}", d.display())).unwrap_or_default());
     for (rel, ranges) in by {
         let p = rpf.join(&rel);
         if rel.to_ascii_lowercase().ends_with(".ttpf") {
             let st = crate::ttpf::Store::open(&p)?;
             let orig = crate::ttpf::Store::open(&game.join(&rel)).ok();
-            let orig_spans: BTreeMap<u64, std::ops::Range<u64>> = orig
-                .as_ref()
-                .map(|o| o.spans().into_iter().collect())
-                .unwrap_or_default();
+            let orig_spans: BTreeMap<u64, std::ops::Range<u64>> = orig.as_ref().map(|o| o.spans().into_iter().collect()).unwrap_or_default();
             // the mods' own file names for their textures, then the name list
             let st_mods = State::load(root).map(|s| s.mods).unwrap_or_default();
             let named: BTreeMap<u64, String> = st_mods
                 .iter()
-                .flat_map(|m| {
-                    m["files"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                })
-                .filter_map(|f| {
-                    crate::ttpf::split(f)
-                        .filter(|(s, _)| s.eq_ignore_ascii_case(&rel))
-                        .map(|(_, file)| file.rsplit_once('.').map_or(file, |x| x.0))
-                })
+                .flat_map(|m| m["files"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                .filter_map(|f| crate::ttpf::split(f).filter(|(s, _)| s.eq_ignore_ascii_case(&rel)).map(|(_, file)| file.rsplit_once('.').map_or(file, |x| x.0)))
                 .map(|stem| (crate::ttpf::key(stem), stem.to_string()))
                 .collect();
-            let name = |h: u64| {
-                named
-                    .get(&h)
-                    .map(String::as_str)
-                    .or(ctx.names.get(h))
-                    .map_or_else(|| format!("{h:016x}"), |n| format!("{n} ({h:016x})"))
-            };
+            let name = |h: u64| named.get(&h).map(String::as_str).or(ctx.names.get(h)).map_or_else(|| format!("{h:016x}"), |n| format!("{n} ({h:016x})"));
             let mut read = 0;
             let mut lines = Vec::new();
             for (h, span) in st.spans() {
-                let hits: Vec<&(u64, u64)> = ranges
-                    .iter()
-                    .filter(|&&(lo, hi)| lo < span.end && hi > span.start)
-                    .collect();
+                let hits: Vec<&(u64, u64)> = ranges.iter().filter(|&&(lo, hi)| lo < span.end && hi > span.start).collect();
                 if hits.is_empty() {
                     continue;
                 }
@@ -1572,24 +1109,10 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>) -> Re
                     Some(o) if bytes(&p, &span)? != bytes(&game.join(&rel), o)? => "replaced",
                     Some(_) => continue,
                 };
-                let at: Vec<String> = hits
-                    .iter()
-                    .map(|&&(lo, hi)| format!("0x{lo:x}+0x{:x}", hi - lo))
-                    .collect();
-                lines.push(format!(
-                    "  changed ({how}), read: {} at 0x{:x}..0x{:x}, {} requests: {}",
-                    name(h),
-                    span.start,
-                    span.end,
-                    hits.len(),
-                    at.join(" ")
-                ));
+                let at: Vec<String> = hits.iter().map(|&&(lo, hi)| format!("0x{lo:x}+0x{:x}", hi - lo)).collect();
+                lines.push(format!("  changed ({how}), read: {} at 0x{:x}..0x{:x}, {} requests: {}", name(h), span.start, span.end, hits.len(), at.join(" ")));
             }
-            println!(
-                "{rel}: {} reads, {read} textures read, {} of them changed by mods",
-                ranges.len(),
-                lines.len()
-            );
+            println!("{rel}: {} reads, {read} textures read, {} of them changed by mods", ranges.len(), lines.len());
             for l in lines {
                 println!("{l}");
             }
@@ -1600,11 +1123,7 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>) -> Re
         let mut out = Vec::new();
         walk_reads(ctx, &a, orig.as_ref(), &ranges, &mut out)?;
         let changed = out.iter().filter(|o| o.1).count();
-        println!(
-            "{rel}: {} reads, {} entries read, {changed} of them changed by mods",
-            ranges.len(),
-            out.len()
-        );
+        println!("{rel}: {} reads, {} entries read, {changed} of them changed by mods", ranges.len(), out.len());
         for (name, _) in out.iter().filter(|o| o.1) {
             println!("  changed, read: {name}");
         }
@@ -1612,13 +1131,7 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>) -> Re
     Ok(())
 }
 
-fn walk_reads(
-    ctx: &Ctx,
-    a: &vicerpf_core::rpf::Archive,
-    orig: Option<&vicerpf_core::rpf::Archive>,
-    ranges: &[(u64, u64)],
-    out: &mut Vec<(String, bool)>,
-) -> Result<()> {
+fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_core::rpf::Archive>, ranges: &[(u64, u64)], out: &mut Vec<(String, bool)>) -> Result<()> {
     for e in &a.entries {
         let (s, t) = (a.base + e.offset, a.base + e.offset + e.stored);
         if !ranges.iter().any(|&(lo, hi)| lo < t && hi > s) {
@@ -1627,21 +1140,13 @@ fn walk_reads(
         let o = orig.and_then(|o| o.entries.iter().find(|x| x.name == e.name && x.ty == e.ty));
         if a.is_archive(e) {
             let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
-            let inner_orig = match (orig, o) {
-                (Some(oa), Some(oe)) => oa.nested(&ctx.exe, oe, &ctx.name(oe)).ok(),
-                _ => None,
-            };
+            let inner_orig = match (orig, o) { (Some(oa), Some(oe)) => oa.nested(&ctx.exe, oe, &ctx.name(oe)).ok(), _ => None };
             walk_reads(ctx, &inner, inner_orig.as_ref(), ranges, out)?;
             continue;
         }
         // an entry written in place keeps its size and digest: its stored bytes tell
         let changed = match (orig, o) {
-            (Some(oa), Some(o)) => {
-                o.size != e.size
-                    || o.digest != e.digest
-                    || o.stored != e.stored
-                    || oa.read_raw(o)? != a.read_raw(e)?
-            }
+            (Some(oa), Some(o)) => o.size != e.size || o.digest != e.digest || o.stored != e.stored || oa.read_raw(o)? != a.read_raw(e)?,
             _ => true,
         };
         out.push((format!("{}/{}", a.label, ctx.name(e)), changed));
@@ -1659,17 +1164,7 @@ mod tests {
         let log = std::env::temp_dir().join(format!("vicerpf-dslog-{}.log", std::process::id()));
         std::fs::write(&log, "M\t1\t5\nF\t19f\tG:\\.\\data\\ttdb\\ui\\ttdb_ui.ttpf\nR\t16\t3\t19f\t274246336\t17978\t65536\t1\t0\nR\t16\t3\tnope\t1\t2\t3\nF\t1a0\tG:\\data.rpf\nR\t16\t5\t1a0\t4096\t512\t512\n").unwrap();
         let r = dstorage_reads(&log).unwrap();
-        assert_eq!(
-            r,
-            [
-                (
-                    "G:\\.\\data\\ttdb\\ui\\ttdb_ui.ttpf".to_string(),
-                    274246336,
-                    274246336 + 17978
-                ),
-                ("G:\\data.rpf".to_string(), 4096, 4608)
-            ]
-        );
+        assert_eq!(r, [("G:\\.\\data\\ttdb\\ui\\ttdb_ui.ttpf".to_string(), 274246336, 274246336 + 17978), ("G:\\data.rpf".to_string(), 4096, 4608)]);
         assert_eq!(title_rel(&r[0].0), "data/ttdb/ui/ttdb_ui.ttpf");
         assert_eq!(title_rel(&r[1].0), "data.rpf");
         let _ = std::fs::remove_file(log);
@@ -1687,19 +1182,10 @@ mod tests {
         exe[0x88..0x8C].copy_from_slice(&1794606036u32.to_le_bytes());
         std::fs::write(d.join("game_win64_master.exe"), &exe).unwrap();
         assert_eq!(game_build(&d).unwrap(), "pe-1794606036");
-        std::fs::write(
-            d.join("appxmanifest.xml"),
-            r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#,
-        )
-        .unwrap();
+        std::fs::write(d.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
         assert_eq!(game_build(&d).unwrap(), "1.0.2.1");
         std::fs::remove_dir_all(&d).unwrap();
-        let e = format!(
-            "{:#}",
-            game_build(&std::env::temp_dir().join("vicerpf-no-such-game"))
-                .err()
-                .unwrap()
-        );
+        let e = format!("{:#}", game_build(&std::env::temp_dir().join("vicerpf-no-such-game")).err().unwrap());
         assert!(e.contains("reading"), "{e}");
     }
 
@@ -1707,20 +1193,10 @@ mod tests {
     fn a_refused_rename_is_tried_again() {
         use std::io::{Error, ErrorKind};
         let mut calls = 0;
-        let r = patiently(|| {
-            calls += 1;
-            if calls < 3 {
-                Err(Error::from(ErrorKind::PermissionDenied))
-            } else {
-                Ok(calls)
-            }
-        });
+        let r = patiently(|| { calls += 1; if calls < 3 { Err(Error::from(ErrorKind::PermissionDenied)) } else { Ok(calls) } });
         assert_eq!(r.unwrap(), 3);
         let mut calls = 0;
-        let r: std::io::Result<()> = patiently(|| {
-            calls += 1;
-            Err(Error::from(ErrorKind::NotFound))
-        });
+        let r: std::io::Result<()> = patiently(|| { calls += 1; Err(Error::from(ErrorKind::NotFound)) });
         assert_eq!((r.unwrap_err().kind(), calls), (ErrorKind::NotFound, 1));
     }
 
@@ -1743,10 +1219,7 @@ mod tests {
         // --from replaces it and says so; nothing is asked or downloaded
         std::fs::write(&from, b"MZ loader 2").unwrap();
         loader(&root, Some(&from), false).unwrap();
-        assert_eq!(
-            std::fs::read(root.join("vicerpf_mods.dll")).unwrap(),
-            b"MZ loader 2"
-        );
+        assert_eq!(std::fs::read(root.join("vicerpf_mods.dll")).unwrap(), b"MZ loader 2");
         assert!(loader(&root, Some(&d.join("none.dll")), true).is_err());
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -1756,44 +1229,19 @@ mod tests {
     fn only_the_pinned_loader_is_taken() {
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(pinned(b"abc".to_vec(), abc).unwrap(), b"abc");
-        assert_eq!(
-            pinned(b"abc".to_vec(), &abc.to_uppercase()).unwrap(),
-            b"abc"
-        );
+        assert_eq!(pinned(b"abc".to_vec(), &abc.to_uppercase()).unwrap(), b"abc");
         assert!(format!("{:#}", pinned(b"abd".to_vec(), abc).unwrap_err()).contains("not written"));
-        assert!(LOADER_URL
-            .starts_with("https://github.com/0x000NULL/vicerpf-modloader/releases/download/"));
+        assert!(LOADER_URL.starts_with("https://github.com/0x000NULL/vicerpf-modloader/releases/download/"));
     }
 
     #[test]
     fn files_name_the_entries_they_change() {
-        assert_eq!(
-            target("data.rpf/data/lang/american_final.rpf/global.json", &[]),
-            "data.rpf/data/lang/american_final.rpf/global"
-        );
-        assert_eq!(
-            target("data.rpf/ui/x.ztd/tex_a.png", &[]),
-            "data.rpf/ui/x.ztd"
-        );
-        assert_eq!(
-            target("data.rpf/ui/x.ztd/tex_a.dds", &[]),
-            "data.rpf/ui/x.ztd"
-        );
-        assert_eq!(
-            target(
-                "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4/001_ca81e8bd.opus",
-                &[]
-            ),
-            "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4"
-        );
-        assert_eq!(
-            target("common.rpf/data/version.txt", &[]),
-            "common.rpf/data/version.txt"
-        );
-        assert_eq!(
-            target("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png", &[]),
-            "data/ttdb/ui/ttdb_ui.ttpf"
-        );
+        assert_eq!(target("data.rpf/data/lang/american_final.rpf/global.json", &[]), "data.rpf/data/lang/american_final.rpf/global");
+        assert_eq!(target("data.rpf/ui/x.ztd/tex_a.png", &[]), "data.rpf/ui/x.ztd");
+        assert_eq!(target("data.rpf/ui/x.ztd/tex_a.dds", &[]), "data.rpf/ui/x.ztd");
+        assert_eq!(target("audio.rpf/sfx/a.rpf/640c6721c3a9c4a4/001_ca81e8bd.opus", &[]), "audio.rpf/sfx/a.rpf/640c6721c3a9c4a4");
+        assert_eq!(target("common.rpf/data/version.txt", &[]), "common.rpf/data/version.txt");
+        assert_eq!(target("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png", &[]), "data/ttdb/ui/ttdb_ui.ttpf");
     }
 
     /// A path that names an entry itself is a whole file, whatever its extension: two mods replacing one
@@ -1801,73 +1249,31 @@ mod tests {
     #[test]
     fn a_whole_file_with_a_converted_extension_is_a_whole_file() {
         let f = "common.rpf/data/water.xml";
-        let mods = ["xa", "xb"]
-            .map(|n| json!({ "name": n, "files": [f] }))
-            .to_vec();
-        let st = State {
-            mods,
-            ..State::default()
-        };
+        let mods = ["xa", "xb"].map(|n| json!({ "name": n, "files": [f] })).to_vec();
+        let st = State { mods, ..State::default() };
         let c = conflicts(&st, &|p| Ok(p == f), &[]).unwrap();
-        assert_eq!(
-            c[f],
-            vec![("xa".to_string(), false), ("xb".to_string(), false)]
-        );
-        assert_eq!(
-            outcome(&c[f]),
-            "xb's whole file replaces what the mods before it did"
-        );
-        assert!(conflicts(&st, &|_| Ok(false), &[])
-            .unwrap()
-            .contains_key("common.rpf/data/water"));
+        assert_eq!(c[f], vec![("xa".to_string(), false), ("xb".to_string(), false)]);
+        assert_eq!(outcome(&c[f]), "xb's whole file replaces what the mods before it did");
+        assert!(conflicts(&st, &|_| Ok(false), &[]).unwrap().contains_key("common.rpf/data/water"));
     }
 
     /// A mod that ships a whole file and an edit of one entry is listed as both, in file order.
     #[test]
     fn a_mod_with_a_whole_file_and_an_edit_is_listed_as_both() {
-        let mods = vec![
-            json!({ "name": "xa", "files": ["a.rpf/t", "a.rpf/t.json"] }),
-            json!({ "name": "xb", "files": ["a.rpf/t.json"] }),
-        ];
-        let st = State {
-            mods,
-            ..State::default()
-        };
+        let mods = vec![json!({ "name": "xa", "files": ["a.rpf/t", "a.rpf/t.json"] }), json!({ "name": "xb", "files": ["a.rpf/t.json"] })];
+        let st = State { mods, ..State::default() };
         let c = conflicts(&st, &|_| Ok(false), &[]).unwrap();
-        assert_eq!(
-            outcome(&c["a.rpf/t"]),
-            "xa's whole file is the entry; the edits of xa, xb are applied on top of it"
-        );
+        assert_eq!(outcome(&c["a.rpf/t"]), "xa's whole file is the entry; the edits of xa, xb are applied on top of it");
     }
 
     /// `diff --mods` names a mod whose file is the game's own .xml entry; it used to strip the extension.
     #[test]
     fn diff_names_a_mod_that_replaces_an_xml_entry() {
         use crate::package::{Diff, Row};
-        let row = |p: &str| Row {
-            path: p.into(),
-            size: 1,
-            stored: 1,
-            digest: None,
-        };
-        let d = Diff {
-            added: Vec::new(),
-            removed: Vec::new(),
-            changed: vec![
-                (
-                    row("common.rpf/data/dlclist.xml"),
-                    row("common.rpf/data/dlclist.xml"),
-                ),
-                (row("a.rpf/t"), row("a.rpf/t")),
-            ],
-        };
-        let mods = vec![
-            json!({ "name": "xa", "files": ["common.rpf/data/dlclist.xml", "a.rpf/t.json", "a.rpf/other.json"] }),
-        ];
-        let st = State {
-            mods,
-            ..State::default()
-        };
+        let row = |p: &str| Row { path: p.into(), size: 1, stored: 1, digest: None };
+        let d = Diff { added: Vec::new(), removed: Vec::new(), changed: vec![(row("common.rpf/data/dlclist.xml"), row("common.rpf/data/dlclist.xml")), (row("a.rpf/t"), row("a.rpf/t"))] };
+        let mods = vec![json!({ "name": "xa", "files": ["common.rpf/data/dlclist.xml", "a.rpf/t.json", "a.rpf/other.json"] })];
+        let st = State { mods, ..State::default() };
         let h = hit_by(&st, &d, &[]);
         let got: Vec<_> = h.iter().map(|h| h.1.as_str()).collect();
         assert_eq!(got, ["common.rpf/data/dlclist.xml", "a.rpf/t"]);
@@ -1877,18 +1283,9 @@ mod tests {
     #[test]
     fn the_mods_folder_follows_victory_home() {
         let s = |x: &str| Some(std::ffi::OsString::from(x));
-        assert_eq!(
-            root_from(s("E:/vh"), s("C:/l")).unwrap(),
-            Path::new("E:/vh").join("mods")
-        );
-        assert_eq!(
-            root_from(s(""), s("C:/l")).unwrap(),
-            Path::new("C:/l").join("victory").join("mods")
-        );
-        assert_eq!(
-            root_from(None, s("C:/l")).unwrap(),
-            Path::new("C:/l").join("victory").join("mods")
-        );
+        assert_eq!(root_from(s("E:/vh"), s("C:/l")).unwrap(), Path::new("E:/vh").join("mods"));
+        assert_eq!(root_from(s(""), s("C:/l")).unwrap(), Path::new("C:/l").join("victory").join("mods"));
+        assert_eq!(root_from(None, s("C:/l")).unwrap(), Path::new("C:/l").join("victory").join("mods"));
         assert!(root_from(None, None).is_err());
     }
 
@@ -1896,86 +1293,29 @@ mod tests {
     #[test]
     fn each_layer_has_its_mods_folder() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|p| p.0 == k)
-                    .map(|p| std::ffi::OsString::from(p.1))
-            }
+            move |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| std::ffi::OsString::from(p.1))
         };
         let l = env(&[("LOCALAPPDATA", "C:/l")]);
-        assert_eq!(
-            layer_root(Layer::Victory, &l).unwrap(),
-            Path::new("C:/l").join("victory").join("mods")
-        );
-        assert_eq!(
-            layer_root(Layer::Larp, &l).unwrap(),
-            Path::new("C:/l").join("larp").join("mods")
-        );
-        assert_eq!(
-            layer_root(Layer::Darner, &l).unwrap(),
-            Path::new("C:/l").join("darner").join("mods")
-        );
-        assert!(
-            layer_root(Layer::Vodka, &l).is_err(),
-            "VODKA's folder is beside vodka.exe: --mods"
-        );
-        let set = env(&[
-            ("LOCALAPPDATA", "C:/l"),
-            ("DARNER_HOME", "D:/d"),
-            ("LARP_MODS_DIR", "E:/v/mods"),
-            ("VICTORY_HOME", "F:/vh"),
-        ]);
-        assert_eq!(
-            layer_root(Layer::Darner, &set).unwrap(),
-            Path::new("D:/d").join("mods")
-        );
-        assert_eq!(
-            layer_root(Layer::Vodka, &set).unwrap(),
-            Path::new("E:/v/mods")
-        );
-        assert_eq!(
-            layer_root(Layer::Victory, &set).unwrap(),
-            Path::new("F:/vh").join("mods")
-        );
-        assert_eq!(
-            layer_root(Layer::Larp, &set).unwrap(),
-            Path::new("C:/l").join("larp").join("mods")
-        );
+        assert_eq!(layer_root(Layer::Victory, &l).unwrap(), Path::new("C:/l").join("victory").join("mods"));
+        assert_eq!(layer_root(Layer::Larp, &l).unwrap(), Path::new("C:/l").join("larp").join("mods"));
+        assert_eq!(layer_root(Layer::Darner, &l).unwrap(), Path::new("C:/l").join("darner").join("mods"));
+        assert!(layer_root(Layer::Vodka, &l).is_err(), "VODKA's folder is beside vodka.exe: --mods");
+        let set = env(&[("LOCALAPPDATA", "C:/l"), ("DARNER_HOME", "D:/d"), ("LARP_MODS_DIR", "E:/v/mods"), ("VICTORY_HOME", "F:/vh")]);
+        assert_eq!(layer_root(Layer::Darner, &set).unwrap(), Path::new("D:/d").join("mods"));
+        assert_eq!(layer_root(Layer::Vodka, &set).unwrap(), Path::new("E:/v/mods"));
+        assert_eq!(layer_root(Layer::Victory, &set).unwrap(), Path::new("F:/vh").join("mods"));
+        assert_eq!(layer_root(Layer::Larp, &set).unwrap(), Path::new("C:/l").join("larp").join("mods"));
         assert!(layer_root(Layer::Larp, env(&[])).is_err());
     }
 
     /// Manifest paths and mod names that would leave the mods folder, or be another folder's alias, are refused.
     #[test]
     fn hostile_manifest_paths_and_names_are_refused() {
-        for bad in [
-            r"\planted\payload.txt",
-            "/etc/x",
-            "../x",
-            "a/../../x",
-            "C:x",
-            r"C:\x",
-            "a\\b",
-            "./a",
-            "a//b",
-            "",
-            "a/./b",
-            "x:ads",
-            "common.rpf./data/x.xml",
-            "common.rpf /data/x.xml",
-            "common.rpf/data/x.xml.",
-            "a/con.xml",
-            "a/b?",
-        ] {
+        for bad in [r"\planted\payload.txt", "/etc/x", "../x", "a/../../x", "C:x", r"C:\x", "a\\b", "./a", "a//b", "", "a/./b", "x:ads", "common.rpf./data/x.xml", "common.rpf /data/x.xml", "common.rpf/data/x.xml.", "a/con.xml", "a/b?"] {
             assert!(!plain(bad), "{bad}");
         }
-        assert!(
-            plain("common.rpf/data/timecycle/w_fog.xml")
-                && plain("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png")
-        );
-        for bad in [
-            "x.", "x ", "CON", "nul", "com1", "LPT9", ".x", "a/b", "a:b", "",
-        ] {
+        assert!(plain("common.rpf/data/timecycle/w_fog.xml") && plain("data/ttdb/ui/ttdb_ui.ttpf/filter_story.png"));
+        for bad in ["x.", "x ", "CON", "nul", "com1", "LPT9", ".x", "a/b", "a:b", ""] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
         for good in ["x", "my-mod 2", "v1.0_final"] {
@@ -1986,46 +1326,17 @@ mod tests {
     /// Paths that differ only in case are one entry for conflicts; a plugin's converted file is its entry.
     #[test]
     fn case_variants_and_plugin_files_conflict() {
-        let mods = vec![
-            json!({ "name": "a", "files": ["common.rpf/data/w_fog.xml"] }),
-            json!({ "name": "b", "files": ["COMMON.RPF/data/W_FOG.xml"] }),
-        ];
-        let st = State {
-            mods,
-            ..State::default()
-        };
+        let mods = vec![json!({ "name": "a", "files": ["common.rpf/data/w_fog.xml"] }), json!({ "name": "b", "files": ["COMMON.RPF/data/W_FOG.xml"] })];
+        let st = State { mods, ..State::default() };
         let c = conflicts(&st, &|_| Ok(true), &[]).unwrap();
-        assert_eq!(
-            c["common.rpf/data/w_fog.xml"],
-            vec![("a".to_string(), false), ("b".to_string(), false)]
-        );
-        let mods = vec![
-            json!({ "name": "a", "files": ["common.rpf/data/tune/c.meta.lf"] }),
-            json!({ "name": "b", "files": ["common.rpf/data/tune/c.meta"] }),
-        ];
-        let st = State {
-            mods,
-            ..State::default()
-        };
+        assert_eq!(c["common.rpf/data/w_fog.xml"], vec![("a".to_string(), false), ("b".to_string(), false)]);
+        let mods = vec![json!({ "name": "a", "files": ["common.rpf/data/tune/c.meta.lf"] }), json!({ "name": "b", "files": ["common.rpf/data/tune/c.meta"] })];
+        let st = State { mods, ..State::default() };
         assert!(conflicts(&st, &|_| Ok(false), &[]).unwrap().is_empty());
-        let c = conflicts(
-            &st,
-            &|f| Ok(f == "common.rpf/data/tune/c.meta"),
-            &["lf".to_string()],
-        )
-        .unwrap();
-        assert_eq!(
-            outcome(&c["common.rpf/data/tune/c.meta"]),
-            "b's whole file replaces what the mods before it did"
-        );
-        assert!(
-            holds(&["COMMON.RPF".to_string()], "common.rpf")
-                && !holds(&["common.rpf".to_string()], "data.rpf")
-        );
-        assert_eq!(
-            target("data.rpf/UI/X.ZTD/TEX.PNG", &[]),
-            "data.rpf/UI/X.ZTD"
-        );
+        let c = conflicts(&st, &|f| Ok(f == "common.rpf/data/tune/c.meta"), &["lf".to_string()]).unwrap();
+        assert_eq!(outcome(&c["common.rpf/data/tune/c.meta"]), "b's whole file replaces what the mods before it did");
+        assert!(holds(&["COMMON.RPF".to_string()], "common.rpf") && !holds(&["common.rpf".to_string()], "data.rpf"));
+        assert_eq!(target("data.rpf/UI/X.ZTD/TEX.PNG", &[]), "data.rpf/UI/X.ZTD");
     }
 
     /// A text table's JSON named as before the second extension table (`global.json`) and as now
@@ -2033,61 +1344,18 @@ mod tests {
     #[test]
     fn a_name_with_and_without_its_extension_is_one_entry() {
         let t = "data.rpf/data/lang/american_final.rpf/global";
-        let mods = vec![
-            json!({ "name": "a", "files": [format!("{t}.zldbmt.json")] }),
-            json!({ "name": "b", "files": [format!("{t}.json")] }),
-            json!({ "name": "c", "files": [format!("{t}.zldbmt.json")] }),
-        ];
+        let mods = vec![json!({ "name": "a", "files": [format!("{t}.zldbmt.json")] }), json!({ "name": "b", "files": [format!("{t}.json")] }), json!({ "name": "c", "files": [format!("{t}.zldbmt.json")] })];
         let types = ["ztd", "zmap", "ztyp", "zldbmt"].map(String::from).to_vec();
-        let st = State {
-            mods,
-            types: types.clone(),
-            ..State::default()
-        };
+        let st = State { mods, types: types.clone(), ..State::default() };
         let c = conflicts(&st, &|_| Ok(false), &[]).unwrap();
         assert_eq!(c.keys().collect::<Vec<_>>(), [&format!("{t}.zldbmt")]);
-        assert_eq!(
-            c[&format!("{t}.zldbmt")]
-                .iter()
-                .map(|m| m.0.as_str())
-                .collect::<Vec<_>>(),
-            ["a", "b", "c"]
-        );
-        assert_eq!(
-            outcome(&c[&format!("{t}.zldbmt")]),
-            "their edits merge; c wins where two change the same thing"
-        );
-        let mods = vec![
-            json!({ "name": "a", "files": ["a.rpf/m.zmap.xml"] }),
-            json!({ "name": "b", "files": ["a.rpf/m.ztyp.xml"] }),
-        ];
-        assert!(conflicts(
-            &State {
-                mods,
-                types: types.clone(),
-                ..State::default()
-            },
-            &|_| Ok(false),
-            &[]
-        )
-        .unwrap()
-        .is_empty());
+        assert_eq!(c[&format!("{t}.zldbmt")].iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(outcome(&c[&format!("{t}.zldbmt")]), "their edits merge; c wins where two change the same thing");
+        let mods = vec![json!({ "name": "a", "files": ["a.rpf/m.zmap.xml"] }), json!({ "name": "b", "files": ["a.rpf/m.ztyp.xml"] })];
+        assert!(conflicts(&State { mods, types: types.clone(), ..State::default() }, &|_| Ok(false), &[]).unwrap().is_empty());
         // an extension that is no entry type's names another entry (`c.meta.lf` is not `c.meta`)
-        let mods = vec![
-            json!({ "name": "a", "files": ["a.rpf/c.meta.lf"] }),
-            json!({ "name": "b", "files": ["a.rpf/c.meta"] }),
-        ];
-        assert!(conflicts(
-            &State {
-                mods,
-                types,
-                ..State::default()
-            },
-            &|_| Ok(false),
-            &[]
-        )
-        .unwrap()
-        .is_empty());
+        let mods = vec![json!({ "name": "a", "files": ["a.rpf/c.meta.lf"] }), json!({ "name": "b", "files": ["a.rpf/c.meta"] })];
+        assert!(conflicts(&State { mods, types, ..State::default() }, &|_| Ok(false), &[]).unwrap().is_empty());
     }
 
     /// A synthetic game: appxmanifest.xml, a.rpf with hello.txt, b.rpf with a text table `lang`.
@@ -2096,26 +1364,9 @@ mod tests {
         use vicerpf_core::rpf::{COL_LOC, COL_NAME};
         let g = dir.join("game");
         std::fs::create_dir_all(&g).unwrap();
-        std::fs::write(
-            g.join("appxmanifest.xml"),
-            r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#,
-        )
-        .unwrap();
-        archive(
-            ctx,
-            &g.join("a.rpf"),
-            &[(COL_LOC, 24), (COL_NAME, 8)],
-            vec![
-                ("hello.txt", None, b"hello".to_vec()),
-                ("w.xml", None, b"<w/>".to_vec()),
-            ],
-        );
-        archive(
-            ctx,
-            &g.join("b.rpf"),
-            &[(COL_LOC, 24), (COL_NAME, 8)],
-            vec![("lang", None, crate::texttable::tests::table())],
-        );
+        std::fs::write(g.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
+        archive(ctx, &g.join("a.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("hello.txt", None, b"hello".to_vec()), ("w.xml", None, b"<w/>".to_vec())]);
+        archive(ctx, &g.join("b.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, crate::texttable::tests::table())]);
         g
     }
 
@@ -2127,21 +1378,13 @@ mod tests {
             std::fs::write(d.join(p), b).unwrap();
         }
         let list: Vec<&str> = files.iter().map(|f| f.0).collect();
-        write_json(
-            &d.join(MANIFEST),
-            &json!({ "name": name, "build": "1.0.2.1", "files": list }),
-        )
-        .unwrap();
+        write_json(&d.join(MANIFEST), &json!({ "name": name, "build": "1.0.2.1", "files": list })).unwrap();
         d
     }
 
     /// Every file under `d` with its bytes.
     fn snapshot(d: &Path) -> Vec<(String, Vec<u8>)> {
-        crate::modpack::files(d)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(r, p)| (r, std::fs::read(p).unwrap()))
-            .collect()
+        crate::modpack::files(d).unwrap_or_default().into_iter().map(|(r, p)| (r, std::fs::read(p).unwrap())).collect()
     }
 
     /// An install whose second archive fails changes nothing (no archive put in place, the mod not listed,
@@ -2155,33 +1398,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let g = game(&ctx, &dir);
         let root = dir.join("mods");
-        install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]),
-            false,
-        )
-        .unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
         let before = snapshot(&root);
-        assert_eq!(
-            before.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
-            [
-                "rpf/a.rpf",
-                "vicerpf/lock",
-                "vicerpf/mods.json",
-                "vicerpf/packages/m1/a.rpf/hello.txt",
-                "vicerpf/packages/m1/vicerpf-mod.json"
-            ]
-        );
-        let bad = a_mod(
-            &dir,
-            "m2",
-            &[
-                ("a.rpf/hello.txt", b"from m2"),
-                ("b.rpf/lang.json", b"{ not json"),
-            ],
-        );
+        assert_eq!(before.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["rpf/a.rpf", "vicerpf/lock", "vicerpf/mods.json", "vicerpf/packages/m1/a.rpf/hello.txt", "vicerpf/packages/m1/vicerpf-mod.json"]);
+        let bad = a_mod(&dir, "m2", &[("a.rpf/hello.txt", b"from m2"), ("b.rpf/lang.json", b"{ not json")]);
         let e = install(&ctx, &g, &root, &bad, false).unwrap_err();
         assert!(e.is::<NotBuilt>(), "{e:#}");
         assert_eq!(snapshot(&root), before);
@@ -2196,21 +1416,10 @@ mod tests {
         assert_eq!(snapshot(&root), before);
         assert!(!root.join("vicerpf").join("packages").join("ghost").exists());
         // a case variant of an installed name
-        let e = install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(&dir, "M1", &[("a.rpf/hello.txt", b"x")]),
-            false,
-        )
-        .unwrap_err();
+        let e = install(&ctx, &g, &root, &a_mod(&dir, "M1", &[("a.rpf/hello.txt", b"x")]), false).unwrap_err();
         assert!(format!("{e:#}").contains("Windows does not tell"), "{e:#}");
         // asked for first in the load order
-        let first = a_mod(
-            &dir,
-            "m0",
-            &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)],
-        );
+        let first = a_mod(&dir, "m0", &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)]);
         let mut m = read_json(&first.join(MANIFEST)).unwrap();
         m["order"] = json!(1);
         write_json(&first.join(MANIFEST), &m).unwrap();
@@ -2219,20 +1428,12 @@ mod tests {
         let a_was = when(&a_rpf);
         install(&ctx, &g, &root, &first, false).unwrap();
         let st = State::load(&root).unwrap();
-        assert_eq!(
-            st.mods.iter().map(State::name).collect::<Vec<_>>(),
-            ["m0", "m1"]
-        );
+        assert_eq!(st.mods.iter().map(State::name).collect::<Vec<_>>(), ["m0", "m1"]);
         assert_eq!(st.deployed, ["a.rpf", "b.rpf"]);
         // a mod that goes into b.rpf alone leaves the a.rpf m1 made as it was
         assert_eq!(when(&a_rpf), a_was, "a.rpf was rebuilt for a mod of b.rpf");
         // a rebuild that fails changes nothing (redeploy rebuilds every archive)
-        let pkg = root
-            .join("vicerpf")
-            .join("packages")
-            .join("m0")
-            .join("b.rpf")
-            .join("lang.json");
+        let pkg = root.join("vicerpf").join("packages").join("m0").join("b.rpf").join("lang.json");
         std::fs::write(&pkg, b"{ broken").unwrap();
         let now = snapshot(&root);
         assert!(redeploy(&ctx, &g, &root).is_err());
@@ -2261,21 +1462,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let g = game(&ctx, &dir);
         let root = dir.join("mods");
-        install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]),
-            false,
-        )
-        .unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
         let before = snapshot(&root);
         std::fs::create_dir_all(root.join("rpf").join("b.rpf")).unwrap();
         std::fs::write(root.join("rpf").join("b.rpf").join("x"), b"x").unwrap();
-        let both = [
-            ("a.rpf/hello.txt", &b"from m2"[..]),
-            ("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#),
-        ];
+        let both = [("a.rpf/hello.txt", &b"from m2"[..]), ("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)];
         let e = install(&ctx, &g, &root, &a_mod(&dir, "m2", &both), false).unwrap_err();
         assert!(e.is::<NotBuilt>(), "{e:#}");
         std::fs::remove_dir_all(root.join("rpf").join("b.rpf")).unwrap();
@@ -2295,11 +1486,7 @@ mod tests {
         st.undo = vec![("a.rpf".into(), true), ("b.rpf".into(), false)];
         st.save().unwrap();
         let rpf = root.join("rpf");
-        std::fs::write(
-            modpack::aside(&rpf.join("a.rpf")),
-            &before.iter().find(|f| f.0 == "rpf/a.rpf").unwrap().1,
-        )
-        .unwrap();
+        std::fs::write(modpack::aside(&rpf.join("a.rpf")), &before.iter().find(|f| f.0 == "rpf/a.rpf").unwrap().1).unwrap();
         list(false, &root, None, &[]).unwrap();
         assert_eq!(snapshot(&root), before);
         // the same with an upgrade of m1 stopped between its package's two renames
@@ -2328,37 +1515,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let g = game(&ctx, &dir);
         let root = dir.join("mods");
-        install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]),
-            false,
-        )
-        .unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
         let before = snapshot(&root);
         let old = root.join("vicerpf").join("packages").join("m1~old");
         std::fs::create_dir_all(&old).unwrap();
         // held without sharing: tidy cannot remove it
-        let held = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .share_mode(0)
-            .open(old.join("x"))
-            .unwrap();
-        let e = install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"m1 again")]),
-            false,
-        )
-        .unwrap_err();
-        assert!(
-            format!("{e:#}").contains("left from an earlier upgrade"),
-            "{e:#}"
-        );
+        let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(old.join("x")).unwrap();
+        let e = install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"m1 again")]), false).unwrap_err();
+        assert!(format!("{e:#}").contains("left from an earlier upgrade"), "{e:#}");
         drop(held);
         let _ = std::fs::remove_dir_all(&old);
         assert_eq!(snapshot(&root), before);
@@ -2399,10 +1563,7 @@ mod tests {
         list(false, &root, None, &[]).unwrap();
         assert!(building.is_file());
         let e = uninstall(&ctx, &g, &root, "m1").unwrap_err();
-        assert!(
-            format!("{e:#}").contains("another vicerpf command"),
-            "{e:#}"
-        );
+        assert!(format!("{e:#}").contains("another vicerpf command"), "{e:#}");
         drop(held);
         std::fs::remove_file(&building).unwrap();
         let before = snapshot(&root);
@@ -2430,113 +1591,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let g = game(&ctx, &dir);
         let root = dir.join("mods");
-        install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(
-                &dir,
-                "xa",
-                &[("a.rpf/w.xml", b"<a/>"), ("readme.txt", b"hi")],
-            ),
-            false,
-        )
-        .unwrap();
-        install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(&dir, "xb", &[("a.rpf/w.xml", b"<b/>")]),
-            false,
-        )
-        .unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "xa", &[("a.rpf/w.xml", b"<a/>"), ("readme.txt", b"hi")]), false).unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "xb", &[("a.rpf/w.xml", b"<b/>")]), false).unwrap();
         let st = State::load(&root).unwrap();
         assert_eq!(st.entries, ["a.rpf/w.xml"]);
         assert_eq!(st.mods[0]["files"], json!(["a.rpf/w.xml"]));
-        assert!(!root
-            .join("vicerpf")
-            .join("packages")
-            .join("xa")
-            .join("readme.txt")
-            .exists());
+        assert!(!root.join("vicerpf").join("packages").join("xa").join("readme.txt").exists());
         let c = conflicts(&st, &|f| Ok(holds(&st.entries, f)), &[]).unwrap();
-        assert_eq!(
-            outcome(&c["a.rpf/w.xml"]),
-            "xb's whole file replaces what the mods before it did"
-        );
-        let e = install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(&dir, "loose", &[("readme.txt", b"hi")]),
-            false,
-        )
-        .unwrap_err();
+        assert_eq!(outcome(&c["a.rpf/w.xml"]), "xb's whole file replaces what the mods before it did");
+        let e = install(&ctx, &g, &root, &a_mod(&dir, "loose", &[("readme.txt", b"hi")]), false).unwrap_err();
         assert!(format!("{e:#}").contains("nothing to install"), "{e:#}");
         assert!(!root.join("vicerpf").join("packages").join("loose").exists());
-        track(
-            &lock(&root).unwrap(),
-            &root,
-            &g,
-            &dir.join("live"),
-            &["a.rpf".into()],
-        )
-        .unwrap();
+        track(&lock(&root).unwrap(), &root, &g, &dir.join("live"), &["a.rpf".into()]).unwrap();
         assert!(State::load(&root).unwrap().live.is_some());
         redeploy(&ctx, &g, &root).unwrap();
         assert!(State::load(&root).unwrap().live.is_none());
         let src = dir.join("init");
         std::fs::create_dir_all(src.join("a.rpf")).unwrap();
-        for f in [
-            "a.rpf/hello.txt",
-            "a.rpf/Thumbs.db",
-            "a.rpf/desktop.ini",
-            "a.rpf/.DS_Store",
-        ] {
+        for f in ["a.rpf/hello.txt", "a.rpf/Thumbs.db", "a.rpf/desktop.ini", "a.rpf/.DS_Store"] {
             std::fs::write(src.join(f), b"x").unwrap();
         }
-        assert!(init_with(
-            &src,
-            json!({ "name": "ok", "build": "1.0.2.1", "order": 0 }),
-            None
-        )
-        .is_err());
-        assert!(init_with(
-            &src,
-            json!({ "name": "bad name.", "build": "1.0.2.1" }),
-            None
-        )
-        .is_err());
+        assert!(init_with(&src, json!({ "name": "ok", "build": "1.0.2.1", "order": 0 }), None).is_err());
+        assert!(init_with(&src, json!({ "name": "bad name.", "build": "1.0.2.1" }), None).is_err());
         assert!(!src.join(MANIFEST).exists());
         init_with(&src, json!({ "name": "ok", "build": "1.0.2.1" }), Some(&g)).unwrap();
-        assert_eq!(
-            read_json(&src.join(MANIFEST)).unwrap()["files"],
-            json!(["a.rpf/hello.txt"])
-        );
+        assert_eq!(read_json(&src.join(MANIFEST)).unwrap()["files"], json!(["a.rpf/hello.txt"]));
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn the_conflict_report_says_what_deploy_does() {
-        let m = |l: &[(&str, bool)]| {
-            outcome(
-                &l.iter()
-                    .map(|(n, c)| (n.to_string(), *c))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        assert_eq!(
-            m(&[("a", true), ("b", true)]),
-            "their edits merge; b wins where two change the same thing"
-        );
-        assert_eq!(
-            m(&[("a", true), ("b", false)]),
-            "b's whole file replaces what the mods before it did"
-        );
-        assert_eq!(
-            m(&[("a", false), ("b", true), ("c", true)]),
-            "a's whole file is the entry; the edits of b, c are applied on top of it"
-        );
+        let m = |l: &[(&str, bool)]| outcome(&l.iter().map(|(n, c)| (n.to_string(), *c)).collect::<Vec<_>>());
+        assert_eq!(m(&[("a", true), ("b", true)]), "their edits merge; b wins where two change the same thing");
+        assert_eq!(m(&[("a", true), ("b", false)]), "b's whole file replaces what the mods before it did");
+        assert_eq!(m(&[("a", false), ("b", true), ("c", true)]), "a's whole file is the entry; the edits of b, c are applied on top of it");
         assert_eq!(m(&[("a", false), ("b", false), ("c", true)]), "b's whole file replaces what the mods before it did; the edits of c are applied on top of it");
     }
 
@@ -2544,8 +1632,7 @@ mod tests {
     fn a_zip(path: &Path, files: &[(&str, &[u8])]) {
         use std::io::Write;
         let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-        let o = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         for (n, b) in files {
             z.start_file(*n, o).unwrap();
             z.write_all(b).unwrap();
@@ -2563,21 +1650,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let g = game(&ctx, &dir);
         let root = dir.join("mods");
-        let m = |n: &str| {
-            serde_json::to_vec(
-                &json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] }),
-            )
-            .unwrap()
-        };
-        for (i, (man, file)) in [
-            ("vicerpf-mod.json", "a.rpf/hello.txt"),
-            ("data/vicerpf-mod.json", "data/a.rpf/hello.txt"),
-            ("top/vicerpf-mod.json", "top/a.rpf/hello.txt"),
-            ("top/data/vicerpf-mod.json", "top/data/a.rpf/hello.txt"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
+        for (i, (man, file)) in [("vicerpf-mod.json", "a.rpf/hello.txt"), ("data/vicerpf-mod.json", "data/a.rpf/hello.txt"), ("top/vicerpf-mod.json", "top/a.rpf/hello.txt"), ("top/data/vicerpf-mod.json", "top/data/a.rpf/hello.txt")].into_iter().enumerate() {
             let z = dir.join(format!("z{i}.zip"));
             let name = format!("z{i}");
             let body = format!("from {name}");
@@ -2588,40 +1662,18 @@ mod tests {
             }
             a_zip(&z, &files);
             install_zip(&ctx, &g, &root, &z, false).unwrap();
-            assert_eq!(
-                std::fs::read(
-                    root.join("vicerpf/packages")
-                        .join(&name)
-                        .join("a.rpf/hello.txt")
-                )
-                .unwrap(),
-                body.as_bytes()
-            );
+            assert_eq!(std::fs::read(root.join("vicerpf/packages").join(&name).join("a.rpf/hello.txt")).unwrap(), body.as_bytes());
         }
-        assert!(!std::env::temp_dir()
-            .join(format!("vicerpf-zip-{}", std::process::id()))
-            .exists());
+        assert!(!std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id())).exists());
         let before = snapshot(&root);
         let z = dir.join("none.zip");
         a_zip(&z, &[("readme.txt", b"hi")]);
-        assert!(
-            format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err())
-                .contains("no vicerpf-mod.json")
-        );
-        a_zip(
-            &z,
-            &[("../evil.txt", b"x"), ("vicerpf-mod.json", &m("evil"))],
-        );
-        assert!(
-            format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err())
-                .contains("leaves the zip")
-        );
+        assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("no vicerpf-mod.json"));
+        a_zip(&z, &[("../evil.txt", b"x"), ("vicerpf-mod.json", &m("evil"))]);
+        assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("leaves the zip"));
         assert!(!std::env::temp_dir().join("evil.txt").exists());
         std::fs::write(&z, b"not a zip").unwrap();
-        assert!(
-            format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err())
-                .contains("not a zip")
-        );
+        assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("not a zip"));
         assert_eq!(snapshot(&root), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2637,11 +1689,7 @@ mod tests {
         let g = game(&ctx, &dir);
         let root = dir.join("mods");
         let with = |name: &str, extra: Value| {
-            let d = a_mod(
-                &dir,
-                name,
-                &[("a.rpf/hello.txt", format!("from {name}").as_bytes())],
-            );
+            let d = a_mod(&dir, name, &[("a.rpf/hello.txt", format!("from {name}").as_bytes())]);
             let mut m = read_json(&d.join(MANIFEST)).unwrap();
             for (k, v) in extra.as_object().unwrap() {
                 m[k] = v.clone();
@@ -2649,91 +1697,35 @@ mod tests {
             write_json(&d.join(MANIFEST), &m).unwrap();
             d
         };
-        let names_now = |root: &Path| {
-            State::load(root)
-                .unwrap()
-                .mods
-                .iter()
-                .map(|m| State::name(m).to_string())
-                .collect::<Vec<_>>()
-        };
+        let names_now = |root: &Path| State::load(root).unwrap().mods.iter().map(|m| State::name(m).to_string()).collect::<Vec<_>>();
         let err = |r: Result<()>| format!("{:#}", r.unwrap_err());
         let needs = with("needs-base", json!({ "requires": ["base"] }));
-        assert!(err(install(&ctx, &g, &root, &needs, false))
-            .contains("needs-base requires base, which is not installed"));
+        assert!(err(install(&ctx, &g, &root, &needs, false)).contains("needs-base requires base, which is not installed"));
         install(&ctx, &g, &root, &with("base", json!({})), false).unwrap();
         install(&ctx, &g, &root, &needs, false).unwrap();
         // asked to be first, it still goes after what it loads after
-        install(
-            &ctx,
-            &g,
-            &root,
-            &with("late", json!({ "order": 1, "load_after": ["needs-base"] })),
-            false,
-        )
-        .unwrap();
+        install(&ctx, &g, &root, &with("late", json!({ "order": 1, "load_after": ["needs-base"] })), false).unwrap();
         assert_eq!(names_now(&root), ["base", "needs-base", "late"]);
         // one another mod says loads before it: put ahead of that one
-        install(
-            &ctx,
-            &g,
-            &root,
-            &with("early", json!({ "load_before": ["base"] })),
-            false,
-        )
-        .unwrap();
+        install(&ctx, &g, &root, &with("early", json!({ "load_before": ["base"] })), false).unwrap();
         assert_eq!(names_now(&root), ["early", "base", "needs-base", "late"]);
-        let e = err(install(
-            &ctx,
-            &g,
-            &root,
-            &with("rival", json!({ "conflicts": ["Base"] })),
-            false,
-        ));
+        let e = err(install(&ctx, &g, &root, &with("rival", json!({ "conflicts": ["Base"] })), false));
         assert!(e.contains("rival and base conflict"), "{e}");
         // the other way round: an installed mod names the new one
-        install(
-            &ctx,
-            &g,
-            &root,
-            &with("picky", json!({ "conflicts": ["newcomer"] })),
-            false,
-        )
-        .unwrap();
-        assert!(err(install(
-            &ctx,
-            &g,
-            &root,
-            &with("newcomer", json!({})),
-            false
-        ))
-        .contains("picky and newcomer conflict"));
-        assert!(err(uninstall(&ctx, &g, &root, "base"))
-            .contains("base stays installed: needs-base requires base"));
-        assert!(err(super::order(&ctx, &g, &root, "late", 1))
-            .contains("late stays where it was: late loads after"));
-        assert!(err(install(
-            &ctx,
-            &g,
-            &root,
-            &with("bad", json!({ "requires": "base" })),
-            false
-        ))
-        .contains("requires: a list of mod names"));
-        assert_eq!(
-            names_now(&root),
-            ["early", "base", "needs-base", "late", "picky"]
-        );
+        install(&ctx, &g, &root, &with("picky", json!({ "conflicts": ["newcomer"] })), false).unwrap();
+        assert!(err(install(&ctx, &g, &root, &with("newcomer", json!({})), false)).contains("picky and newcomer conflict"));
+        assert!(err(uninstall(&ctx, &g, &root, "base")).contains("base stays installed: needs-base requires base"));
+        assert!(err(super::order(&ctx, &g, &root, "late", 1)).contains("late stays where it was: late loads after"));
+        assert!(err(install(&ctx, &g, &root, &with("bad", json!({ "requires": "base" })), false)).contains("requires: a list of mod names"));
+        assert_eq!(names_now(&root), ["early", "base", "needs-base", "late", "picky"]);
         // a one-file package
         let z = zip(&with("zipped", json!({ "version": "2.1" })), None).unwrap();
         assert_eq!(z.file_name().unwrap(), "zipped-2.1.zip");
         install_zip(&ctx, &g, &root, &z, false).unwrap();
-        assert_eq!(
-            std::fs::read(root.join("vicerpf/packages/zipped/a.rpf/hello.txt")).unwrap(),
-            b"from zipped"
-        );
+        assert_eq!(std::fs::read(root.join("vicerpf/packages/zipped/a.rpf/hello.txt")).unwrap(), b"from zipped");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
 
     /// Other tools' packages install as vicerpf mods: ragetools' openrage-mod/1 (and its older form), LML's
     /// install.xml and forge9's mod.toml (an XML op guarded by base_sha256); Keystone's and HorizonMods' are
@@ -2755,12 +1747,7 @@ mod tests {
         let entry = |n: &str| {
             // unmapped: a map of the file this path held before would be read otherwise
             let a = crate::modpack::open_unmapped(&ctx, &root.join("rpf/a.rpf")).unwrap();
-            let e = a
-                .entries
-                .iter()
-                .find(|e| e.name == name64(n))
-                .unwrap()
-                .clone();
+            let e = a.entries.iter().find(|e| e.name == name64(n)).unwrap().clone();
             a.read(&ctx.exe, &e).unwrap()
         };
         // openrage-mod/1: a data/<device>/ file, and a conflict with the LML mod below
@@ -2771,10 +1758,7 @@ mod tests {
         // LML install.xml: a replacement by archive and row; it clashes with the openrage mod
         put("lml/install.xml", br#"<?xml version="1.0"?><EasyInstall><Name>LML Hello</Name><Author>a</Author><Version>0.1</Version><Resources><Resource><FileReplacement><GamePath>a.rpf\hello.txt</GamePath><FilePath>bodies/hello.txt</FilePath></FileReplacement></Resource></Resources></EasyInstall>"#);
         put("lml/bodies/hello.txt", b"from lml");
-        let e = format!(
-            "{:#}",
-            install(&ctx, &g, &root, &dir.join("lml"), false).unwrap_err()
-        );
+        let e = format!("{:#}", install(&ctx, &g, &root, &dir.join("lml"), false).unwrap_err());
         assert!(e.contains("or-hello and LML Hello conflict"), "{e}");
         uninstall(&ctx, &g, &root, "or-hello").unwrap();
         install(&ctx, &g, &root, &dir.join("lml"), false).unwrap();
@@ -2787,60 +1771,29 @@ mod tests {
         uninstall(&ctx, &g, &root, "legacy").unwrap();
         // forge9 mod.toml: an XML attribute set on the entry by index, guarded by its SHA-256
         let a = Archive::open(&ctx.exe, &g.join("a.rpf")).unwrap();
-        let idx = a
-            .entries
-            .iter()
-            .position(|e| e.name == name64("w.xml"))
-            .unwrap();
-        let sum: String = sha2::Sha256::digest(b"<w/>")
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let idx = a.entries.iter().position(|e| e.name == name64("w.xml")).unwrap();
+        let sum: String = sha2::Sha256::digest(b"<w/>").iter().map(|b| format!("{b:02x}")).collect();
         put("f9/mod.toml", format!("[mod]\nname = \"f9-tweak\"\nversion = \"0.1.0\"\ntarget_archive = \"a.rpf\"\n\n[[patch]]\npath = \"{idx}\"\nbase_sha256 = \"{sum}\"\n\n[[patch.op]]\ntype = \"xml\"\npath = \"w\"\nattr = \"k\"\nvalue = \"v\"\n").as_bytes());
         install(&ctx, &g, &root, &dir.join("f9"), false).unwrap();
         assert_eq!(entry("w.xml"), b"<w k=\"v\"/>");
         // made against another w.xml: refused with the reason
         put("f9bad/mod.toml", format!("[mod]\nname = \"f9-bad\"\nversion = \"0.1.0\"\ntarget_archive = \"a.rpf\"\n\n[[patch]]\npath = \"{idx}\"\nbase_sha256 = \"{}\"\n\n[[patch.op]]\ntype = \"xml\"\npath = \"w\"\nattr = \"k\"\nvalue = \"w\"\n", "0".repeat(64)).as_bytes());
-        assert!(format!(
-            "{:#}",
-            install(&ctx, &g, &root, &dir.join("f9bad"), false).unwrap_err()
-        )
-        .contains("the game was updated"));
+        assert!(format!("{:#}", install(&ctx, &g, &root, &dir.join("f9bad"), false).unwrap_err()).contains("the game was updated"));
         // Keystone and HorizonMods carry nothing for the game's archives
         put("ks/mod.json", br#"{"spec":1,"id":"someone.horn","name":"Horn","version":"1.0.0","authors":["s"],"license":"MIT","kind":"plugin","framework":{"id":"vicehook"},"entry":"horn.asi","builds":["xbox-1.0.2.1"]}"#);
-        assert!(format!(
-            "{:#}",
-            install(&ctx, &g, &root, &dir.join("ks"), false).unwrap_err()
-        )
-        .contains("Keystone package carries plugins"));
+        assert!(format!("{:#}", install(&ctx, &g, &root, &dir.join("ks"), false).unwrap_err()).contains("Keystone package carries plugins"));
         put("hz/pack.json", br#"{"ident":"a/b","title":"t","rev":"1.0.0","blurb":"By HorizonMods","credits":[{"who":"x","role":"y"}],"licence":"MIT","class":"asset","target":{"game":"gta6","builds":["1.0.2.1"]},"place":[]}"#);
-        assert!(format!(
-            "{:#}",
-            install(&ctx, &g, &root, &dir.join("hz"), false).unwrap_err()
-        )
-        .contains("HorizonMods pack writes only under"));
+        assert!(format!("{:#}", install(&ctx, &g, &root, &dir.join("hz"), false).unwrap_err()).contains("HorizonMods pack writes only under"));
         // an or_loader mod in the game's own mods folder that changes what an installed mod does is named
-        put(
-            "game/mods/or-weather/mod.json",
-            br#"{"schema":"openrage-mod/1","id":"or-weather"}"#,
-        );
+        put("game/mods/or-weather/mod.json", br#"{"schema":"openrage-mod/1","id":"or-weather"}"#);
         put("game/mods/or-weather/data/a/hello.txt", b"from or_loader");
-        put(
-            "game/mods/off.disabled/mod.json",
-            br#"{"schema":"openrage-mod/1","id":"off"}"#,
-        );
+        put("game/mods/off.disabled/mod.json", br#"{"schema":"openrage-mod/1","id":"off"}"#);
         put("game/mods/off.disabled/data/a/hello.txt", b"x");
         let st = State::load(&root).unwrap();
-        assert_eq!(
-            or_loader_clashes(&st, &g, &[]),
-            [(
-                "a.rpf/hello.txt".to_string(),
-                "LML Hello".to_string(),
-                "or-weather".to_string()
-            )]
-        );
+        assert_eq!(or_loader_clashes(&st, &g, &[]), [("a.rpf/hello.txt".to_string(), "LML Hello".to_string(), "or-weather".to_string())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
 
     /// `<entry>.delete` takes an entry out of an archive and `<entry>.rename` gives it the name the file holds; an
     /// entry the game does not have is refused; uninstalling puts both back.
@@ -2854,37 +1807,17 @@ mod tests {
         let root = dir.join("mods");
         let names = |root: &Path| {
             let a = crate::modpack::open_unmapped(&ctx, &root.join("rpf/a.rpf")).unwrap();
-            let mut v: Vec<(u64, Vec<u8>)> = a
-                .entries
-                .iter()
-                .map(|e| (e.name, a.read(&ctx.exe, e).unwrap()))
-                .collect();
+            let mut v: Vec<(u64, Vec<u8>)> = a.entries.iter().map(|e| (e.name, a.read(&ctx.exe, e).unwrap())).collect();
             v.sort();
             v
         };
-        install(
-            &ctx,
-            &g,
-            &root,
-            &a_mod(
-                &dir,
-                "edits",
-                &[
-                    ("a.rpf/w.xml.delete", b""),
-                    ("a.rpf/hello.txt.rename", b"hi.txt\n"),
-                ],
-            ),
-            false,
-        )
-        .unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "edits", &[("a.rpf/w.xml.delete", b""), ("a.rpf/hello.txt.rename", b"hi.txt\n")]), false).unwrap();
         assert_eq!(names(&root), [(name64("hi.txt"), b"hello".to_vec())]);
         let bad = a_mod(&dir, "bad", &[("a.rpf/nope.txt.delete", b"")]);
-        assert!(
-            format!("{:#}", install(&ctx, &g, &root, &bad, false).unwrap_err())
-                .contains("nope.txt is not in the game, so it cannot be taken out")
-        );
+        assert!(format!("{:#}", install(&ctx, &g, &root, &bad, false).unwrap_err()).contains("nope.txt is not in the game, so it cannot be taken out"));
         uninstall(&ctx, &g, &root, "edits").unwrap();
         assert!(!root.join("rpf/a.rpf").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
 }
