@@ -273,3 +273,26 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<Made> {
     }
     Ok(made)
 }
+
+/// The mods ragetools' or_loader.dll serves from `<game>\mods`: each folder's name (from its mod.json or
+/// install.xml) and the entries it changes, as vicerpf paths in lower case. Folders turned off (`.disabled`,
+/// a leading dot) and folders of no known kind are left out.
+pub fn or_loader_mods(game: &Path) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for d in std::fs::read_dir(game.join("mods")).into_iter().flatten().flatten() {
+        let (p, n) = (d.path(), d.file_name().to_string_lossy().into_owned());
+        if !p.is_dir() || n.starts_with('.') || n.to_ascii_lowercase().ends_with(".disabled") {
+            continue;
+        }
+        let made = match kind(&p) {
+            Some("openrage-mod/1") => openrage(&p),
+            Some("LML install.xml") => lml(&p),
+            _ => continue,
+        };
+        if let Ok(m) = made {
+            out.push((m.m["name"].as_str().unwrap_or(&n).to_string(), m.files.into_iter().map(|f| f.0.to_ascii_lowercase()).collect()));
+        }
+    }
+    out
+}
+

@@ -890,6 +890,12 @@ the wrong side of one it names.
 `vicerpf mod zip <mod folder>` writes the folder as one zip, `<name>-<version>.zip`, with the manifest at its
 top, to share it. `mod install` takes that zip.
 
+Next to ragetools' or_loader.dll: both loaders can sit in one mods folder, and both take the game's file
+opens. or_loader serves the mods in the game's own `mods` folder through the game's file functions, so where
+one of them changes an entry an installed mod changes too, the game reads or_loader's. `mod list --game` and
+every install name those entries (`clash: ... the game reads <mod>'s`), and the mod loader's log says when
+or_loader.dll is beside it.
+
 `mod install` also takes other tools' packages, as a folder or a zip:
 
 - ragetools' `openrage-mod/1` (`mod.json`): `data/<device>/<path>` goes to `<device>.rpf/<path>`, `files/<path>`

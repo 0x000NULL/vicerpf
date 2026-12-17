@@ -664,7 +664,9 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
     st.entries = entries;
     st.types = (0..=255).filter_map(|t| ctx.exe.ext(t)).map(String::from).collect();
     st.live = None;
-    report_conflicts(ctx.json, st, &|f| Ok(holds(&st.entries, f)), &exts)
+    report_conflicts(ctx.json, st, &|f| Ok(holds(&st.entries, f)), &exts)?;
+    report_or_loader(ctx.json, st, game, &exts);
+    Ok(())
 }
 
 /// Why `install` failed: its archives could not be built or put in place (the mods folder is as it was).
@@ -832,7 +834,38 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
     }
     // which files name a game entry whole, as the last deploy found them in the game
     report_conflicts(json_out, &st, &|f| Ok(holds(&st.entries, f)), exts)?;
+    if let Some(g) = game {
+        report_or_loader(json_out, &st, g, exts);
+    }
     Ok(())
+}
+
+/// Entries an installed mod changes that a mod of ragetools' or_loader.dll (in `<game>\\mods`) changes too: (entry,
+/// installed mod, or_loader's mod). Both loaders take the game's file opens; or_loader serves its files through
+/// the game's own file functions, so its version is the one the game reads, and neither says so in the game.
+fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, String, String)> {
+    let theirs = crate::foreign::or_loader_mods(game);
+    let mut out = Vec::new();
+    for m in &st.mods {
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let entry = target(f, exts).to_ascii_lowercase();
+            for (other, _) in theirs.iter().filter(|o| o.1.contains(&entry)) {
+                out.push((entry.clone(), State::name(m).to_string(), other.clone()));
+            }
+        }
+    }
+    out.dedup();
+    out
+}
+
+fn report_or_loader(json_out: bool, st: &State, game: &Path, exts: &[String]) {
+    for (entry, ours, other) in or_loader_clashes(st, game, exts) {
+        if json_out {
+            println!("{}", json!({ "clash": entry, "mod": ours, "or_loader_mod": other, "wins": other }));
+        } else {
+            eprintln!("clash: {entry} is changed by {ours} and by {other} (or_loader.dll, {}\\mods); the game reads {other}'s", game.display());
+        }
+    }
 }
 
 /// `mod redeploy`: rebuilds the installed mods from the game as it is now (after a game update).
@@ -1751,6 +1784,13 @@ mod tests {
         assert!(format!("{:#}", install(&ctx, &g, &root, &dir.join("ks"), false).unwrap_err()).contains("Keystone package carries plugins"));
         put("hz/pack.json", br#"{"ident":"a/b","title":"t","rev":"1.0.0","blurb":"By HorizonMods","credits":[{"who":"x","role":"y"}],"licence":"MIT","class":"asset","target":{"game":"gta6","builds":["1.0.2.1"]},"place":[]}"#);
         assert!(format!("{:#}", install(&ctx, &g, &root, &dir.join("hz"), false).unwrap_err()).contains("HorizonMods pack writes only under"));
+        // an or_loader mod in the game's own mods folder that changes what an installed mod does is named
+        put("game/mods/or-weather/mod.json", br#"{"schema":"openrage-mod/1","id":"or-weather"}"#);
+        put("game/mods/or-weather/data/a/hello.txt", b"from or_loader");
+        put("game/mods/off.disabled/mod.json", br#"{"schema":"openrage-mod/1","id":"off"}"#);
+        put("game/mods/off.disabled/data/a/hello.txt", b"x");
+        let st = State::load(&root).unwrap();
+        assert_eq!(or_loader_clashes(&st, &g, &[]), [("a.rpf/hello.txt".to_string(), "LML Hello".to_string(), "or-weather".to_string())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
