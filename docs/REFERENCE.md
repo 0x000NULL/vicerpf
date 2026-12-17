@@ -1124,9 +1124,9 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
-- Texture stores: textures of one slice only, not the pixel formats of 2, 4 and 8 bytes in 64 KiB tiles
-  nor BC6H in BCPack chunks (Convert), replaced by PNG or DDS of their own size, or of a size the store has
-  a texture of (above); a store must stay
+- Texture stores: textures of one slice only (arrays, cube maps and volumes convert out, but are not
+  replaced), replaced by PNG or DDS of their own size, or of a size the store has a texture of (above);
+  replacing a pixel texture in 64 KiB tiles, read since 0.5.0, is not tested yet; a store must stay
   under 4 GiB (the game reads its offsets in 32 bits), hold at most 65,535 textures and keep a virtual
   space under 8 GiB; `mod check` reports these. Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
