@@ -254,6 +254,8 @@ pub struct SoundView {
     pack: Option<Pack>,
     player: Option<Player>,
     job: Option<Job>,
+    /// VICERPF_APP_SOUND (a pack's path) was looked at: it opens that pack and draws its first stream, for checks
+    started: bool,
 }
 
 /// A sound pack's entry: a .awc, or one known only by its hash (16 hex digits, no extension).
@@ -271,6 +273,11 @@ impl SoundView {
             self.player = None;
         }
         let mut open = None;
+        let mut first = false;
+        if !std::mem::replace(&mut self.started, true) {
+            open = std::env::var("VICERPF_APP_SOUND").ok();
+            first = open.is_some();
+        }
         egui::Panel::left("sound-packs").resizable(true).default_size(380.0).show(ui, |ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(t.t("Search entries (name contains)…").to_string()).desired_width(f32::INFINITY));
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.query.trim().is_empty() {
@@ -298,6 +305,9 @@ impl SoundView {
                 Ok(info) if info["kind"] == "audio" => {
                     self.err = None;
                     self.pack = Some(Pack { path: p, info, pcm: HashMap::new(), pics: HashMap::new(), on: HashMap::new() });
+                    if first {
+                        self.job = Some(Job::Picture(0));
+                    }
                 }
                 Ok(_) => self.err = Some(t.t("Not a sound pack.").to_string()),
                 Err(e) => self.err = Some(t.t("Not shown: {error}").replace("{error}", &e)),

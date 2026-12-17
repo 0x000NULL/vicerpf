@@ -4,7 +4,8 @@
 //!     vicerpf-app [<game folder>]
 //!     vicerpf-app --week-one <list.jsonl> [<pictures folder>] [--auto <report.txt>]
 //!
-//! The game folder is the argument, else VICERPF_GAME_DIR, else asked for in the window. Its texts come in
+//! The game folder is the argument, else VICERPF_GAME_DIR, else asked for in the window. For checks,
+//! VICERPF_APP_TAB (browse, sound, map) picks the first tab and VICERPF_APP_SOUND opens a sound pack. Its texts come in
 //! the languages vicerpf has (src/lang, and a user's own file in <data folder>\lang), by their English text.
 
 mod backend;
@@ -54,7 +55,11 @@ impl App {
         if let Some(r) = &cc.wgpu_render_state {
             let _ = map::WINDOW_FORMAT.set(r.target_format);
         }
-        let mut app = App { game: game.as_ref().map(|g| g.display().to_string()).unwrap_or_default(), backend: None, tab: Tab::Browse, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default() };
+        let mut app = App { game: game.as_ref().map(|g| g.display().to_string()).unwrap_or_default(), backend: None, tab: match std::env::var("VICERPF_APP_TAB").as_deref() {
+                Ok("sound") => Tab::Sound,
+                Ok("map") => Tab::Map,
+                _ => Tab::Browse,
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default() };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
