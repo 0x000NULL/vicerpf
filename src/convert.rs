@@ -178,7 +178,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             ensure!(!texs.is_empty(), "{name} has no texture {stem}");
         }
         for t in texs {
-            let levels = match texture::levels(&t) {
+            let slices = match texture::slices(&t) {
                 Ok(b) => b,
                 Err(err) => {
                     n.miss(&format!("{name}/{}", t.name), err);
@@ -192,13 +192,14 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 continue;
             }
             // one file a texture: `mod pack` refuses a PNG and a DDS of one texture in one folder
-            match (dds_too, texture::png(&t, &levels[0])) {
+            // an array or cube maps: one DDS of every slice, a PNG would show one
+            match (dds_too || slices.len() > 1, texture::png(&t, &slices[0][0])) {
                 (false, Ok(png)) => {
                     write(&with_ext(&file, "png"), &png)?;
                     n.png += 1;
                 }
                 _ => {
-                    write(&with_ext(&file, "dds"), &texture::dds(&t, &levels))?;
+                    write(&with_ext(&file, "dds"), &texture::dds_slices(&t, &slices))?;
                     n.dds += 1;
                 }
             }
@@ -415,33 +416,36 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
     let up = std::cell::OnceCell::new();
     for t in textures {
         let name = only.map(crate::safe).or_else(|| names.get(t.hash).map(crate::safe)).unwrap_or_else(|| format!("{:016x}", t.hash));
-        if t.array_size > 1 || t.is_cube() {
-            // every slice in one DDS: a PNG would show one of them
-            match up.get_or_init(|| st.upstream().map_err(|e| e.to_string())).as_ref().map_err(|e| anyhow::anyhow!("{e}")).and_then(|up| crate::ttpf::slices_dds(up, t.hash)) {
-                Ok(dds) => {
-                    write(&with_ext(&dir.join(&name), "dds"), &dds)?;
-                    n.dds += 1;
-                }
-                Err(err) => n.miss(&format!("{}/{name}", path.display()), err),
+        match store_texture(&st, t, &up, dds_too) {
+            Ok((ext, bytes)) => {
+                write(&with_ext(&dir.join(&name), ext), &bytes)?;
+                if ext == "png" { n.png += 1 } else { n.dds += 1 }
             }
-            continue;
-        }
-        match (!dds_too).then(|| st.png(t)) {
-            Some(Ok(png)) => {
-                write(&with_ext(&dir.join(&name), "png"), &png)?;
-                n.png += 1;
-            }
-            png => match st.texture(t).and_then(|(tex, _)| Ok(texture::dds(&tex, &texture::levels(&tex)?))) {
-                Ok(dds) => {
-                    write(&with_ext(&dir.join(&name), "dds"), &dds)?;
-                    n.dds += 1;
-                }
-                // the PNG's error says more, when there is one
-                Err(err) => n.miss(&format!("{}/{name}", path.display()), png.and_then(Result::err).unwrap_or(err)),
-            },
+            Err(err) => n.miss(&format!("{}/{name}", path.display()), err),
         }
     }
     Ok(())
+}
+
+type Upstream = std::cell::OnceCell<std::result::Result<(bcpack::ttpf::Store, Vec<bcpack::ttpf::Texture>), String>>;
+
+/// One texture of a store as `convert` writes it: its extension and bytes. `up` is the store as bcpack-rs
+/// reads it, opened at the first array or cube map.
+fn store_texture(st: &crate::ttpf::Store, t: &bcpack::ttpf::Texture, up: &Upstream, dds_too: bool) -> Result<(&'static str, Vec<u8>)> {
+    if t.array_size > 1 || t.is_cube() {
+        // every slice in one DDS: a PNG would show one of them
+        let up = up.get_or_init(|| st.upstream().map_err(|e| e.to_string())).as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+        return Ok(("dds", crate::ttpf::slices_dds(up, t.hash)?));
+    }
+    let png = (!dds_too).then(|| st.png(t));
+    if let Some(Ok(png)) = png {
+        return Ok(("png", png));
+    }
+    match st.texture(t).and_then(|(tex, _)| Ok(texture::dds(&tex, &texture::levels(&tex)?))) {
+        Ok(dds) => Ok(("dds", dds)),
+        // the PNG's error says more, when there is one
+        Err(err) => Err(png.and_then(Result::err).unwrap_or(err)),
+    }
 }
 
 pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, wav: bool, join: Option<(&[String], &str)>) -> Result<()> {
@@ -537,6 +541,44 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Every texture of every store converts as `convert` writes it (VICERPF_GAME_DIR).
+    #[test]
+    #[ignore = "converts every store texture of the game"]
+    fn every_store_texture_converts() {
+        use rayon::prelude::*;
+        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
+        let (mut stores, mut dirs) = (Vec::new(), vec![std::path::PathBuf::from(dir)]);
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+                if p.is_dir() { dirs.push(p) } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttpf")) { stores.push(p) }
+            }
+        }
+        let results: Vec<(usize, usize, Vec<String>)> = stores
+            .par_iter()
+            .map(|p| {
+                let st = crate::ttpf::Store::open(p).unwrap();
+                let up = Upstream::new();
+                let (mut png, mut dds, mut failed) = (0, 0, Vec::new());
+                for t in &st.textures {
+                    match store_texture(&st, t, &up, false) {
+                        Ok(("png", _)) => png += 1,
+                        Ok(_) => dds += 1,
+                        Err(e) => failed.push(format!("{}: {:016x} (DXGI {}): {e:#}", p.display(), t.hash, t.dxgi)),
+                    }
+                }
+                // one line a store, so a run cut short still says how far it got
+                println!("{}: {png} PNG, {dds} DDS, {} failed", p.display(), failed.len());
+                (png, dds, failed)
+            })
+            .collect();
+        let failed: Vec<&String> = results.iter().flat_map(|r| &r.2).collect();
+        println!("{} stores: {} PNG, {} DDS, {} failed", stores.len(), results.iter().map(|r| r.0).sum::<usize>(), results.iter().map(|r| r.1).sum::<usize>(), failed.len());
+        for f in failed.iter().take(20) {
+            println!("  {f}");
+        }
+        assert!(!stores.is_empty() && failed.is_empty());
+    }
+
     /// `<dictionary>.ztd/<texture>` converts that texture alone, by its name without case, as a DDS
     /// with `.dds`; a name the dictionary does not hold is a failure (VICERPF_GAME_DIR).
     #[test]
@@ -581,10 +623,10 @@ mod tests {
     #[test]
     fn what_is_not_read_is_not_a_failure() {
         use vicerpf_core::platform::XBOX_SERIES;
-        let t = texture::Texture { name: "v".into(), width: 4, height: 4, depth: 6, levels: 1, format: (XBOX_SERIES.format)(28), tile_mode: 5, platform: &XBOX_SERIES, data: vec![0; 384], at: 0 };
+        let t = texture::Texture { name: "v".into(), width: 4, height: 4, depth: 6, kind: 3, levels: 1, format: (XBOX_SERIES.format)(28), tile_mode: 5, platform: &XBOX_SERIES, data: vec![0; 384], at: 0 };
         let mut n = Count::default();
-        n.miss("v", texture::levels(&t).unwrap_err());
-        assert_eq!((n.skipped, n.failed, n.not_read.get("array and volume textures")), (1, 0, Some(&1)));
+        n.miss("v", texture::slices(&t).unwrap_err());
+        assert_eq!((n.skipped, n.failed, n.not_read.get("volume textures")), (1, 0, Some(&1)));
         n.miss("x", anyhow::anyhow!("damaged"));
         assert_eq!((n.skipped, n.failed), (1, 1));
     }

@@ -151,6 +151,7 @@ impl Store {
             width: t.width,
             height: t.height,
             depth: 1,
+            kind: 1,
             levels: t.mips,
             format: (self.platform.format)(t.dxgi as u8),
             tile_mode: t.tile_mode as u8,
@@ -678,7 +679,7 @@ pub(crate) mod tests {
         let tiled = |w: u32, tm: u8, px: Vec<u8>| {
             let tiling = (XBOX_SERIES.stores.tiling)(tm).unwrap();
             let total = (tiling.mips)((tiling.pattern)(8, true).unwrap(), 8, 4, w, w, 1).unwrap().1 as usize;
-            let t = texture::Texture { name: String::new(), width: w, height: w, depth: 1, levels: 1, format: (XBOX_SERIES.stores.format)(71), tile_mode: tm, platform: XBOX_SERIES.stores, data: vec![0; total], at: 0 };
+            let t = texture::Texture { name: String::new(), width: w, height: w, depth: 1, kind: 1, levels: 1, format: (XBOX_SERIES.stores.format)(71), tile_mode: tm, platform: XBOX_SERIES.stores, data: vec![0; total], at: 0 };
             let mut bytes = t.data.clone();
             texture::replace(&mut bytes, &t, &texture::Image { width: w, height: w, kind: texture::Px::Rgba8, px }).unwrap();
             bytes

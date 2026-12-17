@@ -23,6 +23,8 @@ pub struct Texture {
     pub width: u32,
     pub height: u32,
     pub depth: u32,
+    /// +0x3E: 1 a texture or an array of them, 2 cube maps (faces +X, -X, +Y, -Y, +Z, -Z), 3 a volume.
+    pub kind: u8,
     pub levels: u32,
     /// What the format code (+0x3F) stands for on `platform`.
     pub format: Format,
@@ -79,6 +81,7 @@ pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<
             width,
             height,
             depth: (u16_(d, t + 0x3C)? as u32).max(1),
+            kind: *d.get(t + 0x3E).context("short texture header")?,
             levels: d[t + 0x42].max(1) as u32,
             format: (platform.format)(code),
             tile_mode: d[t + 0x40],
@@ -128,6 +131,25 @@ fn chain(t: &Texture) -> Result<(Vec<Place>, &'static str, usize)> {
 pub fn levels(t: &Texture) -> Result<Vec<Vec<u8>>> {
     let (levels, pat, elem) = chain(t)?;
     Ok(levels.iter().map(|p| detile(&t.data[p.off as usize..(p.off + p.len) as usize], p, pat, elem)).collect())
+}
+
+/// Every slice of `t` (one, unless it is an array or cube maps), each with its levels as `levels` gives them.
+/// An array's slices follow one another, each with its whole chain: of weapon_blood_map's five, read that way
+/// slice 1 is the smoother by far (`slice_order_of_dictionary_arrays`). Volumes are not read: their slices
+/// take less room than as many textures, so their tiles are laid out in three dimensions.
+pub fn slices(t: &Texture) -> Result<Vec<Vec<Vec<u8>>>> {
+    if t.depth == 1 {
+        return Ok(vec![levels(t)?]);
+    }
+    if t.kind == 3 {
+        return Err(anyhow::Error::new(crate::convert::NotRead("volume textures")).context(format!("volumes ({} slices) are not read", t.depth)));
+    }
+    let n = t.depth as usize;
+    ensure!(t.data.len() % n == 0, "{} bytes for {n} slices", t.data.len());
+    t.data
+        .chunks(t.data.len() / n)
+        .map(|d| levels(&Texture { name: String::new(), depth: 1, data: d.to_vec(), ..*t }))
+        .collect()
 }
 
 /// Level 0 of `t`, detiled: its elements row-major.
@@ -188,6 +210,7 @@ fn decode(dxgi: u32, w: u32, h: u32, lv: &[u8]) -> Result<Image> {
             (Px::Rgba16, px.flat_map(u16::to_le_bytes).collect())
         }
         34 => (Px::Rgba16, lv.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2], p[3], 0, 0, 255, 255]).collect()),
+        11 => (Px::Rgba16, lv.to_vec()),
         d => {
             let (mode, signed) = pixels::mode_from_dxgi(d).with_context(|| format!("DXGI format {d} has no PNG form (written as DDS)"))?;
             let (bw, bh) = (w.div_ceil(4) as usize, h.div_ceil(4) as usize);
@@ -319,6 +342,7 @@ fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
         53..=57 if img.kind == Px::Grey16 => img.px.clone(),
         53..=57 => rgba16()?.chunks_exact(4).flat_map(|p| p[0].to_le_bytes()).collect(),
         27..=32 => rgba()?,
+        11 => rgba16()?.iter().flat_map(|v| v.to_le_bytes()).collect(),
         87..=93 => rgba()?.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
         61 | 65 => rgba()?.chunks_exact(4).map(|p| p[0]).collect(),
         49 => rgba()?.chunks_exact(4).flat_map(|p| [p[0], p[1]]).collect(),
@@ -585,8 +609,15 @@ pub fn replace_dds(entry: &mut [u8], t: &Texture, levels: &[Vec<u8>]) -> Result<
 // Levels as a DDS file: a DX10 header with the texture's own DXGI format, then `levels` (all of `t`'s,
 // from `levels`, level 0 first).
 pub fn dds(t: &Texture, levels: &[Vec<u8>]) -> Vec<u8> {
+    dds_slices(t, &[levels.to_vec()])
+}
+
+/// `dds` of every slice of an array or of cube maps (`slices`), each with its levels.
+pub fn dds_slices(t: &Texture, slices: &[Vec<Vec<u8>>]) -> Vec<u8> {
+    let levels = &slices[0];
+    let cube = t.kind == 2 && slices.len() % 6 == 0;
     let lv0 = &levels[0];
-    let mut d = Vec::with_capacity(148 + levels.iter().map(Vec::len).sum::<usize>());
+    let mut d = Vec::with_capacity(148 + slices.iter().flatten().map(Vec::len).sum::<usize>());
     let mut put = |v: u32| d.extend_from_slice(&v.to_le_bytes());
     put(0x2053_4444); // "DDS "
     put(124);
@@ -605,16 +636,17 @@ pub fn dds(t: &Texture, levels: &[Vec<u8>]) -> Vec<u8> {
     for _ in 0..5 {
         put(0);
     }
-    put(0x1000 | if levels.len() > 1 { 0x8 | 0x40_0000 } else { 0 }); // TEXTURE, and COMPLEX MIPMAP for a chain
-    for _ in 0..4 {
+    put(0x1000 | if levels.len() > 1 || slices.len() > 1 { 0x8 } else { 0 } | if levels.len() > 1 { 0x40_0000 } else { 0 }); // TEXTURE, COMPLEX, MIPMAP
+    put(if cube { 0x200 | 0xFC00 } else { 0 }); // CUBEMAP and its six faces
+    for _ in 0..3 {
         put(0);
     }
     put(t.format.dxgi);
     put(3); // TEXTURE2D
+    put(if cube { 4 } else { 0 }); // TEXTURECUBE
+    put(if cube { slices.len() / 6 } else { slices.len() } as u32);
     put(0);
-    put(1);
-    put(0);
-    for l in levels {
+    for l in slices.iter().flatten() {
         d.extend_from_slice(l);
     }
     d
@@ -633,7 +665,7 @@ mod tests {
     /// a block one (BC7 is lossy: a flat colour, which it keeps exactly).
     #[test]
     fn replace_reads_back() {
-        for (dxgi, elem, block) in [(28u32, 4usize, false), (98, 16, true)] {
+        for (dxgi, elem, block) in [(28u32, 4usize, false), (11, 8, false), (98, 16, true)] {
             let pat = (gfx10().pattern)(elem, block).unwrap();
             // the first full chain the tail rules take
             let (w, h, levels, total) = [(256u32, 128u32), (512, 512), (256, 256), (128, 128), (64, 64)]
@@ -641,11 +673,13 @@ mod tests {
                 .flat_map(|(w, h)| (2..=10).rev().map(move |l| (w, h, l)))
                 .find_map(|(w, h, l)| Some((w, h, l, (gfx10().mips)(pat, elem as u64, if block { 4 } else { 1 }, w, h, l)?.1)))
                 .unwrap();
-            let t = Texture { name: "t".into(), width: w, height: h, depth: 1, levels, format: (XBOX_SERIES.format)(dxgi as u8), tile_mode: 5, platform: &XBOX_SERIES, data: vec![0; total as usize], at: 16 };
+            let t = Texture { name: "t".into(), width: w, height: h, depth: 1, kind: 1, levels, format: (XBOX_SERIES.format)(dxgi as u8), tile_mode: 5, platform: &XBOX_SERIES, data: vec![0; total as usize], at: 16 };
             let mut entry = vec![0u8; 16 + total as usize];
             let n = (w * h) as usize;
             let px = if block { [200u8, 40, 90, 255].repeat(n) } else { (0..n * 4).map(|i| (i * 7 % 251) as u8).collect() };
             let img = Image { width: w, height: h, kind: Px::Rgba8, px };
+            // DXGI 11 reads back as 16-bit samples
+            let img = if dxgi == 11 { Image { kind: Px::Rgba16, px: img.px.iter().flat_map(|&v| (v as u16 * 257).to_le_bytes()).collect(), ..img } } else { img };
             assert!(replace(&mut entry, &t, &img).unwrap());
             let t2 = Texture { data: entry[16..].to_vec(), ..t };
             assert!(pixels(&t2, &level0(&t2).unwrap()).unwrap() == img, "DXGI {dxgi}");
@@ -678,6 +712,26 @@ mod tests {
         assert!(pixels(&t, &got[0]).unwrap().px.chunks_exact(4).enumerate().filter(|(i, _)| (8..16).contains(&(i % 64)) && (8..16).contains(&(i / 64))).all(|(_, p)| p == [255, 0, 0, 255]));
     }
 
+    /// An array's slices are its stored bytes in turn, each a whole chain, and its DDS holds them all; cube maps
+    /// say so in the DDS (the cube flag, and the array size in cubes); a volume is not read.
+    #[test]
+    fn arrays_and_cube_maps_read_slice_by_slice() {
+        let (a, b) = (texture(71, 64, 64, 7, 1), texture(71, 64, 64, 7, 2));
+        let mut t = Texture { depth: 2, kind: 1, data: [a.data.clone(), b.data.clone()].concat(), ..texture(71, 64, 64, 7, 1) };
+        let s = slices(&t).unwrap();
+        assert!(s.len() == 2 && s[0] == levels(&a).unwrap() && s[1] == levels(&b).unwrap());
+        let u = |d: &[u8], o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+        let d = dds_slices(&t, &s);
+        assert_eq!((u(&d, 136), u(&d, 140), d.len()), (0, 2, 148 + 2 * s[0].iter().map(Vec::len).sum::<usize>()));
+        t.depth = 6;
+        t.kind = 2;
+        t.data = [&a.data[..]; 6].concat();
+        let d = dds_slices(&t, &slices(&t).unwrap());
+        assert_eq!((u(&d, 112) & 0xFE00, u(&d, 136), u(&d, 140)), (0xFE00, 4, 1));
+        t.kind = 3;
+        assert!(slices(&t).unwrap_err().downcast_ref::<crate::convert::NotRead>().is_some());
+    }
+
     /// A texture of `w` x `h` and `levels` levels in tile mode 5, its stored bytes numbers from `seed`.
     fn texture(dxgi: u8, w: u32, h: u32, levels: u32, seed: u64) -> Texture {
         let format = (XBOX_SERIES.format)(dxgi);
@@ -690,7 +744,7 @@ mod tests {
                 (x >> 56) as u8
             })
             .collect();
-        Texture { name: "t".into(), width: w, height: h, depth: 1, levels, format, tile_mode: 5, platform: &XBOX_SERIES, data, at: 0 }
+        Texture { name: "t".into(), width: w, height: h, depth: 1, kind: 1, levels, format, tile_mode: 5, platform: &XBOX_SERIES, data, at: 0 }
     }
 
     /// A DDS written by `dds` in another header form: the legacy header with FourCC `cc`, no DX10 header.
@@ -861,7 +915,7 @@ mod tests {
         }
     }
 
-    /// A dictionary of a 32x32 R16G16B16A16_UNORM texture (DXGI 11, which vicerpf does not decode; 8 bytes
+    /// A dictionary of a 32x32 R16G16B16A16_SNORM texture (DXGI 13, which vicerpf does not decode; 8 bytes
     /// an element at +0x0C) and a 32x32 R8G8B8A8 one: both read with the stored sizes, and the second decodes.
     #[test]
     fn a_format_vicerpf_does_not_decode_keeps_its_own_size() {
@@ -875,7 +929,7 @@ mod tests {
         put(0x38, &2u16.to_le_bytes());
         put(0x50, &v(0x60));
         put(0x58, &v(0x100));
-        for (t, side, unit, dxgi, at) in [(0x60, 32u16, 8u16, 11u8, 0u64), (0x100, 32, 4, 28, 0x2000)] {
+        for (t, side, unit, dxgi, at) in [(0x60, 32u16, 8u16, 13u8, 0u64), (0x100, 32, 4, 28, 0x2000)] {
             put(t + 8, &(side as u32 * side as u32).to_le_bytes());
             put(t + 0xC, &unit.to_le_bytes());
             put(t + 0x18, &p(at));
@@ -885,6 +939,91 @@ mod tests {
         let ts = dictionary(&XBOX_SERIES, &d, VIRT).unwrap();
         assert_eq!(ts.iter().map(|t| (t.data.len(), t.at)).collect::<Vec<_>>(), [(8192, VIRT), (4096, VIRT + 0x2000)]);
         assert!(level0(&ts[0]).is_err() && level0(&ts[1]).unwrap().len() == 4096);
+    }
+
+    /// How the arrays and volumes of the dictionaries hold their slices: stored bytes over one slice's chain.
+    #[test]
+    #[ignore]
+    fn slices_of_dictionary_arrays() {
+        let mut seen = std::collections::BTreeMap::<String, usize>::new();
+        crate::tests::virtual_blocks(&[5], |_, _, d, virt| {
+            let v = |o: usize| u64_(d, o).ok().filter(|p| (0x5000_0000..0x5000_0000 + virt as u64).contains(p)).map(|p| (p - 0x5000_0000) as usize);
+            let Ok(ts) = dictionary(&XBOX_SERIES, d, virt) else { return };
+            for (i, tex) in ts.iter().enumerate().filter(|(_, t)| t.depth > 1) {
+                let t = v(v(0x30).unwrap() + 8 * i).unwrap();
+                let one = tex;
+                let total = (|| {
+                    let tiling = (one.platform.tiling)(one.tile_mode)?;
+                    let elem = one.format.bytes?;
+                    let pat = (tiling.pattern)(elem, one.format.block)?;
+                    Some((tiling.mips)(pat, elem as u64, if one.format.block { 4 } else { 1 }, one.width, one.height, one.levels)?.1)
+                })();
+                let ratio = total.map(|t| format!("{:.3}", tex.data.len() as f64 / t as f64)).unwrap_or("-".into());
+                let key = format!("depth {} ratio {ratio} dxgi {} mode {} hdr3c..48 {:02x?}", tex.depth, tex.format.dxgi, tex.tile_mode, &d[t + 0x3C..t + 0x48]);
+                *seen.entry(key).or_default() += 1;
+            }
+        });
+        for (k, n) in &seen {
+            println!("{n:4} {k}");
+        }
+    }
+
+    /// The order of an array's slices in a dictionary: slice 1's level 0 read slice-major (each slice's whole
+    /// chain in turn) and level-major (each level holding every slice), the smoother of the two counted (only
+    /// arrays of more than one level outside the tail tell them apart). Then every array, cube map and volume
+    /// of the dictionaries through `slices`.
+    #[test]
+    #[ignore]
+    fn slice_order_of_dictionary_arrays() {
+        let mut want = std::collections::HashSet::new();
+        crate::tests::virtual_blocks(&[5], |name, _, d, virt| {
+            if dictionary(&XBOX_SERIES, d, virt).is_ok_and(|ts| ts.iter().any(|t| t.depth > 1)) {
+                want.insert(name.to_string());
+            }
+        });
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (mut slice_major, mut level_major) = (0, 0);
+        let mut read = std::collections::BTreeMap::<(u8, bool), usize>::new();
+        let rough = |img: &Image| {
+            let (ch, size) = img.kind.shape();
+            let row = img.width as usize * ch * size;
+            img.px.chunks(row).zip(img.px.chunks(row).skip(1)).map(|(a, b)| a.iter().zip(b).map(|(x, y)| (*x as i32 - *y as i32).unsigned_abs() as u64).sum::<u64>()).sum::<u64>()
+        };
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| want.contains(&format!("{}/{}", a.label, ctx.name(e)))) {
+                let d = a.read(&ctx.exe, e).unwrap();
+                for t in dictionary(&XBOX_SERIES, &d, e.virt as usize).unwrap().into_iter().filter(|t| t.depth > 1) {
+                    *read.entry((t.kind, slices(&t).is_ok())).or_default() += 1;
+                    let n = t.depth as usize;
+                    if t.kind == 3 || t.levels < 2 || t.data.len() % n != 0 {
+                        continue;
+                    }
+                    let one = |data: Vec<u8>| Texture { data, name: String::new(), depth: 1, ..t };
+                    let Ok((places, _, _)) = chain(&one(t.data[..t.data.len() / n].to_vec())) else { continue };
+                    let total = t.data.len() / n;
+                    let sm = t.data[total..2 * total].to_vec();
+                    let mut lm = vec![0u8; total];
+                    for p in &places {
+                        let at = (p.off as usize) * n + p.len as usize;
+                        lm[p.off as usize..(p.off + p.len) as usize].copy_from_slice(&t.data[at..at + p.len as usize]);
+                    }
+                    let score = |data: Vec<u8>| {
+                        let x = one(data);
+                        level0(&x).and_then(|l| pixels(&x, &l)).map(|i| rough(&i)).ok()
+                    };
+                    match (score(sm), score(lm)) {
+                        (Some(a), Some(b)) if a < b => slice_major += 1,
+                        (Some(a), Some(b)) if b < a => level_major += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        println!("slice 1 smoother read slice-major: {slice_major}, level-major: {level_major}");
+        println!("(kind, read): {read:?}");
+        assert!(slice_major > 0 && level_major == 0);
+        // every array and cube map reads; no volume does
+        assert!(read.keys().all(|&(kind, ok)| ok == (kind != 3)));
     }
 
     /// Every texture of every `.ztd` of the package (VICERPF_GAME_DIR; virtual blocks only, the pixels

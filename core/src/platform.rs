@@ -148,7 +148,7 @@ fn element_bytes(dxgi: u32) -> Option<usize> {
     Some(match dxgi {
         70..=72 | 79..=81 => 8,                    // BC1, BC4
         73..=78 | 82..=84 | 94..=99 => 16,         // BC2, BC3, BC5, BC6H, BC7
-        10 => 8,                                    // R16G16B16A16_FLOAT
+        10 | 11 => 8,                               // R16G16B16A16_FLOAT, _UNORM
         27..=32 | 87..=93 | 24 | 34 | 41 => 4,      // R8G8B8A8, B8G8R8A8/X8, R10G10B10A2, R16G16_FLOAT, R32_FLOAT
         53..=57 | 49 => 2,                          // R16, R8G8
         61 | 65 => 1,                               // R8, A8
@@ -265,7 +265,8 @@ mod tests {
         assert_eq!((XBOX_SERIES.format)(71), Format { dxgi: 71, bytes: Some(8), block: true });
         assert_eq!((XBOX_SERIES.format)(28), Format { dxgi: 28, bytes: Some(4), block: false });
         assert_eq!((XBOX_SERIES.format)(61), Format { dxgi: 61, bytes: Some(1), block: false });
-        assert_eq!((XBOX_SERIES.format)(11), Format { dxgi: 11, bytes: None, block: false });
+        assert_eq!((XBOX_SERIES.format)(11), Format { dxgi: 11, bytes: Some(8), block: false });
+        assert_eq!((XBOX_SERIES.format)(13), Format { dxgi: 13, bytes: None, block: false });
     }
 
     /// An archive opens as its header's platform; another letter is refused with what was found.

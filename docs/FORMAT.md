@@ -1147,7 +1147,7 @@ virtual block:
 | 0x38 | u16 | width |
 | 0x3A | u16 | height |
 | 0x3C | u16 | depth or array size |
-| 0x3E | u8 | kind. 3: each level is multiplied by its own depth, +0x3C shifted right by the level's number, at least 1. Any other: the whole size is multiplied by +0x3C |
+| 0x3E | u8 | kind: 1 a texture or an array, 2 cube maps (+0x3C counts the faces, six a cube), 3 a volume. 3: each level is multiplied by its own depth, +0x3C shifted right by the level's number, at least 1. Any other: the whole size is multiplied by +0x3C, the slices one after another, each with its whole chain (`texture::tests::slice_order_of_dictionary_arrays`) |
 | 0x3F | u8 | format, a DXGI number |
 | 0x40 | u8 | tile mode: 5 on every Xbox dictionary texture seen |
 | 0x42 | u8 | levels (the top 3 bits are 0 in all 6,738 dictionary textures) |

@@ -193,9 +193,10 @@ Each entry goes to its own path under the output folder, by what it holds:
   every texture as DDS instead of PNG. A DDS holds every level the texture has (its mip chain, DX10
   header, the texture's own DXGI format), so it holds all of the texture's stored pixels. BCn blocks are
   decoded by bcpack-rs; the 4 KiB Gfx10 detiling is ported from it. All 2,612 dictionaries of 1.0.2.1:
-  6,561 textures convert; 177 arrays and volumes (2 to 156 slices) are left out with a message and
-  counted as not converted, not as failed (`convert` of textures.rpf ends with status 0), and the rest of
-  their dictionary converts. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
+  6,561 textures convert, and the 57 arrays and cube maps (2 to 156 slices) as one DDS each with every
+  slice and level (cube maps flagged as such). The 120 volumes are left out with a message and counted as
+  not converted, not as failed (`convert` of textures.rpf ends with status 0), and the rest of their
+  dictionary converts: a volume's tiles are laid out in three dimensions, which vicerpf does not read. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
   builds before this one left out, 14 convert now and 118 are volumes.
 - Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack- or zlib-compressed) go to a folder with one
   PNG per texture, named by the name list or by the 16 hex digits of the texture's hash (src/ttpf.rs;
