@@ -342,6 +342,23 @@ So an extra archive can most likely be mounted by adding it inside a top archive
 `fileList` (with a `.patch.json` that adds an `<Item>`). A new pack would need the game to find a new folder
 under `pack\`, which the mod loader does not show it today. Neither has been run in the game yet.
 
+## Weapons (found in the game's files)
+
+packs.rpf's `packs/base/data/weapons/weapon_metadata.rpf` holds a folder for each of 112 weapons (and `_common`),
+each with one `weaponinfo.zmt`: PSIN data whose field names are not known. Three were found from the data:
+
+- `0xACEC22BE`: an item's id; the weapon's own item has the joaat of the folder's name (weapon_pistol_service:
+  0x62FDA717).
+- `0xBA466B50`: the display label, a key of the text table `idb_weapon` (data.rpf's
+  `data/lang/american_final.rpf/idb_weapon.zldbmt`, 362 labels): 0x63701876 is "Duke 1922". Attachments' labels are
+  in `idb_weapon_mod` (field `0x285CCECA`), ammunition's in `idb_ammo` (field `0x4E0CA903`).
+- `0x873EF899`: the joaat of a model's name: the weapon's base model (w_pi_duke_01) and its parts (grips, barrels,
+  magazines: w_pi_duke_01_mag_01). They are `.zdr` and `.zft` entries of data.rpf's `models/weapons.rpf`, named
+  with `_hi` or `_mid` after the name the metadata gives.
+
+73 of the 112 have a label (`vicerpf catalog weapons`), 64 of those a base model; melee weapons and tools name
+none in that field. The 39 without a label are vehicle weapons, animals and kinds of damage (weapon_drowning).
+
 ## Writing (vicerpf's choices, not the game's format)
 
 - The TOC is written in the clear: header +0x2E = 0, and chunk 1 dropped, since the game decrypts the

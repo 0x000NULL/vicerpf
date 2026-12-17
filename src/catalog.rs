@@ -1,0 +1,107 @@
+//! `vicerpf catalog weapons <game>`: the game's weapons from their metadata, `<weapon>/weaponinfo.zmt` of packs.rpf's
+//! `packs/base/data/weapons/weapon_metadata.rpf`: each one's display name and base model.
+//!
+//! weaponinfo.zmt is PSIN data whose field names are not known; these were found from the data (docs/FORMAT.md,
+//! "Weapons"): 0xBA466B50 holds the label, a key of the text table `idb_weapon` (0x63701876 is "Duke 1922"), and
+//! 0x873EF899 the joaat of a model's name, the weapon's base model (the shortest) and its parts' (grips, barrels,
+//! magazines), all in data.rpf's `models/weapons.rpf`. A weapon whose data names no label is not one a player
+//! holds (vehicle weapons, animals, damage kinds such as drowning) and is listed with that reason.
+
+use crate::Ctx;
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::path::Path;
+use vicerpf_core::hash::joaat;
+
+const LABEL: &str = "_0xBA466B50";
+const MODEL: &str = "_0x873EF899";
+
+/// One weapon of the catalog.
+pub struct Weapon {
+    /// Its folder in weapon_metadata.rpf (weapon_pistol_service).
+    pub id: String,
+    pub label: Option<String>,
+    /// Its base model's name (w_pi_duke_01), a `.zdr` or `.zft` in models/weapons.rpf (with _hi and _mid after it).
+    pub model: Option<String>,
+}
+
+/// The hex values (`0x` and 8 digits) of the elements named `tag` in `xml`, in order.
+fn values(xml: &str, tag: &str) -> Vec<u32> {
+    let open = format!("<{tag}>0x");
+    xml.match_indices(&open).filter_map(|(i, _)| u32::from_str_radix(xml.get(i + open.len()..i + open.len() + 8)?, 16).ok()).collect()
+}
+
+/// The display name and base model of a weapon, from its weaponinfo XML.
+fn weapon(id: &str, xml: &str, labels: &HashMap<u32, String>, models: &HashMap<u32, String>) -> Weapon {
+    let label = values(xml, LABEL).into_iter().find_map(|h| labels.get(&h).cloned());
+    let model = values(xml, MODEL).into_iter().filter_map(|h| models.get(&h)).min_by_key(|m| (m.len(), m.as_str())).cloned();
+    Weapon { id: id.to_string(), label, model }
+}
+
+/// The weapons of the game folder `game`, sorted by id.
+pub fn weapons(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Weapon>> {
+    let at = |p: &str| format!("{}/{p}", game.display());
+    let (table, e) = ctx.open(&at("data.rpf/data/lang/american_final.rpf/idb_weapon.zldbmt"))?;
+    let labels: HashMap<u32, String> = crate::texttable::entries(&table.read(&ctx.exe, &e.context("idb_weapon is not an entry")?)?)?.context("idb_weapon is not a text table")?.into_iter().collect();
+    let (ma, _) = ctx.open(&at("data.rpf/models/weapons.rpf"))?;
+    // the models' names without the level of detail after them (w_pi_duke_01_hi.zft: w_pi_duke_01), which is the
+    // name the metadata gives
+    let models: HashMap<u32, String> = ma
+        .entries
+        .iter()
+        .filter_map(|e| { let n = ctx.name(e); n.strip_suffix(".zft").or_else(|| n.strip_suffix(".zdr")).map(|n| n.trim_end_matches("_hi").trim_end_matches("_mid").to_string()) })
+        .map(|n| (joaat(&n), n))
+        .collect();
+    let (meta, _) = ctx.open(&at("packs.rpf/packs/base/data/weapons/weapon_metadata.rpf"))?;
+    let names = crate::convert::joaat_names(exe)?;
+    let lookup = |h: u32| names.get(&h).cloned();
+    let dict = crate::psin::Dict(&lookup);
+    let mut out = Vec::new();
+    for e in &meta.entries {
+        let name = ctx.name(e);
+        let Some(id) = name.strip_suffix("/weaponinfo.zmt") else { continue };
+        let xml = crate::convert::psin_xml(&meta.read(&ctx.exe, e)?, &dict).with_context(|| format!("{name}"))?;
+        out.push(weapon(id, &xml, &labels, &models));
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// `vicerpf catalog weapons`: a line a weapon (JSON with --json), then the counts.
+pub fn run(ctx: &Ctx, exe: &Path, game: &Path) -> Result<()> {
+    let ws = weapons(ctx, exe, game)?;
+    for w in &ws {
+        if ctx.json {
+            println!("{}", serde_json::json!({ "id": w.id, "label": w.label, "model": w.model, "reason": w.label.is_none().then_some("no label: not a weapon a player holds (a vehicle weapon, an animal or a kind of damage)") }));
+        } else {
+            match &w.label {
+                Some(l) => println!("{}  {l}  {}", w.id, w.model.as_deref().unwrap_or("(no model named)")),
+                None => println!("{}  (no label: not a weapon a player holds)", w.id),
+            }
+        }
+    }
+    let named = ws.iter().filter(|w| w.label.is_some()).count();
+    let modelled = ws.iter().filter(|w| w.label.is_some() && w.model.is_some()).count();
+    if ctx.json {
+        println!("{}", serde_json::json!({ "weapons": ws.len(), "named": named, "with_model": modelled }));
+    } else {
+        println!("{} weapons: {named} with a name ({modelled} of them with a model), {} without (not held by a player)", ws.len(), ws.len() - named);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A weaponinfo's label and base model are read from their fields, the shortest model name the base.
+    #[test]
+    fn a_weapon_gets_its_label_and_base_model() {
+        let xml = "<Item><_0xBA466B50>0x00000001</_0xBA466B50><_0x873EF899>0x00000002</_0x873EF899><_0x873EF899>0x00000003</_0x873EF899></Item>";
+        let labels = HashMap::from([(1, "Duke 1922".to_string())]);
+        let models = HashMap::from([(2, "w_pi_duke_01_mag_01".to_string()), (3, "w_pi_duke_01".to_string())]);
+        let w = weapon("weapon_pistol_service", xml, &labels, &models);
+        assert_eq!((w.label.as_deref(), w.model.as_deref()), (Some("Duke 1922"), Some("w_pi_duke_01")));
+        assert!(weapon("weapon_drowning", "<Item/>", &labels, &models).label.is_none());
+    }
+}

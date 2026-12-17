@@ -565,6 +565,21 @@ directly (`dir V:\common.rpf\data`, an editor, a texture tool, ripgrep). It is a
 to Server, Linux with `gio mount dav://127.0.0.1:8090/` or davfs2. Startup reads every archive's table
 (about 30 s for the whole package).
 
+## Catalogs
+
+`vicerpf catalog weapons <game folder>` lists the game's weapons from their metadata: each one's display name (as the
+game shows it) and its base model, then the counts. With `--json`, an object a weapon:
+
+```
+vicerpf catalog weapons D:\GTA6
+weapon_pistol_service  Duke 1922  w_pi_duke_01
+...
+112 weapons: 73 with a name (64 of them with a model), 39 without (not held by a player)
+```
+
+A weapon without a name is one no player holds (vehicle weapons, animals, kinds of damage), and says so. The
+fields are in FORMAT.md, "Weapons". Peds, props, shop items and interiors are not catalogued yet.
+
 ## Search and compare
 
 ```
