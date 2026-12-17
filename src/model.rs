@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 
 /// joaat("DiffuseTex"): the shader parameter of the base colour map.
 const DIFFUSE: u32 = 0xC8E8_C282;
+/// joaat("BumpTex"): the normal map's.
+const BUMP: u32 = 0x1E77_BF4C;
 /// The texture hash a shader names for "no texture" (docs/FORMAT.md, "Models").
 pub const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
 
@@ -69,6 +71,8 @@ pub struct Drawable {
     pub geometries: Vec<Geometry>,
     /// Per shader, its diffuse texture's hash (the texture stores' key).
     pub diffuse: Vec<Option<u64>>,
+    /// Per shader, its normal map's hash (BumpTex), when it names one; empty when none was read.
+    pub bump: Vec<Option<u64>>,
     /// The skeleton's bones, parents first, then the bones a model names that the skeleton lacks.
     /// Empty with geometries that follow bones: those of the drawable before it (see `join`).
     pub bones: Vec<Bone>,
@@ -130,16 +134,16 @@ pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
     ensure!(virt <= d.len(), "virtual block past the end");
     let r = R { d, virt };
     let mut out = Vec::new();
-    let mut first_shaders: Option<Vec<Option<u64>>> = None;
+    let mut first_shaders: Option<(Vec<Option<u64>>, Vec<Option<u64>>)> = None;
     for o in (0..virt.saturating_sub(0x60)).step_by(16) {
         let Some(models) = r.v(o + 0x50).and_then(|l| r.models(l)) else { continue };
         let sg = r.u64(o + 0x10)?;
-        let diffuse = match r.v(o + 0x10) {
-            Some(sg) => shaders(&r, sg)?,
+        let (diffuse, bump) = match r.v(o + 0x10) {
+            Some(sg) => (shaders(&r, sg, DIFFUSE)?, shaders(&r, sg, BUMP)?.into_iter().map(|h| h.filter(|&h| h != NO_TEXTURE)).collect()),
             None if sg == 0 => first_shaders.clone().unwrap_or_default(),
             None => continue,
         };
-        first_shaders.get_or_insert_with(|| diffuse.clone());
+        first_shaders.get_or_insert_with(|| (diffuse.clone(), bump.clone()));
         let mut bones = match r.v(o + 0x18) {
             Some(s) => skeleton(&r, s).unwrap_or_else(|e| {
                 eprintln!("skeleton at 0x{s:x}: {e:#}");
@@ -170,7 +174,7 @@ pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
             // geometry for a joined part)
             geometries.iter_mut().for_each(|g| (g.joints, g.weights) = (Vec::new(), Vec::new()));
         }
-        out.push(Drawable { geometries, diffuse, bones, name: String::new() });
+        out.push(Drawable { geometries, diffuse, bump, bones, name: String::new() });
     }
     Ok(out)
 }
@@ -274,9 +278,9 @@ pub fn shader_names(d: &[u8], virt: usize) -> Result<Vec<Vec<u32>>> {
     Ok(out)
 }
 
-/// Per shader of the shader group at `sg`, its diffuse texture's hash: `NO_TEXTURE` for a DiffuseTex
-/// parameter without a texture (the skin shaders of ped heads), None for a shader without one.
-fn shaders(r: &R, sg: usize) -> Result<Vec<Option<u64>>> {
+/// Per shader of the shader group at `sg`, the hash of its texture for the parameter `param` (DIFFUSE, BUMP):
+/// `NO_TEXTURE` for the parameter without a texture (the skin shaders of ped heads), None for a shader without it.
+fn shaders(r: &R, sg: usize, param: u32) -> Result<Vec<Option<u64>>> {
     let (Some(a), n) = (r.v(sg + 0x10), r.u16(sg + 0x18)? as usize) else { return Ok(Vec::new()) };
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -286,7 +290,7 @@ fn shaders(r: &R, sg: usize) -> Result<Vec<Option<u64>>> {
             let count = *r.d.get(params + 1)? as usize;
             (0..count).find_map(|k| {
                 let e = params + 8 + 8 * k;
-                (r.u32(e).ok()? == DIFFUSE).then_some(())?;
+                (r.u32(e).ok()? == param).then_some(())?;
                 let t = texs.and_then(|texs| r.v(texs + 8 * (r.u32(e + 4).ok()? as usize / 4)));
                 // the texture's name record: its hash
                 Some(t.and_then(|t| r.u64(r.v(t + 0x30)? + 8).ok()).unwrap_or(NO_TEXTURE))
@@ -521,7 +525,7 @@ pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
         let end = (1..52).filter(|&s| r.d[decl + 0xD0 + s] != 0).filter_map(|s| r.u32(decl + 4 * s).ok()).map(|o| o as usize).filter(|&o| o > start).min().unwrap_or(bytes);
         let size = r.d[decl + 0xD0].max(1) as usize;
         let positions = positions(&r, vd, decl, end.saturating_sub(start) / size).with_context(|| format!("vertex buffer {i}"))?;
-        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, normals: Vec::new(), indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bones: Vec::new(), name: String::new() });
+        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, normals: Vec::new(), indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bump: Vec::new(), bones: Vec::new(), name: String::new() });
     }
     Ok(out)
 }
@@ -573,7 +577,7 @@ pub fn join(mut bones: Vec<Bone>, mut parts: Vec<Drawable>) -> Result<Vec<Drawab
             bones[i].inverse_bind = affine(&bones[i].inverse_bind, &to_head);
         }
     }
-    parts.insert(0, Drawable { geometries: Vec::new(), diffuse: Vec::new(), bones, name: String::new() });
+    parts.insert(0, Drawable { geometries: Vec::new(), diffuse: Vec::new(), bump: Vec::new(), bones, name: String::new() });
     Ok(parts)
 }
 
@@ -743,8 +747,29 @@ impl Stores {
     }
 }
 
+/// A normal map whose blue is 0 everywhere (BC5: x and y only) with its z made, sqrt(1 - x^2 - y^2), as glTF
+/// wants it; None for one that has its z (BC1 and BC7 ones hold it in blue, about 255 on flat parts).
+/// shortcut: green is kept as the game stores it; not checked against glTF's +Y (flip it if bumps look inverted)
+fn with_z(png: &[u8]) -> Option<Vec<u8>> {
+    let img = crate::texture::read_png(png).ok()?;
+    if img.kind != crate::texture::Px::Rgba8 || img.px.chunks_exact(4).any(|p| p[2] != 0) {
+        return None;
+    }
+    let mut px = img.px.clone();
+    for p in px.chunks_exact_mut(4) {
+        let (x, y) = (p[0] as f32 / 127.5 - 1.0, p[1] as f32 / 127.5 - 1.0);
+        p[2] = (((1.0 - x * x - y * y).max(0.0).sqrt() + 1.0) * 127.5).round() as u8;
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, img.width, img.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().ok()?.write_image_data(&px).ok()?;
+    Some(out)
+}
+
 /// glTF binary of the drawables: a node and mesh per drawable, a primitive per geometry, a material
-/// per shader with its diffuse texture (PNG, from `tex`) when there is one. The game's Z-up axes
+/// per shader with its diffuse texture and its normal map (PNG, from `tex`) when it has them. The game's Z-up axes
 /// become glTF's Y-up ones. A drawable with bones also gets a node per bone, under one node of
 /// their own, and a skin of them all; its geometries that follow bones are a second mesh on a
 /// node with that skin (glTF wants every primitive of a skinned mesh to have joints). A drawable
@@ -754,7 +779,8 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
     let (mut skins, mut roots) = (Vec::new(), Vec::new());
     let (mut views, mut accessors, mut meshes, mut nodes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut materials, mut textures, mut images) = (Vec::new(), Vec::new(), Vec::new());
-    let mut image_of: HashMap<u64, Option<usize>> = HashMap::new();
+    // a texture's image, by its hash and whether it is a normal map (whose PNG gets its z made when it lacks one)
+    let mut image_of: HashMap<(u64, bool), Option<usize>> = HashMap::new();
     let mut view = |bin: &mut Vec<u8>, bytes: &[u8], target: Option<u32>| -> usize {
         while bin.len() % 4 != 0 {
             bin.push(0);
@@ -776,9 +802,11 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
             slot[si] = Some(materials.len());
             let mut m = json!({ "name": format!("drawable{di}_shader{si}"), "doubleSided": true,
                 "pbrMetallicRoughness": { "metallicFactor": 0.0, "roughnessFactor": 0.8 } });
-            if let Some(h) = *h {
-                let img = *image_of.entry(h).or_insert_with(|| {
-                    tex(h).map(|png| {
+            let maps = [(*h, false), (d.bump.get(si).copied().flatten(), true)];
+            for (h, normal) in maps {
+                let Some(h) = h else { continue };
+                let img = *image_of.entry((h, normal)).or_insert_with(|| {
+                    tex(h).map(|png| if normal { with_z(&png).unwrap_or(png) } else { png }).map(|png| {
                         let v = view(&mut bin, &png, None);
                         images.push(json!({ "name": format!("{h:016x}"), "bufferView": v, "mimeType": "image/png" }));
                         images.len() - 1
@@ -786,7 +814,11 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
                 });
                 if let Some(i) = img {
                     textures.push(json!({ "source": i, "sampler": 0 }));
-                    m["pbrMetallicRoughness"]["baseColorTexture"] = json!({ "index": textures.len() - 1 });
+                    if normal {
+                        m["normalTexture"] = json!({ "index": textures.len() - 1 });
+                    } else {
+                        m["pbrMetallicRoughness"]["baseColorTexture"] = json!({ "index": textures.len() - 1 });
+                    }
                 }
             }
             materials.push(m);
@@ -1098,6 +1130,7 @@ mod tests {
         let part = |name: &str, bones: Vec<Bone>, joints: [u16; 8]| Drawable {
             geometries: vec![Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints: vec![joints; 3], weights: vec![[128, 127, 0, 0, 0, 0, 0, 0]; 3] }],
             diffuse: vec![None],
+            bump: Vec::new(),
             bones,
             name: name.into(),
         };
@@ -1152,7 +1185,7 @@ mod tests {
     #[test]
     fn only_the_materials_a_primitive_uses_are_written() {
         let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
-        let d = Drawable { geometries: vec![tri(2), tri(0)], diffuse: vec![None, Some(NO_TEXTURE), None], bones: Vec::new(), name: "d".into() };
+        let d = Drawable { geometries: vec![tri(2), tri(0)], diffuse: vec![None, Some(NO_TEXTURE), None], bump: Vec::new(), bones: Vec::new(), name: "d".into() };
         let glb = glb("t", &[d], &mut |_| None).unwrap();
         let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let doc: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
@@ -1177,6 +1210,7 @@ mod tests {
                 weights: Vec::new(),
             }],
             diffuse: vec![None],
+            bump: Vec::new(),
             bones: Vec::new(),
             name: String::new(),
         };
@@ -1396,6 +1430,61 @@ mod tests {
             assert!(*n < 1000 || *same as f64 / *n as f64 > 0.95, "form {size}/0x{ty:x} does not follow the faces");
         }
         assert!(!forms.is_empty());
+    }
+
+    /// A two-channel normal map gets its z: flat (128, 128) becomes blue 255, an x of 0.71 (218, 128) z 0.70,
+    /// 217; a map that has its z (blue not 0) is left as it is.
+    #[test]
+    fn a_normal_map_without_z_gets_one() {
+        let enc = |px: &[u8]| {
+            let mut out = Vec::new();
+            {
+                let mut e = png::Encoder::new(&mut out, 2, 1);
+                e.set_color(png::ColorType::Rgba);
+                e.write_header().unwrap().write_image_data(px).unwrap();
+            }
+            out
+        };
+        let got = crate::texture::read_png(&with_z(&enc(&[128, 128, 0, 255, 218, 128, 0, 255])).unwrap()).unwrap();
+        assert_eq!((got.px[2], got.px[6]), (255, 217));
+        assert!(with_z(&enc(&[128, 128, 255, 255, 128, 128, 0, 255])).is_none());
+    }
+
+    /// The formats of the textures models name as their normal (BumpTex) and specular (SpecularTex) maps.
+    #[test]
+    #[ignore]
+    fn map_formats() {
+        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
+        let mut stores = Stores::open(Path::new(&dir));
+        let mut seen = std::collections::BTreeMap::<(&str, u32), usize>::new();
+        let mut sample: Vec<(&str, u32, u64)> = Vec::new();
+        let mut hashes = std::collections::HashSet::new();
+        crate::tests::virtual_blocks(&[2, 3, 4], |_, _, d, virt| {
+            for (h, params) in maps(d, virt).unwrap_or_default() {
+                for p in params {
+                    let kind = match p { 0x1E77_BF4C => "BumpTex", 0xC6F4_6E79 => "SpecularTex", _ => continue };
+                    if !hashes.insert((kind, h)) {
+                        continue;
+                    }
+                    let dxgi = stores.index.get(&stores.stored(h)).and_then(|i| stores.stores[i].textures.iter().find(|t| t.hash == stores.stored(h))).map_or(0, |t| t.dxgi);
+                    let k = seen.entry((kind, dxgi)).or_default();
+                    *k += 1;
+                    if *k <= 4 && [71, 83, 98].contains(&dxgi) {
+                        sample.push((kind, dxgi, h));
+                    }
+                }
+            }
+        });
+        for (kind, dxgi, h) in sample {
+            let Some(png) = stores.png(h) else { continue };
+            let img = crate::texture::read_png(&png).unwrap();
+            let n = (img.width * img.height) as f64;
+            let mean: Vec<String> = (0..4).map(|c| format!("{:.0}", img.px.iter().skip(c).step_by(4).map(|&v| v as f64).sum::<f64>() / n)).collect();
+            println!("{kind} DXGI {dxgi} {h:016x} {}x{} RGBA means {}", img.width, img.height, mean.join(" "));
+        }
+        for ((k, d), n) in &seen {
+            println!("{k} DXGI {d}: {n}");
+        }
     }
 
     /// Every model and `.zvert` of the package (VICERPF_GAME_DIR; virtual blocks only): a model's

@@ -229,8 +229,11 @@ Each entry goes to its own path under the output folder, by what it holds:
   core.ambience.bankloaded.rpf: 8,600 sounds in 12 s.
 - Models (drawables `.zdr`, drawable dictionaries `.zdd`, fragments `.zft`) go to glTF binary (`.glb`),
   which Blender opens (File > Import > glTF 2.0): the highest level of detail of every drawable in the
-  entry, its texture coordinates, and a material for each shader a primitive uses, with its diffuse texture, taken from the
-  texture stores beside the executable (`data/ttdb`) and embedded as PNG. A texture the stores lack
+  entry, its texture coordinates, and a material for each shader a primitive uses, with its diffuse texture and its
+  normal map (BumpTex), taken from the texture stores beside the executable (`data/ttdb`) and embedded as PNG. Of
+  the normal maps models name, 47,488 are BC1 and 1,937 BC7, which hold z in blue; the 1,818 BC5 ones hold x and
+  y only, and get z = sqrt(1 - x^2 - y^2) for glTF. Green is as the game stores it (not checked against glTF's
+  +Y). Specular maps are not written: their channels are not glTF's metallic and roughness. A texture the stores lack
   under the hash the model names is looked up in the game's duplicates tables
   (`ttdb/globalduplicates.ztdup` of textures.rpf and the packs), which give the hash it is stored
   under. A flags archive: 402 models
