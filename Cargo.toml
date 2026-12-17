@@ -35,6 +35,8 @@ ropus = "0.12.18"
 lewton = "0.10.2"
 claxon = "0.4.3"
 puremp3 = "0.1.0"
+# other tools' packages: forge9's mod.toml
+toml = "1"
 
 # the gui window: the system WebView (WebView2, WKWebView); elsewhere the gui opens in the browser
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

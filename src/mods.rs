@@ -680,6 +680,18 @@ impl std::fmt::Display for NotBuilt {
 /// (with every installed mod's) are built and put in place, the copy takes the package's place and the
 /// mod is listed; a failure at any step leaves the mods folder as it was (`change`).
 pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> Result<()> {
+    // another tool's package: made into a mod folder of vicerpf's own first
+    if crate::foreign::kind(src).is_some() {
+        let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-{}", std::process::id()));
+        let r = crate::foreign::convert(ctx, game, src, &tmp).and_then(|d| install(ctx, game, root, &d, force));
+        let _ = std::fs::remove_dir_all(&tmp);
+        for f in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+            if f.file_name().to_string_lossy().starts_with(&format!("vicerpf-foreign-{}-patch", std::process::id())) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        return r;
+    }
     let mut m = manifest(src)?;
     let name = State::name(&m).to_string();
     let (want, have) = (m["build"].as_str().unwrap_or_default(), game_build(game)?);
@@ -910,7 +922,7 @@ fn mod_in(dir: &Path) -> Result<PathBuf> {
     if let [one] = tops.as_slice() {
         places.extend([one.clone(), one.join("data")]);
     }
-    places.into_iter().find(|p| p.join(MANIFEST).is_file()).with_context(|| format!("the zip has no {MANIFEST} at its top, in data\\ or in its one top folder"))
+    places.into_iter().find(|p| p.join(MANIFEST).is_file() || crate::foreign::kind(p).is_some()).with_context(|| format!("the zip has no {MANIFEST} (nor another tool's manifest) at its top, in data\\ or in its one top folder"))
 }
 
 pub fn installed(root: &Path) -> Result<(Lock, Vec<(String, PathBuf)>)> {
@@ -1678,6 +1690,67 @@ mod tests {
         assert_eq!(z.file_name().unwrap(), "zipped-2.1.zip");
         install_zip(&ctx, &g, &root, &z, false).unwrap();
         assert_eq!(std::fs::read(root.join("vicerpf/packages/zipped/a.rpf/hello.txt")).unwrap(), b"from zipped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    /// Other tools' packages install as vicerpf mods: ragetools' openrage-mod/1 (and its older form), LML's
+    /// install.xml and forge9's mod.toml (an XML op guarded by base_sha256); Keystone's and HorizonMods' are
+    /// refused with the reason; a conflict one of them declares names both mods.
+    #[test]
+    fn other_tools_packages_install() {
+        use sha2::Digest;
+        use vicerpf_core::{hash::name64, rpf::Archive};
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-foreign-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let put = |rel: &str, body: &[u8]| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        let entry = |n: &str| {
+            // unmapped: a map of the file this path held before would be read otherwise
+            let a = crate::modpack::open_unmapped(&ctx, &root.join("rpf/a.rpf")).unwrap();
+            let e = a.entries.iter().find(|e| e.name == name64(n)).unwrap().clone();
+            a.read(&ctx.exe, &e).unwrap()
+        };
+        // openrage-mod/1: a data/<device>/ file, and a conflict with the LML mod below
+        put("or/mod.json", br#"{"schema":"openrage-mod/1","id":"OR-Hello","version":"1.2.0","targets":[{"title":"gta6","platform":"xbox-series","builds":["1.0.2.1"]}],"conflicts":["lml hello"],"load_after":[]}"#);
+        put("or/data/a/hello.txt", b"from openrage");
+        install(&ctx, &g, &root, &dir.join("or"), false).unwrap();
+        assert_eq!(entry("hello.txt"), b"from openrage");
+        // LML install.xml: a replacement by archive and row; it clashes with the openrage mod
+        put("lml/install.xml", br#"<?xml version="1.0"?><EasyInstall><Name>LML Hello</Name><Author>a</Author><Version>0.1</Version><Resources><Resource><FileReplacement><GamePath>a.rpf\hello.txt</GamePath><FilePath>bodies/hello.txt</FilePath></FileReplacement></Resource></Resources></EasyInstall>"#);
+        put("lml/bodies/hello.txt", b"from lml");
+        let e = format!("{:#}", install(&ctx, &g, &root, &dir.join("lml"), false).unwrap_err());
+        assert!(e.contains("or-hello and LML Hello conflict"), "{e}");
+        uninstall(&ctx, &g, &root, "or-hello").unwrap();
+        install(&ctx, &g, &root, &dir.join("lml"), false).unwrap();
+        assert_eq!(entry("hello.txt"), b"from lml");
+        // the older openrage form: archive, row and body
+        put("legacy/mod.json", br#"{"format":"openrage-gta6-mod","name":"legacy","version":"1.0","author":"s","about":"x","files":[{"archive":"a.rpf","row":["w.xml"],"body":"bodies/w.xml"}]}"#);
+        put("legacy/bodies/w.xml", b"<w a='1'/>");
+        install(&ctx, &g, &root, &dir.join("legacy"), false).unwrap();
+        assert_eq!(entry("w.xml"), b"<w a='1'/>");
+        uninstall(&ctx, &g, &root, "legacy").unwrap();
+        // forge9 mod.toml: an XML attribute set on the entry by index, guarded by its SHA-256
+        let a = Archive::open(&ctx.exe, &g.join("a.rpf")).unwrap();
+        let idx = a.entries.iter().position(|e| e.name == name64("w.xml")).unwrap();
+        let sum: String = sha2::Sha256::digest(b"<w/>").iter().map(|b| format!("{b:02x}")).collect();
+        put("f9/mod.toml", format!("[mod]\nname = \"f9-tweak\"\nversion = \"0.1.0\"\ntarget_archive = \"a.rpf\"\n\n[[patch]]\npath = \"{idx}\"\nbase_sha256 = \"{sum}\"\n\n[[patch.op]]\ntype = \"xml\"\npath = \"w\"\nattr = \"k\"\nvalue = \"v\"\n").as_bytes());
+        install(&ctx, &g, &root, &dir.join("f9"), false).unwrap();
+        assert_eq!(entry("w.xml"), b"<w k=\"v\"/>");
+        // made against another w.xml: refused with the reason
+        put("f9bad/mod.toml", format!("[mod]\nname = \"f9-bad\"\nversion = \"0.1.0\"\ntarget_archive = \"a.rpf\"\n\n[[patch]]\npath = \"{idx}\"\nbase_sha256 = \"{}\"\n\n[[patch.op]]\ntype = \"xml\"\npath = \"w\"\nattr = \"k\"\nvalue = \"w\"\n", "0".repeat(64)).as_bytes());
+        assert!(format!("{:#}", install(&ctx, &g, &root, &dir.join("f9bad"), false).unwrap_err()).contains("the game was updated"));
+        // Keystone and HorizonMods carry nothing for the game's archives
+        put("ks/mod.json", br#"{"spec":1,"id":"someone.horn","name":"Horn","version":"1.0.0","authors":["s"],"license":"MIT","kind":"plugin","framework":{"id":"vicehook"},"entry":"horn.asi","builds":["xbox-1.0.2.1"]}"#);
+        assert!(format!("{:#}", install(&ctx, &g, &root, &dir.join("ks"), false).unwrap_err()).contains("Keystone package carries plugins"));
+        put("hz/pack.json", br#"{"ident":"a/b","title":"t","rev":"1.0.0","blurb":"By HorizonMods","credits":[{"who":"x","role":"y"}],"licence":"MIT","class":"asset","target":{"game":"gta6","builds":["1.0.2.1"]},"place":[]}"#);
+        assert!(format!("{:#}", install(&ctx, &g, &root, &dir.join("hz"), false).unwrap_err()).contains("HorizonMods pack writes only under"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

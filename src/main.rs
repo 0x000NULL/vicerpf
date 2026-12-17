@@ -7,6 +7,7 @@
 mod awc;
 mod convert;
 mod dav;
+mod foreign;
 mod gui;
 mod hashtool;
 mod lang;

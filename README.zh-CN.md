@@ -49,7 +49,7 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
    （`%LOCALAPPDATA%\victory\mods`）；其他兼容层请用 `--layer larp`、`darner` 或 `vodka` 启动 vicerpf，或用 `--mods` 指定。
 7. 像平常一样在你的兼容层下启动游戏并打开暂停菜单：菜单第一页的图标来自这个字典，所以你修改过的图标会显示在那里。
 
-要撤销，在 Changes 面板中点击该模组旁边的 **Uninstall**。文本（某个表的标签）、声音（WAV、Ogg、FLAC 或 MP3 文件）和其他条目也用同样的方法替换（`.patch.json` 文件只改条目的一部分，所以两个模组可以往同一个列表里各加一项）：
+要撤销，在 Changes 面板中点击该模组旁边的 **Uninstall**。文本（某个表的标签）、声音（WAV、Ogg、FLAC 或 MP3 文件）和其他条目也用同样的方法替换（`.patch.json` 文件只改条目的一部分，所以两个模组可以往同一个列表里各加一项；ragetools、LML 和 forge9 的包也能这样安装）：
 [Desktop app](docs/REFERENCE.md#desktop-app) 和 [Mods](docs/REFERENCE.md#mods)（英文）说明了每种条目接受什么。
 
 ## 用法

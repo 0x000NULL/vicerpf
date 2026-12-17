@@ -6,7 +6,9 @@
 //!   `replace` puts it in their place, `remove: true` takes them out, `set` changes their text. A path
 //!   that ends in `/@name` names an attribute: `set` gives it a value, `remove` takes it out.
 //! - `{"offset": 64, "find": "01 00", "replace": "02 00"}`: bytes of the entry, at that offset.
-//! - `{"find": "...", "replace": "..."}`: text of a text entry, found exactly once.
+//! - `{"find": "...", "replace": "..."}`: text of a text entry, found exactly once (or `count` times).
+//!
+//! `set` takes `expect` too: the value or text it must find first.
 //!
 //! XPath works on the XML `convert` writes for PSIN files, PSO resources and RBF0 files, and on XML
 //! files of the game. `"sha256"` (the entry's, as the patch was made against it) refuses the patch
@@ -325,8 +327,14 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
             let e = doc.at_mut(&p);
             match what[0] {
                 "set" => match e.attrs.iter_mut().find(|x| same(&a, &x.0)) {
-                    Some(x) => x.1 = text("set")?.to_string(),
-                    None => e.attrs.push((a.clone(), text("set")?.to_string())),
+                    Some(x) => {
+                        ensure!(op["expect"].as_str().is_none_or(|w| w == x.1), "{path}: the value is {:?}, not the {:?} the patch expects", x.1, op["expect"].as_str().unwrap_or_default());
+                        x.1 = text("set")?.to_string()
+                    }
+                    None => {
+                        ensure!(op["expect"].is_null(), "{path}: <{}> has no attribute {a}, and the patch expects one", e.name);
+                        e.attrs.push((a.clone(), text("set")?.to_string()))
+                    }
                 },
                 "remove" => {
                     let n = e.attrs.len();
@@ -368,6 +376,7 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
             _ => {
                 let e = doc.at_mut(&p);
                 ensure!(e.elements().next().is_none(), "{path}: <{}> holds elements, so set cannot change its text; use replace", e.name);
+                ensure!(op["expect"].as_str().is_none_or(|w| w == e.text()), "{path}: the text is {:?}, not the {:?} the patch expects", e.text(), op["expect"].as_str().unwrap_or_default());
                 e.kids = vec![Node::Text(text("set")?.to_string())];
             }
         }
@@ -456,9 +465,10 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
             bytes[off..off + f.len()].copy_from_slice(&r);
         } else {
             let s = std::str::from_utf8(&bytes).map_err(|_| anyhow::anyhow!("{}: {name} is not text: give an offset and hex bytes", at(i)))?;
+            let want = op.get("count").map_or(Some(1), Value::as_u64).with_context(|| format!("{}: count is not a number", at(i)))? as usize;
             let n = s.matches(find).count();
-            ensure!(n == 1, "{}: {find:?} is in {name} {n} times; it must be there once", at(i));
-            bytes = s.replacen(find, repl, 1).into_bytes();
+            ensure!(n == want, "{}: {find:?} is in {name} {n} times; it must be there {want}", at(i));
+            bytes = s.replace(find, repl).into_bytes();
         }
         i += 1;
     }

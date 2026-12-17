@@ -873,6 +873,36 @@ vicerpf mod uninstall H:\GTA6\GTA6.Xbox.v1.0.2.1 my-mod
 vicerpf mod redeploy  H:\GTA6\GTA6.Xbox.v1.0.2.1         # after a game update
 ```
 
+A manifest can name other mods. `requires` lists mods that have to be installed first. `conflicts` lists mods
+that can't be installed with this one, and it counts both ways. `load_after` and `load_before` set its place
+next to those mods when both are installed:
+
+```json
+{ "name": "my-mod", "version": "1.2", "files": ["data.rpf/data/lang/american_final.rpf/global.json"],
+  "requires": ["base-fixes"], "conflicts": ["other-labels"], "load_after": ["base-fixes"] }
+```
+
+An install that would break one of these is refused, and the message names both mods ("my-mod and
+other-labels conflict"). A new mod goes after the mods it loads after, even when its `order` asks for an
+earlier place. `mod uninstall` won't remove a mod another one requires, and `mod order` won't move a mod to
+the wrong side of one it names.
+
+`vicerpf mod zip <mod folder>` writes the folder as one zip, `<name>-<version>.zip`, with the manifest at its
+top, to share it. `mod install` takes that zip.
+
+`mod install` also takes other tools' packages, as a folder or a zip:
+
+- ragetools' `openrage-mod/1` (`mod.json`): `data/<device>/<path>` goes to `<device>.rpf/<path>`, `files/<path>`
+  to that path, and `archive_patches` (the older form's `files`) by archive and row. Its `requires`,
+  `conflicts`, `load_after` and `load_before` carry over. Streamed assets (`stream/`) are left out with a
+  warning, because they name no archive.
+- LML's `install.xml`: each `FileReplacement` puts its `FilePath` at its `GamePath` (`data.rpf/data/x.meta`).
+- forge9's `mod.toml`: each `[[patch]]` names an entry of `target_archive` by index (`5/3`). A `file` replaces it,
+  and its text, xml and bytes ops become a `.patch.json` (Patches, below) guarded by `base_sha256`.
+- Keystone's `mod.json` and HorizonMods' `pack.json` are refused, with the reason. Keystone packages carry
+  plugins for a framework, which ViceHook's installer installs. HorizonMods packs write only under
+  `<game>\horizon`, never into the game's archives.
+
 `mod install` also takes a `.zip`. The mod folder in it is the one with `vicerpf-mod.json`: at the zip's
 top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in its one top folder. The zip is
 unpacked into a temporary folder, installed from there, and the copy is removed. A zip entry whose path
@@ -952,7 +982,8 @@ load order, on top of what the mods before did:
   that child), `[k='v']` (that child's text) and `[text()='v']`. A name or value can be written as `convert`
   shows it with names, or with the hash it has without them (`_0x1234ABCD`).
 - `{"offset": 64, "find": "01 00", "replace": "02 00"}` changes bytes of the entry, the same number of them, and
-  `{"find": "...", "replace": "..."}` changes text that is in a text entry exactly once.
+  `{"find": "...", "replace": "..."}` changes text that is in a text entry exactly once (or `count` times).
+  `set` also takes `expect`: the value or text it has to find there first.
 - `sha256` is the entry's, as the patch was made against it. When the entry differs (after a game update, or
   under another mod's whole file), the install is refused and says both hashes. A byte or text patch needs
   it, and the refusal for a missing one gives this game's hash to copy. A path that finds nothing is

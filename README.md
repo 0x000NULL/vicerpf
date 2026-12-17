@@ -53,7 +53,7 @@ larp and their forks.
 
 To undo it, click Uninstall next to the mod in the Changes panel. Texts (a table's labels), sounds (from a WAV, Ogg,
 FLAC or MP3 file) and other entries are replaced the same way. A `.patch.json` file changes part of an entry, so
-two mods can each add to one list. [Desktop app](docs/REFERENCE.md#desktop-app) and [Mods](docs/REFERENCE.md#mods) say what
+two mods can each add to one list. ragetools', LML and forge9 packages install the same way. [Desktop app](docs/REFERENCE.md#desktop-app) and [Mods](docs/REFERENCE.md#mods) say what
 each one takes.
 
 ## Use
