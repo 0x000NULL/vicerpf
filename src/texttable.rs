@@ -93,6 +93,12 @@ impl Layout {
         let s = d.get(at + (word >> 20) as usize..at + len).context("string out of range")?;
         Ok(Some(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]))
     }
+
+    /// Where in the table a value's string starts; None for a value that is not a string.
+    fn place(&self, word: u64) -> Option<usize> {
+        let page = (word & 0xF_FFFF).checked_sub(4)?;
+        Some(self.pages.get(page as usize)?.1 + (word >> 20) as usize)
+    }
 }
 
 /// key -> text, by key; None when the entry is a resource of this kind holding no strings.
@@ -110,7 +116,8 @@ pub fn entries(d: &[u8]) -> Result<Option<Vec<(u32, String)>>> {
 }
 
 /// `d` with the texts of `edits` (key, text) put in; the same bytes when every text is already the
-/// table's. New texts go at the end of the last string page, which moves to the end of the resource,
+/// table's. A text that fits the label's own bytes goes over them, and the table keeps its size. Other
+/// new texts go at the end of the last string page, which moves to the end of the resource,
 /// and the resource is zero-padded to a multiple of 64 KiB (under 32 MiB); +0x4E becomes 0, so nothing
 /// is trimmed (the moved page lies past where a nonzero used size would cut). A key the table does not
 /// have is a new label: a value for it goes at the end of the values, which move to the end of the
@@ -135,11 +142,36 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
             }
         }
     }
+    // A text no longer than the old one, whose bytes no other label points into, goes over the old one
+    // (the rest zeroed): the table keeps its size, so its archive can be written in place and keep its
+    // signature. The others go into the last page, copied after these.
+    let mut out = d.to_vec();
+    let mut starts: Vec<(usize, u32)> = l.keys.iter().filter_map(|&(k, w)| Some((l.place(rd64(d, w)?)?, k))).collect();
+    starts.sort_unstable();
+    let new_text = |k: u32| last.get(&k).map(|&i| edits[i].1.as_str());
+    let mut rest = Vec::new();
     for (i, (key, text)) in edits.iter().enumerate() {
         if last.get(key) != Some(&i) {
             continue;
         }
         ensure!(!text.as_bytes().contains(&0), "label 0x{key:08X}: the text holds a NUL");
+        let at = slots.get(key).and_then(|&w| Some((l.place(rd64(d, w)?)?, l.text(d, rd64(d, w)?).ok()??.len())));
+        match at {
+            // its own: every label that starts in it starts where it does and is given the same text (one
+            // string, as "Settings", may be several labels'), and none starts before it and runs on into it
+            Some((s, old))
+                if text.len() <= old
+                    && starts[starts.partition_point(|x| x.0 < s)..starts.partition_point(|x| x.0 < s + old)].iter().all(|&(p, k)| p == s && new_text(k) == Some(text.as_str()))
+                    && (d[s - 1] == 0 || l.pages.iter().any(|p| p.1 == s)) =>
+            {
+                out[s..s + text.len()].copy_from_slice(text.as_bytes());
+                out[s + text.len()..s + old].fill(0);
+            }
+            _ => rest.push(i),
+        }
+    }
+    page.copy_from_slice(&out[last_at..last_at + last_len]);
+    for (key, text) in rest.into_iter().map(|i| &edits[i]) {
         let word = (page.len() as u64) << 20 | kind;
         match slots.get(key) {
             Some(&w) => words.push((w, word)),
@@ -149,10 +181,9 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
         page.push(0);
     }
     if words.is_empty() && added.is_empty() {
-        return Ok(d.to_vec());
+        return Ok(out);
     }
     ensure!(page.len() <= 0x10_0000, "the last string page would pass 1 MiB ({} bytes)", page.len());
-    let mut out = d.to_vec();
     out.resize(out.len().next_multiple_of(16), 0);
     let at = out.len();
     out.extend_from_slice(&page);
@@ -304,6 +335,40 @@ pub mod tests {
         assert_eq!(apply(&used, &[(0x7C40_7083, "Cash".into())]).unwrap(), used);
         assert_eq!(apply(&used, &[(0x7C40_7083, "Money money".into())]).unwrap()[0x4E..0x50], [0, 0]);
         assert_eq!(from_json(br#"{"0x7C407083": "a", "cash": "b"}"#).unwrap(), vec![(0x7C40_7083, "a".into()), (vicerpf_core::hash::joaat("cash"), "b".into())]);
+    }
+
+    /// A text that fits the label's own bytes goes over them and the table keeps its size; one whose bytes
+    /// another label shares (a tail of its text) goes to the end, so the other keeps its text.
+    #[test]
+    fn a_text_that_fits_is_written_in_place() {
+        let d = table();
+        let e = apply(&d, &[(0x7C40_7083, "Dosh".into())]).unwrap();
+        assert_eq!((e.len(), &e[0xA0..0xA5]), (d.len(), &b"Dosh\0"[..]));
+        let e = apply(&d, &[(0x7C40_7083, "Ca".into())]).unwrap();
+        assert_eq!((e.len(), &e[0xA0..0xA5], entries(&e).unwrap().unwrap()), (d.len(), &b"Ca\0\0\0"[..], vec![(0x7C40_7083, "Ca".to_string())]));
+        // a second label, 0x1234, on the tail "ash" of "Cash": the values move past the end and grow to two
+        let mut s = d.clone();
+        let v = s.len();
+        s.extend_from_slice(&[0u64, 4, 0, 1 << 20 | 4].iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>());
+        s[0x70 + 4..0x70 + 8].copy_from_slice(&32u32.to_le_bytes());
+        s[0x70 + 8..0x70 + 16].copy_from_slice(&(0x5000_0000 + v as u64).to_le_bytes());
+        s[0xC1] = 0x34;
+        s[0xE0..0xE4].copy_from_slice(&0x1234u32.to_le_bytes());
+        s[0xE8..0xF0].copy_from_slice(&(1u64 << 24 | 1).to_le_bytes());
+        assert_eq!(entries(&s).unwrap().unwrap(), vec![(0x1234, "ash".to_string()), (0x7C40_7083, "Cash".to_string())]);
+        for (k, t) in [(0x7C40_7083, "Dosh"), (0x1234, "ump")] {
+            let e = apply(&s, &[(k, t.into())]).unwrap();
+            assert!(e.len() > s.len(), "{t}: appended");
+            let want = if k == 0x1234 { [(0x1234, "ump"), (0x7C40_7083, "Cash")] } else { [(0x1234, "ash"), (0x7C40_7083, "Dosh")] };
+            assert_eq!(entries(&e).unwrap().unwrap(), want.map(|(k, t)| (k, t.to_string())).to_vec());
+        }
+        // both labels on the whole of "Cash": in place when both are given one text, else at the end
+        let v = s.len() - 32;
+        s[v + 24..v + 32].copy_from_slice(&4u64.to_le_bytes());
+        let both = apply(&s, &[(0x7C40_7083, "Dosh".into()), (0x1234, "Dosh".into())]).unwrap();
+        assert_eq!((both.len(), entries(&both).unwrap().unwrap()), (s.len(), vec![(0x1234, "Dosh".to_string()), (0x7C40_7083, "Dosh".to_string())]));
+        let one = apply(&s, &[(0x7C40_7083, "Dosh".into())]).unwrap();
+        assert_eq!((one.len() > s.len(), entries(&one).unwrap().unwrap()), (true, vec![(0x1234, "Cash".to_string()), (0x7C40_7083, "Dosh".to_string())]));
     }
 
     /// The map of the table (offset, size) in `d`, as `layout` finds it.

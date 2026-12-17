@@ -426,6 +426,12 @@ impl State {
             let p = rpf.join(rel);
             modpack::put_back(&p, *had).with_context(|| format!("putting back {} as it was before a mod command that did not finish", p.display()))?;
         }
+        // an archive put back is not the one the list of archives written in place may name: the loader
+        // then turns the signature check off, which every archive loads with
+        if !undo.is_empty() {
+            let undone: Vec<String> = undo.iter().map(|u| u.0.clone()).collect();
+            modpack::signed_list(&rpf, &undone, &[]).with_context(|| format!("writing {}", rpf.join(modpack::SIGNED).display()))?;
+        }
         let mut gone = Vec::new();
         for d in std::fs::read_dir(self.dir().join("packages")).into_iter().flatten().flatten() {
             let n = d.file_name().to_string_lossy().into_owned();
@@ -648,6 +654,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
     was.save()?;
     let written = modpack::commit(ctx, built)?;
     let mut kept = Vec::new();
+    let mut removed = Vec::new();
     for old in gone {
         let p = rpf.join(&old);
         if p.is_file() {
@@ -655,9 +662,13 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
                 // the game may have it open: listed still, the next deploy removes it
                 eprintln!("warning: {} is no longer needed but could not be removed ({e}); the next install, uninstall or redeploy removes it", p.display());
                 kept.push(old);
+                continue;
             }
         }
+        removed.push(old);
     }
+    // the list of archives written in place names none that is gone
+    modpack::signed_list(&rpf, &removed, &[]).with_context(|| format!("writing {}", rpf.join(modpack::SIGNED).display()))?;
     st.deployed = untouched.into_iter().chain(written).chain(kept).collect();
     st.deployed.sort_by_key(|d| d.to_ascii_lowercase());
     st.built_for = game_build(game)?;
@@ -1383,8 +1394,15 @@ mod tests {
     }
 
     /// Every file under `d` with its bytes.
+    /// Every file under `d` and its bytes; the list of archives written in place without its write times,
+    /// which a rebuild of the same bytes changes.
     fn snapshot(d: &Path) -> Vec<(String, Vec<u8>)> {
-        crate::modpack::files(d).unwrap_or_default().into_iter().map(|(r, p)| (r, std::fs::read(p).unwrap())).collect()
+        let untimed = |b: Vec<u8>| String::from_utf8_lossy(&b).lines().map(|l| l.rsplit_once('\t').map_or(l, |x| x.0).to_string() + "\n").collect::<String>().into_bytes();
+        crate::modpack::files(d).unwrap_or_default().into_iter().map(|(r, p)| {
+            let b = std::fs::read(&p).unwrap();
+            let b = if r.ends_with(crate::modpack::SIGNED) { untimed(b) } else { b };
+            (r, b)
+        }).collect()
     }
 
     /// An install whose second archive fails changes nothing (no archive put in place, the mod not listed,

@@ -101,10 +101,14 @@ fn zlib(piece: &[u8]) -> Result<Vec<u8>> {
     Ok(z.finish()?)
 }
 
-/// Zopfli's zlib: slow, and a few percent smaller than zlib's best, which the game's own chunks often are.
-fn tight_zlib(piece: &[u8]) -> Result<Vec<u8>> {
+/// Zopfli's zlib, of `iterations` passes: slow, and a few percent smaller than zlib's best, which the
+/// game's own chunks often are. Its 15 by default did not reach the game's size for the 3.8 MB text table
+/// data.rpf/data/lang/american_final.rpf/global.zldbmt (1,347,571 bytes against 1,343,296); 60 did
+/// (1,340,185, 25 s).
+fn tight_zlib(piece: &[u8], iterations: u64) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    zopfli::compress(zopfli::Options::default(), zopfli::Format::Zlib, piece, &mut out)?;
+    let o = zopfli::Options { iteration_count: std::num::NonZeroU64::new(iterations).context("no passes")?, ..Default::default() };
+    zopfli::compress(o, zopfli::Format::Zlib, piece, &mut out)?;
     Ok(out)
 }
 
@@ -419,10 +423,17 @@ fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Resu
             }
             let s = match c.codec {
                 0 => piece.to_vec(),
-                3 => match zlib(piece)? {
-                    z if z.len() <= c.stored as usize => z,
-                    _ => tight_zlib(piece)?,
-                },
+                // tighter and slower until it fits
+                3 => {
+                    let mut z = zlib(piece)?;
+                    for n in [15, 100] {
+                        if z.len() <= c.stored as usize {
+                            break;
+                        }
+                        z = tight_zlib(piece, n)?;
+                    }
+                    z
+                }
                 n => bail!("chunk {k} has codec {n}, which is not written yet"),
             };
             ensure!(s.len() <= c.stored as usize, "chunk {k} compresses to {} bytes, and it has {}", s.len(), c.stored);

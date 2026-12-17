@@ -85,6 +85,8 @@ pub struct Report {
     pub notes: Vec<String>,
     /// sound banks changed so far, for the audio bank table (awc::bank_table): hash, old size, new sizes
     banks: Vec<(u32, usize, [u32; 3])>,
+    /// an archive was rebuilt, not written in place (a nested one too): its signature no longer holds
+    rebuilt: bool,
 }
 
 /// What kind of contents `d` is, by its magic, for the ones a raw replacement must keep.
@@ -410,7 +412,10 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
     let edited = !edits.delete.is_empty() || !edits.rename.is_empty();
     match out {
-        Some(out) if r.errors.is_empty() && edited => write::rebuild_edits(&ctx.exe, a, changes, &edits, out)?,
+        Some(out) if r.errors.is_empty() && edited => {
+            r.rebuilt = true;
+            write::rebuild_edits(&ctx.exe, a, changes, &edits, out)?
+        }
         None if edited => {
             if let Err(e) = write::check_edits(&ctx.exe, a, changes, &edits) {
                 r.errors.push(format!("{}: {e:#}", a.label));
@@ -426,6 +431,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 if let (false, Err(why)) = (stored, plan) {
                     r.notes.push(format!("{why:#}: so {} is rebuilt, not written in place, and needs the mod loader's signature switch", a.label));
                 }
+                r.rebuilt = true;
                 write::rebuild(&ctx.exe, a, changes, out)?
             }
         },
@@ -586,7 +592,8 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
                 bail!("{}", r.errors.join("\n"));
             }
             built.last_mut().unwrap().files = n?;
-            built.last_mut().unwrap().signed = r.in_place.contains(&a.label);
+            // in place, and so is every archive in it that changed: a nested one rebuilt fails its own check
+            built.last_mut().unwrap().signed = r.in_place.contains(&a.label) && !r.rebuilt;
             f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
             // as it is on disk: a map of an earlier file of this path would be read otherwise
             open_unmapped(ctx, &tmp).context("reading back the archive written")?;
@@ -660,7 +667,7 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
     }
     if let Some(b) = built.first() {
         let root = b.dest.ancestors().nth(b.rel.split('/').count()).unwrap_or(Path::new("."));
-        signed_list(root, &built).with_context(|| format!("writing {}", root.join(SIGNED).display()))?;
+        signed_list(root, &[], &built).with_context(|| format!("writing {}", root.join(SIGNED).display()))?;
     }
     Ok(written)
 }
@@ -669,11 +676,11 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
 /// on when every rebuilt file it finds is listed with its size and write time.
 pub const SIGNED: &str = "vicerpf-signed.txt";
 
-/// `root`'s list with `built` in it: each of them listed when written in place, else left out; the others'
-/// lines kept. A line is `<path>\t<size>\t<write time, FILETIME>`, the path as under `root`, lower case.
-fn signed_list(root: &Path, built: &[Built]) -> Result<()> {
+/// `root`'s list with `built` in it: each of them listed when written in place, else left out; `gone`
+/// (taken away, no mod needs them) left out; the others' lines kept. A line is `<path>\t<size>\t<write time, FILETIME>`, the path as under `root`, lower case.
+pub fn signed_list(root: &Path, gone: &[String], built: &[Built]) -> Result<()> {
     let p = root.join(SIGNED);
-    let ours: Vec<String> = built.iter().map(|b| b.rel.to_ascii_lowercase()).collect();
+    let ours: Vec<String> = built.iter().map(|b| &b.rel).chain(gone).map(|r| r.to_ascii_lowercase()).collect();
     let mut lines: Vec<String> = std::fs::read_to_string(&p).unwrap_or_default().lines().filter(|l| l.split('\t').next().is_some_and(|r| !ours.contains(&r.to_string()))).map(String::from).collect();
     for b in built.iter().filter(|b| b.signed) {
         let m = std::fs::metadata(&b.dest)?;
