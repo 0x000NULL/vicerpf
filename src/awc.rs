@@ -539,10 +539,11 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             repl.insert(t.3, table.iter().flat_map(|v| v.to_le_bytes()).collect());
         }
         if let Some(t) = find(0x36) {
-            let old: Vec<u16> = d[t.2..t.2 + t.1].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
-            let n = (samples / 4096).saturating_sub(1) as usize;
-            let peaks: Vec<u8> = (0..n).flat_map(|j| old.get(j).or(old.last()).copied().unwrap_or(0x7FFF).to_le_bytes()).collect();
-            repl.insert(t.3, peaks);
+            // measured again from the new sound, as for a PCM one: decoded, the pre-skip left out, the louder channel
+            let ch = if stereo(&packets) { 2 } else { 1 };
+            let pcm = crate::sound::decode_opus(&packets, ch).with_context(|| format!("stream {i}: decoding it to measure its peaks"))?;
+            let mono: Vec<u8> = pcm.chunks_exact(ch).skip(PRE_SKIP as usize).take(samples as usize).flat_map(|f| (f.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0).min(i16::MAX as u16) as i16).to_le_bytes()).collect();
+            repl.insert(t.3, pcm_peaks(&mono));
         }
         if let Some((_, _, h, _)) = find(0x76) {
             out[h..h + 4].copy_from_slice(&(samples as u32).to_le_bytes());
@@ -1126,12 +1127,13 @@ mod tests {
         let _ = std::fs::remove_file(file);
         let s = streams(&e.unwrap()).unwrap();
         assert_eq!((s[0].packets.len(), s[1].packets.clone()), (1, other.packets));
-        // a stream file whose hash part is neither of the stream's, or that is named .ogg, is refused
+        // a stream file whose hash part is neither of the stream's, or of a kind vicerpf does not read, is refused
         // before it is read
         assert_eq!(names(&d).unwrap(), [vec![0x1111, 0xAAAA_0001], vec![0x2222, 0xBBBB_0002]]);
         let err = |m: &str| format!("{:#}", crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "s.awc", 0, &[(m.into(), std::path::PathBuf::from(format!("s.awc/{m}")))]).unwrap_err());
         assert!(err("001_11111111.opus").contains("s.awc/001_11111111.opus: stream 1 is 00002222, not 11111111: name the file 001_00002222.opus"));
-        assert!(err("001_00002222.ogg").contains("s.awc/001_00002222.ogg: a sound is replaced by an Ogg Opus file named .opus, or a .wav: rename it .opus"));
+        assert!(err("001_00002222.aac").contains("s.awc/001_00002222.aac: a sound is replaced by an .opus (Ogg Opus), .wav, .ogg (Ogg Vorbis), .flac or .mp3 file"));
+        assert!(err("001_00002222.ogg").contains("reading s.awc/001_00002222.ogg"), "an .ogg is taken (Ogg Vorbis)");
         assert!(err("001_00002222.OPUS").contains("reading s.awc/001_00002222.OPUS"), "an upper-case extension is taken");
     }
 }

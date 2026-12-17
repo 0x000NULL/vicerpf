@@ -20,12 +20,15 @@ use std::path::{Path, PathBuf};
 use vicerpf_core::platform::Platform;
 use vicerpf_core::plugin::Converter;
 
-/// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`). `ogg` is none:
-/// it is here so that such a file is refused with what to do, not added as a new entry.
-pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg"];
+/// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`). The sound
+/// files (`SOUND_EXTS`) stand for an AWC entry's stream.
+pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3"];
+
+/// The sound files a stream of an AWC takes (sound.rs makes each what the stream holds).
+const SOUND_EXTS: &[&str] = &["opus", "wav", "ogg", "flac", "mp3"];
 
 /// The extensions of converted forms, taken in any letter case (`.PNG` is `.png`).
-const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "png", "dds"];
+const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "png", "dds"];
 
 /// A text file a modder saved, as UTF-8: a leading byte order mark (Notepad and PowerShell write one) is
 /// skipped; UTF-16 and other encodings are refused with what to do.
@@ -111,7 +114,7 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
                 .iter()
                 .map(|(m, p)| {
                     let (stem, ext) = m.rsplit_once('.').unwrap_or((m, ""));
-                    ensure!(ext == "opus" || ext == "wav", "{}: a sound is replaced by an Ogg Opus file named .opus, or a .wav{}", p.display(), if ext == "ogg" { ": rename it .opus" } else { "" });
+                    ensure!(SOUND_EXTS.contains(&ext), "{}: a sound is replaced by an .opus (Ogg Opus), .wav, .ogg (Ogg Vorbis), .flac or .mp3 file", p.display());
                     if stem.is_empty() {
                         return Ok(0);
                     }
@@ -128,7 +131,17 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             if let Some((a, b)) = (0..idx.len()).flat_map(|a| (a + 1..idx.len()).map(move |b| (a, b))).find(|&(a, b)| same(a, b)) {
                 bail!("{name}: two files for stream {} ({}, {}); only one can be applied", idx[a], files[a].1.display(), files[b].1.display());
             }
-            let edits = idx.into_iter().zip(&files).map(|(i, (_, p))| Ok((i, read(p)?))).collect::<Result<Vec<_>>>()?;
+            // any sound file is made what its stream holds (sound.rs): Opus for Opus, 16-bit WAV for PCM
+            let streams = awc::streams(data).unwrap_or_default();
+            let edits = idx
+                .into_iter()
+                .zip(&files)
+                .map(|(i, (m, p))| {
+                    let ext = m.rsplit_once('.').map_or("", |x| x.1);
+                    let bytes = read(p)?;
+                    Ok((i, match streams.get(i) { Some(s) => crate::sound::for_stream(s, ext, bytes).with_context(|| p.display().to_string())?, None => bytes }))
+                })
+                .collect::<Result<Vec<_>>>()?;
             // a refusal names the file: the one that is refused alone
             awc::import(data, &edits).map_err(|err| match edits.iter().zip(&files).find_map(|(e, f)| awc::import(data, std::slice::from_ref(e)).err().map(|x| (x, f))) {
                 Some((x, (_, p))) => x.context(p.display().to_string()),

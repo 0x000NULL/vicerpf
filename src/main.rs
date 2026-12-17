@@ -21,6 +21,7 @@ mod pso;
 mod rbf;
 mod refs;
 mod search;
+mod sound;
 mod texttable;
 mod texture;
 mod ttpf;
