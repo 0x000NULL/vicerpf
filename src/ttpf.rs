@@ -892,6 +892,36 @@ pub(crate) mod tests {
     /// Every store of the package (tables only) reads as the game reads it, and every texture whose
     /// format vicerpf lays out starts a chunk and ends one. Prints per store the textures and how many
     /// are laid out.
+    /// With VICERPF_GAME_DIR: in the UI store, the first texture of 128 x 128 vicerpf reads is given at
+    /// 256 x 256; the store is written, reads back, keeps its count and every other texture's pixels.
+    #[test]
+    #[ignore]
+    fn a_texture_of_the_ui_store_takes_a_new_size() {
+        let Some(p) = game_stores().into_iter().find(|p| p.ends_with("data/ttdb/ui/ttdb_ui.ttpf") || p.ends_with("data\\ttdb\\ui\\ttdb_ui.ttpf")) else { return };
+        let st = Store::open(&p).unwrap();
+        let t = st.textures.iter().find(|t| (t.width, t.height) == (128, 128) && st.layout(t).is_ok()).unwrap();
+        let dir = std::env::temp_dir().join(format!("vicerpf-uisize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("big.png");
+        std::fs::write(&png, flat_png(256, [0, 200, 0, 255])).unwrap();
+        let (e, errors) = edits(&st, &[(format!("{:016x}.png", t.hash), png)], false);
+        assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+        let out = dir.join("ui.ttpf");
+        write(&st, &e, &mut std::fs::File::create(&out).unwrap()).unwrap();
+        read_back(&out, &e).unwrap();
+        let new = Store::open(&out).unwrap();
+        assert_eq!(new.textures.len(), st.textures.len());
+        let n = new.textures.iter().find(|x| x.hash == t.hash).unwrap();
+        assert_eq!((n.width, n.height), (256, 256));
+        // the others: the same pixels, a sample of 200 spread through the store
+        for o in st.textures.iter().filter(|o| o.hash != t.hash && st.layout(o).is_ok()).step_by(st.textures.len() / 200 + 1) {
+            let m = new.textures.iter().find(|x| x.hash == o.hash).unwrap();
+            assert_eq!(new.png(m).ok(), st.png(o).ok(), "{:016x}", o.hash);
+        }
+        println!("{:016x}: 128 x 128 -> 256 x 256 in {}", t.hash, p.display());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     #[ignore]
     fn every_store_reads_as_the_game_reads_it() {
