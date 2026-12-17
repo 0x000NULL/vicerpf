@@ -205,12 +205,13 @@ Each entry goes to its own path under the output folder, by what it holds:
   the 352,586 textures, and builds up to d0e58a3, which used its count, read level 0 of 48,824 of them
   from the wrong place (a 4 x 4 texture came out black). The pixel formats, BC2 and BC6H are read as
   in a dictionary, through src/texture.rs (PNG, or DDS where there is no PNG form; `--dds` as for a
-  dictionary). Of the 357,115 textures of the 57 stores, 355,951 are read. 684 of the 697 arrays and
+  dictionary). Of the 357,115 textures of the 57 stores, 357,097 are read. 684 of the 697 arrays and
   cube maps come out as one DDS each, every slice with its levels (cube faces +X, -X, +Y, -Y, +Z, -Z),
   read and laid out by bcpack-rs (`every_array_and_cube_of_the_stores_exports`); a cube face read back
   through Pillow is a clean picture, but the order of the other faces is not checked in the game. Not
-  read are the other 13 (of DXGI 10, 28, 54 and 87, pixel formats bcpack-rs does not lay out), 1,146 pixel textures of 2, 4 and 8 bytes in 64 KiB tiles (whose order is not known), 5 of
-  DXGI 11. All 929 BC6H textures read, the 134 stored in BCPack chunks too, which failed before 0.5.0
+  read are the other 13 (of DXGI 10, 28, 54 and 87, pixel formats bcpack-rs does not lay out) and 5 of
+  DXGI 11. The 1,146 pixel textures of 2 and 4 bytes in 64 KiB tiles read since 0.5.0: their tile
+  patterns were found from the data, as the 4 KiB ones were (FORMAT.md). All 929 BC6H textures read, the 134 stored in BCPack chunks too, which failed before 0.5.0
   (bcpack-rs decodes BCPack BC6H since 95da8ca, a reconstruction adapted from HolyRoses' gta6x, MIT;
   `every_bc6h_texture_of_the_stores_reads`).
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC

@@ -1055,6 +1055,70 @@ pub(crate) mod tests {
         assert!(packed > 0 && failed.is_empty());
     }
 
+    /// How the 64 KiB tile patterns of 2- and 4-byte pixels were found: of every way to place x and y in the
+    /// low 256 bytes (above them every known pattern has `yxyxyxyx`), the smoothest level 0 of 40 textures.
+    #[test]
+    #[ignore = "reads the game's stores"]
+    fn pixel_patterns_of_64k_tiles() {
+        use std::collections::BTreeMap;
+        let mut wins: BTreeMap<(usize, String), u32> = BTreeMap::new();
+        let mut seen: BTreeMap<usize, u32> = BTreeMap::new();
+        for p in game_stores() {
+            let st = Store::open(&p).unwrap();
+            let mut f = std::fs::File::open(&p).unwrap();
+            for t in &st.textures {
+                let elem = match (st.platform.format)(t.dxgi as u8).bytes { Some(e @ (2 | 4)) if !(st.platform.format)(t.dxgi as u8).block => e, _ => continue };
+                if t.tile_mode != 0 || t.array_size != 1 || t.width < 64 || t.height < 64 || seen.get(&elem).copied().unwrap_or(0) >= 40 {
+                    continue;
+                }
+                let low = 8 - elem.trailing_zeros() as usize;
+                let xs = (low + 1) / 2;
+                let mut best: Option<(f64, String)> = None;
+                for m in 0u32..1 << low {
+                    if m.count_ones() as usize != xs {
+                        continue;
+                    }
+                    let lo: String = (0..low).map(|i| if m >> i & 1 == 1 { 'x' } else { 'y' }).collect();
+                    let pat = format!("{lo}yxyxyxyx");
+                    let Some((places, total)) = (vicerpf_core::platform::GFX10_64K.mips)(&pat, elem as u64, 1, t.width, t.height, t.mips) else { continue };
+                    let (Some(k0), Some(k1)) = (st.word_at(t.vstart), st.word_at(t.vstart + total)) else { continue };
+                    let Ok(data) = st.read(&mut f, k0..k1, None) else { continue };
+                    let pl = &places[0];
+                    let bytes = &data[pl.off as usize..(pl.off + pl.len) as usize];
+                    let order = bcpack::ttpf::untile_order(bytes.len() / elem, pl.pw as usize, pl.ph as usize, &pat);
+                    let mut lin = vec![0u8; pl.pw as usize * pl.ph as usize * elem];
+                    for (i, d) in order.iter().enumerate() {
+                        if let Some(d) = d {
+                            lin[d * elem..][..elem].copy_from_slice(&bytes[i * elem..][..elem]);
+                        }
+                    }
+                    let (w, h, row) = (pl.w as usize, pl.h as usize, pl.pw as usize * elem);
+                    let mut s = 0f64;
+                    for y in 0..h - 1 {
+                        for x in 0..(w - 1) * elem {
+                            let a = lin[y * row + x] as f64;
+                            s += (a - lin[y * row + x + elem] as f64).abs() + (a - lin[(y + 1) * row + x] as f64).abs();
+                        }
+                    }
+                    if best.as_ref().is_none_or(|b| s < b.0) {
+                        best = Some((s, pat));
+                    }
+                }
+                if let Some((_, pat)) = best {
+                    *wins.entry((elem, pat)).or_default() += 1;
+                    *seen.entry(elem).or_default() += 1;
+                }
+            }
+        }
+        for ((e, p), n) in &wins {
+            println!("{e} bytes: {p} wins {n}");
+        }
+        for (e, n) in seen {
+            let pat = (vicerpf_core::platform::GFX10_64K.pattern)(e, false).unwrap();
+            assert!(wins[&(e, pat.to_string())] * 10 >= n * 9, "{e} bytes: {pat} is the smoothest for under 9 in 10");
+        }
+    }
+
     /// Every array and cube map of the stores comes out as one DDS holding all its slices.
     #[test]
     #[ignore = "reads every store of the game"]

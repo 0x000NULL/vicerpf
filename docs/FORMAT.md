@@ -1280,8 +1280,10 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
   `xxxyyyxyyxyxyxyx`, from the data as the 4 KiB ones: with the high 8 bits alternating y and x, the
   smoothest way for the low 8, for level 0 of an A8 texture of one store and an R8 one of another,
   both 1024 x 1024, and with those low 8 the smoothest way for the high 8 for the
-  first; up to 12 levels in the tail), tile modes 1 to 3 in the 4 KiB tiles of the dictionaries (up to 8 in the tail).
-  With the game's level count, every one of the 355,267 textures vicerpf lays out (one slice, tile mode
+  first; 2-byte pixels `xxxyyyxyxyxyxyx` and 4-byte `xxyyxyyxyxyxyx`, the same way for the low 8
+  bits, the smoothest for 38 and 39 of 40 textures (`ttpf::tests::pixel_patterns_of_64k_tiles`);
+  8-byte pixels as 8-byte blocks; up to 12 levels in the tail), tile modes 1 to 3 in the 4 KiB tiles of the dictionaries (up to 8 in the tail).
+  With the game's level count, every one of the 356,413 textures vicerpf lays out (one slice, tile mode
   0 to 3, a format whose pattern is known) ends where a chunk ends, in all 57 stores (the ignored test
   `ttpf::tests::every_store_reads_as_the_game_reads_it`; 352,586 of a block format bcpack-rs decodes
   and 2,681 others), and every 200th of the block ones (1,789: BC1, BC3, BC4, BC5, BC7, tile modes 0 to
@@ -1289,8 +1291,8 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
   (`ttpf::tests::store_textures_read_through_texture_rs_as_bcpack_reads_them`). The pixel formats, BC2
   and BC6H are read through texture.rs; 134 BC6H textures are in BCPack chunks (codec 6), which
   bcpack-rs decodes since 95da8ca. Not laid out by texture.rs: 697 arrays and cube maps (of tile modes
-  0, 1 and 9 to 12), which bcpack-rs lays out but for 13 of pixel formats, 1,146 pixel textures of 2, 4 and 8 bytes in 64 KiB tiles, whose patterns are not known
-  (DXGI 28: 931, 54: 213, 87: 1, 91: 1), and 5 of DXGI 11.
+  0, 1 and 9 to 12), which bcpack-rs lays out but for 13 of pixel formats, and 5 of DXGI 11. The 1,146 pixel
+  textures in 64 KiB tiles (DXGI 28: 931, 54: 213, 87: 1, 91: 1) are laid out since 0.5.0.
 
 Checked against:
 - the game's reader 0x140F435F0, called from 0x1428C8BE0 and 0x1428C9CD0 after a call with the path

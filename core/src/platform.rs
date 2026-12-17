@@ -122,8 +122,12 @@ pub static GFX10_64K: Tiling = Tiling { pattern: pattern_64k, mips: mip_chain };
 fn pattern_64k(bytes: usize, block: bool) -> Option<&'static str> {
     Some(match (bytes, block) {
         (16, true) => "xyxyyxyxyxyx",
-        (8, true) => "xyxxyyxyxyxyx",
-        // found from the data as the 4 KiB ones were (src/texture.rs): DXGI 65 and 61 textures of the stores
+        // 8-byte pixels take the 8-byte blocks' pattern, as in 4 KiB tiles
+        (8, _) => "xyxxyyxyxyxyx",
+        // found from the data as the 4 KiB ones were (src/texture.rs): DXGI 65 and 61 textures of the stores;
+        // 2 and 4 bytes the smoothest level 0 for 38 and 39 of 40 store textures (`pixel_patterns_of_64k_tiles`)
+        (4, false) => "xxyyxyyxyxyxyx",
+        (2, false) => "xxxyyyxyxyxyxyx",
         (1, false) => "xxxyyyxyyxyxyxyx",
         _ => return None,
     })
