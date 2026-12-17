@@ -23,6 +23,8 @@ pub struct Weapon {
     pub label: Option<String>,
     /// Its base model's name (w_pi_duke_01), a `.zdr` or `.zft` in models/weapons.rpf (with _hi and _mid after it).
     pub model: Option<String>,
+    /// That model's entry in models/weapons.rpf: the `_hi` one where there is one.
+    pub entry: Option<String>,
 }
 
 /// The hex values (`0x` and 8 digits) of the elements named `tag` in `xml`, in order.
@@ -35,7 +37,7 @@ fn values(xml: &str, tag: &str) -> Vec<u32> {
 fn weapon(id: &str, xml: &str, labels: &HashMap<u32, String>, models: &HashMap<u32, String>) -> Weapon {
     let label = values(xml, LABEL).into_iter().find_map(|h| labels.get(&h).cloned());
     let model = values(xml, MODEL).into_iter().filter_map(|h| models.get(&h)).min_by_key(|m| (m.len(), m.as_str())).cloned();
-    Weapon { id: id.to_string(), label, model }
+    Weapon { id: id.to_string(), label, model, entry: None }
 }
 
 /// The weapons of the game folder `game`, sorted by id.
@@ -45,13 +47,18 @@ pub fn weapons(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Weapon>> {
     let labels: HashMap<u32, String> = crate::texttable::entries(&table.read(&ctx.exe, &e.context("idb_weapon is not an entry")?)?)?.context("idb_weapon is not a text table")?.into_iter().collect();
     let (ma, _) = ctx.open(&at("data.rpf/models/weapons.rpf"))?;
     // the models' names without the level of detail after them (w_pi_duke_01_hi.zft: w_pi_duke_01), which is the
-    // name the metadata gives
-    let models: HashMap<u32, String> = ma
-        .entries
-        .iter()
-        .filter_map(|e| { let n = ctx.name(e); n.strip_suffix(".zft").or_else(|| n.strip_suffix(".zdr")).map(|n| n.trim_end_matches("_hi").trim_end_matches("_mid").to_string()) })
-        .map(|n| (joaat(&n), n))
-        .collect();
+    // name the metadata gives, and each one's entry (the _hi one before the others)
+    let mut models: HashMap<u32, String> = HashMap::new();
+    let mut entries: HashMap<String, String> = HashMap::new();
+    for e in &ma.entries {
+        let n = ctx.name(e);
+        let Some(stem) = n.strip_suffix(".zft").or_else(|| n.strip_suffix(".zdr")) else { continue };
+        let base = stem.trim_end_matches("_hi").trim_end_matches("_mid").to_string();
+        if stem.ends_with("_hi") || !entries.contains_key(&base) {
+            entries.insert(base.clone(), n.clone());
+        }
+        models.insert(joaat(&base), base);
+    }
     let (meta, _) = ctx.open(&at("packs.rpf/packs/base/data/weapons/weapon_metadata.rpf"))?;
     let names = crate::convert::joaat_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
@@ -61,18 +68,31 @@ pub fn weapons(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Weapon>> {
         let name = ctx.name(e);
         let Some(id) = name.strip_suffix("/weaponinfo.zmt") else { continue };
         let xml = crate::convert::psin_xml(&meta.read(&ctx.exe, e)?, &dict).with_context(|| format!("{name}"))?;
-        out.push(weapon(id, &xml, &labels, &models));
+        let mut w = weapon(id, &xml, &labels, &models);
+        w.entry = w.model.as_ref().and_then(|m| entries.get(m).cloned());
+        out.push(w);
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
 }
 
-/// `vicerpf catalog weapons`: a line a weapon (JSON with --json), then the counts.
-pub fn run(ctx: &Ctx, exe: &Path, game: &Path) -> Result<()> {
+/// `vicerpf catalog weapons`: a line a weapon (JSON with --json), then the counts; with `glb`, each named weapon's
+/// model converted into that folder as `<id>.glb` (its textures in it), to make its picture from.
+pub fn run(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<()> {
     let ws = weapons(ctx, exe, game)?;
+    if let Some(dir) = glb {
+        let tmp = dir.join(".convert");
+        for w in ws.iter().filter(|w| w.label.is_some()) {
+            let Some(entry) = &w.entry else { continue };
+            crate::convert::run(ctx, exe, &format!("{}/data.rpf/models/weapons.rpf/{entry}", game.display()), &tmp, false, false, false, None)?;
+            let made = tmp.join("data.rpf").join("models").join("weapons.rpf").join(format!("{entry}.glb"));
+            std::fs::rename(&made, dir.join(format!("{}.glb", w.id))).with_context(|| format!("{}: no glb from {entry}", w.id))?;
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
     for w in &ws {
         if ctx.json {
-            println!("{}", serde_json::json!({ "id": w.id, "label": w.label, "model": w.model, "reason": w.label.is_none().then_some("no label: not a weapon a player holds (a vehicle weapon, an animal or a kind of damage)") }));
+            println!("{}", serde_json::json!({ "id": w.id, "label": w.label, "model": w.model, "entry": w.entry, "reason": w.label.is_none().then_some("no label: not a weapon a player holds (a vehicle weapon, an animal or a kind of damage)") }));
         } else {
             match &w.label {
                 Some(l) => println!("{}  {l}  {}", w.id, w.model.as_deref().unwrap_or("(no model named)")),

@@ -333,6 +333,9 @@ enum Cmd {
         kind: String,
         /// The game folder
         dir: PathBuf,
+        /// Also convert each named weapon's model into this folder as <id>.glb, to make its picture from
+        #[arg(long)]
+        glb: Option<PathBuf>,
     },
     /// A desktop browser for the package: preview (text, hex, tables, PSIN, textures, audio), extract
     /// (drag entries out), replace (drop files on entries, textures and sounds) and build a mod
@@ -890,8 +893,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline),
         Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
-        Cmd::Catalog { kind, dir } => match kind.as_str() {
-            "weapons" => catalog::run(&ctx, &exe_path, &dir),
+        Cmd::Catalog { kind, dir, glb } => match kind.as_str() {
+            "weapons" => catalog::run(&ctx, &exe_path, &dir, glb.as_deref()),
             k => bail!("no catalog of {k}: vicerpf lists weapons"),
         },
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },

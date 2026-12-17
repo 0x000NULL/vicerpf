@@ -580,6 +580,13 @@ weapon_pistol_service  Duke 1922  w_pi_duke_01
 A weapon without a name is one no player holds (vehicle weapons, animals, kinds of damage), and says so. The
 fields are in FORMAT.md, "Weapons". Peds, props, shop items and interiors are not catalogued yet.
 
+Pictures: `--glb <folder>` also writes each named weapon's base model (its `_hi` entry) there as `<id>.glb`, and
+`tools/render_glb.py` renders every `.glb` of a folder to a PNG beside it with Blender (any recent version, no
+add-ons): `blender -b --factory-startup -P tools/render_glb.py -- <folder> 384`. It looks along the model's
+thinnest axis (a weapon side-on) and crops the picture to what is drawn. The 64 weapons with a model render; most
+guns come out as dark grey shapes: the textures their models name are 4 x 4 (weapon_pistol_service's base colour is
+a flat (63, 64, 63)), so the full-size ones are somewhere these models do not point to.
+
 ## Search and compare
 
 ```
