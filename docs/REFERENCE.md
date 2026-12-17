@@ -176,6 +176,7 @@ vicerpf convert textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
 vicerpf convert pack/story000/story000_script.rpf -o out -r   # script programs to listings (.asm)
+vicerpf convert shaders.rpf -o out -r                       # effect databases (.fxdb) to JSON
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
 
@@ -186,6 +187,12 @@ Each entry goes to its own path under the output folder, by what it holds:
   `VICERPF_NATIVES` points at ViceHook's native table (`data/natives-<build>.json`), else by address.
   All 746 programs of the package list (32,703,447 instructions, in 16 s). The listing can't be turned
   back into a program yet, and nothing is decompiled. docs/FORMAT.md (Type 89) has the format.
+- An effect database (`.fxdb`, shaders.rpf) goes to JSON: each effect's techniques, its passes with
+  the shader of each stage, and its parameters (samplers, textures and buffers with register and
+  kind, constant buffers with register, size and variables), then every shader with its stage,
+  inflated size and bindings. Texture, buffer and variable names are not in the file: the ones the
+  executable's strings hash to are named, the rest show as 0x and the hash. Both files convert in
+  under 5 s. docs/FORMAT.md (Effect databases) has the format.
 
 - PSIN (compiled game data) goes to XML: its data, from the root the file names (its `LRSC` section;
   the root is not the first block in 1,457 of data.rpf's files), decoded with the schema each file

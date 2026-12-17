@@ -10,6 +10,8 @@
 //!   a PNG form (BC2, BC6H, the floats DXGI 10 and 41) and with `--dds` (src/texture.rs, with bcpack-rs);
 //!   RDS5 texture stores (`.ttpf`, loose files) likewise, through src/ttpf.rs and bcpack-rs, one texture
 //!   of a store when the path names it (`<store>.ttpf/<texture>`).
+//! - Effect databases (`.fxdb`) to JSON: effects, their techniques, passes and parameters, and the
+//!   shaders with their bindings (src/fxdb.rs).
 //! - AWC audio to Ogg Opus, one file per sound or music channel, without re-encoding (src/awc.rs).
 //! - Drawables, drawable dictionaries and fragments (`.zdr`, `.zdd`, `.zft`) to glTF binary, with their
 //!   diffuse textures from the texture stores beside the executable, and a vehicle fragment's paint
@@ -154,6 +156,9 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
     } else if crate::script::is_program(data) {
         write(&with_ext(base, "asm"), crate::script::disassemble(data, crate::script::named())?.as_bytes())?;
         n.asm += 1;
+    } else if crate::fxdb::is_fxdb(data) {
+        write(&with_ext(base, "json"), serde_json::to_string_pretty(&crate::fxdb::to_json(&crate::fxdb::parse(data)?, dict))?.as_bytes())?;
+        n.json += 1;
     } else if data.starts_with(crate::rbf::MAGIC) {
         write(&with_ext(base, "xml"), crate::rbf::to_xml(data)?.as_bytes())?;
         n.xml += 1;

@@ -1091,6 +1091,68 @@ The code (src/script.rs; `convert` writes `<entry>.asm`, a listing):
   project's own research. Every value vicerpf uses was then taken again from the executable or the
   files, as above. The opcode names are this project's, from what each case does.
 
+#### Effect databases (fxdb)
+
+Two plain files in shaders.rpf: shaders/v2/fxdb/sga_xbsx_final.fxdb (271,048,467 bytes) and
+sga_xbsx_final_init.fxdb (3,086,891 bytes). They start with `SGD5`. The reader is 0x142499630; it also
+takes `SGD4`, which has no stamp. All numbers are little endian. [guess] marks what the files and the
+reader do not settle. The code is src/fxdb.rs; `convert` writes `<entry>.json`.
+
+- File: `SGD5`, a u64 stamp (not checked), u32 n shared descriptor groups (u32 size and bytes each),
+  the shared parameter table (u32 size, bytes), six shader arrays (u32 count, shaders), u32 n effects,
+  then 5 bytes the game does not read (`01 00 00 00 00` in both files).
+- The arrays are VS (final also keeps "MS" names there), PS, GS (by its names only), two empty ones
+  (hull and domain [guess]) and CS. The order is that of the six reader calls.
+- Shader (0x14247F590): u8 name length with the NUL, the name, u8 version (50 to 66, shader model
+  times 10 [guess]), u32 size and the payload, u64 hash (the key of the game's dedup table), 0x90 bytes
+  of reflection, u32 n and n bytes. The payload is u32 0xDDCE7, u32 its size, u32 the inflated size and
+  a raw deflate stream: a DXBC container (SFI0 ISG1 OSG1 PSV0 HASH DXIL PRIV). Its PSV0 chunk lists the
+  bindings: type (1 sampler, 2 CBV, 3 SRV, 4 raw SRV, 5 structured SRV, 6 UAV, 7 raw UAV, 8 structured
+  UAV), space, lower and upper register, and the DXIL resource kind. Resource names are stripped.
+- Effect (0x14247B6C0, read from 0x14247B760): u8 name length and the name, u32 memory size (not the
+  bytes in the file), six stage lists (u32 n, n u32 indexes into that stage's array), 0x48 and 8 bytes,
+  four state tables of 16, 24, 68 and 36-byte records (u32 n each), u32 n techniques, u32 n passes of 24
+  bytes, u32 n pass binding words, u32 X (0 or 0x80000000 in both files, else X bytes follow), the
+  parameter table (u32 size, bytes), a block (u32 size, bytes), u32 W, W & 0xFFFFFF descriptor groups
+  (u32 size and a group, or 0x80000000 and the u32 key of a shared group), and the names block (u32
+  size, NUL-separated technique and pass names).
+- Technique (u32): bits 0-14 the name's offset in the names block, bit 15 a flag (a model variant
+  [guess]), bits 16-23 the first pass, bits 24-31 the pass count.
+- Pass (24 bytes): bytes 0-5 the 1-based place in the effect's stage list for VS, PS, GS, the two empty
+  stages and CS (0 none); 6-8 indexes into state tables 1-3, used when byte 10 has bit 0, 1 or 2; 14-15
+  the name's offset; 18-21 up to four descriptor groups (0xFF none). State tables 1-3 are rasterizer,
+  depth-stencil and blend [guess]; passes do not use table 4.
+- Parameter table: u16 resources, u16 variables, u16 0, u16 the table size & 0xFFFF, then 24-byte
+  records, then a pool of sampler names that starts with a NUL. A record: u8 type, u8 sub, u16 index,
+  u16 count, u16 var offset, u32 name offset, u32 size, u32 joaat of the lower-case name, u32 a second
+  hash (equal to the first in 118,568 of 121,285 records).
+  - Type 0x23 is a sampler: the name offset counts from the record, the index is the static sampler
+    slot. All 46,462 sampler names hash to their record's hash.
+  - Type 0x30 is a constant buffer: the index is the register, the size is in bytes, count & 0x3FFF
+    is the number of variables, and they start var offset bytes after the record.
+  - Others are textures and buffers, the index their register. Type/sub to kind, from the PSV0
+    bindings of each effect's shaders: 02/0 Texture1D, 02/1 Texture2D, 02/3 Texture3D, 42/1
+    Texture2DArray, 01/4 typed buffer, 05/4 structured buffer, 07/4 byte-address buffer, 14/4 RW typed
+    buffer, 16/4 RW structured buffer, 18/4 RW byte-address buffer, 1C/1 RWTexture2D, 1C/3
+    RWTexture3D, 5C/1 RWTexture2DArray, 02/2 Texture2DMS [guess]. Bit 7 of the type is a flag ("bound
+    in space 0" [guess]); the JSON shows it as `(hi)`.
+  - A variable: u8 type, u16 array count at +2 (0 not an array), u32 byte offset at +4, the hash at
+    +16. Types 9 float, 10 float2, 11 float3, 12 float4 and 14 float4x4 fit the gaps to the next
+    variable exactly; 1, 5 (4 bytes) and 6 (8 bytes) are guesses, and the JSON marks them with `?`.
+- Descriptor group: u64 id, u8 n, 7 flag bytes, a u32 at +16 (a shared group's key), then n records of
+  u32 hash, u8 class, u8 sub, u16 slot. The hash names a parameter record. `convert` does not write
+  the groups.
+- Counts: init has 22 effects, 1,699 shaders, 1,099 techniques, 1,262 passes and 947 parameter records
+  of its own; final has 910, 24,804, 23,938, 27,536 and 120,786. Both read in 0.9 s
+  (`fxdb::tests::both_fxdb_entries_read`), every shader payload inflated.
+
+Not known: the shader's 0x90 bytes and its extra bytes, the effect's 0x48 and 8-byte blocks and the
+block after its parameter table, the state table fields, the pass binding words, pass bytes 9, 11 and
+16-17, the second hash where it differs, the group flag bytes, the stamp and the footer. The names of
+textures, buffers and constant buffer variables are not in the file; `convert` names those the
+executable's strings hash to (454 of 18,991 texture and buffer records in final) and writes the rest
+as 0x and the hash.
+
 #### Type 96 (zasd)
 
 One file, 2,702,384 bytes, in script.rpf. The place function 0x145AD02B0 builds the object in place at

@@ -11,6 +11,7 @@ mod map;
 mod convert;
 mod dav;
 mod foreign;
+mod fxdb;
 mod gui;
 mod hashtool;
 mod lang;
