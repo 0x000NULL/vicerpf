@@ -207,8 +207,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   in a dictionary, through src/texture.rs (PNG, or DDS where there is no PNG form; `--dds` as for a
   dictionary). Of the 357,115 textures of the 57 stores, 355,267 are read; not read are 697 arrays and
   cube maps, 1,146 pixel textures of 2, 4 and 8 bytes in 64 KiB tiles (whose order is not known), 5 of
-  DXGI 11. 134 BC6H textures stored in BCPack chunks fail: bcpack-rs decodes BCPack for BC1, BC3, BC4,
-  BC5 and BC7 only.
+  DXGI 11. All 929 BC6H textures read, the 134 stored in BCPack chunks too, which failed before 0.5.0
+  (bcpack-rs decodes BCPack BC6H since 95da8ca, a reconstruction adapted from HolyRoses' gta6x, MIT;
+  `every_bc6h_texture_of_the_stores_reads`).
 - AWC audio goes to Ogg Opus, one file per sound (a folder for packs) or music channel. GTA VI's AWC
   streams (codec 0x0B) hold Opus packets, which are copied as they are: no decoding, no re-encoding.
   Sounds of codec 0x00 (16-bit PCM: 19 sounds of three packs, vehicles.horns.awc among them) go to a mono
