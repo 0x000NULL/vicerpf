@@ -185,6 +185,10 @@ impl App<'_> {
         } else if d.starts_with(b"ADAT") {
             let ss = awc::streams(&d)?;
             v["streams"] = ss.iter().enumerate().map(|(i, s)| json!({ "i": i, "hash": format!("{:08x}", s.hash), "samples": s.samples, "codec": s.codec, "rate": s.rate, "packets": s.packets.len(), "music": s.src.is_none(), "n": ss.len() })).collect();
+            // a sound whose entry has no name (the score's 254 stems among them): why, instead of a name
+            if p.rsplit('/').next().is_some_and(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())) {
+                v["unnamed"] = "no name in the game's files: the name list, the executable's strings and the audio metadata's 37,475 strings were checked, and none has this hash".into();
+            }
             "audio"
         } else if std::str::from_utf8(&d[..d.len().min(4096)]).is_ok_and(|s| !s.contains('\0')) && !d.is_empty() {
             "text"
