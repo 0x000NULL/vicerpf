@@ -75,13 +75,7 @@ texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game f
 (**Text**, with the full-text index of `vicerpf search`) by the text inside entries, each hit with the line
 that matched, and a preview of each entry: texture dictionaries and stores as a grid of images (BC6H and the
 float formats at an exposure an **Exposure** slider sets, -8 to +8 stops, tone mapped x / (1 + x)), sounds with
-players and a **Waveform** button (the first channel's waveform over its spectrogram, decoded in the page)
-(a sound of a codec vicerpf does not decode has none; a radio song shows its artist and title when `credits.tsv`
-in the vicerpf data folder lists it: a line a song, station, artist and title tab-separated, matched by the
-title's snake_case form, which is how the radio's entries are named; vicerpf ships no such list; a pack with no
-name says why: 594 of the 3,008 music packs, the score's 254 stems among them, are known only by their hash;
-a music pack's channels are its layers (the pause music's 8 stems, for one; each entry of core.score.rpf is one
-stem), and **Play the layers together** plays them on one clock, each with a box that mutes it), text tables as an editable list, PSIN data,
+players, text tables as an editable list, PSIN data,
 PSO resources (map files among them) and RBF0 layouts as XML in an editor (**Stage edits** stages the
 `.xml`; values change, and items are added to an array or a map by copying an `<Item>` and raising
 `n`, as for `mod pack`), models (`.zdr`, `.zdd`, `.zft`, a vehicle with its wheels) in a 3D view (WebGL2:
@@ -142,26 +136,33 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
-**Map.** The header's **Map** draws every entity of the game's map files: 2,628,003 in 157,050 map files of 1.0.2.1,
-each a point at its position, coloured by its file's layer (hd, lod, slod or other; switch each on or off). **2D**
-looks from above: drag to move, wheel to zoom, and a click on an entity shows its archetype (by name when the
-name list has it), its layer and position, and **Open its map file**, which opens that map file's XML in the
-editor, where the entity can be moved or copied (copy its `<Item>`, raise `n`). **3D** shows the same points in
-WebGL2: drag to turn, right-drag to move, wheel to zoom. It draws all of them from one buffer, so there is no
-streaming: on an RTX 5060 Ti a frame's drawing takes under 1 ms, both views hold 60 frames a second, and the map
-opens in under a second. It reads `map.bin` in the vicerpf data folder, which **Tools, Build map index** or
-`vicerpf map build <game folder>` writes once (1 min 43 s here, 69 MB). Models are not drawn, only their places.
+**Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is the window that takes over from this one. The
+WebView window above gets no new features. The app starts `vicerpf gui <game folder> --serve` as its backend and
+calls the same local API, so vicerpf reads the package and the app only draws. So far it has:
 
-**Languages.** The list at the top right of the window picks its language: English, and machine-made
-German, Spanish, French, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Turkish and Chinese
-(simplified and traditional), each marked "machine-made" in the list. The choice is kept for the next start.
-The buttons, notes, tooltips and messages are translated; the game's data (names, tables, XML) never is.
-A language is a JSON file: `{"name": "Deutsch", "machine": true, "texts": {"<English text>": "<translation>"}}`,
-where `{n}` and the like stand for a value and stay as they are. A file in `lang\` in the vicerpf data folder
-(`%LOCALAPPDATA%\vicerpf\lang\<code>.json`) adds a language, or takes the place of a built-in one of the same
-code, with no rebuild: the list reads the folder each time the window opens. The built-in files are in `src/lang`;
-`en.json` lists every text, and `every_language_translates_every_text` checks each language has all of them,
-no others, and the same placeholders.
+- **Browse**: the package as a tree, each entry's details and its text.
+- **Sound**: find a sound pack, see its name (a radio song's artist and title when `credits.tsv` in the vicerpf data
+  folder lists it) or why it has none (594 of the 3,008 music packs are known only by their hash), each stream's
+  waveform over its spectrogram, play one, or **Play the layers together**: a music pack's channels are its layers
+  (the pause music's 8 stems, for one), started on one clock, each with a box that mutes it. The backend decodes
+  (`/api/pcm`).
+- **Map**: every entity of the game's map files, 2,628,003 in 157,050 map files of 1.0.2.1, each a point at its
+  position, coloured by its file's layer (hd, lod, slod or other; each can be switched off). **2D** looks from above:
+  drag to move, wheel to zoom, and a click on an entity shows its archetype, layer and position, and **Open its map
+  file** shows that file's XML. **3D**: drag to turn, right-drag to move, wheel to zoom. The points are drawn with
+  wgpu from one buffer. Here (RTX 5060 Ti) the map opens 0.23 s after the backend is ready, and 100 frames of
+  panning take 3.1 ms a frame on average (6 ms at most; `VICERPF_APP_MAPTIME=<file>` measures it). It reads
+  `map.bin`, which **Build the map index** or `vicerpf map build <game folder>` writes once (1 min 43 s here, 69 MB).
+  Models are not drawn, only their places.
+- **Languages**: the list at the top right: English, and machine-made German, Spanish, French, Japanese, Korean,
+  Polish, Portuguese (Brazil), Russian, Turkish and Chinese (simplified and traditional), each marked
+  "machine-made". The game's data (names, tables, XML) is never translated. A language is a JSON file:
+  `{"name": "Deutsch", "machine": true, "texts": {"<English text>": "<translation>"}}`, where `{n}` and the like
+  stay as they are. A file in `lang\` in the vicerpf data folder (`%LOCALAPPDATA%\vicerpf\lang\<code>.json`) adds
+  a language, or takes the place of a built-in one of the same code, with no rebuild. The built-in files are in
+  `src/lang`, and `gui::tests::every_language_translates_every_text` checks each has every text the app shows.
+
+The rest of the window above (preview, extract, replace, building a mod, jobs, the mods list) is not in the app yet.
 
 ## Convert
 

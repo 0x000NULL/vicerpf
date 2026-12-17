@@ -8,6 +8,7 @@
 //! the languages vicerpf has (src/lang, and a user's own file in <data folder>\lang), by their English text.
 
 mod backend;
+mod browse;
 mod map;
 mod sound;
 mod weekone;
@@ -19,6 +20,7 @@ use std::path::PathBuf;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
+    Browse,
     Sound,
     Map,
 }
@@ -41,6 +43,7 @@ struct App {
     /// the languages (code, name, machine-made), once the backend is ready
     langs: Vec<(String, String, bool)>,
     lang: String,
+    browse: browse::BrowseView,
     sound: sound::SoundView,
     map: map::MapView,
 }
@@ -48,7 +51,10 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext, game: Option<PathBuf>) -> App {
         weekone::chinese_font(&cc.egui_ctx);
-        let mut app = App { game: game.as_ref().map(|g| g.display().to_string()).unwrap_or_default(), backend: None, tab: Tab::Sound, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), sound: Default::default(), map: Default::default() };
+        if let Some(r) = &cc.wgpu_render_state {
+            let _ = map::WINDOW_FORMAT.set(r.target_format);
+        }
+        let mut app = App { game: game.as_ref().map(|g| g.display().to_string()).unwrap_or_default(), backend: None, tab: Tab::Browse, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default() };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -111,6 +117,7 @@ impl eframe::App for App {
         let mut lang = None;
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Browse, self.texts.t("Browse"));
                 ui.selectable_value(&mut self.tab, Tab::Sound, self.texts.t("Sound"));
                 ui.selectable_value(&mut self.tab, Tab::Map, self.texts.t("Map"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -132,6 +139,7 @@ impl eframe::App for App {
         }
         let b = self.backend.as_ref().unwrap();
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
+            Tab::Browse => self.browse.ui(ui, b, &self.texts),
             Tab::Sound => self.sound.ui(ui, b, &self.texts),
             Tab::Map => self.map.ui(ui, b, &self.texts),
         });

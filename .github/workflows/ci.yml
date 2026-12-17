@@ -18,7 +18,7 @@ jobs:
       - run: cargo test --release --workspace --exclude vicerpf-py
 
 
-  # the native window's week-one test (app/, a workspace of its own): it builds and its tests pass on x64 and arm64
+  # the native app (app/, a workspace of its own): it builds and its tests pass on x64 and arm64
   app:
     strategy:
       fail-fast: false
@@ -35,6 +35,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # cpal (sound) needs ALSA's headers on Linux
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo build --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
       - if: ${{ !matrix.cross }}
         run: cargo test --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}

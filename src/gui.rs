@@ -84,7 +84,7 @@ fn credits() -> HashMap<String, String> {
     out
 }
 
-/// The window's languages, built in (src/lang; English is the list of texts the others translate).
+/// The native app's languages, built in (src/lang; English is the list of texts the others translate), served by /api/langs and /api/lang.
 const LANGS: &[(&str, &str)] = &[
     ("en", include_str!("lang/en.json")),
     ("de", include_str!("lang/de.json")),
@@ -1107,14 +1107,14 @@ mod tests {
 
     /// The language check: every built-in language has a name, says whether it is machine-made, and translates
     /// exactly the English texts (none left out, none stale), each with the same `{placeholders}`; every English
-    /// text is one the page shows; and a file in the user's folder adds a language.
+    /// text is one the native app shows; and a file in the user's folder adds a language.
     #[test]
     fn every_language_translates_every_text() {
         let holes = |s: &str| -> std::collections::BTreeSet<String> { s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|x| x.0.to_string()).collect() };
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
-        // the page, and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("gui.html"), include_str!("gui.rs"));
+        // the native app (whose texts these are), and the server for what it sends to be shown (why a pack has no name)
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("gui.rs"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");

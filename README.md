@@ -39,7 +39,7 @@ larp and their forks.
    [releases](https://github.com/0x000NULL/vicerpf/releases) and unpack it anywhere.
 2. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with `game_scarlett_master.exe` in
    it. It remembers it. The first start also builds the name list, so entries show by name. That only happens once.
-   It takes several minutes. The list at the top right picks the window's language: English, or one of 11 machine-made ones.
+   It takes several minutes.
 3. In the window, click Changes. If it warns that the mod loader is missing, click "Download the mod loader". It downloads the loader and checks it.
    Without `vicerpf_mods.dll` in the mods folder, the game stops on a rebuilt archive.
 4. Type `pausemenu_textures` in the search box and open the texture dictionary. Click a texture's PNG button to save
