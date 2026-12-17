@@ -225,4 +225,37 @@ mod tests {
         assert!((0.45..0.56).contains(&peak), "peak {peak}");
         assert!(decode(b"not sound").is_err());
     }
+
+    /// With VICERPF_GAME_DIR: the pause menu's music pack (8 Opus streams) decodes with ropus, and its
+    /// first stream replaced from a WAV tone reads back as that tone, its length and its loudness.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn a_game_sound_is_replaced_from_a_wav() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (a, e) = ctx.open(&format!("{}/audio.rpf/sfx/core.streams.rpf/02d70d891ec849a9", dir.display())).unwrap();
+        let d = a.read(&ctx.exe, &e.unwrap()).unwrap();
+        let ss = crate::awc::streams(&d).unwrap();
+        assert!(ss.len() >= 2 && ss.iter().all(|s| s.codec == 0x0B));
+        for s in &ss {
+            let ch = if s.packets[0][0] & 4 != 0 { 2 } else { 1 };
+            let pcm = decode_opus(&s.packets, ch).unwrap();
+            assert!(pcm.len() / ch >= s.samples.unwrap_or(0) as usize, "{:08x}", s.hash);
+        }
+        let tmp = std::env::temp_dir().join(format!("vicerpf-sound-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let f = tmp.join("tone.wav");
+        std::fs::write(&f, wav16(&tone(44_100, 2, 3.0))).unwrap();
+        let name = format!("000_{:08x}.wav", ss[0].hash);
+        let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "music.awc", 0, &[(name, f)]).unwrap();
+        let back = crate::awc::streams(&out).unwrap();
+        let ch = if back[0].packets[0][0] & 4 != 0 { 2 } else { 1 };
+        let pcm = decode_opus(&back[0].packets, ch).unwrap();
+        let secs = (pcm.len() / ch) as f32 / 48_000.0;
+        assert!((2.9..3.2).contains(&secs), "{secs} s");
+        let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap() as f32 / 32768.0;
+        assert!((0.45..0.56).contains(&peak), "peak {peak}");
+        assert_eq!(back[1].packets, ss[1].packets, "the other streams keep their packets");
+        println!("{} streams; stream 0 now {secs:.2} s at peak {peak:.2}", ss.len());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 }
