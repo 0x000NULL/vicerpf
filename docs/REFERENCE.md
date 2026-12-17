@@ -755,6 +755,13 @@ with a copy of a test save, the mod loader from the v0.3.4 release zip, and `dat
 - The loader's logs, the request log and the pictures are in `H:\GTA6\layers\results\vicerpf-p9-victory-20261216-144642`
   and `vicerpf-p9-larp-20261216-150153`.
 
+An eighth launch (2026-12-16, VIctory-NVIDIA 16:28 to 16:32, larp 16:32 to 16:38) did the same as a player of 0.4.0
+would: `vicerpf mod loader --yes` put the loader into an empty mods folder from its own release (vicerpf-modloader
+v0.1.0, SHA-256 `0d09b392...0310ea69`, checked by vicerpf), and `mod install` took the same mod as a zip. The store it
+built is byte for byte the seventh launch's. Under both layers that loader served the store and the game read it
+(VIctory: 164 DirectStorage requests, none failed). Logs in `H:\GTA6\layers\results\vicerpf-p9-victory-20261216-162856`
+and `vicerpf-p9-larp-20261216-163232`.
+
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
