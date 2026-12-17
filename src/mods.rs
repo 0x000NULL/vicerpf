@@ -1042,7 +1042,7 @@ fn title_rel(p: &str) -> String {
 
 /// `mod reads`: from the loader's log (reads of the rebuilt files) and, with `dstorage`, VIctory's request
 /// log, the entries and store textures the game read, and which of them mods changed.
-pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>) -> Result<()> {
+pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>, all: bool) -> Result<()> {
     use vicerpf_core::rpf::Archive;
     let rpf = root.join("rpf");
     let mut by: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
@@ -1124,8 +1124,8 @@ pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>) -> Re
         walk_reads(ctx, &a, orig.as_ref(), &ranges, &mut out)?;
         let changed = out.iter().filter(|o| o.1).count();
         println!("{rel}: {} reads, {} entries read, {changed} of them changed by mods", ranges.len(), out.len());
-        for (name, _) in out.iter().filter(|o| o.1) {
-            println!("  changed, read: {name}");
+        for (name, changed) in out.iter().filter(|o| o.1 || all) {
+            println!("  {}read: {name}", if *changed { "changed, " } else { "" });
         }
     }
     Ok(())

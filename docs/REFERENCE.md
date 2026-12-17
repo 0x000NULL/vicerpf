@@ -1046,6 +1046,38 @@ VIctory `control-1-victory-20261216-205615`, `mod-1-victory-20261216-205948`, `c
 and `mod-2-victory-20261216-210625`; larp's third series `control-1-larp-20261217-055540`, `mod-1-larp-20261217-060215`,
 `control-2-larp-20261217-060836` and `mod-2-larp-20261217-061348`.
 
+A twelfth launch (2026-12-17, VIctory-NVIDIA's diagnostics build 09:33 to 10:02, larp 10:01 to 10:12) checked
+other tools' packages, a sound added to a pack, and ragetools' or_loader.dll beside vicerpf's loader. The mods,
+installed in this order: the store textures of the eleventh launch (vicerpf), the map screen's layout and flow as
+an LML `install.xml` package, the pause menu's labels as a ragetools `openrage-mod/1` package (`archive_patches`,
+the rebuilt `global.zldbmt`), the two patch mods, and a tone added as a new sound
+(`new_vicerpf_test_tone.wav`) to a sound pack. Control runs had the same loader and steps and no mod. `mod install`
+took both packages as vicerpf mods, and the patch mods went on top of the LML package's whole file.
+
+- Under VIctory both pairs (09:33 and 09:41, then 09:45 and 09:48) passed every picture check: selected icon
+  0.0390 against 0.0014, the tile's yellow 0.1063 against 0.0002, the label 0.0606 against 0.0216 (the
+  openrage-mod/1 package), two rows against none (the LML package's layout with both patches on it). The game read
+  the changed `map_scripted_main.zmt` (flow and screens), `global.zldbmt` and the store's changed textures.
+- The added sound was not shown to load: the game did not read its pack in any mod run. The first mod run had
+  it in `hud.awc` of `core.resident.rpf`, which that run did not read at all (`mod reads --all`); the run
+  was made again with it in `vehicle.speed.wind.awc` instead, which an earlier run read when unchanged, and
+  the game read 229 other banks of `core.resident.rpf` but not that one. Why is not known yet.
+- Under larp the pause menu never opened in two tries of the first control run: larp read the pad (13 XInput
+  reads a press) and the game was in the world, drawn in the window's top-left corner. The larp half was stopped
+  there, to be run again.
+- or_loader.dll (ragetools' v0.2.0 release, its SHA-256 checked) in VIctory's mods folder beside
+  vicerpf_mods.dll, with one mod of its own in the game folder's `mods` (made for the run and removed after),
+  and vicerpf's mods without the labels package: the game started each time and vicerpf's loader logged
+  or_loader beside it. In the first run (09:52) or_loader's mod held only the labels inside
+  `american_final.rpf`, which or_loader does not serve (it serves files the game opens by path), so the label
+  stayed English. Changed after that failure, with the reason: its mod also got `common:/data/version.txt`
+  with the version marked `-orloader`, a file the game opens by path. In the next two runs (09:56, 09:58)
+  or_loader served it (`SERVE common:/data/version.txt`, 337 bytes read) and vicerpf's checks passed (selected
+  icon 0.0390, tile 0.1063, two rows, each against the control runs): both loaders' mods loaded.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v12-<control or mod>-<n>-victory-20261217-*`,
+  `vicerpf-v27-v7-mod-<n>-victory-20261217-*` (with `oml.log`), and the two larp runs
+  `vicerpf-v27-v12-control-1-larp-20261217-100152` and `-100716`.
+
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
