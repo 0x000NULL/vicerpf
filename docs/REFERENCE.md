@@ -993,7 +993,9 @@ load order, on top of what the mods before did:
 ```
 
 - `xpath` works on the XML `convert` writes for PSIN files, PSO resources and RBF0 files, and on the game's
-  own XML files. `add` puts the XML in each element found, last. `replace` puts it in their place, `remove`
+  own XML files. `add` puts the XML in each element found, last; in a PSO map whose keys are in order
+  (the colour table's, by joaat) each item goes at its key's place, so two mods can each add keys, and a
+  key the map has already is refused. `replace` puts it in their place, `remove`
   takes them out, and `set` changes their text or, for a path that ends in `/@name`, an attribute. A PSO
   array's `n` follows the items in it.
 - The XPath is a subset: `/a/b`, `//b`, `*`, and on a step `[2]`, `[last()]`, `[@k]`, `[@k='v']`, `[k]` (has

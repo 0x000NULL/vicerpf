@@ -153,6 +153,12 @@ struct Out<'a> {
     links: usize,
 }
 
+/// For each element of `d`'s XML that has `n` (an array or a map), in the XML's order: whether it is a map.
+pub fn maps(d: &[u8], virt: u64) -> Result<Vec<bool>> {
+    let Some(doc) = Doc::parse(d, virt)? else { return Ok(Vec::new()) };
+    Ok(own_arrays(&doc)?.1.iter().map(|a| a.as_ref().is_some_and(|a| a.ty == 113)).collect())
+}
+
 /// An array (82 or 92) or a map (113) as `apply` grows it: where its count and reference are, its type, count,
 /// reference, element size, whether its elements are references (to structs), and whether its last
 /// element holds arrays or references of its own (past the reference that is the element).
@@ -1187,6 +1193,39 @@ mod tests {
         let mut c = g.clone();
         checksum(&mut c);
         assert_eq!(c, g, "the checksum holds");
+    }
+
+    /// A patch's `add` into a sorted map puts each new key at its place, also on top of another mod's
+    /// add; a key the map has is refused.
+    #[test]
+    fn a_patch_adds_to_a_sorted_map_in_order() {
+        let mut root = 5u32.to_le_bytes().to_vec();
+        root.extend([0; 4]);
+        root.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        root.extend(1u64.to_le_bytes());
+        root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 8, 113, 0, 0x30002), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        let pair: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let d = psin(&[(0x101, u32s(&[0x21, 0x22, 0x71, 0x72])), (0xC1, root)], &[(0xC1, 0x20, top), (0x101, 8, pair)], 2);
+        let dir = std::env::temp_dir().join(format!("vicerpf-sortedmap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let add = |base: &[u8], n: &str, keys: &[u32]| {
+            let item = |k: &u32| format!("<Item type=\"_0x00000101\"><_0x00000031>0x{k:08X}</_0x00000031><_0x00000032>0x00000001</_0x00000032></Item>");
+            let f = dir.join(n);
+            std::fs::write(&f, serde_json::json!({"patches": [{"xpath": "/*/_0x00000062", "add": keys.iter().map(item).collect::<String>()}]}).to_string()).unwrap();
+            crate::patch::apply(&f, base, base.to_vec(), 0, "m.zmt").map(|x| x.0)
+        };
+        let keys = |b: &[u8]| -> Vec<String> {
+            let x = to_xml(b, 0, &Dict(&|_| None)).unwrap().unwrap();
+            x.lines().filter_map(|l| l.trim().strip_prefix("<_0x00000031>0x").map(|k| k[..8].to_string())).collect()
+        };
+        let a = add(&d, "a.patch.json", &[0x91, 0x11, 0x51]).unwrap();
+        assert_eq!(keys(&a), ["00000011", "00000021", "00000051", "00000071", "00000091"]);
+        let b = add(&a, "b.patch.json", &[0x31]).unwrap();
+        assert_eq!(keys(&b), ["00000011", "00000021", "00000031", "00000051", "00000071", "00000091"]);
+        let e = format!("{:#}", add(&d, "c.patch.json", &[0x71]).unwrap_err());
+        assert!(e.contains("has the key 0x00000071 already"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A PSIN array of references (82) gets an item at its end while an array of numbers (92) gets one
