@@ -266,6 +266,9 @@ enum Cmd {
         dir: PathBuf,
         #[arg(short, long)]
         out: PathBuf,
+        /// The folder's files are the only entries: a new archive, laid out (columns, encryption) as `archive` is
+        #[arg(long)]
+        only: bool,
     },
     /// Check archives: signatures, entry layout, names against their joaat, with --data that every entry
     /// decodes, with --deep also that it reads as what it is. Exits non-zero when anything fails.
@@ -1031,7 +1034,7 @@ fn run(cli: Cli) -> Result<()> {
             let (name, ty, hash32) = write::naming(&ctx.exe, &name);
             ctx.write(chain, a, vec![write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) }], &out)
         }
-        Cmd::Repack { archive, dir, out } => {
+        Cmd::Repack { archive, dir, out, only } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
             let mut changes = Vec::new();
@@ -1051,7 +1054,11 @@ fn run(cli: Cli) -> Result<()> {
                     changes.push(write::Change { virt: None, name, hash32, ty, bytes: std::fs::read(&p)?, raw: ty == Some(0) });
                 }
             }
-            ctx.write(chain, a, changes, &out)
+            if !only {
+                return ctx.write(chain, a, changes, &out);
+            }
+            let delete = a.entries.iter().filter(|e| !changes.iter().any(|c| c.name == e.name)).map(|e| (e.name, e.ty)).collect();
+            ctx.write_edits(chain, a, changes, &write::Edits { delete, ..Default::default() }, &out)
         }
         Cmd::Verify { path, data, deep } => {
             let archives = if Path::new(&path).is_dir() {

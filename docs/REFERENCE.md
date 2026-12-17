@@ -786,6 +786,18 @@ columns. In a mod, a file named `<entry>.delete` (empty) takes the entry out, an
 new name, renames it (`textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_map.ztd.delete`). An entry the game
 doesn't have is refused.
 
+`repack --only` makes a new archive: the folder's files are its only entries, laid out as the archive you
+give is (its columns and storage). Give a standalone archive, such as one `extract` wrote, or the whole chain
+is written:
+
+```
+vicerpf extract data.rpf -p data/lang/american_final.rpf -o x
+vicerpf repack x/data.rpf/data/lang/american_final.rpf extra/ --only -o vicerpf_extra.rpf
+```
+
+The new archive keeps the id of the one it came from (header +0x10). Two archives the game mounts with
+one id may clash, so give it another (the id is not covered by the signature).
+
 Each writes a new copy of the archive on disk (never the original; the folder of `-o` is made when it
 does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
 stored, encryption included. New contents are stored unencrypted, in the storage form of the entry they
