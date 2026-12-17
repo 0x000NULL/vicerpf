@@ -328,6 +328,26 @@ fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
             let (r, g) = (p[0].to_le_bytes(), p[1].to_le_bytes());
             [r[0], r[1], g[0], g[1]]
         }).collect(),
+        // BC6H from the image's samples as values 0 to 1 (a PNG holds no more range than that)
+        95 | 96 => {
+            use block_compression::{encode::compress_rgba16, BC6HSettings};
+            let src = rgba16()?;
+            let (w, h) = (img.width as usize, img.height as usize);
+            let (pw, ph) = (w.next_multiple_of(4), h.next_multiple_of(4));
+            let mut padded = vec![half::f16::ZERO; pw * ph * 4];
+            for y in 0..ph {
+                for x in 0..pw {
+                    let o = (y.min(h - 1) * w + x.min(w - 1)) * 4;
+                    for c in 0..4 {
+                        padded[(y * pw + x) * 4 + c] = half::f16::from_f32(src[o + c] as f32 / 65535.0);
+                    }
+                }
+            }
+            let variant = V::BC6H(BC6HSettings::basic());
+            let mut out = vec![0u8; variant.blocks_byte_size(pw as u32, ph as u32)];
+            compress_rgba16(variant, &padded, &mut out, pw as u32, ph as u32, pw as u32 * 4);
+            out
+        }
         _ => {
             let variant = match dxgi {
                 70..=72 => V::BC1,
@@ -811,6 +831,29 @@ mod tests {
     }
 
     /// A 128x64 BC1 texture (32x16 blocks: one 4 KiB tile) detiles to the blocks the tile mapping put in.
+    /// BC6H is encoded from an image's samples as values 0 to 1, and decodes back near them.
+    #[test]
+    fn bc6h_is_encoded() {
+        // one colour a 4 x 4 block (and a padded last row of blocks), which BC6H keeps closely
+        let img = Image { width: 8, height: 6, kind: Px::Rgba8, px: (0..48).flat_map(|i| if i % 8 < 4 { [128, 40, 255, 255] } else { [10, 200, 60, 255] }).collect() };
+        for dxgi in [95, 96] {
+            let blocks = encode(dxgi, &img).unwrap();
+            assert_eq!(blocks.len(), 2 * 2 * 16, "8 x 8 padded: four 16-byte blocks");
+            let mut out = vec![half::f16::ZERO; 8 * 8 * 4];
+            block_compression::decode::decompress_blocks_as_rgba16f(block_compression::CompressionVariant::BC6H(block_compression::BC6HSettings::basic()), 8, 8, &blocks, &mut out);
+            for y in 0..6 {
+                for x in 0..8 {
+                    let want = &img.px[(y * 8 + x) * 4..][..3];
+                    // the crate's BC6H decoder writes 3 values a pixel inside its 4-value rows (decode/block.rs, `j * 3`)
+                    let got = &out[y * 32 + x / 4 * 16 + x % 4 * 3..][..3];
+                    for (w, g) in want.iter().zip(got) {
+                        assert!((*w as f32 / 255.0 - g.to_f32()).abs() < 0.02, "{dxgi}: {want:?} came back as {got:?}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn detiling_inverts_the_tile_pattern() {
         let pat = (gfx10().pattern)(8, true).unwrap();
