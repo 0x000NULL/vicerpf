@@ -415,6 +415,48 @@ async function select(row, path) {
   preview(path, info);
 }
 
+// In place, the FFT of re/im (length a power of 2).
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let b = n >> 1;
+    for (; j & b; b >>= 1) j ^= b;
+    j ^= b;
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const a = -2 * Math.PI / len;
+    for (let i = 0; i < n; i += len) for (let k = 0; k < len / 2; k++) {
+      const c = Math.cos(a * k), sn = Math.sin(a * k), x = i + k, y = x + len / 2;
+      const tr = re[y] * c - im[y] * sn, ti = re[y] * sn + im[y] * c;
+      re[y] = re[x] - tr; im[y] = im[x] - ti; re[x] += tr; im[x] += ti;
+    }
+  }
+}
+// A decoded sound on a canvas: its first channel's waveform (the low and high of each column) on the top half,
+// a spectrogram (1,024-sample windows, level in dB from -100 to 0, low frequencies at the bottom) on the lower.
+function drawSound(cv, ab) {
+  const g = cv.getContext('2d'), w = cv.width, h = cv.height / 2, d = ab.getChannelData(0), per = Math.max(1, Math.floor(d.length / w));
+  g.fillStyle = '#111'; g.fillRect(0, 0, w, 2 * h); g.fillStyle = '#9cf';
+  for (let x = 0; x < w; x++) {
+    let lo = 1, hi = -1;
+    for (let i = x * per; i < Math.min(d.length, (x + 1) * per); i++) { lo = Math.min(lo, d[i]); hi = Math.max(hi, d[i]); }
+    if (hi >= lo) g.fillRect(x, h / 2 - hi * h / 2, 1, Math.max(1, (hi - lo) * h / 2));
+  }
+  const n = 1024, img = g.createImageData(w, h);
+  for (let x = 0; x < w; x++) {
+    const at = Math.floor(x * Math.max(0, d.length - n) / w), re = new Float32Array(n), im = new Float32Array(n);
+    for (let i = 0; i < n; i++) re[i] = (d[at + i] || 0) * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / n));
+    fft(re, im);
+    for (let y = 0; y < h; y++) {
+      const k = Math.floor((h - 1 - y) * (n / 2) / h), db = 20 * Math.log10(Math.hypot(re[k], im[k]) / (n / 4) + 1e-9);
+      const v = Math.max(0, Math.min(255, (db + 100) * 2.55)), o = (y * w + x) * 4;
+      img.data[o] = v; img.data[o + 1] = v * 0.6; img.data[o + 2] = 255 - v; img.data[o + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, h);
+}
+
 // a preview that fails says why, rather than staying on "Decoding…"
 async function preview(path, info) {
   try { await showPreview(path, info); }
@@ -457,11 +499,17 @@ async function showPreview(path, info) {
         <div class="d">${s.samples && (pcm(s) || s.codec === 11) ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? '16-bit PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}</div>
         ${pcm(s) || s.codec === 11 ? `<audio controls preload="none" src="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}"></audio>
         <div class="acts"><a href="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}" download="${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}"><button>${pcm(s) ? 'WAV' : 'Ogg Opus'}</button></a>
-        <button class="rep">Replace…</button></div>` : ''}
+        <button class="rep">Replace…</button><button class="wave">Waveform</button></div><canvas class="wv" width="512" height="256" hidden></canvas>` : ''}
       </div>`).join('')}</div>`;
     pane.querySelectorAll('.card').forEach(c => {
       const s = info.streams[c.dataset.i];
       if (!pcm(s) && s.codec !== 11) return;
+      c.querySelector('.wave').onclick = async () => {
+        const cv = c.querySelector('canvas');
+        cv.hidden = false;
+        const buf = await (await api('/api/audio?p=' + enc(path) + '&i=' + s.i)).arrayBuffer();
+        drawSound(cv, await new AudioContext().decodeAudioData(buf));
+      };
       const as = one ? '.' + ext(s) : `/${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}`;
       const go = f => stageFile(path, as, f);
       c.querySelector('.rep').onclick = () => pick(pcm(s) ? '.wav,audio/wav' : '.opus,.ogg,audio/ogg', go);
