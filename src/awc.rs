@@ -22,7 +22,7 @@ const PAGE: usize = 0x800;
 type Tag = (u8, usize, usize, usize);
 /// Samples at 48 kHz an Opus encoder (libopus) puts ahead of the signal: an AWC's packets decode to
 /// this many more samples than its header gives.
-const PRE_SKIP: u16 = 312;
+pub const PRE_SKIP: u16 = 312;
 
 #[derive(Default)]
 pub struct Stream {

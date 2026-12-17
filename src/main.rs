@@ -117,6 +117,10 @@ enum Cmd {
         /// always is: BC2, BC6H and the floats DXGI 10 and 41). `mod pack` takes it back as it is
         #[arg(long)]
         dds: bool,
+        /// Write each Opus sound as a 16-bit WAV at 48 kHz instead of Ogg Opus (PCM sounds are WAV
+        /// anyway). `mod pack` takes a WAV, Ogg Vorbis, FLAC or MP3 back and encodes it as the sound is held
+        #[arg(long)]
+        wav: bool,
         /// Write the models of the archive whose name matches (* and ?) into one glTF, named after
         /// the pattern, on the bones of --skeleton: a ped's parts ("cs_name_*+hi.zdd") as one model
         /// with one armature. Give it several times to pick the parts (head, shirt, trousers, ...);
@@ -794,7 +798,7 @@ fn run(cli: Cli) -> Result<()> {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
-        Cmd::Convert { path, out, recursive, dds, join, skeleton } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds, skeleton.as_deref().map(|s| (&join[..], s))),
+        Cmd::Convert { path, out, recursive, dds, wav, join, skeleton } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds, wav, skeleton.as_deref().map(|s| (&join[..], s))),
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;
             if e.is_some() { bail!("{path} is an entry, not an archive") }

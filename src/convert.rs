@@ -134,14 +134,14 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 /// For the MCP server: one entry converted under `base`, and what was written.
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
-    entry(ctx, data, name, virt, base, dict, false, None, &mut n)?;
+    entry(ctx, data, name, virt, base, dict, false, false, None, &mut n)?;
     Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, base.display()))
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder); of a
 /// texture dictionary, with `only`, just that texture (its name, without case).
 #[allow(clippy::too_many_arguments)]
-fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, only: Option<&str>, n: &mut Count) -> Result<()> {
+fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, wav: bool, only: Option<&str>, n: &mut Count) -> Result<()> {
     use vicerpf_core::plugin::Converter;
     let pf = ctx.exe.platform;
     if let Some(p) = ctx.plugins.iter().find(|p| p.handles(name, data)) {
@@ -227,10 +227,19 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 }
                 continue;
             }
-            let ext = if pcm { "wav" } else { "opus" };
+            let ext = if pcm || wav { "wav" } else { "opus" };
             let file = if streams.len() == 1 { with_ext(base, ext) } else { base.join(format!("{i:03}_{:08x}.{ext}", s.hash)) };
             if pcm {
                 write(&file, &awc::wav(s)?)?;
+                n.wav += 1;
+            } else if wav {
+                // Opus decoded at 48 kHz, its pre-skip left out, to the samples the header gives
+                let ch = if s.packets.first().is_some_and(|p| p[0] & 4 != 0) { 2 } else { 1 };
+                let pcm = crate::sound::decode_opus(&s.packets, ch)?;
+                let skip = (awc::PRE_SKIP as usize * ch).min(pcm.len());
+                let end = s.samples.map_or(pcm.len(), |k| (skip + k as usize * ch).min(pcm.len()));
+                let samples = pcm[skip..end].iter().map(|&v| v as f32 / 32768.0).collect();
+                write(&file, &crate::sound::wav16(&crate::sound::Pcm { samples, channels: ch, rate: 48_000 }))?;
                 n.wav += 1;
             } else {
                 write(&file, &awc::ogg_opus(s)?)?;
@@ -423,7 +432,7 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
     Ok(())
 }
 
-pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, join: Option<(&[String], &str)>) -> Result<()> {
+pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, wav: bool, join: Option<(&[String], &str)>) -> Result<()> {
     if let Some(g) = exe.parent() {
         let _ = GAME.set(g.to_path_buf());
     }
@@ -492,7 +501,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
             for part in a.label.split('/').chain(name.split('/')) {
                 base.push(crate::safe(part));
             }
-            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, only.map(|o| o.0), &mut n)) {
+            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, wav, only.map(|o| o.0), &mut n)) {
                 n.miss(&format!("{}/{name}", a.label), err);
             }
         }
@@ -526,13 +535,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
         let d = format!("{}/textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd", dir.display());
         let exe = dir.join("game_scarlett_master.exe");
-        run(&ctx, &exe, &format!("{d}/index_map"), &out, false, false, None).unwrap();
-        run(&ctx, &exe, &format!("{d}/INDEX_SETTINGS.dds"), &out, false, false, None).unwrap();
+        run(&ctx, &exe, &format!("{d}/index_map"), &out, false, false, false, None).unwrap();
+        run(&ctx, &exe, &format!("{d}/INDEX_SETTINGS.dds"), &out, false, false, false, None).unwrap();
         // the folders as the name list gives them (none here): the files, in the dictionary's own folder
         let got: Vec<String> = crate::modpack::files(&out).unwrap().into_iter().map(|f| f.0).collect();
         assert_eq!(got.iter().map(|f| f.rsplit('/').next().unwrap()).collect::<Vec<_>>(), ["index_map.png", "index_settings.dds"]);
         assert_eq!(got[0].rsplit_once('/').unwrap().0, got[1].rsplit_once('/').unwrap().0);
-        assert!(run(&ctx, &exe, &format!("{d}/nope"), &out, false, false, None).is_err());
+        assert!(run(&ctx, &exe, &format!("{d}/nope"), &out, false, false, false, None).is_err());
         let _ = std::fs::remove_dir_all(out);
     }
 
