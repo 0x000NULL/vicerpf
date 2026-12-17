@@ -119,48 +119,67 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
             Ok(out)
         }
         _ if data.starts_with(b"ADAT") => {
-            // a file that does not read is refused by awc::import
-            let hashes = awc::names(data).unwrap_or_default();
-            let idx = files
-                .iter()
-                .map(|(m, p)| {
-                    let (stem, ext) = m.rsplit_once('.').unwrap_or((m, ""));
-                    ensure!(SOUND_EXTS.contains(&ext), "{}: a sound is replaced by an .opus (Ogg Opus), .wav, .ogg (Ogg Vorbis), .flac or .mp3 file", p.display());
-                    if stem.is_empty() {
-                        return Ok(0);
-                    }
-                    let (i, hash) = stem.split_once('_').and_then(|(n, h)| Some((n.parse::<usize>().ok()?, h))).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus or NNN_hash.wav)"))?;
-                    if let Some(ok) = hashes.get(i) {
-                        ensure!(u32::from_str_radix(hash, 16).is_ok_and(|h| ok.contains(&h)), "{}: stream {i} is {:08x}, not {hash}: name the file {i:03}_{:08x}.{ext}, as convert does", p.display(), ok[0], ok[0]);
-                    }
-                    Ok(i)
-                })
-                .collect::<Result<Vec<usize>>>()?;
-            // convert's hash for a stream changed once, so a folder converted again can hold an old and a new name for
-            // one stream; in different folders (two installed mods) the later one wins
-            let same = |a: usize, b: usize| idx[a] == idx[b] && files[a].1.parent() == files[b].1.parent();
-            if let Some((a, b)) = (0..idx.len()).flat_map(|a| (a + 1..idx.len()).map(move |b| (a, b))).find(|&(a, b)| same(a, b)) {
-                bail!("{name}: two files for stream {} ({}, {}); only one can be applied", idx[a], files[a].1.display(), files[b].1.display());
+            // `new_<name>.<ext>`: a sound added to the bank (awc::add), after the other files' streams are replaced
+            let (adds, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|(m, _)| m.starts_with("new_"));
+            let mut out = if files.is_empty() { data.to_vec() } else { replace_streams(data, name, &files, read)? };
+            for (m, p) in &adds {
+                let (stem, ext) = m.rsplit_once('.').unwrap_or((m, ""));
+                ensure!(SOUND_EXTS.contains(&ext), "{}: a sound is added from an .opus (Ogg Opus), .wav, .ogg (Ogg Vorbis), .flac or .mp3 file", p.display());
+                let hash = awc::stream_hash(&stem["new_".len()..]);
+                // the new stream is a copy of the bank's first sound (Opus if it has one), so it is what that holds
+                let ss = awc::streams(&out)?;
+                let like = [0x0B, 0x00].iter().find_map(|&c| ss.iter().position(|s| s.src.is_some() && s.codec == c)).with_context(|| format!("{}: {name} has no Opus or PCM sound to copy, so a sound cannot be added to it", p.display()))?;
+                let bytes = crate::sound::for_stream(&ss[like], ext, read(p)?).with_context(|| p.display().to_string())?;
+                let (added, i) = awc::add(&out, like, hash).with_context(|| p.display().to_string())?;
+                out = awc::import(&added, &[(i, bytes)]).with_context(|| p.display().to_string())?;
             }
-            // any sound file is made what its stream holds (sound.rs): Opus for Opus, 16-bit WAV for PCM
-            let streams = awc::streams(data).unwrap_or_default();
-            let edits = idx
-                .into_iter()
-                .zip(&files)
-                .map(|(i, (m, p))| {
-                    let ext = m.rsplit_once('.').map_or("", |x| x.1);
-                    let bytes = read(p)?;
-                    Ok((i, match streams.get(i) { Some(s) => crate::sound::for_stream(s, ext, bytes).with_context(|| p.display().to_string())?, None => bytes }))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            // a refusal names the file: the one that is refused alone
-            awc::import(data, &edits).map_err(|err| match edits.iter().zip(&files).find_map(|(e, f)| awc::import(data, std::slice::from_ref(e)).err().map(|x| (x, f))) {
-                Some((x, (_, p))) => x.context(p.display().to_string()),
-                None => err,
-            })
+            Ok(out)
         }
         _ => bail!("{name}: {} is not a converted form of this entry", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
     }
+}
+
+/// An AWC's streams replaced from `files` (`NNN_hash.<ext>`, or `.<ext>` for the first).
+fn replace_streams(data: &[u8], name: &str, files: &[(String, PathBuf)], read: impl Fn(&PathBuf) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
+    // a file that does not read is refused by awc::import
+    let hashes = awc::names(data).unwrap_or_default();
+    let idx = files
+        .iter()
+        .map(|(m, p)| {
+            let (stem, ext) = m.rsplit_once('.').unwrap_or((m, ""));
+            ensure!(SOUND_EXTS.contains(&ext), "{}: a sound is replaced by an .opus (Ogg Opus), .wav, .ogg (Ogg Vorbis), .flac or .mp3 file", p.display());
+            if stem.is_empty() {
+                return Ok(0);
+            }
+            let (i, hash) = stem.split_once('_').and_then(|(n, h)| Some((n.parse::<usize>().ok()?, h))).with_context(|| format!("{m}: not a stream file as convert names them (NNN_hash.opus or NNN_hash.wav)"))?;
+            if let Some(ok) = hashes.get(i) {
+                ensure!(u32::from_str_radix(hash, 16).is_ok_and(|h| ok.contains(&h)), "{}: stream {i} is {:08x}, not {hash}: name the file {i:03}_{:08x}.{ext}, as convert does", p.display(), ok[0], ok[0]);
+            }
+            Ok(i)
+        })
+        .collect::<Result<Vec<usize>>>()?;
+    // convert's hash for a stream changed once, so a folder converted again can hold an old and a new name for
+    // one stream; in different folders (two installed mods) the later one wins
+    let same = |a: usize, b: usize| idx[a] == idx[b] && files[a].1.parent() == files[b].1.parent();
+    if let Some((a, b)) = (0..idx.len()).flat_map(|a| (a + 1..idx.len()).map(move |b| (a, b))).find(|&(a, b)| same(a, b)) {
+        bail!("{name}: two files for stream {} ({}, {}); only one can be applied", idx[a], files[a].1.display(), files[b].1.display());
+    }
+    // any sound file is made what its stream holds (sound.rs): Opus for Opus, 16-bit WAV for PCM
+    let streams = awc::streams(data).unwrap_or_default();
+    let edits = idx
+        .into_iter()
+        .zip(files)
+        .map(|(i, (m, p))| {
+            let ext = m.rsplit_once('.').map_or("", |x| x.1);
+            let bytes = read(p)?;
+            Ok((i, match streams.get(i) { Some(s) => crate::sound::for_stream(s, ext, bytes).with_context(|| p.display().to_string())?, None => bytes }))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // a refusal names the file: the one that is refused alone
+    awc::import(data, &edits).map_err(|err| match edits.iter().zip(files).find_map(|(e, f)| awc::import(data, std::slice::from_ref(e)).err().map(|x| (x, f))) {
+        Some((x, (_, p))) => x.context(p.display().to_string()),
+        None => err,
+    })
 }
 
 #[cfg(test)]

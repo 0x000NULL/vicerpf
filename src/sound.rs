@@ -226,6 +226,45 @@ mod tests {
         assert!(decode(b"not sound").is_err());
     }
 
+    /// With VICERPF_GAME_DIR: two sounds added to a bank of a prop's sounds from a WAV tone (`new_<name>.wav`
+    /// and `new_<hash>.wav`) go in by their hashes, read back as the tone, and the bank's own sounds keep theirs.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn a_sound_is_added_to_a_game_bank() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        // a bank of 117 Opus sounds with all three of the header's tables (flags 0x400000, 0x200000 and 0x10000)
+        let (a, e) = ctx.open(&format!("{}/audio.rpf/sfx/core.props.rpf/p0128_plastic_mouse.awc", dir.display())).unwrap();
+        let d = a.read(&ctx.exe, &e.unwrap()).unwrap();
+        assert_eq!(u32::from_le_bytes(d[4..8].try_into().unwrap()) & 0x61_0000, 0x61_0000);
+        let ss = crate::awc::streams(&d).unwrap();
+        let tmp = std::env::temp_dir().join(format!("vicerpf-addsound-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let f = tmp.join("tone.wav");
+        std::fs::write(&f, wav16(&tone(44_100, 2, 3.0))).unwrap();
+        let files = vec![("new_vicerpf_test_tone.wav".to_string(), f.clone()), ("new_00000001.wav".to_string(), f)];
+        let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &d, "bank.awc", 0, &files).unwrap();
+        let back = crate::awc::streams(&out).unwrap();
+        let hashes: Vec<u32> = back.iter().map(|s| s.hash).collect();
+        let h = crate::awc::stream_hash("vicerpf_test_tone");
+        assert_eq!(back.len(), ss.len() + 2);
+        assert!(hashes.windows(2).all(|w| w[0] < w[1]), "sorted by hash");
+        for s in &ss {
+            let b = back.iter().find(|b| b.hash == s.hash).unwrap();
+            assert!(b.packets == s.packets && b.samples == s.samples, "{:08x} kept", s.hash);
+        }
+        for n in [h, 1] {
+            let s = back.iter().find(|b| b.hash == n).unwrap();
+            let ch = if s.packets[0][0] & 4 != 0 { 2 } else { 1 };
+            let pcm = decode_opus(&s.packets, ch).unwrap();
+            let secs = (pcm.len() / ch) as f32 / 48_000.0;
+            let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap() as f32 / 32768.0;
+            assert!((2.9..3.2).contains(&secs) && (0.45..0.56).contains(&peak), "{n:08x}: {secs} s, peak {peak}");
+        }
+        assert_eq!(hashes[0], 1);
+        println!("{} streams, now {}; {h:08x} and 00000001 added", ss.len(), back.len());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
     /// With VICERPF_GAME_DIR: the pause menu's music pack (8 Opus streams) decodes with ropus, and its
     /// first stream replaced from a WAV tone reads back as that tone, its length and its loudness.
     #[test]

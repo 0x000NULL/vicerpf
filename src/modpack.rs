@@ -340,6 +340,13 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, e.virt, &files) {
             // what is written must read as what it is (verify --deep's reading)
             Ok(bytes) => {
+                // a sound added to a pack, as an added texture: a misspelt name adds one too
+                if base.starts_with(b"ADAT") {
+                    for (m, _) in files.iter().filter(|f| f.0.starts_with("new_")) {
+                        let stem = m.rsplit_once('.').map_or(m.as_str(), |x| x.0);
+                        r.warnings.push(format!("{}/{name}/{m}: adds sound {:08x}; the game plays it only where its sound metadata names it", a.label, crate::awc::stream_hash(&stem["new_".len()..])));
+                    }
+                }
                 // a converted form keeps the physical block and may grow the virtual one (items added to a PSO resource's arrays)
                 let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
                 match unreadable(ctx.exe.platform, &bytes, &name, virt.unwrap_or(0)) {

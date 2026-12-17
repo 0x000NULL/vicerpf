@@ -321,16 +321,21 @@ type Repl = std::collections::BTreeMap<usize, Vec<u8>>;
 /// 0x5C). A replacement of the same size therefore gives the original's offsets and length.
 fn relayout(d: &[u8], all: &[(u32, Vec<Tag>)], repl: &Repl) -> Result<Vec<u8>> {
     let end = rd32(d, 12)? as usize;
-    let tl: Vec<Tag> = all.iter().flat_map(|(_, l)| l.iter().copied()).collect();
-    let mut ex: Vec<Tag> = tl.iter().copied().filter(|t| t.1 > 0).collect();
-    ex.sort_by_key(|t| (t.2, t.3));
-    // a replaced tag that had no bytes goes last
-    let extra = tl.iter().copied().filter(|t| t.1 == 0 && repl.get(&t.3).is_some_and(|b| !b.is_empty()));
-    let mut out = d.get(..end).context("AWC header out of range")?.to_vec();
-    let mut was = end;
+    let tl: Vec<(Tag, usize, bool)> = all.iter().flat_map(|(_, l)| l.iter().map(|t| (*t, t.3, false))).collect();
+    lay(d, d.get(..end).context("AWC header out of range")?.to_vec(), &tl, repl)
+}
+
+/// `relayout` with a new header `out`: each tag of `tags` is (the tag in `d`, its place in `out`, new). A new
+/// tag is a copy of `d`'s and goes after the rest (its data at a 2 KiB page, as the package's sounds have it).
+fn lay(d: &[u8], mut out: Vec<u8>, tags: &[(Tag, usize, bool)], repl: &Repl) -> Result<Vec<u8>> {
+    let mut was = rd32(d, 12)? as usize;
+    let mut ex: Vec<&(Tag, usize, bool)> = tags.iter().filter(|x| !x.2 && x.0 .1 > 0).collect();
+    ex.sort_by_key(|x| (x.0 .2, x.0 .3));
+    // a replaced tag that had no bytes goes last, and a new one
+    let extra = tags.iter().filter(|x| if x.2 { x.0 .1 > 0 } else { x.0 .1 == 0 && repl.get(&x.0 .3).is_some_and(|b| !b.is_empty()) });
     // each tag: where the original has it (None: after the rest) and where it goes
-    for (old, t) in ex.iter().map(|t| (Some(t.2), *t)).chain(extra.map(|t| (None, t))) {
-        let bytes = match repl.get(&t.3) {
+    for (old, &(t, place, new)) in ex.into_iter().map(|x| (Some(x.0 .2), x)).chain(extra.map(|x| (None, x))) {
+        let bytes = match repl.get(&t.3).filter(|_| !new) {
             Some(b) => b.as_slice(),
             None => d.get(t.2..t.2 + t.1).context("AWC tag out of range")?,
         };
@@ -343,15 +348,80 @@ fn relayout(d: &[u8], all: &[(u32, Vec<Tag>)], repl: &Repl) -> Result<Vec<u8>> {
                 was = o + t.1;
                 a.map_or(at + gap, |a| at.next_multiple_of(a))
             }
-            None => at.next_multiple_of(2),
+            None => at.next_multiple_of(if new && t.0 == 0x55 { PAGE } else { 2 }),
         };
         ensure!(bytes.len() < 1 << 28 && off < 1 << 28, "the AWC file would pass 256 MiB");
         out.resize(off, 0);
         out.extend_from_slice(bytes);
         let v = (t.0 as u64) << 56 | (bytes.len() as u64) << 28 | off as u64;
-        out[t.3..t.3 + 8].copy_from_slice(&v.to_le_bytes());
+        out[place..place + 8].copy_from_slice(&v.to_le_bytes());
     }
     Ok(out)
+}
+
+/// The hash a new stream named `name` takes: its 8 hex digits, else the joaat of the name in 29 bits, as
+/// the streams' hashes are.
+pub fn stream_hash(name: &str) -> u32 {
+    match u32::from_str_radix(name, 16) {
+        Ok(h) if name.len() == 8 => h & 0x1FFF_FFFF,
+        _ => vicerpf_core::hash::joaat(name) & 0x1FFF_FFFF,
+    }
+}
+
+/// `d` with one more sound, `hash`: a copy of sound stream `like` (its tags and their bytes), whose sound is
+/// then replaced as any other's (`import`, at the index this returns). It goes where its hash sorts, as
+/// all 71,676 banks of the package keep their streams in the order of their hashes
+/// (`every_awc_header_reads_as_the_games_reader_walks_it`).
+/// Flag 0x10000's table gets its first tag; flag 0x200000's block a 0 for it (what that block's values
+/// are is not known; the music stream's is 0, and sounds whose data changed keep theirs and play).
+pub fn add(d: &[u8], like: usize, hash: u32) -> Result<(Vec<u8>, usize)> {
+    let all = tags(d)?;
+    let k = streams(d)?.get(like).and_then(|s| s.src).with_context(|| format!("stream {like} is not a sound, so it cannot be copied"))?;
+    ensure!(hash != 0 && hash >> 29 == 0, "a stream hash is 29 bits and not 0, not {hash:08x}");
+    ensure!(all.iter().all(|s| s.0 != hash), "the file already has a stream {hash:08x}");
+    let (flags, n, end) = (rd32(d, 4)?, all.len(), rd32(d, 12)? as usize);
+    let pos = all.iter().position(|s| s.0 > hash).unwrap_or(n);
+    let mut list: Vec<(u32, Vec<(Tag, bool)>)> = all.iter().map(|(h, l)| (*h, l.iter().map(|t| (*t, false)).collect())).collect();
+    list.insert(pos, (hash, all[k].1.iter().map(|t| (*t, true)).collect()));
+    let mut head = d[..0x10].to_vec();
+    head[8..12].copy_from_slice(&(n as u32 + 1).to_le_bytes());
+    let mut a = 0x10;
+    if flags & 0x40_0000 != 0 {
+        head.extend_from_slice(&d[a..a + 4]);
+        a += 4;
+    }
+    if flags & 0x1_0000 != 0 {
+        let mut first = 0;
+        for (_, l) in &list {
+            ensure!(first <= u16::MAX as usize, "the AWC file would have too many tags");
+            head.extend_from_slice(&(first as u16).to_le_bytes());
+            first += l.len();
+        }
+        a += 2 * n;
+    }
+    if flags & 0x20_0000 != 0 {
+        let mut v: Vec<&[u8]> = (0..=n).map(|i| &d[a + 4 * i..a + 4 * i + 4]).collect();
+        v.insert(pos + 1, &[0; 4]);
+        v.into_iter().for_each(|x| head.extend_from_slice(x));
+        a += 4 + 4 * n;
+    }
+    for (h, l) in &list {
+        head.extend_from_slice(&(h | (l.len() as u32) << 29).to_le_bytes());
+    }
+    let mut tl = Vec::new();
+    for (_, l) in &list {
+        for &(t, new) in l {
+            tl.push((t, head.len(), new));
+            head.extend_from_slice(&d[t.3..t.3 + 8]);
+        }
+    }
+    // what lies between the tags and the header's end, as it was
+    head.extend_from_slice(&d[a + 4 * n + 8 * all.iter().map(|s| s.1.len()).sum::<usize>()..end]);
+    let len = head.len() as u32;
+    head[12..16].copy_from_slice(&len.to_le_bytes());
+    let out = lay(d, head, &tl, &Repl::new())?;
+    let i = streams(&out)?.iter().position(|s| s.hash == hash && s.src.is_some()).context("the new stream does not read")?;
+    Ok((out, i))
 }
 
 /// Units the music tables count a packet in: its samples times the channels of its Opus stream.
@@ -635,7 +705,7 @@ mod tests {
     #[ignore]
     fn every_awc_header_reads_as_the_games_reader_walks_it() {
         let Some((dir, ctx)) = crate::tests::game() else { return };
-        let mut seen = std::collections::BTreeMap::<u32, [usize; 4]>::new();
+        let mut seen = std::collections::BTreeMap::<u32, [usize; 5]>::new();
         for a in ctx.archives(&dir).unwrap() {
             for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
                 let head = a.src.read_at(a.base + e.offset, 16).unwrap();
@@ -666,13 +736,16 @@ mod tests {
                 s[1] += (ours.as_ref() == Some(&game)) as usize;
                 s[2] += ours.is_some_and(|o| o.iter().map(|x| &x.1).eq(game.iter().map(|x| &x.1))) as usize;
                 s[3] += accounted as usize;
+                // the streams in the order of their hashes, which `add` keeps (4 banks of audio.rpf have a hash twice,
+                // one after the other)
+                s[4] += game.windows(2).all(|w| w[0].0 <= w[1].0) as usize;
             }
         }
         for (flags, s) in &seen {
-            println!("flags 0x{flags:08X}: {} files, {} read the same, {} with the same tags, {} accounted for", s[0], s[1], s[2], s[3]);
+            println!("flags 0x{flags:08X}: {} files, {} read the same, {} with the same tags, {} accounted for, {} sorted by hash", s[0], s[1], s[2], s[3], s[4]);
         }
         println!("{} AWC files", seen.values().map(|s| s[0]).sum::<usize>());
-        assert!(!seen.is_empty() && seen.values().all(|s| s[0] == s[1] && s[0] == s[3]));
+        assert!(!seen.is_empty() && seen.values().all(|s| s[0] == s[1] && s[0] == s[3] && s[0] == s[4]));
     }
 
     /// Every AWC file of the package (VICERPF_GAME_DIR; the header and the format headers of each
@@ -891,6 +964,31 @@ mod tests {
 
     fn pcm16(v: &[i16]) -> Vec<u8> {
         v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    /// A sound added to a bank goes where its hash sorts, a copy of the sound it was made from, and takes a
+    /// sound as any other; the others keep theirs, and a hash the bank has or of more than 29 bits is refused.
+    #[test]
+    fn a_sound_is_added_where_its_hash_sorts() {
+        let d = pack(&[(0x00, 4, 44100, pcm16(&[1, -2, 300, -32768])), (0x00, 2, 22050, pcm16(&[5, 6]))]);
+        let (out, i) = add(&d, 1, 0x0800).unwrap();
+        assert_eq!(i, 0);
+        let ss = streams(&out).unwrap();
+        assert_eq!(ss.iter().map(|s| s.hash).collect::<Vec<_>>(), [0x0800, 0x1000, 0x1001]);
+        assert_eq!((ss[0].rate, &ss[0].pcm), (22050, &pcm16(&[5, 6])));
+        assert_eq!(ss[1].pcm, pcm16(&[1, -2, 300, -32768]));
+        assert_eq!(ss[2].pcm, pcm16(&[5, 6]));
+        let (out, i) = add(&out, 0, 0x1000_0000).unwrap();
+        assert_eq!(i, 3);
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1F\0\0\x80\x3E\0\0\x02\0\x10\0data\x06\0\0\0".to_vec();
+        wav.extend(pcm16(&[7, 8, 9]));
+        let out = import(&out, &[(i, wav)]).unwrap();
+        let ss = streams(&out).unwrap();
+        assert_eq!((ss[3].hash, ss[3].rate, &ss[3].pcm), (0x1000_0000, 8000, &pcm16(&[7, 8, 9])));
+        assert_eq!(ss[0].pcm, pcm16(&[5, 6]));
+        assert!(add(&d, 0, 0x1000).is_err() && add(&d, 0, 0x2000_0000).is_err() && add(&d, 2, 0x0800).is_err());
+        assert_eq!(stream_hash("0000abcd"), 0xABCD);
+        assert_eq!(stream_hash("beep"), vicerpf_core::hash::joaat("beep") & 0x1FFF_FFFF);
     }
 
     /// 16-bit PCM sounds go to WAV and come back from it; a sound of another codec (0x02 is an impulse

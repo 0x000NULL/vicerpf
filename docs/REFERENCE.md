@@ -481,7 +481,18 @@ UTF-8. A refusal names the file and says what to give instead.
   peak levels (tag 0x36) of a replaced Opus sound are measured again from the new sound, as for PCM.
   `convert --wav` writes Opus sounds as 16-bit WAV at 48 kHz (pre-skip left out). On the real package the
   pause menu's music pack decodes, and a stream replaced from a 3 s WAV tone reads back 3.02 s long at the
-  tone's loudness (`a_game_sound_is_replaced_from_a_wav`). A new sound cannot be added to a pack yet.
+  tone's loudness (`a_game_sound_is_replaced_from_a_wav`).
+- A new sound in a pack: `<entry>/new_<name>.<ext>`, any of the sound files above. Its stream's id is the
+  joaat of the name in 29 bits, as the pack's ids are, or the name itself when it is 8 hex digits
+  (`new_0f59ec87.wav`). The new stream is a copy of the pack's first Opus sound (or PCM one, when it has
+  no Opus sound) with the file's sound in it, and goes where its id sorts: all 71,676 packs of the
+  package keep their streams in the order of their ids (4 have one id twice). The header's tables grow
+  with it: its first tag in flag 0x10000's, and a 0 in flag 0x200000's (what those values are is not
+  known; the music stream's is 0, and sounds replaced in the tenth launch kept theirs and played). An id
+  the pack has is refused, and so is a pack with no Opus or PCM sound (the music packs, and banks of
+  codec 0x02 or 0x05). On the real package two sounds added to a prop's pack of 117 read back as the
+  tone, and the 117 keep theirs (`a_sound_is_added_to_a_game_bank`). The game finds a sound through the
+  sound metadata, so a new one plays only once something there names it.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (`ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). An AWC stream has no place
   for the Opus pre-skip and is read with libopus's 312 samples, so a file of another pre-skip (libopus's
