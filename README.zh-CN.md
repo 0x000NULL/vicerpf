@@ -81,6 +81,7 @@ vicerpf verify H:\GTA6\GTA6.Xbox.v1.0.2.1        # signatures, layout, names; --
 `/home/...`、`\\server\share\...`、`\\?\H:\...`）。提取的条目会放到输出文件夹下各自的路径中。
 
 其余内容都在 [docs/REFERENCE.md](docs/REFERENCE.md)（英文）：[Names](docs/REFERENCE.md#names)、[Browse](docs/REFERENCE.md#browse)、[In the browser](docs/REFERENCE.md#in-the-browser)、[Desktop app](docs/REFERENCE.md#desktop-app)、[Convert](docs/REFERENCE.md#convert)、[Plugins](docs/REFERENCE.md#plugins)、[Mount](docs/REFERENCE.md#mount)、[Search and compare](docs/REFERENCE.md#search-and-compare)、[Scripting and AI agents](docs/REFERENCE.md#scripting-and-ai-agents)、[Writing](docs/REFERENCE.md#writing)、[Mods](docs/REFERENCE.md#mods)、[Verify](docs/REFERENCE.md#verify)、[Performance](docs/REFERENCE.md#performance)、[Testing](docs/REFERENCE.md#testing)、[Limits](docs/REFERENCE.md#limits)。
+想为用户安装 vicerpf 模组的启动器和模组网站请看 [docs/LAUNCHERS.md](docs/LAUNCHERS.md)（英文）。
 
 限制摘要：只在一个版本上测试过，即 Xbox Series 1.0.2.1（不是 PS5）；游戏只能通过模组加载器接受重建的归档，而加载器
 会关闭游戏的签名检查；模型只能单向转换出来。完整列表见 [Limits](docs/REFERENCE.md#limits)（英文）。

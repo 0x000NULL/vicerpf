@@ -929,7 +929,7 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     Ok(out)
 }
 
-fn unzip(zip: &Path, to: &Path) -> Result<()> {
+pub(crate) fn unzip(zip: &Path, to: &Path) -> Result<()> {
     let mut a = zip::ZipArchive::new(std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?).with_context(|| format!("{} is not a zip file", zip.display()))?;
     for i in 0..a.len() {
         let mut f = a.by_index(i)?;
@@ -949,7 +949,7 @@ fn unzip(zip: &Path, to: &Path) -> Result<()> {
 
 /// The mod folder in an unpacked zip: the folder with `vicerpf-mod.json`, at its top, in `data\` (a
 /// ViceHook package, vicemod.json) or in its one top folder.
-fn mod_in(dir: &Path) -> Result<PathBuf> {
+pub(crate) fn mod_in(dir: &Path) -> Result<PathBuf> {
     let tops: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
     let mut places = vec![dir.to_path_buf(), dir.join("data")];
     if let [one] = tops.as_slice() {
@@ -1661,6 +1661,8 @@ mod tests {
                 files.push(("vicemod.json", b"{}"));
             }
             a_zip(&z, &files);
+            // mod check takes the zip as install does
+            crate::modpack::check(&ctx, &g, &z, None).unwrap();
             install_zip(&ctx, &g, &root, &z, false).unwrap();
             assert_eq!(std::fs::read(root.join("vicerpf/packages").join(&name).join("a.rpf/hello.txt")).unwrap(), body.as_bytes());
         }

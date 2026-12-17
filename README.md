@@ -80,6 +80,7 @@ folder relative to here, `/home/...`, `\\server\share\...`, `\\?\H:\...`. Extrac
 under the output folder.
 
 Everything else is in [docs/REFERENCE.md](docs/REFERENCE.md): [Names](docs/REFERENCE.md#names), [Browse](docs/REFERENCE.md#browse), [In the browser](docs/REFERENCE.md#in-the-browser), [Desktop app](docs/REFERENCE.md#desktop-app), [Convert](docs/REFERENCE.md#convert), [Plugins](docs/REFERENCE.md#plugins), [Mount](docs/REFERENCE.md#mount), [Search and compare](docs/REFERENCE.md#search-and-compare), [Scripting and AI agents](docs/REFERENCE.md#scripting-and-ai-agents), [Writing](docs/REFERENCE.md#writing), [Mods](docs/REFERENCE.md#mods), [Verify](docs/REFERENCE.md#verify), [Performance](docs/REFERENCE.md#performance), [Testing](docs/REFERENCE.md#testing), [Limits](docs/REFERENCE.md#limits).
+Launchers and mod sites that want to install vicerpf mods for their users: [docs/LAUNCHERS.md](docs/LAUNCHERS.md).
 
 The main limits:
 
