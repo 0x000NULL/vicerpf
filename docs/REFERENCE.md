@@ -643,7 +643,14 @@ vicerpf replace common.rpf/data/version.txt version.txt -o mods/common.rpf
 vicerpf add     common.rpf data/hello.txt hello.txt -o mods/common.rpf
 vicerpf repack  common.rpf out/common.rpf -o mods/common.rpf      # every file under the folder
 vicerpf replace data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt writing.zmt -o mods/data.rpf
+vicerpf delete  textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_map.ztd -o mods/textures.rpf
+vicerpf rename  common.rpf/data/hello.txt hi.txt -o mods/common.rpf
 ```
+
+`delete` takes an entry out. `rename` gives one another name: it keeps its contents, its type and its other
+columns. In a mod, a file named `<entry>.delete` (empty) takes the entry out, and `<entry>.rename`, holding the
+new name, renames it (`textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_map.ztd.delete`). An entry the game
+doesn't have is refused.
 
 Each writes a new copy of the archive on disk (never the original; the folder of `-o` is made when it
 does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. Entries left alone keep their bytes as

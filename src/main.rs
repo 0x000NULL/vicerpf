@@ -224,6 +224,23 @@ enum Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
+    /// Write a copy of an archive with an entry taken out (nested archives included)
+    Delete {
+        /// The entry: archive.rpf/inner.rpf/name.ext
+        path: String,
+        /// The archive to write (a copy of the outermost archive)
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Write a copy of an archive with an entry renamed: it keeps its contents and its place
+    Rename {
+        /// The entry: archive.rpf/inner.rpf/name.ext
+        path: String,
+        /// Its new name, with its extension (`setup2.xml`, `foo.zmt`)
+        name: String,
+        #[arg(short, long)]
+        out: PathBuf,
+    },
     /// Write a copy of an archive with a file added (or the entry of that name replaced)
     Add {
         /// The archive (nested ones included)
@@ -798,7 +815,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
-        Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
+        Cmd::Replace { path, .. } | Cmd::Delete { path, .. } | Cmd::Rename { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
     };
     // a texture store needs no executable (and no key): without one the platform is the only one there is
     let store = matches!(&cli.cmd, Cmd::Convert { path, .. } if [Path::new(path), Path::new(path).parent().unwrap_or(Path::new(""))].iter().any(|p| p.to_string_lossy().to_ascii_lowercase().ends_with(".ttpf") && p.is_file()));
@@ -924,6 +941,18 @@ fn run(cli: Cli) -> Result<()> {
             let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
             let c = write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) };
             ctx.write(chain, a, vec![c], &out)
+        }
+        Cmd::Delete { path, out } => {
+            let (chain, a, e) = ctx.chain(&path)?;
+            let e = e.context("name an entry, not an archive")?;
+            ctx.write_edits(chain, a, Vec::new(), &write::Edits { delete: vec![(e.name, e.ty)], ..Default::default() }, &out)
+        }
+        Cmd::Rename { path, name, out } => {
+            let (chain, a, e) = ctx.chain(&path)?;
+            let e = e.context("name an entry, not an archive")?;
+            let (new, _, hash32) = write::naming(&ctx.exe, &name);
+            let hash32 = hash32.or(Some(vicerpf_core::hash::joaat(name.rsplit_once('.').map_or(name.as_str(), |x| x.0))));
+            ctx.write_edits(chain, a, Vec::new(), &write::Edits { rename: vec![((e.name, e.ty), new, hash32)], ..Default::default() }, &out)
         }
         Cmd::Add { archive, name, file, out } => {
             let (chain, a, e) = ctx.chain(&archive)?;
@@ -1141,7 +1170,15 @@ impl Ctx {
 
     /// Rebuilds `a` with `changes`, then each enclosing archive with the one inside replaced, and writes
     /// the outermost to `out`; reads it back to check the changed entries.
-    fn write(&self, mut chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, out: &Path) -> Result<()> {
+    fn write(&self, chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, out: &Path) -> Result<()> {
+        self.write_edits(chain, a, changes, &write::Edits::default(), out)
+    }
+
+    /// `write` with entries of the innermost archive taken out or renamed (`edits`).
+    fn write_edits(&self, mut chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, edits: &write::Edits, out: &Path) -> Result<()> {
+        let none = write::Edits::default();
+        let edits_n = (edits.delete.len(), edits.rename.len());
+        let mut edits = Some(edits);
         let top = chain.first().map_or(&a.path, |c| &c.0.path).clone();
         if out.exists() && std::fs::canonicalize(out)? == std::fs::canonicalize(&top)? {
             bail!("{} is the archive being read: write to another file", out.display());
@@ -1153,7 +1190,7 @@ impl Ctx {
         let mut changes = changes;
         while let Some((parent, e)) = chain.pop() {
             let mut inner = Vec::new();
-            write::rebuild(&self.exe, &current, changes, &mut inner)?;
+            write::rebuild_edits(&self.exe, &current, changes, edits.take().unwrap_or(&none), &mut inner)?;
             changes = vec![write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes: inner, raw: true }];
             current = parent;
         }
@@ -1161,7 +1198,7 @@ impl Ctx {
             std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
         }
         let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?);
-        write::rebuild(&self.exe, &current, changes, &mut f)?;
+        write::rebuild_edits(&self.exe, &current, changes, edits.take().unwrap_or(&none), &mut f)?;
         f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         // read back: the innermost archive's changed entries decode to what was given
         let mut back = write::read_back(&self.exe, out)?;
@@ -1182,7 +1219,11 @@ impl Ctx {
         if self.json {
             emit(&mut std::io::stdout(), serde_json::json!({ "written": out, "changed": n, "archive": label }))?;
         } else {
-            println!("{} written: {n} entries changed in {label}", out.display());
+            println!("{} written: {}{label}", out.display(), match (n, edits_n) {
+                (n, (0, 0)) => format!("{n} entries changed in "),
+                (0, (d, r)) => format!("{d} taken out and {r} renamed in "),
+                (n, (d, r)) => format!("{n} entries changed, {d} taken out and {r} renamed in "),
+            });
         }
         Ok(())
     }
