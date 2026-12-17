@@ -57,6 +57,33 @@ pub struct Store {
     index: Vec<u8>,
 }
 
+/// The textures of an index (`ETPF`, the count, a 16-byte descriptor each, then a 64-bit hash each), as
+/// bcpack-rs reads them.
+fn textures_of(data: &[u8]) -> Vec<bcpack::ttpf::Texture> {
+    let count = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+    let u = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+    (0..count)
+        .map(|i| {
+            let o = 16 + 16 * i;
+            let (d0, d1, d2) = (u(o), u(o + 4), u(o + 8));
+            let h = 16 + 16 * count + 8 * i;
+            bcpack::ttpf::Texture {
+                index: i,
+                hash: u(h) as u64 | (u(h + 4) as u64) << 32,
+                width: (d0 & 0x3FFF) + 1,
+                height: ((d0 >> 14) & 0x3FFF) + 1,
+                mips: ((d0 >> 28) + (d1 & 7)).max(1),
+                non_tail: d1 & 7,
+                dimension: (d1 >> 21) & 3,
+                dxgi: (d1 & 0x3FF) >> 3,
+                array_size: ((d1 >> 10) & 0x7FF) + 1,
+                tile_mode: (d1 >> 24) & 0xF,
+                vstart: ((d2 & 0x1F_FFFF) as u64) << 12,
+            }
+        })
+        .collect()
+}
+
 impl Store {
     /// The header, the chunk table and the index (ETPF), checked as the game reads them.
     pub fn open(path: &Path) -> Result<Store> {
@@ -92,7 +119,7 @@ impl Store {
         ensure!(count < 1 << 20 && at + 16 + 24 * count as u64 <= off(words[1]), "an index of {count} textures");
         let data = read_at(&mut f, at, 16 + 24 * count)?;
         let d = |i: usize, k: usize| u32::from_le_bytes(data[16 + 16 * i + 4 * k..][..4].try_into().unwrap());
-        let mut textures = bcpack::ttpf::Store { data: data.clone(), vsize: 0, chunks: Vec::new(), etpf_off: 0 }.textures()?;
+        let mut textures = textures_of(&data);
         for (i, t) in textures.iter_mut().enumerate() {
             // the levels the store holds, as the game counts them (the platform's `store_levels`)
             t.mips = (platform.store_levels)(d(i, 0), d(i, 1));
@@ -195,28 +222,12 @@ impl Store {
         Ok((tex, k))
     }
 
-    /// Level 0 of `t` as PNG the way `convert` writes it: bcpack-rs over the chunks of `t` alone, or
-    /// texture.rs for a format bcpack-rs does not decode (the pixel formats).
+    /// Level 0 of `t` as PNG the way `convert` writes it: texture.rs over the texture's own chunks (bcpack-rs
+    /// decodes BCPack chunks). bcpack-rs's own whole-store reading counts a texture's levels otherwise and gets
+    /// level 0 of some small textures wrong (a 4 x 4 one of ttdb_maps_5_7 comes out black).
     pub fn png(&self, t: &bcpack::ttpf::Texture) -> Result<Vec<u8>> {
-        if bcpack::pixels::mode_from_dxgi(t.dxgi).is_none() {
-            let (tex, _) = self.texture(t)?;
-            return texture::png(&tex, &texture::level0(&tex)?);
-        }
-        let k0 = self.word_at(t.vstart).context("the texture does not start a chunk")?;
-        // the chunks up to the next texture's start
-        let end = self.textures.iter().map(|x| x.vstart).filter(|&v| v > t.vstart).min().unwrap_or(u64::MAX);
-        let k1 = (1 + self.words[1..].partition_point(|&w| vstart(w) < end)).min(self.words.len() - 1);
-        let base = off(self.words[k0]);
-        let data = read_at(&mut std::fs::File::open(&self.path)?, base, (off(self.words[k1]) - base) as usize)?;
-        let chunks = (1..self.words.len() - 1)
-            .map(|k| {
-                let (w, next) = (self.words[k], self.words[k + 1]);
-                // chunks outside the bytes read are put out of reach
-                let file_off = if (k0..k1).contains(&k) { off(w) - base } else { u64::MAX / 2 };
-                bcpack::ttpf::Chunk { index: k - 1, file_off, file_len: off(next) - off(w), pad: pad(w), vstart: vstart(w), vlen: vstart(next) - vstart(w), codec: (codec(w) << 2) as u8 }
-            })
-            .collect();
-        texture::store_png(&bcpack::ttpf::Store { data, vsize: 0, chunks, etpf_off: 0 }, t)
+        let (tex, _) = self.texture(t)?;
+        texture::png(&tex, &texture::level0(&tex)?)
     }
 }
 
@@ -674,7 +685,8 @@ pub(crate) mod tests {
         // one level each, counted as the game counts them: d0's top bits plus d1's low 3 (1 + 0 for the
         // first, as the tile mode 1 icons of ttdb_ui have it, which bcpack-rs would read as 2 levels; 0 + 1)
         for (side, tm, v, top, low) in [(64u32, 1u32, 0x1000u32, 1u32, 0u32), (256, 0, 0x2000, 0, 1)] {
-            for d in [(side - 1) | (side - 1) << 14 | top << 28, 71 << 3 | tm << 24 | low, v >> 12, 0] {
+            // d1 bit 21: a 2D texture (dimension 1), as every one of the game's stores has it
+            for d in [(side - 1) | (side - 1) << 14 | top << 28, 71 << 3 | 1 << 21 | tm << 24 | low, v >> 12, 0] {
                 f.extend_from_slice(&d.to_le_bytes());
             }
         }
@@ -972,13 +984,55 @@ pub(crate) mod tests {
                 let Ok((tex, _)) = st.texture(t) else { continue };
                 let Ok(png) = st.png(t) else { continue };
                 let ours = texture::pixels(&tex, &texture::level0(&tex).unwrap()).unwrap();
-                assert!(ours == texture::read_png(&png).unwrap(), "{}: {:016x}", p.display(), t.hash);
+                let theirs = texture::read_png(&png).unwrap();
+                if ours != theirs {
+                    let (a, b) = (&ours.px, &theirs.px);
+                    let diff = a.iter().zip(b.iter()).filter(|(x, y)| x != y).count();
+                    let max = a.iter().zip(b.iter()).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap_or(0);
+                    panic!("{}: {:016x} dxgi {} tile {} {}x{} mips {}: {} of {} bytes differ, by at most {max}; sizes {}x{} {:?} and {}x{} {:?}; first {:?} {:?}", p.display(), t.hash, t.dxgi, t.tile_mode, t.width, t.height, t.mips, diff, a.len(), ours.width, ours.height, ours.kind, theirs.width, theirs.height, theirs.kind, &a[..8.min(a.len())], &b[..8.min(b.len())]);
+                }
                 n += 1;
                 *by.entry((t.dxgi, t.tile_mode)).or_default() += 1;
             }
         }
         println!("{n} textures read alike; by (DXGI, tile mode): {by:?}");
         assert!(n > 0);
+    }
+
+    /// Every BC6H texture (DXGI 95 and 96) of every store of the package reads, those in BCPack chunks too, which
+    /// failed before bcpack-rs 95da8ca (134 of them); its levels go to a DDS and back as no change.
+    #[test]
+    #[ignore]
+    fn every_bc6h_texture_of_the_stores_reads() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-bc6h-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut packed, mut plain, mut failed) = (0, 0, Vec::new());
+        for p in game_stores() {
+            let st = Store::open(&p).unwrap();
+            for t in st.textures.iter().filter(|t| readable(st.platform, t) && (t.dxgi == 95 || t.dxgi == 96)) {
+                let one = || -> Result<bool> {
+                    let (tex, k) = st.texture(t)?;
+                    let bcpack = k.clone().any(|k| codec(st.words[k]) != 0 && codec(st.words[k]) != ZLIB);
+                    let dds = dir.join(format!("{:016x}.dds", t.hash));
+                    std::fs::write(&dds, texture::dds(&tex, &texture::levels(&tex)?))?;
+                    let (e, errors) = edits(&st, &[(format!("{:016x}.dds", t.hash), dds.clone())], false);
+                    let _ = std::fs::remove_file(&dds);
+                    ensure!(e.is_empty() && errors.is_empty(), "{errors:?}, {} edits", e.len());
+                    Ok(bcpack)
+                };
+                match one() {
+                    Ok(true) => packed += 1,
+                    Ok(false) => plain += 1,
+                    Err(e) => failed.push(format!("{}: {:016x}: {e:#}", p.display(), t.hash)),
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("BC6H read: {packed} in BCPack chunks, {plain} in zlib or stored chunks; failed: {}", failed.len());
+        for f in failed.iter().take(10) {
+            println!("  {f}");
+        }
+        assert!(packed > 0 && failed.is_empty());
     }
 
     /// Every texture of every store that vicerpf lays out but bcpack-rs does not decode (the pixel formats,

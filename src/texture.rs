@@ -14,7 +14,6 @@
 //! chain, and the format codes are the platform's (`vicerpf_core::platform`).
 
 use anyhow::{bail, ensure, Context, Result};
-use bcpack::format::Mode;
 use bcpack::pixels;
 use vicerpf_core::platform::{Format, Place, Platform};
 
@@ -621,19 +620,6 @@ pub fn dds(t: &Texture, levels: &[Vec<u8>]) -> Vec<u8> {
     d
 }
 
-/// Level 0 of a texture of a `.ttpf` store as PNG: BCPack and zlib chunks decoded by bcpack-rs. `tex`
-/// carries the game's level count, as src/ttpf.rs reads it; bcpack-rs's own differs for most textures.
-pub fn store_png(store: &bcpack::ttpf::Store, tex: &bcpack::ttpf::Texture) -> Result<Vec<u8>> {
-    let (window, quads) = (bcpack::bc1::Window::default_table(), bcpack::bc1::QuadTable::default_table());
-    let mip = bcpack::texture_mip0(store, tex, &window, &quads)?;
-    let Some((mode, signed)) = pixels::mode_from_dxgi(tex.dxgi) else { bail!("DXGI format {} is not decoded", tex.dxgi) };
-    if mode == Mode::Bc6h {
-        bail!("BC6H pixels are not decoded");
-    }
-    let rgba = pixels::blocks_to_rgba(mode, signed, &mip.blocks, mip.bw, mip.bh, mip.width as usize, mip.height as usize)?;
-    Ok(bcpack::ttpf::png_rgba(&rgba, mip.width, mip.height)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,8 +752,10 @@ mod tests {
         }
         let bc6 = texture(95, 64, 64, 7, 4);
         let one = dds(&bc6, &levels(&bc6).unwrap()[..1]);
-        let err = format!("{:#}", replace_dds(&mut bc6.data.clone(), &bc6, &read_dds(&bc6, &one).unwrap()).unwrap_err());
-        assert!(err.contains("has 1 of the 7 levels") && err.contains("cannot make the others in DXGI format 95"), "{err}");
+        // BC6H decodes now (bcpack-rs 95da8ca), so its other levels are made as for the other block formats
+        let mut made = bc6.data.clone();
+        replace_dds(&mut made, &bc6, &read_dds(&bc6, &one).unwrap()).unwrap();
+        assert_eq!(levels(&Texture { data: made, ..texture(95, 64, 64, 7, 4) }).unwrap().len(), 7);
         let err = format!("{:#}", read_dds(&texture(28, 32, 64, 7, 5), &d).unwrap_err());
         assert!(err.contains("the DDS is 64x64 in DXGI format 28 (R8G8B8A8_UNORM); texture t is 32x64 in DXGI format 28 (R8G8B8A8_UNORM) with 7 levels: save it in that size and format, or give a PNG"), "{err}");
         let err = format!("{:#}", read_dds(&texture(71, 64, 64, 7, 5), &d).unwrap_err());
