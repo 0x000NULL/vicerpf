@@ -578,7 +578,14 @@ weapon_pistol_service  Duke 1922  w_pi_duke_01
 ```
 
 A weapon without a name is one no player holds (vehicle weapons, animals, kinds of damage), and says so. The
-fields are in FORMAT.md, "Weapons". Peds, props, shop items and interiors are not catalogued yet.
+fields are in FORMAT.md, "Weapons".
+
+`vicerpf catalog items <game folder>` lists every item the game gives a name to, from the 22 `idb_*` text tables of
+data.rpf's `data/lang/american_final.rpf`: the kind (the table's name after idb_), the hash the game keys it by and
+its name. 1.0.2.1 has 13,197: vehiclemod 4,955, clothing 3,207, shop_menu 1,396, cosmetic 1,039, vehicle 644,
+weapon_mod 562, fee 484, weapon 362, weapon_decoration 219, consumable 97, commodity 47, phone_mod 45, document 31,
+ammo 24, narration 23, tool 23, vehicle_weaponspec 12, valuable 10, container 9, bundle 6, core_item 1 and
+currency 1. Peds, props and interiors have no such table and are not catalogued yet.
 
 Pictures: `--glb <folder>` also writes each named weapon's base model (its `_hi` entry) there as `<id>.glb`, and
 `tools/render_glb.py` renders every `.glb` of a folder to a PNG beside it with Blender (any recent version, no

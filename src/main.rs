@@ -327,9 +327,10 @@ enum Cmd {
         #[arg(allow_negative_numbers = true)]
         hash: String,
     },
-    /// Catalogs of the game's things from its metadata: `weapons` (each weapon's display name and base model)
+    /// Catalogs of the game's things from its metadata: `weapons` (each weapon's display name and base model),
+    /// `items` (every item the game names, by kind)
     Catalog {
-        /// What to list: weapons
+        /// What to list: weapons or items
         kind: String,
         /// The game folder
         dir: PathBuf,
@@ -895,7 +896,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Catalog { kind, dir, glb } => match kind.as_str() {
             "weapons" => catalog::run(&ctx, &exe_path, &dir, glb.as_deref()),
-            k => bail!("no catalog of {k}: vicerpf lists weapons"),
+            "items" => catalog::items(&ctx, &dir),
+            k => bail!("no catalog of {k}: vicerpf lists weapons and items"),
         },
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),

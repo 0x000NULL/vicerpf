@@ -1,3 +1,4 @@
+//! `vicerpf catalog items <game>`: every item the game names, by kind (`items`).
 //! `vicerpf catalog weapons <game>`: the game's weapons from their metadata, `<weapon>/weaponinfo.zmt` of packs.rpf's
 //! `packs/base/data/weapons/weapon_metadata.rpf`: each one's display name and base model.
 //!
@@ -106,6 +107,35 @@ pub fn run(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<()>
         println!("{}", serde_json::json!({ "weapons": ws.len(), "named": named, "with_model": modelled }));
     } else {
         println!("{} weapons: {named} with a name ({modelled} of them with a model), {} without (not held by a player)", ws.len(), ws.len() - named);
+    }
+    Ok(())
+}
+
+/// `vicerpf catalog items`: every item the game names, from the `idb_*` text tables of data.rpf's
+/// `data/lang/american_final.rpf` (idb_weapon, idb_vehicle, idb_clothing, idb_shop_menu ...): the kind (the table's
+/// name after idb_), the item's hash and its display name; then the count of each kind.
+pub fn items(ctx: &Ctx, game: &Path) -> Result<()> {
+    let (lang, _) = ctx.open(&format!("{}/data.rpf/data/lang/american_final.rpf", game.display()))?;
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut tables: Vec<(String, &vicerpf_core::rpf::Entry)> = lang.entries.iter().filter_map(|e| { let n = ctx.name(e); n.strip_prefix("idb_").and_then(|k| k.strip_suffix(".zldbmt")).map(|k| (k.to_string(), e)) }).collect();
+    tables.sort_by(|a, b| a.0.cmp(&b.0));
+    for (kind, e) in tables {
+        let mut list = crate::texttable::entries(&lang.read(&ctx.exe, e)?)?.with_context(|| format!("idb_{kind} is not a text table"))?;
+        list.sort_by(|a, b| a.1.cmp(&b.1));
+        for (h, label) in &list {
+            if ctx.json {
+                println!("{}", serde_json::json!({ "kind": kind, "hash": format!("0x{h:08X}"), "label": label }));
+            } else {
+                println!("{kind}  0x{h:08X}  {label}");
+            }
+        }
+        counts.push((kind, list.len()));
+    }
+    let total: usize = counts.iter().map(|c| c.1).sum();
+    if ctx.json {
+        println!("{}", serde_json::json!({ "items": total, "kinds": counts.iter().map(|(k, n)| (k.clone(), *n)).collect::<std::collections::BTreeMap<_, _>>() }));
+    } else {
+        println!("{total} items of {} kinds: {}", counts.len(), counts.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", "));
     }
     Ok(())
 }
