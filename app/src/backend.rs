@@ -40,7 +40,16 @@ fn parse(line: &str, url: &mut Option<String>, token: &mut Option<String>) {
 impl Backend {
     pub fn start(game: &Path) -> Backend {
         let shared = Arc::new(Mutex::new((State::Starting("starting vicerpf".into()), None)));
-        let child = Command::new(program()).arg("gui").arg(game).arg("--serve").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut cmd = Command::new(program());
+        cmd.arg("gui").arg(game).arg("--serve").stdout(Stdio::piped()).stderr(Stdio::piped());
+        // for checks: a mods folder of its own, so building and installing touch no real one
+        if let Some(m) = std::env::var_os("VICERPF_APP_MODS") {
+            cmd.arg("--mods").arg(m);
+        }
+        // no console window of its own (CREATE_NO_WINDOW): what it says shows in the app
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+        let child = cmd.spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -106,11 +115,6 @@ impl Backend {
     /// POST `path` with no body (starting a job, `/api/job?kind=...`): the JSON reply, or why not.
     pub fn post(&self, path: &str) -> Result<serde_json::Value, String> {
         self.api()?.post(path, &[])
-    }
-
-    /// POST `path` with `body` (a staged file, `/api/stage?p=...&as=...`): the JSON reply, or why not.
-    pub fn post_body(&self, path: &str, body: &[u8]) -> Result<serde_json::Value, String> {
-        self.api()?.post(path, body)
     }
 
     pub fn json(&self, path: &str) -> Result<serde_json::Value, String> {

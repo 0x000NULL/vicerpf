@@ -664,6 +664,8 @@ impl App<'_> {
                 Some(p) => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: std::fs::read(p)?, name: None }),
                 None => bail!("no map index yet: Tools, Build map index (vicerpf map build <game>)"),
             },
+            // how many names the list holds (0: none yet, entries show as hashes)
+            ("GET", "/api/names") => ok_json(json!({ "n": self.ctx.names.len() })),
             ("GET", "/api/joaat") => ok_json(json!(q.get("h").and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()).and_then(|h| self.dict.get(&h).cloned()))),
             ("GET", "/api/langs") => ok_json(languages(lang_dir().as_deref()).iter().map(|(c, v)| json!({ "code": c, "name": v["name"], "machine": v["machine"] })).collect()),
             ("GET", "/api/lang") => ok_json(languages(lang_dir().as_deref()).remove(q.get("l").map(String::as_str).unwrap_or("")).map_or(json!({}), |v| v["texts"].clone())),
@@ -775,6 +777,8 @@ fn job_args(kind: &str, game: &Path, work: &Path, mods: &Path, other: Option<&Pa
         // the other build is the older one: what this game changed since it
         "diff" => vec![s("diff"), other.context("diff needs the other build's game folder")?.as_os_str().to_owned(), g],
         "names-build" => vec![s("names"), s("build"), g],
+        // from the game's files only: no download
+        "names-build-offline" => vec![s("names"), s("build"), g, s("--offline")],
         "search-build" => vec![s("search"), g, s("build")],
         "refs-build" => vec![s("refs"), g, s("build")],
         "map-build" => vec![s("map"), s("build"), g],
@@ -1114,9 +1118,9 @@ mod tests {
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
         // the native app (whose texts these are), and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("gui.rs"));
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("gui.rs"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
-            let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'")];
+            let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");
         }
         assert!(langs.len() >= 11, "{} languages", langs.len());

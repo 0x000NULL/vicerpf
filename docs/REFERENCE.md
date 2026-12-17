@@ -138,9 +138,22 @@ carry the loader; it is built and released, with its proof of origin, in its own
 
 **Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is the window that takes over from this one. The
 WebView window above gets no new features. The app starts `vicerpf gui <game folder> --serve` as its backend and
-calls the same local API, so vicerpf reads the package and the app only draws. So far it has:
+calls the same local API, so vicerpf reads the package and the app only draws.
 
-- **Browse**: the package as a tree, each entry's details and its text.
+**First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
+start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
+the game's files only, or with ViceViewerVI's public list added, which is a download from GitHub and only happens
+when that button is clicked. On Windows neither the app nor its backend opens a console window.
+
+- **Browse**: the package as a tree and each entry's preview, as in the window above: texture dictionaries and
+  stores as a grid (PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a
+  label…, Stage edits), PSIN, PSO and RBF0 entries as XML in an editor (Stage edits, Back to the game's), models in
+  3D (drag to turn, wheel to zoom, Export glTF; the picador in about 0.9 s), Hex, Extract, Extract as XML or JSON,
+  Replace… (or drop a file on the window), Used by, and a plugin's output.
+- **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
+  the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
+- **Tools**: search by name or by the text inside entries (a hit opens in Browse), and the jobs: verify, the name
+  list, the search, reference and map indexes, compare with another build, each with its log and Stop.
 - **Sound**: find a sound pack, see its name (a radio song's artist and title when `credits.tsv` in the vicerpf data
   folder lists it) or why it has none (594 of the 3,008 music packs are known only by their hash), each stream's
   waveform over its spectrogram, play one, or **Play the layers together**: a music pack's channels are its layers
@@ -162,7 +175,8 @@ calls the same local API, so vicerpf reads the package and the app only draws. S
   a language, or takes the place of a built-in one of the same code, with no rebuild. The built-in files are in
   `src/lang`, and `gui::tests::every_language_translates_every_text` checks each has every text the app shows.
 
-The rest of the window above (preview, extract, replace, building a mod, jobs, the mods list) is not in the app yet.
+For checks, `VICERPF_APP_TAB` picks the first tab, `VICERPF_APP_OPEN` opens an entry, `VICERPF_APP_SOUND` a sound pack, and
+`VICERPF_APP_MODS` gives the backend a scratch mods folder.
 
 ## Convert
 

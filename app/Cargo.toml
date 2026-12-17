@@ -18,6 +18,8 @@ ureq = "3"
 cpal = "0.18"
 # file and folder dialogs (open, save, pick the game folder)
 rfd = "0.15"
+# the model view reads the glb the backend writes (images are decoded with png, so no image crate)
+gltf = { version = "1", default-features = false, features = ["utils"] }
 
 # the map's window test runs off the main thread, which winit allows only when asked
 [target.'cfg(windows)'.dev-dependencies]
