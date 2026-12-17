@@ -437,9 +437,8 @@ fn store_texture(st: &crate::ttpf::Store, t: &bcpack::ttpf::Texture, up: &Upstre
         let up = up.get_or_init(|| st.upstream().map_err(|e| e.to_string())).as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
         return match crate::ttpf::slices_dds(up, t.hash) {
             Ok(dds) => Ok(("dds", dds)),
-            // bcpack-rs lays out block formats only: an array of pixels goes through texture.rs
-            Err(err) if !t.is_cube() => st.array_slices(t).map(|(tex, slices)| ("dds", texture::dds_slices(&tex, &slices))).map_err(|e| e.context(format!("{err:#}"))),
-            Err(err) => Err(err),
+            // bcpack-rs lays out block formats only: an array or cube maps of pixels go through texture.rs
+            Err(err) => st.array_slices(t).map(|(tex, slices)| ("dds", texture::dds_slices(&tex, &slices))).map_err(|e| e.context(format!("{err:#}"))),
         };
     }
     let png = (!dds_too).then(|| st.png(t));

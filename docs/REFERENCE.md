@@ -209,12 +209,12 @@ Each entry goes to its own path under the output folder, by what it holds:
   the 352,586 textures, and builds up to d0e58a3, which used its count, read level 0 of 48,824 of them
   from the wrong place (a 4 x 4 texture came out black). The pixel formats, BC2 and BC6H are read as
   in a dictionary, through src/texture.rs (PNG, or DDS where there is no PNG form; `--dds` as for a
-  dictionary). Of the 357,115 textures of the 57 stores, 357,113 are read. 695 of the 697 arrays and
+  dictionary). Of the 357,115 textures of the 57 stores, 357,114 are read. 696 of the 697 arrays and
   cube maps come out as one DDS each, every slice with its levels (cube faces +X, -X, +Y, -Y, +Z, -Z),
-  laid out by bcpack-rs, or by texture.rs for 11 arrays of pixel formats bcpack-rs does not lay out
+  laid out by bcpack-rs, or by texture.rs for 12 of pixel formats bcpack-rs does not lay out
   (`every_array_and_cube_of_the_stores_exports`); a cube face read back through Pillow is a clean
-  picture, but the order of the other faces is not checked in the game. Not read are a cube map of DXGI
-  87 and an R16 array (FORMAT.md). The 1,146 pixel textures of 2 and 4 bytes in 64 KiB tiles and the 5
+  picture, but the order of the other faces is not checked in the game. Not read is an R16 array
+  (FORMAT.md). The 1,146 pixel textures of 2 and 4 bytes in 64 KiB tiles and the 5
   of DXGI 11 read since 0.5.0: the tile patterns were found from the data, as the 4 KiB ones were. All 929 BC6H textures read, the 134 stored in BCPack chunks too, which failed before 0.5.0
   (bcpack-rs decodes BCPack BC6H since 95da8ca, a reconstruction adapted from HolyRoses' gta6x, MIT;
   `every_bc6h_texture_of_the_stores_reads`).

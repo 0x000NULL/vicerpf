@@ -1291,11 +1291,13 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
   (`ttpf::tests::store_textures_read_through_texture_rs_as_bcpack_reads_them`). The pixel formats, BC2
   and BC6H are read through texture.rs; 134 BC6H textures are in BCPack chunks (codec 6), which
   bcpack-rs decodes since 95da8ca. Arrays and cube maps: 697 (of tile modes 0, 1 and 9 to 12), which
-  bcpack-rs lays out but for 13 of pixel formats. 11 of those are arrays, which texture.rs lays out as
+  bcpack-rs lays out but for 13 of pixel formats. 12 of those are arrays, and texture.rs lays out 11 as
   bcpack-rs does the block ones: each level holds every slice in turn, a tail tile a slice. Read that way,
   slice 1's level 1 is its level 0 halved (within 700 to 4,500 summed byte differences, against 0.8 to 8.9
-  million read slice by slice; `ttpf::tests::pixel_arrays_read_level_major`). Not laid out: cube maps of
-  DXGI 87 (16 x 16) and an R16 array of 8 slices whose bytes end past a chunk's end. The 1,146 pixel
+  million read slice by slice; `ttpf::tests::pixel_arrays_read_level_major`). Cube maps of DXGI 87 (16 x 16,
+  six faces in 0x6000 bytes) are read as bcpack-rs reads cube maps: faces in turn from the chunk the tile mode
+  (9 to 12) names, each in tile mode 1's 4 KiB tiles. Not laid out: an R16 array of 8 slices of 256 x 32, each
+  taking 32 KiB, twice what the 4 KiB tiles' pattern gives; no pattern of that room stood out of its slices. The 1,146 pixel
   textures in 64 KiB tiles (DXGI 28: 931, 54: 213, 87: 1, 91: 1) and the 5 of DXGI 11 are laid out since 0.5.0.
 
 Checked against:

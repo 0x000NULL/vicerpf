@@ -237,10 +237,24 @@ impl Store {
         texture::png(&tex, &texture::level0(&tex)?)
     }
 
-    /// An array (not cube maps) of a pixel format, which bcpack-rs does not lay out, as texture.rs's slices: each
-    /// level holds every slice in turn (a tail tile a slice), as bcpack-rs reads arrays of block formats; of
-    /// the eight that tell the orders apart, every one reads smoother this way (`pixel_arrays_read_level_major`).
+    /// An array or cube maps of a pixel format, which bcpack-rs does not lay out, as texture.rs's slices. In an
+    /// array each level holds every slice in turn (a tail tile a slice), as bcpack-rs reads arrays of block
+    /// formats: of the eight that tell the orders apart, every one's level 1 is its level 0 halved read this
+    /// way (`pixel_arrays_read_level_major`). Cube maps are read as bcpack-rs reads them: faces in turn, each
+    /// a whole chain in the 4 KiB tiles of tile mode 1, from the chunk the tile mode (9 to 12) names.
     pub fn array_slices(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Vec<Vec<Vec<u8>>>)> {
+        if t.is_cube() {
+            ensure!(t.array_size % 6 == 0 && t.width == t.height, "cube maps of {} faces, {} x {}", t.array_size, t.width, t.height);
+            let (tex, total) = self.form(&bcpack::ttpf::Texture { array_size: 1, tile_mode: 1, ..t.clone() })?;
+            let k0 = self.word_at(t.vstart).context("the cube maps do not start a chunk")?;
+            let base = vstart(*self.words.get(k0 + (t.tile_mode - 9) as usize).context("no chunk for the tile mode's snapshot")?) - t.vstart;
+            let end = base + total * t.array_size as u64;
+            let k1 = (k0..self.words.len()).find(|&k| vstart(self.words[k]) >= t.vstart + end).context("the faces run past the store")?;
+            let data = self.read(&mut std::fs::File::open(&self.path)?, k0..k1, None)?;
+            ensure!(data.len() as u64 >= end, "{} bytes for faces that end at {end}", data.len());
+            let faces = (0..t.array_size as u64).map(|f| texture::levels(&texture::Texture { data: data[(base + f * total) as usize..(base + (f + 1) * total) as usize].to_vec(), name: String::new(), ..tex })).collect::<Result<Vec<_>>>()?;
+            return Ok((texture::Texture { depth: t.array_size, kind: 2, ..tex }, faces));
+        }
         let (tex, places, total, data) = self.array_bytes(t)?;
         let slices = (0..t.array_size as u64).map(|s| texture::levels(&texture::Texture { data: level_major(&data, &places, total, t.array_size as u64, s), name: String::new(), ..tex })).collect::<Result<Vec<_>>>()?;
         Ok((texture::Texture { depth: t.array_size, ..tex }, slices))
@@ -1236,7 +1250,7 @@ pub(crate) mod tests {
             for t in st.textures.iter().filter(|t| t.array_size > 1 || t.is_cube()) {
                 let one = || -> Result<bool> {
                     // as convert does: an array of pixels through texture.rs
-                    let d = slices_dds(&up, t.hash).or_else(|e| if t.is_cube() { Err(e) } else { st.array_slices(t).map(|(tex, s)| texture::dds_slices(&tex, &s)) })?;
+                    let d = slices_dds(&up, t.hash).or_else(|_| st.array_slices(t).map(|(tex, s)| texture::dds_slices(&tex, &s)))?;
                     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
                     ensure!(&d[..4] == b"DDS " && &d[84..88] == b"DX10", "no DX10 header");
                     let cube = u(136) & 4 != 0;
@@ -1258,9 +1272,9 @@ pub(crate) mod tests {
         for f in failed.iter() {
             println!("  {f}");
         }
-        // shortcut: 2 are left out, cube maps of BGRA8 (bcpack-rs lays out block formats only, texture.rs one cube's
-        // faces in no store) and an R16 array whose slices end past a chunk's end
-        assert!(arrays + cubes > 0 && failed.len() <= 2);
+        // shortcut: an R16 array is left out: its slices take twice the 4 KiB tiles' room, and no tile pattern stood
+        // out of its 8 slices; find it when a mod needs that texture
+        assert!(arrays + cubes > 0 && failed.len() <= 1);
     }
 
     /// Every texture of every store that vicerpf lays out but bcpack-rs does not decode (the pixel formats,
