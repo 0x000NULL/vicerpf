@@ -1115,4 +1115,26 @@ pub(crate) mod tests {
         assert!(r.errors[0].starts_with("noname.rpf: ") && r.errors[0].contains("no name column"), "{:?}", r.errors);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// With VICERPF_GAME_DIR: a text table added to a language archive (a resource with no physical block, as all
+    /// its tables are) is written with the location of one of its own, and reads back as the bytes given.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn a_text_table_is_added_to_a_language_archive() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (a, e) = ctx.open(&format!("{}/data.rpf/data/lang/american_final.rpf/idb_weapon.zldbmt", dir.display())).unwrap();
+        let table = a.read(&ctx.exe, &e.unwrap()).unwrap();
+        let tmp = std::env::temp_dir().join(format!("vicerpf-addtable-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let f = tmp.join("t.zldbmt");
+        std::fs::write(&f, &table).unwrap();
+        pack_files(&ctx, &dir, vec![("data.rpf/data/lang/american_final.rpf/vicerpf_test.zldbmt".into(), f)], &tmp.join("out")).unwrap();
+        let mut ctx = ctx;
+        ctx.names.add("data/lang/american_final.rpf/vicerpf_test.zldbmt");
+        ctx.names.add("vicerpf_test.zldbmt");
+        let (b, e) = ctx.open(&format!("{}/data.rpf/data/lang/american_final.rpf/vicerpf_test.zldbmt", tmp.join("out").display())).unwrap();
+        let e = e.expect("the added table is in the archive");
+        assert_eq!((b.read(&ctx.exe, &e).unwrap(), e.hash32), (table, Some(vicerpf_core::hash::joaat("vicerpf_test"))));
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 }

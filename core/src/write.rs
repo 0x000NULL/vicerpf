@@ -252,6 +252,9 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         }
     }
     let mut items = Vec::new();
+    // a resource location per type, from the archive's own entries: an added resource takes its flags,
+    // which are one value per resource type
+    let rsc_of: HashMap<Option<u8>, Vec<u8>> = a.entries.iter().zip(&raws).filter_map(|(e, r)| Some((e.ty, r.iter().find(|x| x.0 == COL_LOC_RSC)?.1.clone()))).collect();
     // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
     for ((e, mut raw), c) in a.entries.iter().zip(raws).zip(picked) {
@@ -286,10 +289,12 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         let name = c.name;
         let form = match typed.get(&c.ty) {
             _ if c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
-            // a resource needs its own kind of location, with the sizes of its blocks: not written yet
+            // a resource with no physical block (text tables) takes the location of one of its type: the
+            // sizes are set from its contents; one with a physical block would need its blocks' split
+            Some(f @ Form::Resource(_)) if rsc_of.get(&c.ty).is_some_and(|t| rd32(t, 4) & 0xFFFF_FFF0 == 0) => *f,
             Some(Form::Resource(_)) => {
                 let ty = c.ty.map_or("untyped".into(), |t| exe.ext(t).map_or(format!("type {t}"), |x| format!(".{x}")));
-                bail!("{}: entry {name:016x} cannot be added: every {ty} entry in it is a resource, and adding a resource is not supported (replace one instead)", a.label)
+                bail!("{}: entry {name:016x} cannot be added: every {ty} entry in it is a resource with a physical block, and adding one of those is not supported (replace one instead)", a.label)
             }
             // never a deflate stream: the archive's own chunk table format instead
             Some(Form::Deflate) | None => chunked,
@@ -300,7 +305,9 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             raw.push((COL_HASH32, h32.to_le_bytes().to_vec()));
         }
         // a location record of the archive's own kind; its fields are filled in at layout
-        let loc = if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: entry {name:016x} cannot be added: the archive has only resource locations", a.label) };
+        let loc = if matches!(form, Form::Resource(_)) {
+            (COL_LOC_RSC, rsc_of[&c.ty].clone())
+        } else if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: entry {name:016x} cannot be added: the archive has only resource locations", a.label) };
         raw.push(loc);
         items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
     }

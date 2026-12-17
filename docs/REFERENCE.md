@@ -817,6 +817,11 @@ columns. In a mod, a file named `<entry>.delete` (empty) takes the entry out, an
 new name, renames it (`textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_map.ztd.delete`). An entry the game
 doesn't have is refused.
 
+An entry the archive doesn't have is added. A resource can be added only where its type has no physical block,
+as text tables don't: a new `.zldbmt` in a language archive takes the location of one of its tables, with its own
+sizes. The game loads a table its language's `textdatabases.zmt` names, so add its name there too (an `<Item>` in
+the list, `n` raised). Other resources (models, texture dictionaries) are replaced, not added.
+
 `repack --only` makes a new archive: the folder's files are its only entries, laid out as the archive you
 give is (its columns and storage). Give a standalone archive, such as one `extract` wrote, or the whole chain
 is written:
