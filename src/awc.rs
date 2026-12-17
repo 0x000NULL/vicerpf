@@ -385,42 +385,21 @@ pub fn bank_hash(pack: &str, bank: &str) -> u32 {
     vicerpf_core::hash::joaat(&format!("{}/{}", strip(".rpf", pack), strip(".awc", bank)))
 }
 
-/// `meta` (the bank table) with bank `hash`'s records set for its new bytes `d`. The game keeps two
-/// records per loaded bank (746 banks, 234 of them twice; every value matches its bank in the package):
-/// { hash, size, loaded, header, slot, 4 } and { header, size, hash, 0, min(size, loaded + header), slot,
-/// 0, 0, ?, 0xAAAAAAAA, 0 }, where loaded is flag 0x400000's u32 (else the size) and header the header's
-/// end rounded up to 2 KiB. A bank whose size the table does not match is not read: in the twelfth launch
-/// the game read 229 banks of core.resident.rpf but never the one a sound had been added to.
-/// Only records that give `old_size` are changed. Returns how many were.
-pub fn bank_table(meta: &mut [u8], hash: u32, old_size: usize, [size, loaded, header]: [u32; 3]) -> usize {
-    let (old, h) = (old_size as u32, hash);
-    let at = |m: &[u8], o: usize| m.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    let put = |m: &mut [u8], o: usize, v: u32| m[o..o + 4].copy_from_slice(&v.to_le_bytes());
-    let mut n = 0;
-    for o in (8..meta.len().saturating_sub(24)).step_by(4) {
-        if at(meta, o) != Some(h) {
-            continue;
-        }
-        if at(meta, o + 4) == Some(old) && at(meta, o + 20) == Some(4) {
-            put(meta, o + 4, size);
-            put(meta, o + 8, loaded);
-            put(meta, o + 12, header);
-            n += 1;
-        } else if at(meta, o - 4) == Some(old) && at(meta, o + 4) == Some(0) && at(meta, o + 28) == Some(0xAAAA_AAAA) {
-            put(meta, o - 8, header);
-            put(meta, o - 4, size);
-            put(meta, o + 8, size.min(loaded.saturating_add(header)));
-            n += 1;
-        }
-    }
-    n
-}
-
-/// A bank's size, loaded part and rounded header, as the bank table (`bank_table`) gives them.
-pub fn bank_sizes(d: &[u8]) -> Result<[u32; 3]> {
-    let size = u32::try_from(d.len()).context("the bank is over 4 GiB")?;
-    let loaded = if rd32(d, 4)? & 0x40_0000 != 0 { rd32(d, 0x10)? } else { size };
-    Ok([size, loaded, (rd32(d, 12)? as usize).next_multiple_of(PAGE) as u32])
+/// How many of the bank table's records give bank `hash` at `size` bytes: none for a bank the game streams.
+/// The table (`meta`) keeps two records per loaded bank (746 banks, 234 of them twice; every value matches
+/// its bank in the package): { hash, size, loaded, header, slot, 4 } and { header, size, hash, 0,
+/// min(size, loaded + header), slot, 0, 0, ?, 0xAAAAAAAA, 0 }, where loaded is flag 0x400000's u32 (else the
+/// size) and header the header's end rounded up to 2 KiB. Such a bank must keep its size. In the twelfth
+/// launch the game read 229 banks of core.resident.rpf but not the one a sound had been added to, with the
+/// table as it was; in the thirteenth, with the bank's records set to its new sizes, the game read the
+/// table and then hung at start. Where the banks' memory is sized was not found.
+pub fn listed(meta: &[u8], hash: u32, size: usize) -> usize {
+    let at = |o: usize| meta.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let size = Some(size as u32);
+    (8..=meta.len().saturating_sub(24))
+        .step_by(4)
+        .filter(|&o| at(o) == Some(hash) && ((at(o + 4) == size && at(o + 20) == Some(4)) || (at(o - 4) == size && at(o + 4) == Some(0) && at(o + 28) == Some(0xAAAA_AAAA))))
+        .count()
 }
 
 /// The hash a new stream named `name` takes: its 8 hex digits, else the joaat of the name in 29 bits, as
@@ -1055,22 +1034,16 @@ mod tests {
         assert_eq!(stream_hash("beep"), vicerpf_core::hash::joaat("beep") & 0x1FFF_FFFF);
     }
 
-    /// A bank's two records in the bank table (made-up, laid out as the game's) take its new sizes; a
-    /// record of the same hash that gives another size, and another bank's, are left alone.
+    /// A bank's two records in the bank table (made-up, laid out as the game's) are found at its size; a record
+    /// of the same hash at another size, and another bank's, are not.
     #[test]
-    fn the_bank_table_takes_a_changed_banks_sizes() {
+    fn a_bank_s_records_are_found_in_the_bank_table() {
         let w = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         let h = bank_hash("core.resident.rpf", "hud.awc");
         assert_eq!(h, 0xBF77_6689, "as the game's table has it");
         let mut m = w(&[0x1A, 0, 2048, 5000, h, 0, 3000, 7, 0, 0, 9, 0xAAAA_AAAA, 0]);
-        m.extend(w(&[h, 5000, 1000, 2048, 7, 4, h, 6000, 1000, 2048, 7, 4, h + 1, 5000, 1000, 2048, 7, 4]));
-        let before = m.clone();
-        assert_eq!(bank_table(&mut m, h, 5000, [9000, 1200, 4096]), 2);
-        assert_eq!(m, [w(&[0x1A, 0, 4096, 9000, h, 0, 5296, 7, 0, 0, 9, 0xAAAA_AAAA, 0]), w(&[h, 9000, 1200, 4096, 7, 4]), before[52 + 24..].to_vec()].concat());
-        // a bank of no loaded part: the long record's loaded bytes are the size
-        let d = pack(&[(0x00, 4, 44100, pcm16(&[1, -2, 300, -32768]))]);
-        let s = bank_sizes(&d).unwrap();
-        assert_eq!(s, [d.len() as u32, d.len() as u32, 2048]);
+        m.extend(w(&[h, 5000, 1000, 2048, 7, 4, h, 6000, 1000, 2048, 7, 4, h + 1, 7000, 1000, 2048, 7, 4]));
+        assert_eq!((listed(&m, h, 5000), listed(&m, h, 6000), listed(&m, h, 7000), listed(&m, h + 1, 7000)), (2, 1, 0, 1));
     }
 
     /// 16-bit PCM sounds go to WAV and come back from it; a sound of another codec (0x02 is an impulse

@@ -538,7 +538,9 @@ UTF-8. A refusal names the file and says what to give instead.
   `convert --wav` writes Opus sounds as 16-bit WAV at 48 kHz (pre-skip left out). On the real package the
   pause menu's music pack decodes, and a stream replaced from a 3 s WAV tone reads back 3.02 s long at the
   tone's loudness (`a_game_sound_is_replaced_from_a_wav`).
-- A new sound in a pack: `<entry>/new_<name>.<ext>`, any of the sound files above. Its stream's id is the
+- A new sound in a pack: `<entry>/new_<name>.<ext>`, any of the sound files above. Only in a streamed pack:
+  a pack the game loads whole (746 of the 5,125, listed in its audio metadata) must keep its size, so a mod that
+  grows one, by a new sound or a longer one, is refused with that reason (FORMAT.md, AWC sounds). Its stream's id is the
   joaat of the name in 29 bits, as the pack's ids are, or the name itself when it is 8 hex digits
   (`new_0f59ec87.wav`). The new stream is a copy of the pack's first Opus sound (or PCM one, when it has
   no Opus sound) with the file's sound in it, and goes where its id sorts: all 71,676 packs of the

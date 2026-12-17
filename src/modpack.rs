@@ -83,8 +83,9 @@ pub struct Report {
     pub in_place: Vec<String>,
     /// how the archives were written, for the one who packs (on standard error, not as warnings)
     pub notes: Vec<String>,
-    /// sound banks changed so far, for the audio bank table (awc::bank_table): hash, old size, new sizes
-    banks: Vec<(u32, usize, [u32; 3])>,
+    /// sound banks whose size changed, for the check against the audio bank table (awc::listed): hash, old and
+    /// new size, path
+    banks: Vec<(u32, usize, usize, String)>,
     /// an archive was rebuilt, not written in place (a nested one too): its signature no longer holds
     rebuilt: bool,
 }
@@ -371,43 +372,32 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
         changes.push((path, write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
-    // a changed sound bank: its sizes, for the bank table; the table itself, once the banks are known
+    // a sound bank whose size changes: checked against the bank table once its archive's level is done
     let pack = a.label.rsplit('/').next().unwrap_or_default();
-    for (_, c) in &changes {
-        if let Some(e) = c.bytes.starts_with(b"ADAT").then(|| a.entries.iter().find(|e| e.name == c.name)).flatten() {
-            r.banks.push((crate::awc::bank_hash(pack, &ctx.name(e)), e.size as usize, crate::awc::bank_sizes(&c.bytes)?));
-        }
-    }
-    if let Some(e) = a.entries.iter().find(|e| e.name == crate::awc::BANK_TABLE).filter(|_| !r.banks.is_empty()) {
-        let k = changes.iter().position(|(_, c)| c.name == e.name);
-        let mut meta = match k {
-            Some(k) => changes[k].1.bytes.clone(),
-            None => a.read(&ctx.exe, e)?,
-        };
-        let n: usize = r.banks.iter().map(|&(h, old, new)| crate::awc::bank_table(&mut meta, h, old, new)).sum();
-        r.banks.clear();
-        if n > 0 {
-            r.notes.push(format!("{}/{}: {n} records of the sound banks' sizes set for the changed banks", a.label, ctx.name(e)));
-            match k {
-                Some(k) => changes[k].1.bytes = meta,
-                None => changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes: meta, raw: e.ty == Some(0) || r.stored })),
-            }
+    for (path, c) in &changes {
+        if let Some(e) = c.bytes.starts_with(b"ADAT").then(|| a.entries.iter().find(|e| e.name == c.name)).flatten().filter(|e| e.size as usize != c.bytes.len()) {
+            r.banks.push((crate::awc::bank_hash(pack, &ctx.name(e)), e.size as usize, c.bytes.len(), path.clone()));
         }
     }
     let mut n = changes.len() + edits.delete.len() + edits.rename.len();
-    // the archive that holds the bank table goes after the banks' archives, and is rebuilt when they change
-    let meta = a.entries.iter().position(|e| ctx.name(e) == "core.metadata.rpf");
-    let (mut todo, last): (Vec<_>, Vec<_>) = nested.into_iter().rev().partition(|x| Some(x.0) != meta);
-    let mut last = Some(last.into_iter().next());
-    while let Some((i, files)) = match todo.pop() {
-        Some(x) => Some(x),
-        None => last.take().and_then(|l| l.or_else(|| meta.filter(|_| !r.banks.is_empty()).map(|m| (m, Vec::new())))),
-    } {
+    for (i, files) in nested {
         let e = &a.entries[i];
         let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
         let mut bytes = Vec::new();
         n += rebuild(ctx, &inner, files, out.is_some().then_some(&mut bytes as &mut dyn std::io::Write), r)?;
         changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: true }));
+    }
+    // a bank the game loads whole keeps its size (awc::listed): refused here, before this archive is written
+    if let Some(e) = a.entries.iter().find(|e| ctx.name(e) == "core.metadata.rpf").filter(|_| !r.banks.is_empty()) {
+        let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
+        if let Some(t) = inner.entries.iter().find(|e| e.name == crate::awc::BANK_TABLE) {
+            let table = inner.read(&ctx.exe, t)?;
+            for (h, old, new, path) in std::mem::take(&mut r.banks) {
+                if crate::awc::listed(&table, h, old) > 0 {
+                    r.errors.push(format!("{path}: the game loads this bank whole, at the {old} bytes its audio metadata gives, so its size cannot change (it would be {new}): add a sound to a streamed bank, one the metadata does not list, or keep each sound's length"));
+                }
+            }
+        }
     }
     let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
     let edited = !edits.delete.is_empty() || !edits.rename.is_empty();

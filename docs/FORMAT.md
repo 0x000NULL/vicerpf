@@ -2627,11 +2627,12 @@ count of 69,285 here did not say what it counted).
   `{ header, size, hash, 0, min(size, loaded + header), slot, 0, 0, ?, 0xAAAAAAAA, 0 }` for 234 of them
   (the banks of core.resident.rpf and core.vehicles.rpf). Here size is the file's size, loaded the u32
   of bit 22 (the size when the bit is clear) and header the header's end rounded up to 2 KiB. Every
-  record matches its bank in the package. The game does not read a bank whose size the table does not
-  give: in the twelfth launch it read 229 banks of core.resident.rpf, but not the one a sound had been
-  added to (hud.awc, then vehicle.speed.wind.awc). `mod pack` and `mod install` now set both records
-  of a changed bank (`awc::bank_table`), only where the record gave the bank's old size. Where the slots
-  are sized was not found.
+  record matches its bank in the package. Such a bank must keep its size. In the twelfth launch the game
+  read 229 banks of core.resident.rpf, but not the one a sound had been added to (hud.awc, then
+  vehicle.speed.wind.awc), with the table as it was. In the thirteenth, with that bank's records set to its
+  new sizes, the game read the table and then hung at start. Where the banks' memory is sized was not
+  found. So `mod check`, `mod pack` and `mod install` refuse a change that alters the size of a bank the
+  table lists (`awc::listed`), and a sound is added to a streamed bank instead (4,379 of the 5,125 banks).
 - Music has 0x48 instead of 0x76: `{ u32 blocks, u32 block size, u32 channels }`, then 16 bytes a channel
   `{ u32 hash, u32 length in units, s16 headroom, u16 48000, u8 codec, u8 Opus channels, u16 }`; a unit
   is a sample times the channels of the Opus stream. The data is blocks of the block size (the last cut

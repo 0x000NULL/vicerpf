@@ -264,14 +264,10 @@ mod tests {
         // the loaded part's end (flag 0x400000) moved with the bytes it ends on
         let x = |b: &[u8]| u32::from_le_bytes(b[0x10..0x14].try_into().unwrap()) as usize;
         assert!(x(&out) > x(&d) && out[x(&out) - 64..x(&out)] == d[x(&d) - 64..x(&d)]);
-        // and the bank table gives the new sizes (a props bank has one record; resident and vehicle banks two)
+        // a bank the game loads whole: the bank table lists it at its size (a props bank once), so a mod may not grow it
         let (m, me) = ctx.open(&format!("{}/audio.rpf/core.metadata.rpf/{:016x}", dir.display(), crate::awc::BANK_TABLE)).unwrap();
-        let mut meta = m.read(&ctx.exe, &me.unwrap()).unwrap();
-        let hb = crate::awc::bank_hash("core.props.rpf", "p0128_plastic_mouse.awc");
-        let new = crate::awc::bank_sizes(&out).unwrap();
-        assert_eq!(crate::awc::bank_table(&mut meta, hb, d.len(), new), 1);
-        assert_eq!(crate::awc::bank_table(&mut meta, hb, d.len(), new), 0, "no record gives the old size now");
-        assert_eq!(crate::awc::bank_table(&mut meta, hb, out.len(), new), 1);
+        let meta = m.read(&ctx.exe, &me.unwrap()).unwrap();
+        assert_eq!(crate::awc::listed(&meta, crate::awc::bank_hash("core.props.rpf", "p0128_plastic_mouse.awc"), d.len()), 1);
         println!("{} streams, now {}; {h:08x} and 00000001 added", ss.len(), back.len());
         let _ = std::fs::remove_dir_all(tmp);
     }
