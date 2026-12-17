@@ -161,6 +161,10 @@
   "Working…": "작업 중…",
   "{label} is in this table already: filter for it and edit its text.": "{label}은(는) 이미 이 표에 있습니다. 필터링해서 텍스트를 편집하세요.",
   "{n} entities in {files} map files": "맵 파일 {files}개에 엔티티 {n}개",
-  "{n} entries mention it (as text, joaat or name64):": "{n}개 항목이 언급합니다(텍스트, joaat 또는 name64):"
+  "{n} entries mention it (as text, joaat or name64):": "{n}개 항목이 언급합니다(텍스트, joaat 또는 name64):",
+  "New place": "새 위치",
+  "Move here": "여기로 이동",
+  "Copy here": "여기로 복사",
+  "Delete": "삭제"
  }
 }

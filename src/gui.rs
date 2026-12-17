@@ -26,7 +26,7 @@
 //! length a route takes is capped, before a body is read.
 
 use crate::dav::{pct_decode, Node, Tree};
-use crate::{awc, convert, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
+use crate::{awc, convert, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -410,6 +410,28 @@ impl App<'_> {
 
     /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
     /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
+    /// An entity of map file `p` (found by `x`, `y`, `z` and its archetype `a`, hex) moved (`do=move`),
+    /// copied (`do=copy`) to `tx`, `ty`, `tz`, or deleted (`do=delete`): the edit goes into the file's
+    /// staged XML (the entry's own when none is staged yet), which is staged again.
+    fn entity(&self, p: &str, q: &HashMap<String, String>) -> Result<Value> {
+        let f = |k: &str| -> Result<f32> { q.get(k).and_then(|v| v.parse().ok()).with_context(|| format!("{k} is not a number")) };
+        let pos = [f("x")?, f("y")?, f("z")?];
+        let a = q.get("a").and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()).context("a is not a hex archetype")?;
+        let what = match q.get("do").map(String::as_str) {
+            Some("move") => map::Edit::Move([f("tx")?, f("ty")?, f("tz")?]),
+            Some("copy") => map::Edit::Copy([f("tx")?, f("ty")?, f("tz")?]),
+            Some("delete") => map::Edit::Delete,
+            _ => bail!("do is move, copy or delete"),
+        };
+        let staged = under(&self.work, &format!("{}.xml", p.trim_start_matches('/')))?;
+        let xml = match std::fs::read(&staged) {
+            Ok(b) => String::from_utf8(b)?,
+            Err(_) => String::from_utf8(self.text(p)?.body)?,
+        };
+        let xml = map::edit(&xml, pos, a, what).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
+        self.stage(p, ".xml", xml.as_bytes())
+    }
+
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
         // what is wrong with the request (no such entry, a file of the wrong form or size) is the caller's: 400
         self.check_stage(p, as_, body).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
@@ -777,6 +799,7 @@ impl App<'_> {
                 ok_json(json!(users))
             }
             ("POST", "/api/stage") => ok_json(self.stage(p, q.get("as").map(String::as_str).unwrap_or(""), body)?),
+            ("POST", "/api/entity") => ok_json(self.entity(p, &q)?),
             ("POST", "/api/unstage") => ok_json(self.unstage(q.get("f").map(String::as_str).unwrap_or(""))?),
             ("POST", "/api/uninstall") => ok_json(self.uninstall(q.get("name").map(String::as_str).unwrap_or(""))?),
             ("POST", "/api/build") => {

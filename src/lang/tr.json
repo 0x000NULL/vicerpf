@@ -161,6 +161,10 @@
   "Working…": "Çalışıyor…",
   "{label} is in this table already: filter for it and edit its text.": "{label} bu tabloda zaten var: filtreleyin ve metnini düzenleyin.",
   "{n} entities in {files} map files": "{files} harita dosyasında {n} varlık",
-  "{n} entries mention it (as text, joaat or name64):": "{n} girdi bundan söz ediyor (metin, joaat veya name64 olarak):"
+  "{n} entries mention it (as text, joaat or name64):": "{n} girdi bundan söz ediyor (metin, joaat veya name64 olarak):",
+  "New place": "Yeni yer",
+  "Move here": "Buraya taşı",
+  "Copy here": "Buraya kopyala",
+  "Delete": "Sil"
  }
 }

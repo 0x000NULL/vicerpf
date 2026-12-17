@@ -369,13 +369,15 @@ enum Cmd {
         out: PathBuf,
     },
     /// The world map: `build` reads every map file of the package once into map.bin in the vicerpf data folder
-    /// (each entity's position, archetype, map file and layer), which the desktop window's Map draws
+    /// (each entity's position, archetype, map file and layer), which the desktop window's Map draws; `export`
+    /// writes map.bin's entities as CSV: world x, y, z, model name and hash, layer and map file
     Map {
-        /// What to do: build
+        /// What to do: build or export
         what: String,
         /// The game folder
         dir: PathBuf,
-        /// Write the index here instead of the data folder
+        /// build: write the index here instead of the data folder; export: write the CSV here instead of
+        /// standard output
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -966,7 +968,19 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Update { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {
             "build" => map::build(&ctx, &exe_path, &dir, out.as_deref()),
-            w => bail!("map {w}: vicerpf map takes build"),
+            "export" => {
+                let p = map::index_path().context("no vicerpf data folder")?;
+                let index = std::fs::read(&p).with_context(|| format!("reading {}: run `vicerpf map build` first", p.display()))?;
+                let names: HashMap<u32, &str> = ctx.names.all().map(|n| (vicerpf_core::hash::joaat(n), n)).collect();
+                let name = |h: u32| names.get(&h).map(|n| n.to_string());
+                let n = match &out {
+                    Some(o) => map::export(&index, name, &mut std::io::BufWriter::new(std::fs::File::create(o).with_context(|| format!("creating {}", o.display()))?))?,
+                    None => map::export(&index, name, &mut std::io::stdout().lock())?,
+                };
+                eprintln!("{n} entities");
+                Ok(())
+            }
+            w => bail!("map {w}: vicerpf map takes build or export"),
         },
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),

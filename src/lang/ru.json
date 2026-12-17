@@ -161,6 +161,10 @@
   "Working…": "Выполняется…",
   "{label} is in this table already: filter for it and edit its text.": "{label} уже есть в этой таблице: отфильтруйте её и измените текст.",
   "{n} entities in {files} map files": "{n} объектов в {files} файлах карты",
-  "{n} entries mention it (as text, joaat or name64):": "Упоминаний в записях: {n} (как текст, joaat или name64):"
+  "{n} entries mention it (as text, joaat or name64):": "Упоминаний в записях: {n} (как текст, joaat или name64):",
+  "New place": "Новое место",
+  "Move here": "Переместить сюда",
+  "Copy here": "Скопировать сюда",
+  "Delete": "Удалить"
  }
 }

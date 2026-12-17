@@ -89,7 +89,6 @@ pub fn encode(files: &[(String, u8, Vec<Entity>)]) -> Result<Vec<u8>> {
 }
 
 /// The files and entities of map.bin's bytes: (files, [(entity, file, layer)]).
-#[cfg(test)]
 pub fn decode(b: &[u8]) -> Result<(Vec<String>, Vec<(Entity, u32, u8)>)> {
     ensure!(b.starts_with(MAGIC), "not a vicerpf map index");
     let mut at = 8;
@@ -113,6 +112,87 @@ pub fn decode(b: &[u8]) -> Result<(Vec<String>, Vec<(Entity, u32, u8)>)> {
         es.push((Entity { pos: [f(0), f(4), f(8)], archetype: u32::from_le_bytes(r[12..16].try_into().unwrap()) }, w & 0xFF_FFFF, (w >> 24) as u8));
     }
     Ok((files, es))
+}
+
+/// What `edit` does to an entity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Edit {
+    /// to this position
+    Move([f32; 3]),
+    /// a copy of it at this position, with an ID of its own
+    Copy([f32; 3]),
+    /// taken out (`<Item delete="1">`)
+    Delete,
+}
+
+/// A map file's XML (`pso::to_xml`, maybe edited before) with `what` done to the entity at `pos` (within
+/// 5 cm) whose archetype is `archetype`. A copy goes at the end of the entities, without the extensions
+/// of the one it copies (an added item cannot hold items of its own yet).
+pub fn edit(xml: &str, pos: [f32; 3], archetype: u32, what: Edit) -> Result<String> {
+    let x = roxmltree::Document::parse(xml).context("reading the map file's XML")?;
+    let arr = x.root_element().children().find(|n| matches!(n.tag_name().name(), "entities" | "_0xCCAB9307")).context("the XML has no entities")?;
+    let text = |n: roxmltree::Node, k: &str| n.children().find(|c| c.tag_name().name() == k).and_then(|c| c.text()).unwrap_or("").trim().to_string();
+    let at = |s: &str| -> Option<[f32; 3]> {
+        let v: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        (v.len() == 3).then(|| [v[0], v[1], v[2]])
+    };
+    let items: Vec<_> = arr.children().filter(|n| n.is_element()).collect();
+    let hit = items
+        .iter()
+        .find(|n| {
+            n.attribute("delete").is_none()
+                && u32::from_str_radix(text(**n, "_0xA023A02C").trim_start_matches("0x"), 16).ok() == Some(archetype)
+                && at(&text(**n, "position")).is_some_and(|p| (0..3).all(|i| (p[i] - pos[i]).abs() < 0.05))
+        })
+        .with_context(|| format!("no entity {archetype:08X} at {:.2}, {:.2}, {:.2} in this map file", pos[0], pos[1], pos[2]))?;
+    let r = hit.range();
+    let item = &xml[r.clone()];
+    let place = |s: &str, to: [f32; 3]| -> Result<String> {
+        let (a, b) = (s.find("<position>").context("an entity without a position")? + 10, s.find("</position>").context("an entity without a position")?);
+        Ok(format!("{}{}, {}, {}{}", &s[..a], to[0], to[1], to[2], &s[b..]))
+    };
+    Ok(match what {
+        Edit::Move(to) => format!("{}{}{}", &xml[..r.start], place(item, to)?, &xml[r.end..]),
+        Edit::Delete => format!("{}{}{}", &xml[..r.start], item.replacen("<Item ", "<Item delete=\"1\" ", 1), &xml[r.end..]),
+        Edit::Copy(to) => {
+            let mut c = place(item, to)?;
+            // a new ID: the old one with its bits turned by the position, so two copies differ
+            let id = |c: &mut String, tag: &str| -> Result<()> {
+                let open = format!("<{tag} hex=\"1\">");
+                if let Some(a) = c.find(&open).map(|a| a + open.len()) {
+                    let b = a + c[a..].find('<').context("an ID without an end")?;
+                    let v = u64::from_str_radix(&c[a..b], 16).context("an ID that is not hex")?;
+                    let k = to.iter().fold(0x1F1A_A318_53D5_F761u64, |k, f| k.rotate_left(21) ^ f.to_bits() as u64);
+                    c.replace_range(a..b, &format!("{:016x}", v ^ k));
+                }
+                Ok(())
+            };
+            id(&mut c, "ID")?;
+            id(&mut c, "_0xC8A7B90A")?;
+            if let (Some(a), Some(b)) = (c.find("<Extensions n=\""), c.find("</Extensions>")) {
+                c.replace_range(a..b + 13, "<Extensions n=\"0\" />");
+            }
+            let last = items.last().unwrap().range().end;
+            let n = arr.attribute_node("n").context("the entities without n")?.range_value();
+            let indent = &xml[xml[..r.start].rfind('\n').map_or(0, |i| i + 1)..r.start];
+            format!("{}{}{}\n{indent}{c}{}", &xml[..n.start], items.len() + 1, &xml[n.end..last], &xml[last..])
+        }
+    })
+}
+
+/// `vicerpf map export`: every entity of map.bin (`index`) as a line of CSV, after a header: its world
+/// position, its model's name (empty when `name` has none), the model's joaat, its layer and its map file.
+/// Returns the number of entities.
+pub fn export(index: &[u8], name: impl Fn(u32) -> Option<String>, out: &mut impl std::io::Write) -> Result<usize> {
+    let (files, es) = decode(index)?;
+    writeln!(out, "x,y,z,model,model_hash,layer,map_file")?;
+    for (e, f, l) in &es {
+        let model = name(e.archetype).unwrap_or_default();
+        let layer = ["hd", "lod", "slod", "other"].get(*l as usize).copied().unwrap_or("other");
+        let file = files.get(*f as usize).context("an entity of a map file map.bin does not list")?;
+        writeln!(out, "{},{},{},{model},0x{:08X},{layer},{file}", e.pos[0], e.pos[1], e.pos[2], e.archetype)?;
+    }
+    Ok(es.len())
 }
 
 /// `vicerpf map build <game>`: every map file of the package read once into map.bin (or `out`).
@@ -179,5 +259,26 @@ mod tests {
         assert_eq!(names, ["a.rpf/m_hd.zmap", "b.rpf/m_slod1.zmap"]);
         assert_eq!(back, vec![(es[0], 0, 0), (es[1], 0, 0), (es[1], 1, 2)]);
         assert!(decode(b"nope").is_err());
+        let mut csv = Vec::new();
+        let n = export(&encode(&files).unwrap(), |h| (h == 0xEA2C0718).then(|| "ss_07_coastal_01_dtl".to_string()), &mut csv).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(String::from_utf8(csv).unwrap(), "x,y,z,model,model_hash,layer,map_file\n-1485.451,101.749695,1.334652,ss_07_coastal_01_dtl,0xEA2C0718,hd,a.rpf/m_hd.zmap\n1,2,3,,0x00000000,hd,a.rpf/m_hd.zmap\n1,2,3,,0x00000000,slod,b.rpf/m_slod1.zmap\n");
+    }
+    /// An entity found by its place and archetype is moved, copied (new IDs, no extensions, n one more)
+    /// or marked for deletion; another place is refused.
+    #[test]
+    fn an_entity_is_moved_copied_and_deleted() {
+        let xml = "<x block=\"1\">\n  <_0xCCAB9307 n=\"2\">\n    <Item type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000aa</ID>\n      <Extensions n=\"1\">\n        <Item type=\"e\" />\n      </Extensions>\n      <position>1, 2, 3</position>\n      <_0xA023A02C>0xEA2C0718</_0xA023A02C>\n    </Item>\n    <Item type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000bb</ID>\n      <position>4, 5, 6</position>\n      <_0xA023A02C>0x00000001</_0xA023A02C>\n    </Item>\n  </_0xCCAB9307>\n</x>\n";
+        let m = edit(xml, [1.0, 2.0, 3.01], 0xEA2C0718, Edit::Move([1.0, 2.0, 28.5])).unwrap();
+        assert_eq!(m, xml.replace("<position>1, 2, 3<", "<position>1, 2, 28.5<"));
+        let d = edit(&m, [4.0, 5.0, 6.0], 1, Edit::Delete).unwrap();
+        assert_eq!(d, m.replace("<Item type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000bb", "<Item delete=\"1\" type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000bb"));
+        assert!(edit(&d, [4.0, 5.0, 6.0], 1, Edit::Delete).is_err(), "a deleted entity is not found again");
+        let c = edit(&d, [1.0, 2.0, 28.5], 0xEA2C0718, Edit::Copy([7.0, 8.0, 9.0])).unwrap();
+        assert!(c.contains("<_0xCCAB9307 n=\"3\">"), "{c}");
+        let copy = &c[c.rfind("<Item type").unwrap()..];
+        assert!(copy.contains("<position>7, 8, 9</position>") && copy.contains("<Extensions n=\"0\" />") && !copy.contains("00000000000000aa"), "{copy}");
+        assert!(roxmltree::Document::parse(&c).is_ok());
+        assert!(edit(xml, [9.0, 9.0, 9.0], 0xEA2C0718, Edit::Delete).is_err());
     }
 }

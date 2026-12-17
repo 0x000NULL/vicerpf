@@ -183,7 +183,12 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
   wgpu from one buffer. Here (RTX 5060 Ti) the map opens 0.23 s after the backend is ready, and 100 frames of
   panning take 3.1 ms a frame on average (6 ms at most; `VICERPF_APP_MAPTIME=<file>` measures it). It reads
   `map.bin`, which **Build the map index** or `vicerpf map build <game folder>` writes once (1 min 43 s here, 69 MB).
-  Models are not drawn, only their places.
+  Models are not drawn, only their places. Under a clicked entity, **New place** and **Move here**, **Copy here**
+  or **Delete** edit its map file: the edit goes into that file's XML in Changes (the one already there, else the
+  file's own), and Changes builds it into a mod. A copy gets IDs of its own and leaves out the extensions of the
+  entity it copies. `vicerpf map export <game folder> --out placements.csv` writes every
+  entity of `map.bin` as a line: world x, y, z, the model's name and joaat, the layer and the map file (2,628,003
+  lines in 5.6 s here; 119,786 models have no name in the list yet, so only their hash).
 - **World**: one map tile (512 m square, 752 of them) at a time: its collision (the triangle meshes; spheres,
   capsules, boxes and cylinders are counted, not drawn), navmesh, lights (from the map's light files: position,
   colour, range), water (the sea, where the ground is below 0 m; not rivers or canals) and height map, each in 3D
@@ -245,7 +250,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   290,294 PSO resources, 30,511 are text tables, which go to JSON (next); the other 259,783 all
   convert (12,138 without a value shown as hex) and come back byte for byte. Their XML may also add
   items to an array or a map, such as an entity of a map file: copy the last `<Item>`, edit it
-  (a new ID and position), and set the array's `n` to the number of items. Of data.rpf's 5,321
+  (a new ID and position), and set the array's `n` to the number of items. To take one out, add
+  `delete="1"` to its `<Item>`. Of data.rpf's 5,321
   `.zmt` entries, 2,573 are PSIN and 1,286 resources; the 1,462 that start with `RBF0` convert as
   the next bullet says. Entries of types 64 to 115 are named with the extension the executable's second
   table gives them (`<name>.zmap.xml`), so a map file and a type file of one name (1,742 names in the
@@ -1465,8 +1471,10 @@ Both as of 2026-12-17.
   package's 1,026,833 chunks are zlib); a store written by vicerpf was drawn in the sixth launch.
 - PSIN and PSO resources: values change, references do not; items can be added to an array or a
   map, anywhere in it (a map file's entities: copy the last `<Item>`, edit it, set `n`), but not in a
-  PSIN file of the older form. Items cannot be taken away (move an entity away instead), an empty
-  array gets none, and an item whose struct holds arrays or references of its own (non-empty) is not
+  PSIN file of the older form. An item is taken out when its `<Item>` gets `delete="1"`: the later
+  items move down in place and the count goes down, so the entry keeps its size (a value that points at
+  items by their number is not renumbered; a map file's high-detail entities are pointed at only from
+  their low-detail parents in other files). An empty array gets none, and an item whose struct holds arrays or references of its own (non-empty) is not
   copied; fixed arrays are copied whole. An item put in before the end moves the later ones, so a
   value that points at them by index (a parent index) must be renumbered by hand; items that hold
   arrays of their own go at the end. An

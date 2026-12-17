@@ -161,6 +161,10 @@
   "Working…": "处理中…",
   "{label} is in this table already: filter for it and edit its text.": "{label} 已在此表中：请筛选后编辑其文本。",
   "{n} entities in {files} map files": "{files} 个地图文件中有 {n} 个实体",
-  "{n} entries mention it (as text, joaat or name64):": "{n} 个条目提到它（以文本、joaat 或 name64 形式）："
+  "{n} entries mention it (as text, joaat or name64):": "{n} 个条目提到它（以文本、joaat 或 name64 形式）：",
+  "New place": "新位置",
+  "Move here": "移到这里",
+  "Copy here": "复制到这里",
+  "Delete": "删除"
  }
 }

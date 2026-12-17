@@ -95,12 +95,16 @@ fn parse(b: &[u8]) -> Result<Index, String> {
     Ok(m)
 }
 
-/// The entity clicked: its archetype's name (or hash), layer, position and map file.
+/// The entity clicked: its archetype's name (or hash) and joaat, layer, position and map file; the place
+/// a move or a copy takes it to, and what the last edit said.
 struct Picked {
     name: String,
+    arch: u32,
     layer: usize,
     pos: [f32; 3],
     file: String,
+    to: [f32; 3],
+    said: Option<String>,
 }
 
 struct Timing {
@@ -207,6 +211,7 @@ impl MapView {
         }
 
         let mut open = false;
+        let mut edit = None;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.three, false, t.t("2D"));
             ui.selectable_value(&mut self.three, true, t.t("3D"));
@@ -221,6 +226,23 @@ impl MapView {
             ui.horizontal(|ui| {
                 ui.label(&p.file);
                 open = ui.button(t.t("Open its map file")).clicked();
+            });
+        }
+        if let Some(p) = &mut self.pick {
+            // an edit goes into the map file's staged XML, which Changes builds into a mod
+            ui.horizontal(|ui| {
+                ui.label(t.t("New place"));
+                for v in &mut p.to {
+                    ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(3));
+                }
+                for (l, w) in [("Move here", "move"), ("Copy here", "copy"), ("Delete", "delete")] {
+                    if ui.button(t.t(l)).clicked() {
+                        edit = Some(w);
+                    }
+                }
+                if let Some(s) = &p.said {
+                    ui.label(s);
+                }
             });
         }
 
@@ -284,8 +306,17 @@ impl MapView {
                     Ok(serde_json::Value::String(s)) => s,
                     _ => format!("0x{arch:08X}"),
                 };
-                Picked { name, layer: m.layer(i), pos: m.pos(i), file: m.file(i).to_string() }
+                Picked { name, arch, layer: m.layer(i), pos: m.pos(i), file: m.file(i).to_string(), to: m.pos(i), said: None }
             });
+        }
+        if let (Some(w), Some(p)) = (edit, &mut self.pick) {
+            let q = format!("/api/entity?p={}&do={w}&x={}&y={}&z={}&a={:08X}&tx={}&ty={}&tz={}", enc(&format!("/{}", p.file)), p.pos[0], p.pos[1], p.pos[2], p.arch, p.to[0], p.to[1], p.to[2]);
+            let r = b.post(&q);
+            // the entity is now where it was moved, so a second edit finds it there
+            if r.is_ok() && w == "move" {
+                p.pos = p.to;
+            }
+            p.said = Some(r.map_or_else(|e| e, |_| format!("{} {}.xml", t.t("Staged:"), p.file)));
         }
         if let (true, Some(p)) = (open, &self.pick) {
             let xml = b.get(&format!("/api/text?p={}", enc(&format!("/{}", p.file)))).map(|x| String::from_utf8_lossy(&x).lines().map(str::to_string).collect());

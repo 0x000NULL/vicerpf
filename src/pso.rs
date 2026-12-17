@@ -687,7 +687,7 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
-        let rule = "values may be edited, and items added to an array or a map (copy an <Item>, set n); references may not change";
+        let rule = "values may be edited, items added to an array or a map (copy an <Item>, set n) or taken out (<Item delete=\"1\">); references may not change";
         let _ = writeln!(x, "<?xml version=\"1.0\"?>\n<!-- {kind} data (vicerpf): {rule} -->");
         let _ = writeln!(x, "<{t} type=\"{t}\" block=\"{block}\">");
     }
@@ -700,6 +700,9 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
 /// `d` with the values of `xml` (as `to_xml` wrote it, edited) put in, in place; also the items it adds
 /// to arrays and maps (`grown`), which make a PSO resource's virtual block or a PSIN file longer.
 pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
+    if let Some((d, xml)) = removed(d, virt, xml)? {
+        return apply(&d, virt, &xml);
+    }
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
     match grown(d, virt, &x)? {
         Some((g, v)) => values(&g, v, &x),
@@ -771,6 +774,72 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
         checksum(&mut cur);
     }
     Ok(Some((cur, v as u64)))
+}
+
+/// `d` without the items `xml` marks `<Item delete="1">`, and `xml` without them; None when it marks
+/// none. The array's later items move down in its own region and its count goes down, so nothing else
+/// moves and the virtual size stays. A value that points at items by their number (a parent index) is
+/// not renumbered.
+fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> {
+    let x = roxmltree::Document::parse(xml).context("reading the XML")?;
+    let marked = |n: &roxmltree::Node| matches!(n.attribute("delete"), Some("1" | "true"));
+    if !x.descendants().any(|n| marked(&n)) {
+        return Ok(None);
+    }
+    let doc = Doc::parse(d, virt)?.context("this PSIN file is not of the kind whose data converts")?;
+    let (own, arrays) = own_arrays(&doc)?;
+    let own = roxmltree::Document::parse(&own).context("the entry's own XML")?;
+    let index: HashMap<roxmltree::NodeId, usize> = own.descendants().filter(|n| n.has_attribute("n")).enumerate().map(|(i, n)| (n.id(), i)).collect();
+    ensure!(index.len() == arrays.len(), "{} arrays in the XML, {} walked", index.len(), arrays.len());
+    // (the array's place in that order, the numbers of its items taken out), and the XML's edits: each
+    // item's text cut, each array's n set to what it keeps
+    let (mut gone, mut cut) = (Vec::new(), Vec::new());
+    fn walk(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, gone: &mut Vec<(usize, Vec<usize>, u32)>, cut: &mut Vec<(std::ops::Range<usize>, String)>) -> Result<()> {
+        let (gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
+        let line = |n: roxmltree::Node| x.text_pos_at(n.range().start).row;
+        let mut here = Vec::new();
+        for (k, c) in gk.iter().enumerate() {
+            if matches!(c.attribute("delete"), Some("1" | "true")) {
+                ensure!(index.contains_key(&o.id()), "line {}: only an item of an array can be deleted", line(*c));
+                ensure!(k < ok.len(), "line {}: an item added in this XML cannot also be deleted", line(*c));
+                here.push(k);
+                cut.push((c.range(), String::new()));
+            }
+        }
+        if !here.is_empty() {
+            gone.push((index[&o.id()], here.clone(), line(g)));
+            let n = g.attribute_node("n").context("an array without n")?.range_value();
+            cut.push((n, (gk.len() - here.len()).to_string()));
+        }
+        gk.into_iter().zip(ok).enumerate().filter(|(k, _)| !here.contains(k)).try_for_each(|(_, (g, o))| walk(x, g, o, index, gone, cut))
+    }
+    walk(&x, x.root_element(), own.root_element(), &index, &mut gone, &mut cut)?;
+    let mut out = d.to_vec();
+    for (i, ks, line) in gone {
+        let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array cannot lose items"))?;
+        let (bi, off) = ((a.refr & 0xF_FFFF) as usize, (a.refr >> 20 & 0xF_FFFF_FFFF) as usize);
+        let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
+        let base = at + off;
+        let keep: Vec<u8> = (0..a.count).filter(|k| !ks.contains(k)).flat_map(|k| d[base + k * a.stride..base + (k + 1) * a.stride].to_vec()).collect();
+        out[base..base + keep.len()].copy_from_slice(&keep);
+        // the freed tail is zeroed; the capacity after the count stays as it was
+        out[base + keep.len()..base + a.count * a.stride].fill(0);
+        let n = keep.len() / a.stride;
+        match a.ty {
+            82 => out[a.at + 8..a.at + 10].copy_from_slice(&(n as u16).to_le_bytes()),
+            113 => out[a.at + 16..a.at + 18].copy_from_slice(&(n as u16).to_le_bytes()),
+            _ => out[a.at..a.at + 4].copy_from_slice(&(n as u32).to_le_bytes()),
+        }
+    }
+    if out.starts_with(b"PSIN") {
+        checksum(&mut out);
+    }
+    cut.sort_by_key(|r| std::cmp::Reverse(r.0.start));
+    let mut xml = xml.to_string();
+    for (r, t) in cut {
+        xml.replace_range(r, &t);
+    }
+    Ok(Some((out, xml)))
 }
 
 /// `d` (`virt` bytes of virtual block) with `n` copies of the last item of `a` added, as `grown` says.
@@ -1239,6 +1308,49 @@ mod tests {
         let nv = e.len() - phys;
         assert!(nv > virt as usize && nv % 16 == 0, "{nv:x}");
         assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y);
+    }
+
+    /// `<Item delete="1">` takes an item out: of a PSIN array of numbers (the first of two) and of a
+    /// resource's map (the first of two pairs, after one was added). The file keeps its length, reads back
+    /// as the XML without the item, and a PSIN file's checksum holds; an item that is not an array's, or
+    /// one added in the same XML, is refused.
+    #[test]
+    fn an_item_marked_delete_is_taken_out() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 82, 2, 0), (0x62, 0x10, 92, 3, 0), (0x100, 0, 7, 0, 0), (0x100, 0, 21, 0, 0)];
+        let mut root = 2u64.to_le_bytes().to_vec();
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        root.extend(u32s(&[2, 2]));
+        root.extend(3u64.to_le_bytes());
+        let recs = [7u32.to_le_bytes(), 1.5f32.to_le_bytes()].concat();
+        let d = psin(&[(0xA1, recs), (0xB3, 1u64.to_le_bytes().to_vec()), (0xB4, u32s(&[10, 20])), (0xC1, root)], &[(0xA1, 8, rec), (0xC1, 0x20, top)], 4);
+        let none = |_: u32| None;
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        let g = apply(&d, 0, &x.replace("    <Item>10</Item>\n", "    <Item delete=\"1\">10</Item>\n")).unwrap();
+        assert_eq!(g.len(), d.len());
+        assert_eq!(to_xml(&g, 0, &Dict(&none)).unwrap().unwrap(), x.replace("    <Item>10</Item>\n", "").replace("n=\"2\"", "n=\"1\""));
+        let mut c = g.clone();
+        checksum(&mut c);
+        assert_eq!(c, g, "the checksum holds");
+        assert!(apply(&d, 0, &x.replacen("<Item type=", "<Item delete=\"1\" type=", 1).replace("    <Item>20</Item>\n", "    <Item>20</Item>\n    <Item delete=\"1\">30</Item>\n")).is_err());
+
+        let mut root = 5u32.to_le_bytes().to_vec();
+        root.extend([0; 4]);
+        root.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        root.extend(1u64.to_le_bytes());
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 8, 113, 0, 0x30002), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        let pair: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let (d, virt) = resource::tests::resource(&[(0xC1, 0x20, top), (0x101, 8, pair)], (0xE1, &[]), &[(0x101, u32s(&[0x71, 0x72])), (0xC1, root)], 2);
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        let item = "    <Item type=\"_0x00000101\">\n      <_0x00000031>0x00000071</_0x00000031>\n      <_0x00000032>0x00000072</_0x00000032>\n    </Item>\n";
+        let first = item.replace("0x00000071", "0x00000011").replace("0x00000072", "0x00000012");
+        let y = x.replace(item, &(first.clone() + item)).replace("n=\"1\"", "n=\"2\"");
+        let e = apply(&d, virt, &y).unwrap();
+        let nv = (e.len() - (d.len() - virt as usize)) as u64;
+        let f = apply(&e, nv, &y.replace(&first, &first.replacen("<Item ", "<Item delete=\"1\" ", 1))).unwrap();
+        assert_eq!(f.len(), e.len());
+        assert_eq!(to_xml(&f, nv, &Dict(&none)).unwrap().unwrap(), x);
     }
 
     /// An array (82) or a map (113) whose header ends at its count, the file's last bytes, and that gets an

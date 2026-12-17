@@ -161,6 +161,10 @@
   "Working…": "Trabajando…",
   "{label} is in this table already: filter for it and edit its text.": "{label} ya está en esta tabla: fíltralo y edita su texto.",
   "{n} entities in {files} map files": "{n} entidades en {files} archivos de mapa",
-  "{n} entries mention it (as text, joaat or name64):": "{n} entradas lo mencionan (como texto, joaat o name64):"
+  "{n} entries mention it (as text, joaat or name64):": "{n} entradas lo mencionan (como texto, joaat o name64):",
+  "New place": "Nueva posición",
+  "Move here": "Mover aquí",
+  "Copy here": "Copiar aquí",
+  "Delete": "Eliminar"
  }
 }

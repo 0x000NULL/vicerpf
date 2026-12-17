@@ -161,6 +161,10 @@
   "Working…": "処理中…",
   "{label} is in this table already: filter for it and edit its text.": "{label} はすでにこの表にあります。絞り込んでテキストを編集してください。",
   "{n} entities in {files} map files": "{files} 個のマップファイルに {n} 個のエンティティ",
-  "{n} entries mention it (as text, joaat or name64):": "{n} 件のエントリが参照しています（テキスト、joaat、name64）:"
+  "{n} entries mention it (as text, joaat or name64):": "{n} 件のエントリが参照しています（テキスト、joaat、name64）:",
+  "New place": "新しい位置",
+  "Move here": "ここへ移動",
+  "Copy here": "ここへコピー",
+  "Delete": "削除"
  }
 }
