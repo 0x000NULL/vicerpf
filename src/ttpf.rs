@@ -269,7 +269,11 @@ impl Store {
         let pat = (tiling.pattern)(elem, tex.format.block).context("pattern")?;
         let (places, total) = (tiling.mips)(pat, elem as u64, if tex.format.block { 4 } else { 1 }, t.width, t.height, t.mips).context("unsupported mip layout")?;
         let k0 = self.word_at(t.vstart).context("the array does not start a chunk")?;
-        let k1 = self.word_at(t.vstart + total * t.array_size as u64).context("the array's levels do not end a chunk")?;
+        // an array whose slices take more room than the tile pattern gives (an R16 one of 1.0.2.1: twice) is laid out
+        // some way vicerpf does not know: not read, as volumes are, rather than a failure
+        let Some(k1) = self.word_at(t.vstart + total * t.array_size as u64) else {
+            return Err(anyhow::Error::new(crate::convert::NotRead("store arrays laid out otherwise")).context(format!("{} slices of DXGI {}: they take more room than their tiles give, a layout vicerpf does not know", t.array_size, t.dxgi)));
+        };
         let data = self.read(&mut std::fs::File::open(&self.path)?, k0..k1, bcpack::pixels::mode_from_dxgi(t.dxgi).map(|m| m.0))?;
         Ok((tex, places, total, data))
     }
@@ -1272,9 +1276,9 @@ pub(crate) mod tests {
         for f in failed.iter() {
             println!("  {f}");
         }
-        // shortcut: an R16 array is left out: its slices take twice the 4 KiB tiles' room, and no tile pattern stood
-        // out of its 8 slices; find it when a mod needs that texture
-        assert!(arrays + cubes > 0 && failed.len() <= 1);
+        // shortcut: an R16 array is left out (not read): its slices take twice the 4 KiB tiles' room, and no tile
+        // pattern stood out of its 8 slices; find it when a mod needs that texture
+        assert!(arrays + cubes > 0 && failed.len() <= 1 && failed.iter().all(|f| f.contains("a layout vicerpf does not know")));
     }
 
     /// Every texture of every store that vicerpf lays out but bcpack-rs does not decode (the pixel formats,

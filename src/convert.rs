@@ -545,7 +545,8 @@ fn report(ctx: &Ctx, n: &Count) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Every texture of every store converts as `convert` writes it (VICERPF_GAME_DIR).
+    /// Every texture of every store converts as `convert` writes it, or is one vicerpf does not read (VICERPF_GAME_DIR;
+    /// VICERPF_STORES= a part of the stores' paths, to run in parts).
     #[test]
     #[ignore = "converts every store texture of the game"]
     fn every_store_texture_converts() {
@@ -557,26 +558,33 @@ mod tests {
                 if p.is_dir() { dirs.push(p) } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttpf")) { stores.push(p) }
             }
         }
-        let results: Vec<(usize, usize, Vec<String>)> = stores
+        // VICERPF_STORES: only the stores whose path holds it (a run in parts)
+        if let Ok(part) = std::env::var("VICERPF_STORES") {
+            stores.retain(|p| p.to_string_lossy().contains(&part));
+        }
+        let results: Vec<(usize, usize, usize, Vec<String>)> = stores
             .par_iter()
             .map(|p| {
                 let st = crate::ttpf::Store::open(p).unwrap();
-                let up = Upstream::new();
-                let (mut png, mut dds, mut failed) = (0, 0, Vec::new());
-                for t in &st.textures {
-                    match store_texture(&st, t, &up, false) {
-                        Ok(("png", _)) => png += 1,
+                let (mut png, mut dds, mut not_read, mut failed) = (0, 0, 0, Vec::new());
+                // textures in parallel too, so one big store does not run on one core (Upstream is not Sync: one a worker)
+                let done: Vec<_> = st.textures.par_iter().map_init(Upstream::new, |up, t| (t, store_texture(&st, t, up, false).map(|(k, _)| k))).collect();
+                for (t, r) in done {
+                    match r {
+                        Ok("png") => png += 1,
                         Ok(_) => dds += 1,
+                        // what vicerpf does not read is counted apart, as `convert` counts it (not converted)
+                        Err(e) if e.downcast_ref::<NotRead>().is_some() => not_read += 1,
                         Err(e) => failed.push(format!("{}: {:016x} (DXGI {}): {e:#}", p.display(), t.hash, t.dxgi)),
                     }
                 }
                 // one line a store, so a run cut short still says how far it got
-                println!("{}: {png} PNG, {dds} DDS, {} failed", p.display(), failed.len());
-                (png, dds, failed)
+                println!("{}: {png} PNG, {dds} DDS, {not_read} not read, {} failed", p.display(), failed.len());
+                (png, dds, not_read, failed)
             })
             .collect();
-        let failed: Vec<&String> = results.iter().flat_map(|r| &r.2).collect();
-        println!("{} stores: {} PNG, {} DDS, {} failed", stores.len(), results.iter().map(|r| r.0).sum::<usize>(), results.iter().map(|r| r.1).sum::<usize>(), failed.len());
+        let failed: Vec<&String> = results.iter().flat_map(|r| &r.3).collect();
+        println!("{} stores: {} PNG, {} DDS, {} not read, {} failed", stores.len(), results.iter().map(|r| r.0).sum::<usize>(), results.iter().map(|r| r.1).sum::<usize>(), results.iter().map(|r| r.2).sum::<usize>(), failed.len());
         for f in failed.iter().take(20) {
             println!("  {f}");
         }
