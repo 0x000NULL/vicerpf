@@ -178,6 +178,13 @@ Each entry goes to its own path under the output folder, by what it holds:
   docs/FORMAT.md ("RBF0") has the rest.
 - Text tables (the `data/lang/*.rpf` archives: dialogue, UI) go to JSON, label hash -> text, UTF-8 for
   every language (american_final.rpf: 1,114 tables). The labels themselves are not stored.
+- A whole language as one PO file, for translators (Poedit, Weblate): `vicerpf lang export <game>
+  german --source american -o german.po` writes every text of `german_final.rpf`, one entry a label
+  (msgctxt `<table>/0x<label hash>`, msgid the source language's text, msgstr German's). `vicerpf lang
+  import <game> german.po -o mymod` writes the texts the file changes, one JSON a table as `convert`
+  writes them, into a mod folder for `mod init` and `mod pack`; an empty msgstr is left as it is.
+  All 13 languages go out and back with every text as it was and every one of their 1,114 tables
+  rebuilt byte for byte (`every_language_comes_back_byte_for_byte`).
 - Texture dictionaries (`.ztd`) go to a folder with one PNG per texture, in the form that keeps every
   stored bit: BC1/3/4/5/7, R8G8B8A8 (sRGB too) and B8G8R8A8 as 8-bit RGBA, 16-bit R (R16, R16_FLOAT's
   bits) as 16-bit grey, R8 (DXGI 61) and A8 (65, its alpha as the grey) as 8-bit grey, R8G8 (49) as

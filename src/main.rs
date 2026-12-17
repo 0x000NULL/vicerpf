@@ -9,6 +9,7 @@ mod convert;
 mod dav;
 mod gui;
 mod hashtool;
+mod lang;
 mod live;
 mod mcp;
 mod modpack;
@@ -57,6 +58,35 @@ struct Cli {
     layer: Option<mods::Layer>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum LangCmd {
+    /// Write every text table of a language (data.rpf/data/lang/<language>_final.rpf) as one PO file:
+    /// msgctxt <table>/0x<label hash>, msgid the --source language's text, msgstr this language's
+    Export {
+        /// The game folder
+        game: PathBuf,
+        /// The language: american, german, chinesesimp, ... (its archive's name without _final.rpf)
+        language: String,
+        /// The PO file to write
+        #[arg(short, long)]
+        out: PathBuf,
+        /// The language whose texts go in msgid, for the translator to read (default: the language itself)
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Make a mod folder of the texts a PO file (from `lang export`) changes: one JSON a table, as
+    /// `convert` writes them, for `mod init`, `mod pack` and `mod install`
+    Import {
+        /// The game folder
+        game: PathBuf,
+        /// The PO file
+        po: PathBuf,
+        /// The mod folder to write into
+        #[arg(short, long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -255,6 +285,11 @@ enum Cmd {
         /// vehicle metadata ...), which are otherwise found by their path only
         #[arg(long)]
         resources: bool,
+    },
+    /// A whole language of the game's text tables as one PO file for translators, and back as a mod
+    Lang {
+        #[command(subcommand)]
+        cmd: LangCmd,
     },
     /// The game's hashes of text: joaat (32-bit: labels, script and model names) and name64
     /// (64-bit: archive entry names, of the lowercase name without its extension). A first word `joaat`,
@@ -738,6 +773,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
+        Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
@@ -751,6 +787,8 @@ fn run(cli: Cli) -> Result<()> {
     let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
+        Cmd::Lang { cmd: LangCmd::Export { game, language, out, source } } => lang::export(&ctx, &game, &language, source.as_deref(), &out),
+        Cmd::Lang { cmd: LangCmd::Import { game, po, out } } => lang::import(&ctx, &game, &po, &out),
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
