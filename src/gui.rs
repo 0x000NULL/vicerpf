@@ -84,6 +84,41 @@ fn credits() -> HashMap<String, String> {
     out
 }
 
+/// The window's languages, built in (src/lang; English is the list of texts the others translate).
+const LANGS: &[(&str, &str)] = &[
+    ("en", include_str!("lang/en.json")),
+    ("de", include_str!("lang/de.json")),
+    ("es", include_str!("lang/es.json")),
+    ("fr", include_str!("lang/fr.json")),
+    ("ja", include_str!("lang/ja.json")),
+    ("ko", include_str!("lang/ko.json")),
+    ("pl", include_str!("lang/pl.json")),
+    ("pt-BR", include_str!("lang/pt-BR.json")),
+    ("ru", include_str!("lang/ru.json")),
+    ("tr", include_str!("lang/tr.json")),
+    ("zh-CN", include_str!("lang/zh-CN.json")),
+    ("zh-TW", include_str!("lang/zh-TW.json")),
+];
+
+/// `<data folder>/lang`, where a user's `<code>.json` adds a language or takes a built-in one's place.
+fn lang_dir() -> Option<PathBuf> {
+    vicerpf_core::names::Names::data_dir().map(|d| d.join("lang"))
+}
+
+/// The languages by code: { name, machine (made by machine translation), texts (English text: its translation) },
+/// the built-in ones and then the files in `dir`, read each time (a new file shows with no rebuild or restart).
+fn languages(dir: Option<&Path>) -> std::collections::BTreeMap<String, Value> {
+    let mut out: std::collections::BTreeMap<String, Value> = LANGS.iter().filter_map(|(c, t)| Some((c.to_string(), serde_json::from_str(t).ok()?))).collect();
+    for p in dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|f| f.path()) {
+        let Some(code) = p.file_stem().filter(|_| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).map(|s| s.to_string_lossy().into_owned()) else { continue };
+        // a file that does not read as a language is left out (the language check says why)
+        if let Some(v) = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok()).filter(|v| v["texts"].is_object()) {
+            out.insert(code, v);
+        }
+    }
+    out
+}
+
 /// Why a sound pack shows no name, when its entry (the last part of its path) has none: 594 of the 3,008 music
 /// packs (the score's 254 stems among them) are known only by their hash.
 fn unnamed(last: &str) -> Option<&'static str> {
@@ -604,6 +639,8 @@ impl App<'_> {
             ("GET", "/api/search") => ok_json(self.search(q.get("q").map(String::as_str).unwrap_or(""))),
             ("POST", "/api/job") => ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str))?),
             ("GET", "/api/jobs") => ok_json(self.jobs()),
+            ("GET", "/api/langs") => ok_json(languages(lang_dir().as_deref()).iter().map(|(c, v)| json!({ "code": c, "name": v["name"], "machine": v["machine"] })).collect()),
+            ("GET", "/api/lang") => ok_json(languages(lang_dir().as_deref()).remove(q.get("l").map(String::as_str).unwrap_or("")).map_or(json!({}), |v| v["texts"].clone())),
             ("GET", "/api/job-log") => {
                 let from = q.get("from").and_then(|f| f.parse().ok()).unwrap_or(0);
                 ok_json(self.job(q.get("id").and_then(|i| i.parse().ok()).context("id: a number")?)?.log_from(from))
@@ -1037,6 +1074,43 @@ mod tests {
         }
         println!("{} music packs: {named} named, {why} showing why they have no name; {songs} named radio packs, {credited} by credits.tsv", named + why);
         assert!(named > 0 && why > 0);
+    }
+
+    /// The language check: every built-in language has a name, says whether it is machine-made, and translates
+    /// exactly the English texts (none left out, none stale), each with the same `{placeholders}`; every English
+    /// text is one the page shows; and a file in the user's folder adds a language.
+    #[test]
+    fn every_language_translates_every_text() {
+        let holes = |s: &str| -> std::collections::BTreeSet<String> { s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|x| x.0.to_string()).collect() };
+        let langs = languages(None);
+        let en = langs["en"]["texts"].as_object().unwrap();
+        // the page, and the server for what it sends to be shown (why a pack has no name)
+        let page = concat!(include_str!("gui.html"), include_str!("gui.rs"));
+        for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
+            let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'")];
+            assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");
+        }
+        assert!(langs.len() >= 11, "{} languages", langs.len());
+        for (code, v) in &langs {
+            let t = v["texts"].as_object().unwrap();
+            assert!(v["name"].as_str().is_some_and(|n| !n.is_empty()) && v["machine"].is_boolean(), "{code}: name and machine");
+            let missing: Vec<_> = en.keys().filter(|k| !t.contains_key(*k)).collect();
+            let stale: Vec<_> = t.keys().filter(|k| !en.contains_key(*k)).collect();
+            assert!(missing.is_empty() && stale.is_empty(), "{code}: missing {missing:?}, stale {stale:?}");
+            for (k, x) in t {
+                let x = x.as_str().unwrap_or("");
+                assert!(!x.trim().is_empty() && holes(k) == holes(x), "{code}: {k:?} as {x:?}");
+            }
+            println!("{code}: {} texts{}", t.len(), if v["machine"] == true { ", machine-made" } else { "" });
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-lang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("xx.json"), r#"{"name": "Test", "machine": false, "texts": {"Tools": "Werkzeug"}}"#).unwrap();
+        std::fs::write(dir.join("bad.json"), "not json").unwrap();
+        let l = languages(Some(&dir));
+        assert_eq!(l["xx"]["texts"]["Tools"], "Werkzeug");
+        assert!(!l.contains_key("bad") && l.len() == langs.len() + 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A song title's forms are the ones the radio's entries are named by.

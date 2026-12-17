@@ -93,6 +93,7 @@
   <input id="q" placeholder="Search entries (name contains)…" autocomplete="off">
   <button id="changes-btn">Changes <span id="nstaged">0</span></button>
   <button id="tools-btn">Tools</button>
+  <select id="lang" title="Language"></select>
 </header>
 <nav id="tree"></nav>
 <main id="view"><div class="empty">Choose an entry on the left. Drag an entry out of the list to extract it; drop a file on an entry to replace it.</div></main>
@@ -290,7 +291,7 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
 const installed = () => api('/api/mods').then(r => r.json()).then(l => {
   $('#modsroot').textContent = 'In ' + l.root;
   const ul = $('#mods'); ul.innerHTML = '';
-  liveOn = l.live; $('#live').textContent = 'Live: ' + (l.live ? 'on' : 'off');
+  liveOn = l.live; $('#live').textContent = (l.live ? 'Live: on' : 'Live: off');
   l.mods.forEach((m, i) => {
     const li = document.createElement('li');
     li.innerHTML = `<button class="up" title="Earlier in the load order (a later mod wins where two change the same thing)" ${i ? '' : 'disabled'}>↑</button><button class="dn" title="Later in the load order" ${i < l.mods.length - 1 ? '' : 'disabled'}>↓</button>
@@ -373,7 +374,7 @@ $('#tools-btn').onclick = () => { const t = $('#tools'); t.style.display = t.sty
 document.querySelectorAll('[data-job]').forEach(b => b.onclick = () => startJob(b.dataset.job));
 // the other build: the system's folder dialog (on Windows, from the server), or a path typed in
 $('#diff').onclick = () => {
-  const typed = navigator.platform.startsWith('Win') ? undefined : prompt('The other build\'s game folder (compared as the older one):');
+  const typed = navigator.platform.startsWith('Win') ? undefined : prompt(tr('The other build\'s game folder (compared as the older one):'));
   if (typed === null) return;
   startJob('diff', typed);
 };
@@ -495,7 +496,7 @@ async function showPreview(path, info) {
     const pcm = s => s.codec === 0, ext = s => pcm(s) ? 'wav' : 'opus';
     // a music stream's channels are its layers (the pause music's 8 stems): played together, each one muted or not
     const layers = info.streams.filter(s => s.music && s.codec === 11);
-    pane.innerHTML = `${info.credit ? `<div class="meta">${esc(info.credit)}</div>` : ''}${info.unnamed ? `<div class="meta">No name: ${esc(info.unnamed)}</div>` : ''}${layers.length > 1 ? `<div class="bar"><button id="lplay">Play the ${layers.length} layers together</button><span class="meta" style="margin:0">Untick a layer to mute it.</span></div>` : ''}<div class="grid">${info.streams.map(s => `
+    pane.innerHTML = `${info.credit ? `<div class="meta">${esc(info.credit)}</div>` : ''}${info.unnamed ? `<div class="meta">No name: <span>${esc(info.unnamed)}</span></div>` : ''}${layers.length > 1 ? `<div class="bar"><button id="lplay">Play the ${layers.length} layers together</button><span class="meta" style="margin:0">Untick a layer to mute it.</span></div>` : ''}<div class="grid">${info.streams.map(s => `
       <div class="card" data-i="${s.i}">
         <div class="n">${String(s.i).padStart(3, '0')} · ${s.hash}</div>
         <div class="d">${s.samples && (pcm(s) || s.codec === 11) ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? '16-bit PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}${layers.length > 1 && layers.includes(s) ? ' <label><input type="checkbox" class="lay" checked> layer</label>' : ''}</div>
@@ -560,10 +561,10 @@ async function showPreview(path, info) {
     draw('');
     $('#tf').oninput = e => draw(e.target.value.toLowerCase());
     $('#tadd').onclick = () => {
-      const k = (prompt('The new label\'s name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:') || '').trim();
+      const k = (prompt(tr('The new label\'s name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:')) || '').trim();
       if (!k) return;
       if (k in map || k in edits) return toast(`${k} is in this table already: filter for it and edit its text.`, 6000);
-      const t = prompt(`The text of ${k}:`);
+      const t = prompt(tr(`The text of ${k}:`));
       if (t === null) return;
       keys.unshift(k); map[k] = ''; edits[k] = t; $('#tsave').disabled = false;
       $('#tf').value = k; draw(k.toLowerCase());
@@ -738,6 +739,54 @@ async function hex(path) {
   pane.innerHTML = '<pre></pre>'; pane.firstChild.textContent = lines.join('\n');
 }
 
+// interface languages: built in, or <data folder>/lang/<code>.json (no rebuild). Texts of the interface (buttons,
+// notes, tooltips, messages) are matched whole, `{name}` standing for a value; the game's data is never translated
+let TR = {}, TP = [];
+function setTexts(texts) {
+  TR = {}; TP = [];
+  for (const [k, v] of Object.entries(texts || {})) {
+    if (!/\{\w+\}/.test(k)) { TR[k] = v; continue; }
+    const names = [];
+    const re = k.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{(\w+)\}/g, (_, n) => { names.push(n); return '([\\s\\S]+?)'; });
+    TP.push([new RegExp('^' + re + '$'), names, v]);
+  }
+}
+function tr(s) {
+  const k = (s || '').trim();
+  if (!k) return s;
+  let v = TR[k];
+  if (v === undefined) for (const [re, names, out] of TP) { const m = k.match(re); if (m) { v = out.replace(/\{(\w+)\}/g, (a, n) => names.includes(n) ? m[names.indexOf(n) + 1] : a); break; } }
+  return v === undefined ? s : s.replace(k, v);
+}
+const UI = 'button, label, option, h4, b, .meta, .empty, #toast', RAW = 'td, pre, textarea, .k, .n, .d, #tree, #joblog, #jobname';
+function trNode(n) {
+  if (n.nodeType === 3) {
+    const p = n.parentElement;
+    if (p && p.closest(UI) && !p.closest(RAW)) { const v = tr(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; }
+    return;
+  }
+  if (n.nodeType !== 1) return;
+  for (const e of [n, ...n.querySelectorAll('[title], [placeholder]')]) {
+    if (e.closest(RAW)) continue;
+    for (const a of ['title', 'placeholder']) { const s = e.getAttribute(a); if (s) { const v = tr(s); if (v !== s) e.setAttribute(a, v); } }
+  }
+  const w = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+  for (let t; (t = w.nextNode());) trNode(t);
+}
+const trObserver = new MutationObserver(ms => { for (const m of ms) m.type === 'childList' ? m.addedNodes.forEach(trNode) : trNode(m.target); });
+async function languages() {
+  const list = (await (await api('/api/langs')).json()).sort((a, b) => (a.code !== 'en') - (b.code !== 'en'));
+  const code = list.some(l => l.code === localStorage.getItem('vicerpf-lang')) ? localStorage.getItem('vicerpf-lang') : 'en';
+  if (code !== 'en') setTexts(await (await api('/api/lang?l=' + enc(code))).json());
+  const sel = $('#lang');
+  sel.innerHTML = list.map(l => `<option value="${esc(l.code)}">${esc(l.name)}${l.machine ? ' · ' + esc(tr('machine-made')) : ''}</option>`).join('');
+  sel.value = code;
+  sel.onchange = () => { localStorage.setItem('vicerpf-lang', sel.value); location.reload(); };
+  if (code !== 'en') trNode(document.body);
+  trObserver.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['title', 'placeholder'] });
+}
+
+languages().catch(e => toast('Languages: ' + e.message, 6000));
 loadRoot();
 loader();
 // #/path/to/entry opens that entry, once the staged list is known (a replaced texture is drawn as one)

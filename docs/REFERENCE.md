@@ -142,6 +142,17 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
+**Languages.** The list at the top right of the window picks its language: English, and machine-made
+German, Spanish, French, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Turkish and Chinese
+(simplified and traditional), each marked "machine-made" in the list. The choice is kept for the next start.
+The buttons, notes, tooltips and messages are translated; the game's data (names, tables, XML) never is.
+A language is a JSON file: `{"name": "Deutsch", "machine": true, "texts": {"<English text>": "<translation>"}}`,
+where `{n}` and the like stand for a value and stay as they are. A file in `lang\` in the vicerpf data folder
+(`%LOCALAPPDATA%\vicerpf\lang\<code>.json`) adds a language, or takes the place of a built-in one of the same
+code, with no rebuild: the list reads the folder each time the window opens. The built-in files are in `src/lang`;
+`en.json` lists every text, and `every_language_translates_every_text` checks each language has all of them,
+no others, and the same placeholders.
+
 ## Convert
 
 ```
