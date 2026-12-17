@@ -63,6 +63,46 @@ struct App<'a> {
     page: String,
     /// held while the installed mods change: two deploys at once would rebuild the same archives
     install: Mutex<()>,
+    /// songs by the snake_case forms of their titles, from credits.tsv in the data folder (`credits`)
+    credits: HashMap<String, String>,
+}
+
+/// The data folder's credits.tsv (a line a song: station, artist and title, tab-separated; a list the user
+/// gives, vicerpf ships none) as "Artist: Title" by the forms of the title a radio entry is named by: lowercase,
+/// accents dropped, other characters _, with and without what is in brackets, & as is and as "and", an
+/// apostrophe dropped or as _ (good 4 u: good_4_u, Hold On, We're Going Home: hold_on_were_going_home).
+fn credits() -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let Some(text) = vicerpf_core::names::Names::data_dir().and_then(|d| std::fs::read_to_string(d.join("credits.tsv")).ok()) else { return out };
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let [_, artist, title] = f[..] else { continue };
+        for key in title_keys(title) {
+            out.entry(key).or_insert_with(|| format!("{artist}: {title}"));
+        }
+    }
+    out
+}
+
+/// The snake_case forms of a song title (`credits`).
+fn title_keys(title: &str) -> Vec<String> {
+    let fold = |c: char| match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a', 'é' | 'è' | 'ê' | 'ë' => 'e', 'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o', 'ú' | 'ù' | 'û' | 'ü' => 'u', 'ñ' => 'n', 'ç' => 'c', 'ÿ' => 'y',
+        c => c,
+    };
+    let lower: String = title.to_lowercase().chars().map(fold).collect();
+    let bare = { let mut b = String::new(); let mut depth = 0; for c in lower.chars() { match c { '(' => depth += 1, ')' => depth -= 1, c if depth == 0 => b.push(c), _ => {} } } b };
+    let mut keys = Vec::new();
+    for v in [lower.clone(), bare.clone(), lower.replace('&', "and"), bare.replace('&', "and")] {
+        for a in [v.replace('\'', ""), v.replace('\'', "_")] {
+            let snake = a.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_");
+            if !snake.is_empty() && !keys.contains(&snake) {
+                keys.push(snake);
+            }
+        }
+    }
+    keys
 }
 
 struct Reply {
@@ -185,6 +225,11 @@ impl App<'_> {
         } else if d.starts_with(b"ADAT") {
             let ss = awc::streams(&d)?;
             v["streams"] = ss.iter().enumerate().map(|(i, s)| json!({ "i": i, "hash": format!("{:08x}", s.hash), "samples": s.samples, "codec": s.codec, "rate": s.rate, "packets": s.packets.len(), "music": s.src.is_none(), "n": ss.len() })).collect();
+            // a radio song: its artist and title from the user's credits.tsv, by its entry's name or a short form of it
+            let stem = p.rsplit('/').next().unwrap_or("").trim_end_matches(".awc");
+            if let Some(c) = self.credits.get(stem).or_else(|| (stem.len() >= 4).then(|| self.credits.iter().filter(|(k, _)| k.starts_with(&format!("{stem}_"))).map(|(_, v)| v).min()).flatten()) {
+                v["credit"] = c.as_str().into();
+            }
             // a sound whose entry has no name (the score's 254 stems among them): why, instead of a name
             if p.rsplit('/').next().is_some_and(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())) {
                 v["unnamed"] = "no name in the game's files: the name list, the executable's strings and the audio metadata's 37,475 strings were checked, and none has this hash".into();
@@ -841,7 +886,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()) };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()), credits: credits() };
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     std::thread::scope(|scope| -> Result<()> {
@@ -916,6 +961,15 @@ fn open_browser(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A song title's forms are the ones the radio's entries are named by.
+    #[test]
+    fn a_title_gives_the_names_of_its_entry() {
+        let has = |t: &str, k: &str| title_keys(t).contains(&k.to_string());
+        assert!(has("good 4 u", "good_4_u") && has("Hold On, We're Going Home", "hold_on_were_going_home"));
+        assert!(has("Tú Con Él", "tu_con_el") && has("Blow My Mind (CA7RIEL & Paco Amoroso Version)", "blow_my_mind"));
+        assert!(has("Jack & Diane", "jack_and_diane") && has("Rock 'n' Roll Fantasy", "rock_n_roll_fantasy"));
+    }
 
     /// A file staged for a texture must be a PNG or a DDS and one for a sound an Ogg file; a whole entry takes anything but an image.
     #[test]
