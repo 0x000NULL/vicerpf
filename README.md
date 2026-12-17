@@ -51,8 +51,8 @@ larp and their forks.
 7. Start the game under your layer like normal and open the pause menu. The icons on its first page come from this
    dictionary. So the one you painted shows up there.
 
-To undo it, click Uninstall next to the mod in the Changes panel. Texts (a table's labels), sounds and other entries
-are replaced the same way. [Desktop app](docs/REFERENCE.md#desktop-app) and [Mods](docs/REFERENCE.md#mods) say what
+To undo it, click Uninstall next to the mod in the Changes panel. Texts (a table's labels), sounds (from a WAV, Ogg,
+FLAC or MP3 file) and other entries are replaced the same way. [Desktop app](docs/REFERENCE.md#desktop-app) and [Mods](docs/REFERENCE.md#mods) say what
 each one takes.
 
 ## Use
