@@ -315,6 +315,10 @@ impl BrowseView {
     }
 
     pub fn select(&mut self, b: &Backend, path: String) {
+        // the tree opens down to it (an entry another tab asked for)
+        for (i, _) in path.match_indices('/').skip(1) {
+            self.open.insert(path[..i].to_string());
+        }
         self.gen += 1;
         self.note = None;
         self.entry = Some(Entry { path: path.clone(), ..Default::default() });
