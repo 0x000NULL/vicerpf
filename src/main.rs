@@ -328,13 +328,13 @@ enum Cmd {
         hash: String,
     },
     /// Catalogs of the game's things from its metadata: `weapons` (each weapon's display name and base model),
-    /// `items` (every item the game names, by kind)
+    /// `items` (every item the game names, by kind), `peds` (the peds' base fragments by kind)
     Catalog {
-        /// What to list: weapons or items
+        /// What to list: weapons, items or peds
         kind: String,
         /// The game folder
         dir: PathBuf,
-        /// Also convert each named weapon's model into this folder as <id>.glb, to make its picture from
+        /// Also convert each named weapon's model (or each ped) into this folder as a .glb, to make its picture from
         #[arg(long)]
         glb: Option<PathBuf>,
     },
@@ -897,7 +897,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Catalog { kind, dir, glb } => match kind.as_str() {
             "weapons" => catalog::run(&ctx, &exe_path, &dir, glb.as_deref()),
             "items" => catalog::items(&ctx, &dir),
-            k => bail!("no catalog of {k}: vicerpf lists weapons and items"),
+            "peds" => catalog::peds(&ctx, &exe_path, &dir, glb.as_deref()),
+            k => bail!("no catalog of {k}: vicerpf lists weapons, items and peds"),
         },
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),

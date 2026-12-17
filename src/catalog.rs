@@ -1,4 +1,5 @@
-//! `vicerpf catalog items <game>`: every item the game names, by kind (`items`).
+//! `vicerpf catalog items <game>`: every item the game names, by kind (`items`); `catalog peds`: the peds' base
+//! fragments by kind (`peds`).
 //! `vicerpf catalog weapons <game>`: the game's weapons from their metadata, `<weapon>/weaponinfo.zmt` of packs.rpf's
 //! `packs/base/data/weapons/weapon_metadata.rpf`: each one's display name and base model.
 //!
@@ -140,8 +141,56 @@ pub fn items(ctx: &Ctx, game: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The kind of a ped by its fragment's name in metaped_fragments.rpf: the prefix the game's names follow.
+fn ped_kind(name: &str) -> &'static str {
+    const KINDS: [(&str, &str); 9] = [("crm_", "mammal"), ("crb_", "bird"), ("crf_", "fish"), ("crr_", "reptile"), ("cra_", "amphibian"), ("crc_", "crustacean"), ("cri_", "insect or spider"), ("a_c_", "animal"), ("ambient_", "human body")];
+    KINDS.iter().find(|(p, _)| name.starts_with(p)).map_or("other", |k| k.1)
+}
+
+/// `vicerpf catalog peds`: the peds' base fragments of packs.rpf's `packs/base/models/metaped_fragments.rpf` (a ped
+/// is one of them dressed with parts its kits list), each with its kind; with `glb`, each one converted into that
+/// folder as `<name>.glb` to make its picture from.
+pub fn peds(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<()> {
+    let arch = format!("{}/packs.rpf/packs/base/models/metaped_fragments.rpf", game.display());
+    let (a, _) = ctx.open(&arch)?;
+    let mut names: Vec<String> = a.entries.iter().map(|e| ctx.name(e)).filter(|n| n.ends_with(".zft")).collect();
+    names.sort();
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for n in &names {
+        let (stem, kind) = (n.trim_end_matches(".zft"), ped_kind(n));
+        *counts.entry(kind).or_default() += 1;
+        if ctx.json {
+            println!("{}", serde_json::json!({ "name": stem, "kind": kind }));
+        } else {
+            println!("{stem}  {kind}");
+        }
+        if let Some(dir) = glb {
+            let tmp = dir.join(".convert");
+            crate::convert::run(ctx, exe, &format!("{arch}/{n}"), &tmp, false, false, false, None)?;
+            let made = tmp.join("packs.rpf").join("packs").join("base").join("models").join("metaped_fragments.rpf").join(format!("{n}.glb"));
+            std::fs::rename(&made, dir.join(format!("{stem}.glb"))).with_context(|| format!("no glb from {n}"))?;
+        }
+    }
+    if let Some(dir) = glb {
+        let _ = std::fs::remove_dir_all(dir.join(".convert"));
+    }
+    if ctx.json {
+        println!("{}", serde_json::json!({ "peds": names.len(), "kinds": counts }));
+    } else {
+        println!("{} peds: {}", names.len(), counts.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_ped_kind_comes_from_its_name() {
+        use super::ped_kind;
+        assert_eq!([ped_kind("crm_deer_agh_f_00.zft"), ped_kind("crb_owl_barnamerican_m_00.zft"), ped_kind("ambient_femalebody.zft"), ped_kind("cra_toad_cane_m_00.zft")], ["mammal", "bird", "human body", "amphibian"]);
+    }
+
     use super::*;
 
     /// A weaponinfo's label and base model are read from their fields, the shortest model name the base.

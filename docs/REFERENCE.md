@@ -585,7 +585,13 @@ data.rpf's `data/lang/american_final.rpf`: the kind (the table's name after idb_
 its name. 1.0.2.1 has 13,197: vehiclemod 4,955, clothing 3,207, shop_menu 1,396, cosmetic 1,039, vehicle 644,
 weapon_mod 562, fee 484, weapon 362, weapon_decoration 219, consumable 97, commodity 47, phone_mod 45, document 31,
 ammo 24, narration 23, tool 23, vehicle_weaponspec 12, valuable 10, container 9, bundle 6, core_item 1 and
-currency 1. Peds, props and interiors have no such table and are not catalogued yet.
+currency 1. Props and interiors have no such table and are not catalogued yet.
+
+`vicerpf catalog peds <game folder>` lists the peds' base fragments, packs.rpf's
+`packs/base/models/metaped_fragments.rpf` (a ped is one of them dressed with the parts its kits list), each with its
+kind by the prefix of its name: 330 in 1.0.2.1, 122 mammals (crm_), 77 birds (crb_), 57 fish (crf_), 31 reptiles
+(crr_), 22 human bodies (ambient_), 7 amphibians (cra_), 6 crustaceans (crc_), 6 animals of the older naming
+(a_c_) and 2 insects or spiders (cri_). `--glb <folder>` converts each one there, for `tools/render_glb.py`.
 
 Pictures: `--glb <folder>` also writes each named weapon's base model (its `_hi` entry) there as `<id>.glb`, and
 `tools/render_glb.py` renders every `.glb` of a folder to a PNG beside it with Blender (any recent version, no
