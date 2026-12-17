@@ -493,14 +493,36 @@ async function showPreview(path, info) {
   } else if (info.kind === 'audio') {
     const one = info.streams.length === 1;
     const pcm = s => s.codec === 0, ext = s => pcm(s) ? 'wav' : 'opus';
-    pane.innerHTML = `${info.credit ? `<div class="meta">${esc(info.credit)}</div>` : ''}${info.unnamed ? `<div class="meta">No name: ${esc(info.unnamed)}</div>` : ''}<div class="grid">${info.streams.map(s => `
+    // a music stream's channels are its layers (a score's stems): played together, each one muted or not
+    const layers = info.streams.filter(s => s.music && s.codec === 11);
+    pane.innerHTML = `${info.credit ? `<div class="meta">${esc(info.credit)}</div>` : ''}${info.unnamed ? `<div class="meta">No name: ${esc(info.unnamed)}</div>` : ''}${layers.length > 1 ? `<div class="bar"><button id="lplay">Play the ${layers.length} layers together</button><span class="meta" style="margin:0">Untick a layer to mute it.</span></div>` : ''}<div class="grid">${info.streams.map(s => `
       <div class="card" data-i="${s.i}">
         <div class="n">${String(s.i).padStart(3, '0')} · ${s.hash}</div>
-        <div class="d">${s.samples && (pcm(s) || s.codec === 11) ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? '16-bit PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}</div>
+        <div class="d">${s.samples && (pcm(s) || s.codec === 11) ? (s.samples / (pcm(s) ? s.rate : 48000)).toFixed(2) + ' s · ' : ''}${pcm(s) ? '16-bit PCM' : s.codec === 11 ? s.packets + ' packets' : 'codec 0x' + s.codec.toString(16).padStart(2, '0') + ', not decoded'}${s.music ? ' · music channel' : ''}${layers.length > 1 && layers.includes(s) ? ' <label><input type="checkbox" class="lay" checked> layer</label>' : ''}</div>
         ${pcm(s) || s.codec === 11 ? `<audio controls preload="none" src="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}"></audio>
         <div class="acts"><a href="${u('/api/audio?p=' + enc(path) + '&i=' + s.i)}" download="${String(s.i).padStart(3, '0')}_${s.hash}.${ext(s)}"><button>${pcm(s) ? 'WAV' : 'Ogg Opus'}</button></a>
         <button class="rep">Replace…</button><button class="wave">Waveform</button></div><canvas class="wv" width="512" height="256" hidden></canvas>` : ''}
       </div>`).join('')}</div>`;
+    if (layers.length > 1) {
+      let ac = null, gains = {};
+      const on = i => pane.querySelector(`.card[data-i="${i}"] .lay`).checked ? 1 : 0;
+      $('#lplay').onclick = async () => {
+        const b = $('#lplay');
+        if (ac) { ac.close(); ac = null; gains = {}; b.textContent = `Play the ${layers.length} layers together`; return; }
+        b.disabled = true;
+        try {
+          const ctx = new AudioContext();
+          const bufs = await Promise.all(layers.map(async s => ctx.decodeAudioData(await (await api('/api/audio?p=' + enc(path) + '&i=' + s.i)).arrayBuffer())));
+          // all start on one clock; the sum is scaled so that layers at full level do not clip
+          const out = ctx.createGain(); out.gain.value = 1 / Math.sqrt(layers.length); out.connect(ctx.destination);
+          const t = ctx.currentTime + 0.1;
+          layers.forEach((s, k) => { const g = ctx.createGain(); g.gain.value = on(s.i); gains[s.i] = g; const src = ctx.createBufferSource(); src.buffer = bufs[k]; src.connect(g).connect(out); src.start(t); });
+          ac = ctx; b.textContent = 'Stop';
+        } catch (e) { toast('The layers did not play: ' + e.message, 6000); }
+        b.disabled = false;
+      };
+      pane.querySelectorAll('.lay').forEach(x => x.onchange = () => { const g = gains[x.closest('.card').dataset.i]; if (g) g.gain.value = x.checked ? 1 : 0; });
+    }
     pane.querySelectorAll('.card').forEach(c => {
       const s = info.streams[c.dataset.i];
       if (!pcm(s) && s.codec !== 11) return;

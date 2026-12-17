@@ -153,6 +153,12 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
     Ok(out)
 }
 
+/// Whether an AWC file (its header is enough: up to the end the header gives) holds a music stream.
+#[cfg(test)]
+pub(crate) fn is_music(d: &[u8]) -> Result<bool> {
+    Ok(tags(d)?.iter().any(|(_, l)| l.iter().any(|t| t.0 == 0x48)))
+}
+
 /// Each stream's (as `streams` gives them) hashes a stream file's name may carry: the one `convert` writes,
 /// and for a sound of a file with flag 0x200000 the one builds before 2026-12-02 wrote (that block's u32
 /// of its stream), which older mod folders still hold.

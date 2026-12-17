@@ -84,6 +84,13 @@ fn credits() -> HashMap<String, String> {
     out
 }
 
+/// Why a sound pack shows no name, when its entry (the last part of its path) has none: 594 of the 3,008 music
+/// packs (the score's 254 stems among them) are known only by their hash.
+fn unnamed(last: &str) -> Option<&'static str> {
+    let n = last.trim_end_matches(".awc");
+    (n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())).then_some("no name in the game's files: the name list, the executable's strings and the audio metadata's 37,475 strings were checked, and none has this hash")
+}
+
 /// The snake_case forms of a song title (`credits`).
 fn title_keys(title: &str) -> Vec<String> {
     let fold = |c: char| match c {
@@ -256,9 +263,8 @@ impl App<'_> {
             if let Some(c) = self.credits.get(stem).or_else(|| (stem.len() >= 4).then(|| self.credits.iter().filter(|(k, _)| k.starts_with(&format!("{stem}_"))).map(|(_, v)| v).min()).flatten()) {
                 v["credit"] = c.as_str().into();
             }
-            // a sound whose entry has no name (the score's 254 stems among them): why, instead of a name
-            if p.rsplit('/').next().is_some_and(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())) {
-                v["unnamed"] = "no name in the game's files: the name list, the executable's strings and the audio metadata's 37,475 strings were checked, and none has this hash".into();
+            if let Some(why) = unnamed(p.rsplit('/').next().unwrap_or("")) {
+                v["unnamed"] = why.into();
             }
             "audio"
         } else if std::str::from_utf8(&d[..d.len().min(4096)]).is_ok_and(|s| !s.contains('\0')) && !d.is_empty() {
@@ -994,6 +1000,44 @@ fn open_browser(url: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With VICERPF_GAME_DIR: every pack of audio.rpf that holds a music stream (radio songs, score stems) shows a
+    /// name or why it has none, and with a credits.tsv in the data folder, how many radio songs get artist and title.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn every_music_pack_has_a_name_or_a_reason() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        // the name list as the window loads it (VICERPF_NAMES, else the data folder's)
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let cr = credits();
+        let (mut named, mut why, mut songs, mut credited) = (0, 0, 0, 0);
+        for a in ctx.archives(&dir).unwrap().iter().filter(|a| a.label.starts_with("audio.rpf")) {
+            for e in a.entries.iter().filter(|e| e.chunks.is_empty() && e.cipher.is_none() && e.stored >= 16) {
+                let head = a.src.read_at(a.base + e.offset, 16).unwrap();
+                if !head.starts_with(b"ADAT") {
+                    continue;
+                }
+                let end = u32::from_le_bytes(head[12..16].try_into().unwrap()) as u64;
+                if !awc::is_music(&a.src.read_at(a.base + e.offset, end.min(e.size) as usize).unwrap()).unwrap() {
+                    continue;
+                }
+                let name = ctx.name(e);
+                match unnamed(&name) {
+                    Some(_) => why += 1,
+                    None => {
+                        assert!(!name.is_empty());
+                        named += 1;
+                    }
+                }
+                if a.label.contains("core.radiostation.") && unnamed(&name).is_none() {
+                    songs += 1;
+                    credited += cr.contains_key(name.trim_end_matches(".awc")) as usize;
+                }
+            }
+        }
+        println!("{} music packs: {named} named, {why} showing why they have no name; {songs} named radio packs, {credited} by credits.tsv", named + why);
+        assert!(named > 0 && why > 0);
+    }
 
     /// A song title's forms are the ones the radio's entries are named by.
     #[test]
