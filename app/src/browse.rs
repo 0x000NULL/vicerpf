@@ -40,7 +40,7 @@ impl BrowseView {
         self.folders.entry(path.to_string()).or_insert_with(|| b.json(&format!("/api/ls?p={}", enc(path))).map(|v| items(&v))).clone()
     }
 
-    fn select(&mut self, b: &Backend, path: String) {
+    pub fn select(&mut self, b: &Backend, path: String) {
         self.info = Some(b.json(&format!("/api/info?p={}", enc(&path))));
         // a text preview where the backend has one (XML, JSON, text); none is not an error to show
         self.text = b.get(&format!("/api/text?p={}", enc(&path))).ok().map(|t| Ok(String::from_utf8_lossy(&t).into_owned()));

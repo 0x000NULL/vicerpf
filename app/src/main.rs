@@ -10,8 +10,11 @@
 
 mod backend;
 mod browse;
+mod changes;
 mod map;
+mod model;
 mod sound;
+mod tools;
 mod weekone;
 
 use backend::{Backend, State};
@@ -24,6 +27,8 @@ enum Tab {
     Browse,
     Sound,
     Map,
+    Changes,
+    Tools,
 }
 
 /// The window's texts in the language chosen, by their English text (English: none).
@@ -47,6 +52,10 @@ struct App {
     browse: browse::BrowseView,
     sound: sound::SoundView,
     map: map::MapView,
+    changes: changes::ChangesView,
+    tools: tools::ToolsView,
+    /// an entry another tab asked Browse to show
+    goto: Option<String>,
 }
 
 impl App {
@@ -59,7 +68,7 @@ impl App {
                 Ok("sound") => Tab::Sound,
                 Ok("map") => Tab::Map,
                 _ => Tab::Browse,
-            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default() };
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), goto: None };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -125,6 +134,8 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Browse, self.texts.t("Browse"));
                 ui.selectable_value(&mut self.tab, Tab::Sound, self.texts.t("Sound"));
                 ui.selectable_value(&mut self.tab, Tab::Map, self.texts.t("Map"));
+                ui.selectable_value(&mut self.tab, Tab::Changes, self.texts.t("Changes"));
+                ui.selectable_value(&mut self.tab, Tab::Tools, self.texts.t("Tools"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let shown = self.langs.iter().find(|l| l.0 == self.lang).map_or(self.lang.clone(), |l| l.1.clone());
                     egui::ComboBox::from_id_salt("lang").selected_text(shown).show_ui(ui, |ui| {
@@ -143,10 +154,16 @@ impl eframe::App for App {
             self.set_lang(&code);
         }
         let b = self.backend.as_ref().unwrap();
+        if let Some(p) = self.goto.take() {
+            self.browse.select(b, p);
+            self.tab = Tab::Browse;
+        }
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Browse => self.browse.ui(ui, b, &self.texts),
             Tab::Sound => self.sound.ui(ui, b, &self.texts),
             Tab::Map => self.map.ui(ui, b, &self.texts),
+            Tab::Changes => self.changes.ui(ui, b, &self.texts, &mut self.goto),
+            Tab::Tools => self.tools.ui(ui, b, &self.texts, &mut self.goto),
         });
     }
 }

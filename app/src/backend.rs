@@ -92,31 +92,66 @@ impl Backend {
         self.shared.lock().unwrap().0.clone()
     }
 
+    /// A handle on the API that can be sent to a worker thread (so a slow call does not hold the window).
+    pub fn api(&self) -> Result<Api, String> {
+        let (url, token) = self.shared.lock().unwrap().1.clone().ok_or("vicerpf is not ready yet")?;
+        Ok(Api { url, token })
+    }
+
     /// GET `path` (with its query, `/api/...?...`): the body, or why not.
     pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
-        let (url, token) = self.shared.lock().unwrap().1.clone().ok_or("vicerpf is not ready yet")?;
-        let sep = if path.contains('?') { '&' } else { '?' };
-        let mut r = ureq::get(&format!("{url}{path}{sep}t={token}")).config().http_status_as_error(false).build().call().map_err(|e| e.to_string())?;
-        let ok = r.status().is_success();
-        let mut body = Vec::new();
-        r.body_mut().as_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
-        if ok { Ok(body) } else { Err(String::from_utf8_lossy(&body).into_owned()) }
+        self.api()?.get(path)
     }
 
     /// POST `path` with no body (starting a job, `/api/job?kind=...`): the JSON reply, or why not.
     pub fn post(&self, path: &str) -> Result<serde_json::Value, String> {
-        let (url, token) = self.shared.lock().unwrap().1.clone().ok_or("vicerpf is not ready yet")?;
+        self.api()?.post(path, &[])
+    }
+
+    /// POST `path` with `body` (a staged file, `/api/stage?p=...&as=...`): the JSON reply, or why not.
+    pub fn post_body(&self, path: &str, body: &[u8]) -> Result<serde_json::Value, String> {
+        self.api()?.post(path, body)
+    }
+
+    pub fn json(&self, path: &str) -> Result<serde_json::Value, String> {
+        self.api()?.json(path)
+    }
+}
+
+/// The backend's address and token: calls from any thread.
+#[derive(Clone)]
+pub struct Api {
+    url: String,
+    token: String,
+}
+
+impl Api {
+    fn url(&self, path: &str) -> String {
         let sep = if path.contains('?') { '&' } else { '?' };
-        let mut r = ureq::post(&format!("{url}{path}{sep}t={token}")).config().http_status_as_error(false).build().send_empty().map_err(|e| e.to_string())?;
-        let ok = r.status().is_success();
-        let mut body = Vec::new();
-        r.body_mut().as_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
-        if ok { serde_json::from_slice(&body).map_err(|e| e.to_string()) } else { Err(String::from_utf8_lossy(&body).into_owned()) }
+        format!("{}{path}{sep}t={}", self.url, self.token)
+    }
+
+    pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
+        let r = ureq::get(&self.url(path)).config().http_status_as_error(false).build().call().map_err(|e| e.to_string())?;
+        reply(r)
+    }
+
+    pub fn post(&self, path: &str, body: &[u8]) -> Result<serde_json::Value, String> {
+        let r = ureq::post(&self.url(path)).config().http_status_as_error(false).build().send(body).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&reply(r)?).map_err(|e| e.to_string())
     }
 
     pub fn json(&self, path: &str) -> Result<serde_json::Value, String> {
         serde_json::from_slice(&self.get(path)?).map_err(|e| e.to_string())
     }
+}
+
+/// A reply's body when it succeeded, else its text as the reason.
+fn reply(mut r: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, String> {
+    let ok = r.status().is_success();
+    let mut body = Vec::new();
+    r.body_mut().as_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
+    if ok { Ok(body) } else { Err(String::from_utf8_lossy(&body).into_owned()) }
 }
 
 impl Drop for Backend {
