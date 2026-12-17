@@ -458,13 +458,21 @@ UTF-8. A refusal names the file and says what to give instead.
   the store it belongs in. `mod pack` and `mod check` warn for each one added, naming the file and the hash,
   since a misspelt name adds a texture nothing reads. Seen in game: three added to `ttdb_ui.ttpf`,
   drawn by name in a phone screen (each declared in its flow as a tiled texture resource).
+- A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
+  `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
+  (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in
+  20 ms frames by ropus (a pure-Rust port of libopus, so the pre-skip is libopus's 312) for an Opus stream,
+  a 16-bit mono WAV for a PCM one. A 16-bit mono WAV at a PCM stream's own rate is taken as it is. The
+  peak levels (tag 0x36) of a replaced Opus sound are measured again from the new sound, as for PCM.
+  `convert --wav` writes Opus sounds as 16-bit WAV at 48 kHz (pre-skip left out). On the real package the
+  pause menu's music pack decodes, and a stream replaced from a 3 s WAV tone reads back 3.02 s long at the
+  tone's loudness (`a_game_sound_is_replaced_from_a_wav`). A new sound cannot be added to a pack yet.
 - `<entry>.opus`, or `<entry>/<NNN_hash>.opus` for one sound of a pack: Ogg Opus, mono or stereo as the
   sound was (`ffmpeg -i in.wav -c:a libopus -frame_duration 20 out.opus`). An AWC stream has no place
   for the Opus pre-skip and is read with libopus's 312 samples, so a file of another pre-skip (libopus's
   low-delay mode, or 2.5 ms frames: 120) is refused, as it would play 192 samples off. NNN picks the
   sound; the hash is the stream's id and must be it (builds up to d0e58a3 wrote another number for
-  packs with flag 0x10000, which is taken too, so their folders still go back). An `.ogg` is refused
-  with the sentence to name it `.opus`. The packets go
+  packs with flag 0x10000, which is taken too, so their folders still go back). The packets go
   into 2 KiB pages with a new seek table and sample count. Music streams (radio songs, score stems) take
   one file per channel and are laid out again block by block; a one-channel stream laid out from its
   own packets is byte for byte the stored one (all 243 music streams of a sample check out).
