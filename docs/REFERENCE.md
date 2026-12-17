@@ -80,8 +80,8 @@ players and a **Waveform** button (the first channel's waveform over its spectro
 in the vicerpf data folder lists it: a line a song, station, artist and title tab-separated, matched by the
 title's snake_case form, which is how the radio's entries are named; vicerpf ships no such list; a pack with no
 name says why: 594 of the 3,008 music packs, the score's 254 stems among them, are known only by their hash;
-a music pack's channels are its layers, a score's stems, and **Play the layers together** plays them on one clock,
-each with a box that mutes it), text tables as an editable list, PSIN data,
+a music pack's channels are its layers (the pause music's 8 stems, for one; each entry of core.score.rpf is one
+stem), and **Play the layers together** plays them on one clock, each with a box that mutes it), text tables as an editable list, PSIN data,
 PSO resources (map files among them) and RBF0 layouts as XML in an editor (**Stage edits** stages the
 `.xml`; values change, and items are added to an array or a map by copying an `<Item>` and raising
 `n`, as for `mod pack`), models (`.zdr`, `.zdd`, `.zft`, a vehicle with its wheels) in a 3D view (WebGL2:

@@ -493,7 +493,7 @@ async function showPreview(path, info) {
   } else if (info.kind === 'audio') {
     const one = info.streams.length === 1;
     const pcm = s => s.codec === 0, ext = s => pcm(s) ? 'wav' : 'opus';
-    // a music stream's channels are its layers (a score's stems): played together, each one muted or not
+    // a music stream's channels are its layers (the pause music's 8 stems): played together, each one muted or not
     const layers = info.streams.filter(s => s.music && s.codec === 11);
     pane.innerHTML = `${info.credit ? `<div class="meta">${esc(info.credit)}</div>` : ''}${info.unnamed ? `<div class="meta">No name: ${esc(info.unnamed)}</div>` : ''}${layers.length > 1 ? `<div class="bar"><button id="lplay">Play the ${layers.length} layers together</button><span class="meta" style="margin:0">Untick a layer to mute it.</span></div>` : ''}<div class="grid">${info.streams.map(s => `
       <div class="card" data-i="${s.i}">
