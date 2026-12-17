@@ -548,7 +548,7 @@ the base vtable 0x14658FE50, itself or through 0x1419CA0B0) and then writes the 
 | 3 | zft | a fragment: it holds drawables, which vicerpf finds by their shape (Models); the rest is not decoded | 55,488 resources | 0x141DC87D0, 0x1461CEB40 (0x145BC52E0) | 0x1407945C0, through 0x147528B18 to 0x140794690; root constructor 0x1407946F0 | converts to glTF |
 | 4 | zdd | a dictionary of drawables | 48,584 resources | 0x141DC41A0, 0x1461CE930 (0x145BBD8B0) | 0x1423CC5C0, through 0x147528B08 to 0x1450EA770 | converts to glTF |
 | 5 | ztd | a dictionary of textures | 2,612 resources | 0x141DC8660, 0x1461CF7C0 (0x145BC3FC0) | 0x1423C5540 | converts to PNG or DDS, and back from either |
-| 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 (0x145C1CFE0) | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | lists |
+| 6 | zbn | a tree of shapes: a root that holds child shapes, each a mesh of polygons (below) | 92,199 resources | 0x141E0D790, 0x1461CF5A0 (0x145C1CFE0) | 0x1423C6A90; root placed by 0x145034C90, which jumps to 0x14017DF60 | converts the triangles to glTF |
 | 7, 8, 9, 10 | zbd, zpd, zbs, zsd | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
 | 11 | zmt | data described by a schema: a PSO resource, or a PSIN or RBF0 file | 28,328 resources, 20,284 files (156 of them raw deflate, in data.rpf's credits archive) | constructed by the call at 0x145C0B5BA (0x141CA01B0, 0x142221C50), 0x1461CF6B0, written by 0x141CA01B0 (0x141CA01C1) | 0x142221460: a resource is placed by 0x140465A70; a file goes to 0x1409DF920, which reads it as PSIN when it starts with `PSIN` | PSIN and RBF0 files and the resources to XML and back |
 | 12, 13 | zsc, zcs | not known: no entry has the types | none | none: only the table 0x1462FCD30 refers to the extensions | | lists |
@@ -605,7 +605,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 75, 76 | zch, zldb | no entry | none | none | | |
 | 77 | zjd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 3 resources | 0x145CA7860, 0x1461D05C0 (0x1423C2D20, at 0x1423C3863) | 0x145966D60 | lists |
 | 78 | zad | a resource: a named dictionary of nodes, each node an object that names a `.anim` (Types 78, 69, 109, 67, 70 and 102 below) | 25,608 resources | 0x145BAE100, 0x1461CE610 (0x145BADFE0) | 0x1423CD670 | lists |
-| 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | lists |
+| 79 | znv | a resource (Type 79 below) | 27,644 resources | 0x142575FD0, called at 0x143A8DE01; 0x1461FD2B0, written by the constructor | 0x14157C800 | converts the polygons to glTF |
 | 80 to 85 | znvs, zpl, znd, zvr, zwr, znh | no entry | none | none | | |
 | 86 | zfd | a resource: a dictionary of hashes and elements (Types 77 and 86 below) | 11 resources | 0x145CA77B0, 0x1461D0160 (0x1423C2D20, at 0x1423C372E) | 0x14583ECE0 | lists |
 | 87 | zas | a PSO resource: `0DRP` at +0x10 in 20 of 20, root structure ids from 1 to 36 | 15,067 resources | 0x141CA01B0, called at 0x142B8FE37; 0x1461CF6B0, written by 0x141CA01B0 | 0x142221460 | to XML and back |
@@ -623,7 +623,7 @@ other PSO resources) does not apply to them, and vicerpf lists them:
 | 102 | zmmd | a resource: a named dictionary of the shape of type 67 and one more level (Types 78, 69, 109, 67, 70 and 102 below) | 142 resources | 0x145B40DF0, 0x1461D1380 (0x145B40CD0) | 0x141697CC0 | lists |
 | 103 | zfid | a resource: a buffer of 4-byte elements in the physical block (Types 101, 103 and 114 below) | 6,762 resources, 6,762 with a physical block | 0x145BA6990, 0x14633A570 (0x145BA6960) | 0x140CDF750 | lists |
 | 104 | zmsk | files of 1 to 4 parts of records and u16 values; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBB50, 0x1461CEC60 (0x145BBBAF0) | 0x1423CBA60 | lists |
-| 105 | zhdat | files: `PAMH`, a 64 x 64 grid over a box and its data; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | lists |
+| 105 | zhdat | files: `PAMH`, a 64 x 64 grid over a box and its data; the store reads them from memory (Types 64, 104 and 105 below) | 1,476 files | 0x145BBBD70, 0x146206990 (0x145BBBD10) | 0x14264E210 | converts the highest heights to PNG |
 | 106, 107 | znmd, zsmm | no entry | none | none | | |
 | 108 | zascd | a PSO resource (Type 108 below) | 32,878 resources | 0x142227710, 0x14633C5E0 (0x142227670) | 0x142221460 | to XML and back |
 | 109 | zrd | a resource: a named dictionary of nodes, as type 78 (Types 78, 69, 109, 67, 70 and 102 below) | 4 resources | 0x145CA7910, 0x1461D1FA0 (0x1423C2D20, at 0x1423C3A12) | 0x14591ACA0 | lists |
@@ -723,8 +723,8 @@ is a mesh of polygons:
 Decoded: the fields all kinds share, which kind a byte builds, kind 6's children and matrices, and kind
 5's vertices (the placement 0x14017DF60, the table 0x14676D700, the constructors 0x1447CAAA0, 0x140834C60
 and 0x140834BA0, and the data). Not decoded: the kinds other than 5 and 6 beyond their constructors'
-addresses, the float +0x14, the u32s +0x4C and +0x5C, kind 5's 16 bytes a polygon (+0x88), the u64 values
-at +0xF0 and the byte a polygon at +0x118.
+addresses, the float +0x14, the u32s +0x4C and +0x5C, the u64 values at +0xF0 and the byte a polygon at
++0x118. Kind 5's 16 bytes a polygon (+0x88) are primitives: World data on a tile, Collision, below.
 
 #### Type 14 (zdatb): a file kept as it is
 
@@ -903,12 +903,13 @@ From 41 resources (1 of navmeshes1.rpf, 40 of navmeshes4.rpf; no physical block 
 - The elements: +0x70 6 bytes each (38 of 40; the other two have pages that do not follow each other),
   and their number is u32 +0xC0 of the root (40 of 40); +0x80 2 bytes each (38 of 40); +0x88 12 bytes
   each (40 of 40), as many as +0x80 (40 of 40); +0x98 44 bytes each (40 of 40), and their number is u32
-  +0xC4 of the root (40 of 40). What the elements hold is not decoded.
-- +0xA0 points at a structure that 0x141F899D0 passes on to 0x1404414E0; not decoded.
+  +0xC4 of the root (40 of 40). What the elements hold: World data on a tile, Navmesh, below.
+- +0xA0 points at a structure that 0x141F899D0 passes on to 0x1404414E0; it starts with the navmesh's box
+  (Navmesh, below), the rest not decoded.
 
 Decoded: the root's pointer fields (the constructor 0x14157C9F0), and the paged arrays' layout, element
-sizes and counts (from the data). Not decoded: what the elements hold, the
-structure at +0xA0, the fields +0x78, +0xA8 to +0xB8 and +0xE0, and the floats +0x20 to +0x67 beyond the
+sizes and counts (from the data), and the vertices, indices and polygons (Navmesh, below). Not decoded: the
+rest of the elements and of the structure at +0xA0, the fields +0x78, +0xA8 to +0xB8 and +0xE0, and the floats +0x20 to +0x67 beyond the
 one entry looked at.
 
 #### Types 78, 69, 109 and 67, 70, 102 (zad, zpmd, zrd, zcd, zpm, zmmd): named dictionaries
@@ -1189,7 +1190,7 @@ entries at +0xC8 too (Type 14 above).
   of the u32 +0x08 is set it splits the data into u16 +0x0E records of 8 bytes and two halves of the rest.
   In the 20 read: `PAMH` at +0x00 (the reader does not test it), a 64 x 64 grid, a box 512 by 512 (8 a
   cell) from -302 to 404 in height, +0x28 = 8,704 = 64 x 8 + 2 x 4,096, bit 0 set; +0x04 to +0x0B hold
-  a byte 1 and characters. What the records and the two halves hold is not decoded.
+  a byte 1 and characters. The records and the two halves: World data on a tile, Height map, below.
 
 #### Type 66 (gfx)
 
@@ -2677,3 +2678,142 @@ Checked against:
   channel laid out again by vicerpf gives its own data and block table byte for byte;
 - codecs 0x00, 0x02 and 0x05: vgmstream's table (0x00 16-bit PCM, 0x05 XMA2) and the data (0x00, 0x02),
   as said above; not checked against the executable.
+
+### World data on a tile (src/world.rs, src/bound.rs, src/navmesh.rs, src/lights.rs, src/water.rs, src/heightmap.rs)
+
+The native app's World tab draws five kinds of world data over one terrain tile. `/api/glb?p=/world/<tile>/<kind>`
+makes each into a glTF model (a colour a part, as a 1x1 texture) and `/api/world` lists the 752 tiles.
+
+A terrain tile is a 512 m square named by row and column: `nNN` is y `(NN - 1) * 512` to `NN * 512`, `sNN` is
+y `-NN * 512` to `-(NN - 1) * 512`, and `eNN` and `wNN` do the same on x. So `n05_w12` is x -6,144 to -5,632, y
+2,048 to 2,560. Its archive is `levels.rpf/levels/americas/map/terrain/<group>/n05_w12.rpf`, and the entities of
+its map files lie inside that box (`n05_w12_hd_0_171_195.zmap`: x -6,112 to -5,664, y 2,080 to 2,528; the same
+rule holds for n06_w11's). The sample tile is `s02_w01`.
+
+| Kind | Where | Over the sample tile s02_w01 |
+|---|---|---|
+| Collision | the tile's own archive: its type-6 entries (`<tile>_<n>.zbn`; the `hi@` ones are the same ground in more detail and are left out when the names are known) | 77 meshes, 310,019 triangles |
+| Navmesh | `navmesh[X][Y].znv` in `navmeshes.rpf/levels/americas/navmeshes/navmeshes0.rpf` to `navmeshes9.rpf`; 16 a tile | 16 navmeshes, 437,586 triangles |
+| Lights | the distlodlights and lodlights map files whose extents meet the tile | 8,918 lights |
+| Water | `watersystemheightmap.rpf/watersystemheightmap-N.ztd`, one a tile | 16,832 triangles of sea |
+| Height map | `terrain/heightmap.rpf/minmaxheight/tile_A_B.zhdat`, one a tile | 64 x 64 cells |
+
+#### Collision (type 6)
+
+Type 6 above has the shapes. A kind-5 mesh's primitives are 16 bytes each at +0x88 (count u32 +0xD4), and the
+byte +3 gives the primitive's type:
+
+| +3 | Primitive | Fields |
+|---|---|---|
+| 0 | triangle | u16 +0x04, +0x06 and +0x08 vertex numbers (the top bit is a flag); i16 +0x0A, +0x0C and +0x0E the neighbouring primitives, -1 for none; bytes +0x00 to +0x02 not decoded |
+| 1 | sphere | u16 +0x00 the centre vertex, f32 +0x04 the radius |
+| 2 | capsule | u16 +0x00 and +0x08 the two end vertices, f32 +0x04 the radius |
+| 3 | box | u16 +0x04, +0x06, +0x08 and +0x0A four corner vertices |
+| 4 | cylinder | u16 +0x00 and +0x08 the two end vertices, f32 +0x04 the radius |
+
+A child's 64-byte matrix (kind 6, +0x78) is four rows of four floats: three axes, then the translation.
+
+Checked against the data:
+- The 83 entries of `n05_w12.rpf`: 131 meshes, 345,377 vertices, 627,441 primitives, all triangles. Every
+  vertex lies inside its shape's box, and every triangle's numbers (top bit cleared) are below the vertex count
+  (the ignored test `bound::tests::a_tiles_collision_reads`).
+- The 38 of `n05_w09_n08_w12_instance_placement.rpf` and the 387 of `tr_abi_merged.rpf`: by the byte +3,
+  1,890,984 triangles, 84,410 boxes, 57,910 capsules, 8,838 cylinders and 271 spheres. Every triangle's and
+  box's numbers are below the vertex count. Every sphere's, capsule's and cylinder's float +0x04 is a small
+  positive number (0.01 to 0.2 in the ones looked at), so those numbers are not vertex numbers. Read as three
+  vertex numbers, 67,019 of them were past the vertex count.
+- The type numbers' meaning (sphere, capsule, box, cylinder) is GTA V's order (CodeWalker's
+  `BoundPolygonType`) and fits the fields. It was not checked against the executable.
+- Every child matrix of those 1,133 meshes is the identity, so the order of the matrix's rows is GTA V's and
+  was not checked against a turned child.
+
+Not decoded: the bytes +0x00 to +0x02 of a triangle and the top bit of its numbers. The view draws triangles
+only; the other primitives are counted (`bound::Mesh::other`).
+
+#### Navmesh (type 79)
+
+Type 79 above has the root and the paged arrays. What the elements hold:
+
+| Array | Element |
+|---|---|
+| +0x70 vertices | three u16 over the box at the start of the structure +0xA0 points at (minimum floats +0x00 to +0x08, maximum +0x10 to +0x18): `min + v / 65535 * (max - min)` |
+| +0x80 indices | u16, a vertex number |
+| +0x88 adjacency, one an index | u32 +0x00 a navmesh's number, u16 +0x04 a polygon, u16 +0x06 0xFFFF in those looked at, u32 +0x08 flags (0x10 in most); not decoded further |
+| +0x98 polygons, 44 bytes | u32 +0x00 the navmesh's number; u32 +0x04 the first index times 16 plus the count of vertices (2 to 10 seen); u32 +0x08 flags; six i16 +0x0C the polygon's box in whole metres (minimum x, maximum x, minimum y, maximum y, minimum z, maximum z); the rest not decoded |
+
+`navmesh[X][Y]` has the box x `X * 128 - 32768`, y `Y * 128 - 32768`, 128 m each way, and u32 +0xC8 is
+`Y * 512 + X`. The floats +0x60 are 128 and 128.
+
+Checked against the data: all 2,448 navmeshes of `navmeshes4.rpf` (the ignored test
+`navmesh::tests::every_navmesh_of_an_archive_reads`): the box and +0xC8 agree with the name in 2,448 of
+2,448. The polygons' first indices follow each other and end at the index count in 2,448 of 2,448. All
+79,467,603 vertices of their 20,059,671 polygons lie within 1 m of their polygon's own box.
+
+#### Lights (type 73)
+
+The distant lights are map files (PSO, type 73) in pairs, as GTA V had them: `<area>_distlodlights_<size>.zmap`
+and `<area>_lodlights_<size>.zmap` in the area's metadata archive. There are 2,766 pairs, 2,718 in
+`levels.rpf` and 48 under `pack`. About 2,000 are interiors' (`_milo_`). The lodlights map's parent
+(`_0xA99C4651`) is the joaat of its partner's name (4 of 4). In the XML of `pso::to_xml` they are parallel
+arrays, a light at the same place in each:
+
+| Map | Structure | Array | Holds |
+|---|---|---|---|
+| distlodlights | `_0xB0199551` (`_0x793441F4`) | `position` | x `_0x9303A5E5`, y `_0x80950108`, z `_0xB6606C9E` |
+| | | `_0x94720DEC` | u32: red bits 16 to 23, green 8 to 15, blue 0 to 7; the top byte not decoded (0xFE, 0xFF, 0x00, 0x80, 0x83 seen) |
+| | | `intensity` | f32, 0 to 4,654,228 |
+| lodlights | `_0x69C2C0FA` (`_0x87AC4538`) | `direction` | the same three floats |
+| | | `_0xCC6806E8` | f32, the range in metres (0.038 and up) |
+
+The maps' extents (`_0x1C75BCF1` the minimum, `_0x6D074437` the maximum) hold all 493,795 lights of the 2,766
+files. So a tile's lights come from the maps whose extents meet it. The backend reads all 2,766 once, by name,
+to learn the extents, so the lights need the name list.
+
+Checked against the data: the two arrays of a pair have the same count in 4 of 4 pairs looked at (3,602,
+2,025, 705 and 522). The three pairs of `lo_rtrk_metadata.rpf` hold 3,252 lights, all inside their extents and
+each with a range, and 80 of them on n05_w12 (the ignored test `lights::tests::a_tiles_lights_read`). The
+colour's byte order is from the data alone: the common values read as light colours (FFF2D8 warm white,
+FFB184 sodium, 95E5FF cool). The range's meaning is a guess from GTA V's layout; the game's reader was not
+looked for.
+
+Not decoded: the distlodlights arrays `HASH`, `_0x699DD4D9` (u16, mostly 0x3C00, half-float 1.0),
+`_0xA13C79EF`, `_0x5B92FA4B`, `_0x1CBBBE30`, `flags` and `_0x89A1B8C1`, and the lodlights arrays
+`_0x2BB342BA`, `_0xB983BBE6`, `_0x455C3938`, `_0xBC76ACC0`, `TANGENT`, `_0x0E852FDA` and `_0x7C5216DF`. The
+lights inside drawables were not looked at.
+
+#### Water
+
+`levels.rpf/levels/americas/watersystemheightmap/watersystemheightmap.rpf` holds 739 texture dictionaries.
+737 are `watersystemheightmap-N.ztd`, each one texture `watersystemheightmap`: DXGI 56 (R16), 512 x 512, one
+level. `watersystemheightmap_gfb` (1,024 x 2,112, 16 m a texel) and `watersystemheightmap-fallback` are the
+others. `common.rpf/data/levels/americas/water/watersystemheightmap.meta` gives the grid: origin -5,120,
+7,680, 16,384 by 33,792 m, tiles of 512. With the origin at the grid's centre, the north-west corner is x
+-13,312, y 24,576, and there are 32 columns and 66 rows. `N = row * 32 + column`, with the column
+`(x + 13312) / 512` and the row `(24576 - y) / 512`. Texel (r, c) of a tile is x `-13312 + column * 512 + c`,
+y `24576 - row * 512 - r`, a metre a texel. A texel is the ground or the sea bed, `(v - 32768) / 40.96` m. So
+the sea is where it is below 0, and the surface is at 0.
+
+Checked against the data: all 737 tiles read (the ignored test `water::tests::every_water_tile_reads`). The
+most common value is 20,478, -300.05 m: the open sea bed. 105,573,634 texels are below 0 and 7,796,831 below
+-300 m. 150 river and canal entities, whose meshes are flat water about 2 m thick, fit
+`z = 0.02434 * v - 798.1` (median error 0.5 m, 90% within 3 m). That fit only holds with the origin at the
+grid's centre and the rows running south. The texture's only string in the executable,
+`watersystemheightmap` (0x14677E6B2), is used by a static initialiser (0x145D15DD9); the code that reads the
+map was not traced.
+
+Not drawn: rivers and canals. They are drawables (`map/environment/water/{rivers,canals}`) placed by map files
+in 71 terrain tiles.
+
+#### Height map (type 105)
+
+Types 64, 104 and 105 above have the reader. What the data holds: the rows are `{ u16 first cell, u16 cells,
+u32 where the row's cells start }` in each half, and the halves are a byte a cell, the highest height first
+and then the lowest: `min z + v / 255 * (max z - min z)`. `minmaxheight/tile_A_B` is the box from x
+`A * 512 - 13824`, y `B * 512 - 10240`. All 1,476 have the box from -302 to 404 m, so a step is 2.77 m.
+`convert` writes the highest heights as a grey PNG.
+
+Checked against the data: all 1,476 tiles (the ignored test `heightmap::tests::every_height_map_tile_reads`):
+the box agrees with the name in all, and every row covers the 64 cells. In 62 of the 6,045,696 cells the
+highest is below the lowest. Over s02_w01 the lowest heights agree with the top of the terrain's collision
+within 3 m in 88% of 3,654 cells. The highest are about 10 m above it (median), up to 240 m, so they count
+the buildings as well.

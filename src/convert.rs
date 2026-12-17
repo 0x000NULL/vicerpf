@@ -226,6 +226,20 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         }
         glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict, Some((data, virt as usize, own)))?;
         n.glb += 1;
+    } else if (name.ends_with(&pf.ext("bn")) || name.ends_with(&pf.ext("nv"))) && virt > 0 {
+        // collision and navmeshes: their triangles, in the world's place (src/bound.rs, src/navmesh.rs)
+        let stem = name.rsplit('/').next().unwrap_or(name);
+        let parts = if name.ends_with(&pf.ext("bn")) {
+            crate::world::collision(stem, crate::bound::meshes(data, virt as usize)?, 0)
+        } else {
+            vec![crate::world::navmesh(stem.to_string(), crate::navmesh::read(data, virt as usize)?, crate::world::palette(0))]
+        };
+        write(&with_ext(base, "glb"), &crate::world::glb(stem, parts)?)?;
+        n.glb += 1;
+    } else if name.ends_with(&pf.ext("hdat")) && data.starts_with(b"PAMH") {
+        // a tile of the height map: its highest heights as grey (src/heightmap.rs)
+        write(&with_ext(base, "png"), &crate::heightmap::png(&crate::heightmap::read(data)?)?)?;
+        n.png += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
         let mut undecoded = None;

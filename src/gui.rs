@@ -15,7 +15,8 @@
 //! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/plugin?p= (the output of the plugin that takes the entry), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
-//! mods), /api/staged-file?f=, /api/glb?p= (a model as glTF binary), /api/search?q= (full-text hits), /api/jobs,
+//! mods), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
+//! navmesh, lights, water or height, src/world.rs), /api/world (the terrain tiles), /api/search?q= (full-text hits), /api/jobs,
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/uninstall?name=, /api/order?name=&to=,
 //! /api/job?kind=[&other=], /api/job-stop?id=.
@@ -523,6 +524,137 @@ impl App<'_> {
         Ok(Reply { status: "200 OK", kind: "model/gltf-binary", body: glb?, name: Some(name) })
     }
 
+    /// The terrain tiles: the archives `map/terrain/<group>/<tile>.rpf` whose name is a tile's (src/world.rs).
+    fn tiles(&self) -> Value {
+        let mut t: Vec<&str> = self.tree.archives.iter().filter(|a| a.label.contains("/map/terrain/")).filter_map(|a| a.label.rsplit('/').next()?.strip_suffix(".rpf")).filter(|n| crate::world::tile_box(n).is_some()).collect();
+        t.sort();
+        t.dedup();
+        json!(t)
+    }
+
+    /// The archive whose label ends with `end`, and its entry of name `stem` and type `ty`, decoded, with its virtual size.
+    fn named(&self, end: &str, stem: &str, ty: u8) -> Result<Option<(Vec<u8>, usize)>> {
+        let h = vicerpf_core::hash::name64(stem);
+        for a in self.tree.archives.iter().filter(|a| a.label.ends_with(end)) {
+            if let Some(e) = a.entries.iter().find(|e| e.name == h && e.ty == Some(ty)) {
+                return Ok(Some((a.read(&self.ctx.exe, e)?, e.virt as usize)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// `/world/<tile>/<kind>` as glTF binary: the tile's collision, navmesh, lights, water or height map (src/world.rs).
+    fn world_glb(&self, p: &str) -> Result<Reply> {
+        use crate::world::{palette, Part};
+        let mut it = p.trim_start_matches("/world/").split('/');
+        let (tile, kind) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+        let b = crate::world::tile_box(tile).with_context(|| format!("{tile} is not a tile's name (n05_w12, s03_e07)"))?;
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let part = |name: String, colour| Part { name, positions: Vec::new(), indices: Vec::new(), colour };
+        let mut parts = Vec::new();
+        match kind {
+            "collision" => {
+                let a = self.tree.archives.iter().find(|a| a.label.contains("/map/terrain/") && a.label.ends_with(&format!("/{tile}.rpf"))).with_context(|| format!("no archive of tile {tile}"))?;
+                // the hi@ shapes are the same ground in more detail (for vehicles): left out when the names are known
+                for e in a.entries.iter().filter(|e| e.ty == Some(6) && !self.ctx.names.get(e.name).is_some_and(|n| n.starts_with("hi@"))) {
+                    let ms = crate::bound::meshes(&a.read(&self.ctx.exe, e)?, e.virt as usize)?;
+                    let more = crate::world::collision(&self.ctx.name(e), ms, parts.len());
+                    parts.extend(more);
+                }
+            }
+            "navmesh" => {
+                for n in crate::navmesh::names(b) {
+                    // navmeshes0.rpf to navmeshes9.rpf: the others hold swaps and vehicles' meshes
+                    let found = (0..10).find_map(|k| self.named(&format!("/navmeshes/navmeshes{k}.rpf"), &n, 79).transpose()).transpose()?;
+                    let Some((d, virt)) = found else { continue };
+                    parts.push(crate::world::navmesh(n, crate::navmesh::read(&d, virt)?, palette(parts.len())));
+                }
+            }
+            "height" => {
+                let name = crate::heightmap::name(cx, cy);
+                let (d, _) = self.named("/terrain/heightmap.rpf", &name, 105)?.with_context(|| format!("the height map has no {name}"))?;
+                let h = crate::heightmap::read(&d)?;
+                let (w, cell) = (h.width, (h.max[0] - h.min[0]) / h.width as f32);
+                let positions: Vec<[f32; 3]> = (0..w * h.height).map(|i| [h.min[0] + (i % w) as f32 * cell + cell / 2.0, h.min[1] + (i / w) as f32 * cell + cell / 2.0, h.metres(h.high[i])]).collect();
+                // eight bands of colour from the lowest ground of the tile to the highest
+                let (lo, hi) = positions.iter().fold((f32::MAX, f32::MIN), |(l, u), p| (l.min(p[2]), u.max(p[2])));
+                const BANDS: [[u8; 4]; 8] = [[40, 110, 60, 255], [70, 140, 70, 255], [110, 165, 80, 255], [160, 180, 90, 255], [195, 180, 100, 255], [180, 140, 90, 255], [150, 120, 100, 255], [230, 230, 230, 255]];
+                let mut bands: Vec<Part> = BANDS.iter().enumerate().map(|(i, c)| Part { name: format!("{name}_band{i}"), positions: positions.clone(), indices: Vec::new(), colour: *c }).collect();
+                for y in 0..h.height - 1 {
+                    for x in 0..w - 1 {
+                        let i = (y * w + x) as u32;
+                        let q = [i, i + 1, i + 1 + w as u32, i + w as u32];
+                        let z = q.iter().map(|&k| positions[k as usize][2]).sum::<f32>() / 4.0;
+                        let band = (((z - lo) / (hi - lo).max(0.01)) * 8.0).clamp(0.0, 7.0) as usize;
+                        bands[band].indices.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+                    }
+                }
+                parts = bands;
+            }
+            "water" => {
+                let name = crate::water::name(cx, cy);
+                let (d, virt) = self.named("/watersystemheightmap/watersystemheightmap.rpf", &name, 5)?.with_context(|| format!("the water height map has no {name}"))?;
+                let t = texture::dictionary(self.ctx.exe.platform, &d, virt)?.into_iter().next().context("an empty texture dictionary")?;
+                let texels: Vec<u16> = texture::level0(&t)?.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+                parts = crate::water::sea(&texels, b[0], b[3]);
+                ensure!(!parts.is_empty(), Refused(format!("no sea on {tile}: the ground of {name} is above 0 m everywhere")));
+            }
+            "lights" => {
+                let mut by_colour: HashMap<[u8; 3], Part> = HashMap::new();
+                for (d, l) in self.lights_over(b)? {
+                    for li in crate::lights::read(&d, l.as_deref())?.into_iter().filter(|l| (b[0]..b[2]).contains(&l.pos[0]) && (b[1]..b[3]).contains(&l.pos[1])) {
+                        // a colour of 3 bits a channel, so lights of one colour share a part
+                        let c = li.colour.map(|v| v & 0xE0 | 0x10);
+                        let q = by_colour.entry(c).or_insert_with(|| part(format!("lights_{:02x}{:02x}{:02x}", c[0], c[1], c[2]), [c[0], c[1], c[2], 255]));
+                        crate::world::mark(li.pos, li.range.map_or(0.5, |r| (r / 8.0).clamp(0.25, 3.0)), q);
+                    }
+                }
+                parts = by_colour.into_values().collect();
+                ensure!(!parts.is_empty(), Refused(format!("no lights on {tile}")));
+            }
+            _ => bail!("{kind}: not one of collision, navmesh, lights, water, height"),
+        }
+        ensure!(parts.iter().any(|p| !p.indices.is_empty()), Refused(format!("nothing of {kind} on {tile}")));
+        Ok(Reply { status: "200 OK", kind: "model/gltf-binary", body: crate::world::glb(&format!("{tile}_{kind}"), parts)?, name: Some(format!("{tile}_{kind}.glb")) })
+    }
+
+    /// The XML of the distlodlights maps whose extents meet the box, each with its lodlights partner's. Which maps
+    /// hold what is read once (all 2,766 maps), on the first call that finds them.
+    fn lights_over(&self, b: [f32; 4]) -> Result<Vec<(String, Option<String>)>> {
+        use rayon::prelude::*;
+        static INDEX: Mutex<Vec<(usize, usize, Option<usize>, [f32; 4])>> = Mutex::new(Vec::new());
+        let mut index = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        if index.is_empty() {
+            let mut files = Vec::new();
+            for (ai, a) in self.tree.archives.iter().enumerate() {
+                for (ei, e) in a.entries.iter().enumerate().filter(|(_, e)| e.ty == Some(73)) {
+                    let Some(n) = self.ctx.names.get(e.name).filter(|n| n.contains("_distlodlights")) else { continue };
+                    let partner = vicerpf_core::hash::name64(&n.replace("_distlodlights", "_lodlights"));
+                    files.push((ai, ei, a.entries.iter().position(|p| p.name == partner && p.ty == Some(73))));
+                }
+            }
+            *index = files
+                .into_par_iter()
+                .filter_map(|(ai, ei, lod)| {
+                    let (a, e) = self.tree.entry(ai, ei);
+                    let x = crate::lights::xml(&a.read(&self.ctx.exe, e).ok()?, e.virt).ok()?;
+                    let (lo, hi) = crate::lights::extents(&x)?;
+                    Some((ai, ei, lod, [lo[0], lo[1], hi[0], hi[1]]))
+                })
+                .collect();
+        }
+        ensure!(!index.is_empty(), Refused("no lights maps found: they are found by their names (`*_distlodlights_*.zmap`), so the name list is needed".into()));
+        index
+            .par_iter()
+            .filter(|f| f.3[0] <= b[2] && f.3[2] >= b[0] && f.3[1] <= b[3] && f.3[3] >= b[1])
+            .map(|&(ai, ei, lod, _)| {
+                let (a, e) = self.tree.entry(ai, ei);
+                let lod = lod.map(|li| crate::lights::xml(&a.read(&self.ctx.exe, &a.entries[li])?, a.entries[li].virt)).transpose()?;
+                Ok((crate::lights::xml(&a.read(&self.ctx.exe, e)?, e.virt)?, lod))
+            })
+            .collect()
+    }
+
     /// Entries whose decoded text holds the words of `q` (the full-text index of `vicerpf search`).
     fn search(&self, q: &str) -> Value {
         let mut out = Vec::new();
@@ -655,7 +787,11 @@ impl App<'_> {
                 let to = q.get("to").and_then(|t| t.parse().ok()).context("to: a number")?;
                 ok_json(self.order(q.get("name").map(String::as_str).unwrap_or(""), to)?)
             }
+            // a tile's world data (/world/<tile>/<kind>) comes as a model, so the model view draws it
+            ("GET", "/api/glb") if p.starts_with("/world/") => self.world_glb(p),
             ("GET", "/api/glb") => self.glb(p),
+            // the terrain tiles the World tab offers
+            ("GET", "/api/world") => ok_json(self.tiles()),
             ("GET", "/api/search") => ok_json(self.search(q.get("q").map(String::as_str).unwrap_or(""))),
             ("POST", "/api/job") => ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str))?),
             ("GET", "/api/jobs") => ok_json(self.jobs()),
@@ -1118,7 +1254,7 @@ mod tests {
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
         // the native app (whose texts these are), and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("gui.rs"));
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");

@@ -184,6 +184,11 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
   panning take 3.1 ms a frame on average (6 ms at most; `VICERPF_APP_MAPTIME=<file>` measures it). It reads
   `map.bin`, which **Build the map index** or `vicerpf map build <game folder>` writes once (1 min 43 s here, 69 MB).
   Models are not drawn, only their places.
+- **World**: one map tile (512 m square, 752 of them) at a time: its collision (the triangle meshes; spheres,
+  capsules, boxes and cylinders are counted, not drawn), navmesh, lights (from the map's light files: position,
+  colour, range), water (the sea, where the ground is below 0 m; not rivers or canals) and height map, each in 3D
+  with Export glTF. `convert` writes collision (.zbn) and navmeshes (.znv) as glTF and height maps (.zhdat) as PNG.
+  The formats are in FORMAT.md, "World data on a tile".
 - **Languages**: the list at the top right: English, and machine-made German, Spanish, French, Japanese, Korean,
   Polish, Portuguese (Brazil), Russian, Turkish and Chinese (simplified and traditional), each marked
   "machine-made". The game's data (names, tables, XML) is never translated. A language is a JSON file:

@@ -5,6 +5,7 @@
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
 mod awc;
+mod bound;
 mod catalog;
 mod clip;
 mod map;
@@ -14,12 +15,15 @@ mod foreign;
 mod fxdb;
 mod gui;
 mod hashtool;
+mod heightmap;
 mod lang;
+mod lights;
 mod live;
 mod mcp;
 mod modpack;
 mod model;
 mod mods;
+mod navmesh;
 mod package;
 mod patch;
 mod psin;
@@ -36,6 +40,8 @@ mod tui;
 mod unconvert;
 mod update;
 mod vehicle;
+mod water;
+mod world;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
 
