@@ -21,6 +21,7 @@ mod model;
 mod sound;
 mod tools;
 mod weekone;
+mod world;
 
 use backend::{Backend, State};
 use eframe::egui;
@@ -34,6 +35,7 @@ enum Tab {
     Map,
     Changes,
     Tools,
+    World,
 }
 
 /// The window's texts in the language chosen, by their English text (English: none).
@@ -59,6 +61,7 @@ struct App {
     map: map::MapView,
     changes: changes::ChangesView,
     tools: tools::ToolsView,
+    world: world::WorldView,
     /// an entry another tab asked Browse to show
     goto: Option<String>,
     /// the game folder was kept for the next start
@@ -79,8 +82,9 @@ impl App {
                 Ok("map") => Tab::Map,
                 Ok("changes") => Tab::Changes,
                 Ok("tools") => Tab::Tools,
+                Ok("world") => Tab::World,
                 _ => Tab::Browse,
-            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: None, names_started: false };
+            }, texts: Texts::default(), langs: Vec::new(), lang: "en".into(), browse: Default::default(), sound: Default::default(), map: Default::default(), changes: Default::default(), tools: Default::default(), world: Default::default(), goto: std::env::var("VICERPF_APP_OPEN").ok(), saved: false, names: None, names_started: false };
         if let Some(g) = game {
             app.backend = Some(Backend::start(&g));
         }
@@ -155,6 +159,7 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Browse, self.texts.t("Browse"));
                 ui.selectable_value(&mut self.tab, Tab::Sound, self.texts.t("Sound"));
                 ui.selectable_value(&mut self.tab, Tab::Map, self.texts.t("Map"));
+                ui.selectable_value(&mut self.tab, Tab::World, self.texts.t("World"));
                 ui.selectable_value(&mut self.tab, Tab::Changes, self.texts.t("Changes"));
                 ui.selectable_value(&mut self.tab, Tab::Tools, self.texts.t("Tools"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -213,6 +218,7 @@ impl eframe::App for App {
             Tab::Map => self.map.ui(ui, b, &self.texts),
             Tab::Changes => self.changes.ui(ui, b, &self.texts, &mut self.goto),
             Tab::Tools => self.tools.ui(ui, b, &self.texts, &mut self.goto),
+            Tab::World => self.world.ui(ui, b, &self.texts),
         });
     }
 }
