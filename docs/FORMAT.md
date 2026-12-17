@@ -317,6 +317,31 @@ What the executable shows of other platforms:
   Its tile layout,
   format codes, extension letter, executable name and keys are not known.
 
+## Which archives the game mounts (found in the game's files, not yet tried in the game)
+
+The archives at the package's top (common.rpf, data.rpf, packs.rpf and the rest) share one root, which the data
+files call `$(target)`: `$(target)/models/weapons.rpf` is `data.rpf/models/weapons.rpf`, and
+`$(target)/packs/base/data/weapons/weapon_metadata.rpf` is in packs.rpf. Nested archives are mounted because a
+change set names them:
+
+- `common.rpf/content.xml` (`CDataFileMgr__ContentDef`) lists the change sets to load, each as
+  `<loadPath>$(root)/changesets/ccs_core_weapon.meta</loadPath>` with `<changesetIncludeFlags>kDefault</...>`.
+  `$(root)` is common.rpf's own root.
+- A change set (`CDataFileMgr__ContentChangeSetDef`, `common.rpf/changesets/ccs_*.meta`, XML text) has an `id`
+  and a `fileList` of `<Item><filename>$(target)/...rpf</filename><flags>Persistent</flags></Item>`. There are
+  29 of them in common.rpf, and 117 change set files in the whole package.
+- The folders under `pack\` (core_restofworld, story000, story000_restofworld, shared_minigame000 and the rest)
+  each hold `<name>.rpf` and sometimes a `data\` folder of texture stores. A pack's archive has a `setup2.xml`
+  (`SSetupData`: `deviceName`, `datFile` content.xml, `contentChangeSetGroups` by group such as GROUP_DEFAULT
+  and GROUP_AUDIO, `type` EXTRACONTENT_LEVEL_PACK, `order`) and change sets of its own. No file in the game
+  names the packs, so the game finds them by their folders. The executable builds archive names at run time
+  (`%s.rpf`, and `%s%s/config/chunklist.txt`); its other strings are stored encoded and decoded where used.
+- Not every nested archive is in a change set: `textures.rpf/textures/ui/ui_pausemenu.rpf` is in none of them.
+
+So an extra archive can most likely be mounted by adding it inside a top archive and naming it in a change set's
+`fileList` (with a `.patch.json` that adds an `<Item>`). A new pack would need the game to find a new folder
+under `pack\`, which the mod loader does not show it today. Neither has been run in the game yet.
+
 ## Writing (vicerpf's choices, not the game's format)
 
 - The TOC is written in the clear: header +0x2E = 0, and chunk 1 dropped, since the game decrypts the
