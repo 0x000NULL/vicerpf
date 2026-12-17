@@ -797,6 +797,23 @@ in `global` "translated" through `lang export` and `lang import` of a PO file. W
   `H:\GTA6\layers\results\vicerpf-p9-victory-20261216-175031`, `-180843`, `-185321` and `-191959`, and
   `vicerpf-p9-larp-20261216-181329` and `-192509`.
 
+A tenth launch (2026-12-16, VIctory-NVIDIA 20:03 without mods and 20:06 with one, larp 20:11) checked sounds from
+WAV. The mod put a 44.1 kHz WAV in place of each of the 8 stems of the pause music (pack `02d70d891ec849a9` in
+`sfx/core.streams.rpf`). Each WAV is a steady tone at its own pitch (571 Hz to 2714 Hz), at the same RMS as the stem
+it replaces. `mod install` turned them into Opus at 48 kHz. VIctory's diagnostics build recorded what the game played
+in both of its runs. What it showed:
+
+- The tones play: 55 seconds of the pause menu hold all of them, in the game's own mix.
+- At the right loudness: the gain the game gave each tone, applied to the original stems, predicts the music in
+  the run without mods within 3% from 10 s to 35 s into the pause (0.00126 against 0.00123, 0.00408 against
+  0.00403). Before that the game fades the music in, and after it fades it out. The game sets each stem's level
+  itself (from about 0.08 for the first stem to 0.01 for the last), so a stem's own loudness is kept and the game's
+  mix is left as it was.
+- Under larp the loader served the rebuilt `audio.rpf` (561 opens, none failed), and the game reached the world.
+  larp does not record its sound.
+- The recordings, tone measurements and logs are in `H:\GTA6\layers\results\vicerpf-p9-victory-20261216-200320`
+  (without mods), `-200631` (with the mod) and `vicerpf-p9-larp-20261216-201102`.
+
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
