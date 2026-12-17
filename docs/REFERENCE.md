@@ -375,6 +375,23 @@ Each entry goes to its own path under the output folder, by what it holds:
     --join $m/metapeds_s.rpf/shoessneakers_fr1_000_low_fh_full+hi.zdd \
     --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft
   ```
+
+  `--clip <entry>` adds an animation clip (`.zcd` of anim.rpf) to each model it writes, as a glTF animation
+  Blender and other tools play: every bone rotation and translation of the clip for a bone the model has, the
+  game's z-up turned to glTF's y-up as the bones are. The root's and the mover's tracks are left out (they hold
+  the clip's facing and root motion and would turn the skeleton away from its parts), so the ped animates in
+  place. The format is in FORMAT.md, "Clips".
+
+  ```
+  vicerpf convert ... --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft \
+    --clip anim.rpf/anim/ingame/gameplay/locomotion/clip_female_generic.rpf/gameplay@locomotion@female_generic@normal@standing@high_heel@var_01@walk@stance_neutral.zcd
+  ```
+
+  ![The ped above at rest, then at three frames of the walk, in Blender](images/clip-walk.png)
+
+  The ped above at rest (left), then 1, 2 and 3 seconds into a high-heel walk, rendered in Blender 5.1 from the
+  file `convert --clip` wrote: 135 channels, 19.4 s. The shoes tilt because the clip is for high heels and the
+  sneakers aren't; the body shows through the shirt where it bends, since the game's cloth is not exported.
   A part whose shaders name no base colour the texture stores hold gets a stand-in from the game's
   data, not the image the game draws: the base colour the kits list for the part (the skin of arms,
   hands, legs and of the base head of ambient peds), else the base colour of its texture set. A

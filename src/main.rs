@@ -6,6 +6,7 @@
 
 mod awc;
 mod catalog;
+mod clip;
 mod map;
 mod convert;
 mod dav;
@@ -138,6 +139,10 @@ enum Cmd {
         /// (.zft) of metaped_fragments.rpf; a part's bones meet its bones by the hash of their name
         #[arg(long, value_name = "ENTRY", requires = "join")]
         skeleton: Option<String>,
+        /// An animation clip (a .zcd entry, by its full path) to add to each model written, as a glTF animation:
+        /// the bone rotations and translations of the bones the model has (a ped's walk on its skeleton)
+        #[arg(long, value_name = "ENTRY")]
+        clip: Option<String>,
     },
     /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
     /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
@@ -857,7 +862,14 @@ fn run(cli: Cli) -> Result<()> {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
         }
-        Cmd::Convert { path, out, recursive, dds, wav, join, skeleton } => convert::run(&ctx, &exe_path, &path, &out, recursive, dds, wav, skeleton.as_deref().map(|s| (&join[..], s))),
+        Cmd::Convert { path, out, recursive, dds, wav, join, skeleton, clip } => {
+            let started = std::time::SystemTime::now();
+            convert::run(&ctx, &exe_path, &path, &out, recursive, dds, wav, skeleton.as_deref().map(|s| (&join[..], s)))?;
+            match clip {
+                Some(c) => clip::add_to_written(&ctx, &c, &out, started),
+                None => Ok(()),
+            }
+        }
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;
             if e.is_some() { bail!("{path} is an entry, not an archive") }

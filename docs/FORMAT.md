@@ -2404,6 +2404,46 @@ Checked against:
   sets and elements, the slots' names, the attachments' values, the glass shader, the counts): from
   the data, not from the executable.
 
+### Clips (`.zcd`, type 67; src/clip.rs)
+
+Worked out from the data on 2026-12-17, checked on 184 clips (a sprint landing and 183 walks of
+clip_male_generic.rpf). Offsets are in the decoded entry; pointers are 0x50000000 plus the offset.
+
+- A clip holds one animation per rig part, each sampled at its own rate over the same time: in the clips
+  looked at, the body (116 to 148 tracks) at 30 fps, neck, head and toes (6 tracks) at 15 fps, the fingers
+  (38 tracks) at 10 fps. An animation is 0x70 bytes: u16 frames at +0x14, u16 frames a sequence at +0x16
+  (sequence k starts at frame k times it; neighbours share a frame), f32 duration at +0x18 (frames - 1 over
+  the rate), its name at +0x20 (`pack:/biped_q5_finger_q3@biped@0@30_0.anim`), the sequence pointers at +0x40
+  (u16 count at +0x48, repeated at +0x4A) and the tracks at +0x50 (count at +0x58, repeated at +0x5A).
+- A track is 12 bytes: u32 bone (joaat of the lowercase bone name: SKEL_L_Calf is joaat("skel_l_calf"), 0 for
+  a track of the whole ped), u32 kind (joaat of a lowercase name: `bonerotation` 0x98E1750C, `bonetranslation`
+  0xF791A95F, `bonescale` 0x7AAA9F60, `genericcontrol` 0x2DEEFADD, `generictranslation` 0xF5C3A5B6,
+  `cameratranslation` 0x6DDEF121, `footcyclephase` 0xAF65CA97; 12 more not named), u32 format (0 quaternion,
+  2 vector, 4 float). Track i owns slots 4i to 4i+3.
+- A sequence: a 0x20-byte header (u32 offset of the frames from +0x20 at +0x0C, u16 frames at +0x16, u16 bytes
+  a frame at +0x18, u16 quantized bits a frame at +0x1C), the channel data from +0x20, the frames, then 11 u16
+  counts and a list of slots for each channel type, each list padded to a multiple of 4 entries with the
+  part's slot count (4 x tracks). An entry is a slot, 4 x track + component.
+- Channel data, in type order: 0 static quaternion (3 f32, w = sqrt(1 - x2 - y2 - z2)); 1 static vector
+  (3 f32); 2 static float (f32); 4 quantized float (u32 bits, f32 scale, f32 offset); 5 indirect quantized
+  float (u32 index bits, u32 value bits, u32 n, f32 scale, f32 offset, then n words of palette, value bits an
+  entry); 10 linear float (a block of its own, below). Types 7 and 8 carry no data: 7 rebuilds a quaternion
+  from the three values its slots got (the entry is 4 x track + the missing component, sqrt(1 - the others
+  squared)), 8 normalizes four. Types 3, 6 and 9 never had a channel; vicerpf refuses a clip that uses one.
+- A frame is one little-endian bit string: each type 4 channel's bits in list order (value = n x scale +
+  offset), then each type 5 channel's palette index, padded to a 32-bit word.
+- A linear float block: u32 its length in words, then three bytes (lane offset bits, start bits, rows), f32
+  scale, f32 offset, header bits, then 8 lanes of rows words, interleaved word by word. Frames go in chunks of
+  64, each with a lane bit offset and a start value; each 8 frames of a chunk have one field width, in unary;
+  frame f's field is in lane f mod 8; a field is a zigzag second difference, so the value is a running sum of a
+  running sum from the chunk's start.
+
+Checked: quaternions come out unit length (46,410 in a female walk, `a_walk_clip_decodes_into_its_parts`); a
+walk's thighs swing in opposite phase; static rotations are the ped's rest pose once turned to glTF's axes (x,
+z, -y, w); 39,413 linear float headers are used to their last bit. Not known: the u16 at +0x1A of a sequence,
+its root motion data, and two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
+don't need.
+
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
 71,676 entries stored as they are (no chunk table, no cipher) begin with `ADAT` (Storage forms; an earlier
