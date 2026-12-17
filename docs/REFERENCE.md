@@ -408,7 +408,8 @@ UTF-8. A refusal names the file and says what to give instead.
   its map (`global`: 20,456 more); whether the game shows an added label has not been tried. A label left out of the
   JSON keeps its text; a label given twice takes the last text given.
 - `<entry>.ztd/<texture>.png`: a texture, at its size. Every mip level is made from the image (box
-  filter), encoded in the texture's own format (BC1-5 and BC7 by block_compression, RGBA/BGRA, 16-bit
+  filter), encoded in the texture's own format (BC1-5, BC6H and BC7 by block_compression; BC6H from the
+  PNG's samples as values 0 to 1, as a PNG holds no more range; RGBA/BGRA, 16-bit
   R from 16-bit grey, and the pixel formats from the PNG form `convert` writes, the exact inverse) and
   tiled the way the console reads it. Only what the image changes is encoded again: a block of 4x4
   (a pixel, in a pixel format) keeps its stored bytes when none of the level-0 pixels it is made from
@@ -442,7 +443,10 @@ UTF-8. A refusal names the file and says what to give instead.
   texture of the same size that vicerpf reads: of those, the ones of the first DXGI format found of BC7
   sRGB (99), BC7 (98), BC3 sRGB (78) and BC3 (77), else all, and of them the form (format, tile mode,
   levels) most have, then the first in the store. So one BC7 sRGB texture of that size gives the added
-  one its sRGB form, even beside many BC7 ones. A size the store has no readable texture of is refused,
+  one its sRGB form, even beside many BC7 ones. A PNG or DDS of another size than a texture the store has
+  gives it that size the same way: it takes the form of a texture of the new size, the index entry of its
+  hash is replaced, and its old chunks stay in the file unread (`a_texture_of_the_ui_store_takes_a_new_size`
+  gives a 128 x 128 texture of `ttdb_ui.ttpf` 256 x 256 and reads the store back). A size the store has no readable texture of is refused,
   and in a store named `_<i>_<n>` (`ttdb_maps_3_7`) a texture whose hash & n is not i: the error names
   the store it belongs in. `mod pack` and `mod check` warn for each one added, naming the file and the hash,
   since a misspelt name adds a texture nothing reads. Seen in game: three added to `ttdb_ui.ttpf`,
@@ -973,8 +977,8 @@ array columns (`the_games_arrays_come_out_as_they_went_in`).
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
 - Texture stores: textures of one slice only, not the pixel formats of 2, 4 and 8 bytes in 64 KiB tiles
-  nor BC6H in BCPack chunks (Convert), replaced by PNG or DDS of their own size; textures cannot be
-  resized (one is added in the form of one of its size, above); a store must stay
+  nor BC6H in BCPack chunks (Convert), replaced by PNG or DDS of their own size, or of a size the store has
+  a texture of (above); a store must stay
   under 4 GiB (the game reads its offsets in 32 bits), hold at most 65,535 textures and keep a virtual
   space under 8 GiB; `mod check` reports these. Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
