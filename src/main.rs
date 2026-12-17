@@ -465,6 +465,15 @@ enum ModCmd {
         #[arg(long)]
         mods: Option<PathBuf>,
     },
+    /// A mod folder as one zip to share: its manifest (checked) at the top and the files it lists, as `mod install`
+    /// takes it
+    Zip {
+        /// The mod folder (with vicerpf-mod.json)
+        dir: PathBuf,
+        /// The zip to write (default: <name>-<version>.zip beside the folder)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
     /// Move a mod in the load order (1 = first, lowest priority) and rebuild
     Order {
         /// The game folder
@@ -749,6 +758,7 @@ fn run(cli: Cli) -> Result<()> {
             return mods::list(cli.json, &mods_root(mods)?, game.as_deref(), &exts);
         }
         Cmd::Mod { cmd: ModCmd::Loader { mods, from, yes } } => return mods::loader(&mods_root(mods)?, from.as_deref(), *yes),
+        Cmd::Mod { cmd: ModCmd::Zip { dir, out } } => return mods::zip(dir, out.as_deref()).map(|_| ()),
         Cmd::Hash { texts } => {
             hashtool::hash(texts, cli.json);
             return Ok(());
@@ -784,7 +794,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
-        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
+        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
@@ -868,7 +878,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Reads { game, mods, dstorage } } => mods::reads(&ctx, &game, &mods_root(&mods)?, dstorage.as_deref()),
         Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => live::live(&ctx, &game, &src, out.as_deref(), stop_on_stdin_close),
         Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods_root(&mods)?, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
-        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
+        Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;

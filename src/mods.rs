@@ -228,7 +228,43 @@ fn checked(dir: &Path, m: Value) -> Result<Value> {
         ensure!(dir.join(f).is_file(), "{f} is listed in the manifest but missing");
     }
     ensure!(m.get("order").is_none_or(|o| o.as_u64().is_some_and(|o| o >= 1)), "order: the place in the load order the mod asks for, a number from 1 (first, lowest priority)");
+    for k in RELATIONS {
+        ensure!(m.get(k).is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|n| n.as_str().is_some_and(|n| !n.is_empty())))), "{k}: a list of mod names");
+    }
     Ok(m)
+}
+
+/// The manifest's lists of other mods by name: `requires` (installed first), `conflicts` (never installed
+/// together), `load_after` and `load_before` (their place in the load order, when both are installed).
+const RELATIONS: [&str; 4] = ["requires", "conflicts", "load_after", "load_before"];
+
+fn names_in<'a>(m: &'a Value, k: &str) -> impl Iterator<Item = &'a str> {
+    m[k].as_array().into_iter().flatten().filter_map(Value::as_str)
+}
+
+fn names(m: &Value, k: &str, other: &str) -> bool {
+    names_in(m, k).any(|n| n.eq_ignore_ascii_case(other))
+}
+
+/// Why the installed mods, in this order, break what one of them asks: a requirement missing, two that
+/// conflict, or one loaded on the wrong side of another it names in load_after or load_before.
+fn broken(st: &State) -> Option<String> {
+    for (i, m) in st.mods.iter().enumerate() {
+        let me = State::name(m);
+        if let Some(r) = names_in(m, "requires").find(|r| st.position(r).is_none()) {
+            return Some(format!("{me} requires {r}, which is not installed: install {r} first"));
+        }
+        for (j, o) in st.mods.iter().enumerate().filter(|(j, _)| *j != i) {
+            let other = State::name(o);
+            if names(m, "conflicts", other) {
+                return Some(format!("{me} and {other} conflict ({me} says so in its manifest): only one of them can be installed"));
+            }
+            if (names(m, "load_after", other) || names(o, "load_before", me)) && j > i {
+                return Some(format!("{me} loads after {other} (one of them says so in its manifest), but would come before it ({} and {} in load order)", i + 1, j + 1));
+            }
+        }
+    }
+    None
 }
 
 /// `mod init`: a manifest for a folder, listing every file in it.
@@ -672,9 +708,21 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
         match st.position(&name) {
             Some(i) => touched.extend(archives_of(game, &std::mem::replace(&mut st.mods[i], m.clone()))),
             None => {
-                let at = m["order"].as_u64().map_or(st.mods.len(), |o| (o as usize - 1).min(st.mods.len()));
+                let mut at = m["order"].as_u64().map_or(st.mods.len(), |o| (o as usize - 1).min(st.mods.len()));
+                // after the mods it loads after, before those it loads before (or that load after it)
+                let after = |o: &Value| names(&m, "load_after", State::name(o)) || names(o, "load_before", &name);
+                let before = |o: &Value| names(&m, "load_before", State::name(o)) || names(o, "load_after", &name);
+                if let Some(k) = st.mods.iter().rposition(after) {
+                    at = at.max(k + 1);
+                }
+                if let Some(k) = st.mods.iter().position(before) {
+                    at = at.min(k);
+                }
                 st.mods.insert(at, m.clone());
             }
+        }
+        if let Some(why) = broken(st) {
+            bail!("{name} is not installed: {why}");
         }
         // the listed files copied in beside first: a name or a disk that does not take them stops here
         let pkg = st.package(&name);
@@ -705,6 +753,9 @@ pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<()> 
     change(root, |st| {
         let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
         let m = st.mods.remove(i);
+        if let Some(why) = broken(st) {
+            bail!("{} stays installed: {why}", State::name(&m));
+        }
         deploy(ctx, game, st, None, Some(archives_of(game, &m))).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
         // its package, no longer listed, goes with what the change kept aside
         st.save()?;
@@ -721,6 +772,9 @@ pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Resu
         let m = st.mods.remove(i);
         let touched = archives_of(game, &m);
         st.mods.insert(to - 1, m);
+        if let Some(why) = broken(st) {
+            bail!("{name} stays where it was: {why}");
+        }
         deploy(ctx, game, st, None, Some(touched))?;
         st.save()
     })
@@ -801,6 +855,35 @@ pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool)
 
 /// Unpack `zip` into `to`. An entry whose path leaves `to` (a root, a drive, `..`) or that is a link is
 /// refused, so a zip cannot write outside the folder.
+/// `mod zip`: the mod folder `dir` as one zip, its manifest (checked) at the top and the files it lists, stored
+/// deflated. Gives the zip's path.
+pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
+    let m = manifest(dir)?;
+    let name = State::name(&m);
+    let out = match out {
+        Some(o) => o.to_path_buf(),
+        None => dir.with_file_name(format!("{name}-{}.zip", m["version"].as_str().unwrap_or("1.0"))),
+    };
+    let tmp = PathBuf::from(format!("{}.partial", out.display()));
+    let r = (|| -> Result<()> {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
+        for f in std::iter::once(MANIFEST).chain(m["files"].as_array().unwrap().iter().filter_map(Value::as_str)) {
+            z.start_file(f, opts)?;
+            std::io::copy(&mut std::fs::File::open(dir.join(f)).with_context(|| format!("reading {f}"))?, &mut z)?;
+        }
+        z.finish()?;
+        Ok(())
+    })();
+    if let Err(e) = r {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &out).with_context(|| format!("writing {}", out.display()))?;
+    println!("{name}: {} files -> {}", m["files"].as_array().unwrap().len(), out.display());
+    Ok(out)
+}
+
 fn unzip(zip: &Path, to: &Path) -> Result<()> {
     let mut a = zip::ZipArchive::new(std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?).with_context(|| format!("{} is not a zip file", zip.display()))?;
     for i in 0..a.len() {
@@ -1549,4 +1632,53 @@ mod tests {
         assert_eq!(snapshot(&root), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// requires, conflicts, load_after and load_before: an install that would break one is refused and names
+    /// both mods, a mod goes after what it loads after (and before what loads after it), an uninstall or a
+    /// move that would break one is refused; `mod zip` makes a zip that installs as its folder does.
+    #[test]
+    fn manifests_name_other_mods() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-relations-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let with = |name: &str, extra: Value| {
+            let d = a_mod(&dir, name, &[("a.rpf/hello.txt", format!("from {name}").as_bytes())]);
+            let mut m = read_json(&d.join(MANIFEST)).unwrap();
+            for (k, v) in extra.as_object().unwrap() {
+                m[k] = v.clone();
+            }
+            write_json(&d.join(MANIFEST), &m).unwrap();
+            d
+        };
+        let names_now = |root: &Path| State::load(root).unwrap().mods.iter().map(|m| State::name(m).to_string()).collect::<Vec<_>>();
+        let err = |r: Result<()>| format!("{:#}", r.unwrap_err());
+        let needs = with("needs-base", json!({ "requires": ["base"] }));
+        assert!(err(install(&ctx, &g, &root, &needs, false)).contains("needs-base requires base, which is not installed"));
+        install(&ctx, &g, &root, &with("base", json!({})), false).unwrap();
+        install(&ctx, &g, &root, &needs, false).unwrap();
+        // asked to be first, it still goes after what it loads after
+        install(&ctx, &g, &root, &with("late", json!({ "order": 1, "load_after": ["needs-base"] })), false).unwrap();
+        assert_eq!(names_now(&root), ["base", "needs-base", "late"]);
+        // one another mod says loads before it: put ahead of that one
+        install(&ctx, &g, &root, &with("early", json!({ "load_before": ["base"] })), false).unwrap();
+        assert_eq!(names_now(&root), ["early", "base", "needs-base", "late"]);
+        let e = err(install(&ctx, &g, &root, &with("rival", json!({ "conflicts": ["Base"] })), false));
+        assert!(e.contains("rival and base conflict"), "{e}");
+        // the other way round: an installed mod names the new one
+        install(&ctx, &g, &root, &with("picky", json!({ "conflicts": ["newcomer"] })), false).unwrap();
+        assert!(err(install(&ctx, &g, &root, &with("newcomer", json!({})), false)).contains("picky and newcomer conflict"));
+        assert!(err(uninstall(&ctx, &g, &root, "base")).contains("base stays installed: needs-base requires base"));
+        assert!(err(super::order(&ctx, &g, &root, "late", 1)).contains("late stays where it was: late loads after"));
+        assert!(err(install(&ctx, &g, &root, &with("bad", json!({ "requires": "base" })), false)).contains("requires: a list of mod names"));
+        assert_eq!(names_now(&root), ["early", "base", "needs-base", "late", "picky"]);
+        // a one-file package
+        let z = zip(&with("zipped", json!({ "version": "2.1" })), None).unwrap();
+        assert_eq!(z.file_name().unwrap(), "zipped-2.1.zip");
+        install_zip(&ctx, &g, &root, &z, false).unwrap();
+        assert_eq!(std::fs::read(root.join("vicerpf/packages/zipped/a.rpf/hello.txt")).unwrap(), b"from zipped");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
