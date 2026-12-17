@@ -12,7 +12,7 @@
 //! indexes) as jobs: this program again, with arguments the server makes (`job_args`).
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
-//! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
+//! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/plugin?p= (the output of the plugin that takes the entry), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
 //! mods), /api/staged-file?f=, /api/glb?p= (a model as glTF binary), /api/search?q= (full-text hits), /api/jobs,
@@ -162,6 +162,28 @@ impl App<'_> {
         Ok(d)
     }
 
+    /// The plugin that takes entry `p` holding `d`, the first that does, as `convert` picks it.
+    fn plugin(&self, p: &str, d: &[u8]) -> Option<&dyn vicerpf_core::plugin::Converter> {
+        use vicerpf_core::plugin::Converter;
+        self.ctx.plugins.iter().find(|pl| pl.handles(p.trim_start_matches('/'), d)).map(|b| &**b as &dyn Converter)
+    }
+
+    /// The plugin's output for entry `p`: an image as itself (png, jpg, gif, svg), anything else as text.
+    fn plugin_out(&self, p: &str) -> Result<Reply> {
+        let d = self.bytes(p)?;
+        let pl = self.plugin(p, &d).context("no plugin takes this entry")?;
+        let body = pl.convert(p.trim_start_matches('/'), &d)?;
+        let kind = match pl.ext().to_ascii_lowercase().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            _ => "text/plain; charset=utf-8",
+        };
+        let name = format!("{}.{}", p.rsplit('/').next().unwrap_or("entry"), pl.ext());
+        Ok(Reply { status: "200 OK", kind, body, name: Some(name) })
+    }
+
     fn virt(&self, p: &str) -> Result<u64> {
         let (a, e) = self.file(p)?;
         Ok(self.tree.entry(a, e).1.virt)
@@ -209,6 +231,10 @@ impl App<'_> {
         }
         let d = self.bytes(p)?;
         let mut v = json!({ "path": p, "size": d.len() });
+        // a plugin that takes the entry: the page offers its output as a preview of its own (/api/plugin)
+        if let Some(pl) = self.plugin(p, &d) {
+            v["plugin"] = json!({ "name": pl.name(), "ext": pl.ext() });
+        }
         let pf = self.ctx.exe.platform;
         // a text table is a PSO resource too: pso_resource leaves it out, is_table takes any resource
         let kind = if d.starts_with(b"PSIN") || convert::pso_resource(&d) || d.starts_with(crate::rbf::MAGIC) {
@@ -525,6 +551,7 @@ impl App<'_> {
             ("GET", "/api/info") => ok_json(self.info(p)?),
             ("GET", "/api/raw") => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: self.bytes(p)?.to_vec(), name: Some(p.rsplit('/').next().unwrap_or("entry").to_string()) }),
             ("GET", "/api/text") => self.text(p),
+            ("GET", "/api/plugin") => self.plugin_out(p),
             ("GET", "/api/tex") => self.tex(p, i()?, q.contains_key("staged"), q.get("ev").and_then(|e| e.parse::<f32>().ok()).filter(|e| e.is_finite())),
             ("GET", "/api/audio") => self.audio(p, i()?),
             ("GET", "/api/staged") => ok_json(self.staged()?),
@@ -861,6 +888,12 @@ pub enum Open {
 
 pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Option<PathBuf>, mods_root: PathBuf, open: Open) -> Result<()> {
     eprintln!("reading the archives of {} ...", game.display());
+    // a plugin this window runs can read the package itself: `"$VICERPF_BIN" cat "$VICERPF_GAME/<archive>/<entry>"`
+    std::env::set_var("VICERPF_GAME", game);
+    std::env::set_var("VICERPF_EXE", exe);
+    if let Ok(me) = std::env::current_exe() {
+        std::env::set_var("VICERPF_BIN", me);
+    }
     // a vehicle's model comes with its wheels, which convert finds in the game folder
     let _ = convert::GAME.set(game.to_path_buf());
     let mut tree = Tree::build(ctx, game)?;

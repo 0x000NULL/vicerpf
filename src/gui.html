@@ -400,7 +400,7 @@ async function select(row, path) {
       ${info.kind === 'model' ? `<a href="${u('/api/glb?p=' + enc(path))}" download="${esc(name)}.glb"><button>Export glTF</button></a>` : ''}
       ${store ? '' : '<button id="replace">Replace…</button>'}
     </div>
-    <div class="tabs"><button class="on" data-t="preview">Preview</button>${store ? '' : '<button data-t="hex">Hex</button>'}<button data-t="refs">Used by</button></div>
+    <div class="tabs"><button class="on" data-t="preview">Preview</button>${info.plugin ? `<button data-t="plugin">${esc(info.plugin.name)}</button>` : ''}${store ? '' : '<button data-t="hex">Hex</button>'}<button data-t="refs">Used by</button></div>
     <div id="pane"></div>
     ${store ? '' : `<div class="zone" id="zone">Drop a file here to replace this entry${info.kind === 'table' ? ' (or its .json)' : info.kind === 'xml' ? ' (or its edited .xml)' : info.kind === 'textures' ? ' (a texture dictionary file: a PNG or DDS goes on one texture above)' : ''}</div>`}`;
   const asFor = f => info.kind === 'table' && f.name.endsWith('.json') ? '.json' : info.kind === 'xml' && /\.xml$/i.test(f.name) ? '.xml' : info.kind === 'audio' && /\.(opus|wav)$/.test(f.name) && info.streams.length === 1 ? f.name.slice(f.name.lastIndexOf('.')) : '';
@@ -410,7 +410,7 @@ async function select(row, path) {
   }
   v.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
     v.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-    b.dataset.t === 'hex' ? hex(path) : b.dataset.t === 'refs' ? refs(path) : preview(path, info);
+    b.dataset.t === 'hex' ? hex(path) : b.dataset.t === 'refs' ? refs(path) : b.dataset.t === 'plugin' ? pluginPane(path, info) : preview(path, info);
   });
   preview(path, info);
 }
@@ -695,6 +695,15 @@ async function refs(path) {
   pane.querySelectorAll('a').forEach(a => a.onclick = e => { e.preventDefault(); select(document.createElement('div'), '/' + decodeURIComponent(a.getAttribute('href').slice(2))); });
 }
 
+// The output of the plugin that takes the entry: an image as one, anything else as text
+async function pluginPane(path, info) {
+  const pane = $('#pane');
+  const url = u('/api/plugin?p=' + enc(path));
+  if (/^(png|jpe?g|gif|svg)$/i.test(info.plugin.ext)) { pane.innerHTML = `<img src="${url}" alt="">`; return; }
+  pane.innerHTML = '<div class="meta">Running the plugin…</div>';
+  try { const r = await api('/api/plugin?p=' + enc(path)); pane.innerHTML = `<pre>${esc(await r.text())}</pre>`; }
+  catch (e) { pane.innerHTML = `<div class="meta">The plugin failed: ${esc(e.message)}</div>`; }
+}
 async function hex(path) {
   const pane = $('#pane');
   const buf = new Uint8Array(await (await api('/api/raw?p=' + enc(path))).arrayBuffer());

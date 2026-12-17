@@ -73,6 +73,17 @@ pub fn build(ctx: &Ctx, dir: &Path, max_mb: u64) -> Result<()> {
             let mut found: HashSet<(u64, u8)> = HashSet::new();
             if e.size <= max_mb << 20 {
                 if let Ok(d) = a.read(&ctx.exe, e) {
+                    // the names in a plugin's text of the entry count as the entry's own
+                    if let Some(t) = crate::search::plugin_text(ctx, &ctx.name(e), &d) {
+                        names::tokens(t.as_bytes(), |t| {
+                            names::variants(t, |v| {
+                                let k = hash::name64(v);
+                                if known64.contains(&k) {
+                                    found.insert((k, 0));
+                                }
+                            })
+                        });
+                    }
                     if !d.starts_with(b"ADAT") {
                         let d = if e.virt > 0 { &d[..(e.virt as usize).min(d.len())] } else { &d[..] };
                         names::tokens(d, |t| {

@@ -515,6 +515,14 @@ language. `convert` runs the first with the entry on stdin and writes its stdout
 `mod pack` runs the second with the edited file on stdin (and the original entry in the file named by
 `VICERPF_ORIGINAL`) and stores its stdout. A plugin comes before the built-in converters.
 
+In the window (`vicerpf gui`) an entry a plugin takes gets a tab named after the plugin, which shows its output: as
+a picture when its extension is png, jpg, gif or svg, else as text. A plugin the window runs can read the rest of
+the package itself: `VICERPF_GAME` is the game folder, `VICERPF_EXE` the game's executable and `VICERPF_BIN` this
+vicerpf, so `"$VICERPF_BIN" cat "$VICERPF_GAME/audio.rpf/core.metadata.rpf/config/packlist_rel.txt"` gives another
+entry and `"$VICERPF_BIN" whatis <hash>` a name. A plugin's output that is text also goes into `search build`'s
+full-text index (in place of vicerpf's own reading of that entry) and into `refs build` (the names in it count as
+the entry's).
+
 ```json
 { "name": "zdr-obj", "match": "*.zdr", "magic": "", "ext": "obj",
   "convert": ["python", "zdr2obj.py"], "back": ["python", "obj2zdr.py"] }

@@ -130,6 +130,15 @@ impl TokenStream for WordStream {
     }
 }
 
+/// The output of the plugin that takes entry `name` holding `data`, when there is one and it is text (UTF-8 without
+/// control characters but tab and line ends): what search and refs read of it.
+pub(crate) fn plugin_text(ctx: &crate::Ctx, name: &str, data: &[u8]) -> Option<String> {
+    use vicerpf_core::plugin::Converter;
+    let out = ctx.plugins.iter().find(|p| p.handles(name, data))?.convert(name, data).ok()?;
+    let s = String::from_utf8(out).ok()?;
+    (!s.is_empty() && !s.bytes().any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))).then_some(s)
+}
+
 /// The text of an entry, when it has one (see the module comment); a PSO resource's only with `resources`.
 fn text_of(pf: &'static Platform, data: &[u8], name: &str, virt: u64, dict: &Dict, resources: bool) -> Option<String> {
     if data.starts_with(b"PSIN") {
@@ -243,7 +252,8 @@ pub fn build(ctx: &Ctx, exe: &Path, dir: &Path, max_mb: u64, resources: bool) ->
         let name = ctx.name(e);
         // zdr, zft, zdd, zbn, zbdr, zbdd, zbft, zvert: models, collision and vertex buffers hold no text
         let data = if e.size > max_mb << 20 || matches!(e.ty, Some(2 | 3 | 4 | 6 | 15 | 16 | 17 | 18)) { None } else { a.read(&ctx.exe, e).ok() };
-        let text = data.as_ref().and_then(|d| text_of(ctx.exe.platform, d, &name, e.virt, &Dict(&lookup), resources));
+        // a plugin that takes the entry and makes text: its text, before vicerpf's own reading
+        let text = data.as_ref().and_then(|d| plugin_text(ctx, &name, d).or_else(|| text_of(ctx.exe.platform, d, &name, e.virt, &Dict(&lookup), resources)));
         let kind = match (&data, &text) {
             (Some(d), Some(_)) => if d.starts_with(b"PSIN") { 1 } else if d.starts_with(crate::rbf::MAGIC) { 5 } else if convert::pso_resource(d) { 6 } else if texttable::is_table(d) { 2 } else if e.virt > 0 { 3 } else { 4 },
             (Some(d), None) if convert::pso_resource(d) => 7,
@@ -455,6 +465,21 @@ mod tests {
     }
 
     /// Which entries have text, and what it is.
+    #[test]
+    fn a_plugins_text_is_read_and_its_bytes_are_not() {
+        struct Fake(&'static [u8]);
+        impl vicerpf_core::plugin::Converter for Fake {
+            fn name(&self) -> &str { "fake" }
+            fn ext(&self) -> &str { "txt" }
+            fn handles(&self, name: &str, _: &[u8]) -> bool { name.ends_with(".bin") }
+            fn convert(&self, _: &str, _: &[u8]) -> anyhow::Result<Vec<u8>> { Ok(self.0.to_vec()) }
+        }
+        let ctx = |out: &'static [u8]| crate::Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: vec![Box::new(Fake(out))] };
+        assert_eq!(plugin_text(&ctx(b"picador wheels"), "a.bin", b"\0").as_deref(), Some("picador wheels"));
+        assert_eq!(plugin_text(&ctx(b"\x89PNG\0"), "a.bin", b"\0"), None);
+        assert_eq!(plugin_text(&ctx(b"text"), "a.dat", b"\0"), None);
+    }
+
     #[test]
     fn text_of_entries() {
         use vicerpf_core::platform::XBOX_SERIES;
