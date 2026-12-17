@@ -101,6 +101,13 @@ fn zlib(piece: &[u8]) -> Result<Vec<u8>> {
     Ok(z.finish()?)
 }
 
+/// Zopfli's zlib: slow, and a few percent smaller than zlib's best, which the game's own chunks often are.
+fn tight_zlib(piece: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    zopfli::compress(zopfli::Options::default(), zopfli::Format::Zlib, piece, &mut out)?;
+    Ok(out)
+}
+
 /// A chunk's codec and stored bytes: zlib (3) when `compress` and that is smaller, else the bytes as
 /// they are (0), which is how the game's own archives choose for files and resources alike.
 fn pack(piece: &[u8], compress: bool) -> Result<(u8, Vec<u8>)> {
@@ -307,6 +314,108 @@ pub fn rebuild(exe: &Exe, a: &Archive, changes: Vec<Change>, out: &mut dyn Write
         pos = offsets[i] + stored_len(&items[i]);
     }
     Ok(())
+}
+
+/// Where `changes` go when written in place: each replaces an entry of `a` with contents of the entry's own
+/// size (and virtual size), stored in the entry's own bytes: the same chunks, each compressed into no more than
+/// its stored length and padded with zeros, encrypted again under the entry's own cipher. Nothing in the table
+/// of contents changes, so the archive's signature still holds. An error says why a change does not fit.
+pub fn patch_plan(exe: &Exe, a: &Archive, changes: &[Change]) -> Result<Vec<(u64, Vec<u8>)>> {
+    let mut out = Vec::new();
+    for c in changes {
+        let mut hits = a.entries.iter().filter(|e| e.name == c.name && (c.ty.is_none() || e.ty == c.ty));
+        let e = hits.next().with_context(|| format!("entry {:016x} is not in {}: an added entry changes the table of contents", c.name, a.label))?;
+        ensure!(hits.next().is_none(), "{}: two entries are named {:016x}", a.label, c.name);
+        ensure!(c.bytes.len() as u64 == e.size, "{}: entry {:016x} is {} bytes, the new contents {}", a.label, c.name, e.size, c.bytes.len());
+        ensure!(c.virt.is_none_or(|v| v == e.virt), "{}: entry {:016x}: its virtual block would change size", a.label, c.name);
+        out.push((e.offset, in_place(exe, a, e, &c.bytes).with_context(|| format!("{}: entry {:016x}", a.label, c.name))?));
+    }
+    Ok(out)
+}
+
+fn in_place(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, bytes: &[u8]) -> Result<Vec<u8>> {
+    // read first: for an encrypted entry that settles which tables encrypt
+    let was = a.read(exe, e)?;
+    let mut old = a.read_raw(e)?;
+    let mut data = vec![0u8; old.len()];
+    let mut lead = 0;
+    let chunked: usize = e.chunks.iter().map(|c| (c.stored + c.pad) as usize).sum();
+    if !e.chunks.is_empty() {
+        lead = old.len().checked_sub(chunked).context("chunks larger than the stored data")?;
+    }
+    let cipher = match &e.cipher {
+        Some(ci) => Some((exe.key(ci.key, crate::exe::MAGIC_ENC)?, ci)),
+        None => None,
+    };
+    if let Some((key, ci)) = cipher {
+        // CTR: the same pass decrypts, so unchanged chunks can be kept as they are stored
+        crate::crypto::ctr_stripes(exe.enc(), key, &ci.iv, &mut old[lead..], ci.stripes);
+    }
+    if e.chunks.is_empty() {
+        let s = if e.size > e.stored {
+            let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+            z.write_all(bytes)?;
+            z.finish()?
+        } else {
+            bytes.to_vec()
+        };
+        ensure!(s.len() <= data.len(), "it takes {} bytes stored, and the entry has {}", s.len(), data.len());
+        data[..s.len()].copy_from_slice(&s);
+    } else {
+        data[..lead].copy_from_slice(&old[..lead]);
+        let (mut pos, mut at) = (lead, 0);
+        for (k, c) in e.chunks.iter().enumerate() {
+            let piece = &bytes[at..at + c.size as usize];
+            let span = pos..pos + (c.stored + c.pad) as usize;
+            // a chunk whose contents did not change keeps its stored bytes (the game's compressor packs tighter)
+            if piece == &was[at..at + c.size as usize] {
+                data[span.clone()].copy_from_slice(&old[span]);
+                pos += (c.stored + c.pad) as usize;
+                at += c.size as usize;
+                continue;
+            }
+            let s = match c.codec {
+                0 => piece.to_vec(),
+                3 => match zlib(piece)? {
+                    z if z.len() <= c.stored as usize => z,
+                    _ => tight_zlib(piece)?,
+                },
+                n => bail!("chunk {k} has codec {n}, which is not written yet"),
+            };
+            ensure!(s.len() <= c.stored as usize, "chunk {k} compresses to {} bytes, and it has {}", s.len(), c.stored);
+            data[pos..pos + s.len()].copy_from_slice(&s);
+            pos += (c.stored + c.pad) as usize;
+            at += c.size as usize;
+        }
+    }
+    if let Some((key, ci)) = cipher {
+        crate::crypto::ctr_stripes(exe.enc(), key, &ci.iv, &mut data[lead..], ci.stripes);
+    }
+    Ok(data)
+}
+
+/// `a` as it is but for `plan`'s bytes (patch_plan), each at its entry's place: the same length, the same
+/// table of contents.
+pub fn patch(a: &Archive, plan: &[(u64, Vec<u8>)], out: &mut dyn Write) -> Result<()> {
+    let mut places: Vec<&(u64, Vec<u8>)> = plan.iter().collect();
+    places.sort_by_key(|p| p.0);
+    let mut pos = 0u64;
+    let copy = |from: u64, to: u64, out: &mut dyn Write| -> Result<()> {
+        let mut at = from;
+        while at < to {
+            let n = (to - at).min(1 << 22) as usize;
+            out.write_all(&a.src.read_at(a.base + at, n)?)?;
+            at += n as u64;
+        }
+        Ok(())
+    };
+    for (off, bytes) in places {
+        ensure!(*off >= pos && off + bytes.len() as u64 <= a.len, "{}: overlapping or out-of-range in-place write at 0x{off:X}", a.label);
+        copy(pos, *off, out)?;
+        out.write_all(bytes)?;
+        pos = off + bytes.len() as u64;
+    }
+    copy(pos, a.len, out)
 }
 
 fn stored_len(it: &Item) -> u64 {
@@ -1022,6 +1131,52 @@ mod tests {
     /// is a resource is refused. A resource with a physical block is replaced only by contents of its
     /// length. Resources read back through rebuild and Archive::read. A change replaces the entry of
     /// its name and type. check says what rebuild does.
+    #[test]
+    fn in_place_writes_keep_the_table() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-inplace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p0, p1) = (dir.join("0.rpf"), dir.join("1.rpf"));
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_LOC_RSC, 20), (COL_CHUNKS, 8)];
+        let file: Vec<u8> = (0..150_000u32).map(|i| (i / 3 % 251) as u8).collect();
+        let pixels: Vec<u8> = (0..0x2_0040u32).map(|i| (i % 13) as u8).collect();
+        let items = vec![
+            item(5, Some(5), vec![loc(COL_LOC_RSC, 5, 0x40, 0x2_0000, false)], &pixels, Form::Resource(2)),
+            item(7, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], &file, Form::Chunks(3)),
+            item(9, Some(9), vec![loc(COL_LOC, 9, 0, 0, true)], &[9; 1000], Form::Deflate),
+            item(7, Some(11), vec![loc(COL_LOC, 11, 0, 0, false)], b"sound", Form::Plain),
+        ];
+        synthetic(&p0, &cols, 0, items, &[], &[]);
+        let a = Archive::open(&exe, &p0).unwrap();
+        // the second 64 KB of the file and the pixels' first block changed, the rest as it was
+        let mut file2 = file.clone();
+        file2[0x10000..0x20000].fill(0);
+        let mut pixels2 = pixels.clone();
+        pixels2[0x40..0x1040].fill(1);
+        let ch = |name, ty, bytes: Vec<u8>| Change { name, hash32: None, ty: Some(ty), bytes, raw: false, virt: None };
+        let changes = vec![ch(5, 5, pixels2.clone()), ch(7, 7, file2.clone()), ch(9, 9, vec![8; 1000]), ch(7, 11, b"SOUND".to_vec())];
+        let plan = patch_plan(&exe, &a, &changes).unwrap();
+        let mut out = Vec::new();
+        patch(&a, &plan, &mut out).unwrap();
+        std::fs::write(&p1, &out).unwrap();
+        let old = std::fs::read(&p0).unwrap();
+        let toc = a.header.toc_size() as usize;
+        assert_eq!((out.len(), &out[..toc]), (old.len(), &old[..toc]), "the same length and the same table of contents");
+        let b = Archive::open(&exe, &p1).unwrap();
+        let got: Vec<Vec<u8>> = b.entries.iter().map(|e| b.read(&exe, e).unwrap()).collect();
+        assert_eq!(got, [pixels2, file2, vec![8; 1000], b"SOUND".to_vec()]);
+        // a chunk that did not change keeps its stored bytes
+        let (e0, e1) = (&a.entries[1], &b.entries[1]);
+        assert_eq!(a.read_raw(e0).unwrap()[..e0.chunks[0].stored as usize], b.read_raw(e1).unwrap()[..e1.chunks[0].stored as usize]);
+        // what does not fit is refused, with the reason
+        let err = |c: Vec<Change>| format!("{:#}", patch_plan(&exe, &a, &c).unwrap_err());
+        assert!(err(vec![ch(7, 11, b"sounds".to_vec())]).contains("is 5 bytes, the new contents 6"));
+        assert!(err(vec![ch(0x77, 7, b"new".to_vec())]).contains("an added entry changes the table of contents"));
+        let noise: Vec<u8> = (0..1000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        assert!(err(vec![ch(9, 9, noise)]).contains("bytes stored, and the entry has"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn added_entries_and_resources() {
         let exe = Exe::empty();

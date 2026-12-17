@@ -1016,7 +1016,11 @@ fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_c
             walk_reads(ctx, &inner, inner_orig.as_ref(), ranges, out)?;
             continue;
         }
-        let changed = o.is_none_or(|o| o.size != e.size || o.digest != e.digest);
+        // an entry written in place keeps its size and digest: its stored bytes tell
+        let changed = match (orig, o) {
+            (Some(oa), Some(o)) => o.size != e.size || o.digest != e.digest || o.stored != e.stored || oa.read_raw(o)? != a.read_raw(e)?,
+            _ => true,
+        };
         out.push((format!("{}/{}", a.label, ctx.name(e)), changed));
     }
     Ok(())

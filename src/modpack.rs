@@ -79,6 +79,10 @@ pub struct Report {
     /// store new contents in stored (codec 0) chunks, a resource after its 16 zero bytes (`mod live`: an
     /// edit of the same size can then be written in place)
     pub stored: bool,
+    /// the archives (labels) written in place: their tables of contents, and so their signatures, as they were
+    pub in_place: Vec<String>,
+    /// how the archives were written, for the one who packs (on standard error, not as warnings)
+    pub notes: Vec<String>,
 }
 
 /// What kind of contents `d` is, by its magic, for the ones a raw replacement must keep.
@@ -344,7 +348,19 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     }
     let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
     match out {
-        Some(out) if r.errors.is_empty() => write::rebuild(&ctx.exe, a, changes, out)?,
+        // in place when every change fits its entry: the signature still holds, so the game needs no switch for it
+        Some(out) if r.errors.is_empty() => match (r.stored, write::patch_plan(&ctx.exe, a, &changes)) {
+            (false, Ok(plan)) if !plan.is_empty() => {
+                write::patch(a, &plan, out)?;
+                r.in_place.push(a.label.clone());
+            }
+            (stored, plan) => {
+                if let (false, Err(why)) = (stored, plan) {
+                    r.notes.push(format!("{why:#}: so {} is rebuilt, not written in place, and needs the mod loader's signature switch", a.label));
+                }
+                write::rebuild(&ctx.exe, a, changes, out)?
+            }
+        },
         Some(_) => {}
         None => refusals(ctx, a, &changes, &paths, r),
     }
@@ -433,6 +449,9 @@ fn print_warnings(r: &Report) {
     for w in &r.warnings {
         eprintln!("warning: {w}");
     }
+    for n in &r.notes {
+        eprintln!("note: {n}");
+    }
 }
 
 /// Rebuilds the archives `files` (path in the package, file) go into, under `out`; returns the paths
@@ -460,6 +479,8 @@ pub struct Built {
     tmp: PathBuf,
     dest: PathBuf,
     files: usize,
+    /// written in place: its signature still holds
+    pub signed: bool,
 }
 
 /// Every archive and store `files` go into, written beside its place under `out` and read back; on any
@@ -477,7 +498,7 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
             let mut r = Report { stored, ..Report::default() };
             let n = files.len();
             let tmp = PathBuf::from(format!("{}.partial", dest.display()));
-            built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest, files: n });
+            built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest, files: n, signed: false });
             if is_store(&rel) {
                 store(&archive, &rel, files, Some(&tmp), &mut r)?;
                 continue;
@@ -490,6 +511,7 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
                 bail!("{}", r.errors.join("\n"));
             }
             built.last_mut().unwrap().files = n?;
+            built.last_mut().unwrap().signed = r.in_place.contains(&a.label);
             f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
             // as it is on disk: a map of an earlier file of this path would be read otherwise
             open_unmapped(ctx, &tmp).context("reading back the archive written")?;
@@ -555,13 +577,42 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
         }
         done.push((&b.dest, had));
         if ctx.json {
-            println!("{}", serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest, "files": b.files }));
+            println!("{}", serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest, "files": b.files, "signed": b.signed }));
         } else {
-            println!("{}: {} files -> {}", b.rel, b.files, b.dest.display());
+            println!("{}: {} files -> {}{}", b.rel, b.files, b.dest.display(), if b.signed { " (in place: its signature still holds)" } else { "" });
         }
         written.push(b.rel.clone());
     }
+    if let Some(b) = built.first() {
+        let root = b.dest.ancestors().nth(b.rel.split('/').count()).unwrap_or(Path::new("."));
+        signed_list(root, &built).with_context(|| format!("writing {}", root.join(SIGNED).display()))?;
+    }
     Ok(written)
+}
+
+/// The list of rebuilt files written in place, beside them: the mod loader leaves the game's signature check
+/// on when every rebuilt file it finds is listed with its size and write time.
+pub const SIGNED: &str = "vicerpf-signed.txt";
+
+/// `root`'s list with `built` in it: each of them listed when written in place, else left out; the others'
+/// lines kept. A line is `<path>\t<size>\t<write time, FILETIME>`, the path as under `root`, lower case.
+fn signed_list(root: &Path, built: &[Built]) -> Result<()> {
+    let p = root.join(SIGNED);
+    let ours: Vec<String> = built.iter().map(|b| b.rel.to_ascii_lowercase()).collect();
+    let mut lines: Vec<String> = std::fs::read_to_string(&p).unwrap_or_default().lines().filter(|l| l.split('\t').next().is_some_and(|r| !ours.contains(&r.to_string()))).map(String::from).collect();
+    for b in built.iter().filter(|b| b.signed) {
+        let m = std::fs::metadata(&b.dest)?;
+        let unix = m.modified()?.duration_since(std::time::UNIX_EPOCH)?;
+        let filetime = unix.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
+        lines.push(format!("{}\t{}\t{filetime}", b.rel.to_ascii_lowercase(), m.len()));
+    }
+    lines.sort();
+    if lines.is_empty() {
+        let _ = std::fs::remove_file(&p);
+        return Ok(());
+    }
+    std::fs::write(&p, lines.join("\n") + "\n")?;
+    Ok(())
 }
 
 /// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
@@ -614,6 +665,52 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A texture of the same size and a flat colour goes into textures.rpf in place, through its nested
+    /// ui_pausemenu.rpf: the copy is as long as the game's, and every signature in it still holds; the
+    /// texture reads back as painted (VICERPF_GAME_DIR).
+    #[test]
+    #[ignore]
+    fn a_same_size_texture_is_written_in_place() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let tmp = std::env::temp_dir().join(format!("vicerpf-inplace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rel = "textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd/index_map.png";
+        let f = tmp.join("mod").join(rel);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let mut png = Vec::new();
+        let mut e = png::Encoder::new(&mut png, 64, 64);
+        e.set_color(png::ColorType::Rgba);
+        e.write_header().unwrap().write_image_data(&[255, 0, 255, 255].repeat(64 * 64)).unwrap();
+        std::fs::write(&f, &png).unwrap();
+        let out = tmp.join("out");
+        let built = build(&ctx, &dir, vec![(rel.to_string(), f)], &out, false).unwrap();
+        assert!(built[0].signed, "written in place");
+        let p = built[0].tmp.clone();
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), std::fs::metadata(dir.join("textures.rpf")).unwrap().len());
+        let a = Archive::open(&ctx.exe, &p).unwrap();
+        let mut stack = vec![a];
+        let mut n = 0;
+        while let Some(a) = stack.pop() {
+            let (bad, notes) = vicerpf_core::verify::archive(&ctx.exe, &ctx.names, &a, None);
+            assert!(bad.is_empty() && notes.is_empty(), "{}: {bad:?} {notes:?}", a.label);
+            n += 1;
+            for e in a.entries.iter().filter(|e| a.is_archive(e)) {
+                stack.push(a.nested(&ctx.exe, e, &ctx.name(e)).unwrap());
+            }
+        }
+        assert!(n > 1);
+        let (inner, e) = ctx.open(&format!("{}/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd", p.display())).unwrap();
+        let e = e.unwrap();
+        let d = inner.read(&ctx.exe, &e).unwrap();
+        let t = crate::texture::dictionary(ctx.exe.platform, &d, e.virt as usize).unwrap().into_iter().find(|t| t.name == "index_map").unwrap();
+        let png = crate::texture::png(&t, &crate::texture::level0(&t).unwrap()).unwrap();
+        let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut px = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut px).unwrap();
+        assert_eq!(&px[..4], [255, 0, 255, 255]);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
     use crate::texttable::{self, tests::table};
     use std::sync::atomic::AtomicUsize;
     use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{COL_HASH32, COL_LOC, COL_LOC_RSC, COL_NAME}};
