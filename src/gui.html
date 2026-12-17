@@ -426,9 +426,13 @@ async function showPreview(path, info) {
   if (info.kind === 'textures') {
     // a replaced texture's card shows the staged file (&staged=, new each time); its PNG button the game's texture
     const rep = t => ['.png', '.dds'].some(x => staged.includes(path.slice(1) + '/' + t.file + x));
-    pane.innerHTML = `<div class="grid">${info.textures.map(t => `
+    // BC6H and the floats hold more than 0 to 1: their cards show an exposure the slider sets, in stops
+    const hdr = t => [95, 96, 10, 34, 41, 54].includes(t.dxgi) && !rep(t);
+    const src = (t, ev) => u('/api/tex?p=' + enc(path) + '&i=' + t.i + (rep(t) ? '&staged=' + Date.now() : '') + (hdr(t) ? '&ev=' + ev : ''));
+    const anyHdr = info.textures.some(hdr);
+    pane.innerHTML = `${anyHdr ? '<div class="meta">Exposure <input id="ev" type="range" min="-8" max="8" step="0.5" value="0"> <span id="evn">0</span> stops (HDR textures)</div>' : ''}<div class="grid">${info.textures.map(t => `
       <div class="card" data-i="${t.i}">
-        <img loading="lazy" src="${u('/api/tex?p=' + enc(path) + '&i=' + t.i + (rep(t) ? '&staged=' + Date.now() : ''))}" alt="">
+        <img loading="lazy" src="${src(t, 0)}" alt="">
         <div class="n">${esc(t.name)}</div>
         <div class="d">${t.w}×${t.h} · DXGI ${t.dxgi} · ${t.levels} mip${t.levels > 1 ? 's' : ''}${rep(t) ? ' · <span class="staged">replaced</span>' : ''}</div>
         <div class="acts"><a href="${u('/api/tex?p=' + enc(path) + '&i=' + t.i)}" download="${esc(t.file)}.png"><button>PNG</button></a><button class="rep">Replace…</button></div>
@@ -440,6 +444,10 @@ async function showPreview(path, info) {
       c.querySelector('.rep').onclick = () => pick('.png,.dds,image/png', go);
       dropTarget(c, go);
     });
+    if (anyHdr) $('#ev').onchange = e => {
+      $('#evn').textContent = e.target.value;
+      pane.querySelectorAll('.card').forEach(c => { const t = info.textures[c.dataset.i]; if (hdr(t)) c.querySelector('img').src = src(t, e.target.value); });
+    };
   } else if (info.kind === 'audio') {
     const one = info.streams.length === 1;
     const pcm = s => s.codec === 0, ext = s => pcm(s) ? 'wav' : 'opus';

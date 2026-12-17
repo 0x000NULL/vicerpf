@@ -73,7 +73,8 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 the web browser on Linux, or with `--browser`) for the whole package: archives as folders, the
 texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search by name or
 (**Text**, with the full-text index of `vicerpf search`) by the text inside entries, each hit with the line
-that matched, and a preview of each entry: texture dictionaries and stores as a grid of images, sounds with
+that matched, and a preview of each entry: texture dictionaries and stores as a grid of images (BC6H and the
+float formats at an exposure an **Exposure** slider sets, -8 to +8 stops, tone mapped x / (1 + x)), sounds with
 players (a sound of a codec vicerpf does not decode has none), text tables as an editable list, PSIN data,
 PSO resources (map files among them) and RBF0 layouts as XML in an editor (**Stage edits** stages the
 `.xml`; values change, and items are added to an array or a map by copying an `<Item>` and raising

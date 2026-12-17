@@ -257,6 +257,46 @@ pub fn png(t: &Texture, lv0: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The formats of more range than 0 to 1 that `hdr_png` shows: BC6H and the 16- and 32-bit floats.
+pub fn is_hdr(dxgi: u32) -> bool {
+    matches!(dxgi, 95 | 96 | 10 | 34 | 41 | 54)
+}
+
+/// Level 0 of an HDR texture (`is_hdr`) as a PNG to look at: its colours times 2^`ev` (stops of exposure),
+/// tone mapped as bcpack-rs previews BC6H (Reinhard, x / (1 + x), then to the power 1/2.2), alpha opaque.
+pub fn hdr_png(t: &Texture, lv0: &[u8], ev: f32) -> Result<Vec<u8>> {
+    let (w, h) = (t.width as usize, t.height as usize);
+    let f16 = |b: &[u8]| half::f16::from_le_bytes([b[0], b[1]]).to_f32();
+    let f32_ = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let rgb: Vec<[f32; 3]> = match t.format.dxgi {
+        95 | 96 => {
+            // shortcut: bcpack-rs gives BC6H only tone mapped to 8 bits, which is undone here, so steps show in
+            // the brightest values and 255 comes back as 254's (about 110); decode its halves if that matters
+            let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
+            let px = pixels::blocks_to_rgba(bcpack::format::Mode::Bc6h, t.format.dxgi == 96, lv0, bw, bh, w, h)?;
+            let lin = |v: u8| {
+                let l = (v.min(254) as f32 / 255.0).powf(2.2);
+                l / (1.0 - l)
+            };
+            px.chunks_exact(4).map(|p| [lin(p[0]), lin(p[1]), lin(p[2])]).collect()
+        }
+        10 => lv0.chunks_exact(8).map(|p| [f16(&p[0..]), f16(&p[2..]), f16(&p[4..])]).collect(),
+        34 => lv0.chunks_exact(4).map(|p| [f16(&p[0..]), f16(&p[2..]), 0.0]).collect(),
+        54 => lv0.chunks_exact(2).map(|p| [f16(p); 3]).collect(),
+        41 => lv0.chunks_exact(4).map(|p| [f32_(p); 3]).collect(),
+        d => bail!("DXGI {d} ({}) is not an HDR format", dxgi_name(d)),
+    };
+    ensure!(rgb.len() >= w * h, "level 0 holds {} pixels, not {w} x {h}", rgb.len());
+    let scale = 2f32.powf(ev);
+    let map = |x: f32| {
+        let x = (x * scale).max(0.0);
+        let x = if x.is_finite() { x / (1.0 + x) } else { 1.0 };
+        (x.powf(1.0 / 2.2) * 255.0).round() as u8
+    };
+    let px: Vec<u8> = rgb[..w * h].iter().flat_map(|c| [map(c[0]), map(c[1]), map(c[2]), 255]).collect();
+    png(&Texture { format: (t.platform.format)(28), data: Vec::new(), name: String::new(), ..*t }, &px)
+}
+
 /// A PNG as `Image`: 16-bit grey stays 16-bit grey, other 16-bit images become 16-bit RGBA, 8-bit ones
 /// 8-bit RGBA.
 pub fn read_png(bytes: &[u8]) -> Result<Image> {
@@ -710,6 +750,23 @@ mod tests {
         // level 0: blocks 2 and 3 of rows 2 and 3 (16 a row); level 1 (8 a row): block 1 of row 1; then the first
         assert_eq!(changed, [vec![34, 35, 50, 51], vec![9], vec![0], vec![0], vec![0], vec![0], vec![0]]);
         assert!(pixels(&t, &got[0]).unwrap().px.chunks_exact(4).enumerate().filter(|(i, _)| (8..16).contains(&(i % 64)) && (8..16).contains(&(i / 64))).all(|(_, p)| p == [255, 0, 0, 255]));
+    }
+
+    /// An HDR texture's preview: 1.0 is x / (1 + x) = 0.5, then to the power 1/2.2 (186 of 255); a stop
+    /// either way doubles or halves it first; a value past 1 still shows (4.0 at 0 stops, 230).
+    #[test]
+    fn an_hdr_preview_takes_an_exposure() {
+        let one = half::f16::from_f32(1.0).to_le_bytes();
+        let four = half::f16::from_f32(4.0).to_le_bytes();
+        let mut lv0 = Vec::new();
+        for i in 0..16 {
+            let v = if i == 0 { four } else { one };
+            lv0.extend([v, v, v, one].concat());
+        }
+        let t = Texture { data: Vec::new(), ..texture(10, 4, 4, 1, 0) };
+        let at = |ev: f32| read_png(&hdr_png(&t, &lv0, ev).unwrap()).unwrap().px;
+        assert_eq!((at(-1.0)[4], at(0.0)[4], at(1.0)[4], at(0.0)[0]), (155, 186, 212, 230));
+        assert!(hdr_png(&texture(71, 4, 4, 1, 0), &[0; 8], 0.0).is_err());
     }
 
     /// An array's slices are its stored bytes in turn, each a whole chain, and its DDS holds them all; cube maps

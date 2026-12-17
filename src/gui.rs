@@ -13,7 +13,7 @@
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
 //! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/tex?p=&i= (PNG; with
-//! &staged=1 the staged replacement, a staged DDS's level 0), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
+//! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
 //! mods), /api/staged-file?f=, /api/glb?p= (a model as glTF binary), /api/search?q= (full-text hits), /api/jobs,
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
@@ -215,11 +215,19 @@ impl App<'_> {
         Ok(Reply { status: "200 OK", kind, body, name: None })
     }
 
-    fn tex(&self, p: &str, i: usize, staged: bool) -> Result<Reply> {
+    /// Texture `i` of `p` as PNG; with `ev` (stops), an HDR texture's preview at that exposure (`texture::hdr_png`).
+    fn tex(&self, p: &str, i: usize, staged: bool, ev: Option<f32>) -> Result<Reply> {
         if let Some(st) = self.store(p)? {
             let t = st.textures.get(i).context("no such texture")?;
             let stem = self.ctx.names.get(t.hash).map(crate::safe).unwrap_or_else(|| format!("{:016x}", t.hash));
-            let png = if staged { self.staged_png(p, &stem, || Ok(st.texture(t)?.0))? } else { st.png(t)? };
+            let png = match ev {
+                Some(ev) if !staged && texture::is_hdr(t.dxgi) => {
+                    let (tex, _) = st.texture(t)?;
+                    texture::hdr_png(&tex, &texture::level0(&tex)?, ev)?
+                }
+                _ if staged => self.staged_png(p, &stem, || Ok(st.texture(t)?.0))?,
+                _ => st.png(t)?,
+            };
             return Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(format!("{stem}.png")) });
         }
         let d = self.bytes(p)?;
@@ -227,7 +235,11 @@ impl App<'_> {
         let t = texs.get(i).context("no such texture")?;
         let stem = crate::safe(&t.name);
         // the card shows the staged replacement (what the mod will hold); its PNG button gets the game's own
-        let png = if staged { self.staged_png(p, &stem, || Ok(texture::Texture { data: Vec::new(), name: t.name.clone(), ..*t }))? } else { texture::png(t, &texture::level0(t)?)? };
+        let png = match ev {
+            Some(ev) if !staged && texture::is_hdr(t.format.dxgi) => texture::hdr_png(t, &texture::level0(t)?, ev)?,
+            _ if staged => self.staged_png(p, &stem, || Ok(texture::Texture { data: Vec::new(), name: t.name.clone(), ..*t }))?,
+            _ => texture::png(t, &texture::level0(t)?)?,
+        };
         Ok(Reply { status: "200 OK", kind: "image/png", body: png, name: Some(format!("{stem}.png")) })
     }
 
@@ -464,7 +476,7 @@ impl App<'_> {
             ("GET", "/api/info") => ok_json(self.info(p)?),
             ("GET", "/api/raw") => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: self.bytes(p)?.to_vec(), name: Some(p.rsplit('/').next().unwrap_or("entry").to_string()) }),
             ("GET", "/api/text") => self.text(p),
-            ("GET", "/api/tex") => self.tex(p, i()?, q.contains_key("staged")),
+            ("GET", "/api/tex") => self.tex(p, i()?, q.contains_key("staged"), q.get("ev").and_then(|e| e.parse::<f32>().ok()).filter(|e| e.is_finite())),
             ("GET", "/api/audio") => self.audio(p, i()?),
             ("GET", "/api/staged") => ok_json(self.staged()?),
             // a staged file's own bytes (the XML editor shows a staged edit again)

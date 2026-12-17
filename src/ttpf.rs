@@ -1208,6 +1208,23 @@ pub(crate) mod tests {
         assert!(level > 0 && slice == 0);
     }
 
+    /// A BC6H texture of the stores previewed at -2, 0 and +2 stops (written to the temp folder to look at).
+    #[test]
+    #[ignore = "reads the game's stores"]
+    fn a_bc6h_texture_previews_at_three_exposures() {
+        for p in game_stores() {
+            let st = Store::open(&p).unwrap();
+            let Some(t) = st.textures.iter().find(|t| t.dxgi == 95 && t.width >= 256 && readable(st.platform, t)) else { continue };
+            let (tex, _) = st.texture(t).unwrap();
+            let lv0 = texture::level0(&tex).unwrap();
+            for ev in [-2.0f32, 0.0, 2.0] {
+                std::fs::write(std::env::temp_dir().join(format!("bc6h_{ev}.png")), texture::hdr_png(&tex, &lv0, ev).unwrap()).unwrap();
+            }
+            println!("{} {:016x} {}x{}", p.display(), t.hash, t.width, t.height);
+            return;
+        }
+    }
+
     /// Every array and cube map of the stores comes out as one DDS holding all its slices.
     #[test]
     #[ignore = "reads every store of the game"]
