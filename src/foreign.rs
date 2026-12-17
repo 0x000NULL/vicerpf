@@ -95,7 +95,7 @@ pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<PathBuf
         m["build"] = json!(crate::mods::game_build(game)?);
     }
     std::fs::write(out.join(crate::mods::MANIFEST), serde_json::to_string_pretty(&m)?)?;
-    eprintln!("{}: a package of {k}, installed as {}", dir.display(), m["name"].as_str().unwrap_or_default());
+    eprintln!("{}: a package of {k}, taken as the vicerpf mod {}", dir.display(), m["name"].as_str().unwrap_or_default());
     Ok(out.to_path_buf())
 }
 

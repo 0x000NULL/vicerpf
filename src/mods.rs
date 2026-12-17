@@ -1758,6 +1758,8 @@ mod tests {
         // LML install.xml: a replacement by archive and row; it clashes with the openrage mod
         put("lml/install.xml", br#"<?xml version="1.0"?><EasyInstall><Name>LML Hello</Name><Author>a</Author><Version>0.1</Version><Resources><Resource><FileReplacement><GamePath>a.rpf\hello.txt</GamePath><FilePath>bodies/hello.txt</FilePath></FileReplacement></Resource></Resources></EasyInstall>"#);
         put("lml/bodies/hello.txt", b"from lml");
+        // mod check takes the package as install does
+        crate::modpack::check(&ctx, &g, &dir.join("lml"), None).unwrap();
         let e = format!("{:#}", install(&ctx, &g, &root, &dir.join("lml"), false).unwrap_err());
         assert!(e.contains("or-hello and LML Hello conflict"), "{e}");
         uninstall(&ctx, &g, &root, "or-hello").unwrap();

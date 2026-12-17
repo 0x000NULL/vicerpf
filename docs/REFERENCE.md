@@ -1066,7 +1066,8 @@ one of them changes an entry an installed mod changes too, the game reads or_loa
 every install name those entries (`clash: ... the game reads <mod>'s`), and the mod loader's log says when
 or_loader.dll is beside it.
 
-`mod install` also takes other tools' packages, as a folder or a zip:
+`mod install` also takes other tools' packages, as a folder or a zip, and `mod check` checks one as the mod
+install makes of it:
 
 - ragetools' `openrage-mod/1` (`mod.json`): `data/<device>/<path>` goes to `<device>.rpf/<path>`, `files/<path>`
   to that path, and `archive_patches` (the older form's `files`) by archive and row. Its `requires`,

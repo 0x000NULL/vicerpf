@@ -661,6 +661,13 @@ fn signed_list(root: &Path, built: &[Built]) -> Result<()> {
 /// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
 /// `mods`, the mods folder it is for, when given). Fails when there are errors.
 pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<()> {
+    // another tool's package: checked as the mod folder `mod install` makes of it
+    if crate::foreign::kind(src).is_some() {
+        let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-check-{}", std::process::id()));
+        let r = crate::foreign::convert(ctx, game, src, &tmp).and_then(|d| check(ctx, game, &d, mods));
+        let _ = std::fs::remove_dir_all(&tmp);
+        return r;
+    }
     let mut r = Report::default();
     let list = mod_files(src, &mut r.warnings)?;
     if list.is_empty() {

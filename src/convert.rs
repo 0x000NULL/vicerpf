@@ -591,6 +591,67 @@ mod tests {
         assert!(!stores.is_empty() && failed.is_empty());
     }
 
+    /// Every texture of every dictionary converts as `convert` writes it (a PNG, or a DDS of every slice), or is
+    /// one vicerpf does not read (VICERPF_GAME_DIR; VICERPF_ARCHIVES= a part of the archives' paths, to run in parts).
+    #[test]
+    #[ignore = "converts every dictionary texture of the game"]
+    fn every_dictionary_texture_converts() {
+        use rayon::prelude::*;
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (pf, part) = (ctx.exe.platform, std::env::var("VICERPF_ARCHIVES").ok());
+        let archives: Vec<_> = ctx.archives(&dir).unwrap().into_iter().filter(|a| part.as_ref().is_none_or(|p| a.label.contains(p.as_str()))).collect();
+        let (mut png, mut dds, mut dicts) = (0, 0, 0);
+        let (mut not_read, mut failed) = (std::collections::BTreeMap::<&str, usize>::new(), Vec::new());
+        for a in &archives {
+            let td: Vec<_> = a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(&pf.ext("td"))).collect();
+            // (what, Ok(a PNG) or the error) for each texture, or for a dictionary that does not read
+            let done: Vec<(String, Result<bool>)> = td
+                .par_iter()
+                .flat_map_iter(|e| {
+                    let name = format!("{}/{}", a.label, ctx.name(e));
+                    let texs = a.read(&ctx.exe, e).and_then(|d| texture::dictionary(pf, &d, e.virt as usize));
+                    match texs {
+                        Err(err) => vec![(name, Err(err))],
+                        Ok(texs) => texs
+                            .iter()
+                            .map(|t| {
+                                let r = texture::slices(t).map(|s| match (s.len(), texture::png(t, &s[0][0])) {
+                                    (1, Ok(_)) => true,
+                                    // a DDS of every slice, as convert writes when a PNG would not do
+                                    _ => {
+                                        texture::dds_slices(t, &s);
+                                        false
+                                    }
+                                });
+                                (format!("{name}/{}", t.name), r)
+                            })
+                            .collect(),
+                    }
+                })
+                .collect();
+            dicts += td.len();
+            let before = failed.len();
+            for (what, r) in done {
+                match r {
+                    Ok(true) => png += 1,
+                    Ok(false) => dds += 1,
+                    Err(e) => match e.downcast_ref::<NotRead>() {
+                        Some(n) => *not_read.entry(n.0).or_default() += 1,
+                        None => failed.push(format!("{what}: {e:#}")),
+                    },
+                }
+            }
+            if !td.is_empty() {
+                println!("{}: {} dictionaries, {} failed", a.label, td.len(), failed.len() - before);
+            }
+        }
+        println!("{} archives, {dicts} dictionaries: {png} PNG, {dds} DDS, not read {not_read:?}, {} failed", archives.len(), failed.len());
+        for f in failed.iter().take(20) {
+            println!("  {f}");
+        }
+        assert!(dicts > 0 && failed.is_empty());
+    }
+
     /// `<dictionary>.ztd/<texture>` converts that texture alone, by its name without case, as a DDS
     /// with `.dds`; a name the dictionary does not hold is a failure (VICERPF_GAME_DIR).
     #[test]
