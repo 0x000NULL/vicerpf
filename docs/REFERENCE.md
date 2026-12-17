@@ -618,13 +618,28 @@ data.rpf's `data/lang/american_final.rpf`: the kind (the table's name after idb_
 its name. 1.0.2.1 has 13,197: vehiclemod 4,955, clothing 3,207, shop_menu 1,396, cosmetic 1,039, vehicle 644,
 weapon_mod 562, fee 484, weapon 362, weapon_decoration 219, consumable 97, commodity 47, phone_mod 45, document 31,
 ammo 24, narration 23, tool 23, vehicle_weaponspec 12, valuable 10, container 9, bundle 6, core_item 1 and
-currency 1. Props and interiors have no such table and are not catalogued yet.
+currency 1. Props and interiors have no such table; they are catalogued from where their models are (below).
 
 `vicerpf catalog peds <game folder>` lists the peds' base fragments, packs.rpf's
 `packs/base/models/metaped_fragments.rpf` (a ped is one of them dressed with the parts its kits list), each with its
 kind by the prefix of its name: 330 in 1.0.2.1, 122 mammals (crm_), 77 birds (crb_), 57 fish (crf_), 31 reptiles
 (crr_), 22 human bodies (ambient_), 7 amphibians (cra_), 6 crustaceans (crc_), 6 animals of the older naming
 (a_c_) and 2 insects or spiders (cri_). `--glb <folder>` converts each one there, for `tools/render_glb.py`.
+
+`vicerpf catalog props <game folder>` lists every prop model, the `.zft` fragments and `.zdr` drawables of the
+archives under levels.rpf's `levels/americas/props/<category>/`, each with its category (the folder), its archive and
+its kind. 1.0.2.1 has 36,457 in 27 categories: commercial 5,793, signs 5,014, roadside 4,846, level_design 3,063,
+furniture 2,972, batchslod 2,856 (whole groups of props in one low-detail model), interiors 2,116, lighting 1,939,
+building 1,681, storage 1,071, industrial 952, doors 848, recreational 765, vehicles_static 660, garden 305,
+electronics 295, destruction 257, motorsport 248, tools 223, vfx 152, statues 134, rural 131, vendor 46, structures
+44, secmotion_hair 26, code 18 and animation 2. The `_metadata` archives beside them hold the archetypes, not models,
+and are left out. `--glb <folder>` converts each prop there.
+
+`vicerpf catalog interiors <game folder>` lists every interior, an archive under levels.rpf's
+`levels/americas/interiors/<kind>/`, with its count of models: 91 in 1.0.2.1, 52 unique and 39 instanced (one
+building used in several places). `--glb <folder>` writes all of an interior's models together as `<name>.glb`. Its
+picture shows the interior's outer shell from the side, so it says what the place is shaped like, not what is in it.
+The largest (dn_interiors, 2,318 models) take minutes and several GB each.
 
 Pictures: `--glb <folder>` also writes each named weapon's base model (its `_hi` entry) there as `<id>.glb`, and
 `tools/render_glb.py` renders every `.glb` of a folder to a PNG beside it with Blender (any recent version, no

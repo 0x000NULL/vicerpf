@@ -182,8 +182,110 @@ pub fn peds(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<()
     Ok(())
 }
 
+/// The archives under levels.rpf's `levels/americas/<group>/` (props, interiors), nested ones included, as
+/// (the folder after `<group>/`, the archive's file stem, the archive); `_metadata` archives (the archetypes) left out.
+fn level_archives(ctx: &Ctx, game: &Path, group: &str) -> Result<Vec<(String, String, vicerpf_core::rpf::Archive)>> {
+    let (top, _) = ctx.open(&format!("{}/levels.rpf", game.display()))?;
+    let mut all = Vec::new();
+    ctx.nested_all(top, &mut all);
+    let key = format!("/levels/americas/{group}/");
+    let mut out: Vec<_> = all
+        .into_iter()
+        .filter_map(|a| {
+            let (folder, stem) = level_place(&a.label, &key)?;
+            Some((folder, stem, a))
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    Ok(out)
+}
+
+/// An archive's (folder after `key`, file stem) when it lies directly in a folder under `key` and is not a `_metadata` one.
+fn level_place(label: &str, key: &str) -> Option<(String, String)> {
+    let (folder, file) = label.split_once(key)?.1.rsplit_once('/')?;
+    let stem = file.strip_suffix(".rpf")?;
+    (!stem.ends_with("_metadata") && !folder.contains(".rpf")).then(|| (folder.to_string(), stem.to_string()))
+}
+
+/// `vicerpf catalog props`: every prop model (`.zft` fragment or `.zdr` drawable) of the archives under levels.rpf's
+/// `levels/americas/props/<category>/`, with its category and archive; with `glb`, each one converted into that folder
+/// as `<name>.glb` to make its picture from.
+pub fn props(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<()> {
+    let pf = ctx.exe.platform;
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut n = 0;
+    for (category, archive, a) in level_archives(ctx, game, "props")? {
+        let mut models: Vec<String> = a.entries.iter().map(|e| ctx.name(e)).filter(|m| m.ends_with(&pf.ext("ft")) || m.ends_with(&pf.ext("dr"))).collect();
+        models.sort();
+        for m in &models {
+            let (stem, kind) = m.rsplit_once('.').map_or((m.as_str(), ""), |(s, x)| (s, if x == pf.ext("ft").trim_start_matches('.') { "fragment" } else { "drawable" }));
+            if ctx.json {
+                println!("{}", serde_json::json!({ "name": stem, "category": category, "archive": archive, "kind": kind }));
+            } else {
+                println!("{stem}  {category}  {archive}  {kind}");
+            }
+            if let Some(dir) = glb {
+                let tmp = dir.join(".convert");
+                crate::convert::run(ctx, exe, &format!("{}/{m}", a.label), &tmp, false, false, false, None)?;
+                let made = crate::modpack::files(&tmp)?.into_iter().find(|(r, _)| r.ends_with(&format!("{m}.glb"))).with_context(|| format!("no glb from {m}"))?;
+                std::fs::rename(&made.1, dir.join(format!("{stem}.glb")))?;
+                let _ = std::fs::remove_dir_all(&tmp);
+            }
+        }
+        *counts.entry(category).or_default() += models.len();
+        n += models.len();
+    }
+    if ctx.json {
+        println!("{}", serde_json::json!({ "props": n, "categories": counts }));
+    } else {
+        println!("{n} props in {} categories: {}", counts.len(), counts.iter().map(|(k, c)| format!("{c} {k}")).collect::<Vec<_>>().join(", "));
+    }
+    Ok(())
+}
+
+/// `vicerpf catalog interiors`: every interior, an archive under levels.rpf's `levels/americas/interiors/<kind>/`
+/// (unique or instanced), with its count of models; with `glb`, all its models in one `<name>.glb` in that folder,
+/// to make its picture from.
+pub fn interiors(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<()> {
+    let pf = ctx.exe.platform;
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut n = 0;
+    for (kind, name, a) in level_archives(ctx, game, "interiors")? {
+        let models = a.entries.iter().filter(|e| ctx.name(e).ends_with(&pf.ext("dr"))).count();
+        if ctx.json {
+            println!("{}", serde_json::json!({ "name": name, "kind": kind, "models": models }));
+        } else {
+            println!("{name}  {kind}  {models} models");
+        }
+        if let Some(dir) = glb {
+            std::fs::create_dir_all(dir)?;
+            if let Err(e) = crate::convert::all_models(ctx, exe, &a, &name, dir) {
+                eprintln!("{name}: no picture: {e:#}");
+            }
+        }
+        *counts.entry(kind).or_default() += 1;
+        n += 1;
+    }
+    if ctx.json {
+        println!("{}", serde_json::json!({ "interiors": n, "kinds": counts }));
+    } else {
+        println!("{n} interiors: {}", counts.iter().map(|(k, c)| format!("{c} {k}")).collect::<Vec<_>>().join(", "));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_level_archive_gives_its_folder_and_name() {
+        use super::level_place;
+        let k = "/levels/americas/props/";
+        assert_eq!(level_place("levels.rpf/levels/americas/props/furniture/am_ornaments.rpf", k), Some(("furniture".into(), "am_ornaments".into())));
+        assert_eq!(level_place("levels.rpf/levels/americas/props/furniture/am_furniture_dining_metadata.rpf", k), None);
+        assert_eq!(level_place("levels.rpf/levels/americas/props/furniture/a.rpf/b.rpf", k), None);
+        assert_eq!(level_place("levels.rpf/levels/americas/vehicles/car.rpf", k), None);
+    }
 
     #[test]
     fn a_ped_kind_comes_from_its_name() {

@@ -276,6 +276,27 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
     write(&with_ext(base, "glb"), &glb)
 }
 
+/// Every drawable (`.zdr`) of the archive `a` in one glTF, `<out>/<name>.glb`: an interior's models, laid out as the
+/// interior has them, for its picture. Returns how many models went in.
+pub fn all_models(ctx: &Ctx, exe: &Path, a: &Archive, name: &str, out: &Path) -> Result<usize> {
+    if let Some(g) = exe.parent() {
+        let _ = GAME.set(g.to_path_buf());
+    }
+    let names = joaat_names(exe)?;
+    let lookup = |h: u32| names.get(&h).cloned();
+    let (mut ds, mut n) = (Vec::new(), 0);
+    for e in a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(&ctx.exe.platform.ext("dr"))) {
+        // a model vicerpf does not read is left out of the picture
+        if let Ok(d) = a.read(&ctx.exe, e).and_then(|d| model::drawables(&d, e.virt as usize)) {
+            n += 1;
+            ds.extend(d);
+        }
+    }
+    ensure!(!ds.is_empty(), "{} has no model vicerpf reads", a.label);
+    glb(ctx, ds, name, &out.join(name), &Dict(&lookup), None)?;
+    Ok(n)
+}
+
 /// `--join`: the models of `a` whose name matches one of `patterns`, in one glTF named after the first
 /// entry the first pattern matched, on the bones of the entry `skeleton` (a ped's parts on the fragment that holds the ped's
 /// skeleton). A pattern with a `/` or `\` is `<archive>/<pattern>`: parts of another archive (a ped's
