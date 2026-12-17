@@ -142,7 +142,12 @@ pub fn slices(t: &Texture) -> Result<Vec<Vec<Vec<u8>>>> {
         return Ok(vec![levels(t)?]);
     }
     if t.kind == 3 {
-        return Err(anyhow::Error::new(crate::convert::NotRead("volume textures")).context(format!("volumes ({} slices) are not read", t.depth)));
+        // shortcut: volumes of one level and 8-byte pixels only (112 of the game's 120); the others' tiles did not
+        // show one pattern (`volume_tile_pattern`): find theirs when a mod needs one
+        if t.levels == 1 && t.format.bytes == Some(8) && !t.format.block {
+            return volume(t);
+        }
+        return Err(anyhow::Error::new(crate::convert::NotRead("volume textures")).context(format!("volumes ({} slices, {} levels, DXGI {}) are not read, but for ones of one level and 8-byte pixels", t.depth, t.levels, t.format.dxgi)));
     }
     let n = t.depth as usize;
     ensure!(t.data.len() % n == 0, "{} bytes for {n} slices", t.data.len());
@@ -150,6 +155,28 @@ pub fn slices(t: &Texture) -> Result<Vec<Vec<Vec<u8>>>> {
         .chunks(t.data.len() / n)
         .map(|d| levels(&Texture { name: String::new(), depth: 1, data: d.to_vec(), ..*t }))
         .collect()
+}
+
+/// The 4 KiB tile of a volume of 8-byte pixels: 8 x 8 x 8 of them, the address bits x, z, y in turn from the lowest
+/// (3D Morton order). Of the game's 112 such volumes (DXGI 10, the 17-cubed colour tables among them), every one
+/// is smoothest read this way (`volume_tile_pattern`); the tiles go in x, then y, then z.
+const VOLUME_8: &str = "xzyxzyxzy";
+
+/// A volume of one level and 8-byte pixels as its depth slices, each a level of `width` x `height` row-major.
+fn volume(t: &Texture) -> Result<Vec<Vec<Vec<u8>>>> {
+    let (w, h, d) = (t.width as usize, t.height as usize, t.depth as usize);
+    let (nx, ny, nz) = (w.div_ceil(8), h.div_ceil(8), d.div_ceil(8));
+    ensure!(t.data.len() == nx * ny * nz * 4096, "{} bytes for a volume of {w} x {h} x {d} in 4 KiB tiles of 8 x 8 x 8", t.data.len());
+    let at = |x: usize, y: usize, z: usize| {
+        let tile = ((z / 8) * ny + y / 8) * nx + x / 8;
+        let (mut c, mut o) = ([x % 8, z % 8, y % 8], 0);
+        for (i, k) in VOLUME_8.bytes().map(|b| match b { b'x' => 0, b'z' => 1, _ => 2 }).enumerate() {
+            o |= (c[k] & 1) << i;
+            c[k] >>= 1;
+        }
+        tile * 4096 + o * 8
+    };
+    Ok((0..d).map(|z| vec![(0..h).flat_map(|y| (0..w).flat_map(move |x| t.data[at(x, y, z)..at(x, y, z) + 8].to_vec())).collect()]).collect())
 }
 
 /// Level 0 of `t`, detiled: its elements row-major.
@@ -656,16 +683,18 @@ pub fn dds(t: &Texture, levels: &[Vec<u8>]) -> Vec<u8> {
 pub fn dds_slices(t: &Texture, slices: &[Vec<Vec<u8>>]) -> Vec<u8> {
     let levels = &slices[0];
     let cube = t.kind == 2 && slices.len() % 6 == 0;
+    // a volume (one level): its depth slices in turn are the DDS's data, as they are here
+    let volume = t.kind == 3;
     let lv0 = &levels[0];
     let mut d = Vec::with_capacity(148 + slices.iter().flatten().map(Vec::len).sum::<usize>());
     let mut put = |v: u32| d.extend_from_slice(&v.to_le_bytes());
     put(0x2053_4444); // "DDS "
     put(124);
-    put(0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | if t.format.block { 0x80000 } else { 0x8 }); // CAPS HEIGHT WIDTH PIXELFORMAT MIPMAPCOUNT LINEARSIZE|PITCH
+    put(0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | if t.format.block { 0x80000 } else { 0x8 } | if volume { 0x80_0000 } else { 0 }); // CAPS HEIGHT WIDTH PIXELFORMAT MIPMAPCOUNT LINEARSIZE|PITCH DEPTH
     put(t.height);
     put(t.width);
     put(if t.format.block { lv0.len() as u32 } else { lv0.len() as u32 / t.height.max(1) });
-    put(0);
+    put(if volume { slices.len() as u32 } else { 0 });
     put(levels.len() as u32);
     for _ in 0..11 {
         put(0);
@@ -677,14 +706,14 @@ pub fn dds_slices(t: &Texture, slices: &[Vec<Vec<u8>>]) -> Vec<u8> {
         put(0);
     }
     put(0x1000 | if levels.len() > 1 || slices.len() > 1 { 0x8 } else { 0 } | if levels.len() > 1 { 0x40_0000 } else { 0 }); // TEXTURE, COMPLEX, MIPMAP
-    put(if cube { 0x200 | 0xFC00 } else { 0 }); // CUBEMAP and its six faces
+    put(if cube { 0x200 | 0xFC00 } else if volume { 0x20_0000 } else { 0 }); // CUBEMAP and its six faces, VOLUME
     for _ in 0..3 {
         put(0);
     }
     put(t.format.dxgi);
-    put(3); // TEXTURE2D
+    put(if volume { 4 } else { 3 }); // TEXTURE3D, TEXTURE2D
     put(if cube { 4 } else { 0 }); // TEXTURECUBE
-    put(if cube { slices.len() / 6 } else { slices.len() } as u32);
+    put(if cube { slices.len() / 6 } else if volume { 1 } else { slices.len() } as u32);
     put(0);
     for l in slices.iter().flatten() {
         d.extend_from_slice(l);
@@ -1079,8 +1108,94 @@ mod tests {
         println!("slice 1 smoother read slice-major: {slice_major}, level-major: {level_major}");
         println!("(kind, read): {read:?}");
         assert!(slice_major > 0 && level_major == 0);
-        // every array and cube map reads; no volume does
-        assert!(read.keys().all(|&(kind, ok)| ok == (kind != 3)));
+        // every array and cube map reads; of the volumes, the 112 of one level and 8-byte pixels
+        assert!(!read.contains_key(&(1, false)) && !read.contains_key(&(2, false)) && read.get(&(3, true)) == Some(&112) && read.get(&(3, false)) == Some(&8));
+    }
+
+    /// How a volume's 4 KiB tiles hold its elements: of every way to give the tile's address bits to x, y
+    /// and z (as many to each as a cube of tile takes), the one whose volumes are smoothest in all three
+    /// directions, the tiles in x, then y, then z. The DXGI 10 volumes (one level each; VOLUME_DXGI= takes
+    /// others, which did not agree on one); their half floats compared as values.
+    #[test]
+    #[ignore]
+    fn volume_tile_pattern() {
+        let mut want = std::collections::HashSet::new();
+        crate::tests::virtual_blocks(&[5], |name, _, d, virt| {
+            if dictionary(&XBOX_SERIES, d, virt).is_ok_and(|ts| ts.iter().any(|t| t.kind == 3)) {
+                want.insert(name.to_string());
+            }
+        });
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let mut wins = std::collections::BTreeMap::<(usize, String), usize>::new();
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| want.contains(&format!("{}/{}", a.label, ctx.name(e)))) {
+                let d = a.read(&ctx.exe, e).unwrap();
+                let only = Some(std::env::var("VOLUME_DXGI").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(10));
+                for t in dictionary(&XBOX_SERIES, &d, e.virt as usize).unwrap().into_iter().filter(|t| t.kind == 3 && t.levels == 1 && !t.format.block && only.is_none_or(|o| o == t.format.dxgi)) {
+                    let Some(elem) = t.format.bytes else { continue };
+                    let bits = 12 - elem.trailing_zeros() as usize;
+                    let (w, h, dp) = (t.width as usize, t.height as usize, t.depth as usize);
+                    let mut best: Option<(f64, String)> = None;
+                    for m in 0..3usize.pow(bits as u32) {
+                        let pat: String = (0..bits).map(|i| ['x', 'y', 'z'][m / 3usize.pow(i as u32) % 3]).collect();
+                        let n = |c: char| pat.chars().filter(|&x| x == c).count();
+                        if n('x') < n('y') || n('y') < n('z') || n('x') > n('z') + 1 {
+                            continue;
+                        }
+                        let (tx, ty, tz) = (1 << n('x'), 1 << n('y'), 1 << n('z'));
+                        let (nx, ny, nz) = (w.div_ceil(tx), h.div_ceil(ty), dp.div_ceil(tz));
+                        if nx * ny * nz * 4096 != t.data.len() {
+                            continue;
+                        }
+                        // element (x, y, z) -> its place in the stored bytes
+                        let at = |x: usize, y: usize, z: usize| {
+                            let tile = ((z / tz) * ny + y / ty) * nx + x / tx;
+                            let (mut lx, mut ly, mut lz, mut o) = (x % tx, y % ty, z % tz, 0);
+                            for (i, c) in pat.chars().enumerate() {
+                                let v = match c { 'x' => &mut lx, 'y' => &mut ly, _ => &mut lz };
+                                o |= (*v & 1) << i;
+                                *v >>= 1;
+                            }
+                            tile * 4096 + o * elem
+                        };
+                        let mut sum = 0f64;
+                        for z in 0..dp {
+                            for y in 0..h {
+                                for x in 0..w {
+                                    let a0 = at(x, y, z);
+                                    for (dx, dy, dz) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+                                        if x + dx < w && y + dy < h && z + dz < dp {
+                                            let b0 = at(x + dx, y + dy, z + dz);
+                                            sum += if t.format.dxgi == 10 {
+                                                // half floats: the values, not their bytes, whose low halves jump
+                                                let f = |o: usize| half::f16::from_le_bytes([t.data[o], t.data[o + 1]]).to_f64();
+                                                (0..4).map(|k| (f(a0 + 2 * k) - f(b0 + 2 * k)).abs()).filter(|v| v.is_finite()).sum::<f64>()
+                                            } else {
+                                                (0..elem).map(|k| (t.data[a0 + k] as f64 - t.data[b0 + k] as f64).abs()).sum::<f64>()
+                                            };
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if best.as_ref().is_none_or(|b| sum < b.0) {
+                            best = Some((sum, pat));
+                        }
+                    }
+                    if let Some((_, pat)) = best {
+                        *wins.entry((elem, pat)).or_default() += 1;
+                    } else {
+                        println!("{}: {}x{}x{} DXGI {}: no pattern fits {} bytes", t.name, w, h, dp, t.format.dxgi, t.data.len());
+                    }
+                }
+            }
+        }
+        for ((e, p), n) in &wins {
+            println!("{e} bytes: {p} the smoothest for {n}");
+        }
+        if std::env::var("VOLUME_DXGI").is_err() {
+            assert_eq!(wins.into_iter().collect::<Vec<_>>(), [((8, VOLUME_8.to_string()), 112)]);
+        }
     }
 
     /// Every texture of every `.ztd` of the package (VICERPF_GAME_DIR; virtual blocks only, the pixels
