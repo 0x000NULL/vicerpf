@@ -1,0 +1,138 @@
+//! The app's backend: `vicerpf gui <game> --serve`, started as a child process, and its local API (the one the
+//! old WebView window calls). The child prints its address, then `token <t>`, which every /api/ call carries.
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+/// Where the backend is: starting (its last line of output), ready, or failed (why).
+#[derive(Clone)]
+pub enum State {
+    Starting(String),
+    Ready,
+    Failed(String),
+}
+
+pub struct Backend {
+    child: Option<Child>,
+    shared: Arc<Mutex<(State, Option<(String, String)>)>>,
+}
+
+/// vicerpf's program: VICERPF_BIN, else beside this app, else on the PATH.
+fn program() -> PathBuf {
+    if let Some(p) = std::env::var_os("VICERPF_BIN") {
+        return PathBuf::from(p);
+    }
+    let name = if cfg!(windows) { "vicerpf.exe" } else { "vicerpf" };
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name))).filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// The address and token in the backend's output lines, as far as they have come.
+fn parse(line: &str, url: &mut Option<String>, token: &mut Option<String>) {
+    if let Some(rest) = line.strip_prefix("vicerpf gui at ") {
+        *url = rest.split_whitespace().next().map(|u| u.trim_end_matches('/').to_string());
+    } else if let Some(t) = line.strip_prefix("token ") {
+        *token = Some(t.trim().to_string());
+    }
+}
+
+impl Backend {
+    pub fn start(game: &Path) -> Backend {
+        let shared = Arc::new(Mutex::new((State::Starting("starting vicerpf".into()), None)));
+        let child = Command::new(program()).arg("gui").arg(game).arg("--serve").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                shared.lock().unwrap().0 = State::Failed(format!("{} could not be started: {e}", program().display()));
+                return Backend { child: None, shared };
+            }
+        };
+        // what it says while it reads the archives shows in the window
+        if let Some(err) = child.stderr.take() {
+            let s = shared.clone();
+            std::thread::spawn(move || {
+                for l in BufReader::new(err).lines().map_while(Result::ok) {
+                    let mut g = s.lock().unwrap();
+                    match &g.0 {
+                        State::Starting(_) => g.0 = State::Starting(l),
+                        State::Failed(f) if !l.trim().is_empty() => g.0 = State::Failed(format!("{f}\n{l}")),
+                        _ => {}
+                    }
+                }
+            });
+        }
+        let out = child.stdout.take().unwrap();
+        let s = shared.clone();
+        std::thread::spawn(move || {
+            let (mut url, mut token) = (None, None);
+            let mut lines = BufReader::new(out).lines();
+            for l in lines.by_ref().map_while(Result::ok) {
+                parse(&l, &mut url, &mut token);
+                if let (Some(u), Some(t)) = (&url, &token) {
+                    *s.lock().unwrap() = (State::Ready, Some((u.clone(), t.clone())));
+                    break;
+                }
+            }
+            // the rest of its output is not needed, but must be read so it never blocks on a full pipe
+            for _ in lines {}
+            let mut g = s.lock().unwrap();
+            if !matches!(g.0, State::Ready) {
+                let why = match &g.0 {
+                    State::Starting(l) => l.clone(),
+                    _ => String::new(),
+                };
+                g.0 = State::Failed(format!("vicerpf stopped: {why}"));
+            }
+        });
+        Backend { child: Some(child), shared }
+    }
+
+    pub fn state(&self) -> State {
+        self.shared.lock().unwrap().0.clone()
+    }
+
+    /// GET `path` (with its query, `/api/...?...`): the body, or why not.
+    pub fn get(&self, path: &str) -> Result<Vec<u8>, String> {
+        let (url, token) = self.shared.lock().unwrap().1.clone().ok_or("vicerpf is not ready yet")?;
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let mut r = ureq::get(&format!("{url}{path}{sep}t={token}")).config().http_status_as_error(false).build().call().map_err(|e| e.to_string())?;
+        let ok = r.status().is_success();
+        let mut body = Vec::new();
+        r.body_mut().as_reader().read_to_end(&mut body).map_err(|e| e.to_string())?;
+        if ok { Ok(body) } else { Err(String::from_utf8_lossy(&body).into_owned()) }
+    }
+
+    pub fn json(&self, path: &str) -> Result<serde_json::Value, String> {
+        serde_json::from_slice(&self.get(path)?).map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        if let Some(c) = &mut self.child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// A query value, percent-encoded.
+pub fn enc(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_backend_s_address_and_token_are_read_from_its_output() {
+        let (mut url, mut token) = (None, None);
+        for l in ["reading the archives of G ...", "vicerpf gui at http://127.0.0.1:5123/ (staged changes in W)", "token 00ff", "Ctrl+C stops"] {
+            parse(l, &mut url, &mut token);
+        }
+        assert_eq!((url.as_deref(), token.as_deref()), (Some("http://127.0.0.1:5123"), Some("00ff")));
+        assert_eq!(enc("/a b/ü"), "/a%20b/%C3%BC");
+    }
+}

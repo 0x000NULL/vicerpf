@@ -389,6 +389,24 @@ impl App<'_> {
         Ok(Reply { status: "200 OK", kind, body, name: Some(format!("{i:03}_{:08x}.{ext}", s.hash)) })
     }
 
+    fn pcm(&self, p: &str, i: usize) -> Result<Reply> {
+        let d = self.bytes(p)?;
+        let ss = awc::streams(&d)?;
+        let s = ss.get(i).context("no such stream")?;
+        let body = match s.codec {
+            0x00 => awc::wav(s)?,
+            0x0B => {
+                let ch = if s.packets.first().is_some_and(|p| p.first().is_some_and(|t| t & 4 != 0)) { 2 } else { 1 };
+                let pcm = crate::sound::decode_opus(&s.packets, ch)?;
+                // the encoder's delay left out, as the game's sample count has it
+                let skip = (awc::PRE_SKIP as usize * ch).min(pcm.len());
+                crate::sound::wav16(&crate::sound::Pcm { samples: pcm[skip..].iter().map(|&v| v as f32 / 32768.0).collect(), channels: ch, rate: 48_000 })
+            }
+            c => bail!("stream {i} is codec 0x{c:02X}, which is not decoded"),
+        };
+        Ok(Reply { status: "200 OK", kind: "audio/wav", body, name: Some(format!("{i:03}_{:08x}.wav", s.hash)) })
+    }
+
     /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
     /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
@@ -595,6 +613,8 @@ impl App<'_> {
             ("GET", "/api/plugin") => self.plugin_out(p),
             ("GET", "/api/tex") => self.tex(p, i()?, q.contains_key("staged"), q.get("ev").and_then(|e| e.parse::<f32>().ok()).filter(|e| e.is_finite())),
             ("GET", "/api/audio") => self.audio(p, i()?),
+            // a stream decoded, as 16-bit WAV (the native app plays and draws it without an Opus decoder)
+            ("GET", "/api/pcm") => self.pcm(p, i()?),
             ("GET", "/api/staged") => ok_json(self.staged()?),
             // a staged file's own bytes (the XML editor shows a staged edit again)
             ("GET", "/api/staged-file") => {
@@ -983,6 +1003,8 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
             Open::Window => window(&url),
             Open::Browser => open_browser(&url),
             Open::No => {
+                // for a program that runs this as its backend (the native app): the token its calls carry
+                println!("token {}", app.token);
                 println!("Ctrl+C stops");
                 loop {
                     std::thread::park();
