@@ -8,7 +8,10 @@ The archives store two hashes of each name (MurmurHash3 and joaat), not the name
 the executable, the package's loose files and every entry's contents for strings that hash to an entry,
 then tries the start of one known name joined to the end of another (`n07_w13_005` + `_slod_children3`),
 the wrappings names put around other names (`clothsim_<model>_cloth001`, `<part>_lod2`) around every
-known name, and names that differ from known ones only in their numbers (`navmesh[12][40]`, `tw2_17`). The
+known name, names that differ from known ones only in their numbers (`navmesh[12][40]`, `tw2_17`,
+`tw5_14_instances_12`) or in one single letter (`int_con_2_gfa_e17` from `..._w17`), the parts of names
+in one archive joined, and every 32-bit number in decimal (occlusion files are named so). It runs these
+rules again until a pass adds under 100 names. The
 list goes to `names.txt` in your local app data folder (`--names` or `VICERPF_NAMES` to choose; a
 `--names` file that does not exist is an error, except for `names build`, which makes it); it is
 built from your copy and never shipped. Entries without a name show as 16 hex digits plus their type's
@@ -24,10 +27,24 @@ github.com/rpfexplorer/ViceViewerVI) and keeps the names in it that match an ent
 only; `--offline` skips it. That list gives its source for each name: 855,930 of its 887,445 come
 from the Xbox file list of OpenVI-CE (github.com/OpenVI-CE-Team/GTA6-StringsDatabase), whose work most
 known names are. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 95.5% of entries
-with 0 joaat mismatches (`--offline`: 54.8%, from the package alone; most of the rest, bare map tile,
+with 0 joaat mismatches (`--offline`: 58.0%, from the package alone; most of the rest, bare map tile,
 placement and LOD names, do not occur as text in anything the scan reads). Still unnamed then:
 scripted speech (30,644 files) and the text tables of the same conversations (652 names in 13
 languages), whose names no file of the package holds as text: the scripts refer to them by hash.
+
+**vicerpf's own list.** [names/vicerpf-names.tsv.gz](../names/vicerpf-names.tsv.gz) is the list `names build
+--offline` makes from Xbox 1.0.2.1 alone, MIT licensed. Each line is `name<TAB>how`: the game file the
+name was found in as text, or the rule that made it (`number`, `letter`, `join`, ... listed in
+[names/README.md](../names/README.md)). Its rule is strict: names come only from the game's own files
+and from rules checked against the game's own 64-bit hashes. Nothing in it comes from another
+project's list. To make it again:
+
+```
+vicerpf names build <game> --offline --names new.txt --with-source vicerpf-names.tsv.gz
+```
+
+Start from a list that does not exist yet (`new.txt` here), so every name gets its way. It takes
+about 9 minutes and names 727,784 of the 1,255,039 entries (58.0%, 0 joaat mismatches).
 
 **OpenVI-CE's database.** The fullest list of GTA VI file names is OpenVI-CE's GTA6-StringsDatabase
 (https://github.com/OpenVI-CE-Team/GTA6-StringsDatabase, (c) OpenVI-CE, all rights reserved: read its

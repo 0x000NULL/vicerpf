@@ -1,6 +1,7 @@
 //! Entry names. Archives store only hashes of them (crate::hash), so names come from a local list that
-//! `vicerpf names build` collects from the user's own copy of the game: one name per line, kept on the
-//! user's machine and never shipped with vicerpf.
+//! `vicerpf names build` collects from the user's own copy of the game: one name per line. The build
+//! keeps how it found each name (a game file, or one of the [`RULES`]), which `names build --with-source`
+//! writes beside the list: names/vicerpf-names.tsv.gz in the repository is that file for Xbox 1.0.2.1.
 
 use crate::hash::name64;
 use anyhow::{Context, Result};
@@ -10,8 +11,26 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub struct Names {
     by_hash: HashMap<u64, String>,
+    /// how each name added by `add_how` was found: a game file or a rule of [`RULES`]
+    how: HashMap<u64, String>,
     pub path: Option<PathBuf>,
 }
+
+/// The rules `names build` makes names by, each a name and what it does. Every name a rule makes is
+/// kept only when an entry of the package has its 64-bit hash.
+pub const RULES: &[(&str, &str)] = &[
+    ("format", "a printf format string found in a game file, its numbers filled in"),
+    ("pattern", "a naming pattern of the archives (PATTERNS), its numbers filled in"),
+    ("start", "the start of a known name, cut before a _ / or @"),
+    ("swap", "a map swap of a navmeshes_swaps manifest joined to a known grid cell"),
+    ("join", "the start of one known name joined to the end of another"),
+    ("wrap", "a known name inside a wrapping seen around other known names"),
+    ("number", "a known name with one or two of its numbers changed"),
+    ("series", "a known name with one number run through 0 to 99,999"),
+    ("letter", "a known name with one single letter changed (a to z)"),
+    ("sibling", "a start and an end of names in the same archive, joined"),
+    ("decimal", "a number from 0 to 4,294,967,295 written in decimal"),
+];
 
 impl Names {
     /// The user's vicerpf data folder: where the default list and the plugins are.
@@ -51,6 +70,41 @@ impl Names {
             return false;
         }
         self.by_hash.insert(name64(name), name.to_ascii_lowercase()).is_none()
+    }
+
+    /// `add`, keeping `how` the name was found when the list has no way for it yet.
+    pub fn add_how(&mut self, name: &str, how: &str) -> bool {
+        let new = self.add(name);
+        if !name.is_empty() {
+            self.how.entry(name64(name)).or_insert_with(|| how.to_string());
+        }
+        new
+    }
+
+    pub fn how(&self, hash: u64) -> Option<&str> {
+        self.how.get(&hash).map(String::as_str)
+    }
+
+    /// Writes `name<TAB>how` for every name whose way is known, sorted by name (gzip when `path` ends in
+    /// .gz); `fix` may rewrite a way first (a file found by its place in the package, written as its
+    /// path). Returns how many.
+    pub fn save_how(&self, path: &Path, fix: impl Fn(&str) -> String) -> Result<usize> {
+        let mut all: Vec<(&str, String)> = self.how.iter().filter_map(|(h, w)| Some((self.get(*h)?, fix(w)))).collect();
+        all.sort_unstable();
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let text: String = all.iter().map(|(n, w)| format!("{n}\t{w}\n")).collect();
+        let bytes = if path.extension().is_some_and(|x| x == "gz") {
+            use std::io::Write;
+            let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+            z.write_all(text.as_bytes())?;
+            z.finish()?
+        } else {
+            text.into_bytes()
+        };
+        std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
+        Ok(all.len())
     }
 
     pub fn get(&self, hash: u64) -> Option<&str> {
@@ -258,7 +312,49 @@ pub fn expand(name: &str, runs: &[(usize, usize)], which: &[usize], mut f: impl 
     }
 }
 
-//// Every name `name` gives with its digit run `k` replaced by each number below 100,000 (below 10^w at
+/// Names that differ from `name` in its digit run `k` where `expand` stops: an unpadded run of up to
+/// three digits takes every value below 1000 (`tw5_14_instances_9` gives `_12`), and an unpadded run of
+/// two to four digits also every smaller value zero-padded to its width (`tw5_10` gives `tw5_07`).
+pub fn widen(name: &str, runs: &[(usize, usize)], k: usize, mut f: impl FnMut(&str)) {
+    use std::fmt::Write;
+    let (s, e) = runs[k];
+    let w = e - s;
+    if w > 1 && name.as_bytes()[s] == b'0' {
+        return;
+    }
+    let mut buf = String::new();
+    let mut put = |v: u32, pad: usize| {
+        buf.clear();
+        buf.push_str(&name[..s]);
+        let _ = write!(buf, "{v:0pad$}");
+        buf.push_str(&name[e..]);
+        f(&buf);
+    };
+    if w <= 3 {
+        (10u32.pow(w as u32)..1000).for_each(|v| put(v, 0));
+    }
+    if (2..=4).contains(&w) {
+        (0..10u32.pow(w as u32 - 1)).for_each(|v| put(v, w));
+    }
+}
+
+/// The places of `name` that hold a single letter between non-letters (`e` of `gfa_e17`, `b` of `01b`).
+pub fn letter_slots(name: &str) -> Vec<usize> {
+    let b = name.as_bytes();
+    let alpha = |j: usize| b.get(j).is_some_and(u8::is_ascii_lowercase);
+    (0..b.len()).filter(|&i| alpha(i) && !(i > 0 && alpha(i - 1)) && !alpha(i + 1)).collect()
+}
+
+/// `name` with the letter at `i` (a place of `letter_slots`) changed to each of a to z.
+pub fn letters(name: &str, i: usize, mut f: impl FnMut(&str)) {
+    let mut c = name.as_bytes().to_vec();
+    for l in b'a'..=b'z' {
+        c[i] = l;
+        f(std::str::from_utf8(&c).unwrap());
+    }
+}
+
+/// Every name `name` gives with its digit run `k` replaced by each number below 100,000 (below 10^w at
 /// the same width when zero-padded): for series, names that share a template many times
 /// (`core_5708`: core_0 to core_16383 in a gesture archive), whose numbers go well past the ones seen.
 pub fn expand_series(name: &str, runs: &[(usize, usize)], k: usize, mut f: impl FnMut(&str)) {
@@ -344,6 +440,41 @@ mod tests {
         e.sort();
         assert_eq!(s, ["n01", "n01_w02"]);
         assert_eq!(e, ["_slod"]);
+    }
+
+    #[test]
+    fn numbers_widen_and_letters_change() {
+        let mut v = Vec::new();
+        widen("tw5_14_instances_9", &digit_runs("tw5_14_instances_9"), 2, |s| v.push(s.to_string()));
+        assert!(v.contains(&"tw5_14_instances_12".to_string()) && v.len() == 990, "{}", v.len());
+        v.clear();
+        widen("tw5_10", &digit_runs("tw5_10"), 1, |s| v.push(s.to_string()));
+        assert!(v.contains(&"tw5_07".to_string()) && v.contains(&"tw5_999".to_string()) && !v.contains(&"tw5_7".to_string()));
+        v.clear();
+        widen("x_05", &digit_runs("x_05"), 0, |s| v.push(s.to_string()));
+        assert!(v.is_empty());
+        assert_eq!(letter_slots("int_con_1_gfa_e17_01b"), [14, 20]);
+        let mut l = Vec::new();
+        letters("a_01b", 4, |s| l.push(s.to_string()));
+        assert_eq!((l.len(), l[0].as_str(), l[25].as_str()), (26, "a_01a", "a_01z"));
+    }
+
+    #[test]
+    fn ways_are_kept_for_new_names_only() {
+        let mut n = Names::default();
+        assert!(n.add_how("Tw5_14", "a.rpf/b.zmt"));
+        assert!(!n.add_how("tw5_14", "number"));
+        assert_eq!(n.how(name64("tw5_14")), Some("a.rpf/b.zmt"));
+        let p = std::env::temp_dir().join(format!("vicerpf-how-{}.tsv", std::process::id()));
+        assert_eq!(n.save_how(&p, |w| w.to_uppercase()).unwrap(), 1);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "tw5_14\tA.RPF/B.ZMT\n");
+        std::fs::remove_file(p).unwrap();
+        let gz = std::env::temp_dir().join(format!("vicerpf-how-{}.tsv.gz", std::process::id()));
+        n.save_how(&gz, str::to_string).unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&std::fs::read(&gz).unwrap()[..]), &mut text).unwrap();
+        assert_eq!(text, "tw5_14\ta.rpf/b.zmt\n");
+        std::fs::remove_file(gz).unwrap();
     }
 
     #[test]

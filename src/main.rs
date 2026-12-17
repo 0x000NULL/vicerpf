@@ -45,7 +45,7 @@ use exe::Exe;
 use names::Names;
 use rayon::prelude::*;
 use rpf::{Archive, Entry};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -574,6 +574,11 @@ enum NamesCmd {
         /// is otherwise added as with --add
         #[arg(long)]
         offline: bool,
+        /// Also write each name the build found with how it found it, `name<TAB>how` (a game file, or a rule
+        /// of the names build: format, number, letter, ...; gzip when FILE ends in .gz);
+        /// names/vicerpf-names.tsv.gz is this file for the package alone (--offline, from an empty list)
+        #[arg(long, value_name = "FILE")]
+        with_source: Option<PathBuf>,
     },
     /// How many entries of each archive the name list names; with --unnamed, which archives and entry
     /// types have the most entries it does not name
@@ -941,7 +946,7 @@ fn run(cli: Cli) -> Result<()> {
                 Ok(())
             })
         }
-        Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline),
+        Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline, with_source } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline, with_source.as_deref()),
         Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Catalog { kind, dir, glb } => match kind.as_str() {
@@ -1498,14 +1503,15 @@ fn info(ctx: &Ctx, a: &Archive) -> Result<()> {
     Ok(())
 }
 
-fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, fetch: bool) -> Result<()> {
+fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, fetch: bool, sources: Option<&Path>) -> Result<()> {
     let path = ctx.names.path.clone().context("no place for the name list: pass --names")?;
     let archives = ctx.archives(dir)?;
     let need: HashSet<u64> = archives.iter().flat_map(|a| a.entries.iter().map(|e| e.name)).collect();
     eprintln!("{} archives, {} distinct names to find, {} known", archives.len(), need.len(), ctx.names.len());
-    let found = std::sync::Mutex::new(HashSet::<String>::new());
+    // each name with the file it was found in; an entry as \x01<archive index>\x01<hash>, its path written at the end
+    let found = std::sync::Mutex::new(HashMap::<String, String>::new());
     let formats = std::sync::Mutex::new(HashSet::<String>::new());
-    let check = |data: &[u8], local: &mut HashSet<String>| {
+    let check = |data: &[u8], src: &str, local: &mut HashMap<String, String>| {
         names::tokens(data, |t| {
             if t.contains('%') {
                 // format strings: expanded after the scan; kept per variant (mount prefix and folders cut)
@@ -1513,18 +1519,18 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, f
                 names::variants(t, |v| { f.insert(v.to_string()); });
             }
             names::variants(t, |v| {
-                if need.contains(&hash::name64(v)) {
-                    local.insert(v.to_string());
+                if need.contains(&hash::name64(v)) && !local.contains_key(v) {
+                    local.insert(v.to_string(), src.to_string());
                 }
             })
         })
     };
     // name lists, then the loose files of the package (the executable among them), then every entry's contents
-    let mut local = HashSet::new();
+    let mut local = HashMap::new();
     if fetch {
         match public_names() {
             Ok(text) => {
-                check(&text, &mut local);
+                check(&text, PUBLIC_NAMES, &mut local);
                 eprintln!("{PUBLIC_NAMES}: {} names", local.len());
             }
             Err(err) => eprintln!("warning: {PUBLIC_NAMES} not read ({err:#}); going on without it"),
@@ -1532,7 +1538,7 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, f
     }
     for f in add {
         let text = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
-        check(&text, &mut local);
+        check(&text, &f.display().to_string(), &mut local);
         eprintln!("{}: {} names", f.display(), local.len());
     }
     let mut loose = Vec::new();
@@ -1543,41 +1549,48 @@ fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, f
             if p.is_dir() { stack.push(p) } else if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf")) { loose.push(p) }
         }
     }
+    loose.sort();
     for p in loose {
         use std::io::Read;
         // large loose files are texture databases: only their first 64 MB (where their index is) is read
         let size = std::fs::metadata(&p)?.len();
         let mut data = Vec::new();
         std::fs::File::open(&p)?.take(if size <= 256 << 20 { size } else { 64 << 20 }).read_to_end(&mut data)?;
-        check(&data, &mut local);
+        check(&data, &p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/"), &mut local);
     }
     eprintln!("lists and loose files: {} names, {} format strings", local.len(), formats.lock().unwrap().len());
     found.lock().unwrap().extend(local);
-    if !scan {
-        let (found, formats) = (found.into_inner().unwrap(), formats.into_inner().unwrap());
-        return finish_build(ctx, found, formats, &need, &path, dir);
+    if scan {
+        let jobs: Vec<(usize, &Archive, &Entry)> = archives
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| a.entries.iter().filter(|e| e.ty != Some(0) && e.size <= max_mb << 20).map(move |e| (i, a, e)))
+            .collect();
+        let done = AtomicUsize::new(0);
+        let total = jobs.len();
+        jobs.par_iter().for_each(|&(i, a, e)| {
+            let mut local = HashMap::new();
+            if let Ok(data) = a.read(&ctx.exe, e) {
+                check(&data, &format!("\x01{i:06}\x01{:016x}", e.name), &mut local);
+            }
+            if !local.is_empty() {
+                // the first file in package order, whatever order the threads read them in (lists and loose files first)
+                let mut f = found.lock().unwrap();
+                for (n, s) in local {
+                    let w = f.entry(n).or_insert_with(|| s.clone());
+                    if w.starts_with('\x01') && s < *w {
+                        *w = s;
+                    }
+                }
+            }
+            let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if d % 50_000 == 0 {
+                eprintln!("  {d} of {total} entries read, {} names", found.lock().unwrap().len());
+            }
+        });
     }
-    let jobs: Vec<(&Archive, &Entry)> = archives
-        .iter()
-        .flat_map(|a| a.entries.iter().filter(|e| e.ty != Some(0) && e.size <= max_mb << 20).map(move |e| (a, e)))
-        .collect();
-    let done = AtomicUsize::new(0);
-    let total = jobs.len();
-    jobs.par_iter().for_each(|(a, e)| {
-        let mut local = HashSet::new();
-        if let Ok(data) = a.read(&ctx.exe, e) {
-            check(&data, &mut local);
-        }
-        if !local.is_empty() {
-            found.lock().unwrap().extend(local);
-        }
-        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if d % 50_000 == 0 {
-            eprintln!("  {d} of {total} entries read, {} names", found.lock().unwrap().len());
-        }
-    });
     let (found, formats) = (found.into_inner().unwrap(), formats.into_inner().unwrap());
-    finish_build(ctx, found, formats, &need, &path, dir)
+    finish_build(ctx, found, formats, &need, &path, dir, archives, sources)
 }
 
 /// ViceViewerVI's name list (MIT): read at run time and kept only in the user's own list, never shipped.
@@ -1591,178 +1604,230 @@ fn public_names() -> Result<Vec<u8>> {
     Ok(text)
 }
 
-/// Adds `found` and the names the format strings make, then names that differ from known ones only in
-/// their numbers, until no more turn up.
-fn finish_build(mut ctx: Ctx, found: HashSet<String>, mut formats: HashSet<String>, need: &HashSet<u64>, path: &Path, dir: &Path) -> Result<()> {
-    let before = ctx.names.len();
-    formats.extend(names::PATTERNS.iter().map(|p| p.to_string()));
-    let from_formats: HashSet<String> = formats
-        .par_iter()
-        .fold(HashSet::new, |mut acc, fmt| {
-            names::format_names(fmt, |c| {
-                if need.contains(&hash::name64(c)) {
+/// The candidates `f` makes for each of `jobs` that name an entry. Candidates must be lowercase (their
+/// hash is taken as they are).
+fn hits<T: Sync>(jobs: &[T], need: &HashSet<u64>, f: impl Fn(&T, &mut dyn FnMut(&str)) + Sync) -> HashSet<String> {
+    jobs.par_iter()
+        .fold(HashSet::new, |mut acc, j| {
+            f(j, &mut |c: &str| {
+                if need.contains(&hash::murmur3_lo(c.as_bytes())) {
                     acc.insert(c.to_string());
                 }
             });
             acc
         })
-        .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
-    eprintln!("{} format strings: {} names", formats.len(), from_formats.len());
-    let mut fresh: Vec<String> = found.into_iter().chain(from_formats).filter(|n| ctx.names.add(n)).collect();
-    // the start of a known name on its own (`csc_mlm_dlvr3` from `csc_mlm_dlvr3_po_rmndr`: text tables
-    // are named after the conversations their lines belong to)
-    let (starts, _) = names::parts(ctx.names.all(), 1);
-    let new = starts.iter().filter(|s| need.contains(&hash::name64(s))).cloned().collect::<Vec<_>>().into_iter().filter(|n| ctx.names.add(n)).count();
-    eprintln!("starts of names: {} tried, {new} new", starts.len());
-    // map swaps: `<swap>_navmesh[x][y]` and `<swap>_coverregion[x][y]`, the swap names being the strings
-    // of the *_swaps manifests (navmeshes_swaps.zmt) and the cells those of the known grid names
-    let cells: HashSet<(u32, u32)> = ctx.names.all().flat_map(|n| {
-        let mut v = Vec::new();
-        let mut rest = n;
-        while let Some(i) = rest.find('[') {
-            let t = &rest[i + 1..];
-            let parse = |t: &str| -> Option<(u32, u32, usize)> {
-                let (x, t2) = t.split_once("][")?;
-                let (y, _) = t2.split_once(']')?;
-                Some((x.parse().ok()?, y.parse().ok()?, x.len() + y.len() + 3))
-            };
-            match parse(t) {
-                Some((x, y, len)) => { v.push((x, y)); rest = &t[len..]; }
-                None => rest = t,
-            }
-        }
-        v
-    }).collect();
-    let mut swaps = HashSet::new();
-    for a in ctx.archives(dir)?.into_iter().filter(|a| a.label.contains("navmeshes")) {
-        for e in a.entries.iter().filter(|e| e.ty != Some(0) && ctx.names.get(e.name).is_some_and(|n| n.ends_with("_swaps"))) {
-            if let Ok(d) = a.read(&ctx.exe, e) {
-                names::tokens(&d, |t| { swaps.insert(t.to_ascii_lowercase()); });
-            }
-        }
+        .reduce(HashSet::new, |mut a, b| { a.extend(b); a })
+}
+
+/// Adds `got` to the list as made by `rule`; how many were new.
+fn keep(names: &mut Names, got: impl IntoIterator<Item = String>, rule: &str) -> usize {
+    got.into_iter().filter(|n| names.add_how(n, rule)).count()
+}
+
+/// Adds `found` (each name with the file it was found in), then the names the rules of names::RULES make
+/// from the known ones, every rule in turn until a pass adds under 100. With `sources`, writes there each
+/// name with how it was found.
+#[allow(clippy::too_many_arguments)]
+fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<String>, need: &HashSet<u64>, path: &Path, dir: &Path, archives: Vec<Archive>, sources: Option<&Path>) -> Result<()> {
+    let before = ctx.names.len();
+    for (n, w) in &found {
+        ctx.names.add_how(n, w);
     }
-    let swapped: HashSet<String> = swaps.par_iter().fold(HashSet::new, |mut acc, s| {
-        for &(x, y) in &cells {
-            for kind in ["navmesh", "coverregion"] {
-                let c = format!("{s}_{kind}[{x}][{y}]");
-                if need.contains(&hash::name64(&c)) {
-                    acc.insert(c);
+    let formats: Vec<String> = formats.into_iter().collect();
+    let new = keep(&mut ctx.names, hits(&formats, need, |f, out| names::format_names(f, out)), "format");
+    eprintln!("{} format strings: {new} new", formats.len());
+    let new = keep(&mut ctx.names, hits(names::PATTERNS, need, |f, out| names::format_names(f, out)), "pattern");
+    eprintln!("patterns: {new} new");
+    // occlusion data is filed under 32-bit values written in decimal (`18590720`): every one is tried
+    let lows: Vec<u64> = (0..1u64 << 32).step_by(1 << 20).collect();
+    let new = keep(&mut ctx.names, hits(&lows, need, |&lo, out| {
+        use std::fmt::Write as _;
+        let mut buf = String::new();
+        for v in lo..lo + (1 << 20) {
+            buf.clear();
+            let _ = write!(buf, "{v}");
+            out(&buf);
+        }
+    }), "decimal");
+    eprintln!("decimal numbers: {new} new");
+    // the numbered rules see each name once: names fed to them, templates expanded, letter places changed
+    let (mut fed, mut seen, mut slots) = (HashSet::<String>::new(), HashSet::<String>::new(), HashSet::<String>::new());
+    let mut pairs = HashMap::<String, (usize, String, [usize; 2])>::new();
+    let mut series = HashMap::<String, usize>::new();
+    for pass in 1..=4 {
+        let at = ctx.names.len();
+        // the start of a known name on its own (`csc_mlm_dlvr3` from `csc_mlm_dlvr3_po_rmndr`: text tables
+        // are named after the conversations their lines belong to)
+        let (starts, _) = names::parts(ctx.names.all(), 1);
+        let new = keep(&mut ctx.names, starts.into_iter().filter(|s| need.contains(&hash::name64(s))).collect::<Vec<_>>(), "start");
+        eprintln!("pass {pass}: starts of names, {new} new");
+        if pass == 1 {
+            // map swaps: `<swap>_navmesh[x][y]` and `<swap>_coverregion[x][y]`, the swap names being the strings
+            // of the *_swaps manifests (navmeshes_swaps.zmt) and the cells those of the known grid names
+            let cells: Vec<(u32, u32)> = ctx.names.all().flat_map(|n| {
+                let mut v = Vec::new();
+                let mut rest = n;
+                while let Some(i) = rest.find('[') {
+                    let t = &rest[i + 1..];
+                    let parse = |t: &str| -> Option<(u32, u32, usize)> {
+                        let (x, t2) = t.split_once("][")?;
+                        let (y, _) = t2.split_once(']')?;
+                        Some((x.parse().ok()?, y.parse().ok()?, x.len() + y.len() + 3))
+                    };
+                    match parse(t) {
+                        Some((x, y, len)) => { v.push((x, y)); rest = &t[len..]; }
+                        None => rest = t,
+                    }
+                }
+                v
+            }).collect::<HashSet<_>>().into_iter().collect();
+            let mut swaps = HashSet::new();
+            for a in archives.iter().filter(|a| a.label.contains("navmeshes")) {
+                for e in a.entries.iter().filter(|e| e.ty != Some(0) && ctx.names.get(e.name).is_some_and(|n| n.ends_with("_swaps"))) {
+                    if let Ok(d) = a.read(&ctx.exe, e) {
+                        names::tokens(&d, |t| { swaps.insert(t.to_ascii_lowercase()); });
+                    }
                 }
             }
+            let swaps: Vec<String> = swaps.into_iter().collect();
+            let new = keep(&mut ctx.names, hits(&swaps, need, |s, out| {
+                for &(x, y) in &cells {
+                    for kind in ["navmesh", "coverregion"] {
+                        out(&format!("{s}_{kind}[{x}][{y}]"));
+                    }
+                }
+            }), "swap");
+            eprintln!("map swaps: {} swaps x {} cells, {new} new", swaps.len(), cells.len());
         }
-        acc
-    }).reduce(HashSet::new, |mut a, b| { a.extend(b); a });
-    let new = swapped.into_iter().filter(|n| ctx.names.add(n)).count();
-    eprintln!("map swaps: {} swaps x {} cells, {new} new", swaps.len(), cells.len());
-    // a known name's start joined to another's end (parts seen five times or more: ~1.6e9 tries a round)
-    for round in 1..=4 {
-        let (starts, ends) = names::parts(ctx.names.all(), 5);
-        let joined: HashSet<String> = starts
-            .par_iter()
-            .fold(HashSet::new, |mut acc, s| {
+        // a known name's start joined to another's end (parts seen five times or more: ~1.6e9 tries a round)
+        for round in 1..=4 {
+            let (starts, ends) = names::parts(ctx.names.all(), 5);
+            let got = hits(&starts, need, |s, out| {
                 let mut buf = String::new();
                 for e in &ends {
                     buf.clear();
                     buf.push_str(s);
                     buf.push_str(e);
-                    if need.contains(&hash::name64(&buf)) {
-                        acc.insert(buf.clone());
-                    }
+                    out(&buf);
                 }
-                acc
-            })
-            .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
-        let new = joined.into_iter().filter(|n| ctx.names.add(n)).count();
-        eprintln!("joined names, round {round}: {} starts x {} ends, {new} new", starts.len(), ends.len());
-        if new < 1000 { break }
-    }
-    // a wrapping seen around known names, around every name (`clothsim_<model>_cloth001`: up to
-    // 4,000 wrappings x 1.2e6 names a round)
-    for round in 1..=3 {
-        let (wrapped, tried): (HashSet<String>, usize) = {
-            let all: Vec<&str> = ctx.names.all().collect();
-            let pairs = names::wraps(all.iter().copied(), 2, 4000);
-            let got = all
-                .par_iter()
-                .fold(HashSet::new, |mut acc, b| {
-                    let mut buf = String::new();
-                    for (p, s) in &pairs {
-                        buf.clear();
-                        buf.push_str(p);
-                        buf.push_str(b);
-                        buf.push_str(s);
-                        if need.contains(&hash::name64(&buf)) {
-                            acc.insert(buf.clone());
+            });
+            let new = keep(&mut ctx.names, got, "join");
+            eprintln!("joined names, round {round}: {} starts x {} ends, {new} new", starts.len(), ends.len());
+            if new < 1000 { break }
+        }
+        // a wrapping seen around known names, around every name (`clothsim_<model>_cloth001`: up to
+        // 4,000 wrappings x 1.2e6 names a round)
+        for round in 1..=3 {
+            let all: Vec<String> = ctx.names.all().map(str::to_string).collect();
+            let wraps = names::wraps(all.iter().map(String::as_str), 2, 4000);
+            let got = hits(&all, need, |b, out| {
+                let mut buf = String::new();
+                for (p, s) in &wraps {
+                    buf.clear();
+                    buf.push_str(p);
+                    buf.push_str(b);
+                    buf.push_str(s);
+                    out(&buf);
+                }
+            });
+            let new = keep(&mut ctx.names, got, "wrap");
+            eprintln!("wrapped names, round {round}: {} wrappings, {new} new", wraps.len());
+            if new < 200 { break }
+        }
+        for round in 1..=4 {
+            // one expansion per template; grids (two numbers) only when four names share the template, and a
+            // series (every number below 100,000) when twenty do; each single letter once per template
+            let fresh: Vec<String> = ctx.names.all().filter(|n| !fed.contains(*n)).map(str::to_string).collect();
+            fed.extend(fresh.iter().cloned());
+            let mut jobs: Vec<(String, Vec<usize>)> = Vec::new();
+            let mut wide: Vec<(String, usize)> = Vec::new();
+            let mut lettered: Vec<(String, usize)> = Vec::new();
+            for n in fresh {
+                let runs = names::digit_runs(&n);
+                for k in 0..runs.len().min(6) {
+                    let t = names::template(&n, &runs, &[k]);
+                    let c = series.entry(t.clone()).or_default();
+                    *c += 1;
+                    if *c == 20 {
+                        wide.push((n.clone(), k));
+                    }
+                    if seen.insert(t) {
+                        jobs.push((n.clone(), vec![k]));
+                    }
+                    for k2 in k + 1..runs.len().min(k + 3) {
+                        let slot = pairs.entry(names::template(&n, &runs, &[k, k2])).or_insert((0, n.clone(), [k, k2]));
+                        slot.0 += 1;
+                        if slot.0 == 4 {
+                            jobs.push((slot.1.clone(), slot.2.to_vec()));
                         }
                     }
-                    acc
-                })
-                .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
-            (got, pairs.len())
-        };
-        let new = wrapped.into_iter().filter(|n| ctx.names.add(n)).count();
-        eprintln!("wrapped names, round {round}: {tried} wrappings, {new} new");
-        if new < 200 { break }
-    }
-    fresh.extend(ctx.names.all().map(str::to_string));
-    let mut seen = HashSet::new();
-    let mut pairs = std::collections::HashMap::<String, (usize, String, [usize; 2])>::new();
-    let mut series = std::collections::HashMap::<String, usize>::new();
-    for round in 1..=4 {
-        // one expansion per template; grids (two numbers) only when four names share the template, and a
-        // series (every number below 100,000) when twenty do
-        let mut jobs: Vec<(String, Vec<usize>)> = Vec::new();
-        let mut wide: Vec<(String, usize)> = Vec::new();
-        for n in fresh.drain(..) {
-            let runs = names::digit_runs(&n);
-            for k in 0..runs.len().min(6) {
-                let t = names::template(&n, &runs, &[k]);
-                let c = series.entry(t.clone()).or_default();
-                *c += 1;
-                if *c == 20 {
-                    wide.push((n.clone(), k));
                 }
-                if seen.insert(t) {
-                    jobs.push((n.clone(), vec![k]));
-                }
-                for k2 in k + 1..runs.len().min(k + 3) {
-                    let slot = pairs.entry(names::template(&n, &runs, &[k, k2])).or_insert((0, n.clone(), [k, k2]));
-                    slot.0 += 1;
-                    if slot.0 == 4 {
-                        jobs.push((slot.1.clone(), slot.2.to_vec()));
+                for i in names::letter_slots(&n) {
+                    if slots.insert(format!("{}\x01{}", &n[..i], &n[i + 1..])) {
+                        lettered.push((n.clone(), i));
                     }
                 }
             }
+            let got = hits(&jobs, need, |(n, which), out| {
+                let runs = names::digit_runs(n);
+                names::expand(n, &runs, which, &mut *out);
+                if let [k] = which[..] {
+                    names::widen(n, &runs, k, out);
+                }
+            });
+            let got_wide = hits(&wide, need, |(n, k), out| names::expand_series(n, &names::digit_runs(n), *k, out));
+            let got_letters = hits(&lettered, need, |(n, i), out| names::letters(n, *i, out));
+            let new = [keep(&mut ctx.names, got, "number"), keep(&mut ctx.names, got_wide, "series"), keep(&mut ctx.names, got_letters, "letter")];
+            eprintln!("numbered names, round {round}: {} templates, {} series, {} letter places; {} + {} + {} new", jobs.len(), wide.len(), lettered.len(), new[0], new[1], new[2]);
+            if new.iter().sum::<usize>() == 0 { break }
         }
-        let got: HashSet<String> = jobs
-            .par_iter()
-            .fold(HashSet::new, |mut acc, (n, which)| {
-                names::expand(n, &names::digit_runs(n), which, |c| {
-                    if need.contains(&hash::name64(c)) {
-                        acc.insert(c.to_string());
+        // the starts and ends of the names of one archive joined: siblings share parts seen nowhere else
+        let got = {
+            let groups: Vec<Vec<&str>> = archives.iter().map(|a| a.entries.iter().filter_map(|e| ctx.names.get(e.name)).collect()).collect();
+            hits(&groups, need, |g, out| {
+                let (starts, ends) = names::parts(g.iter().copied(), 1);
+                // shortcut: an archive whose parts make over 4e8 pairs is skipped (none on 1.0.2.1 named so far)
+                if starts.len() * ends.len() > 400_000_000 { return }
+                let mut buf = String::new();
+                for s in &starts {
+                    for e in &ends {
+                        buf.clear();
+                        buf.push_str(s);
+                        buf.push_str(e);
+                        out(&buf);
                     }
-                });
-                acc
+                }
             })
-            .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
-        let got_wide: HashSet<String> = wide
-            .par_iter()
-            .fold(HashSet::new, |mut acc, (n, k)| {
-                names::expand_series(n, &names::digit_runs(n), *k, |c| {
-                    if need.contains(&hash::name64(c)) {
-                        acc.insert(c.to_string());
-                    }
-                });
-                acc
-            })
-            .reduce(HashSet::new, |mut a, b| { a.extend(b); a });
-        eprintln!("  series: {} templates, {} names", wide.len(), got_wide.len());
-        fresh = got.into_iter().chain(got_wide).filter(|n| ctx.names.add(n)).collect();
-        eprintln!("numbered names, round {round}: {} templates, {} new", jobs.len(), fresh.len());
-        if fresh.is_empty() { break }
+        };
+        let new = keep(&mut ctx.names, got, "sibling");
+        eprintln!("names of one archive joined: {new} new");
+        let added = ctx.names.len() - at;
+        eprintln!("pass {pass}: {added} new names");
+        if added < 100 { break }
     }
     ctx.names.save(path)?;
     eprintln!("{} new names, {} in {}", ctx.names.len() - before, ctx.names.len(), path.display());
+    // names by how they were found: a rule, or a file
+    let mut by = BTreeMap::<&str, usize>::new();
+    for n in ctx.names.all() {
+        let w = ctx.names.how(hash::name64(n)).unwrap_or("(an earlier list)");
+        *by.entry(names::RULES.iter().map(|r| r.0).find(|r| *r == w).unwrap_or(if w.starts_with('(') { w } else { "(a game file)" })).or_default() += 1;
+    }
+    eprintln!("found by: {}", by.iter().map(|(w, n)| format!("{w} {n}")).collect::<Vec<_>>().join(", "));
+    if let Some(out) = sources {
+        // an entry's place in the package, as its path once the names are known
+        let fin = ctx.archives(dir)?;
+        let place: HashMap<(usize, u64), String> = fin.iter().enumerate().flat_map(|(i, a)| a.entries.iter().map(move |e| ((i, e.name), (a, e)))).map(|(k, (a, e))| (k, format!("{}/{}", a.label, ctx.name(e)))).collect();
+        let n = ctx.names.save_how(out, |w| {
+            let Some(rest) = w.strip_prefix('\x01') else { return w.to_string() };
+            let (i, h) = rest.split_once('\x01').unwrap_or_default();
+            match (i.parse::<usize>(), u64::from_str_radix(h, 16)) {
+                (Ok(i), Ok(h)) => place.get(&(i, h)).cloned().unwrap_or_else(|| format!("{h:016x}")),
+                _ => w.to_string(),
+            }
+        })?;
+        eprintln!("{n} names with how they were found in {}", out.display());
+    }
     names_stats(&ctx, dir, false)
 }
 
@@ -1988,6 +2053,51 @@ mod tests {
                 f(&format!("{}/{}", a.label, ctx.name(e)), e.ty.unwrap(), &d, virt);
             }
         }
+    }
+
+    /// Every name of the published list (names/vicerpf-names.tsv.gz) says how it was found: a rule of the names
+    /// build, or a game file (a path with an extension); and no name comes twice.
+    #[test]
+    fn every_published_name_says_how_it_was_found() {
+        use std::io::Read;
+        let gz = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("names/vicerpf-names.tsv.gz")).unwrap();
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut text).unwrap();
+        let mut seen = HashSet::new();
+        for l in text.lines() {
+            let (n, how) = l.split_once('\t').unwrap_or_else(|| panic!("no way given: {l}"));
+            assert!(!n.is_empty() && n == n.to_ascii_lowercase() && seen.insert(n), "{l}");
+            assert!(names::RULES.iter().any(|r| r.0 == how) || how.contains('.'), "{l}");
+        }
+        assert!(seen.len() > 500_000, "{}", seen.len());
+    }
+
+    /// `names build --offline` from an empty list names more of 1.0.2.1 than the 54.8% it named before the
+    /// letter, decimal and sibling rules, with no joaat column against a name; prints the coverage.
+    #[test]
+    #[ignore = "reads the whole package (about 20 minutes): VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn an_offline_build_names_most_entries() {
+        let Some((dir, mut ctx)) = game() else { return };
+        let list = std::env::temp_dir().join(format!("vicerpf-offline-{}.txt", std::process::id()));
+        let how = list.with_extension("tsv.gz");
+        ctx.names.path = Some(list.clone());
+        names_build(ctx, &dir, 32, &[], true, false, Some(&how)).unwrap();
+        let (_, mut ctx) = game().unwrap();
+        ctx.names = Names::load(Some(list.clone())).unwrap();
+        let (mut all, mut named, mut bad) = (0, 0, 0);
+        for a in ctx.archives(&dir).unwrap() {
+            for e in &a.entries {
+                all += 1;
+                if let Some(n) = ctx.names.get(e.name) {
+                    named += 1;
+                    bad += e.hash32.is_some_and(|h| h != hash::joaat(n)) as usize;
+                }
+            }
+        }
+        println!("{named} of {all} entries named ({:.1}%), {bad} joaat mismatches", 100.0 * named as f64 / all as f64);
+        let _ = (std::fs::remove_file(list), std::fs::remove_file(how));
+        assert_eq!(bad, 0);
+        assert!(named as f64 / all as f64 > 0.548);
     }
 
     /// Decodes up to 300 entries (under 64 MB) of every archive and nested archive in VICERPF_GAME_DIR.
