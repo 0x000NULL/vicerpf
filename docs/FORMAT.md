@@ -115,6 +115,17 @@ The check only runs when bit 0 of the mounting device's flags is clear (0x1408EC
 test al,1; sete dl`), and a failed check fails the open; vicerpf's mod loader turns `sete dl` into
 `xor dl,dl` in memory so rebuilt archives load.
 
+forge9's issue #31 reports that a re-encrypted change to a top-level table stops the game on an `int3`
+from "a consistency check, not the RSA signature", while changes to nested tables load. Our runs say the
+`int3` is this check, reached another way. On 2026-12-01 a rebuilt `common.rpf` opened with the check
+still on stopped the game in System Init on an `int3` at image+0x1CE6E13: the open failed and its caller
+stopped. On 2026-12-17 a rebuilt top-level `data.rpf` (a table added to a nested archive) and `audio.rpf`
+(a bank grown) loaded and were read with only the one instruction above changed, and no other check
+stopped them. A change written in place leaves every table as it was, so it loads with the check on
+(`vicerpf-signed.txt`). Nested tables are checked only when their device's bit 0 is clear; we have not
+tested a rebuilt nested archive under an unchanged parent, so vicerpf asks for the switch whenever any
+archive in the chain was rebuilt.
+
 ## Columns
 
 | Hash | Stride | Meaning |
