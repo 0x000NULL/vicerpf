@@ -1331,6 +1331,19 @@ On the whole Xbox Series 1.0.2.1 package (22 archives, 4,373 with the nested one
 
 Archive files are memory-mapped once and read in parallel (rayon).
 
+## Installers and updates
+
+Besides the zips, `packaging/` makes an installer for each system: `vicerpf.nsi` (an NSIS setup for Windows that
+installs for you alone, without admin rights, into `%LOCALAPPDATA%\Programs\vicerpf`, puts it on your PATH and in
+Apps & features, and whose uninstaller takes all of that back out), `deb.sh` (a .deb, `/usr/bin/vicerpf`),
+`appimage.sh` (an AppImage) and `dmg.sh` (a .dmg to copy vicerpf out of). The `installers` workflow builds each one
+on a fresh GitHub runner, installs it, runs `vicerpf --version`, removes it and checks it is gone.
+
+`vicerpf update` asks GitHub whether a newer release is out. Nothing does that unless you run it. When there is
+one, it says so with a link to what changed, and asks before it downloads the release's archive for your computer,
+checked against the release's SHA256SUMS, into the current folder (`--out` elsewhere, `--yes` without asking). It
+never replaces the program that is running: you unpack the archive where the old one was.
+
 ## Testing
 
 `cargo test --workspace --exclude vicerpf-py` runs without game files: hashes, chunk formats, the
