@@ -773,6 +773,22 @@ built is byte for byte the seventh launch's. Under both layers that loader serve
 (VIctory: 164 DirectStorage requests, none failed). Logs in `H:\GTA6\layers\results\vicerpf-p9-victory-20261216-162856`
 and `vicerpf-p9-larp-20261216-163232`.
 
+A ninth launch (2026-12-16, VIctory-NVIDIA 17:50, 18:08, 18:53 and 19:19, larp 18:13 and 19:25) ran one mod: five
+filter icons of `ttdb_ui.ttpf` given as 256 x 256 PNGs (the store's are 128 x 128), `vr_added_tile`, a 512 x 1024
+texture the store does not have, named in place of `TILE_LRG_P_WEAPONS` by the map screen's layout and its flow
+(`map_scripted/screens` and `map_scripted/flow/map_scripted_main.zmt`, edited as XML), and the pause menu's labels
+in `global` "translated" through `lang export` and `lang import` of a PO file. What it showed:
+
+- Resized textures, on screen: the map screen's filter column drew the 256 x 256 icons, under VIctory with their
+  frame and the corner the 128 x 128 ones cannot hold.
+- An added texture, on screen: the Progress tab's Weapons tile was the added texture's yellow and black stripes,
+  under VIctory and under larp.
+- PO file, on screen: the pause menu and the map's tab showed the translated labels ("[PO] Karte", "[PO] Spiel",
+  ...) under both layers.
+- Under VIctory, 195 DirectStorage requests on the rebuilt store, none failed. The logs and pictures are in
+  `H:\GTA6\layers\results\vicerpf-p9-victory-20261216-175031`, `-180843`, `-185321` and `-191959`, and
+  `vicerpf-p9-larp-20261216-181329` and `-192509`.
+
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
