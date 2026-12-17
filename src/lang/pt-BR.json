@@ -97,6 +97,13 @@
   "The other build's game folder (compared as the older one):": "A pasta do jogo da outra versão (comparada como a mais antiga):",
   "The new label's name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:": "O nome do novo rótulo (por exemplo MY_MOD_TITLE), ou 0x e seu hash de 8 dígitos:",
   "The text of {label}:": "O texto de {label}:",
-  "machine-made": "tradução automática"
+  "machine-made": "tradução automática",
+  "Map": "Mapa",
+  "Build map index": "Criar índice do mapa",
+  "Every entity of the game's map files, for Map (a few minutes)": "Cada entidade dos arquivos de mapa do jogo, para o mapa (alguns minutos)",
+  "Loading the map…": "Carregando o mapa…",
+  "Drag to move, wheel to zoom, click an entity to see it.": "Arraste para mover, roda para zoom, clique numa entidade para vê-la.",
+  "Drag to turn, right-drag to move, wheel to zoom.": "Arraste para girar, arraste com o botão direito para mover, roda para zoom.",
+  "Open its map file": "Abrir seu arquivo de mapa"
  }
 }

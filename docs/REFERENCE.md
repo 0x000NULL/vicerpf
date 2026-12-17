@@ -142,6 +142,16 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
+**Map.** The header's **Map** draws every entity of the game's map files: 2,628,003 in 157,050 map files of 1.0.2.1,
+each a point at its position, coloured by its file's layer (hd, lod, slod or other; switch each on or off). **2D**
+looks from above: drag to move, wheel to zoom, and a click on an entity shows its archetype (by name when the
+name list has it), its layer and position, and **Open its map file**, which opens that map file's XML in the
+editor, where the entity can be moved or copied (copy its `<Item>`, raise `n`). **3D** shows the same points in
+WebGL2: drag to turn, right-drag to move, wheel to zoom. It draws all of them from one buffer, so there is no
+streaming: on an RTX 5060 Ti a frame's drawing takes under 1 ms, both views hold 60 frames a second, and the map
+opens in under a second. It reads `map.bin` in the vicerpf data folder, which **Tools, Build map index** or
+`vicerpf map build <game folder>` writes once (1 min 43 s here, 69 MB). Models are not drawn, only their places.
+
 **Languages.** The list at the top right of the window picks its language: English, and machine-made
 German, Spanish, French, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Turkish and Chinese
 (simplified and traditional), each marked "machine-made" in the list. The choice is kept for the next start.

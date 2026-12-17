@@ -639,6 +639,12 @@ impl App<'_> {
             ("GET", "/api/search") => ok_json(self.search(q.get("q").map(String::as_str).unwrap_or(""))),
             ("POST", "/api/job") => ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str))?),
             ("GET", "/api/jobs") => ok_json(self.jobs()),
+            // the world map's index (vicerpf map build), as it is: the page reads it
+            ("GET", "/api/map") => match crate::map::index_path().filter(|p| p.is_file()) {
+                Some(p) => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: std::fs::read(p)?, name: None }),
+                None => bail!("no map index yet: Tools, Build map index (vicerpf map build <game>)"),
+            },
+            ("GET", "/api/joaat") => ok_json(json!(q.get("h").and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()).and_then(|h| self.dict.get(&h).cloned()))),
             ("GET", "/api/langs") => ok_json(languages(lang_dir().as_deref()).iter().map(|(c, v)| json!({ "code": c, "name": v["name"], "machine": v["machine"] })).collect()),
             ("GET", "/api/lang") => ok_json(languages(lang_dir().as_deref()).remove(q.get("l").map(String::as_str).unwrap_or("")).map_or(json!({}), |v| v["texts"].clone())),
             ("GET", "/api/job-log") => {
@@ -751,6 +757,7 @@ fn job_args(kind: &str, game: &Path, work: &Path, mods: &Path, other: Option<&Pa
         "names-build" => vec![s("names"), s("build"), g],
         "search-build" => vec![s("search"), g, s("build")],
         "refs-build" => vec![s("refs"), g, s("build")],
+        "map-build" => vec![s("map"), s("build"), g],
         "mod-check" => vec![s("mod"), s("check"), g, w, s("--mods"), m],
         "redeploy" => vec![s("mod"), s("redeploy"), g, s("--mods"), m],
         "live" => vec![s("mod"), s("live"), g, w, s("-o"), mods.join("rpf").into_os_string(), s("--stop-on-stdin-close")],

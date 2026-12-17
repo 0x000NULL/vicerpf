@@ -97,6 +97,13 @@
   "The other build's game folder (compared as the older one):": "The other build's game folder (compared as the older one):",
   "The new label's name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:": "The new label's name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:",
   "The text of {label}:": "The text of {label}:",
-  "machine-made": "machine-made"
+  "machine-made": "machine-made",
+  "Map": "Map",
+  "Build map index": "Build map index",
+  "Every entity of the game's map files, for Map (a few minutes)": "Every entity of the game's map files, for Map (a few minutes)",
+  "Loading the map…": "Loading the map…",
+  "Drag to move, wheel to zoom, click an entity to see it.": "Drag to move, wheel to zoom, click an entity to see it.",
+  "Drag to turn, right-drag to move, wheel to zoom.": "Drag to turn, right-drag to move, wheel to zoom.",
+  "Open its map file": "Open its map file"
  }
 }

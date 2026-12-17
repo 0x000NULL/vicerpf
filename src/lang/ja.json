@@ -97,6 +97,13 @@
   "The other build's game folder (compared as the older one):": "別のビルドのゲームフォルダー（古いほうとして比較）:",
   "The new label's name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:": "新しいラベルの名前（例: MY_MOD_TITLE）、または 0x と 8 桁のハッシュ:",
   "The text of {label}:": "{label} のテキスト:",
-  "machine-made": "機械翻訳"
+  "machine-made": "機械翻訳",
+  "Map": "マップ",
+  "Build map index": "マップのインデックスを作成",
+  "Every entity of the game's map files, for Map (a few minutes)": "ゲームのマップファイルのすべてのエンティティ（マップ用、数分）",
+  "Loading the map…": "マップを読み込み中…",
+  "Drag to move, wheel to zoom, click an entity to see it.": "ドラッグで移動、ホイールでズーム、エンティティをクリックすると表示します。",
+  "Drag to turn, right-drag to move, wheel to zoom.": "ドラッグで回転、右ドラッグで移動、ホイールでズーム。",
+  "Open its map file": "そのマップファイルを開く"
  }
 }

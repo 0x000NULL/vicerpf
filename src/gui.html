@@ -93,6 +93,7 @@
   <input id="q" placeholder="Search entries (name contains)…" autocomplete="off">
   <button id="changes-btn">Changes <span id="nstaged">0</span></button>
   <button id="tools-btn">Tools</button>
+  <button id="map-btn">Map</button>
   <select id="lang" title="Language"></select>
 </header>
 <nav id="tree"></nav>
@@ -127,6 +128,7 @@
     <button data-job="names-build" title="Collect names from the game's files (about 8 minutes); restart the window to use them">Build name list</button>
     <button data-job="search-build" title="The full-text index the Text search uses">Build search index</button>
     <button data-job="refs-build" title="The index the Used by tab uses">Build reference index</button>
+    <button data-job="map-build" title="Every entity of the game's map files, for Map (a few minutes)">Build map index</button>
   </div>
   <ul id="jobs"></ul>
   <div class="bar" id="jobbar" hidden><b id="jobname"></b><button id="jobstop">Stop</button></div>
@@ -738,6 +740,132 @@ async function hex(path) {
   if (buf.length > n) lines.push(`… ${fmt(buf.length - n)} more`);
   pane.innerHTML = '<pre></pre>'; pane.firstChild.textContent = lines.join('\n');
 }
+
+// the world map (map.bin, from vicerpf map build): every entity of the game's map files as a point, by layer;
+// 2D (drag, wheel, click an entity) and 3D (WebGL2, one buffer of points)
+const LAYERS = ['hd', 'lod', 'slod', 'other'];
+let MAP = null;
+async function loadMap() {
+  if (MAP) return MAP;
+  const buf = await (await api('/api/map')).arrayBuffer(), dv = new DataView(buf), td = new TextDecoder();
+  if (td.decode(new Uint8Array(buf, 0, 6)) !== 'VRMAP1') throw new Error('not a map index');
+  let o = 8; const nf = dv.getUint32(o, true); o += 4;
+  const files = [];
+  for (let i = 0; i < nf; i++) { const l = dv.getUint16(o, true); files.push(td.decode(new Uint8Array(buf, o + 2, l))); o += 2 + l; }
+  const n = dv.getUint32(o, true); o += 4;
+  // copied to offset 0, so the floats and words are aligned
+  const rec = new Uint8Array(buf, o, n * 20).slice().buffer, f = new Float32Array(rec), u = new Uint32Array(rec);
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { const x = f[i * 5 + c]; if (x < lo[c]) lo[c] = x; if (x > hi[c]) hi[c] = x; }
+  return (MAP = { files, n, f, u, lo, hi });
+}
+async function showMap() {
+  const v = $('#view');
+  v.innerHTML = `<div class="bar"><b>Map</b><button id="m2">2D</button><button id="m3">3D</button>${LAYERS.map((l, i) => `<label><input type="checkbox" class="ml" ${i < 2 ? 'checked' : ''}> ${l}</label>`).join(' ')}<span class="meta" id="mstat" style="margin:0">Loading the map…</span></div>
+    <canvas id="mc2" style="width:100%;height:calc(100vh - 150px);display:block;background:#111;cursor:crosshair"></canvas><canvas id="mc3" style="width:100%;height:calc(100vh - 150px);display:none;background:#111"></canvas>
+    <div class="meta" id="mhelp">Drag to move, wheel to zoom, click an entity to see it.</div><div id="mpick"></div>`;
+  let M;
+  try { M = await loadMap(); } catch (e) { $('#mstat').textContent = e.message; return; }
+  const on = () => [...document.querySelectorAll('.ml')].map(x => x.checked);
+  const stat = ms => { $('#mstat').textContent = `${M.n.toLocaleString()} entities in ${M.files.length.toLocaleString()} map files · ${ms.toFixed(1)} ms`; };
+  // 2D: game x to the right, y up
+  const c2 = $('#mc2');
+  let cx = (M.lo[0] + M.hi[0]) / 2, cy = (M.lo[1] + M.hi[1]) / 2, scale = 0;
+  let g2 = null;
+  const draw2 = () => {
+    const t0 = performance.now(), w = c2.clientWidth, h = c2.clientHeight;
+    if (!w || !h) return;
+    if (c2.width !== w || c2.height !== h) { c2.width = w; c2.height = h; }
+    if (!scale) scale = Math.min(w / (M.hi[0] - M.lo[0]), h / (M.hi[1] - M.lo[1])) * 0.95;
+    if (!g2) g2 = points(c2);
+    const gl = g2.gl, sx = 2 * scale / w, sy = 2 * scale / h;
+    gl.viewport(0, 0, w, h); gl.clearColor(0.07, 0.07, 0.07, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(g2.prog);
+    // the shader's (x, z, -y) to the screen: x right, y up, seen from above
+    gl.uniformMatrix4fv(gl.getUniformLocation(g2.prog, 'vp'), false, new Float32Array([sx, 0, 0, 0, 0, 0, 0, 0, 0, -sy, 0, 0, -cx * sx, -cy * sy, 0, 1]));
+    gl.uniform4fv(gl.getUniformLocation(g2.prog, 'on'), on().map(Number));
+    gl.bindVertexArray(g2.vao); gl.drawArrays(gl.POINTS, 0, M.n); gl.finish();
+    stat(performance.now() - t0);
+  };
+  let drag = null, moved = false;
+  c2.onpointerdown = e => { drag = [e.clientX, e.clientY]; moved = false; c2.setPointerCapture(e.pointerId); };
+  c2.onpointermove = e => { if (!drag) return; const dx = e.clientX - drag[0], dy = e.clientY - drag[1]; if (Math.abs(dx) + Math.abs(dy) > 3) moved = true; cx -= dx / scale; cy += dy / scale; drag = [e.clientX, e.clientY]; draw2(); };
+  c2.onpointerup = e => { drag = null; if (!moved) pick(e); };
+  c2.onwheel = e => { e.preventDefault(); const r = c2.getBoundingClientRect(), mx = e.clientX - r.left - c2.width / 2, my = e.clientY - r.top - c2.height / 2, k = e.deltaY > 0 ? 0.8 : 1.25; cx += mx / scale - mx / (scale * k); cy -= my / scale - my / (scale * k); scale *= k; draw2(); };
+  const pick = async e => {
+    const r = c2.getBoundingClientRect(), w = c2.width, h = c2.height, L = on(), f = M.f, u = M.u;
+    const gx = (e.clientX - r.left - w / 2) / scale + cx, gy = cy - (e.clientY - r.top - h / 2) / scale;
+    let best = -1, bd = (8 / scale) ** 2;
+    for (let i = 0; i < M.n; i++) { if (!L[u[i * 5 + 4] >>> 24]) continue; const dx = f[i * 5] - gx, dy = f[i * 5 + 1] - gy, d2 = dx * dx + dy * dy; if (d2 < bd) { bd = d2; best = i; } }
+    const box = $('#mpick');
+    if (best < 0) { box.innerHTML = ''; return; }
+    const file = M.files[u[best * 5 + 4] & 0xFFFFFF], arch = u[best * 5 + 3].toString(16).toUpperCase().padStart(8, '0');
+    const name = await (await api('/api/joaat?h=' + arch)).json().catch(() => null);
+    box.innerHTML = `<div class="meta">${esc(name || '0x' + arch)} · ${LAYERS[u[best * 5 + 4] >>> 24]} · ${[0, 1, 2].map(c => f[best * 5 + c].toFixed(1)).join(', ')}</div><div class="bar"><span class="meta" style="margin:0">${esc(file)}</span><button id="mopen">Open its map file</button></div>`;
+    $('#mopen').onclick = () => select(document.createElement('div'), '/' + file);
+  };
+  // 3D: game z up; all entities in one buffer, the layers switched in the shader
+  const c3 = $('#mc3');
+  let gl = null, prog, vao, yaw = 0.6, pitch = 0.6, dist = Math.max(M.hi[0] - M.lo[0], M.hi[1] - M.lo[1]), tgt = [cx, 0, -cy];
+  // a canvas's WebGL2 program and the one buffer of points (each canvas needs its own)
+  function points(canvas) {
+    const gl = canvas.getContext('webgl2');
+    if (!gl) throw new Error('this window has no WebGL2');
+    const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, `#version 300 es
+      in vec3 p; in float l; uniform mat4 vp; uniform vec4 on; out vec3 c;
+      void main() { int i = int(l); float s = i == 0 ? on.x : i == 1 ? on.y : i == 2 ? on.z : on.w;
+        gl_Position = s > 0.5 ? vp * vec4(p.x, p.z, -p.y, 1.0) : vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 2.0;
+        c = i == 0 ? vec3(1.0, 0.82, 0.35) : i == 1 ? vec3(0.35, 0.78, 1.0) : i == 2 ? vec3(0.75, 0.5, 1.0) : vec3(0.6); }`));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `#version 300 es
+      precision mediump float; in vec3 c; out vec4 o; void main() { o = vec4(c, 1.0); }`));
+    gl.linkProgram(prog);
+    const pos = new Float32Array(M.n * 3), lay = new Float32Array(M.n);
+    for (let i = 0; i < M.n; i++) { pos[i * 3] = M.f[i * 5]; pos[i * 3 + 1] = M.f[i * 5 + 1]; pos[i * 3 + 2] = M.f[i * 5 + 2]; lay[i] = M.u[i * 5 + 4] >>> 24; }
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    const attr = (name, data, n) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); const l = gl.getAttribLocation(prog, name); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 0, 0); };
+    attr('p', pos, 3); attr('l', lay, 1);
+    return { gl, prog, vao };
+  }
+  const init3 = () => ({ gl, prog, vao } = points(c3));
+  const draw3 = () => {
+    const t0 = performance.now(), w = c3.clientWidth * devicePixelRatio, h = c3.clientHeight * devicePixelRatio;
+    if (!w || !h) return;
+    if (c3.width !== w || c3.height !== h) { c3.width = w; c3.height = h; }
+    gl.viewport(0, 0, w, h); gl.clearColor(0.07, 0.07, 0.07, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+    const eye = [tgt[0] + dist * Math.cos(pitch) * Math.sin(yaw), tgt[1] + dist * Math.sin(pitch), tgt[2] + dist * Math.cos(pitch) * Math.cos(yaw)];
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(gl.getUniformLocation(prog, 'vp'), false, M4.mul(M4.persp(0.9, w / h, dist / 1000, dist * 10), M4.look(eye, tgt, [0, 1, 0])));
+    gl.uniform4fv(gl.getUniformLocation(prog, 'on'), on().map(Number));
+    gl.bindVertexArray(vao); gl.drawArrays(gl.POINTS, 0, M.n); gl.finish();
+    stat(performance.now() - t0);
+  };
+  let d3 = null;
+  c3.onpointerdown = e => { d3 = [e.clientX, e.clientY, e.button]; c3.setPointerCapture(e.pointerId); };
+  c3.onpointermove = e => {
+    if (!d3) return;
+    const dx = e.clientX - d3[0], dy = e.clientY - d3[1];
+    if (d3[2] === 2 || e.shiftKey) { const k = dist / 800; tgt[0] -= (Math.cos(yaw) * dx - Math.sin(yaw) * dy) * k; tgt[2] -= (-Math.sin(yaw) * dx - Math.cos(yaw) * dy) * k; }
+    else { yaw -= dx * 0.005; pitch = Math.max(0.05, Math.min(1.55, pitch + dy * 0.005)); }
+    d3 = [e.clientX, e.clientY, d3[2]]; draw3();
+  };
+  c3.onpointerup = () => d3 = null;
+  c3.oncontextmenu = e => e.preventDefault();
+  c3.onwheel = e => { e.preventDefault(); dist *= e.deltaY > 0 ? 1.15 : 0.87; draw3(); };
+  const mode = m => {
+    c2.style.display = m === 2 ? 'block' : 'none'; c3.style.display = m === 3 ? 'block' : 'none';
+    $('#mhelp').textContent = tr(m === 2 ? 'Drag to move, wheel to zoom, click an entity to see it.' : 'Drag to turn, right-drag to move, wheel to zoom.');
+    if (m === 3) { try { if (!gl) init3(); draw3(); } catch (e) { $('#mstat').textContent = e.message; } } else draw2();
+  };
+  $('#m2').onclick = () => mode(2); $('#m3').onclick = () => mode(3);
+  document.querySelectorAll('.ml').forEach(x => x.onchange = () => c3.style.display === 'block' ? draw3() : draw2());
+  // the time between frames over 120 frames, each one drawn again (what a user turning the view gets)
+  const frames = m => new Promise(res => { const t = [], w = []; let last = performance.now(), k = 0; const go = () => { const a = performance.now(); (m === 3 ? draw3 : draw2)(); const n = performance.now(); w.push(n - a); t.push(n - last); last = n; if (++k < 120) requestAnimationFrame(go); else res({ between: t.slice(10), draw: w.slice(10) }); }; requestAnimationFrame(go); });
+  window.__map = { draw2, draw3: () => { if (!gl) init3(); draw3(); }, mode, frames };
+  draw2();
+}
+$('#map-btn').onclick = () => showMap();
 
 // interface languages: built in, or <data folder>/lang/<code>.json (no rebuild). Texts of the interface (buttons,
 // notes, tooltips, messages) are matched whole, `{name}` standing for a value; the game's data is never translated

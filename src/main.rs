@@ -6,6 +6,7 @@
 
 mod awc;
 mod catalog;
+mod map;
 mod convert;
 mod dav;
 mod foreign;
@@ -339,6 +340,17 @@ enum Cmd {
         /// folder as a .glb, to make its picture from
         #[arg(long)]
         glb: Option<PathBuf>,
+    },
+    /// The world map: `build` reads every map file of the package once into map.bin in the vicerpf data folder
+    /// (each entity's position, archetype, map file and layer), which the desktop window's Map draws
+    Map {
+        /// What to do: build
+        what: String,
+        /// The game folder
+        dir: PathBuf,
+        /// Write the index here instead of the data folder
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// A desktop browser for the package: preview (text, hex, tables, PSIN, textures, audio), extract
     /// (drag entries out), replace (drop files on entries, textures and sounds) and build a mod
@@ -823,7 +835,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Catalog { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
+        Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
@@ -903,6 +915,10 @@ fn run(cli: Cli) -> Result<()> {
             "props" => catalog::props(&ctx, &exe_path, &dir, glb.as_deref()),
             "interiors" => catalog::interiors(&ctx, &exe_path, &dir, glb.as_deref()),
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors"),
+        },
+        Cmd::Map { what, dir, out } => match what.as_str() {
+            "build" => map::build(&ctx, &exe_path, &dir, out.as_deref()),
+            w => bail!("map {w}: vicerpf map takes build"),
         },
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),

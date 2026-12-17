@@ -97,6 +97,13 @@
   "The other build's game folder (compared as the older one):": "Папка игры другой версии (сравнивается как более старая):",
   "The new label's name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:": "Имя новой метки (например MY_MOD_TITLE) или 0x и её 8-значный хеш:",
   "The text of {label}:": "Текст {label}:",
-  "machine-made": "машинный перевод"
+  "machine-made": "машинный перевод",
+  "Map": "Карта",
+  "Build map index": "Собрать индекс карты",
+  "Every entity of the game's map files, for Map (a few minutes)": "Каждый объект из файлов карты игры, для карты (несколько минут)",
+  "Loading the map…": "Загрузка карты…",
+  "Drag to move, wheel to zoom, click an entity to see it.": "Тяните, чтобы двигать, колесо — масштаб, щёлкните объект, чтобы его увидеть.",
+  "Drag to turn, right-drag to move, wheel to zoom.": "Тяните, чтобы вращать, правой кнопкой — двигать, колесо — масштаб.",
+  "Open its map file": "Открыть его файл карты"
  }
 }

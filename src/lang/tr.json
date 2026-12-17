@@ -97,6 +97,13 @@
   "The other build's game folder (compared as the older one):": "Diğer sürümün oyun klasörü (daha eski olarak karşılaştırılır):",
   "The new label's name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:": "Yeni etiketin adı (örneğin MY_MOD_TITLE) ya da 0x ve 8 basamaklı hash'i:",
   "The text of {label}:": "{label} metni:",
-  "machine-made": "makine çevirisi"
+  "machine-made": "makine çevirisi",
+  "Map": "Harita",
+  "Build map index": "Harita dizini oluştur",
+  "Every entity of the game's map files, for Map (a few minutes)": "Oyunun harita dosyalarındaki her varlık, harita için (birkaç dakika)",
+  "Loading the map…": "Harita yükleniyor…",
+  "Drag to move, wheel to zoom, click an entity to see it.": "Taşımak için sürükleyin, yakınlaştırmak için tekerleği kullanın, görmek için bir varlığa tıklayın.",
+  "Drag to turn, right-drag to move, wheel to zoom.": "Döndürmek için sürükleyin, taşımak için sağ tuşla sürükleyin, yakınlaştırmak için tekerleği kullanın.",
+  "Open its map file": "Harita dosyasını aç"
  }
 }

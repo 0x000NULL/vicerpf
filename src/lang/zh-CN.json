@@ -97,6 +97,13 @@
   "The other build's game folder (compared as the older one):": "另一个版本的游戏文件夹（作为较旧的版本比较）：",
   "The new label's name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:": "新标签的名称（例如 MY_MOD_TITLE），或 0x 加它的 8 位哈希：",
   "The text of {label}:": "{label} 的文本：",
-  "machine-made": "机器翻译"
+  "machine-made": "机器翻译",
+  "Map": "地图",
+  "Build map index": "构建地图索引",
+  "Every entity of the game's map files, for Map (a few minutes)": "游戏地图文件中的每个实体，供地图使用（几分钟）",
+  "Loading the map…": "正在加载地图…",
+  "Drag to move, wheel to zoom, click an entity to see it.": "拖动移动，滚轮缩放，点击实体查看。",
+  "Drag to turn, right-drag to move, wheel to zoom.": "拖动旋转，右键拖动移动，滚轮缩放。",
+  "Open its map file": "打开它的地图文件"
  }
 }

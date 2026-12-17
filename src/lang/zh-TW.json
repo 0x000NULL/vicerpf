@@ -97,6 +97,13 @@
   "The other build's game folder (compared as the older one):": "另一個版本的遊戲資料夾（作為較舊的版本比較）：",
   "The new label's name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:": "新標籤的名稱（例如 MY_MOD_TITLE），或 0x 加它的 8 位雜湊：",
   "The text of {label}:": "{label} 的文字：",
-  "machine-made": "機器翻譯"
+  "machine-made": "機器翻譯",
+  "Map": "地圖",
+  "Build map index": "建置地圖索引",
+  "Every entity of the game's map files, for Map (a few minutes)": "遊戲地圖檔案中的每個實體，供地圖使用（幾分鐘）",
+  "Loading the map…": "正在載入地圖…",
+  "Drag to move, wheel to zoom, click an entity to see it.": "拖曳移動，滾輪縮放，點選實體查看。",
+  "Drag to turn, right-drag to move, wheel to zoom.": "拖曳旋轉，右鍵拖曳移動，滾輪縮放。",
+  "Open its map file": "開啟它的地圖檔案"
  }
 }
