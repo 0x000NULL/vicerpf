@@ -145,6 +145,14 @@ impl Store {
 
     /// `t` for texture.rs (without its bytes), and the chunk words its levels fill.
     fn layout(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Range<usize>)> {
+        let (tex, total) = self.form(t)?;
+        let k0 = self.word_at(t.vstart).context("the texture does not start a chunk")?;
+        let k1 = self.word_at(t.vstart + total).context("the texture's levels do not end a chunk")?;
+        Ok((tex, k0..k1))
+    }
+
+    /// `t` for texture.rs (without its bytes), and its levels' size.
+    fn form(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, u64)> {
         ensure!(readable(self.platform, t), "DXGI format {}, tile mode {}, {} slices: vicerpf reads a store's textures of one slice, in a format and a tile mode its platform and src/texture.rs lay out", t.dxgi, t.tile_mode, t.array_size);
         let tex = texture::Texture {
             name: format!("{:016x}", t.hash),
@@ -163,9 +171,7 @@ impl Store {
         let elem = tex.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.dxgi))?;
         let pat = (tiling.pattern)(elem, tex.format.block).with_context(|| format!("no tile pattern for DXGI format {}", t.dxgi))?;
         let (_, total) = (tiling.mips)(pat, elem as u64, if tex.format.block { 4 } else { 1 }, t.width, t.height, t.mips).context("unsupported mip layout")?;
-        let k0 = self.word_at(t.vstart).context("the texture does not start a chunk")?;
-        let k1 = self.word_at(t.vstart + total).context("the texture's levels do not end a chunk")?;
-        Ok((tex, k0..k1))
+        Ok((tex, total))
     }
 
     /// Where each texture is in the file: its hash and the stored bytes from its first chunk to the next
@@ -231,12 +237,45 @@ impl Store {
         texture::png(&tex, &texture::level0(&tex)?)
     }
 
+    /// An array (not cube maps) of a pixel format, which bcpack-rs does not lay out, as texture.rs's slices: each
+    /// level holds every slice in turn (a tail tile a slice), as bcpack-rs reads arrays of block formats; of
+    /// the eight that tell the orders apart, every one reads smoother this way (`pixel_arrays_read_level_major`).
+    pub fn array_slices(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Vec<Vec<Vec<u8>>>)> {
+        let (tex, places, total, data) = self.array_bytes(t)?;
+        let slices = (0..t.array_size as u64).map(|s| texture::levels(&texture::Texture { data: level_major(&data, &places, total, t.array_size as u64, s), name: String::new(), ..tex })).collect::<Result<Vec<_>>>()?;
+        Ok((texture::Texture { depth: t.array_size, ..tex }, slices))
+    }
+
+    /// For `array_slices`: one slice's layout, its levels' places and size, and the array's decoded bytes.
+    fn array_bytes(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Vec<vicerpf_core::platform::Place>, u64, Vec<u8>)> {
+        ensure!(t.array_size > 1 && !t.is_cube(), "not an array of 2D textures");
+        let (tex, _) = self.form(&bcpack::ttpf::Texture { array_size: 1, ..t.clone() })?;
+        let tiling = (self.platform.tiling)(tex.tile_mode).context("tile mode")?;
+        let elem = tex.format.bytes.context("format")?;
+        let pat = (tiling.pattern)(elem, tex.format.block).context("pattern")?;
+        let (places, total) = (tiling.mips)(pat, elem as u64, if tex.format.block { 4 } else { 1 }, t.width, t.height, t.mips).context("unsupported mip layout")?;
+        let k0 = self.word_at(t.vstart).context("the array does not start a chunk")?;
+        let k1 = self.word_at(t.vstart + total * t.array_size as u64).context("the array's levels do not end a chunk")?;
+        let data = self.read(&mut std::fs::File::open(&self.path)?, k0..k1, bcpack::pixels::mode_from_dxgi(t.dxgi).map(|m| m.0))?;
+        Ok((tex, places, total, data))
+    }
+
     /// The store as bcpack-rs reads it, for `slices_dds`.
     pub fn upstream(&self) -> Result<(bcpack::ttpf::Store, Vec<bcpack::ttpf::Texture>)> {
         let st = bcpack::ttpf::Store::open(&self.path)?;
         let t = st.textures()?;
         Ok((st, t))
     }
+}
+
+/// Slice `s` of `n` of an array whose levels each hold every slice in turn, as one texture's bytes.
+fn level_major(data: &[u8], places: &[vicerpf_core::platform::Place], total: u64, n: u64, s: u64) -> Vec<u8> {
+    let mut own = vec![0u8; total as usize];
+    for p in places {
+        let at = (p.off * n + p.len * s) as usize;
+        own[p.off as usize..(p.off + p.len) as usize].copy_from_slice(&data[at..at + p.len as usize]);
+    }
+    own
 }
 
 /// An array or a cube map of a store as DDS: every slice (cube faces +X, -X, +Y, -Y, +Z, -Z) with its levels,
@@ -1120,6 +1159,55 @@ pub(crate) mod tests {
         }
     }
 
+    /// The arrays of pixel formats read level-major: slice 1's level 1 is its level 0 halved, read that way,
+    /// and not read slice-major (each slice's chain in turn), for every array of more than one level. Read
+    /// slice-major the smaller levels are other pictures, smoother where they take in padding.
+    #[test]
+    #[ignore = "reads the game's stores"]
+    fn pixel_arrays_read_level_major() {
+        let (mut level, mut slice, mut same) = (0, 0, 0);
+        for p in game_stores() {
+            let st = Store::open(&p).unwrap();
+            for t in st.textures.iter().filter(|t| t.array_size > 1 && !t.is_cube() && !(st.platform.format)(t.dxgi as u8).block) {
+                let (tex, places, total, data) = match st.array_bytes(t) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        println!("{} {:016x}: {e:#}", p.display(), t.hash);
+                        continue;
+                    }
+                };
+                let n = t.array_size as u64;
+                // how far level 1 is from level 0 halved (a box of four elements, byte by byte): small when
+                // both are the slice's own; a misread can be smooth (padding) but is not the same picture
+                let rough = |own: Vec<u8>| {
+                    let x = texture::Texture { data: own, name: String::new(), ..tex };
+                    let lv = texture::levels(&x).unwrap();
+                    let (e, w, h) = (x.format.bytes.unwrap(), x.width as usize, x.height as usize);
+                    let mut sum = 0u64;
+                    for y in 0..h / 2 {
+                        for xx in 0..w / 2 {
+                            for c in 0..e {
+                                let at = |yy: usize, xs: usize| lv[0][(yy * w + xs) * e + c] as u64;
+                                let avg = (at(2 * y, 2 * xx) + at(2 * y, 2 * xx + 1) + at(2 * y + 1, 2 * xx) + at(2 * y + 1, 2 * xx + 1)) / 4;
+                                sum += avg.abs_diff(lv[1][(y * (w / 2) + xx) * e + c] as u64);
+                            }
+                        }
+                    }
+                    sum
+                };
+                if t.mips < 2 {
+                    same += 1;
+                    continue;
+                }
+                let (l, s) = (rough(level_major(&data, &places, total, n, 1)), rough(data[total as usize..2 * total as usize].to_vec()));
+                println!("{} {:016x}: {} levels, level-major {l}, slice-major {s}", p.display(), t.hash, t.mips);
+                if l < s { level += 1 } else { slice += 1 }
+            }
+        }
+        println!("level 1 nearer level 0 halved, level-major: {level}, slice-major: {slice}, one level: {same}");
+        assert!(level > 0 && slice == 0);
+    }
+
     /// Every array and cube map of the stores comes out as one DDS holding all its slices.
     #[test]
     #[ignore = "reads every store of the game"]
@@ -1130,7 +1218,8 @@ pub(crate) mod tests {
             let up = st.upstream().unwrap();
             for t in st.textures.iter().filter(|t| t.array_size > 1 || t.is_cube()) {
                 let one = || -> Result<bool> {
-                    let d = slices_dds(&up, t.hash)?;
+                    // as convert does: an array of pixels through texture.rs
+                    let d = slices_dds(&up, t.hash).or_else(|e| if t.is_cube() { Err(e) } else { st.array_slices(t).map(|(tex, s)| texture::dds_slices(&tex, &s)) })?;
                     let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
                     ensure!(&d[..4] == b"DDS " && &d[84..88] == b"DX10", "no DX10 header");
                     let cube = u(136) & 4 != 0;
@@ -1144,16 +1233,17 @@ pub(crate) mod tests {
                         blank += zero as u32;
                         if t.is_cube() { cubes += 1 } else { arrays += 1 }
                     }
-                    Err(e) => failed.push(format!("{}: {:016x}: {e:#}", p.display(), t.hash)),
+                    Err(e) => failed.push(format!("{}: {:016x}: {e:#} (cube {}, {} slices, tile mode {}, {}x{}, {} levels)", p.display(), t.hash, t.is_cube(), t.array_size, t.tile_mode, t.width, t.height, t.mips)),
                 }
             }
         }
         println!("arrays: {arrays}, cube maps: {cubes}, all zero: {blank}; failed: {}", failed.len());
-        for f in failed.iter().take(10) {
+        for f in failed.iter() {
             println!("  {f}");
         }
-        // shortcut: 13 arrays and cubes of pixel formats (DXGI 10, 28, 54, 87) are left out: bcpack-rs lays out block formats only
-        assert!(arrays + cubes > 0 && failed.len() <= 13 && failed.iter().all(|f| f.contains("unsupported DXGI format")));
+        // shortcut: 2 are left out, cube maps of BGRA8 (bcpack-rs lays out block formats only, texture.rs one cube's
+        // faces in no store) and an R16 array whose slices end past a chunk's end
+        assert!(arrays + cubes > 0 && failed.len() <= 2);
     }
 
     /// Every texture of every store that vicerpf lays out but bcpack-rs does not decode (the pixel formats,
