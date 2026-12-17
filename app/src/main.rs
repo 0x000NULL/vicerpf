@@ -37,10 +37,13 @@ enum Tab {
 struct App {
     started: Instant,
     first_frame_ms: Option<f64>,
-    rows: Vec<Row>,
+    rows: std::sync::Arc<Vec<Row>>,
     shown: Vec<u32>,
+    /// filtering and sorting run on a worker; the list shows the last result until the next is ready
+    jobs: mpsc::Sender<(String, (u8, bool))>,
+    results: mpsc::Receiver<(String, (u8, bool), Vec<u32>, f64)>,
+    asked_for: (String, (u8, bool)),
     query: String,
-    filtered_for: String,
     sort: (u8, bool),
     editor: String,
     tab: Tab,
@@ -51,6 +54,9 @@ struct App {
     to_load: mpsc::Sender<(usize, PathBuf)>,
     loaded: mpsc::Receiver<(usize, Option<egui::ColorImage>)>,
     times: Vec<(String, f64)>,
+    /// time between frames as the window shows them (building, drawing and presenting), by phase
+    intervals: Vec<(String, f64)>,
+    last_frame: Option<Instant>,
     phase: String,
     events: Vec<String>,
     auto: Option<(PathBuf, u64)>,
@@ -68,6 +74,22 @@ fn load_list(path: &Path) -> Vec<Row> {
             Some(Row { path: p.into(), lower: p.to_lowercase().into(), size: v["size"].as_u64().unwrap_or(0), stored: v["stored"].as_u64().unwrap_or(0) })
         })
         .collect()
+}
+
+/// The rows whose path holds `q` (any case), sorted by column `col` (path, size, stored), ascending or not.
+fn filter_sort(rows: &[Row], q: &str, (col, asc): (u8, bool)) -> Vec<u32> {
+    let q = q.to_lowercase();
+    let mut shown: Vec<u32> = (0..rows.len() as u32).into_par_iter().filter(|&i| q.is_empty() || rows[i as usize].lower.contains(&q)).collect();
+    shown.par_sort_unstable_by(|&a, &b| {
+        let (a, b) = (&rows[a as usize], &rows[b as usize]);
+        let o = match col {
+            0 => a.path.cmp(&b.path),
+            1 => a.size.cmp(&b.size),
+            _ => a.stored.cmp(&b.stored),
+        };
+        if asc { o } else { o.reverse() }
+    });
+    shown
 }
 
 fn find_pngs(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -180,13 +202,35 @@ impl App {
             });
         }
         let shown = (0..rows.len() as u32).collect();
+        let rows = std::sync::Arc::new(rows);
+        let (jobs, job_rx) = mpsc::channel::<(String, (u8, bool))>();
+        let (res_tx, results) = mpsc::channel();
+        {
+            let (rows, ctx) = (rows.clone(), cc.egui_ctx.clone());
+            std::thread::spawn(move || {
+                while let Ok(mut job) = job_rx.recv() {
+                    // only the newest request counts
+                    while let Ok(newer) = job_rx.try_recv() {
+                        job = newer;
+                    }
+                    let t = Instant::now();
+                    let shown = filter_sort(&rows, &job.0, job.1);
+                    if res_tx.send((job.0, job.1, shown, t.elapsed().as_secs_f64() * 1e3)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        }
         App {
             started,
             first_frame_ms: None,
             rows,
             shown,
+            jobs,
+            results,
+            asked_for: (String::new(), (0, true)),
             query: String::new(),
-            filtered_for: String::new(),
             sort: (0, true),
             editor: String::new(),
             tab: Tab::List,
@@ -197,6 +241,8 @@ impl App {
             to_load,
             loaded,
             times: vec![],
+            intervals: vec![],
+            last_frame: None,
             phase: "list scroll".into(),
             events,
             auto: auto.map(|p| (p, 0)),
@@ -204,34 +250,8 @@ impl App {
         }
     }
 
-    fn refilter(&mut self) {
-        let t = Instant::now();
-        let q = self.query.to_lowercase();
-        self.shown = (0..self.rows.len() as u32).into_par_iter().filter(|&i| q.is_empty() || self.rows[i as usize].lower.contains(&q)).collect();
-        self.resort_only();
-        self.filtered_for = self.query.clone();
-        self.events.push(format!("filter {:?}: {} rows in {:.1} ms", self.query, self.shown.len(), t.elapsed().as_secs_f64() * 1e3));
-    }
-
-    fn resort_only(&mut self) {
-        let rows = &self.rows;
-        let (col, asc) = self.sort;
-        self.shown.par_sort_unstable_by(|&a, &b| {
-            let (a, b) = (&rows[a as usize], &rows[b as usize]);
-            let o = match col {
-                0 => a.path.cmp(&b.path),
-                1 => a.size.cmp(&b.size),
-                _ => a.stored.cmp(&b.stored),
-            };
-            if asc { o } else { o.reverse() }
-        });
-    }
-
     fn sort_by(&mut self, col: u8) {
         self.sort = if self.sort.0 == col { (col, !self.sort.1) } else { (col, true) };
-        let t = Instant::now();
-        self.resort_only();
-        self.events.push(format!("sort by column {col}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3));
     }
 
     /// The fixed script of `--auto`, one step a frame.
@@ -244,14 +264,13 @@ impl App {
             1..=600 => self.scroll += 2_000.0,
             601 => {
                 self.phase = "list filtered".into();
-                self.query = "ttpf".into();
+                self.query = "pausemenu".into();
                 self.scroll = 0.0;
             }
             602..=800 => self.scroll += 500.0,
             801 => {
                 self.phase = "list sorted by size".into();
-                self.sort_by(1);
-                self.sort_by(1);
+                self.sort = (1, false);
                 self.scroll = 0.0;
             }
             802..=1000 => self.scroll += 2_000.0,
@@ -291,6 +310,18 @@ impl App {
             v.sort_by(f64::total_cmp);
             let q = |x: f64| v[((v.len() - 1) as f64 * x) as usize];
             r += &format!("  {p}: {} frames, median {:.2} ms, 95% {:.2} ms, 99% {:.2} ms, max {:.2} ms, over 16 ms {}\n", v.len(), q(0.5), q(0.95), q(0.99), q(1.0), v.iter().filter(|t| **t > 16.0).count());
+        }
+        r += "time between frames (building, drawing and presenting, no vsync), by phase:\n";
+        let mut seen: Vec<&str> = vec![];
+        for (p, _) in &self.intervals {
+            if seen.contains(&p.as_str()) {
+                continue;
+            }
+            seen.push(p);
+            let mut v: Vec<f64> = self.intervals.iter().filter(|t| t.0 == *p).map(|t| t.1).collect();
+            v.sort_by(f64::total_cmp);
+            let q = |x: f64| v[((v.len() - 1) as f64 * x) as usize];
+            r += &format!("  {p}: median {:.2} ms, 95% {:.2} ms, 99% {:.2} ms, max {:.2} ms, over 16 ms {}\n", q(0.5), q(0.95), q(0.99), q(1.0), v.iter().filter(|t| **t > 16.0).count());
         }
         r += &format!("pictures on the GPU at the end: {} (cap {PICTURE_CAP}, {} KiB each)\n", self.textures.len(), TILE * TILE * 4 / 1024);
         for e in &self.events {
@@ -374,16 +405,27 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         let t = Instant::now();
+        if let (Some(last), true) = (self.last_frame, self.auto.is_some()) {
+            self.intervals.push((self.phase.clone(), last.elapsed().as_secs_f64() * 1e3));
+        }
+        self.last_frame = Some(t);
         if self.first_frame_ms.is_none() {
             self.first_frame_ms = Some(self.started.elapsed().as_secs_f64() * 1e3);
         }
         self.script(ctx);
-        if self.query != self.filtered_for {
-            self.refilter();
+        let want = (self.query.clone(), self.sort);
+        if want != self.asked_for {
+            let _ = self.jobs.send(want.clone());
+            self.asked_for = want;
         }
-        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+        while let Ok((q, sort, shown, ms)) = self.results.try_recv() {
+            self.events.push(format!("filter {q:?}, sort {sort:?}: {} rows in {ms:.1} ms (on the worker)", shown.len()));
+            self.shown = shown;
+        }
+        egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::List, "Entries");
                 ui.selectable_value(&mut self.tab, Tab::Pictures, "Pictures");
@@ -393,7 +435,7 @@ impl eframe::App for App {
                 ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(300.0).hint_text("名字 or name"));
             });
         });
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
+        egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::List => self.list(ui),
             Tab::Pictures => self.pictures(ui),
             Tab::Typing => {
@@ -421,6 +463,22 @@ fn main() -> eframe::Result {
     let mut opts = eframe::NativeOptions::default();
     opts.viewport = egui::ViewportBuilder::default().with_inner_size([1280.0, 720.0]).with_title("vicerpf (week one)");
     // no vsync in --auto, so the frame times are the app's and not the screen's
-    opts.vsync = auto.is_none();
+    if auto.is_some() {
+        opts.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+    }
     eframe::run_native("vicerpf-app", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, &list, pictures.as_deref(), auto)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_sort_keeps_matches_in_the_order_asked() {
+        let row = |p: &str, size| Row { path: p.into(), lower: p.to_lowercase().into(), size, stored: 0 };
+        let rows = vec![row("b/Pause.ztd", 5), row("a/x.rpf", 9), row("c/pausemenu.ztd", 1)];
+        assert_eq!(filter_sort(&rows, "PAUSE", (0, true)), [0, 2]);
+        assert_eq!(filter_sort(&rows, "", (1, false)), [1, 0, 2]);
+        assert_eq!(filter_sort(&rows, "none", (0, true)), Vec::<u32>::new());
+    }
 }

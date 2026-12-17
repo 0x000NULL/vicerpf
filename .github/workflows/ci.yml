@@ -17,3 +17,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --release --workspace --exclude vicerpf-py
 
+
+  # the native window's week-one test (app/, a workspace of its own): it builds and its tests pass on x64 and arm64
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-latest, target: aarch64-pc-windows-msvc, cross: true }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
+      - if: ${{ !matrix.cross }}
+        run: cargo test --release --manifest-path app/Cargo.toml --target ${{ matrix.target }}
