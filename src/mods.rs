@@ -68,9 +68,25 @@ fn root_from(home: Option<std::ffi::OsString>, local: Option<std::ffi::OsString>
     Ok(PathBuf::from(local.filter(|l| !l.is_empty()).context("neither VICTORY_HOME nor LOCALAPPDATA is set: give --mods")?).join("victory").join("mods"))
 }
 
-/// The game's version (appxmanifest.xml, Identity Version).
+/// The game's version (appxmanifest.xml, Identity Version). A game folder with no appxmanifest.xml (a PC
+/// build) is named by its executable's PE timestamp instead: "pe-<timestamp>".
 pub fn game_build(game: &Path) -> Result<String> {
-    let x = std::fs::read_to_string(game.join("appxmanifest.xml")).with_context(|| format!("reading {}", game.join("appxmanifest.xml").display()))?;
+    let manifest = game.join("appxmanifest.xml");
+    if !manifest.is_file() {
+        let exe = std::fs::read_dir(game)
+            .with_context(|| format!("reading {}", game.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let n = n.to_ascii_lowercase();
+                n.starts_with("game_") && n.ends_with("_master.exe")
+            }))
+            .with_context(|| format!("{} has no appxmanifest.xml and no game_*_master.exe", game.display()))?;
+        let b = std::fs::read(&exe).with_context(|| format!("reading {}", exe.display()))?;
+        let pe = b.get(0x3C..0x40).map(|x| u32::from_le_bytes(x.try_into().unwrap()) as usize).unwrap_or(usize::MAX);
+        let stamp = b.get(pe..pe + 12).filter(|h| &h[..4] == b"PE\0\0").context("the game executable is not a PE file")?;
+        return Ok(format!("pe-{}", u32::from_le_bytes(stamp[8..12].try_into().unwrap())));
+    }
+    let x = std::fs::read_to_string(&manifest).with_context(|| format!("reading {}", manifest.display()))?;
     let id = &x[x.find("<Identity").context("appxmanifest.xml has no Identity")?..];
     let v = &id[id.find("Version=\"").context("appxmanifest.xml Identity has no Version")? + 9..];
     Ok(v[..v.find('"').unwrap_or(0)].to_string())
@@ -929,6 +945,24 @@ mod tests {
     use super::*;
 
     /// A refusal is tried again until it passes; any other error comes back at once.
+    #[test]
+    fn a_game_without_appxmanifest_is_named_by_its_exe() {
+        let d = std::env::temp_dir().join(format!("vicerpf-build-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut exe = vec![0u8; 0x100];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        exe[0x88..0x8C].copy_from_slice(&1794606036u32.to_le_bytes());
+        std::fs::write(d.join("game_win64_master.exe"), &exe).unwrap();
+        assert_eq!(game_build(&d).unwrap(), "pe-1794606036");
+        std::fs::write(d.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
+        assert_eq!(game_build(&d).unwrap(), "1.0.2.1");
+        std::fs::remove_dir_all(&d).unwrap();
+        let e = format!("{:#}", game_build(&std::env::temp_dir().join("vicerpf-no-such-game")).err().unwrap());
+        assert!(e.contains("reading"), "{e}");
+    }
+
     #[test]
     fn a_refused_rename_is_tried_again() {
         use std::io::{Error, ErrorKind};

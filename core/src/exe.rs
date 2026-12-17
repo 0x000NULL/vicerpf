@@ -204,7 +204,11 @@ impl Exe {
                 None
             }
         });
-        let (va, rd) = found.ok_or_else(|| first.unwrap_or_else(|| anyhow::anyhow!("no platform")))?;
+        let (va, rd) = found.ok_or_else(|| {
+            first.unwrap_or_else(|| anyhow::anyhow!("no platform")).context(
+                "not an executable of a platform vicerpf knows (core/src/platform.rs lists them; a new one goes there)",
+            )
+        })?;
         let at = |addr: u64, len: usize| -> Option<&[u8]> {
             let o = addr.checked_sub(va)? as usize;
             rd.get(o..o.checked_add(len)?)
@@ -404,7 +408,7 @@ mod tests {
         assert!(std::ptr::eq(by_letter_in(&platforms, b'q').unwrap(), &OTHER));
         // among the platforms vicerpf has, it is not an executable
         let e = format!("{:#}", Exe::load_with_in(&[&XBOX_SERIES], &read).err().unwrap());
-        assert!(e.contains("not a PE file"), "{e}");
+        assert!(e.contains("not a PE file") && e.contains("core/src/platform.rs"), "{e}");
     }
 
     #[test]
