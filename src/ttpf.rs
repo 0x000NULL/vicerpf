@@ -140,6 +140,22 @@ impl Store {
         Ok((tex, k0..k1))
     }
 
+    /// Where each texture is in the file: its hash and the stored bytes from its first chunk to the next
+    /// texture's (a texture that does not start a chunk is left out).
+    pub fn spans(&self) -> Vec<(u64, Range<u64>)> {
+        let mut starts: Vec<u64> = self.textures.iter().map(|t| t.vstart).collect();
+        starts.sort_unstable();
+        self.textures
+            .iter()
+            .filter_map(|t| {
+                let k0 = self.word_at(t.vstart)?;
+                let end = starts[starts.partition_point(|&v| v <= t.vstart)..].first().copied().unwrap_or(u64::MAX);
+                let k1 = (1 + self.words[1..].partition_point(|&w| vstart(w) < end)).min(self.words.len() - 1);
+                Some((t.hash, off(self.words[k0])..off(self.words[k1])))
+            })
+            .collect()
+    }
+
     /// The word whose chunk starts at virtual offset `v` (the end word for the end).
     fn word_at(&self, v: u64) -> Option<usize> {
         self.words[1..].binary_search_by_key(&v, |&w| vstart(w)).ok().map(|i| i + 1)
@@ -214,7 +230,7 @@ fn readable(platform: &Platform, t: &bcpack::ttpf::Texture) -> bool {
 }
 
 /// The hash a file stem names: 16 hex digits, or a name (its name64, the store's key).
-fn key(stem: &str) -> u64 {
+pub(crate) fn key(stem: &str) -> u64 {
     match u64::from_str_radix(stem, 16) {
         Ok(h) if stem.len() == 16 => h,
         _ => vicerpf_core::hash::name64(stem),

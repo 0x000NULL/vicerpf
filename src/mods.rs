@@ -882,48 +882,127 @@ fn hit_by(st: &State, d: &crate::package::Diff, exts: &[String]) -> Vec<(String,
     out
 }
 
-/// `mod reads`: which entries of the rebuilt archives the game read, from the loader's log (each read's
-/// offset and length), nested archives included; entries that differ from the game's own are marked.
-pub fn reads(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
-    use vicerpf_core::rpf::Archive;
-    let log = root.join("vicerpf_mods.log");
-    let text = std::fs::read_to_string(&log).with_context(|| format!("reading {}", log.display()))?;
-    let rpf = root.join("rpf");
-    let mut by: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+/// The reads of VIctory's DirectStorage request log (`F <id> <path>` names a file, `R <queue> <kind> <id>
+/// <offset> <size> ...` is a request), as (the file's path as the title names it, start, end).
+fn dstorage_reads(log: &Path) -> Result<Vec<(String, u64, u64)>> {
+    let text = std::fs::read_to_string(log).with_context(|| format!("reading {}", log.display()))?;
+    let mut files = std::collections::HashMap::new();
+    let mut out = Vec::new();
     for l in text.lines() {
-        let Some(rest) = l.strip_prefix("read ") else { continue };
-        let mut it = rest.rsplitn(3, ' ');
-        let (len, off, path) = (it.next(), it.next(), it.next());
-        let parse = |s: Option<&str>, p: &str| s.and_then(|s| s.strip_prefix(p)).and_then(|h| u64::from_str_radix(h.trim_start_matches("0x").trim_start_matches("0X"), 16).ok());
-        if let (Some(len), Some(off), Some(path)) = (parse(len, "+"), parse(off, ""), path) {
-            by.entry(path.to_string()).or_default().push((off, off + len));
+        let f: Vec<&str> = l.split('\t').collect();
+        match f[..] {
+            ["F", id, path, ..] => {
+                files.insert(id.to_string(), path.to_string());
+            }
+            ["R", _, _, id, off, size, ..] => {
+                if let (Some(p), Ok(off), Ok(size)) = (files.get(id), off.parse::<u64>(), size.parse::<u64>()) {
+                    out.push((p.clone(), off, off + size));
+                }
+            }
+            _ => {}
         }
     }
-    ensure!(!by.is_empty(), "{} has no reads of rebuilt archives (an older loader, or the game read none)", log.display());
-    for (path, ranges) in by {
-        let p = Path::new(&path);
-        let rel = p.strip_prefix(&rpf).unwrap_or(p).to_string_lossy().replace('\\', "/");
+    Ok(out)
+}
+
+/// A title path (`G:\\.\\data\\ttdb\\ui\\ttdb_ui.ttpf`) as a path under the package (`data/ttdb/ui/ttdb_ui.ttpf`).
+fn title_rel(p: &str) -> String {
+    let p = p.replace('\\', "/");
+    let p = p.split_once(':').map_or(p.as_str(), |x| x.1);
+    p.split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/")
+}
+
+/// `mod reads`: from the loader's log (reads of the rebuilt files) and, with `dstorage`, VIctory's request
+/// log, the entries and store textures the game read, and which of them mods changed.
+pub fn reads(ctx: &Ctx, game: &Path, root: &Path, dstorage: Option<&Path>) -> Result<()> {
+    use vicerpf_core::rpf::Archive;
+    let rpf = root.join("rpf");
+    let mut by: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    let log = root.join("vicerpf_mods.log");
+    match std::fs::read_to_string(&log) {
+        Ok(text) => {
+            for l in text.lines() {
+                let Some(rest) = l.strip_prefix("read ") else { continue };
+                let mut it = rest.rsplitn(3, ' ');
+                let (len, off, path) = (it.next(), it.next(), it.next());
+                let parse = |s: Option<&str>, p: &str| s.and_then(|s| s.strip_prefix(p)).and_then(|h| u64::from_str_radix(h.trim_start_matches("0x").trim_start_matches("0X"), 16).ok());
+                if let (Some(len), Some(off), Some(path)) = (parse(len, "+"), parse(off, ""), path) {
+                    let p = Path::new(path);
+                    let rel = p.strip_prefix(&rpf).unwrap_or(p).to_string_lossy().replace('\\', "/");
+                    by.entry(rel).or_default().push((off, off + len));
+                }
+            }
+        }
+        Err(e) if dstorage.is_none() => return Err(e).with_context(|| format!("reading {}", log.display())),
+        Err(_) => {}
+    }
+    if let Some(d) = dstorage {
+        for (p, lo, hi) in dstorage_reads(d)? {
+            let rel = title_rel(&p);
+            if rpf.join(&rel).is_file() {
+                by.entry(rel).or_default().push((lo, hi));
+            }
+        }
+    }
+    ensure!(!by.is_empty(), "no reads of rebuilt archives in {}{} (an older loader, or the game read none)", log.display(), dstorage.map(|d| format!(" or {}", d.display())).unwrap_or_default());
+    for (rel, ranges) in by {
+        let p = rpf.join(&rel);
         if rel.to_ascii_lowercase().ends_with(".ttpf") {
-            // the loader logs the reads of the header; the textures come through DirectStorage
-            println!("{rel}: {} reads (a texture store: which textures the game read is not logged)", ranges.len());
+            let st = crate::ttpf::Store::open(&p)?;
+            let orig = crate::ttpf::Store::open(&game.join(&rel)).ok();
+            let orig_spans: BTreeMap<u64, std::ops::Range<u64>> = orig.as_ref().map(|o| o.spans().into_iter().collect()).unwrap_or_default();
+            // the mods' own file names for their textures, then the name list
+            let st_mods = State::load(root).map(|s| s.mods).unwrap_or_default();
+            let named: BTreeMap<u64, String> = st_mods
+                .iter()
+                .flat_map(|m| m["files"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                .filter_map(|f| crate::ttpf::split(f).filter(|(s, _)| s.eq_ignore_ascii_case(&rel)).map(|(_, file)| file.rsplit_once('.').map_or(file, |x| x.0)))
+                .map(|stem| (crate::ttpf::key(stem), stem.to_string()))
+                .collect();
+            let name = |h: u64| named.get(&h).map(String::as_str).or(ctx.names.get(h)).map_or_else(|| format!("{h:016x}"), |n| format!("{n} ({h:016x})"));
+            let mut read = 0;
+            let mut lines = Vec::new();
+            for (h, span) in st.spans() {
+                let hits: Vec<&(u64, u64)> = ranges.iter().filter(|&&(lo, hi)| lo < span.end && hi > span.start).collect();
+                if hits.is_empty() {
+                    continue;
+                }
+                read += 1;
+                let bytes = |path: &Path, r: &std::ops::Range<u64>| -> Result<Vec<u8>> {
+                    use std::io::{Read, Seek};
+                    let mut f = std::fs::File::open(path)?;
+                    f.seek(std::io::SeekFrom::Start(r.start))?;
+                    let mut b = vec![0; (r.end - r.start) as usize];
+                    f.read_exact(&mut b)?;
+                    Ok(b)
+                };
+                let how = match orig_spans.get(&h) {
+                    None => "added",
+                    Some(o) if bytes(&p, &span)? != bytes(&game.join(&rel), o)? => "replaced",
+                    Some(_) => continue,
+                };
+                let at: Vec<String> = hits.iter().map(|&&(lo, hi)| format!("0x{lo:x}+0x{:x}", hi - lo)).collect();
+                lines.push(format!("  changed ({how}), read: {} at 0x{:x}..0x{:x}, {} requests: {}", name(h), span.start, span.end, hits.len(), at.join(" ")));
+            }
+            println!("{rel}: {} reads, {read} textures read, {} of them changed by mods", ranges.len(), lines.len());
+            for l in lines {
+                println!("{l}");
+            }
             continue;
         }
-        let a = Archive::open(&ctx.exe, p)?;
+        let a = Archive::open(&ctx.exe, &p)?;
         let orig = Archive::open(&ctx.exe, &game.join(&rel)).ok();
         let mut out = Vec::new();
         walk_reads(ctx, &a, orig.as_ref(), &ranges, &mut out)?;
         let changed = out.iter().filter(|o| o.1).count();
         println!("{rel}: {} reads, {} entries read, {changed} of them changed by mods", ranges.len(), out.len());
-        for (name, ch) in out.iter().filter(|o| o.1) {
-            let _ = ch;
+        for (name, _) in out.iter().filter(|o| o.1) {
             println!("  changed, read: {name}");
         }
     }
     Ok(())
 }
 
-/// The entries of `a` the `ranges` (offsets in the file `a` is in) touch, nested archives walked; true
-/// for entries whose size or digest differs from the same entry of `orig`.
 fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_core::rpf::Archive>, ranges: &[(u64, u64)], out: &mut Vec<(String, bool)>) -> Result<()> {
     for e in &a.entries {
         let (s, t) = (a.base + e.offset, a.base + e.offset + e.stored);
@@ -946,6 +1025,18 @@ fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VIctory's request log: files by id, requests by file, offset and size; title paths as package paths.
+    #[test]
+    fn a_dstorage_log_gives_the_reads_of_each_file() {
+        let log = std::env::temp_dir().join(format!("vicerpf-dslog-{}.log", std::process::id()));
+        std::fs::write(&log, "M\t1\t5\nF\t19f\tG:\\.\\data\\ttdb\\ui\\ttdb_ui.ttpf\nR\t16\t3\t19f\t274246336\t17978\t65536\t1\t0\nR\t16\t3\tnope\t1\t2\t3\nF\t1a0\tG:\\data.rpf\nR\t16\t5\t1a0\t4096\t512\t512\n").unwrap();
+        let r = dstorage_reads(&log).unwrap();
+        assert_eq!(r, [("G:\\.\\data\\ttdb\\ui\\ttdb_ui.ttpf".to_string(), 274246336, 274246336 + 17978), ("G:\\data.rpf".to_string(), 4096, 4608)]);
+        assert_eq!(title_rel(&r[0].0), "data/ttdb/ui/ttdb_ui.ttpf");
+        assert_eq!(title_rel(&r[1].0), "data.rpf");
+        let _ = std::fs::remove_file(log);
+    }
 
     /// A refusal is tried again until it passes; any other error comes back at once.
     #[test]

@@ -929,6 +929,47 @@ a missing mod loader in that folder (without it the game stops on the first rebu
 `diff --mods` writes the installed mods an update touches into the `--changelog` file too, each with what
 to do (`mod check`, then `mod redeploy`).
 
+**Patches.** Two mods that each give a whole `.xml` for one entry can't both win. A patch file changes part of
+an entry instead, so two mods can each add to one list. Name it after the entry with `.patch.json`
+(`data.rpf/data/ui/ui_content.rpf/map_scripted/screens/map_scripted_main.zmt.patch.json`). Patches apply in
+load order, on top of what the mods before did:
+
+```json
+{
+  "sha256": "26e54b41625b6f256d5c1b98c2096ad108a4c26bf2b0b81170977ed79b7a35f4",
+  "patches": [
+    { "xpath": "//Item[Name='SP_Index']/Children", "add": "<Item type=\"rage__fwuiGrid\">...</Item>" },
+    { "xpath": "//Item[Name='TXT_Label']/Text", "set": "PROG_WEAPONS" }
+  ]
+}
+```
+
+- `xpath` works on the XML `convert` writes for PSIN files, PSO resources and RBF0 files, and on the game's
+  own XML files. `add` puts the XML in each element found, last. `replace` puts it in their place, `remove`
+  takes them out, and `set` changes their text or, for a path that ends in `/@name`, an attribute. A PSO
+  array's `n` follows the items in it.
+- The XPath is a subset: `/a/b`, `//b`, `*`, and on a step `[2]`, `[last()]`, `[@k]`, `[@k='v']`, `[k]` (has
+  that child), `[k='v']` (that child's text) and `[text()='v']`. A name or value can be written as `convert`
+  shows it with names, or with the hash it has without them (`_0x1234ABCD`).
+- `{"offset": 64, "find": "01 00", "replace": "02 00"}` changes bytes of the entry, the same number of them, and
+  `{"find": "...", "replace": "..."}` changes text that is in a text entry exactly once.
+- `sha256` is the entry's, as the patch was made against it. When the entry differs (after a game update, or
+  under another mod's whole file), the install is refused and says both hashes. A byte or text patch needs
+  it, and the refusal for a missing one gives this game's hash to copy. A path that finds nothing is
+  refused too.
+
+**What the game read.** `vicerpf mod reads <game folder>` reads the mod loader's log in the mods folder
+after the game ran. It lists, for each rebuilt archive, how many entries the game read and which of them
+mods changed. `--dstorage <file>` adds VIctory's DirectStorage request log (`--set
+VICTORY_DSTORAGE_LOG=<file>`). For a rebuilt texture store, it says which textures mods added or replaced
+were read, at which bytes, by name when a mod's file names them:
+
+```
+data/ttdb/ui/ttdb_ui.ttpf: 203 reads, 192 textures read, 4 of them changed by mods
+  changed (added), read: vr_added_tile (03b3d899f5b51445) at 0x325f9200..0x325f9b00, 1 requests: 0x325f9200+0x864
+  changed (replaced), read: filter_story (101c585e0968ce4a) at 0x325f8a00..0x325f8d00, 5 requests: ...
+```
+
 ## Verify
 
 `vicerpf verify <store>.ttpf` checks a texture store's tables as the game reads them (docs/FORMAT.md,
