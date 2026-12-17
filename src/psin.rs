@@ -120,7 +120,9 @@ impl Dom {
     /// Render as XML using the hash dictionary for name resolution.
     pub fn to_xml(&self, dict: &Dict) -> String {
         let mut out = String::from("<?xml version=\"1.0\"?>\n");
-        if self.nodes.is_empty() { return out; }
+        if self.nodes.is_empty() {
+            return out;
+        }
         self.write_node(0, 0, dict, &mut out);
         out
     }
@@ -130,14 +132,20 @@ impl Dom {
         let indent: String = "  ".repeat(depth);
         let name = dict.xml_name(node.name_hash);
 
-        let attrs: Vec<String> = (0..node.attr_count as usize).filter_map(|i| {
-            let a = self.attributes.get(node.attr_start as usize + i)?;
-            let aname = dict.xml_name(a.name_hash);
-            let val = self.format_attr(a, dict);
-            Some(format!("{aname}=\"{val}\""))
-        }).collect();
+        let attrs: Vec<String> = (0..node.attr_count as usize)
+            .filter_map(|i| {
+                let a = self.attributes.get(node.attr_start as usize + i)?;
+                let aname = dict.xml_name(a.name_hash);
+                let val = self.format_attr(a, dict);
+                Some(format!("{aname}=\"{val}\""))
+            })
+            .collect();
 
-        let attr_str = if attrs.is_empty() { String::new() } else { format!(" {}", attrs.join(" ")) };
+        let attr_str = if attrs.is_empty() {
+            String::new()
+        } else {
+            format!(" {}", attrs.join(" "))
+        };
 
         if node.child == 0xFFFF {
             out.push_str(&format!("{indent}<{name}{attr_str} />\n"));
@@ -148,7 +156,9 @@ impl Dom {
             while ci < self.nodes.len() && depth < 64 {
                 self.write_node(ci, depth + 1, dict, out);
                 let sib = self.nodes[ci].sibling;
-                if sib == 0xFFFF { break; }
+                if sib == 0xFFFF {
+                    break;
+                }
                 ci = sib as usize;
             }
             out.push_str(&format!("{indent}</{name}>\n"));
@@ -168,7 +178,13 @@ impl Dom {
             }
             2 => format!("{:.6}", f32::from_bits(a.raw_value)),
             3 => format!("{}", a.raw_value as i32),
-            4 => if a.raw_value != 0 { "true".into() } else { "false".into() },
+            4 => {
+                if a.raw_value != 0 {
+                    "true".into()
+                } else {
+                    "false".into()
+                }
+            }
             5 => {
                 let ui = a.raw_value as usize;
                 if let Some(&h) = self.u64_table.get(ui) {
@@ -193,8 +209,14 @@ impl PsinContainer {
         while pos + 8 <= data.len() {
             let tag: [u8; 4] = data[pos..pos + 4].try_into().unwrap();
             let length = u32::from_be_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
-            if length < 8 || pos + length > data.len() { break; }
-            sections.push(Section { tag, offset: pos, length });
+            if length < 8 || pos + length > data.len() {
+                break;
+            }
+            sections.push(Section {
+                tag,
+                offset: pos,
+                length,
+            });
             pos += length;
         }
 
@@ -213,7 +235,12 @@ impl PsinContainer {
         }
 
         let dom = psin_body.and_then(|body| parse_psin_instances(body, &structs).ok().flatten());
-        Ok(PsinContainer { sections, structs, enums, dom })
+        Ok(PsinContainer {
+            sections,
+            structs,
+            enums,
+            dom,
+        })
     }
 }
 
@@ -251,7 +278,9 @@ fn parse_lsch(body: &[u8]) -> Result<Vec<StructDef>> {
     }
     for (s, count) in structs.iter_mut().zip(counts) {
         for _ in 0..count {
-            if pos + 16 > body.len() { bail!("LSCH members truncated at {pos:#x}"); }
+            if pos + 16 > body.len() {
+                bail!("LSCH members truncated at {pos:#x}");
+            }
             s.members.push(MemberDef {
                 name_hash: le32(body, pos),
                 offset: le32(body, pos + 4),
@@ -288,7 +317,9 @@ pub fn parse_lenm(body: &[u8]) -> Result<Vec<EnumDef>> {
         // a count past the section's end is not reserved for (the loop stops at the end)
         let mut values = Vec::with_capacity(count.min(body.len().saturating_sub(pos) / 16));
         for _ in 0..count {
-            if pos + 16 > body.len() { break; }
+            if pos + 16 > body.len() {
+                break;
+            }
             let val = i64::from_le_bytes(body[pos..pos + 8].try_into().unwrap());
             let name = u64::from_le_bytes(body[pos + 8..pos + 16].try_into().unwrap());
             values.push((val, name));
@@ -313,7 +344,9 @@ fn parse_psin_instances(body: &[u8], structs: &[StructDef]) -> Result<Option<Dom
         headers.push((le32(body, pos), le32(body, pos + 4) as usize));
         pos += 16;
     }
-    if headers.is_empty() { return Ok(None); }
+    if headers.is_empty() {
+        return Ok(None);
+    }
 
     // PSIN section starts at file offset 0, so body is at file offset 8.
     // Data starts at align16(8 + N*16) in the file = align16(8 + N*16) - 8 in body.
@@ -323,13 +356,18 @@ fn parse_psin_instances(body: &[u8], structs: &[StructDef]) -> Result<Option<Dom
     for &(type_hash, size) in &headers {
         let body_off = file_off - 8;
         let end = (body_off + size).min(body.len());
-        if body_off > body.len() { break; }
+        if body_off > body.len() {
+            break;
+        }
         blocks.push((type_hash, &body[body_off..end]));
         file_off = (file_off + size + 15) & !15;
     }
 
     // Find the root document block
-    let root_data = blocks.iter().find(|(h, _)| *h == root_hash).map(|(_, d)| *d);
+    let root_data = blocks
+        .iter()
+        .find(|(h, _)| *h == root_hash)
+        .map(|(_, d)| *d);
     if root_data.is_none() {
         return Ok(None);
     }
@@ -343,20 +381,30 @@ fn parse_psin_instances(body: &[u8], structs: &[StructDef]) -> Result<Option<Dom
     // Helper: read an atArray ref from the root block and resolve its pool.
     let read_pool = |arr_off: usize| -> Option<(usize, &[u8])> {
         let count = le32(root_data, arr_off) as usize;
-        if count == 0 { return Some((0, &[])); }
+        if count == 0 {
+            return Some((0, &[]));
+        }
         let pool_ref = le64(root_data, arr_off + 8);
         let blk_idx = (pool_ref & 0xFFF) as usize;
         let byte_off = (pool_ref >> 20) as usize;
-        if blk_idx == 0 { return None; }
+        if blk_idx == 0 {
+            return None;
+        }
         let pool = blocks.get(blk_idx - 1)?.1;
-        if byte_off <= pool.len() { Some((count, &pool[byte_off..])) } else { None }
+        if byte_off <= pool.len() {
+            Some((count, &pool[byte_off..]))
+        } else {
+            None
+        }
     };
 
     let mut attributes = Vec::new();
     if let Some((n, pool)) = read_pool(0x00) {
         for i in 0..n {
             let o = i * 16;
-            if o + 16 > pool.len() { break; }
+            if o + 16 > pool.len() {
+                break;
+            }
             attributes.push(DomAttr {
                 name_hash: le32(pool, o),
                 value_hash: le32(pool, o + 4),
@@ -373,7 +421,9 @@ fn parse_psin_instances(body: &[u8], structs: &[StructDef]) -> Result<Option<Dom
     if let Some((n, pool)) = read_pool(0x20) {
         for i in 0..n {
             let o = i * 12;
-            if o + 12 > pool.len() { break; }
+            if o + 12 > pool.len() {
+                break;
+            }
             vectors.push([f32_le(pool, o), f32_le(pool, o + 4), f32_le(pool, o + 8)]);
         }
     }
@@ -382,7 +432,9 @@ fn parse_psin_instances(body: &[u8], structs: &[StructDef]) -> Result<Option<Dom
     if let Some((n, pool)) = read_pool(0x30) {
         for i in 0..n {
             let o = i * 8;
-            if o + 8 > pool.len() { break; }
+            if o + 8 > pool.len() {
+                break;
+            }
             u64_table.push(le64(pool, o));
         }
     }
@@ -391,7 +443,9 @@ fn parse_psin_instances(body: &[u8], structs: &[StructDef]) -> Result<Option<Dom
     if let Some((n, pool)) = read_pool(0x40) {
         for i in 0..n {
             let o = i * 16;
-            if o + 16 > pool.len() { break; }
+            if o + 16 > pool.len() {
+                break;
+            }
             nodes.push(DomNode {
                 name_hash: le32(pool, o),
                 parent: le16(pool, o + 4),
@@ -404,6 +458,11 @@ fn parse_psin_instances(body: &[u8], structs: &[StructDef]) -> Result<Option<Dom
         }
     }
 
-    Ok(Some(Dom { nodes, attributes, strings, vectors, u64_table }))
+    Ok(Some(Dom {
+        nodes,
+        attributes,
+        strings,
+        vectors,
+        u64_table,
+    }))
 }
-

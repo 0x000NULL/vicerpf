@@ -5,7 +5,6 @@
 //! The server is plain HTTP/1.1 on 127.0.0.1: OPTIONS, PROPFIND (depth 0 or 1), GET and HEAD (with
 //! ranges); everything else is refused, the share being read-only.
 
-use vicerpf_core::rpf::{Archive, Entry};
 use crate::Ctx;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,10 +12,15 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use vicerpf_core::rpf::{Archive, Entry};
 
 pub enum Node {
     Dir(BTreeMap<String, usize>),
-    File { archive: usize, entry: usize, size: u64 },
+    File {
+        archive: usize,
+        entry: usize,
+        size: u64,
+    },
 }
 
 pub struct Tree {
@@ -31,8 +35,14 @@ impl Tree {
 
     /// The tree of `archives` (each labelled with its path from the root, nested ones included).
     pub fn from_archives(ctx: &Ctx, archives: Vec<Archive>) -> Tree {
-        let mut t = Tree { nodes: vec![Node::Dir(BTreeMap::new())], archives: Vec::new() };
-        let labels: HashSet<String> = archives.iter().map(|a| a.label.to_ascii_lowercase()).collect();
+        let mut t = Tree {
+            nodes: vec![Node::Dir(BTreeMap::new())],
+            archives: Vec::new(),
+        };
+        let labels: HashSet<String> = archives
+            .iter()
+            .map(|a| a.label.to_ascii_lowercase())
+            .collect();
         for (ai, a) in archives.iter().enumerate() {
             t.dir(&a.label);
             for (ei, e) in a.entries.iter().enumerate() {
@@ -52,7 +62,11 @@ impl Tree {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         let p = self.dir(parent);
         let id = self.nodes.len();
-        self.nodes.push(Node::File { archive, entry, size });
+        self.nodes.push(Node::File {
+            archive,
+            entry,
+            size,
+        });
         if let Node::Dir(c) = &mut self.nodes[p] {
             c.insert(name.to_string(), id);
         }
@@ -62,7 +76,10 @@ impl Tree {
     fn dir(&mut self, path: &str) -> usize {
         let mut at = 0;
         for part in path.split('/').filter(|p| !p.is_empty()) {
-            let next = match &self.nodes[at] { Node::Dir(c) => c.get(part).copied(), Node::File { .. } => None };
+            let next = match &self.nodes[at] {
+                Node::Dir(c) => c.get(part).copied(),
+                Node::File { .. } => None,
+            };
             at = match next {
                 Some(n) if matches!(self.nodes[n], Node::Dir(_)) => n,
                 _ => {
@@ -81,9 +98,15 @@ impl Tree {
     pub fn find(&self, path: &str) -> Option<usize> {
         let mut at = 0;
         for part in path.split('/').filter(|p| !p.is_empty()) {
-            let Node::Dir(c) = &self.nodes[at] else { return None };
+            let Node::Dir(c) = &self.nodes[at] else {
+                return None;
+            };
             // names are case-insensitive, as on the console
-            at = c.get(part).copied().or_else(|| c.iter().find(|(k, _)| k.eq_ignore_ascii_case(part)).map(|(_, &v)| v))?;
+            at = c.get(part).copied().or_else(|| {
+                c.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(part))
+                    .map(|(_, &v)| v)
+            })?;
         }
         Some(at)
     }
@@ -100,7 +123,11 @@ pub fn pct_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' {
-            if let Some(v) = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()) {
+            if let Some(v) = b
+                .get(i + 1..i + 3)
+                .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+                .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
+            {
                 out.push(v);
                 i += 3;
                 continue;
@@ -114,12 +141,21 @@ pub fn pct_decode(s: &str) -> String {
 
 fn pct_encode(s: &str) -> String {
     s.bytes()
-        .map(|c| if c.is_ascii_alphanumeric() || b"-._~/".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || b"-._~/".contains(&c) {
+                (c as char).to_string()
+            } else {
+                format!("%{c:02X}")
+            }
+        })
         .collect()
 }
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 const DATE: &str = "Mon, 01 Jan 2024 00:00:00 GMT";
@@ -132,7 +168,13 @@ struct Server<'a> {
 
 impl Server<'_> {
     fn bytes(&self, archive: usize, entry: usize) -> Result<Arc<Vec<u8>>> {
-        if let Some((_, d)) = self.cache.lock().unwrap().iter().find(|(k, _)| *k == (archive, entry)) {
+        if let Some((_, d)) = self
+            .cache
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| *k == (archive, entry))
+        {
             return Ok(d.clone());
         }
         let (a, e) = self.tree.entry(archive, entry);
@@ -167,7 +209,10 @@ impl Server<'_> {
                 return Ok(());
             }
             let mut parts = line.split_whitespace();
-            let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("/").to_string());
+            let (method, target) = (
+                parts.next().unwrap_or("").to_string(),
+                parts.next().unwrap_or("/").to_string(),
+            );
             let mut headers = HashMap::new();
             loop {
                 let mut h = String::new();
@@ -178,10 +223,15 @@ impl Server<'_> {
                     headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
                 }
             }
-            let body_len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let body_len: usize = headers
+                .get("content-length")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             std::io::copy(&mut (&mut r).take(body_len as u64), &mut std::io::sink())?;
             let path = pct_decode(target.split('?').next().unwrap_or("/"));
-            let close = headers.get("connection").is_some_and(|c| c.eq_ignore_ascii_case("close"));
+            let close = headers
+                .get("connection")
+                .is_some_and(|c| c.eq_ignore_ascii_case("close"));
             self.respond(&mut s, &method, &path, &headers)?;
             if close {
                 return Ok(());
@@ -189,7 +239,13 @@ impl Server<'_> {
         }
     }
 
-    fn send(s: &mut TcpStream, status: &str, headers: &[(&str, String)], body: &[u8], head: bool) -> Result<()> {
+    fn send(
+        s: &mut TcpStream,
+        status: &str,
+        headers: &[(&str, String)],
+        body: &[u8],
+        head: bool,
+    ) -> Result<()> {
         let mut h = format!("HTTP/1.1 {status}\r\nServer: vicerpf\r\nDAV: 1\r\nMS-Author-Via: DAV\r\nContent-Length: {}\r\n", body.len());
         for (k, v) in headers {
             h.push_str(&format!("{k}: {v}\r\n"));
@@ -202,7 +258,13 @@ impl Server<'_> {
         Ok(())
     }
 
-    fn respond(&self, s: &mut TcpStream, method: &str, path: &str, headers: &HashMap<String, String>) -> Result<()> {
+    fn respond(
+        &self,
+        s: &mut TcpStream,
+        method: &str,
+        path: &str,
+        headers: &HashMap<String, String>,
+    ) -> Result<()> {
         let allow = ("Allow", "OPTIONS, GET, HEAD, PROPFIND".to_string());
         let Some(node) = self.tree.find(path) else {
             return Self::send(s, "404 Not Found", &[], b"", method == "HEAD");
@@ -210,34 +272,72 @@ impl Server<'_> {
         match method {
             "OPTIONS" => Self::send(s, "200 OK", &[allow], b"", false),
             "PROPFIND" => {
-                let base = if path.ends_with('/') || path.is_empty() { path.to_string() } else { format!("{path}/") };
+                let base = if path.ends_with('/') || path.is_empty() {
+                    path.to_string()
+                } else {
+                    format!("{path}/")
+                };
                 let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-                let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">");
-                let own = if matches!(self.tree.nodes[node], Node::Dir(_)) { base.clone() } else { path.to_string() };
+                let mut xml = String::from(
+                    "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">",
+                );
+                let own = if matches!(self.tree.nodes[node], Node::Dir(_)) {
+                    base.clone()
+                } else {
+                    path.to_string()
+                };
                 xml.push_str(&self.prop(&own, name, node));
                 if headers.get("depth").map(|d| d.as_str()) != Some("0") {
                     if let Node::Dir(c) = &self.tree.nodes[node] {
                         for (k, &v) in c {
-                            let href = if matches!(self.tree.nodes[v], Node::Dir(_)) { format!("{base}{k}/") } else { format!("{base}{k}") };
+                            let href = if matches!(self.tree.nodes[v], Node::Dir(_)) {
+                                format!("{base}{k}/")
+                            } else {
+                                format!("{base}{k}")
+                            };
                             xml.push_str(&self.prop(&href, k, v));
                         }
                     }
                 }
                 xml.push_str("</D:multistatus>");
-                Self::send(s, "207 Multi-Status", &[("Content-Type", "application/xml; charset=\"utf-8\"".into())], xml.as_bytes(), false)
+                Self::send(
+                    s,
+                    "207 Multi-Status",
+                    &[("Content-Type", "application/xml; charset=\"utf-8\"".into())],
+                    xml.as_bytes(),
+                    false,
+                )
             }
             "GET" | "HEAD" => match self.tree.nodes[node] {
                 Node::Dir(ref c) => {
                     // a plain listing for browsers
-                    let base = if path.ends_with('/') { path.to_string() } else { format!("{path}/") };
+                    let base = if path.ends_with('/') {
+                        path.to_string()
+                    } else {
+                        format!("{path}/")
+                    };
                     let mut html = format!("<html><body><h3>{}</h3><ul>", xml_escape(&base));
                     for k in c.keys() {
-                        html.push_str(&format!("<li><a href=\"{}\">{}</a></li>", xml_escape(&pct_encode(&format!("{base}{k}"))), xml_escape(k)));
+                        html.push_str(&format!(
+                            "<li><a href=\"{}\">{}</a></li>",
+                            xml_escape(&pct_encode(&format!("{base}{k}"))),
+                            xml_escape(k)
+                        ));
                     }
                     html.push_str("</ul></body></html>");
-                    Self::send(s, "200 OK", &[("Content-Type", "text/html; charset=utf-8".into())], html.as_bytes(), method == "HEAD")
+                    Self::send(
+                        s,
+                        "200 OK",
+                        &[("Content-Type", "text/html; charset=utf-8".into())],
+                        html.as_bytes(),
+                        method == "HEAD",
+                    )
                 }
-                Node::File { archive, entry, size } => {
+                Node::File {
+                    archive,
+                    entry,
+                    size,
+                } => {
                     if method == "HEAD" {
                         // the size is known without decoding
                         let h = format!("HTTP/1.1 200 OK\r\nServer: vicerpf\r\nContent-Length: {size}\r\nAccept-Ranges: bytes\r\nLast-Modified: {DATE}\r\n\r\n");
@@ -245,25 +345,53 @@ impl Server<'_> {
                     }
                     let d = match self.bytes(archive, entry) {
                         Ok(d) => d,
-                        Err(e) => return Self::send(s, "500 Internal Server Error", &[], format!("{e:#}").as_bytes(), false),
+                        Err(e) => {
+                            return Self::send(
+                                s,
+                                "500 Internal Server Error",
+                                &[],
+                                format!("{e:#}").as_bytes(),
+                                false,
+                            )
+                        }
                     };
-                    let range = headers.get("range").and_then(|r| r.strip_prefix("bytes=")).and_then(|r| r.split_once('-'));
+                    let range = headers
+                        .get("range")
+                        .and_then(|r| r.strip_prefix("bytes="))
+                        .and_then(|r| r.split_once('-'));
                     let len = d.len() as u64;
-                    let common = [("Accept-Ranges", "bytes".to_string()), ("Last-Modified", DATE.to_string()), ("Content-Type", "application/octet-stream".to_string())];
+                    let common = [
+                        ("Accept-Ranges", "bytes".to_string()),
+                        ("Last-Modified", DATE.to_string()),
+                        ("Content-Type", "application/octet-stream".to_string()),
+                    ];
                     match range {
                         Some((a, b)) if len > 0 => {
-                            let (start, end) = match (a.parse::<u64>().ok(), b.parse::<u64>().ok()) {
+                            let (start, end) = match (a.parse::<u64>().ok(), b.parse::<u64>().ok())
+                            {
                                 (Some(a), Some(b)) => (a, b.min(len - 1)),
                                 (Some(a), None) => (a, len - 1),
                                 (None, Some(n)) => (len.saturating_sub(n), len - 1),
                                 _ => (0, len - 1),
                             };
                             if start > end || start >= len {
-                                return Self::send(s, "416 Range Not Satisfiable", &[("Content-Range", format!("bytes */{len}"))], b"", false);
+                                return Self::send(
+                                    s,
+                                    "416 Range Not Satisfiable",
+                                    &[("Content-Range", format!("bytes */{len}"))],
+                                    b"",
+                                    false,
+                                );
                             }
                             let mut h = common.to_vec();
                             h.push(("Content-Range", format!("bytes {start}-{end}/{len}")));
-                            Self::send(s, "206 Partial Content", &h, &d[start as usize..=end as usize], false)
+                            Self::send(
+                                s,
+                                "206 Partial Content",
+                                &h,
+                                &d[start as usize..=end as usize],
+                                false,
+                            )
                         }
                         _ => Self::send(s, "200 OK", &common, &d, false),
                     }
@@ -277,11 +405,22 @@ impl Server<'_> {
 pub fn serve(ctx: &Ctx, dir: &Path, port: u16) -> Result<()> {
     eprintln!("reading the archives of {} ...", dir.display());
     let tree = Tree::build(ctx, dir)?;
-    let files = tree.nodes.iter().filter(|n| matches!(n, Node::File { .. })).count();
-    let listener = TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("listening on port {port}"))?;
-    let server = Server { ctx, tree, cache: Mutex::new(Vec::new()) };
+    let files = tree
+        .nodes
+        .iter()
+        .filter(|n| matches!(n, Node::File { .. }))
+        .count();
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .with_context(|| format!("listening on port {port}"))?;
+    let server = Server {
+        ctx,
+        tree,
+        cache: Mutex::new(Vec::new()),
+    };
     println!("{files} files served read-only at http://127.0.0.1:{port}/ (Ctrl+C stops)");
-    println!("  Windows: net use V: http://127.0.0.1:{port}/   (files over 50 MB need the WebClient");
+    println!(
+        "  Windows: net use V: http://127.0.0.1:{port}/   (files over 50 MB need the WebClient"
+    );
     println!("           FileSizeLimitInBytes registry value raised)");
     println!("  macOS:   Finder > Go > Connect to Server > http://127.0.0.1:{port}/");
     println!("  Linux:   gio mount dav://127.0.0.1:{port}/");
@@ -290,7 +429,10 @@ pub fn serve(ctx: &Ctx, dir: &Path, port: u16) -> Result<()> {
             let server = &server;
             scope.spawn(move || {
                 if let Err(e) = server.handle(s) {
-                    if !e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some()) {
+                    if !e
+                        .chain()
+                        .any(|c| c.downcast_ref::<std::io::Error>().is_some())
+                    {
                         eprintln!("{e:#}");
                     }
                 }

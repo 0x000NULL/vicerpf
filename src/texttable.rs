@@ -52,7 +52,10 @@ const GROUP: usize = 16 + 16 * 16;
 fn layout(d: &[u8]) -> Result<Option<Layout>> {
     ensure!(is_table(d), "not a text table");
     let ptr = |p: u64| -> Result<usize> {
-        ensure!(p >= 0x5000_0000 && ((p - 0x5000_0000) as usize) < d.len(), "pointer 0x{p:x} out of range");
+        ensure!(
+            p >= 0x5000_0000 && ((p - 0x5000_0000) as usize) < d.len(),
+            "pointer 0x{p:x} out of range"
+        );
         Ok((p - 0x5000_0000) as usize)
     };
     let regions = ptr(rd64(d, 0x38).context("short header")?)?;
@@ -61,7 +64,11 @@ fn layout(d: &[u8]) -> Result<Option<Layout>> {
     let (mut pages, mut values, mut map, mut root) = (Vec::new(), None, None, None);
     for i in 0..n {
         let o = regions + 16 * i;
-        let (kind, size, at) = (rd32(d, o).context("short region")?, rd32(d, o + 4).context("short region")? as usize, ptr(rd64(d, o + 8).context("short region")?)?);
+        let (kind, size, at) = (
+            rd32(d, o).context("short region")?,
+            rd32(d, o + 4).context("short region")? as usize,
+            ptr(rd64(d, o + 8).context("short region")?)?,
+        );
         ensure!(at + size <= d.len(), "region out of range");
         match kind {
             0x10 => pages.push((o, at, size)),
@@ -71,27 +78,49 @@ fn layout(d: &[u8]) -> Result<Option<Layout>> {
             _ => {}
         }
     }
-    let (false, Some((v_rec, v_at, v_len)), Some((m_at, m_len))) = (pages.is_empty(), values, map) else { return Ok(None) };
+    let (false, Some((v_rec, v_at, v_len)), Some((m_at, m_len))) = (pages.is_empty(), values, map)
+    else {
+        return Ok(None);
+    };
     // the slots: control bytes ahead of them hold no record of this shape (key, 0, index << 24 | 1)
     let mut keys = Vec::new();
     let mut o = m_at;
     while o + 16 <= m_at + m_len {
-        let (key, zero, v) = (rd32(d, o).unwrap(), rd32(d, o + 4).unwrap(), rd64(d, o + 8).unwrap());
+        let (key, zero, v) = (
+            rd32(d, o).unwrap(),
+            rd32(d, o + 4).unwrap(),
+            rd64(d, o + 8).unwrap(),
+        );
         if zero == 0 && v & 0xFF_FFFF == 1 && ((v >> 24) as usize) < v_len / 16 {
             keys.push((key, v_at + 16 * (v >> 24) as usize + 8));
         }
         o += 16;
     }
-    Ok(Some(Layout { pages, keys, values: (v_rec, v_at, v_len), map: (m_at, m_len), root }))
+    Ok(Some(Layout {
+        pages,
+        keys,
+        values: (v_rec, v_at, v_len),
+        map: (m_at, m_len),
+        root,
+    }))
 }
 
 impl Layout {
     /// The string a value's word points at; None for a value that is not a string.
     fn text<'a>(&self, d: &'a [u8], word: u64) -> Result<Option<&'a [u8]>> {
-        let Some(page) = (word & 0xF_FFFF).checked_sub(4) else { return Ok(None) };
-        let &(_, at, len) = self.pages.get(page as usize).with_context(|| format!("string page {page} is missing"))?;
-        let s = d.get(at + (word >> 20) as usize..at + len).context("string out of range")?;
-        Ok(Some(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]))
+        let Some(page) = (word & 0xF_FFFF).checked_sub(4) else {
+            return Ok(None);
+        };
+        let &(_, at, len) = self
+            .pages
+            .get(page as usize)
+            .with_context(|| format!("string page {page} is missing"))?;
+        let s = d
+            .get(at + (word >> 20) as usize..at + len)
+            .context("string out of range")?;
+        Ok(Some(
+            &s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())],
+        ))
     }
 }
 
@@ -139,7 +168,10 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
         if last.get(key) != Some(&i) {
             continue;
         }
-        ensure!(!text.as_bytes().contains(&0), "label 0x{key:08X}: the text holds a NUL");
+        ensure!(
+            !text.as_bytes().contains(&0),
+            "label 0x{key:08X}: the text holds a NUL"
+        );
         let word = (page.len() as u64) << 20 | kind;
         match slots.get(key) {
             Some(&w) => words.push((w, word)),
@@ -151,7 +183,11 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
     if words.is_empty() && added.is_empty() {
         return Ok(d.to_vec());
     }
-    ensure!(page.len() <= 0x10_0000, "the last string page would pass 1 MiB ({} bytes)", page.len());
+    ensure!(
+        page.len() <= 0x10_0000,
+        "the last string page would pass 1 MiB ({} bytes)",
+        page.len()
+    );
     let mut out = d.to_vec();
     out.resize(out.len().next_multiple_of(16), 0);
     let at = out.len();
@@ -162,14 +198,32 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
         out[w..w + 8].copy_from_slice(&word.to_le_bytes());
     }
     if !added.is_empty() {
-        let root = l.root.context("this table has no root record (0x99331089): labels cannot be added to it")?;
+        let root = l
+            .root
+            .context("this table has no root record (0x99331089): labels cannot be added to it")?;
         let ((v_rec, v_at, v_len), (m_at, m_len)) = (l.values, l.map);
         let groups = m_len / GROUP;
-        ensure!(m_len % GROUP == 0 && groups.is_power_of_two(), "its label map is not laid out in groups of 16: labels cannot be added to it");
+        ensure!(
+            m_len % GROUP == 0 && groups.is_power_of_two(),
+            "its label map is not laid out in groups of 16: labels cannot be added to it"
+        );
         // every slot in use counts, a text's or not
         let n = v_len / 16;
-        let keys = (0..groups).map(|g| out[m_at + GROUP * g..m_at + GROUP * g + 16].iter().filter(|&&c| c != 0x80).count()).sum::<usize>();
-        ensure!(keys + added.len() <= groups * 16 * 7 / 8, "the table's label map holds {} labels: {} more would fill it past 7/8 ({} at most)", keys, added.len(), (groups * 16 * 7 / 8).saturating_sub(keys));
+        let keys = (0..groups)
+            .map(|g| {
+                out[m_at + GROUP * g..m_at + GROUP * g + 16]
+                    .iter()
+                    .filter(|&&c| c != 0x80)
+                    .count()
+            })
+            .sum::<usize>();
+        ensure!(
+            keys + added.len() <= groups * 16 * 7 / 8,
+            "the table's label map holds {} labels: {} more would fill it past 7/8 ({} at most)",
+            keys,
+            added.len(),
+            (groups * 16 * 7 / 8).saturating_sub(keys)
+        );
         // the values as edited above: an edited label's new word moves with them
         let mut values = out[v_at..v_at + v_len].to_vec();
         for (j, &(key, word)) in added.iter().enumerate() {
@@ -236,14 +290,23 @@ fn lookup(map: &[u8], key: u32) -> Option<u64> {
 
 /// The JSON `convert` writes (label or 0xHASH -> text) as (key, text).
 pub fn from_json(json: &[u8]) -> Result<Vec<(u32, String)>> {
-    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(json).context("not a JSON object")?;
+    let map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(json).context("not a JSON object")?;
     map.into_iter()
         .map(|(k, v)| {
-            let key = match k.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            let key = match k
+                .strip_prefix("0x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+            {
                 Some(h) if k.len() == 10 => h,
                 _ => vicerpf_core::hash::joaat(&k),
             };
-            Ok((key, v.as_str().with_context(|| format!("{k}: not a string"))?.to_string()))
+            Ok((
+                key,
+                v.as_str()
+                    .with_context(|| format!("{k}: not a string"))?
+                    .to_string(),
+            ))
         })
         .collect()
 }
@@ -261,7 +324,12 @@ pub mod tests {
         d[0x48..0x4C].copy_from_slice(&3u32.to_le_bytes());
         d[0x4C..0x4E].copy_from_slice(&4u16.to_le_bytes());
         // the map is one group (16 control bytes, 16 slots), the root { groups, values, pages, 0 }
-        let regions = [(0x10u32, 5u32, 0xA0u64), (0xA847_8889, 16, 0xB0), (0x0101, GROUP as u32, 0xC0), (0x9933_1089, 16, 0x1D0)];
+        let regions = [
+            (0x10u32, 5u32, 0xA0u64),
+            (0xA847_8889, 16, 0xB0),
+            (0x0101, GROUP as u32, 0xC0),
+            (0x9933_1089, 16, 0x1D0),
+        ];
         for (i, (k, s, at)) in regions.iter().enumerate() {
             let o = 0x60 + 16 * i;
             d[o..o + 4].copy_from_slice(&k.to_le_bytes());
@@ -280,30 +348,66 @@ pub mod tests {
 
     #[test]
     fn a_table_maps_its_key_to_its_string() {
-        assert_eq!(entries(&table()).unwrap().unwrap(), vec![(0x7C40_7083, "Cash".to_string())]);
+        assert_eq!(
+            entries(&table()).unwrap().unwrap(),
+            vec![(0x7C40_7083, "Cash".to_string())]
+        );
     }
 
     #[test]
     fn edits_round_trip() {
         let d = table();
-        assert_eq!(apply(&d, &[(0x7C40_7083, "Cash".into())]).unwrap(), d, "an unchanged text leaves the table as it is");
+        assert_eq!(
+            apply(&d, &[(0x7C40_7083, "Cash".into())]).unwrap(),
+            d,
+            "an unchanged text leaves the table as it is"
+        );
         let e = apply(&d, &[(0x7C40_7083, "Money money".into())]).unwrap();
-        assert_eq!(entries(&e).unwrap().unwrap(), vec![(0x7C40_7083, "Money money".to_string())]);
+        assert_eq!(
+            entries(&e).unwrap().unwrap(),
+            vec![(0x7C40_7083, "Money money".to_string())]
+        );
         assert_eq!(e.len() % 16, 0);
         // two edits of one label (two mods): the later one is the label's text, and the earlier text is
         // not left in the page
-        let two = apply(&d, &[(0x7C40_7083, "LOSER-TEXT".into()), (0x7C40_7083, "Money money".into())]).unwrap();
+        let two = apply(
+            &d,
+            &[
+                (0x7C40_7083, "LOSER-TEXT".into()),
+                (0x7C40_7083, "Money money".into()),
+            ],
+        )
+        .unwrap();
         assert_eq!(two, e);
         assert!(!two.windows(10).any(|w| w == b"LOSER-TEXT"));
         // a later file that holds the table's own text for the label (a whole table with another label
         // changed) does not undo the edit
-        assert_eq!(apply(&d, &[(0x7C40_7083, "Money money".into()), (0x7C40_7083, "Cash".into())]).unwrap(), e);
+        assert_eq!(
+            apply(
+                &d,
+                &[
+                    (0x7C40_7083, "Money money".into()),
+                    (0x7C40_7083, "Cash".into())
+                ]
+            )
+            .unwrap(),
+            e
+        );
         // a grown table is not trimmed: its used size (+0x4E) is 0; one left alone keeps it
         let mut used = d.clone();
         used[0x4E..0x50].copy_from_slice(&1u16.to_le_bytes());
         assert_eq!(apply(&used, &[(0x7C40_7083, "Cash".into())]).unwrap(), used);
-        assert_eq!(apply(&used, &[(0x7C40_7083, "Money money".into())]).unwrap()[0x4E..0x50], [0, 0]);
-        assert_eq!(from_json(br#"{"0x7C407083": "a", "cash": "b"}"#).unwrap(), vec![(0x7C40_7083, "a".into()), (vicerpf_core::hash::joaat("cash"), "b".into())]);
+        assert_eq!(
+            apply(&used, &[(0x7C40_7083, "Money money".into())]).unwrap()[0x4E..0x50],
+            [0, 0]
+        );
+        assert_eq!(
+            from_json(br#"{"0x7C407083": "a", "cash": "b"}"#).unwrap(),
+            vec![
+                (0x7C40_7083, "a".into()),
+                (vicerpf_core::hash::joaat("cash"), "b".into())
+            ]
+        );
     }
 
     /// The map of the table (offset, size) in `d`, as `layout` finds it.
@@ -316,15 +420,27 @@ pub mod tests {
     #[test]
     fn labels_are_added() {
         let d = table();
-        let new: Vec<(u32, String)> = ["MY_MOD_TITLE", "MY_MOD_HELP", "MY_MOD_DONE"].iter().map(|l| (vicerpf_core::hash::joaat(l), format!("text of {l}"))).collect();
-        let e = apply(&d, &[vec![(0x7C40_7083, "Money".into())], new.clone()].concat()).unwrap();
-        let mut want: Vec<(u32, String)> = [vec![(0x7C40_7083, "Money".to_string())], new.clone()].concat();
+        let new: Vec<(u32, String)> = ["MY_MOD_TITLE", "MY_MOD_HELP", "MY_MOD_DONE"]
+            .iter()
+            .map(|l| (vicerpf_core::hash::joaat(l), format!("text of {l}")))
+            .collect();
+        let e = apply(
+            &d,
+            &[vec![(0x7C40_7083, "Money".into())], new.clone()].concat(),
+        )
+        .unwrap();
+        let mut want: Vec<(u32, String)> =
+            [vec![(0x7C40_7083, "Money".to_string())], new.clone()].concat();
         want.sort_unstable_by_key(|x| x.0);
         assert_eq!(entries(&e).unwrap().unwrap(), want);
         let (m_at, m_len) = map_of(&e);
         assert_eq!(lookup(&e[m_at..m_at + m_len], 0x7C40_7083), Some(0));
         for (j, (k, _)) in new.iter().enumerate() {
-            assert_eq!(lookup(&e[m_at..m_at + m_len], *k), Some(1 + j as u64), "label {j}");
+            assert_eq!(
+                lookup(&e[m_at..m_at + m_len], *k),
+                Some(1 + j as u64),
+                "label {j}"
+            );
         }
         assert_eq!(lookup(&e[m_at..m_at + m_len], 12345), None);
         let root = layout(&e).unwrap().unwrap().root.unwrap();
@@ -333,7 +449,10 @@ pub mod tests {
         // a label added again with the same text changes nothing more; a second text for it is an edit
         assert_eq!(apply(&e, &new).unwrap(), e);
         let again = apply(&e, &[(new[0].0, "other".into())]).unwrap();
-        assert_eq!(rd32(&again, layout(&again).unwrap().unwrap().root.unwrap() + 4), Some(4));
+        assert_eq!(
+            rd32(&again, layout(&again).unwrap().unwrap().root.unwrap() + 4),
+            Some(4)
+        );
         // one group holds 16 slots: at most 14 labels (7/8)
         let many: Vec<(u32, String)> = (0..14).map(|i| (1000 + i, "x".into())).collect();
         let err = apply(&d, &many).unwrap_err().to_string();
@@ -348,7 +467,9 @@ pub mod tests {
     #[test]
     #[ignore]
     fn every_table_s_map_is_laid_out_as_this_module_writes_it() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let Some((dir, ctx)) = crate::tests::game() else {
+            return;
+        };
         let (mut tables, mut keys) = (0, 0);
         for a in ctx.archives(&dir).unwrap() {
             let mut all = Vec::new();
@@ -373,30 +494,67 @@ pub mod tests {
                                 continue;
                             }
                             let key = rd32(map, GROUP * g + 16 + 16 * s).unwrap();
-                            assert_eq!(map[GROUP * g + s], (key & 0x7F) as u8, "{name}: control byte of 0x{key:08X}");
+                            assert_eq!(
+                                map[GROUP * g + s],
+                                (key & 0x7F) as u8,
+                                "{name}: control byte of 0x{key:08X}"
+                            );
                             let home = (key as usize >> 7) & (groups - 1);
                             let far = (g + groups - home) % groups;
-                            assert!((0..far).all(|j| full((home + j) % groups)), "{name}: 0x{key:08X} past a group with room");
+                            assert!(
+                                (0..far).all(|j| full((home + j) % groups)),
+                                "{name}: 0x{key:08X} past a group with room"
+                            );
                             assert!(lookup(map, key).is_some(), "{name}: 0x{key:08X} not found");
                             keys += 1;
                         }
                     }
                     let root = l.root.unwrap_or_else(|| panic!("{name}: no root"));
-                    let used = (0..groups).map(|g| map[GROUP * g..GROUP * g + 16].iter().filter(|&&c| c != 0x80).count()).sum::<usize>();
-                    assert_eq!((rd32(&d, root), rd32(&d, root + 4)), (Some(groups as u32), Some(used as u32)), "{name}: root");
+                    let used = (0..groups)
+                        .map(|g| {
+                            map[GROUP * g..GROUP * g + 16]
+                                .iter()
+                                .filter(|&&c| c != 0x80)
+                                .count()
+                        })
+                        .sum::<usize>();
+                    assert_eq!(
+                        (rd32(&d, root), rd32(&d, root + 4)),
+                        (Some(groups as u32), Some(used as u32)),
+                        "{name}: root"
+                    );
                     let n = l.values.2 / 16;
                     if used + 3 <= groups * 16 * 7 / 8 {
-                        let new: Vec<(u32, String)> = (0..3).map(|i| (vicerpf_core::hash::joaat(&format!("vicerpf_test_label_{i}")), format!("new {i}"))).collect();
+                        let new: Vec<(u32, String)> = (0..3)
+                            .map(|i| {
+                                (
+                                    vicerpf_core::hash::joaat(&format!("vicerpf_test_label_{i}")),
+                                    format!("new {i}"),
+                                )
+                            })
+                            .collect();
                         let e = apply(&d, &new).unwrap();
                         let (em, el) = map_of(&e);
                         for (j, (k, _)) in new.iter().enumerate() {
-                            assert!(lookup(&e[em..em + el], *k).is_some_and(|v| v >= n as u64), "{name}: new label {j}");
+                            assert!(
+                                lookup(&e[em..em + el], *k).is_some_and(|v| v >= n as u64),
+                                "{name}: new label {j}"
+                            );
                         }
-                        let before: HashMap<u32, String> = entries(&d).unwrap().unwrap().into_iter().collect();
-                        let after: HashMap<u32, String> = entries(&e).unwrap().unwrap().into_iter().collect();
-                        assert!(before.iter().all(|(k, v)| after.get(k) == Some(v)), "{name}: a label changed");
+                        let before: HashMap<u32, String> =
+                            entries(&d).unwrap().unwrap().into_iter().collect();
+                        let after: HashMap<u32, String> =
+                            entries(&e).unwrap().unwrap().into_iter().collect();
+                        assert!(
+                            before.iter().all(|(k, v)| after.get(k) == Some(v)),
+                            "{name}: a label changed"
+                        );
                         assert_eq!(after.len(), before.len() + 3, "{name}");
-                        assert_eq!(rd32(&e, layout(&e).unwrap().unwrap().root.unwrap() + 4), Some(used as u32 + 3), "{name}: root count");
+                        assert_eq!(
+                            rd32(&e, layout(&e).unwrap().unwrap().root.unwrap() + 4),
+                            Some(used as u32 + 3),
+                            "{name}: root count"
+                        );
                     }
                     tables += 1;
                 }

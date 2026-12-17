@@ -1288,8 +1288,8 @@ hash of a texture's name record (name64 of the name: the map screen's filter ico
   3) reads alike through texture.rs's layout and through bcpack-rs
   (`ttpf::tests::store_textures_read_through_texture_rs_as_bcpack_reads_them`). The pixel formats, BC2
   and BC6H are read through texture.rs; 134 BC6H textures are in BCPack chunks (codec 6), which
-  bcpack-rs does not decode, and fail. Not laid out: 697 arrays and cube maps (of tile modes 0, 1
-  and 9 to 12), 1,146 pixel textures of 2, 4 and 8 bytes in 64 KiB tiles, whose patterns are not known
+  bcpack-rs decodes since 95da8ca. Not laid out by texture.rs: 697 arrays and cube maps (of tile modes
+  0, 1 and 9 to 12), which bcpack-rs lays out but for 13 of pixel formats, 1,146 pixel textures of 2, 4 and 8 bytes in 64 KiB tiles, whose patterns are not known
   (DXGI 28: 931, 54: 213, 87: 1, 91: 1), and 5 of DXGI 11.
 
 Checked against:

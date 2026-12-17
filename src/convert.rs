@@ -38,7 +38,10 @@ pub fn joaat_names(exe: &Path) -> Result<HashMap<u32, String>> {
 }
 
 fn xml_attr(s: &str) -> String {
-    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The XML of a PSIN entry.
@@ -51,18 +54,35 @@ pub fn psin_xml(data: &[u8], dict: &Dict) -> Result<String> {
         return Ok(dom.to_xml(dict));
     }
     let name = |h: u32| xml_attr(&(dict.0)(h).unwrap_or_else(|| format!("0x{h:08X}")));
-    let mut x = String::from("<?xml version=\"1.0\"?>\n<!-- PSIN schema: the instance data is not decoded -->\n<psin>\n");
+    let mut x = String::from(
+        "<?xml version=\"1.0\"?>\n<!-- PSIN schema: the instance data is not decoded -->\n<psin>\n",
+    );
     for s in &c.structs {
-        let _ = writeln!(x, "  <struct name=\"{}\" size=\"{}\">", name(s.name_hash), s.size);
+        let _ = writeln!(
+            x,
+            "  <struct name=\"{}\" size=\"{}\">",
+            name(s.name_hash),
+            s.size
+        );
         for m in &s.members {
-            let _ = writeln!(x, "    <member name=\"{}\" offset=\"{}\" type=\"{}\" />", name(m.name_hash), m.offset, m.type_code);
+            let _ = writeln!(
+                x,
+                "    <member name=\"{}\" offset=\"{}\" type=\"{}\" />",
+                name(m.name_hash),
+                m.offset,
+                m.type_code
+            );
         }
         x.push_str("  </struct>\n");
     }
     for e in &c.enums {
         let _ = writeln!(x, "  <enum name=\"{}\">", name(e.name_hash));
         for (v, n) in &e.values {
-            let _ = writeln!(x, "    <value name=\"{}\" value=\"{v}\" />", name(*n as u32));
+            let _ = writeln!(
+                x,
+                "    <value name=\"{}\" value=\"{v}\" />",
+                name(*n as u32)
+            );
         }
         x.push_str("  </enum>\n");
     }
@@ -132,16 +152,47 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
 }
 
 /// For the MCP server: one entry converted under `base`, and what was written.
-pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
+pub fn entry_to(
+    ctx: &Ctx,
+    data: &[u8],
+    name: &str,
+    virt: u64,
+    base: &Path,
+    dict: &Dict,
+) -> Result<String> {
     let mut n = Count::default();
-    entry(ctx, data, name, virt, base, dict, false, false, None, &mut n)?;
-    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, base.display()))
+    entry(
+        ctx, data, name, virt, base, dict, false, false, None, &mut n,
+    )?;
+    Ok(format!(
+        "{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written under {}",
+        n.xml,
+        n.json,
+        n.png,
+        n.dds,
+        n.opus,
+        n.wav,
+        n.glb,
+        n.plugin,
+        base.display()
+    ))
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder); of a
 /// texture dictionary, with `only`, just that texture (its name, without case).
 #[allow(clippy::too_many_arguments)]
-fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict, dds_too: bool, wav: bool, only: Option<&str>, n: &mut Count) -> Result<()> {
+fn entry(
+    ctx: &Ctx,
+    data: &[u8],
+    name: &str,
+    virt: u64,
+    base: &Path,
+    dict: &Dict,
+    dds_too: bool,
+    wav: bool,
+    only: Option<&str>,
+    n: &mut Count,
+) -> Result<()> {
     use vicerpf_core::plugin::Converter;
     let pf = ctx.exe.platform;
     if let Some(p) = ctx.plugins.iter().find(|p| p.handles(name, data)) {
@@ -156,9 +207,19 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
     } else if texttable::is_table(data) {
         match texttable::entries(data) {
             Ok(Some(list)) if !list.is_empty() => {
-                let map: serde_json::Map<String, serde_json::Value> =
-                    list.into_iter().map(|(k, v)| ((dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();
-                write(&with_ext(base, "json"), serde_json::to_string_pretty(&map)?.as_bytes())?;
+                let map: serde_json::Map<String, serde_json::Value> = list
+                    .into_iter()
+                    .map(|(k, v)| {
+                        (
+                            (dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")),
+                            v.into(),
+                        )
+                    })
+                    .collect();
+                write(
+                    &with_ext(base, "json"),
+                    serde_json::to_string_pretty(&map)?.as_bytes(),
+                )?;
                 n.json += 1;
             }
             Ok(Some(_)) => n.skipped += 1,
@@ -174,7 +235,9 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
     } else if name.ends_with(&pf.ext("td")) && virt > 0 {
         let mut texs = texture::dictionary(pf, data, virt as usize)?;
         if let Some(stem) = only {
-            texs.retain(|t| t.name.eq_ignore_ascii_case(stem) || crate::safe(&t.name).eq_ignore_ascii_case(stem));
+            texs.retain(|t| {
+                t.name.eq_ignore_ascii_case(stem) || crate::safe(&t.name).eq_ignore_ascii_case(stem)
+            });
             ensure!(!texs.is_empty(), "{name} has no texture {stem}");
         }
         for t in texs {
@@ -203,8 +266,16 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 }
             }
         }
-    } else if ["dr", "dd", "ft", "vert"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 {
-        let mut ds = if name.ends_with(&pf.ext("vert")) { model::vertex_sets(data, virt as usize)? } else { model::drawables(data, virt as usize)? };
+    } else if ["dr", "dd", "ft", "vert"]
+        .iter()
+        .any(|x| name.ends_with(&pf.ext(x)))
+        && virt > 0
+    {
+        let mut ds = if name.ends_with(&pf.ext("vert")) {
+            model::vertex_sets(data, virt as usize)?
+        } else {
+            model::drawables(data, virt as usize)?
+        };
         if ds.is_empty() {
             n.skipped += 1;
             return Ok(());
@@ -212,9 +283,24 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         // a vehicle's rims and tyres are models of their own: they go into the same file, after its own drawables
         let own = ds.len();
         if let Some(g) = GAME.get() {
-            ds.extend(crate::vehicle::wheels_of(&ctx.exe, g, name, data, virt as usize, &ds, &ctx.names));
+            ds.extend(crate::vehicle::wheels_of(
+                &ctx.exe,
+                g,
+                name,
+                data,
+                virt as usize,
+                &ds,
+                &ctx.names,
+            ));
         }
-        glb(ctx, ds, name.rsplit('/').next().unwrap_or(name), base, dict, Some((data, virt as usize, own)))?;
+        glb(
+            ctx,
+            ds,
+            name.rsplit('/').next().unwrap_or(name),
+            base,
+            dict,
+            Some((data, virt as usize, own)),
+        )?;
         n.glb += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
@@ -228,18 +314,35 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 continue;
             }
             let ext = if pcm || wav { "wav" } else { "opus" };
-            let file = if streams.len() == 1 { with_ext(base, ext) } else { base.join(format!("{i:03}_{:08x}.{ext}", s.hash)) };
+            let file = if streams.len() == 1 {
+                with_ext(base, ext)
+            } else {
+                base.join(format!("{i:03}_{:08x}.{ext}", s.hash))
+            };
             if pcm {
                 write(&file, &awc::wav(s)?)?;
                 n.wav += 1;
             } else if wav {
                 // Opus decoded at 48 kHz, its pre-skip left out, to the samples the header gives
-                let ch = if s.packets.first().is_some_and(|p| p[0] & 4 != 0) { 2 } else { 1 };
+                let ch = if s.packets.first().is_some_and(|p| p[0] & 4 != 0) {
+                    2
+                } else {
+                    1
+                };
                 let pcm = crate::sound::decode_opus(&s.packets, ch)?;
                 let skip = (awc::PRE_SKIP as usize * ch).min(pcm.len());
-                let end = s.samples.map_or(pcm.len(), |k| (skip + k as usize * ch).min(pcm.len()));
+                let end = s
+                    .samples
+                    .map_or(pcm.len(), |k| (skip + k as usize * ch).min(pcm.len()));
                 let samples = pcm[skip..end].iter().map(|&v| v as f32 / 32768.0).collect();
-                write(&file, &crate::sound::wav16(&crate::sound::Pcm { samples, channels: ch, rate: 48_000 }))?;
+                write(
+                    &file,
+                    &crate::sound::wav16(&crate::sound::Pcm {
+                        samples,
+                        channels: ch,
+                        rate: 48_000,
+                    }),
+                )?;
                 n.wav += 1;
             } else {
                 write(&file, &awc::ogg_opus(s)?)?;
@@ -248,8 +351,18 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
         }
         // the rest of the pack is written; the entry is said as not converted, so the codec is not missed
         if let Some(c) = undecoded {
-            let why = format!("AWC codec 0x{c:02X} is not decoded{}: only Opus (0x0B) and 16-bit PCM (0x00) are", if c == 2 { " (an impulse response in frequency-domain blocks, not samples)" } else { "" });
-            return Err(anyhow::Error::new(NotRead("sounds of a codec vicerpf does not decode")).context(why));
+            let why = format!(
+                "AWC codec 0x{c:02X} is not decoded{}: only Opus (0x0B) and 16-bit PCM (0x00) are",
+                if c == 2 {
+                    " (an impulse response in frequency-domain blocks, not samples)"
+                } else {
+                    ""
+                }
+            );
+            return Err(
+                anyhow::Error::new(NotRead("sounds of a codec vicerpf does not decode"))
+                    .context(why),
+            );
         }
     } else {
         n.skipped += 1;
@@ -260,14 +373,31 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
 /// The drawables as `<base>.glb`, with their textures from the stores. `frag` is a single entry's
 /// decoded bytes, virtual size and count of its own drawables (the rest are its wheels): a vehicle
 /// fragment's glass and paint are found from them.
-fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &Dict, frag: Option<(&[u8], usize, usize)>) -> Result<()> {
+fn glb(
+    ctx: &Ctx,
+    mut ds: Vec<model::Drawable>,
+    name: &str,
+    base: &Path,
+    dict: &Dict,
+    frag: Option<(&[u8], usize, usize)>,
+) -> Result<()> {
     // a bone that a model names by hash alone: its name when the executable's strings have it
-    for b in ds.iter_mut().flat_map(|d| &mut d.bones).filter(|b| b.name.is_empty()) {
+    for b in ds
+        .iter_mut()
+        .flat_map(|d| &mut d.bones)
+        .filter(|b| b.name.is_empty())
+    {
         b.name = (dict.0)(b.hash).unwrap_or_default();
     }
     let mut stores = STORES.lock().unwrap();
     let game = GAME.get().cloned();
-    let mut tex = |h: u64| game.as_ref().and_then(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g)).png(h));
+    let mut tex = |h: u64| {
+        game.as_ref().and_then(|g| {
+            stores
+                .get_or_insert_with(|| open_stores(&ctx.exe, g))
+                .png(h)
+        })
+    };
     let mut glb = model::glb(&crate::safe(name), &ds, &mut tex)?;
     if let (Some(g), Some((data, virt, own))) = (&game, frag) {
         glb = crate::vehicle::painted(&ctx.exe, g, name, data, virt, &ds[..own], glb);
@@ -280,25 +410,52 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
 /// skeleton). A pattern with a `/` or `\` is `<archive>/<pattern>`: parts of another archive (a ped's
 /// arms are in metapeds_hand.rpf). A pattern that matches no model is refused. A shader that names no
 /// base colour of its own gets the part's albedo (`model::part_albedo`).
-fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Path, dict: &Dict) -> Result<()> {
+fn joined(
+    ctx: &Ctx,
+    a: &Archive,
+    patterns: &[String],
+    skeleton: &str,
+    out: &Path,
+    dict: &Dict,
+) -> Result<()> {
     let (sa, se) = ctx.open(skeleton)?;
     let se = se.with_context(|| format!("{skeleton} is an archive, not an entry"))?;
-    let bones = model::drawables(&sa.read(&ctx.exe, &se)?, se.virt as usize)?.into_iter().map(|d| d.bones).find(|b| b.iter().any(|b| b.parent.is_some())).with_context(|| format!("{skeleton} holds no skeleton (no bone with a parent)"))?;
+    let bones = model::drawables(&sa.read(&ctx.exe, &se)?, se.virt as usize)?
+        .into_iter()
+        .map(|d| d.bones)
+        .find(|b| b.iter().any(|b| b.parent.is_some()))
+        .with_context(|| format!("{skeleton} holds no skeleton (no bone with a parent)"))?;
     let (here, dirs) = by_archive(patterns);
     let mut others = Vec::new();
     for (dir, globs) in dirs {
         let (o, e) = ctx.open(dir)?;
-        ensure!(e.is_none(), "--join {dir}/{}: {dir} is an entry, not an archive", globs[0].1);
+        ensure!(
+            e.is_none(),
+            "--join {dir}/{}: {dir} is an entry, not an archive",
+            globs[0].1
+        );
         others.push((o, globs));
     }
-    let groups: Vec<(&Archive, &[(usize, &str)])> = std::iter::once((a, &here[..])).chain(others.iter().map(|(o, g)| (o, &g[..]))).collect();
-    let (mut matched, mut taken) = (vec![false; patterns.len()], std::collections::HashSet::new());
+    let groups: Vec<(&Archive, &[(usize, &str)])> = std::iter::once((a, &here[..]))
+        .chain(others.iter().map(|(o, g)| (o, &g[..])))
+        .collect();
+    let (mut matched, mut taken) = (
+        vec![false; patterns.len()],
+        std::collections::HashSet::new(),
+    );
     let game = GAME.get().cloned();
     // joined, not formatted: a relative entry path gives the executable an empty parent folder
     let kits = game.as_ref().and_then(|g| {
         let path = kits_file(g, &ctx.exe.platform.ext("mt"));
-        let got = ctx.open(&path).and_then(|(k, e)| k.read(&ctx.exe, &e.context("it is an archive")?));
-        got.map_err(|err| eprintln!("kits: {err:#}: the parts that need the kits' base colours come out without them")).ok()
+        let got = ctx
+            .open(&path)
+            .and_then(|(k, e)| k.read(&ctx.exe, &e.context("it is an archive")?));
+        got.map_err(|err| {
+            eprintln!(
+                "kits: {err:#}: the parts that need the kits' base colours come out without them"
+            )
+        })
+        .ok()
     });
     let (own, mut parts) = (bones.len(), Vec::new());
     // the first entry the first pattern matched names the file; the entries a part was taken from; the stand-in boxes left out
@@ -308,10 +465,17 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
         let file = std::fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
         for e in a.entries.iter().filter(|e| !a.is_archive(e) && e.virt > 0) {
             let name = ctx.name(e);
-            if !["dr", "dd", "ft"].iter().any(|x| name.ends_with(&ctx.exe.platform.ext(x))) {
+            if !["dr", "dd", "ft"]
+                .iter()
+                .any(|x| name.ends_with(&ctx.exe.platform.ext(x)))
+            {
                 continue;
             }
-            let hits: Vec<usize> = globs.iter().filter(|(_, p)| crate::glob(p, &name)).map(|&(i, _)| i).collect();
+            let hits: Vec<usize> = globs
+                .iter()
+                .filter(|(_, p)| crate::glob(p, &name))
+                .map(|&(i, _)| i)
+                .collect();
             hits.iter().for_each(|&i| matched[i] = true);
             // an entry once, however many patterns or names of its archive reach it
             if hits.is_empty() || !taken.insert((file.clone(), a.base + e.offset)) {
@@ -320,24 +484,41 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
             if hits.contains(&0) {
                 first.get_or_insert_with(|| name.clone());
             }
-            let data = a.read(&ctx.exe, e).with_context(|| format!("{}/{name}", a.label))?;
-            let ds = model::drawables(&data, e.virt as usize).with_context(|| format!("{}/{name}", a.label))?;
+            let data = a
+                .read(&ctx.exe, e)
+                .with_context(|| format!("{}/{name}", a.label))?;
+            let ds = model::drawables(&data, e.virt as usize)
+                .with_context(|| format!("{}/{name}", a.label))?;
             let before = parts.len();
-            let (kit, set) = (kits.as_ref().and_then(|k| model::kit_albedo(k, &name, &data)), model::part_albedo(&name, &data));
+            let (kit, set) = (
+                kits.as_ref()
+                    .and_then(|k| model::kit_albedo(k, &name, &data)),
+                model::part_albedo(&name, &data),
+            );
             for (k, mut d) in ds.into_iter().enumerate() {
                 if model::is_stand_in_box(&d) {
                     boxes.push(name.clone());
                     continue;
                 }
-                if let Some(s) = game.as_ref().map(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g))) {
+                if let Some(s) = game
+                    .as_ref()
+                    .map(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g)))
+                {
                     // a shader's own texture first; the kit's only where the shader has a DiffuseTex
                     // (the game sets it by that name: 0x140293E90), so not on the material shaders,
                     // whose kit base colour is a black stand-in; else the texture set's
-                    for t in d.diffuse.iter_mut().filter(|t| !t.is_some_and(|h| s.holds(h))) {
+                    for t in d
+                        .diffuse
+                        .iter_mut()
+                        .filter(|t| !t.is_some_and(|h| s.holds(h)))
+                    {
                         *t = t.and(kit).filter(|&h| s.holds(h)).or(set).or(*t);
                     }
                 }
-                parts.push(model::Drawable { name: format!("{}_{k}", crate::safe(&name)), ..d });
+                parts.push(model::Drawable {
+                    name: format!("{}_{k}", crate::safe(&name)),
+                    ..d
+                });
             }
             if parts.len() > before {
                 took.push(name);
@@ -346,25 +527,55 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     }
     drop(stores);
     // a pattern that matches nothing is refused: the ped would come out without that part
-    let missed: Vec<String> = groups.iter().flat_map(|(a, g)| g.iter().filter(|(i, _)| !matched[*i]).map(|(_, p)| format!("no model of {} matches {p}", a.label))).collect();
+    let missed: Vec<String> = groups
+        .iter()
+        .flat_map(|(a, g)| {
+            g.iter()
+                .filter(|(i, _)| !matched[*i])
+                .map(|(_, p)| format!("no model of {} matches {p}", a.label))
+        })
+        .collect();
     ensure!(missed.is_empty(), "--join: {}", missed.join("; "));
     if !boxes.is_empty() {
         eprintln!("left out {} stand-in boxes (half a metre wide at the origin: what the ped archives hold for a hair or an accessory they do not draw as a model): {}", boxes.len(), boxes.join(", "));
     }
-    ensure!(!parts.is_empty(), "the models {} matches hold no drawable", patterns.join(" or "));
+    ensure!(
+        !parts.is_empty(),
+        "the models {} matches hold no drawable",
+        patterns.join(" or ")
+    );
     eprintln!("joined {} parts: {}", took.len(), took.join(", "));
     let ds = model::join(bones, parts)?;
     if ds[0].bones.len() > own {
-        eprintln!("{} bones of the parts are not in {skeleton}: they stay where the parts put them", ds[0].bones.len() - own);
+        eprintln!(
+            "{} bones of the parts are not in {skeleton}: they stay where the parts put them",
+            ds[0].bones.len() - own
+        );
     }
     let mut base = out.to_path_buf();
-    base.extend(a.label.split('/').chain(first.as_deref().unwrap_or_default().split('/')).map(crate::safe));
-    glb(ctx, ds, first.as_deref().unwrap_or_default(), &base, dict, None)
+    base.extend(
+        a.label
+            .split('/')
+            .chain(first.as_deref().unwrap_or_default().split('/'))
+            .map(crate::safe),
+    );
+    glb(
+        ctx,
+        ds,
+        first.as_deref().unwrap_or_default(),
+        &base,
+        dict,
+        None,
+    )
 }
 
 /// The kits file under the game folder `g`, the executable's: empty when the path given was relative.
 fn kits_file(g: &Path, mt: &str) -> String {
-    g.join(format!("packs.rpf/packs/base/data/character_kits_streamed{mt}")).to_string_lossy().into_owned()
+    g.join(format!(
+        "packs.rpf/packs/base/data/character_kits_streamed{mt}"
+    ))
+    .to_string_lossy()
+    .into_owned()
 }
 
 /// `--join` patterns by archive, as (pattern number, glob): the base archive's, and each other archive's,
@@ -391,11 +602,31 @@ static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(N
 /// of textures.rpf and the packs' archives: textures the models name by a hash the stores lack.
 fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
     let mut stores = model::Stores::open(game);
-    let name = hash::name64(&format!("ttdb/globalduplicates{}", exe.platform.ext("tdup")));
-    let packs = std::fs::read_dir(game.join("pack")).into_iter().flatten().flatten().flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten().map(|f| f.path()));
-    for p in std::iter::once(game.join("textures.rpf")).chain(packs).filter(|p| p.extension().is_some_and(|x| x == "rpf")) {
-        let Ok(a) = Archive::open(exe, &p) else { continue };
-        let Some(e) = a.entries.iter().find(|e| e.name == name) else { continue };
+    let name = hash::name64(&format!(
+        "ttdb/globalduplicates{}",
+        exe.platform.ext("tdup")
+    ));
+    let packs = std::fs::read_dir(game.join("pack"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|d| {
+            std::fs::read_dir(d.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|f| f.path())
+        });
+    for p in std::iter::once(game.join("textures.rpf"))
+        .chain(packs)
+        .filter(|p| p.extension().is_some_and(|x| x == "rpf"))
+    {
+        let Ok(a) = Archive::open(exe, &p) else {
+            continue;
+        };
+        let Some(e) = a.entries.iter().find(|e| e.name == name) else {
+            continue;
+        };
         if let Err(err) = a.read(exe, e).and_then(|d| stores.duplicates(&d)) {
             eprintln!("{}: {err:#}", p.display());
         }
@@ -405,48 +636,107 @@ fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
 
 /// The textures of a loose RDS5 store (`.ttpf`), or the one `only` names (a name or 16 hex digits), as
 /// a dictionary's: PNG, or DDS with `dds_too` or when there is no PNG form.
-fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::names::Names, dds_too: bool, n: &mut Count) -> Result<()> {
-    let st = crate::ttpf::Store::open(path).with_context(|| format!("reading {}", path.display()))?;
-    let dir = out.join(crate::safe(&path.file_name().unwrap_or_default().to_string_lossy()));
+fn store(
+    path: &Path,
+    only: Option<&str>,
+    out: &Path,
+    names: &vicerpf_core::names::Names,
+    dds_too: bool,
+    n: &mut Count,
+) -> Result<()> {
+    let st =
+        crate::ttpf::Store::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let dir = out.join(crate::safe(
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+    ));
     let textures: Vec<_> = match only {
-        Some(stem) => vec![st.find(stem).with_context(|| format!("{} has no texture {stem}", path.display()))?],
+        Some(stem) => vec![st
+            .find(stem)
+            .with_context(|| format!("{} has no texture {stem}", path.display()))?],
         None => st.textures.iter().collect(),
     };
+    let up = std::cell::OnceCell::new();
     for t in textures {
-        let name = only.map(crate::safe).or_else(|| names.get(t.hash).map(crate::safe)).unwrap_or_else(|| format!("{:016x}", t.hash));
+        let name = only
+            .map(crate::safe)
+            .or_else(|| names.get(t.hash).map(crate::safe))
+            .unwrap_or_else(|| format!("{:016x}", t.hash));
+        if t.array_size > 1 || t.is_cube() {
+            // every slice in one DDS: a PNG would show one of them
+            match up
+                .get_or_init(|| st.upstream().map_err(|e| e.to_string()))
+                .as_ref()
+                .map_err(|e| anyhow::anyhow!("{e}"))
+                .and_then(|up| crate::ttpf::slices_dds(up, t.hash))
+            {
+                Ok(dds) => {
+                    write(&with_ext(&dir.join(&name), "dds"), &dds)?;
+                    n.dds += 1;
+                }
+                Err(err) => n.miss(&format!("{}/{name}", path.display()), err),
+            }
+            continue;
+        }
         match (!dds_too).then(|| st.png(t)) {
             Some(Ok(png)) => {
                 write(&with_ext(&dir.join(&name), "png"), &png)?;
                 n.png += 1;
             }
-            png => match st.texture(t).and_then(|(tex, _)| Ok(texture::dds(&tex, &texture::levels(&tex)?))) {
+            png => match st
+                .texture(t)
+                .and_then(|(tex, _)| Ok(texture::dds(&tex, &texture::levels(&tex)?)))
+            {
                 Ok(dds) => {
                     write(&with_ext(&dir.join(&name), "dds"), &dds)?;
                     n.dds += 1;
                 }
                 // the PNG's error says more, when there is one
-                Err(err) => n.miss(&format!("{}/{name}", path.display()), png.and_then(Result::err).unwrap_or(err)),
+                Err(err) => n.miss(
+                    &format!("{}/{name}", path.display()),
+                    png.and_then(Result::err).unwrap_or(err),
+                ),
             },
         }
     }
     Ok(())
 }
 
-pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_too: bool, wav: bool, join: Option<(&[String], &str)>) -> Result<()> {
+pub fn run(
+    ctx: &Ctx,
+    exe: &Path,
+    path: &str,
+    out: &Path,
+    recursive: bool,
+    dds_too: bool,
+    wav: bool,
+    join: Option<(&[String], &str)>,
+) -> Result<()> {
     if let Some(g) = exe.parent() {
         let _ = GAME.set(g.to_path_buf());
     }
     let mut n = Count::default();
     if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() {
-        ensure!(join.is_none(), "--join takes an archive: {path} is a texture store");
+        ensure!(
+            join.is_none(),
+            "--join takes an archive: {path} is a texture store"
+        );
         store(Path::new(path), None, out, &ctx.names, dds_too, &mut n)?;
         return report(ctx, &n);
     }
-    if let Some((file, stem)) = path.rsplit_once(['/', '\\']).filter(|(f, _)| f.to_ascii_lowercase().ends_with(".ttpf") && Path::new(f).is_file()) {
-        ensure!(join.is_none(), "--join takes an archive: {path} is a texture of a store");
+    if let Some((file, stem)) = path
+        .rsplit_once(['/', '\\'])
+        .filter(|(f, _)| f.to_ascii_lowercase().ends_with(".ttpf") && Path::new(f).is_file())
+    {
+        ensure!(
+            join.is_none(),
+            "--join takes an archive: {path} is a texture of a store"
+        );
         // `<hash>.dds` asks for the DDS, as --dds does
         let dds = dds_too || stem.to_ascii_lowercase().ends_with(".dds");
-        let stem = stem.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map_or(stem, |x| x.0);
+        let stem = stem
+            .rsplit_once('.')
+            .filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str()))
+            .map_or(stem, |x| x.0);
         store(Path::new(file), Some(stem), out, &ctx.names, dds, &mut n)?;
         return report(ctx, &n);
     }
@@ -457,9 +747,18 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let mut only = None;
     let opened = match ctx.open(path) {
         Err(err) if err.is::<crate::NoEntry>() => match path.rsplit_once(['/', '\\']) {
-            Some((d, stem)) if d.to_ascii_lowercase().ends_with(&ctx.exe.platform.ext("td")) && matches!(ctx.open(d), Ok((_, Some(_)))) => {
+            Some((d, stem))
+                if d.to_ascii_lowercase()
+                    .ends_with(&ctx.exe.platform.ext("td"))
+                    && matches!(ctx.open(d), Ok((_, Some(_)))) =>
+            {
                 let dds = stem.to_ascii_lowercase().ends_with(".dds");
-                only = Some((stem.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map_or(stem, |x| x.0), dds));
+                only = Some((
+                    stem.rsplit_once('.')
+                        .filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str()))
+                        .map_or(stem, |x| x.0),
+                    dds,
+                ));
                 ctx.open(d)?
             }
             _ => return Err(err),
@@ -477,12 +776,20 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let mut jobs: Vec<(Archive, Vec<usize>)> = Vec::new();
     match e {
         Some(e) => {
-            let i = a.entries.iter().position(|x| x.name == e.name && x.ty == e.ty).unwrap();
+            let i = a
+                .entries
+                .iter()
+                .position(|x| x.name == e.name && x.ty == e.ty)
+                .unwrap();
             jobs.push((a, vec![i]));
         }
         None => {
             let mut all = Vec::new();
-            if recursive { ctx.nested_all(a, &mut all) } else { all.push(a) }
+            if recursive {
+                ctx.nested_all(a, &mut all)
+            } else {
+                all.push(a)
+            }
             for a in all {
                 let idx = (0..a.entries.len()).collect();
                 jobs.push((a, idx));
@@ -495,13 +802,29 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
             if a.is_archive(e) {
                 continue;
             }
-            let Ok(data) = a.read(&ctx.exe, e) else { n.failed += 1; continue };
+            let Ok(data) = a.read(&ctx.exe, e) else {
+                n.failed += 1;
+                continue;
+            };
             let name = ctx.name(e);
             let mut base = out.to_path_buf();
             for part in a.label.split('/').chain(name.split('/')) {
                 base.push(crate::safe(part));
             }
-            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| entry(ctx, &data, &name, e.virt, &base, &dict, dds_too, wav, only.map(|o| o.0), &mut n)) {
+            if let Err(err) = crate::claim(&base, &format!("{}/{name}", a.label)).and_then(|_| {
+                entry(
+                    ctx,
+                    &data,
+                    &name,
+                    e.virt,
+                    &base,
+                    &dict,
+                    dds_too,
+                    wav,
+                    only.map(|o| o.0),
+                    &mut n,
+                )
+            }) {
                 n.miss(&format!("{}/{name}", a.label), err);
             }
         }
@@ -511,10 +834,17 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
 
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
+        println!(
+            "{}",
+            serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed })
+        );
     } else {
         let why: Vec<String> = n.not_read.iter().map(|(r, c)| format!("{c} {r}")).collect();
-        let why = if why.is_empty() { String::new() } else { format!(" (among them {}: not read by vicerpf)", why.join(", ")) };
+        let why = if why.is_empty() {
+            String::new()
+        } else {
+            format!(" (among them {}: not read by vicerpf)", why.join(", "))
+        };
         println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.plugin, n.skipped, n.failed);
     }
     ensure!(n.failed == 0, "{} entries failed", n.failed);
@@ -530,18 +860,65 @@ mod tests {
     #[test]
     #[ignore]
     fn one_texture_of_a_dictionary() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let Some((dir, ctx)) = crate::tests::game() else {
+            return;
+        };
         let out = std::env::temp_dir().join(format!("vicerpf-onetex-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
-        let d = format!("{}/textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd", dir.display());
+        let d = format!(
+            "{}/textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd",
+            dir.display()
+        );
         let exe = dir.join("game_scarlett_master.exe");
-        run(&ctx, &exe, &format!("{d}/index_map"), &out, false, false, false, None).unwrap();
-        run(&ctx, &exe, &format!("{d}/INDEX_SETTINGS.dds"), &out, false, false, false, None).unwrap();
+        run(
+            &ctx,
+            &exe,
+            &format!("{d}/index_map"),
+            &out,
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        run(
+            &ctx,
+            &exe,
+            &format!("{d}/INDEX_SETTINGS.dds"),
+            &out,
+            false,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
         // the folders as the name list gives them (none here): the files, in the dictionary's own folder
-        let got: Vec<String> = crate::modpack::files(&out).unwrap().into_iter().map(|f| f.0).collect();
-        assert_eq!(got.iter().map(|f| f.rsplit('/').next().unwrap()).collect::<Vec<_>>(), ["index_map.png", "index_settings.dds"]);
-        assert_eq!(got[0].rsplit_once('/').unwrap().0, got[1].rsplit_once('/').unwrap().0);
-        assert!(run(&ctx, &exe, &format!("{d}/nope"), &out, false, false, false, None).is_err());
+        let got: Vec<String> = crate::modpack::files(&out)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.0)
+            .collect();
+        assert_eq!(
+            got.iter()
+                .map(|f| f.rsplit('/').next().unwrap())
+                .collect::<Vec<_>>(),
+            ["index_map.png", "index_settings.dds"]
+        );
+        assert_eq!(
+            got[0].rsplit_once('/').unwrap().0,
+            got[1].rsplit_once('/').unwrap().0
+        );
+        assert!(run(
+            &ctx,
+            &exe,
+            &format!("{d}/nope"),
+            &out,
+            false,
+            false,
+            false,
+            None
+        )
+        .is_err());
         let _ = std::fs::remove_dir_all(out);
     }
 
@@ -550,18 +927,43 @@ mod tests {
     #[test]
     fn the_kits_file_is_found_from_a_relative_game_folder_too() {
         let f = |g: &str| kits_file(Path::new(g), ".zmt").replace('\\', "/");
-        assert_eq!(f(""), "packs.rpf/packs/base/data/character_kits_streamed.zmt");
-        assert_eq!(f("../game"), "../game/packs.rpf/packs/base/data/character_kits_streamed.zmt");
-        assert_eq!(f("/g"), "/g/packs.rpf/packs/base/data/character_kits_streamed.zmt");
+        assert_eq!(
+            f(""),
+            "packs.rpf/packs/base/data/character_kits_streamed.zmt"
+        );
+        assert_eq!(
+            f("../game"),
+            "../game/packs.rpf/packs/base/data/character_kits_streamed.zmt"
+        );
+        assert_eq!(
+            f("/g"),
+            "/g/packs.rpf/packs/base/data/character_kits_streamed.zmt"
+        );
     }
 
     /// A `--join` pattern with a `/` or `\` names another archive; patterns of one archive go together.
     #[test]
     fn join_patterns_go_by_archive() {
-        let p = ["head*.zdd", r"H:\g\packs.rpf\hand.rpf\hand*.zdd", "g/packs.rpf/f.rpf/feet*.zdd", r"H:\g\packs.rpf\hand.rpf\arm.zdd", "eyes*.zdd"].map(String::from);
+        let p = [
+            "head*.zdd",
+            r"H:\g\packs.rpf\hand.rpf\hand*.zdd",
+            "g/packs.rpf/f.rpf/feet*.zdd",
+            r"H:\g\packs.rpf\hand.rpf\arm.zdd",
+            "eyes*.zdd",
+        ]
+        .map(String::from);
         let (here, others) = by_archive(&p);
         assert_eq!(here, [(0, "head*.zdd"), (4, "eyes*.zdd")]);
-        assert_eq!(others, [(r"H:\g\packs.rpf\hand.rpf", vec![(1, "hand*.zdd"), (3, "arm.zdd")]), ("g/packs.rpf/f.rpf", vec![(2, "feet*.zdd")])]);
+        assert_eq!(
+            others,
+            [
+                (
+                    r"H:\g\packs.rpf\hand.rpf",
+                    vec![(1, "hand*.zdd"), (3, "arm.zdd")]
+                ),
+                ("g/packs.rpf/f.rpf", vec![(2, "feet*.zdd")])
+            ]
+        );
     }
 
     /// What vicerpf does not read (a volume texture) is not converted, with its reason, and the run
@@ -569,10 +971,28 @@ mod tests {
     #[test]
     fn what_is_not_read_is_not_a_failure() {
         use vicerpf_core::platform::XBOX_SERIES;
-        let t = texture::Texture { name: "v".into(), width: 4, height: 4, depth: 6, levels: 1, format: (XBOX_SERIES.format)(28), tile_mode: 5, platform: &XBOX_SERIES, data: vec![0; 384], at: 0 };
+        let t = texture::Texture {
+            name: "v".into(),
+            width: 4,
+            height: 4,
+            depth: 6,
+            levels: 1,
+            format: (XBOX_SERIES.format)(28),
+            tile_mode: 5,
+            platform: &XBOX_SERIES,
+            data: vec![0; 384],
+            at: 0,
+        };
         let mut n = Count::default();
         n.miss("v", texture::levels(&t).unwrap_err());
-        assert_eq!((n.skipped, n.failed, n.not_read.get("array and volume textures")), (1, 0, Some(&1)));
+        assert_eq!(
+            (
+                n.skipped,
+                n.failed,
+                n.not_read.get("array and volume textures")
+            ),
+            (1, 0, Some(&1))
+        );
         n.miss("x", anyhow::anyhow!("damaged"));
         assert_eq!((n.skipped, n.failed), (1, 1));
     }

@@ -35,26 +35,44 @@ pub struct Texture {
 }
 
 fn u16_(d: &[u8], o: usize) -> Result<u16> {
-    Ok(u16::from_le_bytes(d.get(o..o + 2).context("texture dictionary: read past the end")?.try_into()?))
+    Ok(u16::from_le_bytes(
+        d.get(o..o + 2)
+            .context("texture dictionary: read past the end")?
+            .try_into()?,
+    ))
 }
 fn u32_(d: &[u8], o: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(d.get(o..o + 4).context("texture dictionary: read past the end")?.try_into()?))
+    Ok(u32::from_le_bytes(
+        d.get(o..o + 4)
+            .context("texture dictionary: read past the end")?
+            .try_into()?,
+    ))
 }
 fn u64_(d: &[u8], o: usize) -> Result<u64> {
-    Ok(u64::from_le_bytes(d.get(o..o + 8).context("texture dictionary: read past the end")?.try_into()?))
+    Ok(u64::from_le_bytes(
+        d.get(o..o + 8)
+            .context("texture dictionary: read past the end")?
+            .try_into()?,
+    ))
 }
 
 /// The textures of a decoded `.ztd` entry of `platform` whose virtual block is `virt` bytes.
 pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<Vec<Texture>> {
     let v = |p: u64| -> Result<usize> {
-        ensure!((0x5000_0000..0x5000_0000 + virt as u64).contains(&p), "pointer 0x{p:x} is not in the virtual block");
+        ensure!(
+            (0x5000_0000..0x5000_0000 + virt as u64).contains(&p),
+            "pointer 0x{p:x} is not in the virtual block"
+        );
         Ok((p - 0x5000_0000) as usize)
     };
     let n = u16_(d, 0x38)? as usize;
     if n == 0 {
         return Ok(Vec::new());
     }
-    ensure!(u16_(d, 0x28)? as usize == n, "hash and texture counts differ");
+    ensure!(
+        u16_(d, 0x28)? as usize == n,
+        "hash and texture counts differ"
+    );
     let texs = v(u64_(d, 0x30)?)?;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -62,20 +80,32 @@ pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<
         let (width, height) = (u16_(d, t + 0x38)? as u32, u16_(d, t + 0x3A)? as u32);
         let code = *d.get(t + 0x3F).context("short texture header")?;
         let elems = u32_(d, t + 8)? as usize;
-        let size = elems.checked_mul(u16_(d, t + 0xC)? as usize & 0xFFF).context("texture size overflow")?;
+        let size = elems
+            .checked_mul(u16_(d, t + 0xC)? as usize & 0xFFF)
+            .context("texture size overflow")?;
         let data = u64_(d, t + 0x18)?;
-        ensure!(data >= 0x6000_0000, "texture {i}: pixels not in the physical block");
+        ensure!(
+            data >= 0x6000_0000,
+            "texture {i}: pixels not in the physical block"
+        );
         let at = virt + (data - 0x6000_0000) as usize;
         let np = u64_(d, t + 0x30)?;
         let name = if np == 0 {
             String::new()
         } else {
             let o = v(np)? + 8;
-            let end = d[o..].iter().position(|&b| b == 0).map_or(d.len(), |e| o + e);
+            let end = d[o..]
+                .iter()
+                .position(|&b| b == 0)
+                .map_or(d.len(), |e| o + e);
             String::from_utf8_lossy(&d[o..end]).into_owned()
         };
         out.push(Texture {
-            name: if name.is_empty() { format!("0x{:08x}", u32_(d, v(u64_(d, 0x20)?)? + 4 * i)?) } else { name },
+            name: if name.is_empty() {
+                format!("0x{:08x}", u32_(d, v(u64_(d, 0x20)?)? + 4 * i)?)
+            } else {
+                name
+            },
             width,
             height,
             depth: (u16_(d, t + 0x3C)? as u32).max(1),
@@ -83,7 +113,10 @@ pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<
             format: (platform.format)(code),
             tile_mode: d[t + 0x40],
             platform,
-            data: d.get(at..at + size).with_context(|| format!("texture {i}: pixels past the end"))?.to_vec(),
+            data: d
+                .get(at..at + size)
+                .with_context(|| format!("texture {i}: pixels past the end"))?
+                .to_vec(),
             at,
         });
     }
@@ -111,30 +144,65 @@ fn detile(data: &[u8], p: &Place, pat: &str, elem: usize) -> Vec<u8> {
 /// The places of `t`'s levels, its tile pattern and its bytes an element. The level layout must account
 /// for exactly the stored bytes, which checks the tile pattern and mip rules against the data.
 fn chain(t: &Texture) -> Result<(Vec<Place>, &'static str, usize)> {
-    let tiling = (t.platform.tiling)(t.tile_mode).with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
+    let tiling = (t.platform.tiling)(t.tile_mode)
+        .with_context(|| format!("tile mode {} is not supported", t.tile_mode))?;
     if t.depth != 1 {
-        return Err(anyhow::Error::new(crate::convert::NotRead("array and volume textures")).context(format!("arrays and volumes ({} slices) are not read", t.depth)));
+        return Err(
+            anyhow::Error::new(crate::convert::NotRead("array and volume textures")).context(
+                format!("arrays and volumes ({} slices) are not read", t.depth),
+            ),
+        );
     }
-    let elem = t.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.format.dxgi))?;
+    let elem = t
+        .format
+        .bytes
+        .with_context(|| format!("DXGI format {} is not supported", t.format.dxgi))?;
     let block = t.format.block;
-    let pat = (tiling.pattern)(elem, block).with_context(|| format!("no tile pattern for DXGI format {}", t.format.dxgi))?;
-    let (levels, total) = (tiling.mips)(pat, elem as u64, if block { 4 } else { 1 }, t.width, t.height, t.levels)
-        .context("unsupported mip layout")?;
-    ensure!(total == t.data.len() as u64, "mip layout ({total} bytes) does not match the stored {} bytes", t.data.len());
+    let pat = (tiling.pattern)(elem, block)
+        .with_context(|| format!("no tile pattern for DXGI format {}", t.format.dxgi))?;
+    let (levels, total) = (tiling.mips)(
+        pat,
+        elem as u64,
+        if block { 4 } else { 1 },
+        t.width,
+        t.height,
+        t.levels,
+    )
+    .context("unsupported mip layout")?;
+    ensure!(
+        total == t.data.len() as u64,
+        "mip layout ({total} bytes) does not match the stored {} bytes",
+        t.data.len()
+    );
     Ok((levels, pat, elem))
 }
 
 /// Every level of `t`, level 0 first, detiled: each level's elements row-major.
 pub fn levels(t: &Texture) -> Result<Vec<Vec<u8>>> {
     let (levels, pat, elem) = chain(t)?;
-    Ok(levels.iter().map(|p| detile(&t.data[p.off as usize..(p.off + p.len) as usize], p, pat, elem)).collect())
+    Ok(levels
+        .iter()
+        .map(|p| {
+            detile(
+                &t.data[p.off as usize..(p.off + p.len) as usize],
+                p,
+                pat,
+                elem,
+            )
+        })
+        .collect())
 }
 
 /// Level 0 of `t`, detiled: its elements row-major.
 pub fn level0(t: &Texture) -> Result<Vec<u8>> {
     let (levels, pat, elem) = chain(t)?;
     let p = &levels[0];
-    Ok(detile(&t.data[p.off as usize..(p.off + p.len) as usize], p, pat, elem))
+    Ok(detile(
+        &t.data[p.off as usize..(p.off + p.len) as usize],
+        p,
+        pat,
+        elem,
+    ))
 }
 
 /// What an `Image`'s samples are.
@@ -176,25 +244,65 @@ fn decode(dxgi: u32, w: u32, h: u32, lv: &[u8]) -> Result<Image> {
     let (kind, px) = match dxgi {
         53..=57 => (Px::Grey16, lv.to_vec()),
         27..=32 => (Px::Rgba8, lv.to_vec()),
-        87..=93 => (Px::Rgba8, lv.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], if matches!(dxgi, 88 | 92 | 93) { 255 } else { p[3] }]).collect()),
+        87..=93 => (
+            Px::Rgba8,
+            lv.chunks_exact(4)
+                .flat_map(|p| {
+                    [
+                        p[2],
+                        p[1],
+                        p[0],
+                        if matches!(dxgi, 88 | 92 | 93) {
+                            255
+                        } else {
+                            p[3]
+                        },
+                    ]
+                })
+                .collect(),
+        ),
         61 | 65 => (Px::Rgba8, lv.iter().flat_map(|&v| [v, v, v, 255]).collect()),
-        49 => (Px::Rgba8, lv.chunks_exact(2).flat_map(|p| [p[0], p[1], 0, 255]).collect()),
+        49 => (
+            Px::Rgba8,
+            lv.chunks_exact(2)
+                .flat_map(|p| [p[0], p[1], 0, 255])
+                .collect(),
+        ),
         24 => {
             let px = lv.chunks_exact(4).flat_map(|p| {
                 let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
                 let c = |s: u32| (v >> s & 0x3FF) as u16;
-                [c(0) << 6 | c(0) >> 4, c(10) << 6 | c(10) >> 4, c(20) << 6 | c(20) >> 4, (v >> 30) as u16 * 0x5555]
+                [
+                    c(0) << 6 | c(0) >> 4,
+                    c(10) << 6 | c(10) >> 4,
+                    c(20) << 6 | c(20) >> 4,
+                    (v >> 30) as u16 * 0x5555,
+                ]
             });
             (Px::Rgba16, px.flat_map(u16::to_le_bytes).collect())
         }
-        34 => (Px::Rgba16, lv.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2], p[3], 0, 0, 255, 255]).collect()),
+        34 => (
+            Px::Rgba16,
+            lv.chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2], p[3], 0, 0, 255, 255])
+                .collect(),
+        ),
         d => {
-            let (mode, signed) = pixels::mode_from_dxgi(d).with_context(|| format!("DXGI format {d} has no PNG form (written as DDS)"))?;
+            let (mode, signed) = pixels::mode_from_dxgi(d)
+                .with_context(|| format!("DXGI format {d} has no PNG form (written as DDS)"))?;
             let (bw, bh) = (w.div_ceil(4) as usize, h.div_ceil(4) as usize);
-            (Px::Rgba8, pixels::blocks_to_rgba(mode, signed, lv, bw, bh, w as usize, h as usize)?)
+            (
+                Px::Rgba8,
+                pixels::blocks_to_rgba(mode, signed, lv, bw, bh, w as usize, h as usize)?,
+            )
         }
     };
-    Ok(Image { width: w, height: h, kind, px })
+    Ok(Image {
+        width: w,
+        height: h,
+        kind,
+        px,
+    })
 }
 
 /// Level 0 as pixels, when its format has a PNG form (not BC2, BC6H or the 16- and 32-bit floats of
@@ -237,7 +345,9 @@ pub fn png(t: &Texture, lv0: &[u8]) -> Result<Vec<u8>> {
 /// A PNG as `Image`: 16-bit grey stays 16-bit grey, other 16-bit images become 16-bit RGBA, 8-bit ones
 /// 8-bit RGBA.
 pub fn read_png(bytes: &[u8]) -> Result<Image> {
-    let not = |e: png::DecodingError| anyhow::anyhow!("{e}: the file is not a whole PNG image (a JPEG, WebP or a damaged file?); save the image as PNG");
+    let not = |e: png::DecodingError| {
+        anyhow::anyhow!("{e}: the file is not a whole PNG image (a JPEG, WebP or a damaged file?); save the image as PNG")
+    };
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut r = dec.read_info().map_err(not)?;
@@ -247,9 +357,18 @@ pub fn read_png(bytes: &[u8]) -> Result<Image> {
     let (w, h) = (info.width, info.height);
     let sixteen = info.bit_depth == png::BitDepth::Sixteen;
     if sixteen && info.color_type == png::ColorType::Grayscale {
-        return Ok(Image { width: w, height: h, kind: Px::Grey16, px: buf.chunks_exact(2).flat_map(|p| [p[1], p[0]]).collect() });
+        return Ok(Image {
+            width: w,
+            height: h,
+            kind: Px::Grey16,
+            px: buf.chunks_exact(2).flat_map(|p| [p[1], p[0]]).collect(),
+        });
     }
-    let (kind, size) = if sixteen { (Px::Rgba16, 2) } else { (Px::Rgba8, 1) };
+    let (kind, size) = if sixteen {
+        (Px::Rgba16, 2)
+    } else {
+        (Px::Rgba8, 1)
+    };
     // the channel each of R, G, B and A comes from; None: opaque
     let from = match info.color_type {
         png::ColorType::Rgba => [Some(0), Some(1), Some(2), Some(3)],
@@ -267,7 +386,12 @@ pub fn read_png(bytes: &[u8]) -> Result<Image> {
             }
         }
     }
-    Ok(Image { width: w, height: h, kind, px })
+    Ok(Image {
+        width: w,
+        height: h,
+        kind,
+        px,
+    })
 }
 
 /// `img` halved (box filter; an odd size repeats its last row or column).
@@ -275,16 +399,28 @@ fn half(img: &Image) -> Image {
     let (w, h) = ((img.width / 2).max(1), (img.height / 2).max(1));
     let (ch, size) = img.kind.shape();
     let sample = |x: u32, y: u32, c: usize| -> u32 {
-        let (x, y) = (x.min(img.width - 1) as usize, y.min(img.height - 1) as usize);
+        let (x, y) = (
+            x.min(img.width - 1) as usize,
+            y.min(img.height - 1) as usize,
+        );
         let o = ((y * img.width as usize + x) * ch + c) * size;
-        if size == 2 { u16::from_le_bytes([img.px[o], img.px[o + 1]]) as u32 } else { img.px[o] as u32 }
+        if size == 2 {
+            u16::from_le_bytes([img.px[o], img.px[o + 1]]) as u32
+        } else {
+            img.px[o] as u32
+        }
     };
     let mut px = Vec::with_capacity(w as usize * h as usize * ch * size);
     for y in 0..h {
         for x in 0..w {
             for c in 0..ch {
                 let (sx, sy) = (2 * x, 2 * y);
-                let v = (sample(sx, sy, c) + sample(sx + 1, sy, c) + sample(sx, sy + 1, c) + sample(sx + 1, sy + 1, c) + 2) / 4;
+                let v = (sample(sx, sy, c)
+                    + sample(sx + 1, sy, c)
+                    + sample(sx, sy + 1, c)
+                    + sample(sx + 1, sy + 1, c)
+                    + 2)
+                    / 4;
                 if size == 2 {
                     px.extend_from_slice(&(v as u16).to_le_bytes())
                 } else {
@@ -293,7 +429,12 @@ fn half(img: &Image) -> Image {
             }
         }
     }
-    Image { width: w, height: h, kind: img.kind, px }
+    Image {
+        width: w,
+        height: h,
+        kind: img.kind,
+        px,
+    }
 }
 
 /// The elements (row-major) of `img` in DXGI format `dxgi`: the inverse of `decode` for the pixel formats.
@@ -310,23 +451,45 @@ fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
     // 16-bit RGBA (8-bit samples times 257)
     let rgba16 = || -> Result<Vec<u16>> {
         Ok(match img.kind {
-            Px::Rgba16 => img.px.chunks_exact(2).map(|s| u16::from_le_bytes([s[0], s[1]])).collect(),
+            Px::Rgba16 => img
+                .px
+                .chunks_exact(2)
+                .map(|s| u16::from_le_bytes([s[0], s[1]]))
+                .collect(),
             Px::Rgba8 => img.px.iter().map(|&v| v as u16 * 257).collect(),
             Px::Grey16 => bail!("a 16-bit grey image for an RGBA format"),
         })
     };
     Ok(match dxgi {
         53..=57 if img.kind == Px::Grey16 => img.px.clone(),
-        53..=57 => rgba16()?.chunks_exact(4).flat_map(|p| p[0].to_le_bytes()).collect(),
+        53..=57 => rgba16()?
+            .chunks_exact(4)
+            .flat_map(|p| p[0].to_le_bytes())
+            .collect(),
         27..=32 => rgba()?,
-        87..=93 => rgba()?.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+        87..=93 => rgba()?
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect(),
         61 | 65 => rgba()?.chunks_exact(4).map(|p| p[0]).collect(),
         49 => rgba()?.chunks_exact(4).flat_map(|p| [p[0], p[1]]).collect(),
-        24 => rgba16()?.chunks_exact(4).flat_map(|p| (p[0] as u32 >> 6 | (p[1] as u32 >> 6) << 10 | (p[2] as u32 >> 6) << 20 | (p[3] as u32 >> 14) << 30).to_le_bytes()).collect(),
-        34 => rgba16()?.chunks_exact(4).flat_map(|p| {
-            let (r, g) = (p[0].to_le_bytes(), p[1].to_le_bytes());
-            [r[0], r[1], g[0], g[1]]
-        }).collect(),
+        24 => rgba16()?
+            .chunks_exact(4)
+            .flat_map(|p| {
+                (p[0] as u32 >> 6
+                    | (p[1] as u32 >> 6) << 10
+                    | (p[2] as u32 >> 6) << 20
+                    | (p[3] as u32 >> 14) << 30)
+                    .to_le_bytes()
+            })
+            .collect(),
+        34 => rgba16()?
+            .chunks_exact(4)
+            .flat_map(|p| {
+                let (r, g) = (p[0].to_le_bytes(), p[1].to_le_bytes());
+                [r[0], r[1], g[0], g[1]]
+            })
+            .collect(),
         // BC6H from the image's samples as values 0 to 1 (a PNG holds no more range than that)
         95 | 96 => {
             use block_compression::{encode::compress_rgba16, BC6HSettings};
@@ -338,13 +501,21 @@ fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
                 for x in 0..pw {
                     let o = (y.min(h - 1) * w + x.min(w - 1)) * 4;
                     for c in 0..4 {
-                        padded[(y * pw + x) * 4 + c] = half::f16::from_f32(src[o + c] as f32 / 65535.0);
+                        padded[(y * pw + x) * 4 + c] =
+                            half::f16::from_f32(src[o + c] as f32 / 65535.0);
                     }
                 }
             }
             let variant = V::BC6H(BC6HSettings::basic());
             let mut out = vec![0u8; variant.blocks_byte_size(pw as u32, ph as u32)];
-            compress_rgba16(variant, &padded, &mut out, pw as u32, ph as u32, pw as u32 * 4);
+            compress_rgba16(
+                variant,
+                &padded,
+                &mut out,
+                pw as u32,
+                ph as u32,
+                pw as u32 * 4,
+            );
             out
         }
         _ => {
@@ -369,7 +540,14 @@ fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
                 }
             }
             let mut out = vec![0u8; variant.blocks_byte_size(pw as u32, ph as u32)];
-            compress_rgba8(variant, &padded, &mut out, pw as u32, ph as u32, pw as u32 * 4);
+            compress_rgba8(
+                variant,
+                &padded,
+                &mut out,
+                pw as u32,
+                ph as u32,
+                pw as u32 * 4,
+            );
             out
         }
     })
@@ -397,14 +575,27 @@ fn retile(stored: &mut [u8], p: &Place, pat: &str, elem: usize, elems: &[u8]) {
 /// stored bytes when no pixel of level 0 it is made from (by the halving below) changed, so an edit of a
 /// block-compressed texture changes the edited blocks and the mip blocks made from them, nothing else.
 pub fn replace(entry: &mut [u8], t: &Texture, img: &Image) -> Result<bool> {
-    ensure!((img.width, img.height) == (t.width, t.height), "{}: the image is {}x{}, the texture {}x{}: give the image at the texture's size", t.name, img.width, img.height, t.width, t.height);
+    ensure!(
+        (img.width, img.height) == (t.width, t.height),
+        "{}: the image is {}x{}, the texture {}x{}: give the image at the texture's size",
+        t.name,
+        img.width,
+        img.height,
+        t.width,
+        t.height
+    );
     let stored_levels = levels(t)?;
     let old = pixels(t, &stored_levels[0]).ok();
     // a 16-bit image for a texture of 8-bit samples: its top bytes, which are all `encode` takes of it
     let narrowed;
     let img = match &old {
         Some(o) if o.kind == Px::Rgba8 && img.kind == Px::Rgba16 => {
-            narrowed = Image { width: img.width, height: img.height, kind: Px::Rgba8, px: img.px.chunks_exact(2).map(|s| s[1]).collect() };
+            narrowed = Image {
+                width: img.width,
+                height: img.height,
+                kind: Px::Rgba8,
+                px: img.px.chunks_exact(2).map(|s| s[1]).collect(),
+            };
             &narrowed
         }
         _ => img,
@@ -415,7 +606,12 @@ pub fn replace(entry: &mut [u8], t: &Texture, img: &Image) -> Result<bool> {
     let (w0, h0) = (t.width as usize, t.height as usize);
     let size = img.kind.shape().0 * img.kind.shape().1;
     let mut changed: Vec<bool> = match &old {
-        Some(o) if o.kind == img.kind => o.px.chunks_exact(size).zip(img.px.chunks_exact(size)).map(|(a, b)| a != b).collect(),
+        Some(o) if o.kind == img.kind => {
+            o.px.chunks_exact(size)
+                .zip(img.px.chunks_exact(size))
+                .map(|(a, b)| a != b)
+                .collect()
+        }
         _ => vec![true; w0 * h0],
     };
     let (levels, pat, elem) = chain(t)?;
@@ -428,11 +624,23 @@ pub fn replace(entry: &mut [u8], t: &Texture, img: &Image) -> Result<bool> {
             level = half(&level);
             // as `half` takes its pixels: 2x2, an odd size repeating its last row or column
             let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-            changed = (0..nw * nh).map(|k| (0..4).any(|q| changed[(2 * (k / nw) + q / 2).min(h - 1) * w + (2 * (k % nw) + q % 2).min(w - 1)])).collect();
+            changed = (0..nw * nh)
+                .map(|k| {
+                    (0..4).any(|q| {
+                        changed[(2 * (k / nw) + q / 2).min(h - 1) * w
+                            + (2 * (k % nw) + q % 2).min(w - 1)]
+                    })
+                })
+                .collect();
             (w, h) = (nw, nh);
         }
         let mut elems = encode(t.format.dxgi, &level)?;
-        ensure!(elems.len() == stored_levels[i].len(), "level {i}: {} bytes encoded, {} stored", elems.len(), stored_levels[i].len());
+        ensure!(
+            elems.len() == stored_levels[i].len(),
+            "level {i}: {} bytes encoded, {} stored",
+            elems.len(),
+            stored_levels[i].len()
+        );
         let bw = w.div_ceil(b);
         for (k, e) in elems.chunks_exact_mut(elem).enumerate() {
             let (x0, y0) = (k % bw * b, k / bw * b);
@@ -440,7 +648,13 @@ pub fn replace(entry: &mut [u8], t: &Texture, img: &Image) -> Result<bool> {
                 e.copy_from_slice(&stored_levels[i][k * elem..(k + 1) * elem]);
             }
         }
-        retile(&mut stored[p.off as usize..(p.off + p.len) as usize], p, pat, elem, &elems);
+        retile(
+            &mut stored[p.off as usize..(p.off + p.len) as usize],
+            p,
+            pat,
+            elem,
+            &elems,
+        );
     }
     Ok(true)
 }
@@ -502,11 +716,23 @@ fn unorm(dxgi: u32) -> u32 {
 /// against `t`: the same size, the same format (the DX10 header's DXGI number, or a FourCC that names
 /// it; a format's sRGB and UNORM forms are taken for each other), one 2D texture.
 pub fn read_dds(t: &Texture, d: &[u8]) -> Result<Vec<Vec<u8>>> {
-    let u = |o: usize| -> Result<u32> { Ok(u32::from_le_bytes(d.get(o..o + 4).context("a DDS file shorter than its header: save it again, or give a PNG")?.try_into()?)) };
-    ensure!(d.starts_with(b"DDS ") && u(4)? == 124, "not a DDS file: save the texture as DDS with a DX10 header, or give a PNG");
+    let u = |o: usize| -> Result<u32> {
+        Ok(u32::from_le_bytes(
+            d.get(o..o + 4)
+                .context("a DDS file shorter than its header: save it again, or give a PNG")?
+                .try_into()?,
+        ))
+    };
+    ensure!(
+        d.starts_with(b"DDS ") && u(4)? == 124,
+        "not a DDS file: save the texture as DDS with a DX10 header, or give a PNG"
+    );
     let (h, w, mips, cc) = (u(12)?, u(16)?, u(28)?.max(1), u(84)?);
     ensure!(u(80)? & 4 != 0, "a DDS whose pixel format is given by masks: save it with a DX10 header ({}), or give a PNG", dxgi_name(t.format.dxgi));
-    ensure!(u(112)? & (0x200 | 0x20_0000) == 0, "the DDS is a cube map or a volume, not one 2D texture");
+    ensure!(
+        u(112)? & (0x200 | 0x20_0000) == 0,
+        "the DDS is a cube map or a volume, not one 2D texture"
+    );
     let (dxgi, start) = match &cc.to_le_bytes() {
         b"DX10" => {
             ensure!(u(132)? == 3 && u(136)? & 4 == 0 && u(140)? <= 1, "the DDS is not one 2D texture (an array, a cube map or a volume)");
@@ -539,12 +765,24 @@ pub fn read_dds(t: &Texture, d: &[u8]) -> Result<Vec<Vec<u8>>> {
         "the DDS is {w}x{h} in DXGI format {dxgi} ({}); texture {} is {}x{} in DXGI format {} ({}) with {} levels: save it in that size and format, or give a PNG",
         dxgi_name(dxgi), t.name, t.width, t.height, t.format.dxgi, dxgi_name(t.format.dxgi), t.levels
     );
-    let elem = t.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.format.dxgi))?;
+    let elem = t
+        .format
+        .bytes
+        .with_context(|| format!("DXGI format {} is not supported", t.format.dxgi))?;
     let (mut out, mut at) = (Vec::new(), start);
     for i in 0..mips.min(t.levels) {
         let (lw, lh) = ((w >> i).max(1), (h >> i).max(1));
-        let n = if t.format.block { lw.div_ceil(4) * lh.div_ceil(4) } else { lw * lh } as usize * elem;
-        out.push(d.get(at..at + n).with_context(|| format!("the DDS ends inside level {i}"))?.to_vec());
+        let n = if t.format.block {
+            lw.div_ceil(4) * lh.div_ceil(4)
+        } else {
+            lw * lh
+        } as usize
+            * elem;
+        out.push(
+            d.get(at..at + n)
+                .with_context(|| format!("the DDS ends inside level {i}"))?
+                .to_vec(),
+        );
         at += n;
     }
     Ok(out)
@@ -566,7 +804,12 @@ pub fn replace_dds(entry: &mut [u8], t: &Texture, levels: &[Vec<u8>]) -> Result<
                 let mut more = || -> Result<(Image, Vec<u8>)> {
                     let last = match made.take() {
                         Some(img) => img,
-                        None => decode(t.format.dxgi, (t.width >> (i - 1)).max(1), (t.height >> (i - 1)).max(1), &levels[i - 1])?,
+                        None => decode(
+                            t.format.dxgi,
+                            (t.width >> (i - 1)).max(1),
+                            (t.height >> (i - 1)).max(1),
+                            &levels[i - 1],
+                        )?,
                     };
                     let img = half(&last);
                     let elems = encode(t.format.dxgi, &img)?;
@@ -577,7 +820,13 @@ pub fn replace_dds(entry: &mut [u8], t: &Texture, levels: &[Vec<u8>]) -> Result<
                 elems
             }
         };
-        retile(&mut stored[p.off as usize..(p.off + p.len) as usize], p, pat, elem, &elems);
+        retile(
+            &mut stored[p.off as usize..(p.off + p.len) as usize],
+            p,
+            pat,
+            elem,
+            &elems,
+        );
     }
     Ok(*stored != old[..])
 }
@@ -593,7 +842,11 @@ pub fn dds(t: &Texture, levels: &[Vec<u8>]) -> Vec<u8> {
     put(0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | if t.format.block { 0x80000 } else { 0x8 }); // CAPS HEIGHT WIDTH PIXELFORMAT MIPMAPCOUNT LINEARSIZE|PITCH
     put(t.height);
     put(t.width);
-    put(if t.format.block { lv0.len() as u32 } else { lv0.len() as u32 / t.height.max(1) });
+    put(if t.format.block {
+        lv0.len() as u32
+    } else {
+        lv0.len() as u32 / t.height.max(1)
+    });
     put(0);
     put(levels.len() as u32);
     for _ in 0..11 {
@@ -636,20 +889,62 @@ mod tests {
         for (dxgi, elem, block) in [(28u32, 4usize, false), (98, 16, true)] {
             let pat = (gfx10().pattern)(elem, block).unwrap();
             // the first full chain the tail rules take
-            let (w, h, levels, total) = [(256u32, 128u32), (512, 512), (256, 256), (128, 128), (64, 64)]
-                .into_iter()
-                .flat_map(|(w, h)| (2..=10).rev().map(move |l| (w, h, l)))
-                .find_map(|(w, h, l)| Some((w, h, l, (gfx10().mips)(pat, elem as u64, if block { 4 } else { 1 }, w, h, l)?.1)))
-                .unwrap();
-            let t = Texture { name: "t".into(), width: w, height: h, depth: 1, levels, format: (XBOX_SERIES.format)(dxgi as u8), tile_mode: 5, platform: &XBOX_SERIES, data: vec![0; total as usize], at: 16 };
+            let (w, h, levels, total) = [
+                (256u32, 128u32),
+                (512, 512),
+                (256, 256),
+                (128, 128),
+                (64, 64),
+            ]
+            .into_iter()
+            .flat_map(|(w, h)| (2..=10).rev().map(move |l| (w, h, l)))
+            .find_map(|(w, h, l)| {
+                Some((
+                    w,
+                    h,
+                    l,
+                    (gfx10().mips)(pat, elem as u64, if block { 4 } else { 1 }, w, h, l)?.1,
+                ))
+            })
+            .unwrap();
+            let t = Texture {
+                name: "t".into(),
+                width: w,
+                height: h,
+                depth: 1,
+                levels,
+                format: (XBOX_SERIES.format)(dxgi as u8),
+                tile_mode: 5,
+                platform: &XBOX_SERIES,
+                data: vec![0; total as usize],
+                at: 16,
+            };
             let mut entry = vec![0u8; 16 + total as usize];
             let n = (w * h) as usize;
-            let px = if block { [200u8, 40, 90, 255].repeat(n) } else { (0..n * 4).map(|i| (i * 7 % 251) as u8).collect() };
-            let img = Image { width: w, height: h, kind: Px::Rgba8, px };
+            let px = if block {
+                [200u8, 40, 90, 255].repeat(n)
+            } else {
+                (0..n * 4).map(|i| (i * 7 % 251) as u8).collect()
+            };
+            let img = Image {
+                width: w,
+                height: h,
+                kind: Px::Rgba8,
+                px,
+            };
             assert!(replace(&mut entry, &t, &img).unwrap());
-            let t2 = Texture { data: entry[16..].to_vec(), ..t };
-            assert!(pixels(&t2, &level0(&t2).unwrap()).unwrap() == img, "DXGI {dxgi}");
-            assert!(!replace(&mut entry, &t2, &img).unwrap(), "the same image again changes nothing");
+            let t2 = Texture {
+                data: entry[16..].to_vec(),
+                ..t
+            };
+            assert!(
+                pixels(&t2, &level0(&t2).unwrap()).unwrap() == img,
+                "DXGI {dxgi}"
+            );
+            assert!(
+                !replace(&mut entry, &t2, &img).unwrap(),
+                "the same image again changes nothing"
+            );
         }
     }
 
@@ -661,7 +956,15 @@ mod tests {
         let t = texture(71, 64, 64, 7, 9);
         let lv = levels(&t).unwrap();
         let img = pixels(&t, &lv[0]).unwrap();
-        let wide = Image { kind: Px::Rgba16, px: img.px.iter().flat_map(|&v| (v as u16 * 257).to_le_bytes()).collect(), ..img.clone() };
+        let wide = Image {
+            kind: Px::Rgba16,
+            px: img
+                .px
+                .iter()
+                .flat_map(|&v| (v as u16 * 257).to_le_bytes())
+                .collect(),
+            ..img.clone()
+        };
         let mut entry = t.data.clone();
         assert!(!replace(&mut entry, &t, &wide).unwrap() && entry == t.data);
         let mut painted = img.clone();
@@ -671,26 +974,77 @@ mod tests {
             }
         }
         assert!(replace(&mut entry, &t, &painted).unwrap());
-        let got = levels(&Texture { data: entry, ..texture(71, 64, 64, 7, 9) }).unwrap();
-        let changed: Vec<Vec<usize>> = lv.iter().zip(&got).map(|(a, b)| (0..a.len() / 8).filter(|&k| a[k * 8..k * 8 + 8] != b[k * 8..k * 8 + 8]).collect()).collect();
+        let got = levels(&Texture {
+            data: entry,
+            ..texture(71, 64, 64, 7, 9)
+        })
+        .unwrap();
+        let changed: Vec<Vec<usize>> = lv
+            .iter()
+            .zip(&got)
+            .map(|(a, b)| {
+                (0..a.len() / 8)
+                    .filter(|&k| a[k * 8..k * 8 + 8] != b[k * 8..k * 8 + 8])
+                    .collect()
+            })
+            .collect();
         // level 0: blocks 2 and 3 of rows 2 and 3 (16 a row); level 1 (8 a row): block 1 of row 1; then the first
-        assert_eq!(changed, [vec![34, 35, 50, 51], vec![9], vec![0], vec![0], vec![0], vec![0], vec![0]]);
-        assert!(pixels(&t, &got[0]).unwrap().px.chunks_exact(4).enumerate().filter(|(i, _)| (8..16).contains(&(i % 64)) && (8..16).contains(&(i / 64))).all(|(_, p)| p == [255, 0, 0, 255]));
+        assert_eq!(
+            changed,
+            [
+                vec![34, 35, 50, 51],
+                vec![9],
+                vec![0],
+                vec![0],
+                vec![0],
+                vec![0],
+                vec![0]
+            ]
+        );
+        assert!(pixels(&t, &got[0])
+            .unwrap()
+            .px
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(i, _)| (8..16).contains(&(i % 64)) && (8..16).contains(&(i / 64)))
+            .all(|(_, p)| p == [255, 0, 0, 255]));
     }
 
     /// A texture of `w` x `h` and `levels` levels in tile mode 5, its stored bytes numbers from `seed`.
     fn texture(dxgi: u8, w: u32, h: u32, levels: u32, seed: u64) -> Texture {
         let format = (XBOX_SERIES.format)(dxgi);
         let (elem, block) = (format.bytes.unwrap(), format.block);
-        let total = (gfx10().mips)((gfx10().pattern)(elem, block).unwrap(), elem as u64, if block { 4 } else { 1 }, w, h, levels).unwrap().1;
+        let total = (gfx10().mips)(
+            (gfx10().pattern)(elem, block).unwrap(),
+            elem as u64,
+            if block { 4 } else { 1 },
+            w,
+            h,
+            levels,
+        )
+        .unwrap()
+        .1;
         let mut x = seed;
         let data = (0..total)
             .map(|_| {
-                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 (x >> 56) as u8
             })
             .collect();
-        Texture { name: "t".into(), width: w, height: h, depth: 1, levels, format, tile_mode: 5, platform: &XBOX_SERIES, data, at: 0 }
+        Texture {
+            name: "t".into(),
+            width: w,
+            height: h,
+            depth: 1,
+            levels,
+            format,
+            tile_mode: 5,
+            platform: &XBOX_SERIES,
+            data,
+            at: 0,
+        }
     }
 
     /// A DDS written by `dds` in another header form: the legacy header with FourCC `cc`, no DX10 header.
@@ -727,9 +1081,19 @@ mod tests {
             let got = read_dds(&b, &d).unwrap();
             let mut entry = b.data.clone();
             assert!(replace_dds(&mut entry, &b, &got).unwrap());
-            assert!(levels(&Texture { data: entry, ..texture(dxgi, 256, 128, 8, 2) }).unwrap() == levels(&a).unwrap(), "DXGI {dxgi}, {cc:?}");
+            assert!(
+                levels(&Texture {
+                    data: entry,
+                    ..texture(dxgi, 256, 128, 8, 2)
+                })
+                .unwrap()
+                    == levels(&a).unwrap(),
+                "DXGI {dxgi}, {cc:?}"
+            );
             let mut own = a.data.clone();
-            assert!(!replace_dds(&mut own, &a, &read_dds(&a, &d).unwrap()).unwrap() && own == a.data);
+            assert!(
+                !replace_dds(&mut own, &a, &read_dds(&a, &d).unwrap()).unwrap() && own == a.data
+            );
         }
     }
 
@@ -743,8 +1107,17 @@ mod tests {
         let d = dds(&t, &all[..2]);
         let mut entry = vec![0; t.data.len()];
         replace_dds(&mut entry, &t, &read_dds(&t, &d).unwrap()).unwrap();
-        let got = levels(&Texture { data: entry, ..texture(28, 64, 64, 7, 3) }).unwrap();
-        let mut img = Image { width: 32, height: 32, kind: Px::Rgba8, px: all[1].clone() };
+        let got = levels(&Texture {
+            data: entry,
+            ..texture(28, 64, 64, 7, 3)
+        })
+        .unwrap();
+        let mut img = Image {
+            width: 32,
+            height: 32,
+            kind: Px::Rgba8,
+            px: all[1].clone(),
+        };
         assert!(got[..2] == all[..2]);
         for l in &got[2..] {
             img = half(&img);
@@ -755,18 +1128,44 @@ mod tests {
         // BC6H decodes now (bcpack-rs 95da8ca), so its other levels are made as for the other block formats
         let mut made = bc6.data.clone();
         replace_dds(&mut made, &bc6, &read_dds(&bc6, &one).unwrap()).unwrap();
-        assert_eq!(levels(&Texture { data: made, ..texture(95, 64, 64, 7, 4) }).unwrap().len(), 7);
-        let err = format!("{:#}", read_dds(&texture(28, 32, 64, 7, 5), &d).unwrap_err());
+        assert_eq!(
+            levels(&Texture {
+                data: made,
+                ..texture(95, 64, 64, 7, 4)
+            })
+            .unwrap()
+            .len(),
+            7
+        );
+        let err = format!(
+            "{:#}",
+            read_dds(&texture(28, 32, 64, 7, 5), &d).unwrap_err()
+        );
         assert!(err.contains("the DDS is 64x64 in DXGI format 28 (R8G8B8A8_UNORM); texture t is 32x64 in DXGI format 28 (R8G8B8A8_UNORM) with 7 levels: save it in that size and format, or give a PNG"), "{err}");
-        let err = format!("{:#}", read_dds(&texture(71, 64, 64, 7, 5), &d).unwrap_err());
-        assert!(err.contains("DXGI format 28 (R8G8B8A8_UNORM); texture t is 64x64 in DXGI format 71 (BC1_UNORM)"), "{err}");
+        let err = format!(
+            "{:#}",
+            read_dds(&texture(71, 64, 64, 7, 5), &d).unwrap_err()
+        );
+        assert!(
+            err.contains(
+                "DXGI format 28 (R8G8B8A8_UNORM); texture t is 64x64 in DXGI format 71 (BC1_UNORM)"
+            ),
+            "{err}"
+        );
         // a FourCC form with a DX10 header after it anyway, and the mask form, are refused with what to do
         let t = texture(77, 64, 64, 7, 5);
-        let both = [&dds(&t, &levels(&t).unwrap())[..84], b"DXT5", &dds(&t, &levels(&t).unwrap())[88..]].concat();
-        assert!(format!("{:#}", read_dds(&t, &both).unwrap_err()).contains("the FourCC DXT5 and a DX10 header after it"));
+        let both = [
+            &dds(&t, &levels(&t).unwrap())[..84],
+            b"DXT5",
+            &dds(&t, &levels(&t).unwrap())[88..],
+        ]
+        .concat();
+        assert!(format!("{:#}", read_dds(&t, &both).unwrap_err())
+            .contains("the FourCC DXT5 and a DX10 header after it"));
         let mut masks = both.clone();
         masks[80] = 0x41;
-        assert!(format!("{:#}", read_dds(&t, &masks).unwrap_err()).contains("given by masks: save it with a DX10 header (BC3_UNORM), or give a PNG"));
+        assert!(format!("{:#}", read_dds(&t, &masks).unwrap_err())
+            .contains("given by masks: save it with a DX10 header (BC3_UNORM), or give a PNG"));
     }
 
     /// The pixel formats: each goes to PNG in the form that keeps every bit, and comes back from it as the
@@ -774,21 +1173,50 @@ mod tests {
     #[test]
     fn pixel_formats_come_back_from_their_png() {
         use png::{BitDepth::*, ColorType::*};
-        for (dxgi, color, depth) in [(29u8, Rgba, Eight), (61, Grayscale, Eight), (65, Grayscale, Eight), (49, Rgb, Eight), (24, Rgba, Sixteen), (34, Rgb, Sixteen), (56, Grayscale, Sixteen), (87, Rgba, Eight)] {
+        for (dxgi, color, depth) in [
+            (29u8, Rgba, Eight),
+            (61, Grayscale, Eight),
+            (65, Grayscale, Eight),
+            (49, Rgb, Eight),
+            (24, Rgba, Sixteen),
+            (34, Rgb, Sixteen),
+            (56, Grayscale, Sixteen),
+            (87, Rgba, Eight),
+        ] {
             let t = texture(dxgi, 64, 32, 1, dxgi as u64);
             let lv0 = level0(&t).unwrap();
             let file = png(&t, &lv0).unwrap();
-            let r = png::Decoder::new(std::io::Cursor::new(&file)).read_info().unwrap();
-            assert_eq!((r.info().color_type, r.info().bit_depth), (color, depth), "DXGI {dxgi}");
+            let r = png::Decoder::new(std::io::Cursor::new(&file))
+                .read_info()
+                .unwrap();
+            assert_eq!(
+                (r.info().color_type, r.info().bit_depth),
+                (color, depth),
+                "DXGI {dxgi}"
+            );
             let img = read_png(&file).unwrap();
-            assert!(img == pixels(&t, &lv0).unwrap() && encode(dxgi as u32, &img).unwrap() == lv0, "DXGI {dxgi}");
+            assert!(
+                img == pixels(&t, &lv0).unwrap() && encode(dxgi as u32, &img).unwrap() == lv0,
+                "DXGI {dxgi}"
+            );
             let other = texture(dxgi, 64, 32, 1, 0);
             let mut entry = other.data.clone();
             assert!(replace(&mut entry, &other, &img).unwrap());
-            assert!(level0(&Texture { data: entry, ..other }).unwrap() == lv0, "DXGI {dxgi}");
+            assert!(
+                level0(&Texture {
+                    data: entry,
+                    ..other
+                })
+                .unwrap()
+                    == lv0,
+                "DXGI {dxgi}"
+            );
         }
         for dxgi in [10u8, 41] {
-            assert!(format!("{:#}", png(&texture(dxgi, 64, 32, 1, 0), &[]).unwrap_err()).contains("has no PNG form (written as DDS)"));
+            assert!(
+                format!("{:#}", png(&texture(dxgi, 64, 32, 1, 0), &[]).unwrap_err())
+                    .contains("has no PNG form (written as DDS)")
+            );
         }
     }
 
@@ -798,17 +1226,27 @@ mod tests {
     fn tail_levels_of_pixels_lie_apart() {
         for elem in [1usize, 2, 4] {
             let pat = (gfx10().pattern)(elem, false).unwrap();
-            let (places, total) = (gfx10().mips)(pat, elem as u64, 1, 256, 256, 9).expect("a mip chain");
+            let (places, total) =
+                (gfx10().mips)(pat, elem as u64, 1, 256, 256, 9).expect("a mip chain");
             let mut owner = vec![None; total as usize / elem];
             for (l, p) in places.iter().enumerate() {
-                let order = bcpack::ttpf::untile_order(p.len as usize / elem, p.pw as usize, p.ph as usize, pat);
+                let order = bcpack::ttpf::untile_order(
+                    p.len as usize / elem,
+                    p.pw as usize,
+                    p.ph as usize,
+                    pat,
+                );
                 let mut n = 0;
                 for (i, d) in order.iter().enumerate() {
                     let Some(d) = *d else { continue };
                     let (x, y) = ((d % p.pw as usize) as u32, (d / p.pw as usize) as u32);
                     if (p.ox..p.ox + p.w).contains(&x) && (p.oy..p.oy + p.h).contains(&y) {
                         let at = p.off as usize / elem + i;
-                        assert_eq!(owner[at], None, "{elem}-byte pixels: level {l} on level {:?}", owner[at]);
+                        assert_eq!(
+                            owner[at], None,
+                            "{elem}-byte pixels: level {l} on level {:?}",
+                            owner[at]
+                        );
                         owner[at] = Some(l);
                         n += 1;
                     }
@@ -823,19 +1261,47 @@ mod tests {
     #[test]
     fn bc6h_is_encoded() {
         // one colour a 4 x 4 block (and a padded last row of blocks), which BC6H keeps closely
-        let img = Image { width: 8, height: 6, kind: Px::Rgba8, px: (0..48).flat_map(|i| if i % 8 < 4 { [128, 40, 255, 255] } else { [10, 200, 60, 255] }).collect() };
+        let img = Image {
+            width: 8,
+            height: 6,
+            kind: Px::Rgba8,
+            px: (0..48)
+                .flat_map(|i| {
+                    if i % 8 < 4 {
+                        [128, 40, 255, 255]
+                    } else {
+                        [10, 200, 60, 255]
+                    }
+                })
+                .collect(),
+        };
         for dxgi in [95, 96] {
             let blocks = encode(dxgi, &img).unwrap();
-            assert_eq!(blocks.len(), 2 * 2 * 16, "8 x 8 padded: four 16-byte blocks");
+            assert_eq!(
+                blocks.len(),
+                2 * 2 * 16,
+                "8 x 8 padded: four 16-byte blocks"
+            );
             let mut out = vec![half::f16::ZERO; 8 * 8 * 4];
-            block_compression::decode::decompress_blocks_as_rgba16f(block_compression::CompressionVariant::BC6H(block_compression::BC6HSettings::basic()), 8, 8, &blocks, &mut out);
+            block_compression::decode::decompress_blocks_as_rgba16f(
+                block_compression::CompressionVariant::BC6H(
+                    block_compression::BC6HSettings::basic(),
+                ),
+                8,
+                8,
+                &blocks,
+                &mut out,
+            );
             for y in 0..6 {
                 for x in 0..8 {
                     let want = &img.px[(y * 8 + x) * 4..][..3];
                     // the crate's BC6H decoder writes 3 values a pixel inside its 4-value rows (decode/block.rs, `j * 3`)
                     let got = &out[y * 32 + x / 4 * 16 + x % 4 * 3..][..3];
                     for (w, g) in want.iter().zip(got) {
-                        assert!((*w as f32 / 255.0 - g.to_f32()).abs() < 0.02, "{dxgi}: {want:?} came back as {got:?}");
+                        assert!(
+                            (*w as f32 / 255.0 - g.to_f32()).abs() < 0.02,
+                            "{dxgi}: {want:?} came back as {got:?}"
+                        );
                     }
                 }
             }
@@ -868,22 +1334,33 @@ mod tests {
         const VIRT: usize = 0x200;
         let mut d = vec![0u8; VIRT + 0x3000];
         let mut put = |o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
-        let (v, p) = (|o: u64| (0x5000_0000 + o).to_le_bytes(), |o: u64| (0x6000_0000 + o).to_le_bytes());
+        let (v, p) = (
+            |o: u64| (0x5000_0000 + o).to_le_bytes(),
+            |o: u64| (0x6000_0000 + o).to_le_bytes(),
+        );
         put(0x20, &v(0x40)); // hashes, count, texture pointers, count
         put(0x28, &2u16.to_le_bytes());
         put(0x30, &v(0x50));
         put(0x38, &2u16.to_le_bytes());
         put(0x50, &v(0x60));
         put(0x58, &v(0x100));
-        for (t, side, unit, dxgi, at) in [(0x60, 32u16, 8u16, 11u8, 0u64), (0x100, 32, 4, 28, 0x2000)] {
+        for (t, side, unit, dxgi, at) in
+            [(0x60, 32u16, 8u16, 11u8, 0u64), (0x100, 32, 4, 28, 0x2000)]
+        {
             put(t + 8, &(side as u32 * side as u32).to_le_bytes());
             put(t + 0xC, &unit.to_le_bytes());
             put(t + 0x18, &p(at));
-            put(t + 0x38, &[side.to_le_bytes(), side.to_le_bytes(), 1u16.to_le_bytes()].concat());
+            put(
+                t + 0x38,
+                &[side.to_le_bytes(), side.to_le_bytes(), 1u16.to_le_bytes()].concat(),
+            );
             put(t + 0x3F, &[dxgi, 5, 0, 1]);
         }
         let ts = dictionary(&XBOX_SERIES, &d, VIRT).unwrap();
-        assert_eq!(ts.iter().map(|t| (t.data.len(), t.at)).collect::<Vec<_>>(), [(8192, VIRT), (4096, VIRT + 0x2000)]);
+        assert_eq!(
+            ts.iter().map(|t| (t.data.len(), t.at)).collect::<Vec<_>>(),
+            [(8192, VIRT), (4096, VIRT + 0x2000)]
+        );
         assert!(level0(&ts[0]).is_err() && level0(&ts[1]).unwrap().len() == 4096);
     }
 
@@ -896,10 +1373,20 @@ mod tests {
     #[test]
     #[ignore]
     fn the_games_level_counts_and_element_sizes_agree_with_the_ones_read() {
-        let (mut n, mut seen, mut table, mut differ) = (0, std::collections::BTreeMap::<(u8, u16, Option<usize>, u8), usize>::new(), Vec::new(), Vec::new());
+        let (mut n, mut seen, mut table, mut differ) = (
+            0,
+            std::collections::BTreeMap::<(u8, u16, Option<usize>, u8), usize>::new(),
+            Vec::new(),
+            Vec::new(),
+        );
         let mut modes = std::collections::BTreeMap::<u8, usize>::new();
         crate::tests::virtual_blocks(&[5], |name, _, d, virt| {
-            let v = |o: usize| u64_(d, o).ok().filter(|p| (0x5000_0000..0x5000_0000 + virt as u64).contains(p)).map(|p| (p - 0x5000_0000) as usize);
+            let v = |o: usize| {
+                u64_(d, o)
+                    .ok()
+                    .filter(|p| (0x5000_0000..0x5000_0000 + virt as u64).contains(p))
+                    .map(|p| (p - 0x5000_0000) as usize)
+            };
             let ts = match dictionary(&XBOX_SERIES, d, virt) {
                 Ok(ts) => ts,
                 Err(e) => {
@@ -915,18 +1402,31 @@ mod tests {
                 let bytes = (XBOX_SERIES.format)(dxgi).bytes;
                 *seen.entry((dxgi, unit, bytes, levels >> 5)).or_default() += 1;
                 if bytes != Some(unit as usize & 0xFFF) {
-                    table.push(format!("{name}: texture {i}: DXGI {dxgi}, +0x0C 0x{unit:04x}"));
+                    table.push(format!(
+                        "{name}: texture {i}: DXGI {dxgi}, +0x0C 0x{unit:04x}"
+                    ));
                 }
-                if tex.levels != levels.max(1) as u32 || tex.data.len() != u32_(d, t + 8).unwrap() as usize * (unit as usize & 0xFFF) {
-                    differ.push(format!("{name}: texture {i}: read {} levels, {} bytes", tex.levels, tex.data.len()));
+                if tex.levels != levels.max(1) as u32
+                    || tex.data.len() != u32_(d, t + 8).unwrap() as usize * (unit as usize & 0xFFF)
+                {
+                    differ.push(format!(
+                        "{name}: texture {i}: read {} levels, {} bytes",
+                        tex.levels,
+                        tex.data.len()
+                    ));
                 }
             }
         });
-        let dicts: std::collections::BTreeSet<&str> = table.iter().map(|x| x.split(": ").next().unwrap()).collect();
+        let dicts: std::collections::BTreeSet<&str> = table
+            .iter()
+            .map(|x| x.split(": ").next().unwrap())
+            .collect();
         println!("{n} textures; {} in {} dictionaries where the DXGI table and +0x0C differ; {} read otherwise than the game reads them", table.len(), dicts.len(), differ.len());
         println!("  tile modes (+0x40): {modes:?}");
         for ((dxgi, unit, table, above), k) in &seen {
-            println!("  DXGI {dxgi}: +0x0C 0x{unit:04x}, table {table:?}, +0x42 >> 5 = {above}: {k}");
+            println!(
+                "  DXGI {dxgi}: +0x0C 0x{unit:04x}, table {table:?}, +0x42 >> 5 = {above}: {k}"
+            );
         }
         for x in table.iter().take(20).chain(differ.iter().take(20)) {
             println!("  {x}");
@@ -934,4 +1434,3 @@ mod tests {
         assert!(n > 0 && differ.is_empty());
     }
 }
-

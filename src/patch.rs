@@ -64,19 +64,42 @@ impl El {
                 }
             })
             .collect();
-        El { name: n.tag_name().name().to_string(), attrs: n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect(), kids }
+        El {
+            name: n.tag_name().name().to_string(),
+            attrs: n
+                .attributes()
+                .map(|a| (a.name().to_string(), a.value().to_string()))
+                .collect(),
+            kids,
+        }
     }
 
     fn text(&self) -> String {
-        self.kids.iter().filter_map(|k| if let Node::Text(t) = k { Some(t.as_str()) } else { None }).collect::<String>().trim().to_string()
+        self.kids
+            .iter()
+            .filter_map(|k| {
+                if let Node::Text(t) = k {
+                    Some(t.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<String>()
+            .trim()
+            .to_string()
     }
 
     fn elements(&self) -> impl Iterator<Item = &El> {
-        self.kids.iter().filter_map(|k| if let Node::El(e) = k { Some(e) } else { None })
+        self.kids
+            .iter()
+            .filter_map(|k| if let Node::El(e) = k { Some(e) } else { None })
     }
 
     fn attr(&self, k: &str) -> Option<&str> {
-        self.attrs.iter().find(|a| same(k, &a.0)).map(|a| a.1.as_str())
+        self.attrs
+            .iter()
+            .find(|a| same(k, &a.0))
+            .map(|a| a.1.as_str())
     }
 
     fn write(&self, out: &mut String) {
@@ -103,8 +126,21 @@ impl El {
     /// `new` put inside, last: before the whitespace that ends this element, each on a line of the
     /// indentation its last element has.
     fn append(&mut self, new: &[El]) {
-        let tail = matches!(self.kids.last(), Some(Node::Text(t)) if t.trim().is_empty()).then(|| self.kids.pop().unwrap());
-        let indent = self.kids.iter().rev().skip_while(|k| !matches!(k, Node::El(_))).nth(1).and_then(|k| if let Node::Text(t) = k { t.trim().is_empty().then(|| t.clone()) } else { None });
+        let tail = matches!(self.kids.last(), Some(Node::Text(t)) if t.trim().is_empty())
+            .then(|| self.kids.pop().unwrap());
+        let indent = self
+            .kids
+            .iter()
+            .rev()
+            .skip_while(|k| !matches!(k, Node::El(_)))
+            .nth(1)
+            .and_then(|k| {
+                if let Node::Text(t) = k {
+                    t.trim().is_empty().then(|| t.clone())
+                } else {
+                    None
+                }
+            });
         for e in new {
             if let Some(i) = &indent {
                 self.kids.push(Node::Text(i.clone()));
@@ -116,13 +152,26 @@ impl El {
 }
 
 fn esc(s: &str, attr: bool) -> String {
-    let s = s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    if attr { s.replace('"', "&quot;") } else { s }
+    let s = s
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    if attr {
+        s.replace('"', "&quot;")
+    } else {
+        s
+    }
 }
 
 /// A name or value the patch gives against the XML's: the same, or the XML's is the joaat of it.
 fn same(patch: &str, xml: &str) -> bool {
-    patch == xml || xml.strip_prefix("_0x").or_else(|| xml.strip_prefix("0x")).filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|h| joaat(patch) == h)
+    patch == xml
+        || xml
+            .strip_prefix("_0x")
+            .or_else(|| xml.strip_prefix("0x"))
+            .filter(|h| h.len() == 8)
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .is_some_and(|h| joaat(patch) == h)
 }
 
 /// An XML document: what comes before its root element (declaration, comments), the root under an
@@ -138,7 +187,14 @@ impl Doc {
         let d = roxmltree::Document::parse(xml).context("reading the XML")?;
         let root = d.root_element();
         let r = root.range();
-        Ok(Doc { head: xml[..r.start].to_string(), top: El { kids: vec![Node::El(El::read(root))], ..El::default() }, tail: xml[r.end..].to_string() })
+        Ok(Doc {
+            head: xml[..r.start].to_string(),
+            top: El {
+                kids: vec![Node::El(El::read(root))],
+                ..El::default()
+            },
+            tail: xml[r.end..].to_string(),
+        })
     }
 
     fn write(&self) -> String {
@@ -155,10 +211,11 @@ impl Doc {
     }
 
     fn at_mut(&mut self, path: &[usize]) -> &mut El {
-        path.iter().fold(&mut self.top, |e, &i| match &mut e.kids[i] {
-            Node::El(k) => k,
-            _ => unreachable!(),
-        })
+        path.iter()
+            .fold(&mut self.top, |e, &i| match &mut e.kids[i] {
+                Node::El(k) => k,
+                _ => unreachable!(),
+            })
     }
 }
 
@@ -166,7 +223,12 @@ impl Doc {
 fn fragment(s: &str) -> Result<Vec<El>> {
     let wrapped = format!("<r>{s}</r>");
     let d = roxmltree::Document::parse(&wrapped).context("reading the XML to put in")?;
-    let v: Vec<El> = d.root_element().children().filter(|c| c.is_element()).map(El::read).collect();
+    let v: Vec<El> = d
+        .root_element()
+        .children()
+        .filter(|c| c.is_element())
+        .map(El::read)
+        .collect();
     ensure!(!v.is_empty(), "no element in the XML to put in");
     Ok(v)
 }
@@ -202,7 +264,10 @@ fn pred(p: &str) -> Result<Pred> {
         return Ok(Pred::Last);
     }
     let (k, v) = match p.split_once('=') {
-        Some((k, v)) => (k.trim(), Some(unquote(v).with_context(|| format!("[{p}]: the value is not in quotes"))?)),
+        Some((k, v)) => (
+            k.trim(),
+            Some(unquote(v).with_context(|| format!("[{p}]: the value is not in quotes"))?),
+        ),
         None => (p, None),
     };
     Ok(match (k.strip_prefix('@'), v) {
@@ -218,19 +283,28 @@ fn pred(p: &str) -> Result<Pred> {
 
 /// The steps of `path`, and the attribute it ends in.
 fn parse_path(path: &str) -> Result<(Vec<Step>, Option<String>)> {
-    ensure!(path.starts_with('/'), "{path}: a path starts at the root, with / or //");
+    ensure!(
+        path.starts_with('/'),
+        "{path}: a path starts at the root, with / or //"
+    );
     let mut s = path;
     let mut steps = Vec::new();
     while !s.is_empty() {
         let deep = s.starts_with("//");
         s = &s[if deep { 2 } else { 1 }..];
         if let Some(a) = s.strip_prefix('@') {
-            ensure!(!deep && !a.is_empty() && !a.contains(['/', '[']) && !steps.is_empty(), "{path}: an attribute (/@name) can only end the path");
+            ensure!(
+                !deep && !a.is_empty() && !a.contains(['/', '[']) && !steps.is_empty(),
+                "{path}: an attribute (/@name) can only end the path"
+            );
             return Ok((steps, Some(a.to_string())));
         }
         let end = s.find(['[', '/']).unwrap_or(s.len());
         let name = &s[..end];
-        ensure!(!name.is_empty(), "{path}: a step has no name (use * for any element)");
+        ensure!(
+            !name.is_empty(),
+            "{path}: a step has no name (use * for any element)"
+        );
         s = &s[end..];
         let mut preds = Vec::new();
         while let Some(rest) = s.strip_prefix('[') {
@@ -251,8 +325,15 @@ fn parse_path(path: &str) -> Result<(Vec<Step>, Option<String>)> {
             preds.push(pred(&rest[..close])?);
             s = &rest[close + 1..];
         }
-        ensure!(s.is_empty() || s.starts_with('/'), "{path}: {s} is not a step");
-        steps.push(Step { deep, name: name.to_string(), preds });
+        ensure!(
+            s.is_empty() || s.starts_with('/'),
+            "{path}: {s} is not a step"
+        );
+        steps.push(Step {
+            deep,
+            name: name.to_string(),
+            preds,
+        });
     }
     Ok((steps, None))
 }
@@ -291,10 +372,30 @@ fn select(doc: &Doc, steps: &[Step]) -> Vec<Vec<usize>> {
                     cand = match pr {
                         Pred::Pos(n) => cand.get(n - 1).cloned().into_iter().collect(),
                         Pred::Last => cand.last().cloned().into_iter().collect(),
-                        Pred::Attr(k, v) => cand.into_iter().filter(|c| doc.at(c).attr(k).is_some_and(|x| v.as_ref().is_none_or(|v| same(v, x)))).collect(),
-                        Pred::Has(k) => cand.into_iter().filter(|c| doc.at(c).elements().any(|e| same(k, &e.name))).collect(),
-                        Pred::Child(k, v) => cand.into_iter().filter(|c| doc.at(c).elements().any(|e| same(k, &e.name) && same(v, &e.text()))).collect(),
-                        Pred::Text(v) => cand.into_iter().filter(|c| same(v, &doc.at(c).text())).collect(),
+                        Pred::Attr(k, v) => cand
+                            .into_iter()
+                            .filter(|c| {
+                                doc.at(c)
+                                    .attr(k)
+                                    .is_some_and(|x| v.as_ref().is_none_or(|v| same(v, x)))
+                            })
+                            .collect(),
+                        Pred::Has(k) => cand
+                            .into_iter()
+                            .filter(|c| doc.at(c).elements().any(|e| same(k, &e.name)))
+                            .collect(),
+                        Pred::Child(k, v) => cand
+                            .into_iter()
+                            .filter(|c| {
+                                doc.at(c)
+                                    .elements()
+                                    .any(|e| same(k, &e.name) && same(v, &e.text()))
+                            })
+                            .collect(),
+                        Pred::Text(v) => cand
+                            .into_iter()
+                            .filter(|c| same(v, &doc.at(c).text()))
+                            .collect(),
                     };
                 }
                 next.extend(cand);
@@ -313,8 +414,14 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
     let (steps, attr) = parse_path(path)?;
     let found = select(doc, &steps);
     ensure!(!found.is_empty(), "{path} finds nothing in the entry");
-    let what: Vec<&str> = ["add", "replace", "remove", "set"].into_iter().filter(|k| !op[*k].is_null()).collect();
-    ensure!(what.len() == 1, "{path}: give one of add, replace, remove and set");
+    let what: Vec<&str> = ["add", "replace", "remove", "set"]
+        .into_iter()
+        .filter(|k| !op[*k].is_null())
+        .collect();
+    ensure!(
+        what.len() == 1,
+        "{path}: give one of add, replace, remove and set"
+    );
     let text = |k: &str| op[k].as_str().with_context(|| format!("{k} is not text"));
     let recount = |e: &mut El| {
         if count && e.attr("n").is_some() {
@@ -328,18 +435,31 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
             match what[0] {
                 "set" => match e.attrs.iter_mut().find(|x| same(&a, &x.0)) {
                     Some(x) => {
-                        ensure!(op["expect"].as_str().is_none_or(|w| w == x.1), "{path}: the value is {:?}, not the {:?} the patch expects", x.1, op["expect"].as_str().unwrap_or_default());
+                        ensure!(
+                            op["expect"].as_str().is_none_or(|w| w == x.1),
+                            "{path}: the value is {:?}, not the {:?} the patch expects",
+                            x.1,
+                            op["expect"].as_str().unwrap_or_default()
+                        );
                         x.1 = text("set")?.to_string()
                     }
                     None => {
-                        ensure!(op["expect"].is_null(), "{path}: <{}> has no attribute {a}, and the patch expects one", e.name);
+                        ensure!(
+                            op["expect"].is_null(),
+                            "{path}: <{}> has no attribute {a}, and the patch expects one",
+                            e.name
+                        );
                         e.attrs.push((a.clone(), text("set")?.to_string()))
                     }
                 },
                 "remove" => {
                     let n = e.attrs.len();
                     e.attrs.retain(|x| !same(&a, &x.0));
-                    ensure!(e.attrs.len() < n, "{path}: <{}> has no attribute {a}", e.name);
+                    ensure!(
+                        e.attrs.len() < n,
+                        "{path}: <{}> has no attribute {a}",
+                        e.name
+                    );
                 }
                 w => bail!("{path}: an attribute takes set or remove, not {w}"),
             }
@@ -356,15 +476,24 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
                 recount(e);
             }
             "replace" => {
-                ensure!(!parent.is_empty(), "{path}: the root element cannot be replaced");
+                ensure!(
+                    !parent.is_empty(),
+                    "{path}: the root element cannot be replaced"
+                );
                 let new = fragment(text("replace")?)?;
                 let e = doc.at_mut(parent);
                 drop(e.kids.splice(i[0]..=i[0], new.into_iter().map(Node::El)));
                 recount(e);
             }
             "remove" => {
-                ensure!(op["remove"] == Value::Bool(true), "{path}: remove takes true");
-                ensure!(!parent.is_empty(), "{path}: the root element cannot be removed");
+                ensure!(
+                    op["remove"] == Value::Bool(true),
+                    "{path}: remove takes true"
+                );
+                ensure!(
+                    !parent.is_empty(),
+                    "{path}: the root element cannot be removed"
+                );
                 let e = doc.at_mut(parent);
                 e.kids.remove(i[0]);
                 // and the line it was on
@@ -375,8 +504,17 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
             }
             _ => {
                 let e = doc.at_mut(&p);
-                ensure!(e.elements().next().is_none(), "{path}: <{}> holds elements, so set cannot change its text; use replace", e.name);
-                ensure!(op["expect"].as_str().is_none_or(|w| w == e.text()), "{path}: the text is {:?}, not the {:?} the patch expects", e.text(), op["expect"].as_str().unwrap_or_default());
+                ensure!(
+                    e.elements().next().is_none(),
+                    "{path}: <{}> holds elements, so set cannot change its text; use replace",
+                    e.name
+                );
+                ensure!(
+                    op["expect"].as_str().is_none_or(|w| w == e.text()),
+                    "{path}: the text is {:?}, not the {:?} the patch expects",
+                    e.text(),
+                    op["expect"].as_str().unwrap_or_default()
+                );
                 e.kids = vec![Node::Text(text("set")?.to_string())];
             }
         }
@@ -394,17 +532,37 @@ enum Form {
 fn hexbytes(s: &str) -> Result<Vec<u8>> {
     let h: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     ensure!(h.len() % 2 == 0, "{s}: not hex bytes");
-    (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).with_context(|| format!("{s}: not hex bytes"))).collect()
+    (0..h.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&h[i..i + 2], 16).with_context(|| format!("{s}: not hex bytes"))
+        })
+        .collect()
 }
 
 /// `bytes` (the entry `name`, `virt` bytes of it virtual) with the patch file `file` applied; `original` is
 /// what its `sha256` is checked against: the game's entry, or the whole file of a mod that replaces it.
 /// Gives the bytes and their virtual size.
-pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, name: &str) -> Result<(Vec<u8>, u64)> {
-    let text = crate::unconvert::utf8(&std::fs::read(file).with_context(|| format!("reading {}", file.display()))?, file)?;
-    let p: Value = serde_json::from_str(&text).with_context(|| format!("reading {}", file.display()))?;
-    let ops = p["patches"].as_array().with_context(|| format!("{}: no \"patches\" list", file.display()))?;
-    let have: String = Sha256::digest(original).iter().map(|b| format!("{b:02x}")).collect();
+pub fn apply(
+    file: &Path,
+    original: &[u8],
+    mut bytes: Vec<u8>,
+    mut virt: u64,
+    name: &str,
+) -> Result<(Vec<u8>, u64)> {
+    let text = crate::unconvert::utf8(
+        &std::fs::read(file).with_context(|| format!("reading {}", file.display()))?,
+        file,
+    )?;
+    let p: Value =
+        serde_json::from_str(&text).with_context(|| format!("reading {}", file.display()))?;
+    let ops = p["patches"]
+        .as_array()
+        .with_context(|| format!("{}: no \"patches\" list", file.display()))?;
+    let have: String = Sha256::digest(original)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     match p["sha256"].as_str() {
         Some(w) if !w.eq_ignore_ascii_case(&have) => bail!(
             "{}: made for a {name} whose SHA-256 is {w}, but this one's is {have}: the game was updated, or another mod's whole file replaces it. Make the patch again against it",
@@ -425,16 +583,21 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
                 Form::Rbf
             } else if crate::texttable::is_table(&bytes) {
                 bail!("{}: {name} is a text table: its labels change through {name}.json, whose edits merge with other mods'", at(i))
-            } else if std::str::from_utf8(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).is_ok_and(|s| s.trim_start().starts_with('<')) {
+            } else if std::str::from_utf8(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
+                .is_ok_and(|s| s.trim_start().starts_with('<'))
+            {
                 Form::Text
             } else {
                 bail!("{}: {name} is not XML, nor a PSIN, PSO or RBF0 file that converts to it: only byte patches apply to it", at(i))
             };
             let bom = form == Form::Text && bytes.starts_with(b"\xEF\xBB\xBF");
             let xml = match form {
-                Form::Pso => crate::pso::to_xml(&bytes, virt, &crate::psin::Dict(&|_: u32| None))?.with_context(|| format!("{}: {name}'s data does not convert to XML", at(i)))?,
+                Form::Pso => crate::pso::to_xml(&bytes, virt, &crate::psin::Dict(&|_: u32| None))?
+                    .with_context(|| format!("{}: {name}'s data does not convert to XML", at(i)))?,
                 Form::Rbf => crate::rbf::to_xml(&bytes).with_context(|| at(i))?,
-                Form::Text => String::from_utf8_lossy(&bytes[if bom { 3 } else { 0 }..]).into_owned(),
+                Form::Text => {
+                    String::from_utf8_lossy(&bytes[if bom { 3 } else { 0 }..]).into_owned()
+                }
             };
             let mut doc = Doc::parse(&xml).with_context(|| at(i))?;
             while i < ops.len() && !ops[i]["xpath"].is_null() {
@@ -443,9 +606,13 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
             }
             let xml = doc.write();
             let new = match form {
-                Form::Pso => crate::pso::apply(&bytes, virt, &xml).with_context(|| format!("{}: the changed XML", file.display()))?,
-                Form::Rbf => crate::rbf::apply(&xml).with_context(|| format!("{}: the changed XML", file.display()))?,
-                Form::Text => [if bom { &b"\xEF\xBB\xBF"[..] } else { b"" }, xml.as_bytes()].concat(),
+                Form::Pso => crate::pso::apply(&bytes, virt, &xml)
+                    .with_context(|| format!("{}: the changed XML", file.display()))?,
+                Form::Rbf => crate::rbf::apply(&xml)
+                    .with_context(|| format!("{}: the changed XML", file.display()))?,
+                Form::Text => {
+                    [if bom { &b"\xEF\xBB\xBF"[..] } else { b"" }, xml.as_bytes()].concat()
+                }
             };
             // a PSO resource keeps its physical block: what it grows by is virtual
             if virt > 0 {
@@ -454,20 +621,63 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
             bytes = new;
             continue;
         }
-        let find = op["find"].as_str().with_context(|| format!("{}: give xpath, or find and replace", at(i)))?;
-        let repl = op["replace"].as_str().with_context(|| format!("{}: replace is not text", at(i)))?;
+        let find = op["find"]
+            .as_str()
+            .with_context(|| format!("{}: give xpath, or find and replace", at(i)))?;
+        let repl = op["replace"]
+            .as_str()
+            .with_context(|| format!("{}: replace is not text", at(i)))?;
         if let Some(off) = op.get("offset") {
-            let off = off.as_u64().with_context(|| format!("{}: offset is not a number", at(i)))? as usize;
-            let (f, r) = (hexbytes(find).with_context(|| at(i))?, hexbytes(repl).with_context(|| at(i))?);
-            ensure!(f.len() == r.len(), "{}: find and replace are of different lengths ({} and {} bytes)", at(i), f.len(), r.len());
-            let got = bytes.get(off..off + f.len()).with_context(|| format!("{}: offset {off} is past the end of {name} ({} bytes)", at(i), bytes.len()))?;
-            ensure!(got == f, "{}: the bytes at offset {off} are {}, not {find}", at(i), got.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "));
+            let off = off
+                .as_u64()
+                .with_context(|| format!("{}: offset is not a number", at(i)))?
+                as usize;
+            let (f, r) = (
+                hexbytes(find).with_context(|| at(i))?,
+                hexbytes(repl).with_context(|| at(i))?,
+            );
+            ensure!(
+                f.len() == r.len(),
+                "{}: find and replace are of different lengths ({} and {} bytes)",
+                at(i),
+                f.len(),
+                r.len()
+            );
+            let got = bytes.get(off..off + f.len()).with_context(|| {
+                format!(
+                    "{}: offset {off} is past the end of {name} ({} bytes)",
+                    at(i),
+                    bytes.len()
+                )
+            })?;
+            ensure!(
+                got == f,
+                "{}: the bytes at offset {off} are {}, not {find}",
+                at(i),
+                got.iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
             bytes[off..off + f.len()].copy_from_slice(&r);
         } else {
-            let s = std::str::from_utf8(&bytes).map_err(|_| anyhow::anyhow!("{}: {name} is not text: give an offset and hex bytes", at(i)))?;
-            let want = op.get("count").map_or(Some(1), Value::as_u64).with_context(|| format!("{}: count is not a number", at(i)))? as usize;
+            let s = std::str::from_utf8(&bytes).map_err(|_| {
+                anyhow::anyhow!(
+                    "{}: {name} is not text: give an offset and hex bytes",
+                    at(i)
+                )
+            })?;
+            let want = op
+                .get("count")
+                .map_or(Some(1), Value::as_u64)
+                .with_context(|| format!("{}: count is not a number", at(i)))?
+                as usize;
             let n = s.matches(find).count();
-            ensure!(n == want, "{}: {find:?} is in {name} {n} times; it must be there {want}", at(i));
+            ensure!(
+                n == want,
+                "{}: {find:?} is in {name} {n} times; it must be there {want}",
+                at(i)
+            );
             bytes = s.replace(find, repl).into_bytes();
         }
         i += 1;
@@ -498,10 +708,29 @@ mod tests {
     #[test]
     fn two_patches_add_to_one_list() {
         let d = tmp("list");
-        let a = patch(&d, "a", serde_json::json!({"patches": [{"xpath": "/root/List", "add": "<Item type=\"A\"><Name>two</Name></Item>"}]}));
-        let b = patch(&d, "b", serde_json::json!({"patches": [{"xpath": "//List[Item/Name='one']", "add": "<Item type=\"A\"><Name>three</Name></Item>"}]}));
-        let b2 = patch(&d, "b2", serde_json::json!({"patches": [{"xpath": "//List[Item]", "add": "<Item type=\"A\"><Name>three</Name></Item>"}]}));
-        assert!(format!("{:#}", apply(&b, LIST.as_bytes(), LIST.as_bytes().to_vec(), 0, "x").unwrap_err()).contains("[Item/Name='one']"), "a child path in a test is refused");
+        let a = patch(
+            &d,
+            "a",
+            serde_json::json!({"patches": [{"xpath": "/root/List", "add": "<Item type=\"A\"><Name>two</Name></Item>"}]}),
+        );
+        let b = patch(
+            &d,
+            "b",
+            serde_json::json!({"patches": [{"xpath": "//List[Item/Name='one']", "add": "<Item type=\"A\"><Name>three</Name></Item>"}]}),
+        );
+        let b2 = patch(
+            &d,
+            "b2",
+            serde_json::json!({"patches": [{"xpath": "//List[Item]", "add": "<Item type=\"A\"><Name>three</Name></Item>"}]}),
+        );
+        assert!(
+            format!(
+                "{:#}",
+                apply(&b, LIST.as_bytes(), LIST.as_bytes().to_vec(), 0, "x").unwrap_err()
+            )
+            .contains("[Item/Name='one']"),
+            "a child path in a test is refused"
+        );
         let (once, _) = apply(&a, LIST.as_bytes(), LIST.as_bytes().to_vec(), 0, "x").unwrap();
         let (twice, _) = apply(&b2, LIST.as_bytes(), once, 0, "x").unwrap();
         let s = String::from_utf8(twice).unwrap();
@@ -511,10 +740,25 @@ mod tests {
         );
         // with `n` kept (a PSO array)
         let mut doc = Doc::parse(LIST).unwrap();
-        change(&mut doc, &serde_json::json!({"xpath": "/root/List", "add": "<Item/><Item/>"}), true).unwrap();
+        change(
+            &mut doc,
+            &serde_json::json!({"xpath": "/root/List", "add": "<Item/><Item/>"}),
+            true,
+        )
+        .unwrap();
         assert!(doc.write().contains("<List n=\"3\">"));
-        change(&mut doc, &serde_json::json!({"xpath": "/root/List/Item[1]", "remove": true}), true).unwrap();
-        assert!(doc.write().contains("<List n=\"2\">\n    <Item/>\n    <Item/>\n  </List>"), "{}", doc.write());
+        change(
+            &mut doc,
+            &serde_json::json!({"xpath": "/root/List/Item[1]", "remove": true}),
+            true,
+        )
+        .unwrap();
+        assert!(
+            doc.write()
+                .contains("<List n=\"2\">\n    <Item/>\n    <Item/>\n  </List>"),
+            "{}",
+            doc.write()
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -527,16 +771,43 @@ mod tests {
         c(serde_json::json!({"xpath": "//Other", "set": "<y>"})).unwrap();
         c(serde_json::json!({"xpath": "/root/List/Item[last()]/@type", "remove": true})).unwrap();
         c(serde_json::json!({"xpath": "/*/List/*[Name='one']", "replace": "<New/>"})).unwrap();
-        assert!(c(serde_json::json!({"xpath": "/root/Nope", "remove": true})).unwrap_err().to_string().contains("finds nothing"));
+        assert!(
+            c(serde_json::json!({"xpath": "/root/Nope", "remove": true}))
+                .unwrap_err()
+                .to_string()
+                .contains("finds nothing")
+        );
         assert!(c(serde_json::json!({"xpath": "/root/Other", "add": "<a/>", "set": "b"})).is_err());
-        assert!(c(serde_json::json!({"xpath": "/root/List", "set": "b"})).unwrap_err().to_string().contains("holds elements"));
+        assert!(c(serde_json::json!({"xpath": "/root/List", "set": "b"}))
+            .unwrap_err()
+            .to_string()
+            .contains("holds elements"));
         assert_eq!(doc.write(), "<?xml version=\"1.0\"?>\n<!-- a list -->\n<root>\n  <List n=\"1\">\n    <New/>\n  </List>\n  <Other k=\"w &amp; &quot;q&quot;\">&lt;y&gt;</Other>\n</root>\n");
         // a PSO's hashed names, by the names they are hashes of
-        let h = format!("<_0x{:08X} type=\"_0x{:08X}\"><_0x{:08X}>1</_0x{:08X}></_0x{:08X}>", joaat("CThing"), joaat("CThing"), joaat("health"), joaat("health"), joaat("CThing"));
+        let h = format!(
+            "<_0x{:08X} type=\"_0x{:08X}\"><_0x{:08X}>1</_0x{:08X}></_0x{:08X}>",
+            joaat("CThing"),
+            joaat("CThing"),
+            joaat("health"),
+            joaat("health"),
+            joaat("CThing")
+        );
         let mut doc = Doc::parse(&h).unwrap();
-        change(&mut doc, &serde_json::json!({"xpath": "/CThing[@type='CThing']/health", "set": "200"}), true).unwrap();
+        change(
+            &mut doc,
+            &serde_json::json!({"xpath": "/CThing[@type='CThing']/health", "set": "200"}),
+            true,
+        )
+        .unwrap();
         assert!(doc.write().contains(">200<"));
-        for bad in ["root", "/root[", "/root[@k=v]", "/root/@k/x", "/root[contains(a)]", "/root[0]"] {
+        for bad in [
+            "root",
+            "/root[",
+            "/root[@k=v]",
+            "/root/@k/x",
+            "/root[contains(a)]",
+            "/root[0]",
+        ] {
             assert!(parse_path(bad).is_err(), "{bad}");
         }
     }
@@ -546,19 +817,61 @@ mod tests {
     fn a_changed_original_is_refused() {
         let d = tmp("guard");
         let orig = b"\x01\x02\x03\x04 hello";
-        let sum: String = Sha256::digest(orig).iter().map(|b| format!("{b:02x}")).collect();
-        let bytes = patch(&d, "bytes", serde_json::json!({"sha256": sum, "patches": [{"offset": 1, "find": "02 03", "replace": "AA BB"}, {"find": "hello", "replace": "world"}]}));
-        assert!(apply(&bytes, orig, orig.to_vec(), 0, "x").unwrap_err().to_string().contains("not text"), "the bytes are not UTF-8");
+        let sum: String = Sha256::digest(orig)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let bytes = patch(
+            &d,
+            "bytes",
+            serde_json::json!({"sha256": sum, "patches": [{"offset": 1, "find": "02 03", "replace": "AA BB"}, {"find": "hello", "replace": "world"}]}),
+        );
+        assert!(
+            apply(&bytes, orig, orig.to_vec(), 0, "x")
+                .unwrap_err()
+                .to_string()
+                .contains("not text"),
+            "the bytes are not UTF-8"
+        );
         let orig = b"ABCD hello";
-        let sum: String = Sha256::digest(orig).iter().map(|b| format!("{b:02x}")).collect();
-        let bytes = patch(&d, "bytes", serde_json::json!({"sha256": sum, "patches": [{"offset": 1, "find": "42 43", "replace": "62 63"}, {"find": "hello", "replace": "world"}]}));
-        assert_eq!(apply(&bytes, orig, orig.to_vec(), 0, "x").unwrap().0, b"AbcD world");
-        let e = apply(&bytes, b"ABCD hullo", b"ABCD hullo".to_vec(), 0, "x.meta").unwrap_err().to_string();
-        assert!(e.contains("made for a x.meta whose SHA-256 is") && e.contains("the game was updated"), "{e}");
-        let unguarded = patch(&d, "u", serde_json::json!({"patches": [{"find": "hello", "replace": "world"}]}));
-        assert!(apply(&unguarded, orig, orig.to_vec(), 0, "x").unwrap_err().to_string().contains(&format!("\"sha256\": \"{sum}\"")));
-        let wrong = patch(&d, "w", serde_json::json!({"sha256": sum, "patches": [{"offset": 0, "find": "00", "replace": "01"}]}));
-        assert!(apply(&wrong, orig, orig.to_vec(), 0, "x").unwrap_err().to_string().contains("are 41, not 00"));
+        let sum: String = Sha256::digest(orig)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let bytes = patch(
+            &d,
+            "bytes",
+            serde_json::json!({"sha256": sum, "patches": [{"offset": 1, "find": "42 43", "replace": "62 63"}, {"find": "hello", "replace": "world"}]}),
+        );
+        assert_eq!(
+            apply(&bytes, orig, orig.to_vec(), 0, "x").unwrap().0,
+            b"AbcD world"
+        );
+        let e = apply(&bytes, b"ABCD hullo", b"ABCD hullo".to_vec(), 0, "x.meta")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("made for a x.meta whose SHA-256 is") && e.contains("the game was updated"),
+            "{e}"
+        );
+        let unguarded = patch(
+            &d,
+            "u",
+            serde_json::json!({"patches": [{"find": "hello", "replace": "world"}]}),
+        );
+        assert!(apply(&unguarded, orig, orig.to_vec(), 0, "x")
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("\"sha256\": \"{sum}\"")));
+        let wrong = patch(
+            &d,
+            "w",
+            serde_json::json!({"sha256": sum, "patches": [{"offset": 0, "find": "00", "replace": "01"}]}),
+        );
+        assert!(apply(&wrong, orig, orig.to_vec(), 0, "x")
+            .unwrap_err()
+            .to_string()
+            .contains("are 41, not 00"));
         assert_eq!(stem("a/b/global.PATCH.json"), Some("a/b/global"));
         assert_eq!(stem("a/global.json"), None);
         let _ = std::fs::remove_dir_all(d);
@@ -569,20 +882,52 @@ mod tests {
     #[test]
     #[ignore]
     fn two_patches_add_to_a_game_list() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
-        let (a, e) = ctx.open(&format!("{}/data.rpf/data/ui/ui_content.rpf/map_scripted/screens/map_scripted_main.zmt", dir.display())).unwrap();
+        let Some((dir, ctx)) = crate::tests::game() else {
+            return;
+        };
+        let (a, e) = ctx
+            .open(&format!(
+                "{}/data.rpf/data/ui/ui_content.rpf/map_scripted/screens/map_scripted_main.zmt",
+                dir.display()
+            ))
+            .unwrap();
         let data = a.read(&ctx.exe, &e.unwrap()).unwrap();
         let d = tmp("game");
         let add = |n: &str, label: &str| {
-            let item = format!("<Item type=\"UIText\"><Name>TXT_{n}</Name><Text>{label}</Text></Item>");
-            patch(&d, n, serde_json::json!({"patches": [{"xpath": "//Item[Name='SP_Index']/Children", "add": item}]}))
+            let item =
+                format!("<Item type=\"UIText\"><Name>TXT_{n}</Name><Text>{label}</Text></Item>");
+            patch(
+                &d,
+                n,
+                serde_json::json!({"patches": [{"xpath": "//Item[Name='SP_Index']/Children", "add": item}]}),
+            )
         };
-        let files = vec![(SUFFIX.to_string(), add("a", "PROG_WEAPONS")), (SUFFIX.to_string(), add("b", "PROG_VEHICLES"))];
-        let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &data, "map_scripted_main.zmt", 0, &files).unwrap();
+        let files = vec![
+            (SUFFIX.to_string(), add("a", "PROG_WEAPONS")),
+            (SUFFIX.to_string(), add("b", "PROG_VEHICLES")),
+        ];
+        let out = crate::unconvert::entry(
+            &[],
+            &vicerpf_core::platform::XBOX_SERIES,
+            &data,
+            "map_scripted_main.zmt",
+            0,
+            &files,
+        )
+        .unwrap();
         let x = crate::rbf::to_xml(&out).unwrap();
-        let (i, j) = (x.find("<Name>TXT_a</Name>").unwrap(), x.find("<Name>TXT_b</Name>").unwrap());
-        assert!(x.find("BRF_INDX_OBJ").unwrap() < i && i < j, "after the game's own items, in load order");
-        assert_eq!(crate::rbf::to_xml(&data).unwrap().matches("<Item").count() + 2, x.matches("<Item").count());
+        let (i, j) = (
+            x.find("<Name>TXT_a</Name>").unwrap(),
+            x.find("<Name>TXT_b</Name>").unwrap(),
+        );
+        assert!(
+            x.find("BRF_INDX_OBJ").unwrap() < i && i < j,
+            "after the game's own items, in load order"
+        );
+        assert_eq!(
+            crate::rbf::to_xml(&data).unwrap().matches("<Item").count() + 2,
+            x.matches("<Item").count()
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -591,23 +936,49 @@ mod tests {
     #[test]
     #[ignore]
     fn a_patch_adds_to_a_pso_array() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let Some((dir, ctx)) = crate::tests::game() else {
+            return;
+        };
         let path = "levels.rpf/levels/americas/map/environment/island_01/city/suburbs_south/ss_metadata.rpf/ss_07_hd_11_104_154.zmap";
         let (a, e) = ctx.open(&format!("{}/{path}", dir.display())).unwrap();
         let e = e.unwrap();
         let data = a.read(&ctx.exe, &e).unwrap();
-        let xml = crate::pso::to_xml(&data, e.virt, &crate::psin::Dict(&|_: u32| None)).unwrap().unwrap();
+        let xml = crate::pso::to_xml(&data, e.virt, &crate::psin::Dict(&|_: u32| None))
+            .unwrap()
+            .unwrap();
         let doc = Doc::parse(&xml).unwrap();
         let (steps, _) = parse_path("/*/_0xCCAB9307/Item[1]").unwrap();
         let mut item = String::new();
         doc.at(&select(&doc, &steps)[0]).write(&mut item);
         let d = tmp("pso");
-        let p = patch(&d, "a", serde_json::json!({"patches": [{"xpath": "/*/_0xCCAB9307", "add": item}]}));
-        let out = crate::unconvert::entry(&[], &vicerpf_core::platform::XBOX_SERIES, &data, "ss_07_hd_11_104_154.zmap", e.virt, &[(SUFFIX.to_string(), p)]).unwrap();
+        let p = patch(
+            &d,
+            "a",
+            serde_json::json!({"patches": [{"xpath": "/*/_0xCCAB9307", "add": item}]}),
+        );
+        let out = crate::unconvert::entry(
+            &[],
+            &vicerpf_core::platform::XBOX_SERIES,
+            &data,
+            "ss_07_hd_11_104_154.zmap",
+            e.virt,
+            &[(SUFFIX.to_string(), p)],
+        )
+        .unwrap();
         assert!(out.len() > data.len());
-        let back = crate::pso::to_xml(&out, e.virt + (out.len() - data.len()) as u64, &crate::psin::Dict(&|_: u32| None)).unwrap().unwrap();
+        let back = crate::pso::to_xml(
+            &out,
+            e.virt + (out.len() - data.len()) as u64,
+            &crate::psin::Dict(&|_: u32| None),
+        )
+        .unwrap()
+        .unwrap();
         assert!(xml.contains("<_0xCCAB9307 n=\"30\">") && back.contains("<_0xCCAB9307 n=\"31\">"));
-        assert_eq!(back.matches(item.lines().nth(1).unwrap().trim()).count(), 2, "the copy is there beside the original");
+        assert_eq!(
+            back.matches(item.lines().nth(1).unwrap().trim()).count(),
+            2,
+            "the copy is there beside the original"
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 }
