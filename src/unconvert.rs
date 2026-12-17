@@ -45,6 +45,17 @@ pub(crate) fn utf8(b: &[u8], p: &Path) -> Result<String> {
 /// `data` (the entry `name`, `virt` bytes of virtual block) rebuilt from `files`: (the file's path
 /// under the entry's folder, or `.<ext>` for `<entry>.<ext>`, and where it is).
 pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: &[u8], name: &str, virt: u64, files: &[(String, PathBuf)]) -> Result<Vec<u8>> {
+    // patches (`.patch.json`) go last, in load order, on what the other files made of the entry
+    let (patches, files): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| f.0.eq_ignore_ascii_case(crate::patch::SUFFIX));
+    if !patches.is_empty() {
+        let mut bytes = if files.is_empty() { data.to_vec() } else { entry(plugins, platform, data, name, virt, &files)? };
+        let mut v = if virt > 0 { (virt + bytes.len() as u64).saturating_sub(data.len() as u64) } else { 0 };
+        for (_, p) in &patches {
+            (bytes, v) = crate::patch::apply(p, data, bytes, v, name)?;
+        }
+        return Ok(bytes);
+    }
+    let files = &files[..];
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     // a plugin that makes this extension of this entry, and converts back
     if let [(m, p)] = files {

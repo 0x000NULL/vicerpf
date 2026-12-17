@@ -249,6 +249,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             }
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
+                let rel = parts.join("/");
+                if let Some(stem) = crate::patch::stem(&rel) {
+                    match find(stem) {
+                        Some(i) => converted.entry(i).or_default().push((crate::patch::SUFFIX.to_string(), file)),
+                        None => r.errors.push(format!("{path}: a patch for {stem}, which is not in the game")),
+                    }
+                    continue;
+                }
                 let plugin_ext = |x: &str| ctx.plugins.iter().any(|p| vicerpf_core::plugin::Converter::ext(p) == x);
                 // `<entry>.png` too: a converted form, of another kind than the entry's, is refused as one, not added
                 let form = |x: &str| unconvert::WHOLE.contains(&x.to_ascii_lowercase().as_str()) || ["png", "dds"].contains(&x.to_ascii_lowercase().as_str()) || plugin_ext(x);

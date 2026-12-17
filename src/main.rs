@@ -16,6 +16,7 @@ mod modpack;
 mod model;
 mod mods;
 mod package;
+mod patch;
 mod psin;
 mod pso;
 mod rbf;

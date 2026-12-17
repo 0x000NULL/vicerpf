@@ -464,6 +464,9 @@ pub fn plugin_exts(ctx: &Ctx) -> Vec<String> {
 /// -> `.../x.ztd`); a texture of a store names the store (`data/ttdb/ui/ttdb_ui.ttpf/tex.png` ->
 /// `data/ttdb/ui/ttdb_ui.ttpf`).
 pub fn target(f: &str, exts: &[String]) -> String {
+    if let Some(stem) = crate::patch::stem(f) {
+        return stem.to_string();
+    }
     let lower = f.to_ascii_lowercase();
     if let Some((dir, file)) = lower.rsplit_once('/') {
         let member = ((PLATFORMS.iter().any(|p| dir.ends_with(&p.ext("td"))) || crate::ttpf::split(f).is_some()) && (file.ends_with(".png") || file.ends_with(".dds"))) || ((file.ends_with(".opus") || file.ends_with(".wav")) && file.as_bytes().get(3) == Some(&b'_'));
