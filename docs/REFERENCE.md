@@ -879,6 +879,97 @@ in both of its runs. What it showed:
 - The recordings, tone measurements and logs are in `H:\GTA6\layers\results\vicerpf-p9-victory-20261216-200320`
   (without mods), `-200631` (with the mod) and `vicerpf-p9-larp-20261216-201102`.
 
+An eleventh launch (2026-12-16 and 17, VIctory-NVIDIA's diagnostics build 20:56 to 21:10, larp LARPTIMES) rechecked
+the seventh to tenth launches the stricter way: every check a test, against a control run, twice. Four mods
+went in together: the ninth launch's (five filter icons of `ttdb_ui.ttpf` at 256 x 256, `vr_added_tile` and
+`vr_added_arrow` added to the store and named by the map screen's layout and flow, the pause menu's labels
+translated through a PO file), two patch mods that each add an item to the Brief tab's index list
+(`map_scripted_main.zmt.patch.json`, on top of the first mod's whole XML of that file), and the tenth
+launch's tones. The control runs had the same loader, ViceHook and steps, and no vicerpf mod. How it ran:
+
+- The menus were walked by state, not by a timer. After each key, a picture of the window (PrintWindow) is
+  read for the state it should lead to: the pause list, then the Map, Brief and Progress tabs (the pink
+  label in the header). The next key waits for that state, and a key is sent again (up to 3 times) when
+  the state doesn't come within 15 s. Under VIctory the keys go through its keys file; under larp, as pad
+  presses through ViceHook's control pipe (`pad`, ViceHook main at 7f1000d, built for this).
+- Three pictures of each state were checked by `check.py` (in the launch folder), each against a line:
+  the share of the icons' magenta and green in the Map tab's filter column; the share of near-black there
+  (the selected filter's icon is drawn as a black silhouette, a whole square for the mod's opaque icon);
+  the share of the added tile's yellow on the Progress tab; the width of the header's second label ("[PO]
+  KARTE" against "MAP"); and the rows of text under the Brief tab's four. A check passes when every
+  picture of the mod run is past its line and no picture of the control run is.
+- The game's reads: `mod reads --dstorage` mapped VIctory's DirectStorage requests onto the rebuilt store's
+  textures and the loader's reads onto the rebuilt archives' entries. A check needs a read of the bytes a
+  mod changed.
+- The sound: from the mod run's recording, the gain the game gave each tone; those gains on the original
+  stems predict the control run's music, which must hold that prediction at 1 +- 10% times in each 5 s
+  from 10 s to 35 s after the music starts (`sound_check.py`).
+
+Under VIctory, both pairs (control and mod at 20:56 and 20:59, then 21:03 and 21:06) passed everything:
+
+- Resized textures, on screen: icons 0.0162 against 0.0000 (line 0.002), selected icon 0.0388 against 0.0013
+  (line 0.01). The game read the new bytes of `filter_story` and `filter_vehicles`.
+- An added texture, on screen: the tile's yellow 0.1064 against 0.0001 (line 0.03). The game read
+  `vr_added_tile` and `vr_added_arrow`, both added.
+- PO file, on screen: the label 0.0605 of the window's width against 0.0216 (line 0.045). The game read the
+  rebuilt `global` of american_final.rpf.
+- Patch mods, on screen: two rows ("Weapons", then "Vehicles") under the game's four, against none. The game
+  read the rebuilt `map_scripted_main.zmt`.
+- Sound from a WAV, at the right loudness: the control held the predicted music at 1.069 to 1.082 times in
+  the first pair and 1.075 to 1.088 in the second. The game read the rebuilt pack.
+
+Changes to checks, with the reason: the selected-icon line (0.01) was set from the first control run
+(0.0013) and the ninth launch (about 0.038) before the mod runs. The rows check counted a row's one-pixel
+divider as a row (3 for 2 items) and now counts only bands as tall as text. The sound check first compared
+each window's RMS and failed the window where the tabs change, whose own sounds (0.0137 against 0.0012 of
+music) are in the recording; it now takes the level of the predicted music in the recording, which other
+sounds don't move.
+
+Under larp (started with LARP_SAFE_MODE=0 and LARP_CONTROLS=pad), a first series at 01:30 to 01:55 on the
+17th:
+
+- The first control run never reached the pause menu: 5 tries, and larp read none of the presses. The other
+  three runs walked every state.
+- On screen, mod against control: selected icon 0.0377 against 0.0000, the tile's yellow 0.1052 against
+  0.0001, the label 0.0599 against 0.0214, two rows against none. Each past its line.
+- The icons check reads 0 in both runs. Under larp the Map tab's filter column shows only its first two
+  rows, in the control run as in the mod run: the map behind it has not loaded, and the rows the check
+  measures (the unselected icons) are not drawn. The resized `filter_story` is drawn: the selected row is
+  the mod's whole black square where the control has the book. So V1 stands on the selected-icon check
+  under larp, and the icons check is left out there, not given another line.
+- The read maps said the mod runs read none of the changed entries, which the screen contradicts. The
+  loader logged reads made through ReadFile, and larp's DirectStorage reads with NtReadFile, which ReadFile
+  is built on. vicerpf-modloader 8a88cd2 hooks NtReadFile instead (its harness checks a read of each kind is
+  logged once), and the larp series was run again with it:
+
+Second larp series, with vicerpf-modloader 8a88cd2 (04:05 to 04:48 on the 17th; run one at a time after the
+first try's queue was stopped by the session's low-memory reaper during mod-1 at 04:15, which also ended larp:
+its log runs normally to the stop, with no error): all four runs walked every state. On screen, both pairs: selected
+icon 0.0377 against 0.0000, tile 0.1052 against 0.0001, label 0.0599 against 0.0214, two rows against none.
+The reads still showed none of the changed entries: the loader logged 612 reads of the rebuilt data.rpf, the
+same as before. larp's DirectStorage reads through a handle of its own for each read, made with ReOpenFile from
+the one the title opened, and the loader knew only the title's. vicerpf-modloader 771d501 hooks ReOpenFile and
+counts a reopened handle as its file's (its harness checks a read through one is logged), and a third series
+runs with it:
+
+Third larp series, with vicerpf-modloader 771d501 (05:55 to 06:19 on the 17th, one run at a time): all four
+runs walked every state on the first key. On screen, both pairs: selected icon 0.0377 against 0.0000, tile
+0.1052 against 0.0001, label 0.0599 against 0.0214, two rows against none. This time the read maps show what the
+screen shows, in both mod runs: larp read the replaced `filter_story` (2 requests in its new chunk) and the added
+`vr_added_tile` and `vr_added_arrow` (1 request each) of the rebuilt `ttdb_ui.ttpf`, both `map_scripted_main.zmt`
+and `global` of the rebuilt data.rpf, and the tone pack of the rebuilt audio.rpf. The control runs had no vicerpf
+mod. So P9, V1 (by the selected icon) and V2 pass under larp too, twice, with the new bytes read.
+
+Change to the picture taking, before the second larp series: run.ps1 took the window from the process's
+MainWindowHandle, which can be ViceHook's overlay while the overlay shows anything (vh-improve found this in its
+own runs). It now takes the largest visible window of the process that is not of class ViceHookOverlay. The
+first series' pictures show the game's menus, so they were not affected.
+
+The pictures, read maps (`reads.txt`) and loader logs are in `H:\GTA6\layers\results\vicerpf-v27-<run>-<layer>-<time>`:
+VIctory `control-1-victory-20261216-205615`, `mod-1-victory-20261216-205948`, `control-2-victory-20261216-210354`
+and `mod-2-victory-20261216-210625`; larp's third series `control-1-larp-20261217-055540`, `mod-1-larp-20261217-060215`,
+`control-2-larp-20261217-060836` and `mod-2-larp-20261217-061348`.
+
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
