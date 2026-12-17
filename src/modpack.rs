@@ -83,6 +83,8 @@ pub struct Report {
     pub in_place: Vec<String>,
     /// how the archives were written, for the one who packs (on standard error, not as warnings)
     pub notes: Vec<String>,
+    /// sound banks changed so far, for the audio bank table (awc::bank_table): hash, old size, new sizes
+    banks: Vec<(u32, usize, [u32; 3])>,
 }
 
 /// What kind of contents `d` is, by its magic, for the ones a raw replacement must keep.
@@ -367,8 +369,38 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
         changes.push((path, write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
+    // a changed sound bank: its sizes, for the bank table; the table itself, once the banks are known
+    let pack = a.label.rsplit('/').next().unwrap_or_default();
+    for (_, c) in &changes {
+        if let Some(e) = c.bytes.starts_with(b"ADAT").then(|| a.entries.iter().find(|e| e.name == c.name)).flatten() {
+            r.banks.push((crate::awc::bank_hash(pack, &ctx.name(e)), e.size as usize, crate::awc::bank_sizes(&c.bytes)?));
+        }
+    }
+    if let Some(e) = a.entries.iter().find(|e| e.name == crate::awc::BANK_TABLE).filter(|_| !r.banks.is_empty()) {
+        let k = changes.iter().position(|(_, c)| c.name == e.name);
+        let mut meta = match k {
+            Some(k) => changes[k].1.bytes.clone(),
+            None => a.read(&ctx.exe, e)?,
+        };
+        let n: usize = r.banks.iter().map(|&(h, old, new)| crate::awc::bank_table(&mut meta, h, old, new)).sum();
+        r.banks.clear();
+        if n > 0 {
+            r.notes.push(format!("{}/{}: {n} records of the sound banks' sizes set for the changed banks", a.label, ctx.name(e)));
+            match k {
+                Some(k) => changes[k].1.bytes = meta,
+                None => changes.push((format!("{}/{}", a.label, ctx.name(e)), write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes: meta, raw: e.ty == Some(0) || r.stored })),
+            }
+        }
+    }
     let mut n = changes.len() + edits.delete.len() + edits.rename.len();
-    for (i, files) in nested {
+    // the archive that holds the bank table goes after the banks' archives, and is rebuilt when they change
+    let meta = a.entries.iter().position(|e| ctx.name(e) == "core.metadata.rpf");
+    let (mut todo, last): (Vec<_>, Vec<_>) = nested.into_iter().rev().partition(|x| Some(x.0) != meta);
+    let mut last = Some(last.into_iter().next());
+    while let Some((i, files)) = match todo.pop() {
+        Some(x) => Some(x),
+        None => last.take().and_then(|l| l.or_else(|| meta.filter(|_| !r.banks.is_empty()).map(|m| (m, Vec::new())))),
+    } {
         let e = &a.entries[i];
         let inner = a.nested(&ctx.exe, e, &ctx.name(e))?;
         let mut bytes = Vec::new();

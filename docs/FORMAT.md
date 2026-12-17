@@ -2531,6 +2531,21 @@ count of 69,285 here did not say what it counted).
   by 2 to 14 (and 1 by 11), 194 tags 0x55 by 16 or more (to a multiple of 2,048), 47 tags 0xD9 and 39
   tags 0x5A by 2, and 48 more tags 0x5C by 2 to 14. Given every file's own bytes for each tag, `import` lays 70,843 files (those up to
   8 MiB) out as stored.
+- The u32 of bit 22 (0x400000) is where the part the game loads ends: in all 47 flagged files of 400
+  sampled it is the end of one tag's data, and more data follows it. In vehicle.speed.wind.awc (98,672
+  bytes) it is 48,752. vicerpf moves it with that tag's data when it lays a file out again.
+- The bank table. `audio.rpf/core.metadata.rpf/85428c98e5b4a8a6` (no name known) lists the size of
+  every bank the game loads. A bank is the joaat of `<pack>/<bank>`, as `core.resident/hud` for
+  `audio.rpf/sfx/core.resident.rpf/hud.awc`. It has two kinds of record:
+  `{ hash, size, loaded, header, slot, 4 }` for 746 banks, and
+  `{ header, size, hash, 0, min(size, loaded + header), slot, 0, 0, ?, 0xAAAAAAAA, 0 }` for 234 of them
+  (the banks of core.resident.rpf and core.vehicles.rpf). Here size is the file's size, loaded the u32
+  of bit 22 (the size when the bit is clear) and header the header's end rounded up to 2 KiB. Every
+  record matches its bank in the package. The game does not read a bank whose size the table does not
+  give: in the twelfth launch it read 229 banks of core.resident.rpf, but not the one a sound had been
+  added to (hud.awc, then vehicle.speed.wind.awc). `mod pack` and `mod install` now set both records
+  of a changed bank (`awc::bank_table`), only where the record gave the bank's old size. Where the slots
+  are sized was not found.
 - Music has 0x48 instead of 0x76: `{ u32 blocks, u32 block size, u32 channels }`, then 16 bytes a channel
   `{ u32 hash, u32 length in units, s16 headroom, u16 48000, u8 codec, u8 Opus channels, u16 }`; a unit
   is a sample times the channels of the Opus stream. The data is blocks of the block size (the last cut
