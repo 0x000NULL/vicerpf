@@ -232,6 +232,43 @@ pub(crate) mod tests {
         assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), added);
     }
 
+    /// A pair added to a map (113: { u8 1, 7 bytes, u64 reference, u16 count, u16 capacity }): the pairs
+    /// move to a copy of their region at the end of the virtual block, the reference points there, count
+    /// and capacity are 2, nothing else in the physical block changes, and the resource reads back as
+    /// the XML given.
+    #[test]
+    fn a_pair_added_to_a_map() {
+        let pair: &[_] = &[(0x51, 0, 74, 0, 0), (0x52, 4, 33, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x63, 8, 113, 0, 0)];
+        let pairs: Vec<u8> = [0x71u32.to_le_bytes(), 1.5f32.to_le_bytes()].concat();
+        let mut root = [5u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
+        root.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        root.extend(1u64.to_le_bytes()); // region 1, offset 0
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        let (d, virt) = resource(&[(0xA1, 8, pair), (0xB2, 0x20, top)], (0xE1, &[(1, 0x71)]), &[(0xA1, pairs), (0xB2, root)], 2);
+        let none = |_: u32| None;
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains("<_0x00000063 n=\"1\">") && x.contains("<_0x00000051>0x00000071</_0x00000051>"), "{x}");
+        let i = x[..x.rfind("<Item").unwrap()].rfind('\n').unwrap() + 1;
+        let j = i + x[i..].find("</Item>\n").unwrap() + 8;
+        let added = format!("{}{}{}", &x[..j], x[i..j].replace("0x00000071", "0x00000080").replace(">1.5<", ">-3<"), &x[j..]).replace("n=\"1\"", "n=\"2\"");
+        let e = apply(&d, virt, &added).unwrap();
+        let phys = d.len() - virt as usize;
+        let nv = e.len() - phys;
+        assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), added);
+        // the root is the physical block's start: of it only the map's reference, count and capacity change
+        let diff: Vec<usize> = (0..phys).filter(|&k| e[nv + k] != d[virt as usize + k]).collect();
+        assert!(diff.iter().all(|&k| (16..28).contains(&k)), "{diff:?}");
+        assert_eq!((&e[nv + 24..nv + 26], &e[nv + 26..nv + 28]), (&[2, 0][..], &[2, 0][..]), "count and capacity");
+        // the reference: region 1 (the pairs' record now points at their copy) and an offset in it
+        let r = u64::from_le_bytes(e[nv + 16..nv + 24].try_into().unwrap());
+        assert_eq!(r & 0xF_FFFF, 1);
+        let rg = u64::from_le_bytes(e[0x38..0x40].try_into().unwrap()) as usize - 0x5000_0000;
+        let at = u64::from_le_bytes(e[rg + 8..rg + 16].try_into().unwrap()) as usize - 0x5000_0000 + (r >> 20 & 0xF_FFFF_FFFF) as usize;
+        assert!(at >= virt as usize && at < nv, "the pairs are in the copy at the end of the virtual block");
+        assert_eq!(e[at..at + 16], [0x71u32.to_le_bytes(), 1.5f32.to_le_bytes(), 0x80u32.to_le_bytes(), (-3f32).to_le_bytes()].concat());
+    }
+
     /// With VICERPF_GAME_DIR: the PSO resources of the package (`0DRP` at +0x10), by top archive and
     /// entry type. Read whole: every resource of the types whose stores are PSO stores (11, 73, 87, 93,
     /// 94, 108, 111, 113, 115; docs/FORMAT.md, Entry types) and of type 74 (a first pass found all of its
