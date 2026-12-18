@@ -1181,7 +1181,8 @@ had the same loader and steps and no mod.
   above. So the game took the label from the added table.
 - A text table deleted (`global.zldbmt` taken out of `american_final.rpf`): under VIctory (12:46 and 14:46) the
   pause list kept its icons and lost its text (no bright pixels where the rows' text is, against 0.0377 in the
-  control run), and the walk stopped there. The larp runs come next.
+  control run), and the walk stopped there. Under larp the same held in three runs (18:00 here, and 18:03 and
+  18:09 on a second PC with the same layer and save copies): no text against 0.0397 and 0.0290 in its controls.
 - A sound added to a bank. A bank the audio metadata lists (`core.metadata.rpf/85428c98e5b4a8a6`) is loaded
   whole at the size the metadata gives. With its records changed to the new size, the game read the changed
   table and then hung while loading (12:31, stopped after 10 minutes); with them unchanged, it skipped the bank.
@@ -1198,7 +1199,15 @@ had the same loader and steps and no mod.
   the game inside a black border (2,917 x 1,641 in a 3,712 x 2,051 window), and the checks' boxes were placed
   on the whole window. Both scripts now crop to what the game drew. Two checks were added: the map tab's label
   width (WWW against MAP) and the pause rows' text.
-- Results: `H:\GTA6\layers\results\vicerpf-v27-v13-*`, `vicerpf-v27-v14-*` and `vicerpf-v27-v15-*`.
+- The twelfth launch's larp half (other tools' packages and the two patch mods, as above): in the fifteenth
+  launch (16:43 and 16:50) and on the second PC (17:50 and 17:56) larp read the changed screens, flow and
+  `global` and passed the same picture checks as VIctory: selected icon 0.0383 against 0.0000, the tile's yellow
+  0.1056 to 0.1068 against 0.0002, the label 0.0595 to 0.0607 against 0.0206 to 0.0216, two rows against none.
+  The first of those runs stopped before the Brief tab, so its tile and rows were not seen.
+- From the 17th run on, larp opens a 1280 x 720 window (`LARP_RESOLUTION`), as the other launches do; before,
+  it took its default size. The checks measure the drawn part, so they read the same at both sizes.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v13-*`, `vicerpf-v27-v14-*`, `vicerpf-v27-v15-*` and
+  `vicerpf-v27-v17-*`, and the second PC's `vicerpf-v27-h-*` (its `runner\results\rpf-v6v9-larp-0dca051`).
 
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
