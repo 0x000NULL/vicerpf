@@ -419,9 +419,14 @@ enum ModCmd {
         game: PathBuf,
         /// The loose files
         src: PathBuf,
-        /// Where the rebuilt archives go: the rpf folder beside the mod loader
+        /// Where the rebuilt archives go: the rpf folder beside the mod loader (with --loose, a folder for the loose files)
         #[arg(short, long)]
         out: PathBuf,
+        /// Write the files as the mod loader reads them loose, <mount>/<path> (common for common.rpf, platform for
+        /// data.rpf, audio for audio.rpf) and g/<path> for a whole archive or texture store, nothing rebuilt in place:
+        /// the data/ of a mod package with loose files (ViceHook's docs/PACKAGE.md)
+        #[arg(long)]
+        loose: bool,
     },
     /// Check a mod folder without writing anything: every file names an entry or a converted form
     /// of one, converted files go back (image sizes, labels, sound channels), raw files keep their
@@ -987,7 +992,13 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
-        Cmd::Mod { cmd: ModCmd::Pack { game, src, out } } => modpack::pack(&ctx, &game, &src, &out),
+        Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: false } } => modpack::pack(&ctx, &game, &src, &out),
+        Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: true } } => {
+            for w in modpack::pack_loose(&ctx, &game, &src, &out)? {
+                println!("{w}");
+            }
+            Ok(())
+        }
         Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } if src.is_file() && src.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) => mods::install_zip(&ctx, &game, &mods_root(&mods)?, &src, force),
         Cmd::Mod { cmd: ModCmd::Install { game, src, mods, force } } => mods::install(&ctx, &game, &mods_root(&mods)?, &src, force),
         Cmd::Mod { cmd: ModCmd::Uninstall { game, name, mods } } => mods::uninstall(&ctx, &game, &mods_root(&mods)?, &name),

@@ -894,6 +894,13 @@ forks, darner, larp and its forks) that makes the game open those rebuilt archiv
 install is never changed; see its README. Which layers it was run under, and when: ViceHook's
 [docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md).
 
+`vicerpf mod pack <game folder> <mod folder> -o <folder> --loose` writes the mod as loose files instead, which the mod
+loader 0.2.0 and newer reads in place of the game's with no archive rebuilt in place: `common/data/version.txt` for a
+file of common.rpf (`platform/` for data.rpf, `audio/` for audio.rpf), the whole changed archive for a file inside a
+nested one (`platform/data/credits/credits.rpf`), and `g/<path>` for a texture store or an archive with no mount. A
+streamed resource (a model, a texture dictionary) is refused, since the game doesn't read it through a mount. The
+folder is the `data/` of a ViceHook mod package with loose files, and goes into `mods\loose\<mod>\` as it is.
+
 In the game so far (Xbox Series 1.0.2.1 under VIctory): on 2026-12-01 a rebuilt archive with one changed
 ordinary file (`data\version.txt`) loaded. On 2026-12-02 two launches crashed on resources written by the
 old writer (up to 0.2.1, which stored them as files); a later launch that day ran for about 13 minutes on a rebuilt data.rpf,

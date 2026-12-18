@@ -484,6 +484,80 @@ pub fn pack(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
     pack_files(ctx, game, list, out).map(|_| ())
 }
 
+/// The game's mounts of its top archives, as the mod loader logs them under larp (1.0.2.1): a file of one of these is
+/// read through its mount (`common:/data/version.txt`), so its loose form is `<mount>/<path>`.
+const MOUNTS: &[(&str, &str)] = &[("common.rpf", "common"), ("data.rpf", "platform"), ("audio.rpf", "audio")];
+
+/// `mod pack --loose`: the files as the mod loader reads them loose (`<mount>/<path>`, and `g/<path>` for a whole
+/// file below the game folder), with no archive of the game rebuilt for it. The archives are packed as `pack` does, in
+/// a work folder, and the changed entries are taken out: an entry of a top archive with a mount goes to
+/// `<mount>/<its path>`; one inside an archive nested in it makes that whole nested archive one loose file; a texture
+/// store, or an archive with no mount, goes whole to `g/`. A streamed resource (a model, a texture dictionary) is not
+/// read through a mount, so it is refused, with why. Returns the paths written, relative to `out`.
+pub fn pack_loose(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<Vec<String>> {
+    let mut w = Vec::new();
+    let list = mod_files(src, &mut w)?;
+    print_warnings(&Report { warnings: w, ..Report::default() });
+    ensure!(!list.is_empty(), "{} holds no files", src.display());
+    let work = out.join(".vicerpf-loose-work");
+    let _ = std::fs::remove_dir_all(&work);
+    let r = loose_from(ctx, game, &list, &work, out);
+    let _ = std::fs::remove_dir_all(&work);
+    r
+}
+
+fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, out: &Path) -> Result<Vec<String>> {
+    pack_files(ctx, game, list.to_vec(), work)?;
+    let mut written: Vec<String> = Vec::new();
+    let mut put = |rel: String, bytes: &[u8]| -> Result<()> {
+        if written.iter().any(|w| w.eq_ignore_ascii_case(&rel)) {
+            return Ok(());
+        }
+        let dest = out.join(&rel);
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        std::fs::write(&dest, bytes).with_context(|| format!("writing {}", dest.display()))?;
+        written.push(rel);
+        Ok(())
+    };
+    for (rel, _) in list {
+        let parts: Vec<&str> = rel.split('/').collect();
+        let Some(k) = archive_parts(game, rel) else { continue };
+        let top = parts[..k].join("/");
+        let whole = |top: &str| std::fs::read(work.join(top)).with_context(|| format!("reading the packed {top}"));
+        let Some(mount) = MOUNTS.iter().find(|m| m.0.eq_ignore_ascii_case(&top)).map(|m| m.1).filter(|_| !is_store(&top)) else {
+            put(format!("g/{top}"), &whole(&top)?)?;
+            continue;
+        };
+        // the entry this file changes: itself, itself less a converted form's suffix (x.zmt.xml, x.zdr.glb), or the
+        // entry it is inside of (x.ztd/<texture>.png)
+        let inner = parts[k..].join("/");
+        let mut tries = vec![inner.clone()];
+        if let Some((stem, _)) = inner.rsplit_once('.') {
+            tries.push(stem.to_string());
+        }
+        let segs: Vec<&str> = inner.split('/').collect();
+        tries.extend((1..segs.len()).rev().map(|j| segs[..j].join("/")));
+        let base = work.join(&top).to_string_lossy().replace('\\', "/");
+        let (path, a, e) = tries
+            .iter()
+            .find_map(|c| match ctx.open_unmapped(&format!("{base}/{c}")) {
+                Ok((a, Some(e))) => Some((c.clone(), a, e)),
+                _ => None,
+            })
+            .with_context(|| format!("{rel}: no entry of {top} that it changes"))?;
+        // through an archive nested in the top one: that archive whole is the loose file
+        if let Some(at) = path.to_ascii_lowercase().find(".rpf/") {
+            let nested = &path[..at + 4];
+            let (n, _) = ctx.open_unmapped(&format!("{base}/{nested}"))?;
+            put(format!("{mount}/{nested}"), &n.src.read_at(n.base, n.len as usize)?)?;
+            continue;
+        }
+        ensure!(e.virt == 0, "{rel}: {path} is a streamed resource (a model, a texture dictionary), which the game doesn't read through {mount}:/, so it can't be loose there: pack it without --loose");
+        put(format!("{mount}/{path}"), &a.read(&ctx.exe, &e)?)?;
+    }
+    Ok(written)
+}
+
 /// The files by the archive on disk they go into (the longest leading path that is a file of the
 /// package), the archive's path in the package without case (`COMMON.RPF` is `common.rpf`, as for the
 /// game and the loader) -> (the archive, its path in the package as first spelled, [(path inside it, file)]).
@@ -753,6 +827,36 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// `pack --loose`: a file of common.rpf comes out as common/<path>, and one inside credits.rpf (nested in
+    /// data.rpf) as the whole credits.rpf under platform/, readable with the change in it (VICERPF_GAME_DIR).
+    #[test]
+    #[ignore]
+    fn a_mod_packs_loose() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let tmp = std::env::temp_dir().join(format!("vicerpf-loose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (src, out) = (tmp.join("mod"), tmp.join("out"));
+        let version = "common.rpf/data/version.txt";
+        let nested = "data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt";
+        let game = dir.to_string_lossy().replace('\\', "/");
+        let (a, e) = ctx.open(&format!("{game}/{nested}")).unwrap();
+        let mut zmt = a.read(&ctx.exe, &e.unwrap()).unwrap();
+        let mid = zmt.len() / 2;
+        zmt[mid] ^= 1;
+        for (rel, bytes) in [(version, b"930.048.020-LOOSE".to_vec()), (nested, zmt.clone())] {
+            std::fs::create_dir_all(src.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(src.join(rel), bytes).unwrap();
+        }
+        let written = pack_loose(&ctx, &dir, &src, &out).unwrap();
+        assert_eq!(written, ["common/data/version.txt", "platform/data/credits/credits.rpf"]);
+        assert_eq!(std::fs::read(out.join("common/data/version.txt")).unwrap(), b"930.048.020-LOOSE");
+        let loose = out.join("platform/data/credits/credits.rpf").to_string_lossy().replace('\\', "/");
+        let (a, e) = ctx.open(&format!("{loose}/scroll_final/writing.zmt")).unwrap();
+        assert_eq!(a.read(&ctx.exe, &e.unwrap()).unwrap(), zmt);
+        assert!(!out.join(".vicerpf-loose-work").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     /// A texture of the same size and a flat colour goes into textures.rpf in place, through its nested
     /// ui_pausemenu.rpf: the copy is as long as the game's, and every signature in it still holds; the
