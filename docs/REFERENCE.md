@@ -597,8 +597,9 @@ UTF-8. A refusal names the file and says what to give instead.
   sampled at the track's frames, and tracks with no channel keep their values. The clip keeps its bones,
   frames and length; a sequence whose values did not change keeps its bytes, so a glb you did not edit gives
   the clip's own bytes. A changed sequence is written again with static and 16-bit channels, at the end of
-  the clip, so the clip grows (a female walk with one arm turned: 128 KiB to 281 KiB). Bake cubic splines to
-  linear keys first. Not checked in the game yet.
+  the clip, so the clip grows (a female walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as
+  the page map has no slot for a second). Bake cubic splines to linear keys first. A changed clip plays in the
+  game (the twenty-ninth and thirtieth launches, below); a picture check of the pose is not done yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in
@@ -1271,6 +1272,28 @@ would: `vicerpf mod loader --yes` put vicerpf-modloader v0.2.0 into an empty mod
 `mod zip`. Both runs read all three changed models, and the steel below the billboard's sign was 0.2028 and 0.1201
 against 0.3871 and 0.4192 with no mod. Logs in `H:\GTA6\layers\results\vicerpf-v27-v28-rel050-1-larp-20261218-050859`
 and `vicerpf-v27-v28-rel050-2-larp-20261218-051636`.
+
+The twenty-ninth and thirtieth launches (2026-12-18, larp with `LARP_SAFE_MODE=0`, one run each) played a clip
+from glTF (V12). A ViceMenu Lua script (`H:\GTA6\research-scratch\launch9\v12lua\scripts\v12clip\main.lua`)
+waits 15 s in the world, plays the female high-heel walk's `move` clip on the player through
+PLAY_ENTITY_SCRIPTED_ANIM with the block ViceMenu's Animations page fills, and logs every 250 ms whether the clip
+plays, its time and the left hand's place in the player's frame (bone tag joaat("skel_l_hand")). The changed clip
+is the walk's glTF from `convert --clip` with the left upper arm turned about its own x, put back as
+`<clip>.zcd.glb`.
+
+- 07:04 (control, the stock clip): it played in all 80 samples.
+- 07:09 (the arm turned 0.6 rad): the game read the changed clip and stopped at an assert as it loaded it. The
+  clip had grown from 0x20000 to 0x46540 bytes, two memory blocks where the page map has a slot for one; the
+  registers held 0x50046500. vicerpf now pads such a clip to a whole 64 KiB, as it does a grown map file.
+- 07:14 (the same, padded to 0x50000): it played in all 81 samples, the game reading the changed clip.
+- 07:22 and 07:27 (control and the arm turned 1.2 rad, 40 s each, the camera on the player's left): it played in
+  all 161 and 160 samples. At the same clip time (within 0.004 of the clip), the left hand of the changed clip
+  is 0.208 m from the control's (median of 126 pairs), where the control's own second loop is 0.046 m from its
+  first (110 pairs).
+- Not done: a picture check. The pictures of the same clip time differ too much between loops (the player
+  hops and drifts as the game blends its own movement in, and phone messages come and go) for a colour test to
+  tell the arm from the control.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v29-*` and `vicerpf-v27-v30-*` (ViceHook.log has the samples).
 
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the

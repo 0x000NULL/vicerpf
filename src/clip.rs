@@ -247,6 +247,13 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
         }
     }
     v.resize(v.len().div_ceil(16) * 16, 0);
+    // the page map has a slot for each memory block of the original (docs/FORMAT.md, Resources): a virtual block
+    // that would take one more is padded to a whole 64 KiB, which is one. Without it the game stops at an
+    // assert when it loads the clip (0x50046500 in a clip grown from 0x20000 to 0x46540, 2026-12-18)
+    let blocks = |v: usize| (v & 0x7FFF_0000 != 0) as usize + (v & 0xFFF0 != 0) as usize;
+    if blocks(v.len()) > blocks(virt) {
+        v.resize(v.len().next_multiple_of(0x1_0000), 0);
+    }
     v.extend(&d[virt..]);
     Ok(v)
 }
@@ -753,7 +760,9 @@ mod tests {
             row[4 * i..4 * i + 4].copy_from_slice(&[c * q[0] + s * q[3], c * q[1] + s * q[2], c * q[2] - s * q[1], c * q[3] - s * q[0]]);
         }
         let out = replace(&d, virt, &anims).unwrap();
-        assert!(out.len() > d.len() && (out.len() - (e.size - e.virt) as usize) % 16 == 0);
+        let nv = out.len() - (e.size - e.virt) as usize;
+        // one memory block as before (a whole 64 KiB): the page map has no slot for a second
+        assert!(out.len() > d.len() && nv % 0x1_0000 == 0, "a virtual block of 0x{nv:x}");
         let back = animations(&out[..out.len() - (e.size - e.virt) as usize]).unwrap();
         for (n, b) in anims.iter().zip(&back) {
             for (f, (r, q)) in n.slots.iter().zip(&b.slots).enumerate() {

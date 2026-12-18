@@ -2599,7 +2599,8 @@ Writing back (src/clip.rs `replace`): a sequence's u32 at +0x04 is its length af
 0x30 bytes more after its lists (+0x04 covers them, +0x10 does not); vicerpf keeps those bytes. An animation's
 u32 at +0x34 is its longest sequence's +0x04 plus 0x20. The byte at +0x1E is 11, the number of channel types.
 The u32 at +0x00 is not known: it is not crc32, adler32, joaat or FNV-1a of the sequence's bytes, and vicerpf
-keeps it. Sequences sit 16-byte aligned.
+keeps it. Sequences sit 16-byte aligned. A clip that grows past its memory block is padded to a whole 64 KiB: one
+block more than its page map has slots for stops the game at an assert when it loads the clip.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
