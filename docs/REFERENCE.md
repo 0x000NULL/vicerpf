@@ -1297,6 +1297,15 @@ would: `vicerpf mod loader --yes` put vicerpf-modloader v0.2.0 into an empty mod
 against 0.3871 and 0.4192 with no mod. Logs in `H:\GTA6\layers\results\vicerpf-v27-v28-rel050-1-larp-20261218-050859`
 and `vicerpf-v27-v28-rel050-2-larp-20261218-051636`.
 
+A release check for 0.6.0 (2026-12-18, larp 14:34 and 15:00, `LARP_SAFE_MODE=0`) did the same with the 0.6.0 build:
+`vicerpf mod loader --yes` put vicerpf-modloader v0.2.1 into an empty mods folder (SHA-256 `342c9e71...7485c58bb`,
+checked by vicerpf), and `mod install` took V10's billboards zip. Both runs read all three changed models, and the steel
+below the billboard's sign was 0.1576 and 0.1918 against 0.3871 and 0.4192 with no mod. The second run waited for
+commit headroom: it stayed at 43.5 GiB after the first run, and the launch script asked for 44, so that run alone was
+let start at 43 (`run.ps1 -MinCommit`; the game needs about 40, and other sessions' boots ran at 42 to 43 that hour).
+Its menu walk stopped at the second tab, after the spawn picture this check reads. Logs in
+`H:\GTA6\layers\results\vicerpf-v27-v34-rel060-1-larp-20261218-143423` and `vicerpf-v27-v34-rel060-2-larp-20261218-150054`.
+
 The twenty-ninth to thirty-third launches (2026-12-18, larp with `LARP_SAFE_MODE=0`, one run each) played a clip
 from glTF (V12). A ViceMenu Lua script (`H:\GTA6\research-scratch\launch9\v12lua\scripts\v12clip\main.lua`)
 waits 15 s in the world, plays the female high-heel walk's `move` clip on the player through
