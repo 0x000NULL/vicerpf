@@ -186,7 +186,13 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
   Models are not drawn, only their places. Under a clicked entity, **New place** and **Move here**, **Copy here**
   or **Delete** edit its map file: the edit goes into that file's XML in Changes (the one already there, else the
   file's own), and Changes builds it into a mod. A copy gets IDs of its own and leaves out the extensions of the
-  entity it copies. `vicerpf map export <game folder> --out placements.csv` writes every
+  entity it copies. A move or a copy also grows the map file's two boxes to hold the entity (30 m around it, and
+  its LOD distance for the box it streams in from), so the file's boxes stay true. A copy into another file
+  was not drawn in the game yet (2026-12-18): see the sixteenth to twenty-sixth launches.
+  A copy cannot go into a file whose last entity has extensions; copy into a neighbouring file of the same
+  area. Deleting an entity that has a low-detail version (a parent in a `_lod` file) is not enough on its own:
+  the game then draws the low-detail version, placed by its instance matrix in the `_lod` and `_slod` files,
+  not by its position. Move those matrices away too (their last column is the position). `vicerpf map export` <game folder> --out placements.csv` writes every
   entity of `map.bin` as a line: world x, y, z, the model's name and joaat, the layer and the map file (2,628,003
   lines in 5.6 s here; 119,786 models have no name in the list yet, so only their hash).
 - **World**: one map tile (512 m square, 752 of them) at a time: its collision (the triangle meshes; spheres,
@@ -1212,6 +1218,44 @@ had the same loader and steps and no mod.
   it took its default size. The checks measure the drawn part, so they read the same at both sizes.
 - Results: `H:\GTA6\layers\results\vicerpf-v27-v13-*`, `vicerpf-v27-v14-*`, `vicerpf-v27-v15-*` and
   `vicerpf-v27-v17-*`, and the second PC's `vicerpf-v27-h-*` (its `runner\results\rpf-v6v9-larp-0dca051`).
+
+The sixteenth to twenty-sixth launches (2026-12-17 and 18, VIctory-NVIDIA's diagnostics build and larp, each run
+a fresh start from a copy of the 2026-12-13 save, larp with `LARP_SAFE_MODE=0` and VIctory's save copied into its
+data folder, so both start in the Keys facing the billboard `prefab_am_billboard_l_10a`) checked a model replaced
+from glTF (V10) and map edits (V11). The check is the spawn picture: the grey steel of the billboard's frame above
+and below its red sign, against control runs with no mod (VIctory 0.2671 above and 0.2944 below; larp 0.3871 and
+0.4192 below).
+
+- A model from glTF (the billboards l_10a, l_11a and l_12a exported, their mesh nodes scaled 1.5 in the .glb, back
+  with the same triangles): the game read all three changed models in every run. The frame is drawn half as big
+  again, so its catwalk sits above the sign. The steel above the sign under VIctory: 0.6542 and 0.6447 (19:30 and
+  19:35). The steel below it: VIctory 0.1158 and 0.1293, larp 0.1717 and 0.1680 (23:55 and 03:59).
+- Deleting an entity: the billboard deleted from its map file (`ky_40_hd_8_60_90`). The game then draws its
+  low-detail version, which its `_lod` and `_slod` files place by an instance matrix, not by the entity's position:
+  with only the positions moved away (22:49, 22:54) the frame was still there. With the matrices moved 500 m down
+  too, the frame was gone. The steel below the sign: VIctory 0.0824 and 0.0484 (00:30, 00:35), larp 0.0337 and
+  0.0510 (00:41, 03:52).
+- Moving an entity: the billboard moved 8 m up in its own file. Under VIctory the frame shows above the sign
+  (0.4785 and 0.4922, 02:39 and 03:04) and is gone below it (0.0978 and 0.0975). Under larp it is gone below the
+  sign in both runs (0.1577 and 0.1541, 03:21 and 03:37). Above the sign, against the two delete runs (0.0926 and
+  0.0611): 0.2545 in the second run, a pass, and 0.1744 in the first, a fail. That run's camera sat lower, and the
+  top of the window cuts the raised catwalk (`shot-031-63s.png`). A move of 30 m up (19:18, 19:24) took the frame
+  out of the picture altogether.
+- Adding an entity: not drawn yet. Copies of the billboard were not drawn in a neighbouring file
+  (`ky_40_hd_5_60_90`, 22:49 to 02:33, with and without its boxes grown), nor in `ky_40_hd_1_25_37`, whose boxes
+  hold the view (03:11, 03:16, 03:30, 03:45), nor with a LOD distance of 200 of its own (04:27, 04:33). The game
+  read the changed file every time. The game does take a map file that got smaller (23:40, a prop of the
+  same file deleted along with a move).
+- Changed after failures, with the reason. larp's spawn view fell between pictures taken every 10 s, so its runs
+  take one every 2 s (`-ShotEvery 2`). The spawn picture is the first one before the menu walk, as a menu picture
+  (red police lights) was taken for it once, and from 2026-12-18 only after the game is in the world (`world.txt`
+  in each result folder): larp's loading screen also has a red sign and sky, and was taken once. The check
+  `bblow` (the steel below the sign alone) was added after `bbup` failed under larp: larp's camera sees the bigger
+  frame from another side, where the raised catwalk falls outside the box above the sign. Runs that stopped
+  before the menu walk are read too. A copy into a file whose last entity has extensions is refused, so the copy
+  tests used other files.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v16-*` to `vicerpf-v27-v26-*`. The checks are
+  `H:\GTA6\research-scratch\launch9\check.py` (bbup, bblow, bbgone).
 
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the

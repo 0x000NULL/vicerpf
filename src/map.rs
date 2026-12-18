@@ -151,8 +151,9 @@ pub fn edit(xml: &str, pos: [f32; 3], archetype: u32, what: Edit) -> Result<Stri
         let (a, b) = (s.find("<position>").context("an entity without a position")? + 10, s.find("</position>").context("an entity without a position")?);
         Ok(format!("{}{}, {}, {}{}", &s[..a], to[0], to[1], to[2], &s[b..]))
     };
+    let lod_dist = text(*hit, "_0xBF74DFA7").parse::<f32>().ok().filter(|d| *d > 0.0).unwrap_or(0.0);
     Ok(match what {
-        Edit::Move(to) => format!("{}{}{}", &xml[..r.start], place(item, to)?, &xml[r.end..]),
+        Edit::Move(to) => grow(&format!("{}{}{}", &xml[..r.start], place(item, to)?, &xml[r.end..]), to, lod_dist)?,
         Edit::Delete => format!("{}{}{}", &xml[..r.start], item.replacen("<Item ", "<Item delete=\"1\" ", 1), &xml[r.end..]),
         Edit::Copy(to) => {
             let mut c = place(item, to)?;
@@ -175,9 +176,44 @@ pub fn edit(xml: &str, pos: [f32; 3], archetype: u32, what: Edit) -> Result<Stri
             let last = items.last().unwrap().range().end;
             let n = arr.attribute_node("n").context("the entities without n")?.range_value();
             let indent = &xml[xml[..r.start].rfind('\n').map_or(0, |i| i + 1)..r.start];
-            format!("{}{}{}\n{indent}{c}{}", &xml[..n.start], items.len() + 1, &xml[n.end..last], &xml[last..])
+            grow(&format!("{}{}{}\n{indent}{c}{}", &xml[..n.start], items.len() + 1, &xml[n.end..last], &xml[last..]), to, lod_dist)?
         }
     })
+}
+
+/// How far around an entity's position its model may reach, for the map file's boxes.
+// shortcut: one size for every model (a billboard is about 25 m tall); the archetype's own bounds would be tighter
+const REACH: f32 = 30.0;
+
+/// The map file's two boxes grown to hold an entity at `p`: the box of its entities (the game does not draw an
+/// entity outside it) and the box it is streamed in from (that box and the entity's LOD distance).
+fn grow(xml: &str, p: [f32; 3], lod_dist: f32) -> Result<String> {
+    let mut out = xml.to_string();
+    let r = REACH + lod_dist;
+    for (tags, d, low) in [
+        (["entitiesExtentsMin", "_0x1C75BCF1"], REACH, true),
+        (["entitiesExtentsMax", "_0x6D074437"], REACH, false),
+        (["streamingExtentsMin", "_0xDD22821F"], r, true),
+        (["streamingExtentsMax", "_0xA22EA335"], r, false),
+    ] {
+        let x = roxmltree::Document::parse(&out).context("reading the map file's XML")?;
+        let Some(n) = x.root_element().children().find(|c| tags.contains(&c.tag_name().name())) else { continue };
+        let Some(t) = n.first_child().filter(|t| t.is_text()) else { continue };
+        let mut v: Vec<f32> = t.text().unwrap_or("").split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        if v.len() < 3 {
+            continue;
+        }
+        for i in 0..3 {
+            v[i] = if low { v[i].min(p[i] - d) } else { v[i].max(p[i] + d) };
+        }
+        if v.len() > 3 {
+            v[3] = v[0]; // the game's files repeat x in the fourth lane
+        }
+        let s = v.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(", ");
+        let range = t.range();
+        out.replace_range(range, &s);
+    }
+    Ok(out)
 }
 
 /// `vicerpf map export`: every entity of map.bin (`index`) as a line of CSV, after a header: its world
@@ -280,5 +316,20 @@ mod tests {
         assert!(copy.contains("<position>7, 8, 9</position>") && copy.contains("<Extensions n=\"0\" />") && !copy.contains("00000000000000aa"), "{copy}");
         assert!(roxmltree::Document::parse(&c).is_ok());
         assert!(edit(xml, [9.0, 9.0, 9.0], 0xEA2C0718, Edit::Delete).is_err());
+    }
+
+    #[test]
+    fn a_moved_or_copied_entity_grows_the_map_files_boxes() {
+        // the game skipped a copy placed outside its map file's box of entities (the twenty-third launch)
+        let xml = "<x block=\"1\">\n  <_0xDD22821F>-500, -500, -100, -500</_0xDD22821F>\n  <_0xA22EA335>500, 500, 100, 500</_0xA22EA335>\n  <_0x1C75BCF1>-50, -50, 0, -50</_0x1C75BCF1>\n  <_0x6D074437>50, 50, 15, 50</_0x6D074437>\n  <_0xCCAB9307 n=\"1\">\n    <Item type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000aa</ID>\n      <position>1, 2, 3</position>\n      <_0xA023A02C>0x00000001</_0xA023A02C>\n      <_0xBF74DFA7>600</_0xBF74DFA7>\n    </Item>\n  </_0xCCAB9307>\n</x>\n";
+        let m = edit(xml, [1.0, 2.0, 3.0], 1, Edit::Move([-70.0, 2.0, 11.0])).unwrap();
+        assert!(m.contains("<_0x1C75BCF1>-100, -50, -19, -100</_0x1C75BCF1>"), "{m}");
+        assert!(m.contains("<_0x6D074437>50, 50, 41, 50</_0x6D074437>"), "{m}");
+        assert!(m.contains("<_0xDD22821F>-700, -628, -619, -700</_0xDD22821F>"), "{m}");
+        assert!(m.contains("<_0xA22EA335>560, 632, 641, 560</_0xA22EA335>"), "{m}");
+        let c = edit(&m, [-70.0, 2.0, 11.0], 1, Edit::Copy([0.0, 0.0, 0.0])).unwrap();
+        assert!(c.contains("<_0x1C75BCF1>-100, -50, -30, -100</_0x1C75BCF1>"), "{c}");
+        let d = edit(&c, [0.0, 0.0, 0.0], 1, Edit::Delete).unwrap();
+        assert!(d.contains("<_0x1C75BCF1>-100, -50, -30, -100</_0x1C75BCF1>"), "a delete leaves the boxes: {d}");
     }
 }
