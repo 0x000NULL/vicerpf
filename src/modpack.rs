@@ -475,13 +475,20 @@ fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option
 }
 
 pub fn pack(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<()> {
+    pack_report(ctx, game, src, out, true).map(|_| ())
+}
+
+/// `pack`, saying its warnings on stderr when `say`: the warnings and the archives and stores written.
+pub fn pack_report(ctx: &Ctx, game: &Path, src: &Path, out: &Path, say: bool) -> Result<(Vec<String>, Vec<String>)> {
     let mut w = Vec::new();
     let list = mod_files(src, &mut w)?;
-    print_warnings(&Report { warnings: w, ..Report::default() });
+    if say {
+        print_warnings(&Report { warnings: w.clone(), ..Report::default() });
+    }
     if list.is_empty() {
         bail!("{} holds no files", src.display());
     }
-    pack_files(ctx, game, list, out).map(|_| ())
+    Ok((w, pack_files(ctx, game, list, out)?))
 }
 
 /// The game's mounts of its top archives, as the mod loader logs them under larp (1.0.2.1): a file of one of these is
@@ -808,7 +815,8 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
             return Err(e).with_context(|| format!("replacing {}", b.dest.display()));
         }
         done.push((&b.dest, had));
-        if ctx.json {
+        if crate::quiet() {
+        } else if ctx.json {
             println!("{}", serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest, "files": b.files, "signed": b.signed }));
         } else {
             println!("{}: {} files -> {}{}", b.rel, b.files, b.dest.display(), if b.signed { " (in place: its signature still holds)" } else { "" });
@@ -850,18 +858,36 @@ pub fn signed_list(root: &Path, gone: &[String], built: &[Built]) -> Result<()> 
 /// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
 /// `mods`, the mods folder it is for, when given). Fails when there are errors.
 pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<()> {
+    let (n, r) = check_report(ctx, game, src, mods)?;
+    if ctx.json {
+        println!("{}", serde_json::json!({ "files": n, "errors": r.errors, "warnings": r.warnings }));
+    } else {
+        print_warnings(&r);
+        for e in &r.errors {
+            eprintln!("error: {e}");
+        }
+        println!("{n} files: {} errors, {} warnings", r.errors.len(), r.warnings.len());
+    }
+    if !r.errors.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// `check`'s findings, said nowhere: how many files the mod has, and its errors, warnings and notes.
+pub fn check_report(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<(usize, Report)> {
     // a zip: checked as the mod folder `mod install` finds in it
     if src.is_file() && src.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
         let tmp = std::env::temp_dir().join(format!("vicerpf-check-zip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        let r = crate::mods::unzip(src, &tmp).and_then(|_| check(ctx, game, &crate::mods::mod_in(&tmp)?, mods));
+        let r = crate::mods::unzip(src, &tmp).and_then(|_| check_report(ctx, game, &crate::mods::mod_in(&tmp)?, mods));
         let _ = std::fs::remove_dir_all(&tmp);
         return r.with_context(|| format!("checking {}", src.display()));
     }
     // another tool's package: checked as the mod folder `mod install` makes of it
     if crate::foreign::kind(src).is_some() {
         let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-check-{}", std::process::id()));
-        let r = crate::foreign::convert(ctx, game, src, &tmp).and_then(|d| check(ctx, game, &d, mods));
+        let r = crate::foreign::convert(ctx, game, src, &tmp).and_then(|d| check_report(ctx, game, &d, mods));
         let _ = std::fs::remove_dir_all(&tmp);
         return r;
     }
@@ -894,19 +920,7 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
         let a = Archive::open(&ctx.exe, &archive)?;
         rebuild(ctx, &a, files, None, &mut r)?;
     }
-    if ctx.json {
-        println!("{}", serde_json::json!({ "files": n, "errors": r.errors, "warnings": r.warnings }));
-    } else {
-        print_warnings(&r);
-        for e in &r.errors {
-            eprintln!("error: {e}");
-        }
-        println!("{n} files: {} errors, {} warnings", r.errors.len(), r.warnings.len());
-    }
-    if !r.errors.is_empty() {
-        std::process::exit(1);
-    }
-    Ok(())
+    Ok((n, r))
 }
 
 #[cfg(test)]

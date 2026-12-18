@@ -862,7 +862,10 @@ vicerpf --json ls common.rpf | jq -r 'select(.size > 100000) | .path'
 tools, so an AI agent can browse the package; the paths it gives stay below the game folder. It writes
 nothing unless started with `--out <folder>`: then `extract` is offered and `convert` takes an `out`
 (textures and sounds written), both only below that folder, and the tools that write are marked
-destructive. For Claude Code:
+destructive. With `--out` it also offers `check` (a mod folder or zip below it, checked as `mod check` does, its
+errors and warnings returned), `pack` (a mod folder packed as `mod pack` does, into `dest`) and `patch` (a copy of
+`archive` with `entry` replaced by `file`, or added with `add`, written to `dest`). Their `mod`, `file` and `dest` are
+paths below `--out`, and `--out` may not be in the game folder, so nothing is written there. For Claude Code:
 
 ```
 claude mcp add vicerpf -- vicerpf mcp H:\GTA6\GTA6.Xbox.v1.0.2.1

@@ -20,6 +20,13 @@ mod lang;
 mod lights;
 mod live;
 mod mcp;
+
+/// Set while stdout carries a protocol (`vicerpf mcp`): what writes says nothing there.
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
+}
 mod modpack;
 mod model;
 mod modeledit;
@@ -55,7 +62,7 @@ use rpf::{Archive, Entry};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Parser)]
 #[command(version, about = "List, extract, convert, verify and rebuild GTA VI RPF9 archives")]
@@ -201,7 +208,8 @@ enum Cmd {
         port: u16,
     },
     /// Serve the package to AI agents over the Model Context Protocol (stdio): list, info, read, find,
-    /// convert, refs and hash tools; with --out also extract, and convert's `out`, which write only below that folder
+    /// convert, refs and hash tools; with --out (outside the game folder) also extract, convert's `out`, check, pack
+    /// and patch, which read and write only below that folder
     Mcp {
         dir: PathBuf,
         /// The folder the agent may write below (made when it is first written to); without it the agent can write nothing
@@ -1368,7 +1376,8 @@ impl Ctx {
             }
             ensure!(same, "{name:016x} reads back differently");
         }
-        if self.json {
+        if quiet() {
+        } else if self.json {
             emit(&mut std::io::stdout(), serde_json::json!({ "written": out, "changed": n, "archive": label }))?;
         } else {
             println!("{} written: {}{label}", out.display(), match (n, edits_n) {

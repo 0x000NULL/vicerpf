@@ -1,10 +1,10 @@
 //! `vicerpf mcp <game folder>`: a Model Context Protocol server on stdin/stdout, so AI agents can browse
 //! the package: list, info, read, find, extract, convert, refs and hash. JSON-RPC 2.0, one message per line.
-//! Writing is off unless `--out <folder>` is given: then `extract` and `convert`'s `out` name a path below that folder,
-//! and nothing else is written.
+//! Writing is off unless `--out <folder>` is given: then `extract`, `convert`'s `out`, `pack` and `patch` name paths
+//! below that folder (and `check` reads a mod there), and nothing else is written. `--out` may not be in the game folder.
 
 use crate::Ctx;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -37,14 +37,28 @@ fn tools(writes: bool) -> Value {
         { "name": "extract", "description": "Write an entry's decoded contents to a file.",
           "inputSchema": { "type": "object", "required": ["path", "out"], "properties": { "path": path,
             "out": { "type": "string", "description": "the file to write, below the folder the server was given with --out" } } } },
+        { "name": "check", "description": "Check a mod folder (or a mod's zip) as `vicerpf mod check` does, writing nothing: its files, errors and warnings.",
+          "inputSchema": { "type": "object", "required": ["mod"], "properties": {
+            "mod": { "type": "string", "description": "the mod folder or zip, below the folder the server was given with --out" } } } },
+        { "name": "pack", "description": "Pack a mod folder into rebuilt archives, as `vicerpf mod pack` does, written below dest.",
+          "inputSchema": { "type": "object", "required": ["mod", "dest"], "properties": {
+            "mod": { "type": "string", "description": "the mod folder, below the folder the server was given with --out" },
+            "dest": { "type": "string", "description": "the folder to write the archives to, below the folder the server was given with --out" } } } },
+        { "name": "patch", "description": "A copy of an archive with one entry replaced by a file, or added (add), written to dest. The game folder is not changed.",
+          "inputSchema": { "type": "object", "required": ["archive", "entry", "file", "dest"], "properties": {
+            "archive": { "type": "string", "description": "the archive, relative to the game folder: common.rpf, or a nested one" },
+            "entry": { "type": "string", "description": "the entry's name in that archive: data/version.txt" },
+            "file": { "type": "string", "description": "the new contents, below the folder the server was given with --out" },
+            "dest": { "type": "string", "description": "the archive file to write, below the folder the server was given with --out" },
+            "add": { "type": "boolean", "description": "add the entry instead of replacing one (default false)" } } } },
     ]);
     let tools = list.as_array_mut().unwrap();
     if !writes {
-        tools.retain(|t| t["name"] != "extract");
+        tools.retain(|t| !["extract", "check", "pack", "patch"].contains(&t["name"].as_str().unwrap_or("")));
         tools.iter_mut().find(|t| t["name"] == "convert").unwrap()["inputSchema"]["properties"].as_object_mut().unwrap().remove("out");
     }
     for t in tools {
-        let writing = writes && ["extract", "convert"].contains(&t["name"].as_str().unwrap_or(""));
+        let writing = writes && ["extract", "convert", "pack", "patch"].contains(&t["name"].as_str().unwrap_or(""));
         t["annotations"] = json!({ "readOnlyHint": !writing, "destructiveHint": writing });
     }
     list
@@ -63,6 +77,12 @@ fn inside(rel: &str) -> Result<&str> {
 fn writable(out: Option<&Path>, rel: &str) -> Result<PathBuf> {
     let base = out.context("this server was started without --out: it writes nothing (start `vicerpf mcp <game> --out <folder>`)")?;
     crate::gui::under(base, rel)
+}
+
+/// `--out` may not be the game folder or in it: nothing the agent writes lands among the game's files.
+fn out_allowed(dir: &Path, out: &Path) -> Result<()> {
+    ensure!(!std::path::absolute(out)?.starts_with(std::path::absolute(dir)?), "{} is in the game folder: give --out a folder outside it", out.display());
+    Ok(())
 }
 
 fn hexdump(d: &[u8]) -> String {
@@ -195,6 +215,37 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let max = args.get("max_bytes").and_then(Value::as_u64).unwrap_or(65536) as usize;
             Ok(if text.len() > max { format!("{}\n[{} of {} bytes]", &text[..text.floor_char_boundary(max)], max, text.len()) } else { text })
         }
+        "check" => {
+            let src = writable(out_dir, arg("mod")?)?;
+            let (n, r) = crate::modpack::check_report(ctx, dir, &src, None)?;
+            Ok(json!({ "files": n, "errors": r.errors, "warnings": r.warnings }).to_string())
+        }
+        "pack" => {
+            let (src, dest) = (writable(out_dir, arg("mod")?)?, writable(out_dir, arg("dest")?)?);
+            let (warnings, written) = crate::modpack::pack_report(ctx, dir, &src, &dest, false)?;
+            Ok(json!({ "written": written, "to": dest, "warnings": warnings }).to_string())
+        }
+        "patch" => {
+            let file = writable(out_dir, arg("file")?)?;
+            let dest = writable(out_dir, arg("dest")?)?;
+            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let entry = arg("entry")?;
+            let change = if args.get("add").and_then(Value::as_bool).unwrap_or(false) {
+                let (chain, a, e) = ctx.chain(&full(arg("archive")?)?)?;
+                ensure!(e.is_none(), "{}: an archive is needed", arg("archive")?);
+                let (name, ty, hash32) = vicerpf_core::write::naming(&ctx.exe, entry);
+                ensure!(!a.entries.iter().any(|e| e.name == name), "{entry} is already in {}: patch it without add", a.label);
+                (chain, a, vicerpf_core::write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) })
+            } else {
+                let (chain, a, e) = ctx.chain(&full(&format!("{}/{}", arg("archive")?.trim_end_matches(['/', '\\']), entry))?)?;
+                let e = e.with_context(|| format!("{entry} is an archive: name an entry"))?;
+                (chain, a, vicerpf_core::write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) })
+            };
+            let (chain, a, c) = change;
+            let label = a.label.clone();
+            ctx.write(chain, a, vec![c], &dest)?;
+            Ok(format!("{} written: {entry} {} in {label}, read back the same", dest.display(), if args.get("add").and_then(Value::as_bool).unwrap_or(false) { "added" } else { "replaced" }))
+        }
         "refs" => {
             let mut out = Vec::new();
             crate::refs::query(ctx, dir, arg("what")?, false, &mut out)?;
@@ -209,6 +260,11 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
 }
 
 pub fn serve(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>) -> Result<()> {
+    if let Some(o) = out_dir {
+        out_allowed(dir, o)?;
+    }
+    // stdout carries the protocol from here on: what writes reports nothing on it
+    crate::QUIET.store(true, std::sync::atomic::Ordering::Relaxed);
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -273,9 +329,15 @@ mod tests {
         let convert = none.as_array().unwrap().iter().find(|t| t["name"] == "convert").unwrap();
         assert!(convert["inputSchema"]["properties"].get("out").is_none());
         assert!(none.as_array().unwrap().iter().all(|t| t["annotations"]["readOnlyHint"] == true && t["annotations"]["destructiveHint"] == false));
+        for t in ["check", "pack", "patch"] {
+            assert!(!names(&none).contains(&t.to_string()), "{t}");
+        }
         let some = tools(true);
+        for t in ["check", "pack", "patch"] {
+            assert!(names(&some).contains(&t.to_string()), "{t}");
+        }
         for t in some.as_array().unwrap() {
-            let writes = ["extract", "convert"].contains(&t["name"].as_str().unwrap());
+            let writes = ["extract", "convert", "pack", "patch"].contains(&t["name"].as_str().unwrap());
             assert_eq!((t["annotations"]["destructiveHint"].as_bool(), t["annotations"]["readOnlyHint"].as_bool()), (Some(writes), Some(!writes)), "{}", t["name"]);
         }
         assert!(names(&some).contains(&"extract".to_string()));
@@ -290,6 +352,48 @@ mod tests {
             assert!(writable(Some(&out), hostile).is_err(), "{hostile}");
         }
         assert_eq!(writable(Some(&out), "a/b.bin").unwrap(), out.join("a").join("b.bin"));
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// `--out` in the game folder, or the game folder itself, is refused; beside it is fine.
+    #[test]
+    fn out_may_not_be_in_the_game_folder() {
+        let game = Path::new("games/GTA6");
+        for bad in ["games/GTA6", "games/GTA6/mods", "games/GTA6/./x"] {
+            assert!(out_allowed(game, Path::new(bad)).is_err(), "{bad}");
+        }
+        assert!(out_allowed(game, Path::new("games/GTA6-out")).is_ok());
+    }
+
+    /// F4's flow on the real package (VICERPF_GAME_DIR): a mod adding a line to common.rpf's version.txt is checked,
+    /// packed and patched into a copy below --out, the copy reads back with the line, an entry is added, and a dest
+    /// leading out of --out is refused.
+    #[test]
+    #[ignore = "reads common.rpf: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
+    fn check_pack_and_patch_write_below_out() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let out = std::env::temp_dir().join(format!("vicerpf-mcp-f4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let (a, e) = ctx.open(&format!("{}/common.rpf/data/version.txt", dir.display())).unwrap();
+        let mut text = a.read(&ctx.exe, &e.unwrap()).unwrap();
+        text.extend_from_slice(b"\r\nF4 line\r\n");
+        let file = out.join("mod/common.rpf/data/version.txt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &text).unwrap();
+        let o = Some(out.as_path());
+        let checked: Value = serde_json::from_str(&call(&ctx, &dir, o, "check", &json!({ "mod": "mod" })).unwrap()).unwrap();
+        assert_eq!((checked["files"].as_u64(), checked["errors"].as_array().map(Vec::len)), (Some(1), Some(0)), "{checked}");
+        let packed: Value = serde_json::from_str(&call(&ctx, &dir, o, "pack", &json!({ "mod": "mod", "dest": "packed" })).unwrap()).unwrap();
+        assert_eq!(packed["written"], json!(["common.rpf"]), "{packed}");
+        assert!(out.join("packed/common.rpf").is_file());
+        call(&ctx, &dir, o, "patch", &json!({ "archive": "common.rpf", "entry": "data/version.txt", "file": "mod/common.rpf/data/version.txt", "dest": "patched/common.rpf" })).unwrap();
+        let (b, e) = ctx.open(&format!("{}/data/version.txt", out.join("patched/common.rpf").display())).unwrap();
+        assert_eq!(b.read(&ctx.exe, &e.unwrap()).unwrap(), text);
+        call(&ctx, &dir, o, "patch", &json!({ "archive": "common.rpf", "entry": "data/f4_added.txt", "file": "mod/common.rpf/data/version.txt", "dest": "added/common.rpf", "add": true })).unwrap();
+        let (b, e) = ctx.open(&format!("{}/data/f4_added.txt", out.join("added/common.rpf").display())).unwrap();
+        assert_eq!(b.read(&ctx.exe, &e.unwrap()).unwrap(), text);
+        assert!(call(&ctx, &dir, o, "patch", &json!({ "archive": "common.rpf", "entry": "data/version.txt", "file": "mod/common.rpf/data/version.txt", "dest": "../escaped.rpf" })).is_err());
+        assert!(call(&ctx, &dir, None, "pack", &json!({ "mod": "mod", "dest": "packed" })).unwrap_err().to_string().contains("without --out"));
         let _ = std::fs::remove_dir_all(&out);
     }
 
