@@ -814,8 +814,28 @@ pub struct Corner {
 }
 
 /// The triangles of a model to place with `fit`: a glTF binary (every mesh, its node's transform applied) or a
-/// Wavefront OBJ (faces of more than three corners cut into fans; its texture v turned to glTF's).
+/// Wavefront OBJ (faces of more than three corners cut into fans; its texture v turned to glTF's). A corner without a
+/// normal (an OBJ with no `vn`, a glb with no NORMAL) gets its triangle's face normal.
 pub fn model_triangles(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
+    let mut tris = read_model(b)?;
+    for t in &mut tris {
+        let (a, b, c) = (t[0].pos, t[1].pos, t[2].pos);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        // a triangle with no area has no face normal: up
+        let face = if l > 0.0 { [n[0] / l, n[1] / l, n[2] / l] } else { [0.0, 0.0, 1.0] };
+        for corner in t.iter_mut() {
+            let m = &corner.normal;
+            if m[0] * m[0] + m[1] * m[1] + m[2] * m[2] < 1e-12 {
+                corner.normal = face;
+            }
+        }
+    }
+    Ok(tris)
+}
+
+fn read_model(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
     if b.starts_with(b"glTF") {
         let mut out = Vec::new();
         for p in Gltf::parse(b)?.primitives()? {
@@ -902,6 +922,13 @@ pub fn fit(donor: &[u8], model: &[[Corner; 3]]) -> Result<(Vec<u8>, usize, usize
         for p in mesh["primitives"].as_array().into_iter().flatten() {
             let at = |n: &str| p["attributes"][n].as_u64().map(|a| a as usize);
             prims.push((at("POSITION").context("a primitive without positions")?, at("NORMAL"), at("TEXCOORD_0"), p["indices"].as_u64().context("a primitive without indices")? as usize));
+        }
+    }
+    // a vertex accessor shared by two primitives would be written twice, the second pass undoing the first
+    let mut seen = BTreeSet::new();
+    for &(pos, nor, uv, _) in &prims {
+        for a in [Some(pos), nor, uv].into_iter().flatten() {
+            ensure!(seen.insert(a), "accessor {a} is used by two primitives: give the donor's .glb from `convert` (each primitive has its own vertices)");
         }
     }
     // in each primitive, the triangles that share no corner, first come first taken
@@ -1209,6 +1236,26 @@ mod tests {
             assert_eq!(*v, [0.0, 0.0, 0.0]);
         }
         assert!(p.positions.iter().flatten().all(|c| c.abs() <= 1.0));
+        // the OBJ has no vn: each placed corner has its face's unit normal, pointing out of the cube
+        for (k, tri) in cube.iter().enumerate() {
+            for c in 0..3 {
+                let n = p.normals[p.indices[k * 3 + c] as usize];
+                assert!(((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-5, "triangle {k}: normal {n:?}");
+                let out = tri[c].pos;
+                assert!(n[0] * out[0] + n[1] * out[1] + n[2] * out[2] > 0.0, "triangle {k}: normal {n:?} points into the cube");
+            }
+        }
+    }
+
+    /// A donor whose primitives share one position accessor is refused.
+    #[test]
+    fn a_shared_accessor_is_refused() {
+        let cube = model_triangles(CUBE_OBJ.as_bytes()).unwrap();
+        let mut g = Gltf::parse(&donor_glb(40)).unwrap();
+        let p = g.doc["meshes"][0]["primitives"][0].clone();
+        g.doc["meshes"][0]["primitives"].as_array_mut().unwrap().push(p);
+        let e = fit(&g.to_glb().unwrap(), &cube).unwrap_err().to_string();
+        assert!(e.contains("used by two primitives"), "{e}");
     }
 
     /// A donor with fewer free triangles than the model is refused, with both counts.

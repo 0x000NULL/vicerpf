@@ -595,7 +595,8 @@ UTF-8. A refusal names the file and says what to give instead.
   For a model with other faces (a cube, your own prop), `vicerpf fit <donor>.glb <model> -o <entry>.glb` makes
   that glb from a donor prop: `<model>` is a `.glb` or an `.obj`, and each of its triangles takes a triangle of
   the donor's largest mesh that shares no corner with another taken one; every other vertex goes to the middle
-  of your model, where the triangles left over fold away. The donor needs at least as many free triangles as
+  of your model, where the triangles left over fold away. A corner with no normal (an OBJ without `vn`) gets its
+  triangle's face normal. The donor needs at least as many free triangles as
   your model has (it says how many it can give). Copy the packed entry under a new name and give it an
   archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
   the donor's lower levels of detail still show, and a model with hollows can show a folded triangle.
