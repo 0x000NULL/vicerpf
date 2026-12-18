@@ -592,6 +592,13 @@ UTF-8. A refusal names the file and says what to give instead.
   changed its UVs. A skinned mesh (one that follows bones) takes its vertices, not its object's matrix, as glTF says. A meshlet's radius grows by what its vertices moved; its centre and cone are not known,
   so a part pulled far out may be culled early at the screen's edge. Textures stay: use `<entry>.ztd/<texture>.png`.
   A vehicle's wheels in the same glb are other entries and are skipped.
+  For a model with other faces (a cube, your own prop), `vicerpf fit <donor>.glb <model> -o <entry>.glb` makes
+  that glb from a donor prop: `<model>` is a `.glb` or an `.obj`, and each of its triangles takes a triangle of
+  the donor's largest mesh that shares no corner with another taken one; every other vertex goes to the middle
+  of your model, where the triangles left over fold away. The donor needs at least as many free triangles as
+  your model has (it says how many it can give). Copy the packed entry under a new name and give it an
+  archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
+  the donor's lower levels of detail still show, and a model with hollows can show a folded triangle.
 - `<entry>.glb`, an animation clip (`.zcd`): the glTF animation named after the clip (as `convert --clip`
   adds it to a ped's glb), edited. Each bone's rotation and translation channel sets that bone's track,
   sampled at the track's frames, and tracks with no channel keep their values. The clip keeps its bones,
