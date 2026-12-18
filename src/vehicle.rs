@@ -149,10 +149,11 @@ pub fn paint(glb: &[u8], ds: &[Drawable], names: &[Vec<u32>], rgba: [u8; 4]) -> 
     let any = untextured.iter().any(|u| u.2);
     edit(glb, |js| {
         for &(di, si, _) in untextured.iter().filter(|u| u.2 || !any) {
-            // model::glb names a material after its drawable and shader
-            let name = format!("\"name\":\"drawable{di}_shader{si}\"");
-            if let Some(at) = js.find(&name).and_then(|at| Some(at + js[at..].find("\"pbrMetallicRoughness\":{")? + 24)) {
-                js.insert_str(at, &factor);
+            // model::glb names a material after its drawable and shader (and the geometry, for a copy)
+            for at in materials(js, di, si).into_iter().rev() {
+                if let Some(at) = js[at..].find("\"pbrMetallicRoughness\":{").map(|k| at + k + 24) {
+                    js.insert_str(at, &factor);
+                }
             }
         }
         Ok(())
@@ -166,15 +167,27 @@ pub fn glaze(glb: &[u8], names: &[Vec<u32>]) -> Result<Vec<u8>> {
     edit(glb, |js| {
         for (di, d) in names.iter().enumerate() {
             for si in (0..d.len()).filter(|&si| d[si] == GLASS) {
-                let name = format!("\"name\":\"drawable{di}_shader{si}\"");
                 // a drawable without geometry of its own has no materials: nothing to mark
-                if let Some(at) = js.find(&name) {
+                for at in materials(js, di, si).into_iter().rev() {
                     js.insert_str(at, "\"alphaMode\":\"BLEND\",");
                 }
             }
         }
         Ok(())
     })
+}
+
+/// Where the materials of the shader `si` of the drawable `di` start in the glTF's JSON text: the one `model::glb` names
+/// `drawable{di}_shader{si}` and the copies it makes for other geometries of that shader (`..._shader{si}_{geometry}`).
+fn materials(js: &str, di: usize, si: usize) -> Vec<usize> {
+    let name = format!("\"name\":\"drawable{di}_shader{si}");
+    js.match_indices(&name)
+        .filter(|(at, _)| {
+            let rest = &js[at + name.len()..];
+            rest.starts_with('"') || rest.strip_prefix('_').and_then(|r| r.split_once('"')).is_some_and(|(g, _)| !g.is_empty() && g.bytes().all(|c| c.is_ascii_digit()))
+        })
+        .map(|(at, _)| at)
+        .collect()
 }
 
 /// The JSON chunk of the glTF binary `glb` changed by `f`, and the rest as it is. The change goes into

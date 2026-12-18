@@ -22,6 +22,7 @@ mod live;
 mod mcp;
 mod modpack;
 mod model;
+mod modeledit;
 mod mods;
 mod navmesh;
 mod package;
@@ -412,7 +413,7 @@ enum ModCmd {
     /// common.rpf/data/version.txt, nested archives included) into the mods folder. Files as `convert`
     /// writes them go back into their entries: <entry>.xml (PSIN and RBF0 files, other PSO resources), <entry>.json (text tables),
     /// <entry>.ztd/<texture>.png or .dds, <store>.ttpf/<texture>.png or .dds (texture stores),
-    /// <entry>.opus or <entry>/<NNN_hash>.opus, or .wav for a PCM sound (AWC sounds)
+    /// <entry>.opus or <entry>/<NNN_hash>.opus, or .wav for a PCM sound (AWC sounds), <entry>.glb (models: the moved vertices, normals and texture coordinates of a .glb that `convert` wrote)
     Pack {
         /// The game folder
         game: PathBuf,

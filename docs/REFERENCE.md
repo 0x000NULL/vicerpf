@@ -571,6 +571,18 @@ UTF-8. A refusal names the file and says what to give instead.
   the store it belongs in. `mod pack` and `mod check` warn for each one added, naming the file and the hash,
   since a misspelt name adds a texture nothing reads. Seen in game: three added to `ttdb_ui.ttpf`,
   drawn by name in a phone screen (each declared in its flow as a tiled texture resource).
+- `<entry>.glb`, a model (`.zdr`, `.zdd`, `.zft`) as `convert` wrote it, edited. The moved vertices, normals
+  and first texture coordinates go back into the entry's own vertex data, the bounds and the meshlet radii
+  follow, and nothing else changes: a glb you did not edit gives the entry's own bytes (checked on 6,780
+  models). You can move, scale, sculpt and re-UV in Blender, on the mesh or on its object. Keep the faces:
+  the same triangles in the same order, so no loop cuts, extrudes, deletes or merges. Blender may write
+  vertices in another order or twice; that is taken. A different number of triangles, a mesh left out or
+  added, another material, another skeleton or a moved bone is refused, and the message says what to do.
+  Not written: bone numbers and weights, tangents, colours, the other texture coordinate sets, the lower
+  levels of detail and a fragment's collision, so a part with a normal map may light wrongly where you
+  changed its UVs. A skinned mesh (one that follows bones) takes its vertices, not its object's matrix, as glTF says. A meshlet's radius grows by what its vertices moved; its centre and cone are not known,
+  so a part pulled far out may be culled early at the screen's edge. Textures stay: use `<entry>.ztd/<texture>.png`.
+  A vehicle's wheels in the same glb are other entries and are skipped.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in

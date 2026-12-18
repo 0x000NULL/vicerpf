@@ -80,31 +80,31 @@ pub struct Drawable {
     pub name: String,
 }
 
-struct R<'a> {
-    d: &'a [u8],
-    virt: usize,
+pub(crate) struct R<'a> {
+    pub(crate) d: &'a [u8],
+    pub(crate) virt: usize,
 }
 
 impl R<'_> {
-    fn u16(&self, o: usize) -> Result<u16> {
+    pub(crate) fn u16(&self, o: usize) -> Result<u16> {
         Ok(u16::from_le_bytes(self.d.get(o..o + 2).context("model: read past the end")?.try_into()?))
     }
-    fn u32(&self, o: usize) -> Result<u32> {
+    pub(crate) fn u32(&self, o: usize) -> Result<u32> {
         Ok(u32::from_le_bytes(self.d.get(o..o + 4).context("model: read past the end")?.try_into()?))
     }
-    fn u64(&self, o: usize) -> Result<u64> {
+    pub(crate) fn u64(&self, o: usize) -> Result<u64> {
         Ok(u64::from_le_bytes(self.d.get(o..o + 8).context("model: read past the end")?.try_into()?))
     }
-    fn f32(&self, o: usize) -> Result<f32> {
+    pub(crate) fn f32(&self, o: usize) -> Result<f32> {
         Ok(f32::from_bits(self.u32(o)?))
     }
     /// The virtual-block offset a pointer at `o` points to.
-    fn v(&self, o: usize) -> Option<usize> {
+    pub(crate) fn v(&self, o: usize) -> Option<usize> {
         let p = self.u64(o).ok()?;
         (0x5000_0000..0x5000_0000 + self.virt as u64).contains(&p).then(|| (p - 0x5000_0000) as usize)
     }
     /// The entry offset of the physical-block pointer at `o`.
-    fn p(&self, o: usize) -> Option<usize> {
+    pub(crate) fn p(&self, o: usize) -> Option<usize> {
         let p = self.u64(o).ok()?;
         (0x6000_0000..0x6000_0000 + (self.d.len() - self.virt) as u64).contains(&p).then(|| self.virt + (p - 0x6000_0000) as usize)
     }
@@ -112,7 +112,7 @@ impl R<'_> {
         (|| Some(self.p(self.v(g + 8)? + 0x18)? > 0 && self.v(self.v(g + 8)? + 0x40).is_some() && self.p(self.v(self.v(g + 0x40)?)? + 0x18).is_some()))().unwrap_or(false)
     }
     /// The models of the model list at `l`, when it is one.
-    fn models(&self, l: usize) -> Option<Vec<usize>> {
+    pub(crate) fn models(&self, l: usize) -> Option<Vec<usize>> {
         let (a, n) = (self.v(l)?, self.u16(l + 8).ok()? as usize);
         if n == 0 || n > 64 {
             return None;
@@ -177,6 +177,40 @@ pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
         out.push(Drawable { geometries, diffuse, bump, bones, name: String::new() });
     }
     Ok(out)
+}
+
+/// Where the drawables `drawables` returns lie, in its order: each one's virtual-block offset and the
+/// offsets (model, geometry) of its geometries (the models' in order, a model's geometries in order).
+pub(crate) fn locate(d: &[u8], virt: usize) -> Result<Vec<(usize, Vec<(usize, usize)>)>> {
+    ensure!(virt <= d.len(), "virtual block past the end");
+    let r = R { d, virt };
+    let mut out = Vec::new();
+    for o in (0..virt.saturating_sub(0x60)).step_by(16) {
+        let Some(models) = r.v(o + 0x50).and_then(|l| r.models(l)) else { continue };
+        if r.v(o + 0x10).is_none() && r.u64(o + 0x10)? != 0 {
+            continue;
+        }
+        let mut geos = Vec::new();
+        for m in models {
+            let ga = r.v(m + 8).context("model without geometries")?;
+            for i in 0..r.u16(m + 0x36)? as usize {
+                geos.push((m, r.v(ga + 8 * i).context("geometry pointer")?));
+            }
+        }
+        out.push((o, geos));
+    }
+    Ok(out)
+}
+
+/// The name of the material `glb` gives the geometry `gi` of the drawable `di` of `d`: the shader's place, and
+/// the geometry's number when an earlier geometry of the drawable uses the same shader (a material of
+/// its own each, so that Blender does not merge their meshes).
+pub(crate) fn material_name(d: &Drawable, di: usize, gi: usize) -> Option<String> {
+    let g = &d.geometries[gi];
+    (g.shader < d.diffuse.len()).then(|| match d.geometries[..gi].iter().any(|e| e.shader == g.shader && !e.positions.is_empty()) {
+        false => format!("drawable{di}_shader{}", g.shader),
+        true => format!("drawable{di}_shader{}_{gi}", g.shader),
+    })
 }
 
 /// The bones of the skeleton at `s`: 0x50 bytes each at +0x28, their count at +0x6C, and at +0x30 a
@@ -475,7 +509,7 @@ fn skin(r: &R, vd: usize, decl: usize, n: usize) -> Result<(Vec<[u16; 8]>, Vec<[
 }
 
 /// The first `n` positions of the vertex data at `vd`, laid out by the declaration at `decl`.
-fn positions(r: &R, vd: usize, decl: usize, n: usize) -> Result<Vec<[f32; 3]>> {
+pub(crate) fn positions(r: &R, vd: usize, decl: usize, n: usize) -> Result<Vec<[f32; 3]>> {
     ensure!(decl + 0x138 <= r.virt, "vertex declaration past the virtual block");
     let (psize, pty) = (r.d[decl + 0xD0], r.d[decl + 0x104]);
     let pos = vd + r.u32(decl)? as usize;
@@ -826,7 +860,7 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
         let (mut prims, mut skinned) = (Vec::new(), Vec::new());
         // the second four bones of a vertex are written when any vertex of the drawable has them
         let sets = if d.geometries.iter().any(|g| g.weights.iter().any(|w| w[4..] != [0; 4])) { 2 } else { 1 };
-        for g in &d.geometries {
+        for (gi, g) in d.geometries.iter().enumerate() {
             if g.positions.is_empty() {
                 continue;
             }
@@ -860,7 +894,7 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
                 accessors.push(json!({ "bufferView": wv, "componentType": 5121, "normalized": true, "count": pos.len(), "type": "VEC4" }));
                 attrs[format!("WEIGHTS_{set}")] = (accessors.len() - 1).into();
             }
-            let mut p = json!({ "attributes": attrs });
+            let mut p = json!({ "attributes": attrs, "extras": { "vicerpf": { "drawable": di, "geometry": gi } } });
             if g.indices.is_empty() {
                 p["mode"] = 0.into(); // points
             } else {
@@ -869,6 +903,16 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
                 p["indices"] = (accessors.len() - 1).into();
             }
             if let Some(&Some(m)) = slot.get(g.shader) {
+                // a second geometry on one shader gets a copy of the material, named for it (`material_name`)
+                let m = match material_name(d, di, gi) {
+                    Some(n) if !n.ends_with(&format!("_shader{}", g.shader)) => {
+                        let mut copy = materials[m].clone();
+                        copy["name"] = n.into();
+                        materials.push(copy);
+                        materials.len() - 1
+                    }
+                    _ => m,
+                };
                 p["material"] = m.into();
             }
             if follows { skinned.push(p) } else { prims.push(p) }
@@ -1193,6 +1237,24 @@ mod tests {
         assert_eq!(names, ["drawable0_shader0", "drawable0_shader2"]);
         let used: Vec<&Value> = doc["meshes"][0]["primitives"].as_array().unwrap().iter().map(|p| &p["material"]).collect();
         assert_eq!(used, [&json!(1), &json!(0)]);
+    }
+
+    /// Every primitive says which geometry of which drawable it is (the extras `modeledit` reads), and a second
+    /// geometry on one shader gets a material of its own, named for it, so Blender keeps the meshes apart.
+    #[test]
+    fn primitives_name_their_geometry_and_share_no_material() {
+        let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let d = Drawable { geometries: vec![tri(1), tri(1), tri(0), tri(1)], diffuse: vec![None, None], bump: Vec::new(), bones: Vec::new(), name: "d".into() };
+        assert_eq!((0..4).map(|g| material_name(&d, 7, g).unwrap()).collect::<Vec<_>>(), ["drawable7_shader1", "drawable7_shader1_1", "drawable7_shader0", "drawable7_shader1_3"]);
+        assert_eq!(material_name(&Drawable { diffuse: Vec::new(), ..d }, 0, 0), None);
+        let d = Drawable { geometries: vec![tri(1), tri(1), tri(0), tri(1)], diffuse: vec![None, None], bump: Vec::new(), bones: Vec::new(), name: "d".into() };
+        let glb = glb("t", &[d], &mut |_| None).unwrap();
+        let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+        let prims = doc["meshes"][0]["primitives"].as_array().unwrap();
+        assert_eq!(prims.iter().map(|p| (p["extras"]["vicerpf"]["drawable"].as_u64().unwrap(), p["extras"]["vicerpf"]["geometry"].as_u64().unwrap())).collect::<Vec<_>>(), [(0, 0), (0, 1), (0, 2), (0, 3)]);
+        let names: Vec<&str> = prims.iter().map(|p| doc["materials"][p["material"].as_u64().unwrap() as usize]["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["drawable0_shader1", "drawable0_shader1_1", "drawable0_shader0", "drawable0_shader1_3"]);
     }
 
     /// The hair stand-in of the ped archives (a cube half a metre wide) is told from a real part by its

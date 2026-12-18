@@ -2092,6 +2092,49 @@ dictionary's or a fragment's drawables without their own roots.
   at 65,536), then the triangles (u32: three 7-bit indices into the meshlet's references, the meshlet's
   number above them), then the references (u16 vertex numbers; a meshlet has up to 128). vicerpf reads
   the references as u32 when the layout with u16 does not fit the buffer's stated length.
+- What a meshlet record holds (`modeledit::tests::moved_vertices_read_back_at_their_new_positions`, every
+  40th model of the package under 8 MB: 6,780 models, 1,216 `.zdd`, 4,167 `.zdr`, 1,397 `.zft`, 606,872
+  meshlets). The first u16 is `(triangles - 1) << 7 | (vertices - 1)` in all 606,872, so a meshlet holds
+  up to 128 triangles and up to 128 vertices. The second u16 is a half-float, the radius of a sphere round
+  the meshlet's vertices: in 602,661 of the meshlets that have values it is at least 0.49 of the longest side
+  of the box of their vertices, in all but 1. The last 8 bytes (a centre and a cone, as far as the radius
+  suggests) are not decoded. 4,211 records hold `FF F7 7F 00 FF 07 00 00` there and the radius 0x2AED
+  (0.0541) whatever their vertices are: no culling values. They fill all the meshlets of 694 of 98,903
+  geometries and some of 406 others, so a geometry that culls by meshlet also holds records of that kind.
+- Bounds (`modeledit::tests::the_bounds_follow_the_vertices`, every 40th model, 10,148 models). A model's
+  +0x18 points to 32-byte boxes `{ minimum xyz, a float that is the minimum's x, maximum xyz, a float that
+  is the maximum's x }`: one box for a model of one geometry (5,757 models, the box of its vertices), else
+  the model's box followed by one box for each geometry (4,391 models; 93,082 of 93,082 geometry boxes are
+  their vertices' box, and the model's is their union in all 4,391). The fourth floats follow the x in all
+  103,230 boxes. The boxes are those of the vertices as they are stored, quantized. A drawable has a sphere
+  at +0x20 (the centre of its box and half its diagonal in 10,061 of 10,072 with bounds) and a box at +0x30
+  and +0x40; the box holds its models' boxes within 1 mm in 8,347 of the 10,072. In the others it is in
+  another space (the world's, in map tiles such as `minimap_s04e05_3d01_water_std.zdd`). 1 drawable has
+  all zeros there. A drawable's fourth model list (+0x60) is also found as the first list of a drawable
+  0x10 bytes on, which is not one: writing a sphere at the real one's +0x20 makes the search drop it.
+- Writing vertices back (`modeledit`, `<entry>.glb`). A position field is `round((v - offset) / scale)`;
+  where a new value leaves the range of an axis, that axis gets the offset and scale of its new minimum and
+  maximum (the other axes keep theirs, and a vertex a program moved by less than half a step, or by 3e-6 of
+  the geometry's size, keeps its bytes). A uniform scale of 2 of a barrel (`prop_am_barrel_metal_01a.zft`,
+  76,624 bytes) changes 229 bytes: the offsets, the scales, the bounds and the meshlet radii, the fields stay.
+  The octahedral normal (format 0x29) is `p = n.xy / (|x| + |y| + |z|)`, and for z < 0
+  `p = ((1 - |p.y|) * sign(p.x), (1 - |p.x|) * sign(p.y))`, then each field is `round((p + 1) / 2 * max)`
+  (max 1023 with bit 31 set, 255 clear); the bits above the fields stay. In a round trip through Blender 5.1
+  (import, no change, export) the triangles of every primitive came back in the same order, the vertices
+  not always: one primitive of that barrel had 241 vertices for the entry's 239, and some normals were 0.006 off.
+  The extras of a glTF primitive do not survive Blender, a material's name does.
+- What a change of topology needs, which `modeledit` does not do (a different number of triangles or
+  vertices is refused). (1) The writer keeps the physical block's length: a resource with a physical block
+  takes new contents of its old length unless `Change::virt` says the virtual block moved (core/src/write.rs
+  `new_item`), and nothing sets the physical size word (u32[1] of the location). (2) Every buffer in the
+  physical block is a pointer (`0x60000000 +` offset) in the virtual block: the vertex data at +0x18 of its
+  buffer, the meshlet data at +0x18 of the meshlet buffer; the lengths in units at +0x08 of both. (3) The
+  vertex data starts with a header, of which only +0x60 to +0x7C are known. Its first words are tagged
+  numbers (`26` 0x0FC4, `21` 0x0A98, `28` 0x14F0 in the geometry of 662 vertices of
+  `cvar_ec_wrhdrugcorpses_blood01.zdr`); how they follow the vertex count is not known. (4) The declaration's stream offsets follow it. (5) New
+  meshlets: up to 128 vertices and 128 triangles, the first word above, the radius, and the 8 bytes of
+  culling values, which may be the records above that hold none (not tried in the game). (6) Streams the
+  file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
 - `.zvert` root: +0x10 a pointer to vertex buffer pointers, +0x18 u16 count. The buffers have the shape
   above and no meshlets; vicerpf writes their positions as points.
 - Skeleton: the pointer at +0x18 of a drawable, null when it has none. +0x18 and +0x1C two u32 (0x400

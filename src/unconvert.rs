@@ -10,6 +10,8 @@
 //!   the image and encoded in the texture's own format and tiling, `texture::replace`. The image must
 //!   have the texture's size. `<entry>/<texture>.dds`: its levels' bytes as they are, in the texture's
 //!   own format and size, `texture::replace_dds`.
+//! - `<entry>.glb` (model: a drawable, a dictionary of drawables or a fragment): the moved, reshaped or
+//!   re-mapped vertices of the geometries `convert` wrote, `modeledit::apply`.
 //! - `<entry>.opus`, or `<entry>/<index>_<hash>.opus` when it has more than one (AWC audio): a sound's
 //!   Opus packets, `awc::import`; for a music stream, one file per channel replaced. `.wav` the same
 //!   way for a PCM sound's samples.
@@ -22,13 +24,13 @@ use vicerpf_core::plugin::Converter;
 
 /// The extensions of the converted forms that stand for a whole entry (`<entry>.<ext>`). The sound
 /// files (`SOUND_EXTS`) stand for an AWC entry's stream.
-pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3"];
+pub const WHOLE: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "glb"];
 
 /// The sound files a stream of an AWC takes (sound.rs makes each what the stream holds).
 const SOUND_EXTS: &[&str] = &["opus", "wav", "ogg", "flac", "mp3"];
 
 /// The extensions of converted forms, taken in any letter case (`.PNG` is `.png`).
-const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "png", "dds"];
+const FORMS: &[&str] = &["json", "opus", "wav", "xml", "ogg", "flac", "mp3", "png", "dds", "glb"];
 
 /// A text file a modder saved, as UTF-8: a leading byte order mark (Notepad and PowerShell write one) is
 /// skipped; UTF-16 and other encodings are refused with what to do.
@@ -89,6 +91,10 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         [(m, p)] if m == ".xml" && data.starts_with(crate::rbf::MAGIC) => {
             let xml = utf8(&read(p)?, p)?;
             crate::rbf::apply(&xml).with_context(|| name.to_string())
+        }
+        _ if files.iter().filter(|f| f.0 == ".glb").count() > 1 => bail!("{name}: more than one .glb file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
+        [(m, p)] if m == ".glb" && ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
+            crate::modeledit::apply(data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
         }
         _ if name.ends_with(&platform.ext("td")) && virt > 0 => {
             // a PNG and a DDS of one texture in one folder: neither would be seen to win (in two mods' folders the later does)
