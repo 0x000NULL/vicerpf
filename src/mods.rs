@@ -109,8 +109,8 @@ pub fn loader_beside() -> Option<PathBuf> {
 }
 
 /// The loader release this vicerpf takes, from the loader's own repository, and that file's SHA-256.
-pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.0/vicerpf_mods.dll";
-const LOADER_SHA256: &str = "6e7fdf778cfdf6bfda37163cb4cfe75550572338e2643a6ba6164bf11c8a008f";
+pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.1/vicerpf_mods.dll";
+const LOADER_SHA256: &str = "342c9e718b0dc9620e2ac4603783f467f84d5818d8e1c18af46782f7485c58bb";
 
 /// `bytes`, when their SHA-256 is the pinned release's.
 fn pinned(bytes: Vec<u8>, sha256: &str) -> Result<Vec<u8>> {

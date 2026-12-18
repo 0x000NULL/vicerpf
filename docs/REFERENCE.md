@@ -919,7 +919,8 @@ file of common.rpf (`platform/` for data.rpf, `audio/` for audio.rpf), the whole
 nested one (`platform/data/credits/credits.rpf`), and `g/<path>` for a texture store or an archive with no mount. A
 streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through a mount, so it goes to
 `stream/<its file name>` instead: the entry under a 16-byte header, as the game reads a loose resource (FORMAT.md, "Loose
-resources"). It is made from the game's own entry, so no archive is rebuilt for it, not even a 76 GB levels.rpf. A
+resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, so no archive is rebuilt
+for it, not even a 76 GB levels.rpf. A
 file the mod already has under `stream/` is copied when it reads as a loose resource. `vicerpf cat --loose <entry>`
 writes one from an entry of the game, which is how a mod adds a model under a new name
 (`cat --loose ...\mint_sign_biohazard_01a.zdr > stream\vh_sign.zdr`, plus its archetype in a `.ztyp`). The folder is
