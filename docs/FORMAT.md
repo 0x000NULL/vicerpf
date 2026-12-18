@@ -326,7 +326,20 @@ PS5, as found in its files:
   bytes on PS5 (598,184 of them, nearly all in the `_bvh4` and `_bvh8` packs), and the stream and the cipher's
   counter start after them, as they do after the zeros ahead of a chunked entry. The Xbox build's 161 have none.
 - common.rpf has the same 418 entries as the Xbox build's, every one the same bytes.
-- Not known yet: the texture tile layout and format codes. vicerpf refuses a PS5 texture for now.
+- An entry stored as it is (no chunk table, not deflated) leads with the same 16 zero bytes: its stored bytes
+  pass its size by 16 or more, where padding to 16 leaves less. None of the Xbox build's 1,255,039 entries do.
+  Skipping them, a texture dictionary reads as the Xbox build's do.
+- Texture dictionaries (`.ptd`) are the Xbox layout: the same header, format codes (DXGI) and levels. Tile mode
+  5 (header +0x40) is the Xbox build's 4 KiB tiling bit for bit; mode 9 is 64 KiB tiles, the 4 KiB pattern then
+  address bits 12 to 15 from y, x, y and x (KytyPS5's tile.cpp, MIT). The 1,236 textures of global_defaults,
+  weathermaps and ui_hud decode to the same pixels as the Xbox build's; all are mode 5, so mode 9 is untried.
+- A texture store (`.ttpf`) starts with its index, the one an Xbox store holds inside it (`ETPF`, then `p` where
+  the Xbox's has `z`): the same descriptors and hashes, the same tile modes. Each texture lies at the 4 KiB page
+  its descriptor names, laid out as in the Xbox store's virtual space, with nothing compressed and zeros up to
+  the next texture. So the file is the store's virtual space, and up to 6.9 GB. Tile mode 0 is the PS5's 64 KiB
+  tiling (as for dictionaries' mode 9), 1 to 3 the 4 KiB one. ttdb_ui (43 textures, modes 0 and 1) and ttdb_vfx
+  (17) of core_restofworld decode to the same pixels as the Xbox build's. `data/ttdb/ui/platform.ttpf` holds each
+  console's own controller pictures, so its textures differ.
 
 What the value holds, and where the Xbox Series facts come from:
 
@@ -368,9 +381,8 @@ What the executable shows of other platforms:
 - Texture stores (`.ttpf`) carry their own tile mode (Texture stores): the game gives mode 0 Gfx10's
   64 KiB S swizzle and the others the 4 KiB one of the dictionaries (0x1451FB801 to 0x1451FB879);
   vicerpf reads them with `GFX10_64K` and the dictionaries' 4 KiB tiling (src/ttpf.rs).
-- Of the PS5 build's textures, only what ViceViewerVI's notes (github.com/rpfexplorer/ViceViewerVI) say is
-  known here: a texture dictionary is a dictionary of texture headers whose pixels are in the physical block.
-  Its tile layout and format codes are not known (above, PS5).
+- The PS5 build's textures: tile modes 5 and 9 in dictionaries, 0 to 3 in stores (above, PS5).
+  vicerpf reads them with `PS5_64K` and the 4 KiB tiling (core/src/platform.rs).
 
 ## Which archives the game mounts (found in the game's files, not yet tried in the game)
 
@@ -1275,8 +1287,10 @@ The sources other than the executable:
 - Microsoft's DirectDraw Surface documentation (learn.microsoft.com, "DDS", `DDS_HEADER`,
   `DDS_PIXELFORMAT`, `DDS_HEADER_DXT10`): the DDS files `convert --dds` writes. The game holds no DDS.
 - RFC 6716 (Opus) and RFC 1950 (zlib): the Opus packets of AWC files and the zlib chunks.
-- ViceViewerVI's notes on the PS5 build (github.com/rpfexplorer/ViceViewerVI): a texture dictionary is a
-  dictionary of texture headers whose pixels are in the physical block.
+- ViceViewerVI's notes on the PS5 build (github.com/rpfexplorer/ViceViewerVI, MIT): a texture dictionary is a
+  dictionary of texture headers whose pixels are in the physical block, and a store is its index then its
+  textures, stored as they are.
+- KytyPS5's src/graphics/guest_gpu/tile.cpp (MIT): the PS5's 4 KiB and 64 KiB tile swizzles.
 - "From the data" means found by trying layouts on the game's files until they fit, with the count or
   the check that says they fit.
 

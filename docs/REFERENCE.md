@@ -1613,15 +1613,18 @@ Both as of 2026-12-17.
 
 ## Limits
 
-- Tested on one build, Xbox Series 1.0.2.1. No address in the executable is fixed (keys, tables and IVs
-  are found by their shape), so later Xbox builds should open too; the PS5 build is not supported.
+- Tested on Xbox Series 1.0.2.1, and PS5 01.002.001 for reading: archives (`ls`, `cat`, `extract`, `verify`;
+  give the PS5's `eboot.bin` with `--exe`) and textures (`convert`, dictionaries and stores). No address in the
+  executable is fixed (keys, tables and IVs are found by their shape), so later builds should open too. PS5
+  dictionary textures in 64 KiB tiles (tile mode 9) are untried, vicerpf does not write PS5 texture stores, and
+  mods for PS5 are not tried.
 - Platforms: what may differ on PC or PS5 (the executable's name and container, how its keys are found, the
   extension letter, texture tiling and format codes, and the texture stores' magic, tile modes and level
   counts) is kept in one place (`vicerpf_core::platform`): a second platform is one more value there, and
   tests with a made-up one show that the value is what is read (an executable of another container, a store
   of another magic, its letter, extensions and keys). They do not decode, lay out or write a texture of that
   platform: the store's chunk layout and the texture code are Xbox's, so a platform that lays those out
-  otherwise needs code beside its value. Only Xbox Series is filled in, because no PC or PS5 file has been seen. An executable or archive of another
+  otherwise needs code beside its value. Xbox Series and PS5 are filled in; no PC file has been seen. An executable or archive of another
   platform is refused with what was found; docs/FORMAT.md "Platforms" says what the Xbox executable shows
   of the others.
 - The game accepts written archives only with its signature check off (the mod loader does this).

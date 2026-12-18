@@ -55,6 +55,9 @@ pub struct Store {
     platform: &'static Platform,
     /// The index as read: `ETPF`, the count, the descriptors and the hashes (`write` adds to it).
     index: Vec<u8>,
+    /// A PS5 store: the index, then the virtual space as it is (no chunk table, nothing compressed), so a word's
+    /// virtual start is its file offset. Its words are made up, one where each texture's levels start and end.
+    plain: bool,
 }
 
 /// The textures of an index (`ETPF`, the count, a 16-byte descriptor each, then a 64-bit hash each), as
@@ -97,6 +100,9 @@ impl Store {
         let magics = || platforms.iter().map(|p| format!("{} for {}", String::from_utf8_lossy(p.store_magic), p.name)).collect::<Vec<_>>().join(", ");
         let h = read_at(&mut f, 0, 0x18).with_context(|| format!("not a texture store ({})", magics()))?;
         let platform = platforms.iter().find(|p| h[..4] == p.store_magic[..]).map(|p| p.stores).with_context(|| format!("not a texture store ({})", magics()))?;
+        if &h[..4] == b"ETPF" {
+            return Store::open_plain(f, path, platform, size);
+        }
         let n = u32::from_le_bytes(h[4..8].try_into()?) as usize;
         ensure!((3..1 << 24).contains(&n), "a chunk table of {n} words");
         let t = read_at(&mut f, 0x10, 8 * n).context("the chunk table runs past the end")?;
@@ -124,7 +130,32 @@ impl Store {
             // the levels the store holds, as the game counts them (the platform's `store_levels`)
             t.mips = (platform.store_levels)(d(i, 0), d(i, 1));
         }
-        Ok(Store { path: path.to_path_buf(), words, textures, platform, index: data })
+        Ok(Store { path: path.to_path_buf(), words, textures, platform, index: data, plain: false })
+    }
+
+    /// A PS5 store (`plain`): the index at the start, each texture at the 4 KiB page its descriptor names, laid out
+    /// as in an Xbox store's virtual space (`ps5_stores_read_like_the_xbox_ones`).
+    fn open_plain(mut f: std::fs::File, path: &Path, platform: &'static Platform, size: u64) -> Result<Store> {
+        let e = read_at(&mut f, 0, 16)?;
+        let count = u32::from_le_bytes(e[8..12].try_into()?) as usize;
+        ensure!(count < 1 << 20 && 16 + 24 * count as u64 <= size, "an index of {count} textures");
+        let data = read_at(&mut f, 0, 16 + 24 * count)?;
+        let d = |i: usize, k: usize| u32::from_le_bytes(data[16 + 16 * i + 4 * k..][..4].try_into().unwrap());
+        let mut textures = textures_of(&data);
+        for (i, t) in textures.iter_mut().enumerate() {
+            t.mips = (platform.store_levels)(d(i, 0), d(i, 1));
+        }
+        ensure!(size % 4096 == 0 && size < 1 << 34, "{size} bytes: not whole pages under 16 GiB");
+        let word = |v: u64| v << 18; // a stored chunk at virtual (and file) offset v
+        let mut st = Store { path: path.to_path_buf(), words: Vec::new(), textures, platform, index: data, plain: true };
+        let mut cuts: Vec<u64> = st.textures.iter().map(|t| t.vstart).chain([size]).collect();
+        cuts.extend(st.textures.iter().filter(|t| readable(platform, t)).filter_map(|t| st.form(t).ok()).zip(st.textures.iter().filter(|t| readable(platform, t))).map(|((_, total), t)| t.vstart + total));
+        cuts.retain(|&v| v >= 16 + 24 * count as u64 && v <= size);
+        cuts.sort_unstable();
+        cuts.dedup();
+        st.words = [0].into_iter().chain(cuts.into_iter().map(word)).collect();
+        ensure!(st.words.len() >= 3, "a store with no textures");
+        Ok(st)
     }
 
     /// The texture a file stem names: 16 hex digits, or a name (its name64, the store's key).
@@ -202,7 +233,7 @@ impl Store {
         for k in k {
             let (w, next) = (self.words[k], self.words[k + 1]);
             let vlen = (vstart(next) - vstart(w)) as usize;
-            let raw = read_at(f, off(w), (off(next) - off(w)) as usize)?;
+            let raw = if self.plain { read_at(f, vstart(w), vlen)? } else { read_at(f, off(w), (off(next) - off(w)) as usize)? };
             let bytes = match codec(w) {
                 0 => raw.get(..vlen).context("a stored chunk shorter than its virtual size")?.to_vec(),
                 ZLIB => {
@@ -495,6 +526,7 @@ pub fn check(st: &Store, edits: &[Edit]) -> Result<()> {
 }
 
 fn write_or_check(st: &Store, edits: &[Edit], out: Option<&mut dyn Write>) -> Result<()> {
+    ensure!(!st.plain, "vicerpf does not write PS5 texture stores yet");
     let n = st.words.len();
     let mut words = st.words.clone();
     let mut f = std::fs::File::open(&st.path)?;
@@ -728,6 +760,40 @@ pub(crate) mod tests {
         enc.set_color(png::ColorType::Rgba);
         enc.write_header().unwrap().write_image_data(&rgba.repeat((side * side) as usize)).unwrap();
         out
+    }
+
+    /// A PS5 store: the index at 0, then a 256x256 BC1 texture in the PS5's 64 KiB tiles at page 1 and zeros after
+    /// it, as the game's PS5 stores pad textures. It reads back as written, and is not written to.
+    #[test]
+    fn a_ps5_store_is_its_index_then_its_textures() {
+        let ps5 = vicerpf_core::platform::PS5.stores;
+        let tiling = (ps5.tiling)(0).unwrap();
+        let total = (tiling.mips)((tiling.pattern)(8, true).unwrap(), 8, 4, 256, 256, 1).unwrap().1 as usize;
+        let t = texture::Texture { name: String::new(), width: 256, height: 256, depth: 1, kind: 1, levels: 1, format: (ps5.format)(71), tile_mode: 0, platform: ps5, data: vec![0; total], at: 0 };
+        let px: Vec<u8> = (0..256 * 256).flat_map(|i| [(i % 256) as u8 & 0xF8, (i / 256) as u8 & 0xFC, 0, 255]).collect();
+        let mut bytes = t.data.clone();
+        texture::replace(&mut bytes, &t, &texture::Image { width: 256, height: 256, kind: texture::Px::Rgba8, px }).unwrap();
+        let mut f = b"ETPF\x70\x02\0\0\x01\0\0\0\0\0\0\0".to_vec();
+        for d in [255 | 255 << 14, 71 << 3 | 1 << 21 | 1, 1, 0u32] {
+            f.extend_from_slice(&d.to_le_bytes());
+        }
+        f.extend_from_slice(&7u64.to_le_bytes());
+        f.resize(0x1000, 0);
+        f.extend_from_slice(&bytes);
+        f.resize(0x1000 + 2 * total, 0);
+        let path = std::env::temp_dir().join(format!("vicerpf-ttpf-ps5-{}.ttpf", std::process::id()));
+        std::fs::write(&path, &f).unwrap();
+        let st = Store::open(&path).unwrap();
+        assert!(std::ptr::eq(st.platform, ps5) && st.plain);
+        // the same picture as the Xbox store's texture 2, the same pixels in the Xbox's 64 KiB tiles
+        let xbox = path.with_extension("xbox.ttpf");
+        store(&xbox);
+        let x = Store::open(&xbox).unwrap();
+        assert_eq!(st.png(st.find("0000000000000007").unwrap()).unwrap(), x.png(x.find("0000000000000002").unwrap()).unwrap());
+        assert_ne!((tiling.pattern)(8, true), (XBOX_SERIES.stores.tiling)(0).and_then(|t| (t.pattern)(8, true))); // tiled otherwise
+        assert!(check(&st, &[]).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&xbox).unwrap();
     }
 
     /// A store laid out as the game's are, written to `path` (and returned): texture 1, 64x64 BC1 in 4 KiB

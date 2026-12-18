@@ -86,7 +86,7 @@ Launchers and mod sites that want to install vicerpf mods for their users: [docs
 
 The main limits:
 
-- It's tested on one build, Xbox Series 1.0.2.1 (not PS5).
+- It's tested on Xbox Series 1.0.2.1. The PS5 build 01.002.001 reads too (archives and textures), but mods for PS5 aren't tried.
 - The game only takes rebuilt archives through the mod loader, which turns its signature check off. A mod whose
   changes keep each entry's size is written in place, and the check stays on.
 - A model goes back in from glTF only with the same triangles. A clip goes back in with the same bones and frames.

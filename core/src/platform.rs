@@ -60,8 +60,7 @@ pub struct Tiling {
 pub static PLATFORMS: [&Platform; 2] = [&XBOX_SERIES, &PS5];
 
 /// PS5: its `eboot.bin` (a SELF holding the ELF, or the ELF), the resource letter `p` (header byte +0x19 of all 40
-/// archives of 01.002.001). Its texture tiling and store layout are not known yet: textures of its dictionaries and
-/// stores are refused, as an unknown tile mode is.
+/// archives of 01.002.001), its tilings, and stores that start with their index (`ETPF`, src/ttpf.rs `plain`).
 pub static PS5: Platform = Platform {
     name: "PS5",
     exe: "eboot.bin",
@@ -69,9 +68,22 @@ pub static PS5: Platform = Platform {
     rdata: crate::exe::ps5_image,
     keys: crate::exe::scan_ps5,
     tiling: ps5_tiling,
-    stores: &PS5,
+    store_magic: b"ETPF",
+    stores: &PS5_STORE,
     ..XBOX_SERIES
 };
+
+/// PS5 texture stores: the index of an Xbox store, descriptors and all, so tile mode 0 is 64 KiB tiles and 1 to 3
+/// the 4 KiB ones, in the PS5's tilings.
+static PS5_STORE: Platform = Platform { name: "PS5 texture store", tiling: ps5_store_tiling, stores: &PS5_STORE, ..PS5 };
+
+fn ps5_store_tiling(mode: u8) -> Option<&'static Tiling> {
+    match mode {
+        0 => Some(&PS5_64K),
+        1..=3 => Some(&GFX10_4K),
+        _ => None,
+    }
+}
 
 pub static XBOX_SERIES: Platform = Platform {
     name: "Xbox Series",
