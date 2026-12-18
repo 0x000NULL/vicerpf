@@ -137,17 +137,62 @@ pub fn archive(exe: &Exe, names: &Names, a: &Archive, data: Option<&(dyn Fn(&Ent
     }
     bad.extend(toc(names, a));
     if let Some(read) = data {
-        bad.extend(a.entries.par_iter().filter(|e| e.ty != Some(0) && !a.is_archive(e)).filter_map(|e| match a.read(exe, e) {
-            Ok(d) if d.len() as u64 == e.size => read(e, &d).map(|p| format!("{:016x}: {p}", e.name)),
-            Ok(d) => Some(format!("{:016x}: decodes to {} bytes, not {}", e.name, d.len(), e.size)),
-            Err(err) => Some(format!("{:016x}: {err:#}", e.name)),
+        let budget = Budget::default();
+        bad.extend(a.entries.par_iter().filter(|e| e.ty != Some(0) && !a.is_archive(e)).filter_map(|e| {
+            let _held = budget.take(e.size + e.stored);
+            match a.read(exe, e) {
+                Ok(d) if d.len() as u64 == e.size => read(e, &d).map(|p| format!("{:016x}: {p}", e.name)),
+                Ok(d) => Some(format!("{:016x}: decodes to {} bytes, not {}", e.name, d.len(), e.size)),
+                Err(err) => Some(format!("{:016x}: {err:#}", e.name)),
+            }
         }).collect::<Vec<_>>());
     }
     (bad, notes)
 }
 
+/// Entry bytes being decoded at once. Without a cap, every thread decoding a large entry at the same time took
+/// 45 GB on the PS5 files.
+const IN_FLIGHT: u64 = 4 << 30;
+
+/// A count of bytes in flight that waits while `IN_FLIGHT` would be passed. An entry larger than the cap runs alone.
+#[derive(Default)]
+struct Budget(std::sync::Mutex<u64>, std::sync::Condvar);
+
+struct Held<'a>(&'a Budget, u64);
+
+impl Budget {
+    fn take(&self, n: u64) -> Held<'_> {
+        let n = n.min(IN_FLIGHT);
+        let mut used = self.0.lock().unwrap();
+        while *used + n > IN_FLIGHT {
+            used = self.1.wait(used).unwrap();
+        }
+        *used += n;
+        Held(self, n)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        *self.0 .0.lock().unwrap() -= self.1;
+        self.0 .1.notify_all();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_budget_caps_bytes_in_flight() {
+        let b = super::Budget::default();
+        let (x, y) = (b.take(super::IN_FLIGHT / 2), b.take(super::IN_FLIGHT / 2));
+        assert_eq!(*b.0.lock().unwrap(), super::IN_FLIGHT);
+        drop((x, y));
+        let big = b.take(u64::MAX); // larger than the cap: held as the whole cap, so it runs alone
+        assert_eq!(*b.0.lock().unwrap(), super::IN_FLIGHT);
+        drop(big);
+        assert_eq!(*b.0.lock().unwrap(), 0);
+    }
+
     use super::*;
     use crate::rpf::Chunk;
 

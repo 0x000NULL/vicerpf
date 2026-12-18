@@ -225,6 +225,11 @@ pub fn chunk_word(c: &Chunk, fmt: u8, at: u64) -> Result<u64> {
 
 /// The whole 16-byte blocks of zeros `data` starts with: an unchunked deflate entry's lead (no deflate stream starts
 /// with 16 zeros).
+/// The zero lead of a stored entry of `size` bytes whose stored `data` is longer: at most its excess, in whole 16s.
+fn stored_lead(data: &[u8], size: u64) -> usize {
+    zero_lead(data).min(data.len().saturating_sub(size as usize) & !15)
+}
+
 fn zero_lead(data: &[u8]) -> usize {
     let mut pos = 0;
     while data.get(pos..pos + 16).is_some_and(|b| b.iter().all(|&x| x == 0)) {
@@ -319,6 +324,11 @@ impl Archive {
         if e.chunks.is_empty() && e.size > e.stored {
             pos = zero_lead(&data);
         }
+        // A stored (not deflated) entry leads with them too on PS5: it shows as 16 or more stored bytes past the
+        // size, where padding to 16 leaves fewer. The lead can't be longer than that excess.
+        if e.chunks.is_empty() && e.stored >= e.size + 16 {
+            pos = stored_lead(&data, e.size);
+        }
         if let Some(c) = &e.cipher {
             let key = exe.key(c.key, MAGIC_ENC)?;
             if let Some(first) = e.chunks.first().filter(|c| c.codec == 3) {
@@ -342,6 +352,7 @@ impl Archive {
                 ensure!(out.len() as u64 == e.size, "deflate entry inflated to {} bytes, not {}", out.len(), e.size);
                 return Ok(out);
             }
+            data.drain(..pos);
             data.truncate(e.size as usize); // stored sizes are padded to 16
             return Ok(data);
         }
@@ -703,6 +714,16 @@ mod tests {
         let mut out = Vec::new();
         flate2::read::DeflateDecoder::new(&led[zero_lead(&led)..]).read_to_end(&mut out).unwrap();
         assert_eq!(out, text);
+    }
+
+    /// A PS5 stored entry's lead is its zero blocks up to its excess over the size; a resource that starts with zeros
+    /// keeps them.
+    #[test]
+    fn a_stored_entrys_zero_lead_is_skipped() {
+        let body = [&[0u8; 32][..], b"RSC"].concat();
+        let led = [&[0u8; 16][..], &body].concat();
+        assert_eq!(stored_lead(&led, body.len() as u64), 16);
+        assert_eq!(stored_lead(&[&body[..], &[0u8; 13]].concat(), body.len() as u64), 0);
     }
 
     #[test]

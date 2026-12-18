@@ -68,7 +68,7 @@ pub static PS5: Platform = Platform {
     letter: b'p',
     rdata: crate::exe::ps5_image,
     keys: crate::exe::scan_ps5,
-    tiling: |_| None,
+    tiling: ps5_tiling,
     stores: &PS5,
     ..XBOX_SERIES
 };
@@ -143,6 +143,31 @@ fn pattern_64k(bytes: usize, block: bool) -> Option<&'static str> {
         (4, false) => "xxyyxyyxyxyxyx",
         (2, false) => "xxxyyyxyxyxyxyx",
         (1, false) => "xxxyyyxyyxyxyxyx",
+        _ => return None,
+    })
+}
+
+/// PS5 tile mode 5 is the Xbox's 4 KiB tiling, bit for bit (the standard swizzle of KytyPS5's
+/// src/graphics/guest_gpu/tile.cpp, MIT, as ViceViewerVI ports it); mode 9 is its 64 KiB one (`PS5_64K`).
+fn ps5_tiling(mode: u8) -> Option<&'static Tiling> {
+    match mode {
+        5 => Some(&GFX10_4K),
+        9 => Some(&PS5_64K),
+        _ => None,
+    }
+}
+
+/// PS5 64 KiB tiles: the 4 KiB pattern, then address bits 12 to 15 from y, x, y and x (KytyPS5's tile.cpp, MIT;
+/// ViceViewerVI's `Offset64K`). The Xbox's 64 KiB tiles (`GFX10_64K`) order the low bits otherwise.
+pub static PS5_64K: Tiling = Tiling { pattern: ps5_pattern_64k, mips: mip_chain };
+
+fn ps5_pattern_64k(bytes: usize, block: bool) -> Option<&'static str> {
+    Some(match (bytes, block) {
+        (16, true) => "yyxxyxyxyxyx",
+        (8, _) => "xyyxxyxyxyxyx",
+        (4, false) => "xxyyyxyxyxyxyx",
+        (2, false) => "xxxyyyxyxyxyxyx",
+        (1, false) => "xxxxyyyyyxyxyxyx",
         _ => return None,
     })
 }
