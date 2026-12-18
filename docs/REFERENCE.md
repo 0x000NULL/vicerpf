@@ -599,7 +599,7 @@ UTF-8. A refusal names the file and says what to give instead.
   the clip's own bytes. A changed sequence is written again with static and 16-bit channels, at the end of
   the clip, so the clip grows (a female walk with one arm turned: 128 KiB to 320 KiB, a whole 64 KiB block, as
   the page map has no slot for a second). Bake cubic splines to linear keys first. A changed clip plays in the
-  game (the twenty-ninth and thirtieth launches, below); a picture check of the pose is not done yet.
+  game (the twenty-ninth to thirty-first launches, below); a picture check of the pose is not done yet.
 - A sound from any common file: `<NNN_hash>.wav` (PCM of 8 to 32 bits, or float, any rate and channels),
   `.ogg` (Ogg Vorbis), `.flac` or `.mp3` is decoded (lewton, claxon, puremp3), given the stream's channels
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in
@@ -1273,7 +1273,7 @@ would: `vicerpf mod loader --yes` put vicerpf-modloader v0.2.0 into an empty mod
 against 0.3871 and 0.4192 with no mod. Logs in `H:\GTA6\layers\results\vicerpf-v27-v28-rel050-1-larp-20261218-050859`
 and `vicerpf-v27-v28-rel050-2-larp-20261218-051636`.
 
-The twenty-ninth and thirtieth launches (2026-12-18, larp with `LARP_SAFE_MODE=0`, one run each) played a clip
+The twenty-ninth to thirty-first launches (2026-12-18, larp with `LARP_SAFE_MODE=0`, one run each) played a clip
 from glTF (V12). A ViceMenu Lua script (`H:\GTA6\research-scratch\launch9\v12lua\scripts\v12clip\main.lua`)
 waits 15 s in the world, plays the female high-heel walk's `move` clip on the player through
 PLAY_ENTITY_SCRIPTED_ANIM with the block ViceMenu's Animations page fills, and logs every 250 ms whether the clip
@@ -1293,7 +1293,12 @@ is the walk's glTF from `convert --clip` with the left upper arm turned about it
 - Not done: a picture check. The pictures of the same clip time differ too much between loops (the player
   hops and drifts as the game blends its own movement in, and phone messages come and go) for a colour test to
   tell the arm from the control.
-- Results: `H:\GTA6\layers\results\vicerpf-v27-v29-*` and `vicerpf-v27-v30-*` (ViceHook.log has the samples).
+- 07:37 and 07:42 (the thirty-first launch: the clip on a tourist ped spawned 4 m to the player's right, the
+  camera 2.5 m off its left side): it played in all 161 and 160 samples, and at the same clip time the changed
+  clip's left hand is 0.168 m from the control's (median of 105 pairs) against 0.068 m between the control's two
+  loops (72 pairs). The pictures still don't make a check: the model spawns in a random outfit (a patterned shirt
+  and trousers in one run, a white T-shirt and shorts in the other), so a colour test measures the clothes.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v29-*` to `vicerpf-v27-v31-*` (ViceHook.log has the samples).
 
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
