@@ -223,6 +223,16 @@ pub fn chunk_word(c: &Chunk, fmt: u8, at: u64) -> Result<u64> {
     })
 }
 
+/// The whole 16-byte blocks of zeros `data` starts with: an unchunked deflate entry's lead (no deflate stream starts
+/// with 16 zeros).
+fn zero_lead(data: &[u8]) -> usize {
+    let mut pos = 0;
+    while data.get(pos..pos + 16).is_some_and(|b| b.iter().all(|&x| x == 0)) {
+        pos += 16;
+    }
+    pos
+}
+
 impl Archive {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(exe: &Exe, path: &Path) -> Result<Archive> {
@@ -303,6 +313,12 @@ impl Archive {
         // data, and the cipher's stripes and counter start with them.
         let chunked: usize = e.chunks.iter().map(|c| (c.stored + c.pad) as usize).sum();
         let mut pos = if e.chunks.is_empty() { 0 } else { data.len().checked_sub(chunked).context("chunks larger than the stored data")? };
+        // An unchunked deflate entry may lead with zero bytes too (16 on PS5: 598,184 of them in 01.002.001; none on
+        // Xbox): a deflate stream can't start with 16 zeros (a stored block whose length and its complement are both
+        // 0), so whole zero blocks at the start are the lead, and the stream and the cipher's counter start after it.
+        if e.chunks.is_empty() && e.size > e.stored {
+            pos = zero_lead(&data);
+        }
         if let Some(c) = &e.cipher {
             let key = exe.key(c.key, MAGIC_ENC)?;
             if let Some(first) = e.chunks.first().filter(|c| c.codec == 3) {
@@ -322,7 +338,7 @@ impl Archive {
                 // location (0x1400F62E0), which is 1 on exactly the 161 entries whose size exceeds their
                 // stored bytes; the Entry does not carry that byte, so the size tells them here.
                 let mut out = Vec::with_capacity(e.size as usize);
-                flate2::read::DeflateDecoder::new(&data[..]).read_to_end(&mut out).context("deflate entry")?;
+                flate2::read::DeflateDecoder::new(&data[pos..]).read_to_end(&mut out).context("deflate entry")?;
                 ensure!(out.len() as u64 == e.size, "deflate entry inflated to {} bytes, not {}", out.len(), e.size);
                 return Ok(out);
             }
@@ -671,6 +687,22 @@ mod tests {
             }
             let _ = parse_plain(&m);
         }
+    }
+
+    /// A PS5 deflate entry's 16 zero bytes ahead of its stream are its lead; a stream alone has none, and the stream
+    /// inflates once they are skipped.
+    #[test]
+    fn a_deflate_entrys_zero_lead_is_skipped() {
+        use std::io::{Read, Write};
+        let text = b"a PS5 entry, deflated, after 16 zero bytes ".repeat(40);
+        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&text).unwrap();
+        let stream = z.finish().unwrap();
+        let led = [&[0u8; 16][..], &stream].concat();
+        assert_eq!((zero_lead(&stream), zero_lead(&led), zero_lead(&[0u8; 15])), (0, 16, 0));
+        let mut out = Vec::new();
+        flate2::read::DeflateDecoder::new(&led[zero_lead(&led)..]).read_to_end(&mut out).unwrap();
+        assert_eq!(out, text);
     }
 
     #[test]

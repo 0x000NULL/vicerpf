@@ -301,10 +301,32 @@ of { u64 id << 32 | flags << 24, u64 blob, u64 length } at 0x1466E5900 (filled b
 
 ## Platforms
 
-Only the Xbox Series build has been seen. No PC or PS5 file was on hand, so this section says what the
-Xbox executable shows of other platforms, not how their files look. vicerpf keeps what may differ in one
-value per platform (`vicerpf_core::platform`); only Xbox Series is filled in, and an executable or an
-archive of another platform is refused with what was found.
+Two builds have been seen: Xbox Series 1.0.2.1 and PS5 01.002.001 (2026-12-18, from the owner's dump). No PC
+file was on hand. vicerpf keeps what may differ in one value per platform (`vicerpf_core::platform`); Xbox
+Series and PS5 are filled in, and an executable or an archive of another platform is refused with what was
+found.
+
+PS5, as found in its files:
+
+- The executable is `eboot.bin`. In the dump it is a signed one (SELF, magic 0x5414F5EE; the PS4's is
+  0x4F153D1D) whose segments are stored as they are: none of its 12 has flag 0x2 (encrypted) or 0x8 (deflated).
+  The SELF holds its segment table (0x20 bytes a segment from +0x20, the count at +0x18), then the ELF's header
+  and program headers (at 0x1A0 here), and each program header's bytes in the segment whose flags name it (bits
+  20 and up, with 0x800 set). vicerpf reads the ELF that way (core/src/exe.rs `ps5_image`), and a decrypted
+  ELF as it is; it does not decrypt one.
+- The keys are the Xbox build's kind: key records `{ id << 32 | 0x02000000, blob, 0x10F4 }` (21 of them: 0x1,
+  0x3, 0x10000005, 0x10000006, 0x10000008, 0x1000000E to 0x10000014, 0x10000021 to 0x10000028, 0xC3), the
+  blobs' pointers filled by R_X86_64_RELATIVE relocations (the dynamic segment's DT_RELA and DT_RELASZ), and the
+  white-box input tables and T-tables as in `.rdata` on Xbox. ViceViewerVI's notes (MIT) say the same.
+- An archive's header byte +0x19 is `p` (all 40 archives), and its TOC cipher type (+0x2E >> 1) is 3, whose
+  key is 0x10000005; the Xbox build's is 4 with 0x10000001. The Xbox executable has no key 0x10000005.
+- Big archives are split: `x.rpf` and `x_concat.rpf` (and `audio_concat.rpf`, `script_concat.rpf` with no `x.rpf`
+  beside them), each an archive of its own.
+- An entry stored as one deflate stream (no chunk table, its size more than its stored bytes) starts with 16 zero
+  bytes on PS5 (598,184 of them, nearly all in the `_bvh4` and `_bvh8` packs), and the stream and the cipher's
+  counter start after them, as they do after the zeros ahead of a chunked entry. The Xbox build's 161 have none.
+- common.rpf has the same 418 entries as the Xbox build's, every one the same bytes.
+- Not known yet: the texture tile layout and format codes. vicerpf refuses a PS5 texture for now.
 
 What the value holds, and where the Xbox Series facts come from:
 
@@ -346,10 +368,9 @@ What the executable shows of other platforms:
 - Texture stores (`.ttpf`) carry their own tile mode (Texture stores): the game gives mode 0 Gfx10's
   64 KiB S swizzle and the others the 4 KiB one of the dictionaries (0x1451FB801 to 0x1451FB879);
   vicerpf reads them with `GFX10_64K` and the dictionaries' 4 KiB tiling (src/ttpf.rs).
-- Of the PS5 build, only what ViceViewerVI's notes (github.com/rpfexplorer/ViceViewerVI) say is known
-  here: a texture dictionary is a dictionary of texture headers whose pixels are in the physical block.
-  Its tile layout,
-  format codes, extension letter, executable name and keys are not known.
+- Of the PS5 build's textures, only what ViceViewerVI's notes (github.com/rpfexplorer/ViceViewerVI) say is
+  known here: a texture dictionary is a dictionary of texture headers whose pixels are in the physical block.
+  Its tile layout and format codes are not known (above, PS5).
 
 ## Which archives the game mounts (found in the game's files, not yet tried in the game)
 
