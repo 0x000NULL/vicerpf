@@ -1550,6 +1550,15 @@ move to the end of the resource, its hash into the map's first empty slot from i
 root's count goes up. A map is not filled past 7/8 (the table refuses more). Not yet shown in the game:
 whether it finds an added label.
 
+New string pages (vicerpf's choice, issue #10): text that does not fit in the last page's 1 MiB starts a
+new page after it. A string's word names its page as 4 + the page's number, which in every table of the
+package is also its record's place + 1: the pages are records 3, 4, 5, ... after the values, the root and
+the map. So a new page's record goes right after the last page's, the records that followed move down one
+(in the Polish `global`, 0x956A9DF5 and 0x10075946 from 6 and 7), the whole list moves to the end of the
+resource (+0x38 and its count at +0x4C updated) and the root's count of pages goes up. A table whose
+pages are not those records is refused. Not tried in the game: whether it reads the added pages, and
+whether anything finds the moved records by their place.
+
 The labels are 32-bit hashes; their text is not stored. vicerpf converts a resource with `0DRP` at +0x10
 to JSON when it has these regions, and any other to XML, as a PSIN file (below).
 

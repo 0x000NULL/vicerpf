@@ -46,6 +46,9 @@ struct Layout {
     root: Option<usize>,
 }
 
+/// The most a string page holds: a string's offset in its page has 20 bits.
+const PAGE: usize = 0x10_0000;
+
 /// The size of one group of the map: 16 control bytes and 16 slots of 16 bytes.
 const GROUP: usize = 16 + 16 * 16;
 
@@ -117,7 +120,8 @@ pub fn entries(d: &[u8]) -> Result<Option<Vec<(u32, String)>>> {
 
 /// `d` with the texts of `edits` (key, text) put in; the same bytes when every text is already the
 /// table's. A text that fits the label's own bytes goes over them, and the table keeps its size. Other
-/// new texts go at the end of the last string page, which moves to the end of the resource,
+/// new texts go at the end of the last string page, which moves to the end of the resource (past 1 MiB
+/// into new pages after it, whose records go in after the last page's, the records moved to the end too),
 /// and the resource is zero-padded to a multiple of 64 KiB (under 32 MiB); +0x4E becomes 0, so nothing
 /// is trimmed (the moved page lies past where a nonzero used size would cut). A key the table does not
 /// have is a new label: a value for it goes at the end of the values, which move to the end of the
@@ -171,24 +175,38 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
         }
     }
     page.copy_from_slice(&out[last_at..last_at + last_len]);
+    // a text goes into the last page while it fits in 1 MiB, else into a new page after it (issue #10)
+    let mut more: Vec<Vec<u8>> = Vec::new();
     for (key, text) in rest.into_iter().map(|i| &edits[i]) {
-        let word = (page.len() as u64) << 20 | kind;
+        ensure!(text.len() < PAGE, "label 0x{key:08X}: its text alone passes 1 MiB");
+        let cur = more.last().map_or(page.len(), |p| p.len());
+        if cur + text.len() + 1 > PAGE {
+            more.push(Vec::new());
+        }
+        let k = kind + more.len() as u64;
+        let p = more.last_mut().unwrap_or(&mut page);
+        let word = (p.len() as u64) << 20 | k;
         match slots.get(key) {
             Some(&w) => words.push((w, word)),
             None => added.push((*key, word)),
         }
-        page.extend_from_slice(text.as_bytes());
-        page.push(0);
+        p.extend_from_slice(text.as_bytes());
+        p.push(0);
     }
     if words.is_empty() && added.is_empty() {
         return Ok(out);
     }
-    ensure!(page.len() <= 0x10_0000, "the last string page would pass 1 MiB ({} bytes)", page.len());
     out.resize(out.len().next_multiple_of(16), 0);
     let at = out.len();
     out.extend_from_slice(&page);
     out[record + 4..record + 8].copy_from_slice(&(page.len() as u32).to_le_bytes());
     out[record + 8..record + 16].copy_from_slice(&(0x5000_0000 + at as u64).to_le_bytes());
+    let mut new_pages = Vec::new();
+    for p in &more {
+        out.resize(out.len().next_multiple_of(16), 0);
+        new_pages.push((p.len(), out.len()));
+        out.extend_from_slice(p);
+    }
     for (w, word) in words {
         out[w..w + 8].copy_from_slice(&word.to_le_bytes());
     }
@@ -214,6 +232,30 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
         out[v_rec + 4..v_rec + 8].copy_from_slice(&(values.len() as u32).to_le_bytes());
         out[v_rec + 8..v_rec + 16].copy_from_slice(&(0x5000_0000 + v_new as u64).to_le_bytes());
         out[root + 4..root + 8].copy_from_slice(&((keys + added.len()) as u32).to_le_bytes());
+    }
+    if !new_pages.is_empty() {
+        // new pages need records of their own, right after the last page's: a string's word names its page
+        // as 4 + its number, which is also its record's place + 1 (the pages are records 3, 4, 5, ...). So
+        // the records go, with the new ones put in, to the end of the resource, and the root counts them.
+        let root = l.root.context("this table has no root record (0x99331089): string pages cannot be added to it")?;
+        let regions = (rd64(&out, 0x38).unwrap() - 0x5000_0000) as usize;
+        let n = u16::from_le_bytes(out[0x4C..0x4E].try_into()?) as usize;
+        let after = (record - regions) / 16 + 1;
+        ensure!(after as u64 == kind, "the table's string pages are not its records 3, 4, 5, ...: string pages cannot be added to it");
+        let mut recs = out[regions..regions + 16 * after].to_vec();
+        for &(len, p) in &new_pages {
+            recs.extend_from_slice(&0x10u32.to_le_bytes());
+            recs.extend_from_slice(&(len as u32).to_le_bytes());
+            recs.extend_from_slice(&(0x5000_0000 + p as u64).to_le_bytes());
+        }
+        recs.extend_from_slice(&out[regions + 16 * after..regions + 16 * n]);
+        out.resize(out.len().next_multiple_of(16), 0);
+        let r = out.len();
+        out.extend_from_slice(&recs);
+        out[0x38..0x40].copy_from_slice(&(0x5000_0000 + r as u64).to_le_bytes());
+        out[0x4C..0x4E].copy_from_slice(&((n + new_pages.len()) as u16).to_le_bytes());
+        let pages = rd32(&out, root + 8).unwrap() + new_pages.len() as u32;
+        out[root + 8..root + 12].copy_from_slice(&pages.to_le_bytes());
     }
     // The game pours the chunks into the resource's blocks, and a block is stored as its whole 64 KiB
     // part and the rest (core/src/write.rs): nothing may cross the end of that part. A whole number of
@@ -369,6 +411,40 @@ pub mod tests {
         assert_eq!((both.len(), entries(&both).unwrap().unwrap()), (s.len(), vec![(0x1234, "Dosh".to_string()), (0x7C40_7083, "Dosh".to_string())]));
         let one = apply(&s, &[(0x7C40_7083, "Dosh".into())]).unwrap();
         assert_eq!((one.len() > s.len(), entries(&one).unwrap().unwrap()), (true, vec![(0x1234, "Cash".to_string()), (0x7C40_7083, "Dosh".to_string())]));
+    }
+
+    /// Texts past 1 MiB go into new string pages after the last (issue #10): their records go in after the
+    /// last page's, as the game's tables number them (pages are records 3, 4, 5, ...), and the root counts them.
+    #[test]
+    fn texts_past_one_mib_start_new_string_pages() {
+        // table()'s records in the game's order: values, root, map, then the page
+        let mut d = table();
+        let rec = |d: &[u8], i: usize| d[0x60 + 16 * i..0x70 + 16 * i].to_vec();
+        let order: Vec<Vec<u8>> = [1, 3, 2, 0].iter().map(|&i| rec(&d, i)).collect();
+        for (i, r) in order.iter().enumerate() {
+            d[0x60 + 16 * i..0x70 + 16 * i].copy_from_slice(r);
+        }
+        assert_eq!(entries(&d).unwrap().unwrap(), vec![(0x7C40_7083, "Cash".to_string())]);
+        // 13 new labels of 200,000 bytes and a new text for Cash: 2.6 MB, three pages
+        let mut edits: Vec<(u32, String)> = (0..13u32).map(|i| (0x100 + i, char::from(b'a' + i as u8).to_string().repeat(200_000))).collect();
+        edits.push((0x7C40_7083, "Money".into()));
+        let e = apply(&d, &edits).unwrap();
+        let mut want: Vec<(u32, String)> = edits.clone();
+        want.sort_by_key(|x| x.0);
+        assert_eq!(entries(&e).unwrap().unwrap(), want);
+        let l = layout(&e).unwrap().unwrap();
+        assert_eq!(l.pages.len(), 3);
+        assert!(l.pages.iter().all(|p| p.2 <= PAGE));
+        // the records: the three pages are records 3, 4 and 5; the root counts 3 pages and 14 labels
+        let r = (rd64(&e, 0x38).unwrap() - 0x5000_0000) as usize;
+        let kinds: Vec<u32> = (0..6).map(|i| rd32(&e, r + 16 * i).unwrap()).collect();
+        assert_eq!((kinds, u16::from_le_bytes([e[0x4C], e[0x4D]])), (vec![0xA847_8889, 0x9933_1089, 0x0101, 0x10, 0x10, 0x10], 6));
+        assert_eq!(rd32(&e, l.root.unwrap() + 8), Some(3));
+        assert_eq!(rd32(&e, l.root.unwrap() + 4), Some(14));
+        // a single text of 1 MiB or more is refused
+        assert!(apply(&d, &[(0x7C40_7083, "x".repeat(PAGE))]).is_err());
+        // table()'s own order (the page first) cannot take new pages: its word does not name its record
+        assert!(apply(&table(), &edits).is_err());
     }
 
     /// The map of the table (offset, size) in `d`, as `layout` finds it.

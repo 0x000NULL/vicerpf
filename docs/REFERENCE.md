@@ -523,7 +523,9 @@ UTF-8. A refusal names the file and says what to give instead.
   taken as the hash it spells, as for a replacement; such an entry gets no 32-bit hash, which is not known.
   An added `.xml` must be UTF-8, as a replacement must; an `<rbf>` file that does not read is refused, not added as text.
 - `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
-  (a table keeps up to 1 MiB of text per page). A label the table does not have is added (by its name,
+  (a table keeps up to 1 MiB of text per page), and past 1 MiB into new pages after it (issue #10: all
+  36,888 labels of the Polish `global` at 2.5 times the English length gave 8 pages, 5 new, and read back
+  the same). Whether the game reads a table with more pages than it shipped with has not been tried. A label the table does not have is added (by its name,
   which is hashed with joaat as the game's scripts hash it, or as `0x` and 8 hex digits), up to 7/8 of
   its map (`global`: 20,456 more); whether the game shows an added label has not been tried. A label left out of the
   JSON keeps its text; a label given twice takes the last text given.
