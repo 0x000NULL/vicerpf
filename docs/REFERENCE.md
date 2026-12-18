@@ -1166,6 +1166,40 @@ took both packages as vicerpf mods, and the patch mods went on top of the LML pa
   `vicerpf-v27-v7-mod-<n>-victory-20261217-*` (with `oml.log`), and the two larp runs
   `vicerpf-v27-v12-control-1-larp-20261217-100152` and `-100716`.
 
+The thirteenth to fifteenth launches (2026-12-17, VIctory-NVIDIA's diagnostics build and larp, each run a fresh
+start from a copy of the 2026-12-13 save, larp with `LARP_SAFE_MODE=0`, the mod loader built at vicerpf-modloader
+771d501) checked a write in place, a text table added and one deleted, and a sound added to a bank. Control runs
+had the same loader and steps and no mod.
+
+- Labels written in place (17 pause menu texts as W strings of the same length, so `data.rpf` keeps its size
+  and its signature): in all four runs (VIctory 12:28 and 14:31, larp 15:00 and 16:25) the loader logged
+  `signature check left on`, the game read the changed `global.zldbmt`, and the map tab read WWW. The tab's
+  label measured 0.0244 under VIctory and 0.0243 under larp, against 0.0216 for MAP in the control runs.
+- A text table added (`vicerpf_test.zldbmt` in `american_final.rpf`, the same W labels, named in
+  `textdatabases.zmt`; `global` not changed): in all four runs (VIctory 14:41 and 14:44, larp 16:13 and 16:20)
+  the game read `textdatabases.zmt` and then the new table, and the map tab read WWW, the same measures as
+  above. So the game took the label from the added table.
+- A text table deleted (`global.zldbmt` taken out of `american_final.rpf`): under VIctory (12:46 and 14:46) the
+  pause list kept its icons and lost its text (no bright pixels where the rows' text is, against 0.0377 in the
+  control run), and the walk stopped there. The larp runs come next.
+- A sound added to a bank. A bank the audio metadata lists (`core.metadata.rpf/85428c98e5b4a8a6`) is loaded
+  whole at the size the metadata gives. With its records changed to the new size, the game read the changed
+  table and then hung while loading (12:31, stopped after 10 minutes); with them unchanged, it skipped the bank.
+  So vicerpf refuses a size change to a listed bank. A streamed bank is not listed: `draw_bridge.awc` of
+  `core.script.rpf`, with a tick added as a new sound, was read in all four runs (VIctory 15:52 and 15:55,
+  larp 15:59 and 16:05), and every run walked the menus to the end. An earlier pair used `10a.awc` of
+  `core.dispatch.dispatch_central.rpf`, which neither run read: the dispatch banks are picked per run. Whether
+  the added sound plays was not checked: the game plays a sound only where its sound metadata names it.
+- An extra archive named in the language change set (`data/lang/vicerpf_extra.rpf`) was not opened (12:43),
+  while the changed change set was read: that change set most likely mounts only the archive of the language
+  the game is set to.
+- Changed after failures, with the reason. `state.py`, which reads the menu state from the window's picture,
+  never saw larp's pause menu (the twelfth launch, and the fourteenth's larp control-1 and V5 run): larp draws
+  the game inside a black border (2,917 x 1,641 in a 3,712 x 2,051 window), and the checks' boxes were placed
+  on the whole window. Both scripts now crop to what the game drew. Two checks were added: the map tab's label
+  width (WWW against MAP) and the pause rows' text.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v13-*`, `vicerpf-v27-v14-*` and `vicerpf-v27-v15-*`.
+
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
