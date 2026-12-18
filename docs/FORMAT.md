@@ -340,6 +340,13 @@ PS5, as found in its files:
   tiling (as for dictionaries' mode 9), 1 to 3 the 4 KiB one. ttdb_ui (43 textures, modes 0 and 1) and ttdb_vfx
   (17) of core_restofworld decode to the same pixels as the Xbox build's. `data/ttdb/ui/platform.ttpf` holds each
   console's own controller pictures, so its textures differ.
+- With no chunks, a PS5 store's cube maps (tile modes 9 to 12) don't name the chunk their faces start in. The bytes
+  are the Xbox build's, so the faces start after the snapshots streamed first: the whole cube from level n down to
+  level 1 (n the tile mode less 9), each with 2 more 4 KiB pages a face from 128 px up (as ViceViewerVI's notes
+  say). All 375 cube maps of lighting.ttpf read the same as the Xbox build's this way, and the arrays of
+  ttdb_graphics too. The R16 array that fills twice the room its tiles give is refused on both builds. Two 32 px
+  cube maps of lighting.ttpf (11e785aa936fb140, 7dc01c4ec84af00c) come out of bcpack-rs as zeros on Xbox; vicerpf's
+  own reader gets their pixels on both builds.
 
 What the value holds, and where the Xbox Series facts come from:
 

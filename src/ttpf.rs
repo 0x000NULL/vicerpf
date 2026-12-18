@@ -149,13 +149,63 @@ impl Store {
         let word = |v: u64| v << 18; // a stored chunk at virtual (and file) offset v
         let mut st = Store { path: path.to_path_buf(), words: Vec::new(), textures, platform, index: data, plain: true };
         let mut cuts: Vec<u64> = st.textures.iter().map(|t| t.vstart).chain([size]).collect();
-        cuts.extend(st.textures.iter().filter(|t| readable(platform, t)).filter_map(|t| st.form(t).ok()).zip(st.textures.iter().filter(|t| readable(platform, t))).map(|((_, total), t)| t.vstart + total));
+        // where each texture's levels end, an array's after all its slices (a cube map's faces are found otherwise),
+        // when that is before the next texture: one that runs past it is laid out some other way, and is not read
+        let mut starts: Vec<u64> = st.textures.iter().map(|t| t.vstart).chain([size]).collect();
+        starts.sort_unstable();
+        let next = |v: u64| starts[starts.partition_point(|&s| s <= v)..].first().copied().unwrap_or(size);
+        cuts.extend(st.textures.iter().filter(|t| !t.is_cube()).filter_map(|t| {
+            let end = t.vstart + st.form(&bcpack::ttpf::Texture { array_size: 1, ..t.clone() }).ok()?.1 * t.array_size as u64;
+            (end <= next(t.vstart)).then_some(end)
+        }));
         cuts.retain(|&v| v >= 16 + 24 * count as u64 && v <= size);
         cuts.sort_unstable();
         cuts.dedup();
         st.words = [0].into_iter().chain(cuts.into_iter().map(word)).collect();
         ensure!(st.words.len() >= 3, "a store with no textures");
         Ok(st)
+    }
+
+    /// Whether `len` bytes from `t`'s start stay in its own space: in a PS5 store (`plain`) a made-up chunk can end
+    /// where another texture starts.
+    fn fits(&self, t: &bcpack::ttpf::Texture, len: u64) -> bool {
+        !self.plain || self.textures.iter().all(|o| o.vstart <= t.vstart || o.vstart >= t.vstart + len)
+    }
+
+    /// Whether a PS5 store holds only zeros from `len` bytes after `t`'s start up to the next texture, as it does
+    /// after the levels of the textures vicerpf reads. Bytes there mean slices laid out otherwise (an R16 array of
+    /// ttdb_graphics fills twice the room its tiles give, as on Xbox). True for an Xbox store.
+    fn zeros_after(&self, t: &bcpack::ttpf::Texture, len: u64) -> bool {
+        if !self.plain {
+            return true;
+        }
+        let next = self.textures.iter().map(|o| o.vstart).filter(|&v| v > t.vstart).min().unwrap_or(vstart(*self.words.last().unwrap()));
+        let Some(gap) = next.checked_sub(t.vstart + len) else { return false };
+        std::fs::File::open(&self.path).and_then(|mut f| {
+            f.seek(SeekFrom::Start(t.vstart + len))?;
+            let mut b = vec![0u8; gap as usize];
+            f.read_exact(&mut b)?;
+            Ok(b.iter().all(|&x| x == 0))
+        }).unwrap_or(false)
+    }
+
+    /// Where a PS5 store's cube maps `t` start, after the snapshots streamed before them: with no chunks to name,
+    /// the whole cube from level n down to level 1 (n the tile mode less 9), as the Xbox build's chunks hold them,
+    /// each with 2 more pages a face from 128 px up (as ViceViewerVI's notes have it, MIT). All 375 cube maps of
+    /// lighting.ttpf read the same as the Xbox build's this way.
+    fn snapshots(&self, t: &bcpack::ttpf::Texture) -> Result<u64> {
+        (1..=(t.tile_mode.saturating_sub(9)).min(t.mips - 1))
+            .map(|l| {
+                let (w, h) = ((t.width >> l).max(1), (t.height >> l).max(1));
+                let chain = self.form(&bcpack::ttpf::Texture { array_size: 1, tile_mode: 1, width: w, height: h, mips: t.mips - l, ..t.clone() })?.1;
+                Ok((chain + if w.max(h) >= 128 { 0x2000 } else { 0 }) * t.array_size as u64)
+            })
+            .sum()
+    }
+
+    /// Whether this is a PS5 store (`plain`).
+    pub fn is_plain(&self) -> bool {
+        self.plain
     }
 
     /// The texture a file stem names: 16 hex digits, or a name (its name64, the store's key).
@@ -178,7 +228,7 @@ impl Store {
     fn layout(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Range<usize>)> {
         let (tex, total) = self.form(t)?;
         let k0 = self.word_at(t.vstart).context("the texture does not start a chunk")?;
-        let k1 = self.word_at(t.vstart + total).context("the texture's levels do not end a chunk")?;
+        let k1 = self.word_at(t.vstart + total).filter(|_| self.fits(t, total)).context("the texture's levels do not end a chunk")?;
         Ok((tex, k0..k1))
     }
 
@@ -278,7 +328,11 @@ impl Store {
             ensure!(t.array_size % 6 == 0 && t.width == t.height, "cube maps of {} faces, {} x {}", t.array_size, t.width, t.height);
             let (tex, total) = self.form(&bcpack::ttpf::Texture { array_size: 1, tile_mode: 1, ..t.clone() })?;
             let k0 = self.word_at(t.vstart).context("the cube maps do not start a chunk")?;
-            let base = vstart(*self.words.get(k0 + (t.tile_mode - 9) as usize).context("no chunk for the tile mode's snapshot")?) - t.vstart;
+            let base = if self.plain {
+                self.snapshots(t)?
+            } else {
+                vstart(*self.words.get(k0 + (t.tile_mode - 9) as usize).context("no chunk for the tile mode's snapshot")?) - t.vstart
+            };
             let end = base + total * t.array_size as u64;
             let k1 = (k0..self.words.len()).find(|&k| vstart(self.words[k]) >= t.vstart + end).context("the faces run past the store")?;
             let data = self.read(&mut std::fs::File::open(&self.path)?, k0..k1, None)?;
@@ -302,7 +356,7 @@ impl Store {
         let k0 = self.word_at(t.vstart).context("the array does not start a chunk")?;
         // an array whose slices take more room than the tile pattern gives (an R16 one of 1.0.2.1: twice) is laid out
         // some way vicerpf does not know: not read, as volumes are, rather than a failure
-        let Some(k1) = self.word_at(t.vstart + total * t.array_size as u64) else {
+        let Some(k1) = self.word_at(t.vstart + total * t.array_size as u64).filter(|_| self.fits(t, total * t.array_size as u64) && self.zeros_after(t, total * t.array_size as u64)) else {
             return Err(anyhow::Error::new(crate::convert::NotRead("store arrays laid out otherwise")).context(format!("{} slices of DXGI {}: they take more room than their tiles give, a layout vicerpf does not know", t.array_size, t.dxgi)));
         };
         let data = self.read(&mut std::fs::File::open(&self.path)?, k0..k1, bcpack::pixels::mode_from_dxgi(t.dxgi).map(|m| m.0))?;
@@ -314,6 +368,20 @@ impl Store {
         let st = bcpack::ttpf::Store::open(&self.path)?;
         let t = st.textures()?;
         Ok((st, t))
+    }
+}
+
+impl Store {
+    /// An array or cube maps of a PS5 store as DDS, the file `slices_dds` writes for the same texture of an Xbox
+    /// store: block formats through bcpack-rs's DDS writer, pixel formats through texture.rs's.
+    pub fn plain_slices_dds(&self, t: &bcpack::ttpf::Texture) -> Result<Vec<u8>> {
+        let (tex, slices) = self.array_slices(t)?;
+        if !tex.format.block {
+            return Ok(texture::dds_slices(&tex, &slices));
+        }
+        let chains: Vec<Vec<&[u8]>> = slices.iter().map(|l| l.iter().map(Vec::as_slice).collect()).collect();
+        let refs: Vec<&[&[u8]]> = chains.iter().map(Vec::as_slice).collect();
+        Ok(bcpack::ttpf::dds_subresources(&refs, t.width, t.height, t.dxgi, t.is_cube())?)
     }
 }
 
@@ -752,7 +820,6 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-
     /// A PNG of `side` x `side` pixels of one colour.
     pub(crate) fn flat_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -760,6 +827,16 @@ pub(crate) mod tests {
         enc.set_color(png::ColorType::Rgba);
         enc.write_header().unwrap().write_image_data(&rgba.repeat((side * side) as usize)).unwrap();
         out
+    }
+
+    /// A PS5 cube map's faces start where the Xbox build's chunk for its tile mode does: 73,728 bytes in for
+    /// 0025241fc5854675 of lighting.ttpf (128 px, 8 levels, mode 11), 270,336 for 006c24a91df06cbc (256 px, 9
+    /// levels, mode 12), and at once for mode 9.
+    #[test]
+    fn ps5_cube_maps_start_after_their_snapshots() {
+        let st = Store { path: PathBuf::new(), words: vec![0], textures: Vec::new(), platform: vicerpf_core::platform::PS5.stores, index: Vec::new(), plain: true };
+        let cube = |side: u32, mips: u32, tile_mode: u32| bcpack::ttpf::Texture { index: 0, hash: 0, width: side, height: side, mips, non_tail: 0, dimension: 2, dxgi: 98, array_size: 6, tile_mode, vstart: 0 };
+        assert_eq!([cube(128, 8, 11), cube(256, 9, 12), cube(256, 1, 9)].map(|t| st.snapshots(&t).unwrap()), [73_728, 270_336, 0]);
     }
 
     /// A PS5 store: the index at 0, then a 256x256 BC1 texture in the PS5's 64 KiB tiles at page 1 and zeros after

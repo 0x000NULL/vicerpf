@@ -477,7 +477,10 @@ type Upstream = std::cell::OnceCell<std::result::Result<(bcpack::ttpf::Store, Ve
 /// reads it, opened at the first array or cube map.
 fn store_texture(st: &crate::ttpf::Store, t: &bcpack::ttpf::Texture, up: &Upstream, dds_too: bool) -> Result<(&'static str, Vec<u8>)> {
     if t.array_size > 1 || t.is_cube() {
-        // every slice in one DDS: a PNG would show one of them
+        // every slice in one DDS: a PNG would show one of them. bcpack-rs reads Xbox stores only
+        if st.is_plain() {
+            return st.plain_slices_dds(t).map(|dds| ("dds", dds));
+        }
         let up = up.get_or_init(|| st.upstream().map_err(|e| e.to_string())).as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
         return match crate::ttpf::slices_dds(up, t.hash) {
             Ok(dds) => Ok(("dds", dds)),
