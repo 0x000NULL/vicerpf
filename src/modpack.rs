@@ -492,8 +492,10 @@ const MOUNTS: &[(&str, &str)] = &[("common.rpf", "common"), ("data.rpf", "platfo
 /// file below the game folder), with no archive of the game rebuilt for it. The archives are packed as `pack` does, in
 /// a work folder, and the changed entries are taken out: an entry of a top archive with a mount goes to
 /// `<mount>/<its path>`; one inside an archive nested in it makes that whole nested archive one loose file; a texture
-/// store, or an archive with no mount, goes whole to `g/`. A streamed resource (a model, a texture dictionary) is not
-/// read through a mount, so it is refused, with why. Returns the paths written, relative to `out`.
+/// store, or an archive with no mount, goes whole to `g/`. A streamed resource (a model, a texture dictionary, a
+/// .ztyp) is not read through a mount: it goes to `stream/<its file name>` as the game reads a loose resource (its
+/// RSC8 header, then the entry), from the game's own entry, so no archive is packed for it. A file the mod already
+/// has under `stream/` is checked as one and copied. Returns the paths written, relative to `out`.
 pub fn pack_loose(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<Vec<String>> {
     let mut w = Vec::new();
     let list = mod_files(src, &mut w)?;
@@ -507,8 +509,19 @@ pub fn pack_loose(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<Vec<
 }
 
 fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, out: &Path) -> Result<Vec<String>> {
-    pack_files(ctx, game, list.to_vec(), work)?;
+    let (streamed, list) = loose_streamed(ctx, game, list)?;
     let mut written: Vec<String> = Vec::new();
+    for (rel, bytes) in streamed {
+        let dest = out.join(&rel);
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        std::fs::write(&dest, bytes).with_context(|| format!("writing {}", dest.display()))?;
+        written.push(rel);
+    }
+    if list.is_empty() {
+        return Ok(written);
+    }
+    pack_files(ctx, game, list.clone(), work)?;
+    let list = &list[..];
     let mut put = |rel: String, bytes: &[u8]| -> Result<()> {
         if written.iter().any(|w| w.eq_ignore_ascii_case(&rel)) {
             return Ok(());
@@ -552,10 +565,82 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
             put(format!("{mount}/{nested}"), &n.src.read_at(n.base, n.len as usize)?)?;
             continue;
         }
-        ensure!(e.virt == 0, "{rel}: {path} is a streamed resource (a model, a texture dictionary), which the game doesn't read through {mount}:/, so it can't be loose there: pack it without --loose");
         put(format!("{mount}/{path}"), &a.read(&ctx.exe, &e)?)?;
     }
     Ok(written)
+}
+
+type Streamed = (Vec<(String, Vec<u8>)>, Vec<(String, PathBuf)>);
+/// The files of `list` that make loose streamed resources, as (`stream/<file name>`, the file's bytes), and the
+/// rest of `list`. A resource's files are found in the game's own archives (a nested one in levels.rpf is read where
+/// it is): the whole entry, its converted form (x.ztyp.xml, x.zdr.glb) or files inside it (x.ztd/<texture>.png).
+fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<Streamed> {
+    let (mut done, mut rest, mut errors) = (Vec::<(String, Vec<u8>)>::new(), Vec::new(), Vec::new());
+    // the entry (its path in the package) -> its archive, the entry, and its files: (the part of it they are, file)
+    type Files = Vec<(String, PathBuf)>;
+    let mut by: BTreeMap<String, (Archive, crate::Entry, Files)> = BTreeMap::new();
+    for (rel, file) in list {
+        let parts: Vec<&str> = rel.split('/').collect();
+        if parts.len() == 2 && parts[0].eq_ignore_ascii_case("stream") {
+            let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+            match write::read_loose(&bytes) {
+                Ok(_) => done.push((format!("stream/{}", parts[1]), bytes)),
+                Err(e) => errors.push(format!("{rel}: {e:#} (vicerpf cat --loose writes one)")),
+            }
+            continue;
+        }
+        let Some(k) = archive_parts(game, rel) else {
+            rest.push((rel.clone(), file.clone()));
+            continue;
+        };
+        let (top, inner) = (parts[..k].join("/"), parts[k..].join("/"));
+        let mut tries = vec![inner.clone()];
+        if let Some((stem, _)) = inner.rsplit_once('.') {
+            tries.push(stem.to_string());
+        }
+        let segs: Vec<&str> = inner.split('/').collect();
+        tries.extend((1..segs.len()).rev().map(|j| segs[..j].join("/")));
+        let base = game.join(&top).to_string_lossy().replace('\\', "/");
+        let found = tries.iter().find_map(|c| match ctx.open_unmapped(&format!("{base}/{c}")) {
+            Ok((a, Some(e))) => Some((c.clone(), a, e)),
+            _ => None,
+        });
+        match found {
+            Some((path, a, e)) if e.virt > 0 => {
+                let part = if path == inner { String::new() } else if inner.len() > path.len() && inner.as_bytes()[path.len()] == b'.' { inner[path.len()..].to_string() } else { inner[path.len() + 1..].to_string() };
+                by.entry(format!("{top}/{path}")).or_insert_with(|| (a, e, Vec::new())).2.push((part, file.clone()));
+            }
+            _ => rest.push((rel.clone(), file.clone())),
+        }
+    }
+    for (path, (a, e, files)) in by {
+        // the file name as the mod spells it (the name list may not have it): the loader goes by it
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let made = (|| -> Result<Vec<u8>> {
+            let rsc = a.resource_location(&ctx.exe, &e)?;
+            let (bytes, virt) = match files.iter().find(|f| f.0.is_empty()) {
+                // the whole entry, decoded: a physical block keeps its length, so the virtual block's too
+                Some((_, f)) => (std::fs::read(f).with_context(|| format!("reading {}", f.display()))?, None),
+                None => {
+                    let bytes = unconvert::entry(&ctx.plugins, ctx.exe.platform, &a.read(&ctx.exe, &e)?, &name, e.virt, &files)?;
+                    // a converted form keeps the physical block and may grow the virtual one, as `pack` writes it
+                    let virt = (bytes.len() as u64).saturating_sub(e.size - e.virt);
+                    if let Some(p) = unreadable(ctx.exe.platform, &bytes, &name, virt) {
+                        bail!("as written, {p}");
+                    }
+                    (bytes, Some(virt))
+                }
+            };
+            write::loose_resource(&rsc, &bytes, virt)
+        })();
+        match made {
+            Ok(b) if done.iter().any(|d| d.0.eq_ignore_ascii_case(&format!("stream/{name}"))) => errors.push(format!("{path}: another file of the mod is stream/{name} already ({} bytes not written)", b.len())),
+            Ok(b) => done.push((format!("stream/{name}"), b)),
+            Err(err) => errors.push(format!("{path}: {err:#}")),
+        }
+    }
+    ensure!(errors.is_empty(), "{}", errors.join("\n"));
+    Ok((done, rest))
 }
 
 /// The files by the archive on disk they go into (the longest leading path that is a file of the
@@ -855,6 +940,39 @@ pub(crate) mod tests {
         let (a, e) = ctx.open(&format!("{loose}/scroll_final/writing.zmt")).unwrap();
         assert_eq!(a.read(&ctx.exe, &e.unwrap()).unwrap(), zmt);
         assert!(!out.join(".vicerpf-loose-work").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `pack --loose` with streamed resources (VICERPF_GAME_DIR): a .ztyp's XML, inside an archive nested in levels.rpf,
+    /// comes out as stream/<name> with the header the game's archive would give it and the entry read back from it;
+    /// a file the mod has under stream/ is copied when it reads as a loose resource and refused when it doesn't.
+    #[test]
+    #[ignore]
+    fn a_mod_packs_streamed_resources_loose() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let tmp = std::env::temp_dir().join(format!("vicerpf-stream-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (src, out) = (tmp.join("mod"), tmp.join("out"));
+        let typ = "levels.rpf/levels/americas/props/level_design/am_ld_icons_metadata.rpf/am_ld_icons.ztyp";
+        let game = dir.to_string_lossy().replace('\\', "/");
+        let (a, e) = ctx.open(&format!("{game}/{typ}")).unwrap();
+        let e = e.unwrap();
+        let entry = a.read(&ctx.exe, &e).unwrap();
+        let xml = crate::pso::to_xml(&entry, e.virt, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+        let ours = write::loose_resource(&a.resource_location(&ctx.exe, &e).unwrap(), &entry, Some(e.virt)).unwrap();
+        for (rel, bytes) in [(format!("{typ}.xml"), xml.into_bytes()), ("stream/vh_test.ztyp".to_string(), ours.clone())] {
+            std::fs::create_dir_all(src.join(&rel).parent().unwrap()).unwrap();
+            std::fs::write(src.join(&rel), bytes).unwrap();
+        }
+        let written = pack_loose(&ctx, &dir, &src, &out).unwrap();
+        assert_eq!(written, ["stream/vh_test.ztyp", "stream/am_ld_icons.ztyp"]);
+        let file = std::fs::read(out.join("stream/am_ld_icons.ztyp")).unwrap();
+        assert_eq!(&file[..16], &ours[..16], "the header the game's archive gives it");
+        assert_eq!(write::read_loose(&file).unwrap(), (e.virt, &entry[..]));
+        assert_eq!(std::fs::read(out.join("stream/vh_test.ztyp")).unwrap(), ours);
+        std::fs::write(src.join("stream/vh_test.ztyp"), &entry).unwrap();
+        let err = format!("{:#}", pack_loose(&ctx, &dir, &src, &tmp.join("out2")).unwrap_err());
+        assert!(err.contains("stream/vh_test.ztyp: not a loose resource"), "{err}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

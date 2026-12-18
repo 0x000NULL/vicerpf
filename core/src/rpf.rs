@@ -284,6 +284,13 @@ impl Archive {
         Ok(Some([&buf[..0x10], &buf[0x18..sig], &buf[sig + sig_len..end], &buf[end..]].concat()))
     }
 
+    /// The resource location of `e` (`COL_LOC_RSC`) as stored; an error for an entry that isn't a resource.
+    pub fn resource_location(&self, exe: &Exe, e: &Entry) -> Result<Vec<u8>> {
+        let i = self.entries.iter().position(|x| x.name == e.name && x.ty == e.ty && x.offset == e.offset).context("the entry is not in this archive")?;
+        let (_, raws) = self.raw_toc(exe)?;
+        raws[i].iter().find(|r| r.0 == COL_LOC_RSC).map(|r| r.1.clone()).with_context(|| format!("{:016x} is not a resource", e.name))
+    }
+
     /// The entry's bytes as stored.
     pub fn read_raw(&self, e: &Entry) -> Result<Vec<u8>> {
         self.src.read_at(self.base + e.offset, e.stored as usize).with_context(|| format!("reading {:016x}", e.name))
