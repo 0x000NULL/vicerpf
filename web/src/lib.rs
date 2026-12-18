@@ -210,7 +210,7 @@ mod tests {
     fn the_page_asks_the_module_for_the_executables_name() {
         assert_eq!(exe_names(), 0);
         let v: serde_json::Value = STATE.with(|s| serde_json::from_slice(&s.borrow().out).unwrap());
-        assert_eq!(v, serde_json::json!([vicerpf_core::platform::XBOX_SERIES.exe]));
+        assert_eq!(v, serde_json::json!([vicerpf_core::platform::XBOX_SERIES.exe, vicerpf_core::platform::PS5.exe]));
     }
 
     /// With VICERPF_GAME_DIR: the executable and common.rpf through the same calls the page makes.

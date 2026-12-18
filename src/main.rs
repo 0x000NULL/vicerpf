@@ -2344,6 +2344,32 @@ mod tests {
         Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }))
     }
 
+    /// With VICERPF_PS5_DIR (a PS5 game folder: eboot.bin, signed or not, and its archives): every archive opens and
+    /// lists, every entry of common.rpf decodes, and with VICERPF_GAME_DIR too (the Xbox build) common.rpf holds the
+    /// same entries with the same bytes. Prints the counts.
+    #[test]
+    #[ignore = "reads the PS5 package: VICERPF_PS5_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn ps5_archives_read_like_the_xbox_ones() {
+        let Some(dir) = std::env::var_os("VICERPF_PS5_DIR").map(PathBuf::from) else { return };
+        let exe = Exe::load(&dir.join("eboot.bin")).unwrap();
+        assert_eq!(exe.platform.name, "PS5");
+        let ctx = Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() };
+        let archives = ctx.archives(&dir).unwrap();
+        let entries: usize = archives.iter().map(|a| a.entries.len()).sum();
+        assert!(archives.iter().all(|a| !a.entries.is_empty() || a.label.contains("appdata")), "an archive with no entries");
+        let common = archives.iter().find(|a| a.label.eq_ignore_ascii_case("common.rpf")).expect("common.rpf");
+        let ps5: Vec<(u64, Vec<u8>)> = common.entries.iter().map(|e| (e.name, common.read(&ctx.exe, e).unwrap())).collect();
+        println!("{} archives, {entries} entries; common.rpf: {} entries, all decoded", archives.len(), ps5.len());
+        if let Some((xdir, xctx)) = game() {
+            let xa = xctx.archives(&xdir).unwrap();
+            let x = xa.iter().find(|a| a.label.eq_ignore_ascii_case("common.rpf")).unwrap();
+            let xb: std::collections::HashMap<u64, Vec<u8>> = x.entries.iter().map(|e| (e.name, x.read(&xctx.exe, e).unwrap())).collect();
+            let same = ps5.iter().filter(|(n, b)| xb.get(n) == Some(b)).count();
+            println!("common.rpf: {same} of {} entries the same bytes as the Xbox build's ({} there)", ps5.len(), xb.len());
+            assert!(same * 10 >= ps5.len() * 9, "fewer than 9 in 10 of common.rpf's entries match the Xbox build's");
+        }
+    }
+
     /// Every resource of the types `tys` in VICERPF_GAME_DIR as `f(path, type, bytes, virtual size)`,
     /// decoded only as far as its virtual block (the rest is zeros): the surveys of model.rs and
     /// texture.rs read about 2.5 GB this way instead of the 60 GB the whole entries take.

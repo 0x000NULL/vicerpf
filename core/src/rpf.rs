@@ -405,6 +405,8 @@ fn decrypt_toc_streams(exe: &Exe, h: &Header, buf: &mut [u8], rest: bool) -> Res
     // spans as one stream
     let key = match crypt >> 1 {
         4 => 0x1000_0001,
+        // the PS5's archives (its eboot.bin's key table has 0x10000005, as ViceViewerVI's notes say)
+        3 => 0x1000_0005,
         1 => 1,
         other => bail!("TOC cipher type {other} is not known"),
     };

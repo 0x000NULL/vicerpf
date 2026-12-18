@@ -57,7 +57,21 @@ pub struct Tiling {
 }
 
 /// The platforms vicerpf reads.
-pub static PLATFORMS: [&Platform; 1] = [&XBOX_SERIES];
+pub static PLATFORMS: [&Platform; 2] = [&XBOX_SERIES, &PS5];
+
+/// PS5: its `eboot.bin` (a SELF holding the ELF, or the ELF), the resource letter `p` (header byte +0x19 of all 40
+/// archives of 01.002.001). Its texture tiling and store layout are not known yet: textures of its dictionaries and
+/// stores are refused, as an unknown tile mode is.
+pub static PS5: Platform = Platform {
+    name: "PS5",
+    exe: "eboot.bin",
+    letter: b'p',
+    rdata: crate::exe::ps5_image,
+    keys: crate::exe::scan_ps5,
+    tiling: |_| None,
+    stores: &PS5,
+    ..XBOX_SERIES
+};
 
 pub static XBOX_SERIES: Platform = Platform {
     name: "Xbox Series",

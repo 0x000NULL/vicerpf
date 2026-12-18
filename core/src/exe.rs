@@ -87,11 +87,55 @@ pub(crate) fn pe_rdata(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(
     bail!("no .rdata section")
 }
 
+/// A PS5 executable (`eboot.bin`) read through `read(offset, len)`, as `elf_image` reads its ELF: a plain ELF as it is,
+/// or the ELF inside a signed one (SELF, magic 0x5414F5EE; 0x4F153D1D is the PS4's). A SELF holds the ELF's header and
+/// program headers after its own segment table, and each program header's bytes in the segment whose flags name it
+/// (bits 20 and up, with 0x800 set). Only segments stored as they are (neither flag 0x2, encrypted, nor 0x8, deflated)
+/// are read; vicerpf does not decrypt an executable.
+pub(crate) fn ps5_image(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(u64, Vec<u8>)> {
+    let head = read(0, 0x20)?;
+    ensure!(head.len() == 0x20, "not a PS5 executable");
+    let magic = u32::from_be_bytes(head[..4].try_into().unwrap());
+    if magic == 0x7F45_4C46 {
+        return elf_image(read);
+    }
+    ensure!(magic == 0x5414_F5EE || magic == 0x4F15_3D1D, "not a PS5 executable (an ELF or a SELF)");
+    let n = u16::from_le_bytes([head[0x18], head[0x19]]) as usize;
+    let table = read(0x20, 0x20 * n)?;
+    ensure!(table.len() == 0x20 * n, "a SELF cut short");
+    let elf = 0x20 + 0x20 * n as u64;
+    let eh = read(elf, 64)?;
+    ensure!(eh.len() == 64 && &eh[..4] == b"\x7FELF", "a SELF without an ELF header after its segments");
+    let (phoff, phent, phnum) = (u64le(&eh, 0x20), u16::from_le_bytes([eh[0x36], eh[0x37]]) as u64, u16::from_le_bytes([eh[0x38], eh[0x39]]) as usize);
+    let ph = read(elf + phoff, (phent as usize) * phnum)?;
+    // (the ELF's file range of a program header, where its bytes are in the SELF)
+    let mut map: Vec<(u64, u64, u64)> = Vec::new();
+    for i in 0..n {
+        let s = &table[0x20 * i..0x20 * i + 0x20];
+        let (flags, off, size) = (u64le(s, 0), u64le(s, 8), u64le(s, 16));
+        if flags & 0x800 == 0 {
+            continue;
+        }
+        let k = (flags >> 20 & 0xFFF) as usize;
+        ensure!(k < phnum, "a SELF segment for program header {k} of {phnum}");
+        ensure!(flags & 0xA == 0, "the executable's segment {i} is encrypted or compressed (flags 0x{flags:x}): it must be the decrypted eboot.bin");
+        let p = &ph[k * phent as usize..];
+        map.push((u64le(p, 8), size.min(u64le(p, 32)), off));
+    }
+    let first = map.iter().map(|m| m.0).min().unwrap_or(u64::MAX);
+    let elf_read = |o: u64, len: usize| -> Result<Vec<u8>> {
+        if o + len as u64 <= first {
+            return read(elf + o, len);
+        }
+        let &(start, _, at) = map.iter().find(|m| o >= m.0 && o + len as u64 <= m.0 + m.1).with_context(|| format!("ELF bytes 0x{o:x} to 0x{:x} are in no segment of the SELF", o + len as u64))?;
+        read(at + (o - start), len)
+    };
+    elf_image(&elf_read)
+}
+
 /// The loadable segments of a decrypted ELF (a PS5 `eboot.bin`) read through `read(offset, len)`, as one image
 /// from the lowest segment's virtual address, with its R_X86_64_RELATIVE relocations applied: the key records'
 /// pointers are relocations, 0 in the file. A signed eboot is not an ELF and is refused.
-// shortcut: not used yet: the PS5 platform (V29) takes it once its files show the extension letter and root key
-#[allow(dead_code)]
 pub(crate) fn elf_image(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(u64, Vec<u8>)> {
     let head = read(0, 64)?;
     ensure!(head.len() == 64 && &head[..4] == b"\x7FELF", "not an ELF file (a PS5 eboot.bin must be the decrypted one)");
@@ -186,6 +230,16 @@ pub type Found = (HashMap<u32, Key>, HashMap<u32, Rsa>, Vec<usize>);
 
 /// The keys and cipher tables of an Xbox Series executable's `.rdata` (at `va`), found by their shapes.
 pub(crate) fn scan(va: u64, rd: &[u8]) -> Result<Found> {
+    scan_for(va, rd, 0x1000_0001)
+}
+
+/// The PS5's: its archives' key is 0x10000005 (TOC cipher type 3).
+pub(crate) fn scan_ps5(va: u64, rd: &[u8]) -> Result<Found> {
+    scan_for(va, rd, 0x1000_0005)
+}
+
+/// `scan`, the executable's archive key being `root`.
+fn scan_for(va: u64, rd: &[u8], root: u32) -> Result<Found> {
     let at = |addr: u64, len: usize| -> Option<&[u8]> {
         let o = addr.checked_sub(va)? as usize;
         rd.get(o..o.checked_add(len)?)
@@ -214,7 +268,7 @@ pub(crate) fn scan(va: u64, rd: &[u8]) -> Result<Found> {
             }
         }
     }
-    ensure!(keys.contains_key(&0x1000_0001), "no archive keys found (not a GTA VI executable?)");
+    ensure!(keys.contains_key(&root), "no archive keys found (not a GTA VI executable?)");
     // the input-table sets (16-byte aligned; key blobs' own tables are not)
     let mut sets = Vec::new();
     let mut o = 0;
@@ -459,6 +513,43 @@ mod tests {
         assert_eq!(u64le(&img, 0x40), 0x10010);
         let signed = |_: u64, _: usize| -> Result<Vec<u8>> { Ok(b"SCE\0".iter().copied().chain([0; 60]).collect()) };
         assert!(elf_image(&signed).is_err());
+    }
+
+    /// A made-up SELF around the ELF of the test above: its one segment (flag 0x800, program header 0) holds the ELF's
+    /// loadable bytes at another offset, and `ps5_image` gives the same image as the ELF itself. A segment marked
+    /// encrypted (0x2) is refused: vicerpf does not decrypt an executable.
+    #[test]
+    fn a_self_gives_the_elf_inside_it() {
+        let mut f = vec![0u8; 0x400];
+        f[..4].copy_from_slice(b"\x7FELF");
+        f[4] = 2;
+        f[5] = 1;
+        f[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        f[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        f[0x38..0x3A].copy_from_slice(&1u16.to_le_bytes());
+        f[64..68].copy_from_slice(&1u32.to_le_bytes());
+        for (k, v) in [(8, 0x200u64), (16, 0x10000), (32, 0x100), (40, 0x200)] {
+            f[64 + k..64 + k + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        f[0x210..0x214].copy_from_slice(b"blob");
+        let wrap = |flags: u64| -> Vec<u8> {
+            // the SELF: its header (one segment), the segment table, the ELF's headers, then the segment's bytes at 0x600
+            let mut s = vec![0u8; 0x700];
+            s[..4].copy_from_slice(&[0x54, 0x14, 0xF5, 0xEE]);
+            s[0x18..0x1A].copy_from_slice(&1u16.to_le_bytes());
+            for (k, v) in [(0, flags), (8, 0x600), (16, 0x100), (24, 0x100)] {
+                s[0x20 + k..0x28 + k].copy_from_slice(&v.to_le_bytes());
+            }
+            s[0x40..0x40 + 0x200].copy_from_slice(&f[..0x200]);
+            s[0x600..0x700].copy_from_slice(&f[0x200..0x300]);
+            s
+        };
+        let r = |b: Vec<u8>| move |off: u64, len: usize| -> Result<Vec<u8>> { Ok(b.get(off as usize..off as usize + len).map(<[u8]>::to_vec).unwrap_or_default()) };
+        let plain = ps5_image(&r(f.clone())).unwrap();
+        assert_eq!(ps5_image(&r(wrap(0x800))).unwrap(), plain);
+        assert_eq!(&plain.1[0x10..0x14], b"blob");
+        let e = format!("{:#}", ps5_image(&r(wrap(0x802))).unwrap_err());
+        assert!(e.contains("encrypted"), "{e}");
     }
 
     /// A made-up second platform, whose executable is not a PE: with its value in the list the container is
