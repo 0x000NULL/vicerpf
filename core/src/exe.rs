@@ -87,6 +87,63 @@ pub(crate) fn pe_rdata(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(
     bail!("no .rdata section")
 }
 
+/// The loadable segments of a decrypted ELF (a PS5 `eboot.bin`) read through `read(offset, len)`, as one image
+/// from the lowest segment's virtual address, with its R_X86_64_RELATIVE relocations applied: the key records'
+/// pointers are relocations, 0 in the file. A signed eboot is not an ELF and is refused.
+// shortcut: not used yet: the PS5 platform (V29) takes it once its files show the extension letter and root key
+#[allow(dead_code)]
+pub(crate) fn elf_image(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(u64, Vec<u8>)> {
+    let head = read(0, 64)?;
+    ensure!(head.len() == 64 && &head[..4] == b"\x7FELF", "not an ELF file (a PS5 eboot.bin must be the decrypted one)");
+    ensure!(head[4] == 2 && head[5] == 1, "not a 64-bit little-endian ELF");
+    let (phoff, phent, phnum) = (u64le(&head, 0x20), u16::from_le_bytes([head[0x36], head[0x37]]) as usize, u16::from_le_bytes([head[0x38], head[0x39]]) as usize);
+    ensure!(phent >= 56 && phnum > 0, "an ELF without program headers");
+    let ph = read(phoff, phent * phnum)?;
+    let seg = |i: usize| -> (u32, u64, u64, u64, u64) {
+        let p = i * phent;
+        (u32le(&ph, p), u64le(&ph, p + 8), u64le(&ph, p + 16), u64le(&ph, p + 32), u64le(&ph, p + 40))
+    };
+    let loads: Vec<_> = (0..phnum).map(seg).filter(|s| s.0 == 1 && s.4 > 0).collect();
+    ensure!(!loads.is_empty(), "an ELF without loadable segments");
+    let lo = loads.iter().map(|s| s.2).min().unwrap();
+    let hi = loads.iter().map(|s| s.2 + s.4).max().unwrap();
+    ensure!(hi - lo <= 1 << 32, "an ELF image of {} bytes", hi - lo);
+    let mut img = vec![0u8; (hi - lo) as usize];
+    for &(_, off, va, filesz, memsz) in &loads {
+        let n = filesz.min(memsz) as usize;
+        let b = read(off, n)?;
+        ensure!(b.len() == n, "an ELF segment past the end of the file");
+        img[(va - lo) as usize..(va - lo) as usize + n].copy_from_slice(&b);
+    }
+    // the dynamic segment: DT_RELA (7) and DT_RELASZ (8), the relocations at a virtual address of the image
+    if let Some(&(_, off, _, filesz, _)) = (0..phnum).map(seg).collect::<Vec<_>>().iter().find(|s| s.0 == 2) {
+        let dynamic = read(off, filesz as usize)?;
+        let (mut rela, mut size) = (None, 0);
+        for e in dynamic.chunks_exact(16) {
+            match u64le(e, 0) {
+                0 => break,
+                7 => rela = Some(u64le(e, 8)),
+                8 => size = u64le(e, 8) as usize,
+                _ => {}
+            }
+        }
+        if let Some(at) = rela {
+            let o = at.checked_sub(lo).map(|o| o as usize).filter(|&o| o + size <= img.len()).context("ELF relocations outside the image")?;
+            let rel = img[o..o + size].to_vec();
+            for r in rel.chunks_exact(24) {
+                let (target, kind, addend) = (u64le(r, 0), u64le(r, 8) as u32, u64le(r, 16));
+                // R_X86_64_RELATIVE: the image's base (0 here: addresses are the ELF's own) plus the addend
+                if kind == 8 {
+                    if let Some(t) = target.checked_sub(lo).map(|t| t as usize).filter(|&t| t + 8 <= img.len()) {
+                        img[t..t + 8].copy_from_slice(&addend.to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+    Ok((lo, img))
+}
+
 /// Whether the 16 rows of 256 bytes at `o` are each a permutation of 0..=255.
 fn permutations(b: &[u8], o: usize) -> bool {
     o + 16 * 256 <= b.len()
@@ -365,6 +422,44 @@ impl Exe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made-up ELF: one loadable segment at 0x10000 with a pointer slot 0 in the file, and a dynamic segment whose
+    /// R_X86_64_RELATIVE relocation fills it: the image starts at 0x10000, holds the segment and its memory size,
+    /// and the slot reads the relocation's addend. A signed eboot (not an ELF) is refused.
+    #[test]
+    fn an_elf_image_applies_its_relative_relocations() {
+        let mut f = vec![0u8; 0x400];
+        f[..4].copy_from_slice(b"\x7FELF");
+        f[4] = 2;
+        f[5] = 1;
+        f[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+        f[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+        f[0x38..0x3A].copy_from_slice(&2u16.to_le_bytes());
+        let ph = |f: &mut Vec<u8>, i: usize, kind: u32, off: u64, va: u64, filesz: u64, memsz: u64| {
+            let p = 64 + 56 * i;
+            f[p..p + 4].copy_from_slice(&kind.to_le_bytes());
+            for (k, v) in [(8, off), (16, va), (32, filesz), (40, memsz)] {
+                f[p + k..p + k + 8].copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        ph(&mut f, 0, 1, 0x200, 0x10000, 0x100, 0x200);
+        ph(&mut f, 1, 2, 0x300, 0, 48, 48);
+        f[0x210..0x214].copy_from_slice(b"blob");
+        // the relocation, in the segment at 0x10080: slot 0x10040 gets 0x10010
+        for (k, v) in [(0x280, 0x10040u64), (0x288, 8), (0x290, 0x10010)] {
+            f[k..k + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        for (k, v) in [(0x300, 7u64), (0x308, 0x10080), (0x310, 8), (0x318, 24)] {
+            f[k..k + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let read = |off: u64, len: usize| -> Result<Vec<u8>> { Ok(f.get(off as usize..off as usize + len).map(<[u8]>::to_vec).unwrap_or_default()) };
+        let (lo, img) = elf_image(&read).unwrap();
+        assert_eq!((lo, img.len()), (0x10000, 0x200));
+        assert_eq!(&img[0x10..0x14], b"blob");
+        assert_eq!(u64le(&img, 0x40), 0x10010);
+        let signed = |_: u64, _: usize| -> Result<Vec<u8>> { Ok(b"SCE\0".iter().copied().chain([0; 60]).collect()) };
+        assert!(elf_image(&signed).is_err());
+    }
 
     /// A made-up second platform, whose executable is not a PE: with its value in the list the container is
     /// read, the platform named by the extension table and its letter, extension and keys used, with no
