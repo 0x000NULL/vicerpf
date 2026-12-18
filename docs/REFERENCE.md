@@ -588,7 +588,9 @@ UTF-8. A refusal names the file and says what to give instead.
   (mono is the average) and rate (linear interpolation), and encoded as the stream holds it: Ogg Opus in
   20 ms frames by ropus (a pure-Rust port of libopus, so the pre-skip is libopus's 312) for an Opus stream,
   a 16-bit mono WAV for a PCM one. A 16-bit mono WAV at a PCM stream's own rate is taken as it is. The
-  peak levels (tag 0x36) of a replaced Opus sound are measured again from the new sound, as for PCM.
+  peak levels (tag 0x36) of a replaced Opus sound are measured again from the new sound, as for PCM, and
+  so are its loudness records (tag 0xB2: a level for each 400 ms window, every 4,800 samples). The game
+  mutes a sound where those records say silence, so the old ones cut words out of a new line (issue #14).
   `convert --wav` writes Opus sounds as 16-bit WAV at 48 kHz (pre-skip left out). On the real package the
   pause menu's music pack decodes, and a stream replaced from a 3 s WAV tone reads back 3.02 s long at the
   tone's loudness (`a_game_sound_is_replaced_from_a_wav`).
@@ -1536,8 +1538,7 @@ Both as of 2026-12-17.
   added entity was drawn in the sixth launch (one of a building, under a low-detail parent, was not
   seen). Also
   some member types show as hex (in the older PSIN form also the vectors the game gives no type).
-  Text tables gain labels only up to 7/8 of their map; a replaced Opus sound keeps the old peak levels (resized), as
-  measuring them needs an Opus decoder (a PCM sound's are measured again).
+  Text tables gain labels only up to 7/8 of their map.
 - RBF0: the binary text of the 30 float arrays (an element with a `content` attribute) is shown as
   hex, its element type is not read; a comment token and an element with words other than 0 after its
   name are refused (none in the game's files).

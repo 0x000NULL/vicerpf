@@ -2703,7 +2703,13 @@ the u16 at +0x16) that the new length does not reach becomes none (0xFFFFFFFF, 0
 (0x36) are measured again (none left when the length gives none: the tag stays with no bytes, as a
 header cannot lose a tag; not tried in the game). A sound of codec 0x02 or 0x05 is not replaced. An Ogg
 Opus file's packets go into new pages with a new seek table; the format's two sample counts are updated;
-the peaks are the old ones cut or extended, not measured. A music stream is laid out again block by
+the peaks are measured again from the decoded sound. So are the loudness records (0xB2, `{u32 sample, f32
+level}`): one for each 400 ms window from every 4,800th sample that fits, `(samples - 19200) / 4800 + 1` of
+them (as 401 of 403 speech sounds in issue #14's banks have; one at 0 for a shorter sound). A level is
+BS.1770's momentary loudness plus the stream's own offset from it: the median of (old record - the same
+measure on the old sound) over windows with sound. The stored levels sit -25 to -2.5 dB from BS.1770 by
+stream; measured again from their own sound, 122 of 123 speech sounds land within 3 dB of the stored
+records (median per sound; the ignored test `awc::tests::loudness_records_measured_again_land_near_the_games`). A music stream is laid out again block by
 block, each block starting on a packet. Then the whole file is laid out again (src/awc.rs `relayout`):
 the header, each tag's bytes in the original's order, each after the one before with the smallest of
 the paddings 2, 4, 16 and 2,048 that puts the original's offset after the one before it (else the

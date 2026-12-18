@@ -658,6 +658,17 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             let mono: Vec<u8> = pcm.chunks_exact(ch).skip(PRE_SKIP as usize).take(samples as usize).flat_map(|f| (f.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0).min(i16::MAX as u16) as i16).to_le_bytes()).collect();
             repl.insert(t.3, pcm_peaks(&mono));
         }
+        if let Some(t) = find(0xB2) {
+            // measured again from the new sound: the game mutes a sound where its loudness records say silence,
+            // so the old records cut the new sound wherever the old one was quiet
+            let ch = if stereo(&packets) { 2 } else { 1 };
+            let heard = |p: &[Vec<u8>], n: u64| -> Result<Vec<i16>> {
+                let pcm = crate::sound::decode_opus(p, ch).with_context(|| format!("stream {i}: decoding it to measure its loudness"))?;
+                Ok(pcm.into_iter().skip(PRE_SKIP as usize * ch).take(n as usize * ch).collect())
+            };
+            let old = heard(&s.packets, s.samples.unwrap_or(u64::MAX))?;
+            repl.insert(t.3, loudness(&d[t.2..t.2 + t.1], &old, &heard(&packets, samples)?, ch, samples));
+        }
         if let Some((_, _, h, _)) = find(0x76) {
             out[h..h + 4].copy_from_slice(&(samples as u32).to_le_bytes());
             out[h + 0xC..h + 0x10].copy_from_slice(&(samples as u32).to_le_bytes());
@@ -678,6 +689,70 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
     relayout(&out, &all, &repl)
 }
 
+/// Samples from one loudness record to the next, and the samples one record measures (400 ms).
+const LOUDNESS_STEP: usize = 4800;
+const LOUDNESS_WINDOW: usize = 19_200;
+/// BS.1770's absolute gate, in LUFS: the level of a window at or below it, silence included.
+const GATE_LUFS: f64 = -70.0;
+/// BS.1770's K-weighting at 48 kHz, its high shelf then its high pass, as [b0, b1, b2, a1, a2].
+const SHELF: [f64; 5] = [1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585];
+const HIGH_PASS: [f64; 5] = [1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621];
+
+/// The K-weighted energy of `pcm` (interleaved, `ch` channels, each weighing 1) up to each sample frame.
+fn k_energy(pcm: &[i16], ch: usize) -> Vec<f64> {
+    let frames = pcm.len() / ch;
+    let mut energy = vec![0.0f64; frames + 1];
+    for c in 0..ch {
+        let (mut x1, mut x2, mut y1, mut y2, mut z1, mut z2, mut w1, mut w2) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut sum = 0.0;
+        for (t, s) in pcm.iter().skip(c).step_by(ch).take(frames).enumerate() {
+            let x0 = f64::from(*s) / 32768.0;
+            let y0 = SHELF[0] * x0 + SHELF[1] * x1 + SHELF[2] * x2 - SHELF[3] * y1 - SHELF[4] * y2;
+            (x2, x1, y2, y1) = (x1, x0, y1, y0);
+            let w0 = HIGH_PASS[0] * y0 + HIGH_PASS[1] * z1 + HIGH_PASS[2] * z2 - HIGH_PASS[3] * w1 - HIGH_PASS[4] * w2;
+            (z2, z1, w2, w1) = (z1, y0, w1, w0);
+            sum += w0 * w0;
+            energy[t + 1] += sum;
+        }
+    }
+    energy
+}
+
+/// BS.1770 momentary loudness, in LUFS, of the 400 ms from sample frame `start`.
+fn momentary(energy: &[f64], start: usize) -> f64 {
+    let frames = energy.len() - 1;
+    let (a, b) = (start.min(frames), (start + LOUDNESS_WINDOW).min(frames));
+    let mean = (energy[b] - energy[a]) / LOUDNESS_WINDOW as f64;
+    if mean > 0.0 { (-0.691 + 10.0 * mean.log10()).max(GATE_LUFS) } else { GATE_LUFS }
+}
+
+/// An Opus sound's loudness records (tag 0xB2) for its new samples: {u32 sample, f32 level} for each
+/// 400 ms window from every 4800th sample that fits the sound, as the game's own are. The level is
+/// BS.1770's momentary loudness plus how far the old records sat from it on the old sound (their
+/// median over the windows that have sound): each stream's records sit a distance of their own from
+/// BS.1770 (-25 to -2.5 dB on the story pack's speech), and this lands within 2 to 3 dB of them.
+fn loudness(old_records: &[u8], old: &[i16], new: &[i16], ch: usize, samples: u64) -> Vec<u8> {
+    let before = k_energy(old, ch);
+    let records: Vec<(usize, f64)> = old_records.chunks_exact(8)
+        .map(|r| (u32::from_le_bytes([r[0], r[1], r[2], r[3]]) as usize, f64::from(f32::from_le_bytes([r[4], r[5], r[6], r[7]]))))
+        .collect();
+    let mut sound: Vec<f64> = records.iter().map(|&(at, level)| (level, momentary(&before, at)))
+        .filter(|&(level, measured)| level.is_finite() && level > -200.0 && measured > -60.0)
+        .map(|(level, measured)| level - measured).collect();
+    if sound.is_empty() {
+        sound = records.iter().map(|&(at, level)| level - momentary(&before, at)).filter(|d| d.is_finite()).collect();
+    }
+    sound.sort_by(f64::total_cmp);
+    let offset = sound.get(sound.len() / 2).copied().unwrap_or(0.0);
+    let after = k_energy(new, ch);
+    // a sound shorter than one window still gets one record at 0, as the game's short sounds have
+    let n = (samples as usize).checked_sub(LOUDNESS_WINDOW).map_or(1, |rest| rest / LOUDNESS_STEP + 1);
+    (0..n).flat_map(|i| {
+        let at = i * LOUDNESS_STEP;
+        (at as u32).to_le_bytes().into_iter().chain(((momentary(&after, at) + offset) as f32).to_le_bytes())
+    }).collect()
+}
+
 /// A PCM sound's peak levels (tag 0x36): one u16 for each 4096 samples after the first block, up to
 /// floor(samples / 4096) - 1 of them (as in all 4 PCM sounds of the package that have the tag), each
 /// twice the largest absolute sample of the block after the one before it. The originals' values are
@@ -690,6 +765,65 @@ fn pcm_peaks(data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With VICERPF_AWC_FILES (AWC files, separated by ;): each Opus sound's loudness records, measured again
+    /// from its own samples, land near the game's own (the median difference per sound under 3 dB).
+    #[test]
+    #[ignore]
+    fn loudness_records_measured_again_land_near_the_games() {
+        let Some(files) = std::env::var_os("VICERPF_AWC_FILES") else { return };
+        let (mut n, mut near, mut worst) = (0, 0, 0.0f64);
+        for f in files.to_string_lossy().split(';') {
+            let d = std::fs::read(f).unwrap();
+            let all = tags(&d).unwrap();
+            for s in streams(&d).unwrap() {
+                let (Some(k), None, Some(samples)) = (s.src, s.music, s.samples) else { continue };
+                let Some(t) = all[k].1.iter().find(|t| t.0 == 0xB2).copied() else { continue };
+                let ch = if s.packets.first().is_some_and(|p| p[0] & 4 != 0) { 2 } else { 1 };
+                let Ok(pcm) = crate::sound::decode_opus(&s.packets, ch) else { continue };
+                let pcm: Vec<i16> = pcm.into_iter().skip(PRE_SKIP as usize * ch).take(samples as usize * ch).collect();
+                let rec = &d[t.2..t.2 + t.1];
+                let again = loudness(rec, &pcm, &pcm, ch, samples);
+                let level = |b: &[u8]| -> Vec<f64> { b.chunks_exact(8).map(|r| f64::from(f32::from_le_bytes(r[4..8].try_into().unwrap()))).collect() };
+                let mut diff: Vec<f64> = level(rec).iter().zip(level(&again)).filter(|(a, _)| a.is_finite() && **a > -60.0).map(|(a, b)| (a - b).abs()).collect();
+                if diff.is_empty() {
+                    continue;
+                }
+                diff.sort_by(f64::total_cmp);
+                let m = diff[diff.len() / 2];
+                n += 1;
+                near += (m < 3.0) as usize;
+                worst = worst.max(m);
+            }
+        }
+        println!("{near} of {n} sounds within 3 dB (median per sound), the worst {worst:.2} dB");
+        assert!(n > 0 && near * 10 >= n * 9, "{near} of {n}");
+    }
+
+    #[test]
+    fn loudness_records_follow_the_new_sound_at_the_old_offset() {
+        // 1 s of a 1 kHz tone at two levels: the old sound with records 10 dB under BS.1770, the new one louder
+        let tone = |amp: f64, n: usize| -> Vec<i16> { (0..n).map(|i| (amp * (i as f64 * std::f64::consts::TAU * 1000.0 / 48000.0).sin()) as i16).collect() };
+        let (old, new) = (tone(3000.0, 48_000), tone(12_000.0, 48_000));
+        let e = k_energy(&old, 1);
+        let rec: Vec<u8> = (0..7).flat_map(|i| ((i * LOUDNESS_STEP) as u32).to_le_bytes().into_iter().chain(((momentary(&e, i * LOUDNESS_STEP) - 10.0) as f32).to_le_bytes())).collect();
+        let out = loudness(&rec, &old, &new, 1, 48_000);
+        // (48000 - 19200) / 4800 + 1 records, each at its sample, 10 dB under the new sound's own measure
+        assert_eq!(out.len(), 7 * 8);
+        let after = k_energy(&new, 1);
+        for (i, r) in out.chunks_exact(8).enumerate() {
+            assert_eq!(u32::from_le_bytes(r[..4].try_into().unwrap()) as usize, i * LOUDNESS_STEP);
+            let level = f32::from_le_bytes(r[4..].try_into().unwrap()) as f64;
+            assert!((level - (momentary(&after, i * LOUDNESS_STEP) - 10.0)).abs() < 0.01, "record {i}: {level}");
+        }
+        // four times the amplitude is 12 dB more
+        let first = |b: &[u8]| f32::from_le_bytes(b[4..8].try_into().unwrap());
+        assert!((first(&out) - first(&rec) - 12.04).abs() < 0.1);
+        // a sound shorter than one window keeps one record, at 0
+        let short = loudness(&rec, &old, &new[..17_600], 1, 17_600);
+        assert_eq!(short.len(), 8);
+        assert_eq!(&short[..4], &[0, 0, 0, 0]);
+    }
 
     /// With VICERPF_AWC_FILES (AWC files, separated by ;): each one-channel music stream's packets laid
     /// out again give its own data and block table, byte for byte; a multi-channel one's read back.
