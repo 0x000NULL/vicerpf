@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Where an archive's bytes come from: a file (memory-mapped), or anything else that can read a range,
+/// Where an archive's bytes come from: a file, or anything else that can read a range,
 /// such as a browser's `File` (the web build).
 pub trait Source: Send + Sync {
     /// `len` bytes at `off`.
@@ -26,31 +26,56 @@ impl Source for FileSource {
     }
 }
 
-/// `len` bytes at `off` of the file at `path`. Each file is mapped once and shared: a package is read
-/// in many small pieces, and opening the file for each cost more than reading it.
+/// `len` bytes at `off` of the file at `path`. Each file is opened once and its handle shared: a package is read
+/// in many small pieces, and opening the file for each cost more than reading it. Positioned reads, not a memory
+/// map: a map kept every page read in the process's working set, 40 GB within seconds of `verify --data` over
+/// the PS5 files, where read pages stay in the system's file cache.
 #[cfg(not(target_arch = "wasm32"))]
 fn bytes_at(path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
     use std::collections::HashMap;
     use std::fs::File;
     use std::sync::{Mutex, OnceLock};
-    static MAPS: OnceLock<Mutex<HashMap<PathBuf, Arc<memmap2::Mmap>>>> = OnceLock::new();
-    let map = {
-        let mut maps = MAPS.get_or_init(Default::default).lock().unwrap();
-        match maps.get(path) {
-            Some(m) => m.clone(),
+    static FILES: OnceLock<Mutex<HashMap<PathBuf, Arc<(File, u64)>>>> = OnceLock::new();
+    let file = {
+        let mut files = FILES.get_or_init(Default::default).lock().unwrap();
+        match files.get(path) {
+            Some(f) => f.clone(),
             None => {
+                // shortcut: handles are kept for the life of the process, with the size they had when opened;
+                // vicerpf never writes a file it reads
                 let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-                // shortcut: maps are kept for the life of the process (they are what is read), and a file
-                // changed while mapped shows its new bytes; vicerpf never writes a file it reads
-                let m = Arc::new(unsafe { memmap2::Mmap::map(&f) }.with_context(|| format!("mapping {}", path.display()))?);
-                maps.insert(path.to_path_buf(), m.clone());
-                m
+                let size = f.metadata()?.len();
+                let f = Arc::new((f, size));
+                files.insert(path.to_path_buf(), f.clone());
+                f
             }
         }
     };
-    let start = usize::try_from(off)?;
-    let b = map.get(start..start.checked_add(len).context("range overflow")?);
-    Ok(b.with_context(|| format!("0x{off:X}+0x{len:X} is past the end of {}", path.display()))?.to_vec())
+    let end = off.checked_add(len as u64).context("range overflow")?;
+    ensure!(end <= file.1, "0x{off:X}+0x{len:X} is past the end of {}", path.display());
+    let mut b = vec![0u8; len];
+    read_exact_at(&file.0, &mut b, off).with_context(|| format!("reading 0x{off:X}+0x{len:X} of {}", path.display()))?;
+    Ok(b)
+}
+
+#[cfg(unix)]
+fn read_exact_at(f: &std::fs::File, b: &mut [u8], off: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(f, b, off)
+}
+
+#[cfg(windows)]
+fn read_exact_at(f: &std::fs::File, mut b: &mut [u8], mut off: u64) -> std::io::Result<()> {
+    // seek_read takes the offset with each call, so threads can share the handle
+    while !b.is_empty() {
+        match std::os::windows::fs::FileExt::seek_read(f, b, off)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => {
+                b = &mut b[n..];
+                off += n as u64;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub const COL_CIPHER: u64 = 0x2860_30A3_58A7_89FB;

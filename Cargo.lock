@@ -4336,7 +4336,6 @@ dependencies = [
  "aes",
  "anyhow",
  "flate2",
- "memmap2",
  "num-bigint",
  "rayon",
  "serde_json",
