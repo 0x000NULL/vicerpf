@@ -55,7 +55,7 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
 ## 用法
 
 ```
-vicerpf names build H:\GTA6\GTA6.Xbox.v1.0.2.1     # once: collect names from your copy (about 8 min)
+vicerpf names build H:\GTA6\GTA6.Xbox.v1.0.2.1     # once: collect names from your copy (about 16 min)
 vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1     # how many entries of each archive have a name
 vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1 --unnamed   # archives and entry types by unnamed entries
 
@@ -69,7 +69,7 @@ vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"
 vicerpf verify H:\GTA6\GTA6.Xbox.v1.0.2.1        # signatures, layout, names; --data decodes everything, --deep reads it
 ```
 
-上面各命令的作用：`names build` 从你的游戏副本收集名称（只需一次，约 8 分钟）；`names stats` 显示每个归档有多少
+上面各命令的作用：`names build` 从你的游戏副本收集名称（只需一次，约 16 分钟）；`names stats` 显示每个归档有多少
 条目已命名（`--unnamed` 按未命名条目列出归档和条目类型）；`info` 显示归档信息；`ls` 列出条目（`-r` 进入嵌套归档，
 `-l` 显示大小和存储方式）；`cat` 输出一个条目（`--raw` 输出未解码的存储字节，未命名条目按哈希指定）；`extract`
 提取条目（`-r` 提取嵌套归档的内容而不是 .rpf 文件本身，`-p` 按模式筛选）；`find` 在整个游戏文件夹中查找；`verify`
