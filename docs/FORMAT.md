@@ -2594,6 +2594,13 @@ z, -y, w); 39,413 linear float headers are used to their last bit. Not known: th
 its root motion data, and two lists of records each clip has (6 and 47 in the sprint landing) that the tracks
 don't need.
 
+Writing back (src/clip.rs `replace`): a sequence's u32 at +0x04 is its length after the header, and the u32 at
++0x10 is 0x20 more than the end of its slot lists. They are equal but in the body part, whose sequence holds
+0x30 bytes more after its lists (+0x04 covers them, +0x10 does not); vicerpf keeps those bytes. An animation's
+u32 at +0x34 is its longest sequence's +0x04 plus 0x20. The byte at +0x1E is 11, the number of channel types.
+The u32 at +0x00 is not known: it is not crc32, adler32, joaat or FNV-1a of the sequence's bytes, and vicerpf
+keeps it. Sequences sit 16-byte aligned.
+
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)
 
 71,676 entries stored as they are (no chunk table, no cipher) begin with `ADAT` (Storage forms; an earlier

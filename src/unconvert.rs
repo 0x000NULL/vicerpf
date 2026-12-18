@@ -11,7 +11,8 @@
 //!   have the texture's size. `<entry>/<texture>.dds`: its levels' bytes as they are, in the texture's
 //!   own format and size, `texture::replace_dds`.
 //! - `<entry>.glb` (model: a drawable, a dictionary of drawables or a fragment): the moved, reshaped or
-//!   re-mapped vertices of the geometries `convert` wrote, `modeledit::apply`.
+//!   re-mapped vertices of the geometries `convert` wrote, `modeledit::apply`. For a clip dictionary
+//!   (`.zcd`): the bone rotations and translations of the glTF animation named after the clip, `clip::replace`.
 //! - `<entry>.opus`, or `<entry>/<index>_<hash>.opus` when it has more than one (AWC audio): a sound's
 //!   Opus packets, `awc::import`; for a music stream, one file per channel replaced. `.wav` the same
 //!   way for a PCM sound's samples.
@@ -95,6 +96,13 @@ pub fn entry(plugins: &[Box<dyn Converter>], platform: &'static Platform, data: 
         _ if files.iter().filter(|f| f.0 == ".glb").count() > 1 => bail!("{name}: more than one .glb file for this entry ({}); only one can be applied", files.iter().map(|f| f.1.display().to_string()).collect::<Vec<_>>().join(", ")),
         [(m, p)] if m == ".glb" && ["dr", "dd", "ft"].iter().any(|x| name.ends_with(&platform.ext(x))) && virt > 0 => {
             crate::modeledit::apply(data, virt as usize, &read(p)?).with_context(|| format!("{name}: {}", p.display()))
+        }
+        [(m, p)] if m == ".glb" && name.ends_with(&platform.ext("cd")) && virt > 0 => {
+            // the glTF animation `convert --clip` named after the clip, edited, back into the clip's values
+            let stem = name.rsplit(['/', '\\']).next().unwrap_or(name).trim_end_matches(&platform.ext("cd"));
+            let mut anims = crate::clip::animations(&data[..virt as usize]).with_context(|| name.to_string())?;
+            crate::clip::from_glb(&read(p)?, &mut anims, stem).with_context(|| format!("{name}: {}", p.display()))?;
+            crate::clip::replace(data, virt as usize, &anims).with_context(|| name.to_string())
         }
         _ if name.ends_with(&platform.ext("td")) && virt > 0 => {
             // a PNG and a DDS of one texture in one folder: neither would be seen to win (in two mods' folders the later does)

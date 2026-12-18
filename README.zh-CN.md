@@ -84,7 +84,7 @@ vicerpf verify H:\GTA6\GTA6.Xbox.v1.0.2.1        # signatures, layout, names; --
 想为用户安装 vicerpf 模组的启动器和模组网站请看 [docs/LAUNCHERS.md](docs/LAUNCHERS.md)（英文）。
 
 限制摘要：只在一个版本上测试过，即 Xbox Series 1.0.2.1（不是 PS5）；游戏只能通过模组加载器接受重建的归档，而加载器
-会关闭游戏的签名检查（每个条目大小不变的模组会原位写入，签名检查保持开启）；模型从 glTF 写回时只能保持相同的三角形。完整列表见 [Limits](docs/REFERENCE.md#limits)（英文）。
+会关闭游戏的签名检查（每个条目大小不变的模组会原位写入，签名检查保持开启）；模型从 glTF 写回时只能保持相同的三角形；动画片段写回时须保持相同的骨骼和帧数，尚未在游戏中检查。完整列表见 [Limits](docs/REFERENCE.md#limits)（英文）。
 
 ## 开发者部分（摘要）
 
