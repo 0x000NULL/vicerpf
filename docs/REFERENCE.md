@@ -1257,6 +1257,13 @@ and below its red sign, against control runs with no mod (VIctory 0.2671 above a
 - Results: `H:\GTA6\layers\results\vicerpf-v27-v16-*` to `vicerpf-v27-v26-*`. The checks are
   `H:\GTA6\research-scratch\launch9\check.py` (bbup, bblow, bbgone).
 
+A release check for 0.5.0 (2026-12-18, larp 05:08 and 05:16, `LARP_SAFE_MODE=0`) did the same as a player of 0.5.0
+would: `vicerpf mod loader --yes` put vicerpf-modloader v0.2.0 into an empty mods folder from its own release
+(SHA-256 `6e7fdf77...1c8a008f`, checked by vicerpf), and `mod install` took V10's billboards as a zip made by
+`mod zip`. Both runs read all three changed models, and the steel below the billboard's sign was 0.2028 and 0.1201
+against 0.3871 and 0.4192 with no mod. Logs in `H:\GTA6\layers\results\vicerpf-v27-v28-rel050-1-larp-20261218-050859`
+and `vicerpf-v27-v28-rel050-2-larp-20261218-051636`.
+
 The run of 2026-12-01 in detail: `common.rpf` rebuilt with one entry
 changed (`data\version.txt`, `VERSION_NUMBER` 930.048.020 -> `930.048.020-vicerpf-mod`) and served by the
 loader. The game mounted it and ran, and its memory then held its build string as
