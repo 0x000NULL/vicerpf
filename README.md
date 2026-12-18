@@ -87,8 +87,9 @@ Launchers and mod sites that want to install vicerpf mods for their users: [docs
 The main limits:
 
 - It's tested on one build, Xbox Series 1.0.2.1 (not PS5).
-- The game only takes rebuilt archives through the mod loader, which turns its signature check off.
-- Models only convert out.
+- The game only takes rebuilt archives through the mod loader, which turns its signature check off. A mod whose
+  changes keep each entry's size is written in place, and the check stays on.
+- A model goes back in from glTF only with the same triangles.
 
 The whole list is in [Limits](docs/REFERENCE.md#limits).
 
