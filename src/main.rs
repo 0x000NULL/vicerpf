@@ -363,6 +363,19 @@ enum Cmd {
         #[arg(long)]
         glb: Option<PathBuf>,
     },
+    /// A new model in a donor prop's place: `convert`'s .glb of the donor with its vertices moved to draw MODEL (a
+    /// .glb or an .obj), written to --out for `mod pack` to put back. The donor's vertex and triangle counts stay, so
+    /// the donor needs at least as many triangles that share no corner as the model has triangles; the rest are
+    /// folded into the model's centre
+    Fit {
+        /// The donor's .glb, as `convert` wrote it
+        donor: PathBuf,
+        /// The model to draw: a glTF binary or a Wavefront OBJ
+        model: PathBuf,
+        /// Where the fitted .glb goes (name it <entry>.glb in the mod folder)
+        #[arg(short, long)]
+        out: PathBuf,
+    },
     /// Whether a newer vicerpf is out; with your yes (or --yes) its archive for this computer, checked against the
     /// release's SHA256SUMS, saved into --out. Nothing is checked unless you run this, and nothing is replaced
     Update {
@@ -884,13 +897,24 @@ fn run(cli: Cli) -> Result<()> {
     if let Cmd::Update { yes, out } = &cli.cmd {
         return update::run(*yes, out);
     }
+    if let Cmd::Fit { donor, model, out } = &cli.cmd {
+        let tris = modeledit::model_triangles(&std::fs::read(model).with_context(|| model.display().to_string())?)?;
+        let (glb, used, could) = modeledit::fit(&std::fs::read(donor).with_context(|| donor.display().to_string())?, &tris)?;
+        std::fs::write(out, glb).with_context(|| out.display().to_string())?;
+        if cli.json {
+            println!("{}", serde_json::json!({ "out": out, "triangles": used, "donor_free": could }));
+        } else {
+            println!("{}: {used} triangles of the model placed, of {could} the donor could give", out.display());
+        }
+        return Ok(());
+    }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
-        Cmd::Update { .. } => unreachable!("handled before the game is looked for"),
+        Cmd::Update { .. } | Cmd::Fit { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Delete { path, .. } | Cmd::Rename { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
@@ -983,7 +1007,7 @@ fn run(cli: Cli) -> Result<()> {
             "interiors" => catalog::interiors(&ctx, &exe_path, &dir, glb.as_deref()),
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors"),
         },
-        Cmd::Update { .. } => unreachable!("handled before the game is looked for"),
+        Cmd::Update { .. } | Cmd::Fit { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {
             "build" => map::build(&ctx, &exe_path, &dir, out.as_deref()),
             "export" => {

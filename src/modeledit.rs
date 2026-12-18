@@ -805,6 +805,196 @@ fn max3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]
 }
 
+/// A corner of a triangle of the model `fit` places: position and normal in the game's axes, texture coordinate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corner {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+}
+
+/// The triangles of a model to place with `fit`: a glTF binary (every mesh, its node's transform applied) or a
+/// Wavefront OBJ (faces of more than three corners cut into fans; its texture v turned to glTF's).
+pub fn model_triangles(b: &[u8]) -> Result<Vec<[Corner; 3]>> {
+    if b.starts_with(b"glTF") {
+        let mut out = Vec::new();
+        for p in Gltf::parse(b)?.primitives()? {
+            for t in p.indices.chunks_exact(3) {
+                let c = |i: u32| {
+                    let i = i as usize;
+                    Corner { pos: p.positions[i], normal: p.normals.get(i).copied().unwrap_or([0.0; 3]), uv: p.uvs.get(i).copied().unwrap_or([0.0; 2]) }
+                };
+                out.push([c(t[0]), c(t[1]), c(t[2])]);
+            }
+        }
+        return Ok(out);
+    }
+    let text = std::str::from_utf8(b).context("neither a glTF binary nor an OBJ text file")?;
+    let (mut v, mut vt, mut vn, mut out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let nums = |w: &mut std::str::SplitWhitespace, n: usize, line: usize| -> Result<Vec<f32>> {
+        let x: Vec<f32> = w.take(n).map(str::parse).collect::<std::result::Result<_, _>>().with_context(|| format!("OBJ line {line}: a number does not read"))?;
+        ensure!(x.len() == n, "OBJ line {line}: {n} numbers wanted");
+        Ok(x)
+    };
+    for (k, l) in text.lines().enumerate() {
+        let mut w = l.split_whitespace();
+        match w.next() {
+            // OBJ is Y up like glTF: the same turn to the game's Z up as glTF's
+            Some("v") => { let x = nums(&mut w, 3, k + 1)?; v.push([x[0], -x[2], x[1]]) }
+            Some("vn") => { let x = nums(&mut w, 3, k + 1)?; vn.push([x[0], -x[2], x[1]]) }
+            Some("vt") => { let x = nums(&mut w, 2, k + 1)?; vt.push([x[0], 1.0 - x[1]]) }
+            Some("f") => {
+                let corners = w
+                    .map(|c| {
+                        let mut f = c.split('/');
+                        let mut idx = |len: usize| -> Result<Option<usize>> {
+                            match f.next().filter(|s| !s.is_empty()) {
+                                None => Ok(None),
+                                Some(s) => {
+                                    let i: i64 = s.parse().with_context(|| format!("OBJ line {}: {s} is not an index", k + 1))?;
+                                    let at = if i < 0 { len as i64 + i } else { i - 1 };
+                                    ensure!(at >= 0 && (at as usize) < len, "OBJ line {}: index {i} is out of range", k + 1);
+                                    Ok(Some(at as usize))
+                                }
+                            }
+                        };
+                        let p = idx(v.len())?.with_context(|| format!("OBJ line {}: a corner without a position", k + 1))?;
+                        let (t, n) = (idx(vt.len())?, idx(vn.len())?);
+                        Ok(Corner { pos: v[p], normal: n.map_or([0.0; 3], |n| vn[n]), uv: t.map_or([0.0; 2], |t| vt[t]) })
+                    })
+                    .collect::<Result<Vec<Corner>>>()?;
+                ensure!(corners.len() >= 3, "OBJ line {}: a face of fewer than 3 corners", k + 1);
+                for i in 1..corners.len() - 1 {
+                    out.push([corners[0], corners[i], corners[i + 1]]);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// `convert`'s `.glb` of a donor prop (`donor`) with its vertices moved so that it draws `model` instead, for
+/// `apply` to write back: the vertex and triangle counts stay the donor's. Each triangle of the model takes a
+/// triangle of the donor's largest mesh that shares no corner with another taken one (its three corners get the
+/// model's positions, normals and texture coordinates, in order, so the facing stays); every other vertex of every
+/// mesh goes to the centre of the model's box, so the triangles left over are folded away. Returns the file and how
+/// many of the donor's triangles were taken, of how many it could give.
+///
+/// shortcut: a left-over triangle that reaches two placed corners lies between them and the centre, inside a convex
+/// model but possibly showing through a hollow in one that is not; the donor's lower levels of detail are not in
+/// the file, so far away the donor still shows. A mesh of its own (another vertex count) is the later step.
+pub fn fit(donor: &[u8], model: &[[Corner; 3]]) -> Result<(Vec<u8>, usize, usize)> {
+    ensure!(!model.is_empty(), "the model has no triangles");
+    let mut g = Gltf::parse(donor)?;
+    for (_, world, skinned) in g.mesh_nodes()? {
+        ensure!(world == IDENTITY && !skinned, "the donor's meshes must be as `convert` wrote them: no node moved or skinned (a prop, not a ped)");
+    }
+    // the box of the model, its centre where the rest of the donor goes
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for c in model.iter().flatten() {
+        (lo, hi) = (min3(lo, c.pos), max3(hi, c.pos));
+    }
+    let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+    // every primitive's accessors: positions, normals, texture coordinates, indices
+    let mut prims = Vec::new();
+    for mesh in g.doc["meshes"].as_array().context("no meshes")? {
+        for p in mesh["primitives"].as_array().into_iter().flatten() {
+            let at = |n: &str| p["attributes"][n].as_u64().map(|a| a as usize);
+            prims.push((at("POSITION").context("a primitive without positions")?, at("NORMAL"), at("TEXCOORD_0"), p["indices"].as_u64().context("a primitive without indices")? as usize));
+        }
+    }
+    // in each primitive, the triangles that share no corner, first come first taken
+    let mut best: Option<(usize, Vec<[usize; 3]>)> = None;
+    for (k, &(_, _, _, ind)) in prims.iter().enumerate() {
+        let idx: Vec<usize> = g.accessor(ind)?.0.into_iter().map(|i| i as usize).collect();
+        let (mut used, mut free) = (BTreeSet::new(), Vec::new());
+        for t in idx.chunks_exact(3) {
+            if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] && t.iter().all(|i| !used.contains(i)) {
+                used.extend(t.iter().copied());
+                free.push([t[0], t[1], t[2]]);
+            }
+        }
+        if best.as_ref().is_none_or(|b| free.len() > b.1.len()) {
+            best = Some((k, free));
+        }
+    }
+    let (chosen, free) = best.context("the donor has no meshes")?;
+    ensure!(free.len() >= model.len(), "the model has {} triangles and the donor's largest mesh can give {}: take a donor with more triangles, or a simpler model", model.len(), free.len());
+    let to_gltf = |v: [f32; 3]| [v[0], v[2], -v[1]];
+    for (k, &(pos, nor, uv, _)) in prims.iter().enumerate() {
+        let n = g.accessor(pos)?.0.len() / 3;
+        let mut p = vec![to_gltf(centre); n];
+        let mut nm = vec![[0.0, 1.0, 0.0]; n];
+        let mut t: Vec<[f32; 2]> = match uv {
+            Some(a) => g.accessor(a)?.0.chunks_exact(2).map(|c| [c[0] as f32, c[1] as f32]).collect(),
+            None => Vec::new(),
+        };
+        if k == chosen {
+            for (tri, slots) in model.iter().zip(&free) {
+                for (c, &i) in tri.iter().zip(slots) {
+                    p[i] = to_gltf(c.pos);
+                    nm[i] = to_gltf(c.normal);
+                    if let Some(x) = t.get_mut(i) {
+                        *x = c.uv;
+                    }
+                }
+            }
+        }
+        g.write_f32(pos, p.as_flattened())?;
+        if let Some(a) = nor {
+            g.write_f32(a, nm.as_flattened())?;
+        }
+        if let Some(a) = uv {
+            g.write_f32(a, t.as_flattened())?;
+        }
+    }
+    Ok((g.to_glb()?, model.len(), free.len()))
+}
+
+impl Gltf {
+    /// Float values written over an accessor's own (5126, the same count and components).
+    fn write_f32(&mut self, i: usize, values: &[f32]) -> Result<()> {
+        let (old, comps) = self.accessor(i)?;
+        ensure!(old.len() == values.len(), "accessor {i}: {} values for {}", values.len(), old.len());
+        let a = &self.doc["accessors"][i];
+        ensure!(a["componentType"].as_u64() == Some(5126), "accessor {i} is not floats: export the donor again with `convert`");
+        let v = &self.doc["bufferViews"][a["bufferView"].as_u64().context("an accessor without a buffer view")? as usize];
+        let stride = v["byteStride"].as_u64().map_or(comps * 4, |s| s as usize);
+        let base = v["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        for (e, chunk) in values.chunks_exact(comps).enumerate() {
+            for (c, f) in chunk.iter().enumerate() {
+                let at = base + e * stride + c * 4;
+                self.bin[at..at + 4].copy_from_slice(&f.to_le_bytes());
+            }
+        }
+        // the bounds glTF asks of a position accessor
+        if self.doc["accessors"][i]["min"].is_array() && comps == 3 {
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for c in values.chunks_exact(3) {
+                (lo, hi) = (min3(lo, [c[0], c[1], c[2]]), max3(hi, [c[0], c[1], c[2]]));
+            }
+            self.doc["accessors"][i]["min"] = serde_json::json!(lo);
+            self.doc["accessors"][i]["max"] = serde_json::json!(hi);
+        }
+        Ok(())
+    }
+
+    /// The file again: its JSON and binary chunks.
+    fn to_glb(&self) -> Result<Vec<u8>> {
+        let mut js = serde_json::to_vec(&self.doc)?;
+        while js.len() % 4 != 0 {
+            js.push(b' ');
+        }
+        let mut bin = self.bin.clone();
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let total = 12 + 8 + js.len() + 8 + bin.len();
+        Ok([b"glTF".to_vec(), 2u32.to_le_bytes().to_vec(), (total as u32).to_le_bytes().to_vec(), (js.len() as u32).to_le_bytes().to_vec(), b"JSON".to_vec(), js, (bin.len() as u32).to_le_bytes().to_vec(), b"BIN\0".to_vec(), bin].concat())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -961,6 +1151,72 @@ mod tests {
         let mut out = [b"glTF".to_vec(), 2u32.to_le_bytes().to_vec(), ((12 + 8 + js.len() + bin.len()) as u32).to_le_bytes().to_vec(), (js.len() as u32).to_le_bytes().to_vec(), b"JSON".to_vec(), js].concat();
         out.extend_from_slice(bin);
         out
+    }
+
+    /// A cube, as an OBJ: 8 corners, 6 four-cornered faces (12 triangles).
+    const CUBE_OBJ: &str = "v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\nv -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n\
+        vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+        f 1/1 4/2 3/3 2/4\nf 5/1 6/2 7/3 8/4\nf 1/1 2/2 6/3 5/4\nf 2/1 3/2 7/3 6/4\nf 3/1 4/2 8/3 7/4\nf 4/1 1/2 5/3 8/4\n";
+
+    /// A donor whose mesh is `n` separate triangles (no shared corners), as the reader gives it back.
+    fn donor_glb(n: usize) -> Vec<u8> {
+        let mut pos = Vec::new();
+        for k in 0..n {
+            let x = k as f32;
+            pos.extend_from_slice(&[[x, 0.0, 0.0], [x + 0.5, 0.0, 0.0], [x, 0.5, 0.0]]);
+        }
+        let idx: Vec<u32> = (0..pos.len() as u32).collect();
+        let nor = vec![[0.0f32, 1.0, 0.0]; pos.len()];
+        let uv = vec![[0.5f32, 0.5]; pos.len()];
+        let mut bin: Vec<u8> = pos.as_flattened().iter().flat_map(|f| f.to_le_bytes()).collect();
+        let (pn, nn, un) = (pos.len() * 12, nor.len() * 12, uv.len() * 8);
+        bin.extend(nor.as_flattened().iter().flat_map(|f| f.to_le_bytes()));
+        bin.extend(uv.as_flattened().iter().flat_map(|f| f.to_le_bytes()));
+        bin.extend(idx.iter().flat_map(|i| i.to_le_bytes()));
+        let n = pos.len();
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+            "meshes": [{"name": "d", "primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": pn}, {"buffer": 0, "byteOffset": pn, "byteLength": nn},
+                            {"buffer": 0, "byteOffset": pn + nn, "byteLength": un}, {"buffer": 0, "byteOffset": pn + nn + un, "byteLength": n * 4}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": n, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 1]},
+                          {"bufferView": 1, "componentType": 5126, "count": n, "type": "VEC3"},
+                          {"bufferView": 2, "componentType": 5126, "count": n, "type": "VEC2"},
+                          {"bufferView": 3, "componentType": 5125, "count": n, "type": "SCALAR"}]
+        });
+        Gltf { doc, bin }.to_glb().unwrap()
+    }
+
+    /// The cube's 12 triangles land on the donor's first 12, corner for corner; every other vertex sits at the
+    /// cube's centre, so every triangle stays inside the cube's box.
+    #[test]
+    fn a_cube_takes_the_donors_triangles() {
+        let cube = model_triangles(CUBE_OBJ.as_bytes()).unwrap();
+        assert_eq!(cube.len(), 12);
+        let (glb, used, could) = fit(&donor_glb(40), &cube).unwrap();
+        assert_eq!((used, could), (12, 40));
+        let p = &Gltf::parse(&glb).unwrap().primitives().unwrap()[0];
+        assert_eq!(p.positions.len(), 120);
+        for (k, tri) in cube.iter().enumerate() {
+            for (c, corner) in tri.iter().enumerate() {
+                let i = p.indices[k * 3 + c] as usize;
+                assert_eq!(p.positions[i], corner.pos, "triangle {k} corner {c}");
+                assert_eq!(p.uvs[i], corner.uv);
+            }
+        }
+        for v in &p.positions[36..] {
+            assert_eq!(*v, [0.0, 0.0, 0.0]);
+        }
+        assert!(p.positions.iter().flatten().all(|c| c.abs() <= 1.0));
+    }
+
+    /// A donor with fewer free triangles than the model is refused, with both counts.
+    #[test]
+    fn a_donor_too_small_is_refused() {
+        let cube = model_triangles(CUBE_OBJ.as_bytes()).unwrap();
+        let e = fit(&donor_glb(5), &cube).unwrap_err().to_string();
+        assert!(e.contains("12 triangles") && e.contains("can give 5"), "{e}");
     }
 
     #[test]
