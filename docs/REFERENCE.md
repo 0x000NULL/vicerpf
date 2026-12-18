@@ -27,8 +27,7 @@ github.com/rpfexplorer/ViceViewerVI) and keeps the names in it that match an ent
 only; `--offline` skips it. That list gives its source for each name: 855,930 of its 887,445 come
 from the Xbox file list of OpenVI-CE (github.com/OpenVI-CE-Team/GTA6-StringsDatabase), whose work most
 known names are. On Xbox 1.0.2.1 (1,255,039 entries) `names build` names 95.5% of entries
-with 0 joaat mismatches (`--offline`: 58.0%, from the package alone; most of the rest, bare map tile,
-placement and LOD names, do not occur as text in anything the scan reads). Still unnamed then:
+with 0 joaat mismatches (`--offline`: 79.9%, from the package alone and the rules below). Still unnamed then:
 scripted speech (30,644 files) and the text tables of the same conversations (652 names in 13
 languages), whose names no file of the package holds as text: the scripts refer to them by hash.
 
@@ -37,14 +36,16 @@ languages), whose names no file of the package holds as text: the scripts refer 
 name was found in as text, or the rule that made it (`number`, `letter`, `join`, ... listed in
 [names/README.md](../names/README.md)). Its rule is strict: names come only from the game's own files
 and from rules checked against the game's own 64-bit hashes. Nothing in it comes from another
-project's list. To make it again:
+project's list. Scripted speech names come from `tools/speechsearch`, which builds them from the game's
+own words; the build checks each one again by hash. To make it again:
 
 ```
 vicerpf names build <game> --offline --names new.txt --with-source vicerpf-names.tsv.gz
 ```
 
 Start from a list that does not exist yet (`new.txt` here), so every name gets its way. It takes
-about 9 minutes and names 727,784 of the 1,255,039 entries (58.0%, 0 joaat mismatches).
+about 16 minutes and up to 28 GB of memory, and names 1,002,997 of the 1,255,039 entries (79.9%, 0 joaat
+mismatches).
 
 **OpenVI-CE's database.** The fullest list of GTA VI file names is OpenVI-CE's GTA6-StringsDatabase
 (https://github.com/OpenVI-CE-Team/GTA6-StringsDatabase, (c) OpenVI-CE, all rights reserved: read its

@@ -1625,6 +1625,50 @@ fn public_names() -> Result<Vec<u8>> {
     Ok(text)
 }
 
+/// What the unnamed map files hold about their own names: (archive index, entry hash, the joaat of the name, the
+/// parent's joaat, numbers of their data: the least and greatest LOD distance of their entities, an
+/// entity's own or else its archetype's from the package's .ztyp files, rounded, floored and ceiled, and
+/// the entity count).
+fn map_facts(ctx: &Ctx, archives: &[Archive]) -> Vec<(usize, u64, u32, u32, Vec<u32>, u32, u32)> {
+    let tag = |n: &str| format!("<_0x{:08X}>", hash::joaat(n));
+    let (name, lod, arch, parent) = (tag("name"), "<_0xBF74DFA7>", "<_0xA023A02C>", "<_0x6C0F9C8C>");
+    let field = |s: &str, t: &str| -> Option<String> { let a = s.find(t)? + t.len(); Some(s[a..a + s[a..].find('<')?].to_string()) };
+    let hex = |v: String| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok();
+    let xml = |a: &Archive, e: &Entry| {
+        let none = |_: u32| None;
+        a.read(&ctx.exe, e).ok().and_then(|d| pso::to_xml(&d, e.virt, &psin::Dict(&none)).ok().flatten())
+    };
+    let of = |x: &str| archives.iter().enumerate().flat_map(|(i, a)| a.entries.iter().filter(|e| e.virt > 0 && e.ty.and_then(|t| ctx.exe.ext(t)) == Some(x)).map(move |e| (i, a, e))).collect::<Vec<_>>();
+    // archetypes: each item's first name and LOD distance (its extensions come after them)
+    let types: HashMap<u32, f32> = of("ztyp")
+        .par_iter()
+        .flat_map_iter(|(_, a, e)| {
+            let x = xml(a, e).unwrap_or_default();
+            x.split("<Item type=").filter_map(|it| Some((hex(field(it, &name)?)?, field(it, lod)?.parse::<f32>().ok()?))).collect::<Vec<_>>()
+        })
+        .collect();
+    let maps: Vec<_> = of("zmap").into_iter().filter(|(_, _, e)| ctx.names.get(e.name).is_none()).collect();
+    maps.par_iter()
+        .filter_map(|&(i, a, e)| {
+            let x = xml(a, e)?;
+            let (own, p) = (hex(field(&x, &name)?)?, hex(field(&x, parent)?)?);
+            let mut d = Vec::new();
+            for it in x.split("<Item type=").filter(|it| it.contains(arch)) {
+                let l: f32 = field(it, lod)?.parse().ok()?;
+                d.push(if l < 0.0 { *types.get(&hex(field(it, arch)?)?)? } else { l });
+            }
+            if d.is_empty() || p == 0 {
+                return None;
+            }
+            let (lo, hi) = (d.iter().copied().fold(f32::MAX, f32::min), d.iter().copied().fold(0.0, f32::max));
+            let mut n: Vec<u32> = [lo.round(), lo.floor(), lo.ceil(), hi.round(), hi.floor(), hi.ceil(), d.len() as f32].iter().map(|v| *v as u32).collect();
+            n.sort_unstable();
+            n.dedup();
+            Some((i, e.name, own, p, n, lo.round() as u32, hi.round() as u32))
+        })
+        .collect()
+}
+
 /// The candidates `f` makes for each of `jobs` that name an entry. Candidates must be lowercase (their
 /// hash is taken as they are).
 fn hits<T: Sync>(jobs: &[T], need: &HashSet<u64>, f: impl Fn(&T, &mut dyn FnMut(&str)) + Sync) -> HashSet<String> {
@@ -1671,11 +1715,39 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
         }
     }), "decimal");
     eprintln!("decimal numbers: {new} new");
+    let mut new = 0;
+    for (n, round) in names::SPEECH_NAMES.lines().filter_map(|l| l.split_once('\t')) {
+        let how = if round.starts_with("nsmart") { format!("speech: {round}") } else { format!("speech: {round}, see tools/speechsearch") };
+        if need.contains(&hash::name64(n)) && ctx.names.add_how(n, &how) {
+            new += 1;
+        }
+    }
+    eprintln!("speech names of the speech searches: {new} new");
+    let mut new = 0;
+    for (n, rule) in names::SEARCH_NAMES.lines().filter_map(|l| l.split_once('\t')) {
+        if need.contains(&hash::name64(n)) && ctx.names.add_how(n, &format!("search: {rule}")) {
+            new += 1;
+        }
+    }
+    eprintln!("names of the statistical search: {new} new");
     // the numbered rules see each name once: names fed to them, templates expanded, letter places changed
     let (mut fed, mut seen, mut slots) = (HashSet::<String>::new(), HashSet::<String>::new(), HashSet::<String>::new());
     let mut pairs = HashMap::<String, (usize, String, [usize; 2])>::new();
     let mut series = HashMap::<String, usize>::new();
-    for pass in 1..=4 {
+    let mut based = HashSet::<String>::new();
+    let mut facts: Option<Vec<(usize, u64, u32, u32, Vec<u32>, u32, u32)>> = None;
+    let sformats: Vec<(String, String, Vec<u64>)> = {
+        let mut set = HashSet::new();
+        if let Some(d) = Exe::find(dir).ok().and_then(|p| std::fs::read(p).ok()) {
+            names::tokens(&d, |t| {
+                if let Some(f) = names::s_format(t) {
+                    set.insert(f);
+                }
+            });
+        }
+        set.into_iter().collect()
+    };
+    for pass in 1..=6 {
         let at = ctx.names.len();
         // the start of a known name on its own (`csc_mlm_dlvr3` from `csc_mlm_dlvr3_po_rmndr`: text tables
         // are named after the conversations their lines belong to)
@@ -1760,6 +1832,7 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
             // series (every number below 100,000) when twenty do; each single letter once per template
             let fresh: Vec<String> = ctx.names.all().filter(|n| !fed.contains(*n)).map(str::to_string).collect();
             fed.extend(fresh.iter().cloned());
+            let fresh_names = fresh.clone();
             let mut jobs: Vec<(String, Vec<usize>)> = Vec::new();
             let mut wide: Vec<(String, usize)> = Vec::new();
             let mut lettered: Vec<(String, usize)> = Vec::new();
@@ -1798,10 +1871,211 @@ fn finish_build(mut ctx: Ctx, found: HashMap<String, String>, formats: HashSet<S
             });
             let got_wide = hits(&wide, need, |(n, k), out| names::expand_series(n, &names::digit_runs(n), *k, out));
             let got_letters = hits(&lettered, need, |(n, i), out| names::letters(n, *i, out));
-            let new = [keep(&mut ctx.names, got, "number"), keep(&mut ctx.names, got_wide, "series"), keep(&mut ctx.names, got_letters, "letter")];
-            eprintln!("numbered names, round {round}: {} templates, {} series, {} letter places; {} + {} + {} new", jobs.len(), wide.len(), lettered.len(), new[0], new[1], new[2]);
+            let got_counts = hits(&fresh_names, need, |n, out| {
+                use std::fmt::Write as _;
+                let mut buf = String::new();
+                for v in 0..100 {
+                    buf.clear();
+                    let _ = write!(buf, "{n}{v}");
+                    out(&buf);
+                }
+            });
+            let new = [keep(&mut ctx.names, got, "number"), keep(&mut ctx.names, got_wide, "series"), keep(&mut ctx.names, got_letters, "letter"), keep(&mut ctx.names, got_counts, "count")];
+            eprintln!("numbered names, round {round}: {} templates, {} series, {} letter places; {} + {} + {} + {} new", jobs.len(), wide.len(), lettered.len(), new[0], new[1], new[2], new[3]);
             if new.iter().sum::<usize>() == 0 { break }
         }
+        // entries named after their own archive and a number: waterfogatlas.rpf holds waterfogatlas-924
+        // (each archive once its name is known)
+        let bases: Vec<String> = archives
+            .iter()
+            .flat_map(|a| a.entries.iter().filter(|e| a.is_archive(e)).filter_map(|e| ctx.names.get(e.name)))
+            .map(|n| n.rsplit('/').next().unwrap_or(n).to_string())
+            .filter(|b| based.insert(b.clone()))
+            .collect();
+        let new = keep(&mut ctx.names, hits(&bases, need, |b, out| {
+            for v in 0..10_000 {
+                for sep in ["-", "_", ""] {
+                    out(&format!("{b}{sep}{v}"));
+                    for w in 2..=4 {
+                        if v < 10u32.pow(w as u32 - 1) {
+                            out(&format!("{b}{sep}{v:0w$}"));
+                        }
+                    }
+                }
+            }
+        }), "archive");
+        eprintln!("names of archives with a number: {new} new");
+        // hair and fur motion, scenario scenes and scripted scenes from the known drawables and dictionaries
+        let got = {
+            let bases: Vec<String> = ctx.names.all().filter_map(|n| n.strip_suffix("_full")).map(str::to_string).collect::<HashSet<_>>().into_iter().collect();
+            hits(&bases, need, |b, out| names::hair_parts(b, out))
+        };
+        let new = keep(&mut ctx.names, got, "hairpart");
+        eprintln!("hair and fur parts: {new} new");
+        let got = {
+            let bases: Vec<String> = archives
+                .iter()
+                .filter(|a| a.label.contains("metaped") || a.label.contains("secondary_motion"))
+                .flat_map(|a| a.entries.iter().filter_map(|e| ctx.names.get(e.name)))
+                .map(|n| n.rsplit_once("_lod").filter(|(_, d)| d.len() == 1 && d.as_bytes()[0].is_ascii_digit()).map_or(n, |(b, _)| b).to_string())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            hits(&bases, need, |b, out| names::hair_parts_wide(b, out))
+        };
+        let new = keep(&mut ctx.names, got, "hairwide");
+        eprintln!("hair and fur parts on any ped name: {new} new");
+        let got = {
+            let mut paths = HashSet::new();
+            let mut words = HashSet::new();
+            for n in ctx.names.all() {
+                let Some(rest) = n.strip_prefix("ambient@scenarios@").or_else(|| n.strip_prefix("ambient@iteminteraction@scenarios@")) else { continue };
+                let parts: Vec<&str> = rest.split('@').collect();
+                for k in 1..=parts.len() {
+                    paths.insert(parts[..k].join("@"));
+                }
+                words.extend(parts.iter().map(|p| p.to_string()));
+            }
+            let (paths, words): (Vec<String>, Vec<String>) = (paths.into_iter().collect(), words.into_iter().collect());
+            hits(&paths, need, |p, out| names::scenes(p, &words, out))
+        };
+        let new = keep(&mut ctx.names, got, "scene");
+        eprintln!("scenario scenes: {new} new");
+        let got = {
+            let mut dicts = HashSet::new();
+            for n in ctx.names.all().filter(|n| n.starts_with("scripted@")) {
+                let parts: Vec<&str> = n.split('@').collect();
+                for k in 3..=parts.len() {
+                    dicts.insert(parts[..k].join("@"));
+                }
+            }
+            let dicts: Vec<String> = dicts.into_iter().collect();
+            hits(&dicts, need, |d, out| names::scripted(d, out))
+        };
+        let new = keep(&mut ctx.names, got, "scripted");
+        eprintln!("scripted scenes: {new} new");
+        // map files from their own data: parent, a word of the folder's names, a counter, data numbers
+        if facts.is_none() {
+            facts = Some(map_facts(&ctx, &archives));
+            eprintln!("unnamed map files with their own name hash and data: {}", facts.as_ref().unwrap().len());
+        }
+        let got = {
+            let by_joaat: HashMap<u32, &str> = ctx.names.all().map(|n| (hash::joaat(n), n)).collect();
+            // the 16 commonest words of each archive's known names
+            let mut words = HashMap::<usize, Vec<String>>::new();
+            let jobs: Vec<(String, Vec<String>, Vec<u32>, u32)> = facts.as_ref().unwrap().iter().filter(|f| ctx.names.get(f.1).is_none()).filter_map(|(i, _, own, p, n, _, _)| {
+                let stem = by_joaat.get(p)?.to_string();
+                let w = words.entry(*i).or_insert_with(|| {
+                    let mut c = HashMap::<&str, usize>::new();
+                    for e in &archives[*i].entries {
+                        for t in ctx.names.get(e.name).unwrap_or("").split('_').filter(|t| t.len() > 1 && !t.bytes().all(|b| b.is_ascii_digit())) {
+                            *c.entry(t).or_default() += 1;
+                        }
+                    }
+                    let mut v: Vec<_> = c.into_iter().collect();
+                    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+                    v.into_iter().take(16).map(|(t, _)| t.to_string()).collect()
+                });
+                Some((stem, w.clone(), n.clone(), *own))
+            }).collect();
+            hits(&jobs, need, |(stem, w, n, own), out| names::data_names(stem, w, n, *own, out))
+        };
+        let new = keep(&mut ctx.names, got, "data");
+        eprintln!("map files from their own data: {new} new");
+        // the same with up to three words: of the archive's own path (both singular and plural), the
+        // commonest of its folder's names and of all known map file names, 24 at most a file
+        let got = {
+            let words = |names: &mut dyn Iterator<Item = &str>, n: usize| -> Vec<String> {
+                let mut c = HashMap::<String, usize>::new();
+                for nm in names {
+                    for t in nm.split(['_', '/', '@']).filter(|t| t.len() > 1 && !t.bytes().all(|b| b.is_ascii_digit())) {
+                        *c.entry(t.to_string()).or_default() += 1;
+                    }
+                }
+                let mut v: Vec<_> = c.into_iter().collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                v.into_iter().take(n).map(|(t, _)| t).collect()
+            };
+            let maps = words(&mut archives.iter().flat_map(|a| a.entries.iter().filter(|e| e.ty.and_then(|t| ctx.exe.ext(t)) == Some("zmap")).filter_map(|e| ctx.names.get(e.name))), 16);
+            let by_joaat: HashMap<u32, &str> = ctx.names.all().map(|n| (hash::joaat(n), n)).collect();
+            let mut pools = HashMap::<usize, Vec<String>>::new();
+            let jobs: Vec<(String, Vec<String>, u32, u32, u32)> = facts.as_ref().unwrap().iter().filter(|f| ctx.names.get(f.1).is_none()).filter_map(|(i, _, own, p, _, lo, hi)| {
+                let stem = by_joaat.get(p)?.to_string();
+                let pool = pools.entry(*i).or_insert_with(|| {
+                    let mut v: Vec<String> = Vec::new();
+                    for t in archives[*i].label.split(['/', '.', '_']).filter(|t| t.len() > 1 && t != &"rpf" && !t.bytes().all(|b| b.is_ascii_digit())) {
+                        for w in [t.to_string(), format!("{t}s"), t.strip_suffix('s').unwrap_or(t).to_string()] {
+                            if !v.contains(&w) { v.push(w) }
+                        }
+                    }
+                    for w in words(&mut archives[*i].entries.iter().filter_map(|e| ctx.names.get(e.name)), 16).into_iter().chain(maps.iter().cloned()) {
+                        if !v.contains(&w) { v.push(w) }
+                    }
+                    v.truncate(24);
+                    v
+                });
+                Some((stem, pool.clone(), *lo, *hi, *own))
+            }).collect();
+            hits(&jobs, need, |(stem, pool, lo, hi, own), out| names::data_names2(stem, pool, *lo, *hi, *own, out))
+        };
+        let new = keep(&mut ctx.names, got, "data2");
+        eprintln!("map files from their own data and up to three words: {new} new");
+        // map files named by LOD level and range, and the bounds of LOD levels' children
+        let levels = names::lod_words(ctx.names.all());
+        let got = {
+            let by_joaat: HashMap<u32, &str> = ctx.names.all().map(|n| (hash::joaat(n), n)).collect();
+            let jobs: Vec<(String, Vec<String>, u32, u32, u32)> = facts.as_ref().unwrap().iter().filter(|f| ctx.names.get(f.1).is_none()).filter_map(|(i, _, own, p, _, lo, hi)| {
+                let words: Vec<String> = archives[*i].label.split(['/', '.', '_']).filter(|t| t.len() > 1 && *t != "rpf" && !t.bytes().any(|b| b.is_ascii_digit())).map(str::to_string).collect::<HashSet<_>>().into_iter().collect();
+                Some((by_joaat.get(p)?.to_string(), words, *lo, *hi, *own))
+            }).collect();
+            hits(&jobs, need, |(p, w, lo, hi, own), out| names::lod_ranges(p, w, &levels, *lo, *hi, *own, out))
+        };
+        let new = keep(&mut ctx.names, got, "lodrange");
+        eprintln!("map files by LOD range: {new} new");
+        let got = {
+            let mut stems: HashSet<String> = ctx.names.all().map(|n| n.strip_suffix("_hd").unwrap_or(n).to_string()).collect();
+            for a in &archives {
+                stems.extend(a.label.split('/').map(|c| c.trim_end_matches(".rpf").to_string()));
+            }
+            let stems: Vec<String> = stems.into_iter().collect();
+            hits(&stems, need, |st, out| names::lod_children(st, &levels, out))
+        };
+        let new = keep(&mut ctx.names, got, "lodchildren");
+        eprintln!("children of LOD levels: {new} new");
+        // the executable's own format strings with a %s, around every known name
+        let got = {
+            let all: Vec<String> = ctx.names.all().map(str::to_string).collect();
+            hits(&all, need, |n, out| {
+                for (p, s, b) in &sformats {
+                    names::affix(p, n, s, b, &mut *out);
+                }
+            })
+        };
+        let new = keep(&mut ctx.names, got, "sformat");
+        eprintln!("the executable's %s formats: {} formats, {new} new", sformats.len());
+        // the wrappings of names::AFFIXES around the known names of their shape (or every known name)
+        let got = {
+            let mut by_shape = HashMap::<String, Vec<String>>::new();
+            for n in ctx.names.all() {
+                by_shape.entry(names::shape(n)).or_default().push(n.to_string());
+                // a terrain tile also written without its `_` (`minimap_n09w07_3d01_water_std0`)
+                if names::shape(n) == "n#_w#" || names::shape(n) == "n#_e#" || names::shape(n) == "s#_w#" || names::shape(n) == "s#_e#" {
+                    let c = n.replace('_', "");
+                    by_shape.entry(names::shape(&c)).or_default().push(c);
+                }
+            }
+            let all: Vec<String> = ctx.names.all().map(str::to_string).collect();
+            let affixes = names::learn_affixes(all.iter().map(String::as_str));
+            eprintln!("wrappings learned from the known names: {}", affixes.len());
+            hits(&affixes, need, |(p, inner, s, b), out| {
+                let inners = if inner == "*" { &all } else { match by_shape.get(inner) { Some(v) => v, None => return } };
+                for n in inners {
+                    names::affix(p, n, s, b, &mut *out);
+                }
+            })
+        };
+        let new = keep(&mut ctx.names, got, "affix");
+        eprintln!("affixed names: {new} new");
         // the starts and ends of the names of one archive joined: siblings share parts seen nowhere else
         let got = {
             let groups: Vec<Vec<&str>> = archives.iter().map(|a| a.entries.iter().filter_map(|e| ctx.names.get(e.name)).collect()).collect();
@@ -2085,16 +2359,17 @@ mod tests {
         let mut text = String::new();
         flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut text).unwrap();
         let mut seen = HashSet::new();
-        for l in text.lines() {
+        assert!(text.starts_with(names::HOW_HEADER));
+        for l in text.lines().skip(names::HOW_HEADER.lines().count()) {
             let (n, how) = l.split_once('\t').unwrap_or_else(|| panic!("no way given: {l}"));
             assert!(!n.is_empty() && n == n.to_ascii_lowercase() && seen.insert(n), "{l}");
-            assert!(names::RULES.iter().any(|r| r.0 == how) || how.contains('.'), "{l}");
+            assert!(names::RULES.iter().any(|r| r.0 == how || how.starts_with(&format!("{}: ", r.0))) || how.contains('.'), "{l}");
         }
         assert!(seen.len() > 500_000, "{}", seen.len());
     }
 
     /// `names build --offline` from an empty list names more of 1.0.2.1 than the 54.8% it named before the
-    /// letter, decimal and sibling rules, with no joaat column against a name; prints the coverage.
+    /// letter, decimal, sibling, count, archive and affix rules, with no joaat column against a name; prints the coverage.
     #[test]
     #[ignore = "reads the whole package (about 20 minutes): VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn an_offline_build_names_most_entries() {

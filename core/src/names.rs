@@ -30,7 +30,465 @@ pub const RULES: &[(&str, &str)] = &[
     ("letter", "a known name with one single letter changed (a to z)"),
     ("sibling", "a start and an end of names in the same archive, joined"),
     ("decimal", "a number from 0 to 4,294,967,295 written in decimal"),
+    ("affix", "a known name inside a wrapping that known names show around other known names, its numbers filled in"),
+    ("archive", "the name of the entry's archive with a number"),
+    ("data", "a map file's parent, a word of its folder's names, a counter and numbers of its own data, checked against the name hash it holds"),
+    ("hairpart", "a known hair or fur drawable without its _full, one to three part words and a LOD suffix"),
+    ("scene", "scenario@ and the path of a known ambient@scenarios@ clip dictionary, a body and build, and a scene suffix"),
+    ("scripted", "a known scripted@ dictionary cut at an @, its last part or a known leaf again, and a take or part number"),
+    ("hairwide", "a known name of a ped model or motion archive without its LOD, one or two of HAIR_PARTS3 and a LOD suffix"),
+    ("speech", "a scripted speech file name tools/speechsearch found from the game's words (how: speech: <its round>)"),
+    ("lodrange", "a map file's parent, a word of its archive's path, its LOD level and place, and the range of its entities' LOD distances, checked against the name hash it holds"),
+    ("lodchildren", "a known drawable, map file, tile or terrain folder name, a LOD level and `children` with a number: the bounds of a LOD level's children"),
+    ("search", "a name the statistical search over the game's words, SCOWL and our own names found (how: search: <its rule>)"),
+    ("data2", "a map file's parent and up to three words of its path, its folder's and the map files' names, with a counter or numbers near its own data, checked against the name hash it holds"),
+    ("sformat", "a format string of the executable with a %s, filled with a known name (and a number below 100)"),
+    ("count", "a known name with a number from 0 to 99 put after it (`x_part` gives `x_part0`)"),
 ];
+
+/// The first line of a list written with how each name was found.
+pub const HOW_HEADER: &str = "# vicerpf names (MIT): name<TAB>how, how being the game file the name was found in or the rule that made it\n";
+
+fn joaat_more(mut h: u32, s: &[u8]) -> u32 {
+    for &c in s {
+        h = h.wrapping_add(c.to_ascii_lowercase() as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+    }
+    h
+}
+
+fn joaat_end(mut h: u32) -> u32 {
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// Names made of `stem` and, joined by `_` in every order, at most one of `words`, a counter below 64
+/// and none, one or two of `numbers` (each value of a pair from `numbers`): only those whose joaat is
+/// `joaat` (the hash a map file holds of its own name) reach `f`. Searches up to
+/// (words + 1) x 64 x (1 + n + n^2) x 24 joins for n numbers.
+pub fn data_names(stem: &str, words: &[String], numbers: &[u32], joaat: u32, mut f: impl FnMut(&str)) {
+    let base = joaat_more(0, stem.as_bytes());
+    let mut picks: Vec<Vec<String>> = vec![vec![]];
+    for &a in numbers {
+        picks.push(vec![a.to_string()]);
+        for &b in numbers {
+            picks.push(vec![a.to_string(), b.to_string()]);
+        }
+    }
+    let mut items: Vec<String> = Vec::with_capacity(4);
+    for w in std::iter::once(None).chain(words.iter().map(Some)) {
+        for c in 0..64u32 {
+            for p in &picks {
+                items.clear();
+                items.extend(w.cloned());
+                items.push(c.to_string());
+                items.extend(p.iter().cloned());
+                permute(&mut items, 0, &mut |order: &[String]| {
+                    let mut h = base;
+                    for it in order {
+                        h = joaat_more(joaat_more(h, b"_"), it.as_bytes());
+                    }
+                    if joaat_end(h) == joaat {
+                        f(&std::iter::once(stem.to_string()).chain(order.iter().cloned()).collect::<Vec<_>>().join("_"));
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Names made of `stem`, one to three of `pool` (different ones, in order), then either a counter below
+/// 100 or a counter below 64 and two numbers within 8 of `lo` and `hi`, all joined by `_`: only those whose
+/// joaat is `joaat` reach `f`. The joaat is carried along the parts, so each try costs a few bytes of
+/// hashing. Searches about pool^3 x 100 + pool x 64 x 17 x 17 joins.
+pub fn data_names2(stem: &str, pool: &[String], lo: u32, hi: u32, joaat: u32, mut f: impl FnMut(&str)) {
+    let top = (hi + 8).max(999);
+    let nums: Vec<String> = (0..=top).map(|v| v.to_string()).collect();
+    let more = |h: u32, s: &str| joaat_more(joaat_more(h, b"_"), s.as_bytes());
+    let mut found = |parts: &[&str]| f(&std::iter::once(stem).chain(parts.iter().copied()).collect::<Vec<_>>().join("_"));
+    // every sequence of one to three different words, with the joaat after it
+    let mut seqs: Vec<(Vec<usize>, u32)> = Vec::new();
+    let mut stack = vec![(Vec::new(), joaat_more(0, stem.as_bytes()))];
+    while let Some((seq, h)) = stack.pop() {
+        if !seq.is_empty() {
+            seqs.push((seq.clone(), h));
+        }
+        if seq.len() < 3 {
+            for (i, w) in pool.iter().enumerate().filter(|(i, _)| !seq.contains(i)) {
+                let mut s2 = seq.clone();
+                s2.push(i);
+                stack.push((s2, more(h, w)));
+            }
+        }
+    }
+    for (seq, h) in seqs {
+        let words: Vec<&str> = seq.iter().map(|&i| pool[i].as_str()).collect();
+        if joaat_end(h) == joaat {
+            found(&words);
+        }
+        for (c, cs) in nums.iter().enumerate().take(100) {
+            let hc = more(h, cs);
+            if joaat_end(hc) == joaat {
+                found(&[&words[..], &[cs.as_str()]].concat());
+            }
+            if c >= 64 || words.len() > 1 {
+                continue;
+            }
+            for a in lo.saturating_sub(8)..=(lo + 8).min(top) {
+                let ha = more(hc, &nums[a as usize]);
+                for b in hi.saturating_sub(8).max(a)..=hi + 8 {
+                    if joaat_end(more(ha, &nums[b as usize])) == joaat {
+                        found(&[&words[..], &[cs.as_str(), &nums[a as usize], &nums[b as usize]]].concat());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The part words of hair and fur motion: English guesses and the words found joined to known hair names.
+pub const HAIR_PARTS: &str = "top bottom front back side sides mid middle left right upper lower inner outer under over base filler flyaways flyaway fringe bangs bun ponytail braid braids twists clumps clump tail head body neck ear ears nape crown part hairline temple temples sideburns beard mustache moustache brow brows lash lashes eyelash eyelashes chest back1 front1 top1 loop loops strand strands lock locks curl curls wisps wisp fuzz tuft tufts ends end tip tips root roots mass main extra detail small large big long short medium lite heavy light dark white thin thick wide a b c d e f g h 01 02 03 1 2 3 4 5 6 00 0 accs back_base back_crown back_filler base2 base3 base_back base_bottom base_braids base_clumps base_filler base_filler_bottom base_flyaways base_fringe base_front base_hairline base_ponytail base_top bottom_base bottom_braids bottom_clumps bottom_filler bottom_hairline braid_base braid_filler braids_bottom braids_fringe braids_top bun_braid bun_clumps bun_flyaways buns buzz curls_base fade fade2 fill filler_back filler_braids filler_front flyaways_top fringe_braids fringe_filler front_clumps front_filler locks_short locks_top loose main2 main_extra ponytail_base ponytail_braids ponytail_clumps ponytail_filler ponytail_flyaways scalp short_base top2 top_02 top_base top_braids top_clumps top_filler top_flyaways top_front tubes";
+/// The part words that come up to three at a time.
+pub const HAIR_PARTS3: &str = "02 accs back bangs base base2 base3 bottom braid braids bun buns buzz clumps crown curls detail ear extra fade fade2 fill filler flyaways fringe front hairline left locks long loose main main2 mid middle nape ponytail right roots scalp short side sideburns sides tail top top2 tubes twists";
+
+/// Names of hair and fur motion: `base` (a known drawable name without `_full`), up to two of HAIR_PARTS
+/// or three of HAIR_PARTS3, joined by `_`, then no LOD or `_lod0` to `_lod4`.
+pub fn hair_parts(base: &str, mut f: impl FnMut(&str)) {
+    let (p2, p3): (Vec<&str>, Vec<&str>) = (HAIR_PARTS.split(' ').collect(), HAIR_PARTS3.split(' ').collect());
+    let mut buf = String::new();
+    let mut put = |mid: &[&str], f: &mut dyn FnMut(&str)| {
+        for lod in ["", "_lod0", "_lod1", "_lod2", "_lod3", "_lod4"] {
+            buf.clear();
+            buf.push_str(base);
+            for m in mid {
+                buf.push('_');
+                buf.push_str(m);
+            }
+            buf.push_str(lod);
+            f(&buf);
+        }
+    };
+    put(&[], &mut f);
+    for a in &p2 {
+        put(&[a], &mut f);
+        for b in &p2 {
+            put(&[a, b], &mut f);
+        }
+    }
+    for a in &p3 {
+        for b in &p3 {
+            for c in &p3 {
+                put(&[a, b, c], &mut f);
+            }
+        }
+    }
+}
+
+/// Like `hair_parts` for any base: up to two of HAIR_PARTS3 joined by `_`, then no LOD or `_lod0` to `_lod4`.
+pub fn hair_parts_wide(base: &str, mut f: impl FnMut(&str)) {
+    let p3: Vec<&str> = HAIR_PARTS3.split(' ').collect();
+    for a in std::iter::once("").chain(p3.iter().copied()) {
+        for b in std::iter::once("").chain(p3.iter().copied()) {
+            if a.is_empty() && !b.is_empty() {
+                continue;
+            }
+            for lod in ["", "_lod0", "_lod1", "_lod2", "_lod3", "_lod4"] {
+                let mid = [a, b].iter().filter(|x| !x.is_empty()).map(|x| format!("_{x}")).collect::<String>();
+                f(&format!("{base}{mid}{lod}"));
+            }
+        }
+    }
+}
+
+/// The scripted speech names tools/speechsearch found (`name<TAB>round`): mission ids and words the game
+/// holds, joined, each kept only because an entry has its hash; the build checks them again.
+pub const SPEECH_NAMES: &str = include_str!("names_speech.tsv");
+
+/// Other names the statistical search found (`name<TAB>rule`): waypoint recordings, scenes, hair and
+/// cloth, from SCOWL words and our own names; the build checks them again.
+pub const SEARCH_NAMES: &str = include_str!("names_search.tsv");
+
+/// The LOD level words among `names`' words: `hd`, `lod` and `slod` with or without a digit.
+pub fn lod_words<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut v: Vec<String> = names
+        .flat_map(|n| n.split(['_', '@', '/']))
+        .filter(|t| *t == "hd" || *t == "lod" || (t.starts_with("slod") && t.len() <= 5 && t[4..].bytes().all(|b| b.is_ascii_digit())))
+        .map(str::to_string)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    v.sort();
+    v
+}
+
+/// Map files named by their LOD level and range: `parent`, no word or `_<word>` of `words`, `_<level>`
+/// of `levels`, `_<i>` (a place below 81), and the least and greatest LOD distance of its entities, as
+/// they are for hd and within 7 for the other levels. Only names whose joaat is `joaat` reach `f`.
+pub fn lod_ranges(parent: &str, words: &[String], levels: &[String], lo: u32, hi: u32, joaat: u32, mut f: impl FnMut(&str)) {
+    let more = |h: u32, s: &str| joaat_more(joaat_more(h, b"_"), s.as_bytes());
+    let nums: Vec<String> = (0..=(hi + 7).max(80)).map(|v| v.to_string()).collect();
+    let base = joaat_more(0, parent.as_bytes());
+    for w in std::iter::once(None).chain(words.iter().map(Some)) {
+        let hw = w.map_or(base, |w| more(base, w));
+        for level in levels {
+            let hl = more(hw, level);
+            let span = if level == "hd" { 0 } else { 7 };
+            for (i, is) in nums.iter().enumerate().take(81) {
+                let hi_ = more(hl, is);
+                for a in lo.saturating_sub(span)..=lo + span {
+                    let ha = more(hi_, &nums[a as usize]);
+                    for b in hi.saturating_sub(span).max(a)..=hi + span {
+                        if joaat_end(more(ha, &nums[b as usize])) == joaat {
+                            let mid = w.map_or(String::new(), |w| format!("_{w}"));
+                            f(&format!("{parent}{mid}_{level}_{i}_{a}_{b}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The bounds of a LOD level's children: `stem`, no word or `_waterveg`, `_<level>_children`, then no number
+/// or one below 32 put straight after, for each `slod` level of `levels`.
+pub fn lod_children(stem: &str, levels: &[String], mut f: impl FnMut(&str)) {
+    for mid in ["", "_waterveg"] {
+        for level in levels.iter().filter(|l| l.starts_with("slod")) {
+            let base = format!("{stem}{mid}_{level}_children");
+            f(&base);
+            for k in 0..32 {
+                f(&format!("{base}{k}"));
+            }
+        }
+    }
+}
+
+/// Scenario scenes: `scenario@` + `path` (a known clip dictionary path without its ambient@scenarios@
+/// start, cut after any of its parts) + no word or one of `words`, or a body and a build, + a scene suffix.
+pub fn scenes(path: &str, words: &[String], mut f: impl FnMut(&str)) {
+    const BODY: [&str; 9] = ["", "@male", "@female", "@he_male", "@he_female", "@male_a", "@female_a", "@male_b", "@female_b"];
+    const BUILD: [&str; 9] = ["", "@average", "@xxl", "@base", "@var", "@a", "@b", "@fat", "@thin"];
+    const END: [&str; 3] = ["@coreanimscene", "@scene", "@coreanimscene2"];
+    for e in END {
+        for b in BODY {
+            for d in BUILD {
+                f(&format!("scenario@{path}{b}{d}{e}"));
+            }
+        }
+        for w in words {
+            f(&format!("scenario@{path}@{w}{e}"));
+        }
+    }
+}
+
+/// Scripted scenes: `dict` (a known scripted@ name cut after its third or a later part) + `@` + its last
+/// part with no suffix or a take or part number (`_3`, `_03`, `_p3`, `_t3`, `_trans_3`, `_trans_3_min`, `_min`).
+pub fn scripted(dict: &str, mut f: impl FnMut(&str)) {
+    let last = dict.rsplit('@').next().unwrap_or(dict);
+    f(&format!("{dict}@{last}"));
+    f(&format!("{dict}@{last}_min"));
+    for n in 0..30 {
+        for s in [format!("_{n}"), format!("_{n:02}"), format!("_p{n}"), format!("_t{n}"), format!("_trans_{n}"), format!("_trans_{n}_min")] {
+            f(&format!("{dict}@{last}{s}"));
+        }
+    }
+}
+
+fn permute(v: &mut Vec<String>, k: usize, f: &mut impl FnMut(&[String])) {
+    if k == v.len() {
+        return f(v);
+    }
+    for i in k..v.len() {
+        // equal items give one order once
+        if v[k..i].contains(&v[i]) {
+            continue;
+        }
+        v.swap(k, i);
+        permute(v, k + 1, f);
+        v.swap(k, i);
+    }
+}
+
+/// A printf format string with one `%s` and at most one integer conversion, as `affix` takes it:
+/// (prefix, suffix, bounds), the number below 100. Others give None.
+pub fn s_format(fmt: &str) -> Option<(String, String, Vec<u64>)> {
+    // %i and %u (with a width or not) as %d
+    let mut f = String::new();
+    let mut it = fmt.chars().peekable();
+    while let Some(c) = it.next() {
+        f.push(c);
+        if c == '%' {
+            while let Some(&d) = it.peek().filter(|d| d.is_ascii_digit()) { f.push(d); it.next(); }
+            match it.next() { Some('i' | 'u') => f.push('d'), Some(x) => f.push(x), None => {} }
+        }
+    }
+    let (p, s) = f.split_once("%s")?;
+    if s.contains("%s") {
+        return None;
+    }
+    let ints = f.matches('%').count() - 1 - 2 * f.matches("%%").count();
+    let ok = |x: &str| {
+        let mut it = x.chars().peekable();
+        while let Some(c) = it.next() {
+            if c == '%' {
+                match it.peek() {
+                    Some('%') => { it.next(); }
+                    _ => {
+                        while it.peek().is_some_and(char::is_ascii_digit) { it.next(); }
+                        if it.next() != Some('d') { return false }
+                    }
+                }
+            }
+        }
+        true
+    };
+    (ints <= 1 && ok(p) && ok(s) && p.len() + s.len() >= 3).then(|| (p.to_ascii_lowercase(), s.to_ascii_lowercase(), vec![100; ints]))
+}
+
+/// A known name's shape: its digit runs as `#`.
+pub fn shape(name: &str) -> String {
+    let mut out = String::new();
+    let mut digit = false;
+    for c in name.chars() {
+        if c.is_ascii_digit() {
+            if !digit {
+                out.push('#');
+            }
+            digit = true;
+        } else {
+            out.push(c);
+            digit = false;
+        }
+    }
+    out
+}
+
+/// A wrapping known names show around other known names: prefix, the shape of the inner name (or `*`
+/// for any), suffix, and the bound of each number (`%d`, `%0Nd`) in the prefix and suffix.
+pub type Affix = (String, String, String, Vec<u64>);
+
+/// The wrappings the known `names` show around other known names, numbers generalized (`a01_b02` inside
+/// `a01_b02_003_part4` gives ("", "a#_b#", "_%03d_part%d")): for each name, the inner
+/// known name that leaves the fewest numbers outside it (then the longest). A wrapping is kept for the
+/// inner names of its shape when five names show it, and for any inner name when thirty names of ten
+/// shapes or more do and its numbers take at most 100 values.
+pub fn learn_affixes<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Vec<Affix> {
+    let set: HashSet<&str> = names.clone().collect();
+    let gen = |s: &str| -> (String, Vec<u64>) {
+        let (mut out, mut vals, mut i) = (String::new(), Vec::new(), 0);
+        let b = s.as_bytes();
+        while i < b.len() {
+            if b[i].is_ascii_digit() {
+                let st = i;
+                while i < b.len() && b[i].is_ascii_digit() { i += 1 }
+                let run = &s[st..i];
+                if run.len() > 1 && run.starts_with('0') { out.push_str(&format!("%0{}d", run.len())) } else { out.push_str("%d") }
+                vals.push(run.parse().unwrap_or(u64::MAX));
+            } else {
+                if b[i] == b'%' { out.push('%') }
+                out.push(b[i] as char);
+                i += 1;
+            }
+        }
+        (out, vals)
+    };
+    let mut tri = HashMap::<(String, String, String), usize>::new();
+    let mut pair = HashMap::<(String, String), (usize, HashSet<String>, Vec<u64>)>::new();
+    for n in names {
+        let seps: Vec<usize> = n.match_indices(['_', '@', '/', '-']).map(|(i, _)| i).collect();
+        let mut best: Option<(usize, usize, (usize, usize))> = None;
+        for i in std::iter::once(0).chain(seps.iter().map(|c| c + 1)) {
+            for j in seps.iter().copied().chain(std::iter::once(n.len())).filter(|&j| j >= i + 4) {
+                if (i, j) == (0, n.len()) || !set.contains(&n[i..j]) {
+                    continue;
+                }
+                let score = (digit_runs(&n[..i]).len() + digit_runs(&n[j..]).len(), usize::MAX - (j - i));
+                if best.is_none_or(|b| score < b.2) {
+                    best = Some((i, j, score));
+                }
+            }
+        }
+        let Some((i, j, _)) = best else { continue };
+        let ((p, pv), (s, sv)) = (gen(&n[..i]), gen(&n[j..]));
+        let tm = shape(&n[i..j]);
+        *tri.entry((p.clone(), tm.clone(), s.clone())).or_default() += 1;
+        let e = pair.entry((p, s)).or_insert_with(|| (0, HashSet::new(), Vec::new()));
+        e.0 += 1;
+        e.1.insert(tm);
+        for (k, v) in pv.into_iter().chain(sv).enumerate() {
+            if e.2.len() <= k { e.2.push(0) }
+            e.2[k] = e.2[k].max(v);
+        }
+    }
+    let bound = |m: &[u64]| -> Option<Vec<u64>> { m.iter().map(|&v| [10, 100, 1000, 10_000, 100_000].into_iter().find(|&x| x > v)).collect() };
+    let mut out = Vec::new();
+    for ((p, s), (c, shapes, max)) in &pair {
+        let Some(b) = bound(max) else { continue };
+        if *c >= 30 && shapes.len() >= 10 && b.iter().product::<u64>() <= 100 {
+            out.push((p.clone(), "*".to_string(), s.clone(), b));
+        }
+    }
+    let wild: HashSet<(String, String)> = out.iter().map(|a| (a.0.clone(), a.2.clone())).collect();
+    for ((p, tm, s), c) in tri {
+        let (n, _, max) = &pair[&(p.clone(), s.clone())];
+        let Some(b) = bound(max) else { continue };
+        if c >= 5 && *n >= 5 && !wild.contains(&(p.clone(), s.clone())) && b.len() <= 2 && b.iter().product::<u64>() <= 100_000 && !(p.is_empty() && s.is_empty()) {
+            out.push((p, tm, s, b));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Every name `prefix` + `inner` + `suffix` makes, each `%d` or `%0Nd` (and `%%`) of the prefix and suffix
+/// filled with every value below its bound.
+pub fn affix(prefix: &str, inner: &str, suffix: &str, bounds: &[u64], mut f: impl FnMut(&str)) {
+    use std::fmt::Write;
+    // literal parts and the widths of the conversions between them
+    let (mut parts, mut widths) = (vec![String::new()], Vec::new());
+    let mut it = prefix.chars().chain(std::iter::once('\0')).chain(suffix.chars()).peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\0' => parts.last_mut().unwrap().push_str(inner),
+            '%' if it.peek() == Some(&'%') => { it.next(); parts.last_mut().unwrap().push('%') }
+            '%' => {
+                let mut w = String::new();
+                while let Some(&d) = it.peek().filter(|d| d.is_ascii_digit()) { w.push(d); it.next(); }
+                if it.next() != Some('d') {
+                    return;
+                }
+                widths.push(w.trim_start_matches('0').parse::<usize>().unwrap_or(0));
+                parts.push(String::new());
+            }
+            c => parts.last_mut().unwrap().push(c),
+        }
+    }
+    if widths.len() != bounds.len() {
+        return;
+    }
+    let mut vals = vec![0u64; widths.len()];
+    let mut buf = String::new();
+    loop {
+        buf.clear();
+        for (i, p) in parts.iter().enumerate() {
+            buf.push_str(p);
+            if let Some(&w) = widths.get(i) {
+                let _ = write!(buf, "{:0w$}", vals[i]);
+            }
+        }
+        f(&buf);
+        let mut i = vals.len();
+        loop {
+            if i == 0 { return }
+            i -= 1;
+            vals[i] += 1;
+            if vals[i] < bounds[i] { break }
+            vals[i] = 0;
+        }
+    }
+}
 
 impl Names {
     /// The user's vicerpf data folder: where the default list and the plugins are.
@@ -94,7 +552,7 @@ impl Names {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let text: String = all.iter().map(|(n, w)| format!("{n}\t{w}\n")).collect();
+        let text: String = std::iter::once(HOW_HEADER.to_string()).chain(all.iter().map(|(n, w)| format!("{n}\t{w}\n"))).collect();
         let bytes = if path.extension().is_some_and(|x| x == "gz") {
             use std::io::Write;
             let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
@@ -460,6 +918,66 @@ mod tests {
     }
 
     #[test]
+    fn data_names_are_found_by_their_joaat() {
+        let want = "a01_b02_hd_3_25_37";
+        let mut v = Vec::new();
+        data_names("a01_b02", &["lod".into(), "hd".into()], &[25, 37], crate::hash::joaat(want), |s| v.push(s.to_string()));
+        assert!(v.contains(&want.to_string()), "{v:?}");
+        assert_eq!(s_format("%s_lod_%03i"), Some(("".into(), "_lod_%03d".into(), vec![100])));
+        assert_eq!(s_format("x%s%s"), None);
+        assert_eq!(s_format("%s.%f"), None);
+    }
+
+    #[test]
+    fn data_names2_take_words_and_near_numbers() {
+        let pool: Vec<String> = ["alpha", "beta", "gamma"].map(String::from).to_vec();
+        for want in ["a01_beta_gamma_alpha_7", "a01_gamma_12_30_47", "a01_alpha_beta"] {
+            let mut v = Vec::new();
+            data_names2("a01", &pool, 25, 40, crate::hash::joaat(want), |s| v.push(s.to_string()));
+            assert!(v.contains(&want.to_string()), "{want}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn hair_scene_and_scripted_names() {
+        let mut v = HashSet::new();
+        hair_parts("hairbun_mr1_034", |s| { v.insert(s.to_string()); });
+        assert!(v.contains("hairbun_mr1_034_top_filler_lod3") && v.contains("hairbun_mr1_034_base"));
+        scenes("beachchair@lying", &["cellphone".into()], |s| { v.insert(s.to_string()); });
+        assert!(v.contains("scenario@beachchair@lying@male@average@coreanimscene") && v.contains("scenario@beachchair@lying@cellphone@coreanimscene"));
+        scripted("scripted@activities@pool@acpo@ig2_idles", |s| { v.insert(s.to_string()); });
+        assert!(v.contains("scripted@activities@pool@acpo@ig2_idles@ig2_idles") && v.contains("scripted@activities@pool@acpo@ig2_idles@ig2_idles_p3"));
+    }
+
+    #[test]
+    fn lod_rules_make_their_names() {
+        let levels = lod_words(["a01_hd", "b02_slod2_x", "c_lod", "slodx"].into_iter());
+        assert_eq!(levels, ["hd", "lod", "slod2"]);
+        let want = "a01_b02_part_lod_3_95_140";
+        let mut v = Vec::new();
+        lod_ranges("a01_b02", &["part".into()], &levels, 100, 137, crate::hash::joaat(want), |s| v.push(s.to_string()));
+        assert_eq!(v, [want]);
+        let mut w = Vec::new();
+        lod_children("a01_b02_003", &levels, |s| w.push(s.to_string()));
+        assert!(w.contains(&"a01_b02_003_slod2_children7".to_string()) && w.contains(&"a01_b02_003_waterveg_slod2_children".to_string()));
+    }
+
+    #[test]
+    fn affixes_fill_their_numbers() {
+        let mut v = Vec::new();
+        affix("", "a01_b02", "_%03d_part%d", &[2, 3], |s| v.push(s.to_string()));
+        assert_eq!(v, ["a01_b02_000_part0", "a01_b02_000_part1", "a01_b02_000_part2", "a01_b02_001_part0", "a01_b02_001_part1", "a01_b02_001_part2"]);
+        v.clear();
+        affix("x@", "a01_b02_6", "", &[], |s| v.push(s.to_string()));
+        assert_eq!(v, ["x@a01_b02_6"]);
+        assert_eq!(shape("a01_b02_part"), "a#_b#_part");
+        let mut known: Vec<String> = (1..=5).flat_map(|t| ["a01_b0", "c02_d0"].map(|g| format!("{g}{t}"))).collect();
+        known.extend((1..=5).flat_map(|t| (0..3).map(move |k| format!("a01_b0{t}_00{k}_part{k}"))));
+        let learned = learn_affixes(known.iter().map(String::as_str));
+        assert!(learned.contains(&(String::new(), "a#_b#".to_string(), "_%03d_part%d".to_string(), vec![10, 10])), "{learned:?}");
+    }
+
+    #[test]
     fn ways_are_kept_for_new_names_only() {
         let mut n = Names::default();
         assert!(n.add_how("Tw5_14", "a.rpf/b.zmt"));
@@ -467,13 +985,13 @@ mod tests {
         assert_eq!(n.how(name64("tw5_14")), Some("a.rpf/b.zmt"));
         let p = std::env::temp_dir().join(format!("vicerpf-how-{}.tsv", std::process::id()));
         assert_eq!(n.save_how(&p, |w| w.to_uppercase()).unwrap(), 1);
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "tw5_14\tA.RPF/B.ZMT\n");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), format!("{HOW_HEADER}tw5_14\tA.RPF/B.ZMT\n"));
         std::fs::remove_file(p).unwrap();
         let gz = std::env::temp_dir().join(format!("vicerpf-how-{}.tsv.gz", std::process::id()));
         n.save_how(&gz, str::to_string).unwrap();
         let mut text = String::new();
         std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&std::fs::read(&gz).unwrap()[..]), &mut text).unwrap();
-        assert_eq!(text, "tw5_14\ta.rpf/b.zmt\n");
+        assert_eq!(text, format!("{HOW_HEADER}tw5_14\ta.rpf/b.zmt\n"));
         std::fs::remove_file(gz).unwrap();
     }
 
