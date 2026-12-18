@@ -263,6 +263,29 @@ vtable 0x1461CF7C0, object vtable 0x146623780; root: +0x08 page map, +0x20 hash 
 array, count u16 +0x38). The value 1 that the pointer fix-up 0x144DA62D0 stopped on is the dictionary's
 own +0x18 field, read 16 bytes too far in: the lead bytes were missing.
 
+### Loose resources
+
+A resource can also be read from a loose file (the mod loader's `stream` folder). The game's raw streamer
+(vtable 0x1431CDD0; it adds a file at 0x1413DEF20) asks the file's device for resource info (vtable +0x1A8).
+The local device's (0x1428C6A60) reads the file's first 16 bytes; it is a resource when they start with
+`RSC8` and byte +4 is not 0:
+
+| Offset | Size | Value |
+|---|---|---|
+| 0x00 | 4 | `RSC8` |
+| 0x04 | 1 | version: (u32[0] & 0xF) << 4 \| (u32[1] & 0xF) of the resource location |
+| 0x05 | 1 | 0x1F |
+| 0x06 | 2 | 0 |
+| 0x08 | 4 | u32[0] of the resource location (virtual block size and flags) |
+| 0x0C | 4 | u32[1] of the resource location (physical block size and flags) |
+
+The decoded entry follows, virtual block first: no chunk table and no compression. The size is
+`(u32@+8 & 0x7FFFFFF0) + (u32@+0xC & 0xFFFFFFF0)` (0x142A899F0), as for the resource location. The
+archive device's resource info (0x1428CED60) builds the same 16 bytes from the location's first two
+words, in the place of the 16 zero lead bytes an archive keeps. For example mint_sign_biohazard_01a.zdr
+(u32[0] 0x000013AB, u32[1] 0x00000B01) gets `52 53 43 38 B1 1F 00 00 AB 13 00 00 01 0B 00 00`.
+`vicerpf cat --loose` and `mod pack --loose` write this form (`write::loose_resource`).
+
 ### Placement of entries
 
 In all 1,255,039 entries an entry is 4 KiB aligned or lies wholly inside one 4 KiB page, and every entry

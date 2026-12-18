@@ -163,6 +163,10 @@ enum Cmd {
         /// The stored bytes, not decrypted or decompressed
         #[arg(long)]
         raw: bool,
+        /// A resource (a model, a texture dictionary) as a loose streamed file for the mod loader: the
+        /// decoded entry under its 16-byte RSC8 header (loose\<mod>\stream\<file> in the mods folder)
+        #[arg(long, conflicts_with = "raw")]
+        loose: bool,
     },
     /// Extract entries, decoded, into a folder (named entries go to their own paths)
     Extract {
@@ -919,10 +923,18 @@ fn run(cli: Cli) -> Result<()> {
             std::io::stdout().lock().write_all(&a.raw_toc(&ctx.exe)?.0)?;
             Ok(())
         }
-        Cmd::Cat { path, raw } => {
+        Cmd::Cat { path, raw, loose } => {
             let (a, e) = ctx.open(&path)?;
             let e = e.context("name an entry inside the archive")?;
-            std::io::stdout().lock().write_all(&if raw { a.read_raw(&e)? } else { a.read(&ctx.exe, &e)? })?;
+            let bytes = if raw {
+                a.read_raw(&e)?
+            } else if loose {
+                ensure!(e.virt > 0, "{path} is not a resource, so it has no loose streamed form");
+                write::loose_resource(&a.resource_location(&ctx.exe, &e)?, &a.read(&ctx.exe, &e)?, Some(e.virt))?
+            } else {
+                a.read(&ctx.exe, &e)?
+            };
+            std::io::stdout().lock().write_all(&bytes)?;
             Ok(())
         }
         Cmd::Extract { path, out, pattern, recursive } => {

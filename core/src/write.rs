@@ -20,6 +20,56 @@ use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 
+/// Sets the size words of a resource location (`COL_LOC_RSC`, its first 8 bytes) for new contents of
+/// `size` bytes, and returns the virtual block's size. u32[0] & 0x7FFFFFF0 = virtual block bytes,
+/// u32[1] & ~0xF = physical block bytes. Bit 31 and the low bits take one value per resource type (36
+/// types, 1,153,560 resources; u32[1] & 0xF eight values) and stay, as the type does. The contents do
+/// not say where the virtual block ends, so a resource with a physical block takes contents of its old
+/// length only, unless `virt` says it; one without (text tables) takes any length as its virtual block.
+pub fn resource_words(rsc: &mut [u8], size: u64, virt: Option<u64>) -> Result<u64> {
+    ensure!(rsc.len() >= 8, "a resource location of {} bytes", rsc.len());
+    let (w0, phys) = (rd32(rsc, 0), (rd32(rsc, 4) & 0xFFFF_FFF0) as u64);
+    let old = (w0 & 0x7FFF_FFF0) as u64 + phys;
+    ensure!(phys == 0 || size == old || virt == Some(size.wrapping_sub(phys)), "a resource with a physical block takes contents of its old length ({old} bytes), not {size}: where its virtual block would end is not known");
+    let v = size - phys;
+    ensure!(v % 16 == 0 && v > 0 && v <= 0x7FFF_FFF0, "a resource's virtual block is a multiple of 16 bytes, from 16 to 0x7FFFFFF0, not {v}");
+    rsc[..4].copy_from_slice(&((w0 & 0x8000_000F) | v as u32).to_le_bytes());
+    Ok(v)
+}
+
+/// The 16-byte header of a loose streamed resource, from the first 8 bytes of its resource location (see
+/// docs/FORMAT.md, "Loose resources"): `RSC8`, a version byte ((u32[0] & 0xF) << 4 | u32[1] & 0xF),
+/// 0x1F, two zero bytes, then u32[0] and u32[1]. The game's archives build the same header (0x1428CED60).
+pub fn loose_header(rsc: &[u8]) -> [u8; 16] {
+    let (w0, w1) = (rd32(rsc, 0), rd32(rsc, 4));
+    let mut h = [0u8; 16];
+    h[..4].copy_from_slice(b"RSC8");
+    h[4] = ((w0 & 0xF) << 4 | (w1 & 0xF)) as u8;
+    h[5] = 0x1F;
+    h[8..12].copy_from_slice(&w0.to_le_bytes());
+    h[12..].copy_from_slice(&w1.to_le_bytes());
+    h
+}
+
+/// A loose streamed resource: `bytes` (the decoded entry, its virtual block first) under the header of
+/// the resource location `rsc` with its size words set for them (`resource_words`).
+pub fn loose_resource(rsc: &[u8], bytes: &[u8], virt: Option<u64>) -> Result<Vec<u8>> {
+    let mut r = rsc.to_vec();
+    resource_words(&mut r, bytes.len() as u64, virt)?;
+    Ok([&loose_header(&r)[..], bytes].concat())
+}
+
+/// A loose streamed resource read as the game reads it (0x1428C6A60, then 0x142A899F0): the header's
+/// magic and a version byte other than 0, then the contents, whose length the size words give. Returns
+/// the virtual block's size and the contents.
+pub fn read_loose(file: &[u8]) -> Result<(u64, &[u8])> {
+    ensure!(file.len() >= 16 && &file[..4] == b"RSC8" && file[4] != 0, "not a loose resource: no RSC8 header");
+    let (virt, phys) = ((rd32(file, 8) & 0x7FFF_FFF0) as u64, (rd32(file, 12) & 0xFFFF_FFF0) as u64);
+    let body = &file[16..];
+    ensure!(body.len() as u64 == virt + phys, "a loose resource whose header says {} bytes, not the {} that follow it", virt + phys, body.len());
+    Ok((virt, body))
+}
+
 /// New contents for the entry named `name` of type `ty` (replacing it, or added when there is none).
 pub struct Change {
     pub name: u64,
@@ -495,19 +545,8 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
     let mut table = None;
     let stored = match form {
         Form::Resource(fmt) => {
-            // u32[0] & 0x7FFFFFF0 = virtual block bytes, u32[1] & ~0xF = physical block bytes. Bit 31
-            // and the low bits take one value per resource type (36 types, 1,153,560 resources; u32[1]
-            // & 0xF eight values) and stay, as the type does. The file does not say where the virtual
-            // block ends, so a resource with a physical block takes contents of its old length only,
-            // unless the change says it (`Change::virt`); one without (text tables) takes any length
-            // as its virtual block.
             let r = raw.iter_mut().find(|r| r.0 == COL_LOC_RSC).context("a resource without a resource location")?;
-            let (w0, phys) = (rd32(&r.1, 0), (rd32(&r.1, 4) & 0xFFFF_FFF0) as u64);
-            let old = (w0 & 0x7FFF_FFF0) as u64 + phys;
-            ensure!(phys == 0 || size == old || c.virt == Some(size.wrapping_sub(phys)), "a resource with a physical block takes contents of its old length ({old} bytes), not {size}: where its virtual block would end is not known");
-            let virt = size - phys;
-            ensure!(virt % 16 == 0 && virt > 0 && virt <= 0x7FFF_FFF0, "a resource's virtual block is a multiple of 16 bytes, from 16 to 0x7FFFFFF0, not {virt}");
-            r.1[..4].copy_from_slice(&((w0 & 0x8000_000F) | virt as u32).to_le_bytes());
+            let virt = resource_words(&mut r.1, size, c.virt)?;
             ensure!(has(COL_CHUNKS), "a resource in an archive without a chunk column");
             let (data, t) = resource_chunks(&c.bytes, virt as usize, fmt, !c.raw)?;
             table = Some((t, fmt));
@@ -774,6 +813,34 @@ pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
 mod tests {
     use super::*;
     use crate::rpf::{chunk_desc, parse_toc, ARRAY_COLUMNS, COL_CHUNKS, COL_EA2E, COL_HASH32, COL_HASHES, COL_LOC, COL_NAME};
+
+    /// mint_sign_biohazard_01a.zdr's resource location (1.0.2.1, levels.rpf/levels/americas/props/signs/
+    /// am_signs_general.rpf): a 5,024-byte virtual block and a 2,816-byte physical one.
+    const SIGN_RSC: [u8; 20] = [0xab, 0x13, 0, 0, 0x01, 0x0b, 0, 0, 0x95, 0, 0, 0, 0, 0x13, 0, 0, 2, 0, 0, 0];
+
+    #[test]
+    fn a_loose_header_is_the_one_the_game_builds() {
+        let want = [0x52, 0x53, 0x43, 0x38, 0xB1, 0x1F, 0, 0, 0xAB, 0x13, 0, 0, 0x01, 0x0B, 0, 0];
+        assert_eq!(loose_header(&SIGN_RSC), want);
+    }
+
+    #[test]
+    fn a_loose_resource_reads_back_as_the_entry() {
+        let entry: Vec<u8> = (0..7840u32).map(|i| (i * 7 % 251) as u8).collect();
+        let file = loose_resource(&SIGN_RSC, &entry, None).unwrap();
+        assert_eq!(&file[..16], &loose_header(&SIGN_RSC));
+        let (virt, body) = read_loose(&file).unwrap();
+        assert_eq!((virt, body), (5024, &entry[..]));
+        // a virtual block grown by 32 bytes (a PSO resource's array): the header says so, and it reads back
+        let grown = [&entry[..5024], &[0u8; 32][..], &entry[5024..]].concat();
+        let file = loose_resource(&SIGN_RSC, &grown, Some(5056)).unwrap();
+        assert_eq!((file[4], rd32(&file, 8), rd32(&file, 12)), (0xB1, 0x13CB, 0x0B01));
+        assert_eq!(read_loose(&file).unwrap(), (5056, &grown[..]));
+        // other lengths with a physical block, and files that aren't loose resources, are refused
+        assert!(loose_resource(&SIGN_RSC, &entry[..7824], None).is_err());
+        assert!(read_loose(&file[..file.len() - 16]).is_err());
+        assert!(read_loose(&[&b"RSC8\0"[..], &file[5..]].concat()).is_err());
+    }
 
     /// The chunk table of an item: (count, the byte 8, format) and its chunks.
     fn table_of(it: &Item) -> ((usize, u8, u8), Vec<Chunk>) {
