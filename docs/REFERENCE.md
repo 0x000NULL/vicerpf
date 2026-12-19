@@ -262,7 +262,9 @@ Each entry goes to its own path under the output folder, by what it holds:
   290,294 PSO resources, 30,511 are text tables, which go to JSON (next); the other 259,783 all
   convert (12,138 without a value shown as hex) and come back byte for byte. Their XML may also add
   items to an array or a map, such as an entity of a map file: copy the last `<Item>`, edit it
-  (a new ID and position), and set the array's `n` to the number of items. To take one out, add
+  (a new ID and position), and set the array's `n` to the number of items. Keep its `_0xC8A7B90A`:
+  that is its archetype's name64 (bytes reversed), which the game finds the model by, so a copy with
+  another value is not drawn. To take one out, add
   `delete="1"` to its `<Item>`. Of data.rpf's 5,321
   `.zmt` entries, 2,573 are PSIN and 1,286 resources; the 1,462 that start with `RBF0` convert as
   the next bullet says. Entries of types 64 to 115 are named with the extension the executable's second

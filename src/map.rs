@@ -119,7 +119,7 @@ pub fn decode(b: &[u8]) -> Result<(Vec<String>, Vec<(Entity, u32, u8)>)> {
 pub enum Edit {
     /// to this position
     Move([f32; 3]),
-    /// a copy of it at this position, with an ID of its own
+    /// a copy of it at this position, with an ID of its own (its archetype's name64 kept)
     Copy([f32; 3]),
     /// taken out (`<Item delete="1">`)
     Delete,
@@ -168,8 +168,9 @@ pub fn edit(xml: &str, pos: [f32; 3], archetype: u32, what: Edit) -> Result<Stri
                 }
                 Ok(())
             };
+            // _0xC8A7B90A stays: it is the archetype's name64 (its bytes reversed), which the game looks
+            // the model up by; a copy with another value is not drawn (V11, 2026-12-19)
             id(&mut c, "ID")?;
-            id(&mut c, "_0xC8A7B90A")?;
             if let (Some(a), Some(b)) = (c.find("<Extensions n=\""), c.find("</Extensions>")) {
                 c.replace_range(a..b + 13, "<Extensions n=\"0\" />");
             }
@@ -300,11 +301,11 @@ mod tests {
         assert_eq!(n, 3);
         assert_eq!(String::from_utf8(csv).unwrap(), "x,y,z,model,model_hash,layer,map_file\n-1485.451,101.749695,1.334652,ss_07_coastal_01_dtl,0xEA2C0718,hd,a.rpf/m_hd.zmap\n1,2,3,,0x00000000,hd,a.rpf/m_hd.zmap\n1,2,3,,0x00000000,slod,b.rpf/m_slod1.zmap\n");
     }
-    /// An entity found by its place and archetype is moved, copied (new IDs, no extensions, n one more)
+    /// An entity found by its place and archetype is moved, copied (a new ID, its archetype's name64 kept, no extensions, n one more)
     /// or marked for deletion; another place is refused.
     #[test]
     fn an_entity_is_moved_copied_and_deleted() {
-        let xml = "<x block=\"1\">\n  <_0xCCAB9307 n=\"2\">\n    <Item type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000aa</ID>\n      <Extensions n=\"1\">\n        <Item type=\"e\" />\n      </Extensions>\n      <position>1, 2, 3</position>\n      <_0xA023A02C>0xEA2C0718</_0xA023A02C>\n    </Item>\n    <Item type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000bb</ID>\n      <position>4, 5, 6</position>\n      <_0xA023A02C>0x00000001</_0xA023A02C>\n    </Item>\n  </_0xCCAB9307>\n</x>\n";
+        let xml = "<x block=\"1\">\n  <_0xCCAB9307 n=\"2\">\n    <Item type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000aa</ID>\n      <_0xC8A7B90A hex=\"1\">2f7f4175c20531f1</_0xC8A7B90A>\n      <Extensions n=\"1\">\n        <Item type=\"e\" />\n      </Extensions>\n      <position>1, 2, 3</position>\n      <_0xA023A02C>0xEA2C0718</_0xA023A02C>\n    </Item>\n    <Item type=\"_0xCE501483\">\n      <ID hex=\"1\">00000000000000bb</ID>\n      <position>4, 5, 6</position>\n      <_0xA023A02C>0x00000001</_0xA023A02C>\n    </Item>\n  </_0xCCAB9307>\n</x>\n";
         let m = edit(xml, [1.0, 2.0, 3.01], 0xEA2C0718, Edit::Move([1.0, 2.0, 28.5])).unwrap();
         assert_eq!(m, xml.replace("<position>1, 2, 3<", "<position>1, 2, 28.5<"));
         let d = edit(&m, [4.0, 5.0, 6.0], 1, Edit::Delete).unwrap();
@@ -314,8 +315,18 @@ mod tests {
         assert!(c.contains("<_0xCCAB9307 n=\"3\">"), "{c}");
         let copy = &c[c.rfind("<Item type").unwrap()..];
         assert!(copy.contains("<position>7, 8, 9</position>") && copy.contains("<Extensions n=\"0\" />") && !copy.contains("00000000000000aa"), "{copy}");
+        assert!(copy.contains("<_0xC8A7B90A hex=\"1\">2f7f4175c20531f1<"), "the archetype's name64 is kept: {copy}");
         assert!(roxmltree::Document::parse(&c).is_ok());
         assert!(edit(xml, [9.0, 9.0, 9.0], 0xEA2C0718, Edit::Delete).is_err());
+    }
+
+    /// An entity's _0xC8A7B90A is its archetype's name64 with the bytes reversed (ky_40_hd_8_60_90's billboard,
+    /// whose copies were not drawn in the game while map copy changed it), so a copy keeps it.
+    #[test]
+    fn an_entitys_c8a7b90a_is_its_archetypes_name64_reversed() {
+        use vicerpf_core::hash::{joaat, name64};
+        assert_eq!(joaat("prefab_am_billboard_l_10a"), 0x3171_1506);
+        assert_eq!(format!("{:016x}", name64("prefab_am_billboard_l_10a").swap_bytes()), "2f7f4175c20531f1");
     }
 
     #[test]
