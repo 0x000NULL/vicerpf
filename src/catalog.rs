@@ -551,6 +551,587 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
     Ok(out)
 }
 
+/// The archives of levels.rpf that hold the vehicles' models, found by their names' hashes (src/catalog_vehicle_archives.txt).
+const VEHICLE_ARCHIVES: &str = include_str!("catalog_vehicle_archives.txt");
+
+/// The prop archives of levels.rpf (levels/americas/props/<x>.rpf) whose props are weapons' models, from vicerpf's own
+/// name list.
+const WEAPON_PROPS: [&str; 7] = ["tools/am_tools", "furniture/am_kitchen_utensils", "recreational/am_sport", "level_design/am_ld_mission", "level_design/am_ld_pickups", "level_design/am_ld_ped", "electronics/am_electronics"];
+
+/// The weapons' model names, so their parts are found with no name list (src/catalog_weapon_models.txt).
+const WEAPON_MODELS: &str = include_str!("catalog_weapon_models.txt");
+
+/// The vehicles' wheel models, so their `_hi` models are taken with no name list (src/catalog_wheels.txt).
+const WHEEL_MODELS: &str = include_str!("catalog_wheels.txt");
+
+/// The longest side `catalog glb` leaves a texture at.
+const THUMB_SIDE: u32 = 512;
+
+/// The texts of the elements named `tag` in `xml`: `0x...` or a name the dictionary knows.
+fn texts<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let open = format!("<{tag}>");
+    xml.match_indices(&open).filter_map(|(i, _)| xml[i + open.len()..].split('<').next()).collect()
+}
+
+/// The vehicle model entry of the catalog key `key` (the name64 of its vehicle_metadata folder): `<folder>_hi.zft` in
+/// one of the vehicle archives of levels.rpf.
+fn vehicle_model(ctx: &Ctx, game: &Path, key: u64) -> Result<(String, Vec<String>)> {
+    let (meta, _) = open_top(ctx, game, "packs", "packs/base/data/vehicles/vehicle_metadata.rpf")?;
+    let folder = vehicle_folders(ctx, &meta).into_iter().map(|f| f.0).find(|f| vicerpf_core::hash::name64(f) == key).with_context(|| format!("no vehicle has the key {key:016x}"))?;
+    VEHICLE_ARCHIVES
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|a| (format!("{}/levels.rpf/levels/americas/vehicles/{a}.rpf/{folder}_hi{}", game.display(), ctx.exe.platform.ext("ft")), a))
+        .find(|(p, _)| matches!(ctx.open(p), Ok((_, Some(_)))))
+        // the names `convert` finds the vehicle's wheels and paint by
+        .map(|(p, _)| (p, WHEEL_MODELS.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(str::to_string).collect()))
+        .with_context(|| format!("vehicle {folder} ({key:016x}) has no model {folder}_hi in the vehicle archives"))
+}
+
+/// The models (joaat hashes) of a weaponinfo's default parts for the item `key`, in slot order: see `weapon_parts`.
+fn default_parts(xml: &str, key: u32) -> Result<Vec<u32>> {
+    let hash = |t: &str| t.strip_prefix("0x").map_or(Some(joaat(t)), |h| u32::from_str_radix(h, 16).ok());
+    let parts: HashMap<u32, u32> = xml
+        .split("<Item type=\"_0x85492DC3\">")
+        .skip(1)
+        .filter_map(|r| Some((hash(texts(r, "_0xACEC22BE").first()?)?, hash(texts(r, MODEL).first()?)?)))
+        .collect();
+    let doc = roxmltree::Document::parse(xml).context("its weaponinfo's XML")?;
+    let typed = |n: &roxmltree::Node, t: &str| n.attribute("type") == Some(t);
+    fn child<'a, 'i>(n: roxmltree::Node<'a, 'i>, tag: &str) -> Option<roxmltree::Node<'a, 'i>> {
+        n.children().find(|c| c.has_tag_name(tag))
+    }
+    // the first slot list: each slot (0xFFDDC90C) its options (0xC87176C1 items), each an id and a condition
+    let is_slots = |n: &roxmltree::Node| n.has_tag_name("_0xD566F590") && n.children().any(|c| typed(&c, "_0xFFDDC90C"));
+    // one weaponinfo can hold several items (the hammer's wrenches and mallet): the item's record (0xBC92474A, id the
+    // key) names its build (0x20FA4150), a record 0x5AD6772F with that id and its own slot list; else the first list
+    let id_of = |n: roxmltree::Node| child(n, "_0xACEC22BE").and_then(|t| t.text()).and_then(|t| hash(t));
+    let build = doc.descendants().filter(|n| typed(n, "_0xBC92474A")).find(|n| id_of(*n) == Some(key)).and_then(|n| child(n, "_0x20FA4150")?.text()).and_then(|t| hash(t));
+    let list = build
+        .and_then(|b| doc.descendants().find(|n| typed(n, "_0x5AD6772F") && id_of(*n) == Some(b)))
+        .and_then(|b| b.children().find(|c| is_slots(c)))
+        .or_else(|| doc.descendants().find(|n| is_slots(n)))
+        .context("it has no model (no parts listed: unarmed, or an item that is not drawn)")?;
+    let slots: Vec<Vec<(u32, Option<roxmltree::Node>)>> = list
+        .children()
+        .filter(|c| typed(c, "_0xFFDDC90C"))
+        .map(|slot| {
+            child(slot, "_0xC87176C1")
+                .into_iter()
+                .flat_map(|o| o.children().filter(|c| c.is_element()))
+                .filter_map(|o| Some((hash(child(o, "_0xCAC8083D")?.text()?)?, child(o, "_0x86C3D806").filter(|c| c.attribute("null").is_none()))))
+                .collect()
+        })
+        .collect();
+    // the tags set by default: the own tag of each slot's first option that is one of the weapon's parts (a shared
+    // attachment, such as a scope, is not on by default)
+    let tag = |n: roxmltree::Node| child(n, "_0x285CCECA").and_then(|t| t.text()).and_then(|t| hash(t));
+    let tags: std::collections::HashSet<u32> = slots.iter().filter_map(|s| s.first().filter(|o| parts.contains_key(&o.0))?.1.filter(|c| typed(c, "_0x38D9AD3A")).and_then(tag)).collect();
+    // a condition: a tag (0x38D9AD3A), any of (0xFED5F24B), all of (0xE6B9CF20) or not (0x53EB52D6); others fail
+    fn holds(n: roxmltree::Node, tags: &std::collections::HashSet<u32>, depth: usize) -> bool {
+        let items = || n.children().find(|c| c.has_tag_name("_0xD566F590")).into_iter().flat_map(|l| l.children().filter(|c| c.is_element()));
+        match n.attribute("type") {
+            _ if depth > 16 => false,
+            Some("_0x38D9AD3A") => n.children().find(|c| c.has_tag_name("_0x285CCECA")).and_then(|t| t.text()).and_then(|t| u32::from_str_radix(t.trim_start_matches("0x"), 16).ok()).is_some_and(|t| tags.contains(&t)),
+            Some("_0xFED5F24B") => items().any(|c| holds(c, tags, depth + 1)),
+            Some("_0xE6B9CF20") => items().all(|c| holds(c, tags, depth + 1)),
+            Some("_0x53EB52D6") => !n.children().find(|c| c.has_tag_name("_0x86C3D806")).is_some_and(|c| holds(c, tags, depth + 1)),
+            _ => false,
+        }
+    }
+    // each slot's first option that holds; a shared attachment there (not one of the weapon's parts) leaves it empty
+    let mut models: Vec<u32> = Vec::new();
+    for slot in &slots {
+        if let Some(&m) = slot.iter().find(|(_, c)| c.is_none_or(|c| holds(c, &tags, 0))).and_then(|(id, _)| parts.get(id)) {
+            if !models.contains(&m) {
+                models.push(m);
+            }
+        }
+    }
+    Ok(models)
+}
+
+/// The model entries of the weapon of catalog key `key` (its item key, also its text's label), its root first: the
+/// weaponinfo whose label is the key holds the weapon's parts (records 0x85492DC3: part id 0xACEC22BE, model
+/// 0x873EF899) and its slots (records 0xFFDDC90C, their options 0xCAC8083D). A slot whose first option is one of the
+/// weapon's own parts has it by default; one whose first option is a shared attachment (a scope, a light, a muzzle
+/// device) is left empty. Each model is the `_hi` one where there is one, in data.rpf's models/weapons.rpf.
+fn weapon_parts(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<String>> {
+    let names = crate::convert::joaat_names(exe)?;
+    let known: HashMap<u32, String> = ctx.names.all().chain(WEAPON_MODELS.lines().filter(|l| !l.starts_with('#') && !l.is_empty())).map(|n| (joaat(n), n.to_string())).collect();
+    let lookup = |h: u32| names.get(&h).cloned();
+    let dict = crate::psin::Dict(&lookup);
+    let hash = |t: &str| t.strip_prefix("0x").map_or(Some(joaat(t)), |h| u32::from_str_radix(h, 16).ok());
+    // a model of models/weapons.rpf, or a prop that a melee or thrown weapon uses (a wrench, a gas can, a volleyball)
+    let entry = |m: u32| -> Option<String> {
+        let name = names.get(&m).or(known.get(&m))?;
+        let archives = std::iter::once("data.rpf/models/weapons.rpf".to_string()).chain(WEAPON_PROPS.iter().map(|a| format!("levels.rpf/levels/americas/props/{a}.rpf")));
+        archives
+            .flat_map(|a| [format!("{name}_hi"), name.clone()].into_iter().flat_map(move |n| ["ft", "dr"].map(|x| (a.clone(), n.clone(), x))))
+            .map(|(a, n, x)| format!("{}/{a}/{n}{}", game.display(), ctx.exe.platform.ext(x)))
+            .find(|p| matches!(ctx.open(p), Ok((_, Some(_)))))
+    };
+    let (meta, _) = open_top(ctx, game, "packs", "packs/base/data/weapons/weapon_metadata.rpf")?;
+    for e in &meta.entries {
+        let Ok(xml) = meta.read(&ctx.exe, e).and_then(|d| crate::convert::psin_xml(&d, &dict)) else { continue };
+        // the item's label, or its item record (0xBC92474A) by id
+        let item = xml.split("<Item type=\"_0xBC92474A\">").skip(1).any(|c| texts(c, "_0xACEC22BE").first().and_then(|t| hash(t)) == Some(key));
+        if !item && !texts(&xml, LABEL).iter().any(|t| hash(t) == Some(key)) {
+            continue;
+        }
+        let models = default_parts(&xml, key).with_context(|| format!("weapon {key:08x}"))?;
+        anyhow::ensure!(!models.is_empty(), "weapon {key:08x} has no parts in its slots");
+        let found: Vec<String> = models.iter().filter_map(|&m| entry(m)).collect();
+        if found.len() < models.len() {
+            let missing: Vec<String> = models.iter().filter(|&&m| entry(m).is_none()).map(|m| names.get(m).or(known.get(m)).cloned().unwrap_or_else(|| format!("{m:08x} (no name)"))).collect();
+            anyhow::bail!("weapon {key:08x}: models/weapons.rpf and the weapon props have no {}", missing.join(", "));
+        }
+        return Ok(found);
+    }
+    anyhow::bail!("no weapon has the key {key:08x}")
+}
+
+/// `vicerpf catalog glb <game> <kind> <key> -o <file>`: the model of one entry of `catalog export` (kind vehicle or
+/// weapon, by its key) as one .glb to make a thumbnail from: `convert`'s glTF of it (a vehicle with its wheels and
+/// paint; a weapon's default parts put together by `assemble`), cut down by `thumb`.
+pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, out: &Path) -> Result<()> {
+    let entries = match kind {
+        "vehicle" => {
+            let (p, names) = vehicle_model(ctx, game, u64::from_str_radix(key, 16).ok().filter(|_| key.len() == 16).with_context(|| format!("a vehicle's key is 16 hex digits, not {key}"))?)?;
+            for n in names {
+                ctx.names.add(&n);
+            }
+            vec![p]
+        }
+        "weapon" => weapon_parts(ctx, exe, game, u32::from_str_radix(key, 16).ok().filter(|_| key.len() == 8).with_context(|| format!("a weapon's key is 8 hex digits, not {key}"))?)?,
+        "ped" | "clothing" | "kit" | "part" | "paint" | "shopitem" => anyhow::bail!("catalog glb writes vehicle and weapon models; {kind} has none yet"),
+        k => anyhow::bail!("no catalog kind {k}: vehicle or weapon"),
+    };
+    // each model's own name and its archive's (`models/weapons`, `w_pi_duke_01_hi`), so the glTF's nodes and meshes are
+    // named as they are with a name list
+    for e in &entries {
+        let rel = e.strip_prefix(&format!("{}/", game.display())).unwrap_or(e);
+        let parts: Vec<&str> = rel.split(".rpf/").collect();
+        for n in parts.iter().skip(1).take(parts.len().saturating_sub(2)) {
+            ctx.names.add(n);
+        }
+        if let Some(stem) = parts.last().and_then(|f| f.rsplit_once('.')).map(|f| f.0) {
+            ctx.names.add(stem);
+        }
+    }
+    let tmp = out.with_extension("vicerpf-glb-work");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let r = (|| {
+        let mut glbs = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let dir = tmp.join(i.to_string());
+            crate::convert::run(ctx, exe, entry, &dir, false, false, false, None)?;
+            glbs.push(std::fs::read(walk_glb(&dir).with_context(|| format!("{entry}: convert wrote no glb"))?)?);
+        }
+        let glb = thumb(&if glbs.len() == 1 { glbs.remove(0) } else { assemble(&glbs)? })?;
+        if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(out, &glb).with_context(|| format!("writing {}", out.display()))?;
+        eprintln!("{} ({} bytes) from {}", out.display(), glb.len(), entries.join(", "));
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
+}
+
+/// The glTF binaries of a weapon's parts, its root first, as one: each part is put where its root bone `AAP_<x>` meets the
+/// bone `WAP_<x>` of a part already placed (frame on the root's WAP_Frame, barrel on the frame's WAP_Barrel). A part
+/// with no place stays out.
+fn assemble(glbs: &[Vec<u8>]) -> Result<Vec<u8>> {
+    use serde_json::{json, Value};
+    type M = [f32; 16];
+    let mul = |a: &M, b: &M| -> M {
+        let mut r = [0.0; 16];
+        for c in 0..4 {
+            for row in 0..4 {
+                r[c * 4 + row] = (0..4).map(|k| a[k * 4 + row] * b[c * 4 + k]).sum();
+            }
+        }
+        r
+    };
+    // a node's own matrix (glTF's column-major), from `matrix` or its translation, rotation and scale
+    let local = |n: &Value| -> M {
+        let f = |k: &str, d: &[f32]| -> Vec<f32> { n[k].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect()).unwrap_or_else(|| d.to_vec()) };
+        if n.get("matrix").is_some() {
+            return f("matrix", &[0.0; 16]).try_into().unwrap_or([1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.]);
+        }
+        let (t, q, s) = (f("translation", &[0.0; 3]), f("rotation", &[0.0, 0.0, 0.0, 1.0]), f("scale", &[1.0; 3]));
+        let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+        [
+            (1.0 - 2.0 * (y * y + z * z)) * s[0], 2.0 * (x * y + z * w) * s[0], 2.0 * (x * z - y * w) * s[0], 0.0,
+            2.0 * (x * y - z * w) * s[1], (1.0 - 2.0 * (x * x + z * z)) * s[1], 2.0 * (y * z + x * w) * s[1], 0.0,
+            2.0 * (x * z + y * w) * s[2], 2.0 * (y * z - x * w) * s[2], (1.0 - 2.0 * (x * x + y * y)) * s[2], 0.0,
+            t[0], t[1], t[2], 1.0,
+        ]
+    };
+    struct Part {
+        j: Value,
+        bin: Vec<u8>,
+        world: HashMap<String, M>,
+    }
+    let mut parts = Vec::new();
+    for g in glbs {
+        anyhow::ensure!(g.len() >= 20 && &g[..4] == b"glTF", "not a glTF binary");
+        let u = |o: usize| u32::from_le_bytes(g[o..o + 4].try_into().unwrap()) as usize;
+        let jl = u(12);
+        let j: Value = serde_json::from_slice(&g[20..20 + jl])?;
+        let bin = if g.len() > 28 + jl { g[28 + jl..28 + jl + u(20 + jl)].to_vec() } else { Vec::new() };
+        // every named node's place in the part
+        let nodes = j["nodes"].as_array().cloned().unwrap_or_default();
+        let mut parent = vec![None; nodes.len()];
+        for (i, n) in nodes.iter().enumerate() {
+            for c in n["children"].as_array().into_iter().flatten().filter_map(|c| c.as_u64()) {
+                if let Some(p) = parent.get_mut(c as usize) {
+                    *p = Some(i);
+                }
+            }
+        }
+        let mut world = HashMap::new();
+        for (i, n) in nodes.iter().enumerate() {
+            let (mut m, mut at, mut steps) = (local(n), parent[i], 0);
+            while let (Some(p), true) = (at, steps < 256) {
+                m = mul(&local(&nodes[p]), &m);
+                at = parent[p];
+                steps += 1;
+            }
+            if let Some(name) = n["name"].as_str() {
+                world.entry(name.to_string()).or_insert(m);
+            }
+        }
+        parts.push(Part { j, bin, world });
+    }
+    // where each part goes: the root where it is; another under the first placed part with its WAP_ bone
+    let id: M = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+    let mut place: Vec<Option<M>> = vec![None; parts.len()];
+    place[0] = Some(id);
+    let aap = |p: &Part| p.world.keys().find(|k| k.starts_with("AAP_")).map(|k| k[4..].to_string());
+    loop {
+        let mut moved = false;
+        for i in 1..parts.len() {
+            if place[i].is_some() {
+                continue;
+            }
+            let Some(x) = aap(&parts[i]) else { continue };
+            // bone names differ in case between parts (AAP_Pgrip, WAP_PGrip)
+            let wap = format!("wap_{}", x.to_ascii_lowercase());
+            let at = (0..parts.len()).find_map(|k| Some(mul(&place[k]?, parts[k].world.iter().find(|(n, _)| n.eq_ignore_ascii_case(&wap))?.1)));
+            if let Some(m) = at {
+                place[i] = Some(m);
+                moved = true;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    for i in (0..place.len()).filter(|&i| place[i].is_none()) {
+        eprintln!("note: part {i} has no place: {}", aap(&parts[i]).map_or("no AAP_ bone".to_string(), |x| format!("no WAP_{x} bone")));
+    }
+    // one glTF: each placed part's arrays after the ones before, its scene's nodes under a node at its place
+    let keys = ["accessors", "bufferViews", "meshes", "materials", "textures", "images", "samplers", "nodes", "skins"];
+    let mut out: HashMap<&str, Vec<Value>> = keys.iter().map(|k| (*k, Vec::new())).collect();
+    let (mut bin, mut roots) = (Vec::new(), Vec::new());
+    for (p, m) in parts.iter().zip(&place) {
+        let Some(m) = m else { continue };
+        let base: HashMap<&str, u64> = keys.iter().map(|k| (*k, out[k].len() as u64)).collect();
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let shift_bin = bin.len() as u64;
+        bin.extend_from_slice(&p.bin);
+        let add = |v: &mut Value, k: &str| {
+            if let Some(x) = v.as_u64() {
+                *v = (x + base[k]).into();
+            }
+        };
+        let arr = |k: &str| p.j[k].as_array().cloned().unwrap_or_default();
+        for mut a in arr("accessors") {
+            add(&mut a["bufferView"], "bufferViews");
+            out.get_mut("accessors").unwrap().push(a);
+        }
+        for mut v in arr("bufferViews") {
+            v["byteOffset"] = (v["byteOffset"].as_u64().unwrap_or(0) + shift_bin).into();
+            out.get_mut("bufferViews").unwrap().push(v);
+        }
+        for mut me in arr("meshes") {
+            for pr in me["primitives"].as_array_mut().into_iter().flatten() {
+                if let Some(a) = pr["attributes"].as_object_mut() {
+                    a.values_mut().for_each(|v| add(v, "accessors"));
+                }
+                if pr.get("indices").is_some() {
+                    add(&mut pr["indices"], "accessors");
+                }
+                if pr.get("material").is_some() {
+                    add(&mut pr["material"], "materials");
+                }
+            }
+            out.get_mut("meshes").unwrap().push(me);
+        }
+        for mut ma in arr("materials") {
+            for t in ["normalTexture", "occlusionTexture", "emissiveTexture"] {
+                if ma.get(t).is_some() {
+                    add(&mut ma[t]["index"], "textures");
+                }
+            }
+            for t in ["baseColorTexture", "metallicRoughnessTexture"] {
+                if ma["pbrMetallicRoughness"].get(t).is_some() {
+                    add(&mut ma["pbrMetallicRoughness"][t]["index"], "textures");
+                }
+            }
+            out.get_mut("materials").unwrap().push(ma);
+        }
+        for mut t in arr("textures") {
+            if t.get("source").is_some() {
+                add(&mut t["source"], "images");
+            }
+            if t.get("sampler").is_some() {
+                add(&mut t["sampler"], "samplers");
+            }
+            out.get_mut("textures").unwrap().push(t);
+        }
+        for mut im in arr("images") {
+            add(&mut im["bufferView"], "bufferViews");
+            out.get_mut("images").unwrap().push(im);
+        }
+        out.get_mut("samplers").unwrap().extend(arr("samplers"));
+        for mut n in arr("nodes") {
+            for k in ["mesh", "skin"] {
+                if n.get(k).is_some() {
+                    add(&mut n[k], if k == "mesh" { "meshes" } else { "skins" });
+                }
+            }
+            for c in n["children"].as_array_mut().into_iter().flatten() {
+                add(c, "nodes");
+            }
+            out.get_mut("nodes").unwrap().push(n);
+        }
+        for mut sk in arr("skins") {
+            for c in sk["joints"].as_array_mut().into_iter().flatten() {
+                add(c, "nodes");
+            }
+            for k in ["inverseBindMatrices", "skeleton"] {
+                if sk.get(k).is_some() {
+                    add(&mut sk[k], if k == "skeleton" { "nodes" } else { "accessors" });
+                }
+            }
+            out.get_mut("skins").unwrap().push(sk);
+        }
+        let scene: Vec<Value> = p.j["scenes"][p.j["scene"].as_u64().unwrap_or(0) as usize]["nodes"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|n| n.as_u64()).map(|n| json!(n + base["nodes"])).collect();
+        out.get_mut("nodes").unwrap().push(json!({ "name": format!("part{}", roots.len()), "matrix": m.to_vec(), "children": scene }));
+        roots.push(json!(out["nodes"].len() - 1));
+    }
+    let mut j = json!({ "asset": { "version": "2.0", "generator": "vicerpf" }, "scene": 0, "scenes": [{ "nodes": roots }], "buffers": [{ "byteLength": bin.len() }] });
+    for k in keys {
+        if !out[k].is_empty() {
+            j[k] = out.remove(k).unwrap().into();
+        }
+    }
+    glb_bytes(&j, bin)
+}
+
+/// A glTF binary of the JSON `j` and the buffer `bin`.
+fn glb_bytes(j: &serde_json::Value, mut bin: Vec<u8>) -> Result<Vec<u8>> {
+    let mut js = serde_json::to_vec(j)?;
+    while js.len() % 4 != 0 {
+        js.push(b' ');
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let mut g = Vec::with_capacity(28 + js.len() + bin.len());
+    g.extend_from_slice(b"glTF");
+    g.extend_from_slice(&2u32.to_le_bytes());
+    g.extend_from_slice(&((28 + js.len() + bin.len()) as u32).to_le_bytes());
+    g.extend_from_slice(&(js.len() as u32).to_le_bytes());
+    g.extend_from_slice(b"JSON");
+    g.extend_from_slice(&js);
+    g.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    g.extend_from_slice(b"BIN\0");
+    g.extend_from_slice(&bin);
+    Ok(g)
+}
+
+/// The first .glb below `dir`.
+fn walk_glb(dir: &Path) -> Option<std::path::PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = walk_glb(&p) {
+                return Some(f);
+            }
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("glb")) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// A glTF binary cut down for a thumbnail: no glass (materials that blend), no skins or animations, each material's
+/// base colour texture alone, its picture at most THUMB_SIDE pixels a side, and only the bytes still used.
+pub(crate) fn thumb(glb: &[u8]) -> Result<Vec<u8>> {
+    use serde_json::{json, Value};
+    anyhow::ensure!(glb.len() >= 20 && &glb[..4] == b"glTF", "not a glTF binary");
+    let u32_at = |o: usize| u32::from_le_bytes(glb[o..o + 4].try_into().unwrap()) as usize;
+    let jl = u32_at(12);
+    let mut j: Value = serde_json::from_slice(&glb[20..20 + jl])?;
+    let bin = if glb.len() > 28 + jl { &glb[28 + jl..28 + jl + u32_at(20 + jl)] } else { &[][..] };
+    let arr = |j: &Value, k: &str| j[k].as_array().cloned().unwrap_or_default();
+    let (views, accessors, materials) = (arr(&j, "bufferViews"), arr(&j, "accessors"), arr(&j, "materials"));
+    let glass = |m: &Value| m.as_u64().and_then(|m| materials.get(m as usize)).is_some_and(|m| m["alphaMode"] == "BLEND");
+    // meshes without glass; a mesh left with no primitive goes, and its nodes lose it
+    let mut mesh_of = Vec::new();
+    let mut meshes = Vec::new();
+    for mut m in arr(&j, "meshes") {
+        let prims: Vec<Value> = m["primitives"].as_array().cloned().unwrap_or_default().into_iter().filter(|p| !glass(&p["material"])).map(|mut p| {
+            if let Some(a) = p["attributes"].as_object_mut() {
+                a.retain(|k, _| !k.starts_with("JOINTS_") && !k.starts_with("WEIGHTS_"));
+            }
+            p
+        }).collect();
+        mesh_of.push((!prims.is_empty()).then_some(meshes.len()));
+        if !prims.is_empty() {
+            m["primitives"] = prims.into();
+            meshes.push(m);
+        }
+    }
+    let mut nodes = arr(&j, "nodes");
+    for n in &mut nodes {
+        if let Some(o) = n.as_object_mut() {
+            o.remove("skin");
+            match o.get("mesh").and_then(|m| m.as_u64()).and_then(|m| mesh_of.get(m as usize).copied().flatten()) {
+                Some(m) => {
+                    o.insert("mesh".into(), m.into());
+                }
+                None => {
+                    o.remove("mesh");
+                }
+            }
+        }
+    }
+    // the bytes still used: each accessor of a primitive left, each base colour picture (made smaller)
+    let mut out_bin: Vec<u8> = Vec::new();
+    let mut out_views: Vec<Value> = Vec::new();
+    // a buffer view of `bytes` at the end of the new buffer, with the old view's target and stride
+    fn put(out_bin: &mut Vec<u8>, out_views: &mut Vec<Value>, bytes: &[u8], old: Option<&Value>) -> usize {
+        while out_bin.len() % 4 != 0 {
+            out_bin.push(0);
+        }
+        let mut v = json!({ "buffer": 0, "byteOffset": out_bin.len(), "byteLength": bytes.len() });
+        for k in ["target", "byteStride"] {
+            if let Some(t) = old.and_then(|o| o.get(k)) {
+                v[k] = t.clone();
+            }
+        }
+        out_bin.extend_from_slice(bytes);
+        out_views.push(v);
+        out_views.len() - 1
+    }
+    let view_bytes = |v: &Value| -> Option<&[u8]> {
+        let (o, l) = (v["byteOffset"].as_u64().unwrap_or(0) as usize, v["byteLength"].as_u64()? as usize);
+        bin.get(o..o + l)
+    };
+    let mut new_acc: HashMap<usize, usize> = HashMap::new();
+    let mut out_acc: Vec<Value> = Vec::new();
+    let mut view_map: HashMap<usize, usize> = HashMap::new();
+    for m in &mut meshes {
+        for p in m["primitives"].as_array_mut().unwrap() {
+            let mut refs: Vec<&mut Value> = Vec::new();
+            for (k, v) in p.as_object_mut().into_iter().flatten() {
+                match k.as_str() {
+                    "attributes" => refs.extend(v.as_object_mut().into_iter().flat_map(|a| a.values_mut())),
+                    "indices" => refs.push(v),
+                    _ => {}
+                }
+            }
+            for r in refs {
+                let Some(old) = r.as_u64().map(|x| x as usize) else { continue };
+                let n = *new_acc.entry(old).or_insert_with(|| {
+                    let mut a = accessors[old].clone();
+                    if let Some(v) = a["bufferView"].as_u64().map(|x| x as usize) {
+                        let nv = *view_map.entry(v).or_insert_with(|| put(&mut out_bin, &mut out_views, view_bytes(&views[v]).unwrap_or_default(), Some(&views[v])));
+                        a["bufferView"] = nv.into();
+                    }
+                    out_acc.push(a);
+                    out_acc.len() - 1
+                });
+                *r = n.into();
+            }
+        }
+    }
+    // materials: their base colour texture alone, pointing at a new texture of a new image
+    let (textures, images) = (arr(&j, "textures"), arr(&j, "images"));
+    let (mut out_tex, mut out_img): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+    let mut img_map: HashMap<usize, usize> = HashMap::new();
+    let mut out_mat = Vec::new();
+    for mut m in materials.clone() {
+        if let Some(o) = m.as_object_mut() {
+            for k in ["normalTexture", "occlusionTexture", "emissiveTexture"] {
+                o.remove(k);
+            }
+        }
+        let mut pbr = m["pbrMetallicRoughness"].clone();
+        if let Some(o) = pbr.as_object_mut() {
+            o.remove("metallicRoughnessTexture");
+            let t = o.get("baseColorTexture").and_then(|t| t["index"].as_u64()).and_then(|t| textures.get(t as usize)).and_then(|t| t["source"].as_u64()).map(|s| s as usize);
+            let png = t.and_then(|s| images.get(s)).and_then(|i| i["bufferView"].as_u64()).and_then(|v| view_bytes(&views[v as usize]));
+            match (t, png) {
+                (Some(s), Some(png)) => {
+                    let ni = *img_map.entry(s).or_insert_with(|| {
+                        let v = put(&mut out_bin, &mut out_views, &smaller(png), None);
+                        out_img.push(json!({ "bufferView": v, "mimeType": "image/png" }));
+                        out_tex.push(json!({ "source": out_img.len() - 1 }));
+                        out_img.len() - 1
+                    });
+                    o.insert("baseColorTexture".into(), json!({ "index": ni }));
+                }
+                _ => {
+                    o.remove("baseColorTexture");
+                }
+            }
+            m["pbrMetallicRoughness"] = pbr;
+        }
+        out_mat.push(m);
+    }
+    let o = j.as_object_mut().context("glTF JSON is not an object")?;
+    for k in ["skins", "animations", "samplers"] {
+        o.remove(k);
+    }
+    o.insert("meshes".into(), meshes.into());
+    o.insert("nodes".into(), nodes.into());
+    o.insert("accessors".into(), out_acc.into());
+    o.insert("bufferViews".into(), out_views.into());
+    o.insert("materials".into(), out_mat.into());
+    o.insert("textures".into(), out_tex.into());
+    o.insert("images".into(), out_img.into());
+    o.insert("buffers".into(), json!([{ "byteLength": out_bin.len() }]));
+    glb_bytes(&j, out_bin)
+}
+
+/// A PNG halved until its longest side is THUMB_SIDE or less; one that does not read as 8-bit RGBA stays as it is.
+fn smaller(png: &[u8]) -> Vec<u8> {
+    let Ok(mut img) = crate::texture::read_png(png) else { return png.to_vec() };
+    if img.kind != crate::texture::Px::Rgba8 || img.width.max(img.height) <= THUMB_SIDE {
+        return png.to_vec();
+    }
+    while img.width.max(img.height) > THUMB_SIDE {
+        img = crate::texture::half(&img);
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, img.width, img.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    match enc.write_header().and_then(|mut w| w.write_image_data(&img.px)) {
+        Ok(()) => out,
+        Err(_) => png.to_vec(),
+    }
+}
+
 /// A CSV field: in quotes, with its quotes doubled, when it holds a comma, a quote or a line break.
 fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
@@ -626,6 +1207,98 @@ mod tests {
               <elements n="1"><Item>0x1E1E7A56</Item></elements></Item>
             <Item type="_0x0CAEF606"><name>0xB8F23806</name><slot>windows</slot><elements n="0" /></Item>"#;
         assert_eq!(super::part_records(xml), [(0x0002_2AE1, 0x4508_0836, 0x17B2_EB72), (0xB8F2_3806, super::joaat("windows"), 0)]);
+    }
+
+    /// A weapon's default parts: each slot's first option that holds, with the tags of the default parts; a shared
+    /// attachment (the scope) is not on, so the mount it needs stays off and the rear sight that needs none is on.
+    #[test]
+    fn a_weapons_default_parts_follow_its_slots() {
+        let part = |id: u32, model: u32| format!(r#"<Item type="_0x85492DC3"><_0xACEC22BE>0x{id:08X}</_0xACEC22BE><_0x873EF899>0x{model:08X}</_0x873EF899></Item>"#);
+        let tag = |t: u32| format!(r#"<_0x86C3D806 type="_0x38D9AD3A"><_0x285CCECA>0x{t:08X}</_0x285CCECA></_0x86C3D806>"#);
+        let opt = |id: u32, cond: &str| format!(r#"<Item type="_0x19962073"><_0xCAC8083D>0x{id:08X}</_0xCAC8083D>{cond}</Item>"#);
+        let slot = |opts: &[String]| format!(r#"<Item type="_0xFFDDC90C"><_0xC87176C1 n="{}">{}</_0xC87176C1></Item>"#, opts.len(), opts.concat());
+        let null = r#"<_0x86C3D806 null="1" />"#;
+        let optic = r#"<_0x86C3D806 type="_0xFED5F24B"><_0xD566F590 n="1"><Item type="_0x38D9AD3A"><_0x285CCECA>0x0000000F</_0x285CCECA></Item></_0xD566F590></_0x86C3D806>"#;
+        let rear = r#"<_0x86C3D806 type="_0xE6B9CF20"><_0xD566F590 n="2"><Item type="_0x38D9AD3A"><_0x285CCECA>0x0000000C</_0x285CCECA></Item><Item type="_0x53EB52D6"><_0x86C3D806 type="_0xFED5F24B"><_0xD566F590 n="1"><Item type="_0x38D9AD3A"><_0x285CCECA>0x0000000F</_0x285CCECA></Item></_0xD566F590></_0x86C3D806></Item></_0xD566F590></_0x86C3D806>"#;
+        let slots = [
+            slot(&[opt(1, null)]),
+            slot(&[opt(2, &tag(0xA)), opt(3, &tag(0xB))]),
+            slot(&[opt(99, &tag(0xF))]),
+            slot(&[opt(4, optic)]),
+            slot(&[opt(5, &tag(0xC))]),
+            slot(&[opt(6, rear)]),
+        ];
+        let xml = format!(r#"<x><_0xD566F590 n="6">{}</_0xD566F590>{}</x>"#, slots.concat(), [(1, 100), (2, 200), (3, 300), (4, 400), (5, 500), (6, 600)].map(|(i, m)| part(i, m)).concat());
+        assert_eq!(super::default_parts(&xml, 0x1234).unwrap(), [100, 200, 500, 600]);
+        // an item with a build of its own takes that build's slots
+        let own = format!(r#"<x><Item type="_0xBC92474A"><_0xACEC22BE>0x00001234</_0xACEC22BE><_0x20FA4150>0x00000B02</_0x20FA4150></Item><Item type="_0x5AD6772F"><_0xACEC22BE>0x00000B01</_0xACEC22BE><_0xD566F590 n="1">{}</_0xD566F590></Item><Item type="_0x5AD6772F"><_0xACEC22BE>0x00000B02</_0xACEC22BE><_0xD566F590 n="1">{}</_0xD566F590></Item>{}</x>"#, slot(&[opt(1, null)]), slot(&[opt(3, null)]), [(1, 100), (3, 300)].map(|(i, m)| part(i, m)).concat());
+        assert_eq!(super::default_parts(&own, 0x1234).unwrap(), [300]);
+    }
+
+    /// A glTF binary of `j` and `bin`, for the tests.
+    fn glb_of(j: serde_json::Value, bin: &[u8]) -> Vec<u8> {
+        super::glb_bytes(&j, bin.to_vec()).unwrap()
+    }
+
+    /// The JSON of a glTF binary.
+    fn json_of(g: &[u8]) -> serde_json::Value {
+        let n = u32::from_le_bytes(g[12..16].try_into().unwrap()) as usize;
+        serde_json::from_slice(&g[20..20 + n]).unwrap()
+    }
+
+    /// `thumb` takes out glass, skins and every texture but the base colour, and halves a big picture to 512.
+    #[test]
+    fn a_thumbnail_glb_keeps_the_base_colour_alone() {
+        use serde_json::json;
+        let img = crate::texture::Image { width: 1024, height: 8, kind: crate::texture::Px::Rgba8, px: vec![200; 1024 * 8 * 4] };
+        let mut png = Vec::new();
+        let mut enc = png::Encoder::new(&mut png, img.width, img.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&img.px).unwrap();
+        let pos: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.].iter().flat_map(|f| f.to_le_bytes()).collect();
+        let mut bin = pos.clone();
+        let at = bin.len();
+        bin.extend_from_slice(&png);
+        let j = json!({
+            "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "mesh": 0, "skin": 0 }],
+            "skins": [{ "joints": [0] }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "JOINTS_0": 0 }, "material": 0 }, { "attributes": { "POSITION": 0 }, "material": 1 }] }],
+            "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } }, "normalTexture": { "index": 0 } }, { "alphaMode": "BLEND" }],
+            "textures": [{ "source": 0 }],
+            "images": [{ "bufferView": 1, "mimeType": "image/png" }],
+            "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+            "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": pos.len() }, { "buffer": 0, "byteOffset": at, "byteLength": png.len() }],
+            "buffers": [{ "byteLength": bin.len() }]
+        });
+        let out = super::thumb(&glb_of(j, &bin)).unwrap();
+        let j = json_of(&out);
+        assert_eq!(j["meshes"][0]["primitives"].as_array().unwrap().len(), 1);
+        assert!(j.get("skins").is_none() && j["nodes"][0].get("skin").is_none());
+        assert!(j["meshes"][0]["primitives"][0]["attributes"].get("JOINTS_0").is_none());
+        assert!(j["materials"][0].get("normalTexture").is_none());
+        // the picture, as it is now in the buffer: 512 wide
+        let v = &j["bufferViews"][j["images"][0]["bufferView"].as_u64().unwrap() as usize];
+        let n = u32::from_le_bytes(out[12..16].try_into().unwrap()) as usize;
+        let o = 28 + n + v["byteOffset"].as_u64().unwrap() as usize;
+        let small = crate::texture::read_png(&out[o..o + v["byteLength"].as_u64().unwrap() as usize]).unwrap();
+        assert_eq!((small.width, small.height), (512, 4));
+    }
+
+    /// `assemble` puts a part where its AAP_ bone meets a WAP_ bone of the part before it, whatever the names' case.
+    #[test]
+    fn a_part_goes_on_its_attach_bone() {
+        use serde_json::json;
+        let root = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "Wpn_Root", "translation": [1.0, 0.0, 0.0], "children": [1] }, { "name": "WAP_PGrip", "translation": [0.0, 2.0, 0.0] }] });
+        let grip = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "AAP_Pgrip" }] });
+        let lost = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "AAP_Scope" }] });
+        let j = json_of(&super::assemble(&[glb_of(root, &[]), glb_of(grip, &[]), glb_of(lost, &[])]).unwrap());
+        let roots: Vec<u64> = j["scenes"][0]["nodes"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
+        assert_eq!(roots.len(), 2);
+        let m = &j["nodes"][roots[1] as usize]["matrix"];
+        assert_eq!([m[12].as_f64().unwrap(), m[13].as_f64().unwrap(), m[14].as_f64().unwrap()], [1.0, 2.0, 0.0]);
     }
 
     #[test]

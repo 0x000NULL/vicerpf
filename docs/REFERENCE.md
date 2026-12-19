@@ -799,6 +799,24 @@ empty id. With an empty list the files are the same but for those ids.
 Checked against what ViceHook read in the game (17 entries of weapon, clothing, kit, vehicle, ped and part, in
 1.0.2.1 under larp): every key is in the export, with the same id, label and name where the game gave one.
 
+`vicerpf catalog glb <game folder> <kind> <key> -o <file.glb>` writes the model of one entry of the export as one
+glTF binary to make a thumbnail from. The kind is `vehicle` or `weapon` and the key is the export's. It exits 0 with
+the file written, or non-zero with a one-line reason. The file holds only the highest level of detail, with no glass,
+skins or animation, and each material keeps only its base colour texture, embedded as PNG at 512 pixels a side or
+less (the rest of a material keeps its colour factor). It needs no name list.
+
+- A vehicle is its body, `<folder>_hi.zft` in one of the 45 vehicle archives of levels.rpf, with its rims and tyres
+  at the wheels and its paint, as `convert` gives it. The banshee takes 3.5 s and comes to 7.8 MB.
+- A weapon is put together from its parts. Its weaponinfo lists the parts and, for each slot (frame, barrel, grip,
+  magazine, slide, sights), the options. An item can have a build of its own: the hammer's weaponinfo holds the
+  wrenches and the mallet too. A slot takes its first option whose condition holds, with the tags of the default parts
+  on. A slot whose first option is a shared attachment (a scope, a light, a muzzle device) stays empty, so a mount for
+  a scope does too. Each part goes where its root bone `AAP_<x>` meets the bone `WAP_<x>` of a part already placed
+  (the frame on the root's WAP_Frame, the barrel on the frame's WAP_Barrel). Melee and thrown weapons are props: a
+  wrench, a gas can or a volleyball. In 1.0.2.1, 116 of the 131 weapons come out. The other 15 have no model: Unarmed,
+  the Sticky Bomb and 13 items with no name. A gun's own textures mostly don't come through yet, so its parts have
+  their colour factor; a prop's do.
+
 `vicerpf catalog peds <game folder>` lists the peds' base fragments, packs.rpf's
 `packs/base/models/metaped_fragments.rpf` (a ped is one of them dressed with the parts its kits list), each with its
 kind by the prefix of its name: 330 in 1.0.2.1, 122 mammals (crm_), 77 birds (crb_), 57 fish (crf_), 31 reptiles

@@ -377,7 +377,8 @@ enum Cmd {
     /// by category), `interiors` (every interior, unique or instanced, with its count of models)
     Catalog {
         /// What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing,
-        /// kits, parts, paints and shop items with stable keys (JSON and CSV) into --out
+        /// kits, parts, paints and shop items with stable keys (JSON and CSV) into --out; glb writes one vehicle's or
+        /// weapon's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)
         kind: String,
         /// The game folder
         dir: PathBuf,
@@ -385,9 +386,11 @@ enum Cmd {
         /// folder as a .glb, to make its picture from
         #[arg(long)]
         glb: Option<PathBuf>,
-        /// With export: the folder for <kind>.json and <kind>.csv
+        /// With export: the folder for <kind>.json and <kind>.csv; with glb: the .glb file
         #[arg(long, short)]
         out: Option<PathBuf>,
+        /// With glb: the kind (vehicle or weapon) and the key, as catalog export gives them
+        what: Vec<String>,
     },
     /// A new model in a donor prop's place: `convert`'s .glb of the donor with its vertices moved to draw MODEL (a
     /// .glb or an .obj), written to --out for `mod pack` to put back. The donor's vertex and triangle counts stay, so
@@ -950,7 +953,7 @@ fn run(cli: Cli) -> Result<()> {
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start).or_else(|err| if store { Ok(PathBuf::new()) } else { Err(err) })? };
     let names_path = cli.names.clone().or_else(Names::default_path);
     let names = Names::load(names_path.clone())?;
-    let ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
+    let mut ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Lang { cmd: LangCmd::Export { game, language, out, source } } => lang::export(&ctx, &game, &language, source.as_deref(), &out),
@@ -1025,14 +1028,18 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline, with_source } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline, with_source.as_deref()),
         Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
-        Cmd::Catalog { kind, dir, glb, out } => match kind.as_str() {
+        Cmd::Catalog { kind, dir, glb, out, what } => match kind.as_str() {
             "export" => catalog::export(&ctx, &exe_path, &dir, &out.context("catalog export needs --out <folder>")?),
+            "glb" => match &what[..] {
+                [k, key] => catalog::glb_one(&mut ctx, &exe_path, &dir, k, &key.to_ascii_lowercase(), &out.context("catalog glb needs -o <file.glb>")?),
+                _ => bail!("catalog glb <game> <kind> <key> -o <file.glb>: kind vehicle or weapon, key as catalog export gives it"),
+            },
             "weapons" => catalog::run(&ctx, &exe_path, &dir, glb.as_deref()),
             "items" => catalog::items(&ctx, &dir),
             "peds" => catalog::peds(&ctx, &exe_path, &dir, glb.as_deref()),
             "props" => catalog::props(&ctx, &exe_path, &dir, glb.as_deref()),
             "interiors" => catalog::interiors(&ctx, &exe_path, &dir, glb.as_deref()),
-            k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, and exports them with export"),
+            k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, exports them with export, and writes one's model with glb"),
         },
         Cmd::Update { .. } | Cmd::Fit { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {

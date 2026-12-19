@@ -361,7 +361,7 @@ pub fn read_png(bytes: &[u8]) -> Result<Image> {
 }
 
 /// `img` halved (box filter; an odd size repeats its last row or column).
-fn half(img: &Image) -> Image {
+pub(crate) fn half(img: &Image) -> Image {
     let (w, h) = ((img.width / 2).max(1), (img.height / 2).max(1));
     let (ch, size) = img.kind.shape();
     let sample = |x: u32, y: u32, c: usize| -> u32 {
