@@ -1032,6 +1032,17 @@ the bytes alone to standard output. A failure exits non-zero with one line on st
 texture is written (kind 1, depth 1), and only the Xbox build. Checked on pausemenu_textures.ztd's index_brief
 (64x64, format 77, tile mode 5): the unchanged PNG gave the stored 4,096 bytes back.
 
+A texture of a store (`.ttpf`) is read by the game in chunks, each one DirectStorage request: the file offset, the
+compressed size, zlib or BCPack, and the size it inflates to. `vicerpf texture chunks <store.ttpf> <key>` lists a
+texture's chunks that way, with the levels each holds (`--json` for a tool), and `--offset N` instead of a key names
+the texture and chunk a request at that file offset reads. `vicerpf texture encode --store <store.ttpf> --key <key>
+image.png -o <folder>` writes each chunk's new bytes as they inflate, `<file offset>.bin`, and `chunks.json` with
+the same fields, so a tool can answer the game's read of a chunk from memory. BCPack chunks are decoded on the way
+(vicerpf writes stores as zlib, never BCPack, but these bytes are already inflated). Checked against six reads
+ViceHook logged of `ttdb_vehicles_loose_1_1.ttpf` under larp: each offset found, with the same compressed and inflated
+sizes, and with the texture's own image every chunk equal to the game's chunk inflated
+(`ttpf::tests::a_stores_chunks_are_the_reads_the_game_makes`, VICERPF_GAME_DIR).
+
 ## Mods
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's

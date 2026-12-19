@@ -45,6 +45,40 @@ fn read_at(f: &mut std::fs::File, at: u64, len: usize) -> Result<Vec<u8>> {
     Ok(b)
 }
 
+/// One chunk of a texture (`Store::chunks`).
+pub struct Chunk {
+    /// Its word in the chunk table.
+    pub index: usize,
+    /// Its file offset.
+    pub offset: u64,
+    /// Its stored bytes, less the pad.
+    pub stored: u64,
+    /// 0 stored, 8 zlib, 1 to 7 BCPack.
+    pub codec: u64,
+    /// Where its inflated bytes start in the texture's.
+    pub start: u64,
+    /// The bytes it inflates to.
+    pub size: u64,
+    /// The levels whose bytes it holds, 0 the largest.
+    pub levels: Vec<u32>,
+}
+
+impl Chunk {
+    /// The codec by name.
+    pub fn how(&self) -> &'static str {
+        match self.codec {
+            0 => "stored",
+            ZLIB => "zlib",
+            _ => "bcpack",
+        }
+    }
+
+    /// As JSON: offset, stored, codec, size, start, levels and the chunk table's word.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "offset": self.offset, "stored": self.stored, "codec": self.how(), "size": self.size, "start": self.start, "levels": self.levels, "word": self.index })
+    }
+}
+
 /// A store's tables.
 pub struct Store {
     pub path: PathBuf,
@@ -300,6 +334,50 @@ impl Store {
             out.extend_from_slice(&bytes);
         }
         Ok(out)
+    }
+
+    /// The chunks of `t` as the game reads them, in order: where each is in the file, how it is stored, the bytes it
+    /// inflates to and the levels whose bytes it holds (`texture chunks`).
+    pub fn chunks(&self, t: &bcpack::ttpf::Texture) -> Result<Vec<Chunk>> {
+        let (tex, k) = self.layout(t)?;
+        // texture.rs lays the levels out against bytes of the chunks' length
+        let tex = texture::Texture { data: vec![0; (vstart(self.words[k.end]) - vstart(self.words[k.start])) as usize], ..tex };
+        let places = texture::level_places(&tex)?;
+        let base = vstart(self.words[k.start]);
+        Ok(k.map(|i| {
+            let (w, next) = (self.words[i], self.words[i + 1]);
+            let (from, to) = (vstart(w) - base, vstart(next) - base);
+            Chunk {
+                index: i,
+                offset: if self.plain { vstart(w) } else { off(w) },
+                stored: if self.plain { to - from } else { off(next) - off(w) - pad(w) },
+                codec: if self.plain { 0 } else { codec(w) },
+                start: from,
+                size: to - from,
+                levels: places.iter().enumerate().filter(|(_, (o, l))| *o < to && o + l > from).map(|(n, _)| n as u32).collect(),
+            }
+        })
+        .collect())
+    }
+
+    /// The texture whose chunks hold file offset `at`, and that chunk's place among them.
+    pub fn at_offset(&self, at: u64) -> Option<(&bcpack::ttpf::Texture, usize)> {
+        self.textures.iter().find_map(|t| {
+            let cs = self.chunks(t).ok()?;
+            cs.iter().position(|c| (c.offset..c.offset + c.stored.max(1)).contains(&at)).map(|i| (t, i))
+        })
+    }
+
+    /// `t` with `img` at level 0 and every other level made from it (`texture::replace`), cut into its chunks'
+    /// inflated bytes: what each of the game's reads of them gives once inflated (`texture encode --store`).
+    pub fn encode_chunks(&self, t: &bcpack::ttpf::Texture, img: &texture::Image) -> Result<Vec<(Chunk, Vec<u8>)>> {
+        let (tex, _) = self.texture(t)?;
+        let mut data = tex.data.clone();
+        texture::replace(&mut data, &tex, img)?;
+        Ok(self.chunks(t)?.into_iter().map(|c| {
+            let b = data[c.start as usize..(c.start + c.size) as usize].to_vec();
+            (c, b)
+        }).collect())
     }
 
     /// `t` as a dictionary texture holding all its levels' bytes.
@@ -1169,6 +1247,31 @@ pub(crate) mod tests {
         }
         println!("{:016x}: 128 x 128 -> 256 x 256 in {}", t.hash, p.display());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// With VICERPF_GAME_DIR: the six reads ViceHook saw the game make of ttdb_vehicles_loose_1_1.ttpf (larp, 1.0.2.1,
+    /// 2026-12-19: file offset, compressed size, inflated size; zlib) are each a texture's chunk by `at_offset`, with
+    /// those sizes, and `encode_chunks` with the texture's own level 0 gives each chunk's bytes as the game inflates them.
+    #[test]
+    #[ignore]
+    fn a_stores_chunks_are_the_reads_the_game_makes() {
+        let Some(p) = game_stores().into_iter().find(|p| p.to_string_lossy().replace('\\', "/").ends_with("data/ttdb/vehicles/ttdb_vehicles_loose_1_1.ttpf")) else { return };
+        let st = Store::open(&p).unwrap();
+        let reads = [(0x1ff8_3900u64, 3108u64, 8192u64), (0x6ab_b500, 11492, 131_072), (0x380_9000, 9957, 32768), (0xa5d_db00, 8125, 16384), (0x3165_f500, 19879, 131_072), (0x2b03_8f00, 18856, 65536)];
+        for (at, stored, size) in reads {
+            let (t, i) = st.at_offset(at).unwrap_or_else(|| panic!("no chunk at 0x{at:x}"));
+            let c = &st.chunks(t).unwrap()[i];
+            assert_eq!((c.offset, c.stored, c.size, c.how()), (at, stored, size, "zlib"), "0x{at:x}");
+        }
+        let (t, _) = st.at_offset(0x380_9000).unwrap();
+        let img = texture::read_png(&st.png(t).unwrap()).unwrap();
+        let mut f = std::fs::File::open(&p).unwrap();
+        for (c, bytes) in st.encode_chunks(t, &img).unwrap() {
+            let mut inflated = Vec::new();
+            flate2::read::ZlibDecoder::new(&read_at(&mut f, c.offset, c.stored as usize).unwrap()[..]).read_to_end(&mut inflated).unwrap();
+            assert_eq!(bytes, inflated[..c.size as usize], "chunk at 0x{:x}", c.offset);
+        }
+        println!("{} reads matched, {:016x}'s chunks given back as inflated, in {}", reads.len(), t.hash, p.display());
     }
 
     #[test]

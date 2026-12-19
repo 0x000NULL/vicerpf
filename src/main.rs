@@ -95,14 +95,34 @@ enum TextureCmd {
         image: PathBuf,
         /// The texture object's bytes from its start, at least 0x48 (width +0x38, height +0x3A, format code +0x3F,
         /// tile mode +0x40, levels +0x42, stored size u32 +0x08 times u16 +0x0C & 0xFFF)
+        #[arg(long, required_unless_present = "store")]
+        header: Option<PathBuf>,
+        /// Instead of --header: a texture store (.ttpf); with --key, -o is a folder that gets each of the texture's
+        /// chunks inflated, as <file offset>.bin, and chunks.json
+        #[arg(long, requires = "key", conflicts_with_all = ["header", "stored"])]
+        store: Option<PathBuf>,
+        /// With --store: the texture's key, 16 hex digits or its name, as `convert` names it
         #[arg(long)]
-        header: PathBuf,
+        key: Option<String>,
         /// The texture's current stored bytes: what the image leaves alone keeps them; without it, zeros
         #[arg(long)]
         stored: Option<PathBuf>,
         /// Where the stored bytes go; - writes them to standard output and nothing else
         #[arg(short, long)]
         out: PathBuf,
+    },
+    /// The chunks of a store's texture as the game reads them: each one's file offset, stored size, codec (stored,
+    /// zlib or bcpack), the size it inflates to and the levels it holds; with --offset, the texture and chunk that
+    /// hold a file offset
+    Chunks {
+        /// The texture store (.ttpf)
+        store: PathBuf,
+        /// The texture's key: 16 hex digits or its name
+        #[arg(required_unless_present = "offset")]
+        key: Option<String>,
+        /// A file offset (0x hex or decimal), instead of a key
+        #[arg(long)]
+        offset: Option<String>,
     },
 }
 
@@ -952,7 +972,44 @@ fn run(cli: Cli) -> Result<()> {
     if let Cmd::Update { yes, out } = &cli.cmd {
         return update::run(*yes, out);
     }
-    if let Cmd::Texture { cmd: TextureCmd::Encode { image, header, stored, out } } = &cli.cmd {
+    if let Cmd::Texture { cmd: TextureCmd::Chunks { store, key, offset } } = &cli.cmd {
+        let st = ttpf::Store::open(store).with_context(|| store.display().to_string())?;
+        let (t, at) = match (key, offset) {
+            (Some(k), _) => (st.find(k).with_context(|| format!("{}: no texture {k}", store.display()))?, None),
+            (None, Some(o)) => {
+                let o = o.strip_prefix("0x").map_or_else(|| o.parse().ok(), |h| u64::from_str_radix(h, 16).ok()).with_context(|| format!("{o} is not an offset"))?;
+                let (t, i) = st.at_offset(o).with_context(|| format!("{}: no texture's chunk holds offset 0x{o:x}", store.display()))?;
+                (t, Some(i))
+            }
+            _ => bail!("give a key or --offset"),
+        };
+        let cs = st.chunks(t)?;
+        let j = serde_json::json!({ "key": format!("{:016x}", t.hash), "width": t.width, "height": t.height, "dxgi": t.dxgi, "levels": t.mips, "chunk": at, "chunks": cs.iter().map(|c| c.json()).collect::<Vec<_>>() });
+        if cli.json {
+            println!("{j}");
+        } else {
+            println!("{:016x}: {}x{}, DXGI {}, {} levels, {} chunks{}", t.hash, t.width, t.height, t.dxgi, t.mips, cs.len(), at.map_or(String::new(), |i| format!("; the offset is in chunk {i}")));
+            for (i, c) in cs.iter().enumerate() {
+                println!("  {i}: offset 0x{:x}, stored {}, {}, inflates to {}, levels {:?}", c.offset, c.stored, c.how(), c.size, c.levels);
+            }
+        }
+        return Ok(());
+    }
+    if let Cmd::Texture { cmd: TextureCmd::Encode { image, store: Some(store), key: Some(key), out, .. } } = &cli.cmd {
+        let img = texture::read_png(&std::fs::read(image).with_context(|| image.display().to_string())?).with_context(|| image.display().to_string())?;
+        let st = ttpf::Store::open(store).with_context(|| store.display().to_string())?;
+        let t = st.find(key).with_context(|| format!("{}: no texture {key}", store.display()))?;
+        let parts = st.encode_chunks(t, &img)?;
+        std::fs::create_dir_all(out).with_context(|| out.display().to_string())?;
+        for (c, b) in &parts {
+            std::fs::write(out.join(format!("{}.bin", c.offset)), b)?;
+        }
+        let j = serde_json::json!({ "key": format!("{:016x}", t.hash), "store": store, "chunks": parts.iter().map(|(c, _)| { let mut v = c.json(); v["file"] = format!("{}.bin", c.offset).into(); v }).collect::<Vec<_>>() });
+        std::fs::write(out.join("chunks.json"), serde_json::to_string_pretty(&j)? + "\n")?;
+        eprintln!("{}: {} chunks", out.display(), parts.len());
+        return Ok(());
+    }
+    if let Cmd::Texture { cmd: TextureCmd::Encode { image, header: Some(header), stored, out, .. } } = &cli.cmd {
         let read = |p: &PathBuf| std::fs::read(p).with_context(|| p.display().to_string());
         let img = texture::read_png(&read(image)?).with_context(|| image.display().to_string())?;
         let old = stored.as_ref().map(read).transpose()?;

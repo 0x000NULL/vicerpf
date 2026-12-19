@@ -127,6 +127,11 @@ fn chain(t: &Texture) -> Result<(Vec<Place>, &'static str, usize)> {
     Ok((levels, pat, elem))
 }
 
+/// Where each level of `t` lies in its stored bytes, level 0 first: (offset, length). Levels in one mip-tail tile share it.
+pub fn level_places(t: &Texture) -> Result<Vec<(u64, u64)>> {
+    Ok(chain(t)?.0.iter().map(|p| (p.off, p.len)).collect())
+}
+
 /// Every level of `t`, level 0 first, detiled: each level's elements row-major.
 pub fn levels(t: &Texture) -> Result<Vec<Vec<u8>>> {
     let (levels, pat, elem) = chain(t)?;
