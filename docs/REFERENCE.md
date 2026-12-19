@@ -190,8 +190,9 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
   entity it copies. A move or a copy also grows the map file's two boxes to hold the entity (30 m around it, and
   its LOD distance for the box it streams in from), so the file's boxes stay true. A copy into another file
   was not drawn in the game yet (2026-12-18): see the sixteenth to twenty-sixth launches.
-  A copy cannot go into a file whose last entity has extensions; copy into a neighbouring file of the same
-  area. Deleting an entity that has a low-detail version (a parent in a `_lod` file) is not enough on its own:
+  A copy starts as the file's last entity without extensions and then takes the copied entity's values, so it
+  can go into any file whose entities aren't all extended (until 2026-12-19 a file whose last entity had
+  extensions was refused). Deleting an entity that has a low-detail version (a parent in a `_lod` file) is not enough on its own:
   the game then draws the low-detail version, placed by its instance matrix in the `_lod` and `_slod` files,
   not by its position. Move those matrices away too (their last column is the position). `vicerpf map export` <game folder> --out placements.csv` writes every
   entity of `map.bin` as a line: world x, y, z, the model's name and joaat, the layer and the map file (2,628,003

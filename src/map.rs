@@ -332,4 +332,30 @@ mod tests {
         let d = edit(&c, [0.0, 0.0, 0.0], 1, Edit::Delete).unwrap();
         assert!(d.contains("<_0x1C75BCF1>-100, -50, -30, -100</_0x1C75BCF1>"), "a delete leaves the boxes: {d}");
     }
+
+    /// With VICERPF_GAME_DIR: an entity copied in its own map file when the last entity there has extensions
+    /// (ky_40_hd_8_60_90: billboard prefab_am_billboard_l_10a). New items start as the last plain one, so the file is
+    /// written and reads back as the edited XML.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn an_entity_is_copied_in_a_file_whose_last_entity_has_extensions() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let path = format!("{}/levels.rpf/levels/americas/map/environment/island_01/tr_tropics/tr_kyl/ky_metadata.rpf/ky_40_hd_8_60_90.zmap", dir.display());
+        let (a, e) = ctx.open(&path).unwrap();
+        let e = e.unwrap();
+        let d = a.read(&ctx.exe, &e).unwrap();
+        // the member names (position, Extensions) from the executable's strings, as `convert` writes them
+        let names = crate::convert::joaat_names(&dir.join("game_scarlett_master.exe")).unwrap();
+        let lookup = |h: u32| names.get(&h).cloned();
+        let dict = crate::psin::Dict(&lookup);
+        let x = crate::pso::to_xml(&d, e.virt, &dict).unwrap().unwrap();
+        let last = x[..x.rfind("</_0xCCAB9307>").unwrap()].rfind("<Item type=\"_0xCE501483\">").unwrap();
+        assert!(!x[last..].contains("<Extensions n=\"0\" />"), "the last entity has extensions");
+        let at = [-2328.3533, -5819.5137, 1.24108];
+        let y = edit(&x, at, vicerpf_core::hash::joaat("prefab_am_billboard_l_10a"), Edit::Copy([at[0], at[1], at[2] + 8.0])).unwrap();
+        let g = crate::pso::apply(&d, e.virt, &y).unwrap();
+        let virt = g.len() - (d.len() - e.virt as usize);
+        assert_eq!(crate::pso::to_xml(&g, virt as u64, &dict).unwrap().unwrap(), y);
+        println!("{}: {} bytes to {}, the copy read back", path, d.len(), g.len());
+    }
 }

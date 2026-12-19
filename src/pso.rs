@@ -154,8 +154,9 @@ struct Out<'a> {
 }
 
 /// An array (82 or 92) or a map (113) as `apply` grows it: where its count and reference are, its type, count,
-/// reference, element size, whether its elements are references (to structs), and whether its last
-/// element holds arrays or references of its own (past the reference that is the element).
+/// reference, element size, whether its elements are references (to structs), and the element new ones are copied
+/// from: the last that holds no arrays or references of its own (past the reference that is the element), None
+/// when every one does.
 struct Arr {
     at: usize,
     ty: u8,
@@ -163,7 +164,7 @@ struct Arr {
     refr: u64,
     stride: usize,
     refs: bool,
-    deep: bool,
+    template: Option<usize>,
 }
 
 fn size(ty: u8) -> Option<usize> {
@@ -533,10 +534,19 @@ impl<'a> Doc<'a> {
                         if let Some(arrays) = &mut out.arrays {
                             let arr = match m.ty {
                                 82 | 92 | 113 => {
-                                    let mut last = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
-                                    self.walk_value(&el, mems, base + (count - 1) * stride, stride, "", d, &mut last)?;
                                     let refs = el.ty == 7;
-                                    Some(Arr { at, ty: m.ty, count, refr: self.ref_at(if m.ty == 82 { at } else { at + 8 })?, stride, refs, deep: last.links > refs as usize })
+                                    // the last element without arrays of its own: a map entity with extensions can't
+                                    // be the copy, but one before it without them can (its values are written after)
+                                    let mut template = None;
+                                    for k in (0..count).rev() {
+                                        let mut item = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
+                                        self.walk_value(&el, mems, base + k * stride, stride, "", d, &mut item)?;
+                                        if item.links <= refs as usize {
+                                            template = Some(k);
+                                            break;
+                                        }
+                                    }
+                                    Some(Arr { at, ty: m.ty, count, refr: self.ref_at(if m.ty == 82 { at } else { at + 8 })?, stride, refs, template })
                                 }
                                 _ => None,
                             };
@@ -550,7 +560,7 @@ impl<'a> Doc<'a> {
                     }
                     (_, _, _) if count == 0 => {
                         if let Some(a) = &mut out.arrays {
-                            a.push(matches!(m.ty, 82 | 92 | 113).then_some(Arr { at, ty: m.ty, count: 0, refr: 0, stride: 0, refs: false, deep: false }));
+                            a.push(matches!(m.ty, 82 | 92 | 113).then_some(Arr { at, ty: m.ty, count: 0, refr: 0, stride: 0, refs: false, template: None }));
                         }
                         self.empty(out, d, tag, " n=\"0\"")
                     }
@@ -767,7 +777,7 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
         let arrays = own_arrays(&doc)?.1;
         let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array cannot get items"))?;
         ensure!(a.count > 0, "line {line}: an empty array cannot get items yet (it has no item to copy)");
-        ensure!(!a.deep, "line {line}: the items of this array hold arrays or references of their own (non-empty), so one cannot be copied yet");
+        ensure!(a.template.is_some(), "line {line}: every item of this array holds arrays or references of its own (non-empty), so none can be copied yet");
         (cur, v) = grow(&doc, &cur, v, a, n)?;
     }
     if cur.starts_with(b"PSIN") {
@@ -849,7 +859,9 @@ fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, n: usize) -> Result<(Vec<u8>,
     let (bi, off) = refd(a.refr);
     let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
     let base = at + off;
-    let last = d[base + (a.count - 1) * a.stride..base + a.count * a.stride].to_vec();
+    // the item new ones start as (their values are written after): the last without arrays of its own
+    let k = a.template.context("no item of the array can be copied")?;
+    let last = d[base + k * a.stride..base + (k + 1) * a.stride].to_vec();
     if !a.refs {
         let items = [&d[base..base + a.count * a.stride], &last.repeat(n)].concat();
         return place(doc, d, virt, a, &items);
