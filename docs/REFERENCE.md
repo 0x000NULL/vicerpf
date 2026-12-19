@@ -894,6 +894,10 @@ Each side reads its own executable and file extensions, and the PS5 build's `pac
 stand for packs.rpf and data.rpf, so the Xbox build against the PS5 one works. Vehicles and the item tables are found
 by their names, so it needs the name list (`names build`); without one a warning says how many vehicles are left out,
 and the tables are compared by their hashes as labels only. The Xbox build against itself gives no change in 3 s.
+The Xbox build (1.0.2.1) against the PS5 one, in 7 s: the same 342 vehicles, 362 weapons, 3,207 clothing items and
+9,628 other items; 47 labels added (the PS5's own: the PS Store, the DualSense's adaptive triggers, the voice
+languages), 1 removed and 37 changed; and 6,829 natives against 6,828, the one the PS5 lacks unnamed
+(e977b07be268d581). The PS5's handlers take their first argument in rdi.
 
 `refs-native <game> <native>` lists every call of a native in the game's script programs, a line a call: the
 program, the code offset and the arguments in order (JSON with `--json`, then the count). The native is named as
