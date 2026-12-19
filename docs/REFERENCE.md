@@ -762,17 +762,30 @@ currency 1. Props and interiors have no such table; they are catalogued from whe
 same in every build, as `<kind>.json` (a list of objects) and `<kind>.csv` for each kind. ViceHook's runtime catalogs
 use the same form. Each entry is `kind`, `key` (the id the game takes for it, in lower-case hex: 8 digits for a joaat,
 16 for a name64), `id` (its internal name where vicerpf knows it), `label` (the joaat of its text, 8 digits) and `name`
-(that text in English). In 1.0.2.1 it writes 5,636 entries in 3 s:
+(that text in English, from the `idb_*` tables of `data/lang/american_final.rpf`); a part and a paint also have
+`slot`. Each kind comes from the file the game reads it from, so its count is the game's. In 1.0.2.1 it writes 63,663
+entries in 8 s:
 
-- `weapon` (362) and `clothing` (3,207), `shopitem` (1,396): the entries of idb_weapon, idb_clothing and idb_shop_menu.
-  The key is the item key the table gives and the scripts use (a weapon's is the joaat of its WEAPONSPEC_ name:
-  63701876, "Duke 1922"), and the label is the same hash. The WEAPONSPEC_ names are not in the executable or the
-  table, so a weapon's id is empty.
-- `vehicle` (341): each folder of packs.rpf's `vehicle_metadata.rpf`, keyed by the name64 of its name (banshee:
-  4892be1f9e76de37, the key of the game's model table), its label the item key its metadata holds (member
-  0x73B59518, the key of its idb_vehicle entry). 321 have one; the other 20 (apc, police, traincar1 ...) have no
-  idb_vehicle entry.
-- `ped` (330): the base fragments of metaped_fragments.rpf, keyed by the name64 of their name, with no label.
+- `weapon` (131), `clothing` (4,859) and `kit` (1,452): the items of those groups of the item database,
+  story000.rpf's `data/itemdatabase/catalog_sp.rpf/catalog_sp.zmt` (an item is a `kEY`, its bytes low first, and a
+  `Group`: E68A4A98, C2286F01 and B9B40A57). The key is the item key the scripts use, and also its text's label (a
+  weapon's is the joaat of its WEAPONSPEC_ name: 63701876, "Duke 1922"). Most clothing and every kit have no text.
+  The WEAPONSPEC_ names are not in the executable or the tables, so a weapon's id is empty.
+- `vehicle` (327): each folder of packs.rpf's `vehicle_metadata.rpf` with a vehicleinfo, keyed by the name64 of its
+  name (banshee: 4892be1f9e76de37, the key of the game's model table), its label the item key its metadata holds
+  (member 0x73B59518, the key of its idb_vehicle entry).
+- `ped` (2,715): each kit file of packs.rpf's `character_kits_streamed.rpf`, keyed by its entry's name64 (the
+  model's: a_f_m_aa_corporate_formal_mixed_high_00 is 05fe32fb3876d61d), its id empty where the name list has no
+  name for it (218). The game's model table has 2,714 peds.
+- `part` (51,953) and `paint` (830): the records of the vehicle part catalogue, `common_vehicle` and
+  `lights_and_vehicleinfo` of vehicle_metadata.rpf (52,783 between them, as the game holds), each a part id, its slot
+  and its label (from data.rpf's `data/vehicles/common_vehicle` where these give none). A paint is a part whose slot
+  is paint1_premix to paint5_premix. 33,855 parts have a label; it is not a key of the idb tables, so they have no
+  name.
+- `shopitem` (1,396): the entries of idb_shop_menu.
+
+Checked against what ViceHook read in the game (17 entries of weapon, clothing, kit, vehicle, ped and part, in
+1.0.2.1 under larp): every key is in the export, with the same id, label and name where the game gave one.
 
 `vicerpf catalog peds <game folder>` lists the peds' base fragments, packs.rpf's
 `packs/base/models/metaped_fragments.rpf` (a ped is one of them dressed with the parts its kits list), each with its

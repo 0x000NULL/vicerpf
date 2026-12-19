@@ -276,7 +276,7 @@ pub fn interiors(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Resu
 
 /// One entry of `catalog export`, in the form ViceHook's runtime catalogs (W18) use: `key` is the id the game takes
 /// for it (8 hex digits for a joaat, 16 for a name64), `id` its internal name where known, `label` the joaat of its
-/// text (8 hex digits) and `name` that text in English.
+/// text (8 hex digits) and `name` that text in English; a part's and a paint's `slot` is the joaat of its slot.
 #[derive(Debug, PartialEq)]
 pub struct Item {
     pub kind: &'static str,
@@ -284,65 +284,172 @@ pub struct Item {
     pub id: String,
     pub label: String,
     pub name: String,
+    pub slot: String,
 }
 
-/// The member of a vehicle's metadata that holds its item key: the key of its entry in idb_vehicle.
+/// The kinds `catalog export` writes, in order.
+pub const KINDS: [&str; 8] = ["weapon", "vehicle", "ped", "clothing", "kit", "part", "paint", "shopitem"];
+
+/// The member of a vehicle's metadata that holds its item key, and of a part record its label.
 const VEHICLE_ITEM: &str = "_0x73B59518";
+
+/// The groups of the item database (catalog_sp.zmt) the export takes, as the game reads them at runtime.
+const GROUPS: [(u32, &str); 3] = [(0xE68A_4A98, "weapon"), (0xC228_6F01, "clothing"), (0xB9B4_0A57, "kit")];
 
 /// `rest` inside the top archive `top` of `game` (`packs`, `data`): `top.rpf`, else the PS5 build's `top_concat.rpf`.
 pub(crate) fn open_top(ctx: &Ctx, game: &Path, top: &str, rest: &str) -> Result<(vicerpf_core::rpf::Archive, Option<vicerpf_core::rpf::Entry>)> {
     ctx.open(&format!("{}/{top}.rpf/{rest}", game.display())).or_else(|first| ctx.open(&format!("{}/{top}_concat.rpf/{rest}", game.display())).map_err(|_| first))
 }
 
-/// The `idb_<table>` text table of american_final.rpf (data.rpf, or the PS5 build's data_concat.rpf): key -> text.
-fn idb(ctx: &Ctx, game: &Path, table: &str) -> Result<Vec<(u32, String)>> {
-    let path = format!("data/lang/american_final.rpf/idb_{table}{}", ctx.exe.platform.ext("ldbmt"));
-    let (a, e) = open_top(ctx, game, "data", &path)?;
-    let mut v = crate::texttable::entries(&a.read(&ctx.exe, &e.with_context(|| format!("{path} is not an entry"))?)?)?.with_context(|| format!("idb_{table} is not a text table"))?;
-    v.sort();
-    Ok(v)
+/// Every `idb_*` text table of american_final.rpf (data.rpf, or the PS5 build's data_concat.rpf) as (table, key -> text).
+fn idbs(ctx: &Ctx, game: &Path) -> Result<Vec<(String, HashMap<u32, String>)>> {
+    let (lang, _) = open_top(ctx, game, "data", "data/lang/american_final.rpf")?;
+    let ext = ctx.exe.platform.ext("ldbmt");
+    let mut out = Vec::new();
+    for e in &lang.entries {
+        let n = ctx.name(e);
+        let Some(table) = n.strip_prefix("idb_").and_then(|t| t.strip_suffix(&ext)) else { continue };
+        let list = crate::texttable::entries(&lang.read(&ctx.exe, e)?)?.with_context(|| format!("idb_{table} is not a text table"))?;
+        out.push((table.to_string(), list.into_iter().collect()));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
-/// Every entry of the kinds vicerpf can export, by kind: weapons, vehicles, peds, clothing and shop items.
+/// The (key, group) of each item of the item database's XML: a `<kEY hex="1">` of 8 hex digits (the key's bytes, low
+/// first) with a `<Group hex="1">` after it in the same item.
+fn catalog_items(xml: &str) -> Vec<(u32, u32)> {
+    let le = |h: &str| u32::from_str_radix(h, 16).ok().map(u32::swap_bytes);
+    let (key_tag, group_tag) = ("<kEY hex=\"1\">", "<Group hex=\"1\">");
+    let mut out = Vec::new();
+    for (i, _) in xml.match_indices(group_tag) {
+        let Some(k) = xml[..i].rfind(key_tag) else { continue };
+        // the key belongs to this item when no other item starts between them
+        if xml[k..i].contains("<Item") {
+            continue;
+        }
+        let (key, group) = (xml.get(k + key_tag.len()..k + key_tag.len() + 8), xml.get(i + group_tag.len()..i + group_tag.len() + 8));
+        if let (Some(key), Some(group)) = (key.and_then(le), group.and_then(le)) {
+            out.push((key, group));
+        }
+    }
+    out
+}
+
+/// The part records of a vehicle part catalogue's XML (items of type 0x0CAEF606): (part id, slot, label), the label 0
+/// where the record gives none.
+fn part_records(xml: &str) -> Vec<(u32, u32, u32)> {
+    // a value is `0x` and 8 hex digits, or the name the hash has when the dictionary knows it (`windows`)
+    let first = |chunk: &str, tag: &str| -> Option<u32> {
+        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+        let i = chunk.find(&open)? + open.len();
+        let v = &chunk[i..i + chunk[i..].find(&close)?];
+        match v.strip_prefix("0x") {
+            Some(h) => u32::from_str_radix(h, 16).ok(),
+            None => Some(joaat(v)),
+        }
+    };
+    let mut chunks = xml.split("<Item type=\"_0x0CAEF606\">");
+    chunks.next();
+    chunks
+        .filter_map(|c| {
+            let c = &c[..c.find("<Item type=").unwrap_or(c.len())];
+            Some((first(c, "name")?, first(c, "slot")?, first(c, VEHICLE_ITEM).unwrap_or(0)))
+        })
+        .collect()
+}
+
+/// Every entry of the kinds `catalog export` writes (KINDS), from the files the game reads them from at runtime:
+/// - weapon, clothing and kit: the items of those groups of the item database (`catalog_sp.zmt` of story000.rpf),
+///   keyed by their item key, which is also their text's label, named from the `idb_*` tables where one has it;
+/// - vehicle: each folder of vehicle_metadata.rpf with a vehicleinfo, keyed by the name64 of its name, labelled with
+///   the item key its metadata holds;
+/// - ped: each kit file of character_kits_streamed.rpf (the game's ped models), keyed by the name64 of its name;
+/// - part and paint: the records of vehicle_metadata.rpf's common_vehicle and lights_and_vehicleinfo (the part
+///   catalogue, 4709429e5ea758d5 at runtime), keyed by their part id, with their slot and label (also from data.rpf's
+///   common_vehicle, which labels more of them); a paint is a part of a slot paint1_premix to paint5_premix;
+/// - shopitem: idb_shop_menu.
 pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
     let hex8 = |h: u32| format!("{h:08x}");
-    let item = |kind, key: String, id: String, label: String, name: String| Item { kind, key, id, label, name };
+    let item = |kind, key: String, id: String, label: String, name: String| Item { kind, key, id, label, name, slot: String::new() };
+    let tables = idbs(ctx, game)?;
+    let text = |h: u32| tables.iter().find_map(|(_, m)| m.get(&h).cloned()).unwrap_or_default();
     let mut out = Vec::new();
-    // weapons, clothing and shop items: the item tables, whose keys are the item keys the scripts give
-    for (kind, table) in [("weapon", "weapon"), ("clothing", "clothing"), ("shopitem", "shop_menu")] {
-        out.extend(idb(ctx, game, table)?.into_iter().map(|(h, t)| item(kind, hex8(h), String::new(), hex8(h), t)));
-    }
-    // vehicles: a folder of vehicle_metadata.rpf each, keyed by the name64 of its name, named by its item key
-    let vehicles: HashMap<u32, String> = idb(ctx, game, "vehicle")?.into_iter().collect();
-    let (meta, _) = open_top(ctx, game, "packs", "packs/base/data/vehicles/vehicle_metadata.rpf")?;
     let names = crate::convert::joaat_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = crate::psin::Dict(&lookup);
-    // a folder's vehicleinfo, else its vehicleinfostr (some folders have only that one)
-    let (info, str_) = (format!("/vehicleinfo{}", ctx.exe.platform.ext("mt")), format!("/vehicleinfostr{}", ctx.exe.platform.ext("mt")));
-    let mut vs: Vec<(String, bool, &vicerpf_core::rpf::Entry)> = meta.entries.iter().filter_map(|e| {
-        let n = ctx.name(e);
-        n.strip_suffix(&info).map(|f| (f.to_string(), false, e)).or_else(|| n.strip_suffix(&str_).map(|f| (f.to_string(), true, e)))
-    }).collect();
-    vs.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-    vs.dedup_by(|b, a| a.0 == b.0);
-    let vs: Vec<(String, &vicerpf_core::rpf::Entry)> = vs.into_iter().map(|(f, _, e)| (f, e)).collect();
-    for (folder, e) in vs {
-        // a vehicle whose metadata does not read is kept, without a name
-        let xml = crate::pso::to_xml(&meta.read(&ctx.exe, e)?, e.virt, &dict).map(Option::unwrap_or_default).unwrap_or_else(|err| {
-            eprintln!("warning: {folder}: {err:#}; listed without a name");
+    // weapons, clothing and kits: the item database, by group
+    let path = format!("{}/pack/story000/story000.rpf/data/itemdatabase/catalog_sp.rpf/catalog_sp{}", game.display(), ctx.exe.platform.ext("mt"));
+    let (a, e) = ctx.open(&path)?;
+    let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.with_context(|| format!("{path} is not an entry"))?)?, &dict).context("catalog_sp")?;
+    let mut items = catalog_items(&xml);
+    items.sort();
+    items.dedup();
+    for (g, kind) in GROUPS {
+        out.extend(items.iter().filter(|i| i.1 == g).map(|&(k, _)| item(kind, hex8(k), String::new(), hex8(k), text(k))));
+    }
+    // vehicles: a folder of vehicle_metadata.rpf with a vehicleinfo each, labelled with the item key it holds
+    let vehicles: HashMap<u32, String> = tables.iter().find(|t| t.0 == "vehicle").map(|t| t.1.clone()).unwrap_or_default();
+    let (meta, _) = open_top(ctx, game, "packs", "packs/base/data/vehicles/vehicle_metadata.rpf")?;
+    let mt = ctx.exe.platform.ext("mt");
+    let xml_of = |a: &vicerpf_core::rpf::Archive, e: &vicerpf_core::rpf::Entry, what: &str| -> String {
+        // a file that does not read is kept, without what it would give
+        a.read(&ctx.exe, e).and_then(|d| crate::pso::to_xml(&d, e.virt, &dict)).map(Option::unwrap_or_default).unwrap_or_else(|err| {
+            eprintln!("warning: {what}: {err:#}");
             String::new()
-        });
+        })
+    };
+    let info = format!("/vehicleinfo{mt}");
+    let mut vs: Vec<(String, &vicerpf_core::rpf::Entry)> = meta.entries.iter().filter_map(|e| ctx.name(e).strip_suffix(&info).map(|f| (f.to_string(), e))).collect();
+    vs.sort_by(|a, b| a.0.cmp(&b.0));
+    for (folder, e) in vs {
+        let xml = xml_of(&meta, e, &folder);
         let key = values(&xml, VEHICLE_ITEM).into_iter().find(|h| vehicles.contains_key(h));
         let (label, name) = key.map_or((String::new(), String::new()), |h| (hex8(h), vehicles[&h].clone()));
         out.push(item("vehicle", format!("{:016x}", vicerpf_core::hash::name64(&folder)), folder, label, name));
     }
-    // peds: the base fragments, keyed by the name64 of their name
-    let (frag, _) = open_top(ctx, game, "packs", "packs/base/models/metaped_fragments.rpf")?;
-    let ft = ctx.exe.platform.ext("ft");
-    let mut peds: Vec<String> = frag.entries.iter().filter_map(|e| ctx.name(e).strip_suffix(&ft).map(str::to_string)).collect();
+    // peds: the kit files, the game's ped models
+    let (kits, _) = open_top(ctx, game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
+    let kit = ctx.exe.platform.ext("kit");
+    // keyed by the entry's own name64, which is the model's, so a kit the name list does not name keeps its key
+    let mut peds: Vec<(u64, String)> = kits.entries.iter().filter(|e| ctx.name(e).ends_with(&kit)).map(|e| {
+        let n = ctx.name(e);
+        let stem = n.strip_suffix(&kit).unwrap_or(&n);
+        let named = !(stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit()));
+        (e.name, if named { stem.to_string() } else { String::new() })
+    }).collect();
     peds.sort();
-    out.extend(peds.into_iter().map(|p| item("ped", format!("{:016x}", vicerpf_core::hash::name64(&p)), p, String::new(), String::new())));
+    out.extend(peds.into_iter().map(|(h, p)| item("ped", format!("{h:016x}"), p, String::new(), String::new())));
+    // parts and paints: the part catalogue
+    let mut parts: std::collections::BTreeMap<u32, (u32, u32)> = std::collections::BTreeMap::new();
+    for f in ["common_vehicle", "lights_and_vehicleinfo"] {
+        let e = meta.entries.iter().find(|e| ctx.name(e) == format!("{f}{mt}")).with_context(|| format!("vehicle_metadata.rpf has no {f}{mt}"))?;
+        for (id, slot, label) in part_records(&xml_of(&meta, e, f)) {
+            let p = parts.entry(id).or_insert((slot, label));
+            if p.1 == 0 {
+                p.1 = label;
+            }
+        }
+    }
+    if let Ok((d, Some(e))) = open_top(ctx, game, "data", &format!("data/vehicles/common_vehicle{mt}")) {
+        for (id, _, label) in part_records(&xml_of(&d, &e, "data/vehicles/common_vehicle")) {
+            if let Some(p) = parts.get_mut(&id).filter(|p| p.1 == 0) {
+                p.1 = label;
+            }
+        }
+    }
+    let paints: Vec<u32> = (1..=5).map(|i| joaat(&format!("paint{i}_premix"))).collect();
+    for (id, (slot, label)) in parts {
+        let kind = if paints.contains(&slot) { "paint" } else { "part" };
+        let (label, name) = if label == 0 { (String::new(), String::new()) } else { (hex8(label), text(label)) };
+        out.push(Item { slot: hex8(slot), ..item(kind, hex8(id), String::new(), label, name) });
+    }
+    // shop items: idb_shop_menu
+    if let Some((_, m)) = tables.iter().find(|t| t.0 == "shop_menu") {
+        let mut v: Vec<(&u32, &String)> = m.iter().collect();
+        v.sort();
+        out.extend(v.into_iter().map(|(&h, t)| item("shopitem", hex8(h), String::new(), hex8(h), t.clone())));
+    }
     Ok(out)
 }
 
@@ -357,18 +464,28 @@ pub fn export(ctx: &Ctx, exe: &Path, game: &Path, dir: &Path) -> Result<()> {
     let items = export_items(ctx, exe, game)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let mut counts = Vec::new();
-    for kind in ["weapon", "vehicle", "ped", "clothing", "shopitem"] {
+    for kind in KINDS {
         let list: Vec<&Item> = items.iter().filter(|i| i.kind == kind).collect();
-        let json: Vec<serde_json::Value> = list.iter().map(|i| serde_json::json!({ "kind": i.kind, "key": i.key, "id": i.id, "label": i.label, "name": i.name })).collect();
+        let slots = matches!(kind, "part" | "paint");
+        let json: Vec<serde_json::Value> = list
+            .iter()
+            .map(|i| {
+                let mut j = serde_json::json!({ "kind": i.kind, "key": i.key, "id": i.id, "label": i.label, "name": i.name });
+                if slots {
+                    j["slot"] = i.slot.clone().into();
+                }
+                j
+            })
+            .collect();
         std::fs::write(dir.join(format!("{kind}.json")), serde_json::to_string_pretty(&json)? + "\n")?;
-        let csv: String = std::iter::once("kind,key,id,label,name\n".to_string())
-            .chain(list.iter().map(|i| format!("{},{},{},{},{}\n", i.kind, i.key, csv_field(&i.id), i.label, csv_field(&i.name))))
+        let head = if slots { "kind,key,id,label,name,slot\n" } else { "kind,key,id,label,name\n" };
+        let csv: String = std::iter::once(head.to_string())
+            .chain(list.iter().map(|i| format!("{},{},{},{},{}{}\n", i.kind, i.key, csv_field(&i.id), i.label, csv_field(&i.name), if slots { format!(",{}", i.slot) } else { String::new() })))
             .collect();
         std::fs::write(dir.join(format!("{kind}.csv")), csv)?;
         counts.push(format!("{kind} {}", list.len()));
     }
-    let named = items.iter().filter(|i| i.kind == "vehicle" && !i.name.is_empty()).count();
-    println!("{} entries into {}: {} ({named} vehicles with a name)", items.len(), dir.display(), counts.join(", "));
+    println!("{} entries into {}: {}", items.len(), dir.display(), counts.join(", "));
     Ok(())
 }
 
@@ -383,6 +500,25 @@ mod tests {
         assert_eq!(level_place("levels.rpf/levels/americas/props/furniture/am_furniture_dining_metadata.rpf", k), None);
         assert_eq!(level_place("levels.rpf/levels/americas/props/furniture/a.rpf/b.rpf", k), None);
         assert_eq!(level_place("levels.rpf/levels/americas/vehicles/car.rpf", k), None);
+    }
+
+    #[test]
+    fn the_item_database_gives_each_items_key_and_group() {
+        let xml = r#"<Item type="_0x0C33237D"><kEY hex="1">4d05560000000000</kEY></Item>
+            <Item type="_0x00000101"><_0x063FA3F2 type="_0x78A842AD"><kEY hex="1">d92db401</kEY>
+            <_0x7A5C560D hex="1">244352e4</_0x7A5C560D><Group hex="1">984a8ae6</Group></_0x063FA3F2></Item>
+            <Item type="_0x00000101"><kEY hex="1">aea10800</kEY><Item type="_0x1"/><Group hex="1">016f28c2</Group></Item>"#;
+        // the second group's key is another item's, so it is not taken
+        assert_eq!(super::catalog_items(xml), [(0x01B4_2DD9, 0xE68A_4A98)]);
+    }
+
+    #[test]
+    fn a_part_record_gives_its_id_slot_and_label() {
+        let xml = r#"<Item type="_0x77F2B89E"><name>0x1E1E7A56</name></Item>
+            <Item type="_0x0CAEF606"><name>0x00022AE1</name><slot>0x45080836</slot><_0x73B59518>0x17B2EB72</_0x73B59518>
+              <elements n="1"><Item>0x1E1E7A56</Item></elements></Item>
+            <Item type="_0x0CAEF606"><name>0xB8F23806</name><slot>windows</slot><elements n="0" /></Item>"#;
+        assert_eq!(super::part_records(xml), [(0x0002_2AE1, 0x4508_0836, 0x17B2_EB72), (0xB8F2_3806, super::joaat("windows"), 0)]);
     }
 
     #[test]

@@ -376,8 +376,8 @@ enum Cmd {
     /// `items` (every item the game names, by kind), `peds` (the peds' base fragments by kind), `props` (every prop model
     /// by category), `interiors` (every interior, unique or instanced, with its count of models)
     Catalog {
-        /// What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing
-        /// and shop items with stable keys (JSON and CSV) into --out
+        /// What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing,
+        /// kits, parts, paints and shop items with stable keys (JSON and CSV) into --out
         kind: String,
         /// The game folder
         dir: PathBuf,
