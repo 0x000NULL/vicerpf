@@ -236,6 +236,10 @@ Each entry goes to its own path under the output folder, by what it holds:
   `VICERPF_NATIVES` points at ViceHook's native table (`data/natives-<build>.json`), else by address.
   All 746 programs of the package list (32,703,447 instructions, in 16 s). The listing can't be turned
   back into a program yet, and nothing is decompiled. docs/FORMAT.md (Type 89) has the format.
+  A `native` line gives the handler, then its argument cells and its result cells (an entity is 2 cells, as
+  ViceHook's table counts them; the argument counts match the table's for every named native of a program
+  checked, 1,797 calls). Opcodes 33 to 42 push 0 to 9, 43 pushes -1, 44 pushes 1.0 and 45 its byte (the
+  interpreter's cases), and the listing writes the value.
 - An effect database (`.fxdb`, shaders.rpf) goes to JSON: each effect's techniques, its passes with
   the shader of each stage, and its parameters (samplers, textures and buffers with register and
   kind, constant buffers with register, size and variables), then every shader with its stage,
@@ -791,6 +795,7 @@ vicerpf grep  common.rpf VERSION_NUMBER -i           # entries whose decoded con
 vicerpf diff  old\common.rpf new\common.rpf          # or two game folders; --json for one object
 vicerpf diff  old new --changelog changes.md --mods   # a Markdown changelog; installed mods it breaks
 vicerpf diff  old new --things                      # vehicles, weapons, items, labels, natives added or removed
+vicerpf refs-native H:\GTA6\GTA6.Xbox.v1.0.2.1 SET_PED_CONFIG_FLAG   # every script call of a native, with its arguments
 vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 build        # once: what every entry mentions
 vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 picador      # entries that mention it; for an entry path,
                                                     # also the entries it mentions, and for a
@@ -868,8 +873,21 @@ digits for a joaat, 16 for a name64 or a native's id. The kinds:
   gives (the other 3 are unnamed). VICERPF_NATIVES (ViceHook's `data/natives-<build>.json`) names them. A handler's
   address changes with every build, so only added and removed natives count.
 
-Each side reads its own executable and file extensions, so the Xbox build against the PS5 one works. The Xbox
-build against itself gives no change in 3 s.
+Each side reads its own executable and file extensions, and the PS5 build's `packs_concat.rpf` and `data_concat.rpf`
+stand for packs.rpf and data.rpf, so the Xbox build against the PS5 one works. Vehicles and the item tables are found
+by their names, so it needs the name list (`names build`); without one a warning says how many vehicles are left out,
+and the tables are compared by their hashes as labels only. The Xbox build against itself gives no change in 3 s.
+
+`refs-native <game> <native>` lists every call of a native in the game's script programs, a line a call: the
+program, the code offset and the arguments in order (JSON with `--json`, then the count). The native is named as
+VICERPF_NATIVES names it (NAME or NAMESPACE::NAME) or given by its id (`0x` and 16 hex digits, with no table). Its
+handler is found in the executable as `diff --things` finds them, and a call is a `native` instruction with that
+handler. Each argument is the instruction that pushed it as the listing writes it (a constant, a local or an
+argument, a static, a string), a nested native call as `NAME(its arguments)`, or `?` (with its cells when more than
+one) for a value the program computed some other way, after which nothing earlier is taken. In 1.0.2.1
+`SET_PED_CONFIG_FLAG` has 22,829 calls in 594 programs, in 4.6 s; each is at a `native PED::SET_PED_CONFIG_FLAG 4 0`
+line of the listing `convert` writes, every last argument that is one instruction is the line before the call, and
+18,308 calls have all their arguments. The PS5 build's scripts are not tried.
 
 ## Scripting and AI agents
 

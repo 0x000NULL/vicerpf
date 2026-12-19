@@ -331,6 +331,14 @@ enum Cmd {
         #[arg(long, default_value_t = 64)]
         max_mb: u64,
     },
+    /// Every call of a native in the game's scripts, with its arguments: by name (with VICERPF_NATIVES,
+    /// ViceHook's native table) or by its id (0x and 16 hex digits)
+    RefsNative {
+        /// The game folder
+        dir: PathBuf,
+        /// The native: NAME, NAMESPACE::NAME or its id
+        native: String,
+    },
     /// Entries whose path or decoded text (PSIN and RBF0 as XML, text tables, texture names, text files) holds
     /// all the words, or a "quoted phrase", each with the line that matched; `search <game> build`
     /// first builds the full-text index
@@ -924,7 +932,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
+        Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
@@ -1038,6 +1046,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             w => bail!("map {w}: vicerpf map takes build or export"),
         },
+        Cmd::RefsNative { dir, native } => natives::refs(&ctx, &exe_path, &dir, &native),
         Cmd::Refs { dir, what, all, max_mb } => if what == "build" { refs::build(&ctx, &dir, max_mb) } else { refs::query(&ctx, &dir, &what, all, &mut std::io::stdout().lock()) },
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
@@ -1517,7 +1526,7 @@ impl Ctx {
     }
 
     /// Calls `f` with every entry under `dir` and its shown name.
-    fn walk(&self, dir: &Path, f: &mut dyn FnMut(&Archive, &Entry, &str) -> Result<()>) -> Result<()> {
+    pub(crate) fn walk(&self, dir: &Path, f: &mut dyn FnMut(&Archive, &Entry, &str) -> Result<()>) -> Result<()> {
         for a in self.archives(dir)? {
             for e in &a.entries {
                 f(&a, e, &self.name(e))?;

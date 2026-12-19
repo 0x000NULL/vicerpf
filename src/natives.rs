@@ -3,6 +3,7 @@
 //! 64-bit id with `mov r64, imm64`. An id found at two places is left out.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 
 /// Each native's id and its handler's offset in `img` (an executable's image, `vicerpf_core::exe::image`).
 pub fn scan(img: &[u8]) -> BTreeMap<u64, u32> {
@@ -79,6 +80,63 @@ pub fn names(json: &[u8]) -> anyhow::Result<HashMap<u64, String>> {
             Some((id, n["namespace"].as_str().map_or(name.clone(), |ns| format!("{ns}::{name}"))))
         })
         .collect())
+}
+
+/// The id `q` names: its hex id (`0x` and 16 digits), else a name of `names` (NAME or NAMESPACE::NAME, any case).
+fn resolve(q: &str, names: &HashMap<u64, String>) -> anyhow::Result<u64> {
+    if let Some(h) = q.strip_prefix("0x").or_else(|| q.strip_prefix("0X")).filter(|h| h.len() == 16) {
+        return u64::from_str_radix(h, 16).map_err(|_| anyhow::anyhow!("{q} is not a native's id (0x and 16 hex digits)"));
+    }
+    let hits: Vec<u64> = names.iter().filter(|(_, n)| n.eq_ignore_ascii_case(q) || n.rsplit("::").next().is_some_and(|x| x.eq_ignore_ascii_case(q))).map(|(id, _)| *id).collect();
+    match hits[..] {
+        [id] => Ok(id),
+        [] if names.is_empty() => anyhow::bail!("{q}: natives are named by VICERPF_NATIVES (ViceHook's data/natives-<build>.json), which is not set; give the native's id (0x and 16 hex digits)"),
+        [] => anyhow::bail!("no native named {q} in VICERPF_NATIVES"),
+        _ => anyhow::bail!("{q} names {} natives: give NAMESPACE::NAME", hits.len()),
+    }
+}
+
+/// `vicerpf refs-native <game> <native>`: each script program's calls of the native, with their arguments (a line
+/// a call, JSON with --json), then the count.
+pub fn refs(ctx: &crate::Ctx, exe: &std::path::Path, dir: &std::path::Path, q: &str) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let names = match std::env::var_os("VICERPF_NATIVES") {
+        Some(p) => names(&std::fs::read(&p).with_context(|| format!("reading VICERPF_NATIVES ({})", std::path::Path::new(&p).display()))?)?,
+        None => HashMap::new(),
+    };
+    let id = resolve(q, &names)?;
+    let (_, img) = vicerpf_core::exe::image(exe)?;
+    let found = scan(&img);
+    let rva = *found.get(&id).with_context(|| format!("native {id:016x} has no handler in {}", exe.display()))?;
+    // the handlers' names by address, as the scripts call them
+    let by_rva: HashMap<u32, String> = found.iter().filter_map(|(i, at)| Some((*at, names.get(i)?.clone()))).collect();
+    let name = names.get(&id).cloned().unwrap_or_else(|| format!("{id:016x}"));
+    let ext = ctx.exe.platform.ext("script");
+    let (mut n, mut programs) = (0, 0);
+    let out = &mut std::io::stdout().lock();
+    ctx.walk(dir, &mut |a, e, shown| {
+        if !shown.ends_with(&ext) {
+            return Ok(());
+        }
+        let d = a.read(&ctx.exe, e)?;
+        let calls = crate::script::calls(&d, rva, &by_rva).with_context(|| format!("{}/{shown}", a.label))?;
+        programs += !calls.is_empty() as usize;
+        for (at, args) in calls {
+            n += 1;
+            if ctx.json {
+                writeln!(out, "{}", serde_json::json!({ "program": format!("{}/{shown}", a.label), "at": at, "native": name, "args": args }))?;
+            } else {
+                writeln!(out, "{}/{shown} +{at:x}  {name}({})", a.label, args.join(", "))?;
+            }
+        }
+        Ok(())
+    })?;
+    if ctx.json {
+        writeln!(out, "{}", serde_json::json!({ "native": name, "id": format!("{id:016x}"), "handler": format!("0x{rva:x}"), "calls": n, "programs": programs }))?;
+    } else {
+        writeln!(out, "{n} calls of {name} (id {id:016x}, handler 0x{rva:x}) in {programs} programs")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

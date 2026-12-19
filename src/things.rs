@@ -10,7 +10,9 @@
 //! - `native`: each native handler the executable has (`natives::scan`), keyed by its id, named from VICERPF_NATIVES
 //!   (ViceHook's native table) where set. Handlers move between builds, so only added and removed ones count.
 //!
-//! Xbox against PS5 compares two platforms: each side reads its own extensions and executable.
+//! Xbox against PS5 compares two platforms: each side reads its own extensions and executable, and the PS5 build's
+//! packs_concat.rpf and data_concat.rpf for packs.rpf and data.rpf. Vehicles and the item tables are found by their
+//! names, so the name list (`names build`) is needed; without it a warning says how many vehicles are left out.
 
 use crate::Ctx;
 use anyhow::{Context, Result};
@@ -35,20 +37,30 @@ fn thing(kind: &'static str, key: String, id: impl Into<String>, name: impl Into
 /// Everything the build at `game` holds (its executable at `exe`), keyed by (kind, key, id).
 pub fn things(ctx: &Ctx, exe: &Path, game: &Path) -> Result<BTreeMap<(&'static str, String, String), Thing>> {
     let pf = ctx.exe.platform;
-    let at = |p: &str| format!("{}/{p}", game.display());
+    // the PS5 build's top archives are packs_concat.rpf and data_concat.rpf
+    let at = |top: &str, p: &str| {
+        let concat = game.join(format!("{top}_concat.rpf"));
+        format!("{}/{}/{p}", game.display(), if !game.join(format!("{top}.rpf")).exists() && concat.exists() { format!("{top}_concat.rpf") } else { format!("{top}.rpf") })
+    };
     let mut out = Vec::new();
-    let (veh, _) = ctx.open(&at("packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf"))?;
-    let mut folders: Vec<String> = veh.entries.iter().filter_map(|e| ctx.name(e).split_once('/').map(|(f, _)| f.to_string())).collect();
+    let (veh, _) = ctx.open(&at("packs", "packs/base/data/vehicles/vehicle_metadata.rpf"))?;
+    let shown: Vec<String> = veh.entries.iter().map(|e| ctx.name(e)).collect();
+    let mut folders: Vec<String> = shown.iter().filter_map(|n| n.split_once('/').map(|(f, _)| f.to_string())).collect();
     folders.sort();
     folders.dedup();
+    let unnamed = shown.len() - shown.iter().filter(|n| n.contains('/')).count();
+    if unnamed > 0 {
+        eprintln!("warning: {}: {unnamed} of vehicle_metadata.rpf's {} entries have no name, so their vehicles are left out: `vicerpf names build <game>` makes the name list", game.display(), shown.len());
+    }
     for f in folders {
         out.push(thing("vehicle", format!("{:016x}", vicerpf_core::hash::name64(&f)), f, ""));
     }
-    let (lang, _) = ctx.open(&at("data.rpf/data/lang/american_final.rpf"))?;
+    let (lang, _) = ctx.open(&at("data", "data/lang/american_final.rpf"))?;
     let ext = pf.ext("ldbmt");
     for e in &lang.entries {
         let n = ctx.name(e);
-        let Some(table) = n.strip_suffix(&ext) else { continue };
+        // a table with no name in the list is still compared, by its hash
+        let Some(table) = n.strip_suffix(&ext).or_else(|| (n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())).then_some(n.as_str())) else { continue };
         let Some(list) = crate::texttable::entries(&lang.read(&ctx.exe, e)?)? else { continue };
         for (h, text) in list {
             let key = format!("{h:08x}");

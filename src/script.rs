@@ -24,6 +24,7 @@ const MAGIC: u64 = 0x5936_CAB2_EADB_CE67;
 const OP_MUL: u16 = 0x3315;
 const KEYS: [u8; 16] = [0x85, 0x94, 0xA7, 0xB6, 0xC1, 0xD0, 0xE3, 0xF2, 0x0D, 0x1C, 0x2F, 0x3E, 0x49, 0x58, 0x6B, 0x7A];
 const SWITCH: usize = 158;
+const NATIVE: usize = 139;
 
 fn rd<const N: usize>(d: &[u8], o: usize) -> Option<[u8; N]> {
     d.get(o..o + N)?.try_into().ok()
@@ -139,14 +140,7 @@ pub fn named() -> &'static HashMap<u32, String> {
 /// switches go, calls by module and offset, natives by name where `natives` has it.
 pub fn disassemble(d: &[u8], natives: &HashMap<u32, String>) -> Result<String> {
     let p = Program::new(d)?;
-    let mut list = Vec::new();
-    let mut at = 0;
-    while at < p.size {
-        let i = p.ins(at)?;
-        let next = at + i.len;
-        list.push((at, i));
-        at = next;
-    }
+    let list = p.list()?;
     let mut labels = BTreeSet::new();
     for (at, i) in &list {
         labels.extend(Program::target(*at, i));
@@ -160,28 +154,111 @@ pub fn disassemble(d: &[u8], natives: &HashMap<u32, String>) -> Result<String> {
         if labels.contains(at) {
             writeln!(out, "L_{at:x}:")?;
         }
+        writeln!(out, "  {at:7x}  {}", p.text(*at, i, natives)?)?;
+    }
+    Ok(out)
+}
+
+/// Each call of the native whose handler is at `rva`: its code offset and its arguments in order, each the text of
+/// the instruction that pushed it, or `?` where the value was computed (the cells before it are not walked back
+/// through anything but pushes, loads and native calls). A native instruction's first count is its argument
+/// cells and its second its result cells (an entity is 2, as ViceHook's table counts them); a value of 2 cells is
+/// one argument.
+pub fn calls(d: &[u8], rva: u32, natives: &HashMap<u32, String>) -> Result<Vec<(usize, Vec<String>)>> {
+    let p = Program::new(d)?;
+    let list = p.list()?;
+    let mut out = Vec::new();
+    for (k, (at, i)) in list.iter().enumerate() {
+        if i.op != NATIVE || u32::from_le_bytes(i.ops[..4].try_into()?) != rva {
+            continue;
+        }
+        let (args, _, _) = p.args(&list, k, natives)?;
+        out.push((*at, args));
+    }
+    Ok(out)
+}
+
+impl Program<'_> {
+    /// The arguments of the native call `list[k]`, walked back from it: each the text of the instruction that pushed
+    /// it, a native call that returned it as `NAME(its arguments)`, and `?` (with its cells when more than one) for
+    /// what is left once an instruction does something else. Also where the arguments start and whether all were found.
+    fn args(&self, list: &[(usize, Ins)], k: usize, natives: &HashMap<u32, String>) -> Result<(Vec<String>, usize, bool)> {
+        let mut need = list[k].1.ops[4] as usize;
+        let (mut args, mut j, mut known) = (Vec::new(), k, true);
+        while need > 0 && j > 0 {
+            let (bat, b) = &list[j - 1];
+            // a nested call whose own arguments were not all found still gives its result, but where its
+            // arguments start is not known, so nothing before it is taken
+            let (cells, text, start, last) = match b.op {
+                NATIVE => {
+                    let (inner, start, all) = self.args(list, j - 1, natives)?;
+                    let h = u32::from_le_bytes(b.ops[..4].try_into()?);
+                    (b.ops[5] as usize, format!("{}({})", natives.get(&h).cloned().unwrap_or_else(|| format!("native_{h:x}")), inner.join(", ")), start, !all)
+                }
+                // one cell each: an argument, a local or a static (or its address), a constant, a string
+                1..=6 | 11..=19 | 22 | 33..=48 | 52 | 90..=95 | 97 => (1, self.text(*bat, b, natives)?, j - 1, false),
+                // arguments or locals from the first byte on, as many cells as the second (an entity is 2)
+                7 | 8 | 20 | 21 => (b.ops[1] as usize, self.text(*bat, b, natives)?, j - 1, false),
+                _ => break,
+            };
+            if cells == 0 || cells > need {
+                break;
+            }
+            need -= cells;
+            args.push(text);
+            j = start;
+            if last {
+                known = false;
+                break;
+            }
+        }
+        if need > 0 {
+            args.push(if need == 1 { "?".to_string() } else { format!("? ({need} cells)") });
+        }
+        args.reverse();
+        Ok((args, j, need == 0 && known))
+    }
+
+    /// Every instruction of the code with its offset.
+    fn list(&self) -> Result<Vec<(usize, Ins)>> {
+        let mut list = Vec::new();
+        let mut at = 0;
+        while at < self.size {
+            let i = self.ins(at)?;
+            let next = at + i.len;
+            list.push((at, i));
+            at = next;
+        }
+        Ok(list)
+    }
+
+    /// One instruction as the listing writes it: its name and operands.
+    fn text(&self, at: usize, i: &Ins, natives: &HashMap<u32, String>) -> Result<String> {
         let name = if NAMES[i.op].is_empty() { format!("op{}", i.op) } else { NAMES[i.op].to_string() };
         let o = &i.ops;
         let u32_ = |k: usize| u32::from_le_bytes(o[k..k + 4].try_into().unwrap());
         let args = match i.op {
-            _ if Program::target(*at, i).is_some() => format!("L_{:x}", Program::target(*at, i).unwrap()),
-            SWITCH => p.cases(*at, i)?.iter().map(|t| format!("L_{t:x}")).collect::<Vec<_>>().join(", "),
-            126 | 133 => format!("{}f_{:x}", p.module(o[0]), u32_(1)),
-            134 => format!("{}f_{:x}", p.module(o[0]), u16::from_le_bytes([o[1], o[2]])),
-            139 => {
-                let h = u32_(0);
-                // two u8s follow the address; what they count is not checked
-                format!("{} {} {}", natives.get(&h).cloned().unwrap_or_else(|| format!("native_{h:x}")), o[4], o[5])
-            }
+            _ if Program::target(at, i).is_some() => format!("L_{:x}", Program::target(at, i).unwrap()),
+            SWITCH => self.cases(at, i)?.iter().map(|t| format!("L_{t:x}")).collect::<Vec<_>>().join(", "),
+            126 | 133 => format!("{}f_{:x}", self.module(o[0]), u32_(1)),
+            134 => format!("{}f_{:x}", self.module(o[0]), u16::from_le_bytes([o[1], o[2]])),
+            // the handler's address, its argument cells and its result cells
+            NATIVE => format!("{} {} {}", natives.get(&u32_(0)).cloned().unwrap_or_else(|| format!("native_{:x}", u32_(0))), o[4], o[5]),
+            // the interpreter's cases: 33 to 42 push 0 to 9, 43 pushes -1, 44 1.0 and 45 its byte
+            // ldargs, ldargs4, ldlocs and ldlocs4: the first index and the count of cells
+            7 | 8 | 20 | 21 => format!("{} {}", o[0], o[1]),
+            33..=42 => format!("{}", i.op - 33),
+            43 => "-1".to_string(),
+            44 => "1.0".to_string(),
+            45 => format!("{}", o[0]),
             46 => format!("{}", u32_(0) as i32),
             47 => format!("{}", f32::from_bits(u32_(0))),
             48 => format!("0x{:x}", u64::from_le_bytes(o[..8].try_into()?)),
             52 => format!("data+0x{:x}", u32_(0)),
             _ => o.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" "),
         };
-        writeln!(out, "  {at:7x}  {name}{}{args}", if args.is_empty() { "" } else { " " })?;
+        Ok(format!("{name}{}{args}", if args.is_empty() { "" } else { " " }))
     }
-    Ok(out)
 }
 
 const LEN: [u8; 530] = [
@@ -305,6 +382,45 @@ mod tests {
         let unknown = LEN.iter().position(|&n| n == 0).unwrap() as u16;
         d[0x180..0x182].copy_from_slice(&code_op(unknown).to_le_bytes());
         assert!(disassemble(&d, &names).unwrap_err().to_string().contains(&format!("0x0: opcode {unknown}, whose length is not known")));
+    }
+
+    /// A made-up uncoded program with four calls of the native at 0x50: one whose first argument a nested native
+    /// returned (2 cells, from its own argument), one with a byte constant, one after something else, and one whose
+    /// first argument is two locals' cells.
+    #[test]
+    fn a_natives_calls_have_their_arguments() {
+        let ins = |op: u16, ops: &[u8]| -> Vec<u8> { [op.to_le_bytes().to_vec(), ops.to_vec()].concat() };
+        let code = [
+            ins(46, &771i32.to_le_bytes()),       // 0: the nested native's argument
+            ins(139, &[0x40, 0, 0, 0, 1, 2]),     // 6: P(771), 2 cells
+            ins(46, &634i32.to_le_bytes()),       // 0xe
+            ins(34, &[]),                         // 0x14: push 1
+            ins(139, &[0x50, 0, 0, 0, 4, 0]),     // 0x16: the native, 4 cells
+            ins(45, &[98]),                       // 0x1e: push 98
+            ins(139, &[0x50, 0, 0, 0, 1, 0]),     // 0x21
+            ins(140, &[0, 0, 0, 0]),              // 0x29: something else
+            ins(43, &[]),                         // 0x2f: push -1
+            ins(139, &[0x50, 0, 0, 0, 4, 0]),     // 0x31
+            ins(21, &[2, 2]),                     // 0x39: locals 2 and 3, one value of 2 cells
+            ins(40, &[]),                         // 0x3d: push 7
+            ins(139, &[0x50, 0, 0, 0, 3, 0]),     // 0x3f
+            ins(144, &[]),
+        ]
+        .concat();
+        let mut d = vec![0u8; 0x200];
+        d[0x1C..0x24].copy_from_slice(&MAGIC.to_le_bytes());
+        d[0xE8..0xF0].copy_from_slice(&(BASE + 0x180).to_le_bytes());
+        d[0xF0..0xF8].copy_from_slice(&(BASE + 0x1E0).to_le_bytes());
+        d[0xF8..0xFC].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        d[0x180..0x180 + code.len()].copy_from_slice(&code);
+        let names: HashMap<u32, String> = [(0x40, "NS::P".to_string())].into();
+        let got = calls(&d, 0x50, &names).unwrap();
+        assert_eq!(got, [
+            (0x16, vec!["NS::P(push.i32 771)".to_string(), "push.i32 634".into(), "push 1".into()]),
+            (0x21, vec!["push 98".to_string()]),
+            (0x31, vec!["? (3 cells)".to_string(), "push -1".into()]),
+            (0x3f, vec!["ldlocs4 2 2".to_string(), "push 7".into()]),
+        ]);
     }
 
     /// With VICERPF_GAME_DIR: every script program of the package lists, and every native it calls is
