@@ -1393,6 +1393,12 @@ let start at 43 (`run.ps1 -MinCommit`; the game needs about 40, and other sessio
 Its menu walk stopped at the second tab, after the spawn picture this check reads. Logs in
 `H:\GTA6\layers\results\vicerpf-v27-v34-rel060-1-larp-20261218-143423` and `vicerpf-v27-v34-rel060-2-larp-20261218-150054`.
 
+A release check for 0.7.0 (2026-12-19, larp 05:11 and 05:21, `LARP_SAFE_MODE=0`) did the same with the 0.7.0 build:
+`vicerpf mod loader --yes` put vicerpf-modloader v0.2.2 into an empty mods folder (SHA-256 `2726fcc2...7b0229473`,
+checked by vicerpf), and `mod install` took V10's billboards zip. Both runs read all three changed models, finished the
+menu walk, and the steel below the billboard's sign was 0.1857 and 0.1953 against 0.3871 and 0.4192 with no mod. Logs in
+`H:\GTA6\layers\results\vicerpf-v27-v35-rel070-1-larp-20261219-051137` and `vicerpf-v27-v35-rel070-2-larp-20261219-052106`.
+
 The twenty-ninth to thirty-third launches (2026-12-18, larp with `LARP_SAFE_MODE=0`, one run each) played a clip
 from glTF (V12). A ViceMenu Lua script (`H:\GTA6\research-scratch\launch9\v12lua\scripts\v12clip\main.lua`)
 waits 15 s in the world, plays the female high-heel walk's `move` clip on the player through
