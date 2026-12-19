@@ -86,6 +86,27 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum TextureCmd {
+    /// The stored bytes of an Xbox texture with a PNG at level 0 and every other level made from it (block
+    /// compression and tiling included), as `replace` writes them into an archive: for a tool that writes a texture
+    /// into the running game. Its size, format and layout come from the texture object's header as it is in memory
+    Encode {
+        /// The PNG, at the texture's size
+        image: PathBuf,
+        /// The texture object's bytes from its start, at least 0x48 (width +0x38, height +0x3A, format code +0x3F,
+        /// tile mode +0x40, levels +0x42, stored size u32 +0x08 times u16 +0x0C & 0xFFF)
+        #[arg(long)]
+        header: PathBuf,
+        /// The texture's current stored bytes: what the image leaves alone keeps them; without it, zeros
+        #[arg(long)]
+        stored: Option<PathBuf>,
+        /// Where the stored bytes go; - writes them to standard output and nothing else
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum LangCmd {
     /// Write every text table of a language (data.rpf/data/lang/<language>_final.rpf) as one PO file:
     /// msgctxt <table>/0x<label hash>, msgid the --source language's text, msgstr this language's
@@ -360,6 +381,11 @@ enum Cmd {
     Lang {
         #[command(subcommand)]
         cmd: LangCmd,
+    },
+    /// A texture by itself, with no game folder: `encode` makes its stored bytes from a PNG
+    Texture {
+        #[command(subcommand)]
+        cmd: TextureCmd,
     },
     /// The game's hashes of text: joaat (32-bit: labels, script and model names) and name64
     /// (64-bit: archive entry names, of the lowercase name without its extension). A first word `joaat`,
@@ -926,6 +952,22 @@ fn run(cli: Cli) -> Result<()> {
     if let Cmd::Update { yes, out } = &cli.cmd {
         return update::run(*yes, out);
     }
+    if let Cmd::Texture { cmd: TextureCmd::Encode { image, header, stored, out } } = &cli.cmd {
+        let read = |p: &PathBuf| std::fs::read(p).with_context(|| p.display().to_string());
+        let img = texture::read_png(&read(image)?).with_context(|| image.display().to_string())?;
+        let old = stored.as_ref().map(read).transpose()?;
+        let bytes = texture::encode_stored(&read(header)?, old.as_deref(), &img)?;
+        if out.as_os_str() == "-" {
+            use std::io::Write;
+            let mut o = std::io::stdout().lock();
+            o.write_all(&bytes)?;
+            o.flush()?;
+        } else {
+            std::fs::write(out, &bytes).with_context(|| out.display().to_string())?;
+            eprintln!("{}: {} bytes", out.display(), bytes.len());
+        }
+        return Ok(());
+    }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {
         let tris = modeledit::model_triangles(&std::fs::read(model).with_context(|| model.display().to_string())?)?;
         let (glb, used, could) = modeledit::fit(&std::fs::read(donor).with_context(|| donor.display().to_string())?, &tris)?;
@@ -943,7 +985,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
-        Cmd::Update { .. } | Cmd::Fit { .. } => unreachable!("handled before the game is looked for"),
+        Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
         Cmd::Replace { path, .. } | Cmd::Delete { path, .. } | Cmd::Rename { path, .. } | Cmd::Add { archive: path, .. } | Cmd::Repack { archive: path, .. } => split(path)?.0,
@@ -1041,7 +1083,7 @@ fn run(cli: Cli) -> Result<()> {
             "interiors" => catalog::interiors(&ctx, &exe_path, &dir, glb.as_deref()),
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, exports them with export, and writes one's model with glb"),
         },
-        Cmd::Update { .. } | Cmd::Fit { .. } => unreachable!("handled before the game is looked for"),
+        Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {
             "build" => map::build(&ctx, &exe_path, &dir, out.as_deref()),
             "export" => {

@@ -536,6 +536,42 @@ pub fn replace(entry: &mut [u8], t: &Texture, img: &Image) -> Result<bool> {
     Ok(true)
 }
 
+/// `vicerpf texture encode`: the stored bytes of an Xbox texture whose object header (at least 0x48 bytes, read as
+/// `dictionary` reads one: width +0x38, height +0x3A, depth +0x3C, kind +0x3E, format code +0x3F, tile mode +0x40,
+/// levels +0x42, stored size u32 +0x08 times u16 +0x0C & 0xFFF) is `header`, with `img` at level 0 and every other
+/// level made from it, as `replace` writes them into an archive. `stored`, the texture's current bytes, keeps what the
+/// image does not change; without it the texture starts from zeros. A single 2D texture only (kind 1, depth 1).
+pub fn encode_stored(header: &[u8], stored: Option<&[u8]>, img: &Image) -> Result<Vec<u8>> {
+    ensure!(header.len() >= 0x48, "the header is {} bytes: give at least 0x48 bytes of the texture object", header.len());
+    let (kind, depth) = (header[0x3E], u16_(header, 0x3C)?.max(1));
+    ensure!(kind == 1 && depth == 1, "kind {kind}, depth {depth}: only a single 2D texture (kind 1, depth 1) is written");
+    let size = (u32_(header, 8)? as usize).checked_mul(u16_(header, 0xC)? as usize & 0xFFF).context("texture size overflow")?;
+    let data = match stored {
+        Some(s) => {
+            ensure!(s.len() == size, "the stored bytes are {} long, the header says {size}", s.len());
+            s.to_vec()
+        }
+        None => vec![0; size],
+    };
+    let platform = &vicerpf_core::platform::XBOX_SERIES;
+    let t = Texture {
+        name: "texture".into(),
+        width: u16_(header, 0x38)? as u32,
+        height: u16_(header, 0x3A)? as u32,
+        depth: 1,
+        kind,
+        levels: header[0x42].max(1) as u32,
+        format: (platform.format)(header[0x3F]),
+        tile_mode: header[0x40],
+        platform,
+        data: data.clone(),
+        at: 0,
+    };
+    let mut out = data;
+    replace(&mut out, &t, img)?;
+    Ok(out)
+}
+
 /// A DXGI format's name (DXGI_FORMAT_ without its prefix), for the ones textures are seen in.
 fn dxgi_name(dxgi: u32) -> &'static str {
     match dxgi {
@@ -831,6 +867,31 @@ mod tests {
             })
             .collect();
         Texture { name: "t".into(), width: w, height: h, depth: 1, kind: 1, levels, format, tile_mode: 5, platform: &XBOX_SERIES, data, at: 0 }
+    }
+
+    /// `encode_stored` from a texture's header and stored bytes writes what `replace` writes into the texture itself,
+    /// starts from zeros without the stored bytes, and refuses stored bytes of another length and cube maps.
+    #[test]
+    fn a_texture_is_encoded_from_its_header() {
+        let t = texture(71, 64, 32, 4, 7);
+        let mut header = vec![0u8; 0x48];
+        header[8..12].copy_from_slice(&(t.data.len() as u32 / 0x10).to_le_bytes());
+        header[0xC..0xE].copy_from_slice(&0x10u16.to_le_bytes());
+        header[0x38..0x3A].copy_from_slice(&64u16.to_le_bytes());
+        header[0x3A..0x3C].copy_from_slice(&32u16.to_le_bytes());
+        (header[0x3E], header[0x3F], header[0x40], header[0x42]) = (1, 71, 5, 4);
+        let img = Image { width: 64, height: 32, kind: Px::Rgba8, px: (0..64 * 32 * 4).map(|i| (i * 7 % 251) as u8).collect() };
+        let mut want = t.data.clone();
+        replace(&mut want, &t, &img).unwrap();
+        assert_eq!(encode_stored(&header, Some(&t.data), &img).unwrap(), want);
+        let fresh = encode_stored(&header, None, &img).unwrap();
+        assert_eq!(fresh.len(), t.data.len());
+        // level 0 decodes the same either way: the image's pixels
+        let lv0 = |data: Vec<u8>| pixels(&t, &levels(&Texture { data, ..texture(71, 64, 32, 4, 7) }).unwrap()[0]).unwrap().px;
+        assert_eq!(lv0(fresh), lv0(want));
+        assert!(encode_stored(&header, Some(&t.data[1..]), &img).is_err());
+        header[0x3E] = 2;
+        assert!(encode_stored(&header, Some(&t.data), &img).is_err());
     }
 
     /// A DDS written by `dds` in another header form: the legacy header with FourCC `cc`, no DX10 header.

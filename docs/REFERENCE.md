@@ -1020,6 +1020,18 @@ archive's signature is kept but no longer matches its contents, so the game load
 with its signature check off, which the mod loader does (below). A resource without a physical block may
 change size; one with a physical block (pixels, vertices) keeps its length.
 
+`vicerpf texture encode --header grc.bin --stored old.bin image.png -o new.bin` makes the stored bytes of one Xbox
+texture from a PNG, with no game folder and no archive, for a tool that writes a texture into the running game
+(ViceHook's W27). `--header` is the texture object's bytes as they are in memory, at least 0x48 of them. It's read as a
+dictionary's texture is: width at +0x38, height at +0x3A, format code at +0x3F, tile mode at +0x40, levels at +0x42,
+and the stored size is the u32 at +0x08 times the u16 at +0x0C masked to 0xFFF. `--stored` is the texture's current
+stored bytes, exactly that size. The image must be the texture's size, and every level is made from it, block
+compression and tiling included, as `replace` writes them into an archive. What the image doesn't change keeps its
+bytes, so an unchanged PNG gives back the stored bytes. Without `--stored` the texture starts from zeros. `-o -` writes
+the bytes alone to standard output. A failure exits non-zero with one line on standard error. Only a single 2D
+texture is written (kind 1, depth 1), and only the Xbox build. Checked on pausemenu_textures.ztd's index_brief
+(64x64, format 77, tile mode 5): the unchanged PNG gave the stored 4,096 bytes back.
+
 ## Mods
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's
