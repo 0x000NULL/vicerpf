@@ -99,7 +99,9 @@ PSO resources (map files among them) and RBF0 layouts as XML in an editor (**Sta
 `n`, as for `mod pack`), models (`.zdr`, `.zdd`, `.zft`, a vehicle with its wheels) in a 3D view (WebGL2:
 drag to turn, wheel to zoom; **Export glTF** gives the file `convert` writes), text, and hex. A store's texture is replaced as a dictionary's
 (Replace... or a dropped PNG or DDS); a store itself is not extracted or replaced whole (its row has no
-Extract, Replace... or drag). Extract with the buttons or by dragging an entry out of the window (the page
+Extract, Replace... or drag). A resource (a model, a texture dictionary, ...) also gets **Extract with RSC8 header**: the
+entry as a loose streamed resource, as `cat --loose` writes it (`/api/raw?p=...&loose=1`; `/api/info` gives its blocks'
+exact sizes, the resource location's first two words and the 16-byte header under `resource`). Extract with the buttons or by dragging an entry out of the window (the page
 puts a download address into the drag; checked in headless Chrome only as the drag's data and that the
 address gives the entry's bytes, not that WebView2 or WKWebView hand it to the desktop, which may not take
 it); replace by dropping a file on a texture's picture (PNG or DDS), on a sound (Ogg Opus, or WAV for a PCM
@@ -166,7 +168,7 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
 - **Browse**: the package as a tree and each entry's preview, as in the window above: texture dictionaries and
   stores as a grid (PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a
   label…, Stage edits), PSIN, PSO and RBF0 entries as XML in an editor (Stage edits, Back to the game's), models in
-  3D (drag to turn, wheel to zoom, Export glTF; the picador in about 0.9 s), Hex, Extract, Extract as XML or JSON,
+  3D (drag to turn, wheel to zoom, Export glTF; the picador in about 0.9 s), Hex, Extract, Extract with RSC8 header (a resource), Extract as XML or JSON,
   Replace… (or drop a file on the window), Used by, and a plugin's output.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).

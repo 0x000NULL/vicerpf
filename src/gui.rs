@@ -12,7 +12,8 @@
 //! indexes) as jobs: this program again, with arguments the server makes (`job_args`).
 //!
 //! API: GET /api/ls?p= (a folder's children), /api/find?q=, /api/info?p= (what the entry is and its
-//! previews), /api/raw?p=, /api/text?p= (table JSON, PSIN XML, or the text), /api/plugin?p= (the output of the plugin that takes the entry), /api/tex?p=&i= (PNG; with
+//! previews; a resource's block sizes, location words and RSC8 header), /api/raw?p= (&loose=1: a resource under its
+//! RSC8 header), /api/text?p= (table JSON, PSIN XML, or the text), /api/plugin?p= (the output of the plugin that takes the entry), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
 //! mods), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
@@ -232,6 +233,23 @@ impl App<'_> {
         Ok(self.tree.entry(a, e).1.virt)
     }
 
+    /// Resource `p`'s location (column 0xBA180AFB232D1B4B), or None for an entry that is not a resource.
+    fn resource_location(&self, p: &str) -> Result<Option<Vec<u8>>> {
+        let k = self.file(p)?;
+        if k.0 == STORE || self.virt(p)? == 0 {
+            return Ok(None);
+        }
+        let (a, e) = self.tree.entry(k.0, k.1);
+        a.resource_location(&self.ctx.exe, e).map(Some)
+    }
+
+    /// Entry `p` as a loose streamed resource: its decoded bytes under the 16-byte RSC8 header the game
+    /// builds from its resource location (`vicerpf cat --loose`).
+    fn loose(&self, p: &str) -> Result<Vec<u8>> {
+        let rsc = self.resource_location(p)?.with_context(|| format!("{p} is not a resource, so it has no loose streamed form"))?;
+        vicerpf_core::write::loose_resource(&rsc, &self.bytes(p)?, Some(self.virt(p)?))
+    }
+
     fn ls(&self, p: &str) -> Result<Value> {
         let n = self.tree.find(p).context("no such folder")?;
         let Node::Dir(c) = &self.tree.nodes[n] else { bail!("{p} is an entry") };
@@ -274,6 +292,13 @@ impl App<'_> {
         }
         let d = self.bytes(p)?;
         let mut v = json!({ "path": p, "size": d.len() });
+        // a resource: its two blocks' sizes (exact, the virtual block first in the bytes), the location's
+        // first two words with their flag bits, and the RSC8 header a loose file of it starts with
+        if let Some(rsc) = self.resource_location(p)? {
+            let (w0, w1) = (u32::from_le_bytes(rsc[..4].try_into()?), u32::from_le_bytes(rsc[4..8].try_into()?));
+            let header: String = vicerpf_core::write::loose_header(&rsc).iter().map(|b| format!("{b:02x}")).collect();
+            v["resource"] = json!({ "virtual": w0 & 0x7FFF_FFF0, "physical": w1 & 0xFFFF_FFF0, "words": [w0, w1], "header": header });
+        }
         // a plugin that takes the entry: the page offers its output as a preview of its own (/api/plugin)
         if let Some(pl) = self.plugin(p, &d) {
             v["plugin"] = json!({ "name": pl.name(), "ext": pl.ext() });
@@ -762,7 +787,11 @@ impl App<'_> {
             ("GET", "/api/ls") => ok_json(self.ls(p)?),
             ("GET", "/api/find") => ok_json(self.find(q.get("q").map(String::as_str).unwrap_or(""))),
             ("GET", "/api/info") => ok_json(self.info(p)?),
-            ("GET", "/api/raw") => Ok(Reply { status: "200 OK", kind: "application/octet-stream", body: self.bytes(p)?.to_vec(), name: Some(p.rsplit('/').next().unwrap_or("entry").to_string()) }),
+            // with &loose=1 a resource under its RSC8 header, as the mod loader's stream folder takes it
+            ("GET", "/api/raw") => {
+                let body = if q.contains_key("loose") { self.loose(p)? } else { self.bytes(p)?.to_vec() };
+                Ok(Reply { status: "200 OK", kind: "application/octet-stream", body, name: Some(p.rsplit('/').next().unwrap_or("entry").to_string()) })
+            }
             ("GET", "/api/text") => self.text(p),
             ("GET", "/api/plugin") => self.plugin_out(p),
             ("GET", "/api/tex") => self.tex(p, i()?, q.contains_key("staged"), q.get("ev").and_then(|e| e.parse::<f32>().ok()).filter(|e| e.is_finite())),
