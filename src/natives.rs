@@ -1,5 +1,6 @@
 //! The game's native handlers, found in its executable by their shape, as ViceHook binds them: every handler
-//! opens with `cmp dword [rcx+10h], 0` (its argument count) and a `js` to a cold block that writes the handler's
+//! opens with `cmp dword [rcx+10h], 0` (its argument count; `[rdi+10h]` where the first argument is passed in rdi, as
+//! on the PS5) and a `js` to a cold block that writes the handler's
 //! 64-bit id with `mov r64, imm64`. An id found at two places is left out.
 
 use std::collections::{BTreeMap, HashMap};
@@ -12,7 +13,8 @@ pub fn scan(img: &[u8]) -> BTreeMap<u64, u32> {
     let n = img.len();
     let mut o = 0;
     while o + 4 <= n {
-        if img[o..o + 4] != [0x83, 0x79, 0x10, 0x00] {
+        // `cmp dword [rcx+10h], 0` (Windows, the first argument in rcx), or [rdi+10h] (the PS5's, in rdi)
+        if !matches!(img[o..o + 4], [0x83, 0x79 | 0x7F, 0x10, 0x00]) {
             o += 1;
             continue;
         }
@@ -159,8 +161,11 @@ mod tests {
         img[0x160..0x16A].copy_from_slice(&[0x48, 0xB9, 9, 9, 9, 9, 9, 9, 9, 9]);
         img[0x170..0x176].copy_from_slice(&[0x83, 0x79, 0x10, 0x00, 0x78, 0x10]);
         img[0x190..0x19A].copy_from_slice(&[0x48, 0xB9, 9, 9, 9, 9, 9, 9, 9, 9]);
+        // handler 3 at 0x1b0, in the rdi form: cmp dword [rdi+10h], 0; js +0x10 (to 0x1c6); mov rdx, id3
+        img[0x1B0..0x1B6].copy_from_slice(&[0x83, 0x7F, 0x10, 0x00, 0x78, 0x10]);
+        img[0x1C6..0x1D0].copy_from_slice(&[0x48, 0xBA, 3, 3, 3, 3, 3, 3, 3, 3]);
         let got = scan(&img);
-        assert_eq!(got.into_iter().collect::<Vec<_>>(), [(0x0807_0605_0403_0201, 0x80), (0x45D1_4887_2FEF_FA2D, 0x10)]);
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), [(0x0303_0303_0303_0303, 0x1B0), (0x0807_0605_0403_0201, 0x80), (0x45D1_4887_2FEF_FA2D, 0x10)]);
     }
 
     /// The real executable against ViceHook's table of the same build (VICERPF_NATIVES): every id it names is found

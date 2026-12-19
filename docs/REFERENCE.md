@@ -884,8 +884,9 @@ digits for a joaat, 16 for a name64 or a native's id. The kinds:
 - `label`: every text of those tables (323,915), keyed by its label's joaat and identified by its table. A text
   that differs is a change.
 - `native`: each native handler of the executable (6,829 in 1.0.2.1), keyed by its id. Handlers are found by their
-  shape, as ViceHook binds them: `cmp dword [rcx+10h], 0`, then a `js` to a block that writes the id with
-  `mov r64, imm64`; an id found at two places is left out. In 1.0.2.1, 6,826 are at the address ViceHook's table
+  shape, as ViceHook binds them: `cmp dword [rcx+10h], 0` (`[rdi+10h]` where the first argument is passed in rdi),
+  then a `js` to a block that writes the id with `mov r64, imm64`; an id found at two places is left out. When one
+  side's executable gives none, a warning says so and natives are not compared. In 1.0.2.1, 6,826 are at the address ViceHook's table
   gives (the other 3 are unnamed). VICERPF_NATIVES (ViceHook's `data/natives-<build>.json`) names them. A handler's
   address changes with every build, so only added and removed natives count.
 

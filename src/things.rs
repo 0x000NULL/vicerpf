@@ -97,7 +97,19 @@ pub fn compare(old: &BTreeMap<(&'static str, String, String), Thing>, new: &BTre
 
 /// `diff --things`: a line a change (JSON lines with --json), then the counts by kind.
 pub fn run(old_ctx: &Ctx, old_exe: &Path, old: &Path, new_ctx: &Ctx, new_exe: &Path, new: &Path) -> Result<()> {
-    let (a, b) = (things(old_ctx, old_exe, old)?, things(new_ctx, new_exe, new)?);
+    let (mut a, mut b) = (things(old_ctx, old_exe, old)?, things(new_ctx, new_exe, new)?);
+    // an executable with no native found has a handler shape the scan does not know: its natives are not compared
+    let has = |m: &BTreeMap<(&'static str, String, String), Thing>| m.keys().any(|k| k.0 == "native");
+    let (ha, hb) = (has(&a), has(&b));
+    for (h, exe) in [(ha, old_exe), (hb, new_exe)] {
+        if !h && (ha || hb) {
+            eprintln!("warning: no native handler found in {}: natives are not compared", exe.display());
+        }
+    }
+    if !ha || !hb {
+        a.retain(|k, _| k.0 != "native");
+        b.retain(|k, _| k.0 != "native");
+    }
     let d = compare(&a, &b);
     let out = &mut std::io::stdout().lock();
     let mut counts: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
