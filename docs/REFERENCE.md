@@ -763,8 +763,8 @@ same in every build, as `<kind>.json` (a list of objects) and `<kind>.csv` for e
 use the same form. Each entry is `kind`, `key` (the id the game takes for it, in lower-case hex: 8 digits for a joaat,
 16 for a name64), `id` (its internal name where vicerpf knows it), `label` (the joaat of its text, 8 digits) and `name`
 (that text in English, from the `idb_*` tables of `data/lang/american_final.rpf`); a part and a paint also have
-`slot`. Each kind comes from the file the game reads it from, so its count is the game's. In 1.0.2.1 it writes 63,663
-entries in 8 s:
+`slot`, `models` and, for a step, `values`. Each kind comes from the file the game reads it from, so its count is the
+game's. In 1.0.2.1 it writes 63,663 entries in 17 s:
 
 - `weapon` (131), `clothing` (4,859) and `kit` (1,452): the items of those groups of the item database,
   story000.rpf's `data/itemdatabase/catalog_sp.rpf/catalog_sp.zmt` (an item is a `kEY`, its bytes low first, and a
@@ -782,6 +782,14 @@ entries in 8 s:
   and its label (from data.rpf's `data/vehicles/common_vehicle` where these give none). A paint is a part whose slot
   is paint1_premix to paint5_premix. 33,855 parts have a label; it is not a key of the idb tables, so they have no
   name.
+  `models` lists the vehicles whose `vehicleinfo` names the part (any `0x` value in it equal to the part id): 29,763
+  parts are named by one model, 8,628 by several and 13,562 by none (wheels, tyres, paints, stickers and 25 parts
+  named nowhere). So a part fits a car when the car is in `models` or `models` is empty. That is the data's answer;
+  the game's own add routine checks neither.
+  `values` is for the 356 step presets (rim size, wheel size, width, camber and the like): the record the step's
+  member 0x61E1E572 names, with only the members that differ between the steps of its slot. Rim step 3459b82d is
+  `{"3d37e0df": 0.7, "af61c6da": 0}`; wheel sizes are member 50a76e0e (-0.1 to 1.2), widths `width` (-0.18 to 1.0).
+  The CSV has both as one field each, `banshee;deviant` and `3d37e0df=0.7;af61c6da=0`.
 - `shopitem` (1,396): the entries of idb_shop_menu.
 
 It needs no name list: the idb tables, the part catalogue and the vehicles' folders are found by their names' hashes

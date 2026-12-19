@@ -276,7 +276,8 @@ pub fn interiors(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Resu
 
 /// One entry of `catalog export`, in the form ViceHook's runtime catalogs (W18) use: `key` is the id the game takes
 /// for it (8 hex digits for a joaat, 16 for a name64), `id` its internal name where known, `label` the joaat of its
-/// text (8 hex digits) and `name` that text in English; a part's and a paint's `slot` is the joaat of its slot.
+/// text (8 hex digits) and `name` that text in English; a part's and a paint's `slot` is the joaat of its slot,
+/// `models` the vehicles whose vehicleinfo names it (none for a common part) and `values` a step's sizes.
 #[derive(Debug, PartialEq)]
 pub struct Item {
     pub kind: &'static str,
@@ -285,6 +286,8 @@ pub struct Item {
     pub label: String,
     pub name: String,
     pub slot: String,
+    pub models: Vec<String>,
+    pub values: Vec<(String, f64)>,
 }
 
 /// The kinds `catalog export` writes, in order.
@@ -387,6 +390,44 @@ fn part_records(xml: &str) -> Vec<(u32, u32, u32)> {
         .collect()
 }
 
+/// Every hex value (`0x` and 8 digits) of `xml` that is a value, not part of a member's name (`_0x51019114`).
+fn hex_values(xml: &str) -> impl Iterator<Item = u32> + '_ {
+    let b = xml.as_bytes();
+    xml.match_indices("0x").filter_map(move |(i, _)| {
+        let h = b.get(i + 2..i + 10)?;
+        let ok = (i == 0 || b[i - 1] != b'_') && h.iter().all(u8::is_ascii_hexdigit) && !b.get(i + 10).is_some_and(u8::is_ascii_hexdigit);
+        ok.then(|| u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()).flatten()
+    })
+}
+
+/// The steps of a vehicle metadata file's XML: each part record (0x0CAEF606) whose `_0x61E1E572` names a record of
+/// type 0x9A172293 in the same file, with that record's numbers as (member, value), the member in lower case hex
+/// (`3d37e0df`) or by its name (`width`).
+fn step_records(xml: &str) -> Vec<(u32, Vec<(String, f64)>)> {
+    let hex = |v: &str| v.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok());
+    let mut steps = Vec::new();
+    let mut records: HashMap<u32, Vec<(String, f64)>> = HashMap::new();
+    for c in xml.split("<Item type=\"").skip(1) {
+        let c = &c[..c.find("<Item type=").unwrap_or(c.len())];
+        let Some(name) = c.find("<name>").and_then(|i| c[i + 6..].split('<').next()).and_then(hex) else { continue };
+        if c.starts_with("_0x0CAEF606\"") {
+            if let Some(r) = c.find("<_0x61E1E572 n=\"1\">").and_then(|i| c[i..].split("<Item>").nth(1)).and_then(|t| t.split('<').next()).and_then(hex) {
+                steps.push((name, r));
+            }
+        } else if c.starts_with("_0x9A172293\"") {
+            // `<member>number</member>`, one a line; a member with attributes (`hex="1"`) is bytes, not a number
+            let v = c.lines().filter_map(|l| {
+                let l = l.trim().strip_prefix('<')?;
+                let (tag, rest) = l.split_once('>')?;
+                let n: f64 = rest.split('<').next()?.parse().ok()?;
+                (tag != "name" && !tag.contains(' ')).then(|| (tag.strip_prefix("_0x").map_or(tag.to_string(), str::to_ascii_lowercase), n))
+            });
+            records.insert(name, v.collect());
+        }
+    }
+    steps.into_iter().filter_map(|(id, r)| Some((id, records.get(&r)?.clone()))).collect()
+}
+
 /// Every entry of the kinds `catalog export` writes (KINDS), from the files the game reads them from at runtime:
 /// - weapon, clothing and kit: the items of those groups of the item database (`catalog_sp.zmt` of story000.rpf),
 ///   keyed by their item key, which is also their text's label, named from the `idb_*` tables where one has it;
@@ -399,7 +440,7 @@ fn part_records(xml: &str) -> Vec<(u32, u32, u32)> {
 /// - shopitem: idb_shop_menu.
 pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
     let hex8 = |h: u32| format!("{h:08x}");
-    let item = |kind, key: String, id: String, label: String, name: String| Item { kind, key, id, label, name, slot: String::new() };
+    let item = |kind, key: String, id: String, label: String, name: String| Item { kind, key, id, label, name, slot: String::new(), models: Vec::new(), values: Vec::new() };
     let tables = idbs(ctx, game)?;
     let text = |h: u32| tables.iter().find_map(|(_, m)| m.get(&h).cloned()).unwrap_or_default();
     let mut out = Vec::new();
@@ -427,8 +468,17 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
             String::new()
         })
     };
-    for (folder, e) in vehicle_folders(ctx, &meta) {
-        let xml = xml_of(&meta, e, &folder);
+    // the models naming each hex value, for a part's `models`
+    let mut named: HashMap<u32, Vec<String>> = HashMap::new();
+    let folders = vehicle_folders(ctx, &meta);
+    for (folder, e) in &folders {
+        let (folder, xml) = (folder.clone(), xml_of(&meta, e, folder));
+        for h in hex_values(&xml) {
+            let v = named.entry(h).or_default();
+            if v.last() != Some(&folder) {
+                v.push(folder.clone());
+            }
+        }
         let key = values(&xml, VEHICLE_ITEM).into_iter().find(|h| vehicles.contains_key(h));
         let (label, name) = key.map_or((String::new(), String::new()), |h| (hex8(h), vehicles[&h].clone()));
         out.push(item("vehicle", format!("{:016x}", vicerpf_core::hash::name64(&folder)), folder, label, name));
@@ -464,11 +514,33 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
             }
         }
     }
+    // the step presets (wheel sizes, rim sizes, widths ...) of every other file of vehicle_metadata.rpf; a step keeps
+    // the members that differ between the steps of its slot, which are its sizes
+    let mut steps: HashMap<u32, Vec<(String, f64)>> = HashMap::new();
+    for e in meta.entries.iter().filter(|e| !folders.iter().any(|f| std::ptr::eq(f.1, *e))) {
+        if let Ok(Some(xml)) = meta.read(&ctx.exe, e).and_then(|d| crate::pso::to_xml(&d, e.virt, &dict)) {
+            steps.extend(step_records(&xml));
+        }
+    }
+    let mut by_slot: HashMap<u32, Vec<u32>> = HashMap::new();
+    for id in steps.keys() {
+        if let Some(p) = parts.get(id) {
+            by_slot.entry(p.0).or_default().push(*id);
+        }
+    }
+    for ids in by_slot.values() {
+        let first = steps[&ids[0]].clone();
+        let differ: Vec<String> = first.iter().filter(|(m, v)| ids.iter().any(|i| steps[i].iter().find(|s| &s.0 == m).map(|s| s.1) != Some(*v))).map(|(m, _)| m.clone()).collect();
+        for i in ids {
+            steps.get_mut(i).unwrap().retain(|m| differ.contains(&m.0));
+        }
+    }
     let paints: Vec<u32> = (1..=5).map(|i| joaat(&format!("paint{i}_premix"))).collect();
     for (id, (slot, label)) in parts {
         let kind = if paints.contains(&slot) { "paint" } else { "part" };
         let (label, name) = if label == 0 { (String::new(), String::new()) } else { (hex8(label), text(label)) };
-        out.push(Item { slot: hex8(slot), ..item(kind, hex8(id), String::new(), label, name) });
+        let (models, values) = (named.get(&id).cloned().unwrap_or_default(), if by_slot.contains_key(&slot) { steps.remove(&id).unwrap_or_default() } else { Vec::new() });
+        out.push(Item { slot: hex8(slot), models, values, ..item(kind, hex8(id), String::new(), label, name) });
     }
     // shop items: idb_shop_menu
     if let Some((_, m)) = tables.iter().find(|t| t.0 == "shop_menu") {
@@ -499,14 +571,23 @@ pub fn export(ctx: &Ctx, exe: &Path, game: &Path, dir: &Path) -> Result<()> {
                 let mut j = serde_json::json!({ "kind": i.kind, "key": i.key, "id": i.id, "label": i.label, "name": i.name });
                 if slots {
                     j["slot"] = i.slot.clone().into();
+                    j["models"] = i.models.clone().into();
+                    if !i.values.is_empty() {
+                        j["values"] = i.values.iter().map(|(m, v)| (m.clone(), serde_json::json!(v))).collect::<serde_json::Map<_, _>>().into();
+                    }
                 }
                 j
             })
             .collect();
         std::fs::write(dir.join(format!("{kind}.json")), serde_json::to_string_pretty(&json)? + "\n")?;
-        let head = if slots { "kind,key,id,label,name,slot\n" } else { "kind,key,id,label,name\n" };
+        let head = if slots { "kind,key,id,label,name,slot,models,values\n" } else { "kind,key,id,label,name\n" };
+        // a part's models and values are each one field, `banshee;deviant` and `3d37e0df=0.7`
+        let extra = |i: &Item| {
+            let values: Vec<String> = i.values.iter().map(|(m, v)| format!("{m}={v}")).collect();
+            format!(",{},{},{}", i.slot, i.models.join(";"), values.join(";"))
+        };
         let csv: String = std::iter::once(head.to_string())
-            .chain(list.iter().map(|i| format!("{},{},{},{},{}{}\n", i.kind, i.key, csv_field(&i.id), i.label, csv_field(&i.name), if slots { format!(",{}", i.slot) } else { String::new() })))
+            .chain(list.iter().map(|i| format!("{},{},{},{},{}{}\n", i.kind, i.key, csv_field(&i.id), i.label, csv_field(&i.name), if slots { extra(i) } else { String::new() })))
             .collect();
         std::fs::write(dir.join(format!("{kind}.csv")), csv)?;
         counts.push(format!("{kind} {}", list.len()));
@@ -545,6 +626,29 @@ mod tests {
               <elements n="1"><Item>0x1E1E7A56</Item></elements></Item>
             <Item type="_0x0CAEF606"><name>0xB8F23806</name><slot>windows</slot><elements n="0" /></Item>"#;
         assert_eq!(super::part_records(xml), [(0x0002_2AE1, 0x4508_0836, 0x17B2_EB72), (0xB8F2_3806, super::joaat("windows"), 0)]);
+    }
+
+    #[test]
+    fn a_steps_sizes_and_the_values_naming_parts_are_read() {
+        let xml = r#"<_0xD25FFB01 type="_0xD25FFB01" block="6">
+    <Item type="_0x0CAEF606">
+      <name>0x3459B82D</name>
+      <slot>0x39D5E253</slot>
+      <_0x61E1E572 n="1">
+        <Item>0xD53BADDE</Item>
+      </_0x61E1E572>
+    </Item>
+    <Item type="_0x9A172293">
+      <name>0xD53BADDE</name>
+      <_0xBA434B0E hex="1">00000000</_0xBA434B0E>
+      <_0x3D37E0DF>0.7</_0x3D37E0DF>
+      <width>-0.18</width>
+      <_0x0341FF8F>false</_0x0341FF8F>
+    </Item>
+    <Item type="_0x0CAEF606"><name>0x1C038781</name><slot>0x39D5E253</slot><elements n="0" /></Item>"#;
+        assert_eq!(super::step_records(xml), [(0x3459_B82D, vec![("3d37e0df".to_string(), 0.7), ("width".to_string(), -0.18)])]);
+        let found: Vec<u32> = super::hex_values(xml).collect();
+        assert_eq!(found, [0x3459_B82D, 0x39D5_E253, 0xD53B_ADDE, 0xD53B_ADDE, 0x1C03_8781, 0x39D5_E253]);
     }
 
     /// The tables and vehicles vicerpf knows by itself are found by their hashes.
