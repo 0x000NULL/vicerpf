@@ -39,14 +39,12 @@ pub fn things(ctx: &Ctx, exe: &Path, game: &Path) -> Result<BTreeMap<(&'static s
     let pf = ctx.exe.platform;
     let mut out = Vec::new();
     let (veh, _) = crate::catalog::open_top(ctx, game, "packs", "packs/base/data/vehicles/vehicle_metadata.rpf")?;
+    // the folders the name list names, and those vicerpf knows by itself (catalog_vehicles.txt)
     let shown: Vec<String> = veh.entries.iter().map(|e| ctx.name(e)).collect();
     let mut folders: Vec<String> = shown.iter().filter_map(|n| n.split_once('/').map(|(f, _)| f.to_string())).collect();
+    folders.extend(crate::catalog::vehicle_folders(ctx, &veh).into_iter().map(|(f, _)| f));
     folders.sort();
     folders.dedup();
-    let unnamed = shown.len() - shown.iter().filter(|n| n.contains('/')).count();
-    if unnamed > 0 {
-        eprintln!("warning: {}: {unnamed} of vehicle_metadata.rpf's {} entries have no name, so their vehicles are left out: `vicerpf names build <game>` makes the name list", game.display(), shown.len());
-    }
     for f in folders {
         out.push(thing("vehicle", format!("{:016x}", vicerpf_core::hash::name64(&f)), f, ""));
     }
@@ -54,8 +52,9 @@ pub fn things(ctx: &Ctx, exe: &Path, game: &Path) -> Result<BTreeMap<(&'static s
     let ext = pf.ext("ldbmt");
     for e in &lang.entries {
         let n = ctx.name(e);
-        // a table with no name in the list is still compared, by its hash
-        let Some(table) = n.strip_suffix(&ext).or_else(|| (n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())).then_some(n.as_str())) else { continue };
+        // an idb table vicerpf knows by its hash gets its name; any other table with no name is compared by its hash
+        let idb = crate::catalog::idb_name(e.name);
+        let Some(table) = idb.as_deref().or(n.strip_suffix(&ext)).or_else(|| (n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())).then_some(n.as_str())) else { continue };
         let Some(list) = crate::texttable::entries(&lang.read(&ctx.exe, e)?)? else { continue };
         for (h, text) in list {
             let key = format!("{h:08x}");

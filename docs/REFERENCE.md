@@ -784,6 +784,10 @@ entries in 8 s:
   name.
 - `shopitem` (1,396): the entries of idb_shop_menu.
 
+It needs no name list: the idb tables, the part catalogue and the vehicles' folders are found by their names' hashes
+(the 327 folder names are built in, from vicerpf's own list), and a kit with no name in the list keeps its key with an
+empty id. With an empty list the files are the same but for those ids.
+
 Checked against what ViceHook read in the game (17 entries of weapon, clothing, kit, vehicle, ped and part, in
 1.0.2.1 under larp): every key is in the export, with the same id, label and name where the game gave one.
 
@@ -905,8 +909,8 @@ digits for a joaat, 16 for a name64 or a native's id. The kinds:
 
 Each side reads its own executable and file extensions, and the PS5 build's `packs_concat.rpf` and `data_concat.rpf`
 stand for packs.rpf and data.rpf, so the Xbox build against the PS5 one works. Vehicles and the item tables are found
-by their names, so it needs the name list (`names build`); without one a warning says how many vehicles are left out,
-and the tables are compared by their hashes as labels only. The Xbox build against itself gives no change in 3 s.
+by their names' hashes where vicerpf knows them (the 22 idb tables and the 327 vehicles of 1.0.2.1), so it needs no
+name list for them; a table it does not know and the list does not name is compared by its hash as labels only. The Xbox build against itself gives no change in 3 s.
 The Xbox build (1.0.2.1) against the PS5 one, in 7 s: the same 342 vehicles, 362 weapons, 3,207 clothing items and
 9,628 other items; 47 labels added (the PS5's own: the PS Store, the DualSense's adaptive triggers, the voice
 languages), 1 removed and 37 changed; and 6,829 natives against 6,828, the one the PS5 lacks unnamed

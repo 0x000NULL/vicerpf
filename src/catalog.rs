@@ -301,19 +301,47 @@ pub(crate) fn open_top(ctx: &Ctx, game: &Path, top: &str, rest: &str) -> Result<
     ctx.open(&format!("{}/{top}.rpf/{rest}", game.display())).or_else(|first| ctx.open(&format!("{}/{top}_concat.rpf/{rest}", game.display())).map_err(|_| first))
 }
 
-/// Every `idb_*` text table of american_final.rpf (data.rpf, or the PS5 build's data_concat.rpf) as (table, key -> text).
+/// The `idb_*` text tables of 1.0.2.1, found by their names' hashes so no name list is needed.
+const IDB: [&str; 22] = ["ammo", "bundle", "clothing", "commodity", "consumable", "container", "core_item", "cosmetic", "currency", "document", "fee", "narration", "phone_mod", "shop_menu", "tool", "valuable", "vehicle", "vehicle_weaponspec", "vehiclemod", "weapon", "weapon_decoration", "weapon_mod"];
+
+/// `idb_<table>` for the entry name hash of a table of IDB.
+pub(crate) fn idb_name(hash: u64) -> Option<String> {
+    IDB.iter().map(|t| format!("idb_{t}")).find(|n| vicerpf_core::hash::name64(n) == hash)
+}
+
+/// The vehicle folders of vehicle_metadata.rpf, so they are found with no name list (src/catalog_vehicles.txt).
+const VEHICLES: &str = include_str!("catalog_vehicles.txt");
+
+/// The `idb_*` text tables of american_final.rpf (data.rpf, or the PS5 build's data_concat.rpf) as (table, key -> text):
+/// those of IDB and any other the name list names.
 fn idbs(ctx: &Ctx, game: &Path) -> Result<Vec<(String, HashMap<u32, String>)>> {
     let (lang, _) = open_top(ctx, game, "data", "data/lang/american_final.rpf")?;
     let ext = ctx.exe.platform.ext("ldbmt");
+    let known: HashMap<u64, &str> = IDB.iter().map(|t| (vicerpf_core::hash::name64(&format!("idb_{t}")), *t)).collect();
     let mut out = Vec::new();
     for e in &lang.entries {
         let n = ctx.name(e);
-        let Some(table) = n.strip_prefix("idb_").and_then(|t| t.strip_suffix(&ext)) else { continue };
+        let Some(table) = n.strip_prefix("idb_").and_then(|t| t.strip_suffix(&ext)).or_else(|| known.get(&e.name).copied()) else { continue };
         let list = crate::texttable::entries(&lang.read(&ctx.exe, e)?)?.with_context(|| format!("idb_{table} is not a text table"))?;
         out.push((table.to_string(), list.into_iter().collect()));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
+}
+
+/// The vehicles of vehicle_metadata.rpf (`meta`): each folder with a vehicleinfo and that entry, sorted by name, the
+/// folder named by the name list or by VEHICLES.
+pub(crate) fn vehicle_folders<'a>(ctx: &Ctx, meta: &'a vicerpf_core::rpf::Archive) -> Vec<(String, &'a vicerpf_core::rpf::Entry)> {
+    let info = format!("/vehicleinfo{}", ctx.exe.platform.ext("mt"));
+    let built_in: HashMap<u64, &str> = VEHICLES.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|v| (vicerpf_core::hash::name64(&format!("{v}/vehicleinfo")), v)).collect();
+    let mut vs: Vec<(String, &vicerpf_core::rpf::Entry)> = meta
+        .entries
+        .iter()
+        .filter_map(|e| ctx.name(e).strip_suffix(&info).map(str::to_string).or_else(|| built_in.get(&e.name).map(|v| v.to_string())).map(|f| (f, e)))
+        .collect();
+    vs.sort_by(|a, b| a.0.cmp(&b.0));
+    vs.dedup_by(|b, a| a.0 == b.0);
+    vs
 }
 
 /// The (key, group) of each item of the item database's XML: a `<kEY hex="1">` of 8 hex digits (the key's bytes, low
@@ -399,10 +427,7 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
             String::new()
         })
     };
-    let info = format!("/vehicleinfo{mt}");
-    let mut vs: Vec<(String, &vicerpf_core::rpf::Entry)> = meta.entries.iter().filter_map(|e| ctx.name(e).strip_suffix(&info).map(|f| (f.to_string(), e))).collect();
-    vs.sort_by(|a, b| a.0.cmp(&b.0));
-    for (folder, e) in vs {
+    for (folder, e) in vehicle_folders(ctx, &meta) {
         let xml = xml_of(&meta, e, &folder);
         let key = values(&xml, VEHICLE_ITEM).into_iter().find(|h| vehicles.contains_key(h));
         let (label, name) = key.map_or((String::new(), String::new()), |h| (hex8(h), vehicles[&h].clone()));
@@ -423,7 +448,8 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
     // parts and paints: the part catalogue
     let mut parts: std::collections::BTreeMap<u32, (u32, u32)> = std::collections::BTreeMap::new();
     for f in ["common_vehicle", "lights_and_vehicleinfo"] {
-        let e = meta.entries.iter().find(|e| ctx.name(e) == format!("{f}{mt}")).with_context(|| format!("vehicle_metadata.rpf has no {f}{mt}"))?;
+        // by its name's hash, so no name list is needed
+        let e = meta.entries.iter().find(|e| e.name == vicerpf_core::hash::name64(f)).with_context(|| format!("vehicle_metadata.rpf has no {f}{mt}"))?;
         for (id, slot, label) in part_records(&xml_of(&meta, e, f)) {
             let p = parts.entry(id).or_insert((slot, label));
             if p.1 == 0 {
@@ -519,6 +545,17 @@ mod tests {
               <elements n="1"><Item>0x1E1E7A56</Item></elements></Item>
             <Item type="_0x0CAEF606"><name>0xB8F23806</name><slot>windows</slot><elements n="0" /></Item>"#;
         assert_eq!(super::part_records(xml), [(0x0002_2AE1, 0x4508_0836, 0x17B2_EB72), (0xB8F2_3806, super::joaat("windows"), 0)]);
+    }
+
+    /// The tables and vehicles vicerpf knows by itself are found by their hashes.
+    #[test]
+    fn known_tables_and_vehicles_are_found_by_hash() {
+        use vicerpf_core::hash::name64;
+        assert_eq!(super::idb_name(name64("idb_weapon")).as_deref(), Some("idb_weapon"));
+        assert_eq!(super::idb_name(name64("global")), None);
+        let vehicles: Vec<&str> = super::VEHICLES.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).collect();
+        assert_eq!(vehicles.len(), 327);
+        assert!(vehicles.contains(&"banshee") && vehicles.contains(&"deviant"));
     }
 
     #[test]
