@@ -790,6 +790,7 @@ vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"  # 0.7 s instead of 1.7 s
 vicerpf grep  common.rpf VERSION_NUMBER -i           # entries whose decoded contents hold a string
 vicerpf diff  old\common.rpf new\common.rpf          # or two game folders; --json for one object
 vicerpf diff  old new --changelog changes.md --mods   # a Markdown changelog; installed mods it breaks
+vicerpf diff  old new --things                      # vehicles, weapons, items, labels, natives added or removed
 vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 build        # once: what every entry mentions
 vicerpf refs  H:\GTA6\GTA6.Xbox.v1.0.2.1 picador      # entries that mention it; for an entry path,
                                                     # also the entries it mentions, and for a
@@ -847,6 +848,28 @@ Names are kept by hash, so the list made for one build names the same entries of
 build adds entries the list does not name, `diff` and its changelog end by saying how many, and that
 `names build <new folder>` adds the new build's names to the same list. `--mods` names each installed
 mod that changes an entry the new build changed or removed, whole files and converted edits alike.
+
+`diff <old> <new> --things` compares what two game folders hold instead of their entries, one line a change
+(`+` added, `-` removed, `~` changed) and the counts of each kind after them; with `--json` one object a change,
+`{"change", "kind", "key", "id", "name"}` (and `old_name` for a change), then the counts. A key is lower-case hex: 8
+digits for a joaat, 16 for a name64 or a native's id. The kinds:
+
+- `vehicle`: each folder of packs.rpf's `packs/base/data/vehicles/vehicle_metadata.rpf` (342 in 1.0.2.1), keyed by
+  the name64 of its name.
+- `weapon` (362), `clothing` (3,207) and `item` (9,628): the entries of the `idb_*` text tables of data.rpf's
+  `data/lang/american_final.rpf`, keyed by the item key the table gives (a weapon's is the joaat of its
+  WEAPONSPEC_ name: `WEAPONSPEC_PISTOL_SERVICE_DEFAULT` is 63701876, "Duke 1922"). An `item`'s id is its table
+  (`vehicle`, `shop_menu`, `vehiclemod` ...).
+- `label`: every text of those tables (323,915), keyed by its label's joaat and identified by its table. A text
+  that differs is a change.
+- `native`: each native handler of the executable (6,829 in 1.0.2.1), keyed by its id. Handlers are found by their
+  shape, as ViceHook binds them: `cmp dword [rcx+10h], 0`, then a `js` to a block that writes the id with
+  `mov r64, imm64`; an id found at two places is left out. In 1.0.2.1, 6,826 are at the address ViceHook's table
+  gives (the other 3 are unnamed). VICERPF_NATIVES (ViceHook's `data/natives-<build>.json`) names them. A handler's
+  address changes with every build, so only added and removed natives count.
+
+Each side reads its own executable and file extensions, so the Xbox build against the PS5 one works. The Xbox
+build against itself gives no change in 3 s.
 
 ## Scripting and AI agents
 

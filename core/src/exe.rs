@@ -87,6 +87,33 @@ pub(crate) fn pe_rdata(read: &dyn Fn(u64, usize) -> Result<Vec<u8>>) -> Result<(
     bail!("no .rdata section")
 }
 
+/// The whole image of an executable at `path`, for scans of its code: a PE's sections at their addresses, or a PS5
+/// executable's loadable segments (`ps5_image`). Returns the address it starts at (a PE's image base) and its bytes.
+pub fn image(path: &Path) -> Result<(u64, Vec<u8>)> {
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let read = |o: u64, len: usize| -> Result<Vec<u8>> { Ok(data.get(o as usize..).map_or(&[][..], |d| &d[..len.min(d.len())]).to_vec()) };
+    if !data.starts_with(b"MZ") {
+        return ps5_image(&read);
+    }
+    let pe = data.get(0x3C..0x40).map_or(0, |b| u32le(b, 0) as usize);
+    ensure!(data.get(pe..pe + 4) == Some(b"PE\0\0"), "not a PE file");
+    let h = &data[pe..];
+    let (sections, opt) = (u16::from_le_bytes([h[6], h[7]]) as usize, u16::from_le_bytes([h[20], h[21]]) as usize);
+    let (base, size) = (u64le(h, 24 + 24), u32le(h, 24 + 56) as usize);
+    ensure!(size <= 1 << 31, "a PE image of {size} bytes");
+    let mut img = vec![0u8; size];
+    // the headers too: the data directories (the function table) are read from them
+    let head = (u32le(h, 24 + 60) as usize).min(size).min(data.len());
+    img[..head].copy_from_slice(&data[..head]);
+    for i in 0..sections {
+        let s = 24 + opt + i * 40;
+        let (va, rsize, raw) = (u32le(h, s + 12) as usize, u32le(h, s + 16) as usize, u32le(h, s + 20) as usize);
+        let n = rsize.min(size.saturating_sub(va)).min(data.len().saturating_sub(raw));
+        img[va..va + n].copy_from_slice(&data[raw..raw + n]);
+    }
+    Ok((base, img))
+}
+
 /// A PS5 executable (`eboot.bin`) read through `read(offset, len)`, as `elf_image` reads its ELF: a plain ELF as it is,
 /// or the ELF inside a signed one (SELF, magic 0x5414F5EE; 0x4F153D1D is the PS4's). A SELF holds the ELF's header and
 /// program headers after its own segment table, and each program header's bytes in the segment whose flags name it

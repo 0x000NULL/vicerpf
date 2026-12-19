@@ -31,6 +31,7 @@ mod modpack;
 mod model;
 mod modeledit;
 mod mods;
+mod natives;
 mod navmesh;
 mod package;
 mod patch;
@@ -43,6 +44,7 @@ mod search;
 mod sound;
 mod texttable;
 mod texture;
+mod things;
 mod ttpf;
 mod tui;
 mod unconvert;
@@ -242,6 +244,10 @@ enum Cmd {
         /// that change entries the new build changed or removed: they need checking and `mod redeploy`
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
         mods: Option<PathBuf>,
+        /// Compare what the builds hold instead of their entries: vehicles, weapons, clothing and other items,
+        /// text labels and natives (two game folders; Xbox against PS5 works)
+        #[arg(long)]
+        things: bool,
     },
     /// Write a copy of an archive with one entry's contents replaced (nested archives included)
     Replace {
@@ -1059,10 +1065,14 @@ fn run(cli: Cli) -> Result<()> {
             if !ctx.json { eprintln!("{n} entries") }
             Ok(())
         }
-        Cmd::Diff { old, new, changelog, mods } => {
+        Cmd::Diff { old, new, changelog, mods, things } => {
             let json = ctx.json;
             // each side's keys come from its own executable
-            let other = Ctx { exe: Exe::load(&Exe::find(&new).unwrap_or(exe_path.clone()))?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, plugins: Vec::new() };
+            let new_exe = Exe::find(&new).unwrap_or(exe_path.clone());
+            let other = Ctx { exe: Exe::load(&new_exe)?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, plugins: Vec::new() };
+            if things {
+                return things::run(&ctx, &exe_path, &old, &other, &new_exe, &new);
+            }
             // two archives compare under one name
             let label = old.is_file().then(|| old.file_name().unwrap_or_default().to_string_lossy().into_owned());
             let d = package::diff(package::rows(&ctx, &old, label.as_deref())?, package::rows(&other, &new, label.as_deref())?);
