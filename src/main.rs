@@ -376,7 +376,8 @@ enum Cmd {
     /// `items` (every item the game names, by kind), `peds` (the peds' base fragments by kind), `props` (every prop model
     /// by category), `interiors` (every interior, unique or instanced, with its count of models)
     Catalog {
-        /// What to list: weapons, items, peds, props or interiors
+        /// What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing
+        /// and shop items with stable keys (JSON and CSV) into --out
         kind: String,
         /// The game folder
         dir: PathBuf,
@@ -384,6 +385,9 @@ enum Cmd {
         /// folder as a .glb, to make its picture from
         #[arg(long)]
         glb: Option<PathBuf>,
+        /// With export: the folder for <kind>.json and <kind>.csv
+        #[arg(long, short)]
+        out: Option<PathBuf>,
     },
     /// A new model in a donor prop's place: `convert`'s .glb of the donor with its vertices moved to draw MODEL (a
     /// .glb or an .obj), written to --out for `mod pack` to put back. The donor's vertex and triangle counts stay, so
@@ -1021,13 +1025,14 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline, with_source } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline, with_source.as_deref()),
         Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
-        Cmd::Catalog { kind, dir, glb } => match kind.as_str() {
+        Cmd::Catalog { kind, dir, glb, out } => match kind.as_str() {
+            "export" => catalog::export(&ctx, &exe_path, &dir, &out.context("catalog export needs --out <folder>")?),
             "weapons" => catalog::run(&ctx, &exe_path, &dir, glb.as_deref()),
             "items" => catalog::items(&ctx, &dir),
             "peds" => catalog::peds(&ctx, &exe_path, &dir, glb.as_deref()),
             "props" => catalog::props(&ctx, &exe_path, &dir, glb.as_deref()),
             "interiors" => catalog::interiors(&ctx, &exe_path, &dir, glb.as_deref()),
-            k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors"),
+            k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, and exports them with export"),
         },
         Cmd::Update { .. } | Cmd::Fit { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {

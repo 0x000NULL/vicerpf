@@ -37,13 +37,8 @@ fn thing(kind: &'static str, key: String, id: impl Into<String>, name: impl Into
 /// Everything the build at `game` holds (its executable at `exe`), keyed by (kind, key, id).
 pub fn things(ctx: &Ctx, exe: &Path, game: &Path) -> Result<BTreeMap<(&'static str, String, String), Thing>> {
     let pf = ctx.exe.platform;
-    // the PS5 build's top archives are packs_concat.rpf and data_concat.rpf
-    let at = |top: &str, p: &str| {
-        let concat = game.join(format!("{top}_concat.rpf"));
-        format!("{}/{}/{p}", game.display(), if !game.join(format!("{top}.rpf")).exists() && concat.exists() { format!("{top}_concat.rpf") } else { format!("{top}.rpf") })
-    };
     let mut out = Vec::new();
-    let (veh, _) = ctx.open(&at("packs", "packs/base/data/vehicles/vehicle_metadata.rpf"))?;
+    let (veh, _) = crate::catalog::open_top(ctx, game, "packs", "packs/base/data/vehicles/vehicle_metadata.rpf")?;
     let shown: Vec<String> = veh.entries.iter().map(|e| ctx.name(e)).collect();
     let mut folders: Vec<String> = shown.iter().filter_map(|n| n.split_once('/').map(|(f, _)| f.to_string())).collect();
     folders.sort();
@@ -55,7 +50,7 @@ pub fn things(ctx: &Ctx, exe: &Path, game: &Path) -> Result<BTreeMap<(&'static s
     for f in folders {
         out.push(thing("vehicle", format!("{:016x}", vicerpf_core::hash::name64(&f)), f, ""));
     }
-    let (lang, _) = ctx.open(&at("data", "data/lang/american_final.rpf"))?;
+    let (lang, _) = crate::catalog::open_top(ctx, game, "data", "data/lang/american_final.rpf")?;
     let ext = pf.ext("ldbmt");
     for e in &lang.entries {
         let n = ctx.name(e);

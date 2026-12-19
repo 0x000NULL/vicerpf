@@ -274,6 +274,104 @@ pub fn interiors(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Resu
     Ok(())
 }
 
+/// One entry of `catalog export`, in the form ViceHook's runtime catalogs (W18) use: `key` is the id the game takes
+/// for it (8 hex digits for a joaat, 16 for a name64), `id` its internal name where known, `label` the joaat of its
+/// text (8 hex digits) and `name` that text in English.
+#[derive(Debug, PartialEq)]
+pub struct Item {
+    pub kind: &'static str,
+    pub key: String,
+    pub id: String,
+    pub label: String,
+    pub name: String,
+}
+
+/// The member of a vehicle's metadata that holds its item key: the key of its entry in idb_vehicle.
+const VEHICLE_ITEM: &str = "_0x73B59518";
+
+/// `rest` inside the top archive `top` of `game` (`packs`, `data`): `top.rpf`, else the PS5 build's `top_concat.rpf`.
+pub(crate) fn open_top(ctx: &Ctx, game: &Path, top: &str, rest: &str) -> Result<(vicerpf_core::rpf::Archive, Option<vicerpf_core::rpf::Entry>)> {
+    ctx.open(&format!("{}/{top}.rpf/{rest}", game.display())).or_else(|first| ctx.open(&format!("{}/{top}_concat.rpf/{rest}", game.display())).map_err(|_| first))
+}
+
+/// The `idb_<table>` text table of american_final.rpf (data.rpf, or the PS5 build's data_concat.rpf): key -> text.
+fn idb(ctx: &Ctx, game: &Path, table: &str) -> Result<Vec<(u32, String)>> {
+    let path = format!("data/lang/american_final.rpf/idb_{table}{}", ctx.exe.platform.ext("ldbmt"));
+    let (a, e) = open_top(ctx, game, "data", &path)?;
+    let mut v = crate::texttable::entries(&a.read(&ctx.exe, &e.with_context(|| format!("{path} is not an entry"))?)?)?.with_context(|| format!("idb_{table} is not a text table"))?;
+    v.sort();
+    Ok(v)
+}
+
+/// Every entry of the kinds vicerpf can export, by kind: weapons, vehicles, peds, clothing and shop items.
+pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
+    let hex8 = |h: u32| format!("{h:08x}");
+    let item = |kind, key: String, id: String, label: String, name: String| Item { kind, key, id, label, name };
+    let mut out = Vec::new();
+    // weapons, clothing and shop items: the item tables, whose keys are the item keys the scripts give
+    for (kind, table) in [("weapon", "weapon"), ("clothing", "clothing"), ("shopitem", "shop_menu")] {
+        out.extend(idb(ctx, game, table)?.into_iter().map(|(h, t)| item(kind, hex8(h), String::new(), hex8(h), t)));
+    }
+    // vehicles: a folder of vehicle_metadata.rpf each, keyed by the name64 of its name, named by its item key
+    let vehicles: HashMap<u32, String> = idb(ctx, game, "vehicle")?.into_iter().collect();
+    let (meta, _) = open_top(ctx, game, "packs", "packs/base/data/vehicles/vehicle_metadata.rpf")?;
+    let names = crate::convert::joaat_names(exe)?;
+    let lookup = |h: u32| names.get(&h).cloned();
+    let dict = crate::psin::Dict(&lookup);
+    // a folder's vehicleinfo, else its vehicleinfostr (some folders have only that one)
+    let (info, str_) = (format!("/vehicleinfo{}", ctx.exe.platform.ext("mt")), format!("/vehicleinfostr{}", ctx.exe.platform.ext("mt")));
+    let mut vs: Vec<(String, bool, &vicerpf_core::rpf::Entry)> = meta.entries.iter().filter_map(|e| {
+        let n = ctx.name(e);
+        n.strip_suffix(&info).map(|f| (f.to_string(), false, e)).or_else(|| n.strip_suffix(&str_).map(|f| (f.to_string(), true, e)))
+    }).collect();
+    vs.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    vs.dedup_by(|b, a| a.0 == b.0);
+    let vs: Vec<(String, &vicerpf_core::rpf::Entry)> = vs.into_iter().map(|(f, _, e)| (f, e)).collect();
+    for (folder, e) in vs {
+        // a vehicle whose metadata does not read is kept, without a name
+        let xml = crate::pso::to_xml(&meta.read(&ctx.exe, e)?, e.virt, &dict).map(Option::unwrap_or_default).unwrap_or_else(|err| {
+            eprintln!("warning: {folder}: {err:#}; listed without a name");
+            String::new()
+        });
+        let key = values(&xml, VEHICLE_ITEM).into_iter().find(|h| vehicles.contains_key(h));
+        let (label, name) = key.map_or((String::new(), String::new()), |h| (hex8(h), vehicles[&h].clone()));
+        out.push(item("vehicle", format!("{:016x}", vicerpf_core::hash::name64(&folder)), folder, label, name));
+    }
+    // peds: the base fragments, keyed by the name64 of their name
+    let (frag, _) = open_top(ctx, game, "packs", "packs/base/models/metaped_fragments.rpf")?;
+    let ft = ctx.exe.platform.ext("ft");
+    let mut peds: Vec<String> = frag.entries.iter().filter_map(|e| ctx.name(e).strip_suffix(&ft).map(str::to_string)).collect();
+    peds.sort();
+    out.extend(peds.into_iter().map(|p| item("ped", format!("{:016x}", vicerpf_core::hash::name64(&p)), p, String::new(), String::new())));
+    Ok(out)
+}
+
+/// A CSV field: in quotes, with its quotes doubled, when it holds a comma, a quote or a line break.
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
+}
+
+/// `vicerpf catalog export <game> --out DIR`: `<kind>.json` (a list of objects) and `<kind>.csv` for each kind, then
+/// the counts.
+pub fn export(ctx: &Ctx, exe: &Path, game: &Path, dir: &Path) -> Result<()> {
+    let items = export_items(ctx, exe, game)?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut counts = Vec::new();
+    for kind in ["weapon", "vehicle", "ped", "clothing", "shopitem"] {
+        let list: Vec<&Item> = items.iter().filter(|i| i.kind == kind).collect();
+        let json: Vec<serde_json::Value> = list.iter().map(|i| serde_json::json!({ "kind": i.kind, "key": i.key, "id": i.id, "label": i.label, "name": i.name })).collect();
+        std::fs::write(dir.join(format!("{kind}.json")), serde_json::to_string_pretty(&json)? + "\n")?;
+        let csv: String = std::iter::once("kind,key,id,label,name\n".to_string())
+            .chain(list.iter().map(|i| format!("{},{},{},{},{}\n", i.kind, i.key, csv_field(&i.id), i.label, csv_field(&i.name))))
+            .collect();
+        std::fs::write(dir.join(format!("{kind}.csv")), csv)?;
+        counts.push(format!("{kind} {}", list.len()));
+    }
+    let named = items.iter().filter(|i| i.kind == "vehicle" && !i.name.is_empty()).count();
+    println!("{} entries into {}: {} ({named} vehicles with a name)", items.len(), dir.display(), counts.join(", "));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -285,6 +383,13 @@ mod tests {
         assert_eq!(level_place("levels.rpf/levels/americas/props/furniture/am_furniture_dining_metadata.rpf", k), None);
         assert_eq!(level_place("levels.rpf/levels/americas/props/furniture/a.rpf/b.rpf", k), None);
         assert_eq!(level_place("levels.rpf/levels/americas/vehicles/car.rpf", k), None);
+    }
+
+    #[test]
+    fn a_csv_field_is_quoted_when_it_must_be() {
+        assert_eq!(super::csv_field("'72 Deviant"), "'72 Deviant");
+        assert_eq!(super::csv_field("Shirt, Blue"), "\"Shirt, Blue\"");
+        assert_eq!(super::csv_field("12\" Rims"), "\"12\"\" Rims\"");
     }
 
     #[test]

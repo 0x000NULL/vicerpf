@@ -758,6 +758,22 @@ weapon_mod 562, fee 484, weapon 362, weapon_decoration 219, consumable 97, commo
 ammo 24, narration 23, tool 23, vehicle_weaponspec 12, valuable 10, container 9, bundle 6, core_item 1 and
 currency 1. Props and interiors have no such table; they are catalogued from where their models are (below).
 
+`vicerpf catalog export <game folder> -o <folder>` writes the things a mod or a menu picks from with keys that stay the
+same in every build, as `<kind>.json` (a list of objects) and `<kind>.csv` for each kind. ViceHook's runtime catalogs
+use the same form. Each entry is `kind`, `key` (the id the game takes for it, in lower-case hex: 8 digits for a joaat,
+16 for a name64), `id` (its internal name where vicerpf knows it), `label` (the joaat of its text, 8 digits) and `name`
+(that text in English). In 1.0.2.1 it writes 5,636 entries in 3 s:
+
+- `weapon` (362) and `clothing` (3,207), `shopitem` (1,396): the entries of idb_weapon, idb_clothing and idb_shop_menu.
+  The key is the item key the table gives and the scripts use (a weapon's is the joaat of its WEAPONSPEC_ name:
+  63701876, "Duke 1922"), and the label is the same hash. The WEAPONSPEC_ names are not in the executable or the
+  table, so a weapon's id is empty.
+- `vehicle` (341): each folder of packs.rpf's `vehicle_metadata.rpf`, keyed by the name64 of its name (banshee:
+  4892be1f9e76de37, the key of the game's model table), its label the item key its metadata holds (member
+  0x73B59518, the key of its idb_vehicle entry). 321 have one; the other 20 (apc, police, traincar1 ...) have no
+  idb_vehicle entry.
+- `ped` (330): the base fragments of metaped_fragments.rpf, keyed by the name64 of their name, with no label.
+
 `vicerpf catalog peds <game folder>` lists the peds' base fragments, packs.rpf's
 `packs/base/models/metaped_fragments.rpf` (a ped is one of them dressed with the parts its kits list), each with its
 kind by the prefix of its name: 330 in 1.0.2.1, 122 mammals (crm_), 77 birds (crb_), 57 fish (crf_), 31 reptiles
