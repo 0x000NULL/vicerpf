@@ -1510,6 +1510,17 @@ code of 5523ce2): `vicerpf mod loader --yes` fetched vicerpf-modloader v0.2.2 (S
 sign was 0.1552 and 0.1920 against 0.3871 and 0.4192 with no mod. Logs in
 `H:\GTA6\layers\results\vicerpf-v27-v72-rel084-1-larp-20261220-122126` and `vicerpf-v27-v72-rel084-2-larp-20261220-123005`.
 
+A release check for 0.8.5 (2026-12-20, larp 14:06 and 14:14, ViceHook 0.25.0) did the same with the 0.8.5 build (the
+code of e889b9e): `vicerpf mod loader --yes` fetched vicerpf-modloader v0.2.4 (SHA-256 `e4d6ed85...0d7bd7c5`), and
+`mod install` took V10's billboards zip. Both runs read all three changed models, and the steel below the billboard's
+sign was 0.1828 and 0.1896 against 0.3871 and 0.4192 with no mod. A first try at 13:59 was cut off when the session
+running it restarted, and was run again from the start. Logs in
+`H:\GTA6\layers\results\vicerpf-v27-v75-rel085-1-larp-20261220-140638` and `vicerpf-v27-v75-rel085-2-larp-20261220-141421`.
+
+A launch on 2026-12-20 (larp 13:44, V43) installed V10's three billboards as sized resource files (`VRES`) with each
+block 4 KiB larger than the game's, from a zip. The game read all three and drew them: the steel below the sign was
+0.1274 against 0.3871 with no mod. Logs in `H:\GTA6\layers\results\vicerpf-v27-v74-v43vres-larp-20261220-134419`.
+
 A launch on 2026-12-20 (larp 12:06, run by the ViceHook tests) checked items copied into a PSIN table (V40). The mod copies
 the Easter Egg (0xB77A8708) in both of story000's `catalog_sp.zmt` tables as 0xC00C2F64. Its catalog file was packed loose
 by 0.8.3 at first, which put the copy's records 8 bytes past the last whole record of a block of 24-byte records. The
