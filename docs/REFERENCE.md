@@ -1071,8 +1071,12 @@ install is never changed; see its README. Which layers it was run under, and whe
 
 `vicerpf mod pack <game folder> <mod folder> -o <folder> --loose` writes the mod as loose files instead, which the mod
 loader 0.2.0 and newer reads in place of the game's with no archive rebuilt in place: `common/data/version.txt` for a
-file of common.rpf (`platform/` for data.rpf, `audio/` for audio.rpf), the whole changed archive for a file inside a
-nested one (`platform/data/credits/credits.rpf`), and `g/<path>` for a texture store or an archive with no mount. A
+file of common.rpf (`platform/` for data.rpf, `audio/` for audio.rpf, and a pack's own mount, such as `story000/` for
+story000.rpf and story000_script.rpf), the whole changed archive for a file inside a nested one
+(`platform/data/credits/credits.rpf`, or `story000/data/itemdatabase/catalog_sp.rpf`: 6.8 MB, not the 20 GB story000.rpf),
+and `g/<path>` for a texture store or an archive with no mount. The packs' mounts are the ones the mod loader's log shows
+the game asking for (`mount story000: is ...`), since their names follow no rule: story000_bvh4.rpf is `story000_bvh`,
+core_bvh4.rpf `bvhpack` and core_licenses_data.rpf `core_licenses`. A
 streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through a mount, so it goes to
 `stream/<its file name>` instead: the entry under a 16-byte header, as the game reads a loose resource (FORMAT.md, "Loose
 resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, so no archive is rebuilt

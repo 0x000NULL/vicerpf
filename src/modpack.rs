@@ -493,7 +493,24 @@ pub fn pack_report(ctx: &Ctx, game: &Path, src: &Path, out: &Path, say: bool) ->
 
 /// The game's mounts of its top archives, as the mod loader logs them under larp (1.0.2.1): a file of one of these is
 /// read through its mount (`common:/data/version.txt`), so its loose form is `<mount>/<path>`.
-const MOUNTS: &[(&str, &str)] = &[("common.rpf", "common"), ("data.rpf", "platform"), ("audio.rpf", "audio")];
+// The packs' mounts are the ones the mod loader's log shows the game asking for (`mount story000: is ...`): their
+// names are the game's, not a rule (story000_bvh4.rpf is story000_bvh:, core_bvh4.rpf is bvhpack:), and two archives
+// can share one (story000:)
+const MOUNTS: &[(&str, &str)] = &[
+    ("common.rpf", "common"),
+    ("data.rpf", "platform"),
+    ("audio.rpf", "audio"),
+    ("pack/story000/story000.rpf", "story000"),
+    ("pack/story000/story000_script.rpf", "story000"),
+    ("pack/story000_bvh4/story000_bvh4.rpf", "story000_bvh"),
+    ("pack/core_bvh4/core_bvh4.rpf", "bvhpack"),
+    ("pack/core_licenses/core_licenses_data.rpf", "core_licenses"),
+];
+
+/// The mount the game reads a top archive (its path below the game folder) through, None for one with no mount.
+fn mount_of(top: &str) -> Option<&'static str> {
+    MOUNTS.iter().find(|m| m.0.eq_ignore_ascii_case(top)).map(|m| m.1)
+}
 
 /// `mod pack --loose`: the files as the mod loader reads them loose (`<mount>/<path>`, and `g/<path>` for a whole
 /// file below the game folder), with no archive of the game rebuilt for it. The archives are packed as `pack` does, in
@@ -544,7 +561,7 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         let Some(k) = archive_parts(game, rel) else { continue };
         let top = parts[..k].join("/");
         let whole = |top: &str| std::fs::read(work.join(top)).with_context(|| format!("reading the packed {top}"));
-        let Some(mount) = MOUNTS.iter().find(|m| m.0.eq_ignore_ascii_case(&top)).map(|m| m.1).filter(|_| !is_store(&top)) else {
+        let Some(mount) = mount_of(&top).filter(|_| !is_store(&top)) else {
             put(format!("g/{top}"), &whole(&top)?)?;
             continue;
         };
@@ -955,6 +972,17 @@ pub(crate) mod tests {
         assert_eq!(a.read(&ctx.exe, &e.unwrap()).unwrap(), zmt);
         assert!(!out.join(".vicerpf-loose-work").exists());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A pack's archives go under the mount the game reads them through, which two can share; a pack with no
+    /// known mount has none (its archive goes whole to `g/`).
+    #[test]
+    fn a_packs_archives_have_the_games_mounts() {
+        assert_eq!(mount_of("pack/story000/story000.rpf"), Some("story000"));
+        assert_eq!(mount_of("Pack/Story000/story000_script.rpf"), Some("story000"));
+        assert_eq!(mount_of("pack/story000_bvh4/story000_bvh4.rpf"), Some("story000_bvh"));
+        assert_eq!(mount_of("data.rpf"), Some("platform"));
+        assert_eq!(mount_of("pack/story000_restofworld/story000_restofworld.rpf"), None);
     }
 
     /// `pack --loose` with streamed resources (VICERPF_GAME_DIR): a .ztyp's XML, inside an archive nested in levels.rpf,
