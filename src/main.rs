@@ -423,8 +423,8 @@ enum Cmd {
     /// by category), `interiors` (every interior, unique or instanced, with its count of models)
     Catalog {
         /// What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing,
-        /// kits, parts, paints and shop items with stable keys (JSON and CSV) into --out; glb writes one vehicle's or
-        /// weapon's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)
+        /// kits, parts, paints and shop items with stable keys (JSON and CSV) into --out; glb writes one vehicle's,
+        /// weapon's or animal's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)
         kind: String,
         /// The game folder
         dir: PathBuf,
@@ -435,7 +435,7 @@ enum Cmd {
         /// With export: the folder for <kind>.json and <kind>.csv; with glb: the .glb file
         #[arg(long, short)]
         out: Option<PathBuf>,
-        /// With glb: the kind (vehicle or weapon) and the key, as catalog export gives them
+        /// With glb: the kind (vehicle, weapon or ped) and the key, as catalog export gives them
         what: Vec<String>,
     },
     /// A new model in a donor prop's place: `convert`'s .glb of the donor with its vertices moved to draw MODEL (a
@@ -1131,7 +1131,7 @@ fn run(cli: Cli) -> Result<()> {
             "export" => catalog::export(&ctx, &exe_path, &dir, &out.context("catalog export needs --out <folder>")?),
             "glb" => match &what[..] {
                 [k, key] => catalog::glb_one(&mut ctx, &exe_path, &dir, k, &key.to_ascii_lowercase(), &out.context("catalog glb needs -o <file.glb>")?),
-                _ => bail!("catalog glb <game> <kind> <key> -o <file.glb>: kind vehicle or weapon, key as catalog export gives it"),
+                _ => bail!("catalog glb <game> <kind> <key> -o <file.glb>: kind vehicle, weapon or ped, key as catalog export gives it"),
             },
             "weapons" => catalog::run(&ctx, &exe_path, &dir, glb.as_deref()),
             "items" => catalog::items(&ctx, &dir),

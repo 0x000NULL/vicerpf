@@ -809,10 +809,10 @@ Checked against what ViceHook read in the game (17 entries of weapon, clothing, 
 1.0.2.1 under larp): every key is in the export, with the same id, label and name where the game gave one.
 
 `vicerpf catalog glb <game folder> <kind> <key> -o <file.glb>` writes the model of one entry of the export as one
-glTF binary to make a thumbnail from. The kind is `vehicle` or `weapon` and the key is the export's. It exits 0 with
-the file written, or non-zero with a one-line reason. The file holds only the highest level of detail, with no glass,
-skins or animation, and each material keeps only its base colour texture, embedded as PNG at 512 pixels a side or
-less (the rest of a material keeps its colour factor). It needs no name list.
+glTF binary to make a thumbnail from. The kind is `vehicle`, `weapon` or `ped` and the key is the export's. It exits
+0 with the file written, or non-zero with a one-line reason. The file holds only the highest level of detail (a ped:
+the one its kit names), with no glass, skins or animation, and each material keeps only its base colour texture,
+embedded as PNG at 512 pixels a side or less (the rest of a material keeps its colour factor). It needs no name list.
 
 - A vehicle is its body, `<folder>_hi.zft` in one of the 45 vehicle archives of levels.rpf, with its rims and tyres
   at the wheels and its paint, as `convert` gives it. The banshee takes 3.5 s and comes to 7.8 MB.
@@ -825,6 +825,13 @@ less (the rest of a material keeps its colour factor). It needs no name list.
   wrench, a gas can or a volleyball. In 1.0.2.1, 116 of the 131 weapons come out. The other 15 have no model: Unarmed,
   the Sticky Bomb and 13 items with no name. A gun's own textures mostly don't come through yet, so its parts have
   their colour factor; a prop's do.
+- A ped is an animal for now: what the first outfit of its kit (`character_kits_streamed.rpf`) wears. The outfit
+  names parts, each part names its drawable by name64, and the drawables are `.zdd` files of the 33 metapeds
+  archives of packs.rpf, all in the skeleton's space. The kit names the drawable without `+hi` or `+lo`. The tiger is
+  its body, head, eyes, teeth and two fur layers, with their textures (1.5 MB, 5 s). A person's outfit names parts
+  with no drawable of their own (the head and body come from elsewhere), so a person exits non-zero rather than come
+  out as one piece of clothing. In 1.0.2.1, of every tenth ped of the export (272), the 22 animals and a shop
+  mannequin come out and the 249 people are refused.
 
 `vicerpf catalog peds <game folder>` lists the peds' base fragments, packs.rpf's
 `packs/base/models/metaped_fragments.rpf` (a ped is one of them dressed with the parts its kits list), each with its
