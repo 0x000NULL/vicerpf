@@ -625,8 +625,10 @@ UTF-8. A refusal names the file and says what to give instead.
   20 ms frames by ropus (a pure-Rust port of libopus, so the pre-skip is libopus's 312) for an Opus stream,
   a 16-bit mono WAV for a PCM one. A 16-bit mono WAV at a PCM stream's own rate is taken as it is. The
   peak levels (tag 0x36) of a replaced Opus sound are measured again from the new sound, as for PCM, and
-  so are its loudness records (tag 0xB2: a level for each 400 ms window, every 4,800 samples). The game
-  mutes a sound where those records say silence, so the old ones cut words out of a new line (issue #14).
+  so are its loudness records (tag 0xB2: a level for each 400 ms window, every 4,800 samples). In issue #14
+  the old records cut words out of a dubbed scripted line, and new ones fixed it. For Jason's ambient speech
+  under larp the records do not decide whether a line is heard: a replaced line played at its own level with
+  every record set to -100 dB (the sixty-second launch, below). Scripted speech was not tried in the game.
   `convert --wav` writes Opus sounds as 16-bit WAV at 48 kHz (pre-skip left out). On the real package the
   pause menu's music pack decodes, and a stream replaced from a 3 s WAV tone reads back 3.02 s long at the
   tone's loudness (`a_game_sound_is_replaced_from_a_wav`).
@@ -1488,6 +1490,30 @@ with `mod install`.
   to 0.54 and the letters at 0.33 to 0.37.
 - Results: `H:\GTA6\layers\results\vicerpf-v27-v50-v34-1-larp-20261219-153551` and
   `vicerpf-v27-v52-v34-2-larp-20261219-162949`; mod `H:\GTA6\research-scratch\v34\vr-v34-arabic`.
+
+The sixty-second launch (2026-12-19, larp with `LARP_SAFE_MODE=0` and ViceHook 0.25.0, two runs) checked the loudness
+records of replaced Opus sounds (V35, issue #14). Every line of Jason's ambient speech
+(`story000.speech.player.rpf/jason_ai_main_*.awc`, 13,867 lines, all with tag 0xB2) was a steady 1,500 Hz tone of its
+own length, and a plugin had him speak eight times through `PLAY_PED_AMBIENT_SPEECH_NATIVE`. A second plugin measured
+the game's own sound where it leaves the game (its spatial audio objects), every half second.
+
+- 19:50, the records vicerpf writes from the tones: each line played as the tone about 0.8 s after the call, for 1 to
+  1.5 s at -20 to -30 dB (22 readings).
+- 19:59, the same tones with every record set to -100 dB (a local build): the same, 23 readings at the same levels.
+- So a replaced line plays at its own level, and does so even where its records say silence: for this speech the
+  game does not use the records to decide whether a line is heard, and the rewrite neither helps nor hurts there.
+  Scripted mission speech, the issue's case, was not tried.
+- The speech request the native takes, as the game's scripts build it (`native.zscript` f_1bb42 sets the defaults,
+  `discoverables.zscript` calls it for Jason): the native reads it from the pointer it is given plus 8; from there
+  +08 the context hash, +0C the voice hash (joaat "jason"), +10 an i32 (1), +14 0xA7D938A5, +18 0, +1C 1, +20 2, +24
+  the ped (16 bytes), +34 2, +38 2, +3C to +3F 1, 1, 1, 0, +40 1.
+- Changed after failures, with the reason. Runs from 16:45 to 19:06 gave no answer: the pause menu's music pack and
+  `hud.awc` turned out to have no loudness records; the launch kit's ViceHook (a 0.13.0 dev build) let pad presses
+  go unread; another session's build starved one run; and a player speech bank picked from the reads was other
+  people's speech. The check was then moved to Jason's own lines with a control run.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v62-v35t1-new-larp-20261219-195036` and
+  `vicerpf-v27-v62-v35t1-quiet-larp-20261219-195910`; mod `H:\GTA6\research-scratch\v35\vr-v35-jasontones`, the plugins in
+  `H:\GTA6\research-scratch\v35\meter` and `v35\speech`.
 
 The twenty-ninth to thirty-third launches (2026-12-18, larp with `LARP_SAFE_MODE=0`, one run each) played a clip
 from glTF (V12). A ViceMenu Lua script (`H:\GTA6\research-scratch\launch9\v12lua\scripts\v12clip\main.lua`)
