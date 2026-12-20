@@ -617,6 +617,10 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         }
         put(format!("{mount}/{path}"), &a.read(&ctx.exe, &e)?)?;
     }
+    // shortcut: a warning, not a fix; the loader's route for platform: archives needs a look in the running game (V39)
+    for w in written.iter().filter(|w| w.to_ascii_lowercase().starts_with("platform/") && w.to_ascii_lowercase().ends_with(".rpf")) {
+        eprintln!("warning: {w}: the game crashed at start in three launches when the mod loader served an archive loose through platform: (data.rpf's). Until that is fixed, pack changes to data.rpf without --loose (a rebuilt data.rpf under rpf\\)");
+    }
     Ok(written)
 }
 
