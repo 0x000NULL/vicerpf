@@ -876,6 +876,20 @@ pub(crate) fn explain(e: &anyhow::Error) -> String {
     format!("{e:#}{hint}")
 }
 
+/// The exit code and the one line `main` prints for an error (docs/TOOLS.md): 3 when a file is held open by another
+/// program (the running game holds packs.rpf), else 1. The line is the whole error: its causes, then what to do,
+/// joined, so a program that calls vicerpf can show stderr's last line as it is.
+pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
+    // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    let held = cfg!(windows) && e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| matches!(io.raw_os_error(), Some(32 | 33)));
+    let one = |t: String| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
+    if held {
+        (3, format!("a game file is open in another program, most likely the running game: close the game and run this again ({})", one(format!("{e:#}"))))
+    } else {
+        (1, one(explain(e)))
+    }
+}
+
 fn main() {
     let desktop = desktop_folder();
     // a first start from the desktop: without a name list every entry shows as a hash, so it is built first, once
@@ -894,17 +908,20 @@ fn main() {
         if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)) {
             return;
         }
-        eprintln!("error: {}", explain(&e));
+        let (code, line) = failure(&e);
         if desktop.is_some() {
             // a remembered folder that cannot be read fails the same way at every start: ask again next time
             if Names::default_path().is_some_and(|p| std::fs::remove_file(p.with_file_name("gui-folder.txt")).is_ok()) {
                 eprintln!("The next start asks for the game folder again.");
             }
             // the console closes with the program: leave the message up until it is read
+            eprintln!("error: {line}");
             eprintln!("Press Enter to close.");
             let _ = std::io::stdin().read_line(&mut String::new());
+            std::process::exit(code);
         }
-        std::process::exit(1);
+        eprintln!("error: {line}");
+        std::process::exit(code);
     }
 }
 
@@ -2478,6 +2495,18 @@ mod tests {
         assert_eq!(e(std::io::ErrorKind::NotFound.into()), "writing x.rpf: entity not found");
         if cfg!(windows) {
             assert!(e(std::io::Error::from_raw_os_error(32)).contains("close the game"));
+        }
+    }
+
+    /// An error is one line, its causes joined; a file another program holds (the running game) exits 3 with a
+    /// plain sentence first, anything else 1 (docs/TOOLS.md).
+    #[test]
+    fn an_error_is_one_line_with_its_exit_code() {
+        let many = anyhow::anyhow!("a.rpf: one problem\nb.rpf: another\n").context("checking the mod");
+        assert_eq!(failure(&many), (1, "checking the mod: a.rpf: one problem; b.rpf: another".to_string()));
+        if cfg!(windows) {
+            let (code, line) = failure(&anyhow::Error::from(std::io::Error::from_raw_os_error(32)).context("opening packs.rpf"));
+            assert!(code == 3 && line.starts_with("a game file is open in another program") && line.contains("opening packs.rpf") && !line.contains('\n'), "{line}");
         }
     }
 

@@ -1,7 +1,7 @@
 # vicerpf mods in a launcher
 
 How a launcher or mod site installs a vicerpf mod for its users. It runs `vicerpf.exe` and reads its JSON, so
-there is no library to link and nothing to port.
+there is no library to link and nothing to port. Exit codes, errors and JSON for every command are in [TOOLS.md](TOOLS.md).
 
 A vicerpf mod is a folder (or a zip of one) with `vicerpf-mod.json` at the top and its files laid out like the
 game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `data/ttdb/ui/ttdb_ui.ttpf/filter_story.png`.
