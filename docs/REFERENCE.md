@@ -1500,6 +1500,16 @@ below the billboard's sign was 0.1292 and 0.1315 against 0.3871 and 0.4192 with 
 off 174 s in when the machine ran low on memory, and was run again. Logs in
 `H:\GTA6\layers\results\vicerpf-v27-v69-rel083-1-larp-20261220-064113` and `vicerpf-v27-v69-rel083-2-larp-20261220-065201`.
 
+A launch on 2026-12-20 (larp 12:06, run by the ViceHook tests) checked items copied into a PSIN table (V40). The mod copies
+the Easter Egg (0xB77A8708) in both of story000's `catalog_sp.zmt` tables as 0xC00C2F64. Its catalog file was packed loose
+by 0.8.3 at first, which put the copy's records 8 bytes past the last whole record of a block of 24-byte records. The
+game steps through such a block one record at a time. So when the weapon wheel moved onto the copy (11:45), the game
+read the copy's array reference with its capacity written over it, 0x2700100010, and stopped at the image's +0x1A87E61.
+With the catalog packed by 5523ce2, which keeps every block a whole number of records, the copy was given after the
+session started and the wheel moved onto it ("2 / 2"). The wheel showed "EASTER EGG", "IN HAND" and the egg's icon,
+the next move went back to "1 / 2", and the game closed cleanly with no unhandled exception. Logs and the two
+pictures are in `H:\GTA6\layers\results\live-boot-20261220-120642`.
+
 The thirty-sixth to fifty-first launches (2026-12-19, larp with `LARP_SAFE_MODE=0`, one run each, the same save
 and spawn picture) found why an added entity was not drawn, and drew one (V11).
 
