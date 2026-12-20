@@ -120,8 +120,9 @@ pub fn entries(d: &[u8]) -> Result<Option<Vec<(u32, String)>>> {
 
 /// `d` with the texts of `edits` (key, text) put in; the same bytes when every text is already the
 /// table's. A text that fits the label's own bytes goes over them, and the table keeps its size. Other
-/// new texts go at the end of the last string page, which moves to the end of the resource (past 1 MiB
-/// into new pages after it, whose records go in after the last page's, the records moved to the end too),
+/// new texts go at the end of the last string page, which moves to the end of the resource; when they do
+/// not fit its 1 MiB, every text is written again into the table's own pages (repacked), and only past
+/// those into new pages after it, whose records go in after the last page's, the records moved to the end too,
 /// and the resource is zero-padded to a multiple of 64 KiB (under 32 MiB); +0x4E becomes 0, so nothing
 /// is trimmed (the moved page lies past where a nonzero used size would cut). A key the table does not
 /// have is a new label: a value for it goes at the end of the values, which move to the end of the
@@ -175,8 +176,76 @@ pub fn apply(d: &[u8], edits: &[(u32, String)]) -> Result<Vec<u8>> {
         }
     }
     page.copy_from_slice(&out[last_at..last_at + last_len]);
-    // a text goes into the last page while it fits in 1 MiB, else into a new page after it (issue #10)
+    // a text goes into the last page while it fits in 1 MiB (issue #10). When the new texts do not fit, every
+    // text of the table is written again into its own pages, the old texts nothing points at dropped, and a
+    // new page comes only when they fill the pages the table has: the game reads 4 pages (Russian global
+    // ships 4) but crashed on English global given 5 (V34, 2026-12-19).
     let mut more: Vec<Vec<u8>> = Vec::new();
+    let need = page.len() + rest.iter().map(|&i| edits[i].1.len() + 1).sum::<usize>();
+    // a repack moves every string, so only where every slot of the map is a text's
+    let only_texts = l.map.1 % GROUP == 0
+        && (0..l.map.1 / GROUP).all(|g| {
+            let b = l.map.0 + GROUP * g;
+            (0..16).all(|s| out[b + s] == 0x80 || (rd32(&out, b + 16 + 16 * s + 4) == Some(0) && rd64(&out, b + 16 + 16 * s + 8).is_some_and(|v| v & 0xFF_FFFF == 1)))
+        });
+    let rest = if need > PAGE && only_texts {
+        let n_old = l.pages.len();
+        let new_texts: HashMap<u32, &str> = rest.iter().map(|&i| (edits[i].0, edits[i].1.as_str())).collect();
+        // every label's text after the edits, in the order the strings lie now
+        let mut all: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+        for &(key, w) in &l.keys {
+            let word = rd64(&out, w).unwrap();
+            let Some(place) = l.place(word) else { continue };
+            let text = match new_texts.get(&key) {
+                Some(t) => t.as_bytes().to_vec(),
+                None => l.text(&out, word)?.with_context(|| format!("label 0x{key:08X}: its string is missing"))?.to_vec(),
+            };
+            all.push((place, w, text));
+        }
+        all.sort_by_key(|a| a.0);
+        let mut bufs: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut seen: HashMap<Vec<u8>, u64> = HashMap::new();
+        // the pages before the last keep their place and size; the last and new ones hold up to 1 MiB
+        let cap = |i: usize| if i + 1 < n_old { l.pages[i].2 } else { PAGE };
+        let mut put = |text: &[u8]| -> Result<u64> {
+            if let Some(&word) = seen.get(text) {
+                return Ok(word);
+            }
+            ensure!(text.len() < PAGE, "a text alone passes 1 MiB");
+            if bufs.last().unwrap().len() + text.len() + 1 > cap(bufs.len() - 1) {
+                bufs.push(Vec::new());
+            }
+            let i = bufs.len() - 1;
+            let b = bufs.last_mut().unwrap();
+            let word = (b.len() as u64) << 20 | (4 + i as u64);
+            b.extend_from_slice(text);
+            b.push(0);
+            seen.insert(text.to_vec(), word);
+            Ok(word)
+        };
+        for (_, w, text) in &all {
+            words.push((*w, put(text)?));
+        }
+        for &i in &rest {
+            let (key, text) = &edits[i];
+            if !slots.contains_key(key) {
+                added.push((*key, put(text.as_bytes()).with_context(|| format!("label 0x{key:08X}"))?));
+            }
+        }
+        while bufs.len() < n_old {
+            bufs.push(Vec::new());
+        }
+        for (i, b) in bufs.iter().enumerate().take(n_old - 1) {
+            let (_, at, len) = l.pages[i];
+            out[at..at + len].fill(0);
+            out[at..at + b.len()].copy_from_slice(b);
+        }
+        more = bufs.split_off(n_old);
+        page = bufs.pop().unwrap();
+        Vec::new()
+    } else {
+        rest
+    };
     for (key, text) in rest.into_iter().map(|i| &edits[i]) {
         ensure!(text.len() < PAGE, "label 0x{key:08X}: its text alone passes 1 MiB");
         let cur = more.last().map_or(page.len(), |p| p.len());
@@ -445,6 +514,40 @@ pub mod tests {
         assert!(apply(&d, &[(0x7C40_7083, "x".repeat(PAGE))]).is_err());
         // table()'s own order (the page first) cannot take new pages: its word does not name its record
         assert!(apply(&table(), &edits).is_err());
+    }
+
+    /// When new texts do not fit the last page, the table's texts are written again into its own pages
+    /// (V34: the game crashed on a table given more pages than it reads), so a whole table translated again
+    /// keeps its page count and the old texts are dropped.
+    #[test]
+    fn a_table_whose_new_texts_do_not_fit_is_repacked_into_its_pages() {
+        let mut d = table();
+        let rec = |d: &[u8], i: usize| d[0x60 + 16 * i..0x70 + 16 * i].to_vec();
+        let order: Vec<Vec<u8>> = [1, 3, 2, 0].iter().map(|&i| rec(&d, i)).collect();
+        for (i, r) in order.iter().enumerate() {
+            d[0x60 + 16 * i..0x70 + 16 * i].copy_from_slice(r);
+        }
+        // 13 labels of 200,000 bytes: three pages
+        let first: Vec<(u32, String)> = (0..13u32).map(|i| (0x100 + i, char::from(b'a' + i as u8).to_string().repeat(200_000))).collect();
+        let e = apply(&d, &first).unwrap();
+        assert_eq!(layout(&e).unwrap().unwrap().pages.len(), 3);
+        // seven of them again at 300,000 bytes (past their own, so not in place), six at 50,000, Cash too, and two
+        // labels sharing one text: appended, that would be five pages; repacked it is the three the table has
+        let mut again: Vec<(u32, String)> = (0..13u32).map(|i| (0x100 + i, char::from(b'n' + i as u8).to_string().repeat(if i < 7 { 300_000 } else { 50_000 }))).collect();
+        again[1].1 = again[0].1.clone();
+        again.push((0x7C40_7083, "Money".into()));
+        let f = apply(&e, &again).unwrap();
+        let mut want = again.clone();
+        want.sort_by_key(|x| x.0);
+        assert_eq!(entries(&f).unwrap().unwrap(), want);
+        let l = layout(&f).unwrap().unwrap();
+        assert_eq!(l.pages.len(), 3);
+        assert_eq!(u16::from_le_bytes([f[0x4C], f[0x4D]]), 6);
+        assert_eq!(rd32(&f, l.root.unwrap() + 8), Some(3));
+        // one string for the two labels of one text, and no old text left in the pages
+        let (w0, w1) = (l.keys.iter().find(|k| k.0 == 0x100).unwrap().1, l.keys.iter().find(|k| k.0 == 0x101).unwrap().1);
+        assert_eq!(rd64(&f, w0), rd64(&f, w1));
+        assert!(l.pages.iter().all(|p| p.2 <= PAGE && !f[p.1..p.1 + p.2].windows(8).any(|w| w == b"aaaaaaaa")));
     }
 
     /// The map of the table (offset, size) in `d`, as `layout` finds it.

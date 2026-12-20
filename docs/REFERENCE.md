@@ -537,10 +537,13 @@ UTF-8. A refusal names the file and says what to give instead.
   added this way opened from the launcher. A name of 16 hex digits (`4f3db8e29dfc7de2.zmt.xml`) is
   taken as the hash it spells, as for a replacement; such an entry gets no 32-bit hash, which is not known.
   An added `.xml` must be UTF-8, as a replacement must; an `<rbf>` file that does not read is refused, not added as text.
-- `<entry>.json`: a text table's texts by label. Changed texts go at the end of the last string page
-  (a table keeps up to 1 MiB of text per page), and past 1 MiB into new pages after it (issue #10: all
-  36,888 labels of the Polish `global` at 2.5 times the English length gave 8 pages, 5 new, and read back
-  the same). Whether the game reads a table with more pages than it shipped with has not been tried. A label the table does not have is added (by its name,
+- `<entry>.json`: a text table's texts by label. A changed text no longer than the old one goes over it;
+  other changed texts go at the end of the last string page (a table keeps up to 1 MiB of text per page).
+  When they do not fit there, every text of the table is written again into its own pages, the old texts
+  nothing points at dropped and equal texts shared, and a new page is added only when those are full
+  (issue #10). The game crashed on English `global` given 5 pages where it ships 3; repacked into its 3 pages,
+  all 36,888 labels in Arabic letters (2.67 MiB) read back the same and show in the game (the fiftieth and
+  fifty-second launches, 2026-12-19). Russian `global` ships 4 pages. A label the table does not have is added (by its name,
   which is hashed with joaat as the game's scripts hash it, or as `0x` and 8 hex digits), up to 7/8 of
   its map (`global`: 20,456 more); whether the game shows an added label has not been tried. A label left out of the
   JSON keeps its text; a label given twice takes the last text given.
@@ -1467,6 +1470,24 @@ and spawn picture) found why an added entity was not drawn, and drew one (V11).
   was run again at 15:09. The check `bbback` was added: `bblow`'s measure, with a delete run as the control.
 - Results: `H:\GTA6\layers\results\vicerpf-v27-v36-*` to `vicerpf-v27-v51-*` (but v50, a text table check). The
   checks are `H:\GTA6\research-scratch\launch9\check.py` (bblow, bbgone, bbback).
+
+The fiftieth and fifty-second launches (2026-12-19, larp with `LARP_SAFE_MODE=0`, one run each) checked a text table
+past 1 MiB (V34, issue #10): English `global` with all 36,888 labels in Arabic letters, 2.67 MiB of text, put in
+with `mod install`.
+
+- 15:35, the table with 5 string pages (the 3 it ships with and 2 new ones, as vicerpf wrote it then): the game
+  read it and stopped 8 s in, an access violation reading the bytes of a text ("hy burst") as a pointer. Russian
+  `global` ships with 4 pages; whether the game takes 4 where a table shipped 3 is not tried.
+- 16:29, the same table repacked into its own 3 pages (1,048,576, 1,048,576 and 521,550 bytes): the game read it,
+  reached the world and walked the menus. The tab labels show the font's box for each Arabic letter, which it does
+  not have. The check `boxes`: the selected tab label's text pixels as a share of the box they span, 0.5000 to
+  0.5417, against 0.3343 to 0.3681 with no mod (line 0.4681, two control runs).
+- Changed after failures, with the reason. The map tab's label in the mod (0x63341436, "[AR] KHARITA") is not the
+  one the tab shows (0x00CF48B7 and 0x8860E613, "Map"), so the `label` check had nothing to measure; `boxes` was
+  added, and its line (the control's highest plus 0.1) was set after its first measure, which put the boxes at 0.50
+  to 0.54 and the letters at 0.33 to 0.37.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v50-v34-1-larp-20261219-153551` and
+  `vicerpf-v27-v52-v34-2-larp-20261219-162949`; mod `H:\GTA6\research-scratch\v34\vr-v34-arabic`.
 
 The twenty-ninth to thirty-third launches (2026-12-18, larp with `LARP_SAFE_MODE=0`, one run each) played a clip
 from glTF (V12). A ViceMenu Lua script (`H:\GTA6\research-scratch\launch9\v12lua\scripts\v12clip\main.lua`)
