@@ -186,10 +186,11 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
   `map.bin`, which **Build the map index** or `vicerpf map build <game folder>` writes once (1 min 43 s here, 69 MB).
   Models are not drawn, only their places. Under a clicked entity, **New place** and **Move here**, **Copy here**
   or **Delete** edit its map file: the edit goes into that file's XML in Changes (the one already there, else the
-  file's own), and Changes builds it into a mod. A copy gets IDs of its own and leaves out the extensions of the
-  entity it copies. A move or a copy also grows the map file's two boxes to hold the entity (30 m around it, and
-  its LOD distance for the box it streams in from), so the file's boxes stay true. A copy into another file
-  was not drawn in the game yet (2026-12-18): see the sixteenth to twenty-sixth launches.
+  file's own), and Changes builds it into a mod. A copy gets an ID of its own, keeps its model's name64
+  (`_0xC8A7B90A`) and leaves out the extensions of the entity it copies. A move or a copy also grows the map
+  file's two boxes to hold the entity (30 m around it, and its LOD distance for the box it streams in from), so
+  the file's boxes stay true. An added entity is drawn in the game (the fifty-first launch, 2026-12-19); the
+  copies tried before 2026-12-19 changed `_0xC8A7B90A` and were not drawn.
   A copy starts as the file's last entity without extensions and then takes the copied entity's values, so it
   can go into any file whose entities aren't all extended (until 2026-12-19 a file whose last entity had
   extensions was refused). Deleting an entity that has a low-detail version (a parent in a `_lod` file) is not enough on its own:
@@ -1405,7 +1406,8 @@ and below its red sign, against control runs with no mod (VIctory 0.2671 above a
   0.0611): 0.2545 in the second run, a pass, and 0.1744 in the first, a fail. That run's camera sat lower, and the
   top of the window cuts the raised catwalk (`shot-031-63s.png`). A move of 30 m up (19:18, 19:24) took the frame
   out of the picture altogether.
-- Adding an entity: not drawn yet. Copies of the billboard were not drawn in a neighbouring file
+- Adding an entity: not drawn in these launches (the cause, found on 2026-12-19, is in the thirty-sixth to
+  fifty-first launches below). Copies of the billboard were not drawn in a neighbouring file
   (`ky_40_hd_5_60_90`, 22:49 to 02:33, with and without its boxes grown), nor in `ky_40_hd_1_25_37`, whose boxes
   hold the view (03:11, 03:16, 03:30, 03:45), nor with a LOD distance of 200 of its own (04:27, 04:33). The game
   read the changed file every time. The game does take a map file that got smaller (23:40, a prop of the
@@ -1442,6 +1444,29 @@ A release check for 0.7.0 (2026-12-19, larp 05:11 and 05:21, `LARP_SAFE_MODE=0`)
 checked by vicerpf), and `mod install` took V10's billboards zip. Both runs read all three changed models, finished the
 menu walk, and the steel below the billboard's sign was 0.1857 and 0.1953 against 0.3871 and 0.4192 with no mod. Logs in
 `H:\GTA6\layers\results\vicerpf-v27-v35-rel070-1-larp-20261219-051137` and `vicerpf-v27-v35-rel070-2-larp-20261219-052106`.
+
+The thirty-sixth to fifty-first launches (2026-12-19, larp with `LARP_SAFE_MODE=0`, one run each, the same save
+and spawn picture) found why an added entity was not drawn, and drew one (V11).
+
+- `_0xC8A7B90A` of an entity is not an ID: it is the name64 of its model, its bytes reversed. The billboard's is
+  `2f7f4175c20531f1`, and name64 of `prefab_am_billboard_l_10a` is 0xF13105C275417F2F. The same bytes are in
+  `ky_40_generic.ztyp` and in other files' billboards of that model. Map copy gave copies a new value there, so each
+  copy named a model that does not exist.
+- How it was found. 13:44: the billboard deleted (its LOD versions moved away as in the delete runs) and a copy added
+  back at its place in its own file, `ky_40_hd_8_60_90`: not drawn (steel below the sign 0.0742). 15:09: the
+  billboard kept in its own slot, with the copy's two new values and no extension: not drawn (0.0852), so adding
+  an item was not the cause. 15:28: its own slot, its extension kept, only the two values new: not drawn
+  (0.0459). The game read the changed files in every run.
+- 16:21 (the fifty-first launch): the billboard deleted and a copy added back at its place with a new `ID` and its
+  `_0xC8A7B90A` kept, built by vicerpf 25baedf: the frame is drawn. Steel below the sign 0.3566, against 0.0742
+  and 0.0697 in two runs with it deleted (check `bbback`, line 0.2242 and 0.2197) and 0.3871 and 0.4192 with no mod.
+  The game read all three changed files (`ky_40_hd_8_60_90`, `ky_40_lod_18_556_705`, `ky_40_slod1_23_1553_2197`).
+- Changed after failures, with the reason. Nine runs (09:49 to 13:24) tried to look at copies placed beside the
+  billboard with a script camera or with the player moved; the camera natives did not turn the camera, so those
+  gave no answer and the check went back to the spawn picture. The 13:57 run took only black window pictures and
+  was run again at 15:09. The check `bbback` was added: `bblow`'s measure, with a delete run as the control.
+- Results: `H:\GTA6\layers\results\vicerpf-v27-v36-*` to `vicerpf-v27-v51-*` (but v50, a text table check). The
+  checks are `H:\GTA6\research-scratch\launch9\check.py` (bblow, bbgone, bbback).
 
 The twenty-ninth to thirty-third launches (2026-12-18, larp with `LARP_SAFE_MODE=0`, one run each) played a clip
 from glTF (V12). A ViceMenu Lua script (`H:\GTA6\research-scratch\launch9\v12lua\scripts\v12clip\main.lua`)
