@@ -1081,10 +1081,14 @@ the game asking for (`mount story000: is ...`), since their names follow no rule
 core_bvh4.rpf `bvhpack` and core_licenses_data.rpf `core_licenses`. A nested archive is copied out of the game's
 archive and rebuilt on its own, so the top archive is not rebuilt for it: the item database's catalog_sp.rpf packs in
 8 s with about 20 MB of work space, where rebuilding story000.rpf took 38 s and 20 GB. A file of the top archive itself
-still rebuilds the top archive in the work folder. Not yet working in the game: an archive served loose through `platform:` (one inside
-data.rpf, such as a language's `american_final.rpf`). Three larp launches crashed at start right after the loader served
-one, the game's own unchanged weapon_metadata.rpf among them, while story000.rpf's catalog_sp.rpf loads loose. `--loose`
-warns when it writes one; pack changes to data.rpf without `--loose` (a rebuilt data.rpf, 481 MB) until it is fixed. A
+still rebuilds the top archive in the work folder. Not working in the game: an archive the game mounts through a content changeset, served loose.
+Those include `packs/base/data/weapons/weapon_metadata.rpf` (ccs_core_weapon) and the language archives such as
+`american_final.rpf`, both read through `platform:`. Four larp launches crashed at start after the loader served one,
+the game's own unchanged weapon_metadata.rpf among them. A trace showed the game reads such an archive's header and table
+of contents from the loose file and then never reads its entries from anywhere, so its files never load. An archive
+the game's own code opens, as the item database opens story000.rpf's catalog_sp.rpf, loads loose. So a change to a
+changeset archive ships in a rebuilt top archive: pack it without `--loose` (a rebuilt data.rpf is about 481 MB, a
+rebuilt packs.rpf 4.8 GB). `--loose` warns when it writes an archive under `platform/`. A
 streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through a mount, so it goes to
 `stream/<its file name>` instead: the entry under a 16-byte header, as the game reads a loose resource (FORMAT.md, "Loose
 resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, so no archive is rebuilt
