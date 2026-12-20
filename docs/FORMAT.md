@@ -1719,9 +1719,8 @@ none of which has `0DRP` at +0x10):
 No resource of types 93 and 94 was found. The values shown as hex, by member type (PSIN, below):
 99: 62,736,235; 79: 16,364,909; 77: 10,350,117; 8: 5,827,725; 101: 3,109,642; 103: 926,301; 0:
 852,947; 117: 783,279; 68: 704,144; 90: 45,120; 115: 33,889; 100: 19,618; 66: 1,308; 86: 785; 83:
-696; 84: 133. Where a container of a type not decoded (117, 115, 90) holds most of a file, most of it
-does not reach the XML: under the root of an entry of `anim.rpf/anim/animscenes/gesture/gesture.rpf`
-there is one value, a type-117 container shown as hex.
+696; 84: 133. Where a container of a type not decoded (115, 90, and 117 but for its hash maps) holds most
+of a file, most of it does not reach the XML.
 
 The parser records. The executable also describes the structures it reads, in `.data`, one record after
 another and not aligned (found by their shape and by the name hashes of resources' schemas): a
@@ -1799,6 +1798,19 @@ the data):
 | 82 | array `{ u64 reference, u16 count, u16 capacity }` |
 | 92 | array `{ u32 count, u32 capacity, u64 reference }` |
 | 113 | map `{ u8, 7 bytes, u64 reference, u16 count, u16 capacity }` (24 bytes): `count` pairs, each a structure of the type of the block the reference points into |
+| 117 | hash map `{ u32 groups, u32 count, u64 reference }` (16 bytes), shown when its key is a hash (74, 75) and its value a reference (7): see below |
+
+Type 117 holds `extra` as two member numbers, the key's (low 16 bits) and the value's (high 16 bits). Its
+reference points at `groups` groups of 0x110 bytes, each 16 control bytes then 16 slots of 16 bytes `{ u32
+key, u32 0, u64 value }`. A control byte is 0x80 for an empty slot, else its slot's key & 0x7F, and `count`
+is the number of full slots. An anim scene (`.zas`) has three at its root, keyed by joaat:
+`scripted@activities@gym@curl_bar` has 21 pairs in 2 groups (`ped`, four props of one structure type and 16
+others), 6 and 7. The structures of the second and third hold maps of their own keyed by `ped` and the four
+props, and two of the props' keys are models of `am_gym.ztyp`. In a sample of every 20th PSO resource, the 437
+anim scenes now convert with no value as hex, and every resource converts back byte for byte. vicerpf shows each pair as `<Item key="...">` with the structure in its
+`<value>`. The key is not a value: changing it would leave its control byte and group wrong. A map of
+another form, or an empty one, stays hex. XML that vicerpf 0.8.0 or before wrote shows these maps as hex: it is
+refused with "convert the entry again" rather than applied.
 
 Types 48 and 50: the game swaps a value of type 48 as two u32 (0x14407C9F0) and one of type 50 as
 three (0x14407CA10, the u32s at +0, +4 and +8) when it reads the older form (0x145B4C5B0). In the

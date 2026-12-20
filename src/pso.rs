@@ -24,8 +24,9 @@
 //! | 82 | array { u64 ref, u16 count, u16 capacity } |
 //! | 92 | array { u32 count, u32 capacity, u64 ref } |
 //! | 113 | map { u8 1, 7 bytes, u64 ref, u16 count, u16 capacity }: count structs of the type of the block ref points into |
+//! | 117 | hash map { u32 groups, u32 count, u64 ref } of a hash to a reference (`Doc::hash_map`); each pair an `<Item key="...">` with its `<value>` |
 //!
-//! Other types (8, 12, 66, 68, 77, 79, 83, 99, 101, 117, ...) are shown as hex. The XML holds
+//! Other types (8, 12, 66, 68, 77, 79, 83, 99, 101, ...) are shown as hex. The XML holds
 //! one element per value, in order; converting back walks the same order and writes only the values
 //! whose text changed, in place, so an unedited file gives the same bytes. References can not change;
 //! items may be added to an array or a map, anywhere in it (`grown`). XML whose root element has no `block` attribute was written before the
@@ -430,6 +431,38 @@ impl<'a> Doc<'a> {
         Ok(Some((t, at + off, at + n)))
     }
 
+    /// A hash map (type 117) of a 32-bit hash to a reference: { u32 groups, u32 count, u64 ref }, the
+    /// reference to `groups` groups of 0x110 bytes, each 16 control bytes (a slot's key & 0x7F, 0x80 for an
+    /// empty slot) then 16 slots { u32 key, u32 0, u64 value }. `extra` holds the key's and the value's
+    /// member numbers (low and high 16 bits). The key, the value and where each pair's slot is, in the
+    /// groups' order; None for an empty map, or a map of another form, which stays hex (the data: anim
+    /// scenes' entities, sections and events, `.zas`).
+    #[allow(clippy::type_complexity)]
+    fn hash_map(&self, m: &Member, mems: &[Member], at: usize) -> Result<Option<(Member, Member, Vec<usize>)>> {
+        let el = |i: u32| mems.get(i as usize).filter(|e| e.name == 0x100).copied();
+        let (Some(k), Some(v)) = (el(m.extra & 0xFFFF), el(m.extra >> 16)) else { return Ok(None) };
+        if !matches!(k.ty, 74 | 75) || v.ty != 7 {
+            return Ok(None);
+        }
+        let (groups, count) = (self.num(at, 4)? as usize, self.num(at + 4, 4)? as usize);
+        let Some((_, p, end)) = self.reference(self.ref_at(at + 8)?)? else { return Ok(None) };
+        if count == 0 || groups.checked_mul(0x110).is_none_or(|n| p + n > end) {
+            return Ok(None);
+        }
+        let mut slots = Vec::new();
+        for g in (0..groups).map(|g| p + g * 0x110) {
+            for i in (0..16).filter(|&i| self.d[g + i] != 0x80) {
+                let s = g + 16 + i * 16;
+                // a control byte that is not its key's: not this form
+                if self.d[g + i] as u64 != self.num(s, 4)? & 0x7F {
+                    return Ok(None);
+                }
+                slots.push(s);
+            }
+        }
+        Ok((slots.len() == count).then_some((k, v, slots)))
+    }
+
     fn stride(&self, m: &Member) -> Option<usize> {
         if m.ty == 5 { self.structs.get(&m.extra).map(|s| s.0 as usize) } else { size(m.ty) }
     }
@@ -566,6 +599,19 @@ impl<'a> Doc<'a> {
                     }
                     _ => self.leaf(out, d, tag, at, 0, if matches!(m.ty, 80 | 113) { room } else { 16 }, 0)?,
                 }
+            }
+            117 if !out.old && self.hash_map(m, mems, at)?.is_some() => {
+                let (k, v, slots) = self.hash_map(m, mems, at)?.unwrap();
+                out.links += 1;
+                self.open(out, d, tag, "");
+                for s in slots {
+                    // the key is shown, not a value: its control byte and group go with it
+                    let key = match &out.xml { Some((_, dict)) => esc(&self.show(s, k.ty, 4, k.extra, Some(dict))), None => String::new() };
+                    self.open(out, d + 1, "Item", &format!(" key=\"{key}\""));
+                    self.walk_value(&v, mems, s + 8, 8, "value", d + 1, out)?;
+                    self.close(out, d + 1, "Item");
+                }
+                self.close(out, d, tag);
             }
             t if size(t).is_some() => self.leaf(out, d, tag, at, t, size(t).unwrap(), m.extra)?,
             // hex; the member type is kept for the survey (show and parse_value treat it as hex)
@@ -1243,6 +1289,44 @@ mod tests {
         // a `block` that is not the root's is refused
         let e = apply(&d, 0, &x.replace(" block=\"3\"", " block=\"1\"")).unwrap_err().to_string();
         assert!(e.contains("says block 1, the entry's root is block 3"), "{e}");
+    }
+
+    /// A hash map (117) shows each pair's key and the struct its value points at, in the groups' order;
+    /// its values apply like any other, and one whose control bytes are not its keys' stays hex.
+    #[test]
+    fn a_hash_map_shows_its_pairs() {
+        // two groups: the first holds key 0x34D90761 ("ped") in slot 1, the second 0x12345680 in slot 0
+        let mut table = vec![0x80u8; 2 * 0x110];
+        table[1] = 0x61;
+        table[16 + 16..16 + 16 + 4].copy_from_slice(&0x34D9_0761u32.to_le_bytes());
+        table[16 + 16 + 8..16 + 16 + 16].copy_from_slice(&2u64.to_le_bytes());
+        table[0x110] = 0x00;
+        table[0x110 + 16..0x110 + 20].copy_from_slice(&0x1234_5680u32.to_le_bytes());
+        table[0x110 + 24..0x110 + 32].copy_from_slice(&(2u64 | 8 << 20).to_le_bytes());
+        for g in [0, 0x110] {
+            for i in 0..16 {
+                let s = g + 16 + i * 16;
+                if table[g + i] == 0x80 {
+                    table[s..s + 16].fill(0);
+                }
+            }
+        }
+        let mut root = u32s(&[2, 2]);
+        root.extend(1u64.to_le_bytes());
+        let top: &[_] = &[(0x51, 0, 117, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 7, 0, 0)];
+        let value: &[_] = &[(0x52, 0, 21, 0, 0), (0x53, 4, 21, 0, 0)];
+        let d = psin(&[(0x101, table.clone()), (0xA, u32s(&[11, 12, 21, 22])), (0xC2, root)], &[(0xC2, 0x10, top), (0xA, 8, value)], 3);
+        let ped = |h: u32| (h == 0x34D9_0761).then(|| "ped".to_string());
+        let x = to_xml(&d, 0, &Dict(&ped)).unwrap().unwrap();
+        assert!(x.contains("<Item key=\"ped\">\n      <value type=\"_0x0000000A\">\n        <_0x00000052>11</_0x00000052>"), "{x}");
+        assert!(x.contains("<Item key=\"0x12345680\">") && x.contains("<_0x00000053>22</_0x00000053>") && !x.contains("hex="), "{x}");
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        let e = apply(&d, 0, &x.replace(">22<", ">23<")).unwrap();
+        assert_eq!(to_xml(&e, 0, &Dict(&ped)).unwrap().unwrap(), x.replace(">22<", ">23<"));
+        // a control byte that is not its key's
+        table[1] = 0x62;
+        let d = psin(&[(0x101, table), (0xA, u32s(&[11, 12, 21, 22])), (0xC2, u32s(&[2, 2, 1, 0]))], &[(0xC2, 0x10, top), (0xA, 8, value)], 3);
+        assert!(to_xml(&d, 0, &Dict(&ped)).unwrap().unwrap().contains("<_0x00000051 hex=\"1\">"));
     }
 
     /// A PSIN map gets a pair in the middle, as a sorted map needs: the pairs' block (the first) grows
