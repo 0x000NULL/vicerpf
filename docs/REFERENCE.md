@@ -1037,7 +1037,11 @@ every column it had except the cipher, the chunk table and the trailer digest. T
 contents is written in the clear: the executable carries only the decrypting half of its keys. The
 archive's signature is kept but no longer matches its contents, so the game loads such an archive only
 with its signature check off, which the mod loader does (below). A resource without a physical block may
-change size; one with a physical block (pixels, vertices) keeps its length.
+change size; one with a physical block (pixels, vertices) keeps its length, because the whole file doesn't say
+where its virtual block ends. A sized resource file says it, so both blocks may change length (a model written
+anew): `VRES`, u32 1, u32 virtual block bytes, u32 physical block bytes, then the two blocks, each a multiple of 16
+bytes. `mod pack`, `mod install` and `--loose` take one in place of the whole entry and write both sizes into the
+resource's location. The format is VicePeds' (its importer writes it); thanks to VicePeds for it.
 
 `vicerpf texture encode --header grc.bin --stored old.bin image.png -o new.bin` makes the stored bytes of one Xbox
 texture from a PNG, with no game folder and no archive, for a tool that writes a texture into the running game
@@ -1928,7 +1932,7 @@ Both as of 2026-12-17.
 - Writing refuses: an archive with a table column vicerpf does not know (none in 1.0.2.1: the array
   columns of 1,926 archives, the map metadata archives' among them, are carried; docs/FORMAT.md,
   "Array columns"; a rebuilt map metadata archive loaded in the sixth launch); a replacement of a resource that has a physical block
-  with contents of another length or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
+  with contents of another length (unless it is a sized resource file, `VRES`) or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.

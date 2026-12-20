@@ -144,10 +144,28 @@ pub(crate) fn unreadable(pf: &'static Platform, d: &[u8], name: &str, virt: u64)
     }
 }
 
+/// A sized resource file (VicePeds' `VRES`): `VRES`, u32 1, u32 virtual block bytes, u32 physical block
+/// bytes, then the two blocks. A whole resource does not say where its virtual block ends, so a raw file
+/// of one keeps the entry's physical length; this one says it, so both blocks may have another length
+/// (a model written anew). Gives the virtual size and the blocks, when the header and the length agree.
+pub(crate) fn sized(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let word = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as u64;
+    if bytes.len() < 16 || &bytes[..4] != b"VRES" || word(4) != 1 {
+        return None;
+    }
+    (16 + word(8) + word(12) == bytes.len() as u64).then(|| (word(8), &bytes[16..]))
+}
+
 /// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
 /// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
 /// would not keep its size.
 pub(crate) fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], path: &str, r: &mut Report) {
+    check_raw_sized(ctx, a, e, bytes, None, path, r)
+}
+
+/// `check_raw`, for contents whose virtual block is `given` bytes (a sized resource file), or as the
+/// entry's physical length leaves it.
+fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], given: Option<u64>, path: &str, r: &mut Report) {
     let Ok(old) = a.read(&ctx.exe, e) else { return };
     let name = ctx.name(e);
     // a text table's header with a body that does not read is told by contents() below
@@ -161,14 +179,20 @@ pub(crate) fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, by
     }
     // a body of garbage behind the right header, or of the right size, is not the entry's format
     if let (None, Some((k, what, Ok(n)))) = (other, contents(ctx.exe.platform, &old, &name, e.virt, table).filter(|c| c.2.as_ref().is_ok_and(|&n| n > 0))) {
-        let virt = if e.virt > 0 { (bytes.len() as u64).saturating_sub(e.size - e.virt) } else { 0 };
+        let virt = if e.virt > 0 { given.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt)) } else { 0 };
         match contents(ctx.exe.platform, bytes, &name, virt, table) {
             Some((_, _, Ok(m))) if m > 0 => {}
             Some((_, _, Err(err))) => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file does not read as one: {err:#}")),
             _ => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file holds none")),
         }
     }
-    if e.virt > 0 {
+    if let Some(v) = given {
+        if e.virt == 0 {
+            r.errors.push(format!("{path}: a sized resource file (VRES) for an entry that is not a resource"));
+        } else if v == 0 || v % 16 != 0 || (bytes.len() as u64 - v) % 16 != 0 {
+            r.errors.push(format!("{path}: a sized resource file whose blocks ({v} and {} bytes) are not multiples of 16", bytes.len() as u64 - v));
+        }
+    } else if e.virt > 0 {
         let phys = e.size - e.virt;
         if (bytes.len() as u64) < phys + 16 || (bytes.len() as u64 - phys) % 16 != 0 {
             r.errors.push(format!("{path}: a resource whose physical block is {phys} bytes; this file ({} bytes) does not keep it", bytes.len()));
@@ -239,7 +263,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     // each file names an entry of `a` (the longest run of its parts that does), or one inside a nested archive
     let mut changes: Vec<(String, write::Change)> = Vec::new();
     // whole-file replacements by entry, with the file's path; kept until the edits are known
-    let mut raws: BTreeMap<usize, (String, Vec<u8>)> = BTreeMap::new();
+    let mut raws: BTreeMap<usize, (String, Vec<u8>, Option<u64>)> = BTreeMap::new();
     let mut nested: BTreeMap<usize, Vec<(Vec<String>, PathBuf)>> = BTreeMap::new();
     // converted forms (unconvert.rs): `<entry>.json`, or files in a folder named after the entry
     let mut converted: BTreeMap<usize, Vec<(String, PathBuf)>> = BTreeMap::new();
@@ -254,10 +278,18 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             Some((j, i)) if j < parts.len() && a.is_archive(&a.entries[i]) => nested.entry(i).or_default().push((parts[j..].to_vec(), file)),
             Some((j, i)) if j == parts.len() => {
                 let e = &a.entries[i];
-                let bytes = read(&file)?;
-                check_raw(ctx, a, e, &bytes, &path, r);
+                let mut bytes = read(&file)?;
+                // a sized resource file (VRES) gives its virtual size, so its physical block may change length
+                let given = match sized(&bytes) {
+                    Some((v, body)) => {
+                        bytes = body.to_vec();
+                        Some(v)
+                    }
+                    None => None,
+                };
+                check_raw_sized(ctx, a, e, &bytes, given, &path, r);
                 converted.remove(&i);
-                raws.insert(i, (path, bytes));
+                raws.insert(i, (path, bytes, given));
             }
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
             None => {
@@ -340,7 +372,11 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         let e = &a.entries[i];
         let name = ctx.name(e);
         let base = match raws.remove(&i) {
-            Some((_, bytes)) => bytes,
+            Some((path, _, Some(_))) => {
+                r.errors.push(format!("{path}: a sized resource file (VRES) with converted files for the same entry after it: give one or the other"));
+                continue;
+            }
+            Some((_, bytes, None)) => bytes,
             None => a.read(&ctx.exe, e)?,
         };
         match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, e.virt, &files) {
@@ -364,14 +400,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
     }
-    for (i, (path, bytes)) in raws {
+    for (i, (path, bytes, given)) in raws {
         let e = &a.entries[i];
         // the nested rebuild below is built from the game's archive and would win over this file whatever the mod order
         if nested.contains_key(&i) {
             r.errors.push(format!("{path}: a whole file for an archive that other files go into: give the archive or the files inside it, not both"));
             continue;
         }
-        changes.push((path, write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
+        changes.push((path, write::Change { virt: given, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) || r.stored }));
     }
     // a sound bank whose size changes: checked against the bank table once its archive's level is done
     let pack = a.label.rsplit('/').next().unwrap_or_default();
@@ -686,8 +722,15 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
         let made = (|| -> Result<Vec<u8>> {
             let rsc = a.resource_location(&ctx.exe, &e)?;
             let (bytes, virt) = match files.iter().find(|f| f.0.is_empty()) {
-                // the whole entry, decoded: a physical block keeps its length, so the virtual block's too
-                Some((_, f)) => (std::fs::read(f).with_context(|| format!("reading {}", f.display()))?, None),
+                // the whole entry, decoded: a physical block keeps its length, so the virtual block's too,
+                // unless it is a sized resource file (VRES), which says both
+                Some((_, f)) => {
+                    let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+                    match sized(&bytes) {
+                        Some((v, body)) => (body.to_vec(), Some(v)),
+                        None => (bytes, None),
+                    }
+                }
                 None => {
                     let bytes = unconvert::entry(&ctx.plugins, ctx.exe.platform, &a.read(&ctx.exe, &e)?, &name, e.virt, &files)?;
                     // a converted form keeps the physical block and may grow the virtual one, as `pack` writes it
@@ -1249,6 +1292,28 @@ pub(crate) mod tests {
         assert_eq!((unreadable(pf, &d, "x.zmt", virt), unreadable(pf, &table(), "t", 0), unreadable(pf, b"text", "x.txt", 0)), (None, None, None));
         assert!(unreadable(pf, &bad, "x.zmt", virt).is_some_and(|p| p.starts_with("a PSO resource that does not read: ")));
         assert!(unreadable(pf, b"ADAT\x01\x00\x00\xFF", "x.awc", 0).is_some_and(|p| p.starts_with("an AWC file that does not read: ")));
+    }
+
+    /// A sized resource file (VicePeds' VRES) gives its virtual size and blocks when its header and its
+    /// length agree, and nothing otherwise.
+    #[test]
+    fn a_sized_resource_file_says_where_its_virtual_block_ends() {
+        let file = |v: u32, p: u32, body: usize| {
+            let mut b = b"VRES".to_vec();
+            for w in [1, v, p] {
+                b.extend_from_slice(&w.to_le_bytes());
+            }
+            b.extend(std::iter::repeat(7u8).take(body));
+            b
+        };
+        let good = file(0x40, 0x30, 0x70);
+        assert_eq!(sized(&good), Some((0x40, &good[16..])));
+        assert_eq!(sized(&file(0x40, 0x30, 0x60)), None); // a length that does not agree
+        let mut v2 = good.clone();
+        v2[4] = 2;
+        assert_eq!(sized(&v2), None); // an unknown version
+        assert_eq!(sized(b"VRES"), None);
+        assert_eq!(sized(&[0u8; 0x80]), None); // a resource as `cat` writes it
     }
 
     /// A whole file for an entry that `convert` reads must read as the same format: a text table's

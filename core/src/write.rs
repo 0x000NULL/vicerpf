@@ -25,15 +25,29 @@ use std::io::{Read, Seek, SeekFrom, Write};
 /// u32[1] & ~0xF = physical block bytes. Bit 31 and the low bits take one value per resource type (36
 /// types, 1,153,560 resources; u32[1] & 0xF eight values) and stay, as the type does. The contents do
 /// not say where the virtual block ends, so a resource with a physical block takes contents of its old
-/// length only, unless `virt` says it; one without (text tables) takes any length as its virtual block.
+/// length only, unless `virt` says it: then what follows the virtual block is the physical block, of
+/// any length, and both sizes are written (a sized resource file, VicePeds' `VRES`). One without a
+/// physical block (text tables) takes any length as its virtual block.
 pub fn resource_words(rsc: &mut [u8], size: u64, virt: Option<u64>) -> Result<u64> {
     ensure!(rsc.len() >= 8, "a resource location of {} bytes", rsc.len());
-    let (w0, phys) = (rd32(rsc, 0), (rd32(rsc, 4) & 0xFFFF_FFF0) as u64);
+    let (w0, w1) = (rd32(rsc, 0), rd32(rsc, 4));
+    let phys = (w1 & 0xFFFF_FFF0) as u64;
     let old = (w0 & 0x7FFF_FFF0) as u64 + phys;
-    ensure!(phys == 0 || size == old || virt == Some(size.wrapping_sub(phys)), "a resource with a physical block takes contents of its old length ({old} bytes), not {size}: where its virtual block would end is not known");
-    let v = size - phys;
+    let v = match virt {
+        Some(v) => {
+            ensure!(v <= size, "a virtual block of {v} bytes in contents of {size}");
+            v
+        }
+        None => {
+            ensure!(phys == 0 || size == old, "a resource with a physical block takes contents of its old length ({old} bytes), not {size}: where its virtual block would end is not known");
+            size - phys
+        }
+    };
+    let p = size - v;
     ensure!(v % 16 == 0 && v > 0 && v <= 0x7FFF_FFF0, "a resource's virtual block is a multiple of 16 bytes, from 16 to 0x7FFFFFF0, not {v}");
+    ensure!(p % 16 == 0 && p <= 0xFFFF_FFF0, "a resource's physical block is a multiple of 16 bytes, up to 0xFFFFFFF0, not {p}");
     rsc[..4].copy_from_slice(&((w0 & 0x8000_000F) | v as u32).to_le_bytes());
+    rsc[4..8].copy_from_slice(&((w1 & 0xF) | p as u32).to_le_bytes());
     Ok(v)
 }
 
@@ -80,8 +94,9 @@ pub struct Change {
     /// its 16 zero bytes and its chunk table
     pub raw: bool,
     /// a resource's new virtual size, when the one who made `bytes` knows it (a converted form that grew
-    /// the virtual block): then a resource with a physical block takes another length, as long as its
-    /// physical block keeps its own
+    /// the virtual block, or a sized resource file that gives both blocks): then a resource with a
+    /// physical block takes another length, and the rest of `bytes` is its physical block, which may have
+    /// another length too
     pub virt: Option<u64>,
 }
 
@@ -907,13 +922,20 @@ mod tests {
             let err = new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).err().unwrap();
             assert!(format!("{err}").contains("old length"), "{err}");
         }
-        // unless the change says where its virtual block ends, and the physical block keeps its length
+        // unless the change says where its virtual block ends
         let grown = virt + 0x40;
         let c = Change { virt: Some(grown as u64), name: 1, hash32: None, ty: Some(5), bytes: vec![0; grown + phys], raw: false };
         let it = new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).unwrap();
         assert_eq!(rd32(&it.raw.iter().find(|r| r.0 == COL_LOC_RSC).unwrap().1, 0), 0x8000_0003 | grown as u32);
         assert_eq!(table_of(&it).1.iter().map(|c| c.size as usize).collect::<Vec<_>>(), [grown, 0x2_0000, 0x40]);
+        // then the physical block may take another length too, and its size is written as well (its low
+        // bits kept); one that is not a multiple of 16 is refused
         let c = Change { virt: Some(grown as u64), name: 1, hash32: None, ty: Some(5), bytes: vec![0; grown + phys + 16], raw: false };
+        let it = new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).unwrap();
+        let w1 = rd32(&it.raw.iter().find(|r| r.0 == COL_LOC_RSC).unwrap().1, 4);
+        assert_eq!((w1 & !0xF, w1 & 0xF), ((phys + 16) as u32, rd32(&loc, 4) & 0xF));
+        assert_eq!(table_of(&it).1.iter().map(|c| c.size as usize).sum::<usize>(), grown + phys + 16);
+        let c = Change { virt: Some(grown as u64), name: 1, hash32: None, ty: Some(5), bytes: vec![0; grown + phys + 8], raw: false };
         assert!(new_item(vec![(COL_LOC_RSC, loc.clone())], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).is_err());
         // without one (a text table), any length is its virtual block
         let mut text = vec![0u8; 24];
@@ -1412,6 +1434,20 @@ mod tests {
         let longer = vec![Change { virt: None, name: 5, hash32: None, ty: Some(5), bytes: vec![0; pixels.len() + 16], raw: false }];
         let e2 = format!("{:#}", rebuild(&exe, &a, longer, &mut std::io::sink()).err().unwrap());
         assert!(e1 == e2 && e1.contains("0.rpf: entry 0000000000000005") && e1.contains("old length"), "{e1} / {e2}");
+        // with its virtual size given (a sized resource file), both blocks may take another length, and both
+        // sizes are written and read back
+        let mut sized = vec![0x11u8; 0x60];
+        sized.extend((0..pixels.len() + 0x30).map(|i| i as u8));
+        let p2 = dir.join("2.rpf");
+        let grown = || vec![Change { virt: Some(0x60), name: 5, hash32: None, ty: Some(5), bytes: sized.clone(), raw: false }];
+        check(&exe, &a, grown()).unwrap();
+        rebuild(&exe, &a, grown(), &mut std::fs::File::create(&p2).unwrap()).unwrap();
+        let g = Archive::open(&exe, &p2).unwrap();
+        let g5 = g.entries.iter().find(|e| e.name == 5).unwrap();
+        assert_eq!((g.read(&exe, g5).unwrap(), g5.virt, g5.size), (sized.clone(), 0x60, sized.len() as u64));
+        // a physical block that is not a multiple of 16 is refused
+        let odd = vec![Change { virt: Some(0x60), name: 5, hash32: None, ty: Some(5), bytes: vec![0; 0x60 + 0x28], raw: false }];
+        assert!(format!("{:#}", check(&exe, &a, odd).err().unwrap()).contains("physical block is a multiple of 16"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
