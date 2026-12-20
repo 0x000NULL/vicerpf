@@ -460,6 +460,15 @@ impl<'a> Doc<'a> {
         Ok((slots.len() == count).then_some((k, v, slots)))
     }
 
+    /// Where new items of block `bi` may start: a multiple of its struct's size in a PSIN file, where the
+    /// game steps through a block one struct at a time (stock blocks are whole structs: the copy of an
+    /// item 8 bytes off in catalog_sp's 0x102B3CF2 block had its array's capacity set from the bytes
+    /// before it); else 16.
+    fn unit(&self, bi: usize) -> usize {
+        let s = self.blocks.get(bi.wrapping_sub(1)).and_then(|b| self.structs.get(&b.0)).map_or(0, |s| s.0 as usize);
+        if self.d.starts_with(b"PSIN") && s > 0 { s } else { 16 }
+    }
+
     fn stride(&self, m: &Member) -> Option<usize> {
         if m.ty == 5 { self.structs.get(&m.extra).map(|s| s.0 as usize) } else { size(m.ty) }
     }
@@ -911,7 +920,7 @@ fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, i: usize, adds: &[(usize, usi
     let (mut cur, mut v) = (d.to_vec(), virt);
     for (bi, b) in copies.regions {
         let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
-        let want = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2.next_multiple_of(16);
+        let want = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2.next_multiple_of(doc.unit(bi));
         let (c, nv, start, _) = append(&doc, &cur, v, bi, &b)?;
         ensure!(start == want, "the copies went in at 0x{start:x} of region {bi}, not 0x{want:x}");
         (cur, v) = (c, nv);
@@ -936,7 +945,7 @@ fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, i: usize, adds: &[(usize, usi
 }
 
 /// Copies of what new items point at: structs, arrays and maps, and what they point at in turn. Each
-/// region's copies go at its end in one `append`, which puts them at its length rounded up to 16.
+/// region's copies go at its end in one `append`, which puts them at its length rounded up to `Doc::unit`.
 struct Copies<'a> {
     doc: &'a Doc<'a>,
     regions: std::collections::BTreeMap<usize, Vec<u8>>,
@@ -1012,9 +1021,10 @@ impl Copies<'_> {
     fn put(&mut self, r: u64, b: Vec<u8>) -> Result<u64> {
         let bi = (r & 0xF_FFFF) as usize;
         let len = self.doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2;
+        let u = self.doc.unit(bi);
         let buf = self.regions.entry(bi).or_default();
-        buf.resize(buf.len().next_multiple_of(16), 0);
-        let off = len.next_multiple_of(16) + buf.len();
+        buf.resize(buf.len().next_multiple_of(u), 0);
+        let off = len.next_multiple_of(u) + buf.len();
         buf.extend_from_slice(&b);
         Ok((r & 0xFF00_0000_0000_0000) | (off as u64) << 20 | bi as u64)
     }
@@ -1086,8 +1096,8 @@ fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(
     Ok((out, nv, start, (virt, nv - virt)))
 }
 
-/// `append` for a PSIN file: block `bi` grows in place by `extra` (at a multiple of 16 from its start),
-/// and every byte after it (later blocks, then the other sections) moves on by the same amount. A
+/// `append` for a PSIN file: block `bi` grows in place by `extra` (at `Doc::unit` from its start; its
+/// size counts no padding after it), and every byte after it (later blocks, then the other sections) moves on by the same amount. A
 /// reference is a block number and an offset in its block, so none changes; the block's size in the
 /// table and the PSIN section's length do. The checksum is the caller's (`grown`).
 fn append_psin(doc: &Doc, d: &[u8], bi: usize, extra: &[u8]) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
@@ -1096,9 +1106,10 @@ fn append_psin(doc: &Doc, d: &[u8], bi: usize, extra: &[u8]) -> Result<(Vec<u8>,
     let sec = u32::from_be_bytes(rd(d, 4)?) as usize;
     ensure!(at + len <= sec && sec <= d.len(), "PSIN: the block is past its section");
     let mut block = d[at..at + len].to_vec();
-    block.resize(len.next_multiple_of(16), 0);
+    block.resize(len.next_multiple_of(doc.unit(bi)), 0);
     let start = block.len();
     block.extend_from_slice(extra);
+    let size = block.len();
     block.resize(block.len().next_multiple_of(16), 0);
     ensure!(block.len() <= u32::MAX as usize, "a block would pass 4 GiB");
     // the next block starts at the next multiple of 16 (Doc::parse); the last ends the section
@@ -1108,7 +1119,7 @@ fn append_psin(doc: &Doc, d: &[u8], bi: usize, extra: &[u8]) -> Result<(Vec<u8>,
     out.extend_from_slice(&d[..at]);
     out.extend_from_slice(&block);
     out.extend_from_slice(&d[from..]);
-    out[8 + 16 * (bi - 1) + 4..8 + 16 * (bi - 1) + 8].copy_from_slice(&(block.len() as u32).to_le_bytes());
+    out[8 + 16 * (bi - 1) + 4..8 + 16 * (bi - 1) + 8].copy_from_slice(&(size as u32).to_le_bytes());
     out[4..8].copy_from_slice(&((sec + by) as u32).to_be_bytes());
     Ok((out, 0, start, (from, by)))
 }
@@ -1486,6 +1497,7 @@ mod tests {
         recs.extend(3u64.to_le_bytes()); // block 3, offset 0
         recs.extend(u32s(&[30, 0, 1, 1]));
         recs.extend((3u64 | 8 << 20).to_le_bytes());
+        recs.extend([0; 0x18]); // a third record, so the block's length is no multiple of 16
         let refs = [1u64.to_le_bytes(), (1u64 | 0x18 << 20).to_le_bytes()].concat();
         let mut root = 2u64.to_le_bytes().to_vec();
         root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
@@ -1499,6 +1511,11 @@ mod tests {
         let y = format!("{}{copy}{}", &x[..j], &x[j..]).replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
         let g = apply(&d, 0, &y).unwrap();
         assert_eq!(to_xml(&g, 0, &Dict(&none)).unwrap().unwrap(), y.replace("<Item new=\"1\" type", "<Item type"));
+        let doc = Doc::parse(&g, 0).unwrap().unwrap();
+        assert_eq!(doc.blocks[0].2, 0x60, "the copy goes in after the third record, a whole record on");
+        for &(t, _, n) in &doc.blocks {
+            assert!(doc.structs.get(&t).is_none_or(|s| n % s.0 as usize == 0), "block {t:x} of {n} bytes is not whole structs");
+        }
         let mut c = g.clone();
         checksum(&mut c);
         assert_eq!(c, g, "the checksum holds");
