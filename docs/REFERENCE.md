@@ -627,9 +627,11 @@ UTF-8. A refusal names the file and says what to give instead.
   a 16-bit mono WAV for a PCM one. A 16-bit mono WAV at a PCM stream's own rate is taken as it is. The
   peak levels (tag 0x36) of a replaced Opus sound are measured again from the new sound, as for PCM, and
   so are its loudness records (tag 0xB2: a level for each 400 ms window, every 4,800 samples). In issue #14
-  the old records cut words out of a dubbed scripted line, and new ones fixed it. For Jason's ambient speech
-  under larp the records do not decide whether a line is heard: a replaced line played at its own level with
-  every record set to -100 dB (the sixty-second launch, below). Scripted speech was not tried in the game.
+  the old peaks cut words out of a dubbed scripted line: in a blind test under Darner, lines given the old peak
+  list dropped exactly the syllables where it says 0, and lines given the old loudness records did not drop any.
+  Measuring the peaks again (since 0.5.0) is the fix. The loudness records do not decide whether a line is heard,
+  for scripted speech under Darner nor for Jason's ambient speech under larp, where a replaced line played at its
+  own level with every record set to -100 dB (the sixty-second launch, below); they are written again anyway.
   `convert --wav` writes Opus sounds as 16-bit WAV at 48 kHz (pre-skip left out). On the real package the
   pause menu's music pack decodes, and a stream replaced from a 3 s WAV tone reads back 3.02 s long at the
   tone's loudness (`a_game_sound_is_replaced_from_a_wav`).
@@ -1539,7 +1541,8 @@ the game's own sound where it leaves the game (its spatial audio objects), every
 - 19:59, the same tones with every record set to -100 dB (a local build): the same, 23 readings at the same levels.
 - So a replaced line plays at its own level, and does so even where its records say silence: for this speech the
   game does not use the records to decide whether a line is heard, and the rewrite neither helps nor hurts there.
-  Scripted mission speech, the issue's case, was not tried.
+  Scripted mission speech, the issue's case, was tried later by its reporter under Darner (issue #14,
+  2026-12-20): the old peak list (0x36) cut the predicted syllables, and the old loudness records cut none.
 - The speech request the native takes, as the game's scripts build it (`native.zscript` f_1bb42 sets the defaults,
   `discoverables.zscript` calls it for Jason): the native reads it from the pointer it is given plus 8; from there
   +08 the context hash, +0C the voice hash (joaat "jason"), +10 an i32 (1), +14 0xA7D938A5, +18 0, +1C 1, +20 2, +24

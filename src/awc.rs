@@ -652,15 +652,17 @@ pub fn import(d: &[u8], edits: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
             repl.insert(t.3, table.iter().flat_map(|v| v.to_le_bytes()).collect());
         }
         if let Some(t) = find(0x36) {
-            // measured again from the new sound, as for a PCM one: decoded, the pre-skip left out, the louder channel
+            // measured again from the new sound, as for a PCM one: decoded, the pre-skip left out, the louder channel.
+            // The game drops new speech wherever the old peaks are 0: issue #14's dropouts were these, not 0xB2
             let ch = if stereo(&packets) { 2 } else { 1 };
             let pcm = crate::sound::decode_opus(&packets, ch).with_context(|| format!("stream {i}: decoding it to measure its peaks"))?;
             let mono: Vec<u8> = pcm.chunks_exact(ch).skip(PRE_SKIP as usize).take(samples as usize).flat_map(|f| (f.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0).min(i16::MAX as u16) as i16).to_le_bytes()).collect();
             repl.insert(t.3, pcm_peaks(&mono));
         }
         if let Some(t) = find(0xB2) {
-            // measured again from the new sound: the game mutes a sound where its loudness records say silence,
-            // so the old records cut the new sound wherever the old one was quiet
+            // measured again from the new sound, so the records match it. They do not decide what is heard: old
+            // records caused no dropouts in scripted speech (issue #14), and ambient speech played the same with
+            // every record at -100 dB (V35)
             let ch = if stereo(&packets) { 2 } else { 1 };
             let heard = |p: &[Vec<u8>], n: u64| -> Result<Vec<i16>> {
                 let pcm = crate::sound::decode_opus(p, ch).with_context(|| format!("stream {i}: decoding it to measure its loudness"))?;
