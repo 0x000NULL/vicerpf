@@ -1465,6 +1465,12 @@ below the billboard's sign was 0.1429 and 0.1288 against 0.3871 and 0.4192 with 
 when ViceHook's pipe did not answer at 151 s, after the spawn picture this check reads. Logs in
 `H:\GTA6\layers\results\vicerpf-v27-v63-rel080-1-larp-20261219-201405` and `vicerpf-v27-v63-rel080-2-larp-20261219-202056`.
 
+A release check for 0.8.1 (2026-12-20, larp 01:40 and 01:48, ViceHook 0.25.0) did the same with the 0.8.1 build:
+`vicerpf mod loader --yes` fetched vicerpf-modloader v0.2.2 into an empty mods folder (SHA-256 `2726fcc2...7b0229473`, the
+file both runs used), and `mod install` took V10's billboards zip. Both runs read all three changed models, and the steel
+below the billboard's sign was 0.1333 and 0.1524 against 0.3871 and 0.4192 with no mod. Logs in
+`H:\GTA6\layers\results\vicerpf-v27-v64-rel081-1-larp-20261220-014042` and `vicerpf-v27-v64-rel081-2-larp-20261220-014831`.
+
 The thirty-sixth to fifty-first launches (2026-12-19, larp with `LARP_SAFE_MODE=0`, one run each, the same save
 and spawn picture) found why an added entity was not drawn, and drew one (V11).
 
