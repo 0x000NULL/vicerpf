@@ -515,7 +515,8 @@ fn mount_of(top: &str) -> Option<&'static str> {
 /// `mod pack --loose`: the files as the mod loader reads them loose (`<mount>/<path>`, and `g/<path>` for a whole
 /// file below the game folder), with no archive of the game rebuilt for it. The archives are packed as `pack` does, in
 /// a work folder, and the changed entries are taken out: an entry of a top archive with a mount goes to
-/// `<mount>/<its path>`; one inside an archive nested in it makes that whole nested archive one loose file; a texture
+/// `<mount>/<its path>`; one inside an archive nested in it makes that whole nested archive one loose file, rebuilt on
+/// its own from a copy of the game's (`loose_from`), so the top archive is not packed for it; a texture
 /// store, or an archive with no mount, goes whole to `g/`. A streamed resource (a model, a texture dictionary, a
 /// .ztyp) is not read through a mount: it goes to `stream/<its file name>` as the game reads a loose resource (its
 /// RSC8 header, then the entry), from the game's own entry, so no archive is packed for it. A file the mod already
@@ -544,7 +545,27 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
     if list.is_empty() {
         return Ok(written);
     }
-    pack_files(ctx, game, list.clone(), work)?;
+    // a file inside an archive nested in a top one with a mount needs only that archive: it is copied out of the game
+    // into a stand-in game folder at the same path and rebuilt there on its own, so the top archive (story000.rpf is
+    // 20 GB) is neither rebuilt nor copied
+    let (stand_in, alone_out) = (work.join("nested-src"), work.join("nested"));
+    let (alone, whole): (Vec<_>, Vec<_>) = list.iter().cloned().partition(|f| nested_of(game, &f.0).is_some());
+    let g = game.to_string_lossy().replace('\\', "/");
+    for (rel, _) in &alone {
+        let (top, nested) = nested_of(game, rel).unwrap();
+        let at = stand_in.join(&top).join(&nested);
+        if !at.is_file() {
+            let (n, _) = ctx.open_unmapped(&format!("{g}/{top}/{nested}")).with_context(|| format!("{rel}: {top} holds no archive {nested}"))?;
+            std::fs::create_dir_all(at.parent().unwrap())?;
+            std::fs::write(&at, n.src.read_at(n.base, n.len as usize)?).with_context(|| format!("writing {}", at.display()))?;
+        }
+    }
+    if !alone.is_empty() {
+        pack_files(ctx, &stand_in, alone, &alone_out)?;
+    }
+    if !whole.is_empty() {
+        pack_files(ctx, game, whole, work)?;
+    }
     let list = &list[..];
     let mut put = |rel: String, bytes: &[u8]| -> Result<()> {
         if written.iter().any(|w| w.eq_ignore_ascii_case(&rel)) {
@@ -557,6 +578,11 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         Ok(())
     };
     for (rel, _) in list {
+        if let Some((top, nested)) = nested_of(game, rel) {
+            let built = alone_out.join(&top).join(&nested);
+            put(format!("{}/{nested}", mount_of(&top).unwrap()), &std::fs::read(&built).with_context(|| format!("reading the packed {}", built.display()))?)?;
+            continue;
+        }
         let parts: Vec<&str> = rel.split('/').collect();
         let Some(k) = archive_parts(game, rel) else { continue };
         let top = parts[..k].join("/");
@@ -592,6 +618,18 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         put(format!("{mount}/{path}"), &a.read(&ctx.exe, &e)?)?;
     }
     Ok(written)
+}
+
+/// For a file of the package inside an archive nested in a top archive with a mount (not a texture store): the top
+/// archive and the nested one in it, as `loose_from` takes it out (the first archive below the top one; a file
+/// deeper in goes into it). None for any other file, the nested archive itself among them.
+fn nested_of(game: &Path, rel: &str) -> Option<(String, String)> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let k = archive_parts(game, rel)?;
+    let top = parts[..k].join("/");
+    mount_of(&top).filter(|_| !is_store(&top))?;
+    let j = (k..parts.len() - 1).find(|&j| parts[j].to_ascii_lowercase().ends_with(".rpf"))?;
+    Some((top, parts[k..=j].join("/")))
 }
 
 type Streamed = (Vec<(String, Vec<u8>)>, Vec<(String, PathBuf)>);
@@ -972,6 +1010,26 @@ pub(crate) mod tests {
         assert_eq!(a.read(&ctx.exe, &e.unwrap()).unwrap(), zmt);
         assert!(!out.join(".vicerpf-loose-work").exists());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `--loose` rebuilds on its own only an archive nested in a top one with a mount, for a file inside it: not for
+    /// the nested archive itself, a file of the top archive, or an archive with no mount.
+    #[test]
+    fn only_a_file_inside_a_nested_archive_is_packed_alone() {
+        let game = std::env::temp_dir().join(format!("vicerpf-nested-of-{}", std::process::id()));
+        for f in ["data.rpf", "levels.rpf", "pack/story000/story000.rpf"] {
+            std::fs::create_dir_all(game.join(f).parent().unwrap()).unwrap();
+            std::fs::write(game.join(f), b"").unwrap();
+        }
+        let n = |rel: &str| nested_of(&game, rel);
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(n("data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt"), pair("data.rpf", "data/credits/credits.rpf"));
+        assert_eq!(n("pack/story000/story000.rpf/data/itemdatabase/catalog_sp.rpf/catalog_sp.zmt.xml"), pair("pack/story000/story000.rpf", "data/itemdatabase/catalog_sp.rpf"));
+        assert_eq!(n("data.rpf/a.rpf/b.rpf/c.zmt"), pair("data.rpf", "a.rpf"));
+        assert_eq!(n("data.rpf/data/credits/credits.rpf"), None);
+        assert_eq!(n("data.rpf/data/gameconfig.zmt.xml"), None);
+        assert_eq!(n("levels.rpf/levels/x.rpf/y.ztyp.xml"), None);
+        let _ = std::fs::remove_dir_all(&game);
     }
 
     /// A pack's archives go under the mount the game reads them through, which two can share; a pack with no

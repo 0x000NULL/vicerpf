@@ -1076,7 +1076,10 @@ story000.rpf and story000_script.rpf), the whole changed archive for a file insi
 (`platform/data/credits/credits.rpf`, or `story000/data/itemdatabase/catalog_sp.rpf`: 6.8 MB, not the 20 GB story000.rpf),
 and `g/<path>` for a texture store or an archive with no mount. The packs' mounts are the ones the mod loader's log shows
 the game asking for (`mount story000: is ...`), since their names follow no rule: story000_bvh4.rpf is `story000_bvh`,
-core_bvh4.rpf `bvhpack` and core_licenses_data.rpf `core_licenses`. A
+core_bvh4.rpf `bvhpack` and core_licenses_data.rpf `core_licenses`. A nested archive is copied out of the game's
+archive and rebuilt on its own, so the top archive is not rebuilt for it: the item database's catalog_sp.rpf packs in
+8 s with about 20 MB of work space, where rebuilding story000.rpf took 38 s and 20 GB. A file of the top archive itself
+still rebuilds the top archive in the work folder. A
 streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through a mount, so it goes to
 `stream/<its file name>` instead: the entry under a 16-byte header, as the game reads a loose resource (FORMAT.md, "Loose
 resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, so no archive is rebuilt
