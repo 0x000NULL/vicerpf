@@ -668,7 +668,8 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
             _ => None,
         });
         match found {
-            Some((path, a, e)) if e.virt > 0 => {
+            // a text table is a resource the game reads through its language's archive, not a streamed one
+            Some((path, a, e)) if e.virt > 0 && !path.to_ascii_lowercase().ends_with(".zldbmt") => {
                 let part = if path == inner { String::new() } else if inner.len() > path.len() && inner.as_bytes()[path.len()] == b'.' { inner[path.len()..].to_string() } else { inner[path.len() + 1..].to_string() };
                 by.entry(format!("{top}/{path}")).or_insert_with(|| (a, e, Vec::new())).2.push((part, file.clone()));
             }
@@ -998,12 +999,14 @@ pub(crate) mod tests {
         let mut zmt = a.read(&ctx.exe, &e.unwrap()).unwrap();
         let mid = zmt.len() / 2;
         zmt[mid] ^= 1;
-        for (rel, bytes) in [(version, b"930.048.020-LOOSE".to_vec()), (nested, zmt.clone())] {
+        // a new label of a text table: the language's archive whole, not a streamed resource
+        let label = "data.rpf/data/lang/german_final.rpf/idb_weapon.zldbmt.json";
+        for (rel, bytes) in [(version, b"930.048.020-LOOSE".to_vec()), (nested, zmt.clone()), (label, b"{\"0xC00C2F64\": \"VH Test Egg\"}".to_vec())] {
             std::fs::create_dir_all(src.join(rel).parent().unwrap()).unwrap();
             std::fs::write(src.join(rel), bytes).unwrap();
         }
         let written = pack_loose(&ctx, &dir, &src, &out).unwrap();
-        assert_eq!(written, ["common/data/version.txt", "platform/data/credits/credits.rpf"]);
+        assert_eq!(written, ["common/data/version.txt", "platform/data/credits/credits.rpf", "platform/data/lang/german_final.rpf"]);
         assert_eq!(std::fs::read(out.join("common/data/version.txt")).unwrap(), b"930.048.020-LOOSE");
         let loose = out.join("platform/data/credits/credits.rpf").to_string_lossy().replace('\\', "/");
         let (a, e) = ctx.open(&format!("{loose}/scroll_final/writing.zmt")).unwrap();
