@@ -1675,24 +1675,28 @@ an offset) or the physical block (0x60000000 + an offset, which needs the entry'
 map files of type 73 keep regions there.
 
 Items added (vicerpf's choice). XML may add items to an array (types 82 and 92) or a map (113),
-anywhere in it: the new items are copies of its last item, and the XML's values then go in by place
-(a map file's entities are added so). A reference is a region and an
+anywhere in it: each new item is a copy of the array's last item of its shape (the same types and
+array sizes), and the XML's values then go in by place (a map file's entities are added so). A reference is a region and an
 offset in it, so the region of the array is copied to the end of the virtual block (at a multiple of
 16), the array's elements and the new ones after the copy, and the region's record gets the new size
 and pointer and the array its new count, capacity and reference; nothing else moves, and the
-physical block keeps its length. An item that is a reference (a map file's entities are an array of
-references to the entity structs) gets a copy of the struct it points at, added the same way to the
-struct's region. The virtual block is padded to a whole 64 KiB when it would otherwise take one
+physical block keeps its length. Whatever the copied item points at is copied too: the struct a
+reference points at (a map file's entities are an array of references to the entity structs), the
+items of its arrays and maps, and what those point at in turn. Each copy goes at the end of its own
+region, so the new item shares nothing with the one it copies, with one exception: an array whose
+items have no known size is hex in the XML, reference and all, so the copy keeps pointing at the
+same items. A copied item that holds a hash map (type 117) is refused. The virtual block is padded to a whole 64 KiB when it would otherwise take one
 memory block more than before (the page map has a slot for each), and the used size (+0x4E) is
 written as 0, since a nonzero one would free the moved regions (Text tables, the used size). Not
 taken: items taken away (the items after would move, and what points at them by index, as a
-parent entity may, would not follow), items for an empty
-array, and copies of an item whose struct holds non-empty arrays or references of its own (a fixed
-array, type 80, is copied whole). An item put in before the end moves the items after it in the same
-way, and nothing renumbers what points at them by index: the mod's author must. When the items hold
-arrays of their own, new items go at the end: the given items are paired with the entry's by place,
-so after one put in the middle each is compared with its old neighbour, and nested arrays of other
-sizes are refused (as items taken away, or as items for an empty array). One map
+parent entity may, would not follow) and items for an empty array. An item put in before the end
+moves the items after it, and nothing renumbers what points at them by index: the mod's author must.
+Unmarked new items are the last ones of the XML's array. An item marked `<Item new="1">` goes in at
+its place instead, and the other items are paired with the entry's around it, so items that hold
+arrays of their own can go in the middle too. Both of story000's item tables in `catalog_sp.zmt`
+(27,114 and 22,412 items) are sorted by key, so a new item goes at its sorted place: a copy of the
+pistol's two items under a new key, each in at its place, rebuilt the 11.4 MB entry as 15.3 MB
+(each table moves whole to the end of its block), and that converted back to the XML given. One map
 file (ss_09_slod1_24_1026_1529.zmap of suburbs_south's ss_metadata.rpf) was rebuilt with a second
 entity, a copy of its first 25 m away with its own ID: `verify --deep` finds no problem in the
 rebuilt archive, the map file converts back to the XML given, and the other 5,760 entries are their

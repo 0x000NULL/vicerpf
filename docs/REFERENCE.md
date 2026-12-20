@@ -518,11 +518,12 @@ UTF-8. A refusal names the file and says what to give instead.
   element added or dropped. So is a number its member cannot hold: an integer or enum past its width
   (with the range), a float past ±3.4e38 (±65,504 for a 16-bit float), which would become infinity.
   Items may be added to an array or a map (copy an `<Item>`, raise `n`), anywhere in it (a sorted
-  map's new key at its place); the old items stay in the file, unused. An item put in before the end
-  moves every item after it one place on, and nothing else is renumbered: a value elsewhere that
-  points at those items by their index (a parent index, for example) must be changed by hand. When
-  the items hold arrays of their own, add new items at the end: an item put in the middle is compared
-  with the wrong neighbour and can be refused. Seen in game: the colour table
+  map's new key at its place); the old items stay in the file, unused. A new item is a copy of an
+  item of the same shape (types and array sizes), with everything it points at copied too, so copy
+  an existing `<Item>` whole. Mark it `<Item new="1">` when it goes anywhere but the end: then it
+  goes in at that place, even when the items hold arrays of their own. An item put in before the
+  end moves every item after it one place on, and nothing else is renumbered: a value elsewhere that
+  points at those items by their index (a parent index, for example) must be changed by hand. Seen in game: the colour table
   (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
@@ -1891,10 +1892,11 @@ Both as of 2026-12-17.
   PSIN file of the older form. An item is taken out when its `<Item>` gets `delete="1"`: the later
   items move down in place and the count goes down, so the entry keeps its size (a value that points at
   items by their number is not renumbered; a map file's high-detail entities are pointed at only from
-  their low-detail parents in other files). An empty array gets none, and an item whose struct holds arrays or references of its own (non-empty) is not
-  copied; fixed arrays are copied whole. An item put in before the end moves the later ones, so a
-  value that points at them by index (a parent index) must be renumbered by hand; items that hold
-  arrays of their own go at the end. An
+  their low-detail parents in other files). An empty array gets none. A new item copies what the item
+  it copies points at (its structs, arrays and maps), but not a hash map (type 117), and an array
+  shown as hex stays shared. An item put in before the end moves the later ones, so a value that
+  points at them by index (a parent index) must be renumbered by hand; an item marked `new="1"` goes
+  in at its place, others at the end. An
   added entity was drawn in the sixth launch (one of a building, under a low-detail parent, was not
   seen). Also
   some member types show as hex (in the older PSIN form also the vectors the game gives no type).

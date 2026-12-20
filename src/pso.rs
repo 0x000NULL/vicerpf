@@ -155,17 +155,14 @@ struct Out<'a> {
 }
 
 /// An array (82 or 92) or a map (113) as `apply` grows it: where its count and reference are, its type, count,
-/// reference, element size, whether its elements are references (to structs), and the element new ones are copied
-/// from: the last that holds no arrays or references of its own (past the reference that is the element), None
-/// when every one does.
+/// reference, element size and element.
 struct Arr {
     at: usize,
     ty: u8,
     count: usize,
     refr: u64,
     stride: usize,
-    refs: bool,
-    template: Option<usize>,
+    el: Member,
 }
 
 fn size(ty: u8) -> Option<usize> {
@@ -563,24 +560,9 @@ impl<'a> Doc<'a> {
                         if m.ty != 80 {
                             out.links += 1;
                         }
-                        let old = out.old;
                         if let Some(arrays) = &mut out.arrays {
                             let arr = match m.ty {
-                                82 | 92 | 113 => {
-                                    let refs = el.ty == 7;
-                                    // the last element without arrays of its own: a map entity with extensions can't
-                                    // be the copy, but one before it without them can (its values are written after)
-                                    let mut template = None;
-                                    for k in (0..count).rev() {
-                                        let mut item = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
-                                        self.walk_value(&el, mems, base + k * stride, stride, "", d, &mut item)?;
-                                        if item.links <= refs as usize {
-                                            template = Some(k);
-                                            break;
-                                        }
-                                    }
-                                    Some(Arr { at, ty: m.ty, count, refr: self.ref_at(if m.ty == 82 { at } else { at + 8 })?, stride, refs, template })
-                                }
+                                82 | 92 | 113 => Some(Arr { at, ty: m.ty, count, refr: self.ref_at(if m.ty == 82 { at } else { at + 8 })?, stride, el }),
                                 _ => None,
                             };
                             arrays.push(arr);
@@ -593,7 +575,7 @@ impl<'a> Doc<'a> {
                     }
                     (_, _, _) if count == 0 => {
                         if let Some(a) = &mut out.arrays {
-                            a.push(matches!(m.ty, 82 | 92 | 113).then_some(Arr { at, ty: m.ty, count: 0, refr: 0, stride: 0, refs: false, template: None }));
+                            a.push(matches!(m.ty, 82 | 92 | 113).then_some(Arr { at, ty: m.ty, count: 0, refr: 0, stride: 0, el: *m }));
                         }
                         self.empty(out, d, tag, " n=\"0\"")
                     }
@@ -743,7 +725,7 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
-        let rule = "values may be edited, items added to an array or a map (copy an <Item>, set n) or taken out (<Item delete=\"1\">); references may not change";
+        let rule = "values may be edited, items added to an array or a map (copy an <Item>, set n; mark it new=\"1\" to put it in where it is, not at the end) or taken out (<Item delete=\"1\">); references may not change";
         let _ = writeln!(x, "<?xml version=\"1.0\"?>\n<!-- {kind} data (vicerpf): {rule} -->");
         let _ = writeln!(x, "<{t} type=\"{t}\" block=\"{block}\">");
     }
@@ -779,13 +761,14 @@ fn own_arrays(doc: &Doc) -> Result<(String, Vec<Option<Arr>>)> {
     Ok((own, out.arrays.unwrap()))
 }
 
-/// `d` with the items `x` adds to its arrays and maps, as copies of each array's last item (their
-/// values are put in after, as any value), and its new virtual size; None when it adds none. A
+/// `d` with the items `x` adds to its arrays and maps, each a copy of the array's last item of its shape
+/// (their values are put in after, as any value), and its new virtual size; None when it adds none. A
 /// reference is a region and an offset in it, so the array moves, with its new items, to the end of a
 /// copy of its region. In a PSO resource that copy is put at the end of the virtual block; the region's
 /// record and the array's count and reference change, nothing else moves, and the physical block keeps
-/// its length. In a PSIN file the block itself grows (`append_psin`). The XML's values then go in by
-/// place, so an item may be added anywhere in the array, as a sorted map needs.
+/// its length. In a PSIN file the block itself grows (`append_psin`). Added items are the last ones,
+/// or those marked `<Item new="1">`, which go in where they are (a sorted table's place). Unmarked
+/// ones go at the end, and the values then go in by place, so a flat item may still be added anywhere.
 fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>, u64)>> {
     if x.root_element().attribute("block").is_none() {
         return Ok(None);
@@ -797,15 +780,27 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
     ensure!(index.len() == arrays.len(), "{} arrays in the XML, {} walked", index.len(), arrays.len());
     // a fixed array's count is checked with the rest of the shape (`same_shape`)
     let index: HashMap<_, _> = index.into_iter().filter(|&(_, i)| arrays[i].is_some()).collect();
-    // (the array's place in that order, items added, the line of the XML)
-    fn adds(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, out: &mut Vec<(usize, usize, u32)>) -> Result<()> {
-        let (gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
+    // (the array's place in that order, each added item's place and the item it copies, the line of the XML)
+    type Adds = Vec<(usize, Vec<(usize, usize)>, u32)>;
+    fn adds(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, out: &mut Adds) -> Result<()> {
+        let (mut gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
         if let Some(&i) = index.get(&o.id()) {
             // text_pos_at reads the text from its start: only for an array that is reported, not for each one
-            let line = || x.text_pos_at(g.range().start).row;
-            ensure!(gk.len() >= ok.len(), "<{}> (line {}) holds {} items, the entry's {}: items cannot be removed (move an entity away instead)", g.tag_name().name(), line(), gk.len(), ok.len());
-            if gk.len() > ok.len() {
-                out.push((i, gk.len() - ok.len(), line()));
+            let line = |n: roxmltree::Node| x.text_pos_at(n.range().start).row;
+            ensure!(gk.len() >= ok.len(), "<{}> (line {}) holds {} items, the entry's {}: items cannot be removed (move an entity away instead)", g.tag_name().name(), line(g), gk.len(), ok.len());
+            let n = gk.len() - ok.len();
+            if n > 0 {
+                let marked: Vec<usize> = (0..gk.len()).filter(|&k| matches!(gk[k].attribute("new"), Some("1" | "true"))).collect();
+                ensure!(marked.is_empty() || marked.len() == n, "<{}> (line {}) holds {n} items more than the entry, but {} are marked new=\"1\": mark each added item, or none when they are the last", g.tag_name().name(), line(g), marked.len());
+                let new = if marked.is_empty() { (ok.len()..gk.len()).collect() } else { marked };
+                let mut list = Vec::new();
+                for &k in &new {
+                    let src = (0..ok.len()).rev().find(|&j| like(gk[k], ok[j])).with_context(|| format!("line {}: no item of the array has the shape of this one (its types and array sizes): copy one whole", line(gk[k])))?;
+                    list.push((k, src));
+                }
+                out.push((i, list, line(g)));
+                let mut k = 0;
+                gk.retain(|_| (!new.contains(&k), k += 1).0);
             }
         }
         gk.into_iter().zip(ok).try_for_each(|(g, o)| adds(x, g, o, index, out))
@@ -818,13 +813,12 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
     // the last first: items added to an array come after the arrays before it in the XML's order
     added.sort_by(|a, b| b.0.cmp(&a.0));
     let (mut cur, mut v) = (d.to_vec(), virt as usize);
-    for (i, n, line) in added {
+    for (i, list, line) in added {
         let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
         let arrays = own_arrays(&doc)?.1;
         let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array cannot get items"))?;
         ensure!(a.count > 0, "line {line}: an empty array cannot get items yet (it has no item to copy)");
-        ensure!(a.template.is_some(), "line {line}: every item of this array holds arrays or references of its own (non-empty), so none can be copied yet");
-        (cur, v) = grow(&doc, &cur, v, a, n)?;
+        (cur, v) = grow(&doc, &cur, v, a, i, &list).with_context(|| format!("line {line}"))?;
     }
     if cur.starts_with(b"PSIN") {
         checksum(&mut cur);
@@ -898,42 +892,132 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
     Ok(Some((out, xml)))
 }
 
-/// `d` (`virt` bytes of virtual block) with `n` copies of the last item of `a` added, as `grown` says.
-/// An item that is a reference gets a copy of the struct it points at, in that struct's region.
-fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, n: usize) -> Result<(Vec<u8>, usize)> {
+/// `d` (`virt` bytes of virtual block) with copies of items of `a` (array `i` of `own_arrays`) put in
+/// where `adds` says: (its place among the items after, the item copied). What a copy points at is copied
+/// too (`Copies`), so a new item shares nothing with the one it copies and its values can change apart.
+fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, i: usize, adds: &[(usize, usize)]) -> Result<(Vec<u8>, usize)> {
     let refd = |r: u64| ((r & 0xF_FFFF) as usize, (r >> 20 & 0xF_FFFF_FFFF) as usize);
     let (bi, off) = refd(a.refr);
     let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
     let base = at + off;
-    // the item new ones start as (their values are written after): the last without arrays of its own
-    let k = a.template.context("no item of the array can be copied")?;
-    let last = d[base + k * a.stride..base + (k + 1) * a.stride].to_vec();
-    if !a.refs {
-        let items = [&d[base..base + a.count * a.stride], &last.repeat(n)].concat();
-        return place(doc, d, virt, a, &items);
+    ensure!(base + a.count * a.stride <= d.len(), "array past the end");
+    let mut copies = Copies { doc, regions: std::collections::BTreeMap::new() };
+    let mut new = Vec::new();
+    for &(_, k) in adds {
+        let mut item = d[base + k * a.stride..base + (k + 1) * a.stride].to_vec();
+        copies.value(&a.el, &[], base + k * a.stride, &mut item, 0)?;
+        new.push(item);
     }
-    // the struct the last item points at, copied n times into its region; then the array, with a
-    // reference to each copy
-    let r = u64::from_le_bytes(last[..8].try_into().unwrap());
-    let Some((t, p, _)) = doc.reference(r)? else {
-        let items = [&d[base..base + a.count * a.stride], &last.repeat(n)].concat();
-        return place(doc, d, virt, a, &items);
-    };
-    let size = doc.structs.get(&t).context("a reference to a struct not in the schema")?.0 as usize;
-    let (sbi, _) = refd(r);
-    let (d2, v2, first, _) = append(doc, d, virt, sbi, &d[p..p + size].repeat(n))?;
-    let doc2 = Doc::parse(&d2, v2 as u64)?.context("this PSIN file is not of the kind whose data converts")?;
-    let a2 = own_arrays(&doc2)?.1.into_iter().flatten().find(|x| x.refr == a.refr && x.count == a.count && x.refs).context("the array, after its items' structs were copied")?;
+    let (mut cur, mut v) = (d.to_vec(), virt);
+    for (bi, b) in copies.regions {
+        let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
+        let want = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2.next_multiple_of(16);
+        let (c, nv, start, _) = append(&doc, &cur, v, bi, &b)?;
+        ensure!(start == want, "the copies went in at 0x{start:x} of region {bi}, not 0x{want:x}");
+        (cur, v) = (c, nv);
+    }
+    let doc2 = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
+    let a2 = own_arrays(&doc2)?.1.into_iter().nth(i).flatten().context("the array, after its items' copies went in")?;
+    ensure!(a2.count == a.count && a2.stride == a.stride, "the array changed while its items' copies went in");
     let (bi, off) = refd(a2.refr);
     let &(_, at, _) = doc2.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
-    let base = at + off;
-    let mut items = d2[base..base + a2.count * a2.stride].to_vec();
-    for k in 0..n {
-        let nr = (r & 0xFF00_0000_0000_0000) | ((first + k * size) as u64) << 20 | sbi as u64;
-        items.extend_from_slice(&nr.to_le_bytes());
-        items.extend_from_slice(&last[8..]);
+    let old = &cur[at + off..at + off + a2.count * a2.stride];
+    let (mut items, mut o, mut n) = (Vec::with_capacity(old.len() + new.len() * a.stride), 0, 0);
+    for p in 0..a2.count + new.len() {
+        if adds.get(n).is_some_and(|x| x.0 == p) {
+            items.extend_from_slice(&new[n]);
+            n += 1;
+        } else {
+            items.extend_from_slice(&old[o * a.stride..(o + 1) * a.stride]);
+            o += 1;
+        }
     }
-    place(&doc2, &d2, v2, &a2, &items)
+    place(&doc2, &cur, v, &a2, &items)
+}
+
+/// Copies of what new items point at: structs, arrays and maps, and what they point at in turn. Each
+/// region's copies go at its end in one `append`, which puts them at its length rounded up to 16.
+struct Copies<'a> {
+    doc: &'a Doc<'a>,
+    regions: std::collections::BTreeMap<usize, Vec<u8>>,
+}
+
+impl Copies<'_> {
+    /// `out`, which starts as the bytes of the value `m` at `at`, pointed at copies of what it points at.
+    fn value(&mut self, m: &Member, mems: &[Member], at: usize, out: &mut [u8], depth: usize) -> Result<()> {
+        ensure!(depth < 64, "PSIN nested too deep");
+        let doc = self.doc;
+        match m.ty {
+            5 if doc.structs.contains_key(&m.extra) => self.fields(m.extra, at, out, depth)?,
+            7 => {
+                let r = doc.ref_at(at)?;
+                // a reference to bytes of no struct in the schema stays shared: they are hex, which only `values` edits, in place
+                if let Some((t, p, _)) = doc.reference(r)? {
+                    if let Some(size) = doc.structs.get(&t).map(|s| s.0 as usize) {
+                        ensure!(p + size <= doc.d.len(), "struct past the end");
+                        let mut b = doc.d[p..p + size].to_vec();
+                        self.fields(t, p, &mut b, depth)?;
+                        out[..8].copy_from_slice(&self.put(r, b)?.to_le_bytes());
+                    }
+                }
+            }
+            80 => {
+                let e = mems.get(m.refi as usize).filter(|e| e.name == 0x100).copied();
+                if let Some((e, stride)) = e.and_then(|e| doc.stride(&e).map(|s| (e, s))) {
+                    for k in 0..m.extra as usize {
+                        self.value(&e, mems, at + k * stride, &mut out[k * stride..(k + 1) * stride], depth + 1)?;
+                    }
+                }
+            }
+            82 | 92 | 113 => {
+                // where walk_value reads the count and the reference
+                let (count, ro) = match m.ty {
+                    82 => (doc.num(at + 8, 2)? as usize, 0),
+                    92 => (doc.num(at, 4)? as usize, 8),
+                    _ => (doc.num(at + 16, 2)? as usize, 8),
+                };
+                let r = doc.ref_at(at + ro)?;
+                let Some((bt, p, _)) = doc.reference(r)? else { return Ok(()) };
+                if count == 0 {
+                    return Ok(());
+                }
+                let e = if m.ty == 113 { Some(Member { name: 0x100, off: 0, ty: 5, refi: 0, extra: bt }) } else { mems.get(m.refi as usize).filter(|e| e.name == 0x100).copied() };
+                // shortcut: an array of items of no known size is hex in the XML (convert shows the reference), so the copy shares it; copy it once its items decode
+                let Some((e, stride)) = e.and_then(|e| doc.stride(&e).map(|s| (e, s))) else { return Ok(()) };
+                ensure!(p + count * stride <= doc.d.len(), "array past the end");
+                let mut b = doc.d[p..p + count * stride].to_vec();
+                for k in 0..count {
+                    self.value(&e, mems, p + k * stride, &mut b[k * stride..(k + 1) * stride], depth + 1)?;
+                }
+                out[ro..ro + 8].copy_from_slice(&self.put(r, b)?.to_le_bytes());
+            }
+            // shortcut: a hash map is not copied, the data has none in an item that would be (catalog_sp's tables); copy its groups when one is needed
+            117 => ensure!(doc.ref_at(at + 8)? << 8 == 0, "an item that holds a hash map (type 117) cannot be copied yet"),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn fields(&mut self, t: u32, at: usize, out: &mut [u8], depth: usize) -> Result<()> {
+        let doc = self.doc;
+        let (_, mems) = doc.structs.get(&t).context("struct not in the schema")?;
+        for m in mems.iter().filter(|m| m.name != 0x100) {
+            let o = m.off as usize;
+            self.value(m, mems, at + o, &mut out[o..], depth + 1)?;
+        }
+        Ok(())
+    }
+
+    /// The reference `r` as it is to `b`, a copy put at the end of its region.
+    fn put(&mut self, r: u64, b: Vec<u8>) -> Result<u64> {
+        let bi = (r & 0xF_FFFF) as usize;
+        let len = self.doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2;
+        let buf = self.regions.entry(bi).or_default();
+        buf.resize(buf.len().next_multiple_of(16), 0);
+        let off = len.next_multiple_of(16) + buf.len();
+        buf.extend_from_slice(&b);
+        Ok((r & 0xFF00_0000_0000_0000) | (off as u64) << 20 | bi as u64)
+    }
 }
 
 /// `d` with `items` as the elements of the array `a`, in a copy of its region (`append`).
@@ -1100,6 +1184,17 @@ fn same_shape(x: &roxmltree::Document, given: roxmltree::Node, own: roxmltree::N
     let (gk, ok): (Vec<_>, Vec<_>) = (given.children().filter(|n| n.is_element()).collect(), own.children().filter(|n| n.is_element()).collect());
     ensure!(gk.len() == ok.len(), "{} holds {} elements, the entry {}; {ONLY}", at(), gk.len(), ok.len());
     gk.into_iter().zip(ok).try_for_each(|(g, o)| same_shape(x, g, o))
+}
+
+/// Whether `given` has the shape `same_shape` checks of `own`, without its report (it is tried on many items).
+fn like(given: roxmltree::Node, own: roxmltree::Node) -> bool {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || b.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|h| joaat(a) == h);
+    let (gk, ok): (Vec<_>, Vec<_>) = (given.children().filter(|n| n.is_element()).collect(), own.children().filter(|n| n.is_element()).collect());
+    same(given.tag_name().name(), own.tag_name().name())
+        && match (given.attribute("type"), own.attribute("type")) { (Some(a), Some(b)) => same(a, b), (a, b) => a == b }
+        && ["n", "null"].iter().all(|a| given.attribute(*a) == own.attribute(*a))
+        && gk.len() == ok.len()
+        && gk.into_iter().zip(ok).all(|(g, o)| like(g, o))
 }
 
 /// Rewrites the CHKS section: { u32 BE file length, u32 BE checksum, 0x7A707070 }, the checksum being
@@ -1378,6 +1473,39 @@ mod tests {
         let mut c = g.clone();
         checksum(&mut c);
         assert_eq!(c, g, "the checksum holds");
+    }
+
+    /// An array of references gets, in the middle (new="1"), a copy of an item that holds an array of its
+    /// own: the struct and its array are copied, so the copy's values change apart from the item it copies;
+    /// the file reads back as the XML given. An added item of no existing item's shape is refused.
+    #[test]
+    fn an_item_with_arrays_of_its_own_is_copied_in_place() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 8, 92, 2, 0), (0x100, 0, 21, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 7, 0, 0)];
+        let mut recs = u32s(&[10, 0, 2, 2]);
+        recs.extend(3u64.to_le_bytes()); // block 3, offset 0
+        recs.extend(u32s(&[30, 0, 1, 1]));
+        recs.extend((3u64 | 8 << 20).to_le_bytes());
+        let refs = [1u64.to_le_bytes(), (1u64 | 0x18 << 20).to_le_bytes()].concat();
+        let mut root = 2u64.to_le_bytes().to_vec();
+        root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
+        let d = psin(&[(0xA1, recs), (0xB3, refs), (0xB4, u32s(&[1, 2, 3])), (0xC1, root)], &[(0xA1, 0x18, rec), (0xC1, 0x10, top)], 4);
+        let none = |_: u32| None;
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        let i = x[..x.find("<Item type=").unwrap()].rfind('\n').unwrap() + 1;
+        let j = i + x[i..].find("\n    </Item>\n").unwrap() + 13;
+        assert!(x[i..j].contains(">10<") && x[i..j].contains("<Item>1</Item>") && x[i..j].contains("<Item>2</Item>"), "{x}");
+        let copy = x[i..j].replace("<Item type", "<Item new=\"1\" type").replace(">10<", ">20<").replace(">1<", ">5<").replace(">2<", ">6<");
+        let y = format!("{}{copy}{}", &x[..j], &x[j..]).replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
+        let g = apply(&d, 0, &y).unwrap();
+        assert_eq!(to_xml(&g, 0, &Dict(&none)).unwrap().unwrap(), y.replace("<Item new=\"1\" type", "<Item type"));
+        let mut c = g.clone();
+        checksum(&mut c);
+        assert_eq!(c, g, "the checksum holds");
+        // a copy whose own array has an item more than any item's
+        let odd = copy.replace("<_0x00000052 n=\"2\">", "<_0x00000052 n=\"3\">").replace("<Item>6</Item>", "<Item>6</Item>\n        <Item>7</Item>");
+        let z = format!("{}{odd}{}", &x[..j], &x[j..]).replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
+        assert!(format!("{:#}", apply(&d, 0, &z).unwrap_err()).contains("no item of the array has the shape of this one"));
     }
 
     /// A map of a PSO resource gets a pair in the middle: its pairs' region moves to the end of the
