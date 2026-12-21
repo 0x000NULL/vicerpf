@@ -1063,7 +1063,13 @@ doesn't have is refused.
 An entry the archive doesn't have is added. A resource can be added only where its type has no physical block,
 as text tables don't: a new `.zldbmt` in a language archive takes the location of one of its tables, with its own
 sizes. The game loads a table its language's `textdatabases.zmt` names, so add its name there too (an `<Item>` in
-the list, `n` raised). Other resources (models, texture dictionaries) are replaced, not added.
+the list, `n` raised). A resource with a physical block (a model, a texture dictionary) is added from a loose resource
+file, as `cat --loose` writes it, or a sized one (`VRES`), since those say where its virtual block ends.
+
+A model's archive also lists its textures (column 0x97C27D974803FFEC). The game makes the listed ones ready for the far
+levels, and a model without the list draws blank from about 10 m. Thanks to GTSuya-Studio for finding that (#18, #19).
+vicerpf writes the list for you, from the textures the model names, when you add a model or replace one with a model
+that names other textures. `add --textures a,b` gives a list by hand.
 
 `repack --only` makes a new archive: the folder's files are its only entries, laid out as the archive you
 give is (its columns and storage). Give a standalone archive, such as one `extract` wrote, or the whole chain
@@ -1074,8 +1080,11 @@ vicerpf extract data.rpf -p data/lang/american_final.rpf -o x
 vicerpf repack x/data.rpf/data/lang/american_final.rpf extra/ --only -o vicerpf_extra.rpf
 ```
 
-The new archive keeps the id of the one it came from (header +0x10). Two archives the game mounts with
-one id may clash, so give it another (the id is not covered by the signature).
+The new archive gets an id of its own (header +0x10), made from its file name. Two archives the game mounts with one id
+may clash, so give each a different name.
+
+`--like <entry>` is for new models: they take the other columns of that entry of the archive, such as a stock prop's.
+`add` has it too, and in a mod folder a text file `<new entry>.like` holding the stock entry's name does the same.
 
 Each writes a new copy of the archive on disk (never the original; the folder of `-o` is made when it
 does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. Entries left alone keep their bytes as

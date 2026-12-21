@@ -239,7 +239,8 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
                 ensure!(e.is_none(), "{}: an archive is needed", arg("archive")?);
                 let (name, ty, hash32) = vicerpf_core::write::naming(&ctx.exe, entry);
                 ensure!(!a.entries.iter().any(|e| e.name == name), "{entry} is already in {}: patch it without add", a.label);
-                (chain, a, vicerpf_core::write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) })
+                let (virt, bytes) = crate::modpack::resource_file(bytes);
+                (chain, a, vicerpf_core::write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) })
             } else {
                 let (chain, a, e) = ctx.chain(&full(&format!("{}/{}", arg("archive")?.trim_end_matches(['/', '\\']), entry))?)?;
                 let e = e.with_context(|| format!("{entry} is an archive: name an entry"))?;
