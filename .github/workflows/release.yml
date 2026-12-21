@@ -102,8 +102,76 @@ jobs:
           name: wheels-${{ matrix.os }}-${{ matrix.target }}
           path: dist/*.whl
 
+  # The Windows wheel's compiled module, signed as vicerpf.exe is. The signed wheel takes the unsigned one's place
+  # (the same artifact), so SHA256SUMS, the proof of origin and PyPI all get it. Without ARTIFACT_SIGNING_ACCOUNT the
+  # wheel stays as it was built.
+  sign-wheel:
+    needs: wheels
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: wheels-windows-latest-x64
+          path: built
+      # `wheel pack` writes RECORD (each file's hash and size) again, which signing makes wrong
+      - if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        run: |
+          python -m pip install wheel==0.45.1
+          if ($LASTEXITCODE) { throw "wheel did not install" }
+          $w = @(Get-ChildItem built\*.whl)
+          if ($w.Count -ne 1) { throw "$($w.Count) Windows wheels, not 1" }
+          python -m wheel unpack $w[0].FullName --dest unpacked
+          if ($LASTEXITCODE) { throw "the wheel did not unpack" }
+      - if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\unpacked
+          files-folder-filter: pyd
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      # checked in the wheel that goes out, not in the folder it was packed from
+      - if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          python -m wheel pack (Get-ChildItem unpacked -Directory).FullName --dest-dir dist
+          if ($LASTEXITCODE) { throw "the wheel did not pack" }
+          $w = Get-ChildItem dist\*.whl
+          if ($w.Name -ne (Get-ChildItem built\*.whl).Name) { throw "packed as $($w.Name)" }
+          python -m zipfile -e $w.FullName final
+          $m = @(Get-ChildItem final -Recurse -Filter *.pyd)
+          if ($m.Count -ne 1) { throw "$($m.Count) modules in the wheel, not 1" }
+          $s = Get-AuthenticodeSignature $m[0].FullName
+          if ($s.Status -ne 'Valid') { throw "$($m[0].Name) is not signed: $($s.Status) $($s.StatusMessage)" }
+          "signed by $($s.SignerCertificate.Subject)"
+          python -m pip install --no-index $w.FullName
+          if ($LASTEXITCODE) { throw "the signed wheel did not install" }
+          python -c "import vicerpf; print(vicerpf.__file__)"
+          if ($LASTEXITCODE) { throw "vicerpf did not import" }
+      - if: vars.ARTIFACT_SIGNING_ACCOUNT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels-windows-latest-x64
+          path: dist/*.whl
+          overwrite: true
+
   publish:
-    needs: [build, wheels]
+    needs: [build, wheels, sign-wheel]
     runs-on: ubuntu-latest
     permissions:
       contents: write
