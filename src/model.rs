@@ -747,6 +747,11 @@ impl Stores {
         Ok(())
     }
 
+    /// Every texture hash a store holds.
+    pub fn hashes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.index.keys().copied()
+    }
+
     /// The store file that holds a texture.
     pub fn file(&self, hash: u64) -> Option<&Path> {
         self.index.get(&hash).map(|&i| self.files[i].as_path())

@@ -1131,6 +1131,18 @@ is 0 in 154, 11 in 43, 29 in 22, 53 in 4, 103 in 2 and 211 in 1, and +0x60 is 0 
 in 3, so the bucket counts are not fixed. The four objects and the physical block (223
 of the 226 have one) are not decoded.
 
+#### Vehicle stickers and liveries
+
+vehicle_metadata.rpf's `_common/stickers.zmt` (8,424 records on Xbox 1.0.2.1) and `_common/liverys.zmt` (5,141) are
+PSO data. A sticker record (`_0xED9CF5DF`) has a `name` (a 32-bit hash: no string of the package and no text label
+gives it) and three 64-bit fields that are texture store keys (`_0x3950A760`, `_0xAA79DF8A`, `_0xB35F9888`: 8,164,
+616 and 218 of them are textures of the vehicle stores). `convert`'s XML writes such a field as its bytes in file
+order, low first, so `2118404f0f579598` is the key 0x9895570F4F401821. Every other file of the archive names the
+records it uses by their 32-bit name: a vehicle's folder (`jet/vehicleinfostr.zmt`) or a category file of `_common`
+(`rims_stickers_centercaps.zmt`); `common_vehicle.zmt` and `lights_and_vehicleinfo.zmt` name those of every vehicle.
+Of the 10,390 textures of the two loose vehicle stores, models name few (9 in vehicles_flyers.rpf), and the sticker
+records 6,770. `vicerpf names textures` labels a texture by the owners that name its record (src/texlabels.rs).
+
 #### Type 89 (zscript)
 
 The place function 0x142994AA0 calls 0x143E091C0: the base constructor 0x14209E200, the object vtable

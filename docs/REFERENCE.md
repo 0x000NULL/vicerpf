@@ -22,6 +22,18 @@ in the file that names an entry (any layout: one per line, `name<TAB>note`, `0xH
 `--no-scan` skips reading the archives' contents. `names stats` also counts named entries whose joaat
 column disagrees with the name, which should stay 0.
 
+**Texture names.** A texture store keys each texture by the name64 of its name, but for most textures no file holds
+the name. `vicerpf names textures <game>` does two things. It adds the real names the game builds from two words of
+other names (`caddy_livery`, `freightcar_decal01`: every pair of known name words joined by `_`, kept when a store
+holds its hash) to the name list: 480 on Xbox 1.0.2.1, 23 of them for the 11,166 vehicle textures. Then it labels
+textures by where the game uses them and writes the labels to `texture-labels.tsv` beside the name list: a vehicle
+sticker or livery by the vehicle (or category file) whose metadata names it, `jet/sticker_6`, counted in the order
+of the records in vehicle_metadata's `_common/stickers.zmt` and `_common/liverys.zmt`; and a texture a vehicle model
+names by that model, `jet_hi/texture`, with `(+N)` when N more owners use it. On 1.0.2.1 it labels 7,662 textures
+(5,195 stickers, 2,466 by model) in about a minute. A label isn't the texture's name; the hash stays beside it. The
+viewer shows `jet/sticker_6 de78289907531ad3`, and `convert` names the PNG `jet.sticker_6.de78289907531ad3.png`, which
+`mod pack` reads back by its last 16 hex digits. The labels need the entries' names, so run `names build` first.
+
 `names export <file>` writes your list in ViceViewerVI's layout (`name<TAB>source` lines, gzip when the file ends in
 `.gz`): names only, nothing from the game, so you can share it with other tools. Without options it writes the names
 no list under the `third_party` folder of the data folder has. `--all` writes every name with its source, and
@@ -321,7 +333,8 @@ Each entry goes to its own path under the output folder, by what it holds:
   status 0), and the rest of their dictionary converts. Of the 132 textures in DXGI 10, 24, 34, 41, 49, 61 and 65, which
   builds before this one left out, 14 convert now and 118 are volumes.
 - Loose RDS5 texture stores (`data/ttdb/**/*.ttpf`, BCPack- or zlib-compressed) go to a folder with one
-  PNG per texture, named by the name list or by the 16 hex digits of the texture's hash (src/ttpf.rs;
+  PNG per texture, named by the name list, else by its label (`names textures`) and its hash, else by the
+  16 hex digits of the texture's hash (src/ttpf.rs;
   BCPack and BCn decoded by bcpack-rs); `<store>.ttpf/<texture>` converts one. Only each texture's own
   chunks are read. The levels a texture holds are counted as the game counts them (docs/FORMAT.md,
   "Texture stores"), here and for a model's textures alike; bcpack-rs counts otherwise for 254,029 of

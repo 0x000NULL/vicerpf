@@ -43,6 +43,7 @@ mod refs;
 mod script;
 mod search;
 mod sound;
+mod texlabels;
 mod texttable;
 mod texture;
 mod things;
@@ -698,6 +699,13 @@ enum NamesCmd {
         #[arg(long, value_name = "FILE")]
         with_source: Option<PathBuf>,
     },
+    /// Label the texture stores' textures whose names the build left out, from where the game uses them
+    /// (vehicle stickers and liveries by their vehicle, textures by the models that name them), and write the
+    /// labels beside the name list (texture-labels.tsv); the viewer and convert show them next to the hash
+    Textures {
+        /// The game folder
+        dir: PathBuf,
+    },
     /// How many entries of each archive the name list names; with --unnamed, which archives and entry
     /// types have the most entries it does not name
     Stats {
@@ -1067,7 +1075,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     let start = match &cli.cmd {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Script { path, .. } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
-        Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
+        Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Textures { dir } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
@@ -1167,6 +1175,23 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Names { cmd: NamesCmd::Build { dir, max_mb, add, no_scan, offline, with_source } } => names_build(ctx, &dir, max_mb, &add, !no_scan, !offline, with_source.as_deref()),
         Cmd::Names { cmd: NamesCmd::Stats { dir, unnamed } } => names_stats(&ctx, &dir, unnamed),
+        Cmd::Names { cmd: NamesCmd::Textures { dir } } => {
+            // real names first: the ones the game builds from two words of other names go into the name list
+            let textures: HashSet<u64> = model::Stores::open(&dir).hashes().collect();
+            let pairs = texlabels::word_pairs(ctx.names.all(), &textures);
+            let added = pairs.iter().filter(|n| ctx.names.add_how(n, "texture: two words of known names")).count();
+            if added > 0 {
+                let p = ctx.names.path.clone().context("no place for the name list: pass --names")?;
+                ctx.names.save(&p)?;
+            }
+            println!("{} texture names from two words ({added} new in the name list)", pairs.len());
+            let labels = texlabels::build(&ctx, &dir)?;
+            let p = texlabels::path().context("no data folder for texture-labels.tsv")?;
+            texlabels::save(&labels, &p)?;
+            let kinds = ["/sticker_", "/livery_", "/texture"].map(|k| labels.values().filter(|l| l.contains(k)).count());
+            println!("{} textures labelled ({} stickers, {} liveries, {} by model), written to {}", labels.len(), kinds[0], kinds[1], kinds[2], p.display());
+            Ok(())
+        }
         Cmd::Index { dir } => package::build_index(&ctx, &dir).map(|_| ()),
         Cmd::Catalog { kind, dir, glb, out, what } => match kind.as_str() {
             "export" => catalog::export(&ctx, &exe_path, &dir, &out.context("catalog export needs --out <folder>")?),
@@ -1754,8 +1779,11 @@ fn info(ctx: &Ctx, a: &Archive) -> Result<()> {
 fn names_build(ctx: Ctx, dir: &Path, max_mb: u64, add: &[PathBuf], scan: bool, fetch: bool, sources: Option<&Path>) -> Result<()> {
     let path = ctx.names.path.clone().context("no place for the name list: pass --names")?;
     let archives = ctx.archives(dir)?;
-    let need: HashSet<u64> = archives.iter().flat_map(|a| a.entries.iter().map(|e| e.name)).collect();
-    eprintln!("{} archives, {} distinct names to find, {} known", archives.len(), need.len(), ctx.names.len());
+    let mut need: HashSet<u64> = archives.iter().flat_map(|a| a.entries.iter().map(|e| e.name)).collect();
+    // the texture stores key textures by the same hash of their names: those are names to find too
+    let stores = model::Stores::open(dir);
+    let textures = stores.hashes().filter(|h| need.insert(*h)).count();
+    eprintln!("{} archives, {} distinct names to find ({textures} of them textures of the stores), {} known", archives.len(), need.len(), ctx.names.len());
     // each name with the file it was found in; an entry as \x01<archive index>\x01<hash>, its path written at the end
     let found = std::sync::Mutex::new(HashMap::<String, String>::new());
     let formats = std::sync::Mutex::new(HashSet::<String>::new());

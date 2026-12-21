@@ -495,10 +495,12 @@ fn readable(platform: &Platform, t: &bcpack::ttpf::Texture) -> bool {
     t.array_size == 1 && f.bytes.zip((platform.tiling)(t.tile_mode as u8)).is_some_and(|(b, tl)| (tl.pattern)(b, f.block).is_some())
 }
 
-/// The hash a file stem names: 16 hex digits, or a name (its name64, the store's key).
+/// The hash a file stem names: 16 hex digits (also as the last part after a label, as `convert` writes a
+/// labelled texture: `jet.sticker_3.38bd28950eaed980`), or a name (its name64, the store's key).
 pub(crate) fn key(stem: &str) -> u64 {
-    match u64::from_str_radix(stem, 16) {
-        Ok(h) if stem.len() == 16 => h,
+    let last = stem.rsplit('.').next().unwrap_or(stem);
+    match u64::from_str_radix(last, 16) {
+        Ok(h) if last.len() == 16 => h,
         _ => vicerpf_core::hash::name64(stem),
     }
 }
@@ -864,6 +866,16 @@ pub fn split(rel: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    /// A file stem names its texture by 16 hex digits, also after a label as `convert` writes it, or by its name.
+    #[test]
+    fn a_stem_names_its_texture_after_a_label_too() {
+        assert_eq!(key("38bd28950eaed980"), 0x38bd_2895_0eae_d980);
+        assert_eq!(key("jet.sticker_6.de78289907531ad3"), 0xde78_2899_0753_1ad3);
+        assert_eq!(key("filter_story"), vicerpf_core::hash::name64("filter_story"));
+        assert_eq!(key("a.b.not_hex_here"), vicerpf_core::hash::name64("a.b.not_hex_here"));
+    }
+
     use super::*;
     use vicerpf_core::platform::XBOX_SERIES;
 

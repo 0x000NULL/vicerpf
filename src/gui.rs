@@ -268,8 +268,14 @@ impl App<'_> {
     fn info(&self, p: &str) -> Result<Value> {
         if let Some(st) = self.store(p)? {
             let size = std::fs::metadata(&st.path)?.len();
-            let name = |h: u64| self.ctx.names.get(h).map(crate::safe).unwrap_or_else(|| format!("{h:016x}"));
-            let textures: Vec<Value> = st.textures.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": name(t.hash), "file": name(t.hash), "w": t.width, "h": t.height, "dxgi": t.dxgi, "levels": t.mips })).collect();
+            // a name from the name list, else a label of where it is used (texlabels) beside the hash
+            let name = |h: u64| match (self.ctx.names.get(h), crate::texlabels::get().get(&h)) {
+                (Some(n), _) => crate::safe(n),
+                (None, Some(l)) => format!("{l} {h:016x}"),
+                (None, None) => format!("{h:016x}"),
+            };
+            let file = |h: u64| crate::texlabels::stem(h, self.ctx.names.get(h));
+            let textures: Vec<Value> = st.textures.iter().enumerate().map(|(i, t)| json!({ "i": i, "name": name(t.hash), "file": file(t.hash), "w": t.width, "h": t.height, "dxgi": t.dxgi, "levels": t.mips })).collect();
             return Ok(json!({ "path": p, "size": size, "kind": "textures", "what": "texture store", "textures": textures }));
         }
         let d = self.bytes(p)?;

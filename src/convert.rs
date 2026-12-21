@@ -461,7 +461,7 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
     };
     let up = std::cell::OnceCell::new();
     for t in textures {
-        let name = only.map(crate::safe).or_else(|| names.get(t.hash).map(crate::safe)).unwrap_or_else(|| format!("{:016x}", t.hash));
+        let name = only.map(crate::safe).unwrap_or_else(|| crate::texlabels::stem(t.hash, names.get(t.hash)));
         match store_texture(&st, t, &up, dds_too) {
             Ok((ext, bytes)) => {
                 write(&with_ext(&dir.join(&name), ext), &bytes)?;
