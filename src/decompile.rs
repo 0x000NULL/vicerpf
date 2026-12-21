@@ -830,6 +830,28 @@ struct Cell {
     w: usize,
 }
 
+/// A builtin call's (cells popped, cells pushed) from its net change `ne` and the stack it runs on.
+fn builtin_shape(st: &[Cell], ne: i32) -> (usize, usize) {
+    if ne >= 1 {
+        return (0, ne as usize);
+    }
+    if st.len() as i32 + ne <= 0 {
+        return ((-ne) as usize, 0);
+    }
+    for p in [1i32, 0] {
+        let pops = p - ne;
+        if pops < 0 || pops as usize > st.len() {
+            continue;
+        }
+        // the cut must fall between values, not inside one
+        let cut = st.len() - pops as usize;
+        if cut == st.len() || st[cut].k == 0 {
+            return (pops as usize, p as usize);
+        }
+    }
+    ((1 - ne) as usize, 1)
+}
+
 /// The text of one cell on its own: cell k of local_N is local_(N+k).
 fn part(x: &Cell) -> String {
     if x.w == 1 {
@@ -1443,11 +1465,21 @@ impl Func<'_, '_> {
                 let a = pop!(1);
                 stmt!(format!("*{} = {};", a.at(98), v.t));
             }
+            138 | 367 | 369 => {
+                // a builtin method: what it returns is not in the instruction. Nothing left after it: it returns
+                // nothing. Else one value, unless taking that many cells would split a value of several (an
+                // entity compared with null takes 2 + 2 cells and returns 1).
+                let (pops, pushes) = builtin_shape(&s.st, ne);
+                let args = s.popvals(pops, &mut tmp)?;
+                let name = if op == 138 { format!("builtin{}_m{}", b(1), b(0)) } else { format!("{}_{:02x}{:02x}", m.replace('.', "_"), b(0), b(1)) };
+                let e = ex(format!("{name}({})", args.iter().map(|a| a.t.as_str()).collect::<Vec<_>>().join(", ")), 99, true);
+                if pushes > 0 { s.push(e, pushes) } else { stmt!(format!("{};", e.t)) }
+            }
             _ => {
                 // anything else: read as one value op from its net change (or a statement when it only pops)
                 let (pops, pushes) = if ne >= 1 {
                     (0, ne as usize)
-                } else if ne <= -2 || matches!(op, 138 | 367 | 369) {
+                } else if ne <= -2 {
                     ((-ne) as usize, 0)
                 } else {
                     ((1 - ne) as usize, 1)
@@ -2296,6 +2328,17 @@ mod tests {
     }
 
     #[test]
+    fn a_builtin_call_returns_its_value_or_stands_alone() {
+        use A::*;
+        // two 2-cell values compared by a builtin (4 cells in, 1 out): its value is returned, the values stay whole
+        let t = one(&[I(131, vec![0x04]), I(20, vec![0, 2]), I(20, vec![2, 2]), I(138, vec![4, 21]), I(145, vec![])]);
+        assert_eq!(t, "var f_0()  // +0x0\n{\n    return builtin21_m4(local_0, local_2);\n}\n\n");
+        // a builtin that leaves the stack empty returns nothing: a statement
+        let t = one(&[I(131, ENTER1.to_vec()), I(2, vec![]), I(138, vec![5, 6]), I(144, vec![])]);
+        assert_eq!(t, "void f_0(arg0)  // +0x0\n{\n    builtin6_m5(arg0);\n    return;\n}\n\n");
+    }
+
+    #[test]
     fn a_function_with_an_unknown_effect_is_its_listing() {
         use A::*;
         // two builtin method calls: one function cannot tell both effects (one alone it solves from the return)
@@ -2366,6 +2409,18 @@ mod tests {
     arg0.f_40 = 0;
     initobj(&arg0.f_44, 4);
     return;
+}
+
+");
+        // a builtin's value in a condition (V47): an entity compared with a null one, 2 + 2 cells in and 1 out
+        let headerdata = &pk.names[pk.by_hash[&0xB6CB_0CEB]];
+        assert_eq!(pk.program(headerdata, Some(0xCC66D)).unwrap(), "var f_cc66d(arg0, arg1)  // +0xcc66d
+{
+    initobj(&local_0, 16);
+    if (builtin21_m4(arg0, local_0)) {
+        return 0;
+    }
+    return native_3c07510(arg0);
 }
 
 ");

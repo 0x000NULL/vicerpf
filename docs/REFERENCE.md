@@ -251,11 +251,12 @@ Each entry goes to its own path under the output folder, by what it holds:
   its code offset, so it lines up with the listing. `vicerpf script <entry>` writes one program to standard
   output, `--function f_<offset>` one function of it. It reads every program of the entry's archive (calls,
   types and vtables come from the others) and takes about 5 seconds for the story package. Of its 571,377
-  functions, 563,631 come out as code (32,070 of them with a `goto` where the jumps don't nest) and 7,746 as
+  functions, 563,631 come out as code (31,970 of them with a `goto` where the jumps don't nest) and 7,746 as
   their listing, with the reason: an instruction whose stack effect isn't known (mostly an element of an
   array of structs, `ldelem.n`, or a builtin method, `callbuiltin`). Types are `T<index>` (another program's
-  `<program>.T<index>`), virtual calls `obj->T<index>_v<slot>(...)`; names of functions, fields and types
-  aren't known.
+  `<program>.T<index>`), virtual calls `obj->T<index>_v<slot>(...)`, builtin methods `builtin<type>_m<method>(...)`
+  (one that leaves the stack empty is a statement; else it returns one value, unless that would split an argument
+  of several cells); names of functions, fields and types aren't known.
 
   A `native` line gives the handler, then its argument cells and its result cells (an entity is 2 cells, as
   ViceHook's table counts them; the argument counts match the table's for every named native of a program
