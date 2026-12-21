@@ -519,7 +519,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         store(Path::new(file), Some(stem), out, &ctx.names, dds, &mut n)?;
         return report(ctx, &n);
     }
-    let names = joaat_names(exe)?;
+    let names = dictionary(ctx, exe);
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = Dict(&lookup);
     // `<dictionary>.ztd/<texture>` (`.png` or `.dds` after it too): that texture alone, as of a store
@@ -607,20 +607,32 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     report(ctx, &n)
 }
 
-/// Names for the decompiler's constants (src/decompile.rs): the joaat of every name of the name list (each part and
-/// stem) and of the executable's strings that read as names, and the English text labels of `game`.
-pub fn script_consts(ctx: &Ctx, exe: &Path) -> crate::decompile::Consts {
-    let named = |t: &str| t.len() >= 3 && t.len() < 64 && t.bytes().any(|b| b.is_ascii_alphabetic()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@.:-".contains(&b));
-    let mut joaat: HashMap<u32, String> = joaat_names(exe).unwrap_or_default().into_iter().filter(|(_, t)| named(t)).collect();
+/// Whether a string reads as a name (letters, digits and `_@.:-`, a letter among them, 3 to 63 bytes).
+fn name_like(t: &str) -> bool {
+    t.len() >= 3 && t.len() < 64 && t.bytes().any(|b| b.is_ascii_alphabetic()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@.:-".contains(&b))
+}
+
+/// joaat -> name for reading: the executable's strings (`joaat_names`) and every part and stem of the name list's
+/// names. For what people read (convert's XML, the viewer, the decompiler); code that looks for a member by its
+/// hash keeps `joaat_names`.
+pub fn dictionary(ctx: &Ctx, exe: &Path) -> HashMap<u32, String> {
+    let mut joaat = joaat_names(exe).unwrap_or_default();
     for n in ctx.names.all() {
         for part in n.split('/') {
             for t in [part, part.split('.').next().unwrap_or(part)] {
-                if named(t) {
+                if name_like(t) {
                     joaat.entry(hash::joaat(t)).or_insert_with(|| t.to_string());
                 }
             }
         }
     }
+    joaat
+}
+
+/// Names for the decompiler's constants (src/decompile.rs): `dictionary`'s names that read as names, and the English
+/// text labels of `game`.
+pub fn script_consts(ctx: &Ctx, exe: &Path) -> crate::decompile::Consts {
+    let joaat: HashMap<u32, String> = dictionary(ctx, exe).into_iter().filter(|(_, t)| name_like(t)).collect();
     let mut labels = HashMap::new();
     if let Some(game) = exe.parent() {
         if let Ok((a, _)) = ctx.open(&format!("{}/data.rpf/data/lang/american_final.rpf", game.display())) {

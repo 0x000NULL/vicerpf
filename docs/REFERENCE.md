@@ -272,7 +272,12 @@ Each entry goes to its own path under the output folder, by what it holds:
   when it's the joaat hash of a name of your name list or a name-like string of the executable, as the number with
   its English text in a comment when it's a text label (`data/lang/american_final.rpf`), and as a float when its bits
   are a short float (`-1.0f` for -1082130432); else as the number. Over the story package that's 239,120 names and
-  49,746 text labels.
+  49,746 text labels. Names of your own for functions, statics and globals go in a file `VICERPF_SCRIPT_NAMES` points
+  at, `program<TAB>token<TAB>name` a line (`native	f_1bb42	speech_request_defaults`, `#` for a comment): the text then
+  uses them (`native.speech_request_defaults(t1)`), the function's line keeping its code offset.
+- `convert`'s XML, the MCP server's `convert` and the viewer name hashes with the executable's strings and also every
+  part and stem of your name list's names: in vehicle_metadata's `common_vehicle.zmt` that names 29,684 more members
+  (264,683 in all) and 15,449 more values.
 
   A `native` line gives the handler, then its argument cells and its result cells (an entity is 2 cells, as
   ViceHook's table counts them; the argument counts match the table's for every named native of a program

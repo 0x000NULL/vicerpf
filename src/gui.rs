@@ -1158,7 +1158,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root, dict: convert::joaat_names(exe)?, cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()), credits: credits() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()), credits: credits() };
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     std::thread::scope(|scope| -> Result<()> {

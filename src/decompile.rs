@@ -236,6 +236,66 @@ pub fn konst(v: i32, c: Option<&Consts>) -> String {
     v.to_string()
 }
 
+/// Names of your own for functions, statics and globals: a file VICERPF_SCRIPT_NAMES names, `program<TAB>token<TAB>name`
+/// a line (`native<TAB>f_1bb42<TAB>speech_request_defaults`), the token as the text writes it. Read once.
+pub fn own_names() -> &'static HashMap<(String, String), String> {
+    static N: std::sync::OnceLock<HashMap<(String, String), String>> = std::sync::OnceLock::new();
+    N.get_or_init(|| {
+        let Some(p) = std::env::var_os("VICERPF_SCRIPT_NAMES") else { return HashMap::new() };
+        let text = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+            eprintln!("warning: VICERPF_SCRIPT_NAMES ({}): {e}; no names of your own", std::path::Path::new(&p).display());
+            String::new()
+        });
+        text.lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                let (prog, tok, name) = (f.next()?.trim(), f.next()?.trim(), f.next()?.trim());
+                Some(((prog.to_string(), tok.to_string()), name.to_string()))
+            })
+            .collect()
+    })
+}
+
+/// `text` of program `own` with the tokens `names` has (a function, static or global: `f_1bb42`, `native.f_1bb42`)
+/// in their names.
+pub fn rename(text: &str, own: &str, names: &HashMap<(String, String), String>) -> String {
+    if names.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        let (prog, tok) = match word.rsplit_once('.') {
+            Some((p, t)) => (p, t),
+            None => (own, word.as_str()),
+        };
+        match names.get(&(prog.to_string(), tok.to_string())) {
+            Some(n) if word.contains('.') => out.push_str(&format!("{prog}.{n}")),
+            Some(n) => out.push_str(n),
+            None => out.push_str(word),
+        }
+        word.clear();
+    };
+    let mut in_str = false;
+    for c in text.chars() {
+        if in_str {
+            out.push(c);
+            in_str = c != '"';
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || c == '_' || (c == '.' && !word.is_empty()) {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            in_str = c == '"';
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// Every program of a script archive, with what one needs from the others: function signatures, types, vtables.
 pub struct Package<'a> {
     progs: Vec<Program<'a>>,
@@ -708,7 +768,7 @@ impl<'a> Package<'a> {
             let _ = writeln!(out);
         }
         out.push_str(&text);
-        Ok(out)
+        Ok(rename(&out, &self.names[p], own_names()))
     }
 
     fn listing(&self, p: usize, f: usize, why: &str) -> String {
@@ -2322,6 +2382,18 @@ mod tests {
         assert_eq!(konst(1_127_481_344, None), "180.0f");
         assert_eq!(konst(20000, Some(&c)), "20000", "a small number stays a number");
         assert_eq!(konst(-1_292_674_011, Some(&c)), "-1292674011", "a hash nothing names stays the number");
+    }
+
+    #[test]
+    fn names_of_your_own_replace_tokens() {
+        let names: HashMap<(String, String), String> = [
+            (("native".to_string(), "f_1bb42".to_string()), "speech_request_defaults".to_string()),
+            (("gym".to_string(), "static_10".to_string()), "lifts".to_string()),
+        ]
+        .into();
+        let t = "void f_1f81(arg0)\n    native.f_1bb42(t1);\n    static_10 = \"f_1bb42 static_10\";\n    gym.static_10 = 1;\n";
+        assert_eq!(rename(t, "gym", &names), "void f_1f81(arg0)\n    native.speech_request_defaults(t1);\n    lifts = \"f_1bb42 static_10\";\n    gym.lifts = 1;\n");
+        assert_eq!(rename(t, "native", &names), "void f_1f81(arg0)\n    native.speech_request_defaults(t1);\n    static_10 = \"f_1bb42 static_10\";\n    gym.lifts = 1;\n");
     }
 
     #[test]

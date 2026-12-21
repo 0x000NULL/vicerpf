@@ -194,7 +194,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let (a, e) = ctx.open(&full(arg("path")?)?)?;
             let e = e.context("that is an archive: convert one entry")?;
             let d = a.read(&ctx.exe, &e)?;
-            let names = crate::convert::joaat_names(&exe_path(dir)?)?;
+            let names = crate::convert::dictionary(ctx, &exe_path(dir)?);
             let lookup = |h: u32| names.get(&h).cloned();
             let dict = crate::psin::Dict(&lookup);
             let name = ctx.name(&e);
