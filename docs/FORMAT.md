@@ -439,8 +439,13 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   rest of a TOC whenever chunk 1 is there (0x1408EC210 -> 0x1406BD050). Chunk 9 is rewritten to list the types of
   the entries written. Each chunk is padded to 8 and the section B to 16. Header +0x30 is kept as it was
   even when it no longer matches; only decryption (0x140A34890) reads it, and a clear TOC is not
-  decrypted. Chunk 4 is copied as it is and an added entry's name is not put in it; what the game uses
+  decrypted. Chunk 4 is copied as it is unless a model's texture list is written (below); what the game uses
   it for beyond 0x97C27D's indices is not known.
+- A model's texture list (0x97C27D974803FFEC) is the 64-bit hashes of textures, as rising indices into chunk 4, which
+  is sorted: one byte each when chunk 4 has 256 hashes or fewer, else two (all 241,209 lists of 1.0.2.1). In a seventh of
+  the package's models the list is every texture the model's shaders name, less the one under parameter 0x2C8D7182 (the
+  model's own, in no store), sometimes with a few more that are nowhere in the model's file. A new hash moves the places
+  of those after it, so vicerpf then writes chunk 4 and every list of the archive anew.
 - Header +0x0C is written as 0: the block it sizes is not written (Chunk 5 and the trailing block).
   +0x28 is kept as it was.
 - Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the

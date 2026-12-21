@@ -355,6 +355,16 @@ fn shader_maps(r: &R, sg: usize) -> Vec<(u32, u64)> {
     out
 }
 
+/// The shader parameter whose texture is the model's own, in no store: 18,581 of the 18,775 textures under it that a
+/// sampled seventh of the package's models name are not in the model's texture list (measured 2026-12-21).
+const OWN_TEXTURE: u32 = 0x2C8D_7182;
+
+/// The textures an archive lists for a model entry (`COL_TEXTURES`; the game makes them ready for its far levels, and
+/// draws a model without the list with no textures from about 10 m): every one its shaders name but `OWN_TEXTURE`'s.
+pub fn listed_textures(d: &[u8], virt: usize) -> Result<Vec<u64>> {
+    Ok(maps(d, virt)?.into_iter().filter(|m| m.1.iter().any(|&p| p != OWN_TEXTURE)).map(|m| m.0).collect())
+}
+
 /// The textures the shaders of a `.zdr`, `.zdd` or `.zft` entry (virtual block `virt` bytes) name, every map
 /// (DiffuseTex, BumpTex, SpecularTex, the rest of a shader's texture entries), each texture once in the order
 /// met with the parameters that name it. The geometry is not read.

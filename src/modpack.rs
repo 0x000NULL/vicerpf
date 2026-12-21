@@ -10,7 +10,7 @@ use crate::{texttable, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use vicerpf_core::{platform::Platform, rpf::Archive, write};
+use vicerpf_core::{platform::Platform, rpf::{self, Archive}, write};
 
 /// The files under `dir`, by their path relative to it (with '/').
 pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
@@ -156,6 +156,44 @@ pub(crate) fn sized(bytes: &[u8]) -> Option<(u64, &[u8])> {
     (16 + word(8) + word(12) == bytes.len() as u64).then(|| (word(8), &bytes[16..]))
 }
 
+/// A file that says where a resource's virtual block ends: a sized resource file (VRES) or a loose resource
+/// (RSC8, as `cat --loose` writes it). Gives that size and the blocks; any other file comes back as it is.
+pub(crate) fn resource_file(bytes: Vec<u8>) -> (Option<u64>, Vec<u8>) {
+    if let Some((v, body)) = sized(&bytes) {
+        return (Some(v), body.to_vec());
+    }
+    match write::read_loose(&bytes) {
+        Ok((v, body)) => (Some(v), body.to_vec()),
+        Err(_) => (None, bytes),
+    }
+}
+
+/// Puts into `edits` the texture list of each model in `changes` whose entry has none, or one without a texture the
+/// new model names. A list given already stays, and so does one that has them all (some list more than the model's own).
+pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<Item = &'c write::Change>, edits: &mut write::Edits) -> Result<()> {
+    let mut have = None;
+    for c in changes {
+        let key = (c.name, c.ty);
+        if !c.ty.and_then(|t| ctx.exe.ext(t)).is_some_and(|x| ["zdr", "zdd", "zft"].contains(&x)) || edits.textures.iter().any(|t| t.0 == key) || !a.columns.iter().any(|c| c.0 == rpf::COL_TEXTURES) {
+            continue;
+        }
+        let old = a.entries.iter().position(|e| (e.name, e.ty) == key);
+        let Some(virt) = c.virt.or(old.map(|i| a.entries[i].virt)) else { continue };
+        let list = crate::model::listed_textures(&c.bytes, virt as usize)?;
+        let lists = match &have {
+            Some(l) => l,
+            None => have.insert(a.texture_lists(&ctx.exe)?),
+        };
+        // an entry added like another starts with that one's list
+        let from = old.or_else(|| edits.like.iter().find(|l| l.0 == key).and_then(|l| a.entries.iter().position(|e| (e.name, e.ty) == l.1)));
+        let has = from.and_then(|i| lists[i].as_ref());
+        if list.iter().any(|t| has.is_none_or(|h| !h.contains(t))) {
+            edits.textures.push((key, list));
+        }
+    }
+    Ok(())
+}
+
 /// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
 /// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
 /// would not keep its size.
@@ -295,6 +333,17 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             None => {
                 let rel = parts.join("/");
                 if let Some((stem, what)) = edit_of(&rel) {
+                    if rel.to_ascii_lowercase().ends_with(".like") {
+                        let stock = unconvert::utf8(&read(&file)?, &file)?.trim().replace('\\', "/");
+                        match find(&stock) {
+                            Some(i) => {
+                                let (name, ty, _) = write::naming(&ctx.exe, stem);
+                                edits.like.push(((name, ty), (a.entries[i].name, a.entries[i].ty)));
+                            }
+                            None => r.errors.push(format!("{path}: it names {stock:?}, which is not in {}", a.label)),
+                        }
+                        continue;
+                    }
                     let Some(i) = find(stem) else {
                         r.errors.push(format!("{path}: {stem} is not in the game, so it cannot be {what}"));
                         continue;
@@ -364,7 +413,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     Some(h) => (h, None),
                     None => (name, hash32),
                 };
-                changes.push((path, write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
+                // a new resource with a physical block comes as a loose or sized resource file, which says its blocks
+                let (virt, bytes) = resource_file(bytes);
+                changes.push((path, write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
     }
@@ -437,13 +488,17 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
     }
     let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
-    let edited = !edits.delete.is_empty() || !edits.rename.is_empty();
+    let by_hand = !edits.is_empty();
+    if let Err(e) = texture_lists(ctx, a, changes.iter(), &mut edits) {
+        r.errors.push(format!("{}: a model's texture list: {e:#}", a.label));
+    }
+    let edited = !edits.is_empty();
     match out {
         Some(out) if r.errors.is_empty() && edited => {
             r.rebuilt = true;
             write::rebuild_edits(&ctx.exe, a, changes, &edits, out)?
         }
-        None if edited => {
+        None if by_hand => {
             if let Err(e) = write::check_edits(&ctx.exe, a, changes, &edits) {
                 r.errors.push(format!("{}: {e:#}", a.label));
             }
@@ -472,7 +527,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
 /// and what is done to it.
 pub fn edit_of(rel: &str) -> Option<(&str, &'static str)> {
     let lower = rel.to_ascii_lowercase();
-    [(".delete", "taken out"), (".rename", "renamed")].into_iter().find_map(|(x, what)| lower.ends_with(x).then(|| (&rel[..rel.len() - x.len()], what)))
+    [(".delete", "taken out"), (".rename", "renamed"), (".like", "added like another entry")].into_iter().find_map(|(x, what)| lower.ends_with(x).then(|| (&rel[..rel.len() - x.len()], what)))
 }
 
 /// Whether a file of the package that mod files go into is a texture store (`.ttpf`), not an archive.
@@ -1114,6 +1169,48 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// A new prop in a new archive (VICERPF_GAME_DIR), as `repack --only --like` makes it: a stock billboard under a
+    /// name of its own gets the stock's texture list by itself, and its other columns. And every texture
+    /// vicerpf would list for the archive's own models is in the game's list for them.
+    #[test]
+    #[ignore]
+    fn a_new_prop_gets_its_texture_list() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let at = format!("{}/levels.rpf/levels/americas/props/roadside/am_billboards.rpf", dir.to_string_lossy().replace('\\', "/"));
+        let (a, _) = ctx.open(&at).unwrap();
+        let lists = a.texture_lists(&ctx.exe).unwrap();
+        let mut same = 0;
+        for (e, l) in a.entries.iter().zip(&lists).filter(|(e, _)| e.virt > 0) {
+            let l = l.clone().unwrap_or_default();
+            let ours = crate::model::listed_textures(&a.read(&ctx.exe, e).unwrap(), e.virt as usize).unwrap();
+            // the game's may hold a few more, which are nowhere in the model's file (1 to 5 on 19 of these 64)
+            assert!(ours.iter().all(|t| l.contains(t)), "{}", ctx.name(e));
+            same += (ours.len() == l.len()) as usize;
+        }
+        assert_eq!((same, a.entries.len()), (45, 64));
+        let stock = a.entries.iter().position(|e| ctx.names_entry("prefab_am_billboard_l_10a.zdr", e)).unwrap();
+        let e = &a.entries[stock];
+        let bytes = a.read(&ctx.exe, e).unwrap();
+        let (name, ty, hash32) = write::naming(&ctx.exe, "vh_test_billboard.zdr");
+        let changes = || vec![write::Change { virt: Some(e.virt), name, hash32, ty, bytes: bytes.clone(), raw: false }];
+        let mut edits = write::Edits { delete: a.entries.iter().map(|e| (e.name, e.ty)).collect(), like: vec![((name, ty), (e.name, e.ty))], ..Default::default() };
+        texture_lists(&ctx, &a, changes().iter(), &mut edits).unwrap();
+        let out = std::env::temp_dir().join(format!("vicerpf-newprop-{}.rpf", std::process::id()));
+        write::rebuild_edits(&ctx.exe, &a, changes(), &edits, &mut std::fs::File::create(&out).unwrap()).unwrap();
+        let n = Archive::open(&ctx.exe, &out).unwrap();
+        assert_eq!((n.entries.len(), n.entries[0].name, n.entries[0].virt), (1, name, e.virt));
+        assert_eq!(n.read(&ctx.exe, &n.entries[0]).unwrap(), bytes);
+        assert_eq!(n.texture_lists(&ctx.exe).unwrap()[0], lists[stock]);
+        let floats = |a: &Archive, i: usize| {
+            let (toc, raws) = a.raw_toc(&ctx.exe).unwrap();
+            let v = &raws[i].iter().find(|v| v.0 == rpf::ARRAY_COLUMNS[4]).unwrap().1;
+            let o = u32::from_le_bytes(v[..4].try_into().unwrap()) as usize;
+            toc[o..o + 16].to_vec()
+        };
+        assert_eq!(floats(&n, 0), floats(&a, stock));
+        let _ = std::fs::remove_file(out);
+    }
+
     /// `pack --loose` with streamed resources (VICERPF_GAME_DIR): a .ztyp's XML, inside an archive nested in levels.rpf,
     /// comes out as stream/<name> with the header the game's archive would give it and the entry read back from it;
     /// a file the mod has under stream/ is copied when it reads as a loose resource and refused when it doesn't.
@@ -1335,6 +1432,25 @@ pub(crate) mod tests {
         assert_eq!(sized(&v2), None); // an unknown version
         assert_eq!(sized(b"VRES"), None);
         assert_eq!(sized(&[0u8; 0x80]), None); // a resource as `cat` writes it
+    }
+
+    /// A new resource comes as a loose resource (RSC8) or a sized resource file (VRES): both give the
+    /// virtual block's size and the blocks; any other file is taken as it is.
+    #[test]
+    fn a_resource_file_says_its_blocks() {
+        let body: Vec<u8> = (0..0x50u8).collect();
+        let mut loc = vec![0u8; 8];
+        loc[..4].copy_from_slice(&(0x30u32 | 2).to_le_bytes());
+        loc[4..].copy_from_slice(&(0x20u32 | 1).to_le_bytes());
+        let loose = write::loose_resource(&loc, &body, Some(0x30)).unwrap();
+        assert_eq!(resource_file(loose), (Some(0x30), body.clone()));
+        let mut vres = b"VRES".to_vec();
+        for w in [1u32, 0x30, 0x20] {
+            vres.extend(w.to_le_bytes());
+        }
+        vres.extend(&body);
+        assert_eq!(resource_file(vres), (Some(0x30), body.clone()));
+        assert_eq!(resource_file(b"just a file".to_vec()), (None, b"just a file".to_vec()));
     }
 
     /// A whole file for an entry that `convert` reads must read as the same format: a text table's
