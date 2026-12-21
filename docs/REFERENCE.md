@@ -1110,6 +1110,16 @@ ViceHook logged of `ttdb_vehicles_loose_1_1.ttpf` under larp: each offset found,
 sizes, and with the texture's own image every chunk equal to the game's chunk inflated
 (`ttpf::tests::a_stores_chunks_are_the_reads_the_game_makes`, VICERPF_GAME_DIR).
 
+## GTA V mods
+
+`vicerpf gta5 ls <mod>` lists what is in a GTA V mod, with no game folder. It takes an `.oiv` package, an `.rpf`
+archive, a folder or a single file, and reads the archives inside archives too. Each line has the file's path and its
+kind. A resource (`.ydr`, `.yft`, `.ytd`, `.ybn`, `.ytyp`) shows its version and its virtual and physical bytes once
+inflated. An `.oiv` file also shows where its `assembly.xml` puts it. `--json` prints one object a line.
+
+It only lists for now. It doesn't convert anything to GTA VI yet, and it doesn't read encrypted archives: those stop
+with an error.
+
 ## Mods
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's
