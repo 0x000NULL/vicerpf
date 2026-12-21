@@ -16,7 +16,7 @@
 //! signature check off (github.com/0x000NULL/vicerpf-modloader).
 
 use crate::exe::Exe;
-use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_NAMES, COL_BLOCKS};
+use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_NAMES, COL_BLOCKS, COL_TEXTURES};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::Write;
@@ -298,10 +298,22 @@ pub fn check(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<()> {
 /// Entries taken out of an archive, and entries given another name, by (name, type): a renamed entry keeps its
 /// contents and its other columns, and takes the new 64-bit name and, where the archive has the column, the
 /// joaat of the new name.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Edits {
     pub delete: Vec<(u64, Option<u8>)>,
     pub rename: Vec<((u64, Option<u8>), u64, Option<u32>)>,
+    /// The texture lists (`COL_TEXTURES`) of entries, by the name and type they are written under: 64-bit hashes,
+    /// in any order. Every other entry keeps its list.
+    pub textures: Vec<((u64, Option<u8>), Vec<u64>)>,
+    /// An added entry and the archive's own entry of the same type whose other columns it takes (a model's texture
+    /// list and the four floats of 0xD07A10F04686160D).
+    pub like: Vec<((u64, Option<u8>), (u64, Option<u8>))>,
+}
+
+impl Edits {
+    pub fn is_empty(&self) -> bool {
+        self.delete.is_empty() && self.rename.is_empty() && self.textures.is_empty() && self.like.is_empty()
+    }
 }
 
 /// `check` with `edits`.
@@ -321,6 +333,9 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     for k in edits.delete.iter().chain(edits.rename.iter().map(|r| &r.0)) {
         ensure!(a.entries.iter().any(|e| hit(k, e)), "{}: entry {:016x} is not in it", a.label, k.0);
     }
+    for (new, _) in &edits.like {
+        ensure!(changes.iter().any(|c| (c.name, c.ty) == *new) && !a.entries.iter().any(|e| hit(new, e)), "{}: entry {:016x} is not an added one, so it has columns of its own", a.label, new.0);
+    }
     for r in &edits.rename {
         ensure!(!a.entries.iter().any(|e| e.name == r.1) && !changes.iter().any(|c| c.name == r.1), "{}: entry {:016x} cannot take the name {:016x}: another entry has it", a.label, r.0 .0, r.1);
     }
@@ -331,7 +346,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         }
     }
     let (toc, raws) = a.raw_toc(exe)?;
-    let runs = array_runs(&a.header, &toc).with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
+    let mut runs = array_runs(&a.header, &toc).with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
     let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
     ensure!(has(COL_NAME), "{}: no name column", a.label);
     if let Some(c) = a.columns.iter().find(|c| c.0 == COL_BOX && c.2 != 28) {
@@ -358,13 +373,25 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         }
     }
     let mut items = Vec::new();
+    let mut likes = HashMap::new();
+    for (new, old) in &edits.like {
+        let i = a.entries.iter().position(|e| hit(old, e)).with_context(|| format!("{}: entry {:016x}, whose columns {:016x} takes, is not in it", a.label, old.0, new.0))?;
+        ensure!(a.entries[i].ty == new.1, "{}: entry {:016x} takes the columns of an entry of another type", a.label, new.0);
+        likes.insert(*new, (raws[i].clone(), form_of(&a.entries[i], &raws[i])));
+    }
     // a resource location per type, from the archive's own entries: an added resource takes its flags,
     // which are one value per resource type
     let rsc_of: HashMap<Option<u8>, Vec<u8>> = a.entries.iter().zip(&raws).filter_map(|(e, r)| Some((e.ty, r.iter().find(|x| x.0 == COL_LOC_RSC)?.1.clone()))).collect();
-    // how the archive stores each type: its first file form, else Resource when all are resources
+    // how the archive stores each type (entries taken out count too: a new archive made from this one stores as it does): its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
     let chunk4 = a.entries.iter().any(|e| e.chunk_fmt == 4);
     for ((e, mut raw), c) in a.entries.iter().zip(raws).zip(picked) {
+        let align = (1u64 << e.offset.trailing_zeros().min(16)).max(16);
+        let form = form_of(e, &raw);
+        let f = typed.entry(e.ty).or_insert(form);
+        if matches!(f, Form::Resource(_)) {
+            *f = form;
+        }
         if edits.delete.iter().any(|k| hit(k, e)) {
             ensure!(c.is_none(), "{}: entry {:016x} is both replaced and taken out", a.label, e.name);
             continue;
@@ -377,12 +404,6 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
                     _ => {}
                 }
             }
-        }
-        let align = (1u64 << e.offset.trailing_zeros().min(16)).max(16);
-        let form = form_of(e, &raw);
-        let f = typed.entry(e.ty).or_insert(form);
-        if matches!(f, Form::Resource(_)) {
-            *f = form;
         }
         match c {
             None => items.push(Item { raw, src: Ok((e.offset, e.stored)), size: e.size, ty: e.ty, align }),
@@ -398,14 +419,18 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     for c in added {
         let name = c.name;
         let bounds = c.ty == Some(TYPE_BOUNDS); // collision_row gives it its form and location
+        let like = likes.remove(&(c.name, c.ty));
         let form = match typed.get(&c.ty) {
-            _ if bounds || c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
-            // a resource with no physical block (text tables) takes the location of one of its type: the
-            // sizes are set from its contents; one with a physical block would need its blocks' split
-            Some(f @ Form::Resource(_)) if rsc_of.get(&c.ty).is_some_and(|t| rd32(t, 4) & 0xFFFF_FFF0 == 0) => *f,
+            _ if bounds => Form::Plain,
+            _ if like.is_some() && !matches!(like, Some((_, Form::Resource(_)))) => like.as_ref().unwrap().1,
+            _ if c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
+            // a resource takes the location of one of its type (its flags are one value per type), with the
+            // sizes set from its contents: all of them for one with no physical block (text tables); one with a
+            // physical block needs its blocks' split, which a sized or loose resource file gives (`virt`)
+            Some(f @ Form::Resource(_)) if c.virt.is_some() || rsc_of.get(&c.ty).is_some_and(|t| rd32(t, 4) & 0xFFFF_FFF0 == 0) => *f,
             Some(Form::Resource(_)) => {
                 let ty = c.ty.map_or("untyped".into(), |t| exe.ext(t).map_or(format!("type {t}"), |x| format!(".{x}")));
-                bail!("{}: entry {name:016x} cannot be added: every {ty} entry in it is a resource with a physical block, and adding one of those is not supported (replace one instead)", a.label)
+                bail!("{}: entry {name:016x} cannot be added as a whole file: every {ty} entry in it is a resource with a physical block, so give it as a loose resource (RSC8, as `cat --loose` writes it) or a sized resource file (VRES), which say where its virtual block ends", a.label)
             }
             // never a deflate stream: the archive's own chunk table format instead
             Some(Form::Deflate) | None => chunked,
@@ -422,13 +447,66 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             (COL_LOC_RSC, rsc_of[&c.ty].clone())
         } else if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: entry {name:016x} cannot be added: the archive has only resource locations", a.label) };
         raw.push(loc);
+        for v in like.into_iter().flat_map(|l| l.0) {
+            if !raw.iter().any(|r| r.0 == v.0) && !matches!(v.0, COL_LOC | COL_LOC_ALT | COL_LOC_RSC) {
+                raw.push(v);
+            }
+        }
         let form = collision_row(&mut raw, &c, form, chunk4, &has).with_context(|| format!("{}: entry {name:016x}", a.label))?;
         items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
     }
     name_lists(&mut items, &changed, &has).with_context(|| a.label.clone())?;
     in_table_order(exe, &mut items);
-    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs)?;
+    let hashes = set_textures(a, &toc, &mut items, &edits.textures).with_context(|| format!("{}: a model's texture list", a.label))?;
+    if hashes.is_some() {
+        runs.retain(|r| r.0 != COL_TEXTURES); // written anew
+    }
+    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, hashes.as_deref())?;
     Ok((toc_bytes, items, offsets))
+}
+
+/// Gives `items` the texture lists of `lists`. The lists are indices into chunk 4's sorted hashes, so new hashes move
+/// the others' places: then every item's list is written anew, its elements after its value (as a chunk value has its
+/// table), and the new chunk 4 comes back. None, and nothing changed, without lists.
+fn set_textures(a: &Archive, toc: &[u8], items: &mut [Item], lists: &[((u64, Option<u8>), Vec<u64>)]) -> Result<Option<Vec<u64>>> {
+    if lists.is_empty() {
+        return Ok(None);
+    }
+    ensure!(a.columns.iter().any(|c| c.0 == COL_TEXTURES), "the archive has no column for them ({COL_TEXTURES:016x})");
+    let old = crate::rpf::texture_hashes(&a.header, toc)?.context("the archive has no texture hashes (chunk 4)")?;
+    let mut all: Vec<u64> = old.iter().chain(lists.iter().flat_map(|l| &l.1)).copied().collect();
+    all.sort_unstable();
+    all.dedup();
+    // one byte an element up to 256 hashes, else two, as on every list of 1.0.2.1 (76,674 and 164,535)
+    let w = if all.len() <= 256 { 1 } else { 2 };
+    ensure!(all.len() <= 0x10000, "more than 65,536 textures");
+    let mut left: Vec<_> = lists.iter().collect();
+    for it in items {
+        let name = it.raw.iter().find(|r| r.0 == COL_NAME).map_or(0, |r| rd64(&r.1, 0));
+        let had = it.raw.iter().position(|r| r.0 == COL_TEXTURES).map(|i| it.raw.remove(i).1);
+        let mut list = match left.iter().position(|l| l.0 == (name, it.ty)) {
+            Some(i) => left.swap_remove(i).1.clone(),
+            None => match had {
+                Some(v) => crate::rpf::texture_indices(toc, &v)?.into_iter().map(|i| old.get(i).copied().context("an index past chunk 4")).collect::<Result<_>>()?,
+                None => continue,
+            },
+        };
+        list.sort_unstable();
+        list.dedup();
+        if list.is_empty() {
+            continue; // no entry of 1.0.2.1 has an empty list
+        }
+        let mut v = vec![0u8; 4];
+        v.extend((list.len() as u32 | (w as u32) << 29).to_le_bytes());
+        for h in &list {
+            v.extend(&(all.binary_search(h).unwrap() as u16).to_le_bytes()[..w]);
+        }
+        it.raw.push((COL_TEXTURES, v));
+    }
+    if let Some(l) = left.first() {
+        bail!("entry {:016x} is not written, so it can't take one", l.0 .0);
+    }
+    Ok(Some(all))
 }
 
 /// The extensions, without the platform's letter, of the types whose entries never have a joaat: none of the
@@ -456,13 +534,13 @@ fn in_table_order(exe: &Exe, items: &mut [Item]) {
 }
 
 /// Header and TOC for `items`, and where each goes: right after the TOC, each at its alignment.
-fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)]) -> Result<(Vec<u8>, Vec<u64>)> {
+fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)], hashes: Option<&[u64]>) -> Result<(Vec<u8>, Vec<u64>)> {
     let (ncol, ntr) = (h.columns() as usize, h.trailer_columns() as usize);
     let desc0 = align(0x40 + align(h.chunk_dir_len() as usize * 8, 16) + h.chunk_data_len() as usize, 16);
     // column descriptors as they are: hash, rows, offset, stride, flag u16, u32
     let cols: Vec<(u64, u16, u16, u32)> = (0..ncol).map(|j| { let o = desc0 + j * 24; (rd64(toc, o), rd16(toc, o + 16), rd16(toc, o + 18), rd32(toc, o + 20)) }).collect();
     // the TOC's size does not depend on the offsets: lay it out once with zeros, then for real
-    let probe = serialize(toc, h, &cols, ncol - ntr, items, &vec![0; items.len()], runs)?;
+    let probe = serialize(toc, h, &cols, ncol - ntr, items, &vec![0; items.len()], runs, hashes)?;
     let mut at = align(probe.len(), 16) as u64;
     let mut offsets = vec![0u64; items.len()];
     let mut order: Vec<usize> = (0..items.len()).collect();
@@ -478,7 +556,7 @@ fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)])
         offsets[i] = at;
         at += n;
     }
-    Ok((serialize(toc, h, &cols, ncol - ntr, items, &offsets, runs)?, offsets))
+    Ok((serialize(toc, h, &cols, ncol - ntr, items, &offsets, runs, hashes)?, offsets))
 }
 
 /// Writes `a` with `changes` applied to `out`.
@@ -809,6 +887,13 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
                 vals[a..a + 4].copy_from_slice(&rel.to_le_bytes());
                 vals.extend_from_slice(&r[cols[j].1 as usize..]);
             }
+        } else if cols[j].0 == COL_TEXTURES && !runs.iter().any(|r| r.0 == COL_TEXTURES) {
+            vals.resize(align(vals.len(), 8), 0);
+            for (r, &a) in rows[j].iter().zip(&at[j]) {
+                let rel = (vals.len() - a) as u32;
+                vals[a..a + 4].copy_from_slice(&rel.to_le_bytes());
+                vals.extend_from_slice(&r[cols[j].1 as usize..]);
+            }
         } else if let Some(k) = array_field(cols[j].0) {
             let stride = cols[j].1 as usize;
             let new_list = |r: &[u8]| cols[j].0 == COL_NAMES && r.len() > stride;
@@ -847,7 +932,7 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
 }
 
 /// Header and TOC for `items` at `offsets`, laid out as 0x14087AFF0 reads it.
-fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize, items: &[Item], offsets: &[u64], runs: &[(u64, usize, usize)]) -> Result<Vec<u8>> {
+fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize, items: &[Item], offsets: &[u64], runs: &[(u64, usize, usize)], hashes: Option<&[u64]>) -> Result<Vec<u8>> {
     let ncol = cols.len();
     let count = items.len();
     // chunks of section B, all but 1 (the key of an encrypted TOC)
@@ -860,6 +945,12 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
         if id != 1 {
             kept.push((id, toc[b0 + off..b0 + end].to_vec()));
         }
+    }
+    // chunk 4, { u32 count, u32 2, u64[count] }: the texture hashes, with new ones in their place
+    if let (Some(h), Some(c4)) = (hashes, kept.iter_mut().find(|c| c.0 == 4)) {
+        c4.1.truncate(8);
+        c4.1[..4].copy_from_slice(&(h.len() as u32).to_le_bytes());
+        c4.1.extend(h.iter().flat_map(|h| h.to_le_bytes()));
     }
     // chunk 9 lists the types of the archive's entries (0xFF: none): { u8 count, u8 types[count] }
     if let Some(c9) = kept.iter_mut().find(|c| c.0 == 9) {
@@ -925,7 +1016,8 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
         let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
         for i in 0..count {
             if let Some(v) = &values[j][i] {
-                let key = v[..stride].to_vec();
+                // a texture list written anew has its elements after the value, its offset not set yet
+                let key = if cols[j].0 == COL_TEXTURES { v.clone() } else { v[..stride].to_vec() };
                 let unique = matches!(cols[j].0, COL_CHUNKS | COL_LOC | COL_LOC_ALT | COL_LOC_RSC) || (cols[j].0 == COL_NAMES && v.len() > stride);
                 let r = if unique { None } else { seen.get(&key).copied() };
                 let r = r.unwrap_or_else(|| { rows[j].push(v.clone()); seen.insert(key, rows[j].len() - 1); rows[j].len() - 1 });
@@ -1297,7 +1389,7 @@ mod tests {
         }
         let runs: Vec<_> = runs.iter().map(|r| (r.0, base + r.1, base + r.2)).collect();
         let h = Header { raw: toc[..0x40].try_into().unwrap() };
-        let (mut f, offs) = lay_out(&toc, &h, &items, &runs).unwrap();
+        let (mut f, offs) = lay_out(&toc, &h, &items, &runs, None).unwrap();
         for (it, &o) in items.iter().zip(&offs) {
             let Err(b) = &it.src else { panic!("new contents") };
             f.resize(f.len().max(o as usize + b.len()), 0);
@@ -1507,7 +1599,7 @@ mod tests {
         ];
         synthetic(&p0, &cols, 0, items, &[], &[]);
         let a = Archive::open(&exe, &p0).unwrap();
-        let edits = Edits { delete: vec![(2, None)], rename: vec![((3, Some(7)), 9, Some(99))] };
+        let edits = Edits { delete: vec![(2, None)], rename: vec![((3, Some(7)), 9, Some(99))], ..Default::default() };
         let mut out = Vec::new();
         rebuild_edits(&exe, &a, vec![], &edits, &mut out).unwrap();
         std::fs::write(&p1, &out).unwrap();
@@ -1789,7 +1881,7 @@ mod tests {
             Ok(new.raw.iter().find(|r| r.0 == COL_CHUNKS).map(|t| t.1[7]))
         };
         let err = format!("{:#}", added(&a, 5, false).err().unwrap());
-        assert!(err.contains("0.rpf") && err.contains("0000000000000105") && err.contains("is a resource"), "{err}");
+        assert!(err.contains("0.rpf") && err.contains("0000000000000105") && err.contains("loose resource (RSC8"), "{err}");
         assert_eq!((added(&a, 7, false).unwrap(), added(&a, 9, false).unwrap(), added(&a, 11, false).unwrap()), (Some(3), Some(3), None));
         assert_eq!((added(&a, 0, false).unwrap(), added(&a, 12, false).unwrap(), added(&a, 12, true).unwrap()), (None, Some(3), Some(3)));
         // in an archive whose tables are of format 4, an added entry of a new type gets one too; in one
@@ -1848,10 +1940,87 @@ mod tests {
         // a physical block that is not a multiple of 16 is refused
         let odd = vec![Change { virt: Some(0x60), name: 5, hash32: None, ty: Some(5), bytes: vec![0; 0x60 + 0x28], raw: false }];
         assert!(format!("{:#}", check(&exe, &a, odd).err().unwrap()).contains("physical block is a multiple of 16"));
+        // an added resource of a type with a physical block, its sizes given: it takes the flags of its type's
+        // location and both of its own sizes, and reads back
+        let p3 = dir.join("3.rpf");
+        let new5 = || vec![Change { virt: Some(0x60), name: 0x205, hash32: None, ty: Some(5), bytes: sized.clone(), raw: false }];
+        check(&exe, &a, new5()).unwrap();
+        rebuild(&exe, &a, new5(), &mut std::fs::File::create(&p3).unwrap()).unwrap();
+        let n = Archive::open(&exe, &p3).unwrap();
+        let n5 = n.entries.iter().find(|e| e.name == 0x205).unwrap();
+        assert_eq!((n.read(&exe, n5).unwrap(), n5.virt, n5.size, n5.ty), (sized.clone(), 0x60, sized.len() as u64, Some(5)));
+        assert_eq!(n.read(&exe, n.entries.iter().find(|e| e.name == 5).unwrap()).unwrap(), pixels, "the type's own entry stays");
         let _ = std::fs::remove_dir_all(dir);
     }
 
     /// An entry that does not fit in what is left of its 4 KiB page starts the next one.
+    /// Texture lists are written anew when one is given: chunk 4 stays sorted with the new hashes in it, every other
+    /// entry still lists its own textures, two bytes an element past 256 hashes; an entry added like another
+    /// takes its other columns.
+    #[test]
+    fn texture_lists_are_written() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-texlists-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = Exe::empty();
+        // no entries, chunk 4 with the hashes 10 and 30
+        let (tag, p0) = (0x9045_6C0F_BC4D_5746u64, dir.join("0.rpf"));
+        let cols = [(COL_LOC, 24u16), (COL_NAME, 8), (tag, 8), (COL_TEXTURES, 8)];
+        let mut b = vec![0u8; 0x40];
+        b[..4].copy_from_slice(b"9FPR");
+        b[0x19] = crate::platform::XBOX_SERIES.letter;
+        b[0x1A] = 1;
+        b[0x1C] = 24;
+        b[0x20] = cols.len() as u8;
+        (b[0x2C], b[0x2D]) = (1, 0x0F);
+        b.extend([4u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        b.extend([2u32.to_le_bytes(), 2u32.to_le_bytes()].concat());
+        b.extend([10u64.to_le_bytes(), 30u64.to_le_bytes()].concat());
+        b.resize(align(b.len(), 16), 0);
+        for (h, stride) in cols {
+            b.extend(h.to_le_bytes());
+            b.extend([0u8; 8]);
+            b.extend(stride.to_le_bytes());
+            b.extend([0u8; 6]);
+        }
+        let size = b.len() as u32;
+        b[4..8].copy_from_slice(&size.to_le_bytes());
+        b[8..12].copy_from_slice(&size.to_le_bytes());
+        std::fs::write(&p0, b).unwrap();
+        let add = |n: u64| Change { virt: None, name: n, hash32: None, ty: Some(2), bytes: vec![n as u8; 40], raw: true };
+        let key = |n: u64| (n, Some(2u8));
+        let write = |from: &std::path::Path, to: &str, changes: Vec<Change>, edits: &Edits| {
+            let to = dir.join(to);
+            let a = Archive::open(&exe, from).unwrap();
+            rebuild_edits(&exe, &a, changes, edits, &mut std::fs::File::create(&to).unwrap()).unwrap();
+            let n = Archive::open(&exe, &to).unwrap();
+            let l: HashMap<u64, Option<Vec<u64>>> = n.entries.iter().map(|e| e.name).zip(n.texture_lists(&exe).unwrap()).collect();
+            let (toc, raws) = n.raw_toc(&exe).unwrap();
+            let widths: Vec<u32> = raws.iter().flat_map(|r| r.iter().find(|v| v.0 == COL_TEXTURES).map(|v| rd32(&v.1, 4) >> 29)).collect();
+            array_runs(&n.header, &toc).unwrap();
+            (to, l, crate::rpf::texture_hashes(&n.header, &toc).unwrap().unwrap(), widths, n)
+        };
+        let (p1, l, c4, w, _) = write(&p0, "1.rpf", vec![add(1), add(2), add(3)], &Edits { textures: vec![(key(1), vec![30, 10]), (key(2), vec![30])], ..Default::default() });
+        assert_eq!((&l[&1], &l[&2], &l[&3], c4, w), (&Some(vec![10, 30]), &Some(vec![30]), &None, vec![10, 30], vec![1, 1]));
+        // 20 goes between them, so 30's place moves; 4 is like 1, whose list and other columns it takes
+        let edits = Edits { textures: vec![(key(3), vec![20, 5])], like: vec![(key(4), key(1))], ..Default::default() };
+        let (p2, l, c4, _, _) = write(&p1, "2.rpf", vec![add(4), add(3)], &edits);
+        assert_eq!((&l[&1], &l[&2], &l[&3], &l[&4], c4), (&Some(vec![10, 30]), &Some(vec![30]), &Some(vec![5, 20]), &Some(vec![10, 30]), vec![5, 10, 20, 30]));
+        let (_, l, c4, w, n) = write(&p2, "3.rpf", vec![], &Edits { textures: vec![(key(2), (100..400).collect())], ..Default::default() });
+        assert_eq!((&l[&1], l[&2].as_ref().unwrap().len(), c4.len(), w), (&Some(vec![10, 30]), 300, 304, vec![2; 4]));
+        assert!(n.entries.iter().all(|e| n.read(&exe, e).unwrap() == vec![e.name as u8; 40]));
+        // refused: an entry that isn't there, columns taken by an entry that is, and from one that isn't
+        let a = Archive::open(&exe, &p2).unwrap();
+        for (changes, edits, why) in [
+            (vec![], Edits { textures: vec![(key(9), vec![1])], ..Default::default() }, "is not written"),
+            (vec![add(1)], Edits { like: vec![(key(1), key(2))], ..Default::default() }, "not an added one"),
+            (vec![add(9)], Edits { like: vec![(key(9), key(8))], ..Default::default() }, "is not in it"),
+        ] {
+            let e = format!("{:#}", check_edits(&exe, &a, changes, &edits).unwrap_err());
+            assert!(e.contains(why), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn entries_do_not_cross_a_page() {
         let dir = std::env::temp_dir().join(format!("vicerpf-pages-{}", std::process::id()));
@@ -1862,7 +2031,7 @@ mod tests {
         let sizes = [0x800usize, 0x900, 0x100, 0x600, 0x2000, 0x10];
         let mut items: Vec<Item> = sizes.iter().enumerate().map(|(i, &n)| item(i as u64, None, vec![loc(COL_LOC, 0xFF, 0, 0, false)], &vec![1; n], Form::Plain)).collect();
         items[5].align = 0x8000; // an entry's own alignment is kept
-        let (_, offs) = lay_out(&toc, &Header { raw: toc[..0x40].try_into().unwrap() }, &items, &[]).unwrap();
+        let (_, offs) = lay_out(&toc, &Header { raw: toc[..0x40].try_into().unwrap() }, &items, &[], None).unwrap();
         for (&o, &n) in offs.iter().zip(&sizes) {
             assert!(o % 0x1000 == 0 || o % 0x1000 + n as u64 <= 0x1000, "0x{n:X} bytes at 0x{o:X}");
         }
@@ -2028,7 +2197,7 @@ mod tests {
             items.iter_mut().for_each(|i| i.raw.retain(|v| v.0 != COL_NAMES));
             let all = a.entries.iter().map(|e| (e.name, e.ty)).collect();
             name_lists(&mut items, &all, &|c| a.columns.iter().any(|x| x.0 == c)).unwrap();
-            let new = arrays(&lay_out(&toc, &a.header, &items, &array_runs(&a.header, &toc).unwrap()).unwrap().0);
+            let new = arrays(&lay_out(&toc, &a.header, &items, &array_runs(&a.header, &toc).unwrap(), None).unwrap().0);
             let old = arrays(&toc);
             assert!(old.keys().eq(new.keys()), "{}: another entry has a list", a.label);
             for (k, v) in &old {

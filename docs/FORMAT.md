@@ -505,8 +505,8 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   rest of a TOC whenever chunk 1 is there (0x1408EC210 -> 0x1406BD050). Chunk 9 is rewritten to list the types of
   the entries written. Each chunk is padded to 8 and the section B to 16. Header +0x30 is kept as it was
   even when it no longer matches; only decryption (0x140A34890) reads it, and a clear TOC is not
-  decrypted. Chunk 4 is copied as it is and an added entry's name is not put in it, which is what the game
-  needs: chunk 4 holds no entry names. Its hashes are the archive's texture hashes, the 64-bit keys of
+  decrypted. Chunk 4 is copied as it is unless a model's texture list is written (below). An added
+  entry's name is not put in it, which is what the game needs: chunk 4 holds no entry names. Its hashes are the archive's texture hashes, the 64-bit keys of
   the textures its models' shaders name (of 294,990 distinct ones, 288,408 are keys of the 57 `.ttpf`
   stores and 6,545 more of the `globalduplicates.ztdup` tables; in 156 models sampled, all 8,239 their
   indices give are in the model's bytes, 8,233 as a shader texture parameter). It is in exactly the
@@ -517,9 +517,14 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   only 0x1404657D9 asks for 4 (none of the 21 through has-chunk, +0x3E0). 0x1404657A0 copies
   `chunk4[index]` for each index of the entry's 0x97C27D array (no bounds check; a width other than 1, 2
   or 4 stops on `int3` at 0x1404658A7), for its one caller 0x14528F2E0, which passes the list (sorted,
-  duplicates dropped, 0x143E429C0) to 0x14528F760; what that does was not followed. An added entry has
-  no 0x97C27D value, so the count is 0 (0x14518C4C0) and the list is skipped (0x14528F378); a replaced
-  model keeps its old texture list.
+  duplicates dropped, 0x143E429C0) to 0x14528F760; what that does was not followed. An entry with
+  no 0x97C27D value has no list: the count is 0 (0x14518C4C0) and the list is skipped (0x14528F378); that is what an
+  added entry gets when no list is written for it.
+- A model's texture list (0x97C27D974803FFEC) is the 64-bit hashes of textures, as rising indices into chunk 4, which
+  is sorted: one byte each when chunk 4 has 256 hashes or fewer, else two (all 241,209 lists of 1.0.2.1). In a seventh of
+  the package's models the list is every texture the model's shaders name, less the one under parameter 0x2C8D7182 (the
+  model's own, in no store), sometimes with a few more that are nowhere in the model's file. A new hash moves the places
+  of those after it, so vicerpf then writes chunk 4 and every list of the archive anew.
 - Header +0x0C is written as 0: the block it sizes is not written (Chunk 5 and the trailing block).
   +0x28 is kept as it was. It stays right while the archive holds the same types. With a new type it may not match,
   and the game then walks the table, which finds every entry.

@@ -83,10 +83,12 @@ pub const COL_DIGEST: u64 = 0xB6F5_BDB2_C66D_A2E9; // trailer column: u64 per en
 /// chunk 4, of `[value + 4] >> 29` bytes (2 in 118,639 values, 1 in 16,285). Measured element sizes of
 /// the others, whose top count bits are 0: 8 bytes for 0x14BB5E, 4 for the rest.
 pub const ARRAY_COLUMNS: [u64; 6] =
-    [COL_NAMES, 0x14DC_DA11_3546_FB3E, 0x2455_5172_AC4A_2929, 0x97C2_7D97_4803_FFEC, 0xD07A_10F0_4686_160D, 0xF87F_70B4_5142_A585];
+    [COL_NAMES, 0x14DC_DA11_3546_FB3E, 0x2455_5172_AC4A_2929, COL_TEXTURES, 0xD07A_10F0_4686_160D, 0xF87F_70B4_5142_A585];
 /// The collision files of a room, on the entry of its mesh (`.zmt`): the 64-bit hashes of their names (read at
 /// 0x143E5C570). `write::name_lists` writes it.
 pub const COL_NAMES: u64 = 0x14BB_5EE5_D9F2_9CA6;
+/// The one of them that lists a model's textures, as indices into TOC chunk 4's sorted 64-bit hashes.
+pub const COL_TEXTURES: u64 = 0x97C2_7D97_4803_FFEC;
 /// The box of a collision resource (`.zbn`), which the game streams it by: { f32 min xyz, f32 max xyz, u8 kind, 3 zero
 /// bytes } (read at 0x143E5CA90). `write::zbn_box` works it out.
 pub const COL_BOX: u64 = 0x354D_34A2_F990_40D1;
@@ -306,6 +308,16 @@ impl Archive {
         Ok((buf, raw))
     }
 
+    /// Each entry's texture list (`COL_TEXTURES`): the hashes of the textures the game makes ready for a model's far
+    /// levels. None for an entry without one.
+    pub fn texture_lists(&self, exe: &Exe) -> Result<Vec<Option<Vec<u64>>>> {
+        let (toc, raws) = self.raw_toc(exe)?;
+        let hashes = texture_hashes(&self.header, &toc)?.unwrap_or_default();
+        raws.iter()
+            .map(|r| r.iter().find(|v| v.0 == COL_TEXTURES).map(|v| texture_indices(&toc, &v.1)?.into_iter().map(|i| hashes.get(i).copied().context("a texture index past chunk 4")).collect()).transpose())
+            .collect()
+    }
+
     /// The bytes the signature (chunk 6) covers, as the game hashes them (0x141FB2380, before chunk 1's
     /// stream and the trailer are decrypted): the TOC with only its first stream decrypted, less
     /// [0x10, 0x18) and the `sig_len` signature bytes. None without a signature chunk.
@@ -518,6 +530,27 @@ fn sections(h: &Header) -> Result<(usize, usize, usize, usize, usize)> {
     let data = align(idx + (ncol - ntr) * count * w, 8);
     let tidx = align(h.toc_end() as usize, w);
     Ok((desc, idx, data, tidx, align(tidx + ntr * count * w, 8)))
+}
+
+/// The hashes of TOC chunk 4, { u32 count, u32 2, u64[count] } sorted; None in an archive without it.
+pub fn texture_hashes(h: &Header, toc: &[u8]) -> Result<Option<Vec<u64>>> {
+    let n = h.chunk_dir_len() as usize;
+    let Some(i) = (0..n).find(|i| rd16(toc, 0x40 + i * 8) == 4) else { return Ok(None) };
+    let o = 0x40 + align(n * 8, 16) + rd32(toc, 0x44 + i * 8) as usize;
+    let end = h.toc_end() as usize;
+    ensure!(o + 8 <= end && end <= toc.len(), "chunk 4 out of range");
+    let count = rd32(toc, o) as usize;
+    ensure!(o + 8 + count * 8 <= end, "chunk 4 runs past the table");
+    Ok(Some((0..count).map(|k| rd64(toc, o + 8 + k * 8)).collect()))
+}
+
+/// The indices of a `COL_TEXTURES` value as `Archive::raw_toc` gives it (its array's place in `toc` in the first
+/// field): count and element size in the second, as the game reads them (0x1404657B0).
+pub fn texture_indices(toc: &[u8], v: &[u8]) -> Result<Vec<usize>> {
+    let (o, n, w) = (rd32(v, 0) as usize, (rd32(v, 4) & 0x1FFF_FFFF) as usize, (rd32(v, 4) >> 29) as usize);
+    ensure!(matches!(w, 1 | 2 | 4), "a texture list of {w}-byte elements");
+    let b = toc.get(o..o + n * w).context("a texture list past the table")?;
+    Ok(b.chunks_exact(w).map(|e| e.iter().rev().fold(0, |x, &y| x << 8 | y as usize)).collect())
 }
 
 /// Where each array column's arrays lie in a decrypted TOC: (column, start, end). In every archive of

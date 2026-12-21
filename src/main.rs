@@ -375,6 +375,12 @@ enum Cmd {
         file: PathBuf,
         #[arg(short, long)]
         out: PathBuf,
+        /// Take the other columns of this entry of the archive, of the same type (a stock prop's, for a new prop)
+        #[arg(long)]
+        like: Option<String>,
+        /// The model's texture list, by name or 16-digit hash (default: the textures the model names)
+        #[arg(long, value_delimiter = ',')]
+        textures: Vec<String>,
     },
     /// Write a copy of an archive with every file under a folder added or replaced (their paths
     /// relative to the folder are the entry names, as `extract` writes them)
@@ -386,6 +392,9 @@ enum Cmd {
         /// The folder's files are the only entries: a new archive, laid out (columns, encryption) as `archive` is
         #[arg(long)]
         only: bool,
+        /// Added entries take the other columns of this entry of `archive`, of the same type (a stock prop's, for new props)
+        #[arg(long)]
+        like: Option<String>,
     },
     /// Check archives: signatures, entry layout, names against their joaat, with --data that every entry
     /// decodes, with --deep also that it reads as what it is. Exits non-zero when anything fails.
@@ -1386,8 +1395,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Replace { path, file, out } => {
             let (chain, a, e) = ctx.chain(&path)?;
             let e = e.context("name an entry, not an archive")?;
-            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
-            let c = write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) };
+            let (virt, bytes) = modpack::resource_file(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
+            let c = write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) };
             ctx.write(chain, a, vec![c], &out)
         }
         Cmd::Delete { path, out } => {
@@ -1402,18 +1411,42 @@ fn run(cli: Cli) -> Result<()> {
             let (new, _, hash32) = write::naming(&ctx.exe, &name);
             ctx.write_edits(chain, a, Vec::new(), &write::Edits { rename: vec![((e.name, e.ty), new, hash32)], ..Default::default() }, &out)
         }
-        Cmd::Add { archive, name, file, out } => {
+        Cmd::Add { archive, name, file, out, like, textures } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
-            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let (virt, bytes) = modpack::resource_file(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
             let (name, ty, hash32) = write::naming(&ctx.exe, &name);
-            ctx.write(chain, a, vec![write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) }], &out)
+            let mut edits = write::Edits::default();
+            if let Some(l) = like {
+                let e = a.entries.iter().find(|e| ctx.names_entry(&l, e)).with_context(|| format!("{l} is not in {archive}"))?;
+                edits.like.push(((name, ty), (e.name, e.ty)));
+            }
+            if !textures.is_empty() {
+                let hash = |t: &String| u64::from_str_radix(t, 16).ok().filter(|_| t.len() == 16).unwrap_or_else(|| vicerpf_core::hash::name64(&t.to_ascii_lowercase()));
+                edits.textures.push(((name, ty), textures.iter().map(hash).collect()));
+            }
+            ctx.write_edits(chain, a, vec![write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) }], &edits, &out)
         }
-        Cmd::Repack { archive, dir, out, only } => {
+        Cmd::Repack { archive, dir, out, only, like } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
             let (changes, delete) = ctx.repack_changes(&a, &dir, only)?;
-            ctx.write_edits(chain, a, changes, &write::Edits { delete, ..Default::default() }, &out)
+            let mut edits = write::Edits { delete, ..Default::default() };
+            if let Some(l) = like {
+                let e = a.entries.iter().find(|e| ctx.names_entry(&l, e)).with_context(|| format!("{l} is not in {archive}"))?;
+                edits.like = changes.iter().filter(|c| c.ty == e.ty && !a.entries.iter().any(|x| x.name == c.name && x.ty == c.ty)).map(|c| ((c.name, c.ty), (e.name, e.ty))).collect();
+            }
+            let alone = chain.is_empty();
+            ctx.write_edits(chain, a, changes, &edits, &out)?;
+            if only && alone {
+                // an id of its own (header +0x10), from its file name: two mounted archives with one id may clash
+                use std::io::{Seek, SeekFrom};
+                let id = vicerpf_core::hash::name64(&out.file_stem().unwrap_or_default().to_string_lossy().to_lowercase());
+                let mut f = std::fs::OpenOptions::new().write(true).open(&out)?;
+                f.seek(SeekFrom::Start(0x10))?;
+                f.write_all(&id.to_le_bytes())?;
+            }
+            Ok(())
         }
         Cmd::Verify { path, data, deep } => {
             let archives = if Path::new(&path).is_dir() {
@@ -1678,7 +1711,8 @@ impl Ctx {
                 if let Some(other) = from.insert((name, ty), rel.clone()) {
                     bail!("two files, {other} and {rel}, are for one entry of {}: leave one out", a.label);
                 }
-                changes.push(write::Change { virt: None, name, hash32, ty, bytes: std::fs::read(&p)?, raw: ty == Some(0) });
+                let (virt, bytes) = modpack::resource_file(std::fs::read(&p)?);
+                changes.push(write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) });
             }
         }
         if !only {
@@ -1761,6 +1795,9 @@ impl Ctx {
 
     /// `write` with entries of the innermost archive taken out or renamed (`edits`).
     fn write_edits(&self, mut chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, edits: &write::Edits, out: &Path) -> Result<()> {
+        let mut edits = edits.clone();
+        modpack::texture_lists(self, &a, changes.iter(), &mut edits)?;
+        let edits = &edits;
         let none = write::Edits::default();
         let edits_n = (edits.delete.len(), edits.rename.len());
         let mut edits = Some(edits);
