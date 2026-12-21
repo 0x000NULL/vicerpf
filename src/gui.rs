@@ -1212,12 +1212,24 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     })
 }
 
+/// The window and taskbar icon, assets/icon-256.png (assets/src/icon.py makes it), as RGBA.
+#[cfg(any(windows, target_os = "macos"))]
+fn window_icon() -> Option<tao::window::Icon> {
+    let mut d = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../assets/icon-256.png")[..]));
+    d.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    let mut r = d.read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    tao::window::Icon::from_rgba(buf, info.width, info.height).ok()
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn window(url: &str) -> Result<()> {
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop};
     let event_loop = EventLoop::new();
-    let window = tao::window::WindowBuilder::new().with_title("vicerpf").with_inner_size(tao::dpi::LogicalSize::new(1400.0, 900.0)).build(&event_loop)?;
+    let window = tao::window::WindowBuilder::new().with_title("vicerpf").with_window_icon(window_icon()).with_inner_size(tao::dpi::LogicalSize::new(1400.0, 900.0)).build(&event_loop)?;
     let _view = wry::WebViewBuilder::new().with_url(url).build(&window)?;
     // started with no arguments is the double click (main's desktop_folder): its console has shown the
     // reading of the archives and goes out of the way now. It is hidden, not freed, so what the program
