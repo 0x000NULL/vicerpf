@@ -268,7 +268,11 @@ Each entry goes to its own path under the output folder, by what it holds:
   array of structs, `ldelem.n`, or a builtin method, `callbuiltin`). Types are `T<index>` (another program's
   `<program>.T<index>`), virtual calls `obj->T<index>_v<slot>(...)`, builtin methods `builtin<type>_m<method>(...)`
   (one that leaves the stack empty is a statement; else it returns one value, unless that would split an argument
-  of several cells); names of functions, fields and types aren't known.
+  of several cells); names of functions, fields and types aren't known. A 32-bit constant reads as `joaat("name")`
+  when it's the joaat hash of a name of your name list or a name-like string of the executable, as the number with
+  its English text in a comment when it's a text label (`data/lang/american_final.rpf`), and as a float when its bits
+  are a short float (`-1.0f` for -1082130432); else as the number. Over the story package that's 239,120 names and
+  49,746 text labels.
 
   A `native` line gives the handler, then its argument cells and its result cells (an entity is 2 cells, as
   ViceHook's table counts them; the argument counts match the table's for every named native of a program

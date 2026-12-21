@@ -211,7 +211,8 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
                 serde_json::to_string_pretty(&map)?
             } else if crate::script::is_program(&d) {
                 let progs = crate::convert::programs(ctx, &a)?;
-                crate::decompile::Package::new(&progs, crate::script::named())?.program(&name, None)?
+                let consts = crate::convert::script_consts(ctx, &exe_path(dir)?);
+                crate::decompile::Package::new(&progs, crate::script::named())?.with_consts(&consts).program(&name, None)?
             } else {
                 bail!("{name}: give out (a folder) for this kind of entry");
             };

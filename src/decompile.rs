@@ -206,6 +206,36 @@ enum Slot {
     Builtin,
 }
 
+/// Names for 32-bit constants: the joaat hash of a known string, and text labels with their text.
+#[derive(Default)]
+pub struct Consts {
+    pub joaat: HashMap<u32, String>,
+    pub labels: HashMap<u32, String>,
+}
+
+/// A 32-bit constant as it reads best: `joaat("name")` when it is the hash of a known name, the number with its
+/// text when it is a text label, a float when its bits are a short one (-1082130432 is -1.0f), else the number.
+pub fn konst(v: i32, c: Option<&Consts>) -> String {
+    let u = v as u32;
+    if v.unsigned_abs() >= 0x10000 {
+        if let Some(n) = c.and_then(|c| c.joaat.get(&u)) {
+            return format!("joaat(\"{n}\")");
+        }
+        if let Some(t) = c.and_then(|c| c.labels.get(&u)) {
+            let t: String = t.chars().take(60).collect::<String>().replace("*/", "* /").replace('\n', " ");
+            return format!("{v} /* \"{t}\" */");
+        }
+        let f = f32::from_bits(u);
+        if f.is_finite() && (1e-3..1e7).contains(&f.abs()) {
+            let t = format!("{f:?}");
+            if t.trim_start_matches('-').len() <= 8 {
+                return format!("{t}f");
+            }
+        }
+    }
+    v.to_string()
+}
+
 /// Every program of a script archive, with what one needs from the others: function signatures, types, vtables.
 pub struct Package<'a> {
     progs: Vec<Program<'a>>,
@@ -219,6 +249,7 @@ pub struct Package<'a> {
     imp: HashMap<(u32, u32), Vec<(u32, u32, u32)>>,
     solved: HashMap<Key, i32>,
     natives: &'a HashMap<u32, String>,
+    consts: Option<&'a Consts>,
 }
 
 impl<'a> Package<'a> {
@@ -234,10 +265,16 @@ impl<'a> Package<'a> {
             }
         }
         let by_hash = progs.iter().enumerate().map(|(i, p)| (p.hash, i)).collect();
-        let mut pk = Package { progs, names, by_hash, funcs: Vec::new(), sig: HashMap::new(), sub: HashMap::new(), imp: HashMap::new(), solved: HashMap::new(), natives };
+        let mut pk = Package { progs, names, by_hash, funcs: Vec::new(), sig: HashMap::new(), sub: HashMap::new(), imp: HashMap::new(), solved: HashMap::new(), natives, consts: None };
         pk.index();
         pk.solve();
         Ok(pk)
+    }
+
+    /// Names constants with `c` (see [`konst`]).
+    pub fn with_consts(mut self, c: &'a Consts) -> Self {
+        self.consts = Some(c);
+        self
     }
 
     fn module_hash(&self, p: usize, m: usize) -> Option<u32> {
@@ -1113,7 +1150,7 @@ impl Func<'_, '_> {
             43 => s.push(atom("-1"), 1),
             44 => s.push(atom("1.0f"), 1),
             45 => s.push(atom(b(0).to_string()), 1),
-            46 => s.push(atom((i.d(0) as i32).to_string()), 1),
+            46 => s.push(atom(konst(i.d(0) as i32, self.pk.consts)), 1),
             47 => s.push(atom(format!("{:?}f", f32::from_bits(i.d(0)))), 1),
             48 => s.push(atom(format!("0x{:x}", u64::from_le_bytes(i.o[..8].try_into().unwrap()))), 1),
             51 => s.push(atom((1u64 << (b(0) & 63)).to_string()), 1),
@@ -2277,6 +2314,17 @@ mod tests {
     const ENTER1: [u8; 1] = [0x10];
 
     #[test]
+    fn constants_read_as_names_labels_or_floats() {
+        let c = Consts { joaat: HashMap::from([(vicerpf_core::hash::joaat("jason"), "Jason".to_string())]), labels: HashMap::from([(0x1234_5678, "Easter Egg VH".to_string())]) };
+        assert_eq!(konst(vicerpf_core::hash::joaat("jason") as i32, Some(&c)), "joaat(\"Jason\")");
+        assert_eq!(konst(0x1234_5678, Some(&c)), "305419896 /* \"Easter Egg VH\" */");
+        assert_eq!(konst(-1_082_130_432, Some(&c)), "-1.0f");
+        assert_eq!(konst(1_127_481_344, None), "180.0f");
+        assert_eq!(konst(20000, Some(&c)), "20000", "a small number stays a number");
+        assert_eq!(konst(-1_292_674_011, Some(&c)), "-1292674011", "a hash nothing names stays the number");
+    }
+
+    #[test]
     fn if_else_and_returns() {
         use A::*;
         let t = one(&[I(131, ENTER1.to_vec()), I(2, vec![]), Br(159, "else"), I(34, vec![]), I(145, vec![]), L("else"), I(35, vec![]), I(145, vec![])]);
@@ -2458,5 +2506,33 @@ mod tests {
 }
 
 ");
+    }
+
+    /// With VICERPF_GAME_DIR: constants read as names (V48): with the user's name list, the executable's strings
+    /// and the English text labels, discoverables f_2a429 names its characters and its floats, and the package's
+    /// shares are printed (they only go up).
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn constants_read_as_names() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let a = ctx.archives(&dir).unwrap().into_iter().find(|a| a.label.ends_with("script_story000_master.rpf")).unwrap();
+        let progs = crate::convert::programs(&ctx, &a).unwrap();
+        let consts = crate::convert::script_consts(&ctx, &dir.join("game_scarlett_master.exe"));
+        let natives = HashMap::new();
+        let pk = Package::new(&progs, &natives).unwrap().with_consts(&consts);
+        let f = pk.program("discoverables", Some(0x2a429)).unwrap();
+        for want in ["joaat(\"Jason\")", "joaat(\"Lucia\")", "-1.0f, -1.0f", "180.0f"] {
+            assert!(f.contains(want), "{want} in\n{f}");
+        }
+        let (mut named, mut labels, mut floats) = (0, 0, 0);
+        for n in &pk.names {
+            let t = pk.program(n, None).unwrap();
+            named += t.matches("joaat(\"").count();
+            labels += t.matches(" /* \"").count();
+            floats += t.split(['(', ' ', ',', ')', ';']).filter(|w| w.len() > 1 && w.ends_with('f') && w[..w.len() - 1].parse::<f32>().is_ok()).count();
+        }
+        println!("constants: {named} joaat names, {labels} text labels, {floats} floats ({} names, {} labels in the dictionary)", consts.joaat.len(), consts.labels.len());
+        assert!(named > 100_000 && labels > 10_000, "{named} {labels}");
     }
 }

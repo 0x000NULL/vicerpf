@@ -562,7 +562,8 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         // script programs also as C-like text, with the archive's other programs for calls, types and vtables
         if idx.iter().any(|&i| a.entries[i].ty == Some(SCRIPT) && !a.is_archive(&a.entries[i])) {
             match programs(ctx, a).and_then(|progs| {
-                let pk = crate::decompile::Package::new(&progs, crate::script::named())?;
+                let consts = script_consts(ctx, exe);
+                let pk = crate::decompile::Package::new(&progs, crate::script::named())?.with_consts(&consts);
                 for &i in idx {
                     let e = &a.entries[i];
                     if e.ty != Some(SCRIPT) || a.is_archive(e) {
@@ -604,6 +605,33 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         }
     }
     report(ctx, &n)
+}
+
+/// Names for the decompiler's constants (src/decompile.rs): the joaat of every name of the name list (each part and
+/// stem) and of the executable's strings that read as names, and the English text labels of `game`.
+pub fn script_consts(ctx: &Ctx, exe: &Path) -> crate::decompile::Consts {
+    let named = |t: &str| t.len() >= 3 && t.len() < 64 && t.bytes().any(|b| b.is_ascii_alphabetic()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@.:-".contains(&b));
+    let mut joaat: HashMap<u32, String> = joaat_names(exe).unwrap_or_default().into_iter().filter(|(_, t)| named(t)).collect();
+    for n in ctx.names.all() {
+        for part in n.split('/') {
+            for t in [part, part.split('.').next().unwrap_or(part)] {
+                if named(t) {
+                    joaat.entry(hash::joaat(t)).or_insert_with(|| t.to_string());
+                }
+            }
+        }
+    }
+    let mut labels = HashMap::new();
+    if let Some(game) = exe.parent() {
+        if let Ok((a, _)) = ctx.open(&format!("{}/data.rpf/data/lang/american_final.rpf", game.display())) {
+            for e in a.entries.iter().filter(|e| !a.is_archive(e)) {
+                if let Ok(Some(list)) = a.read(&ctx.exe, e).map_err(anyhow::Error::from).and_then(|d| if texttable::is_table(&d) { texttable::entries(&d) } else { Ok(None) }) {
+                    labels.extend(list);
+                }
+            }
+        }
+    }
+    crate::decompile::Consts { joaat, labels }
 }
 
 /// The file type of script programs (`.zscript`).

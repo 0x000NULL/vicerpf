@@ -1106,7 +1106,8 @@ fn run(cli: Cli) -> Result<()> {
             let (a, e) = ctx.open(&path)?;
             let e = e.with_context(|| format!("{path} is an archive: give one of its .zscript entries"))?;
             let progs = convert::programs(&ctx, &a)?;
-            let pk = decompile::Package::new(&progs, script::named())?;
+            let consts = convert::script_consts(&ctx, &exe_path);
+            let pk = decompile::Package::new(&progs, script::named())?.with_consts(&consts);
             print!("{}", pk.program(&ctx.name(&e), only)?);
             Ok(())
         }
