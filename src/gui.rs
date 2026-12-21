@@ -1229,7 +1229,11 @@ fn window(url: &str) -> Result<()> {
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop};
     let event_loop = EventLoop::new();
-    let window = tao::window::WindowBuilder::new().with_title("vicerpf").with_window_icon(window_icon()).with_inner_size(tao::dpi::LogicalSize::new(1400.0, 900.0)).build(&event_loop)?;
+    let builder = tao::window::WindowBuilder::new().with_title("vicerpf").with_window_icon(window_icon()).with_inner_size(tao::dpi::LogicalSize::new(1400.0, 900.0));
+    // on Windows the title bar's icon is the window icon, and the taskbar's is set apart
+    #[cfg(windows)]
+    let builder = tao::platform::windows::WindowBuilderExtWindows::with_taskbar_icon(builder, window_icon());
+    let window = builder.build(&event_loop)?;
     let _view = wry::WebViewBuilder::new().with_url(url).build(&window)?;
     // started with no arguments is the double click (main's desktop_folder): its console has shown the
     // reading of the archives and goes out of the way now. It is hidden, not freed, so what the program
