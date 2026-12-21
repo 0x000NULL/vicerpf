@@ -226,7 +226,8 @@ vicerpf convert data/ttdb/ui/ttdb_ui.ttpf/filter_story -o out   # one texture of
 vicerpf convert textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_textures.ztd/index_map -o out   # one texture of a dictionary (index_map.dds: as DDS)
 vicerpf convert audio.rpf/sfx/core.ambience.bankloaded.rpf -o out   # AWC audio to Ogg Opus (WAV for PCM sounds)
 vicerpf convert levels.rpf/levels/americas/vehicles/vehicles_cars_pickup.rpf/picador_hi.zft -o out   # a model to glTF
-vicerpf convert pack/story000/story000_script.rpf -o out -r   # script programs to listings (.asm)
+vicerpf convert pack/story000/story000_script.rpf -o out -r   # script programs to listings (.asm) and C-like text (.c)
+vicerpf script pack/story000/story000_script.rpf/levels/americas/script/script_story000_master.rpf/native.zscript --function f_1bb42   # one function as C-like text
 vicerpf convert shaders.rpf -o out -r                       # effect databases (.fxdb) to JSON
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
@@ -237,7 +238,20 @@ Each entry goes to its own path under the output folder, by what it holds:
   offset, labels where branches and switches go, calls by module and offset, and natives by name when
   `VICERPF_NATIVES` points at ViceHook's native table (`data/natives-<build>.json`), else by address.
   All 746 programs of the package list (32,703,447 instructions, in 16 s). The listing can't be turned
-  back into a program yet, and nothing is decompiled. docs/FORMAT.md (Type 89) has the format.
+  back into a program yet. docs/FORMAT.md (Type 89) has the format.
+- A script program also goes to C-like text (`.c`): each function with `if`/`else`, `while`, `switch`,
+  `break` and `continue`, expressions in place of the stack code, natives by name, calls into other
+  programs as `<program>.f_<offset>`, args, locals, statics and globals as `arg0`, `local_3`, `static_1c`,
+  `global_7f0`, fields by their offset (`arg0.f_10`, through a pointer `p->f_8`). Each function starts with
+  its code offset, so it lines up with the listing. `vicerpf script <entry>` writes one program to standard
+  output, `--function f_<offset>` one function of it. It reads every program of the entry's archive (calls,
+  types and vtables come from the others) and takes about 5 seconds for the story package. Of its 571,377
+  functions, 563,631 come out as code (32,070 of them with a `goto` where the jumps don't nest) and 7,746 as
+  their listing, with the reason: an instruction whose stack effect isn't known (mostly an element of an
+  array of structs, `ldelem.n`, or a builtin method, `callbuiltin`). Types are `T<index>` (another program's
+  `<program>.T<index>`), virtual calls `obj->T<index>_v<slot>(...)`; names of functions, fields and types
+  aren't known.
+
   A `native` line gives the handler, then its argument cells and its result cells (an entity is 2 cells, as
   ViceHook's table counts them; the argument counts match the table's for every named native of a program
   checked, 1,797 calls). Opcodes 33 to 42 push 0 to 9, 43 pushes -1, 44 pushes 1.0 and 45 its byte (the

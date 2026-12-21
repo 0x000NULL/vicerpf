@@ -1166,6 +1166,46 @@ The code (src/script.rs; `convert` writes `<entry>.asm`, a listing):
   project's own research. Every value vicerpf uses was then taken again from the executable or the
   files, as above. The opcode names are this project's, from what each case does.
 
+The decompiled text (src/decompile.rs; `convert` writes `<entry>.c`, `vicerpf script` one program):
+
+- More of the header: +0x2C the count of type records and +0x30 a pointer to them (0x88 bytes each); an
+  import's +16 is its first type token and +20 the token after its last (a program's own types are tokens 0
+  to the count). A token with bit 31 set is a builtin type.
+- A type record: +0x10 its 64-bit hash, +0x20 the token of its base type (0xFFFFFFFF none), +0x58 a pointer
+  to its vtable and +0x7E (u16) its count, +0x60 a pointer to its interface map and +0x80 (u16) its count,
+  +0x70 (u16) its instance size. A vtable entry is two u32s: a code offset and where it is (0 this program,
+  n import n, 0xFF a builtin, 0xFFFFFFFF abstract). An interface map entry is the interface's token and the
+  first vtable slot of its methods.
+- The VM's stack is 8-byte cells. Each opcode's stack effect was read from its interpreter case (the change
+  of the stack top, the u64 at [rbp+0x90], on every path of the case): a number, or one in its operands
+  (`ldlocs b0, b1` pushes b1 cells). Five take their type's size (+0x70): store a struct through an address,
+  load one, box, unbox, and a conversion. `newstruct T, n` makes an object and puts two references to it under
+  the top n-1 cells (one goes to its constructor); `reserve b0, b1` puts a zeroed temporary of b0 cells and a
+  pointer to it under the top b1-1 cells. Field loads and stores of an object (`ldfld`, `stfld`, `ldthis`) add 8
+  to their offset (the object's header), loads and stores through a pointer (`ldind`, `stind`) don't.
+- A function starts at an `enter` (its argument count is the high nibble of its first operand byte, for
+  398 the byte), where it is called, taken by `ldftn` or put in a vtable, or after a return that no branch of
+  its function reaches (no args and no locals: a type's initializer). `enter` doesn't move the stack: the
+  arguments stay on the caller's, and a return puts the top back where they began, so a call is its result
+  cells less its argument cells.
+- A virtual call (135-137) takes the result count every method it can reach agrees on: the type's slot,
+  the same slot of every type derived from it, and for an interface each implementing type's slot at its map's
+  first slot plus the call's. What no instruction states is solved over the package: the result cells of a
+  slot no code fills (the engine's), a builtin method's whole effect (138, the method and type bytes), the
+  default value of a builtin type (98, one cell for type 1), and an element of an array of structs (387, per
+  site). In a function with one such shape open, two paths that meet fix it, and a return votes for it; then
+  the next round sees more functions. 7,029 shapes are solved this way, in 4 seconds.
+- Compares 201-232: `==` (201-204), `>` (205-210), `<` (211-216), `!=` (217-220), `>=` (221-226), `<=`
+  (227-232), each for i32, unsigned, i64, unsigned i64, float and double (`==` and `!=` without unsigned).
+  The 2-cell forms (a 16-byte vector) 473-503 load, store, add, subtract, multiply, dot, lerp, normalize and
+  build vectors. Float math: 310 x*x, 314 sin, 316 cos (a rotation matrix's `m[1][1] = cos`, `m[1][2] = sin`,
+  `m[2][1] = -sin`), 331 round, 332 floor, 333 ceil, 336 clamp, 337 lerp, 340 sign.
+- Structure: blocks from the branches and switch tables; dominators for loops (a back edge goes to a block
+  that dominates its source), post-dominators for where an `if` or a `switch` joins; a switch's own range
+  check is folded into it, `a && b` and `a || b` are merged, and a short block that ends the function is
+  repeated where a jump would go to it. What doesn't nest is a `goto`. Every block reached from the entry
+  is placed, or the function stays a listing.
+
 #### Effect databases (fxdb)
 
 Two plain files in shaders.rpf: shaders/v2/fxdb/sga_xbsx_final.fxdb (271,048,467 bytes) and

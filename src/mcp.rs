@@ -25,7 +25,7 @@ fn tools(writes: bool) -> Value {
         { "name": "find", "description": "Entries anywhere in the package whose name matches a pattern with * and ?.",
           "inputSchema": { "type": "object", "required": ["pattern"], "properties": {
             "pattern": { "type": "string" }, "limit": { "type": "integer", "description": "default 500" } } } },
-        { "name": "convert", "description": "An entry in a form other tools read: PSIN data and other PSO resources as XML and text tables as JSON are returned; with out, every form (textures as PNG, sounds as Ogg Opus, or WAV for PCM) is written under that folder.",
+        { "name": "convert", "description": "An entry in a form other tools read: PSIN data and other PSO resources as XML, text tables as JSON and script programs as C-like text are returned; with out, every form (textures as PNG, sounds as Ogg Opus, or WAV for PCM) is written under that folder.",
           "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path,
             "out": { "type": "string", "description": "a folder to write the converted files to, below the folder the server was given with --out" },
             "max_bytes": { "type": "integer", "description": "at most this many bytes returned (default 65536)" } } } },
@@ -209,6 +209,9 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
                 let list = crate::texttable::entries(&d)?.unwrap_or_default();
                 let map: serde_json::Map<String, Value> = list.into_iter().map(|(k, v)| (lookup(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();
                 serde_json::to_string_pretty(&map)?
+            } else if crate::script::is_program(&d) {
+                let progs = crate::convert::programs(ctx, &a)?;
+                crate::decompile::Package::new(&progs, crate::script::named())?.program(&name, None)?
             } else {
                 bail!("{name}: give out (a folder) for this kind of entry");
             };

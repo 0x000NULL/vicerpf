@@ -41,25 +41,31 @@ pub fn is_program(d: &[u8]) -> bool {
     rd(d, 0x1C).map(u64::from_le_bytes) == Some(MAGIC)
 }
 
-struct Program<'a> {
-    d: &'a [u8],
-    hash: u32,
-    code: usize,
-    size: usize,
-    data: usize,
-    coded: bool,
-    imports: Vec<u32>,
+pub(crate) struct Program<'a> {
+    pub(crate) d: &'a [u8],
+    pub(crate) hash: u32,
+    pub(crate) code: usize,
+    pub(crate) size: usize,
+    pub(crate) data: usize,
+    pub(crate) coded: bool,
+    pub(crate) imports: Vec<u32>,
+    /// Each import's first type token and the token after its last (the program's own types are tokens 0 to
+    /// `ntypes`)
+    pub(crate) ranges: Vec<(u32, u32)>,
+    /// Where the type records start (0x88 bytes each) and how many there are
+    pub(crate) types: usize,
+    pub(crate) ntypes: usize,
 }
 
 /// One instruction: its opcode, length and operand bytes (decoded).
-struct Ins {
-    op: usize,
-    len: usize,
-    ops: Vec<u8>,
+pub(crate) struct Ins {
+    pub(crate) op: usize,
+    pub(crate) len: usize,
+    pub(crate) ops: Vec<u8>,
 }
 
 impl<'a> Program<'a> {
-    fn new(d: &'a [u8]) -> Result<Self> {
+    pub(crate) fn new(d: &'a [u8]) -> Result<Self> {
         ensure!(is_program(d), "not a script program");
         let ptr = |o: usize| -> Result<usize> {
             let p = u64_at(d, o)?;
@@ -71,23 +77,35 @@ impl<'a> Program<'a> {
         let n = u32_at(d, 0x144)? as usize;
         let at = if n > 0 { ptr(0x148)? } else { 0 };
         let imports = (0..n).map(|i| u32_at(d, at + 24 * i + 8)).collect::<Result<_>>()?;
-        Ok(Program { d, hash: u32_at(d, 0x10)?, code, size, data, coded: d.get(0x111).is_some_and(|b| b & 1 != 0), imports })
+        let ranges = (0..n).map(|i| Ok((u32_at(d, at + 24 * i + 16)?, u32_at(d, at + 24 * i + 20)?))).collect::<Result<_>>()?;
+        let ntypes = u32_at(d, 0x2C)? as usize;
+        let types = if ntypes > 0 { ptr(0x30)? } else { 0 };
+        ensure!(types + 0x88 * ntypes <= d.len(), "script program: its type records run past the end");
+        Ok(Program { d, hash: u32_at(d, 0x10)?, code, size, data, coded: d.get(0x111).is_some_and(|b| b & 1 != 0), imports, ranges, types, ntypes })
     }
 
     fn ins(&self, at: usize) -> Result<Ins> {
+        let (op, len, ops) = self.decode(at)?;
+        Ok(Ins { op, len, ops: ops[..len - 2].to_vec() })
+    }
+
+    /// The instruction at code offset `at`: its opcode, length and operand bytes (decoded, zero after the last).
+    pub(crate) fn decode(&self, at: usize) -> Result<(usize, usize, [u8; 16])> {
         let raw = u16::from_le_bytes(rd(self.d, self.code + at).context("an instruction past the code")?);
         let op = if self.coded { raw.wrapping_mul(OP_MUL) } else { raw } as usize;
         ensure!(op < LEN.len(), "0x{at:x}: opcode {op} is not one of the interpreter's 530");
         let len = LEN[op] as usize;
         ensure!(len > 0, "0x{at:x}: opcode {op}, whose length is not known");
         ensure!(at + len <= self.size, "0x{at:x}: opcode {op} runs past the code");
-        let raw = &self.d[self.code + at + 2..self.code + at + len];
-        let ops = if self.coded { raw.iter().zip(KEYS).map(|(b, k)| (b ^ k).wrapping_mul(0x6D)).collect() } else { raw.to_vec() };
-        Ok(Ins { op, len, ops })
+        let mut ops = [0u8; 16];
+        for (k, b) in self.d[self.code + at + 2..self.code + at + len].iter().enumerate() {
+            ops[k] = if self.coded { (b ^ KEYS[k]).wrapping_mul(0x6D) } else { *b };
+        }
+        Ok((op, len, ops))
     }
 
     /// Where a branch goes; None for another instruction.
-    fn target(at: usize, i: &Ins) -> Option<usize> {
+    pub(crate) fn target(at: usize, i: &Ins) -> Option<usize> {
         let imm = match i.op {
             157 | 160 | 163 => i.ops[0] as i8 as i64,
             156 | 159..=196 => i32::from_le_bytes(i.ops[..4].try_into().ok()?) as i64,
@@ -97,7 +115,7 @@ impl<'a> Program<'a> {
     }
 
     /// A switch's targets (its table in the data: an i32 for each, from the instruction's operands).
-    fn cases(&self, at: usize, i: &Ins) -> Result<Vec<usize>> {
+    pub(crate) fn cases(&self, at: usize, i: &Ins) -> Result<Vec<usize>> {
         let (n, off) = (u32::from_le_bytes(i.ops[..4].try_into()?) as usize, u32::from_le_bytes(i.ops[4..8].try_into()?) as usize);
         ensure!(n < 1 << 16, "0x{at:x}: a switch of {n} cases");
         (0..n).map(|k| Ok((at as i64 + 2 + u32_at(self.d, self.data + off + 4 * k)? as i32 as i64) as usize)).collect()
@@ -233,7 +251,7 @@ impl Program<'_> {
     }
 
     /// One instruction as the listing writes it: its name and operands.
-    fn text(&self, at: usize, i: &Ins, natives: &HashMap<u32, String>) -> Result<String> {
+    pub(crate) fn text(&self, at: usize, i: &Ins, natives: &HashMap<u32, String>) -> Result<String> {
         let name = if NAMES[i.op].is_empty() { format!("op{}", i.op) } else { NAMES[i.op].to_string() };
         let o = &i.ops;
         let u32_ = |k: usize| u32::from_le_bytes(o[k..k + 4].try_into().unwrap());
@@ -261,6 +279,12 @@ impl Program<'_> {
     }
 }
 
+/// An opcode's length in bytes, with its operands (0: not known).
+#[cfg(test)]
+pub(crate) fn len_of(op: usize) -> usize {
+    LEN[op] as usize
+}
+
 const LEN: [u8; 530] = [
     2, 3, 2, 2, 2, 2, 2, 4, 4, 3, 4, 3, 3, 2, 2, 2, 2, 2, 2, 2, 4, 4, 3, 3, 2, 2,
     2, 2, 2, 2, 2, 4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 6, 6, 10, 6, 18, 3,
@@ -285,7 +309,7 @@ const LEN: [u8; 530] = [
     6, 2, 6, 6, 2, 2, 2, 6, 6, 7,
 ];
 
-const NAMES: [&str; 530] = [
+pub(crate) const NAMES: [&str; 530] = [
     "nop", "ldarg", "ldarg.0", "ldarg.1", "ldarg.2", "ldarg.3", "ldarg.4", "ldargs", "ldargs4", "starg", "stargs", "ldarga",
     "ldloc", "ldloc.0", "ldloc.1", "ldloc.2", "ldloc.3", "ldloc.4", "ldloc.5", "ldloc.6", "ldlocs", "ldlocs4", "ldloca", "stloc",
     "stloc.0", "stloc.1", "stloc.2", "stloc.3", "stloc.4", "stloc.5", "stloc.6", "stlocs", "stloc.keep", "push", "push", "push",
@@ -303,18 +327,18 @@ const NAMES: [&str; 530] = [
     "beq.d", "bne", "bne64", "bne.f", "bne.d", "bgt", "bgt.un", "bgt64", "bgt.un64", "bgt.f", "bgt.d", "bge",
     "bge.un", "bge64", "bge.un64", "bge.f", "bge.d", "blt", "blt.un", "blt64", "blt.un64", "blt.f", "blt.d", "ble",
     "ble.un", "ble64", "ble.un64", "ble.f", "ble.d", "not", "not64", "bool", "bool64", "ceq", "ceq64", "ceq.f",
-    "ceq.d", "cgt", "cgt.un", "cgt64", "cgt.un64", "cgt.f", "cgt.d", "clt", "", "", "", "",
-    "", "", "", "", "", "", "", "", "", "", "", "",
-    "", "", "", "", "", "select", "select.u8", "select.i32", "select.i64", "ldi.i8", "ldi.u8", "ldi.i16",
+    "ceq.d", "cgt", "cgt.un", "cgt64", "cgt.un64", "cgt.f", "cgt.d", "clt", "clt.un", "clt64", "clt.un64", "clt.f",
+    "clt.d", "cne", "cne64", "cne.f", "cne.d", "cge", "cge.un", "cge64", "cge.un64", "cge.f", "cge.d", "cle",
+    "cle.un", "cle64", "cle.un64", "cle.f", "cle.d", "select", "select.u8", "select.i32", "select.i64", "ldi.i8", "ldi.u8", "ldi.i16",
     "ldi.u16", "ldi.i32", "ldi.i64", "ldobj", "sti.i8", "sti.i16", "sti.i32", "sti.i64", "sti.ref", "deref2", "add", "add64",
     "add.f", "add.d", "sub", "sub64", "sub.f", "sub.d", "inc", "incarg", "incloc", "incfld", "incind", "ldarg.postinc",
     "ldloc.postinc", "dec", "decarg", "decloc", "decfld", "decind", "ldarg.postdec", "ldloc.postdec", "mul", "mul64", "mul.f", "mul.d",
     "div", "div.un", "div64", "div.un64", "div.f", "div.d", "rem", "rem.un", "rem64", "rem.un64", "fmod.f", "fmod.d",
     "and", "and64", "or", "or64", "xor", "xor64", "bnot", "bnot64", "shl", "shl64", "shr", "shr.un",
-    "shr64", "shr.un64", "neg", "neg64", "neg.f", "neg.d", "abs", "abs64", "abs.f", "sqrt.f", "", "",
-    "", "", "", "", "", "", "", "", "", "max", "max.un", "max64",
-    "max.un64", "max.f", "min", "min.un", "min64", "min.un64", "min.f", "", "", "", "", "",
-    "", "", "", "", "", "conv.i8", "conv.i8", "conv.u8", "conv.u8", "conv.i16", "conv.i16", "conv.u16",
+    "shr64", "shr.un64", "neg", "neg64", "neg.f", "neg.d", "abs", "abs64", "abs.f", "sqrt.f", "sqr.f", "ipow",
+    "", "mathf2", "sin.f", "mathf1", "cos.f", "mathf1", "mathf1", "mathf1", "mathf2", "max", "max.un", "max64",
+    "max.un64", "max.f", "min", "min.un", "min64", "min.un64", "min.f", "round.f", "floor.f", "ceil.f", "", "",
+    "clamp.f", "lerp.f", "", "", "sign.f", "conv.i8", "conv.i8", "conv.u8", "conv.u8", "conv.i16", "conv.i16", "conv.u16",
     "conv.u16", "nop2", "conv.f2i", "conv.d2i", "conv.nop", "conv.i4i8", "conv.f2l", "conv.d2l", "conv.u4u8", "conv.i2f", "conv.u2f", "conv.l2f",
     "conv.ul2f", "conv.d2f", "conv.i2d", "conv.u2d", "conv.l2d", "conv.ul2d", "conv.f2d", "callbuiltin.g", "reserve", "callbuiltin.s", "unbox.builtin", "unbox.any",
     "addp8", "box.builtin2", "op374", "op375", "op376", "initobj", "memeq", "conv.type", "ldstr.idx", "ldlen", "ldelem.i8", "ldelem.u8",
@@ -325,9 +349,9 @@ const NAMES: [&str; 530] = [
     "ldsfld.w.n", "ldsflda.w", "stfld.w.i8", "stfld.w.i16", "stfld.w.i32", "stfld.w.i64", "stfld.w.ref", "", "stind.w.i8", "stind.w.i16", "stind.w.i32", "stind.w.i64",
     "stind.w.ref", "", "stsfld.w.i8", "stsfld.w.i16", "stsfld.w.i32", "stsfld.w.i64", "stsfld.w.n", "ldgfld.i8", "ldgfld.u8", "ldgfld.i16", "ldgfld.u16", "ldgfld.i32",
     "ldgfld.i64", "ldgfld.n", "ldgflda", "", "ldlen64", "", "", "", "", "", "", "",
-    "", "", "", "", "", "", "", "", "", "", "", "",
-    "", "", "", "", "", "", "", "", "", "", "", "",
-    "", "", "", "", "", "", "", "", "", "", "", "",
+    "", "", "stackalloc", "ldelema.n", "ldstacka", "vadd", "vsub", "vmul", "", "", "", "",
+    "vlerp", "vscale", "", "vdot4", "", "vsplat", "vdot", "vnormalize", "vmake", "push.vec", "ldarg2", "starg2",
+    "ldloc2", "stloc2", "stloc2.keep", "ldfld2", "stfld2", "", "", "ldind2", "stind2", "ldsfld2", "stsfld2", "sfld2",
     "", "tailjmp", "popset0", "", "", "", "", "", "", "", "", "",
     "", "", "", "", "", "", "", "", "", "", "", "",
     "", "",

@@ -100,6 +100,8 @@ struct Count {
     wav: usize,
     glb: usize,
     asm: usize,
+    /// script programs as C-like text
+    c: usize,
     plugin: usize,
     skipped: usize,
     /// of the skipped: why, for what vicerpf does not read
@@ -557,6 +559,34 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         }
     }
     for (a, idx) in &jobs {
+        // script programs also as C-like text, with the archive's other programs for calls, types and vtables
+        if idx.iter().any(|&i| a.entries[i].ty == Some(SCRIPT) && !a.is_archive(&a.entries[i])) {
+            match programs(ctx, a).and_then(|progs| {
+                let pk = crate::decompile::Package::new(&progs, crate::script::named())?;
+                for &i in idx {
+                    let e = &a.entries[i];
+                    if e.ty != Some(SCRIPT) || a.is_archive(e) {
+                        continue;
+                    }
+                    let name = ctx.name(e);
+                    let mut base = out.to_path_buf();
+                    for part in a.label.split('/').chain(name.split('/')) {
+                        base.push(crate::safe(part));
+                    }
+                    match pk.program(&name, None) {
+                        Ok(text) => {
+                            write(&with_ext(&base, "c"), text.as_bytes())?;
+                            n.c += 1;
+                        }
+                        Err(err) => n.miss(&format!("{}/{name}", a.label), err),
+                    }
+                }
+                Ok(())
+            }) {
+                Ok(()) => {}
+                Err(err) => n.miss(&a.label, err),
+            }
+        }
         for &i in idx {
             let e = &a.entries[i];
             if a.is_archive(e) {
@@ -576,13 +606,28 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     report(ctx, &n)
 }
 
+/// The file type of script programs (`.zscript`).
+const SCRIPT: u8 = 89;
+
+/// Every script program of archive `a`: its name and its bytes.
+pub fn programs(ctx: &Ctx, a: &Archive) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    for e in a.entries.iter().filter(|e| e.ty == Some(SCRIPT) && !a.is_archive(e)) {
+        let d = a.read(&ctx.exe, e)?;
+        if crate::script::is_program(&d) {
+            out.push((ctx.name(e), d));
+        }
+    }
+    Ok(out)
+}
+
 fn report(ctx: &Ctx, n: &Count) -> Result<()> {
     if ctx.json {
-        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "asm": n.asm, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
+        println!("{}", serde_json::json!({ "xml": n.xml, "json": n.json, "png": n.png, "dds": n.dds, "opus": n.opus, "wav": n.wav, "glb": n.glb, "asm": n.asm, "c": n.c, "plugin": n.plugin, "skipped": n.skipped, "not_read": n.not_read, "failed": n.failed }));
     } else {
         let why: Vec<String> = n.not_read.iter().map(|(r, c)| format!("{c} {r}")).collect();
         let why = if why.is_empty() { String::new() } else { format!(" (among them {}: not read by vicerpf)", why.join(", ")) };
-        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} script listings, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.asm, n.plugin, n.skipped, n.failed);
+        println!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} glTF, {} script listings, {} scripts as C, {} by plugins written; {} entries not converted{why}, {} failed", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.glb, n.asm, n.c, n.plugin, n.skipped, n.failed);
     }
     ensure!(n.failed == 0, "{} entries failed", n.failed);
     Ok(())

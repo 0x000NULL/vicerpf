@@ -11,6 +11,7 @@ mod clip;
 mod map;
 mod convert;
 mod dav;
+mod decompile;
 mod foreign;
 mod fxdb;
 mod gui;
@@ -203,6 +204,17 @@ enum Cmd {
         /// the bone rotations and translations of the bones the model has (a ped's walk on its skeleton)
         #[arg(long, value_name = "ENTRY")]
         clip: Option<String>,
+    },
+    /// A script program (a .zscript entry) as C-like text, to standard output: its functions with if/else,
+    /// loops and switches, natives by name (VICERPF_NATIVES), calls into other programs by their program's name.
+    /// It reads every program of the entry's archive (calls, types and vtables come from the others), which takes
+    /// a few seconds. A function whose stack effects are not all known comes out as its listing
+    Script {
+        /// The program, by its full path (.../story000_script.rpf/<nested>.rpf/<name>.zscript)
+        path: String,
+        /// Only the function that starts at this code offset (f_1a2b or 0x1a2b)
+        #[arg(long)]
+        function: Option<String>,
     },
     /// Write an archive's header and table of contents, decrypted, to standard output (for a hex
     /// editor: docs/rpf9.hexpat is an ImHex pattern for it)
@@ -1054,7 +1066,7 @@ fn run(cli: Cli) -> Result<()> {
         return Ok(());
     }
     let start = match &cli.cmd {
-        Cmd::Info { path } | Cmd::Toc { path } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
+        Cmd::Info { path } | Cmd::Toc { path } | Cmd::Script { path, .. } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
@@ -1077,6 +1089,18 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())
+        }
+        Cmd::Script { path, function } => {
+            let only = match function {
+                Some(f) => Some(usize::from_str_radix(f.trim_start_matches("f_").trim_start_matches("0x"), 16).with_context(|| format!("--function {f}: not a code offset"))?),
+                None => None,
+            };
+            let (a, e) = ctx.open(&path)?;
+            let e = e.with_context(|| format!("{path} is an archive: give one of its .zscript entries"))?;
+            let progs = convert::programs(&ctx, &a)?;
+            let pk = decompile::Package::new(&progs, script::named())?;
+            print!("{}", pk.program(&ctx.name(&e), only)?);
+            Ok(())
         }
         Cmd::Convert { path, out, recursive, dds, wav, join, skeleton, clip } => {
             let started = std::time::SystemTime::now();
