@@ -1531,6 +1531,12 @@ sign was 0.1828 and 0.1896 against 0.3871 and 0.4192 with no mod. A first try at
 running it restarted, and was run again from the start. Logs in
 `H:\GTA6\layers\results\vicerpf-v27-v75-rel085-1-larp-20261220-140638` and `vicerpf-v27-v75-rel085-2-larp-20261220-141421`.
 
+A release check for 0.9.0 (2026-12-20, larp 20:31 and 20:38, ViceHook 0.25.0) did the same with the 0.9.0 build (the
+code of d5253de): `vicerpf mod loader --yes` fetched vicerpf-modloader v0.2.4 (SHA-256 `e4d6ed85...0d7bd7c5`), and
+`mod install` took V10's billboards zip. Both runs read all three changed models, and the steel below the billboard's
+sign was 0.2038 and 0.1561 against 0.3871 and 0.4192 with no mod. Logs in
+`H:\GTA6\layers\results\vicerpf-v27-v76-rel090-1-larp-20261220-203120` and `vicerpf-v27-v76-rel090-2-larp-20261220-203850`.
+
 A launch on 2026-12-20 (larp 13:44, V43) installed V10's three billboards as sized resource files (`VRES`) with each
 block 4 KiB larger than the game's, from a zip. The game read all three and drew them: the steel below the sign was
 0.1274 against 0.3871 with no mod. Logs in `H:\GTA6\layers\results\vicerpf-v27-v74-v43vres-larp-20261220-134419`.
