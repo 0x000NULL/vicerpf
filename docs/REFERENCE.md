@@ -22,6 +22,11 @@ in the file that names an entry (any layout: one per line, `name<TAB>note`, `0xH
 `--no-scan` skips reading the archives' contents. `names stats` also counts named entries whose joaat
 column disagrees with the name, which should stay 0.
 
+`names export <file>` writes your list in ViceViewerVI's layout (`name<TAB>source` lines, gzip when the file ends in
+`.gz`): names only, nothing from the game, so you can share it with other tools. Without options it writes the names
+no list under the `third_party` folder of the data folder has. `--all` writes every name with its source, and
+`--missing-from <list>` writes only what yours adds to that list.
+
 `names build` also downloads ViceViewerVI's public name list (MIT, `src/names.txt.gz` of
 github.com/rpfexplorer/ViceViewerVI) and keeps the names in it that match an entry, in your own list
 only; `--offline` skips it. That list gives its source for each name: 855,930 of its 887,445 come
@@ -88,7 +93,7 @@ WebAssembly build of vicerpf-core decodes them; nothing is uploaded. See web/REA
 ## Desktop app
 
 `vicerpf gui <game folder>` opens a window (the system WebView: WebView2 on Windows, WKWebView on macOS;
-the web browser on Linux, or with `--browser`) for the whole package: archives as folders, the
+the web browser on Linux, or with `--browser`; `--work <folder>` says where staged changes are kept) for the whole package: archives as folders, the
 texture stores beside them (`data/ttdb/**/*.ttpf`) at their places in the game folder, search by name or
 (**Text**, with the full-text index of `vicerpf search`) by the text inside entries, each hit with the line
 that matched, and a preview of each entry: texture dictionaries and stores as a grid of images (BC6H and the
@@ -750,7 +755,7 @@ archive, other entries or names (only `VICERPF_ENTRY` and the entry's bytes).
 ## Mount
 
 ```
-vicerpf mount H:\GTA6\GTA6.Xbox.v1.0.2.1              # serves http://127.0.0.1:8090/ until Ctrl+C
+vicerpf mount H:\GTA6\GTA6.Xbox.v1.0.2.1              # serves http://127.0.0.1:8090/ until Ctrl+C (--port for another)
 net use V: http://127.0.0.1:8090/                     # Windows: the package as drive V:
 ```
 
@@ -883,7 +888,7 @@ a flat (63, 64, 63)), so the full-size ones are somewhere these models do not po
 ```
 vicerpf index H:\GTA6\GTA6.Xbox.v1.0.2.1            # once (2.4 s): find then reads the index
 vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"  # 0.7 s instead of 1.7 s
-vicerpf grep  common.rpf VERSION_NUMBER -i           # entries whose decoded contents hold a string
+vicerpf grep  common.rpf VERSION_NUMBER -i           # entries whose decoded contents hold a string (not those over 64 MB: --max-mb)
 vicerpf diff  old\common.rpf new\common.rpf          # or two game folders; --json for one object
 vicerpf diff  old new --changelog changes.md --mods   # a Markdown changelog; installed mods it breaks
 vicerpf diff  old new --things                      # vehicles, weapons, items, labels, natives added or removed
@@ -900,8 +905,8 @@ vicerpf whatis 0x59E0FBF3 --exe game_scarlett_master.exe   # names with that has
 vicerpf whatis -131971534                           # decimal, negative for a signed joaat
 ```
 
-`refs build` reads every entry once (resources: the virtual block, where references are) and records
-each known name it finds: as text, as the joaat of a listed name (aligned u32), or as an entry's name64
+`refs build` reads every entry once, except those over 64 MB (resources: the virtual block, where references are)
+and records each known name it finds: as text, as the joaat of a listed name (aligned u32), or as an entry's name64
 (aligned u64). `refs <name>` then answers from a memory-mapped file. A 32-bit hash (`refs <game>
 0x59E0FBF3`) is the joaat of the listed names that have it: it lists the entries that mention any of
 them; a hash no listed name has is looked up in the full-text index below, when there is one (it finds
@@ -1701,7 +1706,7 @@ game's own `x.xml`) is edited live like any other.
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
 manifest, `vicerpf-mod.json` (name, version, author, description, the game version it is for, its
 files, and optionally `order`: the place in the load order it asks for, 1 being the first), which
-`mod init` writes (`--order N` for the place):
+`mod init` writes (`--order N` for the place, and `--version`, `--author` and `--description` for the rest):
 
 ```
 vicerpf extract common.rpf -p data/version.txt -o mymod   # a mod folder: the files it changes, as laid out in the package

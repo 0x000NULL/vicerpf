@@ -38,6 +38,14 @@ a summary is one object. These give JSON:
 - `extract --json <archive>`: one `{"path": ...}` per file written, then `{"extracted": n, "failed": n}`.
 - `info --json <archive>`: one object with the header and table summary.
 - `mod list --json`, `mod check --json`, `mod install --json`: as in [LAUNCHERS.md](LAUNCHERS.md).
+- `find --json <game folder> <pattern>` and `grep --json <path> <text>`: one `{"path": ...}` per entry found.
+- `verify --json <path>`: one `{"archive": ..., "problem": ...}` (or `"note"`) per finding, then one summary,
+  `{"archives": n, "entries": n, "decoded": bool, "read": bool, "problems": n, "notes": n}`.
+- `diff --json <old> <new>`: one object, `{"added": [...], "changed": [...], "removed": [...], "unnamed_added": n}`.
+- `names stats --json <game folder>`: one `{"archive": ..., "entries": n, "named": n, "mismatch": n}` per archive.
+- `hash --json <text>` gives `joaat`, `joaat_signed`, `name64` and `text`. `whatis --json <hash>` gives `hash`,
+  `kind`, `name`, `reading` and `source`.
+- `refs`, `search` and `texture` take `--json` too. Run one and read the fields.
 
 ## Without the name list
 

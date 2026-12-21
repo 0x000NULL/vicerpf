@@ -34,8 +34,9 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    vicerpf mod install "<game folder>" "<mod folder or zip>" --mods "<mods folder>" --json
    ```
 
-   One line of JSON per archive written (`{"archive": "data.rpf", "files": 1, "signed": false, "written": "..."}`),
-   then a line that says where it went in the load order. It exits non-zero and leaves the mods folder as it was
+   One line of JSON per archive written (`{"archive": "data.rpf", "files": 1, "signed": false, "written": "..."}`;
+   a texture store has `store` in place of `archive`). The last line is plain text, not JSON:
+   `installed <name> (2 of 5 in load order)`. It exits non-zero and leaves the mods folder as it was
    when anything fails, with the reason on stderr.
 5. List what is installed, in load order (later ones win where two change the same thing):
 
@@ -43,7 +44,10 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    vicerpf mod list --mods "<mods folder>" --json
    ```
 
-   One object per mod: `{"name", "version", "build", "files", "order"}`.
+   One object per mod: `{"name", "version", "build", "files", "order"}`. After the mods come one line for each entry
+   that more than one mod changes, `{"conflict": <entry>, "mods": [...], "wins": <name>, "outcome": <text>}`, and,
+   with `--game`, one `{"clash": <entry>, "mod": <name>, "or_loader_mod": <name>, "wins": <name>}` for each entry a
+   mod of `or_loader.dll` also changes. A line with no `name` is not a mod.
 6. Remove a mod with `vicerpf mod uninstall "<game folder>" <name> --mods "<mods folder>"`, move one with
    `mod order`, and after a game update rebuild everything with `mod redeploy`.
 
