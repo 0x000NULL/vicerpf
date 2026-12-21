@@ -95,6 +95,20 @@ enum Gta5Cmd {
         /// An .oiv package, an .rpf archive that isn't encrypted, a folder, or a single file
         path: PathBuf,
     },
+    /// A car's values from a GTA V handling.meta as a mod for one GTA VI car; fields GTA VI has no match for are listed
+    Handling {
+        /// The handling.meta
+        meta: PathBuf,
+        /// The GTA VI car that gets the values, by its handling name (banshee)
+        #[arg(long)]
+        to: String,
+        /// The car in the handling.meta, when it has more than one
+        #[arg(long)]
+        car: Option<String>,
+        /// The mod folder to write, for `mod init` and `mod pack`
+        #[arg(short, long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1077,8 +1091,11 @@ fn run(cli: Cli) -> Result<()> {
         }
         return Ok(());
     }
-    if let Cmd::Gta5 { cmd: Gta5Cmd::Ls { path } } = &cli.cmd {
-        return gta5::print_ls(path, cli.json);
+    if let Cmd::Gta5 { cmd } = &cli.cmd {
+        return match cmd {
+            Gta5Cmd::Ls { path } => gta5::print_ls(path, cli.json),
+            Gta5Cmd::Handling { meta, to, car, out } => gta5::print_handling(meta, car.as_deref(), to, out, cli.json),
+        };
     }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {
         let tris = modeledit::model_triangles(&std::fs::read(model).with_context(|| model.display().to_string())?)?;

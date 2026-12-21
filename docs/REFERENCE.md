@@ -1117,8 +1117,19 @@ archive, a folder or a single file, and reads the archives inside archives too. 
 kind. A resource (`.ydr`, `.yft`, `.ytd`, `.ybn`, `.ytyp`) shows its version and its virtual and physical bytes once
 inflated. An `.oiv` file also shows where its `assembly.xml` puts it. `--json` prints one object a line.
 
-It only lists for now. It doesn't convert anything to GTA VI yet, and it doesn't read encrypted archives: those stop
-with an error.
+It doesn't read encrypted archives: those stop with an error.
+
+`vicerpf gta5 handling handling.meta --to banshee -o <mod folder>` puts a GTA V car's handling on one GTA VI car. It
+writes a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder, which you pack like any other mod. `--car
+NAME` picks the car when the file has more than one.
+
+- These fields carry over: `fMass`, `vecInertiaMultiplier`, `fDriveBiasFront`, `fBrakeForce`, `fBrakeBiasFront`,
+  `fHandBrakeForce`, `fTractionBiasFront`, `fLowSpeedTractionLossMult`, `fSuspensionUpperLimit`,
+  `fSuspensionLowerLimit` and `fSuspensionRaise`.
+- `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to the top speed in m/s.
+- Every other field is listed with why it was left out. The grip curve is one of them: GTA VI keeps it by tyre.
+- The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
+  nothing.
 
 ## Mods
 

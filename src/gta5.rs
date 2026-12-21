@@ -1,4 +1,4 @@
-//! GTA V mods, read as the first step of converting them to GTA VI (`vicerpf gta5 ls`): an OpenIV package
+//! GTA V mods, listed (`vicerpf gta5 ls`) and their handling converted (`vicerpf gta5 handling`). It reads: an OpenIV package
 //! (`.oiv`: a zip with `assembly.xml` and a `content/` folder), an RPF7 archive (`dlc.rpf` and the archives
 //! inside it), a resource file (`.ydr`, `.yft`, `.ytd`, `.ybn`, `.ytyp`: a 16-byte `RSC7` header, then
 //! deflated data), or a folder of those. Parsers of our own, from GTA V's published file layouts.
@@ -201,6 +201,112 @@ pub fn print_ls(path: &Path, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// GTA V's handling fields that GTA VI has too: (GTA V's field, the record of the car's handling that holds it,
+/// the path of the field in it, GTA V's unit to GTA VI's). A record is named by its type's hash, a field by its
+/// name's. A scale is only here when the cars both games name bear it out (2026-12-21, 83 to 89 of them).
+const HANDLING: &[(&str, &str, &str, f64)] = &[
+    ("fMass", "_0xB4E0F8B0", "_0x23762435", 1.0),
+    ("vecInertiaMultiplier", "_0xB4E0F8B0", "_0x95D1533A", 1.0),
+    // the share of the drive the front wheels get: 0 on a banshee, 1 on a blista2 in both
+    ("fDriveBiasFront", "_0xEDF48412", "_0xBD115D49", 1.0),
+    ("fSteeringLock", "_0xEDF48412", "_0xD9CD734B", std::f64::consts::PI / 180.0),
+    ("fBrakeForce", "_0xEDF48412", "_0xE490391B", 1.0),
+    ("fBrakeBiasFront", "_0xEDF48412", "_0x14552442", 1.0),
+    ("fHandBrakeForce", "_0xEDF48412", "_0x4317F291", 1.0),
+    ("fTractionBiasFront", "_0xEDF48412", "_0x26689441", 1.0),
+    ("fLowSpeedTractionLossMult", "_0xEDF48412", "_0xC2D58F77", 1.0),
+    // GTA V's cars reach about 1.32 times this in km/h; GTA VI's reach 0.9 of its value, in m/s
+    ("fInitialDriveMaxFlatVel", "_0x6FDD2F18", "_0xB52D7A76", 1.32 / 3.6 / 0.9),
+    // one record per axle, both set
+    ("fSuspensionUpperLimit", "_0xC746F5ED", "_0xA7494918/Item/_0xF1CA7F6C", 1.0),
+    ("fSuspensionLowerLimit", "_0xC746F5ED", "_0xA7494918/Item/_0x4E8CB375", 1.0),
+    ("fSuspensionRaise", "_0xC746F5ED", "_0xA7494918/Item/_0x72D22009", 1.0),
+];
+
+/// Fields GTA VI has by the same name but that can't be carried over yet, and why.
+const HANDLING_NOT_YET: &[(&str, &str)] = &[
+    ("vecCentreOfMassOffset", "GTA VI measures it from another point (about 0.16 m higher on cars both games have)"),
+    ("fInitialDragCoeff", "its unit in GTA VI isn't settled"),
+    ("fSuspensionCompDamp", "its unit in GTA VI isn't settled"),
+    ("fSuspensionReboundDamp", "its unit in GTA VI isn't settled"),
+    ("fAntiRollBarForce", "nearly every GTA VI car has 0 there"),
+    ("fOilVolume", "GTA VI has it, but it isn't carried over yet"),
+];
+
+/// What `handling` made: the patch, the fields in it, and the fields left out with why.
+pub struct Handling {
+    pub car: String,
+    pub patch: serde_json::Value,
+    pub done: Vec<(String, String)>,
+    pub left: Vec<(String, &'static str)>,
+}
+
+/// A car of a GTA V `handling.meta` as a patch of GTA VI's `vehiclehandling.zmt` that gives its values to the
+/// GTA VI car `to`. Only fields in `HANDLING` are carried over; every other one is listed, never guessed.
+pub fn handling(meta: &str, car: Option<&str>, to: &str) -> Result<Handling> {
+    ensure!(!to.is_empty() && to.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "{to:?} is not a car's handling name");
+    let doc = roxmltree::Document::parse(meta.trim_start_matches('\u{feff}')).context("reading the handling.meta")?;
+    let name = |n: &roxmltree::Node| n.children().find(|c| c.has_tag_name("handlingName")).and_then(|c| c.text()).unwrap_or("").trim().to_string();
+    let cars: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("Item") && n.attribute("type") == Some("CHandlingData")).collect();
+    let names = || cars.iter().map(&name).collect::<Vec<_>>().join(", ");
+    ensure!(!cars.is_empty(), "no CHandlingData item in it: not a GTA V handling.meta");
+    let item = match car {
+        Some(c) => cars.iter().find(|n| name(n).eq_ignore_ascii_case(c)).with_context(|| format!("no car {c} in it; it has {}", names()))?,
+        None if cars.len() == 1 => &cars[0],
+        None => bail!("it has {} cars: name one with --car ({})", cars.len(), names()),
+    };
+    let (mut ops, mut done, mut left) = (Vec::new(), Vec::new(), Vec::new());
+    for f in item.children().filter(|n| n.is_element()) {
+        let field = f.tag_name().name();
+        let Some(&(_, record, path, scale)) = HANDLING.iter().find(|h| h.0 == field) else {
+            if !matches!(field, "handlingName" | "SubHandlingData") {
+                left.push((field.to_string(), HANDLING_NOT_YET.iter().find(|h| h.0 == field).map_or("no GTA VI field known for it", |h| h.1)));
+            }
+            continue;
+        };
+        let num = |a: &str| -> Result<f64> {
+            let t = f.attribute(a).with_context(|| format!("{field}: no {a}"))?;
+            let v = t.trim().parse::<f64>().ok().filter(|v| v.is_finite()).with_context(|| format!("{field}: {t:?} is not a number"))?;
+            Ok(v * scale)
+        };
+        let show = |v: f64| format!("{}", v as f32);
+        let value = if field.starts_with("vec") {
+            // GTA VI's fourth number is the first again, on every car
+            let (x, y, z) = (show(num("x")?), show(num("y")?), show(num("z")?));
+            format!("{x}, {y}, {z}, {x}")
+        } else {
+            show(num("value")?)
+        };
+        ops.push(serde_json::json!({ "xpath": format!("//Item[_0x93DB5464='{to}']/_0x41C8DEC7/Item[@type='{record}']/{path}"), "set": value }));
+        done.push((field.to_string(), value));
+    }
+    ensure!(!ops.is_empty(), "{} has no field GTA VI has too", name(item));
+    Ok(Handling { car: name(item), patch: serde_json::json!({ "patches": ops }), done, left })
+}
+
+/// `vicerpf gta5 handling`: writes the patch into the mod folder `out`, and says what was left out.
+pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json: bool) -> Result<()> {
+    let bytes = std::fs::read(meta).with_context(|| meta.display().to_string())?;
+    let h = handling(&String::from_utf8_lossy(&bytes), car, to).with_context(|| meta.display().to_string())?;
+    let file = out.join("data.rpf").join("data").join("vehiclehandling.zmt.patch.json");
+    ensure!(!file.exists(), "{} is there already: give another folder", file.display());
+    std::fs::create_dir_all(file.parent().unwrap())?;
+    std::fs::write(&file, serde_json::to_string_pretty(&h.patch)?).with_context(|| file.display().to_string())?;
+    if json {
+        println!("{}", serde_json::json!({ "file": file, "from": h.car, "to": to, "set": h.done.iter().map(|(f, v)| serde_json::json!({ "field": f, "value": v })).collect::<Vec<_>>(), "left_out": h.left.iter().map(|(f, why)| serde_json::json!({ "field": f, "why": why })).collect::<Vec<_>>() }));
+        return Ok(());
+    }
+    println!("{}: {}'s handling for GTA VI's {to}, {} fields", file.display(), h.car, h.done.len());
+    for (f, v) in &h.done {
+        println!("  {f} = {v}");
+    }
+    println!("left out, {} fields:", h.left.len());
+    for (f, why) in &h.left {
+        println!("  {f}: {why}");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +393,24 @@ mod tests {
         enc[12..16].copy_from_slice(&0x0FFF_FFF9u32.to_le_bytes());
         assert!(format!("{:#}", rpf7(&enc, "dlc.rpf", &mut Vec::new()).unwrap_err()).contains("encrypted RPF7"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_cars_handling_becomes_a_patch() {
+        let car = |name: &str| format!("<Item type=\"CHandlingData\"><handlingName>{name}</handlingName><fMass value=\"1200.000\" /><vecInertiaMultiplier x=\"1.0\" y=\"1.4\" z=\"1.2\" /><fSteeringLock value=\"40.0\" /><fInitialDragCoeff value=\"10.5\" /><fTractionCurveMax value=\"2.5\" /><SubHandlingData><Item type=\"NULL\" /></SubHandlingData></Item>");
+        let one = format!("\u{feff}<?xml version=\"1.0\"?><CHandlingDataMgr><HandlingData>{}</HandlingData></CHandlingDataMgr>", car("MYCAR"));
+        let h = handling(&one, None, "banshee").unwrap();
+        assert_eq!(h.car, "MYCAR");
+        let want = [("fMass", "1200"), ("vecInertiaMultiplier", "1, 1.4, 1.2, 1"), ("fSteeringLock", "0.6981317")];
+        assert_eq!(h.done.iter().map(|(f, v)| (f.as_str(), v.as_str())).collect::<Vec<_>>(), want);
+        assert_eq!(h.left.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["fInitialDragCoeff", "fTractionCurveMax"]);
+        assert_eq!(h.patch["patches"][0]["xpath"], "//Item[_0x93DB5464='banshee']/_0x41C8DEC7/Item[@type='_0xB4E0F8B0']/_0x23762435");
+        // two cars: one has to be named
+        let two = format!("<a>{}{}</a>", car("A1"), car("B2"));
+        assert!(handling(&two, None, "banshee").err().unwrap().to_string().contains("A1, B2"));
+        assert_eq!(handling(&two, Some("b2"), "banshee").unwrap().car, "B2");
+        assert!(handling(&two, Some("c3"), "banshee").is_err());
+        assert!(handling(&one, None, "x' or '1").is_err());
+        assert!(handling("<a/>", None, "banshee").is_err());
     }
 }
