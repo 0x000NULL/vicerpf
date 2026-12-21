@@ -1,0 +1,4 @@
+# Things the docs name that doccheck should not complain about: `kind name  why`, kind path, command or option.
+path src/rpf9/psin.rs  a file of forge9, named in the credits
+path src/meta/awc.c  a file of vgmstream, named in the credits
+path src/names.txt.gz  a file of ViceViewerVI, named where the name lists are explained

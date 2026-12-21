@@ -16,6 +16,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --release --workspace --exclude vicerpf-py
+      # the docs against the program cargo test just built (target/release/vicerpf): links, paths, tables, every command line
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python tools/doccheck.py selftest
+      - run: python tools/doccheck.py --need-exe
 
 
   # the native app (app/, a workspace of its own): it builds and its tests pass on x64 and arm64
