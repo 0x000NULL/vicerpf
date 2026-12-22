@@ -1597,14 +1597,24 @@ impl Ctx {
     /// named by 16 hex digits is for the entry of that hash its extension names (several entries may share a hash,
     /// each with a type of its own), or for a new one.
     fn repack_target(&self, a: &Archive, rel: &str) -> Result<(u64, Option<u8>, Option<u32>)> {
+        let types = |fit: &[&Entry]| fit.iter().map(|e| e.ty.map_or("none".into(), |t| t.to_string())).collect::<Vec<_>>().join(", ");
         let named = write::naming(&self.exe, rel);
-        let Some(h) = rel.split('.').next().filter(|s| s.len() == 16).and_then(|s| u64::from_str_radix(s, 16).ok()) else { return Ok(named) };
         let ext = rel.rsplit_once('.').map(|x| x.1.to_ascii_lowercase());
+        // by the extension, not the type `naming` gives for it: two types may share one (106 and 112 are both .znmd)
+        let fits = |e: &&Entry| ext.is_some() && e.ty.and_then(|t| self.exe.ext(t)) == ext.as_deref();
+        let Some(h) = rel.split('.').next().filter(|s| s.len() == 16).and_then(|s| u64::from_str_radix(s, 16).ok()) else {
+            let fit: Vec<&Entry> = a.entries.iter().filter(|e| e.name == named.0).filter(fits).collect();
+            return match fit[..] {
+                [] => Ok(named),
+                [e] => Ok((named.0, e.ty, named.2)),
+                _ => bail!("{rel} fits {} entries of {} (types {}): which one it is for is not known", fit.len(), a.label, types(&fit)),
+            };
+        };
         let all: Vec<&Entry> = a.entries.iter().filter(|e| e.name == h).collect();
         let typed = named.1.is_some();
         let mut fit: Vec<&Entry> = match &ext {
             None => all.clone(),
-            Some(_) => all.iter().copied().filter(|e| typed && e.ty == named.1).collect(),
+            Some(_) => all.iter().copied().filter(fits).collect(),
         };
         if let Some(x) = &ext {
             // an entry without a type is extracted under an extension its contents suggest (`sniff`)
@@ -1628,6 +1638,8 @@ impl Ctx {
             [e] => Ok((e.name, e.ty, e.hash32)),
             [] if all.is_empty() || typed => Ok((h, named.1, all.first().and_then(|e| e.hash32))),
             [] => bail!("{rel} names no entry of {}: that hash is {} there. Give the file that extension", a.label, shown()),
+            // the extension tells nothing more
+            _ if fit.iter().all(|e| self.name(e) == self.name(fit[0])) => bail!("{rel} fits {} entries of {} (types {}): which one it is for is not known", fit.len(), a.label, types(&fit)),
             _ => bail!("{rel} fits {} entries of {} ({}): give the file the extension of the one it is for", fit.len(), a.label, shown()),
         }
     }
@@ -2616,7 +2628,7 @@ mod tests {
     }
 
     /// `repack` in a folder of its own: an archive of (name hash, type, contents) entries beside a folder of files,
-    /// with the types 0 to 3 named .rpf, .ztyp, .zmap and .xml, 4 with no extension.
+    /// with the types 0 to 3 named .rpf, .ztyp, .zmap and .xml, 4 with no extension, 5 named .zmap like 2.
     struct Repack { dir: PathBuf, ctx: Ctx }
 
     impl Repack {
@@ -2625,12 +2637,14 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("vicerpf-repack-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("in")).unwrap();
-            let ctx = Ctx { exe: Exe::with_exts(&["rpf", "ztyp", "zmap", "xml", ""]), ..modpack::tests::ctx() };
+            let ctx = Ctx { exe: Exe::with_exts(&["rpf", "ztyp", "zmap", "xml", "", "zmap"]), ..modpack::tests::ctx() };
             write::empty_archive(&dir.join("start"), &[(COL_LOC, 24), (COL_NAME, 8)]);
             let changes = entries.iter().map(|&(name, ty, b)| write::Change { virt: None, name, hash32: None, ty, bytes: b.to_vec(), raw: ty == Some(0) }).collect();
             write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &dir.join("start")).unwrap(), changes, &mut std::fs::File::create(dir.join("a.rpf")).unwrap()).unwrap();
             for (n, b) in files {
-                std::fs::write(dir.join("in").join(n), b).unwrap();
+                let f = dir.join("in").join(n);
+                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                std::fs::write(f, b).unwrap();
             }
             Repack { dir, ctx }
         }
@@ -2670,6 +2684,23 @@ mod tests {
             // with --only the other entry of the hash has no file, so it goes
             assert_eq!(r.run(true).unwrap(), want(&[(H, Some(2), "MAP")]));
         }
+    }
+
+    /// Two types may share an extension (106 and 112 are both .znmd): the file is for the entry that is there,
+    /// whether it is named by its hash or by its name.
+    #[test]
+    fn repack_replaces_an_entry_whose_extension_two_types_have() {
+        let named = vicerpf_core::hash::name64("data/hi");
+        let entries: [(u64, Option<u8>, &[u8]); 2] = [(H, Some(5), b"map"), (named, Some(5), b"hi")];
+        let r = Repack::new("twotypes", &entries, &[("0123456789abcdef.zmap", b"MAP"), ("data/hi.zmap", b"HI")]);
+        let mut all = want(&[(H, Some(5), "MAP"), (named, Some(5), "HI")]);
+        all.sort();
+        assert_eq!(r.run(false).unwrap(), all);
+        assert_eq!(r.run(true).unwrap(), all);
+        // both types under one hash: nothing in the file's name tells them apart
+        let r = Repack::new("bothtypes", &[(H, Some(2), b"a"), (H, Some(5), b"b")], &[("0123456789abcdef.zmap", b"MAP")]);
+        let e = format!("{:#}", r.run(false).unwrap_err());
+        assert!(e.contains("fits 2 entries") && e.contains("types 2, 5"), "{e}");
     }
 
     /// What `extract` named by the contents goes back to the entry without an extension; a hash with a type the
