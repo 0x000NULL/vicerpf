@@ -25,6 +25,8 @@ struct ModsInfo {
     root: String,
     mods: Vec<ModInfo>,
     live: bool,
+    /// an archive of a removed mod is still there: the server's words for it and how to clear it
+    leftover: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -46,7 +48,13 @@ fn parse_staged(v: &Value) -> Vec<String> {
 /// /api/mods: the folder, the installed mods in load order, and whether `mod live` runs.
 fn parse_mods(v: &Value) -> ModsInfo {
     let mods = v["mods"].as_array().map(|a| a.iter().map(|m| ModInfo { name: text(m, "name"), version: text(m, "version"), author: text(m, "author"), description: text(m, "description"), build: text(m, "build"), files: m["files"].as_u64().unwrap_or(0) as usize }).collect()).unwrap_or_default();
-    ModsInfo { root: text(v, "root"), mods, live: v["live"].as_bool().unwrap_or(false) }
+    ModsInfo { root: text(v, "root"), mods, live: v["live"].as_bool().unwrap_or(false), leftover: v["leftover"].as_str().map(String::from) }
+}
+
+/// What a change was told of (`notes` of its reply), each on a line of its own after `said`; whether there was nothing.
+fn with_notes(said: String, v: &Value) -> (String, bool) {
+    let notes: Vec<&str> = v["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    (std::iter::once(said.as_str()).chain(notes.iter().copied()).collect::<Vec<_>>().join("\n"), notes.is_empty())
 }
 
 /// /api/loader: why the loader is missing (None when it is there).
@@ -318,13 +326,18 @@ impl ChangesView {
             if self.mods.mods.is_empty() {
                 ui.weak(t.t("None installed."));
             }
+            if let Some(l) = &self.mods.leftover {
+                ui.colored_label(egui::Color32::from_rgb(230, 180, 70), l);
+            }
             if let Some((uninstall, name, to)) = act {
                 let (done, bad) = (if uninstall { t.t("Uninstalled") } else { t.t("is now") }.to_string(), t.t("Not done:").to_string());
                 self.work(&ctx, b, move |api, tx| {
                     let q = if uninstall { format!("/api/uninstall?name={}", enc(&name)) } else { format!("/api/order?name={}&to={to}", enc(&name)) };
                     let note = match api.post(&q, &[]) {
-                        Ok(_) if uninstall => Msg::Note(format!("{done} {name}."), true),
-                        Ok(_) => Msg::Note(format!("{name} {done} {to} / {n}."), true),
+                        Ok(v) => {
+                            let (said, ok) = with_notes(if uninstall { format!("{done} {name}.") } else { format!("{name} {done} {to} / {n}.") }, &v);
+                            Msg::Note(said, ok)
+                        }
                         Err(e) => Msg::Note(format!("{bad} {e}"), false),
                     };
                     let _ = tx.send(note);
@@ -332,7 +345,7 @@ impl ChangesView {
                 });
             }
             ui.add_space(4.0);
-            if ui.add_enabled(idle && !self.mods.mods.is_empty(), egui::Button::new(t.t("Redeploy all"))).on_hover_text(t.t("Rebuild every installed mod's archives from the game as it is now (after a game update)")).clicked() {
+            if ui.add_enabled(idle && (!self.mods.mods.is_empty() || self.mods.leftover.is_some()), egui::Button::new(t.t("Redeploy all"))).on_hover_text(t.t("Rebuild every installed mod's archives from the game as it is now (after a game update)")).clicked() {
                 self.start_job(&ctx, b, "redeploy");
             }
 
@@ -399,7 +412,10 @@ mod tests {
     #[test]
     fn the_mods_and_staged_replies_are_read() {
         let m = parse_mods(&json!({ "root": "R", "live": true, "mods": [{ "name": "a", "version": "1.0", "author": null, "description": "d", "build": "1.0.2.1", "files": 3 }] }));
-        assert_eq!(m, ModsInfo { root: "R".into(), live: true, mods: vec![ModInfo { name: "a".into(), version: "1.0".into(), author: "".into(), description: "d".into(), build: "1.0.2.1".into(), files: 3 }] });
+        assert_eq!(m, ModsInfo { root: "R".into(), live: true, leftover: None, mods: vec![ModInfo { name: "a".into(), version: "1.0".into(), author: "".into(), description: "d".into(), build: "1.0.2.1".into(), files: 3 }] });
+        assert_eq!(parse_mods(&json!({ "mods": [], "leftover": "a.rpf is left" })).leftover.as_deref(), Some("a.rpf is left"));
+        assert_eq!(with_notes("Uninstalled a.".into(), &json!({ "notes": [] })), ("Uninstalled a.".into(), true));
+        assert_eq!(with_notes("Uninstalled a.".into(), &json!({ "notes": ["one", "two"] })), ("Uninstalled a.\none\ntwo".into(), false));
         assert_eq!(parse_staged(&json!(["x/y.xml", "z"])), ["x/y.xml", "z"]);
         assert!(parse_staged(&json!(null)).is_empty());
         let l = parse_loader(&json!({ "warning": "missing", "beside": false, "root": "R" }));
