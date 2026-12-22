@@ -25,7 +25,9 @@ error: opening C:\Games\GTA VI\x.rpf: The system cannot find the file specified.
 
 When the running game holds a file vicerpf needs (`packs.rpf` while the game runs under larp), the line starts
 `error: a game file is open in another program, most likely the running game` and the exit code is 3, so a tool can
-ask the player to close the game instead of showing a bare open error. Warnings and notes go to stderr before it,
+ask the player to close the game instead of showing a bare open error. When it is the mod's zip that is open in
+another program, the exit code is 3 too, and the line starts with the zip's path: `error: <zip> is open in another
+program: close whatever has it open and run this again`. Warnings and notes go to stderr before it,
 as `warning: ` and `note: ` lines.
 
 ## JSON

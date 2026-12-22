@@ -939,14 +939,19 @@ pub(crate) fn explain(e: &anyhow::Error) -> String {
     no_temp(format!("{e:#}{hint}"))
 }
 
+/// Whether the cause is a file another program holds open (ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION).
+pub(crate) fn held(e: &anyhow::Error) -> bool {
+    cfg!(windows) && e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| matches!(io.raw_os_error(), Some(32 | 33)))
+}
+
 /// The exit code and the one line `main` prints for an error (docs/TOOLS.md): 3 when a file is held open by another
 /// program (the running game holds packs.rpf), else 1. The line is the whole error: its causes, then what to do,
 /// joined, so a program that calls vicerpf can show stderr's last line as it is.
 pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
-    // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
-    let held = cfg!(windows) && e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| matches!(io.raw_os_error(), Some(32 | 33)));
     let one = |t: String| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
-    if held {
+    if let (true, Some(zip)) = (held(e), e.downcast_ref::<mods::HeldZip>()) {
+        (3, format!("{} is open in another program: close whatever has it open and run this again ({})", zip.0.display(), one(no_temp(format!("{e:#}")))))
+    } else if held(e) {
         (3, format!("a game file is open in another program, most likely the running game: close the game and run this again ({})", one(no_temp(format!("{e:#}")))))
     } else {
         (1, one(explain(e)))
