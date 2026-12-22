@@ -910,12 +910,18 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
         ensure!(n != x.root_element(), "line {}: the root cannot be deleted, only an item of an array", line(r.start));
         ensure!(cut.iter().any(|(c, _)| c.start <= r.start && r.end <= c.end), "line {}: an item added in this XML has nothing to delete: leave the item out", line(r.start));
     }
-    // arrays may share their items: one that lost some while another kept them would change both
-    let mut shared: HashMap<u64, (&[usize], usize)> = HashMap::new();
-    for (i, ks, p) in &gone {
-        if let Some(a) = arrays[*i].as_ref().filter(|a| a.count > 0) {
-            let &mut (other, n) = shared.entry(a.refr).or_insert((ks.as_slice(), a.count));
-            ensure!(other == ks.as_slice() && (ks.is_empty() || n == a.count), "line {}: this array shares its items with another one of the file: delete the same items in both", line(*p));
+    // where an array's items start and end in `d`
+    let span = |a: &Arr| -> Result<std::ops::Range<usize>> {
+        let (bi, off) = ((a.refr & 0xF_FFFF) as usize, (a.refr >> 20 & 0xF_FFFF_FFFF) as usize);
+        let base = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?.1 + off;
+        Ok(base..base + a.count * a.stride)
+    };
+    // arrays may share their items: what one loses moves in the other too, so both have to lose the same
+    let spans = gone.iter().filter_map(|(i, ks, p)| arrays[*i].as_ref().filter(|a| a.count > 0).map(|a| Ok((span(a)?, a.stride, ks, *p)))).collect::<Result<Vec<_>>>()?;
+    for (r, stride, ks, p) in spans.iter().filter(|s| !s.2.is_empty()) {
+        for (r2, stride2, ks2, _) in spans.iter().filter(|s| s.0.start < r.end && r.start < s.0.end) {
+            ensure!((r, stride) == (r2, stride2), "line {}: this array shares some of its items with another one of the file, not all: none can be deleted", line(*p));
+            ensure!(ks == ks2, "line {}: this array shares its items with another one of the file: delete the same items in both", line(*p));
         }
     }
     let mut out = d.to_vec();
@@ -926,9 +932,7 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
         if !headers.insert(a.at) {
             continue;
         }
-        let (bi, off) = ((a.refr & 0xF_FFFF) as usize, (a.refr >> 20 & 0xF_FFFF_FFFF) as usize);
-        let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
-        let base = at + off;
+        let base = span(a)?.start;
         // items two arrays share move once
         if moved.insert(base) {
             let keep: Vec<u8> = (0..a.count).filter(|k| !ks.contains(k)).flat_map(|k| out[base + k * a.stride..base + (k + 1) * a.stride].to_vec()).collect();
@@ -1583,7 +1587,7 @@ mod tests {
     }
 
     /// Two arrays that share their items lose one once, with both counts down; a delete in only one of
-    /// them is refused, it would change the other too.
+    /// them is refused, it would change the other too, and so is one in arrays that share only some.
     #[test]
     fn an_item_two_arrays_share_is_deleted_once() {
         for inline in [true, false] {
@@ -1594,6 +1598,13 @@ mod tests {
             assert_eq!(to_xml(&g, 0, &Dict(&|_: u32| None)).unwrap().unwrap(), want, "inline {inline}");
             let e = format!("{:#}", apply(&d, 0, &x.replacen("<Item>1<", "<Item delete=\"1\">1<", 1)).unwrap_err());
             assert!(e.contains("shares its items"), "{e}");
+            // the second array one number further on: 1 2 and 2 3
+            let (d, x) = records_at(inline, 4);
+            let at = x.rfind("<Item>2<").unwrap();
+            for y in [format!("{}<Item delete=\"1\">2<{}", &x[..at], &x[at + 8..]), x.replace("<Item>2<", "<Item delete=\"1\">2<")] {
+                let e = format!("{:#}", apply(&d, 0, &y).unwrap_err());
+                assert!(e.contains("shares some of its items"), "{e}");
+            }
         }
     }
 
