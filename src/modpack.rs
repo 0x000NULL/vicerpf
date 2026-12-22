@@ -222,6 +222,16 @@ pub(crate) fn unreadable(pf: &'static Platform, d: &[u8], name: &str, virt: u64)
     }
 }
 
+/// The virtual block's size in `len` bytes given as the whole contents of `e`: the physical block keeps
+/// its length, so the rest is virtual. 0 for an entry without one.
+pub(crate) fn virt_of(e: &vicerpf_core::rpf::Entry, len: usize) -> Result<u64> {
+    if e.virt == 0 {
+        return Ok(0);
+    }
+    let phys = e.size.saturating_sub(e.virt);
+    (len as u64).checked_sub(phys).filter(|&v| v > 0).with_context(|| format!("the whole file is {len} bytes, too short for this resource: its physical block alone is {phys}"))
+}
+
 /// A sized resource file (VicePeds' `VRES`): `VRES`, u32 1, u32 virtual block bytes, u32 physical block
 /// bytes, then the two blocks. A whole resource does not say where its virtual block ends, so a raw file
 /// of one keeps the entry's physical length; this one says it, so both blocks may have another length
@@ -457,7 +467,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             Some((_, bytes, None)) => bytes,
             None => a.read(&ctx.exe, e)?,
         };
-        match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, e.virt, &files) {
+        let virt = match virt_of(e, base.len()) {
+            Ok(v) => v,
+            Err(err) => {
+                r.errors.push(format!("{}/{name}: {err:#}", a.label));
+                continue;
+            }
+        };
+        match unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt, &files) {
             // what is written must read as what it is (verify --deep's reading)
             Ok(bytes) => {
                 // a sound added to a pack, as an added texture: a misspelt name adds one too
@@ -474,7 +491,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     None => changes.push((format!("{}/{name}", a.label), write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: r.stored })),
                 }
             }
-            Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, e.virt))),
+            Err(err) if format!("{err:#}").contains("not a converted form") => r.errors.push(format!("{}/{err:#}; {name} takes {}", a.label, taken(ctx.exe.platform, &base, &name, virt))),
             Err(err) => r.errors.push(format!("{}/{name}: {err:#}", a.label)),
         }
     }
@@ -800,18 +817,26 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         let made = (|| -> Result<Vec<u8>> {
             let rsc = a.resource_location(&ctx.exe, &e)?;
-            let (bytes, virt) = match files.iter().find(|f| f.0.is_empty()) {
+            // the last whole file is the base of the edits after it, as in `rebuild`
+            let whole = files.iter().rposition(|f| f.0.is_empty());
+            let edits = &files[whole.map_or(0, |i| i + 1)..];
+            let (bytes, virt) = match whole.map(|i| &files[i]) {
                 // the whole entry, decoded: a physical block keeps its length, so the virtual block's too,
                 // unless it is a sized resource file (VRES), which says both
-                Some((_, f)) => {
+                Some((_, f)) if edits.is_empty() => {
                     let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
                     match sized(&bytes) {
                         Some((v, body)) => (body.to_vec(), Some(v)),
                         None => (bytes, None),
                     }
                 }
-                None => {
-                    let bytes = unconvert::entry(&ctx.plugins, ctx.exe.platform, &a.read(&ctx.exe, &e)?, &name, e.virt, &files)?;
+                whole => {
+                    let base = match whole {
+                        Some((_, f)) => std::fs::read(f).with_context(|| format!("reading {}", f.display()))?,
+                        None => a.read(&ctx.exe, &e)?,
+                    };
+                    ensure!(whole.is_none() || sized(&base).is_none(), "a sized resource file (VRES) and converted files for the same entry after it: give one or the other");
+                    let bytes = unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt_of(&e, base.len())?, edits)?;
                     // a converted form keeps the physical block and may grow the virtual one, as `pack` writes it
                     let virt = (bytes.len() as u64).saturating_sub(e.size - e.virt);
                     if let Some(p) = unreadable(ctx.exe.platform, &bytes, &name, virt) {
@@ -1036,7 +1061,24 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
     }
     if let Some(b) = built.first() {
         let root = b.dest.ancestors().nth(b.rel.split('/').count()).unwrap_or(Path::new("."));
-        signed_list(root, &[], &built).with_context(|| format!("writing {}", root.join(SIGNED).display()))?;
+        let list = root.join(SIGNED);
+        let (had_list, old_list) = (list.exists(), std::fs::read(&list));
+        if let Err(e) = signed_list(root, &[], &built) {
+            // out again, with the folders made for them; the list back last, it may be half written
+            for (d, had) in done {
+                let _ = put_back(d, had);
+                let mut up = d.parent();
+                while let Some(dir) = up.filter(|u| *u != root && u.starts_with(root) && std::fs::remove_dir(u).is_ok()) {
+                    up = dir.parent();
+                }
+            }
+            let _ = match old_list {
+                Ok(old) => std::fs::write(&list, old),
+                Err(_) if !had_list => std::fs::remove_file(&list),
+                Err(_) => Ok(()),
+            };
+            return Err(e).with_context(|| format!("writing {}", list.display()));
+        }
     }
     Ok(written)
 }
@@ -1365,6 +1407,134 @@ pub(crate) mod tests {
             assert!(renamed(none).unwrap_err().contains("give the new name in the file"), "{none:?}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `path` an archive holding one resource `name` of type `ty`: `d`, its first `virt` bytes virtual. The
+    /// writer adds no resource without another to go by, so its table of contents is made here.
+    pub(crate) fn resource_archive(path: &Path, name: &str, ty: u8, d: &[u8], virt: u64) {
+        use vicerpf_core::rpf::{chunk_word, Chunk, COL_CHUNKS};
+        let mut t = vec![0u8; 0xD0];
+        t[..4].copy_from_slice(b"9FPR");
+        t[0x19] = vicerpf_core::platform::XBOX_SERIES.letter;
+        (t[0x20], t[0x24], t[0x2C], t[0x2D]) = (3, 1, 1, 0x0F);
+        for (j, (h, stride, off)) in [(COL_NAME, 8u16, 0u32), (COL_LOC_RSC, 20, 8), (COL_CHUNKS, 8, 32)].into_iter().enumerate() {
+            let o = 0x40 + j * 24;
+            t[o..o + 8].copy_from_slice(&h.to_le_bytes());
+            t[o + 8..o + 12].copy_from_slice(&1u32.to_le_bytes());
+            t[o + 12..o + 16].copy_from_slice(&off.to_le_bytes());
+            t[o + 16..o + 18].copy_from_slice(&stride.to_le_bytes());
+        }
+        // the indices (0, 0, 0) at 0x88, the values from 0x90, the chunk table at 0xB8
+        let stored = write::raw_stored(d, virt).unwrap();
+        t[0x90..0x98].copy_from_slice(&hash::name64(name.rsplit_once('.').map_or(name, |n| n.0)).to_le_bytes());
+        for (k, v) in [virt as u32, (d.len() as u32 - virt as u32) | 1, stored.len() as u32 >> 4, 0x1000 >> 4].into_iter().enumerate() {
+            t[0x98 + 4 * k..0x9C + 4 * k].copy_from_slice(&v.to_le_bytes());
+        }
+        t[0xA8] = ty;
+        t[0xB0..0xB8].copy_from_slice(&[8, 0, 0, 0, 2, 0, 8, 2]);
+        for (k, (n, at)) in [(virt, 0), (d.len() as u64 - virt, virt)].into_iter().enumerate() {
+            let c = Chunk { stored: n as u32, pad: 0, size: n as u32, codec: 0 };
+            t[0xB8 + 8 * k..0xC0 + 8 * k].copy_from_slice(&chunk_word(&c, 2, at).unwrap().to_le_bytes());
+        }
+        let n = t.len() as u32;
+        t[4..8].copy_from_slice(&n.to_le_bytes());
+        t[8..12].copy_from_slice(&n.to_le_bytes());
+        t.resize(0x1000, 0);
+        t.extend(stored);
+        std::fs::write(path, t).unwrap();
+    }
+
+    /// A game folder `dir`/game whose x.rpf holds a PSO resource x.zmt with a map of one item, and files for
+    /// that entry: a whole file with a second item, so a longer virtual block, its XML with a third, and a
+    /// patch that sets its number to 9. Gives the contents that all of them come to too.
+    pub(crate) fn grown_resource(dir: &Path) -> (Ctx, PathBuf, Vec<(String, PathBuf)>, Vec<u8>) {
+        use crate::pso::{apply, to_xml};
+        let mut exts = vec![""; 12];
+        exts[11] = "zmt";
+        let ctx = Ctx { exe: Exe::with_exts(&exts), ..ctx() };
+        let le = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 8, 113, 0, 0x30002), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0)];
+        let pair: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let (d, virt) = crate::pso::resource::tests::resource(&[(0xC1, 0x20, top), (0x101, 8, pair)], (0xE1, &[]), &[(0x101, le(&[0x71, 0x72])), (0xC1, le(&[5, 0, 1, 0, 1, 0, 0x10001, 0]))], 2);
+        let phys = d.len() as u64 - virt;
+        let xml = |d: &[u8], n: u32| {
+            let x = to_xml(d, d.len() as u64 - phys, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+            let item = format!("    <Item type=\"_0x00000101\">\n      <_0x00000031>0x{:08X}</_0x00000031>\n      <_0x00000032>0x00000012</_0x00000032>\n    </Item>\n", 0x71 - 0x10 * n);
+            let i = x.find("    <Item").unwrap();
+            format!("{}{item}{}", &x[..i], &x[i..]).replace(&format!("n=\"{n}\""), &format!("n=\"{}\"", n + 1))
+        };
+        let whole = apply(&d, virt, &xml(&d, 1)).unwrap();
+        assert!(whole.len() > d.len() && phys > 0);
+        let edit = xml(&whole, 2);
+        let want = apply(&whole, whole.len() as u64 - phys, &edit.replace(">5<", ">9<")).unwrap();
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        resource_archive(&game.join("x.rpf"), "x.zmt", 11, &d, virt);
+        let patch = br#"{"patches": [{"xpath": "/*/_0x00000061", "expect": "5", "set": "9"}]}"#;
+        let files = [("x.zmt", &whole[..]), ("x.zmt.xml", edit.as_bytes()), ("x.zmt.patch.json", patch)].map(|(n, b)| {
+            let p = dir.join(n);
+            std::fs::write(&p, b).unwrap();
+            (format!("x.rpf/{n}"), p)
+        });
+        (ctx, game, files.into(), want)
+    }
+
+    /// Edits go on a whole file whose virtual block is longer than the game's, in a pack and in a loose one.
+    #[test]
+    fn edits_go_on_a_longer_whole_file() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-longer-{}", std::process::id()));
+        let (ctx, game, files, want) = grown_resource(&dir);
+        pack_files(&ctx, &game, files.clone(), &dir.join("out")).unwrap();
+        let a = Archive::open(&ctx.exe, &dir.join("out").join("x.rpf")).unwrap();
+        assert_eq!(a.read(&ctx.exe, &a.entries[0]).unwrap(), want);
+        // a whole file no longer than the physical block is refused, not cut
+        let short = vec![0; (a.entries[0].size - a.entries[0].virt) as usize];
+        std::fs::write(&files[0].1, short).unwrap();
+        for e in [pack_files(&ctx, &game, files.clone(), &dir.join("out")).unwrap_err(), loose_streamed(&ctx, &game, &files).map(|_| ()).unwrap_err()] {
+            assert!(format!("{e:#}").contains("too short for this resource"), "{e:#}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn edits_go_on_a_whole_file_in_a_loose_pack() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-loosebase-{}", std::process::id()));
+        let (ctx, game, files, want) = grown_resource(&dir);
+        let a = Archive::open(&ctx.exe, &game.join("x.rpf")).unwrap();
+        let old = &a.entries[0];
+        let (done, rest) = loose_streamed(&ctx, &game, &files).unwrap();
+        assert_eq!((done.len(), done[0].0.as_str(), rest.len()), (1, "stream/x.zmt", 0));
+        assert_eq!(write::read_loose(&done[0].1).unwrap(), (want.len() as u64 - (old.size - old.virt), &want[..]));
+        // a whole file after the edits replaces them, as in a pack
+        let own = a.read(&ctx.exe, old).unwrap();
+        std::fs::write(&files[0].1, &own).unwrap();
+        let last = vec![files[1].clone(), files[0].clone()];
+        let (done, _) = loose_streamed(&ctx, &game, &last).unwrap();
+        assert_eq!(write::read_loose(&done[0].1).unwrap().1, own);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// When the list of signed archives cannot be written, the archives put in place go out again: the ones
+    /// they replaced come back, and nothing else stays.
+    #[test]
+    fn a_pack_that_cannot_write_its_list_leaves_the_folder_as_it_was() {
+        let out = std::env::temp_dir().join(format!("vicerpf-nolist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(out.join(SIGNED)).unwrap(); // a folder where the list goes
+        std::fs::write(out.join("a.rpf"), b"old").unwrap();
+        let built = ["a.rpf", "sub/b.rpf"].map(|rel| {
+            let dest = out.join(rel);
+            let tmp = PathBuf::from(format!("{}.partial", dest.display()));
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            std::fs::write(&tmp, b"new").unwrap();
+            Built { rel: rel.into(), tmp, dest, files: 1, signed: true }
+        });
+        let e = format!("{:#}", commit(&ctx(), built.into()).unwrap_err());
+        assert!(e.contains(SIGNED), "{e}");
+        let mut left: Vec<_> = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!((left, std::fs::read(out.join("a.rpf")).unwrap()), (vec!["a.rpf".to_string(), SIGNED.to_string()], b"old".to_vec()));
+        let _ = std::fs::remove_dir_all(out);
     }
 
     /// The errors `rebuild` finds in `bytes` given as the whole file for `entry` of `a`.
