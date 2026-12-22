@@ -1015,35 +1015,42 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A save while the first pack is still writing is written afterwards, also when it adds a file to an
-    /// entry or takes one away. (The pack has read every file when it starts to write.)
+    /// A save made after the first pack has read the files, and before its archive is in place, is written
+    /// afterwards, also when it adds a file to an entry or takes one away.
     #[test]
     fn a_save_during_the_first_pack_is_written() {
         let ctx = ctx();
         let (dir, game, _) = setup(&ctx, "livefirst");
-        let names = ["save.txt", "add.txt", "gone.txt", "big.txt"];
+        let names = ["save.txt", "add.txt", "gone.txt"];
         archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], names.iter().map(|&n| (n, None, b"GAME GAME".to_vec())).collect());
         let (src, out) = (dir.join("src/x.rpf"), dir.join("out"));
         std::fs::create_dir_all(&src).unwrap();
-        for n in &names[..3] {
+        for n in &names {
             std::fs::write(src.join(n), b"AAAA BBBB").unwrap();
         }
         std::fs::write(src.join("gone.txt.patch.json"), patch(b"AAAA BBBB", "BBBB", "bbbb")).unwrap();
-        std::fs::write(src.join("big.txt"), vec![b'u'; 40 << 20]).unwrap();
         let read = || -> Result<Vec<String>> {
             let a = modpack::open_unmapped(&ctx, &out.join("x.rpf"))?;
-            names[..3].iter().map(|n| Ok(String::from_utf8_lossy(&a.read(&ctx.exe, a.entries.iter().find(|e| ctx.names_entry(n, e)).context("no entry")?)?).into_owned())).collect()
+            names.iter().map(|n| Ok(String::from_utf8_lossy(&a.read(&ctx.exe, a.entries.iter().find(|e| ctx.names_entry(n, e)).context("no entry")?)?).into_owned())).collect()
         };
-        let (stop, partial) = (AtomicBool::new(false), out.join("x.rpf.partial"));
-        let (during, got) = std::thread::scope(|s| {
-            let h = s.spawn(|| run(&crate::modpack::tests::ctx(), &game, src.parent().unwrap(), Some(&out), &stop));
-            while std::fs::metadata(&partial).map_or(0, |m| m.len()) < 1 << 20 && !h.is_finished() {
-                std::thread::yield_now();
+        let (stop, saved) = (AtomicBool::new(false), Arc::new(AtomicBool::new(false)));
+        let save = {
+            let (src, out, saved) = (src.clone(), out.clone(), saved.clone());
+            move || {
+                assert!(out.join("x.rpf.partial").exists() && !out.join("x.rpf").exists());
+                // past the step of the disk's clock, so that the save has another time
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::fs::write(src.join("save.txt"), b"AAAA CCCC").unwrap();
+                std::fs::write(src.join("add.txt.patch.json"), patch(b"AAAA BBBB", "BBBB", "DDDD")).unwrap();
+                std::fs::remove_file(src.join("gone.txt.patch.json")).unwrap();
+                saved.store(true, Ordering::SeqCst);
             }
-            std::fs::write(src.join("save.txt"), b"AAAA CCCC").unwrap();
-            std::fs::write(src.join("add.txt.patch.json"), patch(b"AAAA BBBB", "BBBB", "DDDD")).unwrap();
-            std::fs::remove_file(src.join("gone.txt.patch.json")).unwrap();
-            let during = partial.exists();
+        };
+        let got = std::thread::scope(|s| {
+            let h = s.spawn(|| {
+                modpack::tests::WRITTEN.set(Some(Box::new(save)));
+                run(&crate::modpack::tests::ctx(), &game, src.parent().unwrap(), Some(&out), &stop)
+            });
             let mut got = Vec::new();
             for _ in 0..50 {
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1054,9 +1061,9 @@ pub(crate) mod tests {
             }
             stop.store(true, Ordering::SeqCst);
             h.join().unwrap().unwrap();
-            (during, got)
+            got
         });
-        assert!(during, "the pack had ended before the save: this run shows nothing");
+        assert!(saved.load(Ordering::SeqCst), "the save was not made during the pack: this run shows nothing");
         assert_eq!(got, ["AAAA CCCC", "AAAA DDDD", "AAAA BBBB"]);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -1018,6 +1018,8 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
             built.last_mut().unwrap().files = n?;
             // in place, and so is every archive in it that changed: a nested one rebuilt fails its own check
             built.last_mut().unwrap().signed = r.in_place.contains(&a.label) && !r.rebuilt;
+            #[cfg(test)]
+            tests::archive_written();
             f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
             // as it is on disk: a map of an earlier file of this path would be read otherwise
             open_unmapped(ctx, &tmp).context("reading back the archive written")?;
@@ -1272,6 +1274,17 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// Called in this thread when `build` has read every file of an archive and written it beside its place.
+        pub(crate) static WRITTEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn archive_written() {
+        if let Some(f) = WRITTEN.take() {
+            f();
+        }
+    }
 
     /// A length from a damaged table is an error, not that much memory.
     #[test]
