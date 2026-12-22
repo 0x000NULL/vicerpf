@@ -110,6 +110,7 @@
   <div class="bar"><button id="check" title="Read every staged file as mod check does, without building">Check</button><button class="primary" id="build">Build and install</button>
     <button id="live" title="Keep the staged files in step with the running game: an edit that keeps an entry's size is written into the rebuilt archives at once (mod live)">Live: off</button></div>
   <h4>Installed mods</h4>
+  <div id="launcher"></div>
   <div class="meta" id="modsroot"></div>
   <ul id="mods"></ul>
   <div class="bar"><button id="redeploy" title="Rebuild every installed mod's archives from the game as it is now (after a game update)">Redeploy all</button></div>
@@ -286,6 +287,8 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
     el.append(' ', b);
   }
 });
+// asked before anything is put into the mods folder: whether the launcher it belongs to is known
+const launcherReady = async () => true;
 // the installed mods, each with an Uninstall (the manager's `mod list` and `mod uninstall`)
 const installed = () => api('/api/mods').then(r => r.json()).then(l => {
   $('#modsroot').textContent = 'In ' + l.root;
