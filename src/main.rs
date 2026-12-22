@@ -952,7 +952,7 @@ pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
     if let (true, Some(zip)) = (held(e), e.downcast_ref::<mods::HeldZip>()) {
         (3, format!("{} is open in another program: close whatever has it open and run this again ({})", zip.0.display(), one(no_temp(format!("{e:#}")))))
     } else if held(e) {
-        (3, format!("a game file is open in another program, most likely the running game: close the game and run this again ({})", one(no_temp(format!("{e:#}")))))
+        (3, format!("a game file is open in another program, most likely the running game: close the game and try again ({})", one(no_temp(format!("{e:#}")))))
     } else {
         (1, one(explain(e)))
     }
@@ -2619,7 +2619,7 @@ mod tests {
         assert_eq!(failure(&many), (1, "checking the mod: a.rpf: one problem; b.rpf: another".to_string()));
         if cfg!(windows) {
             let (code, line) = failure(&anyhow::Error::from(std::io::Error::from_raw_os_error(32)).context("opening packs.rpf"));
-            assert!(code == 3 && line.starts_with("a game file is open in another program") && line.contains("opening packs.rpf") && !line.contains('\n'), "{line}");
+            assert!(code == 3 && line.starts_with("a game file is open in another program") && line.contains("close the game and try again (opening packs.rpf") && !line.contains('\n'), "{line}");
         }
     }
 
