@@ -1060,6 +1060,11 @@ columns. In a mod, a file named `<entry>.delete` (empty) takes the entry out, an
 new name, renames it (`textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_map.ztd.delete`). An entry the game
 doesn't have is refused.
 
+A new name without a folder keeps the entry's folder: `data/hello.txt` renamed to `hi.txt` is `data/hi.txt`.
+With a folder it is the entry's whole path in its archive (`other/hi.txt`), and `/hi.txt` puts it in no folder.
+When the entry is named by its hash and vicerpf doesn't know its name, it doesn't know its folder either, so
+give the whole path. Two entries of one type cannot take the same name.
+
 An entry the archive doesn't have is added. A resource can be added only where its type has no physical block,
 as text tables don't: a new `.zldbmt` in a language archive takes the location of one of its tables, with its own
 sizes. The game loads a table its language's `textdatabases.zmt` names, so add its name there too (an `<Item>` in
@@ -1978,7 +1983,8 @@ data/ttdb/ui/ttdb_ui.ttpf: 203 reads, 192 textures read, 4 of them changed by mo
 
 `vicerpf verify <store>.ttpf` checks a texture store's tables as the game reads them (docs/FORMAT.md,
 "Texture stores") and that every texture vicerpf reads starts and ends on a chunk; all 57 stores of the
-package pass, as did the stores `mod pack` wrote in testing.
+package pass, as did the stores `mod pack` wrote in testing. With `--data` or `--deep` it also reads every one
+of those textures, so a damaged chunk is reported.
 
 `vicerpf verify <archive or folder>` reports, one line each: archives that do not open, signatures (TOC
 chunk 6) that do not verify under the executable's RSA key (the game's own check: docs/FORMAT.md,

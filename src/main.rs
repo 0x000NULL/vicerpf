@@ -349,7 +349,8 @@ enum Cmd {
     Rename {
         /// The entry: archive.rpf/inner.rpf/name.ext
         path: String,
-        /// Its new name, with its extension (`setup2.xml`, `foo.zmt`)
+        /// Its new name, with its extension (`setup2.xml`, `foo.zmt`): it stays in its folder. With a folder
+        /// (`data/foo.zmt`) it is the whole path in the archive, and `/foo.zmt` puts it in no folder
         name: String,
         #[arg(short, long)]
         out: PathBuf,
@@ -380,7 +381,7 @@ enum Cmd {
     Verify {
         /// An archive (nested ones included), a folder of them, or a texture store (.ttpf)
         path: String,
-        /// Also decode every entry
+        /// Also decode every entry (every texture of a store)
         #[arg(long)]
         data: bool,
         /// Also decode every entry and read each of a kind vicerpf reads (text tables, PSIN and PSO, RBF0,
@@ -1023,8 +1024,8 @@ fn run(cli: Cli) -> Result<()> {
             return Ok(());
         }
         // a texture store needs no executable: its tables as the game reads them
-        Cmd::Verify { path, .. } if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() => {
-            let problems = ttpf::verify(Path::new(path))?;
+        Cmd::Verify { path, data, deep } if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() => {
+            let problems = ttpf::verify(Path::new(path), *data || *deep)?;
             for p in &problems {
                 if cli.json { println!("{}", serde_json::json!({ "store": path, "problem": p })) } else { println!("{path}: {p}") }
             }
@@ -1343,8 +1344,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Rename { path, name, out } => {
             let (chain, a, e) = ctx.chain(&path)?;
             let e = e.context("name an entry, not an archive")?;
+            let name = ctx.new_name(&e, &path, &name)?.context("give the entry's new name")?;
             let (new, _, hash32) = write::naming(&ctx.exe, &name);
-            let hash32 = hash32.or(Some(vicerpf_core::hash::joaat(name.rsplit_once('.').map_or(name.as_str(), |x| x.0))));
             ctx.write_edits(chain, a, Vec::new(), &write::Edits { rename: vec![((e.name, e.ty), new, hash32)], ..Default::default() }, &out)
         }
         Cmd::Add { archive, name, file, out } => {
@@ -1485,6 +1486,25 @@ impl Ctx {
         let stem = match ext { Some(x) => lower.strip_suffix(&format!(".{x}")).unwrap_or(&lower), None => &lower };
         let hex = stem.len() == 16 && u64::from_str_radix(stem, 16).is_ok_and(|h| h == e.name);
         hex || hash::name64(stem) == e.name
+    }
+
+    /// The whole name `e`, which `path` ends with, takes when it is renamed to `new`: a name's hash is of the
+    /// entry's path in its archive, so a name without a folder keeps `e`'s own. None when `new` has no name.
+    fn new_name(&self, e: &Entry, path: &str, new: &str) -> Result<Option<String>> {
+        let new = new.trim().replace('\\', "/");
+        if new.is_empty() || new.ends_with('/') {
+            return Ok(None);
+        }
+        if let Some((folder, _)) = new.rsplit_once('/') {
+            if folder.to_ascii_lowercase().split('/').any(|p| p.ends_with(".rpf")) {
+                bail!("{new}: the new name is the entry's path inside its archive, so leave the archive out");
+            }
+            return Ok(Some(new.trim_start_matches('/').to_string()));
+        }
+        let path = path.replace('\\', "/");
+        let own = std::iter::successors(Some(path.as_str()), |p| p.split_once('/').map(|x| x.1)).find(|p| p.contains('/') && self.names_entry(p, e));
+        let folder = own.or_else(|| self.names.get(e.name)).and_then(|p| p.rsplit_once('/'));
+        Ok(Some(folder.map_or(new.clone(), |(f, _)| format!("{f}/{new}"))))
     }
 
     /// The archive a path names, and the entry when it names one. Names may hold '/', so each step takes

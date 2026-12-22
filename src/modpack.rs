@@ -381,14 +381,14 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     if what == "taken out" {
                         edits.delete.push((e.name, e.ty));
                     } else {
-                        let new = unconvert::utf8(&read(&file)?, &file)?.trim().replace('\\', "/");
-                        let new = new.rsplit('/').next().unwrap_or_default().to_string();
-                        if new.is_empty() {
-                            r.errors.push(format!("{path}: give the new name in the file"));
-                            continue;
+                        match ctx.new_name(e, stem, &unconvert::utf8(&read(&file)?, &file)?) {
+                            Ok(Some(new)) => {
+                                let (name, _, hash32) = write::naming(&ctx.exe, &new);
+                                edits.rename.push(((e.name, e.ty), name, hash32));
+                            }
+                            Ok(None) => r.errors.push(format!("{path}: give the new name in the file")),
+                            Err(err) => r.errors.push(format!("{path}: {err:#}")),
                         }
-                        let (name, _, hash32) = write::naming(&ctx.exe, &new);
-                        edits.rename.push(((e.name, e.ty), name, hash32.or(Some(vicerpf_core::hash::joaat(new.rsplit_once('.').map_or(new.as_str(), |x| x.0))))));
                     }
                     continue;
                 }
@@ -1336,6 +1336,35 @@ pub(crate) mod tests {
         write::empty_archive(&start, cols);
         let changes = entries.into_iter().map(|(n, ty, bytes)| write::Change { virt: None, name: hash::name64(n), hash32: None, ty, bytes, raw: ty == Some(0) }).collect();
         write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &start).unwrap(), changes, &mut std::fs::File::create(path).unwrap()).unwrap();
+    }
+
+    /// An entry renamed by a mod stays in its folder: its name's hash is of the whole path.
+    #[test]
+    fn a_renamed_entry_keeps_its_folder() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-rename-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&ctx, &dir.join("a.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("data/hello.txt", None, b"hello".to_vec())]);
+        let a = Archive::open(&ctx.exe, &dir.join("a.rpf")).unwrap();
+        let renamed = |new: &str| {
+            let (file, to) = (dir.join("new"), dir.join("b.rpf"));
+            std::fs::write(&file, new).unwrap();
+            let (mut r, mut out) = (Report::default(), Vec::new());
+            rebuild(&ctx, &a, vec![(["data", "hello.txt.rename"].map(String::from).to_vec(), file)], Some(&mut out), &mut r).unwrap();
+            if !r.errors.is_empty() {
+                return Err(r.errors.join("; "));
+            }
+            std::fs::write(&to, out).unwrap();
+            Ok(Archive::open(&ctx.exe, &to).unwrap().entries[0].name)
+        };
+        assert_eq!(renamed("hi.txt\n"), Ok(hash::name64("data/hi.txt")));
+        assert_eq!(renamed("other\\hi.txt"), Ok(hash::name64("other/hi.txt")));
+        assert_eq!(renamed("/hi.txt"), Ok(hash::name64("hi.txt")));
+        assert!(renamed("a.rpf/data/hi.txt").unwrap_err().contains("leave the archive out"));
+        for none in ["", " \n", "data/"] {
+            assert!(renamed(none).unwrap_err().contains("give the new name in the file"), "{none:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The errors `rebuild` finds in `bytes` given as the whole file for `entry` of `a`.
