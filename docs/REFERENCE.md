@@ -1880,6 +1880,8 @@ an installed name in other letter case). Paths that differ only in letter case (
 `common.rpf/...`) are one archive and one entry, as they are for the game.
 `check`, `pack`, `install` and `mod live` stop on a file name that not every system can use, such as
 `notes: v2.txt` or `aux.txt`, and name the file.
+`pack` and `mod live` refuse an `--out` that goes through a link inside the mod folder: choose a folder
+outside the mod.
 
 An install is all or nothing: the mod's files are copied in beside its package, every archive is built
 beside its place (`.partial`) and read back, and only when all are built are they put in place, each

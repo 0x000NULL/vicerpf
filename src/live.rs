@@ -147,6 +147,17 @@ fn stop_on_ctrl_c() {
     }
 }
 
+/// An error when the mods folder `root` is in the mod folder `src`, or can't be looked at. Only the default one (not
+/// `given` by --out) may be missing: it is made later.
+fn check_root(src: &Path, root: &Path, given: bool) -> Result<()> {
+    match root.canonicalize() {
+        Ok(r) => ensure!(!r.starts_with(src.canonicalize()?), "{}: a mods folder in the mod folder: choose another --out", r.display()),
+        Err(e) if !given && e.kind() == std::io::ErrorKind::NotFound && !root.is_symlink() => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", root.display())),
+    }
+    Ok(())
+}
+
 /// `mod live` of `src` into `out` (none: the managed mods folder's rpf). An `rpf` folder beside a mods
 /// folder's `vicerpf\mods.json` is managed too.
 pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdin_close: bool) -> Result<()> {
@@ -156,15 +167,17 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdi
         eprintln!("warning: {w}");
     }
     ensure!(!list.is_empty(), "{} holds no files", src.display());
-    let (out, root) = match out {
+    // absolute: the folder of a bare `rpf` is the current one, and its parent as given is an empty path
+    let given = out.map(std::path::absolute).transpose()?;
+    let (out, root) = match given.as_deref() {
         None => {
             let r = mods::default_root()?;
             (r.join("rpf"), Some(r))
         }
         Some(o) => (o.to_path_buf(), o.parent().filter(|r| o.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf")) && r.join("vicerpf").join("mods.json").is_file()).map(Path::to_path_buf)),
     };
-    if let Some(r) = root.as_ref().and_then(|r| r.canonicalize().ok()) {
-        ensure!(!r.starts_with(src.canonicalize()?), "{}: a mods folder in the mod folder: choose another --out", r.display());
+    if let Some(r) = &root {
+        check_root(src, r, given.is_some())?;
     }
     modpack::check_out(src, &out)?;
     let (lock, mut files) = match &root {
@@ -268,24 +281,76 @@ mod tests {
         modpack::tests::refuses_output_through_links("live", |c, g, s, _, o| live(c, g, s, Some(o), false));
     }
 
-    /// A folder of the mod is no mods folder, whatever is in it: refused before its list is read.
-    #[test]
-    fn live_takes_no_mods_folder_in_the_mod() {
-        let ctx = modpack::tests::ctx();
-        let dir = std::env::temp_dir().join(format!("vicerpf-livein-{}", std::process::id()));
-        modpack::tests::linked_field(&ctx, &dir);
+    const LIST: &[u8] = br#"{"mods": [], "undo": [["../../mine/b.txt", false]]}"#;
+
+    /// `modpack::tests::linked_field` in a folder of its own, with a mods folder in the mod.
+    fn mods_folder_in_the_mod(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("vicerpf-{name}-{}", std::process::id()));
+        modpack::tests::linked_field(&modpack::tests::ctx(), &dir);
         for d in ["mod/rpf", "mod/vicerpf"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         std::fs::write(dir.join("g/appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
-        let list = br#"{"mods": [], "undo": [["../../mine/b.txt", false]]}"#;
-        std::fs::write(dir.join("mod/vicerpf/mods.json"), list).unwrap();
+        std::fs::write(dir.join("mod/vicerpf/mods.json"), LIST).unwrap();
+        dir
+    }
+
+    /// A folder of the mod is no mods folder, whatever is in it: refused before its list is read.
+    #[test]
+    fn live_takes_no_mods_folder_in_the_mod() {
+        let (ctx, dir) = (modpack::tests::ctx(), mods_folder_in_the_mod("livein"));
         STOP.store(true, Ordering::SeqCst);
         let r = live(&ctx, &dir.join("g"), &dir.join("mod"), Some(&dir.join("mod/rpf")), false);
         assert!(std::fs::read(dir.join("mine/b.txt")).is_ok_and(|b| b == b"mine"), "{r:?}");
-        assert!(std::fs::read(dir.join("mod/vicerpf/mods.json")).unwrap() == list, "{r:?}");
+        assert!(std::fs::read(dir.join("mod/vicerpf/mods.json")).unwrap() == LIST, "{r:?}");
         assert!(format!("{:#}", r.unwrap_err()).contains("choose another --out"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only a default mods folder that is not there yet passes without a look; one that can't be read stops.
+    #[test]
+    fn a_mods_folder_that_cannot_be_read_stops() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-liveroot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("mod/in")).unwrap();
+        mods::tests::link(&dir.join("gone"), &dir.join("dangling"));
+        let check = |root: &str, given| check_root(&dir.join("mod"), &dir.join(root), given);
+        check("none", false).unwrap();
+        for (root, given) in [("none", true), ("dangling", false), ("dangling", true), ("mod/in", false), ("mod/in", true)] {
+            assert!(check(root, given).is_err(), "{root} {given}");
+        }
+        assert!(check_root(&dir.join("mod"), Path::new(""), true).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same by a relative path, from the mod folder and from others. The current folder is the whole
+    /// process's, so each path is tried in a process of its own: this test again, with OUT set.
+    #[test]
+    fn live_takes_no_mods_folder_in_the_mod_by_a_relative_path() {
+        const OUT: &str = "VICERPF_TEST_LIVE_OUT";
+        if let Some(out) = std::env::var_os(OUT) {
+            let dir = std::path::PathBuf::from(std::env::var_os("VICERPF_TEST_LIVE_DIR").unwrap());
+            STOP.store(true, Ordering::SeqCst);
+            let r = live(&modpack::tests::ctx(), &dir.join("g"), &dir.join("mod"), Some(Path::new(&out)), false);
+            let e = format!("{:#}", r.unwrap_err());
+            assert!(e.contains("a mods folder in the mod folder: choose another --out"), "{e}");
+            return;
+        }
+        let mut wrong = Vec::new();
+        for (at, out) in [("mod", "rpf"), ("mod", "./rpf"), ("", "mod/rpf"), ("mod/common.rpf", "../rpf"), ("mod/rpf", "../rpf")] {
+            let dir = mods_folder_in_the_mod("liverel");
+            let name = "live::tests::live_takes_no_mods_folder_in_the_mod_by_a_relative_path";
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([name, "--exact", "--nocapture"]).current_dir(dir.join(at)).env(OUT, out).env("VICERPF_TEST_LIVE_DIR", &dir);
+            let o = cmd.output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            let same = std::fs::read(dir.join("mine/b.txt")).is_ok_and(|b| b == b"mine") && std::fs::read(dir.join("mod/vicerpf/mods.json")).is_ok_and(|b| b == LIST);
+            if !o.status.success() || !said.contains("1 passed") || !same {
+                wrong.push(format!("{out} from {at:?}, files as they were: {same}\n{said}"));
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[cfg(unix)]
