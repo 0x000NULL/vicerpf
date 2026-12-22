@@ -1947,7 +1947,9 @@ mod install makes of it:
   warning, because they name no archive.
 - LML's `install.xml`: each `FileReplacement` puts its `FilePath` at its `GamePath` (`data.rpf/data/x.meta`).
 - forge9's `mod.toml`: each `[[patch]]` names an entry of `target_archive` by index (`5/3`). A `file` replaces it,
-  and its text, xml and bytes ops become a `.patch.json` (Patches, below) guarded by `base_sha256`.
+  and its text, xml and bytes ops become a `.patch.json` (Patches, below) guarded by `base_sha256`. The ops of
+  several `[[patch]]`es for one entry are all used, in the package's order. When their `base_sha256` differ, only the
+  first is checked, and a warning says so.
 - Keystone's `mod.json` and HorizonMods' `pack.json` are refused, with the reason. Keystone packages carry
   plugins for a framework, which ViceHook's installer installs. HorizonMods packs write only under
   `<game>\horizon`, never into the game's archives.

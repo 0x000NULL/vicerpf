@@ -1,0 +1,1 @@
+- A forge9 package with several `[[patch]]`es for one entry installs all of their ops. Only the last one was used before.
