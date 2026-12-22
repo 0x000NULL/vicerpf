@@ -1125,9 +1125,19 @@ inflated. An `.oiv` file also shows where its `assembly.xml` puts it. `--json` p
 It doesn't read encrypted archives: those stop with an error.
 
 `vicerpf gta5 handling handling.meta --to banshee -o <mod folder>` puts a GTA V car's handling on one GTA VI car. It
-writes a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder, which you pack like any other mod. `--car
-NAME` picks the car when the file has more than one. The result has not been tried in the game yet.
+writes a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder. The result has not been tried in the game
+yet.
 
+```
+vicerpf gta5 handling handling.meta --car ADDER --to banshee -o mymod
+vicerpf mod check <game folder> mymod
+vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
+```
+
+- `--car NAME` picks the car when the file has more than one. Without it the command stops and lists the cars.
+- `--loose` writes one file, `platform/data/vehiclehandling.zmt`, and no archive is rebuilt.
+- The mod loader picks up loose files when the game starts, so restart the game after a change.
+- The command stops if the mod folder already has that patch. Use a new folder.
 - These fields carry over: `fMass`, `vecInertiaMultiplier`, `fDriveBiasFront`, `fBrakeForce`, `fBrakeBiasFront`,
   `fHandBrakeForce`, `fTractionBiasFront`, `fLowSpeedTractionLossMult`, `fSuspensionUpperLimit`,
   `fSuspensionLowerLimit` and `fSuspensionRaise`.
