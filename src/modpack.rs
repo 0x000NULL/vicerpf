@@ -254,7 +254,7 @@ pub(crate) fn virt_of(e: &vicerpf_core::rpf::Entry, len: usize) -> Result<u64> {
 /// Why the game would crash on `d`, which reads here: a part of it across two of the game's memory blocks, in the
 /// two kinds of resource vicerpf makes longer (PSO data and clips).
 fn cut(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
-    if name.ends_with(&pf.ext("cd")) {
+    if name.to_ascii_lowercase().ends_with(&pf.ext("cd")) {
         return crate::clip::cut_sequence(d, virt as usize);
     }
     crate::pso::resource::cut_region(d, virt as usize)
@@ -500,6 +500,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     Some(h) => (h, crate::joaat_of(a, h)),
                     None => (name, hash32),
                 };
+                // an added resource has no physical block: all of it is virtual
+                r.errors.extend(cut(ctx.exe.platform, &bytes, rel, bytes.len() as u64).map(|why| format!("{path}: {why}")));
                 changes.push((path, write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
@@ -847,7 +849,10 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                 eprintln!("warning: {rel}: if this collision covers another area than the game's own, the game keeps the old area; put it at its path in the archive and pack without --loose");
             }
             match write::read_loose(&bytes) {
-                Ok(_) => done.push((format!("stream/{}", parts[1]), bytes)),
+                Ok((virt, body)) => match cut(ctx.exe.platform, body, parts[1], virt) {
+                    Some(why) => errors.push(format!("{rel}: {why}")),
+                    None => done.push((format!("stream/{}", parts[1]), bytes)),
+                },
                 Err(e) => errors.push(format!("{rel}: {e:#} (vicerpf cat --loose writes one)")),
             }
             continue;
@@ -885,10 +890,15 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                 // unless it is a sized resource file (VRES), which says both
                 Some((_, f)) if edits.is_empty() => {
                     let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
-                    match sized(&bytes) {
+                    let (bytes, given) = match sized(&bytes) {
                         Some((v, body)) => (body.to_vec(), Some(v)),
                         None => (bytes, None),
+                    };
+                    let virt = given.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
+                    if let Some(why) = cut(ctx.exe.platform, &bytes, &name, virt) {
+                        bail!("{why}");
                     }
+                    (bytes, given)
                 }
                 whole => {
                     let base = match whole {
@@ -1502,6 +1512,32 @@ pub(crate) mod tests {
         std::fs::write(src.join("stream/vh_test.ztyp"), &entry).unwrap();
         let err = format!("{:#}", pack_loose(&ctx, &dir, &src, &tmp.join("out2")).unwrap_err());
         assert!(err.contains("stream/vh_test.ztyp: not a loose resource"), "{err}");
+        // the first region moved across the edge at 0x10000, as builds up to 0.9.8 could write it: refused under
+        // stream/, at the entry's path, and there as a sized resource file
+        let virt = e.virt as usize;
+        let mut bad = entry[..virt].to_vec();
+        bad.resize(0x1_0200, 0);
+        bad.extend(&entry[virt..]);
+        let at = |o: usize| (u64::from_le_bytes(entry[o..o + 8].try_into().unwrap()) - 0x5000_0000) as usize;
+        let tab = at(0x38);
+        let (from, len) = (at(tab + 8), u32::from_le_bytes(entry[tab + 4..tab + 8].try_into().unwrap()) as usize);
+        assert!(len > 0x10 && len <= 0x210, "0x{len:x}");
+        bad[0xFFF0..0xFFF0 + len].copy_from_slice(&entry[from..from + len]);
+        bad[tab + 8..tab + 16].copy_from_slice(&0x5000_FFF0u64.to_le_bytes());
+        let loose = write::loose_resource(&a.resource_location(&ctx.exe, &e).unwrap(), &bad, Some(0x1_0200)).unwrap();
+        let head = [&b"VRES"[..], &1u32.to_le_bytes(), &0x1_0200u32.to_le_bytes(), &((entry.len() - virt) as u32).to_le_bytes()].concat();
+        for (k, (rel, bytes)) in [("stream/vh_test.ztyp", loose), (typ, bad.clone()), (typ, [&head[..], &bad].concat())].into_iter().enumerate() {
+            let src = tmp.join(format!("bad{k}"));
+            std::fs::create_dir_all(src.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(src.join(rel), bytes).unwrap();
+            let err = format!("{:#}", pack_loose(&ctx, &dir, &src, &tmp.join("out3")).unwrap_err());
+            assert!(err.contains(&format!("{rel}: region 1 ")) && err.contains("lies across two"), "{k}: {err}");
+        }
+        // and as a new entry of a rebuilt archive
+        let new = format!("{}/vh_new.ztyp", typ.rsplit_once('/').unwrap().0);
+        std::fs::write(tmp.join("new.ztyp"), &bad).unwrap();
+        let err = format!("{:#}", pack_files(&ctx, &dir, vec![(new, tmp.join("new.ztyp"))], &tmp.join("out4")).unwrap_err());
+        assert!(err.contains("/vh_new.ztyp: region 1 ") && err.contains("lies across two"), "{err}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
