@@ -139,3 +139,64 @@ fn mod_list_names_the_or_loader_mods_it_cannot_read() {
     assert!(lines.iter().all(|l| l.get("name").is_none()), "{out}");
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// With VICERPF_GAME_DIR: `--like` and `--textures` on add, and `repack --only` with `--like`: the new archive's id is
+/// name64 of its file's name, and --like with no added file of that type is an error.
+#[test]
+#[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
+fn new_models_on_the_command_line() {
+    let Ok(game) = std::env::var("VICERPF_GAME_DIR") else { return };
+    let game = game.replace('\\', "/");
+    let d = scratch("models");
+    let s = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let ok = |args: &[&str]| {
+        let (code, err) = run(args);
+        assert_eq!(code, 0, "{args:?}: {err}");
+    };
+    let exe = format!("{game}/game_scarlett_master.exe");
+    // its list has one texture more than its model names, so a list made from the model is not the same
+    let stock = "088f72932ab51f5b.zdr";
+    ok(&["--exe", &exe, "extract", &format!("{game}/levels.rpf"), "-p", "*/am_billboards.rpf", "-o", &s(&d.join("x"))]);
+    let rpf = s(&d.join("x/levels.rpf/levels/americas/props/roadside/am_billboards.rpf"));
+    let model = d.join("new/vh_test_billboard.zdr");
+    std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+    let cat = Command::new(env!("CARGO_BIN_EXE_vicerpf")).args(["--exe", &exe, "cat", "--loose", &format!("{rpf}/{stock}")]).output().unwrap();
+    assert!(cat.status.success());
+    std::fs::write(&model, &cat.stdout).unwrap();
+
+    let e = vicerpf_core::exe::Exe::load(Path::new(&exe)).unwrap();
+    let open = |p: &Path| vicerpf_core::rpf::Archive::open(&e, p).unwrap();
+    let name = |n: &str| vicerpf_core::write::naming(&e, n).0;
+    let list = |p: &Path, n: &str| {
+        let a = open(p);
+        let h = if n == stock { 0x088f_7293_2ab5_1f5b } else { name(n) };
+        let i = a.entries.iter().position(|x| x.name == h).unwrap();
+        a.texture_lists(&e).unwrap()[i].clone().unwrap()
+    };
+    let new = "vh_test_billboard.zdr";
+    let added = d.join("added.rpf");
+    ok(&["--exe", &exe, "add", "--out", &s(&added), &rpf, new, &s(&model), "--like", stock]);
+    assert_eq!(list(&added, new), list(Path::new(&rpf), stock));
+    // another path: this process keeps the first one open
+    let added = d.join("added2.rpf");
+    ok(&["--exe", &exe, "add", "--out", &s(&added), &rpf, new, &s(&model), "--like", stock, "--textures", "0000000000000005,vh_tex"]);
+    let mut want = vec![5, vicerpf_core::hash::name64("vh_tex")];
+    want.sort_unstable();
+    assert_eq!(list(&added, new), want);
+
+    let only = d.join("VH_Extra.rpf");
+    ok(&["--exe", &exe, "repack", "--only", "--out", &s(&only), &rpf, &s(&d.join("new")), "--like", stock]);
+    assert_eq!((open(&only).entries.len(), list(&only, new)), (1, list(Path::new(&rpf), stock)));
+    let id = |p: &Path| u64::from_le_bytes(std::fs::read(p).unwrap()[0x10..0x18].try_into().unwrap());
+    assert_eq!(id(&only), vicerpf_core::hash::name64("vh_extra"));
+    assert_eq!(id(&added), id(Path::new(&rpf)));
+
+    std::fs::create_dir_all(d.join("text")).unwrap();
+    std::fs::write(d.join("text/a.txt"), b"a").unwrap();
+    let (code, err) = run(&["--exe", &exe, "repack", "--out", &s(&d.join("no.rpf")), &rpf, &s(&d.join("text")), "--like", stock]);
+    assert!(code == 1 && last_line(&err).contains("no added file is of its type"), "{code} {err}");
+    // a header on a file that isn't stored as a resource is refused
+    let (code, err) = run(&["--exe", &exe, "add", "--out", &s(&d.join("no.rpf")), &rpf, "a.txt", &s(&model)]);
+    assert!(code == 1 && last_line(&err).contains("given as a resource"), "{code} {err}");
+    let _ = std::fs::remove_dir_all(d);
+}

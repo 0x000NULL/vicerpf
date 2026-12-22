@@ -521,8 +521,8 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   no 0x97C27D value has no list: the count is 0 (0x14518C4C0) and the list is skipped (0x14528F378); that is what an
   added entry gets when no list is written for it.
 - A model's texture list (0x97C27D974803FFEC) is the 64-bit hashes of textures, as rising indices into chunk 4, which
-  is sorted: one byte each when chunk 4 has 256 hashes or fewer, else two (all 241,209 lists of 1.0.2.1). In a seventh of
-  the package's models the list is every texture the model's shaders name, less the one under parameter 0x2C8D7182 (the
+  is sorted: one byte each when chunk 4 has 256 hashes or fewer, else two (all 241,209 lists of 1.0.2.1). A seventh of
+  the package's models was checked. In those the list is every texture the model's shaders name, less the one under parameter 0x2C8D7182 (the
   model's own, in no store), sometimes with a few more that are nowhere in the model's file. A new hash moves the places
   of those after it, so vicerpf then writes chunk 4 and every list of the archive anew.
 - Header +0x0C is written as 0: the block it sizes is not written (Chunk 5 and the trailing block).

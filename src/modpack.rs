@@ -285,17 +285,26 @@ pub(crate) fn resource_file(bytes: Vec<u8>) -> (Option<u64>, Vec<u8>) {
 }
 
 /// Puts into `edits` the texture list of each model in `changes` whose entry has none, or one without a texture the
-/// new model names. A list given already stays, and so does one that has them all (some list more than the model's own).
+/// new model names. A list given already stays, and so does one that has them all (some list more than the model's own)
+/// or one whose model named the same textures before.
 pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<Item = &'c write::Change>, edits: &mut write::Edits) -> Result<()> {
     let mut have = None;
+    // the platform's own types of a model (.zdr on Xbox): `ext` gives them with the dot
+    let models = ["dr", "dd", "ft"].map(|k| ctx.exe.platform.ext(k));
     for c in changes {
         let key = (c.name, c.ty);
-        if !c.ty.and_then(|t| ctx.exe.ext(t)).is_some_and(|x| ["zdr", "zdd", "zft"].contains(&x)) || edits.textures.iter().any(|t| t.0 == key) || !a.columns.iter().any(|c| c.0 == rpf::COL_TEXTURES) {
+        if !c.ty.and_then(|t| ctx.exe.ext(t)).is_some_and(|x| models.iter().any(|m| m[1..] == *x)) || edits.textures.iter().any(|t| t.0 == key) || !a.columns.iter().any(|c| c.0 == rpf::COL_TEXTURES) {
             continue;
         }
         let old = a.entries.iter().position(|e| (e.name, e.ty) == key);
         let Some(virt) = c.virt.or(old.map(|i| a.entries[i].virt)) else { continue };
         let list = crate::model::listed_textures(&c.bytes, virt as usize)?;
+        // the same textures as the entry's model now: the archive's list is as the game had it, and stays
+        let set = |l: &[u64]| l.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        let now = old.map(|i| &a.entries[i]).filter(|e| e.virt > 0).and_then(|e| crate::model::listed_textures(&a.read(&ctx.exe, e).ok()?, e.virt as usize).ok());
+        if now.is_some_and(|n| set(&n) == set(&list)) {
+            continue;
+        }
         let lists = match &have {
             Some(l) => l,
             None => have.insert(a.texture_lists(&ctx.exe)?),
@@ -347,9 +356,9 @@ fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: 
     }
     if let Some(v) = given {
         if e.virt == 0 {
-            r.errors.push(format!("{path}: a sized resource file (VRES or RSC8) for an entry that is not a resource"));
+            r.errors.push(format!("{path}: a resource file (RSC8 or VRES) for an entry that is not a resource: give the plain file, without the header"));
         } else if v == 0 || v % 16 != 0 || (bytes.len() as u64 - v) % 16 != 0 {
-            r.errors.push(format!("{path}: a sized resource file whose blocks ({v} and {} bytes) are not multiples of 16", bytes.len() as u64 - v));
+            r.errors.push(format!("{path}: a resource file whose blocks ({v} and {} bytes) are not multiples of 16", bytes.len() as u64 - v));
         }
     } else if e.virt > 0 {
         let phys = e.size - e.virt;
@@ -395,23 +404,35 @@ fn check_archive(ctx: &Ctx, a: Result<Archive>, path: &str, r: &mut Report) {
     }
 }
 
-/// What the writer refuses in `a` with `changes` (`paths`: the file each came from), as errors against
-/// the files that cause them; the whole archive when it refuses with no change at all.
-fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], paths: &[String], r: &mut Report) {
+/// What the writer refuses in `a` with `changes` (`paths`: the file each came from) and the texture lists `edits`
+/// has for them, as errors against the files that cause them; the whole archive when it refuses with no change at all.
+fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits: &write::Edits, paths: &[String], r: &mut Report) {
     let dup = |c: &write::Change| write::Change { virt: c.virt, name: c.name, hash32: c.hash32, ty: c.ty, bytes: c.bytes.clone(), raw: c.raw };
-    let Err(e) = write::check(&ctx.exe, a, changes.iter().map(dup).collect()) else { return };
+    let Err(e) = write::check_edits(&ctx.exe, a, changes.iter().map(dup).collect(), edits) else { return };
     if let Err(e) = write::check(&ctx.exe, a, Vec::new()) {
         r.errors.push(format!("{}: {e:#}", a.label));
         return;
     }
     let n = r.errors.len();
     for (p, c) in paths.iter().zip(changes) {
-        if let Err(e) = write::check(&ctx.exe, a, vec![dup(c)]) {
+        let own = write::Edits { textures: edits.textures.iter().filter(|t| t.0 == (c.name, c.ty)).cloned().collect(), ..Default::default() };
+        if let Err(e) = write::check_edits(&ctx.exe, a, vec![dup(c)], &own) {
             r.errors.push(format!("{p}: {e:#}"));
         }
     }
     if r.errors.len() == n {
         r.errors.push(format!("{}: {e:#}", a.label)); // refused only with several changes together
+    }
+}
+
+/// The key and 32-bit hash of an entry added as `rel`. `<16 hex digits>[.<type>]` (an unnamed entry as vicerpf
+/// shows it) is that hash, as names_entry reads it; its 32-bit hash is not known, so it has none.
+fn added_name(ctx: &Ctx, rel: &str) -> (u64, Option<u8>, Option<u32>) {
+    let (name, ty, hash32) = write::naming(&ctx.exe, rel);
+    let stem = rel.rsplit_once('.').filter(|_| ty.is_some()).map_or(rel, |(s, _)| s);
+    match u64::from_str_radix(stem, 16).ok().filter(|_| stem.len() == 16) {
+        Some(h) => (h, ty, None),
+        None => (name, ty, hash32),
     }
 }
 
@@ -428,6 +449,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     let mut converted: BTreeMap<usize, Vec<(String, PathBuf)>> = BTreeMap::new();
     // `<entry>.delete` takes the entry out, `<entry>.rename` (holding the new name) renames it
     let mut edits = write::Edits::default();
+    // the `<entry>.like` files: each one's path and the new entry it is for
+    let mut likes = Vec::new();
     let find = |s: &str| a.entries.iter().position(|e| ctx.names_entry(s, e));
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     for (parts, file) in files {
@@ -437,7 +460,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             Some((j, i)) if j < parts.len() && a.is_archive(&a.entries[i]) => nested.entry(i).or_default().push((parts[j..].to_vec(), file)),
             Some((j, i)) if j == parts.len() => {
                 let e = &a.entries[i];
-                // a resource file with its header (VRES or RSC8) gives its virtual size, so its physical block may change length
+                // a resource file (RSC8 or VRES) gives its virtual size, so its physical block may change length
                 let (given, bytes) = resource_file(read(&file)?);
                 check_raw_sized(ctx, a, e, &bytes, given, &path, r);
                 // it replaces the edits of the mods before it. The ones of its own mod go on top of it, also when their name
@@ -459,8 +482,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                         let stock = unconvert::utf8(&read(&file)?, &file)?.trim().replace('\\', "/");
                         match find(&stock) {
                             Some(i) => {
-                                let (name, ty, _) = write::naming(&ctx.exe, stem);
+                                let (name, ty, _) = added_name(ctx, stem);
                                 edits.like.push(((name, ty), (a.entries[i].name, a.entries[i].ty)));
+                                likes.push((path, stem.to_string(), (name, ty)));
                             }
                             None => r.errors.push(format!("{path}: it names {stock:?}, which is not in {}", a.label)),
                         }
@@ -529,14 +553,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     },
                     None => (&rel[..], bytes),
                 };
-                let (name, ty, hash32) = write::naming(&ctx.exe, rel);
-                // `<16 hex digits>[.<type>]` (an unnamed entry as vicerpf shows it) is that hash, as names_entry
-                // reads it; its 32-bit hash is the one another entry of that hash has, if one does
-                let stem = rel.rsplit_once('.').filter(|_| ty.is_some()).map_or(rel, |(s, _)| s);
-                let (name, hash32) = match u64::from_str_radix(stem, 16).ok().filter(|_| stem.len() == 16) {
-                    Some(h) => (h, crate::joaat_of(a, h)),
-                    None => (name, hash32),
-                };
+                let (name, ty, hash32) = added_name(ctx, rel);
+                // one named by its hash takes the 32-bit hash of another entry of that hash, if one has it
+                let hash32 = hash32.or_else(|| crate::joaat_of(a, name));
                 // a new resource with a physical block comes as a loose or sized resource file, which says its blocks
                 let (virt, bytes) = resource_file(bytes);
                 // without that header there is no physical block: all of it is virtual
@@ -550,7 +569,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         let name = ctx.name(e);
         let base = match raws.remove(&i) {
             Some((path, _, Some(_))) => {
-                r.errors.push(format!("{path}: a sized resource file (VRES or RSC8) with converted files for the same entry: give one or the other"));
+                r.errors.push(format!("{path}: a resource file (RSC8 or VRES) with converted files for the same entry after it: give one or the other"));
                 continue;
             }
             Some((_, bytes, None)) => bytes,
@@ -621,6 +640,16 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
     }
     let (paths, changes): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
+    for (path, stem, key) in likes {
+        if a.entries.iter().any(|e| (e.name, e.ty) == key) {
+            r.errors.push(format!("{path}: {stem} is in {} already and keeps its own columns: .like is for a new entry", a.label));
+        } else if !changes.iter().any(|c| (c.name, c.ty) == key) {
+            r.errors.push(format!("{path}: there is no {stem} beside it: put the new entry's file in the mod folder too"));
+        } else {
+            continue;
+        }
+        edits.like.retain(|l| l.0 != key);
+    }
     let by_hand = !edits.is_empty();
     if let Err(e) = texture_lists(ctx, a, changes.iter(), &mut edits) {
         r.errors.push(format!("{}: a model's texture list: {e:#}", a.label));
@@ -651,7 +680,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             }
         },
         Some(_) => {}
-        None => refusals(ctx, a, &changes, &paths, r),
+        None => refusals(ctx, a, &changes, &edits, &paths, r),
     }
     Ok(n)
 }
@@ -744,7 +773,8 @@ fn mount_of(top: &str) -> Option<&'static str> {
 /// its own from a copy of the game's (`loose_from`), so the top archive is not packed for it; a texture
 /// store, or an archive with no mount, goes whole to `g/`. A streamed resource (a model, a texture dictionary, a
 /// .ztyp) is not read through a mount: it goes to `stream/<its file name>` as the game reads a loose resource (its
-/// RSC8 header, then the entry), from the game's own entry, so no archive is packed for it. A file the mod already
+/// RSC8 header, then the entry), from the game's own entry, so no archive is packed for it. A new one that sits
+/// directly in a mounted archive goes there too. A file the mod already
 /// has under `stream/` is checked as one and copied. Returns the paths written, relative to `out`.
 pub fn pack_loose(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<Vec<String>> {
     let mut w = Vec::new();
@@ -802,15 +832,16 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         pack_files(ctx, game, whole, work)?;
     }
     let list = &list[..];
-    let mut put = |rel: String, bytes: &[u8]| -> Result<()> {
+    // false: a file of that name is written already, and stays
+    let mut put = |rel: String, bytes: &[u8]| -> Result<bool> {
         if written.iter().any(|w| w.eq_ignore_ascii_case(&rel)) {
-            return Ok(());
+            return Ok(false);
         }
         let dest = out.join(&rel);
         std::fs::create_dir_all(dest.parent().unwrap())?;
         std::fs::write(&dest, bytes).with_context(|| format!("writing {}", dest.display()))?;
         written.push(rel);
-        Ok(())
+        Ok(true)
     };
     for (rel, _) in list {
         if let Some((top, nested)) = nested_of(game, rel) {
@@ -844,7 +875,16 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
             put(format!("{mount}/{nested}"), &n.src.read_at(n.base, n.len as usize)?)?;
             continue;
         }
-        put(format!("{mount}/{path}"), &a.read(&ctx.exe, &e)?)?;
+        let bytes = a.read(&ctx.exe, &e)?;
+        // a new resource (loose_streamed took the game's own) isn't read through the mount either
+        if e.virt > 0 && !path.to_ascii_lowercase().ends_with(".zldbmt") {
+            let at = format!("stream/{}", path.rsplit('/').next().unwrap_or(&path));
+            let file = write::loose_resource(&a.resource_location(&ctx.exe, &e)?, &bytes, Some(e.virt))?;
+            // a mod's x.zdr and x.zdr.like both lead here, to the same bytes
+            ensure!(put(at.clone(), &file)? || std::fs::read(out.join(&at)).is_ok_and(|b| b == file), "{rel}: another file of the mod is {at} already");
+            continue;
+        }
+        put(format!("{mount}/{path}"), &bytes)?;
     }
     // shortcut: a warning, not a fix; the loader's route for platform: archives needs a look in the running game (V39)
     for w in written.iter().filter(|w| w.to_ascii_lowercase().starts_with("platform/") && w.to_ascii_lowercase().ends_with(".rpf")) {
@@ -930,25 +970,24 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
             let edits = &files[whole.map_or(0, |i| i + 1)..];
             let (bytes, virt) = match whole.map(|i| &files[i]) {
                 // the whole entry, decoded: a physical block keeps its length, so the virtual block's too,
-                // unless it is a sized resource file (VRES), which says both
+                // unless it is a resource file (RSC8 or VRES), which says both
                 Some((_, f)) if edits.is_empty() => {
-                    let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
-                    let (bytes, given) = match sized(&bytes) {
-                        Some((v, body)) => (body.to_vec(), Some(v)),
-                        None => (bytes, None),
-                    };
-                    let virt = given.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
-                    if let Some(why) = cut(ctx.exe.platform, &bytes, &name, virt) {
+                    let (virt, bytes) = resource_file(std::fs::read(f).with_context(|| format!("reading {}", f.display()))?);
+                    let end = virt.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
+                    if let Some(why) = cut(ctx.exe.platform, &bytes, &name, end) {
                         bail!("{why}");
                     }
-                    (bytes, given)
+                    (bytes, virt)
                 }
                 whole => {
                     let base = match whole {
-                        Some((_, f)) => std::fs::read(f).with_context(|| format!("reading {}", f.display()))?,
+                        Some((_, f)) => {
+                            let (own, bytes) = resource_file(std::fs::read(f).with_context(|| format!("reading {}", f.display()))?);
+                            ensure!(own.is_none(), "a resource file (RSC8 or VRES) with converted files for the same entry after it: give one or the other");
+                            bytes
+                        }
                         None => a.read(&ctx.exe, &e)?,
                     };
-                    ensure!(whole.is_none() || sized(&base).is_none(), "a sized resource file (VRES) and converted files for the same entry after it: give one or the other");
                     let bytes = unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &name, virt_of(&e, base.len())?, edits)?;
                     // a converted form keeps the physical block and may grow the virtual one, as `pack` writes it
                     let virt = (bytes.len() as u64).saturating_sub(e.size - e.virt);
@@ -1565,6 +1604,125 @@ pub(crate) mod tests {
         };
         assert_eq!(floats(&n, 0), floats(&a, stock));
         let _ = std::fs::remove_file(out);
+    }
+
+    /// A new model in a mod folder, against a copy of the game's archive of billboards (VICERPF_GAME_DIR): `mod pack`
+    /// writes its texture list, and a `.like` file gives it the stock entry's; a model that names other textures gets
+    /// them listed, one that names the same leaves the list alone and the archive is written in place; `--loose` puts
+    /// the new model in stream/ with its header; a `.like` file with nothing to do says why.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
+    fn a_mod_adds_a_model_with_its_texture_list() {
+        let Some((tmp, ctx)) = crate::tests::billboards("newmodel") else { return };
+        let (game, src) = (tmp.join("game"), tmp.join("mod"));
+        let a = Archive::open(&ctx.exe, &game.join("common.rpf")).unwrap();
+        let lists = a.texture_lists(&ctx.exe).unwrap();
+        let ours = |i: usize| {
+            let mut l = crate::model::listed_textures(&a.read(&ctx.exe, &a.entries[i]).unwrap(), a.entries[i].virt as usize).unwrap();
+            l.sort_unstable();
+            l
+        };
+        let loose = |i: usize| {
+            let e = &a.entries[i];
+            write::loose_resource(&a.resource_location(&ctx.exe, e).unwrap(), &a.read(&ctx.exe, e).unwrap(), Some(e.virt)).unwrap()
+        };
+        let stock = a.entries.iter().position(|e| ctx.names_entry("prefab_am_billboard_l_10a.zdr", e)).unwrap();
+        // a model whose list has all the model names and more, so the two ways to a list differ (a list without one of
+        // the model's textures is not kept, .like or not)
+        let more = (0..a.entries.len()).find(|&i| i != stock && a.entries[i].virt > 0 && lists[i].as_ref().is_some_and(|l| l.len() > ours(i).len() && ours(i).iter().all(|t| l.contains(t)))).unwrap();
+        let put = |files: &[(&str, &[u8])]| {
+            let _ = std::fs::remove_dir_all(&src);
+            std::fs::create_dir_all(src.join("common.rpf")).unwrap();
+            for (n, b) in files {
+                std::fs::write(src.join("common.rpf").join(n), b).unwrap();
+            }
+        };
+        // a folder a pack: `Archive::open` keeps each path's file open, so a second pack to one path reads as the first
+        let packs = std::cell::Cell::new(0);
+        let pack = || {
+            packs.set(packs.get() + 1);
+            let out = tmp.join(format!("out{}", packs.get()));
+            let (n, r) = check_report(&ctx, &game, &src, None).unwrap();
+            assert!(n > 0 && r.errors.is_empty(), "{:?}", r.errors);
+            pack_report(&ctx, &game, &src, &out, false).unwrap();
+            Archive::open(&ctx.exe, &out.join("common.rpf")).unwrap()
+        };
+        let list = |n: &Archive, name: u64| {
+            let i = n.entries.iter().position(|e| e.name == name).unwrap();
+            let mut l = n.texture_lists(&ctx.exe).unwrap()[i].clone().unwrap();
+            l.sort_unstable();
+            l
+        };
+        let sorted = |i: usize| {
+            let mut l = lists[i].clone().unwrap();
+            l.sort_unstable();
+            l
+        };
+        let new = write::naming(&ctx.exe, "vh_test_billboard.zdr").0;
+        let hex = format!("{:016x}.zdr", a.entries[more].name);
+
+        // the list by itself, and the other entries keep theirs
+        put(&[("vh_test_billboard.zdr", &loose(more))]);
+        let n = pack();
+        assert_eq!((n.entries.len(), list(&n, new)), (a.entries.len() + 1, ours(more)));
+        assert_eq!(list(&n, a.entries[stock].name), sorted(stock));
+
+        // the stock entry's columns with .like, the new entry named by its hash too
+        put(&[("vh_test_billboard.zdr", &loose(more)), ("vh_test_billboard.zdr.like", hex.as_bytes())]);
+        assert_eq!(list(&pack(), new), sorted(more));
+        put(&[("0123456789abcdef.zdr", &loose(more)), ("0123456789abcdef.zdr.like", hex.as_bytes())]);
+        assert_eq!(list(&pack(), 0x0123_4567_89AB_CDEF), sorted(more));
+
+        // loose: the new model in stream/, as cat --loose writes it, and nothing below the mount
+        let lo = tmp.join("loose");
+        assert_eq!(pack_loose(&ctx, &game, &src, &lo).unwrap(), ["stream/0123456789abcdef.zdr"]);
+        assert_eq!(std::fs::read(lo.join("stream/0123456789abcdef.zdr")).unwrap(), loose(more));
+
+        // a replacement that names the same textures: in place, no list written; one that names others gets them
+        let name = "prefab_am_billboard_l_10a.zdr";
+        let edits = |i: usize| {
+            let (e, m) = (&a.entries[stock], &a.entries[i]);
+            let c = write::Change { virt: Some(m.virt), name: e.name, hash32: e.hash32, ty: e.ty, bytes: a.read(&ctx.exe, m).unwrap(), raw: false };
+            let mut edits = write::Edits::default();
+            texture_lists(&ctx, &a, [&c].into_iter(), &mut edits).unwrap();
+            edits.textures
+        };
+        assert!(edits(stock).is_empty());
+        let other = (0..a.entries.len()).find(|&i| a.entries[i].virt > 0 && ours(i).iter().any(|t| !sorted(stock).contains(t))).unwrap();
+        assert_eq!(edits(other).len(), 1);
+        put(&[(name, &loose(other))]);
+        assert!(ours(other).iter().all(|t| list(&pack(), a.entries[stock].name).contains(t)));
+
+        // .like files that have nothing to do
+        for (files, want) in [
+            (vec![("vh_test_billboard.zdr.like", hex.as_bytes())], "there is no vh_test_billboard.zdr beside it"),
+            (vec![("prefab_am_billboard_l_10a.zdr.like", hex.as_bytes())], "keeps its own columns"),
+        ] {
+            put(&files);
+            let (_, r) = check_report(&ctx, &game, &src, None).unwrap();
+            assert!(r.errors.len() == 1 && r.errors[0].contains(want), "{:?}", r.errors);
+        }
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// `mod check` counts the texture lists the pack would write: what the writer refuses in one is an error against
+    /// its model's file.
+    #[test]
+    fn a_refused_texture_list_is_an_error_of_the_check() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-listcheck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("a", None, b"a".to_vec())]);
+        let a = Archive::open(&ctx.exe, &dir.join("x.rpf")).unwrap();
+        let c = |n: &str| write::Change { virt: None, name: hash::name64(n), hash32: None, ty: None, bytes: b"b".to_vec(), raw: false };
+        let paths = ["x.rpf/b".to_string(), "x.rpf/c".to_string()];
+        let mut r = Report::default();
+        refusals(&ctx, &a, &[c("b"), c("c")], &write::Edits::default(), &paths, &mut r);
+        assert_eq!(r.errors, Vec::<String>::new());
+        let edits = write::Edits { textures: vec![((hash::name64("c"), None), vec![1])], ..Default::default() };
+        refusals(&ctx, &a, &[c("b"), c("c")], &edits, &paths, &mut r);
+        assert!(r.errors.len() == 1 && r.errors[0].starts_with("x.rpf/c: ") && r.errors[0].contains("texture list"), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `pack --loose` with streamed resources (VICERPF_GAME_DIR): a .ztyp's XML, inside an archive nested in levels.rpf,
