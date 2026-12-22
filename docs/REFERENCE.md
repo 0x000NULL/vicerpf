@@ -1141,8 +1141,11 @@ inflated. An `.oiv` file also shows where its `assembly.xml` puts it. `--json` p
 It doesn't read encrypted archives: those stop with an error.
 
 `vicerpf gta5 handling handling.meta --to banshee -o <mod folder>` puts a GTA V car's handling on one GTA VI car. It
-writes a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder. The result has not been tried in the game
-yet.
+writes a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder.
+
+Seen in game under larp (2026-12-22), on the banshee: the game has the file's top speed, mass, brake force, traction
+bias, low-speed traction loss, steering lock and handbrake force, and the values it doesn't change stay stock. The
+inertia, drive bias, brake bias and three suspension values are converted too, but were not read back in the game.
 
 ```
 vicerpf gta5 handling handling.meta --car ADDER --to banshee -o mymod
