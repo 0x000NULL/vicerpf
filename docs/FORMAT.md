@@ -1525,10 +1525,11 @@ textures:
   exception.
 - Nothing may lie across two memory blocks, so vicerpf pads a block to a whole 64 KiB when a header, name, array or
   texture would.
-- A texture header is 0x70 bytes: +0x0E a u16 of 8, +0x10 a u64 of 0x980 in most (0x982 in 20 of 5,484: `rope_light_anim`,
-  `water` and `graphics`), and +0x28 points at the header's own +0x50,
-  16 bytes of zeros. The bytes at +0x43 are `00 00 00 01 00 00 00 00 02 00 00 00 00` in 312 of the 321 (the other 9 start
-  with 0x80), and those at +0x60 are `41 02 FF FF FF FF FF FF` in 305. What they mean isn't known.
+- A texture header is 0x70 bytes: +0x0E a u16 of 8, +0x10 a u64 of 0x980 in most (0x982 in 34 of 6,738, those of
+  `rope_light_anim`, `water` and `graphics` among them), and +0x28 points at the header's own +0x50, 16 bytes of zeros.
+  The 13 bytes from +0x43 are `00 00 00 01 00 00 00 00 00 02 00 00 00`. Only two of them ever differ: +0x43 in 62 of the
+  6,738 textures, and +0x45, which is 0x20 in 85. The 8 bytes from +0x60 are `41 02 FF FF FF FF FF FF`, and only the
+  first ever differs, in 177. What they mean isn't known.
 - A name record starts with 8 bytes of zeros.
 - Each texture's pixels start at a multiple of 4 KiB.
 - The mip levels often stop when the smaller side is 4, but those in `graphics.ztd` go down to 1 x 1.

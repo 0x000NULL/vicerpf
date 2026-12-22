@@ -33,8 +33,13 @@ const FORMATS: &[(u32, &str, u8)] = &[
     (21, "A8R8G8B8", 87),
 ];
 
-/// The most bytes a resource's physical block can have.
-const MOST: usize = 0x7FFF_FFF0;
+/// The most bytes of a `.ytd` once inflated, and of pixels in the `.ztd`. GTA V runs on a graphics card with 1 GB, so no
+/// dictionary of a real car or map comes near half of that. The `.ztd` has its own check because a texture takes at
+/// least 4 KiB there, and thin ones grow up to 16 times.
+const MOST: usize = 512 << 20;
+
+/// How many bytes of pixels the textures of a `.ytd` may use more than once, all together.
+const MOST_SHARED: usize = 64 << 20;
 
 /// The longest texture name that is read. No name of the game's comes near it.
 const LONGEST_NAME: usize = 255;
@@ -85,11 +90,18 @@ fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     let version = u32_at(d, 4)?;
     ensure!(version == YTD, "a resource of version {version}: vicerpf reads .ytd files of version {YTD}, not those of GTA V Enhanced or other kinds of file");
     let (virt, phys) = (flags_size(u32_at(d, 8)?), flags_size(u32_at(d, 12)?));
-    let mut all = Vec::new();
-    flate2::read::DeflateDecoder::new(&d[16..]).take(virt + phys).read_to_end(&mut all).context("it does not inflate: cut short or damaged")?;
-    ensure!(all.len() as u64 == virt + phys, "it inflates to {} bytes, and its header says {}: cut short", all.len(), virt + phys);
-    let physical = all.split_off(virt as usize);
-    Ok((all, physical))
+    ensure!(virt + phys <= MOST as u64, "its header says it holds {} MB, and vicerpf reads .ytd files of up to {} MB: the file is damaged, or its textures are too large for one dictionary and have to be split over several", (virt + phys) >> 20, MOST >> 20);
+    let mut inflated = flate2::read::DeflateDecoder::new(&d[16..]);
+    let mut take = |size: u64| -> Result<Vec<u8>> {
+        // deflate makes at most 1,032 bytes of one
+        let mut b = Vec::with_capacity(size.min(d.len() as u64 * 1032) as usize);
+        inflated.by_ref().take(size).read_to_end(&mut b).context("it does not inflate: cut short or damaged")?;
+        Ok(b)
+    };
+    let (v, p) = (take(virt)?, take(phys)?);
+    let got = (v.len() + p.len()) as u64;
+    ensure!(got == virt + phys, "it inflates to {got} bytes, and its header says {}: cut short", virt + phys);
+    Ok((v, p))
 }
 
 /// The textures of a `.ytd` with the virtual block `v` and the physical block `p`, and the ones not read with why.
@@ -104,6 +116,7 @@ fn read<'a>(v: &[u8], p: &'a [u8]) -> Result<(Vec<Source<'a>>, Vec<(String, Stri
     let list = at(u64_at(v, 0x30)?)?;
     let (mut out, mut left) = (Vec::new(), Vec::new());
     let mut taken = HashSet::new();
+    let mut used = 0;
     for i in 0..count {
         let t = at(u64_at(v, list + 8 * i)?).with_context(|| format!("texture {i}"))?;
         let n = &v[at(u64_at(v, t + 0x28)?).with_context(|| format!("texture {i}'s name"))?..];
@@ -126,6 +139,8 @@ fn read<'a>(v: &[u8], p: &'a [u8]) -> Result<(Vec<Source<'a>>, Vec<(String, Stri
         match read {
             Ok(s) => {
                 taken.insert(joaat(&s.name));
+                used += s.levels.iter().map(|l| l.len()).sum::<usize>();
+                ensure!(used <= p.len() + MOST_SHARED, "its textures use the same pixels over and over: the first {} need {} MB, and the file holds {} MB. Save the .ytd again so that each texture has its own pixels", i + 1, used >> 20, p.len() >> 20);
                 out.push(s);
             }
             Err(e) => left.push((if name.is_empty() { format!("texture {i}") } else { name }, format!("{e:#}"))),
@@ -177,9 +192,9 @@ fn map_blocks(size: usize) -> usize {
     (size >= 0x1_0000) as usize + (size & 0xFFF0 != 0) as usize
 }
 
-/// A `.ztd`'s virtual and physical block with `textures` in it, laid out as the game's own. Each block is padded to a
-/// whole 64 KiB when a part of it would else lie across two memory blocks.
-fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
+/// A `.ztd` with `textures` in it, its virtual block and then its physical one, and the first one's size. It is laid out
+/// as the game's own. Each block is padded to a whole 64 KiB when a part of it would else lie across two memory blocks.
+fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, usize, Vec<Done>)> {
     textures.sort_by_key(|t| joaat(&t.name));
     let mut done = Vec::new();
     // each texture's levels kept, elements stored and place in the physical block
@@ -196,10 +211,9 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
         done.push(Done { name: t.name.clone(), width: t.width, height: t.height, format: t.format, levels, had: t.said });
         pixels.push((phys, phys + bytes));
         phys = (phys + bytes).next_multiple_of(0x1000);
-        ensure!(phys <= MOST, "the pixels of its textures add up to more than 2 GB");
+        ensure!(phys <= MOST, "its textures take more than {} MB of pixels in a .ztd: split them over several dictionaries", MOST >> 20);
     }
     phys = grown(phys, phys, &pixels);
-    ensure!(phys <= MOST, "the pixels of its textures add up to more than 2 GB");
     let n = textures.len();
     ensure!(n <= u16::MAX as usize, "{n} textures in one dictionary");
     // root, page map, hashes, pointers, headers, names. The page map has room for the most blocks there are, four
@@ -235,7 +249,7 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
         put(&mut v, h + 0x3A, &t.height.to_le_bytes());
         put(&mut v, h + 0x3C, &[1, 0, 1, t.dxgi, 5, 0, levels as u8]);
         put(&mut v, h + 0x46, &[1]);
-        put(&mut v, h + 0x4B, &[2]);
+        put(&mut v, h + 0x4C, &[2]);
         put(&mut v, h + 0x60, &[0x41, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
         parts.push((h, h + 0x70));
         parts.push((names, names + 8 + t.name.len() + 1));
@@ -250,14 +264,15 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
     put(&mut v, 0x48, &maps);
     // the pixels go in through the same code that writes a DDS into a game's texture
     let virt = v.len();
+    // room for the 16 bytes `convert` puts in front, so that the whole is not copied for them
+    v.reserve_exact(phys + 16);
     v.resize(virt + phys, 0);
     let made: Vec<Texture> = texture::dictionary(&XBOX_SERIES, &v, virt)?;
     for ((t, m), &(levels, _, _)) in textures.iter().zip(&made).zip(&laid) {
         let linear: Vec<Vec<u8>> = t.levels[..levels].iter().map(|l| l.to_vec()).collect();
         texture::replace_dds(&mut v, m, &linear).with_context(|| t.name.clone())?;
     }
-    let p = v.split_off(virt);
-    Ok((v, p, done))
+    Ok((v, virt, done))
 }
 
 /// GTA V's `.ytd` `d` as a GTA VI `.ztd`.
@@ -267,13 +282,10 @@ pub fn convert(d: &[u8]) -> Result<Converted> {
     if textures.is_empty() {
         bail!("no texture in it can be converted: {}", left.iter().map(|(n, why)| format!("{n}: {why}")).collect::<Vec<_>>().join("; "));
     }
-    let (v, p, done) = write(textures)?;
-    let mut file = b"VRES".to_vec();
-    for n in [1, v.len() as u32, p.len() as u32] {
-        file.extend(n.to_le_bytes());
-    }
-    file.extend(v);
-    file.extend(p);
+    let (mut file, virt, done) = write(textures)?;
+    drop((v, p));
+    let head = [1, virt as u32, (file.len() - virt) as u32].map(u32::to_le_bytes).concat();
+    file.splice(0..0, [&b"VRES"[..], &head].concat());
     Ok(Converted { file, done, left })
 }
 
@@ -411,10 +423,85 @@ mod tests {
             assert_eq!(d[n + 8..n + 9 + name.len()].to_ascii_lowercase(), [name.as_bytes(), &[0]].concat());
             assert_eq!((u16_at(d, h + 0x0E).unwrap(), u64s(h + 0x10)), (8, 0x980), "{name}");
             assert_eq!((at(h + 0x28), d[h + 0x50..h + 0x60].to_vec()), (h + 0x50, vec![0; 16]), "{name}");
-            assert_eq!(d[h + 0x43..h + 0x50], [0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0], "{name}");
+            assert_eq!(d[h + 0x43..h + 0x50], [0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0], "{name}");
             assert_eq!(d[h + 0x60..h + 0x68], [0x41, 2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], "{name}");
         }
         assert_eq!([0x41000, 0x40000, 0xC000, 0x14000].map(map_blocks), [2, 1, 1, 2]);
+    }
+
+    /// What `write` puts in a `.ztd` without knowing what it means, found from the root as the game does: every byte of
+    /// the root, the page map's first 16, each header and the 8 before each name, but not the pointers' and the sizes'.
+    fn fixed(d: &[u8], mut f: impl FnMut(&'static str, usize, u8)) {
+        let at = |o: usize| (u64_at(d, o).unwrap() - 0x5000_0000) as usize;
+        let mut part = |what, from: usize, len: usize, not: &[std::ops::Range<usize>]| {
+            for o in (0..len).filter(|o| !not.iter().any(|r| r.contains(o))) {
+                f(what, o, d[from + o]);
+            }
+        };
+        part("root", 0, 0x40, &[0x08..0x10, 0x20..0x2C, 0x30..0x3C]);
+        part("page map", at(0x08), 0x10, &[8..10]);
+        for i in 0..u16_at(d, 0x38).unwrap() as usize {
+            let h = at(at(0x30) + 8 * i);
+            // elements, bytes of one, pixels, the pointer to +0x50, name, width and height, format, levels
+            part("header", h, 0x70, &[0x08..0x0E, 0x18..0x20, 0x28..0x3C, 0x3F..0x40, 0x42..0x43]);
+            part("name", at(h + 0x30), 8, &[]);
+        }
+    }
+
+    /// The game's own `vit_montagne.ztd` written again from its textures: the root, the page map and each header are the
+    /// game's byte for byte, only the pointers aside. Skips without VICERPF_GAME_DIR.
+    #[test]
+    fn a_written_header_is_the_games_own() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (a, e) = ctx.open(dir.join("data.rpf/data/ui/scaleform/scaleform_vehicle_instruments.rpf/vit_montagne.ztd").to_str().unwrap()).unwrap();
+        let e = e.unwrap();
+        let (stock, virt) = (a.read(&ctx.exe, &e).unwrap(), e.virt as usize);
+        let textures = texture::dictionary(&XBOX_SERIES, &stock, virt).unwrap();
+        let levels: Vec<Vec<Vec<u8>>> = textures.iter().map(|t| texture::levels(t).unwrap()).collect();
+        let sources = textures.iter().zip(&levels).map(|(t, l)| Source { name: t.name.clone(), width: t.width as u16, height: t.height as u16, format: "", dxgi: t.format.dxgi as u8, said: l.len(), levels: l.iter().map(|l| &l[..]).collect() }).collect();
+        let (ours, _, done) = write(sources).unwrap();
+        assert_eq!((done.len(), textures.len()), (21, 21));
+        let at = |d: &[u8], o: usize| (u64_at(d, o).unwrap() - 0x5000_0000) as usize;
+        let cut = |d: &[u8], from: usize, len: usize, pointers: &[usize]| {
+            let mut b = d[from..from + len].to_vec();
+            pointers.iter().for_each(|&p| b[p..p + 8].fill(0));
+            b
+        };
+        assert_eq!(cut(&ours, 0, 0x40, &[0x08, 0x20, 0x30]), cut(&stock, 0, 0x40, &[0x08, 0x20, 0x30]), "the root");
+        assert_eq!(cut(&ours, at(&ours, 0x08), 8, &[]), cut(&stock, at(&stock, 0x08), 8, &[]), "the page map");
+        assert_eq!(cut(&ours, at(&ours, 0x20), 4 * 21, &[]), cut(&stock, at(&stock, 0x20), 4 * 21, &[]), "the hashes");
+        for (i, t) in done.iter().enumerate() {
+            let (o, s) = (at(&ours, at(&ours, 0x30) + 8 * i), at(&stock, at(&stock, 0x30) + 8 * i));
+            assert_eq!(cut(&ours, o, 0x70, &[0x18, 0x28, 0x30]), cut(&stock, s, 0x70, &[0x18, 0x28, 0x30]), "{}", t.name);
+            assert_eq!(at(&stock, s + 0x28), s + 0x50, "{}", t.name);
+            assert_eq!(cut(&stock, at(&stock, s + 0x30), 8, &[]), [0; 8], "{}", t.name);
+        }
+    }
+
+    /// Every dictionary of the package: each fixed byte `write` puts in is the one most of the game's own have there.
+    /// Prints the bytes that are not the same in all of them.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn the_fixed_bytes_are_those_most_of_the_game_has() {
+        let mut seen = std::collections::BTreeMap::<_, std::collections::BTreeMap<u8, usize>>::new();
+        let (mut files, mut textures) = (0, 0);
+        crate::tests::virtual_blocks(&[5], |_, _, d, _| {
+            files += 1;
+            textures += u16_at(d, 0x38).unwrap() as usize;
+            fixed(d, |what, o, b| *seen.entry((what, o)).or_default().entry(b).or_default() += 1);
+        });
+        println!("{files} dictionaries, {textures} textures");
+        for (at, values) in seen.iter().filter(|s| s.1.len() > 1) {
+            println!("{} +0x{:02X}: {values:02X?}", at.0, at.1);
+        }
+        let c = convert(&ytd(&[("a", 64, 64, b"DXT5", 1, vec![0; 0x1000])])).unwrap();
+        let mut off = Vec::new();
+        fixed(crate::modpack::sized(&c.file).unwrap().1, |what, o, b| {
+            if let Some(most) = seen.get(&(what, o)).and_then(|v| v.iter().max_by_key(|v| v.1)).filter(|m| *m.0 != b) {
+                off.push(format!("{what} +0x{o:02X}: {b:02X}, the game has {:02X}", most.0));
+            }
+        });
+        assert!(off.is_empty(), "{off:#?}");
     }
 
     /// Every part of a written `.ztd`, found from its root as the game does, (offset, bytes): none may lie across two
@@ -476,15 +563,38 @@ mod tests {
         assert!(under > 0 && whole > 0 && two > 0, "{under} under the edge, {whole} padded, {two} of two blocks");
     }
 
+    /// A header that says the file holds 1 GiB is refused before anything is inflated, so the data can be nonsense.
+    #[test]
+    fn a_header_that_claims_too_much_is_refused() {
+        let claims = |phys: u32| {
+            let head = [RSC7, YTD, 6 | 1 << 27, phys].map(u32::to_le_bytes).concat();
+            format!("{:#}", convert(&[&head[..], &[0xFF; 64]].concat()).err().unwrap())
+        };
+        let e = claims(15 | 1 << 7);
+        assert!(e.contains("says it holds 1024 MB") && e.contains("up to 512 MB"), "{e}");
+        // under the limit it gets as far as the data
+        let e = claims(15 | 1 << 27);
+        assert!(e.contains("does not inflate"), "{e}");
+    }
+
     /// Many textures that point at one large run stop with a plain error before the run is copied for each.
     #[test]
     fn textures_that_share_one_run_do_not_fill_the_memory() {
-        let names: Vec<String> = (0..200).map(|i| format!("t{i}")).collect();
+        let names: Vec<String> = (0..32).map(|i| format!("t{i}")).collect();
         let made: Vec<Made> = names.iter().enumerate().map(|(i, n)| (n.as_str(), 4096, 4096, b"DXT5", 1, if i == 0 { vec![0; 16 << 20] } else { Vec::new() })).collect();
         let e = convert(&ytd(&made)).err().unwrap().to_string();
-        assert!(e.contains("add up to more than 2 GB"), "{e}");
+        assert!(e.contains("the first 6 need 96 MB, and the file holds 16 MB"), "{e}");
         // two of them are fine
         assert_eq!(convert(&ytd(&made[..2])).unwrap().done.len(), 2);
+    }
+
+    /// Thin textures take 16 times the room in a `.ztd`: too many stop with an error before the room is made.
+    #[test]
+    fn textures_that_grow_too_much_are_refused() {
+        let names: Vec<String> = (0..1100).map(|i| format!("t{i}")).collect();
+        let made: Vec<Made> = names.iter().enumerate().map(|(i, n)| (n.as_str(), 16384, 4, b"DXT5", 1, if i == 0 { vec![0; 16 << 20] } else { Vec::new() })).collect();
+        let e = convert(&ytd(&made)).err().unwrap().to_string();
+        assert!(e.contains("more than 512 MB of pixels"), "{e}");
     }
 
     /// Colours, not only bytes: a red A8R8G8B8 and a red DXT1 and DXT5 are red as vicerpf decodes them.
