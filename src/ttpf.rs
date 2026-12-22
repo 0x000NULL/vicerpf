@@ -825,20 +825,27 @@ pub fn read_back(path: &Path, edits: &[Edit]) -> Result<()> {
     Ok(())
 }
 
-/// `mod live`: `files` written into the stored chunks of their textures in the store `rebuilt` (packed
-/// by `mod live`, so a texture's size never changes).
-pub fn write_in_place(rebuilt: &Path, files: &[(String, PathBuf)]) -> Result<()> {
+/// `mod live`: what `files` change in the store `rebuilt` (packed by `mod live` in stored chunks, so a
+/// texture's size never changes), as `write_in_place` takes it: (where in the file, the bytes).
+pub fn in_place(rebuilt: &Path, files: &[(String, PathBuf)]) -> Result<Vec<(u64, Vec<u8>)>> {
     let st = Store::open(rebuilt)?;
     let (edits, errors) = edits(&st, files, true);
     ensure!(errors.is_empty(), "{}", errors.join("; "));
     ensure!(edits.iter().all(|e| e.new.is_none()), "a texture the store does not have is added by mod pack, not live: run mod live again");
-    let mut f = std::fs::OpenOptions::new().write(true).open(rebuilt)?;
-    for e in &edits {
+    let mut writes = Vec::new();
+    for e in edits {
         ensure!(e.k.clone().all(|k| codec(st.words[k]) == 0), "texture {:016x} is not stored for live edits in {}: run mod live again", e.hash, rebuilt.display());
-        for (k, c) in e.k.clone().zip(&e.chunks) {
-            f.seek(SeekFrom::Start(off(st.words[k])))?;
-            f.write_all(c)?;
-        }
+        writes.extend(e.k.map(|k| off(st.words[k])).zip(e.chunks));
+    }
+    Ok(writes)
+}
+
+/// Writes what `in_place` gave into the store `rebuilt`.
+pub fn write_in_place(rebuilt: &Path, writes: &[(u64, Vec<u8>)]) -> Result<()> {
+    let mut f = std::fs::OpenOptions::new().write(true).open(rebuilt).with_context(|| format!("opening {}", rebuilt.display()))?;
+    for (at, c) in writes {
+        f.seek(SeekFrom::Start(*at))?;
+        f.write_all(c)?;
     }
     f.sync_data()?;
     Ok(())
@@ -1137,7 +1144,7 @@ pub(crate) mod tests {
         read_back(&live, &e).unwrap();
         let new = Store::open(&live).unwrap();
         assert_eq!(codec(new.words[new.word_at(new.textures[0].vstart).unwrap()]), 0);
-        write_in_place(&live, &[("0000000000000000.png".into(), red.clone())]).unwrap();
+        write_in_place(&live, &in_place(&live, &[("0000000000000000.png".into(), red.clone())]).unwrap()).unwrap();
         assert!(px(&Store::open(&live).unwrap(), 0, [255, 0, 0, 255]));
 
         // a split store: hash & 3 must be 1
@@ -1202,11 +1209,11 @@ pub(crate) mod tests {
         let rebuilt = dir.join("live.ttpf");
         write(&st, &e, &mut std::fs::File::create(&rebuilt).unwrap()).unwrap();
         let len = std::fs::metadata(&rebuilt).unwrap().len();
-        write_in_place(&rebuilt, &[("0000000000000001.png".into(), red.clone())]).unwrap();
+        write_in_place(&rebuilt, &in_place(&rebuilt, &[("0000000000000001.png".into(), red.clone())]).unwrap()).unwrap();
         let new = Store::open(&rebuilt).unwrap();
         assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [255, 0, 0, 255]));
         assert_eq!(std::fs::metadata(&rebuilt).unwrap().len(), len);
-        let err = write_in_place(&src, &[("0000000000000001.png".into(), red)]).unwrap_err();
+        let err = in_place(&src, &[("0000000000000001.png".into(), red)]).unwrap_err();
         assert!(format!("{err:#}").contains("not stored for live edits"), "{err:#}");
         let _ = std::fs::remove_dir_all(dir);
     }

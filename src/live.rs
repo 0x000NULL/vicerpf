@@ -53,8 +53,54 @@ fn groups(ctx: &Ctx, game: &Path, src: &Path, known: &mut BTreeMap<String, bool>
     Ok(by)
 }
 
-fn stamp(g: &Group) -> Vec<Option<SystemTime>> {
-    g.iter().map(|(_, f)| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
+/// The member names of a group with their file's time: another one means a save.
+type Stamp = Vec<(String, Option<SystemTime>)>;
+
+fn stamp(g: &Group) -> Stamp {
+    g.iter().map(|(m, f)| (m.clone(), std::fs::metadata(f).and_then(|m| m.modified()).ok())).collect()
+}
+
+/// What the archives hold already. Taken before the first pack lists or reads a file, so that a save during
+/// the pack counts as new.
+struct Seen {
+    /// The stamp of each entry when it was last packed or written (or could not be, for a reason that only
+    /// another save changes).
+    stamps: BTreeMap<String, Stamp>,
+    /// `groups`' lookups.
+    known: BTreeMap<String, bool>,
+}
+
+impl Seen {
+    fn new(ctx: &Ctx, game: &Path, src: &Path) -> Result<Seen> {
+        let mut known = BTreeMap::new();
+        let stamps = groups(ctx, game, src, &mut known)?.iter().map(|(t, g)| (t.clone(), stamp(g))).collect();
+        Ok(Seen { stamps, known })
+    }
+}
+
+/// An error naming the first file of `g` that cannot be opened now (the program that saves it may hold it).
+fn readable(g: &Group) -> Result<()> {
+    for (_, f) in g {
+        std::fs::File::open(f).with_context(|| format!("reading {}", f.display()))?;
+    }
+    Ok(())
+}
+
+/// Whether `e` can end without another save: the system refused a file (another program holds it, no rights
+/// to it). Not for one that is missing: when it is back, that counts as a save.
+fn may_end(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| e.raw_os_error().is_some() && e.kind() != std::io::ErrorKind::NotFound)
+}
+
+/// One line of `watch`.
+fn say(error: bool, line: &str) {
+    #[cfg(test)]
+    tests::heard(line);
+    if error {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
 }
 
 /// The entry a path names in the game: (its archive file, where its archive starts in it, name, type).
@@ -153,6 +199,8 @@ impl Installed {
     /// An error once an install, an uninstall or a redeploy has begun since the pack: each of them writes
     /// mods.json first, with other contents. `files` are not the installed ones any more then, or are gone.
     fn unchanged(&self) -> Result<()> {
+        #[cfg(test)]
+        tests::before_look();
         if self.list.as_ref().is_some_and(|(p, was)| mods_list(p) != *was) {
             bail!(Rebuilt("the installed mods changed while mod live was running: start mod live again".into()));
         }
@@ -301,6 +349,7 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdi
 
 /// `live` until `stop` is set.
 fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool) -> Result<()> {
+    let seen = Seen::new(ctx, game, src)?;
     let mut warnings = Vec::new();
     let list = modpack::mod_files(src, &mut warnings)?;
     for w in &warnings {
@@ -342,11 +391,17 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
     }
     // watching runs unlocked: an install meanwhile changes mods.json and the archives, and watch stops on that
     drop(lock);
-    let r = watch(ctx, game, src, &out, &mut installed, stop);
+    let r = watch(ctx, game, src, &out, &mut installed, seen, stop);
     if let Some(root) = &root {
         // the command that made watch stop may still be at work
         wait_for_lock(root);
-        if let Err(e) = mods::redeploy(ctx, game, root) {
+        let back = mods::redeploy(ctx, game, root).with_context(|| {
+            let again = format!("`vicerpf mod redeploy \"{}\" --mods \"{}\"`", game.display(), root.display());
+            // an install that stopped it may have rebuilt them
+            let hold = if r.is_err() { "may still hold" } else { "still hold" };
+            format!("the archives in {} {hold} the live folder's edits. Fix the cause, then run {again} (Redeploy all in the window). The cause", out.display())
+        });
+        if let Err(e) = back {
             // why it stopped comes first
             if r.is_err() {
                 eprintln!("{e:#}");
@@ -361,39 +416,50 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
 
 /// Writes the edits of `src`, on top of the `installed` mods', into the archives under `out` until `stop`
 /// (Ctrl+C), or until the installed mods have changed or an archive is found rebuilt by something else.
-fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Installed, stop: &AtomicBool) -> Result<()> {
-    let mut known = BTreeMap::new();
-    let first = groups(ctx, game, src, &mut known)?;
-    let mut seen: BTreeMap<String, Vec<Option<SystemTime>>> = first.iter().map(|(t, g)| (t.clone(), stamp(g))).collect();
+fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Installed, mut seen: Seen, stop: &AtomicBool) -> Result<()> {
+    let first = groups(ctx, game, src, &mut seen.known)?;
     let packed: BTreeMap<String, (u64, u64)> = first.keys().filter(|t| !t.to_ascii_lowercase().ends_with(".ttpf")).filter_map(|t| Some((t.clone(), place(ctx, out, t).ok()?))).collect();
-    println!("watching {} (Ctrl+C stops); same-size edits go into the running game's archives", src.display());
+    // the saves whose error was printed and that are tried again
+    let mut said: BTreeMap<String, Stamp> = BTreeMap::new();
+    say(false, &format!("watching {} (Ctrl+C stops); same-size edits go into the running game's archives", src.display()));
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(700));
         installed.unchanged()?;
-        let Ok(now) = groups(ctx, game, src, &mut known) else { continue };
+        let Ok(now) = groups(ctx, game, src, &mut seen.known) else { continue };
         for (t, g) in &now {
             let st = stamp(g);
-            if seen.get(t) == Some(&st) {
+            if seen.stamps.get(t) == Some(&st) {
                 continue;
             }
-            seen.insert(t.clone(), st);
+            // making the contents reads the installed mods' files and can take seconds, so whether those
+            // are still installed is looked at again right before each write
             let done = if t.to_ascii_lowercase().ends_with(".ttpf") {
-                crate::ttpf::write_in_place(&out.join(t), g)
+                let store = out.join(t);
+                let new = readable(g).and_then(|()| crate::ttpf::in_place(&store, g));
+                installed.unchanged()?;
+                new.and_then(|w| crate::ttpf::write_in_place(&store, &w))
             } else {
-                let all = installed.of(ctx, game, t).map(|mut all| {
+                let all = readable(g).and_then(|()| installed.of(ctx, game, t)).map(|mut all| {
                     all.extend(g.iter().cloned());
                     all
                 });
                 let new = all.and_then(|all| contents(ctx, game, t, &all));
-                // again: making the contents reads the installed mods' files, and can take seconds
                 installed.unchanged()?;
                 new.and_then(|b| write_in_place(ctx, out, t, &b, packed.get(t).copied()))
             };
             match done {
-                Ok(()) => println!("updated {t}"),
+                Ok(()) => say(false, &format!("updated {t}")),
                 Err(e) if e.is::<Rebuilt>() => return Err(e),
-                Err(e) => eprintln!("{t}: {e:#}"),
+                Err(e) if may_end(&e) => {
+                    if said.get(t) != Some(&st) {
+                        say(true, &format!("{t}: {e:#}. It is tried again until it works"));
+                        said.insert(t.clone(), st);
+                    }
+                    continue;
+                }
+                Err(e) => say(true, &format!("{t}: {e:#}")),
             }
+            seen.stamps.insert(t.clone(), st);
         }
     }
     Ok(())
@@ -404,7 +470,53 @@ mod tests {
     use super::*;
     use crate::modpack::tests::{archive, ctx};
     use crate::texttable::{self, tests::table};
+    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
     use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+
+    thread_local! {
+        /// The lines of `watch` in this thread.
+        static HEARD: RefCell<Option<Arc<Mutex<Vec<String>>>>> = const { RefCell::new(None) };
+        /// Called at each look at the list of installed mods in this thread.
+        static LOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn heard(line: &str) {
+        HEARD.with_borrow(|h| h.iter().for_each(|h| h.lock().unwrap().push(line.to_string())));
+    }
+
+    pub(super) fn before_look() {
+        LOOK.with_borrow_mut(|l| l.iter_mut().for_each(|l| l()));
+    }
+
+    /// Runs `mod live` of `src` into `out`, and `f` once it watches: `f` gets a wait until a line with that
+    /// text was printed, which returns how many there are. What `mod live` returned, stopped after `f`.
+    fn watching(game: &Path, src: &Path, out: &Path, f: impl FnOnce(&dyn Fn(&str) -> usize)) -> Result<()> {
+        let (stop, lines) = (AtomicBool::new(false), Arc::new(Mutex::new(Vec::<String>::new())));
+        let count = |text: &str| {
+            let n = || lines.lock().unwrap().iter().filter(|l| l.contains(text)).count();
+            (0..100).find_map(|_| Some(n()).filter(|&n| n > 0).or_else(|| { std::thread::sleep(std::time::Duration::from_millis(100)); None })).unwrap_or(0)
+        };
+        std::thread::scope(|s| {
+            let h = s.spawn(|| {
+                HEARD.set(Some(lines.clone()));
+                run(&crate::modpack::tests::ctx(), game, src, Some(out), &stop)
+            });
+            let watches = count("watching ");
+            // a panic in here must not leave the thread running, which the scope waits for
+            let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&count)));
+            stop.store(true, Ordering::SeqCst);
+            let r = h.join().unwrap();
+            f.unwrap();
+            assert_eq!(watches, 1);
+            r
+        })
+    }
+
+    /// Three looks of `watch` and more.
+    fn a_while() {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+    }
 
     /// A whole file and an edit of one entry make the contents the way `mod pack` does: the edit goes on
     /// top of the whole file, not of the game's entry.
@@ -623,10 +735,9 @@ mod tests {
     /// after `edits` (path in `src`, new contents) were saved. `mod live` has stopped when this returns.
     fn live_edits(ctx: &Ctx, game: &Path, src: &Path, root: &Path, start: [&str; 2], edits: &[(&str, Vec<u8>)], want: [&str; 2]) -> ([String; 2], [String; 2]) {
         let (stop, out) = (AtomicBool::new(false), root.join("rpf"));
-        let until = |want: [&str; 2], step: &dyn Fn()| {
+        let until = |want: [&str; 2]| {
             let mut got = Default::default();
             for _ in 0..20 {
-                step(); // again each time: a save before the watch has begun is not seen
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 got = texts(ctx, &out).unwrap_or_default();
                 if got == want {
@@ -638,8 +749,10 @@ mod tests {
         std::thread::scope(|s| {
             // its own Ctx: one is not shared between threads
             let h = s.spawn(|| run(&crate::modpack::tests::ctx(), game, src, Some(&out), &stop));
-            let first = until(start, &|| ());
-            let then = until(want, &|| edits.iter().for_each(|(p, b)| std::fs::write(src.join(p), b).unwrap()));
+            let first = until(start);
+            // saved once, as soon as the first pack is there: the watch may not have begun
+            edits.iter().for_each(|(p, b)| std::fs::write(src.join(p), b).unwrap());
+            let then = until(want);
             stop.store(true, Ordering::SeqCst);
             h.join().unwrap().unwrap();
             (first, then)
@@ -713,7 +826,7 @@ mod tests {
     const CHANGED: &str = "the installed mods changed while mod live was running: start mod live again";
 
     /// An archive that only the installed copy of the live mod changes is not in the mods folder while
-    /// `mod live` runs (the game reads its own), and is back when it has stopped.
+    /// `mod live` runs (from its next start the game reads its own), and is back when it has stopped.
     #[test]
     fn an_archive_only_the_installed_copy_changes_is_out_while_live() {
         let ctx = ctx();
@@ -726,7 +839,7 @@ mod tests {
         let before = std::fs::read(&y).unwrap();
         // another version of it, with no edit of y.rpf
         let v2 = a_mod(&dir.join("v2"), "mine", &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "cccc"))]);
-        let seen = std::cell::RefCell::new((true, String::new(), String::new()));
+        let seen = RefCell::new((true, String::new(), String::new()));
         let ended = with_live(&game, &v2, &root, || {
             let x = texts(&ctx, &root.join("rpf")).unwrap()[0].clone();
             *seen.borrow_mut() = (y.exists(), x, std::fs::read_to_string(&signed).unwrap_or_default());
@@ -803,6 +916,197 @@ mod tests {
         });
         assert_eq!(ended.as_deref(), Some(CHANGED));
         assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "aaaa BBBB");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A save while the first pack is still writing is written afterwards, also when it adds a file to an
+    /// entry or takes one away. (The pack has read every file when it starts to write.)
+    #[test]
+    fn a_save_during_the_first_pack_is_written() {
+        let ctx = ctx();
+        let (dir, game, _) = setup(&ctx, "livefirst");
+        let names = ["save.txt", "add.txt", "gone.txt", "big.txt"];
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], names.iter().map(|&n| (n, None, b"GAME GAME".to_vec())).collect());
+        let (src, out) = (dir.join("src/x.rpf"), dir.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        for n in &names[..3] {
+            std::fs::write(src.join(n), b"AAAA BBBB").unwrap();
+        }
+        std::fs::write(src.join("gone.txt.patch.json"), patch(b"AAAA BBBB", "BBBB", "bbbb")).unwrap();
+        std::fs::write(src.join("big.txt"), vec![b'u'; 40 << 20]).unwrap();
+        let read = || -> Result<Vec<String>> {
+            let a = modpack::open_unmapped(&ctx, &out.join("x.rpf"))?;
+            names[..3].iter().map(|n| Ok(String::from_utf8_lossy(&a.read(&ctx.exe, a.entries.iter().find(|e| ctx.names_entry(n, e)).context("no entry")?)?).into_owned())).collect()
+        };
+        let (stop, partial) = (AtomicBool::new(false), out.join("x.rpf.partial"));
+        let (during, got) = std::thread::scope(|s| {
+            let h = s.spawn(|| run(&crate::modpack::tests::ctx(), &game, src.parent().unwrap(), Some(&out), &stop));
+            while std::fs::metadata(&partial).map_or(0, |m| m.len()) < 1 << 20 && !h.is_finished() {
+                std::thread::yield_now();
+            }
+            std::fs::write(src.join("save.txt"), b"AAAA CCCC").unwrap();
+            std::fs::write(src.join("add.txt.patch.json"), patch(b"AAAA BBBB", "BBBB", "DDDD")).unwrap();
+            std::fs::remove_file(src.join("gone.txt.patch.json")).unwrap();
+            let during = partial.exists();
+            let mut got = Vec::new();
+            for _ in 0..50 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                got = read().unwrap_or_default();
+                if got == ["AAAA CCCC", "AAAA DDDD", "AAAA BBBB"] {
+                    break;
+                }
+            }
+            stop.store(true, Ordering::SeqCst);
+            h.join().unwrap().unwrap();
+            (during, got)
+        });
+        assert!(during, "the pack had ended before the save: this run shows nothing");
+        assert_eq!(got, ["AAAA CCCC", "AAAA DDDD", "AAAA BBBB"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A save that another program still holds (or that cannot be read yet) is written once it can be read,
+    /// with no other save, and is reported once.
+    #[test]
+    fn a_locked_save_is_written_when_it_is_free() {
+        let ctx = ctx();
+        let (dir, game, _) = setup(&ctx, "livelocked");
+        let (src, out) = (dir.join("src"), dir.join("out"));
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        let t = src.join("x.rpf/t.txt");
+        std::fs::write(&t, b"AAAA CCCC").unwrap();
+        watching(&game, &src, &out, |count| {
+            #[cfg(windows)]
+            let free = {
+                use std::io::Write;
+                use std::os::windows::fs::OpenOptionsExt;
+                let mut f = std::fs::OpenOptions::new().write(true).share_mode(0).open(&t).unwrap();
+                f.write_all(b"AAAA DDDD").unwrap();
+                // the time it keeps from now on, also when it is closed
+                f.set_modified(SystemTime::now()).unwrap();
+                || drop(f)
+            };
+            #[cfg(unix)]
+            let free = {
+                use std::os::unix::fs::PermissionsExt;
+                let rights = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+                let new = dir.join("new.txt");
+                std::fs::write(&new, b"AAAA DDDD").unwrap();
+                rights(&new, 0);
+                if std::fs::File::open(&new).is_ok() {
+                    return; // root reads it all the same
+                }
+                std::fs::rename(&new, &t).unwrap();
+                let t = &t;
+                move || rights(t, 0o644)
+            };
+            assert_eq!(count("It is tried again until it works"), 1);
+            a_while();
+            assert_eq!(count("x.rpf/t.txt: "), 1);
+            assert_eq!(texts(&ctx, &out).unwrap()[0], "AAAA CCCC");
+            free();
+            assert_eq!(count("updated x.rpf/t.txt"), 1);
+            assert_eq!(texts(&ctx, &out).unwrap()[0], "AAAA DDDD");
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The error of an XML that does not read is printed once for each save of it, and the fixed save is
+    /// written.
+    #[test]
+    fn a_broken_xml_is_reported_once_and_its_fix_is_written() {
+        let ctx = ctx();
+        let (dir, game, _) = setup(&ctx, "livexml");
+        let rbf = crate::rbf::tests::sample(Some(1));
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("a", None, rbf.clone())]);
+        let (src, out) = (dir.join("src"), dir.join("out"));
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        let (f, xml) = (src.join("x.rpf/a.xml"), crate::rbf::to_xml(&rbf).unwrap());
+        std::fs::write(&f, &xml).unwrap();
+        let fixed = xml.replace("int:-3", "int:-4");
+        let read = || {
+            let a = modpack::open_unmapped(&ctx, &out.join("x.rpf")).unwrap();
+            a.read(&ctx.exe, a.entries.iter().find(|e| ctx.names_entry("a", e)).unwrap()).unwrap()
+        };
+        watching(&game, &src, &out, |count| {
+            std::fs::write(&f, xml.replace("</rbf>", "</rb")).unwrap();
+            assert_eq!(count("x.rpf/a: "), 1);
+            a_while();
+            assert_eq!(count("x.rpf/a: "), 1);
+            std::fs::write(&f, xml.replace("</rbf>", "</r")).unwrap();
+            a_while();
+            assert_eq!(count("x.rpf/a: "), 2);
+            assert_eq!(read(), rbf);
+            std::fs::write(&f, &fixed).unwrap();
+            assert_eq!(count("updated x.rpf/a"), 1);
+            assert_eq!(read(), crate::rbf::apply(&fixed).unwrap());
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An install while a texture's new chunks are made stops the write of them, as for any other entry.
+    #[test]
+    fn a_texture_is_not_written_after_an_install() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livettpf");
+        let (src, out, list) = (dir.join("src"), root.join("rpf"), root.join("mods.json"));
+        std::fs::create_dir_all(src.join("s.ttpf")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        crate::ttpf::tests::store(&game.join("s.ttpf"));
+        let png = src.join("s.ttpf/0000000000000001.png");
+        std::fs::write(&png, crate::ttpf::tests::flat_png(64, [255, 0, 255, 255])).unwrap();
+        modpack::pack_files_with(&ctx, &game, vec![("s.ttpf/0000000000000001.png".into(), png.clone())], &out, true).unwrap();
+        std::fs::write(&png, crate::ttpf::tests::flat_png(64, [255, 0, 0, 255])).unwrap();
+        std::fs::write(&list, "before").unwrap();
+        let before = std::fs::read(out.join("s.ttpf")).unwrap();
+        let go = |looks: Option<usize>| {
+            let (mut n, l) = (0, list.clone());
+            LOOK.set(Some(Box::new(move || {
+                n += 1;
+                if Some(n) == looks {
+                    std::fs::write(&l, "after").unwrap();
+                }
+            })));
+            let mut installed = Installed { files: Vec::new(), list: Some((list.clone(), mods_list(&list))), known: BTreeMap::new() };
+            let seen = Seen { stamps: BTreeMap::new(), known: BTreeMap::new() };
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    a_while();
+                    stop.store(true, Ordering::SeqCst);
+                });
+                watch(&ctx, &game, &src, &out, &mut installed, seen, &stop)
+            })
+        };
+        // the first look is before the chunks are made, the second after
+        assert_eq!(go(Some(2)).unwrap_err().to_string(), CHANGED);
+        assert!(std::fs::read(out.join("s.ttpf")).unwrap() == before, "written after the install");
+        go(None).unwrap();
+        assert!(std::fs::read(out.join("s.ttpf")).unwrap() != before, "not written at all");
+        LOOK.set(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// When the installed mods cannot be packed at the stop, the error says what the archives hold and the
+    /// command that puts it right.
+    #[test]
+    fn a_failed_rebuild_at_the_stop_says_what_to_run() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livestop");
+        let other = a_mod(&dir, "other", &[("x.rpf/u.txt.patch.json", patch(b"UUUU VVVV", "VVVV", "vvvv"))]);
+        mods::install(&ctx, &game, &root, &other, false).unwrap();
+        let mine = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(b"AAAA BBBB", "BBBB", "bbbb"))]);
+        let e = watching(&game, &mine, &root.join("rpf"), |_| {
+            let (_lock, files) = mods::installed(&root).unwrap();
+            std::fs::write(&files[0].1, "{").unwrap();
+        })
+        .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.starts_with(&format!("the archives in {} still hold the live folder's edits. ", root.join("rpf").display())), "{e}");
+        assert!(e.contains(&format!("run `vicerpf mod redeploy \"{}\" --mods \"{}\"` (Redeploy all in the window). The cause: ", game.display(), root.display())) && e.contains("u.txt.patch.json"), "{e}");
+        assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "AAAA bbbb");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
