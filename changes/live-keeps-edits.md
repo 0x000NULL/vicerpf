@@ -6,4 +6,5 @@
 - `mod live` stops and tells you to start it again when you install or uninstall a mod while it runs. Before, the next
   save could drop the new mod's edits, or fail with "cannot find the path" after an uninstall.
 - The native app says "failed" or "stopped" when a job of the Changes tab ended that way. Before, it said "finished"
-  whatever happened.
+  whatever happened. It also keeps asking after one missed answer, and an old job's answer no longer shows on the next
+  job.

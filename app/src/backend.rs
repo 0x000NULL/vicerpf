@@ -97,6 +97,12 @@ impl Backend {
         Backend { child: Some(child), shared }
     }
 
+    /// A backend that is ready at `url`, for a test that answers the calls itself.
+    #[cfg(test)]
+    pub fn at(url: &str) -> Backend {
+        Backend { child: None, shared: Arc::new(Mutex::new((State::Ready, Some((url.to_string(), "t".to_string()))))) }
+    }
+
     pub fn state(&self) -> State {
         self.shared.lock().unwrap().0.clone()
     }

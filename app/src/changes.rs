@@ -64,9 +64,10 @@ fn parse_ended(v: &Value, id: usize) -> String {
 fn job_state(ended: Option<&str>) -> (&'static str, bool) {
     match ended {
         None => ("running", false),
-        Some("done") => ("finished", false),
         Some(e) if e.starts_with("failed") => ("failed", true),
-        Some(_) => ("stopped", false),
+        Some(e) if e.starts_with("stopped") => ("stopped", false),
+        // "done", or nothing known but that it ended
+        Some(_) => ("finished", false),
     }
 }
 
@@ -85,7 +86,10 @@ enum Msg {
     Note(String, bool),
     /// a job was started
     Job(usize, String),
-    JobLog { lines: Vec<String>, next: usize, ended: Option<String> },
+    /// job `id`'s new lines
+    JobLog { id: usize, lines: Vec<String>, next: usize, ended: Option<String> },
+    /// asking for job `id`'s state failed (why): it is asked again
+    NoLog(usize, String),
     /// a worker thread ended
     Done,
 }
@@ -138,6 +142,29 @@ fn refresh(api: &Api, tx: &Sender<Msg>) {
     get(api, "/api/loader", tx, |v| Msg::Loader(parse_loader(&v)));
 }
 
+/// Asks for the lines of job `id` from `next` on, and how it ended once it has. Whether it has.
+fn poll(json: impl Fn(&str) -> Result<Value, String>, id: usize, next: usize, tx: &Sender<Msg>) -> bool {
+    let r = match json(&format!("/api/job-log?id={id}&from={next}")) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = tx.send(Msg::NoLog(id, e));
+            return false;
+        }
+    };
+    let ended = if r["running"].as_bool().unwrap_or(false) { Ok(None) } else { json("/api/jobs").map(|j| Some(parse_ended(&j, id))) };
+    let (ended, why) = match ended {
+        Ok(e) => (e, None),
+        Err(e) => (None, Some(e)),
+    };
+    let done = ended.is_some();
+    // the lines are kept when only how it ended could not be read
+    let _ = tx.send(Msg::JobLog { id, lines: parse_staged(&r["lines"]), next: r["next"].as_u64().unwrap_or(next as u64) as usize, ended });
+    if let Some(e) = why {
+        let _ = tx.send(Msg::NoLog(id, e));
+    }
+    done
+}
+
 impl ChangesView {
     /// Runs `f` on a worker thread; the buttons stay off until every one has ended.
     fn work(&mut self, ctx: &egui::Context, b: &Backend, f: impl FnOnce(&Api, &Sender<Msg>) + Send + 'static) {
@@ -178,8 +205,9 @@ impl ChangesView {
                 Msg::Loader(l) => self.loader = l,
                 Msg::Note(n, ok) => self.note = Some((n, ok)),
                 Msg::Job(id, kind) => self.job = Some(Job { id, kind, log: Vec::new(), next: 0, ended: None, polling: false, last_poll: Instant::now() - Duration::from_secs(5) }),
-                Msg::JobLog { lines, next, ended } => {
-                    if let Some(j) = &mut self.job {
+                // an answer about an earlier job can come after the next one was started
+                Msg::JobLog { id, lines, next, ended } => {
+                    if let Some(j) = self.job.as_mut().filter(|j| j.id == id) {
                         j.log.extend(lines);
                         j.next = next;
                         j.polling = false;
@@ -187,6 +215,12 @@ impl ChangesView {
                         if j.log.len() > 2000 {
                             j.log.drain(..j.log.len() - 2000);
                         }
+                    }
+                }
+                Msg::NoLog(id, why) => {
+                    if let Some(j) = self.job.as_mut().filter(|j| j.id == id) {
+                        j.polling = false;
+                        self.note = Some((why, false));
                     }
                 }
                 Msg::Done => self.busy = self.busy.saturating_sub(1),
@@ -205,22 +239,15 @@ impl ChangesView {
             self.work(&ctx, b, refresh);
         }
         // the running job's log, once a second
-        let poll = self.job.as_mut().filter(|j| j.ended.is_none() && !j.polling && j.last_poll.elapsed() >= Duration::from_secs(1)).map(|j| {
+        let ask = self.job.as_mut().filter(|j| j.ended.is_none() && !j.polling && j.last_poll.elapsed() >= Duration::from_secs(1)).map(|j| {
             j.polling = true;
             j.last_poll = Instant::now();
             (j.id, j.next)
         });
-        if let (Some((id, next)), Ok(api)) = (poll, b.api()) {
+        if let (Some((id, next)), Ok(api)) = (ask, b.api()) {
             let (tx, c) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let log = api.json(&format!("/api/job-log?id={id}&from={next}")).and_then(|r| {
-                    let ended = if r["running"].as_bool().unwrap_or(false) { None } else { Some(parse_ended(&api.json("/api/jobs")?, id)) };
-                    Ok(Msg::JobLog { lines: parse_staged(&r["lines"]), next: r["next"].as_u64().unwrap_or(next as u64) as usize, ended })
-                });
-                let m = log.unwrap_or_else(|e| Msg::Note(e, false));
-                let ended = matches!(m, Msg::JobLog { ended: Some(_), .. });
-                let _ = tx.send(m);
-                if ended {
+                if poll(|p| api.json(p), id, next, &tx) {
                     refresh(&api, &tx);
                 }
                 c.request_repaint();
@@ -445,9 +472,113 @@ mod tests {
         let state = |id| job_state(Some(&parse_ended(&jobs, id)));
         assert_eq!(job_state(None), ("running", false));
         assert_eq!([0, 1, 2, 3].map(state), [("finished", false), ("failed", true), ("stopped", false), ("stopped", false)]);
+        // a job that is not listed, or a state this app does not know
+        assert_eq!([state(9), job_state(Some("")), job_state(Some("over"))], [("finished", false); 3]);
         for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/lang")).unwrap() {
             let f = std::fs::read_to_string(f.unwrap().path()).unwrap();
             assert!(["running", "finished", "failed", "stopped"].iter().all(|k| f.contains(&format!("\"{k}\": \""))));
         }
+    }
+
+    fn job(v: &ChangesView) -> (usize, &[String], Option<&str>, bool) {
+        let j = v.job.as_ref().unwrap();
+        (j.id, &j.log, j.ended.as_deref(), j.polling)
+    }
+
+    /// The answer about a job that comes after the next one was started changes nothing of the new one.
+    #[test]
+    fn an_old_jobs_answer_does_not_land_on_the_new_job() {
+        let mut v = ChangesView::default();
+        for m in [
+            Msg::Job(1, "check".into()),
+            Msg::Job(2, "redeploy".into()),
+            Msg::JobLog { id: 1, lines: vec!["old".into()], next: 7, ended: Some("failed (exit 1)".into()) },
+            Msg::NoLog(1, "no answer".into()),
+        ] {
+            v.tx.send(m).unwrap();
+        }
+        v.drain();
+        assert_eq!((job(&v), v.job.as_ref().unwrap().next), ((2, &[][..], None, false), 0));
+        assert_eq!(v.note, None);
+        v.tx.send(Msg::JobLog { id: 2, lines: vec!["new".into()], next: 1, ended: Some("done".into()) }).unwrap();
+        v.drain();
+        assert_eq!(job(&v), (2, &["new".to_string()][..], Some("done"), false));
+    }
+
+    /// A poll that fails says why and leaves the job to be asked about again; the lines that were read are
+    /// kept when only the list of jobs could not be.
+    #[test]
+    fn a_job_is_asked_about_again_after_a_failed_poll() {
+        let mut v = ChangesView::default();
+        v.tx.send(Msg::Job(1, "live".into())).unwrap();
+        v.drain();
+        v.job.as_mut().unwrap().polling = true;
+        assert!(!poll(|_| Err("no answer".into()), 1, 0, &v.tx));
+        v.drain();
+        assert_eq!((job(&v), v.note.clone()), ((1, &[][..], None, false), Some(("no answer".into(), false))));
+        v.job.as_mut().unwrap().polling = true;
+        let log = |p: &str| if p == "/api/jobs" { Err("no list".to_string()) } else { Ok(json!({ "lines": ["a", "b"], "next": 2, "running": false })) };
+        assert!(!poll(log, 1, 0, &v.tx));
+        v.drain();
+        assert_eq!((job(&v), v.note.clone()), ((1, &["a".to_string(), "b".to_string()][..], None, false), Some(("no list".into(), false))));
+        assert_eq!(v.job.as_ref().unwrap().next, 2);
+    }
+
+    /// The whole way from the backend's answers to the tab, drawn with no window: a job shows as running,
+    /// one answer is missed, and then it shows as failed.
+    #[test]
+    fn a_failed_job_shows_as_failed_in_the_tab() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let b = Backend::at(&format!("http://{}", server.local_addr().unwrap()));
+        std::thread::spawn(move || {
+            let mut asked = 0;
+            for s in server.incoming() {
+                let mut s = s.unwrap();
+                let mut head = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
+                let path = head.next().unwrap_or_default();
+                head.for_each(drop);
+                let body = if path.contains("/api/job-log?id=7&") {
+                    asked += 1;
+                    if asked == 1 {
+                        continue; // hangs up without an answer
+                    }
+                    json!({ "lines": ["it broke"], "next": 1, "running": false })
+                } else if path.contains("/api/jobs?") {
+                    json!([{ "id": 7, "ended": "failed (exit 1)" }])
+                } else {
+                    json!({})
+                }
+                .to_string();
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        fn texts_of(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts_of(s, out)),
+                _ => {}
+            }
+        }
+        let (mut v, texts, ctx) = (ChangesView::default(), Texts::default(), egui::Context::default());
+        v.tx.send(Msg::Job(7, "redeploy".into())).unwrap();
+        let mut drawn = Vec::new();
+        for _ in 0..150 {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))), ..Default::default() };
+            let mut o = ctx.run_ui(raw, |ui| v.ui(ui, &b, &texts, &mut None));
+            o.textures_delta.clear(); // nothing draws them here
+            let mut now = Vec::new();
+            o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
+            for t in now.into_iter().filter(|t| t.starts_with("redeploy: ") || t == "it broke") {
+                if !drawn.contains(&t) {
+                    drawn.push(t);
+                }
+            }
+            if drawn.len() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(drawn, ["redeploy: running", "redeploy: failed", "it broke"]);
     }
 }
