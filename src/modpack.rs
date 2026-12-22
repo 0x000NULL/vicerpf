@@ -1142,7 +1142,7 @@ pub fn check_report(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> 
     // another tool's package: checked as the mod folder `mod install` makes of it
     if crate::foreign::kind(src).is_some() {
         let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-check-{}", std::process::id()));
-        let r = crate::foreign::convert(ctx, game, src, &tmp, &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods));
+        let r = crate::foreign::convert(ctx, game, src, None, &tmp, &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods));
         let _ = std::fs::remove_dir_all(&tmp);
         return r;
     }
