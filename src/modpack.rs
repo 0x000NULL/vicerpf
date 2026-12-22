@@ -257,12 +257,18 @@ pub(crate) fn sized(bytes: &[u8]) -> Option<(u64, &[u8])> {
 /// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
 /// would not keep its size.
 pub(crate) fn check_raw(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], path: &str, r: &mut Report) {
-    check_raw_sized(ctx, a, e, bytes, None, path, r)
+    check_raw_sized(ctx, a, e, bytes, None, path, None, r)
+}
+
+/// The end of a refusal that names the mod's file, when there is one.
+fn from(file: Option<&Path>) -> String {
+    file.map_or(String::new(), |f| format!(" (the file is {})", f.display()))
 }
 
 /// `check_raw`, for contents whose virtual block is `given` bytes (a sized resource file), or as the
-/// entry's physical length leaves it.
-fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], given: Option<u64>, path: &str, r: &mut Report) {
+/// entry's physical length leaves it. `file` is the mod's file, whose folder says which mod it is.
+#[allow(clippy::too_many_arguments)]
+fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: &[u8], given: Option<u64>, path: &str, file: Option<&Path>, r: &mut Report) {
     let Ok(old) = a.read(&ctx.exe, e) else { return };
     let name = ctx.name(e);
     // a text table's header with a body that does not read is told by contents() below
@@ -286,7 +292,7 @@ fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: 
     if e.virt > 0 {
         // a whole file made by an earlier build: `unreadable` asks this of the converted ones
         let virt = given.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
-        r.errors.extend(cut(ctx.exe.platform, bytes, &name, virt).map(|why| format!("{path}: {why}")));
+        r.errors.extend(cut(ctx.exe.platform, bytes, &name, virt).map(|why| format!("{path}: {why}{}", from(file))));
     }
     if let Some(v) = given {
         if e.virt == 0 {
@@ -389,7 +395,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     }
                     None => None,
                 };
-                check_raw_sized(ctx, a, e, &bytes, given, &path, r);
+                check_raw_sized(ctx, a, e, &bytes, given, &path, Some(&file), r);
                 converted.remove(&i);
                 raws.insert(i, (path, bytes, given));
             }
@@ -467,7 +473,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     None => (name, hash32),
                 };
                 // an added resource has no physical block: all of it is virtual
-                r.errors.extend(cut(ctx.exe.platform, &bytes, rel, bytes.len() as u64).map(|why| format!("{path}: {why}")));
+                r.errors.extend(cut(ctx.exe.platform, &bytes, rel, bytes.len() as u64).map(|why| format!("{path}: {why}{}", from(Some(&file)))));
                 changes.push((path, write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
@@ -1982,6 +1988,24 @@ pub(crate) mod tests {
         cut[rg + 4..rg + 8].copy_from_slice(&8u32.to_le_bytes());
         cut[rg + 8..rg + 16].copy_from_slice(&(0x5000_0000 + virt - 4).to_le_bytes());
         assert!(unreadable(pf, &cut, "x.zmt", virt).is_some_and(|p| p.starts_with("region 1 (type 000000b2, 0x8 bytes at ")), "{:?}", unreadable(pf, &cut, "x.zmt", virt));
+        // a rebuild refuses one as a new entry, which is all virtual (its region across the first 64 KiB), and names the
+        // file, whose folder is the mod's
+        cut.resize(0x1_0200, 0);
+        cut[rg + 8..rg + 16].copy_from_slice(&0x5000_FFFCu64.to_le_bytes());
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-cut-region-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a_mod")).unwrap();
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("old", None, table())]);
+        let (a, file) = (Archive::open(&ctx.exe, &dir.join("x.rpf")).unwrap(), dir.join("a_mod").join("x.zmt"));
+        for (bytes, refused) in [(&cut, true), (&d, false)] {
+            std::fs::write(&file, bytes).unwrap();
+            let mut r = Report::default();
+            let _ = rebuild(&ctx, &a, vec![(vec!["x.zmt".into()], file.clone())], None, &mut r);
+            let named = |e: &String| e.contains("/x.zmt: region 1 ") && e.contains("lies across two") && e.contains(&file.display().to_string());
+            assert_eq!(r.errors.iter().any(named), refused, "{:?}", r.errors);
+        }
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir);
         assert!(unreadable(pf, b"ADAT\x01\x00\x00\xFF", "x.awc", 0).is_some_and(|p| p.starts_with("an AWC file that does not read: ")));
     }
 
