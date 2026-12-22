@@ -276,11 +276,12 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
   if (l.warning) {
     const b = document.createElement('button');
     const done = () => { toast('Mod loader copied.', 4000); loader(); };
-    const fail = e => toast('Copy failed: ' + e.message, 9000);
+    const fail = e => { toast('Copy failed: ' + e.message, 9000); refused(e); };
     const send = async (btn, body) => {
-      if (!await launcherReady() || btn.disabled) return;
+      const ready = await launcherReady();
+      if (!ready || btn.disabled) return;
       btn.disabled = true;
-      try { await api('/api/loader', { method: 'POST', body }); done(); } catch (e) { btn.disabled = false; fail(e); }
+      try { await api('/api/loader?root=' + enc(ready === true ? l.root : ready), { method: 'POST', body }); done(); } catch (e) { btn.disabled = false; fail(e); }
     };
     if (l.beside) {
       b.id = 'copy-loader'; b.textContent = 'Copy the mod loader here';
@@ -297,9 +298,13 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
   }
 });
 // asked before anything is put into the mods folder: whether the launcher it belongs to is known
-let launcher = null, launcherPick = false, launcherWait = null;
+let launcher = null, launcherPick = false, launcherWait = null, launcherPicking = false, launcherPath = null;
+// the mods folder this page shows: sent with a change, so it is refused when the launcher was changed somewhere else
+let modsShown = null;
+const refused = e => { if (e.message.includes('launcher was changed')) { loadLauncher().catch(() => {}).then(loader); installed(); } };
+// true, the folder that was picked just now, or false
 async function launcherReady() {
-  await loadLauncher();
+  try { await loadLauncher(); } catch (e) { toast('The launcher could not be read, so nothing was done: ' + e.message, 9000); return false; }
   if (launcher.chosen) return true;
   if (!launcherWait) {
     launcherWait = {};
@@ -311,7 +316,7 @@ async function launcherReady() {
   return wait;
 }
 // the question is over: picked, or closed without a pick
-function launcherDone(ok) { const w = launcherWait; launcherWait = null; launcherPick = false; if (w) w.resolve(ok); showLauncher(); }
+function launcherDone(ok) { const w = launcherWait; launcherWait = null; launcherPick = false; launcherPath = null; if (w) w.resolve(ok); showLauncher(); }
 const loadLauncher = () => api('/api/launcher').then(r => r.json()).then(l => { launcher = l; showLauncher(); });
 // the launcher the mods go to, with a way to change it; or the question
 function showLauncher() {
@@ -337,23 +342,43 @@ function showLauncher() {
   }
   if (l.chosen || launcherWait) { const b = button('Cancel', '', () => launcherDone(false)); b.id = 'launcher-cancel'; bar.append(b); }
   el.append(bar);
+  if (launcherPath !== null) {
+    const row = document.createElement('div'); row.className = 'bar';
+    const box = document.createElement('input'); box.id = 'vodka-folder'; box.value = launcherPath; box.style.flex = '1';
+    box.placeholder = box.title = 'The folder VODKA is in (the one with vodka.exe)';
+    const use = button('Use this folder', '', () => { if (box.value.trim()) pickLauncher(l.choices.find(c => c.id === 'vodka'), box.value.trim()); }); use.id = 'vodka-use';
+    box.oninput = () => launcherPath = box.value;
+    box.onkeydown = e => { if (e.key === 'Enter') use.onclick(); };
+    row.append(box, use); el.append(row); if (!launcherPicking) box.focus();
+  }
+  // one pick at a time: the folder dialog can be open for a while
+  if (launcherPicking) el.querySelectorAll('button, input').forEach(b => b.disabled = true);
 }
-async function pickLauncher(c) {
-  // VODKA is wherever it was unpacked: the system's folder dialog (on Windows, from the server), or a path typed in. Picked again, it asks again
+async function pickLauncher(c, typed = '') {
+  if (launcherPicking) return;
+  // VODKA is wherever it was unpacked: the system's folder dialog (on Windows, from the server), or a path typed into the page. Picked again, it asks again
   const ask = c.id === 'vodka' && (!c.root || launcher.id === 'vodka');
-  const typed = !ask || navigator.platform.startsWith('Win') ? '' : prompt('The folder VODKA is in (the one with vodka.exe):');
-  if (typed === null) return;
-  document.querySelectorAll('#launcher button').forEach(b => b.disabled = true);
+  const types = !navigator.platform.startsWith('Win');
+  if (ask && types && !typed) { launcherPath ??= ''; return showLauncher(); }
+  launcherPicking = true; showLauncher();
   try {
     const l = await (await api(`/api/launcher?id=${c.id}` + (ask ? '&ask=1' : '') + (typed ? '&folder=' + enc(typed) : ''), { method: 'POST' })).json();
+    launcherPicking = false;
     if (l.cancelled) return showLauncher();
-    launcher = l;
+    launcher = l; modsShown = l.root;
     toast(`Mods go into ${l.root}.` + (l.unsaved ? ` It could not be saved, so vicerpf asks again next time: ${l.unsaved}` : ''), l.unsaved ? 12000 : 5000);
-    launcherDone(true); loader(); installed();
-  } catch (e) { toast('Not changed: ' + e.message, 9000); showLauncher(); }
+    launcherDone(l.root); loader(); installed();
+  } catch (e) {
+    launcherPicking = false;
+    toast('Not changed: ' + e.message, 9000);
+    await loadLauncher().catch(showLauncher);
+    // the folder picked before is gone, so the path is asked for
+    if (c.id === 'vodka' && types && !launcher.choices.find(x => x.id === 'vodka').root) { launcherPath ??= ''; showLauncher(); }
+  }
 }
 // the installed mods, each with an Uninstall (the manager's `mod list` and `mod uninstall`)
 const installed = () => api('/api/mods').then(r => r.json()).then(l => {
+  modsShown = l.root;
   // no folder is the player's before the pick: only named when mods are in it already
   $('#modsroot').textContent = l.mods.length || launcher?.chosen ? 'In ' + l.root : '';
   const ul = $('#mods'); ul.innerHTML = '';
@@ -364,8 +389,8 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
       <span title="${esc(m.description || '')}">${esc(m.name)} ${esc(m.version || '')}${m.author ? ' by ' + esc(m.author) : ''} · ${m.files} file${m.files === 1 ? '' : 's'} · game ${esc(m.build || '?')}</span><button class="go" title="Remove this mod and rebuild the others">Uninstall</button>`;
     const move = async to => {
       li.querySelectorAll('button').forEach(x => x.disabled = true);
-      try { await api(`/api/order?name=${enc(m.name)}&to=${to}`, { method: 'POST' }); toast(`${m.name} is now ${to} of ${l.mods.length}.`); }
-      catch (e) { toast('Not moved: ' + e.message, 9000); }
+      try { await api(`/api/order?name=${enc(m.name)}&to=${to}&root=${enc(l.root)}`, { method: 'POST' }); toast(`${m.name} is now ${to} of ${l.mods.length}.`); }
+      catch (e) { toast('Not moved: ' + e.message, 9000); refused(e); }
       installed();
     };
     li.querySelector('.up').onclick = () => move(i);
@@ -373,31 +398,35 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
     const b = li.querySelector('.go');
     b.onclick = async () => {
       b.disabled = true; b.textContent = 'Uninstalling…';
-      try { await api('/api/uninstall?name=' + enc(m.name), { method: 'POST' }); toast(`Uninstalled ${m.name}.`, 6000); }
-      catch (e) { toast('Not uninstalled: ' + e.message, 9000); }
+      try { await api(`/api/uninstall?name=${enc(m.name)}&root=${enc(l.root)}`, { method: 'POST' }); toast(`Uninstalled ${m.name}.`, 6000); }
+      catch (e) { toast('Not uninstalled: ' + e.message, 9000); refused(e); }
       installed(); loader();
     };
     ul.append(li);
   });
   if (!l.mods.length) ul.innerHTML = '<li style="color:var(--dim)">None installed.</li>';
 }).catch(e => { $('#mods').textContent = e.message; });
-$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; $('#tools').style.display = 'none'; if (c.style.display === 'none') launcherDone(false); loadLauncher().then(loader); installed(); };
+$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; $('#tools').style.display = 'none'; if (c.style.display === 'none') launcherDone(false); loadLauncher().catch(e => toast('The launcher could not be read: ' + e.message, 9000)).then(loader); installed(); };
 $('#build').onclick = async () => {
-  if (!await launcherReady() || $('#build').disabled) return;
+  const ready = await launcherReady();
+  if (!ready || $('#build').disabled) return;
   const b = $('#build'); b.disabled = true; b.textContent = 'Building…';
   try {
     const f = id => enc($(id).value.trim());
-    const r = await (await api(`/api/build?name=${f('#modname')}&version=${f('#modver')}&author=${f('#modauthor')}&description=${f('#moddesc')}`, { method: 'POST' })).json();
+    const r = await (await api(`/api/build?name=${f('#modname')}&version=${f('#modver')}&author=${f('#modauthor')}&description=${f('#moddesc')}&root=${enc(ready === true ? modsShown ?? '' : ready)}`, { method: 'POST' })).json();
     toast(`Installed ${r.installed} in ${r.mods}. ` + (r.warning ? 'The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: the Changes panel copies it there; then start the game as usual.' : 'The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.'), r.warning ? 20000 : 8000);
     loader(); installed();
-  } catch (e) { toast('Build failed: ' + e.message, 9000); }
+  } catch (e) { toast('Build failed: ' + e.message, 9000); refused(e); }
   b.textContent = 'Build and install'; b.disabled = !staged.length;
 };
 $('#check').onclick = () => startJob('mod-check');
-$('#redeploy').onclick = () => startJob('redeploy');
+$('#redeploy').onclick = () => startJob('redeploy', undefined, modsShown ?? '');
 let liveOn = false;
 $('#live').onclick = async () => {
-  if (!liveOn) return await launcherReady() && startJob('live').then(installed);
+  if (!liveOn) {
+    const ready = await launcherReady();
+    return ready && startJob('live', undefined, ready === true ? modsShown ?? '' : ready).then(installed);
+  }
   const j = (await (await api('/api/jobs')).json()).find(j => j.kind === 'live' && j.running);
   if (j) { await api('/api/job-stop?id=' + j.id, { method: 'POST' }); toast('Live stopping: the installed mods get their own archives back.', 6000); }
   setTimeout(installed, 1500);
@@ -405,12 +434,12 @@ $('#live').onclick = async () => {
 
 // ---- jobs: vicerpf run in the background for the page (Tools panel, Check, Redeploy, Live) ----
 let shownJob = null, logNext = 0, jobTimer = null;
-async function startJob(kind, other) {
+async function startJob(kind, other, root) {
   try {
-    const r = await (await api(`/api/job?kind=${kind}` + (other !== undefined ? '&other=' + enc(other) : ''), { method: 'POST' })).json();
+    const r = await (await api(`/api/job?kind=${kind}` + (other !== undefined ? '&other=' + enc(other) : '') + (root !== undefined ? '&root=' + enc(root) : ''), { method: 'POST' })).json();
     if (r.cancelled) return;
     $('#tools').style.display = 'block'; showJob(r.id);
-  } catch (e) { toast('Not started: ' + e.message, 9000); }
+  } catch (e) { toast('Not started: ' + e.message, 9000); refused(e); }
 }
 function showJob(id) { shownJob = id; logNext = 0; $('#joblog').textContent = ''; $('#joblog').hidden = false; $('#jobbar').hidden = false; pollJobs(); }
 async function pollJobs() {

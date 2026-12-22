@@ -151,11 +151,13 @@ framing the page (a page of another site cannot lay it under its own text and ta
 requests, not other programs of the same user. `--serve` only serves it, for any browser.
 
 The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks in the Changes panel, and
-at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Until you
-pick, nothing goes there. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
+at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait
+until you pick. Until then the list under Installed mods is of VIctory's folder. If there are mods in it already, the
+order buttons, Uninstall and Redeploy work on that folder. If there are none, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
 changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is set. On Windows it
 asks with the system's folder dialog. On Linux and macOS you type the path. When the launcher's folder is gone at the
-next start, the window asks again. It does not change while Redeploy or Live runs. With `--mods` or `--layer` it does
+next start, the window asks again. It does not change while Redeploy or Live runs. If you change it in
+another tab, a page that still shows the old folder does nothing there and loads the list again. With `--mods` or `--layer` it does
 not ask and does not change. The other commands do not read the pick. With `--serve` nothing has to be picked first:
 mods go into VIctory's folder until someone picks.
 
@@ -1920,7 +1922,7 @@ rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`. Every 
 The window uses the launcher picked in it instead (see [Desktop app](#desktop-app)). `--mods` goes first, then `--layer`.
  `--layer` takes another layer's, by the rules ViceHook's installer uses: `larp`
 `%LOCALAPPDATA%\larp\mods`, `darner` `DARNER_HOME\mods` else `%LOCALAPPDATA%\darner\mods`, `vodka`
-`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`). `--mods` names any folder. The load order is kept there, in `vicerpf\mods.json`: a new
+`LARP_MODS_DIR` (VODKA's other folder is beside `vodka.exe`: give it with `--mods`. `vicerpf gui --layer vodka` also uses the VODKA folder you picked in the window earlier). `--mods` names any folder. The load order is kept there, in `vicerpf\mods.json`: a new
 mod goes to the place its manifest asks for, else last; an upgrade keeps its place; `mod order` moves it.
 The files of a mod are the ones its manifest lists (a file in the folder it does not list is left out, and
 `check`, `pack` and `install` say so); a file in no folder named as an archive or texture store of the
