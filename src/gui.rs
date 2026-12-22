@@ -757,10 +757,7 @@ impl App<'_> {
         if let Some(j) = jobs.iter().find(|j| j.kind == kind && j.running()) {
             bail!(Refused(format!("a {kind} job is running already (job {})", j.id)));
         }
-        let mut all: Vec<OsString> = vec!["--exe".into(), self.exe.clone().into()];
-        if let Some(n) = &self.names {
-            all.extend(["--names".into(), n.clone().into()]);
-        }
+        let mut all = job_head(kind, &self.exe, self.names.as_deref());
         all.extend(args);
         let job = Arc::new(Job::start(jobs.len(), kind, &all)?);
         jobs.push(job.clone());
@@ -1050,6 +1047,16 @@ impl std::fmt::Display for Refused {
     }
 }
 impl std::error::Error for Refused {}
+
+/// The arguments every job starts with: the game's executable and the name list. A list that is not there yet is
+/// named only to the job that builds it: any other command refuses it, and shows names as hashes without one.
+fn job_head(kind: &str, exe: &Path, names: Option<&Path>) -> Vec<OsString> {
+    let mut v = vec!["--exe".into(), exe.into()];
+    if let Some(n) = names.filter(|n| n.is_file() || kind.starts_with("names-build")) {
+        v.extend(["--names".into(), n.into()]);
+    }
+    v
+}
 
 /// The arguments of a job of `kind` for the game `game`, the window's staged changes `work` and mods folder
 /// `mods`; `other` is the other build's game folder, for diff. Nothing the page sent but the kind (and that
@@ -1483,6 +1490,29 @@ mod tests {
 
     /// A job's arguments hold the server's paths and nothing else; an unknown kind and a diff without its
     /// other folder are refused; live stops on its input closing.
+    #[test]
+    fn a_name_list_that_is_not_there_is_named_only_to_the_job_that_builds_it() {
+        let d = std::env::temp_dir().join(format!("vicerpf-gui-names-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (exe, n) = (Path::new("E"), d.join("names.txt"));
+        let without: Vec<OsString> = vec!["--exe".into(), "E".into()];
+        let mut with = without.clone();
+        with.extend(["--names".into(), n.clone().into()]);
+        let jobs = ["verify", "verify-deep", "diff", "search-build", "refs-build", "map-build", "mod-check", "redeploy", "live"];
+        for k in jobs {
+            assert_eq!(job_head(k, exe, Some(&n)), without, "{k}");
+        }
+        for k in ["names-build", "names-build-offline"] {
+            assert_eq!(job_head(k, exe, Some(&n)), with, "{k}");
+        }
+        assert_eq!(job_head("verify", exe, None), without);
+        std::fs::write(&n, "").unwrap();
+        for k in jobs {
+            assert_eq!(job_head(k, exe, Some(&n)), with, "{k}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_job_runs_only_what_the_server_puts_together() {
         let (g, w, m) = (Path::new("G"), Path::new("W"), Path::new("M"));
