@@ -917,14 +917,36 @@ fn desktop_folder() -> Option<PathBuf> {
     None
 }
 
-/// `text` with no path into the folders a zip or another tool's package is unpacked to, which are gone when a person
-/// reads it: a file in one is named as it is in the mod.
-pub(crate) fn no_temp(mut text: String) -> String {
-    for kind in ["zip", "check-zip", "foreign", "foreign-check"] {
-        let dir = std::env::temp_dir().join(format!("vicerpf-{kind}-{}", std::process::id())).display().to_string();
-        text = text.replace(&format!("{dir}{}", std::path::MAIN_SEPARATOR), "").replace(&dir, "the mod");
+/// `text` with no path into the temporary folders a mod goes through (`mods::new_temp`: a zip sent to the window, a zip
+/// unpacked, another tool's package), which are gone when a person reads it: a file in one is named as it is in the mod.
+pub(crate) fn no_temp(text: String) -> String {
+    let start = std::env::temp_dir().join("vicerpf-").display().to_string();
+    let mut parts = text.split(start.as_str());
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        // the rest of the folder's name (zip-1234-1), then the path inside it
+        let in_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let (name, inside) = p.split_at(p.find(|c| !in_name(c)).unwrap_or(p.len()));
+        let kind = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
+        if kind == name || !["install", "check", "zip", "check-zip", "foreign", "foreign-check"].contains(&kind) {
+            out.push_str(&start);
+            out.push_str(p);
+            continue;
+        }
+        // a package of another tool is made into a mod folder one level down, `mod`
+        let inside = match inside.strip_prefix(['/', '\\']).and_then(|p| p.strip_prefix("mod")) {
+            Some(rest) if kind.starts_with("foreign") && !rest.starts_with(|c| in_name(c) || c == '.' || c == '_') => rest,
+            _ => inside,
+        };
+        match inside.strip_prefix(['/', '\\']) {
+            Some(file) => out.push_str(file),
+            None => {
+                out.push_str("the mod");
+                out.push_str(inside);
+            }
+        }
     }
-    text
+    out
 }
 
 /// An error as shown to a person: its chain, and what to do when the cause is one a person can fix.

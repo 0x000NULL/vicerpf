@@ -91,20 +91,22 @@ struct Made {
 /// says on the way is added to `notes`. `name` is what a package that gives no name is
 /// called, and what that is from ("zip" or "folder"): None for its folder's name. The manifest says so then (`NAMED_AFTER`).
 pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, name: Option<(&str, &str)>, out: &Path, notes: &mut Vec<String>) -> Result<PathBuf> {
+    // a zip is unpacked to a temporary folder
+    let shown = crate::no_temp(dir.display().to_string());
     let k = kind(dir).context("not a package of a kind vicerpf reads")?;
     let (called, from) = name.map_or_else(|| (dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), "folder"), |(n, from)| (n.to_string(), from));
     let made = match k {
         "openrage-mod/1" => openrage(dir, &called)?,
         "LML install.xml" => lml(dir, &called)?,
         "forge9 mod.toml" => forge9(ctx, game, dir)?,
-        "Keystone mod.json" => bail!("{}: a Keystone package carries plugins or scripts for a framework, not files of the game's archives; ViceHook's installer installs it", dir.display()),
-        _ => bail!("{}: a HorizonMods pack writes only under <game>/horizon/, never into the game's archives, so vicerpf has nothing to install from it", dir.display()),
+        "Keystone mod.json" => bail!("{shown}: a Keystone package carries plugins or scripts for a framework, not files of the game's archives; ViceHook's installer installs it"),
+        _ => bail!("{shown}: a HorizonMods pack writes only under <game>/horizon/, never into the game's archives, so vicerpf has nothing to install from it"),
     };
     for w in &made.warnings {
-        eprintln!("warning: {}: {w}", dir.display());
-        notes.push(format!("{}: {w}", dir.display()));
+        eprintln!("warning: {shown}: {w}");
+        notes.push(format!("{shown}: {w}"));
     }
-    ensure!(!made.files.is_empty() || !made.patches.is_empty(), "{}: the package of {k} has no file vicerpf can place in the game's archives", dir.display());
+    ensure!(!made.files.is_empty() || !made.patches.is_empty(), "{shown}: the package of {k} has no file vicerpf can place in the game's archives");
     // the name and every path are checked before anything is removed or written
     crate::mods::check_name(made.m["name"].as_str().unwrap_or_default()).context("nothing was installed")?;
     let list: Vec<&String> = made.files.iter().map(|f| &f.0).chain(made.patches.iter().map(|p| &p.0)).collect();
@@ -129,7 +131,7 @@ pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, name: Option<(&str, &str)>, o
         m["build"] = json!(crate::mods::game_build(game)?);
     }
     std::fs::write(out.join(crate::mods::MANIFEST), serde_json::to_string_pretty(&m)?)?;
-    let taken = format!("{}: a package of {k}, taken as the vicerpf mod {}", dir.display(), m["name"].as_str().unwrap_or_default());
+    let taken = format!("{shown}: a package of {k}, taken as the vicerpf mod {}", m["name"].as_str().unwrap_or_default());
     eprintln!("{taken}");
     notes.push(taken);
     Ok(out.to_path_buf())

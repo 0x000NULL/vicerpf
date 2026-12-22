@@ -725,7 +725,7 @@ impl App<'_> {
         let root = self.same_mods_root(shown)?;
         match mods::install_zip(self.ctx, &self.game, &root, &zip, force) {
             Ok(i) => {
-                let notes: Vec<String> = i.notes.iter().map(|n| without_temp(n)).collect();
+                let notes: Vec<String> = i.notes.into_iter().map(crate::no_temp).collect();
                 ok_json(json!({ "installed": i.name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes }))
             }
             Err(e) => Ok(not_installed(&e)),
@@ -1254,36 +1254,11 @@ fn receive(r: &mut impl Read, len: u64, name: &str, dir: Result<PathBuf>) -> Res
     Ok((gone, spool(r, len, zip)?))
 }
 
-/// `text` without the temporary folders a dropped zip goes through: the person knows its files by their place in the zip.
-fn without_temp(text: &str) -> String {
-    let start = std::env::temp_dir().join("vicerpf-").display().to_string();
-    let mut parts = text.split(start.as_str());
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for p in parts {
-        // the rest of the folder's name (install-1234-0, zip-1234-1)
-        let in_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
-        let (name, p) = p.split_at(p.find(|c| !in_name(c)).unwrap_or(p.len()));
-        // a package of another tool is made into a mod folder one level down, `mod`
-        let p = match p.strip_prefix(['/', '\\']).and_then(|p| p.strip_prefix("mod")) {
-            Some(inside) if name.starts_with("foreign-") && !inside.starts_with(|c| in_name(c) || c == '.' || c == '_') => inside,
-            _ => p,
-        };
-        match p.strip_prefix(['/', '\\']) {
-            Some(inside) => out.push_str(inside),
-            None => {
-                out.push_str("the zip");
-                out.push_str(p);
-            }
-        }
-    }
-    out
-}
-
 /// The reply for a zip that was not installed: 409 with both versions for a mod of another game version, which the page asks
 /// about, else 400 with the reason.
 fn not_installed(e: &anyhow::Error) -> Reply {
     let Some(w) = e.downcast_ref::<mods::WrongBuild>() else {
-        return Reply { status: "400 Bad Request", kind: "text/plain; charset=utf-8", body: without_temp(&crate::explain(e)).into_bytes(), name: None };
+        return Reply { status: "400 Bad Request", kind: "text/plain; charset=utf-8", body: crate::explain(e).into_bytes(), name: None };
     };
     let why = if w.want.is_empty() {
         format!("{} does not say which game version it was made for, and this game is {}.", w.name, w.have)
@@ -2576,14 +2551,14 @@ mod tests {
         let tmp = |s: &str| std::env::temp_dir().join(s);
         let r = not_installed(&anyhow::anyhow!("no manifest").context(format!("installing {}", tmp("vicerpf-install-12-0").join("m1.zip").display())));
         assert_eq!((r.status, String::from_utf8(r.body).unwrap().as_str()), ("400 Bad Request", "installing m1.zip: no manifest"));
-        assert_eq!(without_temp(&format!("{}: a package", tmp("vicerpf-zip-12").display())), "the zip: a package");
+        assert_eq!(crate::no_temp(format!("{}: a package", tmp("vicerpf-zip-12").display())), "the mod: a package");
         // the mod folder made of another tool's package is not in the zip; a folder of that name in the zip is
         let made = tmp("vicerpf-foreign-12-1").join("mod");
-        assert_eq!(without_temp(&format!("{}: not in an archive", made.join("a.rpf").join("x").display())), format!("{}: not in an archive", Path::new("a.rpf").join("x").display()));
-        assert_eq!(without_temp(&format!("{}: no file", made.display())), "the zip: no file");
-        assert_eq!(without_temp(&format!("{}", tmp("vicerpf-foreign-12-1").join("mod-patch0.json").display())), "mod-patch0.json");
-        assert_eq!(without_temp(&format!("{}", tmp("vicerpf-zip-12-1").join("mod").join("x").display())), Path::new("mod").join("x").display().to_string());
-        assert_eq!(without_temp("conflict: a/b"), "conflict: a/b");
+        assert_eq!(crate::no_temp(format!("{}: not in an archive", made.join("a.rpf").join("x").display())), format!("{}: not in an archive", Path::new("a.rpf").join("x").display()));
+        assert_eq!(crate::no_temp(format!("{}: no file", made.display())), "the mod: no file");
+        assert_eq!(crate::no_temp(format!("{}", tmp("vicerpf-foreign-12-1").join("mod-patch0.json").display())), "mod-patch0.json");
+        assert_eq!(crate::no_temp(format!("{}", tmp("vicerpf-zip-12-1").join("mod").join("x").display())), Path::new("mod").join("x").display().to_string());
+        assert_eq!(crate::no_temp("conflict: a/b".into()), "conflict: a/b");
     }
 
     /// A file the server will not take is the caller's error (400), with its reason; a failure of its own is 500.
