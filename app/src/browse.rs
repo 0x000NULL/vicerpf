@@ -115,7 +115,7 @@ struct Entry {
 
 /// What a worker thread sends back.
 enum Got {
-    Entry { info: Result<Value, String>, staged: Vec<String>, text: Option<Result<String, String>>, mine: Option<Result<String, String>> },
+    Entry { info: Result<Value, String>, staged: Result<Vec<String>, String>, text: Option<Result<String, String>>, mine: Option<Result<String, String>> },
     /// the staged list after a stage, what was staged (`<entry><as>`), and the entry when a file replaced it
     Staged(Result<Vec<String>, String>, String, Option<String>),
     Saved(Result<String, String>),
@@ -365,17 +365,20 @@ impl BrowseView {
         self.entry = Some(Entry { path: path.clone(), ..Default::default() });
         self.go(b, move |api| {
             let info = api.json(&format!("/api/info?p={}", enc(&path)));
-            let staged = api.json("/api/staged").map(|v| strings(&v)).unwrap_or_default();
+            let staged = api.json("/api/staged").map(|v| strings(&v));
             let k = info.as_ref().map_or(Kind::Binary, kind);
             let text = matches!(k, Kind::Xml | Kind::Table | Kind::Text).then(|| api.get(&format!("/api/text?p={}", enc(&path))).map(|d| String::from_utf8_lossy(&d).into_owned()));
-            // a staged edit is shown again, to go on with it. One that does not read is an error: its editor would replace it
+            // a staged edit is shown again, to go on with it. One that does not read is an error, and so is a list that does not: an
+            // editor of the game's text would replace the edit
             let mine = match k {
                 Kind::Xml => Some(".xml"),
                 Kind::Table => Some(".json"),
                 _ => None,
             };
-            let mine = mine.map(|x| format!("{}{x}", path.trim_start_matches('/'))).filter(|f| staged.contains(f));
-            let mine = mine.map(|f| api.get(&format!("/api/staged-file?f={}", enc(&f))).and_then(|d| String::from_utf8(d).map_err(|e| format!("{f}: {e}"))));
+            let mine = mine.map(|x| format!("{}{x}", path.trim_start_matches('/'))).and_then(|f| match &staged {
+                Ok(list) => list.contains(&f).then(|| api.get(&format!("/api/staged-file?f={}", enc(&f))).and_then(|d| String::from_utf8(d).map_err(|e| format!("{f}: {e}")))),
+                Err(why) => Some(Err(why.clone())),
+            });
             Got::Entry { info, staged, text, mine }
         });
     }
@@ -406,7 +409,9 @@ impl BrowseView {
                 let Some(e) = e else { return };
                 match got {
                     Got::Entry { info, staged, text, mine } => {
-                        self.staged = staged;
+                        if let Ok(list) = staged {
+                            self.staged = list;
+                        }
                         if let Ok(v) = &info {
                             (e.kind, e.store, e.texs) = (kind(v), v["what"] == "texture store", textures(v));
                         }
@@ -943,6 +948,21 @@ mod tests {
             let e = v.entry.as_ref().unwrap();
             assert!(e.xml.is_none() && e.table.is_none(), "{x}: an editor is shown");
             assert!(matches!(&e.text, Some(Err(w)) if w.starts_with(want)), "{:?}", e.text);
+        }
+    }
+
+    /// A list of the staged files that does not come is not taken for an empty one.
+    #[test]
+    fn a_list_of_staged_files_that_does_not_read_is_an_error() {
+        let why = "reading W";
+        for (kind, text) in [(XML, "<a/>"), (TABLE, r#"{"0x00000001":"a"}"#)] {
+            let (b, _) = server(&[("/api/info?p=/a", 200, kind), ("/api/staged", 400, why), ("/api/text?p=/a", 200, text)]);
+            let mut v = BrowseView::default();
+            v.select(&b, "/a".into());
+            settle(&mut v, &b);
+            let e = v.entry.as_ref().unwrap();
+            assert!(e.xml.is_none() && e.table.is_none(), "{kind}: an editor is shown");
+            assert!(matches!(&e.text, Some(Err(w)) if w.starts_with(why)), "{:?}", e.text);
         }
     }
 
