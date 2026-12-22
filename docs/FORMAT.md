@@ -1407,8 +1407,12 @@ textures:
   number, at +0x2A and +0x3A). A hash is the joaat of the lowercase name. The hashes go up, and the texture pointers
   are in the same order.
 - The page map's +8 and +9 are the number of virtual and physical memory blocks (Memory map of a resource): one for
-  the size's whole 64 KiB part and one for the rest. This held in all 21 dictionaries checked.
-- A texture header is 0x70 bytes: +0x0E a u16 of 8, +0x10 a u64 of 0x980, and +0x28 points at the header's own +0x50,
+  the size's whole 64 KiB part and one for the rest. This held in 1,439 of 1,440 dictionaries; `water.ztd` is the
+  exception.
+- Nothing may lie across two memory blocks, so vicerpf pads a block to a whole 64 KiB when a header, name, array or
+  texture would.
+- A texture header is 0x70 bytes: +0x0E a u16 of 8, +0x10 a u64 of 0x980 in most (0x982 in 20 of 5,484: `rope_light_anim`,
+  `water` and `graphics`), and +0x28 points at the header's own +0x50,
   16 bytes of zeros. The bytes at +0x43 are `00 00 00 01 00 00 00 00 02 00 00 00 00` in 312 of the 321 (the other 9 start
   with 0x80), and those at +0x60 are `41 02 FF FF FF FF FF FF` in 305. What they mean isn't known.
 - A name record starts with 8 bytes of zeros.
