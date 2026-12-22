@@ -141,7 +141,9 @@ prints (`conflict: ...`, a file it left out), or why it was not installed. A fai
 another game version is a question with **Install it anyway** and **Cancel**, as `--force` is in a terminal. Any other
 file dropped where nothing takes it is refused with a message, and the page stays open. Files dropped together with a
 zip are not installed, and the panel names them. If you close the window while the installed mods change, it says so,
-finishes the change and then closes. A zip it was still reading or had not started on is not installed. The panel then lists the
+finishes the change and then closes. If the change hangs, the title says after 30 seconds that you can close the window
+again to stop it. The next `vicerpf mod` command that changes the mods puts right what was left.
+A zip it was still reading or had not started on is not installed. The panel then lists the
 installed mods (`mod list`), each with up and down buttons (`mod order`) and an **Uninstall**
 button (`mod uninstall`: the mod goes and the archives it went into are rebuilt from the others), and
 **Redeploy all** (`mod redeploy`); **Live** keeps the staged changes in step with the running game (`mod
@@ -159,6 +161,9 @@ than the route takes (16 GB for a mod's zip, which goes to a temporary file as i
 folder (no trailing dot or space, no device name such as `CON`, as for a mod's name); every reply forbids
 framing the page (a page of another site cannot lay it under its own text and take the clicks). A program that fetches the page can read the token: this keeps out other web pages and blind
 requests, not other programs of the same user. `--serve` only serves it, for any browser.
+`--serve --stop-on-stdin-close` is for a program that starts the server: to end it, close its standard input. The server takes no
+new change then, finishes the one it is making to the installed mods (for up to 15 minutes, then it stops it), removes its
+temporary files and exits.
 
 The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks in the Changes panel, and
 at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait
@@ -196,7 +201,8 @@ carry the loader; it is built and released, with its proof of origin, in its own
 
 **Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, still being built. The WebView
 window above is the one in the release zips, and new features go there. The app starts `vicerpf gui <game folder>
---serve` as its backend and calls the same local API, so vicerpf reads the package and the app only draws.
+--serve --stop-on-stdin-close` as its backend and calls the same local API, so vicerpf reads the package and the app only
+draws. If you close the app while the installed mods change, vicerpf finishes that and then ends.
 
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from

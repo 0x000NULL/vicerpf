@@ -534,6 +534,9 @@ enum Cmd {
         /// Only serve it (print the address; open it in any browser)
         #[arg(long)]
         serve: bool,
+        /// With --serve: end when standard input closes, after a change to the mods that is under way is through
+        #[arg(long, requires = "serve")]
+        stop_on_stdin_close: bool,
     },
     /// Mods for the mod loader (vicerpf_mods.dll, github.com/0x000NULL/vicerpf-modloader)
     Mod {
@@ -1280,7 +1283,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Check { game, src, mods } } => modpack::check(&ctx, &game, &src, mods.as_deref()),
         Cmd::Mod { cmd: ModCmd::Reads { game, mods, dstorage, all } } => mods::reads(&ctx, &game, &mods_root(&mods)?, dstorage.as_deref(), all),
         Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => live::live(&ctx, &game, &src, out.as_deref(), stop_on_stdin_close),
-        Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
+        Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
@@ -2508,6 +2511,13 @@ mod tests {
         }
         let cli = Cli::try_parse_from(["vicerpf", "whatis", "-131971534"]).unwrap();
         assert!(matches!(cli.cmd, Cmd::Whatis { hash } if hash == "-131971534"));
+    }
+
+    /// The window has no input to watch, so the flag needs `--serve`.
+    #[test]
+    fn only_a_server_stops_when_its_input_closes() {
+        assert!(Cli::try_parse_from(["vicerpf", "gui", "G", "--serve", "--stop-on-stdin-close"]).is_ok());
+        assert!(Cli::try_parse_from(["vicerpf", "gui", "G", "--stop-on-stdin-close"]).is_err());
     }
 
     #[test]

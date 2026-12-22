@@ -112,6 +112,7 @@ impl App {
                 }
             }
             if ui.button(self.texts.t("Open")).clicked() && !self.game.trim().is_empty() {
+                drop(self.backend.take()); // the old server ends first
                 self.backend = Some(Backend::start(std::path::Path::new(self.game.trim())));
             }
         });
