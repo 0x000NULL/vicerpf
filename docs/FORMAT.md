@@ -2290,8 +2290,8 @@ dictionary's or a fragment's drawables without their own roots.
   meshlets: up to 128 vertices and 128 triangles, the first word above, the radius and the centre. (6) Streams the
   file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
 - Writing a geometry with other counts (`carwrite`, library code with no command yet). It takes a rigid geometry
-  of a `.zft` with tilted boxes, on one bone as a whole or with a bone number a vertex. A geometry with weights
-  is refused, and so is a drawable alone (`.zdr`). A box added to a geometry on one bone (the body of
+  of a `.zft` with tilted boxes, on one bone as a whole or with bone numbers a vertex. Each new vertex is on
+  one bone, also in a geometry with weights. A drawable alone (`.zdr`) is refused. A box added to a geometry on one bone (the body of
   `stanier_hi.zft`) was drawn in the game and moved with the car. A mesh on several bones, and one in the other
   levels, is checked against the files only and not seen in the game yet. The counts
   below come from 26 different files of 8 cars: 742 geometries, 16,695 meshlets, 925 tilted boxes.
@@ -2313,6 +2313,12 @@ dictionary's or a fragment's drawables without their own roots.
     whole geometry is on the bone in bits 1 to 12. Without bit 13, bit 1 says the bone numbers of the vertices
     (slot 20) are two bytes (0xC002, format 0x39); else they are one (0xC000, format 0x3E). The numbers are the
     skeleton's.
+  - A geometry with weights and a bone table has the flags 0xC000 too. Its weights (slot 16) are four bytes that
+    add up to 255, format 0x1C. Its bone numbers (slot 20) are four u16 (format 0x0C, 33 geometries) or four u8
+    (format 0x1E, 15), and bit 1 does not tell them apart. A vertex on one bone has the weights 255, 0, 0, 0 and the
+    numbers b, 0, 0, 0. `carwrite` writes that for each new vertex. It is checked against the files only and not
+    seen in the game yet. The windscreen and the shocks have weights and no bone table (0x8000), `carwrite` refuses
+    them.
   - The model's bone rows (+0x28) are 144 bytes a geometry, a bit a bone: every bone the geometry's vertices
     use, and always bone 0.
   - An entry of the bone table is the bone all the meshlet's vertices are on, or 0xFFFF when they are on
