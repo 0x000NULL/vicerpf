@@ -276,7 +276,8 @@ function renderStaged() {
     const li = document.createElement('li');
     li.innerHTML = `<button title="Remove">✕</button><span>${esc(f)}</span>`;
     li.querySelector('button').onclick = async () => {
-      staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); renderStaged();
+      try { staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); } catch (e) { return toast('Not removed: ' + e.message, 9000); }
+      renderStaged();
       $('#toast').style.display = 'none';   // an earlier "Staged: ..." would name what is gone
       // a replaced texture's card shows what was just removed; nothing else is redrawn (a table's typed edits stay)
       if (selected && f.startsWith(selected.slice(1) + '/') && /\.(png|dds)$/.test(f)) select($('.row.sel') || document.createElement('div'), selected);
