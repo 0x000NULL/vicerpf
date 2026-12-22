@@ -54,6 +54,22 @@ fn parse_loader(v: &Value) -> LoaderInfo {
     LoaderInfo { warning: v["warning"].as_str().map(String::from), beside: v["beside"].as_bool().unwrap_or(false), root: text(v, "root") }
 }
 
+/// /api/jobs: how job `id` ended ("done", "failed (exit 1)", "stopped"; gui.rs `running`). /api/job-log only says
+/// that it did.
+fn parse_ended(v: &Value, id: usize) -> String {
+    v.as_array().into_iter().flatten().find(|j| j["id"].as_u64() == Some(id as u64)).map(|j| text(j, "ended")).unwrap_or_default()
+}
+
+/// The English text for a job's state, and whether it failed. `ended`: none while it runs.
+fn job_state(ended: Option<&str>) -> (&'static str, bool) {
+    match ended {
+        None => ("running", false),
+        Some("done") => ("finished", false),
+        Some(e) if e.starts_with("failed") => ("failed", true),
+        Some(_) => ("stopped", false),
+    }
+}
+
 /// The entry a staged file belongs to, as Browse names it: a text edit is `entry.xml`, a texture `entry/name.png`.
 fn entry_of(staged: &str) -> String {
     let f = staged.trim_start_matches('/');
@@ -69,7 +85,7 @@ enum Msg {
     Note(String, bool),
     /// a job was started
     Job(usize, String),
-    JobLog { lines: Vec<String>, next: usize, running: bool },
+    JobLog { lines: Vec<String>, next: usize, ended: Option<String> },
     /// a worker thread ended
     Done,
 }
@@ -79,7 +95,8 @@ struct Job {
     kind: String,
     log: Vec<String>,
     next: usize,
-    running: bool,
+    /// how it ended (none: it runs)
+    ended: Option<String>,
     polling: bool,
     last_poll: Instant,
 }
@@ -160,13 +177,13 @@ impl ChangesView {
                 Msg::Mods(m) => self.mods = m,
                 Msg::Loader(l) => self.loader = l,
                 Msg::Note(n, ok) => self.note = Some((n, ok)),
-                Msg::Job(id, kind) => self.job = Some(Job { id, kind, log: Vec::new(), next: 0, running: true, polling: false, last_poll: Instant::now() - Duration::from_secs(5) }),
-                Msg::JobLog { lines, next, running } => {
+                Msg::Job(id, kind) => self.job = Some(Job { id, kind, log: Vec::new(), next: 0, ended: None, polling: false, last_poll: Instant::now() - Duration::from_secs(5) }),
+                Msg::JobLog { lines, next, ended } => {
                     if let Some(j) = &mut self.job {
                         j.log.extend(lines);
                         j.next = next;
                         j.polling = false;
-                        j.running = running;
+                        j.ended = ended;
                         if j.log.len() > 2000 {
                             j.log.drain(..j.log.len() - 2000);
                         }
@@ -188,7 +205,7 @@ impl ChangesView {
             self.work(&ctx, b, refresh);
         }
         // the running job's log, once a second
-        let poll = self.job.as_mut().filter(|j| j.running && !j.polling && j.last_poll.elapsed() >= Duration::from_secs(1)).map(|j| {
+        let poll = self.job.as_mut().filter(|j| j.ended.is_none() && !j.polling && j.last_poll.elapsed() >= Duration::from_secs(1)).map(|j| {
             j.polling = true;
             j.last_poll = Instant::now();
             (j.id, j.next)
@@ -196,11 +213,12 @@ impl ChangesView {
         if let (Some((id, next)), Ok(api)) = (poll, b.api()) {
             let (tx, c) = (self.tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let m = match api.json(&format!("/api/job-log?id={id}&from={next}")) {
-                    Ok(r) => Msg::JobLog { lines: parse_staged(&r["lines"]), next: r["next"].as_u64().unwrap_or(next as u64) as usize, running: r["running"].as_bool().unwrap_or(false) },
-                    Err(e) => Msg::Note(e, false),
-                };
-                let ended = matches!(m, Msg::JobLog { running: false, .. });
+                let log = api.json(&format!("/api/job-log?id={id}&from={next}")).and_then(|r| {
+                    let ended = if r["running"].as_bool().unwrap_or(false) { None } else { Some(parse_ended(&api.json("/api/jobs")?, id)) };
+                    Ok(Msg::JobLog { lines: parse_staged(&r["lines"]), next: r["next"].as_u64().unwrap_or(next as u64) as usize, ended })
+                });
+                let m = log.unwrap_or_else(|e| Msg::Note(e, false));
+                let ended = matches!(m, Msg::JobLog { ended: Some(_), .. });
                 let _ = tx.send(m);
                 if ended {
                     refresh(&api, &tx);
@@ -208,7 +226,7 @@ impl ChangesView {
                 c.request_repaint();
             });
         }
-        if self.job.as_ref().is_some_and(|j| j.running) || self.busy > 0 {
+        if self.job.as_ref().is_some_and(|j| j.ended.is_none()) || self.busy > 0 {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
 
@@ -338,7 +356,13 @@ impl ChangesView {
 
             if let Some(j) = &self.job {
                 ui.separator();
-                ui.label(format!("{}: {}", j.kind, if j.running { t.t("running") } else { t.t("finished") }));
+                let (state, failed) = job_state(j.ended.as_deref());
+                let line = format!("{}: {}", j.kind, t.t(state));
+                if failed {
+                    ui.colored_label(ui.visuals().error_fg_color, line);
+                } else {
+                    ui.label(line);
+                }
                 egui::ScrollArea::vertical().id_salt("joblog").max_height(240.0).stick_to_bottom(true).show(ui, |ui| {
                     ui.add(egui::Label::new(egui::RichText::new(j.log.join("\n")).monospace()).wrap());
                 });
@@ -412,5 +436,18 @@ mod tests {
         assert_eq!(entry_of("a.rpf/b/c.xml"), "/a.rpf/b/c");
         assert_eq!(entry_of("a.rpf/tex.ytd/0.png"), "/a.rpf/tex.ytd");
         assert_eq!(entry_of("a.rpf/b.bin"), "/a.rpf/b.bin");
+    }
+
+    /// A job that failed says so, not "finished", in every language the window has.
+    #[test]
+    fn a_failed_job_says_that_it_failed() {
+        let jobs = json!([{ "id": 0, "ended": "done" }, { "id": 1, "ended": "failed (exit 1)" }, { "id": 2, "ended": "stopped" }, { "id": 3, "ended": "stopped (cleanly)" }]);
+        let state = |id| job_state(Some(&parse_ended(&jobs, id)));
+        assert_eq!(job_state(None), ("running", false));
+        assert_eq!([0, 1, 2, 3].map(state), [("finished", false), ("failed", true), ("stopped", false), ("stopped", false)]);
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../src/lang")).unwrap() {
+            let f = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            assert!(["running", "finished", "failed", "stopped"].iter().all(|k| f.contains(&format!("\"{k}\": \""))));
+        }
     }
 }
