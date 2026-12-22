@@ -185,6 +185,18 @@ impl App<'_> {
         }
     }
 
+    /// The entry a file of the work folder (`/<archive>/<name>`) is for, as a build finds it: by the shown name, or by the entry's hash
+    /// or its name where the other one is shown.
+    fn shown_at(&self, f: &str) -> Option<(usize, usize)> {
+        if let Ok(at) = self.file(f) {
+            return Some(at);
+        }
+        let (dir, name) = f.trim_start_matches('/').rsplit_once('/')?;
+        let archives = &self.tree.archives;
+        let a = archives.iter().position(|a| a.label.eq_ignore_ascii_case(dir))?;
+        Some((a, archives[a].entries.iter().position(|e| self.ctx.names_entry(name, e))?))
+    }
+
     /// The texture store `p` is, if it is one.
     fn store(&self, p: &str) -> Result<Option<Arc<ttpf::Store>>> {
         let (a, i) = self.file(p)?;
@@ -360,8 +372,8 @@ impl App<'_> {
     /// XML is the game's own.
     fn base(&self, p: &str) -> Result<(Arc<Vec<u8>>, u64)> {
         let own = self.bytes(p)?;
-        let (a, e) = self.file(p)?;
-        let e = self.tree.entry(a, e).1;
+        let at = self.file(p)?;
+        let e = self.tree.entry(at.0, at.1).1;
         if !own.starts_with(b"PSIN") && !own.starts_with(crate::rbf::MAGIC) && !convert::pso_resource(&own) {
             return Ok((own, e.virt));
         }
@@ -370,6 +382,8 @@ impl App<'_> {
         if f.is_dir() {
             return Ok((own, e.virt));
         }
+        // it can be there by the entry's other name
+        let f = if f.is_file() { f } else { self.staged_as(at, p, "")?.unwrap_or(f) };
         match std::fs::read(&f) {
             Ok(d) => {
                 let virt = if e.virt > 0 { (d.len() as u64).saturating_sub(e.size - e.virt) } else { 0 };
@@ -512,26 +526,32 @@ impl App<'_> {
         self.staged()
     }
 
-    /// Whether a file is staged for entry `p` as `as_` (empty: the whole file, `/`: any part of it), in any letter case, or by the entry's hash
-    /// where `p` has its name (a names file came or went since).
+    /// Whether a file is staged for entry `p` as `as_` (empty: the whole file, `/`: any part of it).
     fn is_staged(&self, p: &str, as_: &str) -> Result<bool> {
-        if !self.work.is_dir() {
-            return Ok(false);
+        Ok(self.staged_as(self.file(p)?, p, as_)?.is_some())
+    }
+
+    /// The file staged for the entry `(a, e)` as `as_` (`is_staged`). `p` is its path, in any letter case, and the file may also have the
+    /// entry's hash where `p` has its name, or its name where `p` has the hash (a names file came or went since, or it was put there by hand).
+    fn staged_as(&self, (a, e): (usize, usize), p: &str, as_: &str) -> Result<Option<PathBuf>> {
+        // a texture store takes no such file, and it is in no archive
+        if a == STORE || !self.work.is_dir() {
+            return Ok(None);
         }
-        let (a, e) = self.file(p)?;
         let ent = self.tree.entry(a, e).1;
         let (dir, _) = p.rsplit_once('/').unwrap_or(("", p));
-        // `m.xml` can be an entry of its own beside `m`
+        // `m.xml` can be an entry of its own beside `m`, also where only its hash is shown
         let other = |f: &str| self.file(f).is_ok_and(|at| at != (a, e));
-        Ok(modpack::files(&self.work)?.into_iter().any(|(f, _)| {
+        let hidden = |f: &str| self.shown_at(f).is_some_and(|at| at != (a, e));
+        Ok(modpack::files(&self.work)?.into_iter().find(|(f, _)| {
             let mut f = format!("/{f}");
             if as_ == "/" {
                 f.truncate(f.rfind('/').unwrap_or(0) + 1);
             }
             let Some((stem, end)) = f.split_at_checked(f.len().saturating_sub(as_.len())) else { return false };
             let same = || stem.rsplit_once('/').is_some_and(|(d, n)| d.eq_ignore_ascii_case(dir) && self.ctx.names_entry(n, ent));
-            end.eq_ignore_ascii_case(as_) && (stem.eq_ignore_ascii_case(p) || same()) && !other(&f) && !other(stem)
-        }))
+            end.eq_ignore_ascii_case(as_) && (stem.eq_ignore_ascii_case(p) || same()) && !other(stem) && if as_.is_empty() { !other(&f) } else { !hidden(&f) }
+        }).map(|(_, at)| at))
     }
 
     /// Whether `body` may be staged for `p` as `as_`: an entry of the package, in a form it takes.
@@ -596,7 +616,8 @@ impl App<'_> {
         let _held = self.staging.lock().unwrap_or_else(|e| e.into_inner());
         if p.is_file() {
             let entry = format!("/{f}");
-            if self.file(&entry).is_ok() && self.is_staged(&entry, ".xml")? {
+            let edit = self.shown_at(&entry).map(|at| self.staged_as(at, &entry, ".xml")).transpose()?.flatten();
+            if edit.is_some() {
                 return Err(anyhow::Error::new(Refused("The staged XML edit of this entry was made from this file and holds all its values. Remove that edit first.".into())));
             }
             std::fs::remove_file(&p)?;
@@ -2852,6 +2873,57 @@ mod tests {
         ok(stage(lang, ".json", &page));
         ok(stage(lang, ".json", &page));
         no(stage(lang, "", &whole), "This entry has a staged edit");
+    }
+
+    /// An entry shown by its hash whose file was put into the work folder by its name, and the other way round, is the same entry.
+    #[test]
+    fn a_name_and_a_hash_are_the_same_entry() {
+        let mut ctx = no_game();
+        let dir = Gone(mods::new_temp("by-name").unwrap());
+        let hash = |n: &str| format!("x.rpf/{:016x}", vicerpf_core::hash::name64(n));
+        for (named, two) in [(false, true), (false, false), (true, true), (true, false)] {
+            if named && two {
+                assert!(ctx.names.add("m") && ctx.names.add("m.xml"));
+            }
+            // `m.xml` can be an entry of its own beside `m`
+            let mut files = vec![("m", a_map(7)), ("m.xml", a_map(7))];
+            files.truncate(1 + two as usize);
+            let (mut app, paths) = window_on(&ctx, &dir.0, files);
+            app.dict.insert(POSITION.0, POSITION.1.into());
+            app.tree.add("textures", STORE, 0, 1);
+            let other = |n: &str| if named { hash(n) } else { format!("x.rpf/{n}") };
+            assert_eq!(paths[0], format!("/{}", if named { "x.rpf/m".into() } else { hash("m") }));
+            let stage = |p: &str, as_: &str, body: &[u8]| post(&app, &format!("/api/stage?p={p}&as={as_}"), None, body);
+            let unstage = |f: &str| post(&app, &format!("/api/unstage?f={f}"), None, b"");
+            let put = |f: &str, body: &[u8]| {
+                let _ = std::fs::remove_dir_all(&app.work);
+                std::fs::create_dir_all(app.work.join("x.rpf")).unwrap();
+                std::fs::write(app.work.join(f), body).unwrap();
+            };
+            // a whole file for `m.xml` is no XML edit of `m`
+            if two {
+                put(&other("m.xml"), &a_map(8));
+                let r = stage(&paths[0], "", &a_map(9));
+                assert_eq!(r.0, "200 OK", "named {named}: {}", r.1);
+                assert!(app.is_staged(&paths[1], "").unwrap());
+                continue;
+            }
+
+            // a whole file for `m`: an edit starts from it, and it stays as long as the edit does
+            put(&other("m"), &a_map(8));
+            assert_eq!(app.base(&paths[0]).unwrap().0.as_slice(), a_map(8), "named {named}");
+            let r = post(&app, &format!("/api/entity?p={}&x=1&y=2&z=3&a=1234&do=move&tx=4&ty=5&tz=6", paths[0]), None, b"");
+            assert_eq!(r.0, "200 OK", "{}", r.1);
+            let r = unstage(&other("m"));
+            assert!(r.0.starts_with("400") && r.1.contains("Remove that edit first"), "named {named}: {} {}", r.0, r.1);
+            assert_eq!(unstage(&format!("{}.xml", &paths[0][1..])).0, "200 OK");
+            assert_eq!(unstage(&other("m")).0, "200 OK");
+            assert_eq!(app.staged().unwrap(), json!([]));
+
+            // a texture store that was put there by hand is no entry of an archive
+            put("textures", b"x");
+            assert_eq!(unstage("textures").0, "200 OK");
+        }
     }
 
     /// The same for sounds and pictures: a build puts a staged sound into the whole file, and files for parts of an entry are
