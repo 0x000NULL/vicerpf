@@ -14,7 +14,16 @@ use vicerpf_core::{platform::Platform, rpf::Archive, write};
 
 /// The files under `dir`, by their path relative to it (with '/').
 pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let mut out = Vec::new();
+    let (out, links) = files_and_links(dir)?;
+    for p in links {
+        eprintln!("warning: {}: a link, not followed, so it is left out", p.display());
+    }
+    Ok(out)
+}
+
+/// `files`, and the links and junctions under `dir`, which are not followed.
+pub(crate) fn files_and_links(dir: &Path) -> Result<(Vec<(String, PathBuf)>, Vec<PathBuf>)> {
+    let (mut out, mut links) = (Vec::new(), Vec::new());
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
@@ -22,7 +31,7 @@ pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
             let p = f.path();
             // a junction or link in a mod or work folder would bring in files from outside it
             if f.file_type()?.is_symlink() {
-                eprintln!("warning: {}: a link, not followed, so it is left out", p.display());
+                links.push(p);
             } else if p.is_dir() {
                 stack.push(p);
             } else {
@@ -31,7 +40,7 @@ pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
         }
     }
     out.sort();
-    Ok(out)
+    Ok((out, links))
 }
 
 /// The files of the mod folder `src` that `mod check`, `pack` and `install` take: the ones its manifest
@@ -991,6 +1000,11 @@ pub fn check_report(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> 
         let r = crate::foreign::convert(ctx, game, src, &tmp).and_then(|d| check_report(ctx, game, &d, mods));
         let _ = std::fs::remove_dir_all(&tmp);
         return r;
+    }
+    // the name and the paths `mod install` would refuse are refused here too
+    if let Some(m) = std::fs::read(src.join(crate::mods::MANIFEST)).ok().and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok()) {
+        m["name"].as_str().map_or(Ok(()), crate::mods::check_name)?;
+        m["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).try_for_each(|f| crate::mods::listed(src, f))?;
     }
     let mut r = Report::default();
     let list = mod_files(src, &mut r.warnings)?;

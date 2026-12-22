@@ -12,7 +12,7 @@
 //! Keystone's `mod.json` and HorizonMods' `pack.json` carry no files for the game's archives (plugins for a
 //! framework; files under `<game>/horizon/`), so they are refused with the reason.
 
-use crate::Ctx;
+use crate::{mods::unsafe_mod, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -40,11 +40,30 @@ fn read_json(p: &Path) -> Result<Value> {
     serde_json::from_str(&t).with_context(|| format!("reading {}", p.display()))
 }
 
-/// A relative path of the package: no root, drive or `..`.
-fn inside(dir: &Path, rel: &str) -> Result<PathBuf> {
+/// A path a package gives, as it is written into the mod folder: `mods::plain`, or the package is refused.
+fn plain(rel: &str) -> Result<()> {
+    if !crate::mods::plain(rel) {
+        return Err(unsafe_mod(format!("{rel:?} is not a plain path inside the mod's folder")));
+    }
+    Ok(())
+}
+
+/// A path of the package itself (its folder for "" and "."): plain names, and no link on the way.
+fn within(dir: &Path, rel: &str) -> Result<PathBuf> {
     let r = rel.replace('\\', "/");
-    ensure!(!r.is_empty() && !r.starts_with('/') && !r.contains(':') && !r.split('/').any(|s| s == ".."), "{rel}: not a path inside the package");
-    let p = r.split('/').filter(|s| !s.is_empty()).fold(dir.to_path_buf(), |p, s| p.join(s));
+    let kept = r.split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/");
+    if r.starts_with('/') || !kept.is_empty() {
+        plain(if r.starts_with('/') { &r } else { &kept })?;
+    }
+    if crate::mods::link_in(dir, &kept).is_some() {
+        return Err(unsafe_mod(format!("{rel:?} goes through a link or junction, which can lead out of the mod's folder")));
+    }
+    Ok(dir.join(kept))
+}
+
+/// A file of the package.
+fn inside(dir: &Path, rel: &str) -> Result<PathBuf> {
+    let p = within(dir, rel)?;
     ensure!(p.is_file(), "{rel}: no such file in the package");
     Ok(p)
 }
@@ -57,10 +76,12 @@ fn part(p: &str) -> String {
     }
 }
 
-/// What a package becomes: vicerpf's manifest fields and its files (path in the mod, file of the package).
+/// What a package becomes: vicerpf's manifest fields, its files (path in the mod, file of the package) and
+/// the patches made from its ops (path in the mod, text).
 struct Made {
     m: Value,
     files: Vec<(String, PathBuf)>,
+    patches: Vec<(String, String)>,
     warnings: Vec<String>,
 }
 
@@ -70,23 +91,27 @@ pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<PathBuf
     let made = match k {
         "openrage-mod/1" => openrage(dir)?,
         "LML install.xml" => lml(dir)?,
-        "forge9 mod.toml" => forge9(ctx, game, dir, out)?,
+        "forge9 mod.toml" => forge9(ctx, game, dir)?,
         "Keystone mod.json" => bail!("{}: a Keystone package carries plugins or scripts for a framework, not files of the game's archives; ViceHook's installer installs it", dir.display()),
         _ => bail!("{}: a HorizonMods pack writes only under <game>/horizon/, never into the game's archives, so vicerpf has nothing to install from it", dir.display()),
     };
     for w in &made.warnings {
         eprintln!("warning: {}: {w}", dir.display());
     }
-    ensure!(!made.files.is_empty(), "{}: the package of {k} has no file vicerpf can place in the game's archives", dir.display());
+    ensure!(!made.files.is_empty() || !made.patches.is_empty(), "{}: the package of {k} has no file vicerpf can place in the game's archives", dir.display());
+    // the name and every path are checked before anything is removed or written
+    crate::mods::check_name(made.m["name"].as_str().unwrap_or_default()).context("nothing was installed")?;
+    let list: Vec<&String> = made.files.iter().map(|f| &f.0).chain(made.patches.iter().map(|p| &p.0)).collect();
+    list.iter().try_for_each(|rel| plain(rel))?;
     let _ = std::fs::remove_dir_all(out);
-    let mut list = Vec::new();
+    for rel in &list {
+        std::fs::create_dir_all(out.join(rel).parent().unwrap())?;
+    }
     for (rel, src) in &made.files {
-        let to = rel.split('/').fold(out.to_path_buf(), |p, s| p.join(s));
-        std::fs::create_dir_all(to.parent().unwrap())?;
-        if src != &to {
-            std::fs::copy(src, &to).with_context(|| format!("copying {}", src.display()))?;
-        }
-        list.push(rel.clone());
+        std::fs::copy(src, out.join(rel)).with_context(|| format!("copying {}", src.display()))?;
+    }
+    for (rel, text) in &made.patches {
+        std::fs::write(out.join(rel), text)?;
     }
     let mut m = made.m;
     m["files"] = json!(list);
@@ -119,7 +144,7 @@ fn openrage(dir: &Path) -> Result<Made> {
     ensure!(targets.is_empty() || targets.iter().any(|t| ["gta6", "*"].contains(&t["title"].as_str().unwrap_or("*"))), "mod.json: made for {}, not GTA VI", serde_json::to_string(&targets)?);
     let mut m = json!({ "name": id, "version": j["version"].as_str().unwrap_or("1.0"), "author": j["author"].as_str().or(j["authors"][0].as_str()).unwrap_or_default(), "description": j["description"].as_str().or(j["about"].as_str()).unwrap_or_default() });
     relations(&j, &mut m, [("requires", "requires"), ("conflicts", "conflicts"), ("load_after", "load_after"), ("load_before", "load_before")]);
-    let mut made = Made { m, files: Vec::new(), warnings: Vec::new() };
+    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new() };
     // offline patches: the archive, then the row, one part a nesting level
     for p in j["archive_patches"].as_array().into_iter().flatten().chain(j["files"].as_array().into_iter().flatten()) {
         let archive = p["archive"].as_str().context("an archive patch without archive")?.replace('\\', "/");
@@ -137,13 +162,17 @@ fn openrage(dir: &Path) -> Result<Made> {
         _ => made.warnings.push(format!("{virt}: a streamed asset is placed by its name alone, and vicerpf needs its archive path: left out")),
     };
     for (layer, root) in [("data", mount("data")), ("files", mount("files")), ("stream", mount("stream"))] {
-        let base = dir.join(&root);
-        for (rel, p) in crate::modpack::files(&base).unwrap_or_default() {
+        let (files, links) = crate::modpack::files_and_links(&within(dir, &root)?).unwrap_or_default();
+        if let Some(l) = links.first() {
+            return Err(unsafe_mod(format!("{} is a link or junction, which can lead out of the mod's folder", l.display())));
+        }
+        for (rel, p) in files {
             place(&mut made, &format!("{layer}/{}", rel.to_ascii_lowercase()), p);
         }
     }
     for r in j["replacements"].as_array().into_iter().flatten() {
         let virt = r["virtual"].as_str().context("a replacement without virtual")?.replace('\\', "/").to_ascii_lowercase();
+        plain(&virt)?;
         let src = inside(dir, r["source"].as_str().context("a replacement without source")?)?;
         // a later replacement of a path the folders gave wins
         made.files.retain(|f| !place_key(&virt).is_some_and(|k| f.0.eq_ignore_ascii_case(&k)));
@@ -170,11 +199,14 @@ fn lml(dir: &Path) -> Result<Made> {
     let name = child(root, "Name").unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_. ".contains(c) { c } else { '-' }).collect();
     let m = json!({ "name": safe.trim(), "version": child(root, "Version").unwrap_or("1.0".into()), "author": child(root, "Author").unwrap_or_default() });
-    let mut made = Made { m, files: Vec::new(), warnings: Vec::new() };
+    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new() };
     for r in root.descendants().filter(|n| n.has_tag_name("FileReplacement")) {
         let game_path = child(r, "GamePath").context("a FileReplacement without GamePath")?.replace('\\', "/");
         let body = inside(dir, &child(r, "FilePath").context("a FileReplacement without FilePath")?)?;
         ensure!(game_path.to_ascii_lowercase().contains(".rpf/"), "{game_path}: not a path into an archive (<archive>.rpf/<row>)");
+        if game_path.starts_with('/') {
+            plain(&game_path)?;
+        }
         made.files.push((game_path.split('/').filter(|s| !s.is_empty()).map(part).collect::<Vec<_>>().join("/"), body));
     }
     ensure!(!made.files.is_empty(), "install.xml: no FileReplacement");
@@ -196,7 +228,7 @@ fn xpath(p: &str) -> Result<String> {
     Ok(out)
 }
 
-fn forge9(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<Made> {
+fn forge9(ctx: &Ctx, game: &Path, dir: &Path) -> Result<Made> {
     let p = dir.join("mod.toml");
     let t: toml::Value = toml::from_str(&crate::unconvert::utf8(&std::fs::read(&p)?, &p)?).with_context(|| format!("reading {}", p.display()))?;
     let get = |v: &toml::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
@@ -205,8 +237,9 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<Made> {
     let archive = get(head, "target_archive").context("mod.toml: [mod] has no target_archive")?.replace('\\', "/");
     // the archive it was made against, as a path of the game: by its name when the path leads outside the package
     let archive = archive.rsplit('/').next().filter(|_| archive.starts_with("..") || archive.contains(':')).map(String::from).unwrap_or(archive);
+    plain(&archive)?;
     let m = json!({ "name": name, "version": get(head, "version").unwrap_or("1.0".into()), "description": get(head, "description").unwrap_or_default() });
-    let mut made = Made { m, files: Vec::new(), warnings: Vec::new() };
+    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new() };
     let open_top = || ctx.open(&format!("{}/{archive}", game.display())).map(|x| x.0).with_context(|| format!("mod.toml: target_archive {archive} is not an archive of the game"));
     open_top()?;
     // an entry by index path ("5/3": entry 3 of the archive nested in entry 5), as vicerpf names it
@@ -225,7 +258,6 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<Made> {
         }
         Ok(names.join("/"))
     };
-    let mut n = 0;
     for r in t.get("replace").and_then(|v| v.as_array()).into_iter().flatten() {
         let i = r.get("entry").and_then(|v| v.as_integer()).context("[[replace]] without entry")?;
         made.files.push((entry_path(&i.to_string())?, inside(dir, &get(r, "file").context("[[replace]] without file")?)?));
@@ -266,10 +298,7 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<Made> {
         if let Some(h) = get(pt, "base_sha256") {
             patch["sha256"] = json!(h);
         }
-        n += 1;
-        let f = out.with_file_name(format!("{}-patch{n}.json", out.file_name().unwrap_or_default().to_string_lossy()));
-        std::fs::write(&f, serde_json::to_string_pretty(&patch)?)?;
-        made.files.push((format!("{path}{}", crate::patch::SUFFIX), f));
+        made.patches.push((format!("{path}{}", crate::patch::SUFFIX), serde_json::to_string_pretty(&patch)?));
     }
     Ok(made)
 }

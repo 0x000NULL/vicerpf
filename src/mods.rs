@@ -202,8 +202,32 @@ pub fn check_name(name: &str) -> Result<()> {
 /// A file of a manifest: a path relative to the mod folder, of plain names ('/' between them), that
 /// `safe` keeps as it is: no root, drive, '\', ':', empty part, '.' or '..', no part ending in '.' or a
 /// space (Windows would take `common.rpf.` for `common.rpf`) and no device name.
-fn plain(f: &str) -> bool {
+pub(crate) fn plain(f: &str) -> bool {
     crate::safe(f) == f
+}
+
+/// The first link or junction on the way from `dir` to `f` in it: it would bring in a file from outside.
+pub(crate) fn link_in(dir: &Path, f: &str) -> Option<PathBuf> {
+    let mut p = dir.to_path_buf();
+    f.split('/').find_map(|s| {
+        p.push(s);
+        p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()).then(|| p.clone())
+    })
+}
+
+/// A file a manifest lists: a plain path that no link leads out of the mod folder `dir`.
+pub(crate) fn listed(dir: &Path, f: &str) -> Result<()> {
+    ensure!(plain(f), "{f}: a file of the manifest is a path relative to the mod folder, of plain names with '/' between them (no root, drive, '\\', ':', '.' or '..', no name ending in '.' or a space, no device name such as CON)");
+    // (mod pack leaves links out)
+    if let Some(p) = link_in(dir, f) {
+        bail!("{f}: {} is a link or junction, which would bring in files from outside the mod folder", p.display());
+    }
+    Ok(())
+}
+
+/// The error for a package that points out of its own folder: `what` is wrong with it.
+pub(crate) fn unsafe_mod(what: String) -> anyhow::Error {
+    anyhow::anyhow!("{what}, so nothing was installed: do not use this mod")
 }
 
 /// A mod folder's manifest, checked: a name usable as a folder, every listed file a plain relative path
@@ -218,13 +242,7 @@ fn checked(dir: &Path, m: Value) -> Result<Value> {
     ensure!(!files.is_empty(), "the manifest lists no files");
     for f in files {
         let f = f.as_str().context("files: not a string")?;
-        ensure!(plain(f), "{f}: a file of the manifest is a path relative to the mod folder, of plain names with '/' between them (no root, drive, '\\', ':', '.' or '..', no name ending in '.' or a space, no device name such as CON)");
-        // a link or junction on the way would bring in a file from outside the mod folder (mod pack leaves them out)
-        let mut p = dir.to_path_buf();
-        for s in f.split('/') {
-            p.push(s);
-            ensure!(!p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()), "{f}: {} is a link or junction, which would bring in files from outside the mod folder", p.display());
-        }
+        listed(dir, f)?;
         ensure!(dir.join(f).is_file(), "{f} is listed in the manifest but missing");
     }
     ensure!(m.get("order").is_none_or(|o| o.as_u64().is_some_and(|o| o >= 1)), "order: the place in the load order the mod asks for, a number from 1 (first, lowest priority)");
@@ -698,11 +716,6 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
         let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-{}", std::process::id()));
         let r = crate::foreign::convert(ctx, game, src, &tmp).and_then(|d| install(ctx, game, root, &d, force));
         let _ = std::fs::remove_dir_all(&tmp);
-        for f in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
-            if f.file_name().to_string_lossy().starts_with(&format!("vicerpf-foreign-{}-patch", std::process::id())) {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
         return r;
     }
     let mut m = manifest(src)?;
@@ -918,7 +931,11 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     let name = State::name(&m);
     let out = match out {
         Some(o) => o.to_path_buf(),
-        None => dir.with_file_name(format!("{name}-{}.zip", m["version"].as_str().unwrap_or("1.0"))),
+        None => {
+            let file = format!("{name}-{}.zip", m["version"].as_str().unwrap_or("1.0"));
+            ensure!(plain(&file) && !file.contains('/'), "version: {file:?} cannot be the zip's file name");
+            dir.with_file_name(file)
+        }
     };
     let tmp = PathBuf::from(format!("{}.partial", out.display()));
     let r = (|| -> Result<()> {
@@ -942,18 +959,29 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
 
 pub(crate) fn unzip(zip: &Path, to: &Path) -> Result<()> {
     let mut a = zip::ZipArchive::new(std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?).with_context(|| format!("{} is not a zip file", zip.display()))?;
+    // every entry is checked before the first is written
+    let mut rels = Vec::new();
     for i in 0..a.len() {
+        let f = a.by_index(i)?;
+        let name = f.name()?.replace('\\', "/");
+        let rel = name.split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/");
+        if f.enclosed_name().is_none() || name.starts_with('/') || !(rel.is_empty() && f.is_dir() || plain(&rel)) {
+            return Err(unsafe_mod(format!("{name:?} leaves the zip's folder or is not a plain file name")));
+        }
+        if f.is_symlink() {
+            return Err(unsafe_mod(format!("{name:?} is a link, which could point outside the zip's folder")));
+        }
+        rels.push(rel);
+    }
+    for (i, rel) in rels.iter().enumerate() {
         let mut f = a.by_index(i)?;
-        let name = String::from_utf8_lossy(f.name_raw()).into_owned();
-        let rel = f.enclosed_name().with_context(|| format!("{name}: its path leaves the zip's folder"))?;
-        ensure!(!f.is_symlink(), "{name}: a link, which could point outside the zip's folder");
         let out = to.join(rel);
         if f.is_dir() {
             std::fs::create_dir_all(&out)?;
             continue;
         }
         std::fs::create_dir_all(out.parent().unwrap())?;
-        std::io::copy(&mut f, &mut std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?).with_context(|| format!("unpacking {name}"))?;
+        std::io::copy(&mut f, &mut std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?).with_context(|| format!("unpacking {rel}"))?;
     }
     Ok(())
 }
@@ -1663,6 +1691,7 @@ mod tests {
     /// refused before anything is written.
     #[test]
     fn a_zip_installs_as_its_folder_does() {
+        let _one = one_temp();
         let ctx = crate::modpack::tests::ctx();
         let dir = std::env::temp_dir().join(format!("vicerpf-zip-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1703,6 +1732,7 @@ mod tests {
     /// move that would break one is refused; `mod zip` makes a zip that installs as its folder does.
     #[test]
     fn manifests_name_other_mods() {
+        let _one = one_temp();
         let ctx = crate::modpack::tests::ctx();
         let dir = std::env::temp_dir().join(format!("vicerpf-relations-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1752,6 +1782,7 @@ mod tests {
     /// refused with the reason; a conflict one of them declares names both mods.
     #[test]
     fn other_tools_packages_install() {
+        let _one = one_temp();
         use sha2::Digest;
         use vicerpf_core::{hash::name64, rpf::Archive};
         let ctx = crate::modpack::tests::ctx();
@@ -1840,6 +1871,283 @@ mod tests {
         uninstall(&ctx, &g, &root, "edits").unwrap();
         assert!(!root.join("rpf/a.rpf").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Installs of zips and of other tools' packages share one temp folder a process: one test at a time.
+    fn one_temp() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A folder link: a junction on Windows (which needs no rights), a symbolic link elsewhere.
+    fn link(to: &Path, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at.to_str().unwrap().replace('/', "\\")).arg(to).output().unwrap().status.success());
+        assert!(at.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    /// A game, a mods folder with one mod in it, and `victim.txt` beside them. The folder's own name ends in
+    /// `.rpf`, so a path out of a package to the victim still looks like one into an archive.
+    struct Field {
+        ctx: Ctx,
+        dir: PathBuf,
+        g: PathBuf,
+        root: PathBuf,
+        _one: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Field {
+        fn new(tag: &str) -> Field {
+            let _one = one_temp();
+            let ctx = crate::modpack::tests::ctx();
+            let dir = std::env::temp_dir().join(format!("vicerpf-{tag}-{}.rpf", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&ctx, &dir);
+            let root = dir.join("mods");
+            std::fs::write(dir.join("victim.txt"), b"untouched").unwrap();
+            install(&ctx, &g, &root, &a_mod(&dir, "first", &[("a.rpf/w.xml", b"<w b='1'/>")]), false).unwrap();
+            Field { ctx, dir, g, root, _one }
+        }
+
+        /// Paths no package may give: each that leads somewhere leads to the victim (or, with a drive alone,
+        /// into the build's `target`).
+        fn hostile(&self) -> Vec<String> {
+            let d = self.dir.file_name().unwrap().to_str().unwrap();
+            let full = self.dir.join("victim.txt").to_str().unwrap().replace('\\', "/");
+            let mut v = vec![
+                format!("../{d}/victim.txt"),
+                format!("a.rpf/../../{d}/victim.txt"),
+                full.clone(),
+                full.split_once(':').map_or(full.clone(), |x| x.1.to_string()),
+                "C:target/none.rpf/victim.txt".into(),
+                "C:/none.rpf/../victim.txt".into(),
+                "//no-such-server.invalid/none.rpf/victim.txt".into(),
+                format!("//?/{full}"),
+            ];
+            v.extend(v.clone().iter().map(|p| p.replace('/', "\\")));
+            v.extend(["a.rpf/hello.txt:s", "a.rpf/CON", "a.rpf/nul.txt", "a.rpf/COM1.x", "a.rpf/LPT9"].map(String::from));
+            v
+        }
+
+        fn package(&self, files: &[(&str, &str)]) -> PathBuf {
+            let d = self.dir.join("pkg");
+            let _ = std::fs::remove_dir_all(&d);
+            for (f, b) in files {
+                std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+                std::fs::write(d.join(f), b).unwrap();
+            }
+            d
+        }
+
+        /// `src` is refused by install and by check, with nothing written anywhere.
+        fn refused(&self, src: &Path, what: &str) -> String {
+            let before = snapshot(&self.dir);
+            let i = if src.is_dir() { install(&self.ctx, &self.g, &self.root, src, false) } else { install_zip(&self.ctx, &self.g, &self.root, src, false) };
+            let c = crate::modpack::check_report(&self.ctx, &self.g, src, None).map(|_| ());
+            let after: Vec<_> = snapshot(&self.dir).into_iter().filter(|x| !before.contains(x)).map(|x| x.0).collect();
+            assert!(after.is_empty(), "{what}: wrote {after:?}, install said {i:?}");
+            assert!(snapshot(&self.dir) == before, "{what}: a file is gone");
+            assert_eq!(std::fs::read(self.dir.join("victim.txt")).unwrap(), b"untouched", "{what}");
+            assert!(!Path::new("target/none.rpf").exists(), "{what}: written through a drive");
+            for n in ["foreign", "foreign-check", "zip", "check-zip"] {
+                assert!(!std::env::temp_dir().join(format!("vicerpf-{n}-{}", std::process::id())).exists(), "{what}: {n} left behind");
+            }
+            let (i, c) = (format!("{:#}", i.expect_err(&format!("{what}: installed"))), format!("{:#}", c.expect_err(&format!("{what}: check passed it"))));
+            assert!(!i.contains("no such file") && !c.contains("no such file"), "{what}: {i}");
+            i
+        }
+
+        /// The same for the package as a folder and as a zip; another tool's is told to the player plainly.
+        fn refused_both(&self, src: &Path, what: &str) {
+            let mut said = vec![self.refused(src, what)];
+            let files: Vec<(String, Vec<u8>)> = crate::modpack::files(src).unwrap().into_iter().map(|(r, p)| (r, std::fs::read(p).unwrap())).collect();
+            let z = self.dir.join("pkg.zip");
+            a_zip(&z, &files.iter().map(|(r, b)| (r.as_str(), b.as_slice())).collect::<Vec<_>>());
+            said.push(self.refused(&z, &format!("{what}, as a zip")));
+            std::fs::remove_file(z).unwrap();
+            if !src.join(MANIFEST).is_file() {
+                assert!(said.iter().all(|e| e.contains("nothing was installed")), "{what}: {said:?}");
+            }
+        }
+
+        /// A forge9 mod.toml of the target archive `t` whose first entry is replaced by `file`.
+        fn forge9(&self, name: &str, t: &str, file: &str) -> String {
+            format!("[mod]\nname = {}\nversion = \"1\"\ntarget_archive = {}\n\n[[replace]]\nentry = 0\nfile = {}\n", json!(name), json!(t), json!(file))
+        }
+    }
+
+    impl Drop for Field {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn lml(name: &str, to: &str, from: &str) -> String {
+        format!("<EasyInstall><Name>{name}</Name><FileReplacement><GamePath>{to}</GamePath><FilePath>{from}</FilePath></FileReplacement></EasyInstall>")
+    }
+
+    /// A package that names a place outside its own folder, in any field and as a folder or a zip, is refused
+    /// by install and by check before anything is written, made or removed.
+    #[test]
+    fn a_package_cannot_name_a_path_outside_its_folder() {
+        // the text alone decides, so no disk or server is asked about a path that is refused
+        for p in ["//no-such-server.invalid/s/x", "\\\\no-such-server.invalid\\s\\x", "\\\\?\\C:\\x", "a.rpf/\\\\no-such-server.invalid\\s\\x"] {
+            assert!(!plain(p), "{p}");
+        }
+        let f = Field::new("paths");
+        for p in f.hostile() {
+            let (head, tail) = p.rsplit_once(['/', '\\']).unwrap();
+            let or = |k: &str, v: Value| json!({ "schema": "openrage-mod/1", "id": "x", k: v }).to_string();
+            let old = |v: Value| json!({ "format": "openrage-gta6-mod", "name": "x", "files": [v] }).to_string();
+            let cases = [
+                ("lml GamePath", "install.xml", lml("x", &p, "b.txt")),
+                ("lml FilePath", "install.xml", lml("x", "a.rpf/hello.txt", &p)),
+                ("openrage archive", "mod.json", or("archive_patches", json!([{ "archive": head, "row": [tail], "body": "b.txt" }]))),
+                ("openrage row", "mod.json", or("archive_patches", json!([{ "archive": "a.rpf", "row": [p], "body": "b.txt" }]))),
+                ("openrage row, in parts", "mod.json", or("archive_patches", json!([{ "archive": "a.rpf", "row": p.split(['/', '\\']).collect::<Vec<_>>(), "body": "b.txt" }]))),
+                ("openrage body", "mod.json", or("archive_patches", json!([{ "archive": "a.rpf", "row": ["hello.txt"], "body": p }]))),
+                ("openrage virtual", "mod.json", or("replacements", json!([{ "virtual": format!("files/{p}"), "source": "b.txt" }]))),
+                ("openrage virtual, whole", "mod.json", or("replacements", json!([{ "virtual": p, "source": "b.txt" }]))),
+                ("openrage virtual under data", "mod.json", or("replacements", json!([{ "virtual": format!("data/a/{p}"), "source": "b.txt" }]))),
+                ("openrage source", "mod.json", or("replacements", json!([{ "virtual": "data/a/hello.txt", "source": p }]))),
+                ("openrage mounts", "mod.json", or("mounts", json!({ "files": head }))),
+                ("older openrage archive", "mod.json", old(json!({ "archive": head, "row": [tail], "body": "b.txt" }))),
+                ("older openrage row", "mod.json", old(json!({ "archive": "a.rpf", "row": [p], "body": "b.txt" }))),
+                ("older openrage body", "mod.json", old(json!({ "archive": "a.rpf", "row": ["hello.txt"], "body": p }))),
+                ("forge9 file", "mod.toml", f.forge9("x", "a.rpf", &p)),
+                ("own files", MANIFEST, json!({ "name": "x", "build": "1.0.2.1", "files": ["a.rpf/hello.txt", p] }).to_string()),
+            ];
+            for (what, man, text) in cases {
+                // the folder part of the names that only end badly is a plain mount
+                if what == "openrage mounts" && head == "a.rpf" {
+                    continue;
+                }
+                let src = f.package(&[(man, &text), ("b.txt", "evil"), ("a.rpf/hello.txt", "evil"), ("data/a/hello.txt", "evil")]);
+                f.refused_both(&src, &format!("{what} {p:?}"));
+            }
+            // forge9's target: a path that starts with `..` or has a drive counts by its file name alone
+            let t = p.replace('\\', "/");
+            if !t.starts_with("..") && !t.contains(':') {
+                f.refused_both(&f.package(&[("mod.toml", &f.forge9("x", &p, "b.txt")), ("b.txt", "evil")]), &format!("forge9 target_archive {p:?}"));
+            }
+            // a zip's own entry names
+            let z = f.dir.join("entry.zip");
+            let m = json!({ "name": "x", "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] }).to_string();
+            a_zip(&z, &[("vicerpf-mod.json", m.as_bytes()), ("a.rpf/hello.txt", b"evil"), (&p, b"evil")]);
+            assert!(f.refused(&z, &format!("zip entry {p:?}")).contains("nothing was installed"));
+            std::fs::remove_file(z).unwrap();
+        }
+    }
+
+    /// forge9's `target_archive` may lead out after a first plain part too.
+    #[test]
+    fn a_target_archive_cannot_leave_the_game_folder() {
+        let f = Field::new("target");
+        for t in ["x/../../game/a.rpf", "x\\..\\..\\game\\a.rpf", "x/../a.rpf"] {
+            let one = f.forge9("x", t, "b.txt");
+            let patch = one.replace("[[replace]]\nentry = 0\nfile = \"b.txt\"", "[[patch]]\npath = \"0\"\n[[patch.op]]\ntype = \"text\"\nfind = \"a\"\nreplace = \"b\"");
+            for text in [one, patch] {
+                f.refused_both(&f.package(&[("mod.toml", &text), ("b.txt", "evil")]), t);
+            }
+        }
+    }
+
+    /// The name a package gives becomes a folder's: one that is not a plain folder name is refused.
+    #[test]
+    fn a_package_cannot_name_a_folder_outside_the_mods_folder() {
+        let f = Field::new("names");
+        let hello = ("a.rpf/hello.txt", "evil");
+        for n in ["../x", "..\\x", "a/../../x", "/x", "C:x", "C:/x", "CON", "nul.txt", "..", "x."] {
+            let mut cases = vec![
+                ("mod.json", json!({ "schema": "openrage-mod/1", "id": n }).to_string()),
+                ("mod.json", json!({ "format": "openrage-gta6-mod", "id": n, "files": [{ "archive": "a.rpf", "row": ["hello.txt"], "body": "a.rpf/hello.txt" }] }).to_string()),
+                ("mod.toml", f.forge9(n, "a.rpf", "a.rpf/hello.txt")),
+                (MANIFEST, json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] }).to_string()),
+            ];
+            // (an LML name has its other characters made '-', so only these are left to refuse)
+            if n.starts_with('.') || !n.contains(['/', ':']) {
+                cases.push(("install.xml", lml(n, "a.rpf/hello.txt", "a.rpf/hello.txt")));
+            }
+            for (man, text) in cases {
+                f.refused_both(&f.package(&[(man, &text), hello, ("data/a/hello.txt", "evil")]), &format!("{man} name {n:?}"));
+            }
+        }
+        // no name: the package folder's own
+        for n in [".x", #[cfg(unix)] "C:x", #[cfg(unix)] "CON"] {
+            for (man, text) in [("mod.json", json!({ "schema": "openrage-mod/1" }).to_string()), ("install.xml", lml("", "a.rpf/hello.txt", "a.rpf/hello.txt").replace("<Name></Name>", ""))] {
+                if man == "install.xml" && n == "C:x" {
+                    continue;
+                }
+                let src = f.dir.join(n);
+                std::fs::rename(f.package(&[(man, &text), hello, ("data/a/hello.txt", "evil")]), &src).unwrap();
+                f.refused(&src, &format!("{man} in the folder {n:?}"));
+                std::fs::remove_dir_all(src).unwrap();
+            }
+        }
+        install(&f.ctx, &f.g, &f.root, &f.package(&[("install.xml", &lml("C:x", "a.rpf/hello.txt", "a.rpf/hello.txt")), hello]), false).unwrap();
+        assert!(f.root.join("vicerpf/packages/C-x/a.rpf/hello.txt").is_file());
+        // `mod zip` names its file after the version
+        let src = f.package(&[(MANIFEST, r#"{"name":"x","version":"/../../y","files":["a.rpf/hello.txt"]}"#), hello]);
+        let before = snapshot(&f.dir);
+        assert!(format!("{:#}", zip(&src, None).unwrap_err()).contains("version"));
+        assert!(snapshot(&f.dir) == before);
+    }
+
+    /// A link or junction in a package brings nothing in from outside it: as the folder a file is taken from,
+    /// as a mount, deeper in a mount, in a mod folder of vicerpf's own, and as an entry of a zip.
+    #[test]
+    fn a_package_cannot_reach_out_through_a_link() {
+        let f = Field::new("links");
+        let out = f.dir.join("outside");
+        std::fs::create_dir_all(out.join("a")).unwrap();
+        for p in ["hello.txt", "a/hello.txt"] {
+            std::fs::write(out.join(p), b"secret").unwrap();
+        }
+        let or = |v: Value| {
+            let mut m = json!({ "schema": "openrage-mod/1", "id": "x" });
+            m.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+            m.to_string()
+        };
+        for (what, man, text, at) in [
+            ("lml FilePath", "install.xml", lml("x", "a.rpf/hello.txt", "l/hello.txt"), "l"),
+            ("openrage body", "mod.json", or(json!({ "archive_patches": [{ "archive": "a.rpf", "row": ["hello.txt"], "body": "l/hello.txt" }] })), "l"),
+            ("openrage source", "mod.json", or(json!({ "replacements": [{ "virtual": "data/a/hello.txt", "source": "l/hello.txt" }] })), "l"),
+            ("openrage default mount", "mod.json", or(json!({})), "data"),
+            ("openrage named mount", "mod.json", or(json!({ "mounts": { "data": "l" } })), "l"),
+            ("openrage under a linked folder", "mod.json", or(json!({ "mounts": { "files": "l/a" } })), "l"),
+            ("openrage deeper in a mount", "mod.json", or(json!({})), "data/a"),
+            ("older openrage body", "mod.json", json!({ "format": "openrage-gta6-mod", "name": "x", "files": [{ "archive": "a.rpf", "row": ["hello.txt"], "body": "l/hello.txt" }] }).to_string(), "l"),
+            ("forge9 file", "mod.toml", f.forge9("x", "a.rpf", "l/hello.txt"), "l"),
+            ("own files", MANIFEST, json!({ "name": "x", "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] }).to_string(), "a.rpf"),
+        ] {
+            let src = f.package(&[(man, &text)]);
+            link(&out, &src.join(at));
+            assert!(f.refused(&src, what).contains("link or junction"), "{what}");
+            // (the link alone, so that no cleanup goes through it)
+            std::fs::remove_dir(src.join(at)).or_else(|_| std::fs::remove_file(src.join(at))).unwrap();
+        }
+        let z = f.dir.join("l.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&z).unwrap());
+        w.add_symlink("a.rpf", "../outside", zip::write::SimpleFileOptions::default()).unwrap();
+        w.finish().unwrap();
+        assert!(f.refused(&z, "a link in a zip").contains("is a link"));
+        assert_eq!(std::fs::read(out.join("hello.txt")).unwrap(), b"secret");
+    }
+
+    /// A mount may be the package folder itself or any plain folder in it, written either way.
+    #[test]
+    fn a_mount_inside_the_package_still_installs() {
+        let f = Field::new("mounts");
+        for (i, (mount, at)) in [("", ""), (".", ""), ("./data", "data/"), ("data/", "data/"), ("in/side", "in/side/"), ("in\\side", "in/side/")].into_iter().enumerate() {
+            let m = json!({ "schema": "openrage-mod/1", "id": format!("m{i}"), "mounts": { "data": mount } }).to_string();
+            let src = f.package(&[("mod.json", &m), (&format!("{at}a/hello.txt"), mount)]);
+            crate::modpack::check_report(&f.ctx, &f.g, &src, None).unwrap();
+            install(&f.ctx, &f.g, &f.root, &src, false).unwrap();
+            assert_eq!(std::fs::read(f.root.join(format!("vicerpf/packages/m{i}/a.rpf/hello.txt"))).unwrap(), mount.as_bytes(), "{mount:?}");
+        }
     }
 
 }
