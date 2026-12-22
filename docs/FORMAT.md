@@ -1798,7 +1798,7 @@ it. Its root object at offset 0:
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0x08 | pointer | the page map block: 0x10 bytes + 8 for each memory block. The base constructor 0x144DA6330 fills one 8-byte entry a block at load, so a rebuilt table must not have more blocks than the original |
+| 0x08 | pointer | the page map block: 0x10 bytes + 8 for each memory block. Byte +8 is the number of virtual blocks, byte +9 the number of physical ones (32 of 32 car files). The base constructor 0x144DA6330 fills one 8-byte entry a block at load, so a rebuilt table must not have more blocks than the original |
 | 0x10 | char[4], u8 | `0DRP`, 0x7A |
 | 0x20 | u64 | the root's reference, as PSIN's: region number (from 1) in the low 20 bits, offset in the next 36 (region 2 in a text table) |
 | 0x28 | pointer | structure schemas, count u16 +0x48: 32 bytes each, `{ u32 name, u32 signature, 8 bytes, pointer to the members, u32 size, u16, u16 member count }`, the members 16 bytes each as in PSIN's `LSCH` |
@@ -2490,6 +2490,8 @@ dictionary's or a fragment's drawables without their own roots.
   another space (the world's, in map tiles such as `minimap_s04e05_3d01_water_std.zdd`). 1 drawable has
   all zeros there. A drawable's fourth model list (+0x60) is also found as the first list of a drawable
   0x10 bytes on, which is not one: writing a sphere at the real one's +0x20 makes the search drop it.
+  The root of a `.zft` has a copy of its drawable's sphere at +0x80, the same 16 bytes (26 of 26 car files).
+  What reads the copy is not known. `carwrite` writes both when they were equal before.
 - Writing vertices back (`modeledit`, `<entry>.glb`). A position field is `round((v - offset) / scale)`;
   where a new value leaves the range of an axis, that axis gets the offset and scale of its new minimum and
   maximum (the other axes keep theirs, and a vertex a program moved by less than half a step, or by 3e-6 of
@@ -2514,10 +2516,10 @@ dictionary's or a fragment's drawables without their own roots.
   file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
 - Writing a geometry with other counts (`carwrite`, library code with no command yet, and not seen in the
   game yet). It takes a rigid geometry on one bone of a `.zft` or a drawable with tilted boxes. The counts
-  below come from 32 car files: 755 geometries, 15,207 meshlets with a bone table, 874 tilted boxes.
+  below come from 26 different files of 8 cars: 742 geometries, 16,695 meshlets, 925 tilted boxes.
   - The vertex data starts with 128 bytes. Words 0 to 22 each stand for one kind of data and hold
     `(offset / 2) << 8 | code`, with the stream's offset from the start of the 128 bytes, or 0 for a kind
-    the geometry does not have (7,908 of 7,908 words, and no stream is without one). Word 23 is 0x200. The
+    the geometry does not have (7,927 of 7,927 words, and no stream is without one). Word 23 is 0x200. The
     words and their declaration slots: 0 position, 1 slot 24, 2 normal (4), 3 slot 28, 4 slot 29,
     6 weights (16), 8 bone numbers (20), 11 tangent (9), 12 slot 25, 13 slot 26, 14 slot 30, 15 slot 31,
     17 slot 33. The code goes with the stream's size and format, so a writer keeps the donor's.
@@ -2525,14 +2527,22 @@ dictionary's or a fragment's drawables without their own roots.
   - The flags of the meshlet block: bit 15 is always set, bit 14 says a bone table follows, bit 13 says the
     whole geometry is on the bone in bits 1 to 12.
   - The bone table is a u16 a meshlet, right after the references. The buffer's length is the end of the
-    references rounded up to 4, plus the table, rounded up to 16 (755 of 755).
+    references rounded up to 4, plus the table, rounded up to 16 (700 of 700
+    geometries with a table, 15,293 meshlets). Without a table it is the end of the references rounded up
+    to 16 (42 of 42).
   - A meshlet's centre is three cells of 12 bits: x and y in the low 24 bits of the u32 at +8, z in the low
-    12 bits of the u16 at +12. A cell `c` stands for `(c - 2048 + 0.5) / 16` metres. In 203 geometries of 8
-    cars, 485,860 of 485,890 references lie in the sphere and the other 30 miss it by 1.6 mm at most.
+    12 bits of the u16 at +12. A cell `c` stands for `(c - 2048 + 0.5) / 16` metres. In 742 geometries,
+    1,931,495 of 1,931,600 references lie in the sphere and the other 105 miss it by 1.62 mm at most.
   - A drawable's extension (+0xB0) points at +0x30 to two u16 a geometry, the first of its tilted boxes and
     the one after its last, and at +0x40 to the boxes, 0x50 bytes each: a minimum and a maximum (four floats
-    each), then three rows of four floats. A row times a position gives the coordinate the minimum and the
-    maximum bound. A box has to hold all the geometry's vertices.
+    each), then three rows of four floats. The first three floats of a row times a position give the
+    coordinate the minimum and the maximum bound. The fourth is filler, 0 or a copy of the row's first
+    float, not an offset. 586 geometries have one box, 132 two, 21 three and 3 four. Every vertex and
+    triangle lies in at least one box of its geometry. `carwrite` makes each box hold all the vertices.
+  - The new buffers go to the end of the physical block. The page map has no slot for one more memory block,
+    so a physical block of whole 64 KiB blocks alone is padded to a whole 64 KiB again. The game's own files
+    look like that: `bison1800.zft` has 0x30000 physical bytes and one physical slot. A padded file has not
+    been loaded in the game yet.
   - The first triangle of a meshlet has 16 bits and no more were seen, and the first reference has 17. So a
     geometry holds up to 65,535 triangles and 131,071 references here.
 - `.zvert` root: +0x10 a pointer to vertex buffer pointers, +0x18 u16 count. The buffers have the shape
