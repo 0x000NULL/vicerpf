@@ -57,8 +57,10 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
 
 `mod install` and `mod check` also take ragetools' `openrage-mod/1` packages, LML's `install.xml` and forge9's
 `mod.toml`, as folders or zips. Keystone `mod.json` and HorizonMods packs are refused with the reason, because they
-carry nothing for the game's archives. A launcher can hand vicerpf any of these and let it decide. A package that
-gives no name gets its folder's name, or the zip's file name when the zip has no top folder.
+carry nothing for the game's archives. A launcher can hand vicerpf any of these and let it decide. An
+`openrage-mod/1` or LML package that gives no name gets its folder's name, or the zip's file name when the zip has no
+top folder. If another mod has that name already, `-folder` or `-zip` is added, so read the name from what the install prints. A forge9
+package with no name is refused.
 
 ## Making a package
 

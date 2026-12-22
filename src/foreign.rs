@@ -83,15 +83,19 @@ struct Made {
     files: Vec<(String, PathBuf)>,
     patches: Vec<(String, String)>,
     warnings: Vec<String>,
+    /// the package gave no name
+    nameless: bool,
 }
 
 /// The vicerpf mod folder made of the package in `dir` (under `out`, which is emptied first), for `game`. What it
-/// says on the way is added to `notes`. `name` is what a package that gives no name is called: None for its folder's name.
-pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, name: Option<&str>, out: &Path, notes: &mut Vec<String>) -> Result<PathBuf> {
+/// says on the way is added to `notes`. `name` is what a package that gives no name is
+/// called, and what that is from ("zip" or "folder"): None for its folder's name. The manifest says so then (`NAMED_AFTER`).
+pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, name: Option<(&str, &str)>, out: &Path, notes: &mut Vec<String>) -> Result<PathBuf> {
     let k = kind(dir).context("not a package of a kind vicerpf reads")?;
+    let (called, from) = name.map_or_else(|| (dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), "folder"), |(n, from)| (n.to_string(), from));
     let made = match k {
-        "openrage-mod/1" => openrage(dir, name)?,
-        "LML install.xml" => lml(dir, name)?,
+        "openrage-mod/1" => openrage(dir, &called)?,
+        "LML install.xml" => lml(dir, &called)?,
         "forge9 mod.toml" => forge9(ctx, game, dir)?,
         "Keystone mod.json" => bail!("{}: a Keystone package carries plugins or scripts for a framework, not files of the game's archives; ViceHook's installer installs it", dir.display()),
         _ => bail!("{}: a HorizonMods pack writes only under <game>/horizon/, never into the game's archives, so vicerpf has nothing to install from it", dir.display()),
@@ -118,6 +122,9 @@ pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, name: Option<&str>, out: &Pat
     let mut m = made.m;
     m["files"] = json!(list);
     m["from"] = json!(k);
+    if made.nameless {
+        m[crate::mods::NAMED_AFTER] = json!({ from: m["name"] });
+    }
     if m["build"].is_null() {
         m["build"] = json!(crate::mods::game_build(game)?);
     }
@@ -137,19 +144,19 @@ fn relations(j: &Value, m: &mut Value, keys: [(&str, &str); 4]) {
     }
 }
 
-fn openrage(dir: &Path, name: Option<&str>) -> Result<Made> {
+fn openrage(dir: &Path, called: &str) -> Result<Made> {
     let j = read_json(&dir.join("mod.json"))?;
     let legacy = j["format"].as_str() == Some("openrage-gta6-mod");
     ensure!(legacy || j["schema"].as_str().is_none_or(|s| s == "openrage-mod/1"), "mod.json: schema {} is not openrage-mod/1", j["schema"]);
     ensure!(j["enabled"].as_bool() != Some(false), "mod.json: the mod is turned off (enabled: false)");
-    let folder = name.map_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), String::from);
-    let folder = folder.trim_end_matches(".disabled");
-    let id = j["id"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).unwrap_or(folder.to_ascii_lowercase());
+    let own = j["id"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let nameless = own.is_none();
+    let id = own.unwrap_or(called.trim_end_matches(".disabled").to_ascii_lowercase());
     let targets = j["targets"].as_array().cloned().unwrap_or_default();
     ensure!(targets.is_empty() || targets.iter().any(|t| ["gta6", "*"].contains(&t["title"].as_str().unwrap_or("*"))), "mod.json: made for {}, not GTA VI", serde_json::to_string(&targets)?);
     let mut m = json!({ "name": id, "version": j["version"].as_str().unwrap_or("1.0"), "author": j["author"].as_str().or(j["authors"][0].as_str()).unwrap_or_default(), "description": j["description"].as_str().or(j["about"].as_str()).unwrap_or_default() });
     relations(&j, &mut m, [("requires", "requires"), ("conflicts", "conflicts"), ("load_after", "load_after"), ("load_before", "load_before")]);
-    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new() };
+    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new(), nameless };
     // offline patches: the archive, then the row, one part a nesting level
     for p in j["archive_patches"].as_array().into_iter().flatten().chain(j["files"].as_array().into_iter().flatten()) {
         let archive = p["archive"].as_str().context("an archive patch without archive")?.replace('\\', "/");
@@ -194,17 +201,19 @@ fn place_key(virt: &str) -> Option<String> {
     }
 }
 
-fn lml(dir: &Path, name: Option<&str>) -> Result<Made> {
+fn lml(dir: &Path, called: &str) -> Result<Made> {
     let p = dir.join("install.xml");
     let text = crate::unconvert::utf8(&std::fs::read(&p)?, &p)?;
     let x = roxmltree::Document::parse(&text).with_context(|| format!("reading {}", p.display()))?;
     let root = x.root_element();
     ensure!(root.has_tag_name("EasyInstall"), "install.xml: its root is <{}>, not <EasyInstall>", root.tag_name().name());
     let child = |n: roxmltree::Node, name: &str| n.children().find(|c| c.has_tag_name(name)).and_then(|c| c.text()).map(|t| t.trim().to_string());
-    let name = child(root, "Name").filter(|n| !n.is_empty()).unwrap_or_else(|| name.map_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), String::from));
+    let own = child(root, "Name").filter(|n| !n.is_empty());
+    let nameless = own.is_none();
+    let name = own.unwrap_or(called.to_string());
     let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_. ".contains(c) { c } else { '-' }).collect();
     let m = json!({ "name": safe.trim(), "version": child(root, "Version").unwrap_or("1.0".into()), "author": child(root, "Author").unwrap_or_default() });
-    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new() };
+    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new(), nameless };
     for r in root.descendants().filter(|n| n.has_tag_name("FileReplacement")) {
         let game_path = child(r, "GamePath").context("a FileReplacement without GamePath")?.replace('\\', "/");
         let body = inside(dir, &child(r, "FilePath").context("a FileReplacement without FilePath")?)?;
@@ -244,7 +253,7 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path) -> Result<Made> {
     let archive = archive.rsplit('/').next().filter(|_| archive.starts_with("..") || archive.contains(':')).map(String::from).unwrap_or(archive);
     plain(&archive)?;
     let m = json!({ "name": name, "version": get(head, "version").unwrap_or("1.0".into()), "description": get(head, "description").unwrap_or_default() });
-    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new() };
+    let mut made = Made { m, files: Vec::new(), patches: Vec::new(), warnings: Vec::new(), nameless: false };
     let open_top = || ctx.open(&format!("{}/{archive}", game.display())).map(|x| x.0).with_context(|| format!("mod.toml: target_archive {archive} is not an archive of the game"));
     open_top()?;
     // an entry by index path ("5/3": entry 3 of the archive nested in entry 5), as vicerpf names it
@@ -319,8 +328,8 @@ pub fn or_loader_mods(game: &Path) -> Vec<(String, Vec<String>)> {
             continue;
         }
         let made = match kind(&p) {
-            Some("openrage-mod/1") => openrage(&p, None),
-            Some("LML install.xml") => lml(&p, None),
+            Some("openrage-mod/1") => openrage(&p, &n),
+            Some("LML install.xml") => lml(&p, &n),
             _ => continue,
         };
         if let Ok(m) = made {
