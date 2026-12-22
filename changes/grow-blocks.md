@@ -3,5 +3,4 @@
   two of the game's memory blocks. The crash dump and the file point to it; the fixed file has not been tried in the
   game yet. `mod check`, `mod pack` (with `--loose` too) and `verify --deep` now name such a file,
   and `add`, `replace`, `repack` and MCP `patch` refuse it. They check the textures of a dictionary and the vertices
-  and meshlets of a model too. Make it again from
-  its XML or `.glb`.
+  and meshlets of a model, at every level of detail, too. Make it again from its XML or `.glb`.

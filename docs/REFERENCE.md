@@ -1136,13 +1136,15 @@ physical block, as text tables don't: a new `.zldbmt` in a language archive take
 sizes. The game loads a table its language's `textdatabases.zmt` names, so add its name there too (an `<Item>` in
 the list, `n` raised). A resource with a physical block (a model, a texture dictionary) is added from a loose resource
 file, as `cat --loose` writes it, or a sized one (`VRES`), since those say where its virtual block ends.
-A new resource is checked as a replacement is: `mod check` and `mod pack` refuse one that doesn't read as what its name
-says, that holds no model, texture or vertex buffer, or that is of another kind than the archive's own ones of its type. An empty texture dictionary with a good header passes, since
-the game has some.
+A new resource is checked as a replacement is: `mod check` and `mod pack` (with `--loose` too) refuse one that doesn't
+read as what its name says, that holds no model, texture or vertex buffer, or that is of another kind than the archive's
+own ones of its type. An empty texture dictionary with a good header passes, since the game has some. A damaged file is
+an error with the file's name. Two things are not checked: a new clip (`.zcd`) is not read through, since vicerpf does
+not decode every clip of the game yet, and a file under `stream/` has no archive to compare its kind with.
 
 `add`, `replace`, `repack`, MCP `patch` and mods also refuse a resource with a part across two of the game's memory
 blocks, since the game crashes on it: a region of PSO data, a sequence of a clip, a texture of a dictionary, or the
-vertices or meshlets of a model. Skeletons, collision data and other parts of a model are not checked.
+vertices or meshlets of a model, at every level of detail. Skeletons, collision data and other parts of a model are not checked.
 
 A model's archive also lists its textures (column 0x97C27D974803FFEC). The game makes the listed ones ready for the far
 levels, and a model without the list draws blank from about 10 m. Thanks to GTSuya-Studio for finding that (#18, #19).

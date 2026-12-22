@@ -291,8 +291,9 @@ pub(crate) fn cut_changes(ctx: &Ctx, a: &Archive, changes: &[write::Change]) -> 
 
 /// Why a new entry `rel` whose contents are `d` cannot go into `a`: it does not read as what its name or its header
 /// says, it holds nothing, or it is of another kind than the archive's own resources of its type. `virt` is what a
-/// resource file's header gives. A replacement is asked the same against the entry it replaces (`check_raw`).
-fn new_problem(ctx: &Ctx, a: &Archive, rel: &str, ty: Option<u8>, d: &[u8], virt: Option<u64>) -> Option<String> {
+/// resource file's header gives. Without `a`, for a file under stream/, the kind is not compared. A replacement is
+/// asked the same against the entry it replaces (`check_raw`).
+fn new_problem(ctx: &Ctx, a: Option<&Archive>, rel: &str, ty: Option<u8>, d: &[u8], virt: Option<u64>) -> Option<String> {
     let pf = ctx.exe.platform;
     // without a header there is no physical block: all of it is virtual
     let v = virt.unwrap_or(d.len() as u64);
@@ -304,6 +305,7 @@ fn new_problem(ctx: &Ctx, a: &Archive, rel: &str, ty: Option<u8>, d: &[u8], virt
         None => {}
     }
     virt?;
+    let a = a?;
     let like = a.entries.iter().find(|e| e.virt > 0 && e.ty == ty && ty.is_some())?;
     let k = kind(&a.read(&ctx.exe, like).ok()?)?;
     (kind(d) != Some(k)).then(|| format!("{} of the same type is {k}, the file is not", ctx.name(like)))
@@ -627,7 +629,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 let hash32 = hash32.or_else(|| crate::joaat_of(a, name));
                 // a new resource with a physical block comes as a loose or sized resource file, which says its blocks
                 let (virt, bytes) = resource_file(bytes);
-                let why = new_problem(ctx, a, rel, ty, &bytes, virt).or_else(|| cut(ctx.exe.platform, &bytes, rel, virt.unwrap_or(bytes.len() as u64)));
+                let why = new_problem(ctx, Some(a), rel, ty, &bytes, virt).or_else(|| cut(ctx.exe.platform, &bytes, rel, virt.unwrap_or(bytes.len() as u64)));
                 r.errors.extend(why.map(|why| format!("{path}: {why}")));
                 changes.push((path, write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
@@ -996,7 +998,7 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                 eprintln!("warning: {rel}: if this collision covers another area than the game's own, the game keeps the old area; put it at its path in the archive and pack without --loose");
             }
             match write::read_loose(&bytes) {
-                Ok((virt, body)) => match cut(ctx.exe.platform, body, parts[1], virt) {
+                Ok((virt, body)) => match new_problem(ctx, None, parts[1], None, body, Some(virt)).or_else(|| cut(ctx.exe.platform, body, parts[1], virt)) {
                     Some(why) => errors.push(format!("{rel}: {why}")),
                     None => done.push((format!("stream/{}", parts[1]), bytes)),
                 },
@@ -1037,10 +1039,11 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                 // unless it is a resource file (RSC8 or VRES), which says both
                 Some((_, f)) if edits.is_empty() => {
                     let (virt, bytes) = resource_file(std::fs::read(f).with_context(|| format!("reading {}", f.display()))?);
-                    let end = virt.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
-                    if let Some(why) = cut(ctx.exe.platform, &bytes, &name, end) {
-                        bail!("{why}");
-                    }
+                    let mut r = Report::default();
+                    check_raw_sized(ctx, &a, &e, &bytes, virt, &path, &mut r);
+                    // the path is put in front of the first one below
+                    let why = r.errors.join("\n");
+                    ensure!(why.is_empty(), "{}", why.strip_prefix(&format!("{path}: ")).unwrap_or(&why));
                     (bytes, virt)
                 }
                 whole => {
@@ -1892,6 +1895,35 @@ pub(crate) mod tests {
         assert!(bad.len() == 1 && bad[0].contains("bad.zmt") && bad[0].contains("is a PSO resource, the file is not"), "{bad:?}");
         assert_eq!(new_errors(&ctx, &a, &dir2, "good.zmt", &vres(&whole, virt)), [""; 0]);
         let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(dir2));
+    }
+
+    /// `mod pack --loose` refuses the same: a file under stream/, new or not, and a whole entry of an archive.
+    #[test]
+    fn a_loose_resource_that_does_not_read_is_an_error() {
+        let (ctx, dir) = typed("zdr", "loosebad");
+        let (model, virt) = crate::model::tests::textured_model(0xABCD, 0x100, 0);
+        let (game, src) = (dir.join("game"), dir.join("mod"));
+        std::fs::create_dir_all(&game).unwrap();
+        write::resource_archive(&game.join("m.rpf"), &RESOURCES, 1, 11, virt as u32, &model);
+        let a = Archive::open(&ctx.exe, &game.join("m.rpf")).unwrap();
+        let entry = format!("m.rpf/{:016x}.zdr", a.entries[0].name);
+        // a resource location of version 0x11 with the model's blocks
+        let rsc = [(virt as u32 | 1).to_le_bytes(), (0x100u32 | 1).to_le_bytes(), [0; 4], [0; 4]].concat();
+        let pack = |rel: &str, body: &[u8]| {
+            let _ = (std::fs::remove_dir_all(&src), std::fs::remove_dir_all(dir.join("out")));
+            std::fs::create_dir_all(src.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(src.join(rel), write::loose_resource(&rsc, body, Some(virt as u64)).unwrap()).unwrap();
+            pack_loose(&ctx, &game, &src, &dir.join("out")).map_err(|e| format!("{e:#}"))
+        };
+        let mut bad = model.clone();
+        bad[..virt].fill(0xFF);
+        let rels = ["stream/new.zdr", &entry];
+        let said = rels.map(|rel| pack(rel, &bad).err().unwrap_or_default());
+        assert!(rels.iter().zip(&said).all(|(rel, e)| e.contains(rel) && e.contains("holds none")), "{said:?}");
+        for rel in rels {
+            assert!(pack(rel, &model).is_ok(), "{rel}: {:?}", pack(rel, &model));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// `replace` and `add` (`Ctx::write`, as `repack` and `patch`) refuse a resource with a part across two blocks

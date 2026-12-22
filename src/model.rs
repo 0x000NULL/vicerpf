@@ -202,8 +202,9 @@ pub(crate) fn locate(d: &[u8], virt: usize) -> Result<Vec<(usize, Vec<(usize, us
     Ok(out)
 }
 
-/// The vertices and meshlets of a decoded model, or the vertices of a vertex buffer dictionary when `buffers`: each
-/// one's kind, place in `d` and length. The game maps each as one piece, so none may lie across two memory blocks.
+/// The vertices and meshlets of a decoded model, of every level of detail, or the vertices of a vertex buffer
+/// dictionary when `buffers`: each one's kind, place in `d` and length. The game maps each as one piece, so none may
+/// lie across two memory blocks.
 pub(crate) fn data_parts(d: &[u8], virt: usize, buffers: bool) -> Result<Vec<(&'static str, usize, usize)>> {
     ensure!(virt <= d.len(), "virtual block past the end");
     let r = R { d, virt };
@@ -215,12 +216,22 @@ pub(crate) fn data_parts(d: &[u8], virt: usize, buffers: bool) -> Result<Vec<(&'
         let a = r.v(0x10).context("not a vertex buffer dictionary")?;
         return (0..r.u16(0x18)? as usize).map(|i| vertices(r.v(a + 8 * i).context("vertex buffer pointer")?)).collect();
     }
-    let mut out = Vec::new();
-    for (_, g) in locate(d, virt)?.into_iter().flat_map(|(_, g)| g) {
-        out.extend(r.v(g + 8).and_then(|vb| vertices(vb).ok()));
-        let ml = r.v(g + 0x40).and_then(|l| r.v(l));
-        if let Some((ml, at)) = ml.and_then(|ml| Some((ml, r.p(ml + 0x18)?))) {
-            out.push(("meshlets", at, r.u32(ml + 8)? as usize * (r.u16(ml + 0xC)? & 0xFFF) as usize));
+    let (mut out, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    for (o, _) in locate(d, virt)? {
+        // the levels of detail, nearest first: a list of models each, which two levels may share
+        for m in [0x50, 0x58, 0x60, 0x68].iter().filter_map(|l| r.v(o + l).and_then(|l| r.models(l))).flatten() {
+            let ga = r.v(m + 8).context("model without geometries")?;
+            for i in 0..r.u16(m + 0x36)? as usize {
+                let g = r.v(ga + 8 * i).context("geometry pointer")?;
+                if !seen.insert(g) {
+                    continue;
+                }
+                out.extend(r.v(g + 8).and_then(|vb| vertices(vb).ok()));
+                let ml = r.v(g + 0x40).and_then(|l| r.v(l));
+                if let Some((ml, at)) = ml.and_then(|ml| Some((ml, r.p(ml + 0x18)?))) {
+                    out.push(("meshlets", at, r.u32(ml + 8)? as usize * (r.u16(ml + 0xC)? & 0xFFF) as usize));
+                }
+            }
         }
     }
     Ok(out)
@@ -421,6 +432,7 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
     let (cnt, ntri, nref) = (r.u16(md)? as usize, r.u32(md + 4)? as usize, r.u32(md + 8)? as usize);
     let tris = md + 12 + 16 * cnt;
     let refs = tris + 4 * ntri;
+    ensure!(refs + 2 * nref <= r.d.len(), "its {ntri} triangles and {nref} references run past the end of the file");
     let wide = 12 + 16 * cnt + 4 * ntri + 2 * nref > md_len.max(1) && md_len > 0;
     let rf = |i: usize| -> Result<u32> { if wide { r.u32(refs + 4 * i) } else { Ok(r.u16(refs + 2 * i)? as u32) } };
     // a meshlet's first reference and triangle, as u16s that wrap
@@ -547,6 +559,7 @@ pub(crate) fn positions(r: &R, vd: usize, decl: usize, n: usize) -> Result<Vec<[
     ensure!(decl + 0x138 <= r.virt, "vertex declaration past the virtual block");
     let (psize, pty) = (r.d[decl + 0xD0], r.d[decl + 0x104]);
     let pos = vd + r.u32(decl)? as usize;
+    ensure!(n <= r.d.len().saturating_sub(pos) / (psize as usize).max(1), "its {n} vertices run past the end of the file");
     let mut positions = Vec::with_capacity(n);
     match (psize, pty) {
         (8, 0x10) => {
@@ -1092,6 +1105,53 @@ pub(crate) mod tests {
         assert_eq!((m.len(), m[0].geometries.len(), m[0].geometries[0].positions.len(), &m[0].geometries[0].indices[..]), (1, 1, 3, &[0, 1, 2][..]));
         assert_eq!(listed_textures(&d, virt).unwrap(), [0xABCD]);
         assert_eq!(data_parts(&d, virt, false).unwrap(), [("vertices", virt, 36), ("meshlets", virt + 0x80, 40)]);
+    }
+
+    /// The parts of a lower level of detail are listed too, once when two levels share them.
+    #[test]
+    fn every_level_of_detail_has_its_parts() {
+        let (near, virt) = textured_model(0xABCD, 0x100, 0);
+        let (far, _) = textured_model(0xABCD, 0x100, 0x40);
+        // `far` behind `near` in the virtual block, its pointers moved along; its models are level `l`
+        let mut both = [&near[..virt], &far[..virt], &near[virt..]].concat();
+        for o in (virt..2 * virt).step_by(8) {
+            let p = u64::from_le_bytes(both[o..o + 8].try_into().unwrap());
+            if (0x5000_0000..0x5000_0000 + virt as u64).contains(&p) {
+                put(&mut both, o, &(p + virt as u64).to_le_bytes());
+            }
+        }
+        // only the levels lead to it, not a drawable of its own
+        put(&mut both, virt + 0x50, &[0; 8]);
+        let parts = |at: usize| [("vertices", 2 * virt + at, 36), ("meshlets", 2 * virt + at + 0x80, 40)];
+        for l in [0x58, 0x60, 0x68] {
+            let mut d = both.clone();
+            put(&mut d, l, &(0x5000_0100 + virt as u64).to_le_bytes());
+            assert_eq!(data_parts(&d, 2 * virt, false).unwrap(), [parts(0), parts(0x40)].concat(), "{l:#x}");
+            put(&mut d, l, &0x5000_0100u64.to_le_bytes());
+            assert_eq!(data_parts(&d, 2 * virt, false).unwrap(), parts(0), "{l:#x}");
+        }
+    }
+
+    /// Counts that ask for more than the file holds are an error before any memory is set aside for them.
+    #[test]
+    fn a_count_past_the_file_is_an_error() {
+        let (d, virt) = textured_model(0xABCD, 0x100, 0);
+        // the triangles and the references of the meshlets
+        for o in [4, 8] {
+            let mut bad = d.clone();
+            put(&mut bad, virt + 0x80 + o, &0x4000_0000u32.to_le_bytes());
+            let e = format!("{:#}", drawables(&bad, virt).err().unwrap());
+            assert!(e.contains("references run past the end of the file"), "{e}");
+        }
+        // a dictionary of the one vertex buffer
+        let mut d = d;
+        put(&mut d, 0x10, &0x5000_0168u64.to_le_bytes());
+        put(&mut d, 0x18, &1u16.to_le_bytes());
+        put(&mut d, 0x168, &0x5000_01C0u64.to_le_bytes());
+        assert_eq!(vertex_sets(&d, virt).unwrap().len(), 1);
+        put(&mut d, 0x1C8, &u32::MAX.to_le_bytes());
+        let e = format!("{:#}", vertex_sets(&d, virt).err().unwrap());
+        assert!(e.contains("4294967295 vertices run past the end of the file"), "{e}");
     }
 
     /// Every map of every shader is read, not the diffuse one alone; "no texture" is left out.

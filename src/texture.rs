@@ -74,14 +74,13 @@ pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<
         let size = elems.checked_mul(u16_(d, t + 0xC)? as usize & 0xFFF).context("texture size overflow")?;
         let data = u64_(d, t + 0x18)?;
         ensure!(data >= 0x6000_0000, "texture {i}: pixels not in the physical block");
-        let at = virt + (data - 0x6000_0000) as usize;
+        let at = virt.checked_add((data - 0x6000_0000) as usize).with_context(|| format!("texture {i}: pixels past the end"))?;
         let np = u64_(d, t + 0x30)?;
         let name = if np == 0 {
             String::new()
         } else {
-            let o = v(np)? + 8;
-            let end = d[o..].iter().position(|&b| b == 0).map_or(d.len(), |e| o + e);
-            String::from_utf8_lossy(&d[o..end]).into_owned()
+            let s = d.get(v(np)? + 8..).with_context(|| format!("texture {i}: its name is past the end"))?;
+            String::from_utf8_lossy(s.split(|&b| b == 0).next().unwrap_or_default()).into_owned()
         };
         out.push(Texture {
             name: if name.is_empty() { format!("0x{:08x}", u32_(d, v(u64_(d, 0x20)?)? + 4 * i)?) } else { name },
@@ -89,11 +88,11 @@ pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<
             height,
             depth: (u16_(d, t + 0x3C)? as u32).max(1),
             kind: *d.get(t + 0x3E).context("short texture header")?,
-            levels: d[t + 0x42].max(1) as u32,
+            levels: (*d.get(t + 0x42).context("short texture header")?).max(1) as u32,
             format: (platform.format)(code),
-            tile_mode: d[t + 0x40],
+            tile_mode: *d.get(t + 0x40).context("short texture header")?,
             platform,
-            data: d.get(at..at + size).with_context(|| format!("texture {i}: pixels past the end"))?.to_vec(),
+            data: at.checked_add(size).and_then(|end| d.get(at..end)).with_context(|| format!("texture {i}: pixels past the end"))?.to_vec(),
             at,
         });
     }
@@ -825,6 +824,39 @@ mod tests {
 
     fn gfx10() -> &'static Tiling {
         (XBOX_SERIES.tiling)(5).unwrap()
+    }
+
+    /// A dictionary whose name record or texture header runs past the end is an error.
+    #[test]
+    fn a_dictionary_cut_short_is_an_error() {
+        // one 8x8 texture whose header is at `t`, with its name record at `name`; 256 bytes of pixels
+        let dictionary = |t: usize, name: u64| {
+            let mut d = vec![0u8; 0x300];
+            let mut put = |o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
+            put(0x20, &0x5000_0048u64.to_le_bytes());
+            put(0x28, &1u16.to_le_bytes());
+            put(0x30, &0x5000_0040u64.to_le_bytes());
+            put(0x38, &1u16.to_le_bytes());
+            put(0x40, &(0x5000_0000 + t as u64).to_le_bytes());
+            put(t + 8, &64u32.to_le_bytes());
+            put(t + 0xC, &4u16.to_le_bytes());
+            put(t + 0x18, &0x6000_0000u64.to_le_bytes());
+            put(t + 0x30, &name.to_le_bytes());
+            put(t + 0x38, &[8, 0, 8, 0, 1, 0, 1, 28]);
+            d
+        };
+        let read = |d: &[u8]| super::dictionary(&XBOX_SERIES, d, 0x100).map(|t| t[0].name.clone()).map_err(|e| format!("{e:#}"));
+        assert_eq!(read(&dictionary(0x50, 0)), Ok("0x00000000".into()));
+        // the name record in the file's last bytes, with no pixels behind it
+        let mut d = dictionary(0x50, 0x5000_00FC);
+        d.truncate(0x100);
+        d[0x58] = 0;
+        assert_eq!(read(&d), Err("texture 0: its name is past the end".into()));
+        // the header's last bytes likewise
+        let mut d = dictionary(0xC0, 0);
+        d.truncate(0x100);
+        d[0xC8] = 0;
+        assert_eq!(read(&d), Err("short texture header".into()));
     }
 
     /// An image put into a texture with a full mip chain reads back as level 0, in a pixel format and
