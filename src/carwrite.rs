@@ -38,7 +38,8 @@ pub struct Vertex {
     pub normal: [f64; 3],
     /// The way the second texture set (slot 29) runs along U, then 1, or -1 where that set is mirrored (as in glTF).
     pub tangent: [f64; 4],
-    /// Texture coordinate sets 0 to 3; one left out is the closest vertex's.
+    /// Texture coordinate sets 0 to 3; one left out is the closest vertex's, and one the geometry does not have is not
+    /// written.
     pub uv: [Option<[f64; 2]>; 4],
     /// The name of the bone it follows. In a geometry that follows one bone as a whole it may be left out.
     pub bone: Option<String>,
@@ -105,6 +106,8 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
         ensure!((z, f) == (size, format) || z == 0 && s > 4 || UV.contains(&s) && (z, f) == FLOATS, "vertex stream {s} of {z} bytes, format 0x{f:x}, is not handled");
     }
     for (s, (o, z)) in &streams {
+        // 17 and 21 would be bones 5 to 8 of a vertex, 11 a second tangent: copied, they would be wrong for a new vertex
+        ensure!(matches!(s, 0 | 4 | 9 | 16 | 20 | 24..=26 | 28..=31 | 33), "vertex stream {s} is not handled");
         ensure!(vd + o + n * z <= data.len(), "vertex stream {s} runs past the end");
     }
     ensure!(vd + 128 <= data.len(), "the vertex data's header runs past the end");
@@ -1050,6 +1053,15 @@ mod tests {
             let number = |b: u8| [vec![b], vec![0; bytes - 1]].concat();
             assert_eq!(stream(20, bytes), [own, number(2).repeat(24), number(39).repeat(24)].concat());
             assert_eq!((word32(&out, at + 24) >> 8, word32(&out, at + 32) >> 8), (word32(&out, 0x940) / 2, word32(&out, 0x950) / 2));
+        }
+    }
+
+    #[test]
+    fn a_stream_with_an_unknown_meaning_is_refused() {
+        for s in [11, 17, 21] {
+            let mut d = jointed(1, 40);
+            d[0x900 + 0xD0 + s] = 4;
+            assert_eq!(write(&d, JOINTED, SECOND, &two_boxes(), true).unwrap_err().to_string(), format!("vertex stream {s} is not handled"));
         }
     }
 
