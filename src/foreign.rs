@@ -6,9 +6,9 @@
 //!   `conflicts`, `load_after` and `load_before` carry over.
 //! - LML's `install.xml` (`EasyInstall`): each `FileReplacement`'s `GamePath` (the archive, then the row)
 //!   takes its `FilePath`.
-//! - forge9's `mod.toml`: each `[[patch]]` names an entry of `target_archive` by index (`5/3`); a `file` replaces
-//!   it, and the `op`s (text, xml, bytes) of all its `[[patch]]`es become one `.patch.json` guarded by the first
-//!   `base_sha256`.
+//! - forge9's `mod.toml`: each `[[replace]]` and `[[patch]]` names an entry of `target_archive` by index (`5/3`), and
+//!   they count in the order of the text; a `file` replaces the entry and drops what is above it, and the `op`s
+//!   (text, xml, bytes) of all its `[[patch]]`es become one `.patch.json` guarded by the first `base_sha256`.
 //!
 //! Keystone's `mod.json` and HorizonMods' `pack.json` carry no files for the game's archives (plugins for a
 //! framework; files under `<game>/horizon/`), so they are refused with the reason.
@@ -251,9 +251,17 @@ fn xpath(p: &str) -> Result<String> {
     Ok(out)
 }
 
+/// Where each element of the array `key` starts in `text`: a toml::Value does not keep it.
+fn places(text: &str, key: &str) -> Result<Vec<usize>> {
+    let t = toml::de::DeTable::parse(text)?;
+    let list = t.get_ref().iter().find(|(k, _)| k.get_ref() == key).and_then(|(_, v)| v.get_ref().as_array());
+    Ok(list.into_iter().flatten().map(|v| v.span().start).collect())
+}
+
 fn forge9(ctx: &Ctx, game: &Path, dir: &Path) -> Result<Made> {
     let p = dir.join("mod.toml");
-    let t: toml::Value = toml::from_str(&crate::unconvert::utf8(&std::fs::read(&p)?, &p)?).with_context(|| format!("reading {}", p.display()))?;
+    let text = crate::unconvert::utf8(&std::fs::read(&p)?, &p)?;
+    let t: toml::Value = toml::from_str(&text).with_context(|| format!("reading {}", p.display()))?;
     let get = |v: &toml::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
     let head = t.get("mod").context("mod.toml: no [mod] table")?;
     let name = get(head, "name").context("mod.toml: [mod] has no name")?;
@@ -281,23 +289,37 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path) -> Result<Made> {
         }
         Ok(names.join("/"))
     };
-    for r in t.get("replace").and_then(|v| v.as_array()).into_iter().flatten() {
-        let i = r.get("entry").and_then(|v| v.as_integer()).context("[[replace]] without entry")?;
-        made.files.push((entry_path(&i.to_string())?, inside(dir, &get(r, "file").context("[[replace]] without file")?)?));
+    // [[replace]] and [[patch]] are two arrays: what they do to one entry goes by their order in the text
+    let mut steps = Vec::new();
+    for key in ["replace", "patch"] {
+        let list = t.get(key).and_then(|v| v.as_array()).into_iter().flatten();
+        steps.extend(places(&text, key)?.into_iter().zip(list).map(|(at, step)| (at, key, step)));
     }
+    steps.sort_by_key(|s| s.0);
     // the ops of an entry, from all of its [[patch]]es in the package's order: they go into one file
     let mut patches: Vec<(String, Value)> = Vec::new();
-    for pt in t.get("patch").and_then(|v| v.as_array()).into_iter().flatten() {
-        let path = entry_path(&get(pt, "path").context("[[patch]] without path")?)?;
-        let ops = pt.get("op").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        if let Some(f) = get(pt, "file") {
-            ensure!(ops.is_empty(), "{path}: a file and ops on it in one [[patch]] is not supported yet");
-            made.warnings.extend(get(pt, "base_sha256").map(|_| format!("{path}: base_sha256 does not guard a whole-file replacement here")));
-            // a whole file takes the place of the ops above it. The ops left come after their file, as they are put in
-            let before = patches.len();
+    for (_, key, step) in steps {
+        let path = if key == "replace" {
+            step.get("entry").and_then(|v| v.as_integer()).context("[[replace]] without entry")?.to_string()
+        } else {
+            get(step, "path").context("[[patch]] without path")?
+        };
+        let path = entry_path(&path)?;
+        let ops = step.get("op").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let file = get(step, "file");
+        ensure!(key == "patch" || file.is_some(), "[[replace]] without file");
+        if let Some(f) = file {
+            ensure!(ops.is_empty(), "{path}: a file and ops on it in one [[{key}]] is not supported yet");
+            made.warnings.extend(get(step, "base_sha256").map(|_| format!("{path}: base_sha256 does not guard a whole-file replacement here")));
+            // a whole file takes the place of what is above it. The ops left come after their file, as they are put in
+            let before = (patches.len(), made.files.len());
             patches.retain(|(p, _)| !p.eq_ignore_ascii_case(&path));
-            if patches.len() < before {
-                made.warnings.push(format!("{path}: a later [[patch]] puts a whole file in, so the ops before it are not used"));
+            made.files.retain(|(p, _)| !p.eq_ignore_ascii_case(&path));
+            if patches.len() < before.0 {
+                made.warnings.push(format!("{path}: a later [[{key}]] puts a whole file in, so the ops before it are not used"));
+            }
+            if made.files.len() < before.1 {
+                made.warnings.push(format!("{path}: a later [[{key}]] puts another file in, so the file before it is not used"));
             }
             made.files.push((path, inside(dir, &f)?));
             continue;
@@ -332,7 +354,7 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path) -> Result<Made> {
         let patch = &mut patches[at].1;
         patch["patches"].as_array_mut().unwrap().extend(list);
         // it is checked once, against the entry as it is before any op
-        if let Some(h) = get(pt, "base_sha256") {
+        if let Some(h) = get(step, "base_sha256") {
             match patch.get("sha256").and_then(Value::as_str) {
                 None => patch["sha256"] = json!(h),
                 Some(first) if !first.eq_ignore_ascii_case(&h) => {
@@ -449,6 +471,38 @@ mod tests {
         // the first hash is the one that counts, so a wrong one is not passed over for a right one
         let e = format!("{:#}", f.put(&format!("{HEAD}{}{}", op("A", &other), op("B", HELLO)), "hello.txt").unwrap_err());
         assert!(e.contains("the game was updated"), "{e}");
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    /// `[[replace]]` and `[[patch]]` are two arrays, and what they do to one entry follows their order in the text.
+    #[test]
+    fn a_forge9_package_replaces_and_patches_in_the_order_of_its_text() {
+        let _one = one_temp();
+        let f = Forge::new("text");
+        let w = f.index("w.xml");
+        let op = |k: &str| format!("[[patch]]\npath = \"{w}\"\n[[patch.op]]\ntype = \"xml\"\npath = \"w\"\nattr = \"{k}\"\nvalue = \"v\"\n");
+        let replace = |n: &str| format!("[[replace]]\nentry = {w}\nfile = \"{n}.xml\"\n");
+        let file = |n: &str| format!("[[patch]]\npath = \"{w}\"\nfile = \"{n}.xml\"\n");
+        let list = |k: &str| format!("patch = [{{ path = \"{w}\", op = [{{ type = \"xml\", path = \"w\", attr = \"{k}\", value = \"v\" }}] }}]\n");
+        let head = HEAD.to_string();
+        let (no, ops, whole) = ("", "the ops before it are not used", "the file before it is not used");
+        for (what, parts, want, told) in [
+            ("replace, op", vec![head.clone(), replace("one"), op("k")], "<w a=\"1\" k=\"v\"/>", no),
+            ("op, replace", vec![head.clone(), op("k"), replace("one")], "<w a=\"1\"/>", ops),
+            ("op, replace, op", vec![head.clone(), op("k"), replace("one"), op("j")], "<w a=\"1\" j=\"v\"/>", ops),
+            ("replace, op, op", vec![head.clone(), replace("one"), op("k"), op("j")], "<w a=\"1\" k=\"v\" j=\"v\"/>", no),
+            ("replace, op, replace", vec![head.clone(), replace("one"), op("k"), replace("two")], "<w a=\"2\"/>", ops),
+            ("replace, file", vec![head.clone(), replace("one"), file("two")], "<w a=\"2\"/>", whole),
+            ("file, replace", vec![head.clone(), file("two"), replace("one")], "<w a=\"1\"/>", whole),
+            ("file, op, replace, op", vec![head.clone(), file("two"), op("k"), replace("one"), op("j")], "<w a=\"1\" j=\"v\"/>", ops),
+            ("an op in a list at the top, replace", vec![list("k"), head.clone(), replace("one")], "<w a=\"1\"/>", ops),
+            ("the head last", vec![replace("one"), op("k"), head.clone()], "<w a=\"1\" k=\"v\"/>", no),
+        ] {
+            let (got, notes) = f.put(&parts.concat(), "w.xml").unwrap_or_else(|e| panic!("{what}: {e:#}"));
+            assert_eq!(got, want, "{what}: {notes:?}");
+            assert_eq!(notes.iter().any(|n| n.contains("not used")), !told.is_empty(), "{what}: {notes:?}");
+            assert!(told.is_empty() || notes.iter().any(|n| n.contains(told)), "{what}: {notes:?}");
+        }
         std::fs::remove_dir_all(&f.dir).unwrap();
     }
 }

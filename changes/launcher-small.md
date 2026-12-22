@@ -1,1 +1,2 @@
 - A forge9 package with several `[[patch]]`es for one entry installs all of their ops. Only the last one was used before.
+- A forge9 package that has `[[replace]]` and `[[patch]]` for one entry installs them in the order they have in its `mod.toml`. An edit above the `[[replace]]` was put on top of the new file before.
