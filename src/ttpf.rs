@@ -13,7 +13,7 @@
 //! chunk keeps its bytes and its place within a 4 KiB page.
 
 use crate::texture;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -544,11 +544,17 @@ fn file_size(path: &Path) -> Result<(u32, u32)> {
 }
 
 pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit>, Vec<String>) {
+    let (edits, errors) = edits_or_errors(st, files, stored);
+    (edits, errors.iter().map(|(f, e)| format!("{f}: {e:#}")).collect())
+}
+
+/// `edits`, with each error as (the file's name, its cause).
+fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit>, Vec<(String, anyhow::Error)>) {
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     let mut by: Vec<(u64, Vec<&(String, PathBuf)>)> = Vec::new();
     for f in files {
         let Some(stem) = f.0.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map(|x| x.0) else {
-            errors.push(format!("{}: a texture of a store is replaced by a .png or a .dds", f.0));
+            errors.push((f.0.clone(), anyhow!("a texture of a store is replaced by a .png or a .dds")));
             continue;
         };
         let hash = key(stem);
@@ -565,7 +571,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
                 Ok((w, h)) if (w, h) != (t.width, t.height) => match st.donor(w, h) {
                     Some(d) => (d, true, true),
                     None => {
-                        errors.push(format!("{}: texture {hash:016x} is {} x {}; at {w} x {h} it takes the form of a texture of that size, and {} has none vicerpf reads", fs.last().unwrap().0, t.width, t.height, st.path.display()));
+                        errors.push((fs.last().unwrap().0.clone(), anyhow!("texture {hash:016x} is {} x {}; at {w} x {h} it takes the form of a texture of that size, and {} has none vicerpf reads", t.width, t.height, st.path.display())));
                         continue;
                     }
                 },
@@ -579,34 +585,34 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
                 if let (Some(n), Some(i), Some(base)) = (split.next(), split.next(), split.next()) {
                     if let (Ok(n), Ok(i)) = (n.parse::<u64>(), i.parse::<u64>()) {
                         if n.checked_add(1).is_some_and(u64::is_power_of_two) && i <= n && hash & n != i {
-                            errors.push(format!("{}: texture {hash:016x} belongs in {base}_{}_{n}.ttpf: {stem}.ttpf holds only the textures whose hash & {n} is {i}", f.0, hash & n));
+                            errors.push((f.0.clone(), anyhow!("texture {hash:016x} belongs in {base}_{}_{n}.ttpf: {stem}.ttpf holds only the textures whose hash & {n} is {i}", hash & n)));
                             continue;
                         }
                     }
                 }
                 if f.0.to_ascii_lowercase().ends_with(".dds") {
-                    errors.push(format!("{}: {} has no texture {hash:016x}; a new one is added from a PNG", f.0, st.path.display()));
+                    errors.push((f.0.clone(), anyhow!("{} has no texture {hash:016x}; a new one is added from a PNG", st.path.display())));
                     continue;
                 }
                 let png = std::fs::read(&f.1).map_err(anyhow::Error::from).and_then(|b| texture::read_png(&b)).with_context(|| format!("reading {}", f.1.display()));
                 let (w, h) = match png {
                     Ok(p) => (p.width, p.height),
                     Err(e) => {
-                        errors.push(format!("{}: {e:#}", f.0));
+                        errors.push((f.0.clone(), e));
                         continue;
                     }
                 };
                 match st.donor(w, h) {
                     Some(d) => (d, true, false),
                     None => {
-                        errors.push(format!("{}: {} has no texture {hash:016x}, and none of {w} x {h} vicerpf reads to take a new one's form from", f.0, st.path.display()));
+                        errors.push((f.0.clone(), anyhow!("{} has no texture {hash:016x}, and none of {w} x {h} vicerpf reads to take a new one's form from", st.path.display())));
                         continue;
                     }
                 }
             }
         };
         if let Some((a, b)) = fs.iter().enumerate().find_map(|(i, a)| fs[i + 1..].iter().find(|b| b.1.parent() == a.1.parent()).map(|b| (a, b))) {
-            errors.push(format!("{}: two files for texture {hash:016x} in one folder ({}, {}); only one can be applied", b.0, a.1.display(), b.1.display()));
+            errors.push((b.0.clone(), anyhow!("two files for texture {hash:016x} in one folder ({}, {}); only one can be applied", a.1.display(), b.1.display())));
             continue;
         }
         let one = || -> Result<Option<Edit>> {
@@ -648,7 +654,7 @@ pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit
         };
         match one() {
             Ok(e) => out.extend(e),
-            Err(e) => errors.push(format!("{}: {e:#}", fs.last().unwrap().0)),
+            Err(e) => errors.push((fs.last().unwrap().0.clone(), e)),
         }
     }
     out.sort_by_key(|e| e.k.start);
@@ -829,8 +835,13 @@ pub fn read_back(path: &Path, edits: &[Edit]) -> Result<()> {
 /// texture's size never changes), as `write_in_place` takes it: (where in the file, the bytes).
 pub fn in_place(rebuilt: &Path, files: &[(String, PathBuf)]) -> Result<Vec<(u64, Vec<u8>)>> {
     let st = Store::open(rebuilt)?;
-    let (edits, errors) = edits(&st, files, true);
-    ensure!(errors.is_empty(), "{}", errors.join("; "));
+    let (edits, mut errors) = edits_or_errors(&st, files, true);
+    // `mod live` tries again when the system refused a file, so that error is the one kept as the cause
+    errors.sort_by_key(|(_, e)| crate::live::may_end(e));
+    if let Some((f, e)) = errors.pop() {
+        let others: String = errors.iter().map(|(f, e)| format!("{f}: {e:#}; ")).collect();
+        return Err(e.context(format!("{others}{f}")));
+    }
     ensure!(edits.iter().all(|e| e.new.is_none()), "a texture the store does not have is added by mod pack, not live: run mod live again");
     let mut writes = Vec::new();
     for e in edits {
@@ -1233,6 +1244,31 @@ pub(crate) mod tests {
         assert_eq!(std::fs::metadata(&rebuilt).unwrap().len(), len);
         let err = in_place(&src, &[("0000000000000001.png".into(), red)]).unwrap_err();
         assert!(format!("{err:#}").contains("not stored for live edits"), "{err:#}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A picture that another program holds, of a texture the store has or of a new one, gives an error `mod
+    /// live` tries again after, also next to one that stays wrong.
+    #[test]
+    fn a_held_picture_is_an_error_that_may_end() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpfheld-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, png) = (dir.join("s.ttpf"), dir.join("a.png"));
+        store(&src);
+        std::fs::write(&png, flat_png(64, [255, 0, 0, 255])).unwrap();
+        let wrong = ("a.txt".to_string(), png.clone());
+        let e = in_place(&src, &[wrong.clone()]).unwrap_err();
+        assert_eq!((crate::live::may_end(&e), format!("{e:#}").as_str()), (false, "a.txt: a texture of a store is replaced by a .png or a .dds"));
+        if let Some(free) = crate::live::tests::hold(&png) {
+            for name in ["0000000000000001.png", "00000000000000ff.png"] {
+                let held = (name.to_string(), png.clone());
+                let e = in_place(&src, &[held.clone()]).unwrap_err();
+                assert!(crate::live::may_end(&e) && format!("{e:#}").starts_with(&format!("{name}: ")), "{e:#}");
+                let e = in_place(&src, &[held, wrong.clone()]).unwrap_err();
+                assert!(crate::live::may_end(&e) && format!("{e:#}").starts_with(&format!("a.txt: a texture of a store is replaced by a .png or a .dds; {name}: ")), "{e:#}");
+            }
+            free();
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
