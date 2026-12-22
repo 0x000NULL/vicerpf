@@ -1151,14 +1151,15 @@ vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
 ```
 
 - `--car NAME` picks the car when the file has more than one. Without it the command stops and lists the cars.
-- `--loose` writes one file, `platform/data/vehiclehandling.zmt`, and no archive is rebuilt.
+- `--loose` writes one file, `platform/data/vehiclehandling.zmt`. It rebuilds `data.rpf` in a work folder first and
+  deletes it after, so keep about 500 MB free.
 - The mod loader picks up loose files when the game starts, so restart the game after a change.
 - The command stops if the mod folder already has that patch. Use a new folder.
 - These fields carry over: `fMass`, `vecInertiaMultiplier`, `fDriveBiasFront`, `fBrakeForce`, `fBrakeBiasFront`,
   `fHandBrakeForce`, `fTractionBiasFront`, `fLowSpeedTractionLossMult`, `fSuspensionUpperLimit`,
   `fSuspensionLowerLimit` and `fSuspensionRaise`.
 - `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to the top speed in m/s.
-- Every other field is listed with why it was left out. The grip curve is one of them: GTA VI keeps it by tyre.
+- Every other field is listed with why it was left out, except `SubHandlingData`, which is skipped. The grip curve is one of them: GTA VI keeps it by tyre.
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
 
