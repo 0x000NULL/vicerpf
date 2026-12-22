@@ -1,10 +1,15 @@
 //! The app's backend: `vicerpf gui <game> --serve`, started as a child process, and its local API (the one the
-//! old WebView window calls). The child prints its address, then `token <t>`, which every /api/ call carries.
+//! old WebView window calls). The child prints its address, then `token <t>`, which every /api/ call carries. It ends by
+//! itself when its stdin closes, after the change it is making to the mods.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long closing waits for the server to end. A longer change goes on after the app is gone.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 /// Where the backend is: starting (its last line of output), ready, or failed (why).
 #[derive(Clone)]
@@ -16,6 +21,7 @@ pub enum State {
 
 pub struct Backend {
     child: Option<Child>,
+    wait: Duration,
     shared: Arc<Mutex<(State, Option<(String, String)>)>>,
 }
 
@@ -39,9 +45,13 @@ fn parse(line: &str, url: &mut Option<String>, token: &mut Option<String>) {
 
 impl Backend {
     pub fn start(game: &Path) -> Backend {
+        Backend::start_with(&program(), game, CLOSE_WAIT)
+    }
+
+    fn start_with(program: &Path, game: &Path, wait: Duration) -> Backend {
         let shared = Arc::new(Mutex::new((State::Starting("starting vicerpf".into()), None)));
-        let mut cmd = Command::new(program());
-        cmd.arg("gui").arg(game).arg("--serve").stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut cmd = Command::new(program);
+        cmd.arg("gui").arg(game).args(["--serve", "--stop-on-stdin-close"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // for checks: a mods folder of its own, so building and installing touch no real one
         if let Some(m) = std::env::var_os("VICERPF_APP_MODS") {
             cmd.arg("--mods").arg(m);
@@ -53,8 +63,8 @@ impl Backend {
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                shared.lock().unwrap().0 = State::Failed(format!("{} could not be started: {e}", program().display()));
-                return Backend { child: None, shared };
+                shared.lock().unwrap().0 = State::Failed(format!("{} could not be started: {e}", program.display()));
+                return Backend { child: None, wait, shared };
             }
         };
         // what it says while it reads the archives shows in the window
@@ -94,7 +104,7 @@ impl Backend {
                 g.0 = State::Failed(format!("vicerpf stopped: {why}"));
             }
         });
-        Backend { child: Some(child), shared }
+        Backend { child: Some(child), wait, shared }
     }
 
     pub fn state(&self) -> State {
@@ -160,9 +170,16 @@ fn reply(mut r: ureq::http::Response<ureq::Body>) -> Result<Vec<u8>, String> {
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        if let Some(c) = &mut self.child {
-            let _ = c.kill();
-            let _ = c.wait();
+        let Some(mut c) = self.child.take() else { return };
+        // the server finishes a running install and ends. It is never killed: that would leave the mods half changed
+        drop(c.stdin.take());
+        let end = Instant::now() + self.wait;
+        while matches!(c.try_wait(), Ok(None)) {
+            if Instant::now() >= end {
+                std::thread::spawn(move || c.wait());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -184,5 +201,40 @@ mod tests {
         }
         assert_eq!((url.as_deref(), token.as_deref()), (Some("http://127.0.0.1:5123"), Some("00ff")));
         assert_eq!(enc("/a b/ü"), "/a%20b/%C3%BC");
+    }
+
+    /// Closing the app closes the server's stdin and lets it finish: a short change before the app is gone, a long one after.
+    #[test]
+    fn closing_lets_the_server_finish() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-close-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // a server that waits for its stdin to close, then needs about a second more
+        let (name, text) = if cfg!(windows) {
+            ("server.bat", "@echo off\r\necho vicerpf gui at http://127.0.0.1:1/ (x)\r\necho token 00\r\nfindstr \"^^\" >nul\r\nping -n 2 127.0.0.1 >nul\r\necho %4> \"%~2\\finished\"\r\n")
+        } else {
+            ("server.sh", "#!/bin/sh\necho 'vicerpf gui at http://127.0.0.1:1/ (x)'\necho token 00\ncat >/dev/null\nsleep 1\necho \"$4\" > \"$2/finished\"\n")
+        };
+        let (server, finished) = (dir.join(name), dir.join("finished"));
+        std::fs::write(&server, text).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        for (wait, done) in [(Duration::from_secs(60), true), (Duration::from_millis(50), false)] {
+            let _ = std::fs::remove_file(&finished);
+            let b = Backend::start_with(&server, &dir, wait);
+            let start = Instant::now();
+            while !matches!(b.state(), State::Ready) {
+                assert!(start.elapsed() < Duration::from_secs(30), "the server did not start");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!finished.exists());
+            drop(b);
+            assert_eq!(finished.exists(), done);
+            let start = Instant::now();
+            while !std::fs::read_to_string(&finished).is_ok_and(|t| t.trim() == "--stop-on-stdin-close") {
+                assert!(start.elapsed() < Duration::from_secs(30), "the server was stopped before it finished");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
