@@ -151,6 +151,8 @@ struct Out<'a> {
     seen: Vec<usize>,
     /// when collected: every container shown with `n`, in the XML's order (None: a fixed array)
     arrays: Option<Vec<Option<Arr>>>,
+    /// with `arrays`: every hash map (117) shown as its pairs, in the XML's order
+    maps: Vec<Pairs>,
     /// non-empty arrays and maps, and non-null references, walked
     links: usize,
 }
@@ -164,6 +166,14 @@ struct Arr {
     refr: u64,
     stride: usize,
     el: Member,
+}
+
+/// A hash map (117) as `paired` adds to it: where it is, its key, its value, and where each pair's slot is.
+struct Pairs {
+    at: usize,
+    key: Member,
+    value: Member,
+    slots: Vec<usize>,
 }
 
 thread_local! {
@@ -419,7 +429,7 @@ impl<'a> Doc<'a> {
     #[cfg(test)]
     fn walk(&self, old: bool) -> Result<Out<'static>> {
         let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
-        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
+        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), links: 0 };
         self.walk_struct(t, at, 0, &mut out)?;
         Ok(out)
     }
@@ -602,6 +612,9 @@ impl<'a> Doc<'a> {
             117 if !out.old && self.hash_map(m, mems, at)?.is_some() => {
                 let (k, v, slots) = self.hash_map(m, mems, at)?.unwrap();
                 out.links += 1;
+                if out.arrays.is_some() {
+                    out.maps.push(Pairs { at, key: k, value: v, slots: slots.clone() });
+                }
                 self.open(out, d, tag, "");
                 for s in slots {
                     // the key is shown, not a value: its control byte and group go with it
@@ -738,7 +751,7 @@ impl<'a> Doc<'a> {
 pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(None) };
     let Some((root, at, block)) = doc.root else { return Ok(None) };
-    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
+    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), links: 0 };
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
@@ -772,6 +785,9 @@ fn apply_as(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
     if let Some((d, xml)) = removed(d, virt, xml)? {
         return apply_as(&d, virt, &xml);
     }
+    if let Some((d, v, xml)) = paired(d, virt, xml)? {
+        return apply_as(&d, v, &xml);
+    }
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
     match grown(d, virt, &x)? {
         Some((g, v)) => values(&g, v, &x),
@@ -781,15 +797,20 @@ fn apply_as(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
 
 /// The entry's own XML without names, and its arrays in that XML's order.
 fn own_arrays(doc: &Doc) -> Result<(String, Vec<Option<Arr>>)> {
+    own_all(doc).map(|(x, a, _)| (x, a))
+}
+
+/// `own_arrays`, and the entry's hash maps in that XML's order.
+fn own_all(doc: &Doc) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
     let none = |_: u32| None;
     let dict = Dict(&none);
     let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), links: 0 };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), links: 0 };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
-    Ok((own, out.arrays.unwrap()))
+    Ok((own, out.arrays.unwrap(), out.maps))
 }
 
 /// `d` with the items `x` adds to its arrays and maps, each a copy of the array's last item of its shape
@@ -855,6 +876,88 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
         checksum(&mut cur);
     }
     Ok(Some((cur, v as u64)))
+}
+
+/// `d` with the first pair `xml` marks `<Item new="1" key="...">` in a hash map (117), and `xml` with that item where the
+/// pair's slot puts it and no longer marked; None when it marks none. The pair's value is a copy of what the last pair of
+/// its shape points at, and takes the item's values after, as any item does. The slot is the first free one of the key's
+/// group, (key >> 7) modulo the groups (a power of two), or of the next group with room: so on every pair of the maps of
+/// 1.0.2.1 looked at (`the_games_hash_maps_keep_their_keys_in_place`), none of which is more than 7/8 full.
+// shortcut: a map that would be more than 7/8 full is refused, not made larger; grow the table once a map needs it
+fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String)>> {
+    let x = roxmltree::Document::parse(xml).context("reading the XML")?;
+    let marked = |n: &roxmltree::Node| n.has_attribute("key") && matches!(n.attribute("new"), Some("1" | "true"));
+    let Some(item) = x.descendants().find(marked) else { return Ok(None) };
+    let line = x.text_pos_at(item.range().start).row;
+    let doc = Doc::parse(d, virt)?.context("this PSIN file is not of the kind whose data converts")?;
+    let (own, _, maps) = own_all(&doc)?;
+    let own = roxmltree::Document::parse(&own).context("the entry's own XML")?;
+    // the same map in the entry's own XML: the place of each of its parents among the items not added
+    let kids = |n: roxmltree::Node<'_, '_>| n.children().filter(|c| c.is_element() && !matches!(c.attribute("new"), Some("1" | "true"))).map(|c| c.id()).collect::<Vec<_>>();
+    let map = item.parent_element().context("a pair outside a map")?;
+    let mut path = Vec::new();
+    let mut n = map;
+    while let Some(p) = n.parent_element() {
+        path.push(kids(p).iter().position(|&c| c == n.id()).with_context(|| format!("line {line}: a map in an item that is itself added cannot get pairs"))?);
+        n = p;
+    }
+    let mut o = own.root_element();
+    for k in path.into_iter().rev() {
+        o = o.children().filter(|c| c.is_element()).nth(k).with_context(|| format!("line {line}: the entry has no such map"))?;
+    }
+    let is_map = |n: &roxmltree::Node| n.children().find(|c| c.is_element()).is_some_and(|c| c.has_attribute("key"));
+    let i = own.descendants().filter(is_map).position(|n| n.id() == o.id()).with_context(|| format!("line {line}: not a hash map of the entry (an empty one cannot get pairs yet)"))?;
+    let m = maps.get(i).context("a hash map that was not walked")?;
+    // what its value is copied from: the last pair of its shape
+    let from = o.children().filter(|c| c.is_element()).collect::<Vec<_>>().into_iter().rposition(|p| like(item, p)).with_context(|| format!("line {line}: no pair of the map has the shape of this one (its types and array sizes): copy one whole"))?;
+    let text = item.attribute("key").unwrap();
+    let key = text.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(text));
+    ensure!(!m.slots.iter().any(|&s| d[s..s + 4] == key.to_le_bytes()), "line {line}: the map has the key {text} already");
+    ensure!(matches!(m.key.ty, 74 | 75), "line {line}: this map's keys are not hashes");
+
+    let mut value = d[m.slots[from] + 8..m.slots[from] + 16].to_vec();
+    let mut copies = Copies { doc: &doc, regions: std::collections::BTreeMap::new() };
+    copies.value(&m.value, &[], m.slots[from] + 8, &mut value, 0)?;
+    let (mut cur, v) = copies.put_in(d, virt as usize)?;
+    let after = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
+    let m = own_all(&after)?.2.into_iter().nth(i).context("the map, after its pair's value went in")?;
+    let groups = after.num(m.at, 4)? as usize;
+    ensure!(groups.is_power_of_two(), "line {line}: a map of {groups} groups cannot get pairs");
+    let (_, table, _) = after.reference(after.ref_at(m.at + 8)?)?.context("a map without its groups")?;
+    let count = after.num(m.at + 4, 4)? as u32;
+    ensure!((count as usize + 1) * 8 <= groups * 16 * 7, "line {line}: the map has {count} pairs and no room for another");
+    let (g, free) = (0..groups)
+        .map(|i| table + (((key >> 7) as usize + i) & (groups - 1)) * 0x110)
+        .find_map(|g| (0..16).find(|&k| cur[g + k] == 0x80).map(|k| (g, k)))
+        .context("a map without a free slot")?;
+    let slot = g + 16 + free * 16;
+    cur[g + free] = (key & 0x7F) as u8;
+    cur[slot..slot + 4].copy_from_slice(&key.to_le_bytes());
+    cur[slot + 4..slot + 8].fill(0);
+    cur[slot + 8..slot + 16].copy_from_slice(&value);
+    cur[m.at + 4..m.at + 8].copy_from_slice(&(count + 1).to_le_bytes());
+    if cur.starts_with(b"PSIN") {
+        checksum(&mut cur);
+    }
+    // the item goes before the pair of the next slot, or after the last one
+    let place = m.slots.iter().filter(|&&s| s < slot).count();
+    let there = kids(map);
+    let at = match there.get(place) {
+        Some(&n) => x.get_node(n).unwrap().range().start,
+        None => x.get_node(*there.last().context("a map without pairs")?).unwrap().range().end,
+    };
+    let r = item.range();
+    let new = item.attribute_node("new").unwrap().range();
+    let text = format!("{}{}", &xml[r.start..new.start], &xml[new.end..r.end]);
+    let mut out = xml.to_string();
+    if at >= r.end {
+        out.insert_str(at, &text);
+        out.replace_range(r, "");
+    } else {
+        out.replace_range(r, "");
+        out.insert_str(at, &text);
+    }
+    Ok(Some((cur, v as u64, out)))
 }
 
 /// `d` without the items `xml` marks `<Item delete="1">`, and `xml` without them; None when it marks
@@ -939,14 +1042,7 @@ fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, i: usize, adds: &[(usize, usi
         copies.value(&a.el, &[], base + k * a.stride, &mut item, 0)?;
         new.push(item);
     }
-    let (mut cur, mut v) = (d.to_vec(), virt);
-    for (bi, b) in copies.regions {
-        let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
-        let want = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2.next_multiple_of(doc.unit(bi));
-        let (c, nv, start, _) = append(&doc, &cur, v, bi, &b)?;
-        ensure!(start == want, "the copies went in at 0x{start:x} of region {bi}, not 0x{want:x}");
-        (cur, v) = (c, nv);
-    }
+    let (cur, v) = copies.put_in(d, virt)?;
     let doc2 = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
     let a2 = own_arrays(&doc2)?.1.into_iter().nth(i).flatten().context("the array, after its items' copies went in")?;
     ensure!(a2.count == a.count && a2.stride == a.stride, "the array changed while its items' copies went in");
@@ -974,6 +1070,19 @@ struct Copies<'a> {
 }
 
 impl Copies<'_> {
+    /// `d` (`virt` bytes of virtual block) with every region's copies at its end, and its new virtual size.
+    fn put_in(self, d: &[u8], virt: usize) -> Result<(Vec<u8>, usize)> {
+        let (mut cur, mut v) = (d.to_vec(), virt);
+        for (bi, b) in self.regions {
+            let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
+            let want = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2.next_multiple_of(doc.unit(bi));
+            let (c, nv, start, _) = append(&doc, &cur, v, bi, &b)?;
+            ensure!(start == want, "the copies went in at 0x{start:x} of region {bi}, not 0x{want:x}");
+            (cur, v) = (c, nv);
+        }
+        Ok((cur, v))
+    }
+
     /// `out`, which starts as the bytes of the value `m` at `at`, pointed at copies of what it points at.
     fn value(&mut self, m: &Member, mems: &[Member], at: usize, out: &mut [u8], depth: usize) -> Result<()> {
         ensure!(depth < 64, "PSIN nested too deep");
@@ -1163,7 +1272,7 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let dict = Dict(&none);
     let (t, at) = if block.is_none() { doc.first() } else { doc.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, links: 0 };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), links: 0 };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -1457,6 +1566,119 @@ mod tests {
         table[1] = 0x62;
         let d = psin(&[(0x101, table), (0xA, u32s(&[11, 12, 21, 22])), (0xC2, u32s(&[2, 2, 1, 0]))], &[(0xC2, 0x10, top), (0xA, 8, value)], 3);
         assert!(to_xml(&d, 0, &Dict(&ped)).unwrap().unwrap().contains("<_0x00000051 hex=\"1\">"));
+    }
+
+    /// A hash map gets a pair (`<Item new="1" key="...">`) in the first free slot of its key's group, wherever its item is
+    /// in the XML, with a struct of its own; the others keep theirs. A full group's key goes in the next group. A key the map
+    /// has, and a pair that would fill it past 7/8, are refused.
+    #[test]
+    fn a_hash_map_gets_a_pair() {
+        // two groups: group 0 holds 0x05 in its slot 0, group 1 holds 0x80 to 0x8E in slots 0 to 14
+        let mut table = vec![0u8; 2 * 0x110];
+        table[..16].fill(0x80);
+        table[0x110..0x120].fill(0x80);
+        let mut put = |g: usize, k: usize, key: u32, at: u64| {
+            table[g * 0x110 + k] = (key & 0x7F) as u8;
+            let s = g * 0x110 + 16 + k * 16;
+            table[s..s + 4].copy_from_slice(&key.to_le_bytes());
+            table[s + 8..s + 16].copy_from_slice(&(2u64 | (at * 8) << 20).to_le_bytes());
+        };
+        put(0, 0, 5, 0);
+        (0..15).for_each(|k| put(1, k, 0x80 + k as u32, 1 + k as u64));
+        let mut root = u32s(&[2, 16]);
+        root.extend(1u64.to_le_bytes());
+        let top: &[_] = &[(0x51, 0, 117, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 7, 0, 0)];
+        let value: &[_] = &[(0x52, 0, 21, 0, 0), (0x53, 4, 21, 0, 0)];
+        let d = psin(&[(0x101, table), (0xA, u32s(&(0..32).collect::<Vec<_>>())), (0xC2, root)], &[(0xC2, 0x10, top), (0xA, 8, value)], 3);
+        let none = |_: u32| None;
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        let i = x.find("    <Item key=\"0x00000005\">").unwrap();
+        let j = i + x[i..].find("    </Item>\n").unwrap() + "    </Item>\n".len();
+        let item = |key: &str, a: u32| x[i..j].replace("key=\"0x00000005\"", &format!("new=\"1\" key=\"{key}\"")).replace(">0<", &format!(">{a}<"));
+        let end = x.rfind("  </_0x00000051>").unwrap();
+        let at = |p: usize, t: &str| format!("{}{t}{}", &x[..p], &x[p..]);
+        // at the end of the map, but its key is of group 0: after 0x05
+        let g = apply(&d, 0, &at(end, &item("0x00000206", 77))).unwrap();
+        let plain = |t: String| t.replace("new=\"1\" ", "");
+        assert_eq!(to_xml(&g, 0, &Dict(&none)).unwrap().unwrap(), at(j, &plain(item("0x00000206", 77))));
+        // one of each group, given in the other order; group 1 has one place left
+        let g = apply(&d, 0, &at(i, &(item("0x000001FF", 9) + &item("0x00000007", 8)))).unwrap();
+        let y = to_xml(&g, 0, &Dict(&none)).unwrap().unwrap();
+        assert_eq!(y, format!("{}{}{}{}{}", &x[..j], plain(item("0x00000007", 8)), &x[j..end], plain(item("0x000001FF", 9)), &x[end..]));
+        let mut c = g.clone();
+        checksum(&mut c);
+        assert_eq!(c, g, "the checksum holds");
+        let e = |t: String| format!("{:#}", apply(&d, 0, &t).unwrap_err());
+        assert!(e(at(end, &item("0x00000081", 1))).contains("has the key 0x00000081 already"));
+        // group 1 has one place: the second key of it goes in group 0, after 0x05
+        let g = apply(&d, 0, &at(end, &(item("0x000001FF", 1) + &item("0x000001FE", 2)))).unwrap();
+        let y = to_xml(&g, 0, &Dict(&none)).unwrap().unwrap();
+        assert_eq!(y, format!("{}{}{}{}{}", &x[..j], plain(item("0x000001FE", 2)), &x[j..end], plain(item("0x000001FF", 1)), &x[end..]));
+        // 28 of the 32 places are the most
+        let many = |n: u32| (0..n).map(|k| item(&format!("0x{:08X}", 0x200 + k), k + 40)).collect::<String>();
+        assert_eq!(to_xml(&apply(&d, 0, &at(end, &many(12))).unwrap(), 0, &Dict(&none)).unwrap().unwrap().matches("<Item key=").count(), 28);
+        assert!(e(at(end, &many(13))).contains("no room for another"));
+    }
+
+    /// The package's hash maps (VICERPF_GAME_DIR, one entry in 23) keep each key where `paired` puts one: in its group, or the
+    /// next with room when that is full, its slots taken from the first on, the groups a power of two, 7/8 full at most.
+    #[test]
+    #[ignore]
+    fn the_games_hash_maps_keep_their_keys_in_place() {
+        use rayon::prelude::*;
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        // a sample of the entries: maps, pairs, maps whose slots skip one, groups not a power of two, pairs past a group with
+        // room, maps over 7/8 full
+        let mut n = [0usize; 6];
+        for a in ctx.archives(&dir).unwrap() {
+            let got: Vec<[usize; 6]> = a.entries.par_iter().filter(|e| !a.is_archive(e) && e.size < 64 << 20 && e.name % 23 == 0).filter_map(|e| {
+                let b = a.read(&ctx.exe, e).ok()?;
+                let doc = Doc::parse(&b, e.virt).ok()??;
+                let mut n = [0; 6];
+                for m in own_all(&doc).ok()?.2 {
+                    let groups = doc.num(m.at, 4).unwrap() as usize;
+                    let (_, t, _) = doc.reference(doc.ref_at(m.at + 8).unwrap()).unwrap().unwrap();
+                    n[0] += 1;
+                    n[1] += m.slots.len();
+                    n[2] += (0..groups).any(|g| (1..16).any(|k| b[t + g * 0x110 + k] != 0x80 && b[t + g * 0x110 + k - 1] == 0x80)) as usize;
+                    n[3] += !groups.is_power_of_two() as usize;
+                    let full = |g: usize| (0..16).all(|k| b[t + g * 0x110 + k] != 0x80);
+                    for &s in &m.slots {
+                        let (at, home) = ((s - t) / 0x110, (doc.num(s, 4).unwrap() as usize >> 7) % groups);
+                        n[4] += (0..groups).map(|i| (home + i) % groups).take_while(|&g| g != at).any(|g| !full(g)) as usize;
+                    }
+                    n[5] += (m.slots.len() * 8 > groups * 16 * 7) as usize;
+                }
+                Some(n)
+            }).collect();
+            got.iter().for_each(|g| (0..6).for_each(|i| n[i] += g[i]));
+        }
+        println!("maps: {n:?}");
+        assert!(n[0] > 1000 && n[2..] == [0; 4], "{n:?}");
+    }
+
+    /// The mount table (VICERPF_GAME_DIR: appdata0.rpf/install.dat) comes back byte for byte from its own XML, and takes a
+    /// new row: a copy of core_licenses' pack row under another key, in its place, every other row as it was.
+    #[test]
+    #[ignore]
+    fn the_mount_table_gets_a_row() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (a, e) = ctx.open(&format!("{}/appdata0.rpf/install.dat", dir.to_string_lossy().replace('\\', "/"))).unwrap();
+        let d = a.read(&ctx.exe, &e.unwrap()).unwrap();
+        let none = |_: u32| None;
+        let xml = |d: &[u8]| to_xml(d, 0, &Dict(&none)).unwrap().unwrap();
+        let x = xml(&d);
+        assert_eq!(apply(&d, 0, &x).unwrap(), d, "unchanged, byte for byte");
+        let i = x.find("    <Item key=\"0x3F79597D\">").unwrap();
+        let j = i + x[i..].find("\n    </Item>\n").unwrap() + "\n    </Item>\n".len();
+        // 0x80: group 1, which has 6 of its 16 places taken
+        let row = x[i..j].replace("0x3F79597D", "0x00000080").replace("0xC296A70A", "0x00000076");
+        let g = apply(&d, 0, &format!("{}{}{}", &x[..j], row.replace("<Item key", "<Item new=\"1\" key"), &x[j..])).unwrap();
+        let y = xml(&g);
+        assert_eq!(y.matches(&row).count(), 1);
+        assert_eq!(y.replacen(&row, "", 1), x);
+        assert_eq!(apply(&g, 0, &y).unwrap(), g);
     }
 
     /// A PSIN map gets a pair in the middle, as a sorted map needs: the pairs' block (the first) grows
