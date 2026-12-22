@@ -29,6 +29,7 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
 
    It exits non-zero on errors and prints `{"files": n, "errors": [...], "warnings": [...]}`. When there is
    no mod to check (nothing at the path, not a zip, two mods in it), it prints an error line on stderr instead.
+   A mod for another game version is only a warning here and exits 0, so show the warnings too.
 4. Install it:
 
    ```
