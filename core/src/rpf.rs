@@ -393,6 +393,7 @@ impl Archive {
             }
             pos += c.stored as usize + c.pad as usize;
         }
+        ensure!(out.len() as u64 == e.size, "decodes to {} bytes, not {}", out.len(), e.size);
         Ok(out)
     }
 
@@ -804,7 +805,9 @@ mod tests {
         let z = deflated(&text, true);
         let chunk = Chunk { stored: z.len() as u32, pad: 0, size: text.len() as u32, codec: 3 };
         let (a, e) = one(&z, z.len() as u64, 0xFFFF_FFFF_FFFF, vec![chunk]);
-        // verify says that the entry's size is another one
+        let err = format!("{:#}", a.read(&Exe::empty(), &e).unwrap_err());
+        assert!(err.contains("not 281474976710655"), "{err}");
+        let (a, e) = one(&z, z.len() as u64, text.len() as u64, vec![chunk]);
         assert!(a.read(&Exe::empty(), &e).unwrap() == text);
         let (a, e) = one(&z, z.len() as u64, text.len() as u64, vec![Chunk { size: 7, ..chunk }]);
         assert!(a.read(&Exe::empty(), &e).is_err());
