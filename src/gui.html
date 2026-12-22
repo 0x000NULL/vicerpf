@@ -428,7 +428,7 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
       <span title="${esc(m.description || '')}">${esc(m.name)} ${esc(m.version || '')}${m.author ? ' by ' + esc(m.author) : ''} · ${m.files} file${m.files === 1 ? '' : 's'} · game ${esc(m.build || '?')}</span><button class="go" title="Remove this mod and rebuild the others">Uninstall</button>`;
     const move = async to => {
       li.querySelectorAll('button').forEach(x => x.disabled = true);
-      try { await api(`/api/order?name=${enc(m.name)}&to=${to}&root=${enc(l.root)}`, { method: 'POST' }); toast(`${m.name} is now ${to} of ${l.mods.length}.`); }
+      try { changed(await api(`/api/order?name=${enc(m.name)}&to=${to}&root=${enc(l.root)}`, { method: 'POST' }).then(r => r.json()), `${m.name} is now ${to} of ${l.mods.length}.`); }
       catch (e) { toast('Not moved: ' + e.message, 9000); refused(e); }
       installed();
     };
@@ -437,13 +437,15 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
     const b = li.querySelector('.go');
     b.onclick = async () => {
       b.disabled = true; b.textContent = 'Uninstalling…';
-      try { await api(`/api/uninstall?name=${enc(m.name)}&root=${enc(l.root)}`, { method: 'POST' }); toast(`Uninstalled ${m.name}.`, 6000); }
+      try { changed(await api(`/api/uninstall?name=${enc(m.name)}&root=${enc(l.root)}`, { method: 'POST' }).then(r => r.json()), `Uninstalled ${m.name}.`); }
       catch (e) { toast('Not uninstalled: ' + e.message, 9000); refused(e); }
       installed(); loader();
     };
     ul.append(li);
   });
   if (!l.mods.length) ul.innerHTML = '<li style="color:var(--dim)">None installed.</li>';
+  // an archive of a removed mod that could not be deleted: the server says how to clear it
+  if (l.leftover) ul.insertAdjacentHTML('beforeend', `<li style="color:var(--warn);overflow-wrap:anywhere">${esc(l.leftover)}</li>`);
 }).catch(e => { $('#mods').textContent = e.message; });
 
 // ---- install a mod's zip: the button, or a drop anywhere in the window ----
@@ -455,6 +457,12 @@ function modMsg(text, bad) {
   el.say(text, bad); $('#modmsgs').append(el); el.scrollIntoView({ block: 'nearest' });
   return el;
 }
+// a change to the installed mods is done: what it warned of stays in the panel
+const changed = (r, text) => {
+  if (!r.notes.length) return toast(text, 6000);
+  if (!waiting) $('#modmsgs').innerHTML = '';
+  modMsg([text, ...r.notes].join('\n'), true);
+};
 // a mod for another game version: the person says whether it is installed anyway
 const askAnyway = (el, why) => new Promise(done => {
   el.say(why + '\nIt may not work, or stop the game from starting. Look for a newer version of the mod first.', true);
@@ -550,7 +558,7 @@ $('#live').onclick = async () => {
 };
 
 // ---- jobs: vicerpf run in the background for the page (Tools panel, Check, Redeploy, Live) ----
-let shownJob = null, logNext = 0, jobTimer = null;
+let shownJob = null, logNext = 0, jobTimer = null, redeploys = 0;
 let jobsRun = false, jobWait = 1000;   // a job runs, as far as the page knows; the wait after a request that failed
 async function startJob(kind, other, root) {
   try {
@@ -594,7 +602,10 @@ async function pollJobs() {
     $('#jobstop').hidden = !(j && j.running);
   }
   if (jobsRun || $('#tools').style.display === 'block') { clearTimeout(jobTimer); jobTimer = setTimeout(pollJobs, 1000); }
-  if (!jobs.some(j => j.running && j.kind === 'live') && liveOn) installed();
+  // a redeploy that ended may have cleared what the list warns of
+  const ended = jobs.filter(j => !j.running && j.kind === 'redeploy').length;
+  if (ended !== redeploys) { redeploys = ended; installed(); }
+  else if (!jobs.some(j => j.running && j.kind === 'live') && liveOn) installed();
 }
 $('#jobstop').onclick = () => shownJob !== null && api('/api/job-stop?id=' + shownJob, { method: 'POST' }).then(pollJobs);
 $('#tools-btn').onclick = () => { const t = $('#tools'); t.style.display = t.style.display === 'block' ? 'none' : 'block'; $('#changes').style.display = 'none'; launcherDone(false); pollJobs(); };

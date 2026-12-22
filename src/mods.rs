@@ -733,17 +733,47 @@ fn archives_of(game: &Path, m: &Value) -> BTreeSet<String> {
     m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|f| archive_of(game, f)).collect()
 }
 
+/// The archives in the mods folder that no installed mod's file goes into: a change could not remove them
+/// (the game had them open), and the game still reads them. A mod's file is an archive itself or lies in it.
+fn leftovers(st: &State) -> Vec<String> {
+    let files: Vec<String> = st.mods.iter().flat_map(|m| m["files"].as_array().into_iter().flatten().filter_map(Value::as_str)).map(str::to_ascii_lowercase).collect();
+    let used = |d: &str| files.iter().any(|f| f.strip_prefix(d).is_some_and(|r| r.is_empty() || r.starts_with('/')));
+    st.deployed.iter().filter(|d| !used(&d.to_ascii_lowercase())).cloned().collect()
+}
+
+/// The `leftovers` that are still in the folder: one may have been deleted by hand since. It stays listed
+/// until the next change.
+fn left_there(st: &State) -> Vec<String> {
+    let rpf = st.root.join("rpf");
+    leftovers(st).into_iter().filter(|d| rpf.join(d).is_file()).collect()
+}
+
+/// How a person gets rid of what `left_there` names.
+const CLEAR_LEFT: &str = "Close the game, or whatever has the file open, then redeploy (Redeploy all in the window, `vicerpf mod redeploy` in a terminal) or make any other mod change";
+
+/// What to tell the person of `left_there`; none while `mod live` has the archives (its own warning covers them).
+fn left_text(st: &State) -> Option<String> {
+    let left = left_there(st);
+    if left.is_empty() || st.live.is_some() {
+        return None;
+    }
+    let paths: Vec<String> = left.iter().map(|d| st.root.join("rpf").join(d).display().to_string()).collect();
+    Some(format!("left from a mod that is no longer installed, so the game still reads it: {}. {CLEAR_LEFT}.", paths.join(", ")))
+}
+
 /// Rebuilds the archives the installed mods go into, and deletes the ones no longer needed: all of
 /// them are built first (`.partial`), what is about to change is listed in mods.json (`State::undo`),
 /// then they are put in place, each archive they replace or remove kept aside. The caller's save keeps
 /// the change; until then a failure or a stop is undone (`change`, `State::tidy`). The mod `from` names
 /// is built from that folder (an install, before its copy is in place). With `only`, just those
 /// archives are rebuilt (from every mod's files that go into them) and the others stay as they are,
-/// unless all must be: `mod live` wrote into them, the game version changed, or one is missing. What it
-/// warns of is added to `notes`.
+/// unless all must be: `mod live` wrote into them, the game version changed, or one is missing. What an
+/// earlier change could not remove (`leftovers`) goes too, whatever `only` says. What it warns of is added
+/// to `notes`.
 fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, only: Option<BTreeSet<String>>, notes: &mut Vec<String>) -> Result<()> {
     let rpf = st.root.join("rpf");
-    let all = st.live.is_some() || st.built_for != game_build(game)? || st.deployed.iter().any(|d| !rpf.join(d).is_file());
+    let left = leftovers(st);
+    let all = st.live.is_some() || st.built_for != game_build(game)? || st.deployed.iter().any(|d| !left.contains(d) && !rpf.join(d).is_file());
     let only = only.filter(|_| !all);
     let rebuilt = |a: &str| only.as_ref().is_none_or(|o| o.contains(&a.to_ascii_lowercase()));
     let mut files = mod_files(st, from);
@@ -756,8 +786,8 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
             entries.push(f.to_string());
         }
     }
-    let gone: Vec<String> = st.deployed.iter().filter(|d| rebuilt(d) && !built.iter().any(|b| b.rel.eq_ignore_ascii_case(d))).cloned().collect();
-    let untouched: Vec<String> = st.deployed.iter().filter(|d| !rebuilt(d)).cloned().collect();
+    let gone: Vec<String> = st.deployed.iter().filter(|d| (rebuilt(d) || left.contains(d)) && !built.iter().any(|b| b.rel.eq_ignore_ascii_case(d))).cloned().collect();
+    let untouched: Vec<String> = st.deployed.iter().filter(|d| !rebuilt(d) && !left.contains(d)).cloned().collect();
     let mut was = State::load(&st.root)?;
     was.undo = built.iter().map(|b| b.rel.clone()).chain(gone.iter().cloned()).map(|r| (r.clone(), rpf.join(&r).is_file())).collect();
     was.save()?;
@@ -769,7 +799,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
         if p.is_file() {
             if let Err(e) = patiently(|| std::fs::rename(&p, modpack::aside(&p))) {
                 // the game may have it open: listed still, the next deploy removes it
-                note(notes, format!("{} is no longer needed but could not be removed ({e}); the next install, uninstall or redeploy removes it", p.display()), "warning: ");
+                note(notes, format!("{} is no longer used by any installed mod but could not be removed ({e}). {CLEAR_LEFT}.", p.display()), "warning: ");
                 kept.push(old);
                 continue;
             }
@@ -999,23 +1029,27 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
 }
 
 /// Removes an installed mod: the others are rebuilt first, and when that fails nothing has changed.
-pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<()> {
+/// Returns what it warned of.
+pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
     change(root, |st| {
         let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
         let m = st.mods.remove(i);
         if let Some(why) = broken(st) {
             bail!("{} stays installed: {why}", State::name(&m));
         }
-        deploy(ctx, game, st, None, Some(archives_of(game, &m)), &mut Vec::new()).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
+        deploy(ctx, game, st, None, Some(archives_of(game, &m)), &mut notes).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
         // its package, no longer listed, goes with what the change kept aside
         st.save()?;
         println!("uninstalled {}", State::name(&m));
         Ok(())
-    })
+    })?;
+    Ok(notes)
 }
 
-/// Moves `name` to `to` (1 = first, lowest priority) in the load order.
-pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Result<()> {
+/// Moves `name` to `to` (1 = first, lowest priority) in the load order. Returns what it warned of.
+pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
     change(root, |st| {
         let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
         ensure!(to >= 1 && to <= st.mods.len(), "position {to}: there are {} mods", st.mods.len());
@@ -1025,14 +1059,20 @@ pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Resu
         if let Some(why) = broken(st) {
             bail!("{name} stays where it was: {why}");
         }
-        deploy(ctx, game, st, None, Some(touched), &mut Vec::new())?;
+        deploy(ctx, game, st, None, Some(touched), &mut notes)?;
         st.save()
-    })
+    })?;
+    Ok(notes)
 }
 
 /// The installed mods' manifests, in load order (what `list` prints, for the window).
 pub fn manifests(root: &Path) -> Result<Vec<Value>> {
     Ok(State::load(root)?.mods)
+}
+
+/// What to tell the person when archives of a removed mod are still there (`left_there`).
+pub fn leftover_note(root: &Path) -> Result<Option<String>> {
+    Ok(left_text(&State::load(root)?))
 }
 
 /// `mod list`; `exts` are the loaded plugins' extensions (`plugin_exts`). It puts right what a command
@@ -1067,6 +1107,13 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
     }
     if st.mods.is_empty() && !json_out {
         println!("no mods installed in {}", root.display());
+    }
+    if let Some(text) = left_text(&st) {
+        if json_out {
+            println!("{}", json!({ "leftovers": left_there(&st), "note": text }));
+        } else {
+            eprintln!("warning: {text}");
+        }
     }
     // which files name a game entry whole, as the last deploy found them in the game
     report_conflicts(json_out, &st, &|f| Ok(holds(&st.entries, f)), exts, &mut Vec::new())?;
@@ -2086,6 +2133,142 @@ pub(crate) mod tests {
         drop(held);
         let _ = std::fs::remove_dir_all(&old);
         assert_eq!(snapshot(&root), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Puts `bytes` back as the archive `rel` in the mods folder and lists it, as a change does that could
+    /// not remove it.
+    pub(crate) fn leave(root: &Path, rel: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(root.join("rpf")).unwrap();
+        std::fs::create_dir_all(root.join("vicerpf")).unwrap();
+        std::fs::write(root.join("rpf").join(rel), bytes).unwrap();
+        let mut st = State::load(root).unwrap();
+        st.deployed.push(rel.to_string());
+        st.deployed.sort();
+        st.built_for = "1.0.2.1".to_string();
+        st.save().unwrap();
+    }
+
+    /// An archive no installed mod goes into any more, left because it was open: the next change removes
+    /// it whatever archives that change is about, and rebuilds nothing for it.
+    #[test]
+    fn a_leftover_archive_goes_with_the_next_change() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-unused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        std::fs::copy(g.join("a.rpf"), g.join("c.rpf")).unwrap();
+        let root = dir.join("mods");
+        let (a, b) = (root.join("rpf").join("a.rpf"), root.join("rpf").join("b.rpf"));
+        let edit: &[(&str, &[u8])] = &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)];
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
+        let left = std::fs::read(&a).unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "m2", edit), false).unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "m3", edit), false).unwrap();
+        uninstall(&ctx, &g, &root, "m1").unwrap();
+        assert!(!a.exists());
+        let mut wrong = Vec::new();
+        let mut gone = |what: &str, deployed: &[&str]| {
+            let st = State::load(&root).unwrap();
+            if a.exists() || st.deployed != deployed {
+                wrong.push(format!("{what}: a.rpf there: {}, listed: {:?}", a.exists(), st.deployed));
+            }
+        };
+        leave(&root, "a.rpf", &left);
+        install(&ctx, &g, &root, &a_mod(&dir, "m4", edit), false).unwrap();
+        gone("install", &["b.rpf"]);
+        assert_eq!(leftover_note(&root).unwrap(), None);
+        let _ = std::fs::remove_file(&a);
+        leave(&root, "a.rpf", &left);
+        let note = leftover_note(&root).unwrap().unwrap();
+        assert!(note.contains(&a.display().to_string()) && !note.contains("b.rpf") && note.contains("Close the game"), "{note}");
+        uninstall(&ctx, &g, &root, "m4").unwrap();
+        gone("uninstall", &["b.rpf"]);
+        leave(&root, "a.rpf", &left);
+        order(&ctx, &g, &root, "m3", 1).unwrap();
+        gone("order", &["b.rpf"]);
+        leave(&root, "a.rpf", &left);
+        redeploy(&ctx, &g, &root).unwrap();
+        gone("redeploy", &["b.rpf"]);
+        // b.rpf is not rebuilt for it, nor when the leftover was deleted by hand
+        let when = || std::fs::metadata(&b).unwrap().modified().unwrap();
+        let was = when();
+        leave(&root, "a.rpf", &left);
+        install(&ctx, &g, &root, &a_mod(&dir, "m5", &[("c.rpf/hello.txt", b"from m5")]), false).unwrap();
+        gone("install into another archive", &["b.rpf", "c.rpf"]);
+        let kept = when() == was;
+        leave(&root, "a.rpf", &left);
+        std::fs::remove_file(&a).unwrap();
+        uninstall(&ctx, &g, &root, "m5").unwrap();
+        gone("uninstall, the leftover deleted by hand", &["b.rpf"]);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(kept, "b.rpf was rebuilt for a leftover");
+        assert_eq!(when(), was, "b.rpf was rebuilt for a leftover deleted by hand");
+        // with no mod left, redeploy removes it and leaves no trace
+        uninstall(&ctx, &g, &root, "m2").unwrap();
+        uninstall(&ctx, &g, &root, "m3").unwrap();
+        leave(&root, "a.rpf", &left);
+        redeploy(&ctx, &g, &root).unwrap();
+        assert_eq!(snapshot(&root), []);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A leftover archive deleted by hand is not named any more; one that is still there is.
+    #[test]
+    fn a_leftover_deleted_by_hand_is_not_named() {
+        let root = std::env::temp_dir().join(format!("vicerpf-byhand-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        leave(&root, "a.rpf", b"left");
+        leave(&root, "b.rpf", b"left");
+        std::fs::remove_file(root.join("rpf").join("a.rpf")).unwrap();
+        let note = leftover_note(&root).unwrap().unwrap();
+        assert!(!note.contains("a.rpf") && note.contains("b.rpf"), "{note}");
+        assert_eq!(left_there(&State::load(&root).unwrap()), ["b.rpf"]);
+        std::fs::remove_file(root.join("rpf").join("b.rpf")).unwrap();
+        assert_eq!(leftover_note(&root).unwrap(), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The archive of a removed mod is open in another program (the game): it stays and is listed, the
+    /// change says so, and the next one removes it.
+    #[cfg(windows)]
+    #[test]
+    fn an_archive_held_open_is_removed_by_the_next_change() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-heldopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let a = root.join("rpf").join("a.rpf");
+        // others may read it, nobody may delete or rename it
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(1).open(&a).unwrap();
+        let m1 = a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]);
+        install(&ctx, &g, &root, &m1, false).unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "m2", &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)]), false).unwrap();
+        let held = hold();
+        let told = |notes: Vec<String>| {
+            assert!(notes.len() == 1 && notes[0].contains("a.rpf") && notes[0].contains("could not be removed") && notes[0].contains("Close the game"), "{notes:?}");
+        };
+        told(uninstall(&ctx, &g, &root, "m1").unwrap());
+        assert!(a.is_file());
+        assert_eq!(State::load(&root).unwrap().deployed, ["a.rpf", "b.rpf"]);
+        // still open: still there, and said again
+        told(order(&ctx, &g, &root, "m2", 1).unwrap());
+        assert!(a.is_file() && leftover_note(&root).unwrap().is_some());
+        drop(held);
+        assert_eq!(order(&ctx, &g, &root, "m2", 1).unwrap(), Vec::<String>::new());
+        assert!(!a.exists(), "order left a.rpf there");
+        assert_eq!(State::load(&root).unwrap().deployed, ["b.rpf"]);
+        // the same with the last mod: redeploy finishes it
+        uninstall(&ctx, &g, &root, "m2").unwrap();
+        install(&ctx, &g, &root, &m1, false).unwrap();
+        let held = hold();
+        uninstall(&ctx, &g, &root, "m1").unwrap();
+        assert_eq!(State::load(&root).unwrap().deployed, ["a.rpf"]);
+        drop(held);
+        redeploy(&ctx, &g, &root).unwrap();
+        assert_eq!(snapshot(&root), []);
         let _ = std::fs::remove_dir_all(dir);
     }
 

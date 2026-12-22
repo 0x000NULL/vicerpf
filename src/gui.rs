@@ -16,7 +16,7 @@
 //! RSC8 header), /api/text?p= (table JSON, PSIN XML, or the text), /api/plugin?p= (the output of the plugin that takes the entry), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
-//! mods), /api/launcher (the launcher they are installed for, and the ones to pick from), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
+//! mods, and what a removed one left), /api/launcher (the launcher they are installed for, and the ones to pick from), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
 //! navmesh, lights, water or height, src/world.rs), /api/world (the terrain tiles), /api/search?q= (full-text hits), /api/jobs,
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
@@ -744,15 +744,22 @@ impl App<'_> {
         let root = self.mods_root();
         let list: Vec<Value> = mods::manifests(&root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
         let live = self.jobs.lock().unwrap().iter().any(|j| j.kind == "live" && j.running());
-        Ok(json!({ "root": root, "mods": list, "live": live }))
+        Ok(json!({ "root": root, "mods": list, "live": live, "leftover": mods::leftover_note(&root)? }))
+    }
+
+    /// `mods` after a change, with what the change warned of.
+    fn mods_after(&self, notes: Vec<String>) -> Result<Value> {
+        let mut v = self.mods()?;
+        v["notes"] = json!(notes);
+        Ok(v)
     }
 
     /// `mod order`: `name` to place `to` (1 = first, lowest priority), its archives rebuilt.
     fn order(&self, shown: Option<&str>, name: &str, to: usize) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
-        mods::order(self.ctx, &self.game, &self.same_mods_root(shown)?, name, to)?;
-        self.mods()
+        let notes = mods::order(self.ctx, &self.game, &self.same_mods_root(shown)?, name, to)?;
+        self.mods_after(notes)
     }
 
     /// A model as glTF binary, as `convert` writes it (its textures in it as PNG).
@@ -1041,8 +1048,8 @@ impl App<'_> {
     fn uninstall(&self, shown: Option<&str>, name: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
-        mods::uninstall(self.ctx, &self.game, &self.same_mods_root(shown)?, name)?;
-        self.mods()
+        let notes = mods::uninstall(self.ctx, &self.game, &self.same_mods_root(shown)?, name)?;
+        self.mods_after(notes)
     }
 
     /// Why the loader is missing (or null), whether the page may offer to copy it from beside the program, and the mods folder.
@@ -3350,6 +3357,46 @@ mod tests {
         assert_eq!(build("Bob"), json!([]));
         assert_eq!(build(""), json!(["Realism was installed already, version 1.0 by Bob. Version 1.0 replaced it."]));
         assert_eq!(build(""), json!([]));
+    }
+
+    /// An archive of a removed mod that could not be deleted: the list names it, and the next change clears it.
+    #[test]
+    fn the_page_hears_of_a_leftover_archive() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = Gone(mods::new_temp("left").unwrap());
+        let root = dir.0.join("mods");
+        let mut app = window(&ctx, &dir.0, false, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap());
+        app.game = mods::tests::game(&ctx, &dir.0);
+        let edit: &[(&str, &[u8])] = &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)];
+        for m in ["m1", "m2"] {
+            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir.0, m, edit), false).unwrap();
+        }
+        assert_eq!(get(&app, "/api/mods")["leftover"], Value::Null);
+        for what in ["/api/order?name=m2&to=1", "/api/uninstall?name=m1"] {
+            mods::tests::leave(&root, "a.rpf", b"left");
+            let said = get(&app, "/api/mods")["leftover"].clone();
+            assert!(said.as_str().is_some_and(|s| s.contains("a.rpf") && s.contains("Close the game")), "{said}");
+            let (status, body) = post(&app, what, Some(&root), b"");
+            assert_eq!(status, "200 OK", "{body}");
+            let v: Value = serde_json::from_str(&body).unwrap();
+            assert!(v["leftover"].is_null() && v["notes"].is_array() && !root.join("rpf/a.rpf").exists(), "{what}: {v}");
+        }
+        // with no mod installed the list still names it, and the file Redeploy goes by is there
+        post(&app, "/api/uninstall?name=m2", Some(&root), b"");
+        mods::tests::leave(&root, "a.rpf", b"left");
+        let v = get(&app, "/api/mods");
+        assert!(v["mods"] == json!([]) && v["leftover"].is_string() && root.join("vicerpf/mods.json").is_file(), "{v}");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir.0, "m1", edit), false).unwrap();
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(root.join("rpf/b.rpf")).unwrap();
+            let (_, body) = post(&app, "/api/uninstall?name=m1", Some(&root), b"");
+            drop(held);
+            let v: Value = serde_json::from_str(&body).unwrap();
+            assert!(v["notes"][0].as_str().is_some_and(|n| n.contains("could not be removed")) && v["leftover"].is_string(), "{v}");
+        }
     }
 
     #[test]
