@@ -1342,12 +1342,19 @@ Both:
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
-of the whole entry. The result has not been tried in the game yet.
+of the whole entry. The result has not been tried in the game yet, and the command has only been tried on `.ytd` files
+we made ourselves.
 
 - DXT1, DXT3, DXT5, BC7 and A8R8G8B8 textures carry over with their names, sizes and pixels. Nothing is compressed
   again.
-- Every mip level carries over, down to 1 x 1. If the file ends early, the levels past its end are dropped and counted.
-- A texture in another format is listed with why it was left out. So is a second texture of the same name.
+- A8R8G8B8 mip levels carry over down to 1 x 1. DXT and BC7 ones stop at the last level with both sides at least 4
+  pixels, because GTA V stores the smaller ones as less than a whole block. The rest are dropped and counted, and so are
+  levels past the end of the file.
+- The mip levels of a texture whose size isn't a power of two aren't proven, uncompressed ones included. We have no GTA V
+  file that shows how it stores them.
+- A texture in another format is listed with why it was left out. So is a second texture of the same name, and one whose
+  name isn't UTF-8 text.
+- Textures that add up to more than 2 GB of pixels stop with an error.
 - The game asks for a texture by name. The new dictionary replaces the whole old one, so it needs every texture name
   the old one had.
 - A GTA VI car's body textures are not in a dictionary. They are in the texture stores (`.ttpf`), which this command
