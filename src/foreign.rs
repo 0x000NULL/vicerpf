@@ -17,7 +17,8 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-/// Which kind of package `dir` holds, by its manifest: None for vicerpf's own or none known.
+/// Which kind of package `dir` holds, by its manifest: None for vicerpf's own or none known. Many programs have a
+/// `mod.json`: it counts only when it has a field of one of these packages, or their folders are beside it.
 pub fn kind(dir: &Path) -> Option<&'static str> {
     if dir.join(crate::mods::MANIFEST).is_file() {
         return None;
@@ -32,7 +33,12 @@ pub fn kind(dir: &Path) -> Option<&'static str> {
         return Some("HorizonMods pack");
     }
     let j = read_json(&dir.join("mod.json")).ok()?;
-    Some(if !j["spec"].is_null() && j["schema"].is_null() && j["format"].is_null() { "Keystone mod.json" } else { "openrage-mod/1" })
+    let has = |keys: &[&str]| keys.iter().any(|k| !j[*k].is_null());
+    if has(&["spec"]) && !has(&["schema", "format"]) {
+        return Some("Keystone mod.json");
+    }
+    let known = has(&["schema", "format", "targets", "archive_patches", "files", "replacements", "mounts"]) || ["data", "files", "stream"].iter().any(|d| dir.join(d).is_dir());
+    known.then_some("openrage-mod/1")
 }
 
 fn read_json(p: &Path) -> Result<Value> {

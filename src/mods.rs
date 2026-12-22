@@ -2660,6 +2660,10 @@ pub(crate) mod tests {
             a_zip(&z, &[(&format!("{at}/vicerpf-mod.json"), &m(&n)), (&format!("{at}/a.rpf/hello.txt"), b"hi"), (other, b)]);
             ok(&z, &n);
         }
+        // and so is one below a mod.json that is another program's
+        a_zip(&z, &[("mod.json", br#"{"name":"x","version":"2"}"#), ("x/vicerpf-mod.json", &m("under")), ("x/a.rpf/hello.txt", b"hi")]);
+        ok(&z, "under");
+        uninstall(&ctx, &g, &root, "under").unwrap();
         // but a package at the top, or in the one top folder, is the mod, whatever is further down in it
         for (top, old) in [("", "old"), ("M/", "M/files"), ("", "data")] {
             a_zip(&z, &[(&format!("{top}install.xml"), LML), (&format!("{top}bodies/hello.txt"), b"hi"), (&format!("{old}/vicerpf-mod.json"), &m("old")), (&format!("{old}/a.rpf/hello.txt"), b"old")]);
