@@ -63,6 +63,8 @@ type Place = (String, u64, u64, Option<u8>);
 /// The installed mods' files, in load order, that a live edit goes on top of.
 struct Installed {
     files: Vec<(String, PathBuf)>,
+    /// The mods folder's mods.json and what it held after the pack (none: not a managed folder).
+    list: Option<(PathBuf, Option<Vec<u8>>)>,
     /// Paths looked up in the game before (none: no entry), as each look reads a table of contents.
     known: BTreeMap<String, Option<Place>>,
 }
@@ -147,6 +149,57 @@ impl std::fmt::Display for Rebuilt {
 }
 impl std::error::Error for Rebuilt {}
 
+impl Installed {
+    /// An error once an install, an uninstall or a redeploy has begun since the pack: each of them writes
+    /// mods.json first, with other contents. `files` are not the installed ones any more then, or are gone.
+    fn unchanged(&self) -> Result<()> {
+        if self.list.as_ref().is_some_and(|(p, was)| mods_list(p) != *was) {
+            bail!(Rebuilt("the installed mods changed while mod live was running: start mod live again".into()));
+        }
+        Ok(())
+    }
+}
+
+/// What the mods.json `p` holds (none: no mod is installed).
+fn mods_list(p: &Path) -> Option<Vec<u8>> {
+    mods::patiently(|| std::fs::read(p)).ok()
+}
+
+/// Waits (two minutes at most) until no other command holds the lock of the mods folder `root`.
+fn wait_for_lock(root: &Path) {
+    for i in 0..600 {
+        let Ok(f) = std::fs::OpenOptions::new().write(true).open(root.join("vicerpf").join("lock")) else { return };
+        if !matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+            return;
+        }
+        if i == 0 {
+            println!("waiting for the other command that is changing {}", root.display());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Takes away the archives under `out` that only the installed copy of the live mod changes (`copy`: its files):
+/// they are not in `written`, and would keep the copy's edits. The deploy at the stop builds them again.
+fn without_copys_archives(game: &Path, out: &Path, copy: &[(String, PathBuf)], written: &[String]) -> Result<()> {
+    let mut gone: Vec<String> = Vec::new();
+    for (rel, _) in copy {
+        let Some(n) = modpack::archive_parts(game, rel) else { continue };
+        let a = rel.split('/').take(n).collect::<Vec<_>>().join("/");
+        if written.iter().chain(&gone).any(|w| w.eq_ignore_ascii_case(&a)) || !out.join(&a).is_file() {
+            continue;
+        }
+        match mods::patiently(|| std::fs::remove_file(out.join(&a))) {
+            Ok(()) => {
+                println!("{a}: only the installed copy changes it, so it is taken out until mod live stops");
+                gone.push(a);
+            }
+            Err(e) => eprintln!("warning: {a} keeps the installed copy's edits until mod live stops: it could not be taken out ({e})"),
+        }
+    }
+    if gone.is_empty() { Ok(()) } else { modpack::signed_list(out, &gone, &[]) }
+}
+
 /// Where the rebuilt archive under `out` holds `target` now, read from the file (not a map of it):
 /// (its offset in the file, its stored length).
 fn place(ctx: &Ctx, out: &Path, target: &str) -> Result<(u64, u64)> {
@@ -220,15 +273,16 @@ fn check_root(src: &Path, root: &Path, given: bool) -> Result<()> {
 }
 
 /// Takes the installed copy of the mod in `src` (the same name in its manifest) out of `files`, the files
-/// installed under `root`: the live folder takes its place. Its name, if there was one.
-fn without_own_copy(root: &Path, src: &Path, files: &mut Vec<(String, PathBuf)>) -> Option<String> {
+/// installed under `root`: the live folder takes its place. Its name and the files taken out, if there was one.
+fn without_own_copy(root: &Path, src: &Path, files: &mut Vec<(String, PathBuf)>) -> Option<(String, Vec<(String, PathBuf)>)> {
     let m: serde_json::Value = serde_json::from_slice(&std::fs::read(src.join(mods::MANIFEST)).ok()?).ok()?;
     let name = m["name"].as_str()?;
     let packages = root.join("vicerpf").join("packages");
-    let n = files.len();
     // names are not told apart by case, as in an install
-    files.retain(|(_, f)| !f.strip_prefix(&packages).ok().and_then(|p| p.iter().next()).is_some_and(|d| d.eq_ignore_ascii_case(name)));
-    (files.len() < n).then(|| name.to_string())
+    let (copy, others) = std::mem::take(files).into_iter().partition(|(_, f)| f.strip_prefix(&packages).ok().and_then(|p| p.iter().next()).is_some_and(|d| d.eq_ignore_ascii_case(name)));
+    *files = others;
+    let copy: Vec<(String, PathBuf)> = copy;
+    (!copy.is_empty()).then(|| (name.to_string(), copy))
 }
 
 /// `mod live` of `src` into `out` (none: the managed mods folder's rpf). An `rpf` folder beside a mods
@@ -270,30 +324,43 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
         Some(r) => mods::installed(r).map(|(l, f)| (Some(l), f))?,
         None => (None, Vec::new()),
     };
-    if let Some(name) = root.as_ref().and_then(|r| without_own_copy(r, src, &mut files)) {
+    let copy = root.as_ref().and_then(|r| without_own_copy(r, src, &mut files));
+    if let Some((name, _)) = &copy {
         println!("{name} is installed too: this folder takes its place until mod live stops");
     }
     if !files.is_empty() {
         println!("the installed mods are packed with it ({} files), under it in the load order; they get their own archives back when mod live stops", files.len());
     }
-    let mut installed = Installed { files: files.clone(), known: BTreeMap::new() };
+    let mut installed = Installed { files: files.clone(), list: None, known: BTreeMap::new() };
     files.extend(list);
     let written = modpack::pack_files_with(ctx, game, files, &out, true)?;
     if let (Some(r), Some(l)) = (&root, &lock) {
         mods::track(l, r, game, src, &written)?;
+        without_copys_archives(game, &out, copy.as_ref().map_or(&[], |c| &c.1), &written)?;
+        let list = r.join("vicerpf").join("mods.json");
+        installed.list = Some((list.clone(), mods_list(&list)));
     }
-    // watching runs unlocked: an install meanwhile rebuilds the archives, and watch stops on that
+    // watching runs unlocked: an install meanwhile changes mods.json and the archives, and watch stops on that
     drop(lock);
     let r = watch(ctx, game, src, &out, &mut installed, stop);
-    if let Some(r) = &root {
-        mods::redeploy(ctx, game, r)?;
+    if let Some(root) = &root {
+        // the command that made watch stop may still be at work
+        wait_for_lock(root);
+        if let Err(e) = mods::redeploy(ctx, game, root) {
+            // why it stopped comes first
+            if r.is_err() {
+                eprintln!("{e:#}");
+                return r;
+            }
+            return Err(e);
+        }
         println!("mod live stopped: the archives in {} are the installed mods' again", out.display());
     }
     r
 }
 
-/// Writes the edits of `src`, on top of the `installed` mods', into the archives under `out` until `stop` (Ctrl+C), or until an archive is found
-/// rebuilt by something else.
+/// Writes the edits of `src`, on top of the `installed` mods', into the archives under `out` until `stop`
+/// (Ctrl+C), or until the installed mods have changed or an archive is found rebuilt by something else.
 fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Installed, stop: &AtomicBool) -> Result<()> {
     let mut known = BTreeMap::new();
     let first = groups(ctx, game, src, &mut known)?;
@@ -302,6 +369,7 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Install
     println!("watching {} (Ctrl+C stops); same-size edits go into the running game's archives", src.display());
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(700));
+        installed.unchanged()?;
         let Ok(now) = groups(ctx, game, src, &mut known) else { continue };
         for (t, g) in &now {
             let st = stamp(g);
@@ -316,7 +384,10 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Install
                     all.extend(g.iter().cloned());
                     all
                 });
-                all.and_then(|all| contents(ctx, game, t, &all)).and_then(|b| write_in_place(ctx, out, t, &b, packed.get(t).copied()))
+                let new = all.and_then(|all| contents(ctx, game, t, &all));
+                // again: making the contents reads the installed mods' files, and can take seconds
+                installed.unchanged()?;
+                new.and_then(|b| write_in_place(ctx, out, t, &b, packed.get(t).copied()))
             };
             match done {
                 Ok(()) => println!("updated {t}"),
@@ -613,6 +684,125 @@ mod tests {
         let (first, then) = live_edits(&ctx, &game, &mine, &root, ["aaaa bbbb", "UUUU VVVV"], &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "CCCC"))], ["aaaa CCCC", "UUUU VVVV"]);
         assert_eq!((first[0].as_str(), then[0].as_str()), ("aaaa bbbb", "aaaa CCCC"));
         assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "aaaa bbbb");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Runs `mod live` of `src` into the mods folder `root` and calls `f` once it watches. How it ended by
+    /// itself within ten seconds after that (none: it had to be stopped).
+    fn with_live(game: &Path, src: &Path, root: &Path, f: impl FnOnce()) -> Option<String> {
+        let stop = AtomicBool::new(false);
+        let until = |f: &dyn Fn() -> bool| (0..50).any(|_| f() || { std::thread::sleep(std::time::Duration::from_millis(200)); false });
+        std::thread::scope(|s| {
+            let h = s.spawn(|| run(&crate::modpack::tests::ctx(), game, src, Some(&root.join("rpf")), &stop));
+            // the live folder is listed, and the lock is free again: it watches
+            let watches = until(&|| {
+                let live = std::fs::read(root.join("vicerpf/mods.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["live"].is_string());
+                h.is_finished() || (live && mods::installed(root).is_ok())
+            });
+            // a panic in here must not leave the thread running, which the scope waits for
+            let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            let ended = until(&|| h.is_finished());
+            stop.store(true, Ordering::SeqCst);
+            let r = h.join().unwrap();
+            f.unwrap();
+            assert!(watches);
+            ended.then(|| r.map_or_else(|e| format!("{e:#}"), |()| "no error".into()))
+        })
+    }
+
+    const CHANGED: &str = "the installed mods changed while mod live was running: start mod live again";
+
+    /// An archive that only the installed copy of the live mod changes is not in the mods folder while
+    /// `mod live` runs (the game reads its own), and is back when it has stopped.
+    #[test]
+    fn an_archive_only_the_installed_copy_changes_is_out_while_live() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livecopy");
+        std::fs::copy(game.join("x.rpf"), game.join("y.rpf")).unwrap();
+        let t = &b"AAAA BBBB"[..];
+        let mine = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "bbbb")), ("y.rpf/t.txt.patch.json", patch(t, "BBBB", "OLDY"))]);
+        mods::install(&ctx, &game, &root, &mine, false).unwrap();
+        let (y, signed) = (root.join("rpf/y.rpf"), root.join("rpf").join(modpack::SIGNED));
+        let before = std::fs::read(&y).unwrap();
+        // another version of it, with no edit of y.rpf
+        let v2 = a_mod(&dir.join("v2"), "mine", &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "cccc"))]);
+        let seen = std::cell::RefCell::new((true, String::new(), String::new()));
+        let ended = with_live(&game, &v2, &root, || {
+            let x = texts(&ctx, &root.join("rpf")).unwrap()[0].clone();
+            *seen.borrow_mut() = (y.exists(), x, std::fs::read_to_string(&signed).unwrap_or_default());
+        });
+        assert_eq!(ended, None);
+        let (there, x, list) = seen.into_inner();
+        assert_eq!((there, x.as_str()), (false, "AAAA cccc"));
+        assert!(!list.contains("y.rpf"), "{list}");
+        assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "AAAA bbbb");
+        assert!(std::fs::read(&y).unwrap() == before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An uninstall while `mod live` runs stops it with a line that says why, also with nothing left
+    /// installed; the archives then hold the mods that are still installed.
+    #[test]
+    fn an_uninstall_stops_mod_live_and_says_why() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "liveuninstall");
+        let (t, u) = (&b"AAAA BBBB"[..], &b"UUUU VVVV"[..]);
+        mods::install(&ctx, &game, &root, &a_mod(&dir, "m1", &[("x.rpf/t.txt.patch.json", patch(t, "AAAA", "aaaa"))]), false).unwrap();
+        mods::install(&ctx, &game, &root, &a_mod(&dir, "m2", &[("x.rpf/u.txt.patch.json", patch(u, "UUUU", "uuuu"))]), false).unwrap();
+        let src = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "bbbb"))]);
+        let ended = with_live(&game, &src, &root, || {
+            mods::uninstall(&ctx, &game, &root, "m1").unwrap();
+            std::fs::write(src.join("x.rpf/t.txt.patch.json"), patch(t, "BBBB", "CCCC")).unwrap();
+        });
+        assert_eq!(ended.as_deref(), Some(CHANGED));
+        assert_eq!(texts(&ctx, &root.join("rpf")).unwrap(), ["AAAA BBBB", "uuuu VVVV"]);
+        let ended = with_live(&game, &src, &root, || mods::uninstall(&ctx, &game, &root, "m2").unwrap());
+        assert_eq!(ended.as_deref(), Some(CHANGED));
+        assert!(!root.join("rpf/x.rpf").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An install while `mod live` runs stops it with the same line, rather than let the next save write
+    /// the entry without the new mod's edit.
+    #[test]
+    fn an_install_stops_mod_live_and_says_why() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "liveinstall");
+        let t = &b"AAAA BBBB"[..];
+        let src = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "bbbb"))]);
+        let new = a_mod(&dir, "new", &[("x.rpf/t.txt.patch.json", patch(t, "AAAA", "aaaa"))]);
+        mods::install(&ctx, &game, &root, &a_mod(&dir, "m1", &[("x.rpf/u.txt.patch.json", patch(b"UUUU VVVV", "UUUU", "uuuu"))]), false).unwrap();
+        let ended = with_live(&game, &src, &root, || {
+            mods::install(&ctx, &game, &root, &new, false).unwrap();
+            std::fs::write(src.join("x.rpf/t.txt.patch.json"), patch(t, "BBBB", "CCCC")).unwrap();
+        });
+        assert_eq!(ended.as_deref(), Some(CHANGED));
+        assert_eq!(texts(&ctx, &root.join("rpf")).unwrap(), ["aaaa BBBB", "uuuu VVVV"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `mod live` sees the change while the other command still holds the mods folder: it waits for that
+    /// one to finish before it puts the installed mods' archives back.
+    #[test]
+    fn mod_live_waits_for_the_command_that_stopped_it() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livewaits");
+        let t = &b"AAAA BBBB"[..];
+        mods::install(&ctx, &game, &root, &a_mod(&dir, "m1", &[("x.rpf/t.txt.patch.json", patch(t, "AAAA", "aaaa"))]), false).unwrap();
+        let src = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "bbbb"))]);
+        let ended = with_live(&game, &src, &root, || {
+            let held = mods::installed(&root).unwrap().0;
+            let list = root.join("vicerpf/mods.json");
+            let mut b = std::fs::read(&list).unwrap();
+            b.push(b'\n');
+            std::fs::write(&list, b).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            // not put back over the other command's head
+            assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "aaaa bbbb");
+            drop(held);
+        });
+        assert_eq!(ended.as_deref(), Some(CHANGED));
+        assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "aaaa BBBB");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
