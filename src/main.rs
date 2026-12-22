@@ -19,6 +19,7 @@ mod gui;
 mod hashtool;
 mod heightmap;
 mod lang;
+mod launcher;
 mod lights;
 mod live;
 mod mcp;
@@ -524,7 +525,7 @@ enum Cmd {
         /// Where staged changes are kept (default: vicerpf/gui-work in the local data folder)
         #[arg(long)]
         work: Option<PathBuf>,
-        /// The mods folder mods are installed into (default: the --layer's; VIctory's, VICTORY_HOME\mods or %LOCALAPPDATA%\victory\mods, without one)
+        /// The mods folder mods are installed into (default: the --layer's; without one, the launcher picked in the window, else VIctory's)
         #[arg(long)]
         mods: Option<PathBuf>,
         /// Open in the web browser instead of a window
@@ -1279,7 +1280,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Check { game, src, mods } } => modpack::check(&ctx, &game, &src, mods.as_deref()),
         Cmd::Mod { cmd: ModCmd::Reads { game, mods, dstorage, all } } => mods::reads(&ctx, &game, &mods_root(&mods)?, dstorage.as_deref(), all),
         Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => live::live(&ctx, &game, &src, out.as_deref(), stop_on_stdin_close),
-        Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods_root(&mods)?, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
+        Cmd::Gui { dir, work, mods, browser, serve } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods, if serve { gui::Open::No } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {

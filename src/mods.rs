@@ -36,9 +36,41 @@ pub enum Layer {
     Darner,
     Vodka,
 }
+impl Layer {
+    pub const ALL: [Layer; 4] = [Layer::Victory, Layer::Larp, Layer::Darner, Layer::Vodka];
+
+    /// The name `--layer` takes.
+    pub fn id(self) -> &'static str {
+        match self {
+            Layer::Victory => "victory",
+            Layer::Larp => "larp",
+            Layer::Darner => "darner",
+            Layer::Vodka => "vodka",
+        }
+    }
+
+    /// The name its players know.
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Victory => "VIctory",
+            Layer::Vodka => "VODKA",
+            l => l.id(),
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Layer> {
+        Layer::ALL.into_iter().find(|l| l.id() == id)
+    }
+}
+
 static LAYER: std::sync::OnceLock<Layer> = std::sync::OnceLock::new();
 pub fn set_layer(l: Layer) {
     let _ = LAYER.set(l);
+}
+
+/// The layer `--layer` named, if it was given.
+pub fn layer() -> Option<Layer> {
+    LAYER.get().copied()
 }
 
 /// The mods folder the loader reads, by each layer's own rule (as ViceHook's install.ps1 finds them).
@@ -50,7 +82,7 @@ pub fn default_root() -> Result<PathBuf> {
     layer_root(*LAYER.get().unwrap_or(&Layer::Victory), |k| std::env::var_os(k))
 }
 
-fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
+pub(crate) fn layer_root(layer: Layer, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
     let set = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let local = |dir: &str| Ok::<_, anyhow::Error>(set("LOCALAPPDATA").context("LOCALAPPDATA is not set: give --mods")?.join(dir).join("mods"));
     match layer {

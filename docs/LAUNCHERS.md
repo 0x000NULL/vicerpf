@@ -13,7 +13,9 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
 1. Find the mods folder of the layer your user runs. VIctory: `%VICTORY_HOME%\mods`, else
    `%LOCALAPPDATA%\victory\mods`. larp: `%LOCALAPPDATA%\larp\mods`. darner: `%DARNER_HOME%\mods`, else
    `%LOCALAPPDATA%\darner\mods`. VODKA: the `mods` folder beside `vodka.exe`. Pass it with `--mods` every time,
-   so nothing depends on vicerpf's defaults.
+   so nothing depends on vicerpf's defaults. If you open `vicerpf gui` for your user, pass `--mods` or `--layer` there
+   too. Without one, the window asks the user which launcher they play with and remembers it. The other commands do
+   not read that pick.
 2. Put the loader in that folder once. It downloads the release vicerpf names and checks its SHA-256:
 
    ```

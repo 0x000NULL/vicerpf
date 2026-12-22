@@ -66,7 +66,9 @@
   #changes li { display: flex; gap: 8px; align-items: center; padding: 3px 0; word-break: break-all; }
   #changes ul { list-style: none; padding: 0; margin: 8px 0; }
   #changes h4 { margin: 14px 0 0; }
-  #modsroot { word-break: break-all; }
+  #modsroot, #launcher { word-break: break-all; }
+  #launcher { margin: 8px 0; }
+  #launcher.ask { border: 1px solid var(--accent2); border-radius: 8px; padding: 10px; }
   #changes li .go { margin-left: auto; flex: none; }
   #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #252a35; border: 1px solid var(--line);
            padding: 8px 14px; border-radius: 8px; display: none; max-width: 70vw; white-space: pre-line; }
@@ -266,6 +268,8 @@ function renderStaged() {
 }
 // the mods folder without the mod loader is said in the panel, before a build, not only after one
 const loader = () => api('/api/loader').then(r => r.json()).then(l => {
+  // with no launcher picked it would name a folder the person may not play from
+  if (launcher && !launcher.chosen) l.warning = null;
   const el = $('#loader'); el.hidden = !l.warning;
   // not beside the program: the person chooses the file (the server takes it only if it is the loader)
   el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game stops on a rebuilt archive. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.`);
@@ -273,25 +277,85 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
     const b = document.createElement('button');
     const done = () => { toast('Mod loader copied.', 4000); loader(); };
     const fail = e => toast('Copy failed: ' + e.message, 9000);
+    const send = async (btn, body) => {
+      if (!await launcherReady() || btn.disabled) return;
+      btn.disabled = true;
+      try { await api('/api/loader', { method: 'POST', body }); done(); } catch (e) { btn.disabled = false; fail(e); }
+    };
     if (l.beside) {
       b.id = 'copy-loader'; b.textContent = 'Copy the mod loader here';
-      b.onclick = () => api('/api/loader', { method: 'POST' }).then(done).catch(fail);
+      b.onclick = () => send(b);
     } else {
       const dl = document.createElement('button');
       dl.id = 'download-loader'; dl.textContent = 'Download the mod loader';
-      dl.onclick = () => { dl.disabled = true; api('/api/loader', { method: 'POST' }).then(done).catch(e => { dl.disabled = false; fail(e); }); };
+      dl.onclick = () => send(dl);
       el.append(' ', dl);
       b.id = 'choose-loader'; b.textContent = 'Choose vicerpf_mods.dll…';
-      b.onclick = () => pick('.dll', f => api('/api/loader', { method: 'POST', body: f }).then(done).catch(fail));
+      b.onclick = () => pick('.dll', f => send(b, f));
     }
     el.append(' ', b);
   }
 });
 // asked before anything is put into the mods folder: whether the launcher it belongs to is known
-const launcherReady = async () => true;
+let launcher = null, launcherPick = false, launcherWait = null;
+async function launcherReady() {
+  await loadLauncher();
+  if (launcher.chosen) return true;
+  if (!launcherWait) {
+    launcherWait = {};
+    launcherWait.promise = new Promise(r => launcherWait.resolve = r);
+  }
+  const wait = launcherWait.promise;
+  $('#changes').style.display = 'block'; $('#tools').style.display = 'none';
+  showLauncher(); $('#launcher').scrollIntoView({ block: 'center' });
+  return wait;
+}
+// the question is over: picked, or closed without a pick
+function launcherDone(ok) { const w = launcherWait; launcherWait = null; launcherPick = false; if (w) w.resolve(ok); showLauncher(); }
+const loadLauncher = () => api('/api/launcher').then(r => r.json()).then(l => { launcher = l; showLauncher(); });
+// the launcher the mods go to, with a way to change it; or the question
+function showLauncher() {
+  const l = launcher, el = $('#launcher');
+  if (!l) return;
+  el.innerHTML = '';
+  const asking = !l.chosen || launcherPick;
+  el.className = asking ? 'ask' : '';
+  const button = (text, title, onclick) => { const b = document.createElement('button'); b.textContent = text; b.title = title; b.onclick = onclick; return b; };
+  if (!asking) {
+    el.append(l.fixed ? `Launcher: ${l.name || 'the folder given with --mods'}. Set when vicerpf was started.` : `Launcher: ${l.name} `);
+    if (!l.fixed) { const b = button('Change', 'Pick another launcher', () => { launcherPick = true; showLauncher(); }); b.id = 'launcher-change'; el.append(b); }
+    return;
+  }
+  const say = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; e.className = cls || ''; el.append(e); };
+  say('b', 'Which launcher do you play with?');
+  say('div', 'Your mods go into its mods folder. You can change it here later.', 'meta');
+  const bar = document.createElement('div'); bar.className = 'bar';
+  for (const c of l.choices) {
+    const where = c.found ? c.root : c.id === 'vodka' ? 'It asks for the folder with vodka.exe' : c.root ? `Not found in ${c.root.replace(/[\\/]mods$/, '')}` : 'Not found';
+    const b = button(c.name + (c.found ? ' (found)' : ''), where, () => pickLauncher(c));
+    b.dataset.launcher = c.id; bar.append(b);
+  }
+  if (l.chosen || launcherWait) { const b = button('Cancel', '', () => launcherDone(false)); b.id = 'launcher-cancel'; bar.append(b); }
+  el.append(bar);
+}
+async function pickLauncher(c) {
+  // VODKA is wherever it was unpacked: the system's folder dialog (on Windows, from the server), or a path typed in. Picked again, it asks again
+  const ask = c.id === 'vodka' && (!c.root || launcher.id === 'vodka');
+  const typed = !ask || navigator.platform.startsWith('Win') ? '' : prompt('The folder VODKA is in (the one with vodka.exe):');
+  if (typed === null) return;
+  document.querySelectorAll('#launcher button').forEach(b => b.disabled = true);
+  try {
+    const l = await (await api(`/api/launcher?id=${c.id}` + (ask ? '&ask=1' : '') + (typed ? '&folder=' + enc(typed) : ''), { method: 'POST' })).json();
+    if (l.cancelled) return showLauncher();
+    launcher = l;
+    toast(`Mods go into ${l.root}.` + (l.unsaved ? ` It could not be saved, so vicerpf asks again next time: ${l.unsaved}` : ''), l.unsaved ? 12000 : 5000);
+    launcherDone(true); loader(); installed();
+  } catch (e) { toast('Not changed: ' + e.message, 9000); showLauncher(); }
+}
 // the installed mods, each with an Uninstall (the manager's `mod list` and `mod uninstall`)
 const installed = () => api('/api/mods').then(r => r.json()).then(l => {
-  $('#modsroot').textContent = 'In ' + l.root;
+  // no folder is the player's before the pick: only named when mods are in it already
+  $('#modsroot').textContent = l.mods.length || launcher?.chosen ? 'In ' + l.root : '';
   const ul = $('#mods'); ul.innerHTML = '';
   liveOn = l.live; $('#live').textContent = 'Live: ' + (l.live ? 'on' : 'off');
   l.mods.forEach((m, i) => {
@@ -317,8 +381,9 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
   });
   if (!l.mods.length) ul.innerHTML = '<li style="color:var(--dim)">None installed.</li>';
 }).catch(e => { $('#mods').textContent = e.message; });
-$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; $('#tools').style.display = 'none'; loader(); installed(); };
+$('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; $('#tools').style.display = 'none'; if (c.style.display === 'none') launcherDone(false); loadLauncher().then(loader); installed(); };
 $('#build').onclick = async () => {
+  if (!await launcherReady() || $('#build').disabled) return;
   const b = $('#build'); b.disabled = true; b.textContent = 'Building…';
   try {
     const f = id => enc($(id).value.trim());
@@ -332,7 +397,7 @@ $('#check').onclick = () => startJob('mod-check');
 $('#redeploy').onclick = () => startJob('redeploy');
 let liveOn = false;
 $('#live').onclick = async () => {
-  if (!liveOn) return startJob('live').then(installed);
+  if (!liveOn) return await launcherReady() && startJob('live').then(installed);
   const j = (await (await api('/api/jobs')).json()).find(j => j.kind === 'live' && j.running);
   if (j) { await api('/api/job-stop?id=' + j.id, { method: 'POST' }); toast('Live stopping: the installed mods get their own archives back.', 6000); }
   setTimeout(installed, 1500);
@@ -372,7 +437,7 @@ async function pollJobs() {
   if (!jobs.some(j => j.running && j.kind === 'live') && liveOn) installed();
 }
 $('#jobstop').onclick = () => shownJob !== null && api('/api/job-stop?id=' + shownJob, { method: 'POST' }).then(pollJobs);
-$('#tools-btn').onclick = () => { const t = $('#tools'); t.style.display = t.style.display === 'block' ? 'none' : 'block'; $('#changes').style.display = 'none'; pollJobs(); };
+$('#tools-btn').onclick = () => { const t = $('#tools'); t.style.display = t.style.display === 'block' ? 'none' : 'block'; $('#changes').style.display = 'none'; launcherDone(false); pollJobs(); };
 document.querySelectorAll('[data-job]').forEach(b => b.onclick = () => startJob(b.dataset.job));
 // the other build: the system's folder dialog (on Windows, from the server), or a path typed in
 $('#diff').onclick = () => {
@@ -673,7 +738,7 @@ async function hex(path) {
 }
 
 loadRoot();
-loader();
+loadLauncher().then(loader);
 // #/path/to/entry opens that entry, once the staged list is known (a replaced texture is drawn as one)
 api('/api/staged').then(r => r.json()).then(s => { staged = s; renderStaged(); }).finally(() => {
   if (location.hash.startsWith('#/')) select(document.createElement('div'), decodeURIComponent(location.hash.slice(1)));
