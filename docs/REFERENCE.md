@@ -1951,9 +1951,12 @@ Every install that replaces a mod says which one, with its old version and autho
 
 `mod install` also takes a `.zip`, under any file name, and so does **Install a mod...** in the window. The mod folder in it is the one with `vicerpf-mod.json`: at
 the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in a folder further down, when it is
-the only mod in there. A plain folder is searched the same way. A zip with two mods in it is refused, and the message
-names them. The zip is unpacked into a new temporary folder, installed from there, and the copy is removed. A zip entry
-whose path leaves the folder, or that is a link, is refused before anything is installed. The manifest can be saved as
+the only mod in there. Another tool's package is found the same way, and so is a mod in a plain folder. `mod check`
+finds the mod like `mod install` does. A zip with two mods in it is refused, and the message names them. The search
+goes through 20,000 files and folders, 32 folders deep. When there are more, the zip is refused, because another mod
+could be in the rest. The zip is unpacked into a new temporary folder, installed from there, and the copy is removed. A zip
+entry whose path leaves the folder, that is a link, or that has a name Windows can't hold (`What is this?.txt`,
+`aux.txt`) is refused before anything is installed. The manifest can be saved as
 UTF-8, with or without a byte order mark, or as UTF-16. Anything else you give it (a `.rar`, a web page, a
 download that stopped early, a mod for ViceHook) is refused with one line that says what it is and what to do.
 
@@ -2131,7 +2134,7 @@ never replaces the program that is running: you unpack the archive where the old
 
 ## Testing
 
-`cargo test --workspace --exclude vicerpf-py` runs without game files: hashes, chunk formats, the
+`cargo test --release --workspace --exclude vicerpf-py` runs without game files: hashes, chunk formats, the
 cipher (tables built from standard AES-256 for a made-up key, checked against the `aes` crate),
 archives written from nothing and read back, and 20,000 damaged tables that must fail cleanly.
 `fuzz/` holds a cargo-fuzz target for the table parser (`cargo +nightly fuzz run toc`). With
