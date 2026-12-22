@@ -1951,18 +1951,20 @@ Every install that replaces a mod says which one, with its old version and autho
 
 `mod install` also takes a `.zip`, under any file name, and so does **Install a mod...** in the window. The mod folder in it is the one with `vicerpf-mod.json`: at
 the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in a folder further down. When a zip
-has one `vicerpf-mod.json`, that is the mod, whatever else is in there. With two or more in folders further down, the
-zip is refused and the message names them. Another tool's package counts only when there is no `vicerpf-mod.json`: it
-is found the same way, and two of them are refused too. A Keystone or HorizonMods package next to one that vicerpf can
+has one `vicerpf-mod.json`, that is the mod, whatever is beside it. With two or more in folders further down, the zip
+is refused and the message names them. Another tool's package at the zip's top, or in its one top folder, is the mod
+even with a `vicerpf-mod.json` further down in it. Anywhere else it counts only when there is no `vicerpf-mod.json`,
+and two of them are refused too. A Keystone or HorizonMods package next to one that vicerpf can
 install is skipped. A mod in a plain folder is found the same way as in a zip. The search goes through 20,000 files
 and folders, 32 folders deep. When there are more, the zip is refused, because another mod could be in the rest.
 
 The zip is unpacked into a new temporary folder, installed from there, and the copy is removed. An entry whose path
-leaves the folder, that is a link, or that has a name Windows can't hold (`What is this?.txt`, `aux.txt`, `name:x`)
-refuses the whole zip before anything is installed, and the message names the entry.
+leaves the folder, that is a link, or that has a name Windows can't hold (`What is this?.txt`, `aux.txt`,
+`Notes 12:30.txt`) refuses the whole zip before anything is installed, and the message names the entry.
 
-`mod check` finds the mod like `mod install` does, and has an error for a manifest `mod install` refuses. When the mod
-is in a folder below the one you gave, a warning says which.
+`mod check` finds the mod like `mod install` does, and has an error for a manifest `mod install` refuses. A mod
+for another game version is only a warning in `mod check`, so it still exits 0. When the mod is in a folder below the
+one you gave, a warning says which.
 
 The manifest can be saved as UTF-8, with or without a byte order mark, or as UTF-16. Anything else you give it (a
 `.rar`, a web page, a download that stopped early, a mod for ViceHook) is refused with one line that says what it is
