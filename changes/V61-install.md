@@ -13,8 +13,9 @@
   was made from the game's file, so it undid them. If your staged edit can't be read, the window says so and leaves it as
   it is.
 - You can't stage a whole file for an entry that has a staged edit any more, or edit a text table that has a whole file
-  staged. One undid the other. The window says which to remove first. The same goes for a sound or a picture and the whole
-  file it is in.
+  staged. One undid the other. The window says which to remove first. The same goes for a picture, or one
+  of several sounds, and the whole file it is in. An entry with one sound still takes a new sound after a whole file, and
+  a build puts it into that file. A whole file after the sound is refused.
 - In `vicerpf gui`, a text table now opens with the labels you staged before, so you can edit one, look at another entry and
   come back. Before, the second edit dropped the first.
 - In `vicerpf gui`, picking another entry while a text table or an XML was still loading no longer mixes up the two. The

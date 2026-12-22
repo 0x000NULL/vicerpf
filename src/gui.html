@@ -583,7 +583,10 @@ async function select(row, path) {
   v.innerHTML = `<h2>${esc(path.slice(1))}</h2><div class="meta">Reading…</div>`;
   let info;
   try { info = await (await api('/api/info?p=' + enc(path))).json(); }
-  catch (e) { v.querySelector('.meta').textContent = e.message; return; }
+  catch (e) {
+    if (selected === path) v.querySelector('.meta').textContent = e.message;
+    return;
+  }
   if (selected !== path) return;
   const name = path.split('/').pop();
   const store = info.what === 'texture store';   // its bytes are not served and it is not replaced whole: no Extract, Hex, Replace or drop zone

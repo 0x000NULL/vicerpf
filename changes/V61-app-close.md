@@ -4,5 +4,7 @@
   after the change it is making to the mods.
 - If you close the `vicerpf gui` window during a change that hangs, you can close it again after 30 seconds to stop the change.
   Before, the window stayed open for as long as the change hung.
-- The app's editors keep a staged edit: a table starts from it, a staged file that does not read shows why and has no Stage
+- Staging a file keeps your earlier edit until the new one is written, so closing vicerpf in between loses neither. A change
+  that waits for another one no longer starts once vicerpf is closing.
+- The app's editors keep a staged edit: a table starts from it, a staged file or a list of them that does not read shows why and has no Stage
   button, and an open editor loads again after you replace its file.

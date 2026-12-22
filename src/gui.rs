@@ -73,6 +73,8 @@ struct App<'a> {
     page: String,
     /// held while the installed mods change: two deploys at once would rebuild the same archives, and the window does not end during one
     install: Arc<Mutex<()>>,
+    /// held while a staged file is written. No other lock is taken under it
+    staging: Arc<Mutex<()>>,
     /// set once this program is to end: no new change of the mods starts
     closing: Arc<AtomicBool>,
     /// songs by the snake_case forms of their titles, from credits.tsv in the data folder (`credits`)
@@ -504,18 +506,9 @@ impl App<'_> {
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
         // what is wrong with the request (no such entry, a file of the wrong form or size) is the caller's: 400
         self.check_stage(p, as_, body).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
-        let rel = format!("{}{as_}", p.trim_start_matches('/'));
-        let to = under(&self.work, &rel)?;
-        std::fs::create_dir_all(to.parent().unwrap())?;
-        // a texture's PNG and DDS replace each other: the build refuses both
-        for (a, b) in [(".png", ".dds"), (".dds", ".png")] {
-            if let Some(stem) = rel.strip_suffix(a) {
-                let _ = std::fs::remove_file(self.work.join(format!("{stem}{b}")));
-            }
-        }
-        // a link in the work folder is replaced, not written through to the file it names
-        let _ = std::fs::remove_file(&to);
-        std::fs::write(&to, body).with_context(|| format!("writing {}", to.display()))?;
+        let _held = self.staging.lock().unwrap_or_else(|e| e.into_inner());
+        self.not_closing()?;
+        put_staged(&self.work, &format!("{}{as_}", p.trim_start_matches('/')), body)?;
         self.staged()
     }
 
@@ -606,6 +599,7 @@ impl App<'_> {
 
     fn build(&self, shown: Option<&str>, name: &str, version: &str, author: &str, description: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        self.not_closing()?;
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
         // the manager's rule, so that the window and `mod install` refuse the same names
@@ -651,6 +645,7 @@ impl App<'_> {
     /// `mod order`: `name` to place `to` (1 = first, lowest priority), its archives rebuilt.
     fn order(&self, shown: Option<&str>, name: &str, to: usize) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        self.not_closing()?;
         mods::order(self.ctx, &self.game, &self.same_mods_root(shown)?, name, to)?;
         self.mods()
     }
@@ -815,7 +810,7 @@ impl App<'_> {
     }
 
     fn changes(&self) -> Changes {
-        Changes { install: self.install.clone(), jobs: self.jobs.clone(), closing: self.closing.clone() }
+        Changes { install: self.install.clone(), staging: self.staging.clone(), jobs: self.jobs.clone(), closing: self.closing.clone() }
     }
 
     fn not_closing(&self) -> Result<()> {
@@ -928,6 +923,7 @@ impl App<'_> {
         let vodka = vodka.map(|v| crate::launcher::vodka_mods(&v)).transpose().map_err(refuse)?;
         // not while mods are being installed, nor while a job starts
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        self.not_closing()?;
         let jobs = self.jobs.lock().unwrap();
         busy(&jobs)?;
         let unsaved = self.launcher.write().unwrap_or_else(|e| e.into_inner()).pick(layer, vodka, &env).map_err(refuse)?;
@@ -939,6 +935,7 @@ impl App<'_> {
     /// `mod uninstall`: the mod and its archives go, the others are rebuilt.
     fn uninstall(&self, shown: Option<&str>, name: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        self.not_closing()?;
         mods::uninstall(self.ctx, &self.game, &self.same_mods_root(shown)?, name)?;
         self.mods()
     }
@@ -962,6 +959,7 @@ impl App<'_> {
             None
         };
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        self.not_closing()?;
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
         match (fetched, beside) {
@@ -1508,10 +1506,21 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), closing: Default::default(), credits: credits() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), staging: Default::default(), closing: Default::default(), credits: credits() };
     let _ = changes.set(app.changes());
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
+    if serves {
+        // for a program that runs this as its backend (the native app): the token its calls carry
+        println!("token {}", app.token);
+        println!("Ctrl+C stops");
+        if ends {
+            // the program that read this may be gone before a change is through, and a print that fails would stop the change. Done
+            // before the first request is answered
+            std::io::stdout().flush()?;
+            std::mem::forget((to_null(1)?, to_null(2)?));
+        }
+    }
     std::thread::scope(|scope| -> Result<()> {
         let app = &app;
         scope.spawn(move || {
@@ -1522,21 +1531,34 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
         match open {
             Open::Window => window(&url, app.changes()),
             Open::Browser => open_browser(&url),
-            Open::No { .. } => {
-                // for a program that runs this as its backend (the native app): the token its calls carry
-                println!("token {}", app.token);
-                println!("Ctrl+C stops");
-                if ends {
-                    // the program that read this may be gone before a change is through, and a print that fails would stop the change
-                    std::io::stdout().flush()?;
-                    std::mem::forget((to_null(1)?, to_null(2)?));
-                }
-                loop {
-                    std::thread::park();
-                }
-            }
+            Open::No { .. } => loop {
+                std::thread::park();
+            },
         }
     })
+}
+
+/// Writes the staged file `rel` of the work folder. This program may end at any moment, so the staged edit it replaces stays until the
+/// new one is whole: written beside it, then renamed over it.
+fn put_staged(work: &Path, rel: &str, body: &[u8]) -> Result<()> {
+    let to = under(work, rel)?;
+    std::fs::create_dir_all(to.parent().unwrap())?;
+    let mut part = to.clone().into_os_string();
+    part.push(modpack::PART);
+    let part = PathBuf::from(part);
+    // a link in the work folder is replaced, not written through to the file it names. The rename does the same
+    let _ = std::fs::remove_file(&part);
+    if let Err(e) = std::fs::write(&part, body).and_then(|_| std::fs::rename(&part, &to)) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e).with_context(|| format!("writing {}", to.display()));
+    }
+    // a texture's PNG and DDS replace each other: the build refuses both
+    for (a, b) in [(".png", ".dds"), (".dds", ".png")] {
+        if let Some(stem) = rel.strip_suffix(a) {
+            let _ = std::fs::remove_file(work.join(format!("{stem}{b}")));
+        }
+    }
+    Ok(())
 }
 
 /// Points this program's standard stream `n` (0 input, 1 output, 2 errors) at the null device. Gives what it was.
@@ -1601,6 +1623,7 @@ fn window_icon() -> Option<tao::window::Icon> {
 #[derive(Clone, Default)]
 struct Changes {
     install: Arc<Mutex<()>>,
+    staging: Arc<Mutex<()>>,
     jobs: Arc<Mutex<Vec<Arc<Job>>>>,
     closing: Arc<AtomicBool>,
 }
@@ -1610,9 +1633,9 @@ fn changing(jobs: &[Arc<Job>]) -> bool {
     jobs.iter().any(|j| ["redeploy", "live"].contains(&j.kind.as_str()) && j.running())
 }
 
-/// Waits until nothing changes the installed mods, for this program to end. Gives both locks: while they are kept, no other
-/// change starts. `mod live` puts the archives back without its edits when it is stopped, which needs the mods folder: it is
-/// stopped only after an install is through. One that was started since is stopped too. Once `give_up` says so, the command that is
+/// Waits until nothing changes the installed mods and no staged file is being written, for this program to end.
+/// Gives both locks: while they are kept, no other change starts. `mod live` puts the archives back without its edits when it is
+/// stopped, which needs the mods folder: it is stopped only after an install is through. One that was started since is stopped too. Once `give_up` says so, the command that is
 /// still changing them is cut off. An install that hangs keeps its lock then, and ends with this program.
 fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::MutexGuard<'a, ()>>, std::sync::MutexGuard<'a, Vec<Arc<Job>>>) {
     use std::sync::TryLockError::{Poisoned, WouldBlock};
@@ -1627,7 +1650,9 @@ fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::
             };
         }
         let list = c.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_some() && !changing(&list) {
+        // not kept: a stage that comes later sees that this closes
+        let staging = matches!(c.staging.try_lock(), Err(WouldBlock));
+        if held.is_some() && !staging && !changing(&list) {
             return (held, list);
         }
         let busy = list.iter().filter(|j| ["redeploy", "live"].contains(&j.kind.as_str()) && j.running());
@@ -1648,7 +1673,7 @@ fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::
 fn remove_own_temp(dir: &Path, pid: u32) {
     let own = |name: &str| {
         name == format!("vicerpf_mods.{pid}.dll")
-            || ["install", "zip", "foreign", "gui-check", "gui-glb"].iter().any(|k| name.strip_prefix(&format!("vicerpf-{k}-{pid}")).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+            || ["install", "zip", "foreign", "check", "gui-check", "gui-glb"].iter().any(|k| name.strip_prefix(&format!("vicerpf-{k}-{pid}")).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
     };
     for again in [true, false] {
         let mut left = false;
@@ -1975,7 +2000,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), closing: Default::default(), credits: HashMap::new() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), staging: Default::default(), closing: Default::default(), credits: HashMap::new() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -2186,9 +2211,10 @@ mod tests {
             let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
             write!(c, "{head} HTTP/1.1\r\nHost: 127.0.0.1:0\r\nContent-Length: 0\r\n\r\n").unwrap();
             c.shutdown(std::net::Shutdown::Write).unwrap();
-            let _ = app.handle(l.accept().unwrap().0);
+            app.handle(l.accept().unwrap().0).unwrap();
             let mut out = String::new();
-            c.read_to_string(&mut out).unwrap();
+            // Windows sometimes ends the connection with a reset once the whole answer is here, while other tests start programs
+            let _ = c.read_to_string(&mut out);
             out
         };
         for what in ["install?name=m.zip&", "uninstall?name=m&", "job?kind=redeploy&", "loader?"] {
@@ -2196,7 +2222,88 @@ mod tests {
             assert!(r.starts_with("HTTP/1.1 400 ") && r.contains("vicerpf is closing"), "{what}: {r}");
         }
         assert!(ask("GET /api/jobs?t=").starts_with("HTTP/1.1 200 "));
+        // these were let in before it closed and waited for the install in front of them
+        let late = ["uninstall?name=m", "order?name=m&to=1", "build?name=m", "loader?", "launcher?id=larp"].map(|what| (what, post(&app, &format!("/api/{what}"), None, b"MZ")));
+        let through: Vec<_> = late.iter().filter(|(_, r)| r.0 != "400 Bad Request" || !r.1.contains("vicerpf is closing")).collect();
+        assert!(through.is_empty(), "{through:?}");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A stage that is being written is through before vicerpf ends, and none starts after that. The wait has a limit too.
+    #[test]
+    fn closing_waits_for_a_staged_file() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("stage-closing").unwrap());
+        let (app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        let stage = |v: u32| post(&app, &format!("/api/stage?p={}&as=", paths[0]), None, &a_map(v));
+        assert_eq!(stage(8).0, "200 OK");
+        let c = app.changes();
+        let writing = app.staging.lock().unwrap();
+        let (say, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(finish(&c, &|| false));
+            say.send(()).unwrap();
+        });
+        assert!(done.recv_timeout(Duration::from_millis(500)).is_err(), "closed during a stage");
+        drop(finish(&app.changes(), &|| true));
+        drop(writing);
+        done.recv_timeout(Duration::from_secs(10)).expect("still waiting with no stage");
+        let r = stage(9);
+        assert!(r.0.starts_with("400") && r.1.contains("vicerpf is closing"), "{r:?}");
+        assert_eq!(std::fs::read(app.work.join(&paths[0][1..])).unwrap(), a_map(8));
+    }
+
+    /// Whenever vicerpf ends, a staged file is the old edit or the new one, whole.
+    #[test]
+    fn a_staged_edit_stays_until_the_new_one_is_written() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("stage-whole").unwrap());
+        let (app, _) = window_on(&ctx, &dir.0, vec![]);
+        let w = &app.work;
+        let list = || app.staged().unwrap();
+        let (old, new) = (vec![1u8; 1 << 20], vec![2u8; 1 << 20]);
+        put_staged(w, "x.rpf/a.xml", &old).unwrap();
+        let end = AtomicBool::new(false);
+        let seen = std::thread::scope(|s| {
+            let watch = s.spawn(|| {
+                let mut bad = Vec::new();
+                while !end.load(Ordering::SeqCst) && bad.is_empty() {
+                    match std::fs::read(w.join("x.rpf/a.xml")) {
+                        Ok(b) if b == old || b == new => {}
+                        Ok(b) => bad.push(format!("{} bytes", b.len())),
+                        Err(e) => bad.push(e.to_string()),
+                    }
+                    let l = list();
+                    if l != json!(["x.rpf/a.xml"]) {
+                        bad.push(l.to_string());
+                    }
+                }
+                bad
+            });
+            let done: Vec<_> = (0..200).map(|i| put_staged(w, "x.rpf/a.xml", if i % 2 == 0 { &new } else { &old })).collect();
+            end.store(true, Ordering::SeqCst);
+            let bad = watch.join().unwrap();
+            done.into_iter().for_each(|r| r.unwrap());
+            bad
+        });
+        assert!(seen.is_empty(), "{seen:?}");
+        // one that cannot be written leaves the texture's other form, and nothing half done
+        std::fs::remove_dir_all(w).unwrap();
+        put_staged(w, "x.rpf/t/a.dds", b"dds").unwrap();
+        std::fs::create_dir_all(w.join("x.rpf/t/a.png/in")).unwrap();
+        assert!(put_staged(w, "x.rpf/t/a.png", b"png").is_err());
+        assert_eq!(list(), json!(["x.rpf/t/a.dds"]));
+        assert_eq!(std::fs::read_dir(w.join("x.rpf/t")).unwrap().count(), 2);
+        std::fs::remove_dir_all(w.join("x.rpf/t/a.png")).unwrap();
+        put_staged(w, "x.rpf/t/a.png", b"png").unwrap();
+        assert_eq!(list(), json!(["x.rpf/t/a.png"]));
+        // what an exit left half written is not staged, and is no matter to the next stage
+        let part = w.join(format!("x.rpf/t/a.png{}", modpack::PART));
+        std::fs::write(&part, b"pn").unwrap();
+        assert_eq!(list(), json!(["x.rpf/t/a.png"]));
+        assert_eq!(modpack::mod_files(w, &mut Vec::new()).unwrap().len(), 1);
+        put_staged(w, "x.rpf/t/a.png", b"png2").unwrap();
+        assert!(!part.exists() && std::fs::read(w.join("x.rpf/t/a.png")).unwrap() == b"png2");
     }
 
     /// Not a test of its own: the server that the next one starts as a program, in the folder VICERPF_TEST_SERVE.
@@ -2247,8 +2354,8 @@ mod tests {
                 }
             }
             drop(s.0.stderr.take());
+            // nothing to wait for: it answers a request only once it writes to these pipes no more
             assert!(port != 0 && !token.is_empty(), "the server did not start");
-            std::thread::sleep(Duration::from_millis(300));
             (s, port, token)
         };
         let ask = |port: u16, head: String| {
@@ -2280,7 +2387,7 @@ mod tests {
     fn only_its_own_temporary_files_are_removed() {
         let dir = Gone(std::env::temp_dir().join(format!("vicerpf-own-temp-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir.0);
-        let (own, other) = (["vicerpf-install-12-0", "vicerpf-zip-12-3", "vicerpf-foreign-12-4", "vicerpf-gui-glb-12-ab"], ["vicerpf-install-123-0", "vicerpf-install-1-12", "vicerpf-zip-112-3", "vicerpf-names-12", "other-12"]);
+        let (own, other) = (["vicerpf-install-12-0", "vicerpf-check-12-5", "vicerpf-zip-12-3", "vicerpf-foreign-12-4", "vicerpf-gui-glb-12-ab"], ["vicerpf-install-123-0", "vicerpf-check-123-0", "vicerpf-install-1-12", "vicerpf-zip-112-3", "vicerpf-names-12", "other-12"]);
         for d in own.iter().chain(&other) {
             std::fs::create_dir_all(dir.0.join(d).join("a")).unwrap();
             std::fs::write(dir.0.join(d).join("a/f"), b"x").unwrap();
@@ -2458,6 +2565,7 @@ mod tests {
             token: String::new(),
             page: String::new(),
             install: Default::default(),
+            staging: Default::default(),
             closing: Default::default(),
             credits: HashMap::new(),
         }
@@ -2697,6 +2805,12 @@ mod tests {
         no(stage(&paths[0], "", &one(5)), edit);
         put(&format!("{}.OPUS", &paths[0][1..]), b"any");
         no(stage(&paths[0], "", &one(5)), edit);
+
+        // the other way round it is taken: a build puts the sound into the whole file
+        std::fs::remove_dir_all(&app.work).unwrap();
+        ok(stage(&paths[0], "", &one(5)));
+        ok(stage(&paths[0], ".wav", &wav));
+        assert_eq!(app.staged().unwrap().as_array().unwrap().len(), 2);
 
         // one of two sounds
         std::fs::remove_dir_all(&app.work).unwrap();
