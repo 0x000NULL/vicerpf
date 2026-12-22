@@ -33,6 +33,9 @@ pub fn kind(dir: &Path) -> Option<&'static str> {
     if dir.join("pack.json").is_file() {
         return Some("HorizonMods pack");
     }
+    if dir.join("mod.json").is_symlink() {
+        return Some("openrage-mod/1"); // (`openrage` refuses it)
+    }
     let j = read_json(&dir.join("mod.json")).ok()?;
     let has = |keys: &[&str]| keys.iter().any(|k| !j[*k].is_null());
     if has(&["spec"]) && !has(&["schema", "format"]) {
@@ -42,9 +45,14 @@ pub fn kind(dir: &Path) -> Option<&'static str> {
     known.then_some("openrage-mod/1")
 }
 
+/// The text of a manifest.
+fn text(p: &Path) -> Result<String> {
+    crate::mods::own_file(p)?;
+    crate::unconvert::utf8(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?, p)
+}
+
 fn read_json(p: &Path) -> Result<Value> {
-    let t = crate::unconvert::utf8(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?, p)?;
-    serde_json::from_str(&t).with_context(|| format!("reading {}", p.display()))
+    serde_json::from_str(&text(p)?).with_context(|| format!("reading {}", p.display()))
 }
 
 /// A path a package gives, as it is written into the mod folder: `mods::plain`, or the package is refused.
@@ -62,7 +70,8 @@ fn within(dir: &Path, rel: &str) -> Result<PathBuf> {
     if r.starts_with('/') || !kept.is_empty() {
         plain(if r.starts_with('/') { &r } else { &kept })?;
     }
-    if crate::mods::link_in(dir, &kept).is_some() {
+    // (the package folder itself may be a link: whoever installs it chose it)
+    if !kept.is_empty() && crate::mods::link_in(dir, &kept).is_some() {
         return Err(unsafe_mod(format!("{rel:?} goes through a link or junction, which can lead out of the mod's folder")));
     }
     Ok(dir.join(kept))
@@ -94,7 +103,7 @@ struct Made {
     nameless: bool,
 }
 
-/// The vicerpf mod folder made of the package in `dir` (under `out`, which is emptied first), for `game`. What it
+/// The vicerpf mod folder made of the package in `dir` (under `out`, an empty folder), for `game`. What it
 /// says on the way is added to `notes`. `name` is what a package that gives no name is
 /// called, and what that is from ("zip" or "folder"): None for its folder's name. The manifest says so then (`NAMED_AFTER`).
 pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, name: Option<(&str, &str)>, out: &Path, notes: &mut Vec<String>) -> Result<PathBuf> {
@@ -114,15 +123,19 @@ pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, name: Option<(&str, &str)>, o
         notes.push(format!("{shown}: {w}"));
     }
     ensure!(!made.files.is_empty() || !made.patches.is_empty(), "{shown}: the package of {k} has no file vicerpf can place in the game's archives");
-    // the name and every path are checked before anything is removed or written
+    // the name and every path are checked before anything is written
     crate::mods::check_name(made.m["name"].as_str().unwrap_or_default()).context("nothing was installed")?;
     let list: Vec<&String> = made.files.iter().map(|f| &f.0).chain(made.patches.iter().map(|p| &p.0)).collect();
     list.iter().try_for_each(|rel| plain(rel))?;
-    let _ = std::fs::remove_dir_all(out);
     for rel in &list {
         std::fs::create_dir_all(out.join(rel).parent().unwrap())?;
     }
+    #[cfg(test)]
+    crate::mods::tests::meanwhile("converted");
     for (rel, src) in &made.files {
+        // looked at again now: the folder may have changed since the package was read
+        let own = src.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
+        crate::mods::listed(dir, &own).context("nothing was installed")?;
         std::fs::copy(src, out.join(rel)).with_context(|| format!("copying {}", src.display()))?;
     }
     for (rel, text) in &made.patches {
@@ -193,7 +206,10 @@ fn openrage(dir: &Path, called: &str) -> Result<Made> {
     }
     for r in j["replacements"].as_array().into_iter().flatten() {
         let virt = r["virtual"].as_str().context("a replacement without virtual")?.replace('\\', "/").to_ascii_lowercase();
-        plain(&virt)?;
+        // (one that is not placed is left out with a warning, whatever its text)
+        if place_key(&virt).is_some() {
+            plain(&virt)?;
+        }
         let src = inside(dir, r["source"].as_str().context("a replacement without source")?)?;
         // a later replacement of a path the folders gave wins
         made.files.retain(|f| !place_key(&virt).is_some_and(|k| f.0.eq_ignore_ascii_case(&k)));
@@ -212,7 +228,7 @@ fn place_key(virt: &str) -> Option<String> {
 
 fn lml(dir: &Path, called: &str) -> Result<Made> {
     let p = dir.join("install.xml");
-    let text = crate::unconvert::utf8(&std::fs::read(&p)?, &p)?;
+    let text = text(&p)?;
     let x = roxmltree::Document::parse(&text).with_context(|| format!("reading {}", p.display()))?;
     let root = x.root_element();
     ensure!(root.has_tag_name("EasyInstall"), "install.xml: its root is <{}>, not <EasyInstall>", root.tag_name().name());
@@ -227,8 +243,10 @@ fn lml(dir: &Path, called: &str) -> Result<Made> {
         let game_path = child(r, "GamePath").context("a FileReplacement without GamePath")?.replace('\\', "/");
         let body = inside(dir, &child(r, "FilePath").context("a FileReplacement without FilePath")?)?;
         ensure!(game_path.to_ascii_lowercase().contains(".rpf/"), "{game_path}: not a path into an archive (<archive>.rpf/<row>)");
+        // (one slash in front is taken as the game folder's root; `convert` checks the rest)
+        let game_path = game_path.strip_prefix('/').unwrap_or(&game_path);
         if game_path.starts_with('/') {
-            plain(&game_path)?;
+            plain(game_path)?;
         }
         made.files.push((game_path.split('/').filter(|s| !s.is_empty()).map(part).collect::<Vec<_>>().join("/"), body));
     }
@@ -260,7 +278,7 @@ fn places(text: &str, key: &str) -> Result<Vec<usize>> {
 
 fn forge9(ctx: &Ctx, game: &Path, dir: &Path) -> Result<Made> {
     let p = dir.join("mod.toml");
-    let text = crate::unconvert::utf8(&std::fs::read(&p)?, &p)?;
+    let text = text(&p)?;
     let t: toml::Value = toml::from_str(&text).with_context(|| format!("reading {}", p.display()))?;
     let get = |v: &toml::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
     let head = t.get("mod").context("mod.toml: no [mod] table")?;

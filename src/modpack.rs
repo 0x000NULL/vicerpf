@@ -8,7 +8,7 @@
 
 use crate::{texttable, ttpf, unconvert, Ctx};
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::{platform::Platform, rpf::{self, Archive}, write};
 
@@ -52,7 +52,9 @@ pub(crate) fn files_and_links(dir: &Path) -> Result<(Vec<(String, PathBuf)>, Vec
 /// for it goes by that path below the output folder.
 pub fn mod_files(src: &Path, warnings: &mut Vec<String>) -> Result<Vec<(String, PathBuf)>> {
     let all: Vec<_> = files(src)?.into_iter().filter(|f| f.0 != crate::mods::MANIFEST).collect();
-    if !src.join(crate::mods::MANIFEST).is_file() {
+    let path = src.join(crate::mods::MANIFEST);
+    crate::mods::own_file(&path)?;
+    if !path.is_file() {
         return all_plain(all);
     }
     let m = crate::mods::manifest_json(src)?;
@@ -81,8 +83,6 @@ fn shown(p: &Path) -> String {
 pub(crate) fn check_out(src: &Path, out: &Path) -> Result<()> {
     use std::path::Component;
     let refuse = |link: &Path| anyhow!("{}: a link or junction in the mod folder, where the output goes: choose another --out, or delete that link", shown(link));
-    let real = |p: &Path| p.canonicalize().with_context(|| format!("reading {}", p.display()));
-    let src_real = real(src)?;
     let mut path = std::path::absolute(out)?;
     let mut done = PathBuf::new();
     for hops in 0.. {
@@ -98,7 +98,7 @@ pub(crate) fn check_out(src: &Path, out: &Path) -> Result<()> {
                 }
                 Component::Normal(name) if done.join(name).is_symlink() => {
                     let link = done.join(name);
-                    if real(&done)?.starts_with(&src_real) {
+                    if crate::mods::under(&done, src)? {
                         return Err(refuse(&link));
                     }
                     let to = std::fs::read_link(&link).with_context(|| format!("reading {}", link.display()))?;
@@ -116,10 +116,9 @@ pub(crate) fn check_out(src: &Path, out: &Path) -> Result<()> {
     if !done.is_dir() {
         return Ok(());
     }
-    let out_real = real(&done)?;
-    let links = if out_real.starts_with(&src_real) {
+    let links = if crate::mods::under(&done, src)? {
         files_and_links(&done)?.1
-    } else if src_real.starts_with(&out_real) {
+    } else if crate::mods::under(src, &done)? {
         files_and_links(src)?.1
     } else {
         Vec::new()
@@ -835,7 +834,7 @@ fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option
     if !r.errors.is_empty() {
         bail!("{}", r.errors.join("\n"));
     }
-    let mut f = std::io::BufWriter::new(std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?);
+    let mut f = std::io::BufWriter::new(crate::mods::new_file(dest).with_context(|| format!("creating {}", dest.display()))?);
     ttpf::write(&st, &edits, &mut f)?;
     f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     ttpf::read_back(dest, &edits).context("reading back the store written")
@@ -903,6 +902,9 @@ pub fn pack_loose(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<Vec<
     r
 }
 
+/// What a loose file's name ends in while it is written. Not `.partial`: the mod may have a file of that name.
+const LOOSE_PART: &str = "vicerpf-partial";
+
 fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, out: &Path) -> Result<Vec<String>> {
     let (streamed, list) = loose_streamed(ctx, game, list)?;
     // the game's own collision went to stream/; a new one that would go out as a file of its own loses the box the
@@ -915,10 +917,14 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         ensure!(!own_file, "{rel}: new collision needs its box in the archive's table, which a loose file does not have: pack it without --loose");
     }
     let mut written: Vec<String> = Vec::new();
+    let mut folders = HashMap::new();
+    for (rel, _) in &streamed {
+        not_the_games_of(&out.join(rel), game, rel, None, &mut folders)?;
+    }
     for (rel, bytes) in streamed {
         let dest = out.join(&rel);
         std::fs::create_dir_all(dest.parent().unwrap())?;
-        std::fs::write(&dest, bytes).with_context(|| format!("writing {}", dest.display()))?;
+        crate::mods::write_whole(&dest, LOOSE_PART, &bytes)?;
         written.push(rel);
     }
     // a file inside an archive nested in a top one with a mount needs only that archive: it is copied out of the game
@@ -955,12 +961,18 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         }
         let dest = out.join(&rel);
         std::fs::create_dir_all(dest.parent().unwrap())?;
-        std::fs::write(&dest, bytes).with_context(|| format!("writing {}", dest.display()))?;
+        not_the_games_of(&dest, game, &rel, None, &mut folders)?;
+        crate::mods::write_whole(&dest, LOOSE_PART, bytes)?;
         written.push(rel);
         Ok(true)
     };
+    // a whole archive goes out for the first of its files; the others of them are in it
+    let mut done = HashSet::new();
     for (rel, _) in list {
         if let Some((top, nested)) = nested_of(game, rel) {
+            if !done.insert(format!("{top}/{nested}")) {
+                continue;
+            }
             let built = alone_out.join(&top).join(&nested);
             put(format!("{}/{nested}", mount_of(&top).unwrap()), &std::fs::read(&built).with_context(|| format!("reading the packed {}", built.display()))?)?;
             continue;
@@ -970,7 +982,10 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         let top = parts[..k].join("/");
         let whole = |top: &str| std::fs::read(work.join(top)).with_context(|| format!("reading the packed {top}"));
         let Some(mount) = mount_of(&top).filter(|_| !is_store(&top)) else {
-            make_folder(&out.join("g").join(&top), &game.join(&top), &top, &mut Vec::new())?;
+            if !done.insert(top.clone()) {
+                continue;
+            }
+            make_folder(&out.join("g").join(&top), game, &top, None, &mut Vec::new())?;
             put(format!("g/{top}"), &whole(&top)?)?;
             continue;
         };
@@ -1190,7 +1205,7 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 
 /// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
-    let written = commit(ctx, build(ctx, game, files, out, stored)?)?;
+    let written = commit(ctx, build(ctx, game, files, out, stored, None)?)?;
     for w in &written {
         let _ = std::fs::remove_file(aside(&out.join(w)));
     }
@@ -1231,18 +1246,110 @@ fn make_folders(dir: &Path, made: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Makes the folder `dest` goes in (`make_folders`); an error when `dest` is the game's own file `archive`. That is looked at
-/// after the folder is made: a path through a folder that is not there yet leads nowhere.
-fn make_folder(dest: &Path, archive: &Path, rel: &str, made: &mut Vec<PathBuf>) -> Result<()> {
+/// Whether what is in `dir`, a folder in the game folder, is not the game's: `dir` is in a folder called `mods` (it may be
+/// the mods folder), or in the `rpf` folder of the mods folder `root`, when given and when that `rpf` is a folder, not a link.
+pub fn kept(dir: &Path, game: &Path, root: Option<&Path>) -> Result<bool> {
+    use crate::mods::under;
+    let dir = dir.canonicalize().with_context(|| format!("reading {}", dir.display()))?;
+    if let Some(m) = dir.ancestors().find(|d| d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("mods"))) {
+        if under(m, game)? && !under(game, m)? {
+            return Ok(true);
+        }
+    }
+    match root.map(|r| r.join("rpf")) {
+        Some(rpf) if rpf.is_dir() && !rpf.is_symlink() => under(&dir, &rpf),
+        _ => Ok(false),
+    }
+}
+
+/// An error when `dest` is a file of the game: the game's own `rel`, or one that is in the game folder already and not in
+/// a folder that is `kept`. `root` is the mods folder when `dest` goes into its `rpf`; None for a folder the player gives.
+/// With `root`, a file that is not there yet may not go into such a folder of the game either.
+pub fn not_the_games(dest: &Path, game: &Path, rel: &str, root: Option<&Path>) -> Result<()> {
+    not_the_games_of(dest, game, rel, root, &mut HashMap::new())
+}
+
+/// `not_the_games` for many files: `folders` has, for each folder one was in, whether files may be replaced there, so that
+/// is looked up once. Where each `dest` really is, and whether it is the game's `rel`, is still looked up each time.
+fn not_the_games_of(dest: &Path, game: &Path, rel: &str, root: Option<&Path>, folders: &mut HashMap<PathBuf, bool>) -> Result<()> {
+    use crate::mods::{folder_id, under};
+    let real = |p: &Path| match p.canonicalize() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        r => r.map(Some).with_context(|| format!("reading {}", p.display())),
+    };
+    let there = real(dest)?;
+    let at = match (&there, dest.parent(), dest.file_name()) {
+        (Some(at), ..) => at.clone(),
+        (None, Some(up), Some(name)) if root.is_some() => match real(up)? {
+            Some(up) => up.join(name),
+            None => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    let dir = at.parent().unwrap_or(&at);
+    let id = |p: &Path| folder_id(p).with_context(|| format!("reading {}", p.display()));
+    let own = match real(&game.join(rel))?.filter(|_| there.is_some()) {
+        // (one file under two names)
+        Some(own) if root.is_some() && id(&own)? == id(&at)? => true,
+        Some(own) if own.file_name() == at.file_name() => {
+            let o = own.parent().unwrap_or(&own);
+            under(o, dir)? && under(dir, o)?
+        }
+        _ => false,
+    };
+    let free = match folders.get(dir) {
+        Some(&free) => free,
+        None => {
+            let free = !under(dir, game)? || kept(dir, game, root)?;
+            folders.insert(dir.to_path_buf(), free);
+            free
+        }
+    };
+    let free = free && (there.is_none() || under(dir, game)? || !is_the_games(&at, game, root)?);
+    ensure!(!own && free, "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
+    Ok(())
+}
+
+/// Whether the archive or texture store `at` is one in the game folder, though its path does not show it. One that is in a
+/// `kept` folder is not the game's. A second name of one elsewhere counts with `root` only, as in `not_the_games_of`.
+fn is_the_games(at: &Path, game: &Path, root: Option<&Path>) -> Result<bool> {
+    let id = |p: &Path| crate::mods::folder_id(p).with_context(|| format!("reading {}", p.display()));
+    let (Some(name), Some(dir)) = (at.file_name(), at.parent()) else { return Ok(false) };
+    if !at.extension().is_some_and(|e| e.eq_ignore_ascii_case("rpf") || e.eq_ignore_ascii_case("ttpf")) {
+        return Ok(false);
+    }
+    let mut stack = vec![game.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let list = match std::fs::read_dir(&d) {
+            // (what this user may not list stays out, as in `under`)
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => continue,
+            r => r.with_context(|| format!("reading {}", d.display()))?,
+        };
+        for f in list {
+            let f = f?;
+            let (p, kind) = (f.path(), f.file_type()?);
+            if kind.is_dir() {
+                stack.push(p);
+            } else if kind.is_file() && f.file_name().eq_ignore_ascii_case(name) && id(&p)? == id(at)? && (root.is_some() || id(&d)? == id(dir)?) && !kept(&d, game, root)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Makes the folder `dest` goes in (`make_folders`); an error when `dest` is a file of the game (`not_the_games`). That is
+/// looked at after the folder is made: a path through a folder that is not there yet leads nowhere.
+fn make_folder(dest: &Path, game: &Path, rel: &str, root: Option<&Path>, made: &mut Vec<PathBuf>) -> Result<()> {
     let dir = dest.parent().unwrap();
     make_folders(dir, made).with_context(|| format!("making {}", dir.display()))?;
-    ensure!(dest.canonicalize().ok() != Some(archive.canonicalize()?), "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
-    Ok(())
+    not_the_games(dest, game, rel, root)
 }
 
 /// Every archive and store `files` go into, written beside its place under `out` and read back; on any
 /// error none of them is left, nor a folder made for them, and nothing in `out` has changed (`commit` puts them in place).
-pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<Built>> {
+/// `root` is the mods folder when `out` is its `rpf` (`not_the_games`).
+pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, root: Option<&Path>) -> Result<Vec<Built>> {
     let folders = folders(&files);
     let (plan, left) = plan(game, files);
     print_warnings(&Report { warnings: left, ..Report::default() });
@@ -1252,7 +1359,7 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     let r = (|| -> Result<()> {
         for (_, (archive, rel, files)) in plan {
             let dest = out.join(&rel);
-            make_folder(&dest, &archive, &rel, &mut made)?;
+            make_folder(&dest, game, &rel, root, &mut made)?;
             let mut r = Report { stored, folders: folders.clone(), ..Report::default() };
             let n = files.len();
             let tmp = PathBuf::from(format!("{}.partial", dest.display()));
@@ -1262,7 +1369,7 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
                 continue;
             }
             let a = Archive::open(&ctx.exe, &archive)?;
-            let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+            let mut f = std::io::BufWriter::new(crate::mods::new_file(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
             let n = rebuild(ctx, &a, files, Some(&mut f), &mut r);
             print_warnings(&r);
             if n.is_ok() && !r.errors.is_empty() {
@@ -1393,8 +1500,7 @@ pub fn signed_list(root: &Path, gone: &[String], built: &[Built]) -> Result<()> 
         let _ = std::fs::remove_file(&p);
         return Ok(());
     }
-    std::fs::write(&p, lines.join("\n") + "\n")?;
-    Ok(())
+    crate::mods::write_whole(&p, "partial", (lines.join("\n") + "\n").as_bytes())
 }
 
 /// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
@@ -1435,7 +1541,7 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
     crate::mods::there(src)?;
     // a zip: checked as the mod folder `mod install` finds in it
     if src.is_file() {
-        let tmp = crate::mods::new_temp("check-zip")?;
+        let tmp = vicerpf_core::temp::folder("check-zip")?;
         let r = match crate::mods::unzip(src, &tmp) {
             // refused for what is in it. A file that is no zip has no mod to check
             Err(e) if std::fs::File::open(src).is_ok_and(|z| zip::ZipArchive::new(z).is_ok()) => found(Err(e)),
@@ -1444,7 +1550,6 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
                 check_as(ctx, game, &dir, Some((&name, from)), mods).map(clean)
             }),
         };
-        let _ = std::fs::remove_dir_all(&tmp);
         return r.with_context(|| format!("checking {}", src.display()));
     }
     let at = crate::mods::mod_or_self(src)?;
@@ -1455,9 +1560,8 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
     }
     // another tool's package: checked as the mod folder `mod install` makes of it
     if crate::foreign::kind(src).is_some() {
-        let tmp = crate::mods::new_temp("foreign-check")?;
+        let tmp = vicerpf_core::temp::folder("foreign-check")?;
         let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods)).map(clean);
-        let _ = std::fs::remove_dir_all(&tmp);
         return found(r);
     }
     match check_own(ctx, game, src, mods).transpose() {
@@ -2379,7 +2483,7 @@ pub(crate) mod tests {
         e.write_header().unwrap().write_image_data(&[255, 0, 255, 255].repeat(64 * 64)).unwrap();
         std::fs::write(&f, &png).unwrap();
         let out = tmp.join("out");
-        let built = build(&ctx, &dir, vec![(rel.to_string(), f)], &out, false).unwrap();
+        let built = build(&ctx, &dir, vec![(rel.to_string(), f)], &out, false, None).unwrap();
         assert!(built[0].signed, "written in place");
         let p = built[0].tmp.clone();
         assert_eq!(std::fs::metadata(&p).unwrap().len(), std::fs::metadata(dir.join("textures.rpf")).unwrap().len());
@@ -2748,6 +2852,197 @@ pub(crate) mod tests {
             assert!(format!("{:#}", r.unwrap_err()).contains("the output folder is the game's"));
         }
         assert_eq!(files(&game).unwrap().iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["x.rpf", "x.start"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files that the game folder has already stay as they are, also when the output folder gives them another name
+    /// than the archive they are made of. What an earlier pack wrote into a `mods` folder in it is written again.
+    #[test]
+    fn files_in_the_game_folder_are_not_replaced() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-ingame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cols = [(COL_LOC, 24), (COL_NAME, 8)];
+        let mut wrong = Vec::new();
+        // the archive edited, another file of the game that the output would replace, the game folder, the output folder
+        for (top, other, game, out, loose) in [
+            ("audio.rpf", "audio/b.txt", "g", "g", true),
+            ("x.rpf", "sub/x.rpf", "g", "g/sub", false),
+            ("x.rpf", "sub/x.rpf", "mods/g", "mods/g/sub", false),
+            ("x.rpf", "sub/x.rpf", "mods", "mods/sub", false),
+            ("x.rpf", "x.rpf", "g", "", true),
+        ] {
+            let (game, src, out) = (dir.join(game), dir.join("src"), dir.join(out));
+            for d in [&game, &src.join(top)] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            archive(&ctx, &game.join(top), &cols, vec![("b.txt", None, b"game".to_vec())]);
+            std::fs::write(src.join(top).join("b.txt"), b"changed").unwrap();
+            if other != top {
+                std::fs::create_dir_all(game.join(other).parent().unwrap()).unwrap();
+                std::fs::write(game.join(other), b"the game's").unwrap();
+            }
+            let before = std::fs::read(game.join(other)).unwrap();
+            let r = if loose { pack_loose(&ctx, &game, &src, &out).map(|_| ()) } else { pack(&ctx, &game, &src, &out) };
+            let said = r.err().map(|e| format!("{e:#}")).unwrap_or_default();
+            if std::fs::read(game.join(other)).unwrap() != before || !said.contains("the output folder is the game's") {
+                wrong.push(format!("{} to {}: {said:?}", game.display(), out.display()));
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        linked_field(&ctx, &dir);
+        for _ in 0..2 {
+            pack(&ctx, &dir.join("g"), &dir.join("mod"), &dir.join("g/mods/rpf")).unwrap();
+            pack_loose(&ctx, &dir.join("g"), &dir.join("mod"), &dir.join("g/Mods/loose")).unwrap();
+        }
+        // a loose resource
+        let own = dir.join("stream/a.ztyp");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, b"the game's").unwrap();
+        assert!(not_the_games(&own, &dir.join("stream"), "stream/a.ztyp", None).is_err());
+        assert!(not_the_games(&own, &dir.join("g"), "stream/a.ztyp", None).is_ok());
+        assert!(not_the_games(&dir.join("stream/b.ztyp"), &dir.join("stream"), "stream/b.ztyp", None).is_ok());
+        // a path that can't be read, for another reason than that nothing is there, is not taken for a free one
+        #[cfg(unix)]
+        {
+            crate::mods::tests::link(&dir.join("round"), &dir.join("round"));
+            assert!(not_the_games(&dir.join("round"), &dir.join("g"), "round", None).is_err());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Another spelling of a folder is the same folder: the mod folder by the computer's own share.
+    #[cfg(windows)]
+    #[test]
+    fn folders_are_told_apart_by_what_they_are() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-spelling-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        crate::mods::tests::link(&dir.join("mine"), &dir.join("mod/out"));
+        let mut out = Vec::new();
+        for other in crate::mods::tests::by_share(&dir) {
+            assert!(crate::mods::under(&other.join("mod/pack"), &dir.join("mod")).unwrap() && crate::mods::under(&dir.join("mod"), &other).unwrap());
+            assert!(!crate::mods::under(&other.join("mine"), &dir.join("mod")).unwrap());
+            let r = pack(&ctx, &dir.join("g"), &other.join("mod"), &dir.join("mod/out"));
+            assert!(format!("{:#}", r.unwrap_err()).contains("choose another --out"));
+            let r = crate::live::live(&ctx, &dir.join("g"), &other.join("mod"), Some(&dir.join("mod/out")), None, false);
+            assert!(format!("{:#}", r.unwrap_err()).contains("choose another --out"));
+            let r = pack(&ctx, &other.join("g"), &dir.join("mod"), &dir.join("g"));
+            assert!(format!("{:#}", r.unwrap_err()).contains("the output folder is the game's"));
+            out.push(other.join("g"));
+        }
+        out.push(dir.join("g").canonicalize().unwrap());
+        let all = || files(&dir).unwrap().into_iter().map(|(rel, p)| (rel, std::fs::read(p).unwrap())).collect::<Vec<_>>();
+        let before = all();
+        for out in out {
+            let r = [pack(&ctx, &dir.join("g"), &dir.join("mod"), &out), crate::live::live(&ctx, &dir.join("g"), &dir.join("mod"), Some(&out), None, false)];
+            for r in r {
+                assert!(format!("{:#}", r.unwrap_err()).contains("the output folder is the game's"), "{}", out.display());
+                assert!(all() == before, "{}: a file changed", out.display());
+            }
+        }
+        assert_eq!(files(&dir.join("mine")).unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files that can't be replaced now (on a share, ones that are open elsewhere) are not lost.
+    #[cfg(windows)]
+    #[test]
+    fn output_that_cannot_be_replaced_stays() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-openout-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        for other in crate::mods::tests::by_share(&dir) {
+            for (at, loose) in [("out/vicerpf-signed.txt", false), ("loose/common/b.txt", true)] {
+                let make = || match loose {
+                    true => pack_loose(&ctx, &dir.join("g"), &dir.join("mod"), &other.join("loose")).map(|_| ()),
+                    false => {
+                        let b = Built { rel: "b.txt".into(), tmp: PathBuf::new(), dest: dir.join("mine/b.txt"), files: 1, signed: true };
+                        signed_list(&other.join("out"), &[], &[b])
+                    }
+                };
+                std::fs::create_dir_all(dir.join(at).parent().unwrap()).unwrap();
+                make().unwrap();
+                let new = std::fs::read(dir.join(at)).unwrap();
+                std::fs::write(dir.join(at), b"old").unwrap();
+                let open = std::fs::File::open(other.join(at)).unwrap();
+                let r = make();
+                drop(open);
+                let now = std::fs::read(dir.join(at)).unwrap_or_else(|e| panic!("{at}: gone ({e}), {r:?}"));
+                assert!(now == if r.is_ok() { new } else { b"old".to_vec() }, "{at}: {r:?}");
+                make().unwrap();
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A second name of one of the game's archives counts as the game's, also when it is in a mods folder. A copy of
+    /// one does not, and neither does a second name of an archive in the game's own `mods` folder.
+    #[test]
+    fn an_archive_of_the_game_is_known_by_its_file() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-byfile-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        let (g, root) = (dir.join("g"), dir.join("mine"));
+        std::fs::create_dir_all(g.join("mods/rpf")).unwrap();
+        std::fs::create_dir_all(root.join("rpf")).unwrap();
+        std::fs::copy(g.join("common.rpf"), g.join("mods/rpf/y.rpf")).unwrap();
+        std::fs::copy(g.join("common.rpf"), root.join("rpf/common.rpf")).unwrap();
+        std::fs::hard_link(g.join("pack/s/x.rpf"), root.join("rpf/x.rpf")).unwrap();
+        std::fs::hard_link(g.join("mods/rpf/y.rpf"), root.join("rpf/y.rpf")).unwrap();
+        for (rel, ok) in [("x.rpf", false), ("y.rpf", true), ("common.rpf", true)] {
+            let r = not_the_games(&root.join("rpf").join(rel), &g, rel, Some(&root));
+            assert_eq!(r.is_ok(), ok, "{rel}: {r:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Many files checked with one list of folders: each folder and each file has its own answer.
+    #[test]
+    fn a_folder_looked_up_once_answers_for_itself() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-onelookup-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        std::fs::write(dir.join("g/more.txt"), b"game").unwrap();
+        crate::mods::tests::link(&dir.join("g/pack"), &dir.join("mine/linked"));
+        let mut folders = HashMap::new();
+        for _ in 0..2 {
+            for (at, rel, ok) in [
+                ("mine/b.txt", "common/b.txt", true),
+                ("mine/linked/s/x.rpf", "common/linked/s/x.rpf", false),
+                ("g/more.txt", "common/more.txt", false),
+                ("mine/b.txt", "common/c.txt", true),
+            ] {
+                assert_eq!(not_the_games_of(&dir.join(at), &dir.join("g"), rel, None, &mut folders).is_ok(), ok, "{at}");
+            }
+        }
+        assert_eq!(folders.len(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that is in the way of a new one is taken away, not written into: it may be another file's second name.
+    #[test]
+    fn output_is_not_written_into_a_file_with_two_names() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-twonames-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        let mine = dir.join("mine/b.txt");
+        for (at, loose) in [("out/common.rpf.partial", false), ("out/vicerpf-signed.txt", false), ("loose/common/b.txt", true)] {
+            let at = dir.join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::hard_link(&mine, &at).unwrap();
+            if loose {
+                pack_loose(&ctx, &dir.join("g"), &dir.join("mod"), &dir.join("loose")).unwrap();
+            } else {
+                pack(&ctx, &dir.join("g"), &dir.join("mod"), &dir.join("out")).unwrap();
+            }
+            assert_eq!(std::fs::read(&mine).unwrap(), b"mine", "{}", at.display());
+        }
+        let to = dir.join("new.json");
+        std::fs::hard_link(&mine, dir.join("new.json.partial")).unwrap();
+        crate::mods::write_json(&to, &serde_json::json!({})).unwrap();
+        assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

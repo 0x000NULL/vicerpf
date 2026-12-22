@@ -40,6 +40,10 @@ puremp3 = "0.1.0"
 # other tools' packages: forge9's mod.toml
 toml = "1"
 
+# two paths to one folder or file (Unix has the device and inode numbers in std)
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
+
 # the gui window: the system WebView (WebView2, WKWebView); elsewhere the gui opens in the browser
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 wry = "0.58"

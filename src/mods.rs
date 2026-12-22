@@ -22,6 +22,7 @@ use crate::{modpack, newcar, Ctx};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use vicerpf_core::platform::PLATFORMS;
 use vicerpf_core::write;
@@ -222,17 +223,14 @@ pub fn fetch_loader() -> Result<Vec<u8>> {
 
 /// Copy the loader `from` into the mods folder `root` (made if it is not there); returns where it went.
 pub fn install_loader(root: &Path, from: &Path) -> Result<PathBuf> {
-    std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
-    let to = root.join(LOADER);
-    std::fs::copy(from, &to).with_context(|| format!("copying {} to {}", from.display(), to.display()))?;
-    Ok(to)
+    write_loader(root, &std::fs::read(from).with_context(|| format!("reading {}", from.display()))?)
 }
 
 /// `bytes` written into the mods folder `root` (made if it is not there) as the loader; returns where.
 pub fn write_loader(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
     std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
     let to = root.join(LOADER);
-    std::fs::write(&to, bytes).with_context(|| format!("writing {}", to.display()))?;
+    write_whole(&to, "partial", bytes)?;
     Ok(to)
 }
 
@@ -279,10 +277,17 @@ fn read_json(p: &Path) -> Result<Value> {
 }
 
 /// Written beside and renamed: a stop or a full disk leaves the file as it was, never half a new one.
-fn write_json(p: &Path, v: &Value) -> Result<()> {
+pub(crate) fn write_json(p: &Path, v: &Value) -> Result<()> {
     std::fs::create_dir_all(p.parent().unwrap())?;
-    let tmp = PathBuf::from(format!("{}.partial", p.display()));
-    let r = std::fs::write(&tmp, serde_json::to_string_pretty(v)? + "\n").and_then(|_| patiently(|| std::fs::rename(&tmp, p)));
+    write_whole(p, "partial", (serde_json::to_string_pretty(v)? + "\n").as_bytes())
+}
+
+/// Writes `bytes` as the file `p`: beside it first, as `<p>.<ext>`, then in its place. When that fails, a file that was
+/// at `p` is as it was.
+pub(crate) fn write_whole(p: &Path, ext: &str, bytes: &[u8]) -> Result<()> {
+    let mut tmp = p.as_os_str().to_owned();
+    tmp.push(format!(".{ext}"));
+    let r = new_file(Path::new(&tmp)).and_then(|mut f| f.write_all(bytes)).and_then(|_| patiently(|| std::fs::rename(&tmp, p)));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -304,10 +309,61 @@ pub(crate) fn plain(f: &str) -> bool {
     crate::safe(f) == f
 }
 
-/// The first link or junction on the way from `dir` to `f` in it: it would bring in a file from outside.
+/// What tells a folder or file apart, however its path is spelled.
+#[cfg(unix)]
+pub(crate) fn folder_id(p: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).map(|m| (m.dev(), m.ino()))
+}
+#[cfg(windows)]
+pub(crate) fn folder_id(p: &Path) -> std::io::Result<same_file::Handle> {
+    same_file::Handle::from_path(p)
+}
+
+/// The same for a file that is open: its path may be another file's by now.
+#[cfg(unix)]
+fn open_id(f: &std::fs::File) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    f.metadata().map(|m| (m.dev(), m.ino()))
+}
+#[cfg(windows)]
+fn open_id(f: &std::fs::File) -> std::io::Result<same_file::Handle> {
+    same_file::Handle::from_file(f.try_clone()?)
+}
+
+/// Whether `p` is the folder `dir` or is in it. The folders are compared, not their paths: `\\localhost\C$` is `C:\`.
+pub(crate) fn under(p: &Path, dir: &Path) -> Result<bool> {
+    let real = |p: &Path| p.canonicalize().with_context(|| format!("reading {}", p.display()));
+    let (p, dir) = (real(p)?, real(dir)?);
+    if p.starts_with(&dir) {
+        return Ok(true);
+    }
+    let want = folder_id(&dir).with_context(|| format!("reading {}", dir.display()))?;
+    for a in p.ancestors() {
+        match folder_id(a) {
+            Ok(id) if id == want => return Ok(true),
+            Ok(_) => {}
+            // a folder above that this user may not list is not `dir`, which was opened just now
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e).with_context(|| format!("reading {}", a.display())),
+        }
+    }
+    Ok(false)
+}
+
+/// A new file at `p`. One that is there is deleted first, not emptied: it may be another file's second name.
+pub(crate) fn new_file(p: &Path) -> std::io::Result<std::fs::File> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => std::fs::File::create_new(p),
+    }
+}
+
+/// The first link or junction on the way from `dir` to `f` in it: it would bring in a file from outside. (On Windows '\\'
+/// is between folders too.)
 pub(crate) fn link_in(dir: &Path, f: &str) -> Option<PathBuf> {
     let mut p = dir.to_path_buf();
-    f.split('/').find_map(|s| {
+    f.split(|c| c == '/' || cfg!(windows) && c == '\\').find_map(|s| {
         p.push(s);
         p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()).then(|| p.clone())
     })
@@ -323,14 +379,46 @@ pub(crate) fn listed(dir: &Path, f: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a manifest that is a link: its text would come from outside the mod folder.
+pub(crate) fn own_file(p: &Path) -> Result<()> {
+    ensure!(!p.is_symlink(), "{} is a link or junction, so it is not read: put the file itself in the mod folder", p.display());
+    Ok(())
+}
+
 /// The error for a package that points out of its own folder: `what` is wrong with it.
 pub(crate) fn unsafe_mod(what: String) -> anyhow::Error {
     anyhow::anyhow!("{what}, so nothing was installed: do not use this mod")
 }
 
+/// The names and paths of mods.json, checked before a command uses them: each one names something inside the mods
+/// folder. Looser than `check_name` and `plain`, which new manifests go through: source builds from before the first
+/// release took a name ending in '.' or a space and paths like `./a.rpf/x`.
+fn check_list(v: &Value) -> Result<()> {
+    let of = |v: &Value| -> Vec<Value> { v.as_array().cloned().unwrap_or_default() };
+    let mods = of(&v["mods"]);
+    for m in &mods {
+        let name = m["name"].as_str().unwrap_or_default();
+        ensure!(check_name(name.trim_end_matches(['.', ' '])).is_ok(), "{name:?} is not the name of an installed mod");
+    }
+    let first = |v: &Value| of(v).into_iter().map(|u| if u.is_array() { u[0].clone() } else { u }).collect::<Vec<_>>();
+    let undo = [&v["undo"], &v["left"], &v["live_wrote"], &v["packing"]["files"], &v["moved"]].into_iter().flat_map(first).chain(of(&v["moved"]).into_iter().map(|u| u[1].clone()));
+    for f in mods.iter().flat_map(|m| of(&m["files"])).chain(of(&v["deployed"])).chain(undo).filter_map(|f| f.as_str().map(String::from)) {
+        ensure!(stays_inside(&f), "{f:?} is not a path inside the mods folder");
+    }
+    Ok(())
+}
+
+/// Whether the relative path `f` stays in the folder it is joined to, on every system: '/' and '\\' both split it, and
+/// a part of only dots and spaces is one Windows may take for `..`.
+fn stays_inside(f: &str) -> bool {
+    let mut parts = f.split(['/', '\\']).filter(|p| !matches!(*p, "" | ".")).peekable();
+    parts.peek().is_some() && !f.starts_with(['/', '\\']) && !f.contains(':') && parts.all(|p| !p.trim_end_matches(['.', ' ']).is_empty())
+}
+
 /// A mod folder's manifest, checked: a name usable as a folder, every listed file a plain relative path
 /// and present, and the load order position, when it asks for one, a number from 1.
 pub(crate) fn manifest(dir: &Path) -> Result<Value> {
+    own_file(&dir.join(MANIFEST))?;
     ensure!(dir.join(MANIFEST).exists(), "{} has no {MANIFEST}, so it is not a mod yet: `vicerpf mod init` writes one", dir.display());
     checked(dir, manifest_json(dir)?).map_err(|e| mistake(dir, format!("{e:#}")))
 }
@@ -346,6 +434,7 @@ fn mistake(dir: &Path, what: String) -> anyhow::Error {
 /// UTF-16, so those are read too.
 pub(crate) fn manifest_json(dir: &Path) -> Result<Value> {
     let p = dir.join(MANIFEST);
+    own_file(&p)?;
     let b = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
     let wide = |of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b[2..].as_chunks::<2>().0.iter().map(|c| of(*c)).collect::<Vec<_>>()).into_bytes();
     let text = match b.get(..2) {
@@ -579,30 +668,64 @@ struct State {
 /// The mods folder `root` taken by one mod command at a time (a file lock on `vicerpf\lock`), so that one
 /// does not remove what another is building. Dropped with nothing installed, it removes what it made.
 pub struct Lock {
-    _file: std::fs::File,
+    file: std::fs::File,
     root: PathBuf,
     made: bool,
 }
 
 fn lock(root: &Path) -> Result<Lock> {
+    lock_with(root, || ())
+}
+
+/// `lock`; `opened` is called each time the lock file has been opened and is not locked yet (for the tests).
+fn lock_with(root: &Path, mut opened: impl FnMut()) -> Result<Lock> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let dir = root.join("vicerpf");
-    let (mut made, mut tries) = (false, 0);
+    let path = dir.join("lock");
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
+    // `waits`: a second at most. `races`: with nothing installed the lock file and its folders go away with a lock, so
+    // another command's may have done so since this one made or opened them, and a lock on a file that is gone holds nobody off
+    let (mut made, mut waits, mut races) = (false, 0, 0);
     loop {
         made |= !root.exists();
         // opened again for each try: a command that ends with nothing installed removes the file
         let file = std::fs::create_dir_all(&dir)
             .with_context(|| format!("making {}", dir.display()))
-            .and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock")).with_context(|| format!("opening {}", dir.join("lock").display())));
-        match file.map(|f| (f.try_lock(), f)) {
-            Ok((Ok(()), file)) => return Ok(Lock { _file: file, root: root.to_path_buf(), made }),
-            Ok((Err(std::fs::TryLockError::Error(e)), _)) => return Err(e).with_context(|| format!("locking {}", dir.join("lock").display())),
-            Err(e) if tries == 0 || tries == 20 => return Err(e),
-            Ok(_) if tries == 20 => bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, the window's Build and install): run this again when it has finished", root.display()),
+            .and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("opening {}", path.display())));
+        let file = match file {
+            Ok(f) => f,
+            Err(e) if races < 100 && e.downcast_ref::<std::io::Error>().is_some_and(gone) => {
+                races += 1;
+                continue;
+            }
+            Err(e) if (waits == 0 && races == 0) || waits == 20 || races == 100 => return Err(e),
+            Err(_) => {
+                waits += 1;
+                wait();
+                continue;
+            }
+        };
+        opened();
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) if waits == 20 => break,
             // up to a second: on Linux a program being started has a copy of every open file, so a lock that was let go is held a moment longer
-            _ => tries += 1,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                waits += 1;
+                wait();
+                continue;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e).with_context(|| format!("locking {}", path.display())),
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let mine = open_id(&file).with_context(|| format!("reading {}", path.display()))?;
+        match folder_id(&path) {
+            Ok(id) if id == mine => return Ok(Lock { file, root: root.to_path_buf(), made }),
+            Err(e) if !gone(&e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            _ if races == 100 => break,
+            _ => races += 1,
+        }
     }
+    bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, the window's Build and install): run this again when it has finished", root.display())
 }
 
 impl Drop for Lock {
@@ -611,14 +734,17 @@ impl Drop for Lock {
         if !dir.join("mods.json").exists() {
             // shortcut: removed while held; a command that opens it in that instant fails with "access
             // denied" rather than "busy". Only when nothing is installed.
-            let _ = std::fs::remove_file(dir.join("lock"));
             remove_folder(&dir.join("packages"));
-            remove_folder(&dir);
             remove_folder(&self.root.join("rpf"));
+            // (from here on the next command can make its own)
+            let _ = std::fs::remove_file(dir.join("lock"));
+            remove_folder(&dir);
             if self.made {
                 remove_folder(&self.root);
             }
         }
+        // not by closing it alone: a program this one starts can hold the file open for a moment longer
+        let _ = self.file.unlock();
     }
 }
 
@@ -682,6 +808,7 @@ impl State {
         let v = if p.is_file() { read_json(&p)? } else { json!({ "mods": [] }) };
         // another shape (`[]`, `{}`) read as "nothing installed" would let tidy remove every package
         ensure!(v["mods"].is_array(), "{} is not the list of installed mods vicerpf writes (it has no \"mods\" list); nothing was changed", p.display());
+        check_list(&v).map_err(|e| anyhow::anyhow!("{e:#}, so nothing was changed. Correct it in {}, then run `vicerpf mod redeploy`", p.display()))?;
         let strings = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect();
         let stamps = |v: &Value| -> Vec<(String, u64, u64)> { v.as_array().into_iter().flatten().filter_map(|l| Some((l[0].as_str()?.to_string(), l[1].as_u64()?, l[2].as_u64()?))).collect() };
         let mut st = State {
@@ -872,13 +999,40 @@ impl State {
         Ok(())
     }
 
+    /// An error when undoing a change that did not finish would replace or remove a file of the game: the folder an archive
+    /// was in can be a link by now. Without the game folder that can't be told, so any link is an error then.
+    fn undo_is_ours(&self, game: Option<&Path>) -> Result<()> {
+        let rpf = self.root.join("rpf");
+        // everything `tidy` moves: what a change listed, and what a `mod live` that was stopped listed
+        let rels = || self.undo.iter().map(|u| &u.0).chain(self.packing.iter().flat_map(|p| p.files.iter().map(|f| &f.0))).chain(self.moved.iter().flat_map(|m| [&m.0, &m.1]));
+        let Some(game) = game else {
+            let own = [rpf.clone(), self.dir(), self.dir().join("packages")].into_iter().find(|d| d.is_symlink());
+            if let Some(l) = own.or_else(|| rels().find_map(|rel| link_in(&rpf, rel))) {
+                bail!("{} is a link, and where it may lead is only known with the game folder (--game)", l.display());
+            }
+            return Ok(());
+        };
+        for rel in rels() {
+            let p = rpf.join(rel);
+            for p in [modpack::aside(&p), p] {
+                modpack::not_the_games(&p, game, rel, Some(&self.root)).with_context(|| {
+                    let l = link_in(&rpf, rel).map_or(String::new(), |l| format!(": {} is a link: remove it and run the command again", l.display()));
+                    format!("a mod command did not finish, and {} can't be put back as it was{l}", p.display())
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Puts right what a mod command that did not finish left (under the lock): a change mods.json still
     /// lists in `undo` is undone (the archives it replaced or removed go back, the ones it added go, an
     /// upgraded package's old copy goes back, also when it changed no archive: `swap`), then `.partial` files and archives kept aside are removed,
     /// and packages the list does not name. After a `mod live` that was stopped while it put its archives in place
     /// (`packing`), one it moved aside and did not replace goes back, and the person's own that it did replace stays
     /// under another name (`kept_name`), which is always said. `say`: each is said (not when a command undoes its own change).
-    fn tidy(&mut self, say: bool) -> Result<()> {
+    /// Nothing is changed when `undo_is_ours` says no.
+    fn tidy(&mut self, game: Option<&Path>, say: bool) -> Result<()> {
+        self.undo_is_ours(game)?;
         let rpf = self.root.join("rpf");
         let packing = self.packing.take();
         let mut back = Vec::new();
@@ -957,8 +1111,8 @@ impl State {
         }
         for d in [rpf.clone(), self.dir()] {
             for (rel, p) in modpack::files(&d).unwrap_or_default() {
-                // `.old` only in rpf: a mod's own file may end so
-                if (rel.ends_with(".partial") || (d == rpf && rel.ends_with(".old"))) && remove_file_and_folders(&p, &rpf) {
+                // the packages are the mods' own files, whatever they are called
+                if (rel.ends_with(".partial") || (d == rpf && rel.ends_with(".old"))) && (d == rpf || !rel.starts_with("packages/")) && remove_file_and_folders(&p, &rpf) {
                     gone.push(p);
                 }
             }
@@ -972,20 +1126,45 @@ impl State {
     }
 }
 
+/// An error when what goes in the `rpf` folder of the mods folder `root` would go among the game's own files: `rpf` leads to
+/// a folder the game folder is in, or into the game folder and is not `kept`. Asked before anything in `root` is made or
+/// removed. `root` can be the game folder itself: a real `rpf` in it is vicerpf's.
+fn own_rpf(game: &Path, root: &Path) -> Result<()> {
+    let there = |p: &Path| p.try_exists().with_context(|| format!("reading {}", p.display()));
+    let rpf = root.join("rpf");
+    if there(&rpf)? && (under(game, &rpf)? || (under(&rpf, game)? && !modpack::kept(&rpf, game, Some(root))?)) {
+        bail!("{} leads to the game's own files: choose another mods folder (--mods), or make rpf a folder of its own", rpf.display());
+    }
+    Ok(())
+}
+
+/// The same for the folders vicerpf keeps its list and the packages in.
+fn own_vicerpf(game: &Path, root: &Path) -> Result<()> {
+    let dir = root.join("vicerpf");
+    for d in [dir.join("packages"), dir] {
+        if d.is_symlink() && d.try_exists().with_context(|| format!("reading {}", d.display()))? && (under(game, &d)? || (under(&d, game)? && !modpack::kept(&d, game, None)?)) {
+            bail!("{} leads to the game's own files: choose another mods folder (--mods), or make it a folder of its own", d.display());
+        }
+    }
+    Ok(())
+}
+
 /// Runs `f`, a change of the mods folder `root`, under its lock, after what a command that did not finish
 /// left is put right. When `f` fails, what it did is undone (the archives it put in place or removed, the
 /// package it copied in), so the folder is as it was; when it succeeds, what it kept aside is removed. Returns what
 /// was warned of after the change.
-fn change(root: &Path, f: impl FnOnce(&mut State) -> Result<()>) -> Result<Vec<String>> {
+fn change(game: &Path, root: &Path, f: impl FnOnce(&mut State) -> Result<()>) -> Result<Vec<String>> {
+    own_vicerpf(game, root)?;
+    own_rpf(game, root)?;
     let _lock = lock(root)?;
     let mut st = State::load(root)?;
-    st.tidy(true)?;
+    st.tidy(Some(game), true)?;
     // an upgrade's old copy tidy could not remove would be put back over the package if this change fails
     if let Some(d) = std::fs::read_dir(st.dir().join("packages")).into_iter().flatten().flatten().find(|d| d.file_name().to_string_lossy().ends_with("~old")) {
         bail!("{} is left from an earlier upgrade and could not be removed (a file in it may be open): remove it, then run this again", d.path().display());
     }
     let r = f(&mut st);
-    let t = State::load(root).and_then(|mut s| s.tidy(false).map(|_| s.told));
+    let t = State::load(root).and_then(|mut s| s.tidy(Some(game), false).map(|_| s.told));
     match (r, t) {
         (Err(e), Err(t)) => Err(e.context(format!("the change failed, and undoing it failed too ({t:#}); the next mod command tries again"))),
         (r, t) => r.and(t),
@@ -1323,9 +1502,13 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
     let all = st.live.is_some() || st.built_for != game_build(game)? || st.deployed.iter().any(|d| !left.contains(d) && !rpf.join(d).is_file());
     let only = only.filter(|_| !all);
     let rebuilt = |a: &str| only.as_ref().is_none_or(|o| o.contains(&a.to_ascii_lowercase()));
+    // those no mod changes any more are taken away below
+    for d in st.deployed.iter().filter(|d| rebuilt(d) || going.contains(d)) {
+        modpack::not_the_games(&rpf.join(d), game, d, Some(&st.root))?;
+    }
     let mut files = mod_files(st, from);
     files.retain(|(f, _)| archive_of(game, f).is_none_or(|a| rebuilt(&a)));
-    let built = if files.is_empty() { Vec::new() } else { modpack::build(ctx, game, files, &rpf, false)? };
+    let built = if files.is_empty() { Vec::new() } else { modpack::build(ctx, game, files, &rpf, false, Some(&st.root))? };
     if let Some(b) = built.iter().find(|b| newcar::METADATA.split('/').next().is_some_and(|a| b.rel.eq_ignore_ascii_case(a))) {
         // an install is refused; any other change goes on, so that a mod can still be taken out
         match cars_in_all(ctx, game, &b.tmp).context("counting the cars") {
@@ -1443,20 +1626,6 @@ pub struct Installed {
     pub same_author: bool,
 }
 
-/// A new empty folder `vicerpf-<kind>-<process id>-<n>` in the temporary folder. One that is there already is never used: a folder
-/// an earlier call could not remove would put its files under the next mod.
-pub(crate) fn new_temp(kind: &str) -> Result<PathBuf> {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    loop {
-        let dir = std::env::temp_dir().join(format!("vicerpf-{kind}-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        match std::fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e).with_context(|| format!("making {}", dir.display())),
-        }
-    }
-}
-
 /// Installs the mod in `src`, all or nothing: its files are copied in beside its package, its archives
 /// (with every installed mod's) are built and put in place, the copy takes the package's place and the
 /// mod is listed; a failure at any step leaves the mods folder as it was (`change`).
@@ -1513,11 +1682,13 @@ fn install_as(ctx: &Ctx, game: &Path, root: &Path, src: &Path, name: Option<(&st
     let mut notes = Vec::new();
     // another tool's package: made into a mod folder of vicerpf's own first
     if crate::foreign::kind(src).is_some() {
-        let tmp = new_temp("foreign")?;
+        let tmp = vicerpf_core::temp::folder("foreign")?;
         // one level down: the patches it writes beside the mod folder are in `tmp` too
-        let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut notes).and_then(|d| install_folder(ctx, game, root, &d, true, name.is_some(), force));
-        let _ = std::fs::remove_dir_all(&tmp);
-        return r.map(|i| Installed { notes: notes.into_iter().chain(i.notes).collect(), ..i });
+        let out = tmp.join("mod");
+        std::fs::create_dir(&out).with_context(|| format!("making {}", out.display()))?;
+        let d = crate::foreign::convert(ctx, game, src, name, &out, &mut notes)?;
+        let i = install_folder(ctx, game, root, &d, true, name.is_some(), force)?;
+        return Ok(Installed { notes: notes.into_iter().chain(i.notes).collect(), ..i });
     }
     install_folder(ctx, game, root, src, false, name.is_some(), force)
 }
@@ -1552,7 +1723,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         write::read_loose(&std::fs::read(src.join(f)).with_context(|| format!("reading {f}"))?).with_context(|| format!("{name}: {f}: `vicerpf cat --loose` writes a file the loader takes"))?;
     }
     m["files"] = json!(files.into_iter().chain(stream).collect::<Vec<_>>());
-    let after = change(root, |st| {
+    let after = change(game, root, |st| {
         let mut said = Vec::new();
         if let Some((kind, after)) = named_after(&m) {
             name = free_name(st, kind, after);
@@ -1603,16 +1774,27 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         if let Some(f) = ours.as_ref().and_then(|had| streams(&m).find(|f| !has_file(had, f) && loose.join(f).exists())) {
             bail!("{name} is not installed: {} is there and not from vicerpf. Move that file away first", loose.join(f).display());
         }
+        #[cfg(test)]
+        tests::meanwhile("copied");
         // the listed files copied in beside first: a name or a disk that does not take them stops here
         let pkg = st.package(&name);
         let (staging, old) = (pkg.with_file_name(format!("{name}~new")), pkg.with_file_name(format!("{name}~old")));
         for f in m["files"].as_array().unwrap().iter().filter_map(Value::as_str) {
+            // looked at again now: the folder may have changed since the manifest was read
+            listed(src, f).context("nothing was installed")?;
             let to = staging.join(f);
             std::fs::create_dir_all(to.parent().unwrap()).and_then(|_| std::fs::copy(src.join(f), &to)).with_context(|| format!("copying {f} to {}", staging.display()))?;
         }
         write_json(&staging.join(MANIFEST), &m)?;
-        // built from the mod's own folder: a message names its files, not the copy's
-        let moved = deploy(ctx, game, st, Some((&name, src)), Some(touched), &mut notes).context(NotBuilt)?;
+        #[cfg(test)]
+        tests::meanwhile("built");
+        // built from the copy, which is what stays installed; a message names the mod's own files
+        let own = |e: anyhow::Error| match format!("{e:#}") {
+            // (a file that is held open keeps its own error: `held` looks for it)
+            t if !crate::held(&e) && t.contains(&*staging.to_string_lossy()) => anyhow::anyhow!(t.replace(&*staging.to_string_lossy(), &src.to_string_lossy())),
+            _ => e,
+        };
+        let moved = deploy(ctx, game, st, Some((&name, &staging)), Some(touched), &mut notes).map_err(own).context(NotBuilt)?;
         #[cfg(test)]
         tests::step(root, 1)?;
         // `tidy` makes it again from the package that is there then
@@ -1647,8 +1829,12 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
 /// Removes an installed mod: the others are rebuilt first, and when that fails nothing has changed.
 /// Returns what it warned of, but not what was so before.
 pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
+    own_vicerpf(game, root)?;
+    if own_rpf(game, root).is_err() {
+        return take_off(game, root, name);
+    }
     let (mut notes, mut before) = (Vec::new(), Vec::new());
-    let after = change(root, |st| {
+    let after = change(game, root, |st| {
         before = known(ctx, game, st);
         let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
         let m = st.mods.remove(i);
@@ -1666,10 +1852,45 @@ pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<
     Ok(notes)
 }
 
+/// `uninstall` when `rpf` leads to the game's own files (`own_rpf`): the mod goes off the list, and every file in `rpf`
+/// stays. The list has the archives' paths, not what was in them, so it can't tell one vicerpf wrote from the game's.
+fn take_off(game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    let _lock = lock(root)?;
+    let mut st = State::load(root)?;
+    let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
+    let m = st.mods.remove(i);
+    let name = State::name(&m).to_string();
+    if let Some(why) = broken(&st) {
+        bail!("{name} stays installed: {why}");
+    }
+    let rpf = root.join("rpf");
+    let still: BTreeSet<String> = st.mods.iter().flat_map(|m| archives_of(game, m)).collect();
+    let (there, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut st.deployed).into_iter().partition(|d| rpf.join(d).is_file());
+    let its = archives_of(game, &m);
+    let left: Vec<String> = there.iter().filter(|d| st.mods.is_empty() || its.contains(&d.to_ascii_lowercase())).map(|d| rpf.join(d).display().to_string()).collect();
+    st.deployed = there.into_iter().chain(gone.into_iter().filter(|d| still.contains(&d.to_ascii_lowercase()))).collect();
+    let State { left: stays, deployed, .. } = &mut st;
+    stays.retain(|l| holds(deployed, &l.0));
+    st.save()?;
+    let package = st.package(&name);
+    if package.is_dir() && patiently(|| std::fs::remove_dir_all(&package)).is_err() {
+        note(&mut notes, format!("{} could not be removed: the next mod command does it", package.display()), "warning: ");
+    }
+    // its streamed files go too
+    st.sync_loose()?;
+    add_notes(&mut notes, std::mem::take(&mut st.told));
+    println!("uninstalled {name}");
+    if !left.is_empty() {
+        note(&mut notes, format!("left as they are: {}. {} is a link into the game folder, and vicerpf has no record that shows it wrote these files. Delete each one that is a copy vicerpf made; if one is the game's own file, have the game's files verified. For the other mods, make rpf a real folder and run `vicerpf mod redeploy`", left.join(", "), rpf.display()), "warning: ");
+    }
+    Ok(notes)
+}
+
 /// Moves `name` to `to` (1 = first, lowest priority) in the load order. Returns what it warned of, but not what was so before.
 pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Result<Vec<String>> {
     let (mut notes, mut before) = (Vec::new(), Vec::new());
-    let after = change(root, |st| {
+    let after = change(game, root, |st| {
         before = known(ctx, game, st);
         let i = st.position(name).with_context(|| format!("{name} is not installed"))?;
         ensure!(to >= 1 && to <= st.mods.len(), "position {to}: there are {} mods", st.mods.len());
@@ -1707,12 +1928,21 @@ pub fn leftover_note(root: &Path) -> Result<Option<String>> {
 pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -> Result<()> {
     let mut st = State::load(root)?;
     if st.dir().is_dir() {
-        match lock(root) {
+        let own = |g| own_vicerpf(g, root).and_then(|_| own_rpf(g, root));
+        let own = game.map_or(Ok(()), own);
+        // (a folder that is no good is no change that did not finish; a lock another command holds is one going on)
+        let note = |e: anyhow::Error, change: bool| eprintln!("note: {e:#}{}", if change { "; the list is as it was before that change" } else { "" });
+        let unfinished = |st: &State| !st.undo.is_empty() || st.packing.is_some() || st.swap.is_some();
+        let change = own.is_ok() || unfinished(&st);
+        match own.and_then(|_| lock(root)) {
             Ok(_lock) => {
                 st = State::load(root)?;
-                st.tidy(true)?;
+                match st.undo_is_ours(game) {
+                    Ok(()) => st.tidy(game, true)?,
+                    Err(e) => note(e, unfinished(&st)),
+                }
             }
-            Err(e) => eprintln!("note: {e:#}; the list is as it was before that change"),
+            Err(e) => note(e, change),
         }
     }
     if let Some(g) = game {
@@ -1799,7 +2029,7 @@ fn clash_words(st: &State, game: &Path, exts: &[String]) -> Vec<(Option<Value>, 
 
 /// `mod redeploy`: rebuilds the installed mods from the game as it is now (after a game update).
 pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
-    change(root, |st| {
+    change(game, root, |st| {
         let mut stale = Vec::new();
         let now = game_build(game)?;
         for m in &st.mods {
@@ -1871,13 +2101,11 @@ pub(crate) fn there(src: &Path) -> Result<()> {
 /// `mod install` of a zip: unpacked into a temporary folder, the mod folder found in it (`mod_in`),
 /// installed as a folder is, and the temporary folder removed whatever happened.
 pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool) -> Result<Installed> {
-    let tmp = new_temp("zip")?;
-    let r = unzip(zip, &tmp).and_then(|_| {
+    let tmp = vicerpf_core::temp::folder("zip")?;
+    unzip(zip, &tmp).and_then(|_| {
         let (dir, name, from) = package_in(&tmp, zip)?;
         install_as(ctx, game, root, &dir, Some((&name, from)), force)
-    });
-    let _ = std::fs::remove_dir_all(&tmp);
-    r
+    })
 }
 
 /// `mod zip`: the mod folder `dir` as one zip, its manifest (checked) at the top and the files it lists, stored
@@ -1895,7 +2123,7 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     };
     let tmp = PathBuf::from(format!("{}.partial", out.display()));
     let r = (|| -> Result<()> {
-        let mut z = zip::ZipWriter::new(std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
+        let mut z = zip::ZipWriter::new(new_file(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
         for f in std::iter::once(MANIFEST).chain(m["files"].as_array().unwrap().iter().filter_map(Value::as_str)) {
             z.start_file(f, opts)?;
@@ -2197,10 +2425,12 @@ pub(crate) fn with_peds(root: &Path) -> Result<Vec<WithPeds>> {
 
 /// For `mod live` into the mods folder `root`: the installed mods' files in load order, which it packs
 /// before its own, and the folder's lock, held until its archives are packed and tracked.
-pub fn installed(root: &Path) -> Result<(Lock, Vec<(String, PathBuf)>)> {
+pub fn installed(game: &Path, root: &Path) -> Result<(Lock, Vec<(String, PathBuf)>)> {
+    own_vicerpf(game, root)?;
+    own_rpf(game, root)?;
     let lock = lock(root)?;
     let mut st = State::load(root)?;
-    st.tidy(true)?;
+    st.tidy(Some(game), true)?;
     Ok((lock, mod_files(&st, None)))
 }
 
@@ -2214,10 +2444,17 @@ fn packing(_held: &Lock, root: &Path, game: &Path, src: &Path, built: &[modpack:
     let mut st = State::load(root)?;
     let files: Vec<_> = built.iter().map(|b| stamp(&b.tmp).map(|(size, time)| (b.rel.clone(), size, time, not_ours(&st, &b.rel))).with_context(|| format!("reading {}", b.tmp.display()))).collect::<Result<_>>()?;
     let own: Vec<_> = files.iter().filter_map(|(rel, _, _, own)| Some((rel.clone(), kept_name(&root.join("rpf"), rel), (*own)?))).collect();
+    own_names(game, root, &own)?;
     st.moved = own.iter().map(|(rel, kept, _)| (rel.clone(), kept.clone())).collect();
     st.packing = Some(Packing { src: src.display().to_string(), build: game_build(game)?, files });
     st.save()?;
     Ok(own)
+}
+
+/// An error when one of `own` would be moved from or to a place that is the game's (`undo_is_ours` asks the same later).
+fn own_names(game: &Path, root: &Path, own: &[Own]) -> Result<()> {
+    let rpf = root.join("rpf");
+    own.iter().flat_map(|(rel, kept, _)| [rel, kept]).try_for_each(|n| modpack::not_the_games(&rpf.join(n), game, n, Some(root)))
 }
 
 /// Gives the person's own archives in `rpf` that `packing` returned the names they are kept under.
@@ -2238,12 +2475,18 @@ fn step(_at: &str) {
 
 /// After `mod live` stopped and the installed mods' archives are back: the person's own files it moved aside (`pack_live`)
 /// get their names back. One whose name an installed mod's archive has now stays where it is.
-pub fn give_back(root: &Path, own: &[Own]) -> Result<()> {
+pub fn give_back(game: &Path, root: &Path, own: &[Own]) -> Result<()> {
     if own.is_empty() {
         return Ok(());
     }
+    own_vicerpf(game, root)?;
+    own_rpf(game, root)?;
     let _held = lock(root)?;
     let rpf = root.join("rpf");
+    own_names(game, root, own).with_context(|| {
+        let left: String = own.iter().filter(|o| rpf.join(&o.1).is_file()).map(|(rel, kept, sure)| format!(" {}", kept_words(&rpf, rel, kept, *sure))).collect();
+        format!("your own files can't get their names back.{left}")
+    })?;
     for (rel, kept, sure) in own {
         let (p, k) = (rpf.join(rel), rpf.join(kept));
         if !k.is_file() {
@@ -2264,7 +2507,8 @@ pub fn give_back(root: &Path, own: &[Own]) -> Result<()> {
 /// person's own where one goes is moved to a name of its own, as `deploy` does. Returns the archives it wrote and those files,
 /// for `give_back`.
 pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<(Vec<String>, Vec<Own>)> {
-    let built = modpack::build(ctx, game, files, out, true)?;
+    // (no mods folder given: in the game folder, `mod live` replaces files in a folder called `mods` only)
+    let built = modpack::build(ctx, game, files, out, true, None)?;
     let tmps: Vec<PathBuf> = built.iter().map(|b| b.tmp.clone()).collect();
     let mut own = Vec::new();
     let r = packing(held, root, game, src, &built).and_then(|o| {
@@ -2282,7 +2526,7 @@ pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, f
                 let _ = std::fs::remove_file(t);
             }
             // what is in place all the same is listed, the rest dropped, and the person's own files get their names back.
-            let Err(t) = State::load(root).and_then(|mut s| s.tidy(false)) else { return Err(e) };
+            let Err(t) = State::load(root).and_then(|mut s| s.tidy(Some(game), false)) else { return Err(e) };
             let kept: String = own.iter().filter(|o| out.join(&o.1).is_file()).map(|(rel, kept, sure)| format!(" {}", kept_words(out, rel, kept, *sure))).collect();
             return Err(e.context(format!("`mod live` could not put its archives in place, and undoing that failed too ({t:#}). The next mod command tries again.{kept}")));
         }
@@ -2798,7 +3042,6 @@ pub(crate) mod tests {
         d
     }
 
-    /// Every file under `d` with its bytes.
     /// Every file under `d` and its bytes; the list of archives written in place without its write times,
     /// which a rebuild of the same bytes changes.
     pub fn snapshot(d: &Path) -> Vec<(String, Vec<u8>)> {
@@ -3421,7 +3664,7 @@ pub(crate) mod tests {
             let rpf = root.join("rpf");
             std::fs::create_dir_all(root.join("vicerpf")).unwrap();
             let files = vec![("a.rpf/hello.txt".to_string(), into_a.join("a.rpf").join("hello.txt"))];
-            let built = crate::modpack::build(&ctx, &g, files, &rpf, true).unwrap();
+            let built = crate::modpack::build(&ctx, &g, files, &rpf, true, Some(&root)).unwrap();
             assert_eq!(built.len(), 1);
             packing(&lock(&root).unwrap(), &root, &g, &dir, &built).unwrap();
             if placed {
@@ -3534,7 +3777,7 @@ pub(crate) mod tests {
             }
             let before = std::fs::read(&a).unwrap();
             let files = vec![("a.rpf/hello.txt".to_string(), m1.join("a.rpf").join("hello.txt"))];
-            let built = crate::modpack::build(&ctx, &g, files, &rpf, true).unwrap();
+            let built = crate::modpack::build(&ctx, &g, files, &rpf, true, Some(&root)).unwrap();
             packing(&lock(&root).unwrap(), &root, &g, &dir, &built).unwrap();
             if placed {
                 crate::modpack::commit(&ctx, built).unwrap();
@@ -3612,12 +3855,42 @@ pub(crate) mod tests {
                 wrong.push(format!("{what}: listed {:?} {:?}", st.deployed, st.moved));
             }
             redeploy(&ctx, &g, &root).unwrap();
-            give_back(&root, &own).unwrap();
+            give_back(&g, &root, &own).unwrap();
             if std::fs::read(rpf.join("a.rpf")).ok().as_deref() != Some(OWN) || kept.exists() {
                 wrong.push(format!("{what}: after the stop {:?}", snapshot(&root).iter().map(|f| &f.0).collect::<Vec<_>>()));
             }
         }
         assert_eq!(wrong, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `mod live` moves the player's archives in the mods folder only: not one that is a file of the game under a second name,
+    /// and none back through a folder that leads into the game's since then.
+    #[test]
+    fn mod_live_moves_no_file_of_the_game() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-livenames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let m1 = a_mod(&dir, "m1", INTO_A);
+        let root = dir.join("mods");
+        let rpf = root.join("rpf");
+        std::fs::create_dir_all(&rpf).unwrap();
+        std::fs::hard_link(g.join("a.rpf"), rpf.join("a.rpf")).unwrap();
+        std::fs::create_dir_all(g.join("sub")).unwrap();
+        std::fs::write(g.join("sub").join("a.rpf.kept"), b"the game's").unwrap();
+        let before = (snapshot(&g), snapshot(&rpf));
+        let files = modpack::mod_files(&m1, &mut Vec::new()).unwrap();
+        let e = format!("{:#}", pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf).unwrap_err());
+        assert!(e.contains("the output folder is the game's") && !e.contains("undoing"), "{e}");
+        assert!((snapshot(&g), snapshot(&rpf)) == before);
+        let st = State::load(&root).unwrap();
+        assert!(st.packing.is_none() && st.moved.is_empty());
+        link(&g.join("sub"), &rpf.join("sub"));
+        let own = [("sub/a.rpf".to_string(), "sub/a.rpf.kept".to_string(), true)];
+        let e = format!("{:#}", give_back(&g, &root, &own).unwrap_err());
+        assert!(e.contains("can't get their names back") && e.contains("a.rpf.kept"), "{e}");
+        assert!(snapshot(&g) == before.0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3856,7 +4129,7 @@ pub(crate) mod tests {
         let mut st = State::load(&root).unwrap();
         st.deployed.clear();
         st.save().unwrap();
-        let e = change(&root, |st| {
+        let e = change(&g, &root, |st| {
             deploy(&ctx, &g, st, None, None, &mut Vec::new())?;
             assert_ne!(std::fs::read(&a).unwrap(), OWN);
             bail!("no room for the list")
@@ -4030,7 +4303,7 @@ pub(crate) mod tests {
         let hold = || std::fs::OpenOptions::new().read(true).share_mode(1).open(root.join("vicerpf").join("mods.json")).unwrap();
         // what `uninstall` does, with the list opened right before its save
         let last_goes = |opened: &mut dyn FnMut()| {
-            change(&root, |st| {
+            change(&g, &root, |st| {
                 st.mods.clear();
                 deploy(&ctx, &g, st, None, None, &mut Vec::new())?;
                 opened();
@@ -4075,7 +4348,7 @@ pub(crate) mod tests {
     /// the folders. One that is held longer is refused with the note, after that second.
     #[test]
     fn a_lock_let_go_within_a_second_is_waited_for() {
-        let dir = new_temp("lock-wait").unwrap();
+        let dir = vicerpf_core::temp::folder("lock-wait").unwrap();
         for installed in [true, false] {
             let root = dir.join(format!("mods-{installed}"));
             let held = lock(&root).unwrap();
@@ -4096,6 +4369,96 @@ pub(crate) mod tests {
             // with nothing installed the empty folder can stay: this try can land while the other one removes it
             assert!(root.exists() || !installed, "the mods folder is gone");
         }
+    }
+
+    /// A mods.json with a name or path that is not in the mods folder is refused by every command that reads it: the
+    /// error says which one and in what file, and no file changes.
+    #[test]
+    fn a_list_with_a_path_outside_the_mods_folder_is_refused() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("in").join("mods");
+        let (m1, m2) = (a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), a_mod(&dir, "m2", &[("a.rpf/hello.txt", b"from m2")]));
+        install(&ctx, &g, &root, &m1, false).unwrap();
+        // files that have to stay as they are
+        for f in ["in/mods/keep.rpf", "in/mods/keep.rpf~old", "in/keep.rpf", "in/keep.rpf~old", "in/mods/vicerpf/keep/x"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), b"kept").unwrap();
+        }
+        let mj = root.join("vicerpf").join("mods.json");
+        let good = read_json(&mj).unwrap();
+        let abs = dir.join("in").join("keep.rpf").display().to_string();
+        let mut bad = Vec::new();
+        for p in ["../keep.rpf", "../../keep.rpf", "..\\keep.rpf", "a.rpf/../../keep.rpf", "a.rpf/.. /../keep.rpf", "a.rpf\\...\\keep.rpf", "/keep.rpf", "\\keep.rpf", "c:keep.rpf", "", ".", &abs] {
+            for (k, v) in [("undo", json!([["a.rpf", true], [p, true]])), ("undo", json!([[p, false]])), ("deployed", json!(["a.rpf", p]))] {
+                let mut j = good.clone();
+                j[k] = v;
+                bad.push((p, j));
+            }
+            let mut j = good.clone();
+            j["mods"][0]["files"] = json!(["a.rpf/hello.txt", p]);
+            bad.push((p, j));
+        }
+        for n in ["../keep", "..", "", " ", "a/b"] {
+            let mut j = good.clone();
+            j["mods"][0]["name"] = json!(n);
+            bad.push((n, j));
+        }
+        for (what, j) in &bad {
+            write_json(&mj, j).unwrap();
+            let before = snapshot(&dir);
+            for r in [list(false, &root, None, &[]), install(&ctx, &g, &root, &m2, false).map(|_| ()), uninstall(&ctx, &g, &root, "m1").map(|_| ()), redeploy(&ctx, &g, &root).map(|_| ())] {
+                let e = format!("{:#}", r.expect_err(&j.to_string()));
+                assert!(e.starts_with(&format!("{what:?} is not ")) && e.contains("nothing was changed. Correct it in ") && e.ends_with("mods.json, then run `vicerpf mod redeploy`"), "{e}");
+            }
+            assert!(snapshot(&dir) == before, "{j}");
+        }
+        write_json(&mj, &good).unwrap();
+        uninstall(&ctx, &g, &root, "m1").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The mods.json of the first version (only the mods and the deployed archives) and of the ones after it, and the
+    /// names and paths that source builds from before the first release wrote.
+    #[test]
+    fn the_lists_of_earlier_versions_are_read() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-oldlist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let m1 = a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]);
+        let mj = root.join("vicerpf").join("mods.json");
+        for keys in [&["mods", "deployed"][..], &["mods", "deployed", "built_for"], &["mods", "deployed", "built_for", "entries", "live", "undo"]] {
+            install(&ctx, &g, &root, &m1, false).unwrap();
+            let mut j = read_json(&mj).unwrap();
+            j.as_object_mut().unwrap().retain(|k, _| keys.contains(&k.as_str()));
+            write_json(&mj, &j).unwrap();
+            list(false, &root, None, &[]).unwrap();
+            redeploy(&ctx, &g, &root).unwrap();
+            assert!(root.join("rpf").join("a.rpf").is_file());
+            write_json(&mj, &j).unwrap();
+            uninstall(&ctx, &g, &root, "m1").unwrap();
+            assert!(!root.join("rpf").join("a.rpf").exists());
+        }
+        check_list(&json!({ "mods": [{ "name": "My Mod 1.", "files": ["./a.rpf/hello.txt", "a.rpf//hello.txt", "a.rpf/./hello.txt"] }], "undo": [["levels.rpf", true]] })).unwrap();
+        // (the archive is listed as the file's path spells it)
+        for again in [false, true] {
+            install(&ctx, &g, &root, &m1, false).unwrap();
+            let mut j = read_json(&mj).unwrap();
+            j["mods"][0]["files"] = json!(["./a.rpf/hello.txt"]);
+            j["deployed"] = json!(["./a.rpf"]);
+            write_json(&mj, &j).unwrap();
+            list(false, &root, None, &[]).unwrap();
+            if again {
+                redeploy(&ctx, &g, &root).unwrap();
+                assert!(root.join("rpf").join("a.rpf").is_file());
+            }
+            uninstall(&ctx, &g, &root, "m1").unwrap();
+            assert!(!root.join("rpf").join("a.rpf").exists() && !mj.exists(), "redeployed: {again}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4103,7 +4466,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_that_starts_does_not_hold_the_lock() {
-        let dir = new_temp("lock-start").unwrap();
+        let dir = vicerpf_core::temp::folder("lock-start").unwrap();
         let root = dir.join("mods");
         drop(lock(&root).unwrap());
         std::fs::create_dir_all(root.join("vicerpf")).unwrap();
@@ -4121,7 +4484,6 @@ pub(crate) mod tests {
             end.store(true, std::sync::atomic::Ordering::Relaxed);
             failed
         });
-        let _ = std::fs::remove_dir_all(dir);
         assert_eq!(failed, 0, "of 2000");
     }
 
@@ -4251,12 +4613,10 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let g = game(&ctx, &dir);
         let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
-        let first = new_temp("zip").unwrap();
-        let (base, n) = first.to_str().unwrap().rsplit_once('-').unwrap();
-        let n: usize = n.parse().unwrap();
-        // the name used before each call had its own, and the names of the next calls
+        let base = std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id())).display().to_string();
+        // the names that older versions gave these folders
         let mut left = Vec::new();
-        for d in std::iter::once(PathBuf::from(base)).chain((n + 1..n + 65).map(|i| PathBuf::from(format!("{base}-{i}")))) {
+        for d in std::iter::once(PathBuf::from(&base)).chain((0..64).map(|i| PathBuf::from(format!("{base}-{i}")))) {
             if std::fs::create_dir(&d).is_err() {
                 continue; // another test's
             }
@@ -4277,7 +4637,6 @@ pub(crate) mod tests {
             drop(held);
             let _ = std::fs::remove_dir_all(d);
         }
-        let _ = std::fs::remove_dir_all(&first);
         assert_eq!(done.unwrap().name, "mine");
         assert_eq!(std::fs::read(dir.join("mods/vicerpf/packages/mine/a.rpf/hello.txt")).unwrap(), b"from mine");
         assert!(!dir.join("mods/vicerpf/packages/leftover").exists());
@@ -4438,6 +4797,9 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let g = game(&ctx, &dir);
         let root = dir.join("mods");
+        let old = std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id()));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("mine.txt"), b"mine").unwrap();
         let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
         for (i, (man, file)) in [("vicerpf-mod.json", "a.rpf/hello.txt"), ("data/vicerpf-mod.json", "data/a.rpf/hello.txt"), ("top/vicerpf-mod.json", "top/a.rpf/hello.txt"), ("top/data/vicerpf-mod.json", "top/data/a.rpf/hello.txt")].into_iter().enumerate() {
             let z = dir.join(format!("z{i}.zip"));
@@ -4457,13 +4819,10 @@ pub(crate) mod tests {
             assert!(done.notes.iter().all(|n| n.starts_with("conflict: a.rpf/hello.txt is changed by z0, ")), "{:?}", done.notes);
             assert_eq!(std::fs::read(root.join("vicerpf/packages").join(&name).join("a.rpf/hello.txt")).unwrap(), body.as_bytes());
         }
-        // the other tests of this process have folders of that name too: none holds a file of these zips
-        let ours = format!("vicerpf-zip-{}-", std::process::id());
-        for d in std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|d| d.file_name().to_string_lossy().starts_with(&ours)) {
-            for (_, p) in crate::modpack::files(&d.path()).unwrap_or_default() {
-                assert!(!std::fs::read(&p).unwrap_or_default().starts_with(b"from z"), "{}", p.display());
-            }
-        }
+        assert_eq!(temps("zip"), 0);
+        // a folder that was there before is not ours
+        assert_eq!(std::fs::read(old.join("mine.txt")).unwrap(), b"mine");
+        std::fs::remove_dir_all(&old).unwrap();
         let before = snapshot(&root);
         let z = dir.join("none.zip");
         a_zip(&z, &[("readme.txt", b"hi")]);
@@ -5006,7 +5365,87 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Installs of zips and of other tools' packages share one temp folder a process: one test at a time.
+    type Step = (&'static str, Box<dyn FnOnce()>);
+    thread_local! {
+        /// What another program does while an install of this test runs, and just before which step.
+        static MEANWHILE: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn meanwhile(step: &str) {
+        let f = MEANWHILE.with_borrow_mut(|m| if m.as_ref().is_some_and(|m| m.0 == step) { m.take() } else { None });
+        if let Some((_, f)) = f {
+            f();
+        }
+    }
+
+    /// A mod folder that changes while it is installed: a folder that became a link is refused, and what is built is
+    /// what was copied in.
+    #[test]
+    fn a_mod_that_changes_during_its_install() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-meanwhile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        std::fs::create_dir_all(dir.join("else")).unwrap();
+        std::fs::write(dir.join("else/hello.txt"), b"else").unwrap();
+        let src = a_mod(&dir, "m", &[("a.rpf/hello.txt", b"mine")]);
+        let swap = |at: &Path| {
+            let (at, to) = (at.to_path_buf(), dir.join("else"));
+            move || {
+                std::fs::remove_dir_all(&at).unwrap();
+                link(&to, &at);
+            }
+        };
+        MEANWHILE.set(Some(("copied", Box::new(swap(&src.join("a.rpf"))))));
+        let e = format!("{:#}", install(&ctx, &g, &root, &src, false).unwrap_err());
+        assert!(e.contains("is a link or junction"), "{e}");
+        assert!(!root.join("rpf/a.rpf").exists() && !root.join("vicerpf/packages/m").exists());
+
+        let src = a_mod(&dir, "n", &[("a.rpf/hello.txt", b"mine")]);
+        MEANWHILE.set(Some(("built", Box::new(swap(&src.join("a.rpf"))))));
+        install(&ctx, &g, &root, &src, false).unwrap();
+        assert!(src.join("a.rpf").is_symlink());
+        let bytes = std::fs::read(root.join("rpf/a.rpf")).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"mine") && !bytes.windows(4).any(|w| w == b"else"));
+
+        // another tool's package, between its check and its copy
+        let _one = one_temp();
+        let src = dir.join("forge");
+        std::fs::create_dir_all(src.join("f")).unwrap();
+        std::fs::write(src.join("f/hello.txt"), b"mine").unwrap();
+        std::fs::write(src.join("mod.toml"), "[mod]\nname = \"o\"\ntarget_archive = \"a.rpf\"\n[[replace]]\nentry = 0\nfile = \"f/hello.txt\"\n").unwrap();
+        let before = snapshot(&root);
+        MEANWHILE.set(Some(("converted", Box::new(swap(&src.join("f"))))));
+        let e = format!("{:#}", install(&ctx, &g, &root, &src, false).unwrap_err());
+        assert!(e.contains("is a link or junction"), "{e}");
+        assert!(snapshot(&root) == before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A mod's own files keep their names: the clean-up of the next command leaves them.
+    #[test]
+    fn the_clean_up_leaves_a_mods_own_files() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-own-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        install(&ctx, &g, &root, &a_mod(&dir, "m", &[("a.rpf/x.partial", b"mine"), ("a.rpf/x.old", b"mine")]), false).unwrap();
+        std::fs::write(root.join("vicerpf/left.partial"), b"half").unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "n", &[("a.rpf/hello.txt", b"hi")]), false).unwrap();
+        for f in ["x.partial", "x.old"] {
+            assert_eq!(std::fs::read(root.join("vicerpf/packages/m/a.rpf").join(f)).unwrap(), b"mine", "{f}");
+        }
+        assert!(!root.join("vicerpf/left.partial").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How many temp folders of this process made for `tag` are there.
+    fn temps(tag: &str) -> usize {
+        let start = format!("vicerpf-{tag}-{}-", std::process::id());
+        std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&start)).count()
+    }
+
+    /// Tests that count the temp folders installs leave behind run one at a time.
     pub fn one_temp() -> std::sync::MutexGuard<'static, ()> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
@@ -5045,6 +5484,433 @@ pub(crate) mod tests {
                 assert!(root.join("rpf").is_symlink(), "{to}: the link is gone after the uninstall");
             }
             assert_eq!(crate::modpack::files(&dir).unwrap(), before, "{to}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A mods folder in the game folder, whatever it is called and also through a link, and the game folder itself: mods are installed, upgraded,
+    /// added to an archive that is there, rebuilt and taken out, and the game's own files stay as they are.
+    #[test]
+    fn a_mods_folder_in_the_game_folder() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-rootingame-{}", std::process::id()));
+        for (name, to) in [("vicemods", None), ("mods", Some("vm")), ("mods", None), (".", None), ("again", Some("."))] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&ctx, &dir);
+            let root = g.join(name);
+            if let Some(to) = to {
+                std::fs::create_dir_all(g.join(to)).unwrap();
+                link(&g.join(to), &root);
+            }
+            let own = || snapshot(&g).into_iter().filter(|f| !f.0.contains('/')).collect::<Vec<_>>();
+            let before = own();
+            let read = |rel: &str, e: &str| {
+                let a = crate::modpack::open_unmapped(&ctx, &root.join("rpf").join(rel)).unwrap();
+                let e = a.entries.iter().find(|x| x.name == vicerpf_core::hash::name64(e)).unwrap().clone();
+                a.read(&ctx.exe, &e).unwrap()
+            };
+            install(&ctx, &g, &root, &a_mod(&dir, "one", &[("a.rpf/hello.txt", b"first")]), false).unwrap();
+            install(&ctx, &g, &root, &a_mod(&dir, "one", &[("a.rpf/hello.txt", b"second")]), false).unwrap_or_else(|e| panic!("{name}, upgrade: {e:#}"));
+            assert_eq!(read("a.rpf", "hello.txt"), b"second");
+            install(&ctx, &g, &root, &a_mod(&dir, "two", &[("a.rpf/w.xml", b"<w b='1'/>"), ("b.rpf/new.txt", b"new")]), false).unwrap_or_else(|e| panic!("{name}, second mod: {e:#}"));
+            assert_eq!(read("a.rpf", "hello.txt"), b"second");
+            redeploy(&ctx, &g, &root).unwrap_or_else(|e| panic!("{name}, redeploy: {e:#}"));
+            order(&ctx, &g, &root, "two", 1).unwrap_or_else(|e| panic!("{name}, order: {e:#}"));
+            uninstall(&ctx, &g, &root, "two").unwrap_or_else(|e| panic!("{name}, uninstall: {e:#}"));
+            assert!(!root.join("rpf/b.rpf").exists());
+            assert_eq!(read("a.rpf", "hello.txt"), b"second");
+            uninstall(&ctx, &g, &root, "one").unwrap_or_else(|e| panic!("{name}, last uninstall: {e:#}"));
+            assert!(!root.join("rpf").exists());
+            assert_eq!(own(), before, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A mods folder whose `rpf` leads to the game's files: every command stops with nothing
+    /// made, replaced or removed, a file of the game whose name ends in `.old` or `.partial` too.
+    #[test]
+    fn the_games_own_files_stay() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-ownfiles-{}", std::process::id()));
+        // the mods folder, and where its `rpf` leads
+        for (at, to) in [("elsewhere", Some("game")), ("game", Some("game")), ("game", Some("game/pack")), ("game/vicemods", Some("game")), ("game/vicemods", Some("game/pack")), ("elsewhere", Some("game/pack")), ("elsewhere", Some(".")), ("game/pack", Some("game/pack")), ("game/pack", Some("game/pack/sub"))] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&ctx, &dir);
+            std::fs::create_dir_all(g.join("pack/sub")).unwrap();
+            for f in ["game/pack/x.rpf", "game/keep.old", "game/pack/keep.partial", "game/pack/sub/a.rpf", "game/pack/sub/keep.old"] {
+                std::fs::write(dir.join(f), b"the game's").unwrap();
+            }
+            let root = dir.join(at);
+            if let Some(to) = to {
+                link(&dir.join(to), &root.join("rpf"));
+            }
+            let m = a_mod(&dir, "one", &[("a.rpf/hello.txt", b"changed")]);
+            let before = snapshot(&dir);
+            let what = format!("{at}, rpf {to:?}");
+            for r in [
+                install(&ctx, &g, &root, &m, false).map(|_| ()),
+                redeploy(&ctx, &g, &root).map(|_| ()),
+                order(&ctx, &g, &root, "one", 1).map(|_| ()),
+                installed(&g, &root).map(|_| ()),
+            ] {
+                let e = format!("{:#}", r.expect_err(&what));
+                assert!(e.contains("choose a"), "{what}: {e}");
+            }
+            let e = format!("{:#}", uninstall(&ctx, &g, &root, "one").expect_err(&what));
+            assert!(e.contains("is not installed"), "{what}: {e}");
+            assert!(snapshot(&dir) == before, "{what}: a file changed");
+            assert!(!root.join("vicerpf").exists(), "{what}");
+        }
+        // a link further down, and an archive that is the game's own under a second name
+        for case in ["link", "name"] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&ctx, &dir);
+            std::fs::create_dir_all(g.join("pack")).unwrap();
+            std::fs::copy(g.join("a.rpf"), g.join("pack/x.rpf")).unwrap();
+            let root = g.join("vicemods");
+            std::fs::create_dir_all(root.join("rpf")).unwrap();
+            if case == "link" {
+                link(&g.join("pack"), &root.join("rpf/pack"));
+            } else {
+                std::fs::create_dir_all(root.join("rpf/pack")).unwrap();
+                std::fs::hard_link(g.join("pack/x.rpf"), root.join("rpf/pack/x.rpf")).unwrap();
+            }
+            let before = snapshot(&dir.join("game"));
+            let e = format!("{:#}", install(&ctx, &g, &root, &a_mod(&dir, "one", &[("pack/x.rpf/hello.txt", b"changed")]), false).unwrap_err());
+            assert!(e.contains("the output folder is the game's"), "{case}: {e}");
+            assert!(snapshot(&dir.join("game")) == before, "{case}: a file changed");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Mods installed while `rpf` was a link to a folder in the game folder: they can be taken off the list, one that another
+    /// needs only after that one, and every file there stays. With a real `rpf` the others are then built again.
+    #[test]
+    fn uninstall_with_a_linked_rpf() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-takeoff-{}", std::process::id()));
+        for to in ["game/myrpf", "game"] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&ctx, &dir);
+            let root = g.join("vicemods");
+            let one = a_mod(&dir, "one", &[("a.rpf/hello.txt", b"changed")]);
+            install(&ctx, &g, &root, &one, false).unwrap();
+            let two = a_mod(&dir, "two", &[("b.rpf/new.txt", b"new")]);
+            let mut manifest = read_json(&two.join(MANIFEST)).unwrap();
+            manifest["requires"] = json!(["one"]);
+            write_json(&two.join(MANIFEST), &manifest).unwrap();
+            install(&ctx, &g, &root, &two, false).unwrap();
+            // (as the version before made it)
+            for f in ["a.rpf", "b.rpf"] {
+                std::fs::create_dir_all(dir.join(to)).unwrap();
+                std::fs::copy(root.join("rpf").join(f), dir.join(to).join(f)).unwrap();
+            }
+            std::fs::remove_dir_all(root.join("rpf")).unwrap();
+            link(&dir.join(to), &root.join("rpf"));
+            for f in ["mine.rpf", "keep.old", "keep.partial"] {
+                std::fs::write(dir.join(to).join(f), b"mine").unwrap();
+            }
+            let files = || snapshot(&g).into_iter().filter(|f| !f.0.starts_with("vicemods/")).collect::<Vec<_>>();
+            let before = files();
+            let names = || State::load(&root).unwrap().mods.iter().map(|m| State::name(m).to_string()).collect::<Vec<_>>();
+            let e = format!("{:#}", uninstall(&ctx, &g, &root, "one").unwrap_err());
+            assert!(e.contains("one stays installed: two requires one"), "{to}: {e}");
+            assert_eq!(names(), ["one", "two"], "{to}");
+            uninstall(&ctx, &g, &root, "two").unwrap_or_else(|e| panic!("{to}: {e:#}"));
+            assert_eq!(names(), ["one"], "{to}");
+            assert!(!root.join("vicerpf/packages/two").exists() && root.join("vicerpf/packages/one").is_dir(), "{to}");
+            assert!(files() == before, "{to}: a file changed");
+            assert!(redeploy(&ctx, &g, &root).is_err() && files() == before, "{to}");
+            if to == "game" {
+                uninstall(&ctx, &g, &root, "one").unwrap_or_else(|e| panic!("{to}: {e:#}"));
+                assert!(names().is_empty() && files() == before, "{to}");
+                continue;
+            }
+            // a real folder again
+            #[cfg(windows)]
+            std::fs::remove_dir(root.join("rpf")).unwrap();
+            #[cfg(unix)]
+            std::fs::remove_file(root.join("rpf")).unwrap();
+            redeploy(&ctx, &g, &root).unwrap_or_else(|e| panic!("{to}: {e:#}"));
+            assert_eq!(State::load(&root).unwrap().deployed, ["a.rpf"], "{to}");
+            assert!(!root.join("rpf/b.rpf").exists() && root.join("rpf/a.rpf").is_file() && files() == before, "{to}");
+            uninstall(&ctx, &g, &root, "one").unwrap_or_else(|e| panic!("{to}: {e:#}"));
+            assert!(!root.join("rpf").exists() && files() == before, "{to}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The folders vicerpf keeps its list and packages in, and those a change that did not finish is undone in, are looked
+    /// at before anything is put right: when one leads to the game's files, no command changes anything there.
+    #[test]
+    fn a_leftover_change_and_a_link() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-leftlink-{}", std::process::id()));
+        let x = "pack/x.rpf";
+        let mut cases = vec![("rpf/pack", true, x), ("rpf/pack", false, x), ("vicerpf", false, x), ("vicerpf/packages", false, x)];
+        // (elsewhere '\\' is part of a name)
+        if cfg!(windows) {
+            cases.extend([("rpf/pack", true, r"pack\x.rpf"), ("rpf/pack", false, r"pack\x.rpf")]);
+        }
+        for (at, had, rel) in cases {
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&ctx, &dir);
+            let (root, pack) = (g.join("vicemods"), g.join("pack"));
+            install(&ctx, &g, &root, &a_mod(&dir, "one", &[("a.rpf/hello.txt", b"changed")]), false).unwrap();
+            std::fs::create_dir_all(pack.join("other")).unwrap();
+            for f in ["x.rpf", "x.rpf.old", "keep.partial", "other/file"] {
+                std::fs::write(pack.join(f), b"the game's").unwrap();
+            }
+            if at == "rpf/pack" {
+                if !had {
+                    std::fs::remove_file(pack.join("x.rpf.old")).unwrap();
+                }
+                let mut st = State::load(&root).unwrap();
+                st.undo = vec![(rel.into(), had)];
+                st.save().unwrap();
+            } else {
+                if at == "vicerpf" {
+                    std::fs::copy(root.join("vicerpf/mods.json"), pack.join("mods.json")).unwrap();
+                }
+                std::fs::remove_dir_all(root.join(at)).unwrap();
+            }
+            link(&pack, &root.join(at));
+            let before = snapshot(&g);
+            let what = format!("{at}, {had}, {rel}");
+            let m = a_mod(&dir, "two", &[("a.rpf/w.xml", b"<w b='1'/>")]);
+            let mut said = Vec::new();
+            for r in [
+                install(&ctx, &g, &root, &m, false).map(|_| ()),
+                redeploy(&ctx, &g, &root).map(|_| ()),
+                uninstall(&ctx, &g, &root, "one").map(|_| ()),
+                order(&ctx, &g, &root, "one", 1).map(|_| ()),
+                installed(&g, &root).map(|_| ()),
+            ] {
+                let e = format!("{:#}", r.expect_err(&what));
+                assert!(e.contains("the game's"), "{what}: {e}");
+                said.push(e);
+            }
+            for g in [Some(g.as_path()), None] {
+                list(false, &root, g, &[]).unwrap_or_else(|e| panic!("{what}, list: {e:#}"));
+            }
+            // (the lock file is made where the list is, and stays with it)
+            let after: Vec<_> = snapshot(&g).into_iter().filter(|f| !f.0.ends_with("/lock")).collect();
+            assert!(after == before.into_iter().filter(|f| !f.0.ends_with("/lock")).collect::<Vec<_>>(), "{what}: a file changed");
+            let l = format!("{} is a link: remove it", root.join("rpf").join("pack").display());
+            assert!(at != "rpf/pack" || said.iter().all(|e| e.contains(&l)), "{what}: {said:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What this program prints when it runs the test `name` of this module again, with `VICERPF_TEST_AGAIN` set to `dir`.
+    fn again(name: &str, dir: &Path) -> String {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        let o = cmd.args([&format!("mods::tests::{name}"), "--exact", "--nocapture"]).env("VICERPF_TEST_AGAIN", dir).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+        said
+    }
+
+    /// An archive that is new to the mods folder does not go into the game's files either, by a link inside `rpf`.
+    #[test]
+    fn a_new_archive_and_a_link() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-newlink-{}", std::process::id()));
+        for at in ["game", "game/vicemods", "mods"] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&ctx, &dir);
+            let root = dir.join(at);
+            for d in ["pack", "other"] {
+                std::fs::create_dir_all(g.join(d)).unwrap();
+            }
+            std::fs::copy(g.join("a.rpf"), g.join("pack/x.rpf")).unwrap();
+            std::fs::write(g.join("other/x.rpf.partial"), b"the game's").unwrap();
+            link(&g.join("other"), &root.join("rpf/pack"));
+            let before = snapshot(&g);
+            let e = install(&ctx, &g, &root, &a_mod(&dir, "one", &[("pack/x.rpf/hello.txt", b"changed")]), false).expect_err(at);
+            assert!(format!("{e:#}").contains("the output folder is the game's"), "{at}: {e:#}");
+            let after: Vec<_> = snapshot(&g).into_iter().filter(|f| !f.0.ends_with("/lock")).collect();
+            assert!(after == before, "{at}: a file changed");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The loader is a new file in the mods folder: a file that had its name keeps what is in it under its other name.
+    #[test]
+    fn the_loader_is_a_file_of_its_own() {
+        let d = std::env::temp_dir().join(format!("vicerpf-ownloader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (root, from, other, to) = (d.join("mods"), d.join("built.dll"), d.join("game.dll"), d.join("mods").join(LOADER));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&from, b"MZ loader").unwrap();
+        std::fs::write(&other, b"the game's").unwrap();
+        type Put<'a> = &'a dyn Fn() -> Result<()>;
+        let puts: [(&str, Put); 3] = [
+            ("write_loader", &|| write_loader(&root, b"MZ loader").map(|_| ())),
+            ("install_loader", &|| install_loader(&root, &from).map(|_| ())),
+            ("loader", &|| loader(&root, Some(&from), false)),
+        ];
+        for (what, put) in puts {
+            let _ = std::fs::remove_file(&to);
+            std::fs::hard_link(&other, &to).unwrap();
+            put().unwrap();
+            assert_eq!(std::fs::read(&to).unwrap(), b"MZ loader", "{what}");
+            assert_eq!(std::fs::read(&other).unwrap(), b"the game's", "{what}");
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "{what}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// `uninstall` with a linked `rpf` names the archive left there, whatever letter case the mod has it in.
+    #[cfg(windows)]
+    #[test]
+    fn what_is_left_is_named_in_any_letter_case() {
+        let dir = match std::env::var_os("VICERPF_TEST_AGAIN") {
+            Some(d) => PathBuf::from(d),
+            None => std::env::temp_dir().join(format!("vicerpf-leftcase-{}", std::process::id())),
+        };
+        let (g, root) = (dir.join("game"), dir.join("game/vicemods"));
+        let ctx = crate::modpack::tests::ctx();
+        if std::env::var_os("VICERPF_TEST_AGAIN").is_some() {
+            uninstall(&ctx, &g, &root, "one").unwrap();
+            return;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        game(&ctx, &dir);
+        install(&ctx, &g, &root, &a_mod(&dir, "one", &[("A.rpf/hello.txt", b"changed")]), false).unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "two", &[("b.rpf/new.txt", b"new")]), false).unwrap();
+        assert_eq!(State::load(&root).unwrap().deployed.iter().filter(|d| *d == "A.rpf").count(), 1);
+        std::fs::rename(root.join("rpf"), g.join("myrpf")).unwrap();
+        link(&g.join("myrpf"), &root.join("rpf"));
+        let said = again("what_is_left_is_named_in_any_letter_case", &dir);
+        assert!(said.contains(&format!("left as they are: {}.", root.join("rpf").join("A.rpf").display())), "{said}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `mod list` without the game folder and with a linked `rpf` speaks of a change only when one did not finish.
+    #[test]
+    fn list_speaks_of_a_change_only_when_there_is_one() {
+        if let Some(d) = std::env::var_os("VICERPF_TEST_AGAIN") {
+            return list(false, &Path::new(&d).join("mods"), None, &[]).unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-listnote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ctx = crate::modpack::tests::ctx();
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        install(&ctx, &g, &root, &a_mod(&dir, "one", &[("a.rpf/hello.txt", b"changed")]), false).unwrap();
+        std::fs::rename(root.join("rpf"), dir.join("elsewhere")).unwrap();
+        link(&dir.join("elsewhere"), &root.join("rpf"));
+        for unfinished in [false, true] {
+            if unfinished {
+                let mut st = State::load(&root).unwrap();
+                st.undo = vec![("a.rpf".into(), true)];
+                st.save().unwrap();
+            }
+            let said = again("list_speaks_of_a_change_only_when_there_is_one", &dir);
+            assert!(said.contains("is a link, and where it may lead"), "{said}");
+            assert_eq!(said.contains("the list is as it was before that change"), unfinished, "{said}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A mods folder given by the computer's own share: a linked `rpf` in it that leads into the game folder is refused.
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_rpf_by_a_share() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-sharelink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let m = a_mod(&dir, "one", &[("a.rpf/hello.txt", b"changed")]);
+        for (at, to) in [("game/vicemods", "game/myrpf"), ("mods", "game")] {
+            std::fs::create_dir_all(dir.join(to)).unwrap();
+            link(&dir.join(to), &dir.join(at).join("rpf"));
+            let before = snapshot(&g);
+            for other in by_share(&dir) {
+                let e = install(&ctx, &g, &other.join(at), &m, false).expect_err(at);
+                assert!(format!("{e:#}").contains("choose a"), "{at}: {e:#}");
+                assert!(snapshot(&g) == before, "{at}: a file changed");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The mods folder is free for the next command when a lock is dropped, also when another program still has the lock
+    /// file open.
+    #[test]
+    fn a_dropped_lock_is_free() {
+        let root = std::env::temp_dir().join(format!("vicerpf-lockfree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // (with no mods.json the lock file goes away with the lock)
+        write_json(&root.join("vicerpf/mods.json"), &json!({})).unwrap();
+        let held = lock(&root).unwrap();
+        assert!(lock(&root).is_err());
+        let open = held.file.try_clone().unwrap();
+        drop(held);
+        lock(&root).map(drop).unwrap();
+        drop(open);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A lock is on the lock file that is there: when that was removed, or removed and made again, after a command opened it,
+    /// the command locks the new one.
+    #[test]
+    fn a_lock_is_on_the_file_that_is_there() {
+        let root = std::env::temp_dir().join(format!("vicerpf-lockfile-{}", std::process::id()));
+        for again in [false, true] {
+            let _ = std::fs::remove_dir_all(&root);
+            let mut times = 0;
+            let held = lock_with(&root, || {
+                times += 1;
+                if times == 1 {
+                    std::fs::remove_file(root.join("vicerpf/lock")).unwrap();
+                    if again {
+                        std::fs::write(root.join("vicerpf/lock"), b"").unwrap();
+                    }
+                }
+            }).unwrap();
+            assert_eq!(times, 2);
+            assert!(lock(&root).is_err(), "made again {again}: two locks at a time");
+            drop(held);
+            assert!(!root.exists());
+        }
+    }
+
+    /// `dir` as other paths to it: through this PC's own drive share. One that can't be reached is left out, and the
+    /// test run says so (written to stderr itself, as the output of a test that passes is not shown).
+    #[cfg(windows)]
+    pub(crate) fn by_share(dir: &Path) -> Vec<PathBuf> {
+        let real = dir.canonicalize().unwrap().display().to_string();
+        let real = real.trim_start_matches(r"\\?\");
+        let all = ["localhost", "127.0.0.1"].map(|host| PathBuf::from(format!(r"\\{host}\{}$\{}", &real[..1], &real[3..])));
+        all.into_iter().filter(|p| {
+            let there = p.is_dir();
+            if !there {
+                let _ = writeln!(std::io::stderr(), "SKIPPED, not tested: {} can't be reached", p.display());
+            }
+            there
+        }).collect()
+    }
+
+    /// A file that can't be replaced is still there: on a share, one that is open elsewhere.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_cannot_be_replaced_stays() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-stays-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.txt");
+        for other in by_share(&dir).iter().chain([&dir]) {
+            std::fs::write(&p, b"old").unwrap();
+            // (the standard library shares a file it opens for deleting too)
+            let open = std::fs::File::open(other.join("a.txt")).unwrap();
+            let r = write_whole(&other.join("a.txt"), "partial", b"new");
+            drop(open);
+            let now = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: gone ({e}), {r:?}", other.display()));
+            assert_eq!(now, if r.is_ok() { b"new" } else { b"old" }, "{}: {r:?}", other.display());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            write_whole(&other.join("a.txt"), "partial", b"new").unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), b"new");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -5174,7 +6040,6 @@ pub(crate) mod tests {
                 ("openrage row, in parts", "mod.json", or("archive_patches", json!([{ "archive": "a.rpf", "row": p.split(['/', '\\']).collect::<Vec<_>>(), "body": "b.txt" }]))),
                 ("openrage body", "mod.json", or("archive_patches", json!([{ "archive": "a.rpf", "row": ["hello.txt"], "body": p }]))),
                 ("openrage virtual", "mod.json", or("replacements", json!([{ "virtual": format!("files/{p}"), "source": "b.txt" }]))),
-                ("openrage virtual, whole", "mod.json", or("replacements", json!([{ "virtual": p, "source": "b.txt" }]))),
                 ("openrage virtual under data", "mod.json", or("replacements", json!([{ "virtual": format!("data/a/{p}"), "source": "b.txt" }]))),
                 ("openrage source", "mod.json", or("replacements", json!([{ "virtual": "data/a/hello.txt", "source": p }]))),
                 ("openrage mounts", "mod.json", or("mounts", json!({ "files": head }))),
@@ -5187,6 +6052,10 @@ pub(crate) mod tests {
             for (what, man, text) in cases {
                 // the folder part of the names that only end badly is a plain mount
                 if what == "openrage mounts" && head == "a.rpf" {
+                    continue;
+                }
+                // one slash in front is the game folder's root: see `a_game_path_may_start_with_one_slash`
+                if what == "lml GamePath" && p.starts_with(['/', '\\']) && plain(&p[1..].replace('\\', "/")) {
                     continue;
                 }
                 let src = f.package(&[(man, &text), ("b.txt", "evil"), ("a.rpf/hello.txt", "evil"), ("data/a/hello.txt", "evil")]);
@@ -5206,15 +6075,65 @@ pub(crate) mod tests {
         }
     }
 
-    /// forge9's `target_archive` may lead out after a first plain part too.
+    /// LML's `GamePath` may start with one slash of either kind; two, a drive or a `..` after it are refused.
+    #[test]
+    fn a_game_path_may_start_with_one_slash() {
+        let f = Field::new("slash");
+        for p in ["//a.rpf/hello.txt", "\\\\a.rpf\\hello.txt", "/\\a.rpf/hello.txt", "/C:/a.rpf/hello.txt", "/../a.rpf/hello.txt", "\\..\\a.rpf\\hello.txt", "/a.rpf/../hello.txt", "/./a.rpf/hello.txt"] {
+            f.refused_both(&f.package(&[("install.xml", &lml("x", p, "b.txt")), ("b.txt", "evil")]), p);
+        }
+        for (i, p) in ["/a.rpf/hello.txt", "\\a.rpf\\hello.txt"].into_iter().enumerate() {
+            let src = f.package(&[("install.xml", &lml(&format!("s{i}"), p, "b.txt")), ("b.txt", p)]);
+            mod_check(&f.ctx, &f.g, &src).unwrap();
+            install(&f.ctx, &f.g, &f.root, &src, false).unwrap();
+            assert_eq!(std::fs::read(f.root.join(format!("vicerpf/packages/s{i}/a.rpf/hello.txt"))).unwrap(), p.as_bytes(), "{p}");
+        }
+        // the full path of a file outside, without its drive, is one of the game's folder
+        let full = f.dir.join("victim.txt").to_str().unwrap().replace('\\', "/");
+        let p = &full[full.find('/').unwrap()..];
+        let src = f.package(&[("install.xml", &lml("x", p, "b.txt")), ("b.txt", "evil")]);
+        let before = snapshot(&f.dir);
+        install(&f.ctx, &f.g, &f.root, &src, false).unwrap_err();
+        assert!(snapshot(&f.dir) == before);
+    }
+
+    /// An openrage `virtual` that is not under `data/<device>/` or `files/` is left out with a warning, and the rest of the
+    /// package installs.
+    #[test]
+    fn a_virtual_that_is_not_placed_is_left_out() {
+        let f = Field::new("virtual");
+        let or = |v: &str| json!({ "schema": "openrage-mod/1", "id": "v", "replacements": [{ "virtual": v, "source": "b.txt" }] }).to_string();
+        for v in ["data/a/../../x", "data/../x/y", "files//x", "files/../x", "data\\a\\..\\x"] {
+            f.refused_both(&f.package(&[("mod.json", &or(v)), ("b.txt", "evil"), ("data/a/hello.txt", "new")]), v);
+        }
+        for v in f.hostile().into_iter().chain(["/data/a/hello.txt", "platform:/hello.txt", "/files/a.rpf/hello.txt", "../data/a/hello.txt"].map(String::from)) {
+            let src = f.package(&[("mod.json", &or(&v)), ("b.txt", "evil"), ("data/a/hello.txt", "new")]);
+            let before = snapshot(&f.dir);
+            mod_check(&f.ctx, &f.g, &src).unwrap();
+            install(&f.ctx, &f.g, &f.root, &src, false).unwrap_or_else(|e| panic!("{v}: {e:#}"));
+            let of = f.root.join("vicerpf/packages/v");
+            let files: Vec<_> = crate::modpack::files(&of).unwrap().into_iter().map(|x| x.0).collect();
+            assert_eq!(files, ["a.rpf/hello.txt", MANIFEST], "{v}");
+            assert_eq!(std::fs::read(of.join("a.rpf/hello.txt")).unwrap(), b"new", "{v}");
+            uninstall(&f.ctx, &f.g, &f.root, "v").unwrap();
+            assert!(snapshot(&f.dir) == before, "{v}: a file outside the mod changed");
+        }
+    }
+
+    /// A `target_archive` with a `..` in it is refused, and nothing is written for it.
     #[test]
     fn a_target_archive_cannot_leave_the_game_folder() {
         let f = Field::new("target");
+        let beside = std::env::temp_dir().join("game");
+        // (one from another run may be there: then its files and their times stay as they are)
+        let state = || beside.exists().then(|| crate::modpack::files(&beside).unwrap().into_iter().map(|(r, p)| (r, std::fs::metadata(p).unwrap().modified().unwrap())).collect::<Vec<_>>());
+        let before = state();
         for t in ["x/../../game/a.rpf", "x\\..\\..\\game\\a.rpf", "x/../a.rpf"] {
             let one = f.forge9("x", t, "b.txt");
             let patch = one.replace("[[replace]]\nentry = 0\nfile = \"b.txt\"", "[[patch]]\npath = \"0\"\n[[patch.op]]\ntype = \"text\"\nfind = \"a\"\nreplace = \"b\"");
             for text in [one, patch] {
                 f.refused_both(&f.package(&[("mod.toml", &text), ("b.txt", "evil")]), t);
+                assert_eq!(state(), before, "{t}: written to {}", beside.display());
             }
         }
     }
@@ -5301,6 +6220,59 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(out.join("hello.txt")).unwrap(), b"secret");
     }
 
+    /// A package folder reached through a link installs, with a mount that is the folder itself; a link in it is still refused.
+    #[test]
+    fn a_linked_package_folder_installs() {
+        let f = Field::new("linkpkg");
+        for (i, mount) in ["", ".", "./"].into_iter().enumerate() {
+            let m = json!({ "schema": "openrage-mod/1", "id": format!("p{i}"), "mounts": { "data": mount } }).to_string();
+            let src = f.package(&[("mod.json", &m), ("a/hello.txt", "new")]);
+            let by = f.dir.join(format!("by{i}"));
+            link(&src, &by);
+            mod_check(&f.ctx, &f.g, &by).unwrap();
+            install(&f.ctx, &f.g, &f.root, &by, false).unwrap();
+            assert_eq!(std::fs::read(f.root.join(format!("vicerpf/packages/p{i}/a.rpf/hello.txt"))).unwrap(), b"new", "{mount:?}");
+            // a link below it, seen from the same linked folder
+            let out = f.dir.join("outside");
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("hello.txt"), b"secret").unwrap();
+            link(&out, &src.join("b"));
+            assert!(f.refused(&by, mount).contains("link or junction"), "{mount:?}");
+            let m = json!({ "schema": "openrage-mod/1", "id": "q", "mounts": { "data": "./b" } }).to_string();
+            std::fs::write(src.join("mod.json"), m).unwrap();
+            assert!(f.refused(&by, mount).contains("link or junction"), "{mount:?}");
+            for l in [src.join("b"), by] {
+                std::fs::remove_dir(&l).or_else(|_| std::fs::remove_file(&l)).unwrap();
+            }
+        }
+    }
+
+    /// A manifest that is a link is refused before it is read.
+    #[test]
+    fn a_manifest_that_is_a_link_is_refused() {
+        let f = Field::new("manlink");
+        for (man, text) in [
+            (MANIFEST, json!({ "name": "x", "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] }).to_string()),
+            ("mod.json", json!({ "schema": "openrage-mod/1", "id": "x" }).to_string()),
+            ("install.xml", lml("x", "a.rpf/hello.txt", "a.rpf/hello.txt")),
+            ("mod.toml", f.forge9("x", "a.rpf", "a.rpf/hello.txt")),
+        ] {
+            let src = f.package(&[("a.rpf/hello.txt", "new"), ("data/a/hello.txt", "new")]);
+            let to = f.dir.join("elsewhere.txt");
+            std::fs::write(&to, text).unwrap();
+            #[cfg(windows)]
+            let made = std::os::windows::fs::symlink_file(&to, src.join(man));
+            #[cfg(unix)]
+            let made = std::os::unix::fs::symlink(&to, src.join(man));
+            if made.is_err() {
+                return eprintln!("skipped: no right to make a link to a file here");
+            }
+            for r in [install(&f.ctx, &f.g, &f.root, &src, false).map(|_| ()), mod_check(&f.ctx, &f.g, &src).map(|_| ()), crate::modpack::mod_files(&src, &mut vec![]).map(|_| ())].into_iter().take(if man == MANIFEST { 3 } else { 2 }) {
+                assert!(format!("{:#}", r.unwrap_err()).contains(&format!("{man} is a link or junction")), "{man}");
+            }
+        }
+    }
+
     /// A mount may be the package folder itself or any plain folder in it, written either way.
     #[test]
     fn a_mount_inside_the_package_still_installs() {
@@ -5308,7 +6280,7 @@ pub(crate) mod tests {
         for (i, (mount, at)) in [("", ""), (".", ""), ("./data", "data/"), ("data/", "data/"), ("in/side", "in/side/"), ("in\\side", "in/side/")].into_iter().enumerate() {
             let m = json!({ "schema": "openrage-mod/1", "id": format!("m{i}"), "mounts": { "data": mount } }).to_string();
             let src = f.package(&[("mod.json", &m), (&format!("{at}a/hello.txt"), mount)]);
-            crate::modpack::check_report(&f.ctx, &f.g, &src, None).unwrap();
+            mod_check(&f.ctx, &f.g, &src).unwrap();
             install(&f.ctx, &f.g, &f.root, &src, false).unwrap();
             assert_eq!(std::fs::read(f.root.join(format!("vicerpf/packages/m{i}/a.rpf/hello.txt"))).unwrap(), mount.as_bytes(), "{mount:?}");
         }

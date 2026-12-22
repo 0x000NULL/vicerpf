@@ -3217,12 +3217,12 @@ mod tests {
     fn a_sound_is_saved_as_what_it_is() {
         use crate::awc::tests::{pack, pcm16, response};
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("sound-kinds").unwrap());
+        let dir = vicerpf_core::temp::folder("sound-kinds").unwrap();
         let mut raw = vec![7u8; 4096];
         raw[0] = 5 << 2;
         raw[2048] = 3 << 2 | 1;
         let d = pack(&[(0, 4, 44100, pcm16(&[1; 4])), (2, 2500, 48000, response(&[0.0; 2500])), (5, 8 * 512, 32000, raw), (9, 4, 32000, vec![0; 16])]);
-        let (app, paths) = window_on(&ctx, &dir.0, vec![("kinds", d.clone())]);
+        let (app, paths) = window_on(&ctx, &dir, vec![("kinds", d.clone())]);
         let s = awc::streams(&d).unwrap();
         for (i, kind, ext) in [(0, "audio/wav", "wav"), (1, "audio/wav", "wav"), (2, "application/octet-stream", "xma")] {
             let r = app.audio(&paths[0], i).unwrap();

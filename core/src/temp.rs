@@ -19,6 +19,13 @@ impl Drop for Temp {
     }
 }
 
+impl Temp {
+    /// Its path, for a caller that removes it itself or leaves it there.
+    pub fn keep(self) -> PathBuf {
+        std::mem::take(&mut std::mem::ManuallyDrop::new(self).0)
+    }
+}
+
 /// A new empty folder `vicerpf-<tag>-<process>-<random>`.
 pub fn folder(tag: &str) -> std::io::Result<Temp> {
     first_new((0..100).map(|_| {
@@ -62,5 +69,8 @@ mod tests {
         let at = a.to_path_buf();
         drop(a);
         assert!(!at.exists());
+        let kept = b.keep();
+        assert!(kept.is_dir());
+        std::fs::remove_dir_all(kept).unwrap();
     }
 }

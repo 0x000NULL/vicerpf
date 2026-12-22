@@ -394,7 +394,7 @@ fn stop_on_ctrl_c() {
 /// `given` by --out) may be missing: it is made later.
 fn check_root(src: &Path, root: &Path, given: bool) -> Result<()> {
     match root.canonicalize() {
-        Ok(r) => ensure!(!r.starts_with(src.canonicalize()?), "{}: a mods folder in the mod folder: choose another --out", r.display()),
+        Ok(r) => ensure!(!mods::under(&r, src)?, "{}: a mods folder in the mod folder: choose another --out", r.display()),
         Err(e) if !given && e.kind() == std::io::ErrorKind::NotFound && !root.is_symlink() => {}
         Err(e) => return Err(e).with_context(|| format!("reading {}", root.display())),
     }
@@ -460,7 +460,7 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
     }
     ensure!(!list.is_empty(), "{} holds no files", src.display());
     let (lock, mut files) = match &root {
-        Some(r) => mods::installed(r).map(|(l, f)| (Some(l), f))?,
+        Some(r) => mods::installed(game, r).map(|(l, f)| (Some(l), f))?,
         None => (None, Vec::new()),
     };
     let copy = root.as_ref().and_then(|r| without_own_copy(r, src, &mut files));
@@ -475,7 +475,11 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
     let mut own = Vec::new();
     if let (Some(r), Some(l)) = (&root, &lock) {
         let written;
-        (written, own) = mods::pack_live(l, ctx, game, r, src, files, &out)?;
+        (written, own) = mods::pack_live(l, ctx, game, r, src, files, &out).map_err(|e| match format!("{e:#}").contains("the output folder is the game's") {
+            // (what it says to use is what was given)
+            true => anyhow::anyhow!("{}: the output folder is the game's: mod live does not replace archives in the game folder, also not a mods folder's own: pass --out a folder outside the game folder", out.display()),
+            false => e,
+        })?;
         without_copys_archives(game, &out, copy.as_ref().map_or(&[], |c| &c.1), &written)?;
         let list = r.join("vicerpf").join("mods.json");
         installed.list = Some((list.clone(), mods_list(&list)));
@@ -503,7 +507,7 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
             return Err(e);
         }
         println!("mod live stopped: the archives in {} are the installed mods' again", out.display());
-        if let Err(e) = mods::give_back(root, &own) {
+        if let Err(e) = mods::give_back(game, root, &own) {
             if r.is_err() {
                 eprintln!("{e:#}");
                 return r;
@@ -514,11 +518,17 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
     r
 }
 
+/// The file `target` is in under `out`, as its real path.
+fn file_of(out: &Path, target: &str) -> Option<PathBuf> {
+    out.join(target).ancestors().find(|p| p.is_file()).and_then(|p| p.canonicalize().ok())
+}
+
 /// Writes the edits of `src`, on top of the `installed` mods', into the archives under `out` until `stop`
 /// (Ctrl+C), or until the installed mods have changed or an archive is found rebuilt by something else.
 fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Installed, mut seen: Seen, stop: &AtomicBool) -> Result<()> {
     let first = groups(ctx, game, src, &mut seen.known)?;
     let packed: BTreeMap<String, (u64, u64)> = first.keys().filter(|t| !t.to_ascii_lowercase().ends_with(".ttpf")).filter_map(|t| Some((t.clone(), place(ctx, out, t).ok()?))).collect();
+    let files: BTreeMap<String, Option<PathBuf>> = first.keys().map(|t| (t.clone(), file_of(out, t))).collect();
     // the saves that are tried again, and the errors printed for each: another reason is printed too, each one once
     let mut said: BTreeMap<String, (Stamp, BTreeSet<String>)> = BTreeMap::new();
     say(false, &format!("watching {} (Ctrl+C stops); same-size edits go into the running game's archives", src.display()));
@@ -533,7 +543,10 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Install
             }
             // making the contents reads the installed mods' files and can take seconds, so whether those
             // are still installed is looked at again right before each write
-            let done = if t.to_ascii_lowercase().ends_with(".ttpf") {
+            let now_in = file_of(out, t);
+            let done = if now_in.is_none() || files.get(t) != Some(&now_in) {
+                Err(anyhow::anyhow!("not in the file mod live packed it in: run mod live again"))
+            } else if t.to_ascii_lowercase().ends_with(".ttpf") {
                 let store = out.join(t);
                 let new = readable(g).and_then(|()| crate::ttpf::in_place(&store, g));
                 installed.unchanged()?;
@@ -690,7 +703,7 @@ pub(crate) mod tests {
                 for _ in 0..100 {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     let live = std::fs::read(root.join("vicerpf/mods.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["live"].is_string());
-                    if h.is_finished() || (live && mods::installed(&root).is_ok()) {
+                    if h.is_finished() || (live && mods::installed(&g, &root).is_ok()) {
                         break;
                     }
                 }
@@ -926,6 +939,26 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The folders are compared, not how their paths are spelled.
+    #[cfg(windows)]
+    #[test]
+    fn a_mods_folder_in_the_mod_by_another_path() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-liveshare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("mod/in")).unwrap();
+        std::fs::create_dir_all(dir.join("beside")).unwrap();
+        for other in mods::tests::by_share(&dir) {
+            for (src, root) in [(&other, &dir), (&dir, &other)] {
+                for given in [false, true] {
+                    let e = check_root(&src.join("mod"), &root.join("mod/in"), given).expect_err(&format!("{} in {}", root.display(), src.display()));
+                    assert!(format!("{e:#}").contains("a mods folder in the mod folder"), "{e:#}");
+                    check_root(&src.join("mod"), &root.join("beside"), given).unwrap();
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The same by a relative path, from the mod folder and from others. The current folder is the whole
     /// process's, so each path is tried in a process of its own: this test again, with OUT set.
     #[test]
@@ -954,6 +987,81 @@ pub(crate) mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// `mod live` into the `rpf` of a mods folder in the game folder, with a mod installed: the error says what to pass
+    /// instead, and nothing changed. In a process of its own, as `STOP` is one for all tests.
+    #[test]
+    fn live_says_what_to_pass_for_a_mods_folder_in_the_game() {
+        const DIR: &str = "VICERPF_TEST_LIVE_GAME";
+        if let Some(dir) = std::env::var_os(DIR) {
+            let (ctx, dir) = (modpack::tests::ctx(), std::path::PathBuf::from(dir));
+            let g = mods::tests::game(&ctx, &dir);
+            let m = mods::tests::a_mod(&dir, "one", &[("a.rpf/hello.txt", b"changed")]);
+            STOP.store(true, Ordering::SeqCst);
+            for at in ["game/vicemods", "game"] {
+                let root = dir.join(at);
+                mods::install(&ctx, &g, &root, &m, false).unwrap();
+                let all = || modpack::files(&dir).unwrap().into_iter().map(|(rel, p)| (rel, std::fs::read(p).unwrap())).collect::<Vec<_>>();
+                let before = all();
+                let e = format!("{:#}", live(&ctx, &g, &m, Some(&root.join("rpf")), None, false).unwrap_err());
+                assert!(e.contains("the output folder is the game's") && e.contains("pass --out a folder outside the game folder") && !e.contains("the mods folder's rpf"), "{at}: {e}");
+                assert!(all() == before, "{at}: a file changed");
+                mods::uninstall(&ctx, &g, &root, "one").unwrap();
+            }
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-livegame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["live::tests::live_says_what_to_pass_for_a_mods_folder_in_the_game", "--exact", "--nocapture"]).env(DIR, &dir);
+        let o = cmd.output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.success() && said.contains("1 passed"), "{said}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `mod live` writes an edit into the archive it packed, and into no other: not into one that a link put in the
+    /// output folder since then leads to. In a process of its own, as `STOP` is one for all tests.
+    #[test]
+    fn live_writes_into_the_archives_it_packed_only() {
+        const DIR: &str = "VICERPF_TEST_WATCH_DIR";
+        if let Some(dir) = std::env::var_os(DIR) {
+            let dir = std::path::PathBuf::from(dir);
+            let (out, edit) = (dir.join("out"), dir.join("mod/pack/s/x.rpf/b.txt"));
+            let holds = |p: &Path, what: &[u8]| std::fs::read(p).unwrap().windows(what.len()).any(|w| w == what);
+            let wait = |t: u64| std::thread::sleep(std::time::Duration::from_millis(t));
+            let thread = {
+                let dir = dir.clone();
+                std::thread::spawn(move || live(&modpack::tests::ctx(), &dir.join("g"), &dir.join("mod"), Some(&dir.join("out")), None, false).map_err(|e| format!("{e:#}")))
+            };
+            let archive = out.join("pack/s/x.rpf");
+            let mut tries = 0;
+            while !(archive.is_file() && holds(&archive, b"edit no")) {
+                tries += 1;
+                assert!(tries < 100, "no edit was written");
+                wait(300);
+                std::fs::write(&edit, format!("edit no{}", tries % 10)).unwrap();
+                wait(800);
+            }
+            std::fs::rename(out.join("pack/s"), dir.join("mine/s")).unwrap();
+            mods::tests::link(&dir.join("mine/s"), &out.join("pack/s"));
+            wait(1000);
+            std::fs::write(&edit, b"mistaken").unwrap();
+            wait(3000);
+            STOP.store(true, Ordering::SeqCst);
+            thread.join().unwrap().unwrap();
+            assert!(!holds(&dir.join("mine/s/x.rpf"), b"mistaken"));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-watch-{}", std::process::id()));
+        modpack::tests::linked_field(&modpack::tests::ctx(), &dir);
+        std::fs::write(dir.join("mod/pack/s/x.rpf/b.txt"), b"changed.").unwrap();
+        let name = "live::tests::live_writes_into_the_archives_it_packed_only";
+        let o = std::process::Command::new(std::env::current_exe().unwrap()).args([name, "--exact", "--nocapture"]).env(DIR, &dir).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(o.status.success() && said.contains("1 passed") && said.contains("run mod live again"), "{said}");
     }
 
     #[cfg(unix)]
@@ -1168,7 +1276,7 @@ pub(crate) mod tests {
         let (first, then) = live_edits(&ctx, &game, &src, &root, ["aaaa bbbb", "MMMM nnnn"], &edits, ["aaaa CCCC", "MMMM OOOO"]);
         assert_eq!(first, ["aaaa bbbb", "MMMM nnnn"]);
         // the same from a fresh pack of all of them
-        let mut files = mods::installed(&root).unwrap().1;
+        let mut files = mods::installed(&game, &root).unwrap().1;
         files.extend(modpack::mod_files(&src, &mut Vec::new()).unwrap());
         modpack::pack_files_with(&ctx, &game, files, &dir.join("fresh"), true).unwrap();
         assert_eq!(then, texts(&ctx, &dir.join("fresh")).unwrap());
@@ -1258,7 +1366,7 @@ pub(crate) mod tests {
             // the live folder is listed, and the lock is free again: it watches
             let watches = until(&|| {
                 let live = std::fs::read(root.join("vicerpf/mods.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["live"].is_string());
-                h.is_finished() || (live && mods::installed(root).is_ok())
+                h.is_finished() || (live && mods::installed(game, root).is_ok())
             });
             // a panic in here must not leave the thread running, which the scope waits for
             let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
@@ -1463,7 +1571,7 @@ pub(crate) mod tests {
         mods::install(&ctx, &game, &root, &a_mod(&dir, "m1", &[("x.rpf/t.txt.patch.json", patch(t, "AAAA", "aaaa"))]), false).unwrap();
         let src = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "bbbb"))]);
         let ended = with_live(&game, &src, &root, || {
-            let held = mods::installed(&root).unwrap().0;
+            let held = mods::installed(&game, &root).unwrap().0;
             let list = root.join("vicerpf/mods.json");
             let mut b = std::fs::read(&list).unwrap();
             b.push(b'\n');
@@ -1696,7 +1804,7 @@ pub(crate) mod tests {
         mods::install(&ctx, &game, &root, &other, false).unwrap();
         let mine = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(b"AAAA BBBB", "BBBB", "bbbb"))]);
         let e = watching(&game, &mine, &root.join("rpf"), |_| {
-            let (_lock, files) = mods::installed(&root).unwrap();
+            let (_lock, files) = mods::installed(&game, &root).unwrap();
             std::fs::write(&files[0].1, "{").unwrap();
         })
         .unwrap_err();

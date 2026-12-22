@@ -576,7 +576,7 @@ impl App<'_> {
     pub(super) fn g5_new(&self) -> Result<Value> {
         let mut now = held(&self.gta5.now);
         ensure!(!now.as_ref().is_some_and(|s| s.busy.load(Ordering::SeqCst)), Refused(BUSY.into()));
-        let dir = mods::new_temp("window")?;
+        let dir = vicerpf_core::temp::folder("window")?.keep();
         let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
         *now = Some(Arc::new(Set { state: Mutex::new(json!({ "at": "reading", "set": id })), items: Mutex::default(), busy: AtomicBool::new(false), stop: AtomicBool::new(false), added: Mutex::default(), downloads: Mutex::default(), spare: Mutex::default(), id: id.clone(), dir }));
         Ok(json!({ "set": id }))
