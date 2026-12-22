@@ -1324,10 +1324,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Check { game, src, mods } } => modpack::check(&ctx, &game, &src, mods.as_deref()),
         Cmd::Mod { cmd: ModCmd::Reads { game, mods, dstorage, all } } => mods::reads(&ctx, &game, &mods_root(&mods)?, dstorage.as_deref(), all),
         Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => {
-            if let Some(p) = &cli.exe {
-                let _ = live::EXE.set(p.clone());
-            }
-            live::live(&ctx, &game, &src, out.as_deref(), stop_on_stdin_close)
+            live::live(&ctx, &game, &src, out.as_deref(), cli.exe.as_deref(), stop_on_stdin_close)
         }
         Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),

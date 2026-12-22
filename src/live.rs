@@ -112,9 +112,6 @@ pub(crate) fn may_end(e: &anyhow::Error) -> bool {
     e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| e.raw_os_error().is_some() && e.kind() != std::io::ErrorKind::NotFound)
 }
 
-/// The executable `--exe` named, for the commands `mod live` prints.
-pub static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
 /// The command that builds the archives of the mods folder `root` again; `exe` as `--exe` gave it.
 fn redeploy_command(exe: Option<&Path>, game: &Path, root: &Path) -> String {
     let exe = exe.map_or(String::new(), |e| format!(" --exe {}", quoted(e)));
@@ -411,9 +408,9 @@ fn without_own_copy(root: &Path, src: &Path, files: &mut Vec<(String, PathBuf)>)
     (!copy.is_empty()).then(|| (name.to_string(), copy))
 }
 
-/// `mod live` of `src` into `out` (none: the managed mods folder's rpf). An `rpf` folder beside a mods
-/// folder's `vicerpf\mods.json` is managed too.
-pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdin_close: bool) -> Result<()> {
+/// `mod live` of `src` into `out` (none: the managed mods folder's rpf). An `rpf` folder of another
+/// mods folder is managed too (`managed`). `exe`: what `--exe` named, for the command it prints.
+pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&Path>, stop_on_stdin_close: bool) -> Result<()> {
     stop_on_ctrl_c();
     if stop_on_stdin_close {
         // the window that started it holds the other end: closing it (or the window ending) stops it as Ctrl+C does
@@ -422,11 +419,11 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdi
             STOP.store(true, Ordering::SeqCst);
         });
     }
-    run(ctx, game, src, out, &STOP)
+    run_as(ctx, game, src, out, exe, &STOP)
 }
 
 /// `live` until `stop` is set.
-fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool) -> Result<()> {
+fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&Path>, stop: &AtomicBool) -> Result<()> {
     // absolute: the folder of a bare `rpf` is the current one, and its parent as given is an empty path
     let given = out.map(std::path::absolute).transpose()?;
     let (out, root) = match given.as_deref() {
@@ -475,7 +472,7 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
         // the command that made watch stop may still be at work
         wait_for_lock(root);
         let back = mods::redeploy(ctx, game, root).with_context(|| {
-            let again = format!("`{}`", redeploy_command(EXE.get().map(|p| p.as_path()), game, root));
+            let again = format!("`{}`", redeploy_command(exe, game, root));
             // an install that stopped it may have rebuilt them
             let hold = if r.is_err() { "may still hold" } else { "still hold" };
             format!("the archives in {} {hold} the live folder's edits. Fix the cause, then run {again} (Redeploy all in the window). The cause", out.display())
@@ -590,6 +587,10 @@ pub(crate) mod tests {
             let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&count)));
             stop.store(true, Ordering::SeqCst);
             let r = h.join().unwrap();
+    fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool) -> Result<()> {
+        run_as(ctx, game, src, out, None, stop)
+    }
+
             f.unwrap();
             assert_eq!(watches, 1);
             r
@@ -641,7 +642,8 @@ pub(crate) mod tests {
         }
     }
 
-    /// The command `mod live` prints has the executable it was started with: without it, that game folder has none.
+    /// The command `mod live` prints when it cannot rebuild the installed mods' archives has the executable it was started
+    /// with: without it, that game folder has none.
     #[test]
     fn the_command_to_run_again_keeps_the_executable() {
         let (exe, game, root) = (Path::new("a/g.exe"), Path::new("game"), Path::new("mods"));
@@ -662,6 +664,42 @@ pub(crate) mod tests {
         raw[0xF0] = 0xAA; // a byte of the whole file that the game's table does not have
         let (raw_f, edit_f) = (dir.join("lang.raw"), dir.join("lang.json"));
         std::fs::write(&raw_f, &raw).unwrap();
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-liveexe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, src, root) = (dir.join("game"), dir.join("live"), dir.join("mods"));
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        std::fs::write(g.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
+        archive(&ctx, &g.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        std::fs::write(src.join("x.rpf/lang.json"), br#"{"0x7C407083": "Edit"}"#).unwrap();
+        let other = a_mod(&dir, "other", &[("x.rpf/lang.json", br#"{"0x7C407083": "Ours"}"#.to_vec())]);
+        mods::install(&ctx, &g, &root, &other, false).unwrap();
+        for exe in [None, Some(Path::new("a/g.exe"))] {
+            let stop = AtomicBool::new(false);
+            let package = root.join("vicerpf/packages/other/x.rpf/lang.json");
+            let good = std::fs::read(&package).unwrap();
+            let e = std::thread::scope(|s| {
+                let h = s.spawn(|| run_as(&crate::modpack::tests::ctx(), &g, &src, Some(&root.join("rpf")), exe, &stop));
+                for _ in 0..100 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let live = std::fs::read(root.join("vicerpf/mods.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["live"].is_string());
+                    if h.is_finished() || (live && mods::installed(&root).is_ok()) {
+                        break;
+                    }
+                }
+                // the installed mod cannot be built any more
+                std::fs::write(&package, b"{").unwrap();
+                stop.store(true, Ordering::SeqCst);
+                h.join().unwrap().unwrap_err()
+            });
+            std::fs::write(&package, good).unwrap();
+            let want = format!("then run `{}`", redeploy_command(exe, &g, &root));
+            assert!(format!("{e:#}").contains(&want), "{e:#}");
+            assert_eq!(want.contains(" --exe "), exe.is_some());
+            mods::redeploy(&ctx, &g, &root).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(dir);
         std::fs::write(&edit_f, br#"{"0x7C407083": "Edit"}"#).unwrap();
         let g: Group = vec![(String::new(), raw_f), (".json".to_string(), edit_f)];
         let got = contents(&ctx, &dir, "x.rpf/lang", &g).unwrap().0;
@@ -789,13 +827,13 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn live_once(manifest: bool) {
         STOP.store(true, Ordering::SeqCst);
-        modpack::tests::refuses_a_name_that_is_not_plain("live", manifest, |c, g, s, o| live(c, g, s, Some(&o.join("packed")), false));
+        modpack::tests::refuses_a_name_that_is_not_plain("live", manifest, |c, g, s, o| live(c, g, s, Some(&o.join("packed")), None, false));
     }
 
     #[test]
     fn live_refuses_output_through_links() {
         STOP.store(true, Ordering::SeqCst);
-        modpack::tests::refuses_output_through_links("live", |c, g, s, _, o| live(c, g, s, Some(o), false));
+        modpack::tests::refuses_output_through_links("live", |c, g, s, _, o| live(c, g, s, Some(o), None, false));
     }
 
     const LIST: &[u8] = br#"{"mods": [], "undo": [["../../mine/b.txt", false]]}"#;
@@ -817,7 +855,7 @@ pub(crate) mod tests {
     fn live_takes_no_mods_folder_in_the_mod() {
         let (ctx, dir) = (modpack::tests::ctx(), mods_folder_in_the_mod("livein"));
         STOP.store(true, Ordering::SeqCst);
-        let r = live(&ctx, &dir.join("g"), &dir.join("mod"), Some(&dir.join("mod/rpf")), false);
+        let r = live(&ctx, &dir.join("g"), &dir.join("mod"), Some(&dir.join("mod/rpf")), None, false);
         assert!(std::fs::read(dir.join("mine/b.txt")).is_ok_and(|b| b == b"mine"), "{r:?}");
         assert!(std::fs::read(dir.join("mod/vicerpf/mods.json")).unwrap() == LIST, "{r:?}");
         assert!(format!("{:#}", r.unwrap_err()).contains("choose another --out"));
@@ -848,7 +886,7 @@ pub(crate) mod tests {
         if let Some(out) = std::env::var_os(OUT) {
             let dir = std::path::PathBuf::from(std::env::var_os("VICERPF_TEST_LIVE_DIR").unwrap());
             STOP.store(true, Ordering::SeqCst);
-            let r = live(&modpack::tests::ctx(), &dir.join("g"), &dir.join("mod"), Some(Path::new(&out)), false);
+            let r = live(&modpack::tests::ctx(), &dir.join("g"), &dir.join("mod"), Some(Path::new(&out)), None, false);
             let e = format!("{:#}", r.unwrap_err());
             assert!(e.contains("a mods folder in the mod folder: choose another --out"), "{e}");
             return;
