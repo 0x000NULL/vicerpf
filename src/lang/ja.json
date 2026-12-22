@@ -156,7 +156,7 @@
   "The other build's game folder (compared as the older one)": "もう一方のビルドのゲームフォルダ（古い方として比較）",
   "The plugin failed:": "プラグインが失敗しました:",
   "The text inside entries (words, \"a phrase\")": "エントリ内のテキスト（単語、「フレーズ」）",
-  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "ステージ済みのファイルが変わりましたが、入力したテキストはまだここにあり、ステージされていません。ステージ済みのファイルを見るには、エントリをもう一度選んでください。",
+  "The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.": "ステージ済みのファイルが変わりました。入力したテキストはまだここにありますが、ステージすると、そのテキストの元になった版に戻ります。新しい版から始めるには、エントリをもう一度選んでください。",
   "They become a mod, installed for the mod loader in your mods folder.": "これらはMODになり、MODフォルダにMODローダー用としてインストールされます。",
   "This picture is not shown here: save it to open it.": "この画像はここでは表示されません。保存して開いてください。",
   "Tile": "タイル",
