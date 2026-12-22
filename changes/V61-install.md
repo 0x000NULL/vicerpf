@@ -14,6 +14,8 @@
   it is.
 - You can't stage a whole file for an entry that has a staged edit any more, or edit a text table that has a whole file
   staged. One undid the other. The window says which to remove first.
+- In `vicerpf gui`, a text table now opens with the labels you staged before, so you can edit one, look at another entry and
+  come back. Before, the second edit dropped the first.
 - Two files dropped on the window at the same time are no longer checked against each other's text.
 - An install that replaces a mod now says which one, with its old version and author and the new version.
   "Build and install" says it too when that mod has another author.

@@ -253,6 +253,14 @@ async function stagedText(f) {
   staged = await (await api('/api/staged')).json(); renderStaged();
   return staged.includes(f) ? (await api('/api/staged-file?f=' + enc(f))).text() : null;
 }
+// A text label's key, as texttable::from_json reads it: 0x and 8 hex digits, or the name's joaat hash
+function labelHash(k) {
+  if (/^0x[0-9a-f]{8}$/i.test(k) && k[1] === 'x') return parseInt(k, 16) >>> 0;
+  let h = 0;
+  for (const b of new TextEncoder().encode(k)) { h = h + (b >= 65 && b <= 90 ? b + 32 : b) >>> 0; h = h + (h << 10) >>> 0; h = (h ^ h >>> 6) >>> 0; }
+  h = h + (h << 3) >>> 0; h = (h ^ h >>> 11) >>> 0;
+  return h + (h << 15) >>> 0;
+}
 async function stageFile(path, as, blob) {
   try {
     staged = await (await api(`/api/stage?p=${enc(path)}&as=${enc(as)}`, { method: 'POST', body: blob })).json();
@@ -658,10 +666,19 @@ async function showPreview(path, info) {
     });
   } else if (info.kind === 'table') {
     const map = await (await api('/api/text?p=' + enc(path))).json();
-    const keys = Object.keys(map);
-    pane.innerHTML = `<div class="bar"><input id="tf" placeholder="Filter ${keys.length} labels…"><button id="tadd" title="A label this table does not have yet: by its name (hashed as the game's scripts hash it) or 0x and 8 hex digits">Add a label…</button><button class="primary" id="tsave" disabled>Stage edits</button></div>
+    const mine = await stagedText(path.slice(1) + '.json');
+    const keys = Object.keys(map), edits = {};
+    if (mine !== null) {   // a staged edit goes on: its labels may be spelled another way (a name, a letter case, or 0x and the hash)
+      const spelled = new Map(keys.map(k => [labelHash(k), k]));
+      for (const [k, t] of Object.entries(JSON.parse(mine))) {
+        const h = labelHash(k), known = spelled.get(h) ?? k;
+        if (!spelled.has(h)) { spelled.set(h, k); keys.unshift(k); map[k] = ''; edits[k] = t; }
+        else if (t !== map[known] || known in edits) edits[known] = t;
+      }
+    }
+    pane.innerHTML = `<div class="bar"><input id="tf" placeholder="Filter ${keys.length} labels…"><button id="tadd" title="A label this table does not have yet: by its name (hashed as the game's scripts hash it) or 0x and 8 hex digits">Add a label…</button><button class="primary" id="tsave" disabled>Stage edits</button>${mine !== null ? '<span class="staged">Showing your staged edit.</span>' : ''}</div>
       <table><thead><tr><th>Label</th><th>Text (click to edit)</th></tr></thead><tbody></tbody></table>`;
-    const tb = pane.querySelector('tbody'); const edits = {};
+    const tb = pane.querySelector('tbody');
     const draw = f => {
       tb.innerHTML = '';
       let n = 0;
