@@ -1941,10 +1941,10 @@ Windows does not let vicerpf delete an archive that the game has open. The archi
 it. The command warns you and names the file, and `mod list` names it until it is gone. Close the game and run
 `mod redeploy`, or make any other change with `mod install`, `uninstall` or `order`. Each of them deletes it, but only
 if it is still the same file: vicerpf keeps its size and write time in `mods.json`. If you put a file of your own there,
-vicerpf leaves it alone, says so once and forgets about it.
+vicerpf leaves it alone, says so once and forgets about it. A mod that goes into that same archive replaces your file.
 
-An archive that 0.9.8 or older left has no size and write time in the list. Only `mod redeploy` deletes that one, so move
-the file out first if it is your own. The same goes if you go back to 0.9.8 for a change, because it drops them.
+An archive that 0.9.8 or older left has no size and write time in the list. Only `mod redeploy`, or turning Live off,
+deletes that one, so move the file out first if it is your own. The same goes if you go back to 0.9.8 for a change, because it drops them.
 
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files
