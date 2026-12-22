@@ -128,13 +128,17 @@ pub fn oiv_targets(xml: &str) -> Result<Vec<(String, String)>> {
     let doc = roxmltree::Document::parse(xml).context("reading assembly.xml")?;
     let mut out = Vec::new();
     for add in doc.descendants().filter(|n| n.has_tag_name("add")) {
+        // inside <xml> or <text> it edits a file the game already has, and brings none of its own
+        if add.ancestors().any(|n| n.has_tag_name("xml") || n.has_tag_name("text")) {
+            continue;
+        }
         let source = add.attribute("source").context("assembly.xml: an <add> without a source")?;
         // inside an <archive path="...">: the file goes into that archive (archives nest)
         let mut target = add.text().unwrap_or("").trim().to_string();
         for a in add.ancestors().filter(|n| n.has_tag_name("archive")) {
             target = format!("{}/{target}", a.attribute("path").unwrap_or(""));
         }
-        out.push((source.to_string(), target));
+        out.push((source.replace('\\', "/"), target));
     }
     Ok(out)
 }
@@ -368,10 +372,10 @@ mod tests {
         let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let opts = zip::write::SimpleFileOptions::default();
         zip.start_file("assembly.xml", opts).unwrap();
-        zip.write_all(br#"<package version="2.2"><content><archive path="update/x64/dlcpacks/mycar" createIfNotExist="True" type="RPF7"><add source="dlc.rpf">dlc.rpf</add></archive><add source="car_lod.ydr">mods/car_lod.ydr</add></content></package>"#).unwrap();
+        zip.write_all(br#"<package version="2.2"><content><archive path="update/x64/dlcpacks/mycar" createIfNotExist="True" type="RPF7"><add source="dlc.rpf">dlc.rpf</add></archive><add source="lods\car_lod.ydr">mods/car_lod.ydr</add><archive path="update/update.rpf" type="RPF7"><xml path="common/data/dlclist.xml"><add append="Last" xpath="/SMandatoryPacksData/Paths"><Item>dlcpacks:/mycar/</Item></add></xml></archive></content></package>"#).unwrap();
         zip.start_file("content/dlc.rpf", opts).unwrap();
         zip.write_all(&dlc).unwrap();
-        zip.start_file("content/car_lod.ydr", opts).unwrap();
+        zip.start_file("content/lods/car_lod.ydr", opts).unwrap();
         zip.write_all(&rsc).unwrap();
         let bytes = zip.finish().unwrap().into_inner();
         let dir = std::env::temp_dir().join(format!("vicerpf-gta5-{}", std::process::id()));
@@ -386,7 +390,7 @@ mod tests {
             Item { path: format!("{at}/car.yft"), kind: Kind::Resource { version: 0x12, virt: 0x2_0000, phys: 0x4_0000 } },
             Item { path: format!("{at}/x64.rpf"), kind: Kind::Archive },
             Item { path: format!("{at}/x64.rpf/handling.meta"), kind: Kind::File(19) },
-            Item { path: "mods/car_lod.ydr (content/car_lod.ydr)".into(), kind: Kind::Resource { version: 162, virt: 0x2_0000, phys: 0x4_0000 } },
+            Item { path: "mods/car_lod.ydr (content/lods/car_lod.ydr)".into(), kind: Kind::Resource { version: 162, virt: 0x2_0000, phys: 0x4_0000 } },
         ]);
         // an encrypted archive is named, not misread
         let mut enc = dlc.clone();

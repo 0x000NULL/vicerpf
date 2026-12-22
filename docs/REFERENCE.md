@@ -1201,7 +1201,8 @@ sizes, and with the texture's own image every chunk equal to the game's chunk in
 `vicerpf gta5 ls <mod>` lists what is in a GTA V mod, with no game folder. It takes an `.oiv` package, an `.rpf`
 archive, a folder or a single file, and reads the archives inside archives too. Each line has the file's path and its
 kind. A resource (`.ydr`, `.yft`, `.ytd`, `.ybn`, `.ytyp`) shows its version and its virtual and physical bytes once
-inflated. An `.oiv` file also shows where its `assembly.xml` puts it. `--json` prints one object a line.
+inflated. An `.oiv` file also shows where its `assembly.xml` puts it. Edits the package makes to the game's own XML or
+text files are not listed. `--json` prints one object a line.
 
 It doesn't read encrypted archives: those stop with an error.
 
