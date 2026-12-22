@@ -57,6 +57,7 @@ mod update;
 mod vehicle;
 mod water;
 mod world;
+mod ydr;
 mod ytd;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
@@ -121,10 +122,22 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
+    /// A GTA V model (.ydr) as a .glb, with the textures that are inside it. Static models only: a prop or a piece of a
+    /// building, not a ped or a car. What is not converted is listed
+    Model {
+        /// The .ydr
+        ydr: PathBuf,
+        /// The .glb to write
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Also write the collision inside it to this .glb, its triangles only
+        #[arg(long)]
+        collision: Option<PathBuf>,
+    },
     /// A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd), or with --map its textures for GTA VI's texture stores,
     /// where a car's body textures are; textures GTA VI has no match for are listed
     Textures {
-        /// The .ytd
+        /// The .ytd, or a .ydr with textures inside
         ytd: PathBuf,
         /// The .ztd to write: at its place in a mod folder, `mod pack` puts it in the archive. With --map: the mod folder
         #[arg(short, long)]
@@ -1177,6 +1190,7 @@ fn run(cli: Cli) -> Result<()> {
             return ytd::print_stores(ytd, map, game, &convert::open_stores(&exe, game), out, cli.json);
         }
         Cmd::Gta5 { cmd: Gta5Cmd::Textures { ytd, out, .. } } => return ytd::print(ytd, out, cli.json),
+        Cmd::Gta5 { cmd: Gta5Cmd::Model { ydr, out, collision } } => return ydr::print(ydr, out, collision.as_deref(), cli.json),
         _ => {}
     }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {
