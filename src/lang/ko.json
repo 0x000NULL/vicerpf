@@ -156,6 +156,7 @@
   "The other build's game folder (compared as the older one)": "다른 빌드의 게임 폴더 (이전 버전으로 비교)",
   "The plugin failed:": "플러그인이 실패했습니다:",
   "The text inside entries (words, \"a phrase\")": "항목 안의 텍스트 (단어, \"문구\")",
+  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "준비된 파일이 바뀌었지만 입력한 텍스트는 그대로 있으며 아직 준비되지 않았습니다. 준비된 파일을 보려면 항목을 다시 선택하세요.",
   "They become a mod, installed for the mod loader in your mods folder.": "이것들은 모드가 되어 모드 폴더에 모드 로더용으로 설치됩니다.",
   "This picture is not shown here: save it to open it.": "이 그림은 여기에 표시되지 않습니다. 저장해서 여세요.",
   "Tile": "타일",

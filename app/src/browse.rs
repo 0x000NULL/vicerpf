@@ -355,6 +355,40 @@ impl BrowseView {
         }
     }
 
+    /// The staged file `f` was removed (under Changes) and `list` is left: the open entry is read again, but text that was
+    /// typed and not staged is kept.
+    pub fn removed(&mut self, b: &Backend, t: &Texts, f: &str, list: &[String]) {
+        self.staged = list.to_vec();
+        let Some(e) = &mut self.entry else { return };
+        let p = e.path.trim_start_matches('/');
+        let rest = f.strip_prefix(p);
+        match rest {
+            Some(".xml") => e.xml.iter_mut().for_each(|x| x.mine = false),
+            Some(".json") => e.table.iter_mut().for_each(|x| x.mine = false),
+            Some(r) if r.is_empty() || r.starts_with('/') => {}
+            _ => return,
+        }
+        self.read_again(b, t);
+    }
+
+    /// The staged files of the open entry changed: it is read again. Text that was typed and not staged stays, and the note says so.
+    fn read_again(&mut self, b: &Backend, t: &Texts) {
+        let note = self.note.take();
+        let Some(e) = &self.entry else { return };
+        if e.xml.as_ref().is_some_and(|x| x.dirty) || e.table.as_ref().is_some_and(|x| x.dirty) {
+            let why = t.t("The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.");
+            self.note = Some(Ok(match note {
+                Some(Ok(n)) => format!("{n}. {why}"),
+                _ => why.to_string(),
+            }));
+            return;
+        }
+        let (path, pane) = (e.path.clone(), e.pane);
+        self.select(b, path);
+        self.note = note;
+        self.entry.as_mut().unwrap().pane = pane;
+    }
+
     pub fn select(&mut self, b: &Backend, path: String) {
         // the tree opens down to it (an entry another tab asked for)
         for (i, _) in path.match_indices('/').skip(1) {
@@ -386,17 +420,17 @@ impl BrowseView {
     fn got(&mut self, ctx: &egui::Context, t: &Texts, gen: u64, got: Got) {
         let e = self.entry.as_mut();
         match got {
-            Got::Staged(Ok(list), what, _) => {
+            Got::Staged(Ok(list), what, again) => {
                 self.note = Some(Ok(format!("{} {what}", t.t("Staged:"))));
-                if let Some(e) = e.filter(|e| what.starts_with(e.path.trim_start_matches('/'))) {
+                if let Some((e, rest)) = e.and_then(|e| what.strip_prefix(e.path.trim_start_matches('/')).map(str::to_string).map(|r| (e, r))) {
                     // a replaced texture is drawn again from the staged file
                     e.images.clear();
-                    if list.contains(&what) {
-                        if let Some(x) = &mut e.xml {
-                            (x.dirty, x.mine) = (false, true);
-                        }
-                        if let Some(tb) = &mut e.table {
-                            (tb.dirty, tb.mine) = (false, true);
+                    // the editor's own Stage edits; a file that replaced the entry leaves typed text unstaged
+                    if again.is_none() && list.contains(&what) {
+                        match (rest.as_str(), &mut e.xml, &mut e.table) {
+                            (".xml", Some(x), _) => (x.dirty, x.mine) = (false, true),
+                            (".json", _, Some(tb)) => (tb.dirty, tb.mine) = (false, true),
+                            _ => {}
                         }
                     }
                 }
@@ -534,16 +568,10 @@ impl BrowseView {
         while let Ok((gen, got)) = self.rx.try_recv() {
             self.busy -= 1;
             // the open entry's file was replaced: what is shown of it is read again
-            let again = match (&got, &self.entry) {
-                (Got::Staged(Ok(_), _, Some(p)), Some(e)) if e.path == *p => Some((p.clone(), e.pane)),
-                _ => None,
-            };
+            let again = matches!((&got, &self.entry), (Got::Staged(Ok(_), _, Some(p)), Some(e)) if e.path == *p);
             self.got(ctx, t, gen, got);
-            if let Some((path, pane)) = again {
-                let note = self.note.take();
-                self.select(b, path);
-                self.note = note;
-                self.entry.as_mut().unwrap().pane = pane;
+            if again {
+                self.read_again(b, t);
             }
         }
     }
@@ -929,6 +957,55 @@ mod tests {
         let x = v.entry.as_ref().unwrap().xml.as_ref().unwrap();
         assert_eq!((x.text.as_str(), x.mine, x.dirty), ("<new/>", false, false));
         assert_eq!((v.note.clone(), v.staged.clone()), (Some(Ok("Staged: a.ymt".into())), vec!["a.ymt".to_string()]));
+    }
+
+    /// Dropping a file on the open entry, or removing its staged file under Changes, keeps text that is typed and not staged.
+    #[test]
+    fn typed_text_stays_when_the_staged_file_changes() {
+        let (b, all) = server(&[
+            ("/api/info?p=/a.ymt", 200, XML), ("/api/staged", 200, r#"["a.ymt.xml"]"#), ("/api/text?p=/a.ymt", 200, "<old/>"), ("/api/staged-file?f=a.ymt.xml", 200, "<mine/>"),
+            ("/api/stage?p=/a.ymt&as=.xml", 200, r#"["a.ymt.xml"]"#),
+        ]);
+        let t = Texts::default();
+        let mut v = BrowseView::default();
+        let xml = |v: &BrowseView| v.entry.as_ref().unwrap().xml.as_ref().map(|x| (x.text.clone(), x.mine, x.dirty)).unwrap();
+        v.select(&b, "/a.ymt".into());
+        settle(&mut v, &b);
+        assert_eq!(xml(&v), ("<mine/>".into(), true, false));
+        // nothing typed: a dropped .xml is shown
+        all.lock().unwrap().insert("/api/staged-file?f=a.ymt.xml".into(), (200, "<dropped/>".into()));
+        v.stage(&b, ".xml".into(), true, || Ok(b"<dropped/>".to_vec()));
+        settle(&mut v, &b);
+        assert_eq!(xml(&v), ("<dropped/>".into(), true, false));
+        // typed text stays, still to be staged, and the note says so
+        let type_it = |v: &mut BrowseView| {
+            let x = v.entry.as_mut().unwrap().xml.as_mut().unwrap();
+            (x.text, x.dirty) = ("<typed/>".into(), true);
+        };
+        type_it(&mut v);
+        v.stage(&b, ".xml".into(), true, || Ok(b"<dropped/>".to_vec()));
+        settle(&mut v, &b);
+        assert_eq!(xml(&v), ("<typed/>".into(), true, true));
+        assert!(matches!(&v.note, Some(Ok(n)) if n.starts_with("Staged: a.ymt.xml. ") && n.contains("still here")), "{:?}", v.note);
+        // the editor's own Stage edits
+        v.stage(&b, ".xml".into(), false, || Ok(b"<typed/>".to_vec()));
+        settle(&mut v, &b);
+        assert_eq!(xml(&v), ("<typed/>".into(), true, false));
+
+        // removed under Changes: an entry beside it does not matter, typed text stays, and without any the game's text is back
+        all.lock().unwrap().insert("/api/staged".into(), (200, "[]".into()));
+        v.removed(&b, &t, "a.ymt2.xml", &[]);
+        settle(&mut v, &b);
+        assert_eq!(xml(&v), ("<typed/>".into(), true, false));
+        type_it(&mut v);
+        v.removed(&b, &t, "a.ymt.xml", &[]);
+        settle(&mut v, &b);
+        assert_eq!(xml(&v), ("<typed/>".into(), false, true));
+        assert!(matches!(&v.note, Some(Ok(n)) if n.contains("still here")), "{:?}", v.note);
+        v.entry.as_mut().unwrap().xml.as_mut().unwrap().dirty = false;
+        v.removed(&b, &t, "a.ymt.xml", &[]);
+        settle(&mut v, &b);
+        assert_eq!(xml(&v), ("<old/>".into(), false, false));
     }
 
     /// A staged edit that does not read is an error, not the game's own text: staging that would undo the edit.

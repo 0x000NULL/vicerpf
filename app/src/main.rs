@@ -209,6 +209,10 @@ impl eframe::App for App {
                 });
             });
         }
+        let (gone, left) = self.changes.removed();
+        for f in gone {
+            self.browse.removed(b, &self.texts, &f, left);
+        }
         if let Some(p) = self.goto.take() {
             self.browse.select(b, p);
             self.tab = Tab::Browse;
