@@ -307,7 +307,7 @@ fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: 
     }
     if let Some(v) = given {
         if e.virt == 0 {
-            r.errors.push(format!("{path}: a sized resource file (VRES) for an entry that is not a resource"));
+            r.errors.push(format!("{path}: a sized resource file (VRES or RSC8) for an entry that is not a resource"));
         } else if v == 0 || v % 16 != 0 || (bytes.len() as u64 - v) % 16 != 0 {
             r.errors.push(format!("{path}: a sized resource file whose blocks ({v} and {} bytes) are not multiples of 16", bytes.len() as u64 - v));
         }
@@ -397,15 +397,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
             Some((j, i)) if j < parts.len() && a.is_archive(&a.entries[i]) => nested.entry(i).or_default().push((parts[j..].to_vec(), file)),
             Some((j, i)) if j == parts.len() => {
                 let e = &a.entries[i];
-                let mut bytes = read(&file)?;
-                // a sized resource file (VRES) gives its virtual size, so its physical block may change length
-                let given = match sized(&bytes) {
-                    Some((v, body)) => {
-                        bytes = body.to_vec();
-                        Some(v)
-                    }
-                    None => None,
-                };
+                // a resource file with its header (VRES or RSC8) gives its virtual size, so its physical block may change length
+                let (given, bytes) = resource_file(read(&file)?);
                 check_raw_sized(ctx, a, e, &bytes, given, &path, r);
                 // it replaces the edits of the mods before it. The ones of its own mod go on top of it, also when their name
                 // sorts first (the entry's hash beside its name)
@@ -500,7 +493,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         let name = ctx.name(e);
         let base = match raws.remove(&i) {
             Some((path, _, Some(_))) => {
-                r.errors.push(format!("{path}: a sized resource file (VRES) with converted files for the same entry: give one or the other"));
+                r.errors.push(format!("{path}: a sized resource file (VRES or RSC8) with converted files for the same entry: give one or the other"));
                 continue;
             }
             Some((_, bytes, None)) => bytes,

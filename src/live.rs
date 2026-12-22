@@ -772,6 +772,9 @@ pub(crate) mod tests {
                 a_while();
                 assert_eq!(now(), (0xAA, "Exit".to_string()), "{whole}, {edit}: after a save of the edit");
                 assert!(std::fs::read(out.join("x.rpf")).unwrap() == packed("one"));
+        // `mod live` starts with a pack, so a file that is there then goes in without its header too
+        pack(&rsc8(virt, &saved), "want rsc8");
+        assert!(now("want rsc8") == now("bare"), "the RSC8 header went into the archive");
                 raw(0xBB);
                 a_while();
                 assert_eq!(now(), (0xBB, "Exit".to_string()), "{whole}, {edit}: after a save of the whole file");

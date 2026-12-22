@@ -1170,7 +1170,7 @@ change size; one with a physical block (pixels, vertices) keeps its length, beca
 where its virtual block ends. A sized resource file says it, so both blocks may change length (a model written
 anew): `VRES`, u32 1, u32 virtual block bytes, u32 physical block bytes, then the two blocks, each a multiple of 16
 bytes. `mod pack`, `mod install` and `--loose` take one in place of the whole entry and write both sizes into the
-resource's location. The format is VicePeds' (its importer writes it); thanks to VicePeds for it. Without it, a longer
+resource's location. `mod pack` and `mod install` also take an `RSC8` file, as `cat --loose` writes it. The `VRES` format is VicePeds' (its importer writes it); thanks to VicePeds for it. Without it, a longer
 whole file of a resource with a physical block works only with an edit (`.zmt.xml` and so on) on top of it. Alone it is
 refused, and so is one shorter than the physical block.
 
@@ -1894,7 +1894,8 @@ filter icons from a store rebuilt this way (above).
 **Live edits.** `vicerpf mod live <game folder> <mod folder>` packs the mod for the loader, then watches
 the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
 is written into the rebuilt archive the running game has open. A resource's virtual block has to keep its size too. Its
-file may have its header (VRES or RSC8), as `extract` and other tools write it, or not. Changed entries are stored in uncompressed
+file may have its header or not: RSC8, as `cat --loose` and the window's RSC8 button write it, or VRES, as other tools
+write it. That goes for a file that is there when `mod live` starts and for one you save later. Changed entries are stored in uncompressed
 (codec 0) chunks for this where the entry has a chunk table (a resource after its 16 lead bytes), as they are for one without; an entry stored as one deflate stream cannot be edited live, and the loader opens rebuilt archives with
 write sharing. The new bytes are in the file at once. The game showed them the next time it read the
 entry for one dictionary, the pause menu's (it read it again when the menu was opened again); the map's
@@ -2249,7 +2250,7 @@ Both as of 2026-12-17.
 - Writing refuses: an archive with a table column vicerpf does not know (none in 1.0.2.1: the array
   columns of 1,926 archives, the map metadata archives' among them, are carried; docs/FORMAT.md,
   "Array columns"; a rebuilt map metadata archive loaded in the sixth launch); a replacement of a resource that has a physical block
-  with contents of another length (unless it is a sized resource file, `VRES`) or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
+  with contents of another length (unless it is a sized resource file, `VRES` or `RSC8`) or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
   resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
