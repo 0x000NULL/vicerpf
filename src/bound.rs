@@ -29,15 +29,15 @@ pub fn meshes(d: &[u8], virt: usize) -> Result<Vec<Mesh>> {
     Ok(out)
 }
 
-const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+pub const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 /// `p` through `m`: rows 0 to 2 the axes, row 3 the translation.
-fn place(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
+pub fn place(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| p[0] * m[i] + p[1] * m[4 + i] + p[2] * m[8 + i] + m[12 + i])
 }
 
 /// `a` then `b` (rows as in `place`; the fourth column is taken as 0, 0, 0, 1).
-fn then(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+pub fn then(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     let col = |m: &[f32; 16], i: usize, k: usize| if k == 3 { [0.0, 0.0, 0.0, 1.0][i] } else { m[i * 4 + k] };
     std::array::from_fn(|n| (0..4).map(|k| col(a, n / 4, k) * col(b, k, n % 4)).sum())
 }

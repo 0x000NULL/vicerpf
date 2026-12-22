@@ -1172,6 +1172,18 @@ vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
 
+`vicerpf gta5 model bridge.ydr -o bridge.glb` turns a GTA V model into a `.glb`, with no game folder. The textures that
+are inside the `.ydr` come with it as PNGs. `--collision bridge-collision.glb` also writes the collision that is inside
+it. It does not write over a file. Only tested offline.
+
+- Static models only: a prop or a piece of a building. One that moves with bones stops with an error.
+- Only the most detailed level is read. Each geometry keeps its shader's diffuse texture and normal map, the first set of
+  texture coordinates and its normals. Vertex colours and the other sets are left out.
+- A diffuse texture that is not in the `.ydr` is listed by name. A `.ytd` of the mod or of GTA V has it.
+- The collision's triangles are split by material, and the command lists how many each material number of GTA V has.
+  Boxes, spheres, capsules and cylinders are counted, not converted.
+- It reads the `.ydr` of GTA V Legacy (resource version 165). One from GTA V Enhanced stops with an error.
+
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
 of the whole entry. Seen in game under larp (2026-12-22): DXT1, DXT5 and A8R8G8B8 textures, on a car's instrument
@@ -1193,6 +1205,7 @@ cluster. DXT3 and BC7 are only tested offline. We only tried it on `.ytd` files 
 - The game asks for a texture by name. The new dictionary replaces the whole old one, so it needs every texture name
   the old one had.
 - A GTA VI car's body textures are not in a dictionary. They are in the texture stores (`.ttpf`): use `--map`, below.
+- It also takes a `.ydr`, for the textures inside that model.
 - It reads the `.ytd` of GTA V Legacy (resource version 13). One from GTA V Enhanced stops with an error.
 - The dictionary is laid out for the Xbox build only.
 

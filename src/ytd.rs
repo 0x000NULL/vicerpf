@@ -9,6 +9,8 @@
 //! row, one after another, level 0 first. Each level of a DXT texture has a quarter of the bytes of the one before,
 //! also below 4 pixels, where that is less than a whole block: a 256 x 256 DXT5 of 9 levels takes 87,381 bytes.
 //!
+//! A model (`.ydr`, src/ydr.rs) can have the same dictionary inside it, and `gta5 textures` takes that file too.
+//!
 //! The `.ztd` is laid out as the game's own are (docs/FORMAT.md, Texture dictionaries).
 //!
 //! A car's body textures are in GTA VI's texture stores and not in a dictionary. With a list of names (`--map`) each
@@ -17,6 +19,7 @@
 use crate::gta5::{flags_size, u32_at, RSC7};
 use crate::model::Stores;
 use crate::texture::{self, Texture};
+use crate::ydr::YDR;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 use std::io::Read;
@@ -88,11 +91,11 @@ fn u64_at(d: &[u8], o: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(d.get(o..o + 8).context("cut short")?.try_into().unwrap()))
 }
 
-/// The virtual and the physical block of a `.ytd`.
-fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+/// The virtual and the physical block of a `.ytd` or a `.ydr`.
+pub fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     ensure!(d.len() >= 16 && u32_at(d, 0)? == RSC7, "not a GTA V resource (no RSC7 header)");
     let version = u32_at(d, 4)?;
-    ensure!(version == YTD, "a resource of version {version}: vicerpf reads .ytd files of version {YTD}, not those of GTA V Enhanced or other kinds of file");
+    ensure!([YTD, YDR].contains(&version), "a resource of version {version}: vicerpf reads .ytd files of version {YTD} and .ydr files of version {YDR}, not those of GTA V Enhanced or other kinds of file");
     let (virt, phys) = (flags_size(u32_at(d, 8)?), flags_size(u32_at(d, 12)?));
     ensure!(virt + phys <= MOST as u64, "its header says it holds {} MB, and vicerpf reads .ytd files of up to {} MB: the file is damaged, or its textures are too large for one dictionary and have to be split over several", (virt + phys) >> 20, MOST >> 20);
     let mut inflated = flate2::read::DeflateDecoder::new(&d[16..]);
@@ -108,16 +111,16 @@ fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((v, p))
 }
 
-/// The textures of a `.ytd` with the virtual block `v` and the physical block `p`, and the ones not read with why.
+/// The textures of the dictionary at `root` of the virtual block `v`, their pixels in the physical block `p`, and the ones not read with why.
 #[allow(clippy::type_complexity)]
-fn read<'a>(v: &[u8], p: &'a [u8]) -> Result<(Vec<Source<'a>>, Vec<(String, String)>)> {
+fn read<'a>(v: &[u8], p: &'a [u8], root: usize) -> Result<(Vec<Source<'a>>, Vec<(String, String)>)> {
     let at = |ptr: u64| -> Result<usize> {
         ensure!((0x5000_0000..0x5000_0000 + v.len() as u64).contains(&ptr), "pointer 0x{ptr:x} is not in the virtual block");
         Ok((ptr - 0x5000_0000) as usize)
     };
-    let count = u16_at(v, 0x38)? as usize;
+    let count = u16_at(v, root + 0x38)? as usize;
     ensure!(count > 0, "a dictionary of no textures");
-    let list = at(u64_at(v, 0x30)?)?;
+    let list = at(u64_at(v, root + 0x30)?)?;
     let (mut out, mut left) = (Vec::new(), Vec::new());
     let mut taken = HashSet::new();
     let mut used = 0;
@@ -281,7 +284,7 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, usize, Vec<Done>)> {
     Ok((v, virt, done))
 }
 
-/// GTA V's `.ytd` `d` as a GTA VI `.ztd`.
+/// GTA V's `.ytd` `d`, or the textures inside a `.ydr`, as a GTA VI `.ztd`.
 pub fn convert(d: &[u8]) -> Result<Converted> {
     convert_some(d, |_| true)
 }
@@ -289,7 +292,8 @@ pub fn convert(d: &[u8]) -> Result<Converted> {
 /// `convert` with only the textures whose name `want` takes.
 fn convert_some(d: &[u8], want: impl Fn(&str) -> bool) -> Result<Converted> {
     let (v, p) = blocks(d)?;
-    let (all, mut left) = read(&v, &p)?;
+    let root = if u32_at(d, 4)? == YDR { crate::ydr::dictionary(&v)?.context("the .ydr has no textures inside: a .ytd has them")? } else { 0 };
+    let (all, mut left) = read(&v, &p, root)?;
     let (textures, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| want(&t.name));
     left.extend(others.into_iter().map(|t| (t.name, "the list does not name it".to_string())));
     if textures.is_empty() {
@@ -448,6 +452,23 @@ pub fn print_stores(ytd: &Path, map: &Path, game: &Path, stores: &Stores, out: &
     Ok(())
 }
 
+/// A GTA V resource file of the two blocks, for tests: one page each.
+#[cfg(test)]
+pub fn resource(version: u32, mut v: Vec<u8>, mut p: Vec<u8>) -> Vec<u8> {
+    use std::io::Write;
+    // shift n: the base page is 0x200 << n, and bit 27 counts one
+    let mut flags = Vec::new();
+    for b in [&mut v, &mut p] {
+        let n = (0..16).find(|n| 0x200usize << n >= b.len()).unwrap();
+        b.resize(0x200 << n, 0);
+        flags.extend((n as u32 | 1 << 27).to_le_bytes());
+    }
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(&v).unwrap();
+    z.write_all(&p).unwrap();
+    [&RSC7.to_le_bytes()[..], &version.to_le_bytes(), &flags, &z.finish().unwrap()].concat()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,17 +507,7 @@ mod tests {
             v[t + 0x70..t + 0x78].copy_from_slice(&(0x6000_0000 + if pixels.is_empty() { 0 } else { p.len() as u64 }).to_le_bytes());
             p.extend(pixels);
         }
-        // shift n: the base page is 0x200 << n, and bit 27 counts one
-        let mut flags = Vec::new();
-        for b in [&mut v, &mut p] {
-            let n = (0..16).find(|n| 0x200usize << n >= b.len()).unwrap();
-            b.resize(0x200 << n, 0);
-            flags.extend((n as u32 | 1 << 27).to_le_bytes());
-        }
-        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        z.write_all(&v).unwrap();
-        z.write_all(&p).unwrap();
-        [&RSC7.to_le_bytes()[..], &YTD.to_le_bytes(), &flags, &z.finish().unwrap()].concat()
+        resource(YTD, v, p)
     }
 
     /// The textures of a converted file, read back as `mod pack` and `convert` read one.
