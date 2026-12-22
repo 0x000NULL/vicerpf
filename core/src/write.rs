@@ -437,7 +437,8 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         } else if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: entry {name:016x} cannot be added: the archive has only resource locations", a.label) };
         raw.push(loc);
         for v in like.into_iter().flat_map(|l| l.0) {
-            if !raw.iter().any(|r| r.0 == v.0) && !matches!(v.0, COL_LOC | COL_LOC_ALT | COL_LOC_RSC) {
+            // the 32-bit name hash is the entry's own: one named by its hash alone has none to give
+            if !raw.iter().any(|r| r.0 == v.0) && !matches!(v.0, COL_HASH32 | COL_LOC | COL_LOC_ALT | COL_LOC_RSC) {
                 raw.push(v);
             }
         }
@@ -1011,6 +1012,45 @@ pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
         b[0x50 + j * 24..0x52 + j * 24].copy_from_slice(&stride.to_le_bytes());
     }
     std::fs::write(path, b).unwrap();
+}
+
+/// An archive with columns `cols`, one texture hash (chunk 4) and one entry, `name` of type `ty`, stored as a
+/// resource whose virtual block is the first `virt` of `bytes` (tests).
+#[doc(hidden)]
+pub fn resource_archive(path: &std::path::Path, cols: &[(u64, u16)], name: u64, ty: u8, virt: u32, bytes: &[u8]) {
+    let mut b = vec![0u8; 0x40];
+    b[..4].copy_from_slice(b"9FPR");
+    b[0x19] = crate::platform::XBOX_SERIES.letter;
+    b[0x1A] = 1;
+    b[0x1C] = 16;
+    b[0x20] = cols.len() as u8;
+    (b[0x2C], b[0x2D]) = (1, 0x0F);
+    b.extend([4u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    b.extend([1u32.to_le_bytes(), 1u32.to_le_bytes()].concat());
+    b.extend(10u64.to_le_bytes());
+    b.resize(align(b.len(), 16), 0);
+    for (h, stride) in cols {
+        b.extend(h.to_le_bytes());
+        b.extend([0u8; 8]);
+        b.extend(stride.to_le_bytes());
+        b.extend([0u8; 6]);
+    }
+    let size = b.len() as u32;
+    b[4..8].copy_from_slice(&size.to_le_bytes());
+    b[8..12].copy_from_slice(&size.to_le_bytes());
+    let mut l = vec![0u8; 20];
+    l[..4].copy_from_slice(&virt.to_le_bytes());
+    l[4..8].copy_from_slice(&(bytes.len() as u32 - virt).to_le_bytes());
+    l[0x10] = ty;
+    let c = Change { virt: None, name, hash32: None, ty: Some(ty), bytes: bytes.to_vec(), raw: false };
+    let it = new_item(vec![(COL_NAME, name.to_le_bytes().to_vec()), (COL_LOC_RSC, l)], c, Form::Resource(2), &|c| c == COL_CHUNKS, 16).unwrap();
+    let h = Header { raw: b[..0x40].try_into().unwrap() };
+    let runs = array_runs(&h, &b).unwrap();
+    let (mut f, offs) = lay_out(&b, &h, std::slice::from_ref(&it), &runs, None).unwrap();
+    let Err(d) = &it.src else { unreachable!() };
+    f.resize(offs[0] as usize, 0);
+    f.extend(d);
+    std::fs::write(path, f).unwrap();
 }
 
 #[cfg(test)]
@@ -1715,6 +1755,31 @@ mod tests {
             left.retain(|n, _| !gone.contains(n));
             assert_eq!(by_name(&b), left, "without {gone:?}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An entry added like another under a name given as its hash has no 32-bit name hash, as one added without
+    /// `like` has none: not the other entry's.
+    #[test]
+    fn an_entry_added_like_another_keeps_its_own_name_hash() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-likehash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = Exe::empty();
+        empty_archive(&dir.join("0.rpf"), &[(COL_LOC, 24), (COL_NAME, 8), (COL_HASH32, 4)]);
+        let add = |n: u64, hash32| Change { virt: None, name: n, hash32, ty: Some(2), bytes: vec![n as u8; 40], raw: true };
+        let write = |from: &str, to: &str, c: Change, edits: &Edits| {
+            let a = Archive::open(&exe, &dir.join(from)).unwrap();
+            rebuild_edits(&exe, &a, vec![c], edits, &mut std::fs::File::create(dir.join(to)).unwrap()).unwrap();
+            Archive::open(&exe, &dir.join(to)).unwrap().entries.iter().map(|e| (e.name, e.hash32)).collect::<HashMap<_, _>>()
+        };
+        let stock = write("0.rpf", "1.rpf", add(1, Some(0x1B9F_2E61)), &Edits::default());
+        assert_eq!(stock[&1], Some(0x1B9F_2E61));
+        let like = Edits { like: vec![((4, Some(2)), (1, Some(2)))], ..Default::default() };
+        let (plain, liked) = (write("1.rpf", "2.rpf", add(4, None), &Edits::default()), write("1.rpf", "3.rpf", add(4, None), &like));
+        assert_eq!((liked[&4], liked[&1]), (plain[&4], stock[&1]));
+        assert_ne!(liked[&4], stock[&1]);
+        // a name known in full gives its own
+        assert_eq!(write("1.rpf", "4.rpf", add(5, Some(0x55)), &Edits { like: vec![((5, Some(2)), (1, Some(2)))], ..Default::default() })[&5], Some(0x55));
         let _ = std::fs::remove_dir_all(dir);
     }
 
