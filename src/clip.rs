@@ -801,6 +801,30 @@ mod tests {
         println!("{} bytes, then {} with the arm turned", d.len(), out.len());
     }
 
+    /// With VICERPF_GAME_DIR: a stock clip of two memory blocks whose new sequence would lie across them is padded to
+    /// a whole 64 KiB, so the sequence is in one block and the clip has no more of them than before.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn a_clip_of_two_memory_blocks_keeps_a_new_sequence_in_one() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (a, e) = ctx.open(&format!("{}/anim.rpf/anim/ingame/scripted/clip_businesses.rpf/scripted@businesses@strip_club@joh@club_joh_pole_dancer_pose_b.zcd", dir.display())).unwrap();
+        let e = e.unwrap();
+        let d = a.read(&ctx.exe, &e).unwrap();
+        let virt = e.virt as usize;
+        assert!(virt > 0x1_0000 && virt % 0x1_0000 != 0 && cut_sequence(&d, virt).is_none(), "0x{virt:x}");
+        let mut anims = animations(&d[..virt]).unwrap();
+        let v = anims[0].slots.iter_mut().flatten().find(|v| v.is_finite()).unwrap();
+        *v += 0.01;
+        let out = replace(&d, virt, &anims).unwrap();
+        let nv = out.len() - (e.size - e.virt) as usize;
+        let h = heads(&out[..nv]).unwrap()[0].1[0];
+        let end = h + 0x20 + u32_at(&out, h + 4).unwrap() as usize;
+        println!("0x{virt:x} bytes, then 0x{nv:x} with the sequence at 0x{h:x} to 0x{end:x}");
+        assert!(h >= virt && h < end & !0xFFFF && end % 0x1_0000 != 0, "without padding it would not cross: 0x{h:x} to 0x{end:x}");
+        assert_eq!(cut_sequence(&out, nv), None);
+        assert_eq!(nv, end.next_multiple_of(0x1_0000), "one block");
+    }
+
     /// A sequence is found where it lies across the end of the virtual block's whole 64 KiB part, and not before it,
     /// after it, or in a block that is a whole 64 KiB.
     #[test]

@@ -166,14 +166,15 @@ fn split(len: usize) -> Option<usize> {
     (len & !0xFFFF != 0 && len & 0xFFFF != 0).then_some(len & !0xFFFF)
 }
 
-/// The size to give a virtual block of `virt` bytes that grew to `len`, `pieces` (start, end) being what was put
-/// in after its old end: `len` at a multiple of 16, or padded to a whole 64 KiB, which is one memory block, when
-/// it would else take one more than before (the page map has a slot for each of the original) or a piece would lie
-/// across two. What was there before never does: its own split stays, or the new one comes after its end.
-pub fn grown(virt: usize, len: usize, pieces: &[(usize, usize)]) -> usize {
+/// The size to give a virtual block that grew to `len`, `pieces` (start, end) being what was put in after its old
+/// end: `len` at a multiple of 16, or padded to a whole 64 KiB, which is one memory block, when it would else take
+/// one more than the original (the page map has a slot for each of its blocks) or a piece would lie across two. What
+/// was there before never does: its own split stays, or the new one comes after its end. `orig` is the size before
+/// the whole edit: with the size before each piece, every one after a padded one would be padded too.
+pub fn grown(orig: usize, len: usize, pieces: &[(usize, usize)]) -> usize {
     let len = len.next_multiple_of(16);
     let cut = split(len).is_some_and(|s| pieces.iter().any(|p| p.0 < s && s < p.1));
-    if cut || split(len).is_some() && split(virt).is_none() {
+    if cut || split(len).is_some() && split(orig).is_none() {
         return len.next_multiple_of(0x1_0000);
     }
     len
@@ -856,6 +857,28 @@ pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
 mod tests {
     use super::*;
     use crate::rpf::{chunk_desc, parse_toc, ARRAY_COLUMNS, COL_CHUNKS, COL_EA2E, COL_HASH32, COL_HASHES, COL_LOC, COL_NAME};
+
+    /// Pieces put one by one into a block of two parts: each stays in one memory block, the ones before it too, there
+    /// are never more blocks than at the start, and the padding is paid once, not for each piece.
+    #[test]
+    fn many_pieces_in_a_row_are_padded_once() {
+        let blocks = |n: usize| (n & 0x7FFF_0000 != 0) as usize + (n & 0xFFFF != 0) as usize;
+        let orig = 0xE_FF10;
+        // the two parts of the original, then each piece
+        let (mut virt, mut parts) = (orig, vec![(0, 0xE_0000), (0xE_0000, 0xFF10)]);
+        for n in 1..=200 {
+            let end = virt + 0x5F0;
+            parts.push((virt, 0x5F0));
+            virt = grown(orig, end, &[(virt, end)]);
+            assert_eq!(cut_part(virt, 0x10, parts.iter().copied()), None, "piece {n}, 0x{virt:x} bytes");
+            assert!(blocks(virt) <= blocks(orig), "piece {n}, 0x{virt:x} bytes");
+            if n == 10 {
+                assert_eq!(virt, 0x10_3570);
+            }
+        }
+        // more than one block's worth of pieces pads again where one would cross: 200 of them are 0x4A380 bytes
+        assert_eq!(virt, 0x18_8890);
+    }
 
     /// mint_sign_biohazard_01a.zdr's resource location (1.0.2.1, levels.rpf/levels/americas/props/signs/
     /// am_signs_general.rpf): a 5,024-byte virtual block and a 2,816-byte physical one.

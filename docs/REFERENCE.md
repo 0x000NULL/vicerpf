@@ -1167,7 +1167,8 @@ streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through 
 `stream/<its file name>` instead: the entry under a 16-byte header, as the game reads a loose resource (FORMAT.md, "Loose
 resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, so no archive is rebuilt
 for it, not even a 76 GB levels.rpf. A
-file the mod already has under `stream/` is copied when it reads as a loose resource. `vicerpf cat --loose <entry>`
+file the mod already has under `stream/` is copied when it reads as a loose resource and no part
+of it lies across two of the game's memory blocks; else it is refused. `vicerpf cat --loose <entry>`
 writes one from an entry of the game, which is how a mod adds a model under a new name
 (`cat --loose ...\mint_sign_biohazard_01a.zdr > stream\vh_sign.zdr`, plus its archetype in a `.ztyp`). The folder is
 the `data/` of a ViceHook mod package with loose files, and goes into `mods\loose\<mod>\` as it is.
@@ -1907,7 +1908,7 @@ labels, channels), raw files of another kind than the entry (PSIN, AWC, archive,
 that do not read as the entry's format (a file for a nested archive has to open as an archive whose table
 of contents passes `verify`'s checks, in the archives nested in it too; a file for a PSIN file, a text
 table, a texture dictionary, a model or a sound has to read as one), PSO resources and clips with a part that lies across
-two of the game's memory blocks (docs/FORMAT.md, "Memory map of a resource"; the game stops at one), resources
+two of the game's memory blocks (docs/FORMAT.md, "Memory map of a resource"; the game can crash on one), resources
 whose physical block would change, every refusal of the writer (it runs the writer's checks on each
 archive the mod touches, nested ones included, without copying them; a file cut short is one line), a
 converted form of another kind than the entry's (it names the form the entry takes) and, with `--mods`,
