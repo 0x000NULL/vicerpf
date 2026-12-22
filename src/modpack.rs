@@ -281,8 +281,8 @@ fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: 
     }
 }
 
-/// A file's bytes as an archive's source. Not `Archive::open`: it maps the file for the life of the
-/// process, and `mod live` and the window go on while the author changes the files checked.
+/// A file's bytes as an archive's source. Not `Archive::open`: it keeps the file open as long as the archive is
+/// used, and `mod live` and the window go on while the author changes the files checked.
 struct Bytes(Vec<u8>);
 
 impl vicerpf_core::rpf::Source for Bytes {

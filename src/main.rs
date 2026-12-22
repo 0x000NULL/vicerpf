@@ -1513,8 +1513,8 @@ impl Ctx {
         self.open_from(path, false)
     }
 
-    /// `open`, the archive file read as it is on disk now rather than through the memory map kept of it
-    /// (`modpack::Unmapped`): for a file this process may have seen before it was written again.
+    /// `open`, without keeping the archive file open (`modpack::Unmapped`): for a file that is written over or renamed
+    /// while the archive is in use.
     fn open_unmapped(&self, path: &str) -> Result<(Archive, Option<Entry>)> {
         self.open_from(path, true)
     }
@@ -1586,9 +1586,10 @@ impl Ctx {
         if !only {
             return Ok((changes, Vec::new()));
         }
-        // a change without a type is also for the entry of its name whose type has no extension (write::plan_edits)
-        let extless = |e: &Entry| e.ty.is_none_or(|t| self.exe.ext(t).is_none());
-        let kept = |e: &Entry| from.contains_key(&(e.name, e.ty)) || (extless(e) && from.contains_key(&(e.name, None)));
+        // a change without a type is for the entry of its name that has none, or else for the one whose type has no
+        // extension (write::plan_edits)
+        let extless = |e: &Entry| e.ty.is_some_and(|t| self.exe.ext(t).is_none()) && !a.entries.iter().any(|o| o.name == e.name && o.ty.is_none());
+        let kept = |e: &Entry| from.contains_key(&(e.name, e.ty)) || (from.contains_key(&(e.name, None)) && extless(e));
         let delete = a.entries.iter().filter(|e| !kept(e)).map(|e| (e.name, e.ty)).collect();
         Ok((changes, delete))
     }
@@ -2726,6 +2727,9 @@ mod tests {
         let r = Repack::new("sniff", &[(H, None, b"\x01"), (H, Some(2), b"map"), (H + 1, None, b"<a/>"), (H + 2, Some(4), b"four")],
             &[("0123456789abcdef.bin", b"BIN"), ("0123456789abcdf0.xml", b"<b/>"), ("0123456789abcdf1", b"FOUR"), ("0123456789abcdf2.ztyp", b"new")]);
         assert_eq!(r.run(false).unwrap(), want(&[(H, None, "BIN"), (H, Some(2), "map"), (H + 1, None, "<b/>"), (H + 2, Some(4), "FOUR"), (H + 3, Some(1), "new")]));
+        // with --only the entry whose type has no extension goes: the file is for the one without a type
+        let r = Repack::new("untyped", &[(H, None, b"\x01"), (H, Some(4), b"four")], &[("0123456789abcdef.bin", b"BIN")]);
+        assert_eq!(r.run(true).unwrap(), want(&[(H, None, "BIN")]));
         let r = Repack::new("other", &[(H, Some(2), b"map")], &[("0123456789abcdef.ztyp", b"TYPES")]);
         assert_eq!(r.run(false).unwrap(), want(&[(H, Some(1), "TYPES"), (H, Some(2), "map")]));
         // no extension: the only entry of the hash
@@ -2778,8 +2782,9 @@ mod tests {
             write_whole(Path::new(n), |f| Ok(f.write_all(b"new")?), |_| bail!("nothing to read back")).unwrap();
             assert!(!std::fs::metadata(n).is_ok_and(|m| m.is_file()), "{n}");
         }
-        let left = |d: &str| std::fs::read_dir(d).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().to_lowercase().starts_with("nul.")).count();
-        assert_eq!(left(if cfg!(windows) { "." } else { "/dev" }), 0);
+        let (dir, start) = if cfg!(windows) { (".", "nul.") } else { ("/dev", "null.") };
+        let left = std::fs::read_dir(dir).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().to_lowercase().starts_with(start)).count();
+        assert_eq!(left, 0);
     }
 
     /// An edit that is refused leaves the file it would have written over as it was, and no other file.

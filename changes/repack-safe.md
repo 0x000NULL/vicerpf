@@ -8,3 +8,4 @@
 - `verify --data` and `--deep` now read the textures of a `.ttpf` store. They used to check only its tables.
 - The same changes now always give the same archive, byte for byte.
 - An archive too big for its own table is now refused. Before, it could be written with wrong positions.
+- In the `vicerpf-core` crate, `FileSource(path)` is now `FileSource::open(path)`. An `Edits` key without a type now means the entry without a type first.

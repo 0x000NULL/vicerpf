@@ -1072,7 +1072,8 @@ the list, `n` raised). Other resources (models, texture dictionaries) are replac
 
 `repack` takes a file named by its hash (`0123456789abcdef.zmap`, as `extract` names an entry without a known
 name) for the entry with that hash and that extension. Two entries may share a hash and differ in extension only.
-A file with no extension is for the only entry of its hash. When more than one entry fits, or two files are for
+A file with no extension is for the only entry of its hash, or for the one whose type has no extension when others
+share the hash. When more than one entry fits, or two files are for
 one entry, `repack` stops, names them and writes nothing. A hash with an extension the archive has no entry of is
 a new entry.
 
