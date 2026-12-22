@@ -161,6 +161,34 @@ fn block_chunks(mut len: usize, cap: usize, out: &mut Vec<usize>) {
     }
 }
 
+/// Where the memory of a resource block of `len` bytes ends its whole 64 KiB part and the rest begins, when it
+/// has both: the two get memory of their own, not one after the other, so nothing may lie across.
+fn split(len: usize) -> Option<usize> {
+    (len & !0xFFFF != 0 && len & 0xFFFF != 0).then_some(len & !0xFFFF)
+}
+
+/// The size to give a virtual block of `virt` bytes that grew to `len`, `pieces` (start, end) being what was put
+/// in after its old end: `len` at a multiple of 16, or padded to a whole 64 KiB, which is one memory block, when
+/// it would else take one more than before (the page map has a slot for each of the original) or a piece would lie
+/// across two. What was there before never does: its own split stays, or the new one comes after its end.
+pub fn grown(virt: usize, len: usize, pieces: &[(usize, usize)]) -> usize {
+    let len = len.next_multiple_of(16);
+    let cut = split(len).is_some_and(|s| pieces.iter().any(|p| p.0 < s && s < p.1));
+    if cut || split(len).is_some() && split(virt).is_none() {
+        return len.next_multiple_of(0x1_0000);
+    }
+    len
+}
+
+/// The first of `parts` (offset in the resource, bytes) that lies across two memory blocks of a resource of
+/// `virt` bytes of virtual block and `phys` of physical, and the offset it is cut at. The game reads and writes
+/// past the first block's end there: an archetype list cut so stopped it at a write to memory that was not its
+/// own (2026-12-21). No part of the game's own PSO resources is.
+pub fn cut_part(virt: usize, phys: usize, parts: impl IntoIterator<Item = (usize, usize)>) -> Option<(usize, usize)> {
+    let cuts = [split(virt), (virt > 0 && phys > 0).then_some(virt), split(phys).map(|s| virt + s)];
+    parts.into_iter().enumerate().find_map(|(i, (at, len))| cuts.iter().flatten().find(|&&c| at < c && c < at + len).map(|&c| (i, c)))
+}
+
 fn zlib(piece: &[u8]) -> Result<Vec<u8>> {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
     z.write_all(piece)?;
