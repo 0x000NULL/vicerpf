@@ -1091,6 +1091,8 @@ one id may clash, so give it another (the id is not covered by the signature).
 Each writes a new copy of the archive on disk (never the original; the folder of `-o` is made when it
 does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. The copy is written under a temporary name beside `-o` and
 takes its name only when that check passed, so a command that stops leaves the file that was there as it was.
+If another program holds the `-o` file open, the command can fail and the old file stays. A command that is killed can leave
+the `<name>.<number>.partial` file, which is safe to delete.
 Entries left alone keep their bytes as
 stored, encryption included. New contents are stored unencrypted, in the storage form of the entry they
 replace (docs/FORMAT.md, "Storage forms"): a resource as 16 zero bytes and chunks cut at its memory
