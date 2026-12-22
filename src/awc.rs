@@ -765,7 +765,7 @@ fn pcm_peaks(data: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// With VICERPF_AWC_FILES (AWC files, separated by ;): each Opus sound's loudness records, measured again
@@ -1108,7 +1108,7 @@ mod tests {
     }
 
     /// A pack of sounds (vgmstream layout): (codec, samples, rate, data) each, headers at 0x100, data from 0x800.
-    fn pack(sounds: &[(u8, u32, u16, Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn pack(sounds: &[(u8, u32, u16, Vec<u8>)]) -> Vec<u8> {
         let n = sounds.len();
         let mut offs = vec![0x800usize];
         for s in sounds {
@@ -1141,7 +1141,7 @@ mod tests {
         d
     }
 
-    fn pcm16(v: &[i16]) -> Vec<u8> {
+    pub(crate) fn pcm16(v: &[i16]) -> Vec<u8> {
         v.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
 

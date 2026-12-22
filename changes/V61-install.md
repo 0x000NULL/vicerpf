@@ -13,9 +13,12 @@
   was made from the game's file, so it undid them. If your staged edit can't be read, the window says so and leaves it as
   it is.
 - You can't stage a whole file for an entry that has a staged edit any more, or edit a text table that has a whole file
-  staged. One undid the other. The window says which to remove first.
+  staged. One undid the other. The window says which to remove first. The same goes for a sound or a picture and the whole
+  file it is in.
 - In `vicerpf gui`, a text table now opens with the labels you staged before, so you can edit one, look at another entry and
   come back. Before, the second edit dropped the first.
+- In `vicerpf gui`, picking another entry while a text table or an XML was still loading no longer mixes up the two. The
+  Stage button could stage the first one's text.
 - Two files dropped on the window at the same time are no longer checked against each other's text.
 - An install that replaces a mod now says which one, with its old version and author and the new version.
   "Build and install" says it too when that mod has another author.
