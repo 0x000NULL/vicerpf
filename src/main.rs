@@ -1846,7 +1846,9 @@ struct Stats { ok: AtomicUsize, failed: AtomicUsize }
 pub(crate) fn write_whole(out: &Path, fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<()>, check: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let creating = || format!("creating {}", out.display());
     let there = std::fs::metadata(out).ok();
-    if there.as_ref().is_some_and(|m| !m.is_file()) {
+    // Windows gives no metadata for NUL, but its full path is \\.\NUL
+    let device = cfg!(windows) && there.is_none() && std::path::absolute(out).is_ok_and(|p| p.as_os_str().to_string_lossy().starts_with(r"\\.\"));
+    if device || there.as_ref().is_some_and(|m| !m.is_file()) {
         // a device or a pipe is written to, never replaced (a folder is an error here)
         let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(creating)?);
         fill(&mut f)?;
@@ -2754,6 +2756,18 @@ mod tests {
         assert_eq!((std::fs::read(&out).unwrap(), files()), (b"new".to_vec(), 1));
         assert!(write_whole(&d, put(b"new"), |_| Ok(())).is_err());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The null device takes what is written and stays what it is: no file is renamed over it, or left beside it.
+    #[test]
+    fn the_null_device_is_written_to_and_not_replaced() {
+        let null: &[&str] = if cfg!(windows) { &["NUL", "nul", r"\\.\NUL"] } else { &["/dev/null"] };
+        for n in null {
+            write_whole(Path::new(n), |f| Ok(f.write_all(b"new")?), |_| bail!("nothing to read back")).unwrap();
+            assert!(!std::fs::metadata(n).is_ok_and(|m| m.is_file()), "{n}");
+        }
+        let left = |d: &str| std::fs::read_dir(d).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().to_lowercase().starts_with("nul.")).count();
+        assert_eq!(left(if cfg!(windows) { "." } else { "/dev" }), 0);
     }
 
     /// An edit that is refused leaves the file it would have written over as it was, and no other file.

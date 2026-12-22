@@ -1,5 +1,5 @@
 - `repack` now puts a file named by its hash into the entry with the same extension, also where two types share one (.znmd). It used to take the first entry with that hash, so it could replace the wrong one. When it can't tell which entry you mean, it stops and names them.
-- `replace`, `add`, `delete`, `rename` and `repack` only touch the `-o` file once the new archive is written and checked. Before, a command that failed could leave an empty or broken file in place of a good one. `map export -o` and `diff --changelog` work the same way now.
+- `replace`, `add`, `delete`, `rename` and `repack` only touch the `-o` file once the new archive is written and checked. Before, a command that failed could leave an empty or broken file in place of a good one. `map export -o` and `diff --changelog` work the same way now. `-o NUL` and `-o /dev/null` still work.
 - `patch` of `vicerpf mcp` no longer writes a damaged archive when the one it reads was replaced while the server ran. The server now sees the new file.
 - A damaged archive that gives an entry an impossible size is now an error. Before, it could stop the program or take all the memory.
 - `verify` now reports a nested archive whose start is damaged. It used to skip it and say 0 problems.
