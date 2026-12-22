@@ -260,13 +260,29 @@ function labelHash(k) {
   h = h + (h << 3) >>> 0; h = (h ^ h >>> 11) >>> 0;
   return h + (h << 15) >>> 0;
 }
-async function stageFile(path, as, blob) {
+// The staged files of an entry changed: its open view is read again, but text that was typed and not staged is kept.
+// `said`: what the toast says first
+function changed(path, said = '') {
+  if (selected !== path) return;
+  if (document.querySelector('#tsave:not([disabled]), #xsave:not([disabled])')) return toast(said + 'The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.', 12000);
+  select($('.row.sel') || document.createElement('div'), path);
+}
+// An editor's Stage edits: the button is off until something is typed again, also while the server answers.
+async function stageTyped(save, path, as, blob) {
+  save.disabled = true;
+  const ok = await stageFile(path, as, blob, true);
+  if (!ok) save.disabled = false;
+  return ok;
+}
+// `own`: the open editor sends its own text, so there is nothing to read again
+async function stageFile(path, as, blob, own = false) {
   try {
     staged = await (await api(`/api/stage?p=${enc(path)}&as=${enc(as)}`, { method: 'POST', body: blob })).json();
     renderStaged(); toast('Staged: ' + path.slice(1) + as);
     // an open editor still holds the game's text, and an edit of that would undo this file
-    if (as === '' && selected === path) select($('.row.sel') || document.createElement('div'), path);
-  } catch (e) { toast('Not staged: ' + e.message, 6000); }
+    if (!own && ['', '.json', '.xml'].includes(as)) changed(path, `Staged: ${path.slice(1)}${as}. `);
+    return true;
+  } catch (e) { toast('Not staged: ' + e.message, 6000); return false; }
 }
 
 function renderStaged() {
@@ -279,8 +295,10 @@ function renderStaged() {
       try { staged = await (await api('/api/unstage?f=' + enc(f), { method: 'POST' })).json(); } catch (e) { return toast('Not removed: ' + e.message, 9000); }
       renderStaged();
       $('#toast').style.display = 'none';   // an earlier "Staged: ..." would name what is gone
-      // a replaced texture's card shows what was just removed; nothing else is redrawn (a table's typed edits stay)
-      if (selected && f.startsWith(selected.slice(1) + '/') && /\.(png|dds)$/.test(f)) select($('.row.sel') || document.createElement('div'), selected);
+      // the open entry shows what was just removed (a texture's card, an editor's text)
+      const own = selected && selected.slice(1);
+      if (selected && [own + '.xml', own + '.json'].includes(f)) $('#pane .staged')?.remove();
+      if (selected && (f === own || f === own + '.xml' || f === own + '.json' || f.startsWith(own + '/') && /\.(png|dds)$/.test(f))) changed(selected);
     };
     ul.append(li);
   }
@@ -719,7 +737,7 @@ async function showPreview(path, info, pane) {
       keys.unshift(k); map[k] = ''; edits[k] = t; save.disabled = false;
       find.value = k; draw(k.toLowerCase());
     };
-    save.onclick = () => stageFile(path, '.json', new Blob([JSON.stringify({ ...map, ...edits }, null, 1)]));
+    save.onclick = () => stageTyped(save, path, '.json', new Blob([JSON.stringify({ ...map, ...edits }, null, 1)]));
   } else if (info.kind === 'xml') {
     // the XML convert writes, edited here: Stage takes it back as mod pack does (values; items added at the end of an array)
     const t = await (await api('/api/text?p=' + enc(path))).text();
@@ -731,7 +749,7 @@ async function showPreview(path, info, pane) {
     const ta = pane.querySelector('textarea'), save = pane.querySelector('#xsave'); ta.value = mine ?? t;
     ta.oninput = () => { ta.classList.add('edited'); save.disabled = false; };
     ta.onkeydown = e => { if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); ta.oninput(); } };
-    save.onclick = async () => { await stageFile(path, '.xml', new Blob([ta.value])); if (staged.includes(path.slice(1) + '.xml')) { ta.classList.remove('edited'); save.disabled = true; } };
+    save.onclick = async () => { ta.classList.remove('edited'); if (!await stageTyped(save, path, '.xml', new Blob([ta.value]))) ta.classList.add('edited'); };
     pane.querySelector('#xreset').onclick = () => { ta.value = t; ta.oninput(); };
   } else if (info.kind === 'model') {
     pane.innerHTML = '<div class="meta">Drag to turn, wheel to zoom.</div><canvas class="model"></canvas>';

@@ -156,6 +156,7 @@
   "The other build's game folder (compared as the older one)": "The other build's game folder (compared as the older one)",
   "The plugin failed:": "The plugin failed:",
   "The text inside entries (words, \"a phrase\")": "The text inside entries (words, \"a phrase\")",
+  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.",
   "They become a mod, installed for the mod loader in your mods folder.": "They become a mod, installed for the mod loader in your mods folder.",
   "This picture is not shown here: save it to open it.": "This picture is not shown here: save it to open it.",
   "Tile": "Tile",

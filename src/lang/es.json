@@ -156,6 +156,7 @@
   "The other build's game folder (compared as the older one)": "Carpeta de juego de la otra versión (se compara como la más antigua)",
   "The plugin failed:": "El complemento falló:",
   "The text inside entries (words, \"a phrase\")": "El texto dentro de las entradas (palabras, \"una frase\")",
+  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "El archivo preparado ha cambiado, pero el texto que escribiste sigue aquí y no está preparado. Vuelve a elegir la entrada para ver el archivo preparado.",
   "They become a mod, installed for the mod loader in your mods folder.": "Se convierten en un mod, instalado para el cargador de mods en tu carpeta de mods.",
   "This picture is not shown here: save it to open it.": "Esta imagen no se muestra aquí: guárdala para abrirla.",
   "Tile": "Mosaico",
