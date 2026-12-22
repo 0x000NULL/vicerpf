@@ -1158,7 +1158,7 @@ fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(
     region.extend_from_slice(extra);
     ensure!(region.len() <= u32::MAX as usize, "a region would pass 4 GiB");
     let nv = (virt + region.len()).next_multiple_of(16);
-    ensure!(nv <= 0x7FFF_FFF0, "the virtual block would pass 2 GiB");
+    ensure!(nv <= 0x1000_0000, "the virtual block would pass 256 MiB, the most its pointers reach");
     let mut out = Vec::with_capacity(d.len() + nv - virt);
     out.extend_from_slice(&d[..virt]);
     out.extend_from_slice(&region);
@@ -1186,7 +1186,7 @@ fn padded(d: &[u8], orig: usize, virt: usize) -> Result<(Vec<u8>, usize)> {
     let doc = Doc::parse(d, virt as u64)?.context("not a PSO resource")?;
     let pieces: Vec<_> = doc.blocks.iter().filter(|b| (orig..virt).contains(&b.1)).map(|b| (b.1, b.1 + b.2)).collect();
     let nv = vicerpf_core::write::grown(orig, virt, &pieces);
-    ensure!(nv <= 0x7FFF_FFF0, "the virtual block would pass 2 GiB");
+    ensure!(nv <= 0x1000_0000, "the virtual block would pass 256 MiB, the most its pointers reach");
     let mut out = d[..virt].to_vec();
     out.resize(nv, 0);
     out.extend_from_slice(&d[virt..]);

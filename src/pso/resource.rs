@@ -304,9 +304,34 @@ pub(crate) mod tests {
             sizes.push(got);
         }
         println!("{sizes:x?}");
-        // nothing on record says where the padding starts, so a second edit goes after it: a single block of whole 64 KiB
-        // takes 64 KiB more each time, one still under 64 KiB takes no padding
+        // a second edit goes after the padding of the first and does not use it up: a single block of whole 64 KiB takes
+        // 64 KiB more each time, one still under 64 KiB takes no padding
         assert_eq!(sizes, [[0xE_FF10, 0x10_0000, 0x11_0000], [0xF_0000, 0x10_0000, 0x11_0000], [0xFF10, 0x2_0000, 0x3_0000], [0x8F10, 0xCA70, 0x2_0000]]);
+    }
+
+    /// A pointer into the virtual block is 0x50000000 plus the offset, and 0x60000000 starts the physical block, so an
+    /// item that would take the virtual block past 256 MiB is refused.
+    #[test]
+    fn a_block_past_what_its_pointers_reach_is_refused() {
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 5, 0, 0xA1)];
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
+        let recs = [7u32.to_le_bytes(), 1.5f32.to_le_bytes()].concat();
+        let root = [&1u64.to_le_bytes()[..], &[1, 0, 1, 0, 0, 0, 0, 0]].concat();
+        let none = |_: u32| None;
+        let made = |n: usize| resource(&[(0xA1, 8, rec), (0xB2, 0x10, top)], (0xE1, &[(1, 0x71)]), &[(0xA1, recs.clone()), (0xC3, vec![0; n]), (0xB2, root.clone())], 3);
+        let small = made(16).1 as usize;
+        let add = |n: usize| {
+            let (d, virt) = made(n);
+            let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+            let i = x[..x.find("<Item type").unwrap()].rfind('\n').unwrap() + 1;
+            let j = i + x[i..].find("</Item>\n").unwrap() + 8;
+            let y = format!("{}{}{}", &x[..j], &x[i..j], &x[j..]).replace("n=\"1\"", "n=\"2\"");
+            assert_ne!(x, y);
+            apply(&d, virt, &y).map(|e| e.len() - (d.len() - virt as usize))
+        };
+        assert_eq!(add(0x0FFF_0000 - small + 16).unwrap(), 0x1000_0000);
+        let e = add(0x1000_0000 - small + 16).unwrap_err();
+        assert!(format!("{e:#}").contains("pass 256 MiB"), "{e:#}");
     }
 
     /// With VICERPF_GAME_DIR: no region of the package's PSO resources lies across two memory blocks, and many
