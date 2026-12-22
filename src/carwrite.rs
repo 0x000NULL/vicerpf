@@ -1,6 +1,6 @@
 //! Writes one geometry of a vehicle model anew, with its own numbers of vertices, triangles and meshlets, which
 //! `modeledit` does not do. The geometry follows one bone as a whole, or each of its vertices follows one
-//! bone; vertices with weights are not handled. A new vertex takes what the mesh does not say (colours, a
+//! bone, also where the geometry has room for weights. A new vertex takes what the mesh does not say (colours, a
 //! texture coordinate set left out) from the closest vertex of the entry's own. The
 //! new buffers go to the end of the physical block and the old ones stay where they are, unused, so every other
 //! part of the entry keeps its bytes. The result has another physical length: `to_sized` stores it with both
@@ -8,7 +8,7 @@
 
 use crate::model::{skeleton, R};
 use crate::modeledit::{encode_normal, field_axes, fields, pack, FIELD_MAX};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The most vertices and the most triangles of a meshlet.
@@ -91,10 +91,15 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     ensure!(n > 0, "the geometry has no vertices of its own to take the rest from");
     let streams: BTreeMap<usize, (usize, usize)> =
         (0..52).filter(|&s| data[decl + 0xD0 + s] != 0).map(|s| Ok((s, (r.u32(decl + 4 * s)? as usize, data[decl + 0xD0 + s] as usize)))).collect::<Result<_>>()?;
-    ensure!(!streams.contains_key(&16), "the geometry's vertices have weights, only one bone a vertex is handled");
     let number = (data[decl + 0xD0 + 20], data[decl + 0x104 + 20]);
-    let expected = if whole.is_some() { 0 } else { 1 + (flags as u8 >> 1 & 1) };
-    ensure!(number.0 == expected && matches!(number, (0, _) | (1, 0x3E) | (2, 0x39)), "bone numbers of {} bytes, format 0x{:x}, do not go with meshlet flags 0x{flags:04x}", number.0, number.1);
+    let weights = (data[decl + 0xD0 + 16], data[decl + 0x104 + 16]);
+    // the bytes of one bone number; with weights a vertex has four numbers, and the flags do not say their size
+    let width = match (weights, number, flags) {
+        ((0, _), (0, _), _) if whole.is_some() => 0,
+        ((0, _), (1, 0x3E), 0xC000) | ((4, 0x1C), (4, 0x1E), 0xC000) => 1,
+        ((0, _), (2, 0x39), 0xC002) | ((4, 0x1C), (8, 0x0C), 0xC000) => 2,
+        _ => bail!("bone numbers of {} bytes, format 0x{:x}, and weights of {} bytes, format 0x{:x}, do not go with meshlet flags 0x{flags:04x}", number.0, number.1, weights.0, weights.1),
+    };
     for (s, size, format) in [(0, 8, 0x10), (4, 4, 0x29), (9, 4, 0x18), (28, 4, 0x26), (29, 4, 0x26), (30, 4, 0x26), (31, 4, 0x26)] {
         let (z, f) = (data[decl + 0xD0 + s], data[decl + 0x104 + s]);
         ensure!((z, f) == (size, format) || z == 0 && s > 4 || UV.contains(&s) && (z, f) == FLOATS, "vertex stream {s} of {z} bytes, format 0x{f:x}, is not handled");
@@ -112,7 +117,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     // the bones: of each new vertex, and what the bone table says for a meshlet on one bone (some shaders'
     // geometries have no bone there even then)
     let bones = vertex_bones(&r, drawable, mesh, whole)?;
-    ensure!(number.0 != 1 || bones.iter().all(|&b| b < 256), "the geometry has 1 byte a bone number, a bone of the mesh has a number over 255");
+    ensure!(width != 1 || bones.iter().all(|&b| b < 256), "the geometry has 1 byte a bone number, a bone of the mesh has a number over 255");
     let unnamed = whole.is_none() && own.iter().all(|m| m.bone == MIXED);
     let row = if whole.is_none() { Some(bone_row(&r, model, at.geometry)?) } else { None };
     let own = if keep { own } else { Vec::new() };
@@ -175,7 +180,11 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
             match (s, UV.iter().position(|&u| u == s).and_then(|u| v.uv[u])) {
                 (0, _) => vertex_data.extend(packed[first + i].to_le_bytes()),
                 (4, _) => vertex_data.extend(encode_normal(0x29, 1 << 31, unit(v.normal).map(|c| c as f32)).unwrap().to_le_bytes()),
-                (20, _) => vertex_data.extend(&bones[i].to_le_bytes()[..number.0 as usize]),
+                (16, _) => vertex_data.extend([255, 0, 0, 0]),
+                (20, _) => {
+                    vertex_data.extend(&bones[i].to_le_bytes()[..width]);
+                    vertex_data.resize(vertex_data.len() + number.0 as usize - width, 0);
+                }
                 (9, _) => {
                     let [x, y, z, side] = v.tangent;
                     let f = unit([x, y, z]).map(|c| ((c * 0.5 + 0.5) * 1023.0).round_ties_even() as u32);
@@ -1020,6 +1029,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_vertex_has_all_its_weight_on_its_bone() {
+        for (bytes, format) in [(4, 0x1E), (8, 0x0C)] {
+            // the weights are the 4 bytes a vertex after the texture coordinates, the numbers follow them
+            let (mut d, vd) = (jointed(1, 40), JOINTED + 0x200);
+            put(&mut d, 0x900 + 4 * 16, &0xE8u32.to_le_bytes());
+            put(&mut d, 0x900 + 4 * 20, &0xF8u32.to_le_bytes());
+            for (s, size, f) in [(16, 4, 0x1C), (20, bytes, format)] {
+                (d[0x900 + 0xD0 + s], d[0x900 + 0x104 + s]) = (size as u8, f);
+            }
+            put(&mut d, vd + 4 * 6, &(0x74u32 << 8 | 0x26).to_le_bytes());
+            put(&mut d, vd + 4 * 8, &(0x7Cu32 << 8).to_le_bytes());
+            put(&mut d, vd + 0xE8, &[128, 127, 0, 0].repeat(4));
+            let own: Vec<u8> = (1..=4 * bytes as u8).collect();
+            put(&mut d, vd + 0xF8, &own);
+            let out = write(&d, JOINTED, SECOND, &two_boxes(), true).unwrap();
+            let at = JOINTED + word32(&out, 0x880 + 0x18) as usize - 0x6000_0000;
+            let stream = |s: usize, size: usize| &out[at + word32(&out, 0x900 + 4 * s) as usize..][..52 * size];
+            assert_eq!(stream(16, 4), [[128, 127, 0, 0].repeat(4), [255, 0, 0, 0].repeat(48)].concat());
+            let number = |b: u8| [vec![b], vec![0; bytes - 1]].concat();
+            assert_eq!(stream(20, bytes), [own, number(2).repeat(24), number(39).repeat(24)].concat());
+            assert_eq!((word32(&out, at + 24) >> 8, word32(&out, at + 32) >> 8), (word32(&out, 0x940) / 2, word32(&out, 0x950) / 2));
+        }
+    }
+
+    #[test]
     fn a_table_without_bones_stays_without() {
         // the geometry's own meshlet on one bone has no bone in the table
         let mut d = jointed(2, 40);
@@ -1058,11 +1092,11 @@ mod tests {
         assert_eq!(error(&other, &on(box_.clone(), "last")), "the geometry's row of bones runs past the end");
         let mut other = d.clone();
         (other[0x900 + 0xD0 + 16], other[0x900 + 0x104 + 16]) = (4, 0x1C);
-        assert_eq!(error(&other, &on(box_.clone(), "last")), "the geometry's vertices have weights, only one bone a vertex is handled");
+        assert_eq!(error(&other, &on(box_.clone(), "last")), "bone numbers of 2 bytes, format 0x39, and weights of 4 bytes, format 0x1c, do not go with meshlet flags 0xc002");
         // meshlet flags of the other size of number
         let mut other = d.clone();
         put(&mut other, JOINTED + 0x382, &0xC000u16.to_le_bytes());
-        assert_eq!(error(&other, &on(box_.clone(), "last")), "bone numbers of 2 bytes, format 0x39, do not go with meshlet flags 0xc000");
+        assert_eq!(error(&other, &on(box_.clone(), "last")), "bone numbers of 2 bytes, format 0x39, and weights of 0 bytes, format 0x0, do not go with meshlet flags 0xc000");
         // a geometry on one bone as a whole takes that bone's name and no other
         let mut one = d.clone();
         put(&mut one, 0x160 + 8, &0x5000_0400u64.to_le_bytes());
@@ -1339,7 +1373,7 @@ mod tests {
         // meshlet flags of several bones without a stream of them, others, and a declaration another geometry uses
         let mut other = d.clone();
         put(&mut other, VIRT + 0x380 + 2, &0xC002u16.to_le_bytes());
-        assert_eq!(error(&other, SECOND, &mesh), "bone numbers of 0 bytes, format 0x0, do not go with meshlet flags 0xc002");
+        assert_eq!(error(&other, SECOND, &mesh), "bone numbers of 0 bytes, format 0x0, and weights of 0 bytes, format 0x0, do not go with meshlet flags 0xc002");
         put(&mut other, VIRT + 0x380 + 2, &0x8002u16.to_le_bytes());
         assert_eq!(error(&other, SECOND, &mesh), "meshlet flags 0x8002 are not handled");
         let mut other = d.clone();
