@@ -52,12 +52,13 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    that more than one mod changes, `{"conflict": <entry>, "mods": [...], "wins": <name>, "outcome": <text>}`, and,
    with `--game`, one `{"clash": <entry>, "mod": <name>, "or_loader_mod": <name>, "wins": <name>}` for each entry a
    mod of `or_loader.dll` also changes. A line with no `name` is not a mod.
-   `{"leftovers": [...], "note": <text>}` names archives of a removed mod that are still in the folder, because the
-   game had them open. The game still reads them. `note` says how to clear them.
+   `{"leftovers": [...], "note": <text>}` names archives left from an earlier change that no installed mod uses. They
+   are still in the folder because the game had them open, and the game still reads them. `note` says how to clear them.
 6. Remove a mod with `vicerpf mod uninstall "<game folder>" <name> --mods "<mods folder>"`, move one with
    `mod order`, and after a game update rebuild everything with `mod redeploy`.
    Close the game first. If it has an archive of the removed mod open, `mod uninstall` still ends with 0, warns on
-   stderr and leaves that archive. The next `mod` command that changes the folder deletes it.
+   stderr and leaves that archive. The next `mod` command that changes the folder deletes it, if it is still the same
+   file. A file of your own put there since then stays. An archive that 0.9.8 or older left goes only with `mod redeploy`.
 
 ## Other packages
 
