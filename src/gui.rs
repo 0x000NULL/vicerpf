@@ -1538,6 +1538,22 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     })
 }
 
+/// Renames `part` over `to`. Windows does not rename over a read-only file, so `to` loses that mark first, and gets it back when it
+/// stays after all (another program holds it open).
+fn rename_over(part: &Path, to: &Path) -> std::io::Result<()> {
+    let done = std::fs::rename(part, to);
+    #[cfg(windows)]
+    if done.is_err() {
+        if let Some(locked) = std::fs::symlink_metadata(to).ok().filter(|m| m.is_file() && m.permissions().readonly()).map(|m| m.permissions()) {
+            let mut open = locked.clone();
+            open.set_readonly(false);
+            std::fs::set_permissions(to, open)?;
+            return std::fs::rename(part, to).inspect_err(|_| drop(std::fs::set_permissions(to, locked)));
+        }
+    }
+    done
+}
+
 /// Writes the staged file `rel` of the work folder. This program may end at any moment, so the staged edit it replaces stays until the
 /// new one is whole: written beside it, then renamed over it.
 fn put_staged(work: &Path, rel: &str, body: &[u8]) -> Result<()> {
@@ -1548,7 +1564,7 @@ fn put_staged(work: &Path, rel: &str, body: &[u8]) -> Result<()> {
     let part = PathBuf::from(part);
     // a link in the work folder is replaced, not written through to the file it names. The rename does the same
     let _ = std::fs::remove_file(&part);
-    if let Err(e) = std::fs::write(&part, body).and_then(|_| std::fs::rename(&part, &to)) {
+    if let Err(e) = std::fs::write(&part, body).and_then(|_| rename_over(&part, &to)) {
         let _ = std::fs::remove_file(&part);
         return Err(e).with_context(|| format!("writing {}", to.display()));
     }
@@ -2251,6 +2267,36 @@ mod tests {
         let r = stage(9);
         assert!(r.0.starts_with("400") && r.1.contains("vicerpf is closing"), "{r:?}");
         assert_eq!(std::fs::read(app.work.join(&paths[0][1..])).unwrap(), a_map(8));
+    }
+
+    #[test]
+    fn a_read_only_staged_file_is_replaced() {
+        let d = Gone(mods::new_temp("read-only").unwrap());
+        let (w, f) = (&d.0, d.0.join("x.rpf").join("a.xml"));
+        let lock = || {
+            let mut p = std::fs::metadata(&f).unwrap().permissions();
+            p.set_readonly(true);
+            std::fs::set_permissions(&f, p).unwrap();
+        };
+        put_staged(w, "x.rpf/a.xml", b"old").unwrap();
+        lock();
+        put_staged(w, "x.rpf/a.xml", b"new").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+
+        // one that another program holds open stays as it was, still read-only
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            lock();
+            let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap(); // FILE_SHARE_READ
+            assert!(put_staged(w, "x.rpf/a.xml", b"third").is_err());
+            assert!(std::fs::metadata(&f).unwrap().permissions().readonly());
+            assert_eq!(std::fs::read(&f).unwrap(), b"new");
+            assert_eq!(std::fs::read_dir(f.parent().unwrap()).unwrap().count(), 1, "the part file is gone");
+            drop(held);
+            put_staged(w, "x.rpf/a.xml", b"third").unwrap();
+            assert_eq!(std::fs::read(&f).unwrap(), b"third");
+        }
     }
 
     /// Whenever vicerpf ends, a staged file is the old edit or the new one, whole.
