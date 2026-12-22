@@ -876,7 +876,13 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
     // item's text cut, each array's n set to what it keeps
     let (mut gone, mut cut) = (Vec::new(), Vec::new());
     fn walk(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, gone: &mut Vec<(usize, Vec<usize>, u32)>, cut: &mut Vec<(std::ops::Range<usize>, String)>) -> Result<()> {
-        let (gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
+        let (mut gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
+        let n_items = gk.len();
+        // the items new="1" adds are not in the old array: the rest pair up with its own
+        let old = |n: &roxmltree::Node| !matches!(n.attribute("new"), Some("1" | "true"));
+        if index.contains_key(&o.id()) && gk.iter().filter(|n| old(n)).count() == ok.len() {
+            gk.retain(old);
+        }
         let line = |n: roxmltree::Node| x.text_pos_at(n.range().start).row;
         let mut here = Vec::new();
         for (k, c) in gk.iter().enumerate() {
@@ -890,18 +896,25 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
         if !here.is_empty() {
             gone.push((index[&o.id()], here.clone(), line(g)));
             let n = g.attribute_node("n").context("an array without n")?.range_value();
-            cut.push((n, (gk.len() - here.len()).to_string()));
+            cut.push((n, (n_items - here.len()).to_string()));
         }
         gk.into_iter().zip(ok).enumerate().filter(|(k, _)| !here.contains(k)).try_for_each(|(_, (g, o))| walk(x, g, o, index, gone, cut))
     }
     walk(&x, x.root_element(), own.root_element(), &index, &mut gone, &mut cut)?;
+    // a mark the walk did not come to would still be there the next time round
+    for n in x.descendants().filter(marked) {
+        let (r, line) = (n.range(), x.text_pos_at(n.range().start).row);
+        ensure!(n != x.root_element(), "line {line}: the root cannot be deleted, only an item of an array");
+        ensure!(cut.iter().any(|(c, _)| c.start <= r.start && r.end <= c.end), "line {line}: an item added in this XML has nothing to delete: leave the item out");
+    }
     let mut out = d.to_vec();
-    for (i, ks, line) in gone {
+    // the inner arrays first: an outer one moves their headers
+    for (i, ks, line) in gone.into_iter().rev() {
         let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array cannot lose items"))?;
         let (bi, off) = ((a.refr & 0xF_FFFF) as usize, (a.refr >> 20 & 0xF_FFFF_FFFF) as usize);
         let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
         let base = at + off;
-        let keep: Vec<u8> = (0..a.count).filter(|k| !ks.contains(k)).flat_map(|k| d[base + k * a.stride..base + (k + 1) * a.stride].to_vec()).collect();
+        let keep: Vec<u8> = (0..a.count).filter(|k| !ks.contains(k)).flat_map(|k| out[base + k * a.stride..base + (k + 1) * a.stride].to_vec()).collect();
         out[base..base + keep.len()].copy_from_slice(&keep);
         // the freed tail is zeroed; the capacity after the count stays as it was
         out[base + keep.len()..base + a.count * a.stride].fill(0);
@@ -1508,6 +1521,81 @@ mod tests {
         let mut c = g.clone();
         checksum(&mut c);
         assert_eq!(c, g, "the checksum holds");
+    }
+
+    /// Two records, each with an array of numbers of its own (1 2 and 3 4), in an array of the root: of
+    /// references to them, or of the records themselves.
+    fn records(inline: bool) -> (Vec<u8>, String) {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 8, 92, 2, 0), (0x100, 0, 21, 0, 0)];
+        let mut recs = u32s(&[10, 0, 2, 2]);
+        recs.extend(3u64.to_le_bytes()); // block 3, offset 0
+        recs.extend(u32s(&[30, 0, 2, 2]));
+        recs.extend((3u64 | 8 << 20).to_le_bytes());
+        let refs = [1u64.to_le_bytes(), (1u64 | 0x18 << 20).to_le_bytes()].concat();
+        let mut root = if inline { 1u64 } else { 2 }.to_le_bytes().to_vec();
+        root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
+        let el = if inline { (0x100, 0, 5, 0, 0xA1) } else { (0x100, 0, 7, 0, 0) };
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), el];
+        let d = psin(&[(0xA1, recs), (0xB3, refs), (0xB4, u32s(&[1, 2, 3, 4])), (0xC1, root)], &[(0xA1, 0x18, rec), (0xC1, 0x10, top)], 4);
+        let x = to_xml(&d, 0, &Dict(&|_: u32| None)).unwrap().unwrap();
+        (d, x)
+    }
+
+    /// The first record's XML in `records`.
+    fn first_record(x: &str) -> &str {
+        let i = x[..x.find(">10<").unwrap()].rfind("    <Item").unwrap();
+        &x[i..i + x[i..].find("\n    </Item>\n").unwrap() + 13]
+    }
+
+    /// An item is added before the game's own (new="1") and an item of the last one's array is taken out.
+    #[test]
+    fn an_item_is_deleted_after_a_new_one() {
+        let (d, x) = records(false);
+        let first = first_record(&x);
+        let new = first.replace(">10<", ">20<").replacen("<Item", "<Item new=\"1\"", 1);
+        let y = x.replace(first, &(new.clone() + first)).replace("<Item>3<", "<Item delete=\"1\">3<").replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
+        let g = apply(&d, 0, &y).unwrap();
+        let want = x.replace(first, &(new.replace(" new=\"1\"", "") + first)).replace("n=\"2\">\n        <Item>3</Item>\n", "n=\"1\">\n").replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
+        assert_eq!(to_xml(&g, 0, &Dict(&|_: u32| None)).unwrap().unwrap(), want);
+    }
+
+    /// `delete` where nothing of the file can go is refused with the line it is on: in an added item, and
+    /// on the root.
+    #[test]
+    fn a_delete_in_an_added_item_is_refused() {
+        let (d, x) = records(false);
+        let first = first_record(&x);
+        let new = first.replacen("<Item", "<Item new=\"1\"", 1).replace("<Item>1<", "<Item delete=\"1\">1<");
+        let y = x.replace("  </_0x00000061>", &(new + "  </_0x00000061>"));
+        let line = y[..y.rfind("delete").unwrap()].lines().count();
+        let e = format!("{:#}", apply(&d, 0, &y).unwrap_err());
+        assert!(e.starts_with(&format!("line {line}: ")) && e.contains("added"), "{e}");
+    }
+
+    #[test]
+    fn a_delete_on_the_root_is_refused() {
+        let (d, x) = records(false);
+        let y = x.replacen(" block=", " delete=\"1\" block=", 1);
+        let line = y[..y.rfind("delete").unwrap()].lines().count();
+        let e = format!("{:#}", apply(&d, 0, &y).unwrap_err());
+        assert!(e.starts_with(&format!("line {line}: ")), "{e}");
+    }
+
+    /// One edit takes out a record and an item of the next record's own array.
+    #[test]
+    fn an_item_and_one_inside_the_next_are_deleted() {
+        for inline in [true, false] {
+            let (d, x) = records(inline);
+            let first = first_record(&x);
+            let gone = first.replacen("<Item", "<Item delete=\"1\"", 1);
+            let want = x.replace(first, "").replace("n=\"2\">\n        <Item>3</Item>\n", "n=\"1\">\n").replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"1\">");
+            // a mark inside a record that goes too changes nothing
+            for gone in [gone.clone(), gone.replace("<Item>1<", "<Item delete=\"1\">1<")] {
+                let y = x.replace(first, &gone).replace("<Item>3<", "<Item delete=\"1\">3<");
+                let g = apply(&d, 0, &y).unwrap();
+                assert_eq!(to_xml(&g, 0, &Dict(&|_: u32| None)).unwrap().unwrap(), want, "inline {inline}");
+            }
+        }
     }
 
     /// An array of references gets, in the middle (new="1"), a copy of an item that holds an array of its
