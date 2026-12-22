@@ -264,7 +264,7 @@ function labelHash(k) {
 // `said`: what the toast says first
 function changed(path, said = '') {
   if (selected !== path) return;
-  if (document.querySelector('#tsave:not([disabled]), #xsave:not([disabled])')) return toast(said + 'The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.', 12000);
+  if (document.querySelector('#tsave:not([disabled]), #xsave:not([disabled])')) return toast(said + 'The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.', 12000);
   select($('.row.sel') || document.createElement('div'), path);
 }
 // An editor's Stage edits: the button is off until something is typed again, also while the server answers.
@@ -551,6 +551,7 @@ $('#live').onclick = async () => {
 
 // ---- jobs: vicerpf run in the background for the page (Tools panel, Check, Redeploy, Live) ----
 let shownJob = null, logNext = 0, jobTimer = null;
+let jobsRun = false, jobWait = 1000;   // a job runs, as far as the page knows; the wait after a request that failed
 async function startJob(kind, other, root) {
   try {
     const r = await (await api(`/api/job?kind=${kind}` + (other !== undefined ? '&other=' + enc(other) : '') + (root !== undefined ? '&root=' + enc(root) : ''), { method: 'POST' })).json();
@@ -558,7 +559,7 @@ async function startJob(kind, other, root) {
     $('#tools').style.display = 'block'; showJob(r.id);
   } catch (e) { toast('Not started: ' + e.message, 9000); refused(e); }
 }
-function showJob(id) { shownJob = id; logNext = 0; $('#joblog').textContent = ''; $('#joblog').hidden = false; $('#jobbar').hidden = false; pollJobs(); }
+function showJob(id) { shownJob = id; logNext = 0; $('#joblog').textContent = ''; $('#joblog').hidden = false; $('#jobbar').hidden = false; jobsRun = true; pollJobs(); }
 async function pollJobs() {
   clearTimeout(jobTimer);
   const id = shownJob, from = logNext;
@@ -568,9 +569,14 @@ async function pollJobs() {
     if (id !== null) r = await (await api(`/api/job-log?id=${id}&from=${from}`)).json();
   } catch (e) {   // one failed request is not the end of a job: ask again
     if (id !== null) $('#jobname').textContent = 'No answer about this job, asking again: ' + e.message;
-    clearTimeout(jobTimer); jobTimer = setTimeout(pollJobs, 1000); return;
+    clearTimeout(jobTimer);
+    // only while someone waits for the answer, and less often each time: the server may be gone
+    if (jobsRun || $('#tools').style.display === 'block') { jobTimer = setTimeout(pollJobs, jobWait); jobWait = Math.min(jobWait * 2, 10000); }
+    return;
   }
+  jobWait = 1000;
   if (id !== shownJob || from !== logNext) return;   // another job was picked meanwhile, or this part of the log is shown already
+  jobsRun = jobs.some(j => j.running);
   const ul = $('#jobs'); ul.innerHTML = '';
   for (const j of jobs.slice().reverse()) {
     const li = document.createElement('li');
@@ -587,7 +593,7 @@ async function pollJobs() {
     $('#jobname').textContent = j ? `${j.kind}: ${j.running ? 'running' : j.ended}` : '';
     $('#jobstop').hidden = !(j && j.running);
   }
-  if (jobs.some(j => j.running) || $('#tools').style.display === 'block') { clearTimeout(jobTimer); jobTimer = setTimeout(pollJobs, 1000); }
+  if (jobsRun || $('#tools').style.display === 'block') { clearTimeout(jobTimer); jobTimer = setTimeout(pollJobs, 1000); }
   if (!jobs.some(j => j.running && j.kind === 'live') && liveOn) installed();
 }
 $('#jobstop').onclick = () => shownJob !== null && api('/api/job-stop?id=' + shownJob, { method: 'POST' }).then(pollJobs);
@@ -731,7 +737,9 @@ async function showPreview(path, info, pane) {
     pane.querySelector('#tadd').onclick = () => {
       const k = (prompt('The new label\'s name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:') || '').trim();
       if (!k) return;
-      if (k in map || k in edits) return toast(`${k} is in this table already: filter for it and edit its text.`, 6000);
+      // the same label can be there by its hash, or in other letter case
+      const hash = labelHash(k), was = keys.find(x => labelHash(x) === hash);
+      if (was !== undefined) return toast(`${was} is in this table already: filter for it and edit its text.`, 6000);
       const t = prompt(`The text of ${k}:`);
       if (t === null) return;
       keys.unshift(k); map[k] = ''; edits[k] = t; save.disabled = false;
