@@ -112,8 +112,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     // geometries have no bone there even then)
     let bones = vertex_bones(&r, drawable, mesh, whole)?;
     ensure!(number.0 != 1 || bones.iter().all(|&b| b < 256), "the geometry has 1 byte a bone number, a bone of the mesh has a number over 255");
-    let old_bone = |v: &u32| raw(20, *v as usize).iter().rev().fold(0, |a, &b| a << 8 | b as u16);
-    let unnamed = whole.is_none() && own.iter().any(|m| m.bone == MIXED && m.references.iter().all(|v| old_bone(v) == old_bone(&m.references[0])));
+    let unnamed = whole.is_none() && own.iter().all(|m| m.bone == MIXED);
     let row = if whole.is_none() { Some(bone_row(&r, model, at.geometry)?) } else { None };
     let own = if keep { own } else { Vec::new() };
 
@@ -1027,6 +1026,17 @@ mod tests {
             let (_, meshlets, _) = bones_of(&write(&d, JOINTED, SECOND, &two_boxes(), keep).unwrap());
             assert!(meshlets.len() >= 3 && meshlets.iter().all(|m| m.0 == MIXED));
         }
+        // also when each of its own meshlets is on several bones
+        let bones = JOINTED + 0x2E8;
+        for k in 0..4 {
+            put(&mut d, bones + 2 * k, &(k as u16 % 2).to_le_bytes());
+        }
+        let (_, meshlets, _) = bones_of(&write(&d, JOINTED, SECOND, &two_boxes(), true).unwrap());
+        assert!(meshlets.len() >= 4 && meshlets.iter().all(|m| m.0 == MIXED));
+        // one meshlet with a name is enough for names
+        put(&mut d, table + 2, &1u16.to_le_bytes());
+        let (_, meshlets, _) = bones_of(&write(&d, JOINTED, SECOND, &two_boxes(), true).unwrap());
+        assert!(meshlets[2..].iter().any(|m| m.0 != MIXED));
     }
 
     #[test]
