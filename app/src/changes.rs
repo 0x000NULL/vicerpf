@@ -495,4 +495,60 @@ mod tests {
         assert_eq!(entry_of("a.rpf/tex.ytd/0.png"), "/a.rpf/tex.ytd");
         assert_eq!(entry_of("a.rpf/b.bin"), "/a.rpf/b.bin");
     }
+
+    /// The whole way from the backend's answers to the tab, drawn with no window: a job shows as running,
+    /// one answer is missed, and then it shows as failed.
+    #[test]
+    fn a_failed_job_shows_as_failed_in_the_tab() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let b = Backend::at(format!("http://{}", server.local_addr().unwrap()));
+        std::thread::spawn(move || {
+            let mut asked = 0;
+            for s in server.incoming() {
+                let mut s = s.unwrap();
+                let mut head = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
+                let path = head.next().unwrap_or_default();
+                head.for_each(drop);
+                let body = if path.contains("/api/job-log?id=7&") {
+                    asked += 1;
+                    if asked == 1 {
+                        continue; // hangs up without an answer
+                    }
+                    json!({ "lines": ["it broke"], "next": 1, "running": false, "ended": "failed (exit 1)" })
+                } else {
+                    json!({})
+                }
+                .to_string();
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        fn texts_of(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts_of(s, out)),
+                _ => {}
+            }
+        }
+        let (mut v, texts, ctx) = (ChangesView::default(), Texts::default(), egui::Context::default());
+        v.tx.send(Msg::Job(7, "redeploy".into())).unwrap();
+        let mut drawn = Vec::new();
+        for _ in 0..150 {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))), ..Default::default() };
+            let mut o = ctx.run_ui(raw, |ui| v.ui(ui, &b, &texts, &mut None));
+            o.textures_delta.clear(); // nothing draws them here
+            let mut now = Vec::new();
+            o.shapes.iter().for_each(|s| texts_of(&s.shape, &mut now));
+            for t in now.into_iter().filter(|t| t.starts_with("redeploy: ") || t == "it broke") {
+                if !drawn.contains(&t) {
+                    drawn.push(t);
+                }
+            }
+            if drawn.len() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(drawn, ["redeploy: running", "redeploy: failed (exit 1)", "it broke"]);
+    }
 }
