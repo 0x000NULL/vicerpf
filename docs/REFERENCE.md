@@ -1886,11 +1886,16 @@ meanwhile, and an archive that only that copy changes is taken out; the game is 
 its next start), an edit is written on top of the installed mods' edits of the same entry, and the archives are listed in `mods.json`.
 An install, an uninstall or a redeploy meanwhile stops `mod live` with a line that says so: start it again.
 When `mod live` is stopped with Ctrl+C it rebuilds them from the installed mods alone (killed otherwise, the
-next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then). If that rebuild fails,
+next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then.
+With a list from 0.9.9 or older only `redeploy` clears an archive that no installed mod uses. `install`, `uninstall`
+and `order` leave it). If that rebuild fails,
 the archives still hold the live folder's edits: fix what the error names, then run `mod redeploy`. A file
 saved while `mod live` still packs is written right after. One that another program holds is tried again until
 it can be read. `mod live` keeps no copy of a file of your own where it writes an archive, so move
-that out first. A raw file that is the entry itself (`x.xml` of the
+that out first. If it is killed while it puts its archives in place, the next `mod` command puts your file back, or keeps it
+as `<archive>.kept` and says so. A file of your own that you put in place of an archive `mod live` wrote stays, or is
+kept the same way when a mod goes into that archive. vicerpf tells it apart by its size, so one of exactly the same size
+counts as `mod live`'s. A raw file that is the entry itself (`x.xml` of the
 game's own `x.xml`) is edited live like any other.
 
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
@@ -2038,8 +2043,8 @@ that: `install`, `uninstall`, `order`, `redeploy`, `list` or `live`. After a sto
 files in the mods folder. If you replace an archive that your mods use, vicerpf cannot tell, and the next change that
 touches it writes over your file.
 
-An archive that 0.9.8 or older left has no size and write time in the list. Only `mod redeploy`, or turning Live off,
-deletes that one, so move the file out first if it is your own. The same goes if you go back to 0.9.8 for a change, because it drops them.
+An archive that 0.9.9 or older left has no size and write time in the list. Only `mod redeploy`, or turning Live off,
+deletes that one, so move the file out first if it is your own. The same goes if you go back to 0.9.8 or 0.9.9 for a change, because they drop them.
 
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files

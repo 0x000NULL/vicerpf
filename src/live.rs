@@ -727,7 +727,11 @@ pub(crate) mod tests {
             let e = a.entries.iter().find(|e| ctx.names_entry(name, e)).unwrap().clone();
             a.read(&ctx.exe, &e).unwrap()
         };
+        let size = || std::fs::metadata(out.join("x.rpf")).unwrap().len();
+        let packed_size = size();
         write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'2'; 3000], Some(packed)).unwrap();
+        // the mod manager tells `mod live`'s archive from another file by its size
+        assert_eq!(size(), packed_size);
         assert_eq!(read("a.xml"), vec![b'2'; 3000]);
         // the archive as `mod live` used to see it, mapped for the life of the process
         ctx.open(&format!("{}/x.rpf/a.xml", out.display())).unwrap();

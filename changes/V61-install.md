@@ -7,7 +7,7 @@
   before each install added one more copy. A second download, `mod (1).zip` or `mod(1).zip`, replaces `mod.zip`
   too. If a different mod has the name already, both stay: the new one is called `mod-zip`. `mod check` of a zip shows the
   name too.
-- If you installed a package without a name with 0.9.8 or older, installing it again adds a second copy, so uninstall
+- If you installed a package without a name with 0.9.9 or older, installing it again adds a second copy, so uninstall
   the old one. It has the folder's name, or `vicerpf-zip-` and a number.
 - In `vicerpf gui`, editing an entry's XML now keeps the changes of a whole file you staged for that entry before. The edit
   was made from the game's file, so it undid them. If your staged edit can't be read, the window says so and leaves it as

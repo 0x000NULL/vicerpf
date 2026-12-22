@@ -1173,7 +1173,10 @@ pub(crate) mod tests {
         read_back(&live, &e).unwrap();
         let new = Store::open(&live).unwrap();
         assert_eq!(codec(new.words[new.word_at(new.textures[0].vstart).unwrap()]), 0);
+        let size = || std::fs::metadata(&live).unwrap().len();
+        let packed_size = size();
         write_in_place(&live, &in_place(&live, &[("0000000000000000.png".into(), red.clone())]).unwrap()).unwrap();
+        assert_eq!(size(), packed_size);
         assert!(px(&Store::open(&live).unwrap(), 0, [255, 0, 0, 255]));
 
         // a split store: hash & 3 must be 1
