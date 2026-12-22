@@ -154,7 +154,7 @@ fn pinned(bytes: Vec<u8>, sha256: &str) -> Result<Vec<u8>> {
 
 /// The pinned loader release, downloaded and checked.
 pub fn fetch_loader() -> Result<Vec<u8>> {
-    let bytes = ureq::get(LOADER_URL).call().with_context(|| format!("downloading {LOADER_URL}"))?.body_mut().with_config().limit(16 << 20).read_to_vec()?;
+    let bytes = ureq::get(LOADER_URL).config().timeout_global(Some(std::time::Duration::from_secs(120))).build().call().with_context(|| format!("downloading {LOADER_URL}"))?.body_mut().with_config().limit(16 << 20).read_to_vec()?;
     pinned(bytes, LOADER_SHA256)
 }
 

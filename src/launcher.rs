@@ -69,15 +69,20 @@ impl Launcher {
         Ok(l)
     }
 
-    /// Whether it is known which launcher this is for.
+    /// VODKA's mods folder as picked, while `vodka.exe` is still beside it.
+    fn vodka(&self) -> Option<PathBuf> {
+        self.vodka.clone().filter(|m| m.parent().is_some_and(has_vodka))
+    }
+
+    /// Whether it is known which launcher this is for. A VODKA folder that went away since it was picked is asked for again.
     pub fn chosen(&self) -> bool {
-        self.fixed || self.layer.is_some()
+        self.fixed || (self.layer.is_some() && (self.root != self.vodka || self.vodka().is_some()))
     }
 
     /// The mods folder of a launcher; VODKA's is an error until its folder was picked.
     pub fn root_of(&self, layer: Layer, env: Env) -> Result<PathBuf> {
         match (layer, layer_root(layer, env)) {
-            (Layer::Vodka, Err(e)) => self.vodka.clone().ok_or(e),
+            (Layer::Vodka, Err(e)) => self.vodka().ok_or(e),
             (_, root) => root,
         }
     }
@@ -126,11 +131,11 @@ fn there(root: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A folder with the four launchers in it, and the environment that finds the first three.
-    fn world(name: &str) -> (PathBuf, impl Fn(&str) -> Option<OsString>) {
+    pub(crate) fn world(name: &str) -> (PathBuf, impl Fn(&str) -> Option<OsString>) {
         let d = std::env::temp_dir().join(format!("vicerpf-launcher-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         for l in ["victory", "larp", "darner", "games/vodka"] {
@@ -172,6 +177,27 @@ mod tests {
         let m = open(Some(d.join("mine")), Some(Layer::Larp));
         assert_eq!((m.root.clone(), m.layer, m.chosen(), m.fixed), (Some(d.join("mine")), None, true, true));
         assert_eq!(open(None, Some(Layer::Vodka)).root, Some(vodka));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// VODKA's folder goes away while the window is open: it is no pick any more, and its folder is asked for again.
+    #[test]
+    fn a_vodka_folder_that_is_gone_is_asked_for_again() {
+        let (d, env) = world("gone");
+        let mut l = Launcher::open(None, None, None, &env).unwrap();
+        let (v, away) = (d.join("games").join("vodka"), d.join("games").join("away"));
+        l.pick(Layer::Vodka, Some(vodka_mods(&v).unwrap()), &env).unwrap();
+        assert!(l.chosen());
+        std::fs::rename(&v, &away).unwrap();
+        assert!(!l.chosen());
+        assert!(l.root_of(Layer::Vodka, &env).is_err());
+        assert!(l.json(&env)["choices"][3]["root"].is_null());
+        l.pick(Layer::Larp, None, &env).unwrap();
+        assert!(l.pick(Layer::Vodka, None, &env).is_err());
+        assert_eq!((l.layer, l.chosen()), (Some(Layer::Larp), true));
+        std::fs::rename(&away, &v).unwrap();
+        l.pick(Layer::Vodka, None, &env).unwrap();
+        assert!(l.chosen());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

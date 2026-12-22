@@ -21,6 +21,8 @@
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/uninstall?name=, /api/order?name=&to=,
 //! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).
+//! What changes the mods folder (/api/loader, build, uninstall, order, the jobs redeploy and live) takes &root=, the mods
+//! folder the page showed, and is refused when the launcher was changed since (`App::same_mods_root`).
 //!
 //! Only this page may call the API: the page is served with a token made at start, every /api/ request carries it
 //! (`&t=`), the Host must be this server's own address and an Origin its own page. All of that is checked, and the
@@ -535,9 +537,10 @@ impl App<'_> {
         self.staged()
     }
 
-    fn build(&self, name: &str, version: &str, author: &str, description: &str) -> Result<Value> {
+    fn build(&self, shown: Option<&str>, name: &str, version: &str, author: &str, description: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.launcher_known()?;
+        let root = self.same_mods_root(shown)?;
         // the manager's rule, so that the window and `mod install` refuse the same names
         mods::check_name(name).with_context(|| format!("{name:?}: a mod name is a plain folder name"))?;
         let build = mods::game_build(&self.game)?;
@@ -545,22 +548,24 @@ impl App<'_> {
         let description = if description.trim().is_empty() { "made in vicerpf gui" } else { description.trim() };
         mods::init(&self.work, name, version, author.trim(), description, &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
-        mods::install(self.ctx, &self.game, &self.mods_root(), &self.work, false)?;
+        mods::install(self.ctx, &self.game, &root, &self.work, false)?;
         // the page shows the warning: nobody reads the console of a window they double-clicked
-        Ok(json!({ "installed": name, "mods": self.mods_root(), "warning": mods::loader_missing(&self.mods_root()) }))
+        Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root) }))
     }
 
     /// The installed mods (the manager's `mod list`), and the folder they are in.
     fn mods(&self) -> Result<Value> {
-        let list: Vec<Value> = mods::manifests(&self.mods_root())?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
+        // read once: the list and the folder named with it are the same launcher's
+        let root = self.mods_root();
+        let list: Vec<Value> = mods::manifests(&root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
         let live = self.jobs.lock().unwrap().iter().any(|j| j.kind == "live" && j.running());
-        Ok(json!({ "root": self.mods_root(), "mods": list, "live": live }))
+        Ok(json!({ "root": root, "mods": list, "live": live }))
     }
 
     /// `mod order`: `name` to place `to` (1 = first, lowest priority), its archives rebuilt.
-    fn order(&self, name: &str, to: usize) -> Result<Value> {
+    fn order(&self, shown: Option<&str>, name: &str, to: usize) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
-        mods::order(self.ctx, &self.game, &self.mods_root(), name, to)?;
+        mods::order(self.ctx, &self.game, &self.same_mods_root(shown)?, name, to)?;
         self.mods()
     }
 
@@ -723,8 +728,9 @@ impl App<'_> {
         }
     }
 
-    /// Starts a job of `kind` (`job_args`); `other` is the folder of the build to compare with, for diff.
-    fn start_job(&self, kind: &str, other: Option<&str>) -> Result<Value> {
+    /// Starts a job of `kind` (`job_args`); `other` is the folder of the build to compare with, for diff; `shown` the
+    /// mods folder the page showed, for the two that change it.
+    fn start_job(&self, kind: &str, other: Option<&str>, shown: Option<&str>) -> Result<Value> {
         let other = match (kind, other) {
             ("diff", Some(o)) if !o.is_empty() => Some(PathBuf::from(o)),
             #[cfg(windows)]
@@ -738,10 +744,14 @@ impl App<'_> {
         let other = other.map(|o| crate::game_folder(&o).ok_or_else(|| anyhow::Error::new(Refused(format!("{} is not a game folder: neither it nor a folder above it holds the game's executable and archives", o.display()))))).transpose()?;
         // held from here until the job is in the list: the launcher is not changed between reading its folder and starting on it
         let mut jobs = self.jobs.lock().unwrap();
-        let args = job_args(kind, &self.game, &self.work, &self.mods_root(), other.as_deref()).map_err(|e| anyhow::Error::new(Refused(e.to_string())))?;
+        let root = if matches!(kind, "redeploy" | "live") { self.same_mods_root(shown)? } else { self.mods_root() };
+        let args = job_args(kind, &self.game, &self.work, &root, other.as_deref()).map_err(|e| anyhow::Error::new(Refused(e.to_string())))?;
+        let installed = root.join("vicerpf").join("mods.json").is_file();
+        // it would only make an empty folder there, which then looks like a launcher that was found
+        ensure!(kind != "redeploy" || installed || self.launcher_known().is_ok(), Refused("no launcher is picked yet and no mods are installed, so there is nothing to rebuild".into()));
         if kind == "live" {
             self.launcher_known()?;
-            ensure!(self.mods_root().join("vicerpf").join("mods.json").is_file(), Refused("live edits go into the mods folder's archives with the installed mods: build and install the mod once first".into()));
+            ensure!(installed, Refused("live edits go into the mods folder's archives with the installed mods: build and install the mod once first".into()));
             ensure!(self.work.is_dir() && !self.staged()?.as_array().is_some_and(Vec::is_empty), Refused("nothing is staged to keep live".into()));
         }
         if let Some(j) = jobs.iter().find(|j| j.kind == kind && j.running()) {
@@ -769,6 +779,15 @@ impl App<'_> {
     fn mods_root(&self) -> PathBuf {
         // with no launcher's folder to name (Linux, nothing picked) the list is of a folder that is not there
         self.launcher.read().unwrap_or_else(|e| e.into_inner()).root.clone().unwrap_or_else(|| self.work.join("no-launcher"))
+    }
+
+    /// The mods folder, if it is still the one the page showed (`shown`, the request's `root`); refused when the launcher
+    /// was changed since, in another tab or while this waited. Call it with `install` or `jobs` held, and use the folder it
+    /// gives. The native app (`--serve`) sends none, and nothing it shows changes the launcher.
+    fn same_mods_root(&self, shown: Option<&str>) -> Result<PathBuf> {
+        let now = self.mods_root();
+        ensure!(shown.map_or(!self.asks, |s| Path::new(s) == now), Refused("The launcher was changed, so nothing was done. Look at the list again.".into()));
+        Ok(now)
     }
 
     /// Refuse to put anything into a mods folder nobody picked. The page asks first, so this is for a page that did not.
@@ -821,32 +840,46 @@ impl App<'_> {
     }
 
     /// `mod uninstall`: the mod and its archives go, the others are rebuilt.
-    fn uninstall(&self, name: &str) -> Result<Value> {
+    fn uninstall(&self, shown: Option<&str>, name: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
-        mods::uninstall(self.ctx, &self.game, &self.mods_root(), name)?;
+        mods::uninstall(self.ctx, &self.game, &self.same_mods_root(shown)?, name)?;
         self.mods()
     }
 
     /// Why the loader is missing (or null), whether the page may offer to copy it from beside the program, and the mods folder.
     fn loader(&self) -> Value {
-        json!({ "warning": mods::loader_missing(&self.mods_root()), "beside": mods::loader_beside().is_some(), "root": self.mods_root() })
+        let root = self.mods_root();
+        json!({ "warning": mods::loader_missing(&root), "beside": mods::loader_beside().is_some(), "root": root })
     }
 
-    /// Put the file a person chose (the body of the request) into the mods folder as the mod loader, if it is one.
-    fn loader_from(&self, body: &[u8]) -> Result<()> {
-        // the loader is a program the game runs: only a DLL that names itself (it writes `vicerpf_mods.log`, in wide characters) is taken
-        let tag: Vec<u8> = "vicerpf_mods".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        ensure!(body.starts_with(b"MZ") && body.windows(tag.len()).any(|w| w == tag), "that file is not the mod loader: choose vicerpf_mods.dll");
-        let from = std::env::temp_dir().join(format!("vicerpf_mods.{}.dll", std::process::id()));
-        std::fs::write(&from, body)?;
-        let done = mods::install_loader(&self.mods_root(), &from);
-        let _ = std::fs::remove_file(&from);
-        done.map(|_| ())
+    /// Put the mod loader into the mods folder: the file in the body; with none, the one beside the program (a release zip
+    /// up to 0.3.4), else the pinned release (`fetch`: downloaded and checked).
+    fn put_loader(&self, shown: Option<&str>, body: &[u8], fetch: impl Fn() -> Result<Vec<u8>>) -> Result<Value> {
+        let beside = mods::loader_beside();
+        // the download can take long, so nothing is held while it runs, and both checks are made again after it
+        let fetched = if body.is_empty() && beside.is_none() {
+            self.launcher_known()?;
+            self.same_mods_root(shown)?;
+            Some(fetch()?)
+        } else {
+            None
+        };
+        let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        self.launcher_known()?;
+        let root = self.same_mods_root(shown)?;
+        match (fetched, beside) {
+            (Some(bytes), _) => drop(mods::write_loader(&root, &bytes)?),
+            (None, Some(f)) if body.is_empty() => drop(mods::install_loader(&root, &f)?),
+            _ => loader_from(&root, body)?,
+        }
+        Ok(self.loader())
     }
 
     fn route(&self, method: &str, target: &str, body: &[u8]) -> Result<Reply> {
         let q = query(target);
         let p = q.get("p").map(String::as_str).unwrap_or("/");
+        // the mods folder the page showed
+        let root = q.get("root").map(String::as_str);
         let i = || q.get("i").and_then(|i| i.parse().ok()).context("i: a number");
         match (method, target.split('?').next().unwrap_or("")) {
             ("GET", "/") => Ok(Reply { status: "200 OK", kind: "text/html; charset=utf-8", body: self.page.as_bytes().to_vec(), name: None }),
@@ -874,20 +907,7 @@ impl App<'_> {
             ("GET", "/api/mods") => ok_json(self.mods()?),
             ("GET", "/api/launcher") => ok_json(self.launcher()),
             ("POST", "/api/launcher") => ok_json(self.set_launcher(q.get("id").map(String::as_str).unwrap_or(""), q.get("folder").map(String::as_str), q.contains_key("ask"))?),
-            ("POST", "/api/loader") => {
-                let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
-                self.launcher_known()?;
-                if body.is_empty() {
-                    // beside the program (a release zip up to 0.3.4) it is copied; else the pinned release is downloaded and checked
-                    match mods::loader_beside() {
-                        Some(f) => drop(mods::install_loader(&self.mods_root(), &f)?),
-                        None => drop(mods::write_loader(&self.mods_root(), &mods::fetch_loader()?)?),
-                    }
-                } else {
-                    self.loader_from(body)?;
-                }
-                ok_json(self.loader())
-            }
+            ("POST", "/api/loader") => ok_json(self.put_loader(root, body, mods::fetch_loader)?),
             ("GET", "/api/refs") => {
                 // entries that mention this one (refs index; empty when there is none)
                 let mut out = Vec::new();
@@ -900,14 +920,14 @@ impl App<'_> {
             ("POST", "/api/stage") => ok_json(self.stage(p, q.get("as").map(String::as_str).unwrap_or(""), body)?),
             ("POST", "/api/entity") => ok_json(self.entity(p, &q)?),
             ("POST", "/api/unstage") => ok_json(self.unstage(q.get("f").map(String::as_str).unwrap_or(""))?),
-            ("POST", "/api/uninstall") => ok_json(self.uninstall(q.get("name").map(String::as_str).unwrap_or(""))?),
+            ("POST", "/api/uninstall") => ok_json(self.uninstall(root, q.get("name").map(String::as_str).unwrap_or(""))?),
             ("POST", "/api/build") => {
                 let f = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
-                ok_json(self.build(Some(f("name")).filter(|n| !n.is_empty()).unwrap_or("gui-mod"), f("version"), f("author"), f("description"))?)
+                ok_json(self.build(root, Some(f("name")).filter(|n| !n.is_empty()).unwrap_or("gui-mod"), f("version"), f("author"), f("description"))?)
             }
             ("POST", "/api/order") => {
                 let to = q.get("to").and_then(|t| t.parse().ok()).context("to: a number")?;
-                ok_json(self.order(q.get("name").map(String::as_str).unwrap_or(""), to)?)
+                ok_json(self.order(root, q.get("name").map(String::as_str).unwrap_or(""), to)?)
             }
             // a tile's world data (/world/<tile>/<kind>) comes as a model, so the model view draws it
             ("GET", "/api/glb") if p.starts_with("/world/") => self.world_glb(p),
@@ -915,7 +935,7 @@ impl App<'_> {
             // the terrain tiles the World tab offers
             ("GET", "/api/world") => ok_json(self.tiles()),
             ("GET", "/api/search") => ok_json(self.search(q.get("q").map(String::as_str).unwrap_or(""))),
-            ("POST", "/api/job") => ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str))?),
+            ("POST", "/api/job") => ok_json(self.start_job(q.get("kind").map(String::as_str).unwrap_or(""), q.get("other").map(String::as_str), root)?),
             ("GET", "/api/jobs") => ok_json(self.jobs()),
             // the world map's index (vicerpf map build), as it is: the page reads it
             ("GET", "/api/map") => match crate::map::index_path().filter(|p| p.is_file()) {
@@ -1011,6 +1031,14 @@ fn aliased(c: &str) -> bool {
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const DDS: &[u8] = b"DDS ";
+
+/// Put the file a person chose (the body of the request) into the mods folder `root` as the mod loader, if it is one.
+fn loader_from(root: &Path, body: &[u8]) -> Result<()> {
+    // the loader is a program the game runs: only a DLL that names itself (it writes `vicerpf_mods.log`, in wide characters) is taken
+    let tag: Vec<u8> = "vicerpf_mods".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    ensure!(body.starts_with(b"MZ") && body.windows(tag.len()).any(|w| w == tag), "that file is not the mod loader: choose vicerpf_mods.dll");
+    mods::write_loader(root, body).map(|_| ())
+}
 
 /// A request the server will not take (a file of the wrong size, form or entry), answered 400 with
 /// its reason; any other failure is the server's, 500.
@@ -1587,5 +1615,180 @@ mod tests {
     fn the_token_is_made_for_each_run() {
         let (a, b) = (new_token(), new_token());
         assert!(a.len() == 32 && a.bytes().all(|c| c.is_ascii_hexdigit()) && a != b, "{a} {b}");
+    }
+
+    const CHANGED: &str = "The launcher was changed, so nothing was done.";
+    const NOT_PICKED: &str = "no launcher is picked yet";
+
+    fn no_game() -> Ctx {
+        Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new() }
+    }
+
+    /// A window with no game, its folders all in `d` and its launcher file too.
+    fn window<'a>(ctx: &'a Ctx, d: &Path, asks: bool, env: crate::launcher::Env) -> App<'a> {
+        App {
+            ctx,
+            game: d.join("game"),
+            exe: d.join("game.exe"),
+            names: None,
+            jobs: Default::default(),
+            tree: Tree::from_archives(ctx, vec![]),
+            work: d.join("work"),
+            launcher: std::sync::RwLock::new(Launcher::open(None, None, Some(d.join("gui-launcher.txt")), env).unwrap()),
+            asks,
+            dict: HashMap::new(),
+            cache: Default::default(),
+            stores: Vec::new(),
+            store: Default::default(),
+            port: 0,
+            token: String::new(),
+            page: String::new(),
+            install: Mutex::new(()),
+            credits: HashMap::new(),
+        }
+    }
+
+    /// POST `what` with the mods folder the page showed: the status and the reason it was refused with.
+    fn post(app: &App, what: &str, shown: Option<&Path>, body: &[u8]) -> (&'static str, String) {
+        let root = shown.map(|r| "&root=".to_string() + &r.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>());
+        match app.route("POST", &format!("{what}{}", root.unwrap_or_default()), body) {
+            Ok(r) => (r.status, String::from_utf8_lossy(&r.body).into_owned()),
+            Err(e) => (status_of(&e), format!("{e:#}")),
+        }
+    }
+
+    fn get(app: &App, what: &str) -> Value {
+        serde_json::from_slice(&app.route("GET", what, b"").unwrap().body).unwrap()
+    }
+
+    fn put_mod(root: &Path) -> PathBuf {
+        let f = root.join("vicerpf").join("mods.json");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, r#"{"mods":[{"name":"my-mod","version":"1.0","files":[]}]}"#).unwrap();
+        f
+    }
+
+    /// A file that passes for the mod loader.
+    fn fake_loader() -> Vec<u8> {
+        b"MZ".iter().copied().chain("vicerpf_mods".encode_utf16().flat_map(u16::to_le_bytes)).collect()
+    }
+
+    #[test]
+    fn nothing_goes_into_a_mods_folder_nobody_picked() {
+        let (d, env) = crate::launcher::tests::world("gui-nobody");
+        let ctx = no_game();
+        let app = window(&ctx, &d, true, &env);
+        let root = d.join("victory").join("mods");
+        assert_eq!(get(&app, "/api/mods")["root"], json!(root));
+        let l = get(&app, "/api/launcher");
+        assert_eq!((&l["chosen"], l["choices"].as_array().unwrap().len()), (&json!(false), 4));
+        for what in ["/api/build?name=my-mod", "/api/loader?", "/api/job?kind=live", "/api/job?kind=redeploy"] {
+            let (status, why) = post(&app, what, Some(&root), &fake_loader());
+            assert!(status.starts_with("400") && why.contains(NOT_PICKED), "{what}: {status} {why}");
+        }
+        let no_download = app.put_loader(root.to_str(), b"", || panic!("downloaded for a folder nobody picked"));
+        assert!(mods::loader_beside().is_some() || no_download.unwrap_err().to_string().contains(NOT_PICKED));
+        assert!(!root.exists() && app.jobs.lock().unwrap().is_empty());
+        // picked, the same request goes through, and the page is told so
+        app.launcher.write().unwrap().pick(mods::Layer::Victory, None, &env).unwrap();
+        assert_eq!(post(&app, "/api/loader?", Some(&root), &fake_loader()).0, "200 OK");
+        assert!(root.join("vicerpf_mods.dll").is_file());
+        let l = get(&app, "/api/launcher");
+        assert_eq!((&l["chosen"], &l["id"], &l["root"]), (&json!(true), &json!("victory"), &json!(root)));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_change_is_refused_when_the_launcher_is_not_the_one_shown() {
+        let (d, env) = crate::launcher::tests::world("gui-shown");
+        let ctx = no_game();
+        let app = window(&ctx, &d, true, &env);
+        app.launcher.write().unwrap().pick(mods::Layer::Victory, None, &env).unwrap();
+        let (victory, larp) = (d.join("victory").join("mods"), d.join("larp").join("mods"));
+        let files = [put_mod(&victory), put_mod(&larp)];
+        let before = files.each_ref().map(|f| std::fs::read(f).unwrap());
+        // the page lists VIctory's mods, then the launcher is changed in another tab
+        let list = get(&app, "/api/mods");
+        assert_eq!((&list["root"], &list["mods"][0]["name"]), (&json!(victory), &json!("my-mod")));
+        app.launcher.write().unwrap().pick(mods::Layer::Larp, None, &env).unwrap();
+        let all = ["/api/uninstall?name=my-mod", "/api/order?name=my-mod&to=1", "/api/build?name=my-mod", "/api/loader?", "/api/job?kind=redeploy", "/api/job?kind=live"];
+        for what in all {
+            // a page that names no folder is as good as one that names another
+            for shown in [Some(victory.as_path()), None] {
+                let (status, why) = post(&app, what, shown, &fake_loader());
+                assert!(status.starts_with("400") && why.contains(CHANGED), "{what} {shown:?}: {status} {why}");
+            }
+        }
+        assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), before);
+        assert!(!larp.join("vicerpf_mods.dll").exists() && app.jobs.lock().unwrap().is_empty());
+        // the folder it is now gets past the check
+        for what in ["/api/uninstall?name=other", "/api/order?name=other&to=1"] {
+            let (_, why) = post(&app, what, Some(&larp), b"");
+            assert!(why.contains("other") && !why.contains(CHANGED), "{what}: {why}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// The native app starts the server with `--serve`, never picks a launcher and names no folder.
+    #[test]
+    fn the_native_app_needs_no_pick_and_names_no_folder() {
+        let (d, env) = crate::launcher::tests::world("gui-serve");
+        let ctx = no_game();
+        let app = window(&ctx, &d, false, &env);
+        assert_eq!(post(&app, "/api/loader?", None, &fake_loader()).0, "200 OK");
+        assert!(d.join("victory").join("mods").join("vicerpf_mods.dll").is_file());
+        for what in ["/api/uninstall?name=other", "/api/order?name=other&to=1", "/api/build?name=my-mod"] {
+            let (_, why) = post(&app, what, None, b"");
+            assert!(!why.contains(CHANGED) && !why.contains(NOT_PICKED), "{what}: {why}");
+        }
+        // a folder that is named is checked here too
+        assert!(post(&app, "/api/uninstall?name=other", Some(&d), b"").1.contains(CHANGED));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_loader_download_holds_nothing_and_the_launcher_is_checked_after_it() {
+        if mods::loader_beside().is_some() {
+            return; // copied from there, not downloaded
+        }
+        let (d, env) = crate::launcher::tests::world("gui-download");
+        let ctx = no_game();
+        let app = window(&ctx, &d, true, &env);
+        app.launcher.write().unwrap().pick(mods::Layer::Victory, None, &env).unwrap();
+        let (victory, larp) = (d.join("victory").join("mods"), d.join("larp").join("mods"));
+        let free = || assert!(app.install.try_lock().is_ok() && app.jobs.try_lock().is_ok(), "a slow download would hold up the others");
+        let e = app.put_loader(victory.to_str(), b"", || {
+            free();
+            app.launcher.write().unwrap().pick(mods::Layer::Larp, None, &env)?;
+            Ok(fake_loader())
+        });
+        assert!(e.unwrap_err().to_string().contains(CHANGED));
+        assert!(!victory.exists() && !larp.exists());
+        app.put_loader(larp.to_str(), b"", || Ok(fake_loader())).unwrap();
+        assert!(larp.join("vicerpf_mods.dll").is_file() && !victory.exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_launcher_is_not_changed_while_a_job_uses_its_folder() {
+        let (d, env) = crate::launcher::tests::world("gui-busy");
+        let ctx = no_game();
+        for kind in ["live", "redeploy"] {
+            let app = window(&ctx, &d, true, &env);
+            app.launcher.write().unwrap().pick(mods::Layer::Victory, None, &env).unwrap();
+            let before = get(&app, "/api/mods")["root"].clone();
+            // sort waits for its input to end, so it runs until it is killed
+            let child = std::process::Command::new("sort").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+            let job = Arc::new(Job { id: 0, kind: kind.into(), child: Mutex::new(child), log: Default::default(), ended: Default::default(), stopped: Default::default() });
+            app.jobs.lock().unwrap().push(job.clone());
+            let (status, why) = post(&app, "/api/launcher?id=larp", None, b"");
+            let after = get(&app, "/api/mods")["root"].clone();
+            let mut child = job.child.lock().unwrap();
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(status.starts_with("400") && why.contains(&format!("a {kind} job is running")), "{status} {why}");
+            assert_eq!(before, after);
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
 }
