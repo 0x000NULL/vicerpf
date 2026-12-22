@@ -10,7 +10,7 @@ mods for players is in [LAUNCHERS.md](LAUNCHERS.md); this page is what every com
 | 0 | done |
 | 1 | the command failed: the reason is the last line on stderr |
 | 2 | the command line is wrong (an unknown command, a missing argument): stderr has the usage |
-| 3 | a game file is open in another program, most likely the running game: close it and run the command again |
+| 3 | a game file is open in another program, most likely the running game, or the mod's zip is: close it and run the command again |
 
 `mod check` and `verify` exit 1 when they find a problem, after listing every one.
 
