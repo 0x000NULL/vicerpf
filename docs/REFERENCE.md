@@ -1131,6 +1131,10 @@ building used in several places). `--glb <folder>` writes all of an interior's m
 picture shows the interior's outer shell from the side, so it says what the place is shaped like, not what is in it.
 The largest (dn_interiors, 2,318 models) take minutes and several GB each.
 
+Each model is one file of the `--glb` folder: a `/` in its name, or a character a file name cannot have, becomes
+`_`. When that is the file of a model already written, `catalog` stops with the error `<file> is already the file of
+<other name>: their names come out as one file name, so <name> is not written`.
+
 Pictures: `--glb <folder>` also writes each named weapon's base model (its `_hi` entry) there as `<id>.glb`, and
 `tools/render_glb.py` renders every `.glb` of a folder to a PNG beside it with Blender (any recent version, no
 add-ons): `blender -b --factory-startup -P tools/render_glb.py -- <folder> 384`. It looks along the model's
@@ -2438,8 +2442,20 @@ an installed name in other letter case). Paths that differ only in letter case (
 `common.rpf/...`) are one archive and one entry, as they are for the game.
 `check`, `pack`, `install` and `mod live` stop on a file name that not every system can use, such as
 `notes: v2.txt` or `aux.txt`, and name the file.
-`pack` and `mod live` refuse an `--out` that goes through a link inside the mod folder: choose a folder
-outside the mod.
+`pack` and `mod live` refuse an `--out` that goes through a link inside the mod folder. When `--out` is in
+the mod folder, a link anywhere under `--out` is refused too, and when `--out` is the mod folder or a folder
+above it, any link in the mod is. Choose a folder that is not in the mod or above it.
+They also refuse to replace a file that is in the game folder, unless it is in a folder called `mods`. That
+goes for `pack --loose` and for a mods folder's own `rpf` too. With a mods folder in the game folder that is
+not in a folder called `mods`, give `mod live` an `--out` outside the game folder.
+`install`, `uninstall`, `order` and `redeploy` replace the archives in the mods folder's `rpf`. The mods
+folder can be anywhere in the game folder, under any name, and it can be the game folder itself. There its
+`rpf`, `vicerpf` and `vicerpf\packages` have to be real folders. When one is a link into the game folder,
+the commands stop before they change anything, unless it leads to a folder called `mods`. A link to the game
+folder or to a folder above it is always refused. They also stop when a folder inside `rpf` is a link into
+the game folder and an archive would go there, a new one too. Remove the link and run the command again.
+`uninstall` also works when `rpf` itself is such a link: it takes the mod off the list, leaves every file in
+`rpf` as it is, and names the ones to look at.
 
 An install is all or nothing: the mod's files are copied in beside its package, every archive is built
 beside its place (`.partial`) and read back, and only when all are built are they put in place, each
@@ -2448,7 +2464,10 @@ undone and the mods folder is as it was. `mod uninstall`, `order` and `redeploy`
 uninstall whose rebuild of the other mods fails changes nothing). `mods.json` names a change before it
 starts and is written beside and renamed; a command that was stopped half way is undone by the next `mod`
 command (`mod list` too), which says so and removes what it left (`.partial` and `.old` files, packages
-the list does not name). One command at a time changes a mods folder (a lock on `vicerpf\lock`): another
+the list does not name). The names and paths in `mods.json` are checked before a `mod` command uses them. When
+one is not in the mods folder, the command stops with the error `"<path>" is not a path inside the mods folder,
+so nothing was changed` (or `"<name>" is not the name of an installed mod, ...`), which names the file: correct
+it there, then run `vicerpf mod redeploy`. One command at a time changes a mods folder (a lock on `vicerpf\lock`): another
 waits up to a second, then says so and stops, and `mod list` then only reads.
 
 Every change rebuilds the archives it touches (those of the mod installed, upgraded, removed or moved),
