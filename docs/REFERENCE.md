@@ -1903,7 +1903,7 @@ filter icons, read just after their edit, did not change, as the game draws them
 (above). Textures the game keeps
 loaded were not tried. An edit that changes an entry's size (most text and sound edits) needs a restart, which
 `mod live` says. A store's texture is packed in stored chunks, so a picture of the texture's own size is written in
-place. One of another size, or a texture the store does not have, goes in when you start `mod live` again.
+place. A picture of another size goes in when you start `mod live` again, but only if the store has a texture of that size.
 `mod live` finds a save by the file's modified time, so it misses one by a program that puts the old time back. A whole
 file and an edit of the same entry (`LANG` and `lang.json`) are written together, as `mod pack` does.
 Each edit reads the archive's table of contents again from the file; when something else has rebuilt the
