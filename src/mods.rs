@@ -1913,7 +1913,7 @@ pub(crate) mod tests {
     /// Every file under `d` with its bytes.
     /// Every file under `d` and its bytes; the list of archives written in place without its write times,
     /// which a rebuild of the same bytes changes.
-    fn snapshot(d: &Path) -> Vec<(String, Vec<u8>)> {
+    pub fn snapshot(d: &Path) -> Vec<(String, Vec<u8>)> {
         let untimed = |b: Vec<u8>| String::from_utf8_lossy(&b).lines().map(|l| l.rsplit_once('\t').map_or(l, |x| x.0).to_string() + "\n").collect::<String>().into_bytes();
         crate::modpack::files(d).unwrap_or_default().into_iter().map(|(r, p)| {
             let b = std::fs::read(&p).unwrap();
@@ -2203,6 +2203,7 @@ pub(crate) mod tests {
     /// A folder an earlier install could not remove, with another mod in it, does not change what the next zip installs.
     #[test]
     fn a_leftover_folder_is_not_installed() {
+        let _one = one_temp();
         let ctx = crate::modpack::tests::ctx();
         let dir = std::env::temp_dir().join(format!("vicerpf-leftover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2245,6 +2246,7 @@ pub(crate) mod tests {
     /// what to do when that was wrong.
     #[test]
     fn a_package_without_a_name_never_replaces_another_mod() {
+        let _one = one_temp();
         let ctx = crate::modpack::tests::ctx();
         let dir = std::env::temp_dir().join(format!("vicerpf-named-after-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2307,6 +2309,7 @@ pub(crate) mod tests {
     /// conflict says which one is the old, once.
     #[test]
     fn a_copy_an_older_vicerpf_named_is_told_of() {
+        let _one = one_temp();
         let ctx = crate::modpack::tests::ctx();
         let dir = std::env::temp_dir().join(format!("vicerpf-old-zip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2344,6 +2347,7 @@ pub(crate) mod tests {
     /// A package that gives no name is called what its zip is, each time, so the next zip of that name replaces it.
     #[test]
     fn a_package_without_a_name_is_called_what_its_zip_is() {
+        let _one = one_temp();
         let ctx = crate::modpack::tests::ctx();
         let dir = std::env::temp_dir().join(format!("vicerpf-nameless-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2924,7 +2928,7 @@ pub(crate) mod tests {
     }
 
     /// Installs of zips and of other tools' packages share one temp folder a process: one test at a time.
-    fn one_temp() -> std::sync::MutexGuard<'static, ()> {
+    pub fn one_temp() -> std::sync::MutexGuard<'static, ()> {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         ONE.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -2966,18 +2970,24 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The folders for zips and other tools' packages that this process has in the temp folder. The caller holds `one_temp`.
+    pub fn left_in_temp() -> Vec<String> {
+        let own = |n: &String| ["foreign", "foreign-check", "zip", "check-zip", "install"].iter().any(|k| n.starts_with(&format!("vicerpf-{k}-{}-", std::process::id())));
+        std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().map(|d| d.file_name().to_string_lossy().into_owned()).filter(own).collect()
+    }
+
     /// A game, a mods folder with one mod in it, and `victim.txt` beside them. The folder's own name ends in
     /// `.rpf`, so a path out of a package to the victim still looks like one into an archive.
-    struct Field {
-        ctx: Ctx,
-        dir: PathBuf,
+    pub struct Field {
+        pub ctx: Ctx,
+        pub dir: PathBuf,
         g: PathBuf,
-        root: PathBuf,
+        pub root: PathBuf,
         _one: std::sync::MutexGuard<'static, ()>,
     }
 
     impl Field {
-        fn new(tag: &str) -> Field {
+        pub fn new(tag: &str) -> Field {
             let _one = one_temp();
             let ctx = crate::modpack::tests::ctx();
             let dir = std::env::temp_dir().join(format!("vicerpf-{tag}-{}.rpf", std::process::id()));
@@ -2991,7 +3001,7 @@ pub(crate) mod tests {
 
         /// Paths no package may give: each that leads somewhere leads to the victim (or, with a drive alone,
         /// into the build's `target`).
-        fn hostile(&self) -> Vec<String> {
+        pub fn hostile(&self) -> Vec<String> {
             let d = self.dir.file_name().unwrap().to_str().unwrap();
             let full = self.dir.join("victim.txt").to_str().unwrap().replace('\\', "/");
             let mut v = vec![
@@ -3029,9 +3039,7 @@ pub(crate) mod tests {
             assert!(snapshot(&self.dir) == before, "{what}: a file is gone");
             assert_eq!(std::fs::read(self.dir.join("victim.txt")).unwrap(), b"untouched", "{what}");
             assert!(!Path::new("target/none.rpf").exists(), "{what}: written through a drive");
-            for n in ["foreign", "foreign-check", "zip", "check-zip"] {
-                assert!(!std::env::temp_dir().join(format!("vicerpf-{n}-{}", std::process::id())).exists(), "{what}: {n} left behind");
-            }
+            assert_eq!(left_in_temp(), Vec::<String>::new(), "{what}: left behind");
             let (i, c) = (format!("{:#}", i.expect_err(&format!("{what}: installed"))), format!("{:#}", c.expect_err(&format!("{what}: check passed it"))));
             assert!(!i.contains("no such file") && !c.contains("no such file"), "{what}: {i}");
             i
@@ -3062,7 +3070,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn lml(name: &str, to: &str, from: &str) -> String {
+    pub fn lml(name: &str, to: &str, from: &str) -> String {
         format!("<EasyInstall><Name>{name}</Name><FileReplacement><GamePath>{to}</GamePath><FilePath>{from}</FilePath></FileReplacement></EasyInstall>")
     }
 
