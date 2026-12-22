@@ -1880,11 +1880,14 @@ Each edit reads the archive's table of contents again from the file; when someth
 archive since (an install, the window's build) and the entry has moved, `mod live` stops and says so
 rather than write. Into the mods folder's `rpf` (the default) the installed mods are packed together with
 the live folder (it comes last in the load order; an installed copy of the same mod is left out
-meanwhile, and an archive that only that copy changes is taken out, so the game reads its own), an edit is
-written on top of the installed mods' edits of the same entry, and the archives are listed in `mods.json`.
+meanwhile, and an archive that only that copy changes is taken out; the game is sure to read its own from
+its next start), an edit is written on top of the installed mods' edits of the same entry, and the archives are listed in `mods.json`.
 An install, an uninstall or a redeploy meanwhile stops `mod live` with a line that says so: start it again.
 When `mod live` is stopped with Ctrl+C it rebuilds them from the installed mods alone (killed otherwise, the
-next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then). A raw file that is the entry itself (`x.xml` of the
+next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then). If that rebuild fails,
+the archives still hold the live folder's edits: fix what the error names, then run `mod redeploy`. A file
+saved while `mod live` still packs is written right after. One that another program holds is tried again until
+it can be read. A raw file that is the entry itself (`x.xml` of the
 game's own `x.xml`) is edited live like any other.
 
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
