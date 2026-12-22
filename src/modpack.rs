@@ -534,7 +534,16 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     let find = |s: &str| a.entries.iter().position(|e| ctx.names_entry(s, e));
     let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
     for (parts, file) in files {
-        let found = (1..=parts.len()).rev().find_map(|j| find(&parts[..j].join("/")).map(|i| (j, i)));
+        let mut found = (1..=parts.len()).rev().find_map(|j| find(&parts[..j].join("/")).map(|i| (j, i)));
+        // `default/misc.zmt.xml` with both `default.zmt` and `default/misc.zmt` in the archive is for the second: the
+        // folder is not `default.zmt`'s converted form
+        if found.is_some_and(|(j, i)| j < parts.len() && !a.is_archive(&a.entries[i])) {
+            let rel = parts.join("/");
+            let stem = edit_of(&rel).map(|x| x.0).or_else(|| crate::patch::stem(&rel)).or_else(|| rel.rsplit_once('.').map(|x| x.0));
+            if stem.is_some_and(|s| s.rsplit('/').next().is_some_and(|n| n.contains('.')) && find(s).is_some()) {
+                found = None;
+            }
+        }
         let path = format!("{}/{}", a.label, parts.join("/"));
         match found {
             Some((j, i)) if j < parts.len() && a.is_archive(&a.entries[i]) => nested.entry(i).or_default().push((parts[j..].to_vec(), file)),
@@ -2827,6 +2836,30 @@ pub(crate) mod tests {
         rebuild(&ctx, &a, vec![(vec!["lang.png".into()], png)], None, &mut r).unwrap();
         let lang = format!("{:016x}", vicerpf_core::hash::name64("lang"));
         assert!(r.errors.len() == 1 && r.errors[0].ends_with(&format!("{lang} takes {lang}.json")), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder with the name of an entry beside it (`default/` and `default.zmt`): a converted form, a patch or an edit of an
+    /// entry in the folder is that entry's, and a file of no entry in it stays the first one's converted form.
+    #[test]
+    fn a_folder_named_as_an_entry_beside_it() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("default", None, table()), ("default/misc.zmt", None, table())]);
+        let a = Archive::open(&ctx.exe, &dir.join("x.rpf")).unwrap();
+        let put = |name: &str, d: &[u8]| {
+            let f = dir.join(name);
+            std::fs::write(&f, d).unwrap();
+            let mut r = Report::default();
+            rebuild(&ctx, &a, vec![(vec!["default".into(), name.into()], f)], None, &mut r).unwrap();
+            r.errors
+        };
+        assert_eq!(put("misc.zmt.json", br#"{"0x7C407083": "Edit"}"#), Vec::<String>::new());
+        assert_eq!(put("misc.zmt.delete", b""), Vec::<String>::new());
+        let first = format!("{:016x}", vicerpf_core::hash::name64("default"));
+        let e = put("other.zmt.json", br#"{"0x7C407083": "Edit"}"#);
+        assert!(e.len() == 1 && e[0].contains(&format!("{first} takes ")), "{e:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
