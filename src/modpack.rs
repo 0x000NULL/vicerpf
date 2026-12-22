@@ -166,6 +166,21 @@ pub struct Report {
     banks: Vec<(u32, usize, usize, String)>,
     /// an archive was rebuilt, not written in place (a nested one too): its signature no longer holds
     rebuilt: bool,
+    /// the mod folders that the files come from (`folders`): a mod's whole file for an entry goes before its own edits of it
+    folders: Vec<PathBuf>,
+}
+
+/// The folders that `files` (path in the mod, file) are in, each once.
+fn folders(files: &[(String, PathBuf)]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for (rel, file) in files.iter().filter(|(rel, file)| file.ends_with(rel)) {
+        if let Some(d) = file.ancestors().nth(Path::new(rel).components().count()).filter(|d| out.last().map(PathBuf::as_path) != Some(*d)) {
+            out.push(d.to_path_buf());
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// What kind of contents `d` is, by its magic, for the ones a raw replacement must keep.
@@ -336,7 +351,7 @@ fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], paths: &[String],
 
 /// `a` with `files` (paths relative to it, in the order the mods load) put in, into `out` (none: only
 /// checked). A raw file and converted edits of one entry follow that order: edits after the raw file are
-/// applied to it, a raw file after edits replaces them.
+/// applied to it, a raw file after edits replaces them. In one mod the raw file goes first, whatever the names are.
 fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Option<&mut dyn std::io::Write>, r: &mut Report) -> Result<usize> {
     // each file names an entry of `a` (the longest run of its parts that does), or one inside a nested archive
     let mut changes: Vec<(String, write::Change)> = Vec::new();
@@ -366,7 +381,15 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     None => None,
                 };
                 check_raw_sized(ctx, a, e, &bytes, given, &path, r);
-                converted.remove(&i);
+                // it replaces the edits of the mods before it. The ones of its own mod go on top of it, also when their name
+                // sorts first (the entry's hash beside its name)
+                let own = r.folders.iter().filter(|d| file.starts_with(d)).max_by_key(|d| d.components().count());
+                if let Some(c) = converted.get_mut(&i) {
+                    c.retain(|(_, f)| own.is_some_and(|d| f.starts_with(d)));
+                    if c.is_empty() {
+                        converted.remove(&i);
+                    }
+                }
                 raws.insert(i, (path, bytes, given));
             }
             Some((j, i)) => converted.entry(i).or_default().push((parts[j..].join("/"), file)),
@@ -451,7 +474,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         let name = ctx.name(e);
         let base = match raws.remove(&i) {
             Some((path, _, Some(_))) => {
-                r.errors.push(format!("{path}: a sized resource file (VRES) with converted files for the same entry after it: give one or the other"));
+                r.errors.push(format!("{path}: a sized resource file (VRES) with converted files for the same entry: give one or the other"));
                 continue;
             }
             Some((_, bytes, None)) => bytes,
@@ -878,7 +901,7 @@ fn print_warnings(r: &Report) {
 /// of the archives written, relative to `out`. Files of the same path are all used, in order: a later
 /// one replaces an earlier one, or for converted forms is merged with it (unconvert.rs). Of a raw file
 /// and converted edits of one entry, the later wins: edits after the raw file go on top of it, a raw
-/// file after the edits replaces them.
+/// file after the edits replaces them. In one mod folder the raw file goes first, whatever the names are.
 pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<Vec<String>> {
     pack_files_with(ctx, game, files, out, false)
 }
@@ -937,6 +960,7 @@ fn make_folder(dest: &Path, archive: &Path, rel: &str, made: &mut Vec<PathBuf>) 
 /// Every archive and store `files` go into, written beside its place under `out` and read back; on any
 /// error none of them is left, nor a folder made for them, and nothing in `out` has changed (`commit` puts them in place).
 pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<Built>> {
+    let folders = folders(&files);
     let (plan, left) = plan(game, files);
     print_warnings(&Report { warnings: left, ..Report::default() });
     ensure!(!plan.is_empty(), NOTHING);
@@ -946,7 +970,7 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
         for (_, (archive, rel, files)) in plan {
             let dest = out.join(&rel);
             make_folder(&dest, &archive, &rel, &mut made)?;
-            let mut r = Report { stored, ..Report::default() };
+            let mut r = Report { stored, folders: folders.clone(), ..Report::default() };
             let n = files.len();
             let tmp = PathBuf::from(format!("{}.partial", dest.display()));
             built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest, files: n, signed: false });
@@ -1131,6 +1155,7 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
         r.warnings.push(w);
     }
     let n = list.len();
+    r.folders = folders(&list);
     let (p, left) = plan(game, list);
     r.warnings.extend(left);
     if p.is_empty() {
@@ -1771,6 +1796,41 @@ pub(crate) mod tests {
         assert_eq!((on_top[0xF0], text(&on_top)), (0xAA, "Edit".to_string()));
         let replaced = packed(vec![e, r], "b");
         assert_eq!((replaced, text(&raw)), (raw, "Cash".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// In one mod folder the whole file goes first and the edits on top of it, whatever their names are: files
+    /// are listed by name, and an edit under the entry's hash comes before the whole file under its name. A
+    /// later mod's whole file still replaces the edits of the mod before it.
+    #[test]
+    fn a_whole_file_goes_before_the_edits_of_its_mod() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-wholefirst-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let mut raw = table();
+        raw[0xF0] = 0xAA; // a byte of the raw file that the game's table does not have
+        let hashed = format!("x.rpf/{:016x}.json", vicerpf_core::hash::name64("lang"));
+        assert!(hashed.as_str() < "x.rpf/lang");
+        for m in ["one", "two"] {
+            std::fs::create_dir_all(dir.join(m).join("x.rpf")).unwrap();
+            std::fs::write(dir.join(m).join("x.rpf/lang"), &raw).unwrap();
+        }
+        std::fs::write(dir.join("one").join(&hashed), br#"{"0x7C407083": "Edit"}"#).unwrap();
+        let file = |m: &str, rel: &str| (rel.to_string(), dir.join(m).join(rel));
+        let packed = |files: Vec<(String, PathBuf)>, name: &str| {
+            let out = dir.join(name);
+            pack_files(&ctx, &game, files, &out).unwrap();
+            let a = Archive::open(&ctx.exe, &out.join("x.rpf")).unwrap();
+            let d = a.read(&ctx.exe, &a.entries[0]).unwrap();
+            (d[0xF0], texttable::entries(&d).unwrap().unwrap()[0].1.clone())
+        };
+        let one = || vec![file("one", &hashed), file("one", "x.rpf/lang")];
+        assert_eq!(packed(one(), "a"), (0xAA, "Edit".to_string()));
+        let mut two = one();
+        two.push(file("two", "x.rpf/lang"));
+        assert_eq!(packed(two, "b"), (0xAA, "Cash".to_string()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
