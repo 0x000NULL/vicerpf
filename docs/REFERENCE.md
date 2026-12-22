@@ -1878,6 +1878,8 @@ of plain names (none ending in a dot or a space, which Windows would take for an
 is one Windows keeps apart from every other (no trailing dot or space, no device name such as `CON`, not
 an installed name in other letter case). Paths that differ only in letter case (`COMMON.RPF/...`,
 `common.rpf/...`) are one archive and one entry, as they are for the game.
+`check`, `pack`, `install` and `mod live` stop on a file name that not every system can use, such as
+`notes: v2.txt` or `aux.txt`, and name the file.
 
 An install is all or nothing: the mod's files are copied in beside its package, every archive is built
 beside its place (`.partial`) and read back, and only when all are built are they put in place, each

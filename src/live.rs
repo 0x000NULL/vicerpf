@@ -163,6 +163,10 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdi
         }
         Some(o) => (o.to_path_buf(), o.parent().filter(|r| o.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf")) && r.join("vicerpf").join("mods.json").is_file()).map(Path::to_path_buf)),
     };
+    if let Some(r) = root.as_ref().and_then(|r| r.canonicalize().ok()) {
+        ensure!(!r.starts_with(src.canonicalize()?), "{}: a mods folder in the mod folder: choose another --out", r.display());
+    }
+    modpack::check_out(src, &out)?;
     let (lock, mut files) = match &root {
         Some(r) => mods::installed(r).map(|(l, f)| (Some(l), f))?,
         None => (None, Vec::new()),
@@ -256,6 +260,32 @@ mod tests {
     fn live_once(manifest: bool) {
         STOP.store(true, Ordering::SeqCst);
         modpack::tests::refuses_a_name_that_is_not_plain("live", manifest, |c, g, s, o| live(c, g, s, Some(&o.join("packed")), false));
+    }
+
+    #[test]
+    fn live_refuses_output_through_links() {
+        STOP.store(true, Ordering::SeqCst);
+        modpack::tests::refuses_output_through_links("live", |c, g, s, _, o| live(c, g, s, Some(o), false));
+    }
+
+    /// A folder of the mod is no mods folder, whatever is in it: refused before its list is read.
+    #[test]
+    fn live_takes_no_mods_folder_in_the_mod() {
+        let ctx = modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-livein-{}", std::process::id()));
+        modpack::tests::linked_field(&ctx, &dir);
+        for d in ["mod/rpf", "mod/vicerpf"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("g/appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
+        let list = br#"{"mods": [], "undo": [["../../mine/b.txt", false]]}"#;
+        std::fs::write(dir.join("mod/vicerpf/mods.json"), list).unwrap();
+        STOP.store(true, Ordering::SeqCst);
+        let r = live(&ctx, &dir.join("g"), &dir.join("mod"), Some(&dir.join("mod/rpf")), false);
+        assert!(std::fs::read(dir.join("mine/b.txt")).is_ok_and(|b| b == b"mine"), "{r:?}");
+        assert!(std::fs::read(dir.join("mod/vicerpf/mods.json")).unwrap() == list, "{r:?}");
+        assert!(format!("{:#}", r.unwrap_err()).contains("choose another --out"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

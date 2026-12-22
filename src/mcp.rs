@@ -359,6 +359,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
     }
 
+    #[test]
+    fn the_pack_tool_refuses_output_through_links() {
+        crate::modpack::tests::refuses_output_through_links("mcp", |c, g, s, base, o| {
+            let name = |p: &Path| p.strip_prefix(base).unwrap().to_str().unwrap().replace('\\', "/");
+            call(c, g, Some(base), "pack", &json!({ "mod": name(s), "dest": name(o) })).map(|_| ())
+        });
+    }
+
     #[cfg(unix)]
     fn pack_tool(manifest: bool) {
         crate::modpack::tests::refuses_a_name_that_is_not_plain("mcp", manifest, |c, g, _, o| call(c, g, Some(o), "pack", &json!({ "mod": "mod", "dest": "packed" })).map(|_| ()));

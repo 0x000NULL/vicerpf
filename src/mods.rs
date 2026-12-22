@@ -366,14 +366,19 @@ impl Drop for Lock {
             // shortcut: removed while held; a command that opens it in that instant fails with "access
             // denied" rather than "busy". Only when nothing is installed.
             let _ = std::fs::remove_file(dir.join("lock"));
-            let _ = std::fs::remove_dir(dir.join("packages"));
-            let _ = std::fs::remove_dir(&dir);
-            let _ = std::fs::remove_dir(self.root.join("rpf"));
+            remove_folder(&dir.join("packages"));
+            remove_folder(&dir);
+            remove_folder(&self.root.join("rpf"));
             if self.made {
-                let _ = std::fs::remove_dir(&self.root);
+                remove_folder(&self.root);
             }
         }
     }
+}
+
+/// Removes the folder `p` when it is empty. A link or junction stays: Windows removes one to a full folder too.
+pub(crate) fn remove_folder(p: &Path) -> bool {
+    !p.is_symlink() && std::fs::remove_dir(p).is_ok()
 }
 
 /// Removes the file `p` and the folders it was in, up to `top`, that are then empty.
@@ -383,7 +388,7 @@ fn remove_file_and_folders(p: &Path, top: &Path) -> bool {
     }
     let mut d = p.parent();
     while let Some(dir) = d.filter(|d| *d != top && d.starts_with(top)) {
-        if std::fs::remove_dir(dir).is_err() {
+        if !remove_folder(dir) {
             break;
         }
         d = dir.parent();
@@ -420,8 +425,8 @@ impl State {
         if self.mods.is_empty() && self.deployed.is_empty() && self.undo.is_empty() {
             // nothing installed: leave no trace (the lock removes the rest)
             let _ = std::fs::remove_file(&p);
-            let _ = std::fs::remove_dir(self.dir().join("packages"));
-            let _ = std::fs::remove_dir(self.root.join("rpf"));
+            remove_folder(&self.dir().join("packages"));
+            remove_folder(&self.root.join("rpf"));
             return Ok(());
         }
         write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo }))
@@ -1194,7 +1199,7 @@ fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_c
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// VIctory's request log: files by id, requests by file, offset and size; title paths as package paths.
@@ -1880,13 +1885,40 @@ mod tests {
     }
 
     /// A folder link: a junction on Windows (which needs no rights), a symbolic link elsewhere.
-    fn link(to: &Path, at: &Path) {
+    pub(crate) fn link(to: &Path, at: &Path) {
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(to, at).unwrap();
         #[cfg(windows)]
-        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at.to_str().unwrap().replace('/', "\\")).arg(to).output().unwrap().status.success());
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([at, to].map(|p| p.to_str().unwrap().replace('/', "\\"))).output().unwrap().status.success());
         assert!(at.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    /// `rpf` of the mods folder as a link to a folder elsewhere stays, and so does what is in that folder:
+    /// after an install that fails, and after the last mod is taken out.
+    #[test]
+    fn a_linked_rpf_folder_stays() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-linkedrpf-{}", std::process::id()));
+        for (to, works) in [("game", false), ("full", true), ("none", true)] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+            std::fs::create_dir_all(dir.join("none")).unwrap();
+            std::fs::create_dir_all(dir.join("full")).unwrap();
+            std::fs::write(dir.join("full/keep.txt"), b"keep").unwrap();
+            link(&dir.join(to), &root.join("rpf"));
+            let m = a_mod(&dir, "one", &[("a.rpf/hello.txt", b"changed")]);
+            let before = crate::modpack::files(&dir).unwrap();
+            let r = install(&ctx, &g, &root, &m, false);
+            assert_eq!(r.is_ok(), works, "{to}: {r:?}");
+            assert!(root.join("rpf").is_symlink(), "{to}: the link is gone after the install");
+            if works {
+                uninstall(&ctx, &g, &root, "one").unwrap();
+                assert!(root.join("rpf").is_symlink(), "{to}: the link is gone after the uninstall");
+            }
+            assert_eq!(crate::modpack::files(&dir).unwrap(), before, "{to}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A game, a mods folder with one mod in it, and `victim.txt` beside them. The folder's own name ends in

@@ -7,7 +7,7 @@
 //! again the same way, from `<store>.ttpf/<texture>.png` or `.dds` (src/ttpf.rs).
 
 use crate::{texttable, ttpf, unconvert, Ctx};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use vicerpf_core::{platform::Platform, rpf::Archive, write};
@@ -60,9 +60,67 @@ pub fn mod_files(src: &Path, warnings: &mut Vec<String>) -> Result<Vec<(String, 
 
 fn all_plain(files: Vec<(String, PathBuf)>) -> Result<Vec<(String, PathBuf)>> {
     if let Some((_, p)) = files.iter().find(|f| !crate::mods::plain(&f.0)) {
-        bail!("{}: rename it, or take it out of the mod: a mod's files and folders have plain names (no '\\', ':', '*', '?', '\"', '<', '>' or '|', no '.' or '..', no name ending in '.' or a space, no device name such as CON)", p.display());
+        bail!("{}: rename it, or take it out of the mod: a mod's files and folders have plain names (no '\\', ':', '*', '?', '\"', '<', '>' or '|', no control character such as a line break, no '.' or '..', no name ending in '.' or a space, no device name such as CON)", shown(p));
     }
     Ok(files)
+}
+
+/// `p` with its control characters spelled out (`Icon\r`), which a console does not show.
+fn shown(p: &Path) -> String {
+    p.display().to_string().chars().map(|c| if c.is_control() { c.escape_debug().to_string() } else { c.to_string() }).collect()
+}
+
+/// The output folder `out` of a mod: an error when it is in the mod folder `src`, or `src` is in it, and a
+/// link or junction in the mod folder is on the way to it or anywhere under it. A link outside the mod folder
+/// is followed. Each part of the path is looked at in turn, as the system would take it, so the folder is found
+/// by whatever path leads to it.
+pub(crate) fn check_out(src: &Path, out: &Path) -> Result<()> {
+    use std::path::Component;
+    let refuse = |link: &Path| anyhow!("{}: a link or junction in the mod folder, where the output goes: choose another --out, or delete that link", shown(link));
+    let real = |p: &Path| p.canonicalize().with_context(|| format!("reading {}", p.display()));
+    let src_real = real(src)?;
+    let mut path = std::path::absolute(out)?;
+    let mut done = PathBuf::new();
+    for hops in 0.. {
+        ensure!(hops < 64, "{}: too many links on the way", out.display());
+        done.clear();
+        let mut next = None;
+        let mut parts = path.components();
+        while let Some(part) = parts.next() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    done.pop();
+                }
+                Component::Normal(name) if done.join(name).is_symlink() => {
+                    let link = done.join(name);
+                    if real(&done)?.starts_with(&src_real) {
+                        return Err(refuse(&link));
+                    }
+                    let to = std::fs::read_link(&link).with_context(|| format!("reading {}", link.display()))?;
+                    next = Some(done.join(to).join(parts.as_path()));
+                    break;
+                }
+                part => done.push(part),
+            }
+        }
+        match next {
+            Some(p) => path = p,
+            None => break,
+        }
+    }
+    if !done.is_dir() {
+        return Ok(());
+    }
+    let out_real = real(&done)?;
+    let links = if out_real.starts_with(&src_real) {
+        files_and_links(&done)?.1
+    } else if src_real.starts_with(&out_real) {
+        files_and_links(src)?.1
+    } else {
+        Vec::new()
+    };
+    links.first().map_or(Ok(()), |l| Err(refuse(l)))
 }
 
 /// A file's bytes read from the file each time, not from a memory map: `Archive::open` maps a file once
@@ -541,6 +599,7 @@ pub fn pack_report(ctx: &Ctx, game: &Path, src: &Path, out: &Path, say: bool) ->
     if list.is_empty() {
         bail!("{} holds no files", src.display());
     }
+    check_out(src, out)?;
     Ok((w, pack_files(ctx, game, list, out)?))
 }
 
@@ -579,6 +638,7 @@ pub fn pack_loose(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<Vec<
     let list = mod_files(src, &mut w)?;
     print_warnings(&Report { warnings: w, ..Report::default() });
     ensure!(!list.is_empty(), "{} holds no files", src.display());
+    check_out(src, out)?;
     let work = out.join(".vicerpf-loose-work");
     let _ = std::fs::remove_dir_all(&work);
     let r = loose_from(ctx, game, &list, &work, out);
@@ -641,7 +701,7 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         let top = parts[..k].join("/");
         let whole = |top: &str| std::fs::read(work.join(top)).with_context(|| format!("reading the packed {top}"));
         let Some(mount) = mount_of(&top).filter(|_| !is_store(&top)) else {
-            make_folder(&out.join("g").join(&top), &game.join(&top), &top)?;
+            make_folder(&out.join("g").join(&top), &game.join(&top), &top, &mut Vec::new())?;
             put(format!("g/{top}"), &whole(&top)?)?;
             continue;
         };
@@ -840,36 +900,49 @@ pub struct Built {
     pub signed: bool,
 }
 
-/// Makes the folder `dest` goes in; an error when `dest` is the game's own file `archive`. That is looked at
+/// Makes the folder `dir` and the ones it is in; the ones that were not there are added to `made`.
+fn make_folders(dir: &Path, made: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() || dir.is_dir() {
+        return Ok(());
+    }
+    let r = std::fs::create_dir(dir);
+    let r = match (r, dir.parent()) {
+        (Err(e), Some(up)) if e.kind() == std::io::ErrorKind::NotFound => {
+            make_folders(up, made)?;
+            std::fs::create_dir(dir)
+        }
+        (r, _) => r,
+    };
+    match r {
+        Ok(()) => made.push(dir.to_path_buf()),
+        // made by another program meanwhile
+        Err(_) if dir.is_dir() => {}
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+
+/// Makes the folder `dest` goes in (`make_folders`); an error when `dest` is the game's own file `archive`. That is looked at
 /// after the folder is made: a path through a folder that is not there yet leads nowhere.
-fn make_folder(dest: &Path, archive: &Path, rel: &str) -> Result<()> {
-    std::fs::create_dir_all(dest.parent().unwrap())?;
+fn make_folder(dest: &Path, archive: &Path, rel: &str, made: &mut Vec<PathBuf>) -> Result<()> {
+    let dir = dest.parent().unwrap();
+    make_folders(dir, made).with_context(|| format!("making {}", dir.display()))?;
     ensure!(dest.canonicalize().ok() != Some(archive.canonicalize()?), "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
     Ok(())
 }
 
-/// Removes the folders made for `file` under `out`, when empty (`out` too).
-fn remove_empty(file: &Path, out: &Path) {
-    let mut d = file.parent();
-    while let Some(dir) = d.filter(|d| d.starts_with(out) && std::fs::remove_dir(d).is_ok()) {
-        d = dir.parent();
-    }
-}
-
 /// Every archive and store `files` go into, written beside its place under `out` and read back; on any
-/// error none of them is left, and nothing in `out` has changed (`commit` puts them in place).
+/// error none of them is left, nor a folder made for them, and nothing in `out` has changed (`commit` puts them in place).
 pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<Built>> {
     let (plan, left) = plan(game, files);
     print_warnings(&Report { warnings: left, ..Report::default() });
     ensure!(!plan.is_empty(), NOTHING);
     let mut built: Vec<Built> = Vec::new();
+    let mut made: Vec<PathBuf> = Vec::new();
     let r = (|| -> Result<()> {
         for (_, (archive, rel, files)) in plan {
             let dest = out.join(&rel);
-            if let Err(e) = make_folder(&dest, &archive, &rel) {
-                remove_empty(&dest, out);
-                return Err(e);
-            }
+            make_folder(&dest, &archive, &rel, &mut made)?;
             let mut r = Report { stored, ..Report::default() };
             let n = files.len();
             let tmp = PathBuf::from(format!("{}.partial", dest.display()));
@@ -897,7 +970,9 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     if let Err(e) = r {
         for b in &built {
             let _ = std::fs::remove_file(&b.tmp);
-            remove_empty(&b.tmp, out);
+        }
+        for d in made.iter().rev() {
+            crate::mods::remove_folder(d);
         }
         return Err(e);
     }
@@ -1398,6 +1473,169 @@ pub(crate) mod tests {
         }
         assert_eq!(files(&game).unwrap().iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["x.rpf", "x.start"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A game `dir/g` (common.rpf, pack/s/x.rpf), a mod `dir/mod` that edits both, the same mod in a folder
+    /// `dir/top/pack`, and `dir/mine` with files of its own.
+    pub(crate) fn linked_field(ctx: &Ctx, dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+        for rel in ["common.rpf", "pack/s/x.rpf"] {
+            std::fs::create_dir_all(dir.join("g").join(rel).parent().unwrap()).unwrap();
+            archive(ctx, &dir.join("g").join(rel), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("b.txt", None, b"game".to_vec())]);
+            for m in ["mod", "top/pack"] {
+                std::fs::create_dir_all(dir.join(m).join(rel)).unwrap();
+                std::fs::write(dir.join(m).join(rel).join("b.txt"), b"changed").unwrap();
+            }
+        }
+        std::fs::create_dir_all(dir.join("mine/new")).unwrap();
+        std::fs::write(dir.join("mine/b.txt"), b"mine").unwrap();
+    }
+
+    /// `run` (game, mod, the folder all are in, output folder) with links in the mod folder where the output
+    /// goes: refused, naming the link, with every file as it was and the links in place.
+    pub(crate) fn refuses_output_through_links(what: &str, run: impl Fn(&Ctx, &Path, &Path, &Path, &Path) -> Result<()>) {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-links-{what}-{}", std::process::id()));
+        // (mod, output folder, the links: at, to), the first link the one named
+        type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+        let mut cases: Vec<Case> = vec![
+            ("mod", "mod/out", &[("mod/out", "mine")]),
+            ("mod", "mod/out/new", &[("mod/out", "mine")]),
+            ("mod", "mod/out", &[("mod/out/common", "mine"), ("mod/out/pack/s", "mine")]),
+            ("mod", "mod/out", &[("mod/out/.vicerpf-loose-work", "mine")]),
+            ("mod", "way/out", &[("mod/sub/out", "mine"), ("way", "mod/sub")]),
+            ("mod", "way", &[("mod/out", "mine"), ("way", "mod/out")]),
+            ("way", "way/out", &[("mod/out", "mine"), ("way", "mod")]),
+            // the output folder is the mod folder, or one the mod folder is in
+            ("mod", "mod", &[("mod/pack/z", "mine")]),
+            ("top/pack", "top", &[("top/pack/s", "mine")]),
+        ];
+        if cfg!(windows) {
+            cases.push(("mod", "MOD/OUT", &[("mod/out", "mine")]));
+        }
+        if cfg!(unix) {
+            cases.push(("mod", "mod/out", &[("mod/out/common.rpf.partial", "g/common.rpf")]));
+            cases.push(("mod", "mod/out", &[("mod/out/common/b.txt", "mine/b.txt")]));
+            cases.push(("mod", "mod/out", &[("mod/out/vicerpf-signed.txt", "mine/b.txt")]));
+            cases.push(("mod", "mod/out", &[("mod/out", "nothing")]));
+        }
+        let mut wrong = Vec::new();
+        for (src, out, links) in cases {
+            linked_field(&ctx, &dir);
+            for (at, to) in links {
+                crate::mods::tests::link(&dir.join(to), &dir.join(at));
+            }
+            let all = || files(&dir).unwrap().into_iter().map(|(rel, p)| (rel, std::fs::read(p).unwrap())).collect::<Vec<_>>();
+            let before = all();
+            let r = run(&ctx, &dir.join("g"), &dir.join(src), &dir, &dir.join(out));
+            let changed: Vec<_> = all().into_iter().filter(|f| !before.contains(f)).map(|f| f.0).collect();
+            let gone: Vec<_> = links.iter().filter(|l| !dir.join(l.0).is_symlink()).map(|l| l.0).collect();
+            let name = Path::new(links[0].0).file_name().unwrap().to_str().unwrap();
+            let said = r.as_ref().err().map(|e| format!("{e:#}").replace('\\', "/")).unwrap_or_default();
+            // the MCP server refuses an output folder that leads nowhere on its own
+            let named = what == "mcp" && links[0].1 == "nothing" && r.is_err() || (said.to_lowercase().contains(&format!("/{name}: a link")) && said.contains("choose another --out"));
+            if !changed.is_empty() || all().len() != before.len() || !gone.is_empty() || !named {
+                wrong.push(format!("{src} to {out} with {links:?}: changed {changed:?}, links gone {gone:?}, returned {r:?}"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(wrong.is_empty(), "{what}:\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn pack_refuses_output_through_links() {
+        refuses_output_through_links("pack", |c, g, s, _, o| pack(c, g, s, o));
+    }
+
+    #[test]
+    fn pack_loose_refuses_output_through_links() {
+        refuses_output_through_links("loose", |c, g, s, _, o| pack_loose(c, g, s, o).map(|_| ()));
+    }
+
+    /// A link the user has outside the mod folder works as the output folder, on the way to it or under it;
+    /// so does a plain folder in the mod folder, a second time too, also when the mod folder is reached by a link.
+    #[test]
+    fn links_outside_the_mod_folder_work() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-linksok-{}", std::process::id()));
+        for loose in [false, true] {
+            linked_field(&ctx, &dir);
+            for (at, to) in [("way", "mine"), ("own/common", "mine"), ("own/pack", "mine"), ("in", "mod"), ("mod/other", "mine")] {
+                crate::mods::tests::link(&dir.join(to), &dir.join(at));
+            }
+            for (src, out) in [("mod", "way"), ("mod", "way/new"), ("mod", "own"), ("mod", "mod/out"), ("mod", "mod/out"), ("in", "in/out/deep"), ("mod", "mod/not/../there")] {
+                let (s, o) = (dir.join(src), dir.join(out));
+                if loose { pack_loose(&ctx, &dir.join("g"), &s, &o).map(|_| ()) } else { pack(&ctx, &dir.join("g"), &s, &o) }.unwrap_or_else(|e| panic!("{src} to {out}: {e:#}"));
+                assert!(o.join(if loose { "common/b.txt" } else { "common.rpf" }).is_file(), "{out}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A build that fails removes the folders it made and no other: an empty output folder that was there
+    /// stays, and so do a link to a folder and the folders beside a path with `..`.
+    #[test]
+    fn a_failed_build_leaves_the_folders_that_were_there() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (game, src) = (dir.join("g"), dir.join("src"));
+        std::fs::create_dir_all(game.join("pack")).unwrap();
+        std::fs::create_dir_all(src.join("pack/x.rpf")).unwrap();
+        archive(&ctx, &game.join("pack/x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let mut t = table();
+        t[0x60..].fill(0xFF);
+        std::fs::write(src.join("pack/x.rpf/lang"), t).unwrap();
+        for d in ["empty", "full/pack", "none", "par/sub", "linked"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("full/keep.txt"), b"keep").unwrap();
+        crate::mods::tests::link(&dir.join("full"), &dir.join("to_full"));
+        crate::mods::tests::link(&dir.join("none"), &dir.join("to_none"));
+        crate::mods::tests::link(&dir.join("none"), &dir.join("linked/pack"));
+        let folders = || {
+            let (mut all, mut todo) = (Vec::new(), vec![dir.clone()]);
+            while let Some(d) = todo.pop() {
+                for f in std::fs::read_dir(d).unwrap().flatten() {
+                    if f.file_type().unwrap().is_dir() {
+                        todo.push(f.path());
+                    }
+                    all.push(f.path());
+                }
+            }
+            all.sort();
+            all
+        };
+        let before = folders();
+        for out in ["empty", "full", "to_full", "to_none", "linked", "par/sub/../../far", "not/there/yet"] {
+            assert!(pack(&ctx, &game, &src, &dir.join(out)).is_err(), "{out}");
+            let after = folders();
+            let gone: Vec<_> = before.iter().filter(|f| !after.contains(f)).collect();
+            let left: Vec<_> = after.iter().filter(|f| !before.contains(f)).collect();
+            assert!(gone.is_empty() && left.is_empty(), "{out}: gone {gone:?}, left {left:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A name that not every system can use is refused on all of them, and one that does not show is spelled out.
+    #[test]
+    fn a_name_not_every_system_has_is_refused() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-names-{}", std::process::id()));
+        let names: &[(&str, &str)] = if cfg!(unix) { &[("aux.txt", "aux.txt"), ("notes: v2.txt", "notes: v2.txt"), ("Icon\r", "Icon\\r")] } else { &[("aux.txt", "aux.txt")] };
+        for (name, shown) in names {
+            linked_field(&ctx, &dir);
+            // Windows makes such a file only by a path in its `\\?\` form, which `canonicalize` gives
+            let src = dir.join("mod").canonicalize().unwrap();
+            std::fs::write(src.join("common.rpf").join(name), b"x").unwrap();
+            let out = dir.join("out");
+            for r in [pack(&ctx, &dir.join("g"), &src, &out), pack_loose(&ctx, &dir.join("g"), &src, &out).map(|_| ())] {
+                let e = format!("{:#}", r.unwrap_err());
+                assert!(e.contains(shown) && e.contains("rename it") && e.contains("control character"), "{e}");
+                assert!(!e.contains('\r') && !out.exists(), "{e}");
+            }
+        }
+        std::fs::remove_dir_all(dir.canonicalize().unwrap()).unwrap();
     }
 
     /// A file at the top of the mod folder (readme.txt) is left out with a warning, not a failure; a file
