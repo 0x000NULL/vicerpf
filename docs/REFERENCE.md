@@ -1859,16 +1859,25 @@ mod install makes of it:
   `<game>\horizon`, never into the game's archives.
 
 `mod install` also takes a `.zip`, under any file name. The mod folder in it is the one with `vicerpf-mod.json`: at
-the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in a folder further down, when it is
-the only mod in there. Another tool's package is found the same way, and so is a mod in a plain folder. `mod check`
-finds the mod like `mod install` does. A zip with two mods in it is refused, and the message names them. The search
-goes through 20,000 files and folders, 32 folders deep. When there are more, the zip is refused, because another mod
-could be in the rest. The zip is unpacked into a temporary folder, installed from there, and the copy is removed. A zip
-entry whose path leaves the folder with `..`, or that is a link, is refused before anything is installed. A file with a
-name Windows can't hold (`What is this?.txt`, `aux.txt`) is left out with a warning, unless the manifest lists it. Then
-the zip is refused. The manifest can be saved as
-UTF-8, with or without a byte order mark, or as UTF-16. Anything else you give it (a `.rar`, a web page, a
-download that stopped early, a mod for ViceHook) is refused with one line that says what it is and what to do.
+the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in a folder further down. When a zip
+has one `vicerpf-mod.json`, that is the mod, whatever else is in there. With two or more in folders further down, the
+zip is refused and the message names them. Another tool's package counts only when there is no `vicerpf-mod.json`: it
+is found the same way, and two of them are refused too. A Keystone or HorizonMods package next to one that vicerpf can
+install is skipped. A mod in a plain folder is found the same way as in a zip. The search goes through 20,000 files
+and folders, 32 folders deep. When there are more, the zip is refused, because another mod could be in the rest.
+
+The zip is unpacked into a temporary folder, installed from there, and the copy is removed. A file with a name Windows
+can't hold (`What is this?.txt`, `aux.txt`) is left out with a warning. When the manifest lists that file, the zip is
+refused, and when the install fails for another reason, the error names the files that were left out. An entry that is
+a link, or whose path leaves the folder with `..`, refuses the whole zip before anything is installed. On Windows so
+does a name it can't hold with a drive (`b/C:x`), a stream (`name:x`) or a `..` with dots or spaces after it.
+
+`mod check` finds the mod like `mod install` does, and has an error for a manifest `mod install` refuses. When the mod
+is in a folder below the one you gave, a warning says which.
+
+The manifest can be saved as UTF-8, with or without a byte order mark, or as UTF-16. Anything else you give it (a
+`.rar`, a web page, a download that stopped early, a mod for ViceHook) is refused with one line that says what it is
+and what to do.
 
 VIctory's mods folder is `mods` in the folder `VICTORY_HOME` names when that is set (VIctory's own
 rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`; the window and every `mod`

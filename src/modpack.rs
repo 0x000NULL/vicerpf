@@ -982,19 +982,25 @@ pub fn check_report(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> 
         r.errors.iter_mut().chain(&mut r.warnings).for_each(|t| *t = crate::no_temp(std::mem::take(t)));
         (n, r)
     };
+    crate::mods::there(src)?;
     // a zip: checked as the mod folder `mod install` finds in it
     if src.is_file() {
         let tmp = std::env::temp_dir().join(format!("vicerpf-check-zip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let r = crate::mods::unzip(src, &tmp).and_then(|left| {
-            let mut r = check_report(ctx, game, &crate::mods::mod_in(&tmp)?, mods)?;
-            r.1.warnings.extend(left);
+            let mut r = crate::mods::mod_in(&tmp).and_then(|p| check_report(ctx, game, &p, mods)).map_err(|e| crate::mods::with_left(e, &left))?;
+            r.1.warnings.extend(left.iter().map(|n| crate::mods::left_out(n)));
             Ok(clean(r))
         });
         let _ = std::fs::remove_dir_all(&tmp);
         return r.with_context(|| format!("checking {}", src.display()));
     }
-    let src = &crate::mods::mod_or_self(src)?;
+    let at = crate::mods::mod_or_self(src)?;
+    if let Some(below) = at.strip_prefix(src).ok().filter(|b| !b.as_os_str().is_empty()) {
+        let mut r = check_report(ctx, game, &at, mods)?;
+        r.1.warnings.insert(0, format!("the mod is in the folder {} in there, so that is what was checked", below.display()));
+        return Ok(r);
+    }
     // another tool's package: checked as the mod folder `mod install` makes of it
     if crate::foreign::kind(src).is_some() {
         let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-check-{}", std::process::id()));
@@ -1003,8 +1009,18 @@ pub fn check_report(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> 
         return r;
     }
     let mut r = Report::default();
-    let list = mod_files(src, &mut r.warnings)?;
+    // what `mod install` refuses the manifest for
+    if src.join(crate::mods::MANIFEST).is_file() {
+        r.errors.extend(crate::mods::manifest(src).err().map(|e| format!("{e:#}")));
+    }
+    let list = match mod_files(src, &mut r.warnings) {
+        Err(_) if !r.errors.is_empty() => Vec::new(),
+        list => list?,
+    };
     if list.is_empty() {
+        if !r.errors.is_empty() {
+            return Ok((0, r));
+        }
         bail!("{} holds no files", src.display());
     }
     if let Ok(m) = crate::mods::manifest_json(src) {

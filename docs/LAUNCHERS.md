@@ -27,7 +27,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    vicerpf mod check "<game folder>" "<mod folder or zip>" --mods "<mods folder>" --json
    ```
 
-   It exits non-zero on errors and prints `{"files": n, "errors": [...], "warnings": [...]}`.
+   It exits non-zero on errors and prints `{"files": n, "errors": [...], "warnings": [...]}`. When there is
+   no mod to check (nothing at the path, not a zip, two mods in it), it prints an error line on stderr instead.
 4. Install it:
 
    ```
