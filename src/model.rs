@@ -673,7 +673,9 @@ pub fn part_albedo(name: &str, data: &[u8]) -> Option<u64> {
 /// component's +0x60 texture where 0x140293C10 sets DiffuseTex); that +0x60 is the kit's +0x08 was
 /// not traced in the executable.
 pub fn kit_albedo(kits: &[u8], name: &str, data: &[u8]) -> Option<u64> {
-    let part = vicerpf_core::hash::name64(part_stem(name)).to_le_bytes();
+    let stem = part_stem(name);
+    // an entry with no name in the list is shown as its name64
+    let part = u64::from_str_radix(stem, 16).ok().filter(|_| stem.len() == 16).unwrap_or_else(|| vicerpf_core::hash::name64(stem)).to_le_bytes();
     let word = |i: usize| kits.get(8 * i..8 * i + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
     let entries: Vec<(u64, u64)> = kits.chunks_exact(8).enumerate().filter(|(_, c)| *c == part).filter_map(|(i, _)| Some((word(i + 1)?, word(i + 2)?))).filter(|&(a, n)| a != 0 && n != 0).collect();
     entries.iter().find(|&&(_, n)| names(data, n)).or(entries.first()).map(|&(a, _)| a)
@@ -1325,6 +1327,8 @@ mod tests {
         assert_eq!(kit_albedo(&kits, "hand_mr1_000_nude_cull.zdd", &part(99)), Some(10));
         assert_eq!(kit_albedo(&kits, "hand_mr1_000_nude_cull.zdd", &part(3)), Some(10)); // its albedo is 0
         assert_eq!(kit_albedo(&kits, "head.zdd", &part(2)), None);
+        let unnamed = format!("{:016x}.zdd", vicerpf_core::hash::name64("hand_mr1_000_nude_cull"));
+        assert_eq!(kit_albedo(&kits, &unnamed, &part(21)), Some(20));
     }
 
     /// A drawable built by hand (one model, one geometry, one meshlet of one triangle, positions

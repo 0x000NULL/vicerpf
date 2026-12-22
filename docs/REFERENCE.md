@@ -914,7 +914,9 @@ Checked against what ViceHook read in the game (17 entries of weapon, clothing, 
 glTF binary to make a thumbnail from. The kind is `vehicle`, `weapon`, `ped` or `clothing` and the key is the export's. It exits
 0 with the file written, or non-zero with a one-line reason. The file holds only the highest level of detail (a ped or
 a clothing item: the one its kit names), with no glass, skins or animation, and each material keeps only its base colour texture,
-embedded as PNG at 512 pixels a side or less (the rest of a material keeps its colour factor). It needs no name list.
+embedded as PNG at 512 pixels a side or less (the rest of a material keeps its colour factor). Only a person needs the
+name list: some textures of their parts are found by the part's name. With an empty list the barstaff `301ae4367f491ee3`
+has a texture on 11 of its 37 materials, not on all 37, and the command says so.
 
 - A vehicle is its body, `<folder>_hi.zft` in one of the 45 vehicle archives of levels.rpf, with its rims and tyres
   at the wheels and its paint, as `convert` gives it. The banshee takes 3.5 s and comes to 7.8 MB.
@@ -929,14 +931,16 @@ embedded as PNG at 512 pixels a side or less (the rest of a material keeps its c
   their colour factor; a prop's do.
 - A ped is what its kit (`character_kits_streamed.rpf`) wears, put on the skeleton its definition in
   `packs/base/data/metapeds.zmt` names, as `convert --join` does it. An animal wears the first outfit of its kit: the
-  tiger is its body, head, eyes, teeth and two fur layers, with their textures. A person wears the outfit tagged as
-  the character, and the head and the body that outfit names. A part names its drawable by name64, or the part it is a
+  tiger is its body, head, eyes, teeth and two fur layers, with their textures. A person wears the first outfit tagged as
+  a character, and the head and the body that outfit names. A part names its drawable by name64, or the part it is a
   style of. The drawables are `.zdd` files of the 33 metapeds archives of packs.rpf. A person takes 3 to 6 s and comes
   to 2 to 4 MB. In 1.0.2.1, of every tenth ped of the export (272), 269 come out. The other 3 name drawables that are
-  not in those archives, and exit non-zero.
-- A person's picture is not how they look in the game. Everyone of one sex has the same face, the base head, because
-  the game shapes and colours a face when it builds the ped. Only the eyes are the ped's own. They have no hair or
-  beard. The colours and the skin tone are stand-ins and can differ from one part to the next. Skin shows through
+  not in those archives, and exit non-zero. The two playable characters, `player_story000_00` and `_01`, are refused for
+  the same reason. So is a ped with no body to draw: the kit of nine, `cs_tomas_kid` for one, holds only a hidden polygon
+  of two triangles, and that of `m_rob_veh_m_03` only a mask.
+- A person's picture is not how they look in the game. Most people of one sex have the same face, the base head,
+  because the game shapes and colours a face when it builds the ped. Only the eyes are the ped's own. A few have a head of
+  their own. Most have no hair or beard. The colours and the skin tone are stand-ins and can differ from one part to the next. Skin shows through
   clothes and shoes in places. A watch is left out, because its model lies at the ped's feet.
 - A clothing item is one piece on its own, with nobody in it: for now, one that is a part of a playable character's
   kit (`player_story000_00` or `_01`): 269 of the export's 4,859, and one more whose drawable is not in the archives. The item's part names the part it is a style of,

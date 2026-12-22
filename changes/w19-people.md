@@ -1,2 +1,2 @@
-- `catalog glb` writes people too, in the clothes their kit gives them. Of every tenth ped of the export, 269 of 272 come out. They have the game's base face, no hair, and stand-in colours.
+- `catalog glb` writes people too, in the clothes their kit gives them. Of every tenth ped of the export, 269 of 272 come out. Most have the game's base face and no hair, and the colours are stand-ins. A ped whose kit has no body to draw is refused.
 - `convert --join` leaves a watch out and says so, because its model lies at the ped's feet.

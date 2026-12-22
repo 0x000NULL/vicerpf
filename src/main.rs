@@ -468,7 +468,7 @@ enum Cmd {
     Catalog {
         /// What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing,
         /// kits, parts, paints and shop items with stable keys (JSON and CSV) into --out; glb writes one vehicle's,
-        /// weapon's, animal's or clothing item's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)
+        /// weapon's, ped's or clothing item's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)
         kind: String,
         /// The game folder
         dir: PathBuf,

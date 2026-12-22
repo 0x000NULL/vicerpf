@@ -636,8 +636,9 @@ fn part_drawable(parts: &HashMap<u32, roxmltree::Node>, key: u32, shape: u32) ->
 /// The drawables a kit wears, by name64. The kit's outfits (0x9BCF5F90) are lists (0xFB5BB20D) of parts by the joaat of
 /// their names. The one worn is the first tagged as a `character`, or else the first. A person's names more outfits of
 /// the kit in its list, a head and a body, which are worn too. None is something the kit does not have, or a part of an
-/// animal with no drawable; a character's part with none (a skin tone, makeup, no hat) is left out.
-fn kit_drawables(xml: &str) -> Result<Vec<Option<u64>>> {
+/// animal with no drawable; a character's part with none (a skin tone, makeup, no hat) is left out. With them, whether
+/// the kit is a person's: it has a `character`.
+fn kit_drawables(xml: &str) -> Result<(Vec<Option<u64>>, bool)> {
     let doc = roxmltree::Document::parse(xml).context("the kit's XML")?;
     let parts = kit_parts(&doc);
     let lists: Vec<_> = doc.descendants().find(|n| n.has_tag_name("_0x9BCF5F90")).into_iter().flat_map(|o| o.descendants().filter(|n| n.has_tag_name("_0xFB5BB20D"))).collect();
@@ -670,7 +671,7 @@ fn kit_drawables(xml: &str) -> Result<Vec<Option<u64>>> {
             }
         }
     }
-    Ok(out)
+    Ok((out, character.is_some()))
 }
 
 /// The drawable of a player kit's part `key`, by name64. A shop's item is a part with no drawable of its own: it names
@@ -682,11 +683,33 @@ fn item_drawable(xml: &str, key: u32) -> Result<Option<u64>> {
 
 /// The drawables of the ped `key` (a kit of character_kits_streamed.rpf by its name64): what `kit_drawables` says it
 /// wears, as paths of the metapeds archives. An animal's are its body, head, eyes, teeth and fur; a person's their body,
-/// head, hair and clothes. A ped with something missing gets no model rather than some of one.
-fn ped_drawables(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Vec<String>> {
+/// head, hair and clothes. A ped with something missing gets no model rather than some of one. With them, whether it is
+/// a person.
+fn ped_drawables(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<(Vec<String>, bool)> {
     let xml = kit_xml(ctx, exe, game, key)?.with_context(|| format!("no ped has the key {key:016x}"))?;
-    let want: Vec<u64> = kit_drawables(&xml)?.into_iter().collect::<Option<_>>().filter(|w: &Vec<u64>| !w.is_empty()).with_context(|| format!("ped {key:016x}: its kit has no outfit, or names a part that is not in it"))?;
-    metaped_paths(ctx, game, &want).with_context(|| format!("ped {key:016x}"))
+    let (worn, person) = kit_drawables(&xml)?;
+    let want: Vec<u64> = worn.into_iter().collect::<Option<_>>().filter(|w: &Vec<u64>| !w.is_empty()).with_context(|| format!("ped {key:016x}: its kit has no outfit, or names a part that is not in it"))?;
+    Ok((metaped_paths(ctx, game, &want).with_context(|| format!("ped {key:016x}"))?, person))
+}
+
+/// Refuses a ped's model with nothing to see in it. Some kits wear only a hidden polygon of two triangles, and one
+/// person's is a mask and nothing under it (26 cm). The smallest fish has 2,274 triangles, and a baby is 63 cm.
+fn has_a_body(glb: &[u8], person: bool) -> Result<()> {
+    let len = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
+    let j: serde_json::Value = serde_json::from_slice(&glb[20..20 + len])?;
+    let (mut triangles, mut lo, mut hi) = (0, [f64::MAX; 3], [f64::MIN; 3]);
+    for p in j["meshes"].as_array().into_iter().flatten().flat_map(|m| m["primitives"].as_array().into_iter().flatten()) {
+        let accessor = |v: &serde_json::Value| v.as_u64().map_or(&serde_json::Value::Null, |i| &j["accessors"][i as usize]);
+        triangles += accessor(&p["indices"])["count"].as_u64().unwrap_or(0) / 3;
+        let at = accessor(&p["attributes"]["POSITION"]);
+        for k in 0..3 {
+            lo[k] = lo[k].min(at["min"][k].as_f64().unwrap_or(f64::MAX));
+            hi[k] = hi[k].max(at["max"][k].as_f64().unwrap_or(f64::MIN));
+        }
+    }
+    let side = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max);
+    anyhow::ensure!(triangles >= 100 && (!person || side >= 0.4), "its kit has no body to draw: {triangles} triangles, {:.0} cm at most", side * 100.0);
+    Ok(())
 }
 
 /// The entry that holds the skeleton of the ped `key`: the fragment (0x93124EBD) its definition in metapeds names.
@@ -872,9 +895,10 @@ fn weapon_parts(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<Stri
 
 /// `vicerpf catalog glb <game> <kind> <key> -o <file>`: the model of one entry of `catalog export` (kind vehicle,
 /// weapon, ped or clothing, by its key) as one .glb to make a thumbnail from: `convert`'s glTF of it (a vehicle with
-/// its wheels and paint; a weapon's default parts put together by `assemble`; an animal's drawables; a clothing item's
+/// its wheels and paint; a weapon's default parts put together by `assemble`; what a ped wears; a clothing item's
 /// one), cut down by `thumb`.
 pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, out: &Path) -> Result<()> {
+    let mut person = false;
     let entries = match kind {
         "vehicle" => {
             let (p, names) = vehicle_model(ctx, game, u64::from_str_radix(key, 16).ok().filter(|_| key.len() == 16).with_context(|| format!("a vehicle's key is 16 hex digits, not {key}"))?)?;
@@ -884,11 +908,22 @@ pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, ou
             vec![p]
         }
         "weapon" => weapon_parts(ctx, exe, game, u32::from_str_radix(key, 16).ok().filter(|_| key.len() == 8).with_context(|| format!("a weapon's key is 8 hex digits, not {key}"))?)?,
-        "ped" => ped_drawables(ctx, exe, game, u64::from_str_radix(key, 16).ok().filter(|_| key.len() == 16).with_context(|| format!("a ped's key is 16 hex digits, not {key}"))?)?,
+        "ped" => {
+            let (worn, p) = ped_drawables(ctx, exe, game, u64::from_str_radix(key, 16).ok().filter(|_| key.len() == 16).with_context(|| format!("a ped's key is 16 hex digits, not {key}"))?)?;
+            person = p;
+            worn
+        }
         "clothing" => clothing_drawable(ctx, exe, game, u32::from_str_radix(key, 16).ok().filter(|_| key.len() == 8).with_context(|| format!("a clothing item's key is 8 hex digits, not {key}"))?)?,
         "kit" | "part" | "paint" | "shopitem" => anyhow::bail!("catalog glb writes vehicle, weapon, ped and clothing models; {kind} has none yet"),
         k => anyhow::bail!("no catalog kind {k}: vehicle, weapon, ped or clothing"),
     };
+    if person {
+        let stem = |e: &str| e.rsplit(['/', '.']).nth(1).unwrap_or_default().to_string();
+        let unnamed = entries.iter().map(|e| stem(e)).filter(|s| s.len() == 16 && u64::from_str_radix(s, 16).is_ok()).count();
+        if unnamed > 0 {
+            eprintln!("{unnamed} of the {} parts have no name in the name list: some of their textures are found by the part's name, so they can be missing", entries.len());
+        }
+    }
     let skeleton = if kind == "ped" { Some(ped_skeleton(ctx, game, u64::from_str_radix(key, 16)?)?) } else { None };
     // each model's own name and its archive's (`models/weapons`, `w_pi_duke_01_hi`), so the glTF's nodes and meshes are
     // named as they are with a name list
@@ -919,6 +954,9 @@ pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, ou
             }
         }
         let glb = thumb(&if glbs.len() == 1 { glbs.remove(0) } else { assemble(&glbs)? })?;
+        if kind == "ped" {
+            has_a_body(&glb, person).with_context(|| format!("ped {key}"))?;
+        }
         if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(d)?;
         }
@@ -1509,7 +1547,7 @@ mod tests {
         );
         // head_00 is the part written by its joaat
         assert_eq!(super::joaat("crm_tiger_bengal_m_00_head_00"), 0x8B98_0FD7);
-        assert_eq!(super::kit_drawables(&xml).unwrap(), [Some(0xF8F8_0C6B_643E_07F0), None, Some(vicerpf_core::hash::name64("crm_tiger_bengal_m_00_body_00"))]);
+        assert_eq!(super::kit_drawables(&xml).unwrap(), (vec![Some(0xF8F8_0C6B_643E_07F0), None, Some(vicerpf_core::hash::name64("crm_tiger_bengal_m_00_body_00"))], false));
     }
 
     /// A person wears the kit's character, not its first outfit, with the head and body it names by their ids. A part
@@ -1537,11 +1575,51 @@ mod tests {
                 outfit(0xA4, "0x4F31C2D3", character),
             )
         };
-        let mut got = super::kit_drawables(&kit(&[0xA1, 3, 6, 7, 0xA3, 0xA4])).unwrap();
+        let (mut got, person) = super::kit_drawables(&kit(&[0xA1, 3, 6, 7, 0xA3, 0xA4])).unwrap();
+        assert!(person);
         got.sort();
         assert_eq!(got, [Some(1), Some(2), Some(5)]);
         // something the kit does not have
-        assert_eq!(super::kit_drawables(&kit(&[3, 9])).unwrap(), [Some(5), None]);
+        assert_eq!(super::kit_drawables(&kit(&[3, 9])).unwrap().0, [Some(5), None]);
+    }
+
+    /// A ped's model with next to no triangles is refused, and a person's no bigger than a mask; a small fish is not.
+    #[test]
+    fn a_ped_with_no_body_is_refused() {
+        let model = |triangles: u32, side: f64| {
+            let j = serde_json::json!({"asset": {"version": "2.0"}, "accessors": [{"count": 3, "min": [0.0, 0.5, 0.0], "max": [0.01, 0.5 + side, 0.01]}, {"count": 3 * triangles}],
+                "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}]});
+            glb_of(j, &[])
+        };
+        for (triangles, side, person, whole) in [(2, 0.01, true, false), (2, 0.01, false, false), (2274, 0.08, false, true), (6540, 0.26, true, false), (19988, 0.63, true, true)] {
+            assert_eq!(super::has_a_body(&model(triangles, side), person).is_ok(), whole, "{triangles} {side} {person}");
+        }
+    }
+
+    /// From the package: a person comes out whole and without their watch, a clothing item comes out, and a kit that wears
+    /// only a hidden polygon, or a mask, is refused.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn the_package_gives_people_and_clothing() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        let exe = dir.join("game_scarlett_master.exe");
+        let tmp = std::env::temp_dir().join(format!("vicerpf-people-{}", std::process::id()));
+        let mut model = |kind: &str, key: &str| {
+            let out = tmp.join(format!("{key}.glb"));
+            super::glb_one(&mut ctx, &exe, &dir, kind, key, &out).map(|()| json_of(&std::fs::read(&out).unwrap()))
+        };
+        let person = model("ped", "10cb237f2557688d").unwrap();
+        let names = |j: &serde_json::Value| j["meshes"].as_array().unwrap().iter().map(|m| m["name"].to_string()).collect::<Vec<_>>();
+        assert!(names(&person).len() > 5, "{:?}", names(&person));
+        // the watch lies at the feet, 1.02 m under the middle
+        let low = person["accessors"].as_array().unwrap().iter().filter(|a| a["min"].as_array().is_some_and(|m| m.len() == 3)).filter(|a| a["max"][1].as_f64().unwrap() < -0.9).count();
+        assert_eq!(low, 0, "{:?}", names(&person));
+        assert_eq!(names(&model("clothing", "0211d64c").unwrap()).len(), 1);
+        for key in ["5c23677fdad9f94a", "30a6255a6b11be68"] {
+            let e = model("ped", key).unwrap_err();
+            assert!(format!("{e:#}").contains("no body"), "{key}: {e:#}");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     /// A shop's item takes the drawable of the part it is a style of: its Base shape, or the first with a drawable.
