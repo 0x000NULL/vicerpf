@@ -355,7 +355,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         }
     }
     let mut added: Vec<Change> = by_name.into_values().collect();
-    added.sort_by_key(|c| (c.hash32.unwrap_or(0), c.name));
+    added.sort_by_key(|c| (c.hash32.unwrap_or(0), c.name, c.ty));
     let chunked = Form::Chunks(if a.entries.iter().any(|e| e.chunk_fmt == 4) { 4 } else { 3 });
     for c in added {
         let name = c.name;
@@ -1367,6 +1367,26 @@ mod tests {
         // the old code read this path's table through the handle it kept
         got.extend(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&p))));
         assert_eq!(got, [vec![(1, b"first".repeat(100)), (2, b"second".to_vec()), (3, b"third".to_vec())], vec![(5, b"5".to_vec()), (6, b"another file".to_vec())]]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// New entries that share a name are written in one order, by type: the same changes give the same bytes.
+    #[test]
+    fn the_same_changes_give_the_same_archive() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.rpf");
+        empty_archive(&p, &[(COL_LOC, 24), (COL_NAME, 8)]);
+        let a = Archive::open(&exe, &p).unwrap();
+        let build = || {
+            let changes = [1, 2, 3].map(|ty| Change { name: 1, hash32: None, ty: Some(ty), bytes: vec![ty; 5], raw: false, virt: None });
+            let mut out = Vec::new();
+            rebuild(&exe, &a, changes.into(), &mut out).unwrap();
+            out
+        };
+        let first = build();
+        assert!((0..40).all(|_| build() == first));
         let _ = std::fs::remove_dir_all(dir);
     }
 

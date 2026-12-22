@@ -6,4 +6,5 @@
 - A renamed entry now stays in its folder. `rename` and a mod's `.rename` file used to drop the folder from its name. Give a path (`other/hi.txt`) to move it.
 - Two entries can no longer be renamed to the same name.
 - `verify --data` and `--deep` now read the textures of a `.ttpf` store. They used to check only its tables.
+- The same changes now always give the same archive, byte for byte.
 - An archive too big for its own table is now refused. Before, it could be written with wrong positions.

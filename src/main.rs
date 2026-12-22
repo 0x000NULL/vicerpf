@@ -2634,7 +2634,9 @@ mod tests {
     impl Repack {
         fn new(tag: &str, entries: &[(u64, Option<u8>, &[u8])], files: &[(&str, &[u8])]) -> Repack {
             use vicerpf_core::rpf::{COL_LOC, COL_NAME};
-            let dir = std::env::temp_dir().join(format!("vicerpf-repack-{tag}-{}", std::process::id()));
+            // one folder for each: two of a tag never share it
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!("vicerpf-repack-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("in")).unwrap();
             let ctx = Ctx { exe: Exe::with_exts(&["rpf", "ztyp", "zmap", "xml", "", "zmap"]), ..modpack::tests::ctx() };
