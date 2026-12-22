@@ -132,8 +132,12 @@ while any edit of its entry is staged: an XML, a JSON, a sound, or a file for on
 A text table's JSON and a file for one part are refused while a whole file for the entry is staged. Remove the staged one
 first. An XML, or the sound of an entry with one sound, is taken after a whole file: a build puts it into that file. That whole file can't be removed while an XML made after it is staged, because the XML holds
 all its values: remove the XML first. An entry shown by its hash and a file put into the work folder by the entry's name (or
-the other way round) are the same entry. The open editor loads again when you replace or remove its staged file; text you
-typed and did not stage stays, and a message says that the staged file changed.
+the other way round) are the same entry. The list of staged files and the open editor use the name that the window shows, for both.
+If both names are in the work folder, each keeps its own line, and a build puts in the raw file first and then the edits.
+The open editor loads again when you replace or remove its staged file; text you typed and did not stage stays, and a message
+says that staging it puts back the version it was made from. An edit is refused when the whole file staged for its entry
+changes while the edit is checked. A new label for a text table is refused when it is there already, also by its hash or in
+other letter case.
 Staged changes are listed in the Changes panel (the x removes one; they stay there
 after a build, so a second build repeats them) until **Build and install** makes them a mod (its name, version, author and
 description from the fields above it) and installs it with the mod manager (below); **Check** reads them
