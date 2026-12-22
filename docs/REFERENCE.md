@@ -1893,14 +1893,18 @@ filter icons from a store rebuilt this way (above).
 
 **Live edits.** `vicerpf mod live <game folder> <mod folder>` packs the mod for the loader, then watches
 the folder: an edit that keeps an entry's size (a texture, a PSIN value, a raw file of the same length)
-is written into the rebuilt archive the running game has open. Changed entries are stored in uncompressed
+is written into the rebuilt archive the running game has open. A resource's virtual block has to keep its size too. Its
+file may have its header (VRES or RSC8), as `extract` and other tools write it, or not. Changed entries are stored in uncompressed
 (codec 0) chunks for this where the entry has a chunk table (a resource after its 16 lead bytes), as they are for one without; an entry stored as one deflate stream cannot be edited live, and the loader opens rebuilt archives with
 write sharing. The new bytes are in the file at once. The game showed them the next time it read the
 entry for one dictionary, the pause menu's (it read it again when the menu was opened again); the map's
 filter icons, read just after their edit, did not change, as the game draws them from a texture store
 (above). Textures the game keeps
 loaded were not tried. An edit that changes an entry's size (most text and sound edits) needs a restart, which
-`mod live` says. A store's texture is packed in stored chunks, so every edit of it is written in place.
+`mod live` says. A store's texture is packed in stored chunks, so a picture of the texture's own size is written in
+place. One of another size, or a texture the store does not have, goes in when you start `mod live` again.
+`mod live` finds a save by the file's modified time, so it misses one by a program that puts the old time back. A whole
+file and an edit of the same entry (`LANG` and `lang.json`) are written together, as `mod pack` does.
 Each edit reads the archive's table of contents again from the file; when something else has rebuilt the
 archive since (an install, the window's build) and the entry has moved, `mod live` stops and says so
 rather than write. Into the mods folder's `rpf` (the default) the installed mods are packed together with
@@ -1909,9 +1913,9 @@ meanwhile, and an archive that only that copy changes is taken out; the game is 
 its next start), an edit is written on top of the installed mods' edits of the same entry, and the archives are listed in `mods.json`.
 An install, an uninstall or a redeploy meanwhile stops `mod live` with a line that says so: start it again.
 When `mod live` is stopped with Ctrl+C it rebuilds them from the installed mods alone (killed otherwise, the
-next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then.
+next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then).
 With a list from 0.9.9 or older only `redeploy` clears an archive that no installed mod uses. `install`, `uninstall`
-and `order` leave it). If that rebuild fails,
+and `order` leave it. If that rebuild fails,
 the archives still hold the live folder's edits: fix what the error names, then run `mod redeploy`. A file
 saved while `mod live` still packs is written right after. One that another program holds is tried again until
 it can be read. A file of your own where `mod live` writes an archive is kept as

@@ -6,7 +6,7 @@
 //! again, and when, has not been shown. An edit that changes the size needs a restart, which `mod live`
 //! says. An entry stored as one deflate stream (161 in the game) cannot be stored so, and `mod live`
 //! refuses a mod that touches one. A texture of a store (src/ttpf.rs) is packed in stored chunks too:
-//! its size never changes, so every edit of it goes in place.
+//! a picture of the texture's own size goes in place, one of another size needs a new pack.
 //!
 //! Each write reads the archive's table of contents again from the file, and stops `mod live` when the
 //! entry is no longer where it was packed (something else rebuilt the archive). Into the managed mods
