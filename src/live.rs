@@ -422,6 +422,15 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<
     run_as(ctx, game, src, out, exe, &STOP)
 }
 
+/// The mods folder `out` is the `rpf` of: one with vicerpf's list or the mod loader, or an `rpf` that holds files already.
+/// Those may be the person's own, so they are kept and put back as in the default folder. An empty `rpf` elsewhere is just
+/// a folder to build into.
+fn managed(out: &Path) -> Option<PathBuf> {
+    let root = out.parent().filter(|_| out.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf")))?;
+    let is = root.join("vicerpf").join("mods.json").is_file() || mods::loader_missing(root).is_none() || modpack::files(out).is_ok_and(|f| !f.is_empty());
+    is.then(|| root.to_path_buf())
+}
+
 /// `live` until `stop` is set.
 fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&Path>, stop: &AtomicBool) -> Result<()> {
     // absolute: the folder of a bare `rpf` is the current one, and its parent as given is an empty path
@@ -431,7 +440,7 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
             let r = mods::default_root()?;
             (r.join("rpf"), Some(r))
         }
-        Some(o) => (o.to_path_buf(), o.parent().filter(|r| o.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf")) && r.join("vicerpf").join("mods.json").is_file()).map(Path::to_path_buf)),
+        Some(o) => (o.to_path_buf(), managed(o)),
     };
     if let Some(r) = &root {
         check_root(src, r, given.is_some())?;
@@ -457,8 +466,10 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
     }
     let mut installed = Installed { files: files.clone(), list: None, known: BTreeMap::new() };
     files.extend(list);
+    let mut own = Vec::new();
     if let (Some(r), Some(l)) = (&root, &lock) {
-        let written = mods::pack_live(l, ctx, game, r, src, files, &out)?;
+        let written;
+        (written, own) = mods::pack_live(l, ctx, game, r, src, files, &out)?;
         without_copys_archives(game, &out, copy.as_ref().map_or(&[], |c| &c.1), &written)?;
         let list = r.join("vicerpf").join("mods.json");
         installed.list = Some((list.clone(), mods_list(&list)));
@@ -486,6 +497,13 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
             return Err(e);
         }
         println!("mod live stopped: the archives in {} are the installed mods' again", out.display());
+        if let Err(e) = mods::give_back(root, &own) {
+            if r.is_err() {
+                eprintln!("{e:#}");
+                return r;
+            }
+            return Err(e);
+        }
     }
     r
 }
@@ -569,6 +587,10 @@ pub(crate) mod tests {
         LOOK.with_borrow_mut(|l| l.iter_mut().for_each(|l| l()));
     }
 
+    fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool) -> Result<()> {
+        run_as(ctx, game, src, out, None, stop)
+    }
+
     /// Runs `mod live` of `src` into `out`, and `f` once it watches: `f` gets a wait until a line with that
     /// text was printed, which returns how many there are. What `mod live` returned, stopped after `f`.
     fn watching(game: &Path, src: &Path, out: &Path, f: impl FnOnce(&dyn Fn(&str) -> usize)) -> Result<()> {
@@ -587,10 +609,6 @@ pub(crate) mod tests {
             let f = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&count)));
             stop.store(true, Ordering::SeqCst);
             let r = h.join().unwrap();
-    fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool) -> Result<()> {
-        run_as(ctx, game, src, out, None, stop)
-    }
-
             f.unwrap();
             assert_eq!(watches, 1);
             r
@@ -646,24 +664,6 @@ pub(crate) mod tests {
     /// with: without it, that game folder has none.
     #[test]
     fn the_command_to_run_again_keeps_the_executable() {
-        let (exe, game, root) = (Path::new("a/g.exe"), Path::new("game"), Path::new("mods"));
-        let end = format!("mod redeploy {} --mods {}", quoted(game), quoted(root));
-        assert_eq!(redeploy_command(None, game, root), format!("vicerpf {end}"));
-        assert_eq!(redeploy_command(Some(exe), game, root), format!("vicerpf --exe {} {end}", quoted(exe)));
-    }
-
-    /// A whole file and an edit of one entry make the contents the way `mod pack` does: the edit goes on
-    /// top of the whole file, not of the game's entry.
-    #[test]
-    fn a_whole_file_is_the_base_of_the_edits_of_its_entry() {
-        let ctx = ctx();
-        let dir = std::env::temp_dir().join(format!("vicerpf-livebase-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
-        let mut raw = table();
-        raw[0xF0] = 0xAA; // a byte of the whole file that the game's table does not have
-        let (raw_f, edit_f) = (dir.join("lang.raw"), dir.join("lang.json"));
-        std::fs::write(&raw_f, &raw).unwrap();
         let ctx = ctx();
         let dir = std::env::temp_dir().join(format!("vicerpf-liveexe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -700,6 +700,24 @@ pub(crate) mod tests {
             mods::redeploy(&ctx, &g, &root).unwrap();
         }
         let _ = std::fs::remove_dir_all(dir);
+        let (exe, game, root) = (Path::new("a/g.exe"), Path::new("game"), Path::new("mods"));
+        let end = format!("mod redeploy {} --mods {}", quoted(game), quoted(root));
+        assert_eq!(redeploy_command(None, game, root), format!("vicerpf {end}"));
+        assert_eq!(redeploy_command(Some(exe), game, root), format!("vicerpf --exe {} {end}", quoted(exe)));
+    }
+
+    /// A whole file and an edit of one entry make the contents the way `mod pack` does: the edit goes on
+    /// top of the whole file, not of the game's entry.
+    #[test]
+    fn a_whole_file_is_the_base_of_the_edits_of_its_entry() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-livebase-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+        let mut raw = table();
+        raw[0xF0] = 0xAA; // a byte of the whole file that the game's table does not have
+        let (raw_f, edit_f) = (dir.join("lang.raw"), dir.join("lang.json"));
+        std::fs::write(&raw_f, &raw).unwrap();
         std::fs::write(&edit_f, br#"{"0x7C407083": "Edit"}"#).unwrap();
         let g: Group = vec![(String::new(), raw_f), (".json".to_string(), edit_f)];
         let got = contents(&ctx, &dir, "x.rpf/lang", &g).unwrap().0;
@@ -754,6 +772,9 @@ pub(crate) mod tests {
         pack(&vres(virt, &saved), "want");
         pack(&saved, "bare");
         assert!(now("want") == now("bare"));
+        // `mod live` starts with a pack, so a file that is there then goes in without its header too
+        pack(&rsc8(virt, &saved), "want rsc8");
+        assert!(now("want rsc8") == now("bare"), "the RSC8 header went into the archive");
         for (what, same, other) in [("VRES", vres(virt, &saved), vres(virt - 16, &saved)), ("RSC8", rsc8(virt, &saved), rsc8(virt - 16, &saved))] {
             pack(&body, what);
             let before = now(what);
@@ -810,9 +831,6 @@ pub(crate) mod tests {
                 a_while();
                 assert_eq!(now(), (0xAA, "Exit".to_string()), "{whole}, {edit}: after a save of the edit");
                 assert!(std::fs::read(out.join("x.rpf")).unwrap() == packed("one"));
-        // `mod live` starts with a pack, so a file that is there then goes in without its header too
-        pack(&rsc8(virt, &saved), "want rsc8");
-        assert!(now("want rsc8") == now("bare"), "the RSC8 header went into the archive");
                 raw(0xBB);
                 a_while();
                 assert_eq!(now(), (0xBB, "Exit".to_string()), "{whole}, {edit}: after a save of the whole file");
@@ -1171,7 +1189,7 @@ pub(crate) mod tests {
 
     /// One session with a resource, a whole file with an edit beside it and a texture: after each save every
     /// archive is what `mod pack` makes of the folder then. The player's own archive, in the place of one of
-    /// them, is there under its kept name after the stop, whether `mod live` was stopped or an install ended it.
+    /// them, is back after the stop. When an install ended it and that mod's archive has the name, it is there under its kept name.
     #[test]
     fn a_session_writes_what_a_pack_does_and_keeps_the_players_file() {
         const OWN: &[u8] = b"an archive of the player's own";
@@ -1242,10 +1260,42 @@ pub(crate) mod tests {
                 }
             });
             assert_eq!(r.map_err(|e| format!("{e:#}")), if installs { Err(CHANGED.to_string()) } else { Ok(()) });
-            assert_eq!(std::fs::read(root.join("rpf/y.rpf.kept")).unwrap(), OWN);
-            assert_eq!(["x.rpf", "y.rpf", "s.ttpf"].map(|n| root.join("rpf").join(n).exists()), [false, installs, false]);
+            let (own, other) = if installs { ("y.rpf.kept", "y.rpf") } else { ("y.rpf", "y.rpf.kept") };
+            assert_eq!(std::fs::read(root.join("rpf").join(own)).unwrap(), OWN);
+            assert_eq!(["x.rpf", other, "s.ttpf"].map(|n| root.join("rpf").join(n).exists()), [false, installs, false]);
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// `--out` to an `rpf` folder that holds the player's own archive and no list of vicerpf's: it is kept while `mod live`
+    /// runs and back after the stop. So it is in the folder of a loader. An empty `rpf` elsewhere gets the archives and no list.
+    #[test]
+    fn an_own_archive_in_an_rpf_without_a_list_comes_back() {
+        const OWN: &[u8] = b"an archive of the player's own";
+        let ctx = ctx();
+        let mut wrong = Vec::new();
+        for what in ["files", "loader", "empty"] {
+            let (dir, game, root) = setup(&ctx, &format!("liveout{what}"));
+            let (src, rpf) = (dir.join("live"), root.join("rpf"));
+            std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+            std::fs::create_dir_all(&rpf).unwrap();
+            std::fs::write(src.join("x.rpf/t.txt.patch.json"), patch(b"AAAA BBBB", "BBBB", "CCCC")).unwrap();
+            match what {
+                "files" => std::fs::write(rpf.join("x.rpf"), OWN).unwrap(),
+                "loader" => std::fs::write(root.join("vicerpf_mods.dll"), b"dll").unwrap(),
+                _ => {}
+            }
+            let mut during = None;
+            let r = watching(&game, &src, &rpf, |_| during = Some((std::fs::read(rpf.join("x.rpf.kept")).ok(), std::fs::read(rpf.join("x.rpf")).is_ok_and(|b| b != OWN), root.join("vicerpf/mods.json").is_file())));
+            let own = (what == "files").then(|| OWN.to_vec());
+            let after = (std::fs::read(rpf.join("x.rpf")).ok(), rpf.join("x.rpf.kept").exists());
+            let good = if what == "empty" { after.0.is_some_and(|b| b != OWN) && !after.1 } else { after == (own.clone(), false) };
+            if r.is_err() || during != Some((own, true, what != "empty")) || !good {
+                wrong.push(format!("{what}: {:?}", r.err().map(|e| format!("{e:#}"))));
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        assert_eq!(wrong, Vec::<String>::new());
     }
 
     const CHANGED: &str = "the installed mods changed while mod live was running: start mod live again";
