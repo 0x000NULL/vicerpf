@@ -71,7 +71,6 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     let flags = r.u16(md + 2)?;
     ensure!(flags >> 13 == 7, "the geometry does not follow one bone as a whole (meshlet flags 0x{flags:04x})");
     let bone = flags >> 1 & 0xFFF;
-    let own = if keep { read_meshlets(&r, md)? } else { Vec::new() };
 
     // the streams
     let word = r.u32(decl + 0x138)?;
@@ -87,6 +86,8 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     for (s, (o, z)) in &streams {
         ensure!(vd + o + n * z <= data.len(), "vertex stream {s} runs past the end");
     }
+    ensure!(vd + 128 <= data.len(), "the vertex data's header runs past the end");
+    let own = if keep { read_meshlets(&r, md, n)? } else { Vec::new() };
     let raw = |s: usize, i: usize| -> &[u8] {
         let (o, z) = streams[&s];
         &data[vd + o + i * z..vd + o + (i + 1) * z]
@@ -95,6 +96,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     // positions: the entry's grid, and on an axis where a vertex leaves it a grid of the new extent
     let axes = field_axes(r.u32(vd + 0x6C)?)?;
     let mut grid = Grid { offset: [r.f32(vd + 0x60)?, r.f32(vd + 0x64)?, r.f32(vd + 0x68)?], scale: [r.f32(vd + 0x70)?, r.f32(vd + 0x74)?, r.f32(vd + 0x78)?], axes };
+    ensure!(grid.offset.iter().chain(&grid.scale).all(|c| c.is_finite()), "the geometry's position grid is not a number");
     let stored: Vec<u64> = (0..n).map(|i| r.u64(vd + streams[&0].0 + 8 * i)).collect::<Result<_>>()?;
     let old: Vec<[f64; 3]> = stored.iter().map(|&q| grid.unpack(q)).collect();
     let first = if keep { n } else { 0 };
@@ -255,10 +257,12 @@ fn not_shared(r: &R, drawable: usize, own: usize, parts: [usize; 4]) -> Result<(
     Ok(())
 }
 
-/// The meshlets of the block at `md`, a triangle's corners as vertex numbers.
-fn read_meshlets(r: &R, md: usize) -> Result<Vec<Meshlet>> {
+/// The meshlets of the block at `md`, a triangle's corners as numbers of the geometry's `n` vertices.
+fn read_meshlets(r: &R, md: usize, n: usize) -> Result<Vec<Meshlet>> {
     let (count, triangles, references) = (r.u16(md)? as usize, r.u32(md + 4)? as usize, r.u32(md + 8)? as usize);
     let (tris, refs) = (md + 12 + 16 * count, md + 12 + 16 * count + 4 * triangles);
+    // before any memory is asked for by these counts
+    ensure!(refs + 2 * references <= r.d.len(), "the meshlets run past the end");
     let mut starts = Vec::with_capacity(count + 1);
     for k in 0..count {
         let (w, f) = (r.u16(md + 12 + 16 * k)? as usize, r.u16(md + 16 + 16 * k)? as usize);
@@ -275,7 +279,9 @@ fn read_meshlets(r: &R, md: usize) -> Result<Vec<Meshlet>> {
             let mut corners = [0; 3];
             for (c, l) in corners.iter_mut().zip([w & 127, w >> 7 & 127, w >> 14 & 127]) {
                 ensure!(l < r1 - r0, "meshlet {k}: index {l} past its {} vertices", r1 - r0);
-                *c = r.u16(refs + 2 * (r0 + l))? as u32;
+                let v = r.u16(refs + 2 * (r0 + l))?;
+                ensure!((v as usize) < n, "meshlet {k} names vertex {v}, the geometry has {n}");
+                *c = v as u32;
             }
             ts.push(corners);
         }
@@ -399,6 +405,8 @@ fn half_up(x: f64) -> u16 {
 
 /// Where buffers of `sizes` bytes go after `old` bytes, on multiples of 16, and the block's new length. None lies
 /// across the last multiple of 64 KiB, where the stored blocks end and the rest begins; the shortest such block.
+/// The entry's page map has a slot for each memory block of the old length, one for its whole 64 KiB blocks and one
+/// for the rest, so the new length has as many: whole blocks alone stay whole blocks alone.
 fn lay_out(old: usize, sizes: [usize; 2]) -> ([usize; 2], usize) {
     let mut best: Option<([usize; 2], usize)> = None;
     for choice in 0..8 {
@@ -412,14 +420,23 @@ fn lay_out(old: usize, sizes: [usize; 2]) -> ([usize; 2], usize) {
             best = Some(([a, b], end));
         }
     }
-    best.expect("a block without a rest has no buffer across it")
+    let (starts, mut end) = best.expect("a block without a rest has no buffer across it");
+    let blocks = |v: usize| (v & 0xFFFF_0000 != 0) as usize + (v & 0xFFF0 != 0) as usize;
+    if blocks(end) > blocks(old) {
+        end = end.next_multiple_of(BLOCK);
+    } else if blocks(end) < blocks(old) {
+        end += 16;
+    }
+    (starts, end)
 }
 
-/// Writes the geometry's own box; the model's box, the drawable's box and its sphere only grow.
+/// Writes the geometry's own box; the model's box, the drawable's box and its sphere only grow. The entry's root
+/// has a copy of the sphere at +0x80, which stays one.
 #[allow(clippy::too_many_arguments)]
 fn put_bounds(out: &mut [u8], r: &R, drawable: usize, model: usize, count: usize, geometry: usize, lo: [f32; 3], hi: [f32; 3]) -> Result<()> {
     let boxes = r.v(model + 0x18).context("the model has no box")?;
     let read = |at: usize| -> Result<([f32; 3], [f32; 3])> { Ok(([r.f32(at)?, r.f32(at + 4)?, r.f32(at + 8)?], [r.f32(at + 16)?, r.f32(at + 20)?, r.f32(at + 24)?])) };
+    let copy = r.d.get(0x80..0x90) == r.d.get(drawable + 0x20..drawable + 0x30);
     let mut write = |at: usize, lo: [f32; 3], hi: [f32; 3], own: bool| {
         for k in 0..3 {
             put(out, at + 4 * k, &lo[k].to_le_bytes());
@@ -435,6 +452,7 @@ fn put_bounds(out: &mut [u8], r: &R, drawable: usize, model: usize, count: usize
         (new != (a, b)).then_some(new)
     };
     if count == 1 {
+        read(boxes)?;
         write(boxes, lo, hi, true);
     } else {
         read(boxes + 32 * (geometry + 1))?;
@@ -450,6 +468,9 @@ fn put_bounds(out: &mut [u8], r: &R, drawable: usize, model: usize, count: usize
             put(out, drawable + 0x20 + 4 * k, &((a[k] as f64 + half[k]) as f32).to_le_bytes());
         }
         put(out, drawable + 0x2C, &(dot(half, half).sqrt() as f32).to_le_bytes());
+        if copy {
+            out.copy_within(drawable + 0x20..drawable + 0x30, 0x80);
+        }
     }
     Ok(())
 }
@@ -573,6 +594,7 @@ mod tests {
     use crate::model;
 
     const VIRT: usize = 0x1000;
+    const DRAWABLE: usize = 0x320;
     const SECOND: Place = Place { level: 0, model: 0, geometry: 1 };
     /// slot, bytes, format, header word, header code
     const STREAMS: [(usize, usize, u8, usize, u32); 6] = [(0, 8, 0x10, 0, 0x42), (4, 4, 0x29, 2, 0x21), (9, 4, 0x18, 11, 0x27), (24, 4, 0x1C, 1, 0x26), (28, 4, 0x26, 3, 0x28), (33, 2, 0x0E, 17, 0x42)];
@@ -621,11 +643,15 @@ mod tests {
         let p = |o: usize| (0x6000_0000 + o as u64).to_le_bytes();
         let f = |a: &[f32]| a.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
         let mut d = vec![0u8; VIRT + 0x400];
-        put(&mut d, 0x18, &v(0x40));
-        put(&mut d, 0x40 + 0x20, &f(&[0.5, 0.5, 0.0, 1.5]));
-        put(&mut d, 0x40 + 0x30, &f(&[-1.0, -1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0]));
-        put(&mut d, 0x40 + 0x50, &v(0x100));
-        put(&mut d, 0x40 + 0xB0, &v(0x200));
+        // the page map says one virtual block and one physical one
+        put(&mut d, 0x08, &v(0x40));
+        put(&mut d, 0x48, &[1, 1]);
+        put(&mut d, 0x18, &v(DRAWABLE));
+        put(&mut d, 0x80, &f(&[0.5, 0.5, 0.0, 1.5]));
+        put(&mut d, DRAWABLE + 0x20, &f(&[0.5, 0.5, 0.0, 1.5]));
+        put(&mut d, DRAWABLE + 0x30, &f(&[-1.0, -1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 0.0]));
+        put(&mut d, DRAWABLE + 0x50, &v(0x100));
+        put(&mut d, DRAWABLE + 0xB0, &v(0x200));
         put(&mut d, 0x100, &v(0x110));
         put(&mut d, 0x108, &1u16.to_le_bytes());
         put(&mut d, 0x110, &v(0x120));
@@ -689,6 +715,19 @@ mod tests {
         d
     }
 
+    // read here and not through the writer's own readers
+    fn word16(d: &[u8], at: usize) -> u16 {
+        u16::from_le_bytes(d[at..at + 2].try_into().unwrap())
+    }
+
+    fn word32(d: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(d[at..at + 4].try_into().unwrap())
+    }
+
+    fn float(d: &[u8], at: usize) -> f64 {
+        f32::from_bits(word32(d, at)) as f64
+    }
+
     fn error(d: &[u8], at: Place, mesh: &Mesh) -> String {
         format!("{:#}", write(d, VIRT, at, mesh, true).unwrap_err())
     }
@@ -700,7 +739,7 @@ mod tests {
         let (vb, mb) = (0x880, 0xAC0);
         let md = r.p(mb + 0x18).unwrap();
         assert_eq!(r.u16(md).unwrap() as usize, meshlets);
-        let read = read_meshlets(&r, md).unwrap();
+        let read = read_meshlets(&r, md, geometry.positions.len()).unwrap();
         for (k, m) in read.iter().enumerate() {
             let at = md + 12 + 16 * k;
             let xy = r.u32(at + 8).unwrap();
@@ -709,7 +748,7 @@ mod tests {
             for &v in &m.references {
                 let p = geometry.positions[v as usize].map(|c| c as f64);
                 assert!(distance(centre, p).sqrt() <= radius + 1e-6);
-                for (lo, hi) in [(0x180 + 64, 0x180 + 80), (0x280 + 0x50, 0x280 + 0x60), (0x40 + 0x30, 0x40 + 0x40)] {
+                for (lo, hi) in [(0x180 + 64, 0x180 + 80), (0x280 + 0x50, 0x280 + 0x60), (DRAWABLE + 0x30, DRAWABLE + 0x40)] {
                     for c in 0..3 {
                         assert!(p[c] >= r.f32(lo + 4 * c).unwrap() as f64 - 1e-6 && p[c] <= r.f32(hi + 4 * c).unwrap() as f64 + 1e-6);
                     }
@@ -753,6 +792,17 @@ mod tests {
         let near = (0..4).min_by(|a, b| distance(gs[1].positions[*a].map(f64::from), mesh.vertices[1].position).total_cmp(&distance(gs[1].positions[*b].map(f64::from), mesh.vertices[1].position))).unwrap();
         let colour = vd + r.u32(0x900 + 4 * 24).unwrap() as usize;
         assert_eq!(r.u32(colour + 4 * 5).unwrap(), 0x1111_1111 * (near as u32 + 1));
+        // the counts: two triangles and twelve, four references and 24, in the meshlet object and in the block
+        assert_eq!((word16(&out, 0xA80 + 8), word16(&out, 0xA80 + 0xA)), (2, 14));
+        assert_eq!(word32(&out, 0xA80 + 0xC), 28 << 8 | 0x8000_0080);
+        let md = VIRT + word32(&out, 0xAC0 + 0x18) as usize - 0x6000_0000;
+        assert_eq!((word16(&out, md), word32(&out, md + 4), word32(&out, md + 8)), (2, 14, 28));
+        // the tilted box: the square and the box in it, not tilted, the fourth floats 0
+        let tilted = [[-0.25, -0.5, 0.0, 0.0], [1.0, 1.0, 0.75, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        for (i, want) in tilted.into_iter().flatten().enumerate() {
+            let near = if i < 8 { 2e-5 } else { 0.0 };
+            assert!((float(&out, 0x2D0 + 4 * i) - want).abs() <= near, "float {i} of the tilted box");
+        }
         // everything else keeps its bytes: the old physical block, the first geometry, the drawable's bounds
         assert_eq!(out[VIRT..d.len()], d[VIRT..]);
         let own = |o: usize| (0x180..0x1A0).contains(&o) || (0x1C0..0x1E0).contains(&o) || (0x2D0..0x320).contains(&o) || (0x880..0xAE0).contains(&o);
@@ -804,10 +854,98 @@ mod tests {
         let count = r.u16(0xA80 + 8).unwrap() as usize;
         assert!((39..80).contains(&count), "{count} meshlets");
         check_bounds(&out, count);
-        for at in [0x180, 0x40 + 0x30] {
+        for at in [0x180, DRAWABLE + 0x30] {
             assert!((r.f32(at + 4).unwrap() + 3.5).abs() < 0.01 && r.f32(at + 0x14).unwrap() == 1.0);
         }
-        assert!((r.f32(0x40 + 0x24).unwrap() + 1.25).abs() < 0.01);
+        // the counts, from the first word of each meshlet
+        let md = VIRT + word32(&out, 0xAC0 + 0x18) as usize - 0x6000_0000;
+        let words: Vec<u32> = (0..count).map(|k| word16(&out, md + 12 + 16 * k) as u32).collect();
+        assert_eq!(words.iter().map(|w| (w >> 7 & 127) + 1).sum::<u32>(), 4992);
+        assert_eq!((word16(&out, 0xA80 + 0xA), word32(&out, md + 4)), (4992, 4992));
+        let references: u32 = words.iter().map(|w| (w & 127) + 1).sum();
+        assert_eq!((word32(&out, 0xA80 + 0xC), word32(&out, md + 8)), (references << 8 | 0x8000_0080, references));
+        // the drawable's box was -1 to 1 on each axis; the sphere is the middle and half the diagonal of the new one
+        let mut square = 0.0;
+        for k in 0..3 {
+            let lo = mesh.vertices.iter().map(|v| v.position[k]).fold(-1.0, f64::min);
+            let hi = mesh.vertices.iter().map(|v| v.position[k]).fold(1.0, f64::max);
+            assert!((float(&out, DRAWABLE + 0x20 + 4 * k) - (lo + hi) / 2.0).abs() < 1e-4);
+            square += (hi - lo) * (hi - lo) / 4.0;
+        }
+        assert!(square > 9.0 && (float(&out, DRAWABLE + 0x2C) - square.sqrt()).abs() < 1e-4);
+        // the root's copy of it follows, but not one that was something else
+        assert_eq!(out[0x80..0x90], out[DRAWABLE + 0x20..DRAWABLE + 0x30]);
+        let mut other = d.clone();
+        other[0x84] ^= 1;
+        let out = write(&other, VIRT, SECOND, &mesh, false).unwrap();
+        assert_eq!(out[0x80..0x90], other[0x80..0x90]);
+        assert_ne!(out[DRAWABLE + 0x20..DRAWABLE + 0x30], d[DRAWABLE + 0x20..DRAWABLE + 0x30]);
+    }
+
+    /// The memory blocks the game makes of a physical block of `length` bytes.
+    fn memory_blocks(length: usize) -> usize {
+        [length / 0x1_0000, length % 0x1_0000 / 16].iter().filter(|&&n| n > 0).count()
+    }
+
+    #[test]
+    fn the_page_map_has_a_slot_for_every_block() {
+        let mesh = cuboid([-0.25, -0.5, 0.25], [0.5, 0.25, 0.75]);
+        // whole blocks, a rest alone that grows past 64 KiB, and both
+        for (old, new) in [(0x3_0000, 0x4_0000), (0xFF00, 0x2_0000), (0x400, 0x900), (0x3_0400, 0x3_0900)] {
+            let mut d = fixture();
+            d.resize(VIRT + old, 0);
+            let out = write(&d, VIRT, SECOND, &mesh, true).unwrap();
+            assert_eq!(memory_blocks(out.len() - VIRT), memory_blocks(old), "0x{old:x}");
+            assert!((new - 0x200..=new).contains(&(out.len() - VIRT)), "0x{old:x} grew to 0x{:x}", out.len() - VIRT);
+            check_bounds(&out, 2);
+        }
+    }
+
+    #[test]
+    fn a_count_past_the_file_is_refused() {
+        let mesh = cuboid([0.0; 3], [0.5; 3]);
+        for at in [4, 8] {
+            let mut d = fixture();
+            d[VIRT + 0x380 + at + 3] = 0xFF;
+            assert_eq!(error(&d, SECOND, &mesh), "the meshlets run past the end");
+        }
+    }
+
+    #[test]
+    fn a_grid_that_is_not_a_number_is_refused() {
+        for at in [0x60, 0x74] {
+            let mut d = fixture();
+            put(&mut d, VIRT + 0x200 + at, &f32::NAN.to_le_bytes());
+            assert_eq!(error(&d, SECOND, &cuboid([0.0; 3], [0.5; 3])), "the geometry's position grid is not a number");
+        }
+    }
+
+    #[test]
+    fn a_reference_past_the_vertices_is_refused() {
+        let mut d = fixture();
+        // the header, one meshlet, two triangles, then the third reference
+        put(&mut d, VIRT + 0x380 + 12 + 16 + 8 + 4, &4u16.to_le_bytes());
+        assert_eq!(error(&d, SECOND, &cuboid([0.0; 3], [0.5; 3])), "meshlet 0 names vertex 4, the geometry has 4");
+    }
+
+    #[test]
+    fn a_changed_byte_does_not_stop_the_program() {
+        let (d, mesh) = (fixture(), cuboid([-1.25, -0.5, 0.25], [0.5, 0.25, 0.75]));
+        let (mut written, mut refused) = (0, 0);
+        for at in 0..d.len() {
+            for value in [0, 1, 0x7F, 0xFF, d[at] ^ 0x80, d[at].wrapping_add(1), d[at].wrapping_sub(1)] {
+                let mut other = d.clone();
+                other[at] = value;
+                for keep in [true, false] {
+                    match std::panic::catch_unwind(|| write(&other, VIRT, SECOND, &mesh, keep)) {
+                        Ok(Ok(_)) => written += 1,
+                        Ok(Err(_)) => refused += 1,
+                        Err(_) => panic!("byte 0x{at:x} as 0x{value:02x}, keep {keep}"),
+                    }
+                }
+            }
+        }
+        assert!(written > 1000 && refused > 1000, "{written} written, {refused} refused");
     }
 
     #[test]
@@ -831,7 +969,7 @@ mod tests {
         let mut block = meshlet_block(&meshlets, &positions, 0xE00A, 5).unwrap();
         assert!(meshlets.iter().map(|m| m.references.len()).sum::<usize>() == 93_600);
         block.splice(..0, vec![0; 16]);
-        let read = read_meshlets(&R { d: &block, virt: 16 }, 16).unwrap();
+        let read = read_meshlets(&R { d: &block, virt: 16 }, 16, positions.len()).unwrap();
         assert_eq!(read.iter().map(|m| m.triangles.clone()).collect::<Vec<_>>(), sets);
     }
 
@@ -880,6 +1018,7 @@ mod tests {
                     let rest = end / BLOCK * BLOCK;
                     assert!(x >= old && y >= x + a && end >= y + b && x % 16 == 0 && y % 16 == 0 && end % 16 == 0);
                     assert!((x >= rest || x + a <= rest) && (y >= rest || y + b <= rest));
+                    assert!(old == 0 || memory_blocks(end) == memory_blocks(old.next_multiple_of(16)), "0x{old:x} to 0x{end:x}");
                 }
             }
         }
@@ -904,12 +1043,44 @@ mod tests {
     #[test]
     #[ignore]
     fn a_box_joins_a_real_car() {
-        let args = std::env::var("VICERPF_CAR").unwrap();
+        let Ok(args) = std::env::var("VICERPF_CAR") else {
+            eprintln!("skipped: VICERPF_CAR is not set");
+            return;
+        };
         let a: Vec<&str> = args.split(';').collect();
         let (d, n) = (std::fs::read(a[0]).unwrap(), |i: usize| a[i].parse::<usize>().unwrap());
+        let (virt, place) = (n(1), Place { level: n(2), model: n(3), geometry: n(4) });
         let mesh = cuboid([-0.15, -2.35, 0.30], [0.15, -2.05, 0.70]);
-        let out = write(&d, n(1), Place { level: n(2), model: n(3), geometry: n(4) }, &mesh, true).unwrap();
+        let out = write(&d, virt, place, &mesh, true).unwrap();
         std::fs::write(a[5], &out).unwrap();
-        std::fs::write(format!("{}.vres", a[5]), to_sized(&out, n(1))).unwrap();
+        std::fs::write(format!("{}.vres", a[5]), to_sized(&out, virt)).unwrap();
+
+        // the old physical block stays, and the page map has a slot for every memory block
+        assert_eq!(out[virt..d.len()], d[virt..]);
+        let pointer = |d: &[u8], at: usize| word32(d, at) as usize & 0xFFF_FFFF;
+        let map = pointer(&out, 8);
+        assert_eq!((memory_blocks(virt), memory_blocks(out.len() - virt)), (out[map + 8] as usize, out[map + 9] as usize));
+        // the drawable, the model, the geometry
+        let drawable = pointer(&d, 0x18);
+        let model = pointer(&d, pointer(&d, pointer(&d, drawable + 0x50 + 8 * place.level)) + 8 * place.model);
+        let g = pointer(&d, pointer(&d, model + 8) + 8 * place.geometry);
+        let (decl, mo) = (pointer(&d, pointer(&d, g + 8) + 0x40), pointer(&d, g + 0x40));
+        let counts = |d: &[u8]| (word32(d, decl + 0x138) >> 10, word16(d, mo + 0xA));
+        let ((v0, t0), (v1, t1)) = (counts(&d), counts(&out));
+        assert_eq!((v1, t1), (v0 + 24, t0 + 12));
+        // the reader finds one geometry with more in it, the others as they were
+        let sizes = |d: &[u8]| -> Vec<(usize, usize)> { model::drawables(d, virt).unwrap().iter().flat_map(|x| x.geometries.iter().map(|g| (g.positions.len(), g.indices.len()))).collect() };
+        let (old, new) = (sizes(&d), sizes(&out));
+        assert_eq!(old.len(), new.len());
+        let other: Vec<_> = old.iter().zip(&new).filter(|(a, b)| a != b).collect();
+        if place.level == 0 {
+            assert_eq!(other, [(&(v0 as usize, 3 * t0 as usize), &(v1 as usize, 3 * t1 as usize))]);
+        }
+        // the drawable's box holds the new one, and the root still has the sphere twice
+        for k in 0..3 {
+            let (lo, hi) = (float(&out, drawable + 0x30 + 4 * k), float(&out, drawable + 0x40 + 4 * k));
+            assert!(mesh.vertices.iter().all(|v| (lo - 1e-3..=hi + 1e-3).contains(&v.position[k])));
+        }
+        assert_eq!(out[0x80..0x90], out[drawable + 0x20..drawable + 0x30]);
     }
 }
