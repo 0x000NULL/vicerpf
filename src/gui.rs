@@ -2080,6 +2080,7 @@ mod tests {
     /// nothing, and a mod for another game version is a 409 that force=1 installs.
     #[test]
     fn a_zip_installs_over_the_socket() {
+        let _one = mods::tests::one_temp();
         let ctx = crate::modpack::tests::ctx();
         let dir = Gone(std::env::temp_dir().join(format!("vicerpf-socket-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir.0);
@@ -2678,6 +2679,50 @@ mod tests {
 
     fn no_game() -> Ctx {
         Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new() }
+    }
+
+    /// A zip that `mod install` refuses is refused by the window's install too, also when the person says to install it anyway:
+    /// the mods folder, the folders beside it and the temp folder stay as they were.
+    #[test]
+    fn a_refused_zip_leaves_nothing_behind() {
+        use mods::tests::{a_zip, left_in_temp, lml, snapshot, Field};
+        let f = Field::new("window-refuses");
+        let mut app = window(&f.ctx, &f.dir, true, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(f.root.clone()), None, None, &|_| None).unwrap());
+        let z = f.dir.join("sent.zip");
+        let own = |files: Value| json!({ "name": "x", "build": "1.0.2.1", "files": files }).to_string();
+        let send = |force: bool| {
+            let zip = std::fs::read(&z).unwrap();
+            app.install(&mut &zip[..], zip.len() as u64, f.root.to_str(), "sent.zip", force).unwrap()
+        };
+        let hello = ("a.rpf/hello.txt", &b"evil"[..]);
+        for p in f.hostile() {
+            let (manifest, entry, other) = (own(json!(["a.rpf/hello.txt", p])), own(json!(["a.rpf/hello.txt"])), lml("x", &p, "b.txt"));
+            for files in [
+                vec![("vicerpf-mod.json", manifest.as_bytes()), hello],
+                vec![("vicerpf-mod.json", entry.as_bytes()), hello, (p.as_str(), b"evil")],
+                vec![("install.xml", other.as_bytes()), ("b.txt", b"evil")],
+            ] {
+                a_zip(&z, &files);
+                let before = snapshot(&f.dir);
+                for force in [false, true] {
+                    let r = send(force);
+                    let said = String::from_utf8_lossy(&r.body);
+                    let what = format!("{} with {p:?}, force {force}: {said}", files[0].0);
+                    assert!(r.status.starts_with('4') && !said.is_empty(), "{} {what}", r.status);
+                    let after = snapshot(&f.dir);
+                    let changed: Vec<_> = after.iter().filter(|x| !before.contains(x)).map(|x| &x.0).collect();
+                    assert!(changed.is_empty() && after.len() == before.len(), "{what}: {changed:?}");
+                    assert_eq!(std::fs::read(f.dir.join("victim.txt")).unwrap(), b"untouched", "{what}");
+                    assert_eq!(left_in_temp(), Vec::<String>::new(), "{what}");
+                }
+            }
+        }
+        // the same way in takes a mod with nothing wrong in it
+        let good = own(json!(["a.rpf/hello.txt"]));
+        a_zip(&z, &[("vicerpf-mod.json", good.as_bytes()), hello]);
+        assert_eq!(send(false).status, "200 OK");
+        assert_eq!(app.mods().unwrap()["mods"].as_array().unwrap().len(), 2);
     }
 
     /// A window with no game, its folders all in `d` and its launcher file too.
