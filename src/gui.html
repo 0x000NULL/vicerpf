@@ -65,6 +65,9 @@
              border: 1px solid var(--line); border-radius: 10px; padding: 14px; box-shadow: 0 10px 40px #0008; display: none; }
   #changes li { display: flex; gap: 8px; align-items: center; padding: 3px 0; word-break: break-all; }
   #changes ul { list-style: none; padding: 0; margin: 8px 0; }
+  #modmsgs div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; white-space: pre-line; overflow-wrap: anywhere; }
+  #modmsgs .bad { border-color: var(--warn); }
+  #modmsgs button { margin: 8px 8px 0 0; }
   #changes h4 { margin: 14px 0 0; }
   #modsroot, #launcher { word-break: break-all; }
   #launcher { margin: 8px 0; }
@@ -97,7 +100,7 @@
   <button id="tools-btn">Tools</button>
 </header>
 <nav id="tree"></nav>
-<main id="view"><div class="empty">Choose an entry on the left. Drag an entry out of the list to extract it; drop a file on an entry to replace it.</div></main>
+<main id="view"><div class="empty">Choose an entry on the left. Drag an entry out of the list to extract it; drop a file on an entry to replace it. To install a mod, drop its .zip anywhere in this window.</div></main>
 <div id="changes">
   <b>Staged changes</b>
   <div class="meta">They become a mod, installed for the mod loader in your mods folder.</div>
@@ -113,6 +116,8 @@
     <button id="live" title="Keep the staged files in step with the running game: an edit that keeps an entry's size is written into the rebuilt archives at once (mod live)">Live: off</button></div>
   <h4>Installed mods</h4>
   <div id="launcher"></div>
+  <div class="bar"><button class="primary" id="install-mod" title="Install a mod you downloaded. You can also drop its .zip anywhere in this window.">Install a mod...</button></div>
+  <div id="modmsgs" aria-live="polite"></div>
   <div class="meta" id="modsroot"></div>
   <ul id="mods"></ul>
   <div class="bar"><button id="redeploy" title="Rebuild every installed mod's archives from the game as it is now (after a game update)">Redeploy all</button></div>
@@ -240,7 +245,7 @@ function dropTarget(el, onFile) {
   el.addEventListener('dragleave', () => el.classList.remove('drop'));
   el.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); el.classList.remove('drop'); const f = e.dataTransfer.files[0]; if (f) onFile(f); });
 }
-function pick(accept, onFile) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => i.files[0] && onFile(i.files[0]); i.click(); }
+function pick(accept, onFile, many) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = !!many; i.onchange = () => i.files[0] && onFile(many ? [...i.files] : i.files[0]); i.click(); }
 
 async function stageFile(path, as, blob) {
   try {
@@ -406,6 +411,80 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
   });
   if (!l.mods.length) ul.innerHTML = '<li style="color:var(--dim)">None installed.</li>';
 }).catch(e => { $('#mods').textContent = e.message; });
+
+// ---- install a mod's zip: the button, or a drop anywhere in the window ----
+const openChanges = () => { $('#changes').style.display = 'block'; $('#tools').style.display = 'none'; loader(); installed(); };
+// what happened to a zip stays in the panel until the next one, where a toast would be gone before it is read
+function modMsg(text, bad) {
+  const el = document.createElement('div');
+  el.say = (t, b) => { el.textContent = t; el.classList.toggle('bad', !!b); };
+  el.say(text, bad); $('#modmsgs').append(el); el.scrollIntoView({ block: 'nearest' });
+  return el;
+}
+// a mod for another game version: the person says whether it is installed anyway
+const askAnyway = (el, why) => new Promise(done => {
+  el.say(why + '\nIt may not work, or stop the game from starting. Look for a newer version of the mod first.', true);
+  el.append(document.createElement('br'));
+  for (const [text, yes] of [['Install it anyway', true], ['Cancel', false]]) {
+    const b = document.createElement('button');
+    b.textContent = text; b.onclick = () => done(yes); el.append(b);
+  }
+  el.scrollIntoView({ block: 'nearest' });
+});
+async function installZip(f, el, root) {
+  const send = force => fetch(u(`/api/install?name=${enc(f.name)}&root=${enc(root)}${force ? '&force=1' : ''}`), { method: 'POST', body: f });
+  try {
+    if (f.size > 2 ** 34) throw new Error('it is larger than 16 GB, the most this window takes.');
+    el.say(`Installing ${f.name}...`);
+    let r = await send(false);
+    if (r.status === 409) {
+      if (!await askAnyway(el, (await r.json()).error)) return el.say(`${f.name} was not installed.`);
+      el.say(`Installing ${f.name}...`);
+      r = await send(true);
+    }
+    if (!r.ok) throw new Error(await r.text());
+    const m = await r.json();
+    el.say([`Installed ${m.installed}. ` + (m.warning ? 'The game still needs the mod loader before it opens it: see the top of this panel.' : 'Start the game as usual.'), ...m.notes].join('\n'), m.warning || m.notes.length);
+  } catch (e) {
+    // fetch says only "Failed to fetch" when the file is gone or vicerpf is closed
+    el.say(`${f.name} was not installed: ` + (e instanceof TypeError ? 'the file could not be sent. Check that it is still there and that vicerpf is still running, then try again.' : e.message), true);
+    refused(e);
+  }
+  loader(); installed();
+}
+// one after another, in the order they were dropped: that is their load order
+let installs = Promise.resolve(), waiting = 0;
+async function installZips(files) {
+  const ready = await launcherReady();
+  if (!ready) return;
+  // a zip can be dropped before the panel was ever opened: no list has named the folder then
+  const root = ready === true ? modsShown ?? launcher.root ?? '' : ready;
+  openChanges();
+  if (!waiting) $('#modmsgs').innerHTML = '';
+  for (const f of files) {
+    const el = modMsg(`${f.name} is waiting.`);
+    waiting++;
+    installs = installs.then(() => installZip(f, el, root)).finally(() => waiting--);
+  }
+}
+$('#install-mod').onclick = () => pick('.zip', installZips, true);
+const hasFiles = e => !!e.dataTransfer && e.dataTransfer.types.includes('Files');
+// a drop no element takes would open the file in place of this page
+addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  toast('Nothing takes that file here. Drop a mod\'s .zip to install it, or drop a file on an entry in the list to replace it. A .rar or .7z has to be unpacked and zipped again first.', 9000);
+});
+// before any element sees it: a zip on an entry is a mod too, not a replacement
+addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  const zips = [...e.dataTransfer.files].filter(f => /\.zip$/i.test(f.name));
+  if (!zips.length) return;
+  e.preventDefault(); e.stopPropagation();
+  document.querySelectorAll('.drop').forEach(x => x.classList.remove('drop'));
+  installZips(zips);
+}, true);
 $('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; $('#tools').style.display = 'none'; if (c.style.display === 'none') launcherDone(false); loadLauncher().catch(e => toast('The launcher could not be read: ' + e.message, 9000)).then(loader); installed(); };
 $('#build').onclick = async () => {
   const ready = await launcherReady();
@@ -415,6 +494,7 @@ $('#build').onclick = async () => {
     const f = id => enc($(id).value.trim());
     const r = await (await api(`/api/build?name=${f('#modname')}&version=${f('#modver')}&author=${f('#modauthor')}&description=${f('#moddesc')}&root=${enc(ready === true ? modsShown ?? '' : ready)}`, { method: 'POST' })).json();
     toast(`Installed ${r.installed} in ${r.mods}. ` + (r.warning ? 'The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: the Changes panel copies it there; then start the game as usual.' : 'The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.'), r.warning ? 20000 : 8000);
+    if (r.notes.length) { $('#modmsgs').innerHTML = ''; openChanges(); modMsg(['Installed ' + r.installed + '.', ...r.notes].join('\n'), true); }
     loader(); installed();
   } catch (e) { toast('Build failed: ' + e.message, 9000); refused(e); }
   b.textContent = 'Build and install'; b.disabled = !staged.length;
