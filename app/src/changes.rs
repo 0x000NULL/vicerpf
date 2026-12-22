@@ -63,6 +63,8 @@ fn entry_of(staged: &str) -> String {
 
 enum Msg {
     Staged(Vec<String>),
+    /// this staged file was removed, and these are left
+    Removed(String, Vec<String>),
     Mods(ModsInfo),
     Loader(LoaderInfo),
     /// a line for the status row, and whether it is good news
@@ -124,6 +126,8 @@ pub struct ChangesView {
     note: Option<(String, bool)>,
     job: Option<Job>,
     busy: usize,
+    /// the staged files removed here that Browse has not heard of
+    removed: Vec<String>,
     last_ui: Option<Instant>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -132,7 +136,7 @@ pub struct ChangesView {
 impl Default for ChangesView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, last_ui: None, tx, rx }
+        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, removed: Vec::new(), last_ui: None, tx, rx }
     }
 }
 
@@ -186,6 +190,10 @@ impl ChangesView {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Staged(s) => self.staged = s,
+                Msg::Removed(f, left) => {
+                    self.staged = left;
+                    self.removed.push(f);
+                }
                 Msg::Mods(m) => self.mods = m,
                 Msg::Loader(l) => self.loader = l,
                 Msg::Note(n, ok) => self.note = Some((n, ok)),
@@ -213,6 +221,12 @@ impl ChangesView {
                 Msg::Done => self.busy = self.busy.saturating_sub(1),
             }
         }
+    }
+
+    /// The staged files removed since the last call, and what is staged now: Browse may have one of their entries open.
+    pub fn removed(&mut self) -> (Vec<String>, &[String]) {
+        self.drain();
+        (std::mem::take(&mut self.removed), &self.staged)
     }
 
     /// `goto`: set it to an entry's path to show that entry in Browse.
@@ -277,7 +291,7 @@ impl ChangesView {
             }
             if let Some(f) = unstage {
                 self.work(&ctx, b, move |api, tx| match api.post(&format!("/api/unstage?f={}", enc(&f)), &[]) {
-                    Ok(v) => drop(tx.send(Msg::Staged(parse_staged(&v)))),
+                    Ok(v) => drop(tx.send(Msg::Removed(f, parse_staged(&v)))),
                     Err(e) => drop(tx.send(Msg::Note(e, false))),
                 });
             }

@@ -156,6 +156,7 @@
   "The other build's game folder (compared as the older one)": "另一個版本的遊戲資料夾（作為較舊的版本進行比較）",
   "The plugin failed:": "外掛失敗：",
   "The text inside entries (words, \"a phrase\")": "項目內的文字（詞語、「片語」）",
+  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "暫存的檔案已變更，但你輸入的文字仍在這裡，尚未暫存。再次選擇該項目即可查看暫存的檔案。",
   "They become a mod, installed for the mod loader in your mods folder.": "它們會成為一個模組，為模組載入器安裝到你的模組資料夾中。",
   "This picture is not shown here: save it to open it.": "此圖片無法在這裡顯示：請儲存後開啟。",
   "Tile": "圖磚",
