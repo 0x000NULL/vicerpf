@@ -114,6 +114,8 @@ pub struct ChangesView {
     author: String,
     description: String,
     note: Option<(String, bool)>,
+    /// Why the running job's last poll failed; a later poll that works clears it.
+    poll_note: Option<String>,
     job: Option<Job>,
     busy: usize,
     last_ui: Option<Instant>,
@@ -124,7 +126,7 @@ pub struct ChangesView {
 impl Default for ChangesView {
     fn default() -> Self {
         let (tx, rx) = channel();
-        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, job: None, busy: 0, last_ui: None, tx, rx }
+        ChangesView { staged: Vec::new(), mods: ModsInfo::default(), loader: LoaderInfo::default(), name: "my-mod".into(), version: String::new(), author: String::new(), description: String::new(), note: None, poll_note: None, job: None, busy: 0, last_ui: None, tx, rx }
     }
 }
 
@@ -204,7 +206,10 @@ impl ChangesView {
                 Msg::Mods(m) => self.mods = m,
                 Msg::Loader(l) => self.loader = l,
                 Msg::Note(n, ok) => self.note = Some((n, ok)),
-                Msg::Job(id, kind) => self.job = Some(Job { id, kind, log: Vec::new(), next: 0, ended: None, polling: false, last_poll: Instant::now() - Duration::from_secs(5) }),
+                Msg::Job(id, kind) => {
+                    self.job = Some(Job { id, kind, log: Vec::new(), next: 0, ended: None, polling: false, last_poll: Instant::now() - Duration::from_secs(5) });
+                    self.poll_note = None;
+                }
                 // an answer about an earlier job can come after the next one was started
                 Msg::JobLog { id, lines, next, ended } => {
                     if let Some(j) = self.job.as_mut().filter(|j| j.id == id) {
@@ -212,6 +217,7 @@ impl ChangesView {
                         j.next = next;
                         j.polling = false;
                         j.ended = ended;
+                        self.poll_note = None;
                         if j.log.len() > 2000 {
                             j.log.drain(..j.log.len() - 2000);
                         }
@@ -220,7 +226,7 @@ impl ChangesView {
                 Msg::NoLog(id, why) => {
                     if let Some(j) = self.job.as_mut().filter(|j| j.id == id) {
                         j.polling = false;
-                        self.note = Some((why, false));
+                        self.poll_note = Some(why);
                     }
                 }
                 Msg::Done => self.busy = self.busy.saturating_sub(1),
@@ -264,6 +270,9 @@ impl ChangesView {
             if let Some((n, ok)) = &self.note {
                 let c = if *ok { egui::Color32::from_rgb(90, 190, 110) } else { egui::Color32::from_rgb(230, 100, 90) };
                 ui.colored_label(c, n);
+            }
+            if let Some(n) = &self.poll_note {
+                ui.colored_label(egui::Color32::from_rgb(230, 100, 90), n);
             }
             self.loader_ui(ui, &ctx, b, t);
             ui.separator();
@@ -499,7 +508,7 @@ mod tests {
         }
         v.drain();
         assert_eq!((job(&v), v.job.as_ref().unwrap().next), ((2, &[][..], None, false), 0));
-        assert_eq!(v.note, None);
+        assert_eq!((&v.note, &v.poll_note), (&None, &None));
         v.tx.send(Msg::JobLog { id: 2, lines: vec!["new".into()], next: 1, ended: Some("done".into()) }).unwrap();
         v.drain();
         assert_eq!(job(&v), (2, &["new".to_string()][..], Some("done"), false));
@@ -515,13 +524,33 @@ mod tests {
         v.job.as_mut().unwrap().polling = true;
         assert!(!poll(|_| Err("no answer".into()), 1, 0, &v.tx));
         v.drain();
-        assert_eq!((job(&v), v.note.clone()), ((1, &[][..], None, false), Some(("no answer".into(), false))));
+        assert_eq!((job(&v), v.poll_note.as_deref()), ((1, &[][..], None, false), Some("no answer")));
         v.job.as_mut().unwrap().polling = true;
         let log = |p: &str| if p == "/api/jobs" { Err("no list".to_string()) } else { Ok(json!({ "lines": ["a", "b"], "next": 2, "running": false })) };
         assert!(!poll(log, 1, 0, &v.tx));
         v.drain();
-        assert_eq!((job(&v), v.note.clone()), ((1, &["a".to_string(), "b".to_string()][..], None, false), Some(("no list".into(), false))));
+        assert_eq!((job(&v), v.poll_note.as_deref()), ((1, &["a".to_string(), "b".to_string()][..], None, false), Some("no list")));
         assert_eq!(v.job.as_ref().unwrap().next, 2);
+    }
+
+    /// The note about a failed poll goes when a later poll works or another job starts; a note about
+    /// anything else stays.
+    #[test]
+    fn a_failed_polls_note_goes_when_a_later_poll_works() {
+        let mut v = ChangesView::default();
+        v.tx.send(Msg::Job(1, "live".into())).unwrap();
+        v.tx.send(Msg::Note("no such mod".into(), false)).unwrap();
+        let mut polled = |works: bool| {
+            let answer = |_: &str| if works { Ok(json!({ "lines": [], "next": 0, "running": true })) } else { Err("no answer".to_string()) };
+            assert!(!poll(answer, 1, 0, &v.tx));
+            v.drain();
+            assert_eq!(v.note, Some(("no such mod".into(), false)));
+            v.poll_note.clone()
+        };
+        assert_eq!([polled(false), polled(true), polled(false)], [Some("no answer".to_string()), None, Some("no answer".into())]);
+        v.tx.send(Msg::Job(2, "redeploy".into())).unwrap();
+        v.drain();
+        assert_eq!(v.poll_note, None);
     }
 
     /// The whole way from the backend's answers to the tab, drawn with no window: a job shows as running,
