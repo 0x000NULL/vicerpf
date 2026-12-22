@@ -948,7 +948,8 @@ pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, ou
 pub struct Built {
     /// its path in the package (and under the output folder)
     pub rel: String,
-    tmp: PathBuf,
+    /// where it is until `commit`
+    pub tmp: PathBuf,
     dest: PathBuf,
     files: usize,
     /// written in place: its signature still holds

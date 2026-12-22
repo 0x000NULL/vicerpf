@@ -2033,8 +2033,10 @@ vicerpf leaves it alone, says so once and forgets about it.
 If a mod goes into an archive and a file of your own is already there, vicerpf renames your file first, to `a.rpf.kept`,
 or `a.rpf.kept-2` if that name is taken. The game does not read it under that name. The command warns you once with the
 full path. Your file does not come back by itself: uninstall the mods that go into that archive, then rename it back.
-If the change fails or is stopped, your file gets its own name back. If you replace an archive that your mods use,
-vicerpf cannot tell, and the next change that touches it writes over your file.
+If the change fails, your file gets its own name back. If it is stopped halfway, the next `mod` command on that mods folder does
+that: `install`, `uninstall`, `order`, `redeploy`, `list` or `live`. After a stopped change, run `mod list` before you put
+files in the mods folder. If you replace an archive that your mods use, vicerpf cannot tell, and the next change that
+touches it writes over your file.
 
 An archive that 0.9.8 or older left has no size and write time in the list. Only `mod redeploy`, or turning Live off,
 deletes that one, so move the file out first if it is your own. The same goes if you go back to 0.9.8 for a change, because it drops them.

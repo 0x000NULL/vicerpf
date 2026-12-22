@@ -393,12 +393,13 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
     }
     let mut installed = Installed { files: files.clone(), list: None, known: BTreeMap::new() };
     files.extend(list);
-    let written = modpack::pack_files_with(ctx, game, files, &out, true)?;
     if let (Some(r), Some(l)) = (&root, &lock) {
-        mods::track(l, r, game, src, &written)?;
+        let written = mods::pack_live(l, ctx, game, r, src, files, &out)?;
         without_copys_archives(game, &out, copy.as_ref().map_or(&[], |c| &c.1), &written)?;
         let list = r.join("vicerpf").join("mods.json");
         installed.list = Some((list.clone(), mods_list(&list)));
+    } else {
+        modpack::pack_files_with(ctx, game, files, &out, true)?;
     }
     // watching runs unlocked: an install meanwhile changes mods.json and the archives, and watch stops on that
     drop(lock);
@@ -960,7 +961,7 @@ pub(crate) mod tests {
         });
         assert_eq!(ended.as_deref(), Some(CHANGED));
         assert_eq!(texts(&ctx, &root.join("rpf")).unwrap(), ["AAAA BBBB", "uuuu VVVV"]);
-        let ended = with_live(&game, &src, &root, || mods::uninstall(&ctx, &game, &root, "m2").unwrap());
+        let ended = with_live(&game, &src, &root, || drop(mods::uninstall(&ctx, &game, &root, "m2").unwrap()));
         assert_eq!(ended.as_deref(), Some(CHANGED));
         assert!(!root.join("rpf/x.rpf").exists());
         let _ = std::fs::remove_dir_all(dir);

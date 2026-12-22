@@ -373,6 +373,16 @@ pub fn init_with(dir: &Path, mut m: Value, game: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// What a `mod live` is about to put in place.
+struct Packing {
+    /// the live folder
+    src: String,
+    /// the game version the archives are built from
+    build: String,
+    /// each archive, with the size and write time it has as `.partial` and keeps when it is renamed
+    files: Vec<(String, u64, u64)>,
+}
+
 #[derive(Default)]
 struct State {
     root: PathBuf,
@@ -392,6 +402,10 @@ struct State {
     types: Vec<String>,
     /// the folder `mod live` packed into the archives with the mods (it runs, or it ended without Ctrl+C)
     live: Option<String>,
+    /// the archives it wrote (none in the list of an older vicerpf, which `live` alone does not tell of)
+    live_wrote: Vec<String>,
+    /// what `mod live` is about to put in place, saved before it does. Never set by `load`, which looks what got there.
+    packing: Option<Packing>,
     /// a change under way: the archives it puts in place or removes, each with whether one was there before
     /// (kept aside, `modpack::aside`). Saved before the change and dropped by the save that keeps it: when
     /// mods.json still holds it, the change did not finish, and `tidy` puts the archives back.
@@ -471,22 +485,47 @@ impl State {
         // another shape (`[]`, `{}`) read as "nothing installed" would let tidy remove every package
         ensure!(v["mods"].is_array(), "{} is not the list of installed mods vicerpf writes (it has no \"mods\" list); nothing was changed", p.display());
         let strings = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect();
-        Ok(State {
+        let stamps = |v: &Value| -> Vec<(String, u64, u64)> { v.as_array().into_iter().flatten().filter_map(|l| Some((l[0].as_str()?.to_string(), l[1].as_u64()?, l[2].as_u64()?))).collect() };
+        let mut st = State {
             root: root.to_path_buf(),
             mods: v["mods"].as_array().cloned().unwrap_or_default(),
             deployed: strings("deployed"),
-            left: v["left"].as_array().into_iter().flatten().filter_map(|l| Some((l[0].as_str()?.to_string(), l[1].as_u64()?, l[2].as_u64()?))).collect(),
+            left: stamps(&v["left"]),
             built_for: v["built_for"].as_str().unwrap_or_default().to_string(),
             entries: strings("entries"),
             types: strings("types"),
             live: v["live"].as_str().map(String::from),
+            live_wrote: strings("live_wrote"),
+            packing: None,
             undo: v["undo"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_bool()?))).collect(),
             moved: v["moved"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_str()?.to_string()))).collect(),
-        })
+        };
+        // a `mod live` that was stopped before `track`: the ones it did put in place. A name it did not get to is
+        // dropped, and so is one that has another file now.
+        let packing = &v["packing"];
+        let there: Vec<String> = stamps(&packing["files"]).into_iter().filter(|f| stamp(&root.join("rpf").join(&f.0)) == Some((f.1, f.2))).map(|f| f.0).collect();
+        if !there.is_empty() {
+            st.live_has(packing["src"].as_str().unwrap_or_default(), packing["build"].as_str().unwrap_or_default(), &there);
+        }
+        Ok(st)
+    }
+    /// `mod live` of `src` wrote the archives `rels`, built from game version `build`.
+    fn live_has(&mut self, src: &str, build: &str, rels: &[String]) {
+        self.built_for = build.to_string();
+        self.live = Some(src.to_string());
+        // what it wrote is not what an earlier change could not remove
+        self.left.retain(|l| !holds(rels, &l.0));
+        for r in rels {
+            for list in [&mut self.deployed, &mut self.live_wrote] {
+                if !holds(list, r) {
+                    list.push(r.clone());
+                }
+            }
+        }
     }
     fn save(&self) -> Result<()> {
         let p = self.dir().join("mods.json");
-        if self.mods.is_empty() && self.deployed.is_empty() && self.undo.is_empty() {
+        if self.mods.is_empty() && self.deployed.is_empty() && self.undo.is_empty() && self.packing.is_none() {
             // nothing installed: leave no trace (the lock removes the rest). A list that stays still names the
             // last mod, so the change fails rather than have the mod back with the next command.
             match patiently(|| std::fs::remove_file(&p)) {
@@ -497,7 +536,8 @@ impl State {
             remove_folder(&self.root.join("rpf"));
             return Ok(());
         }
-        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "left": self.left, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "undo": self.undo, "moved": self.moved }))
+        let packing = self.packing.as_ref().map(|p| json!({ "src": p.src, "build": p.build, "files": p.files }));
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "left": self.left, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "live_wrote": self.live_wrote, "packing": packing, "undo": self.undo, "moved": self.moved }))
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
@@ -672,6 +712,8 @@ fn outcome(mods: &[(String, bool)]) -> String {
 
 /// A warning of an install: said on stderr, and kept for whoever asked for the install (the window shows them).
 fn note(notes: &mut Vec<String>, text: String, shown: &str) {
+    #[cfg(test)]
+    tests::said(&text);
     eprintln!("{shown}{text}");
     notes.push(text);
 }
@@ -783,7 +825,7 @@ fn leftovers(st: &State) -> Vec<String> {
 enum Left {
     /// nothing: it was deleted by hand
     Gone,
-    /// the archive that a change could not remove (`State::left`)
+    /// the archive that a change could not remove (`State::left`), or one `mod live` wrote (`State::live_wrote`)
     Ours,
     /// another file, or that archive changed: not vicerpf's to delete
     Changed,
@@ -802,6 +844,10 @@ fn left_now(st: &State, rel: &str) -> Left {
     if !p.is_file() {
         return Left::Gone;
     }
+    // it writes edits into them, so their size and write time tell nothing
+    if holds(&st.live_wrote, rel) {
+        return Left::Ours;
+    }
     match st.left.iter().find(|l| l.0.eq_ignore_ascii_case(rel)) {
         None => Left::Unknown,
         Some(l) if stamp(&p) == Some((l.1, l.2)) => Left::Ours,
@@ -810,7 +856,7 @@ fn left_now(st: &State, rel: &str) -> Left {
 }
 
 /// Whether the file at `rel` is the person's own and not an archive vicerpf wrote, and whether that is certain. `st` is the
-/// list before the change. What `mod live` wrote over a leftover has no record, so while its archives are there that is vicerpf's.
+/// list before the change.
 fn not_ours(st: &State, rel: &str) -> Option<bool> {
     if !st.root.join("rpf").join(rel).is_file() {
         return None;
@@ -821,8 +867,8 @@ fn not_ours(st: &State, rel: &str) -> Option<bool> {
     match left_now(st, rel) {
         _ if !holds(&leftovers(st), rel) => None,
         Left::Changed => Some(true),
-        Left::Unknown if st.live.is_none() => Some(false),
-        _ => None,
+        Left::Unknown => Some(false),
+        Left::Gone | Left::Ours => None,
     }
 }
 
@@ -866,10 +912,10 @@ fn left_paths(st: &State) -> Vec<String> {
 /// archives are rebuilt (from every mod's files that go into them) and the others stay as they are,
 /// unless all must be: `mod live` wrote into them, the game version changed, or one is missing. What an
 /// earlier change could not remove (`leftovers`) goes too, whatever `only` says, while it is still that file
-/// (`left_now`); one of a list that does not tell goes only when `only` is none or has it, or `mod live` may
-/// have written it. A file of the person's own where an archive goes is moved to a name of its own first
-/// (`not_ours`, `State::moved`). What it warns of is added to `notes`.
-fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, only: Option<BTreeSet<String>>, notes: &mut Vec<String>) -> Result<()> {
+/// (`left_now`); one of a list that does not tell goes only when `only` is none or has it. A file of the person's
+/// own where an archive goes is moved to a name of its own first (`not_ours`, `State::moved`). What it warns of is
+/// added to `notes`. Returns what to say of the files it moved, for `keep`: until the change is kept they may go back.
+fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, only: Option<BTreeSet<String>>, notes: &mut Vec<String>) -> Result<Vec<String>> {
     let rpf = st.root.join("rpf");
     let left = leftovers(st);
     let mut going = Vec::new();
@@ -879,7 +925,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
         match left_now(st, d) {
             Left::Gone | Left::Ours => going.push(d.clone()),
             Left::Changed => changed.push(d.clone()),
-            Left::Unknown if st.live.is_some() || only.as_ref().is_none_or(|o| o.contains(&d.to_ascii_lowercase())) => going.push(d.clone()),
+            Left::Unknown if only.as_ref().is_none_or(|o| o.contains(&d.to_ascii_lowercase())) => going.push(d.clone()),
             Left::Unknown => unknown.push(d.clone()),
         }
     }
@@ -936,14 +982,25 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
     st.entries = entries;
     st.types = (0..=255).filter_map(|t| ctx.exe.ext(t)).map(String::from).collect();
     st.live = None;
+    st.live_wrote.clear();
+    let mut moved = Vec::new();
     for ((rel, sure), (_, kept)) in own.iter().zip(&was.moved) {
         // part by part: the system's own separators
         let kept = kept.split('/').fold(rpf.clone(), |p, s| p.join(s));
         let what = if *sure { format!("Your own {rel} was kept as {}.", kept.display()) } else { format!("The {rel} that was there may be your own, so it was kept as {}.", kept.display()) };
-        note(notes, format!("{what} The game now reads the one built for your mods. To use yours again, uninstall the mods that go into it, then give it its old name back. If you don't need it, delete it."), "warning: ");
+        moved.push(format!("{what} The game now reads the one built for your mods. To use yours again, uninstall the mods that go into it, then give it its old name back. If you don't need it, delete it."));
     }
     report_conflicts(ctx.json, st, &|f| Ok(holds(&st.entries, f)), &exts, notes)?;
     report_or_loader(ctx.json, st, game, &exts, notes);
+    Ok(moved)
+}
+
+/// Saves the list, which keeps the change (the last step that can fail), then says what `deploy` returned.
+fn keep(st: &State, moved: Vec<String>, notes: &mut Vec<String>) -> Result<()> {
+    st.save()?;
+    for text in moved {
+        note(notes, text, "warning: ");
+    }
     Ok(())
 }
 
@@ -1137,13 +1194,13 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         }
         write_json(&staging.join(MANIFEST), &m)?;
         // built from the mod's own folder: a message names its files, not the copy's
-        deploy(ctx, game, st, Some((&name, src)), Some(touched), &mut notes).context(NotBuilt)?;
+        let moved = deploy(ctx, game, st, Some((&name, src)), Some(touched), &mut notes).context(NotBuilt)?;
         if pkg.exists() {
             patiently(|| std::fs::rename(&pkg, &old)).with_context(|| format!("moving {} aside", pkg.display()))?;
         }
         patiently(|| std::fs::rename(&staging, &pkg)).with_context(|| format!("moving the mod's files to {}", pkg.display()))?;
         // the change is kept from here
-        st.save()?;
+        keep(st, moved, &mut notes)?;
         for s in said {
             note(&mut notes, s, "");
         }
@@ -1167,9 +1224,9 @@ pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<
         if let Some(why) = broken(st) {
             bail!("{} stays installed: {why}", State::name(&m));
         }
-        deploy(ctx, game, st, None, Some(archives_of(game, &m)), &mut notes).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
+        let moved = deploy(ctx, game, st, None, Some(archives_of(game, &m)), &mut notes).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
         // its package, no longer listed, goes with what the change kept aside
-        st.save()?;
+        keep(st, moved, &mut notes)?;
         println!("uninstalled {}", State::name(&m));
         Ok(())
     })?;
@@ -1190,8 +1247,8 @@ pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Resu
         if let Some(why) = broken(st) {
             bail!("{name} stays where it was: {why}");
         }
-        deploy(ctx, game, st, None, Some(touched), &mut notes)?;
-        st.save()
+        let moved = deploy(ctx, game, st, None, Some(touched), &mut notes)?;
+        keep(st, moved, &mut notes)
     })?;
     notes.retain(|n| !before.contains(n));
     Ok(notes)
@@ -1304,8 +1361,9 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
         if !stale.is_empty() {
             eprintln!("warning: made for another game version, check them: {}", stale.join(", "));
         }
-        deploy(ctx, game, st, None, None, &mut Vec::new())?;
-        st.save()
+        let mut notes = Vec::new();
+        let moved = deploy(ctx, game, st, None, None, &mut notes)?;
+        keep(st, moved, &mut notes)
     })
 }
 
@@ -1678,20 +1736,45 @@ pub fn installed(root: &Path) -> Result<(Lock, Vec<(String, PathBuf)>)> {
     Ok((lock, mod_files(&st, None)))
 }
 
+/// Lists what `mod live` of `src` is about to put in place.
+fn packing(_held: &Lock, root: &Path, game: &Path, src: &Path, built: &[modpack::Built]) -> Result<()> {
+    let mut st = State::load(root)?;
+    let files = built.iter().map(|b| stamp(&b.tmp).map(|(size, time)| (b.rel.clone(), size, time)).with_context(|| format!("reading {}", b.tmp.display()))).collect::<Result<_>>()?;
+    st.packing = Some(Packing { src: src.display().to_string(), build: game_build(game)?, files });
+    st.save()
+}
+
+/// For `mod live` of `src`: `files` packed into the archives under `out`, `root`'s rpf, and listed (`track`). What it is
+/// about to put in place is saved first, so that one stopped in between is not taken for the person's own.
+pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<Vec<String>> {
+    let built = modpack::build(ctx, game, files, out, true)?;
+    if let Err(e) = packing(held, root, game, src, &built) {
+        for b in &built {
+            let _ = std::fs::remove_file(&b.tmp);
+        }
+        return Err(e);
+    }
+    let written = match modpack::commit(ctx, built) {
+        Ok(w) => w,
+        Err(e) => {
+            // what is in place all the same is listed, the rest dropped. If this fails too, the next command does it.
+            let _ = State::load(root).and_then(|s| s.save());
+            return Err(e);
+        }
+    };
+    for w in &written {
+        let _ = std::fs::remove_file(modpack::aside(&out.join(w)));
+    }
+    track(held, root, game, src, &written)?;
+    Ok(written)
+}
+
 /// For `mod live` of `src`: the archives it wrote under `root`'s rpf are listed as deployed, so that the
 /// next deploy (its own when it stops, or an install, uninstall or redeploy) rebuilds or removes them,
 /// and `mod list` says that they hold the live folder's edits.
-pub fn track(_held: &Lock, root: &Path, game: &Path, src: &Path, rels: &[String]) -> Result<()> {
+fn track(_held: &Lock, root: &Path, game: &Path, src: &Path, rels: &[String]) -> Result<()> {
     let mut st = State::load(root)?;
-    st.built_for = game_build(game)?;
-    st.live = Some(src.display().to_string());
-    // what it wrote is not what an earlier change could not remove
-    st.left.retain(|l| !holds(rels, &l.0));
-    for r in rels {
-        if !holds(&st.deployed, r) {
-            st.deployed.push(r.clone());
-        }
-    }
+    st.live_has(&src.display().to_string(), &game_build(game)?, rels);
     st.save()
 }
 
@@ -1872,6 +1955,15 @@ fn walk_reads(ctx: &Ctx, a: &vicerpf_core::rpf::Archive, orig: Option<&vicerpf_c
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// The notes of this thread, as printed.
+        static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn said(text: &str) {
+        SAID.with_borrow_mut(|s| s.push(text.to_string()));
+    }
 
     /// VIctory's request log: files by id, requests by file, offset and size; title paths as package paths.
     #[test]
@@ -2589,6 +2681,136 @@ pub(crate) mod tests {
             let files: Vec<String> = snapshot(&root).into_iter().map(|f| f.0).filter(|f| f.starts_with("rpf/")).collect();
             assert_eq!(files, ["rpf/a.rpf"], "{what}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A stopped `mod live` wrote b.rpf only: the player's file where vicerpf 0.9.8 left an a.rpf is kept, b.rpf is live's
+    /// own and goes. A list from before the names were saved keeps the file too, and no change deletes it.
+    #[test]
+    fn a_stopped_live_does_not_claim_the_players_archive() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-liveclaim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        std::fs::copy(g.join("b.rpf"), g.join("c.rpf")).unwrap();
+        let (into_a, into_c) = (a_mod(&dir, "m1", INTO_A), a_mod(&dir, "m2", &[("c.rpf/lang.json", EDIT[0].1)]));
+        let mut wrong = Vec::new();
+        for old in [false, true] {
+            let root = dir.join(if old { "old" } else { "new" });
+            let rpf = root.join("rpf");
+            leave_unknown(&root, "a.rpf", OWN);
+            std::fs::write(rpf.join("b.rpf"), b"what live wrote").unwrap();
+            track(&lock(&root).unwrap(), &root, &g, &dir, &["b.rpf".to_string()]).unwrap();
+            if old {
+                let list = root.join("vicerpf").join("mods.json");
+                let mut v = read_json(&list).unwrap();
+                assert!(v["live"].is_string());
+                v.as_object_mut().unwrap().retain(|k, _| k != "live_wrote" && k != "packing");
+                write_json(&list, &v).unwrap();
+                install(&ctx, &g, &root, &into_c, false).unwrap();
+                if std::fs::read(rpf.join("a.rpf")).ok().as_deref() != Some(OWN) {
+                    wrong.push("old: a change about c.rpf took the player's file".to_string());
+                }
+            }
+            let said = install(&ctx, &g, &root, &into_a, false).unwrap().notes;
+            wrong.extend(kept_wrong(if old { "old" } else { "new" }, &root, Some(&said)));
+            if rpf.join("b.rpf.kept").exists() || (!old && rpf.join("b.rpf").exists()) {
+                wrong.push(format!("old {old}: live's own archive is still there"));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `mod live` stopped between putting its archive in place and listing it: that is still its own, not the player's. A
+    /// name it saved but never wrote claims nothing.
+    #[test]
+    fn a_live_stopped_while_it_writes_knows_its_own_archive() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-livestop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let into_a = a_mod(&dir, "m1", INTO_A);
+        let mut wrong = Vec::new();
+        for (what, placed, own) in [("placed", true, false), ("not placed", false, false), ("not placed, the player's own there", false, true)] {
+            let root = dir.join(what);
+            let rpf = root.join("rpf");
+            std::fs::create_dir_all(root.join("vicerpf")).unwrap();
+            let files = vec![("a.rpf/hello.txt".to_string(), into_a.join("a.rpf").join("hello.txt"))];
+            let built = crate::modpack::build(&ctx, &g, files, &rpf, true).unwrap();
+            assert_eq!(built.len(), 1);
+            packing(&lock(&root).unwrap(), &root, &g, &dir, &built).unwrap();
+            if placed {
+                crate::modpack::commit(&ctx, built).unwrap();
+            }
+            if own {
+                std::fs::write(rpf.join("a.rpf"), OWN).unwrap();
+            }
+            let st = State::load(&root).unwrap();
+            if (st.live.is_some(), holds(&st.deployed, "a.rpf"), holds(&st.live_wrote, "a.rpf")) != (placed, placed, placed) {
+                wrong.push(format!("{what}: listed {:?} {:?} {:?}", st.live, st.deployed, st.live_wrote));
+            }
+            let said = install(&ctx, &g, &root, &into_a, false).unwrap().notes;
+            if own {
+                wrong.extend(kept_wrong(what, &root, Some(&said)));
+            } else if said.iter().any(|n| n.contains("kept as")) || rpf.join("a.rpf.kept").exists() {
+                wrong.push(format!("{what}: live's own archive was kept: {said:?}"));
+            }
+            uninstall(&ctx, &g, &root, "m1").unwrap();
+            if rpf.join("a.rpf").exists() {
+                wrong.push(format!("{what}: a.rpf stays after the uninstall"));
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// "was kept as" is said when the change is kept, not by one that fails after the archives were built: that puts the
+    /// file back.
+    #[test]
+    fn a_change_that_fails_late_does_not_say_kept() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-latefail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let a = root.join("rpf").join("a.rpf");
+        let kept_said = || SAID.take().iter().filter(|n| n.contains("kept as")).count();
+        install(&ctx, &g, &root, &a_mod(&dir.join("v1"), "m1", EDIT), false).unwrap();
+        std::fs::write(&a, OWN).unwrap();
+        SAID.take();
+        #[cfg(windows)]
+        {
+            // the installed package cannot be moved aside for the new one
+            use std::os::windows::fs::OpenOptionsExt;
+            // undoing takes the archives off the list of signed ones: the loader then turns the signature check off
+            let there = || snapshot(&root).into_iter().filter(|f| f.0 != format!("rpf/{}", modpack::SIGNED)).collect::<Vec<_>>();
+            let before = there();
+            let f = root.join("vicerpf").join("packages").join("m1").join("b.rpf").join("lang.json");
+            let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap();
+            let e = install(&ctx, &g, &root, &a_mod(&dir.join("v2"), "m1", INTO_A), false).unwrap_err();
+            drop(open);
+            assert!(!e.is::<NotBuilt>(), "{e:#}");
+            assert_eq!(kept_said(), 0);
+            assert!(there() == before, "the change was not undone");
+        }
+        install(&ctx, &g, &root, &a_mod(&dir.join("v2"), "m1", INTO_A), false).unwrap();
+        assert_eq!((kept_said(), kept_wrong("install", &root, None)), (1, Vec::new()));
+        // the player's own in place of the mods' one, and a list that does not have it
+        std::fs::remove_file(root.join("rpf").join("a.rpf.kept")).unwrap();
+        std::fs::write(&a, OWN).unwrap();
+        let mut st = State::load(&root).unwrap();
+        st.deployed.clear();
+        st.save().unwrap();
+        let e = change(&root, |st| {
+            deploy(&ctx, &g, st, None, None, &mut Vec::new())?;
+            assert_ne!(std::fs::read(&a).unwrap(), OWN);
+            bail!("no room for the list")
+        });
+        assert!(e.unwrap_err().to_string().contains("no room"));
+        assert_eq!((kept_said(), std::fs::read(&a).unwrap()), (0, OWN.to_vec()));
+        redeploy(&ctx, &g, &root).unwrap();
+        assert_eq!((kept_said(), kept_wrong("redeploy", &root, None)), (1, Vec::new()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
