@@ -1183,6 +1183,7 @@ fn replaced(old: &Value, new: &Value, zip: bool) -> String {
 /// `install`, with the name another tool's package gets when it gives none, and what that name is from ("zip" or "folder"):
 /// None for its folder's name.
 fn install_as(ctx: &Ctx, game: &Path, root: &Path, src: &Path, name: Option<(&str, &str)>, force: bool) -> Result<Installed> {
+    ensure!(src.exists(), "there is no {}", src.display());
     let mut notes = Vec::new();
     // another tool's package: made into a mod folder of vicerpf's own first
     if crate::foreign::kind(src).is_some() {
@@ -2429,6 +2430,8 @@ pub(crate) mod tests {
         let before = snapshot(&root);
         assert_eq!(before.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["rpf/a.rpf", "vicerpf/lock", "vicerpf/mods.json", "vicerpf/packages/m1/a.rpf/hello.txt", "vicerpf/packages/m1/vicerpf-mod.json"]);
         let bad = a_mod(&dir, "m2", &[("a.rpf/hello.txt", b"from m2"), ("b.rpf/lang.json", b"{ not json")]);
+        let gone = dir.join("gone.zip");
+        assert_eq!(install(&ctx, &g, &root, &gone, false).unwrap_err().to_string(), format!("there is no {}", gone.display()));
         let e = install(&ctx, &g, &root, &bad, false).unwrap_err();
         assert!(e.is::<NotBuilt>(), "{e:#}");
         assert_eq!(snapshot(&root), before);
