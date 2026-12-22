@@ -2315,7 +2315,8 @@ dictionary's or a fragment's drawables without their own roots.
   - An entry of the bone table is the bone all the meshlet's vertices are on, or 0xFFFF when they are on
     several. A few meshlets of the lower levels name one bone and still have vertices on another (`stanier_mid.zft`
     level 1 and `stanier.zft`), so the game may not need it exact. Three shaders
-    (FA9CC069, 389206D1 and 469EBE36) have 0xFFFF for every meshlet of a geometry with bone numbers. `carwrite` keeps the triangles of one bone in meshlets of their own.
+    (FA9CC069, 389206D1 and 469EBE36) have 0xFFFF for every meshlet of a geometry with bone numbers. `carwrite`
+    keeps the triangles of one bone in meshlets of their own, and names no bone when none of the donor's meshlets does.
   - The bone table is a u16 a meshlet, right after the references. The buffer's length is the end of the
     references rounded up to 4, plus the table, rounded up to 16 (700 of 700
     geometries with a table, 15,293 meshlets). Without a table it is the end of the references rounded up
