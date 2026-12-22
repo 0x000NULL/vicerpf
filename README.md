@@ -30,6 +30,17 @@ each file's SHA-256 in `SHA256SUMS`. A copy from anywhere else isn't from me.
 Some GitHub repos that show up next to the real GTA VI tools look like malware. Two are named OpenIV and one says it's
 a PC port. They link to installers. Don't run them.
 
+## Install a mod
+
+1. Start `vicerpf.exe` and pick the game folder if it asks (steps 1 and 2 below).
+2. Click Changes, then "Install a mod...", and pick the mod's `.zip`. You can also drop the zip anywhere in the window.
+3. The panel says when it's installed, or what's wrong with the zip. If it warns that the mod loader is missing, click
+   "Download the mod loader".
+4. Start the game under your layer like normal.
+
+If the mod was made for another game version, the window asks before it installs it. To remove a mod, click Uninstall
+next to it in the same panel.
+
 ## First mod in 5 minutes
 
 This is for GTA VI for Xbox Series (1.0.2.1) on Windows, under any Xbox compatibility layer. That's VIctory, darner,

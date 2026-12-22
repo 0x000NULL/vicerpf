@@ -131,8 +131,14 @@ any file on a store are refused when given, in one sentence that says what the e
 after a build, so a second build repeats them) until **Build and install** makes them a mod (its name, version, author and
 description from the fields above it) and installs it with the mod manager (below); **Check** reads them
 as `mod check` does first, and the toast says which folder it went into and that the mod loader there
-is how the game gets it; a build that fails says why and installs nothing. Below the staged changes the
-panel lists the installed mods (`mod list`), each with up and down buttons (`mod order`) and an **Uninstall**
+is how the game gets it; a build that fails says why and installs nothing. Below the staged changes,
+**Install a mod...** installs a mod you downloaded, from its `.zip` (`mod install`, below). You can pick more than one.
+Dropping a `.zip` anywhere in the window does the same, also on an entry: a zip is a mod there, never a replacement.
+They install one after another, and the panel keeps what happened to each: the mod's name, the warnings `mod install`
+prints (`conflict: ...`, a file it left out), or why it was not installed. A failed install changes nothing. A mod for
+another game version is a question with **Install it anyway** and **Cancel**, as `--force` is in a terminal. Any other
+file dropped where nothing takes it is refused with a message, and the page stays open. The panel then lists the
+installed mods (`mod list`), each with up and down buttons (`mod order`) and an **Uninstall**
 button (`mod uninstall`: the mod goes and the archives it went into are rebuilt from the others), and
 **Redeploy all** (`mod redeploy`); **Live** keeps the staged changes in step with the running game (`mod
 live` into the mods folder with the installed mods; turning it off gives them their own archives back).
@@ -145,7 +151,7 @@ shows each one's output as it comes and its end, and Stop ends one (Live by clos
 cleans up as Ctrl+C makes it do). It is served on 127.0.0.1 only. The page is served with
 a token made at each start, every `/api/` request must carry it, and a request is refused (before its body
 is read) when its Host is not this server's own address, its Origin is another page, or its body is longer
-than the route takes; a path the page names (a staged file) must be relative and stay below the work
+than the route takes (16 GB for a mod's zip, which goes to a temporary file as it arrives, not into memory); a path the page names (a staged file) must be relative and stay below the work
 folder (no trailing dot or space, no device name such as `CON`, as for a mod's name); every reply forbids
 framing the page (a page of another site cannot lay it under its own text and take the clicks). A program that fetches the page can read the token: this keeps out other web pages and blind
 requests, not other programs of the same user. `--serve` only serves it, for any browser.
@@ -173,9 +179,9 @@ loader is refused). `vicerpf mod loader [--mods <folder>]` does the same from a 
 downloads (`--yes` doesn't ask), and `--from <file>` takes a loader you have. From 0.4.0 the release zips do not
 carry the loader; it is built and released, with its proof of origin, in its own repository.
 
-**Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is the window that takes over from this one. The
-WebView window above gets no new features. The app starts `vicerpf gui <game folder> --serve` as its backend and
-calls the same local API, so vicerpf reads the package and the app only draws.
+**Native app.** `vicerpf-app [<game folder>]` (app/, on egui) is a second window, still being built. The WebView
+window above is the one in the release zips, and new features go there. The app starts `vicerpf gui <game folder>
+--serve` as its backend and calls the same local API, so vicerpf reads the package and the app only draws.
 
 **First run.** Started with no folder, it asks for the game folder (**Browse…** picks it) and keeps it for the next
 start (`app.json` in the vicerpf data folder). With no name list yet, it offers to build one in the background: from
@@ -1858,8 +1864,8 @@ mod install makes of it:
   plugins for a framework, which ViceHook's installer installs. HorizonMods packs write only under
   `<game>\horizon`, never into the game's archives.
 
-`mod install` also takes a `.zip`. The mod folder in it is the one with `vicerpf-mod.json`: at the zip's
-top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in its one top folder. The zip is
+`mod install` also takes a `.zip`, and so does **Install a mod...** in the window. The mod folder in it is the one
+with `vicerpf-mod.json`: at the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in its one top folder. The zip is
 unpacked into a temporary folder, installed from there, and the copy is removed. A zip entry whose path
 leaves the folder, or that is a link, is refused before anything is installed.
 

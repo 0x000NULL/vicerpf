@@ -19,12 +19,14 @@
 //! mods), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
 //! navmesh, lights, water or height, src/world.rs), /api/world (the terrain tiles), /api/search?q= (full-text hits), /api/jobs,
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
-//! in the body), /api/build?name=&version=&author=&description=, /api/uninstall?name=, /api/order?name=&to=,
+//! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
+//! 409 with {error, want, have} for a mod of another game version, which force=1 installs), /api/uninstall?name=, /api/order?name=&to=,
 //! /api/job?kind=[&other=], /api/job-stop?id=.
 //!
 //! Only this page may call the API: the page is served with a token made at start, every /api/ request carries it
 //! (`&t=`), the Host must be this server's own address and an Origin its own page. All of that is checked, and the
-//! length a route takes is capped, before a body is read.
+//! length a route takes is capped, before a body is read. A body is held in memory, but a mod's zip (it can be many GB) is written
+//! to a temporary file as it arrives.
 
 use crate::dav::{pct_decode, Node, Tree};
 use crate::{awc, convert, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
@@ -542,9 +544,29 @@ impl App<'_> {
         let description = if description.trim().is_empty() { "made in vicerpf gui" } else { description.trim() };
         mods::init(&self.work, name, version, author.trim(), description, &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
-        mods::install(self.ctx, &self.game, &self.mods_root(), &self.work, false)?;
+        let done = mods::install(self.ctx, &self.game, &self.mods_root(), &self.work, false)?;
         // the page shows the warning: nobody reads the console of a window they double-clicked
-        Ok(json!({ "installed": name, "mods": self.mods_root(), "warning": mods::loader_missing(&self.mods_root()) }))
+        Ok(json!({ "installed": name, "mods": self.mods_root(), "warning": mods::loader_missing(&self.mods_root()), "notes": done.notes }))
+    }
+
+    /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
+    /// file first, however long it takes, then installed by one request at a time (`mods::install_zip` unpacks into one folder
+    /// for the whole program). A mod it does not take is the caller's error, with every word of the reason.
+    fn install(&self, r: &mut impl Read, len: u64, name: &str, force: bool) -> Result<Reply> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("vicerpf-install-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let _gone = Gone(dir.clone());
+        let zip = under(&dir, name).or_else(|_| under(&dir, "mod.zip"));
+        let zip = spool(r, len, zip)?;
+        let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        let root = self.mods_root();
+        match mods::install_zip(self.ctx, &self.game, &root, &zip, force) {
+            Ok(i) => {
+                let notes: Vec<String> = i.notes.iter().map(|n| without_temp(n)).collect();
+                ok_json(json!({ "installed": i.name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes }))
+            }
+            Err(e) => Ok(not_installed(&e)),
+        }
     }
 
     /// The installed mods (the manager's `mod list`), and the folder they are in.
@@ -907,6 +929,11 @@ impl App<'_> {
             let refused = refusal(&target, &headers, self.port, &self.token).or_else(|| (len > body_cap(&method, &target)).then_some(("413 Payload Too Large", "too large")));
             let reply = match refused {
                 Some((status, why)) => Ok(Reply { status, kind: "text/plain", body: why.into(), name: None }),
+                // not read into memory: a mod's zip can be larger than that
+                None if method == "POST" && target.split('?').next() == Some("/api/install") => {
+                    let q = query(&target);
+                    self.install(&mut r, len as u64, q.get("name").map_or("mod.zip", String::as_str), q.get("force").is_some_and(|f| f == "1"))
+                }
                 None => {
                     // what arrives, not what the header declares, takes the memory
                     let mut body = Vec::new();
@@ -933,6 +960,64 @@ impl App<'_> {
             }
         }
     }
+}
+
+/// A temporary folder, removed when it goes out of use.
+struct Gone(PathBuf);
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Writes the next `len` bytes of `r` to the file `to`. A disk that does not take them fails it only once all of them are read:
+/// the page gets the reason instead of a connection that closed on it.
+fn spool(r: &mut impl Read, len: u64, to: Result<PathBuf>) -> Result<PathBuf> {
+    let mut out = to.and_then(|to| Ok((std::fs::File::create(&to).with_context(|| format!("writing {}", to.display()))?, to)));
+    let (mut buf, mut left) = (vec![0u8; 1 << 20], len);
+    while left > 0 {
+        let n = r.read(&mut buf[..left.min(1 << 20) as usize])?;
+        ensure!(n > 0, "request cut short");
+        left -= n as u64;
+        let wrote = out.as_mut().map_or(Ok(()), |(f, to)| f.write_all(&buf[..n]).with_context(|| format!("writing {}", to.display())));
+        if let Err(e) = wrote {
+            out = Err(e);
+        }
+    }
+    out.map(|(_, to)| to)
+}
+
+/// `text` without the temporary folders a dropped zip goes through: the person knows its files by their place in the zip.
+fn without_temp(text: &str) -> String {
+    let start = std::env::temp_dir().join("vicerpf-").display().to_string();
+    let mut parts = text.split(start.as_str());
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        // the rest of the folder's name (install-1234-0, zip-1234)
+        let p = p.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+        match p.strip_prefix(['/', '\\']) {
+            Some(inside) => out.push_str(inside),
+            None => {
+                out.push_str("the zip");
+                out.push_str(p);
+            }
+        }
+    }
+    out
+}
+
+/// The reply for a zip that was not installed: 409 with both versions for a mod of another game version, which the page asks
+/// about, else 400 with the reason.
+fn not_installed(e: &anyhow::Error) -> Reply {
+    let Some(w) = e.downcast_ref::<mods::WrongBuild>() else {
+        return Reply { status: "400 Bad Request", kind: "text/plain; charset=utf-8", body: without_temp(&crate::explain(e)).into_bytes(), name: None };
+    };
+    let why = if w.want.is_empty() {
+        format!("{} does not say which game version it was made for, and this game is {}.", w.name, w.have)
+    } else {
+        format!("{} was made for game version {}, and this game is {}.", w.name, w.want, w.have)
+    };
+    Reply { status: "409 Conflict", kind: "application/json", body: json!({ "error": why, "want": w.want, "have": w.have }).to_string().into_bytes(), name: None }
 }
 
 /// One line of a request's head, at most 16 KB (read before the gate, so it takes only so much memory from whoever is connected).
@@ -1105,11 +1190,13 @@ fn refusal(target: &str, h: &HashMap<String, String>, port: u16, token: &str) ->
     None
 }
 
-/// The most a request to a route may send: a file to stage, or a loader to copy; the rest take no body.
+/// The most a request to a route may send: a file to stage, a loader to copy, or a mod's zip (written to disk as it arrives, so
+/// its size costs no memory); the rest take no body.
 fn body_cap(method: &str, target: &str) -> usize {
     match (method, target.split('?').next().unwrap_or("")) {
         ("POST", "/api/stage") => 1 << 30,
         ("POST", "/api/loader") => 1 << 24,
+        ("POST", "/api/install") => 1 << 34,
         _ => 0,
     }
 }
@@ -1332,8 +1419,8 @@ mod tests {
         let holes = |s: &str| -> std::collections::BTreeSet<String> { s.split('{').skip(1).filter_map(|x| x.split_once('}')).map(|x| x.0.to_string()).collect() };
         let langs = languages(None);
         let en = langs["en"]["texts"].as_object().unwrap();
-        // the native app (whose texts these are), and the server for what it sends to be shown (why a pack has no name)
-        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"));
+        // the native app (whose texts these are), the window's page, and the server for what it sends to be shown (why a pack has no name)
+        let page = concat!(include_str!("../app/src/main.rs"), include_str!("../app/src/browse.rs"), include_str!("../app/src/map.rs"), include_str!("../app/src/sound.rs"), include_str!("../app/src/changes.rs"), include_str!("../app/src/tools.rs"), include_str!("../app/src/model.rs"), include_str!("../app/src/world.rs"), include_str!("gui.rs"), include_str!("gui.html"));
         for k in en.keys().filter(|k| !k.contains('{') && *k != "machine-made") {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");
@@ -1412,6 +1499,45 @@ mod tests {
         let log = Mutex::new(Vec::new());
         keep_lines(Box::new(&b"one\ntwo\r\nthree 10%\rthree 20%\rlast"[..]), &log);
         assert_eq!(*log.lock().unwrap(), ["one", "two", "three 10%", "three 20%", "last"]);
+    }
+
+    /// A mod's zip goes to disk as it arrives; one the disk does not take is read to its end, and a request that stops early fails.
+    #[test]
+    fn a_zip_is_written_as_it_arrives() {
+        let dir = Gone(std::env::temp_dir().join(format!("vicerpf-spool-{}", std::process::id())));
+        let sent = [7u8; 3000];
+        let to = under(&dir.0, "a mod.zip").unwrap();
+        let mut r = &sent[..];
+        assert_eq!(std::fs::read(spool(&mut r, 2000, Ok(to.clone())).unwrap()).unwrap(), &sent[..2000]);
+        assert_eq!(r.len(), 1000, "the next request's bytes stay");
+        let mut r = &sent[..];
+        // a folder of that name: the file cannot be made
+        assert!(spool(&mut r, 2000, Ok(dir.0.clone())).unwrap_err().to_string().starts_with("writing "));
+        assert_eq!(r.len(), 1000);
+        assert_eq!(spool(&mut &sent[..], 3001, Ok(to)).unwrap_err().to_string(), "request cut short");
+        for bad in ["../x.zip", "a/../../x.zip", "C:x.zip", "nul.zip", ""] {
+            assert!(under(&dir.0, bad).is_err(), "{bad}");
+        }
+        let gone = dir.0.clone();
+        drop(dir);
+        assert!(!gone.exists());
+    }
+
+    /// A zip that is not installed: another game version is a question (409, both versions), anything else its own reason (400),
+    /// without the temporary folders it went through.
+    #[test]
+    fn a_zip_that_is_not_installed_says_why() {
+        let wrong = |want: &str| not_installed(&anyhow::Error::new(mods::WrongBuild { name: "m1".into(), want: want.into(), have: "1.0.2.1".into() }).context("installing m1.zip"));
+        let r = wrong("1.0.1.0");
+        let v: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!((r.status, &v["want"], &v["have"]), ("409 Conflict", &json!("1.0.1.0"), &json!("1.0.2.1")));
+        assert_eq!(v["error"], "m1 was made for game version 1.0.1.0, and this game is 1.0.2.1.");
+        assert!(serde_json::from_slice::<Value>(&wrong("").body).unwrap()["error"].as_str().unwrap().contains("does not say which game version"));
+        let tmp = |s: &str| std::env::temp_dir().join(s);
+        let r = not_installed(&anyhow::anyhow!("no manifest").context(format!("installing {}", tmp("vicerpf-install-12-0").join("m1.zip").display())));
+        assert_eq!((r.status, String::from_utf8(r.body).unwrap().as_str()), ("400 Bad Request", "installing m1.zip: no manifest"));
+        assert_eq!(without_temp(&format!("{}: a package", tmp("vicerpf-zip-12").display())), "the zip: a package");
+        assert_eq!(without_temp("conflict: a/b"), "conflict: a/b");
     }
 
     /// A file the server will not take is the caller's error (400), with its reason; a failure of its own is 500.
@@ -1503,7 +1629,9 @@ mod tests {
     fn a_route_takes_only_what_it_can_use() {
         assert_eq!(body_cap("POST", "/api/stage?p=/x&as=&t=1"), 1 << 30);
         assert_eq!(body_cap("POST", "/api/loader?t=1"), 1 << 24);
-        for (m, t) in [("POST", "/api/unstage?f=x"), ("POST", "/api/build"), ("POST", "/api/uninstall?name=x"), ("GET", "/api/raw?p=/x"), ("GET", "/"), ("POST", "/api/stage/../loader")] {
+        // a mod's zip goes to disk, not to memory
+        assert_eq!(body_cap("POST", "/api/install?name=m.zip&t=1"), 1 << 34);
+        for (m, t) in [("POST", "/api/unstage?f=x"), ("POST", "/api/build"), ("POST", "/api/uninstall?name=x"), ("GET", "/api/install"), ("GET", "/api/raw?p=/x"), ("GET", "/"), ("POST", "/api/stage/../loader")] {
             assert_eq!(body_cap(m, t), 0, "{m} {t}");
         }
     }
