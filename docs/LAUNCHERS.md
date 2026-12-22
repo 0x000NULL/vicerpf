@@ -41,8 +41,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    ```
 
    One line of JSON per archive written (`{"archive": "data.rpf", "files": 1, "signed": false, "written": "..."}`;
-   a texture store has `store` in place of `archive`). The `clash` and `or_loader_unread` lines of step 5 can come
-   after them. The last line is plain text, not JSON:
+   a texture store has `store` in place of `archive`). The `conflict`, `clash` and `or_loader_unread` lines of step 5
+   can come after them. The last line is plain text, not JSON:
    `installed <name> (2 of 5 in load order)`. It exits non-zero and leaves the mods folder as it was
    when anything fails, with the reason on stderr.
 5. List what is installed, in load order (later ones win where two change the same thing):

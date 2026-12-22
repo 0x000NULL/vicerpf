@@ -2025,7 +2025,7 @@ uninstall whose rebuild of the other mods fails changes nothing). `mods.json` na
 starts and is written beside and renamed; a command that was stopped half way is undone by the next `mod`
 command (`mod list` too), which says so and removes what it left (`.partial` and `.old` files, packages
 the list does not name). One command at a time changes a mods folder (a lock on `vicerpf\lock`): another
-says so and stops, and `mod list` then only reads.
+waits up to a second, then says so and stops, and `mod list` then only reads.
 
 Every change rebuilds the archives it touches (those of the mod installed, upgraded, removed or moved),
 each from all installed mods' files for it, in load order, into the folder the loader reads, and deletes

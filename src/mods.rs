@@ -3100,7 +3100,8 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A change returns what it changed of the conflicts, not the ones that were there.
+    /// A change returns what it changed of the conflicts, not the ones that were there. The same for a mod of
+    /// or_loader.dll that can't be read.
     #[test]
     fn a_change_does_not_return_an_old_conflict() {
         let ctx = crate::modpack::tests::ctx();
@@ -3111,7 +3112,10 @@ pub(crate) mod tests {
         for (m, text) in [("m1", &b"one"[..]), ("m2", b"two")] {
             install(&ctx, &g, &root, &a_mod(&dir, m, &[("a.rpf/hello.txt", text)]), false).unwrap();
         }
-        install(&ctx, &g, &root, &a_mod(&dir, "m3", EDIT), false).unwrap();
+        std::fs::create_dir_all(g.join("mods").join("broken")).unwrap();
+        std::fs::write(g.join("mods").join("broken").join("mod.json"), b"{").unwrap();
+        let said = install(&ctx, &g, &root, &a_mod(&dir, "m3", EDIT), false).unwrap().notes;
+        assert!(said.iter().any(|n| n.contains("broken")), "{said:?}");
         assert_eq!(order(&ctx, &g, &root, "m3", 1).unwrap(), Vec::<String>::new());
         assert_eq!(uninstall(&ctx, &g, &root, "m3").unwrap(), Vec::<String>::new());
         // who wins is another now
@@ -3276,7 +3280,8 @@ pub(crate) mod tests {
             ends.join().unwrap();
             assert!(lock(&root).is_err(), "installed {installed}: two hold the lock");
             drop(got);
-            assert_eq!(root.exists(), installed, "the folder it made");
+            // with nothing installed the empty folder can stay: this try can land while the other one removes it
+            assert!(root.exists() || !installed, "the mods folder is gone");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
