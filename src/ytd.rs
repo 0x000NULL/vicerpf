@@ -283,8 +283,15 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, usize, Vec<Done>)> {
 
 /// GTA V's `.ytd` `d` as a GTA VI `.ztd`.
 pub fn convert(d: &[u8]) -> Result<Converted> {
+    convert_some(d, |_| true)
+}
+
+/// `convert` with only the textures whose name `want` takes.
+fn convert_some(d: &[u8], want: impl Fn(&str) -> bool) -> Result<Converted> {
     let (v, p) = blocks(d)?;
-    let (textures, left) = read(&v, &p)?;
+    let (all, mut left) = read(&v, &p)?;
+    let (textures, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| want(&t.name));
+    left.extend(others.into_iter().map(|t| (t.name, "the list does not name it".to_string())));
     if textures.is_empty() {
         let mut whys: Vec<_> = left.iter().take(5).map(|(n, why)| format!("{n}: {why}")).collect();
         if left.len() > whys.len() {
@@ -334,52 +341,84 @@ struct ForStore {
     to: String,
     /// the PNG's place in the mod folder
     path: PathBuf,
-    /// the game has no texture of that name
-    new: bool,
+    /// the size and DXGI format of the game's own texture there, none when no store has one of that name
+    was: Option<(u32, u32, u32)>,
+    /// the size of this one
+    size: (u32, u32),
     png: Vec<u8>,
 }
 
-/// The textures of `c` that `map` names (a line each: GTA V name, GTA VI name or 16 hex digits), each for the store of
-/// the game folder `game` that has it, and the ones left out with why.
-fn for_stores(c: &Converted, map: &str, game: &Path, stores: &Stores) -> Result<(Vec<ForStore>, Vec<(String, String)>)> {
-    let (virt, d) = crate::modpack::sized(&c.file).context("the .ztd does not read back")?;
-    let textures = texture::dictionary(&XBOX_SERIES, d, virt as usize)?;
-    let (mut out, mut left) = (Vec::<ForStore>::new(), c.left.clone());
-    let mut named = HashSet::new();
-    for (i, line) in map.trim_start_matches('\u{feff}').lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
-        let (from, to) = line.split_once(',').map(|(a, b)| (a.trim(), b.trim())).filter(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains(',')).with_context(|| format!("line {}: \"{line}\" is not a GTA V name, a comma and a GTA VI name", i + 1))?;
-        named.insert(joaat(from));
+impl ForStore {
+    /// What to know about it before it is packed.
+    fn note(&self) -> String {
+        match self.was {
+            None => "  (no texture store has that name, so it is a new one)".into(),
+            Some((w, h, _)) if (w, h) != self.size => format!("  ({} x {}, the game's is {w} x {h}: its format may change, see docs/REFERENCE.md)", self.size.0, self.size.1),
+            _ => String::new(),
+        }
+    }
+}
+
+/// The lines of a `--map` list: line number, GTA V name, GTA VI name or 16 hex digits.
+fn listed(map: &str) -> Result<Vec<(usize, &str, &str)>> {
+    let lines = map.trim_start_matches('\u{feff}').lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+    lines
+        .map(|(i, line)| {
+            let (from, to) = line.split_once(',').map(|(a, b)| (a.trim(), b.trim())).filter(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains(',')).with_context(|| format!("line {}: \"{line}\" is not a GTA V name, a comma and a GTA VI name", i + 1))?;
+            Ok((i + 1, from, to))
+        })
+        .collect()
+}
+
+/// The textures of the `.ytd` `d` that `map` names, each for every store of the game folder `game` that has it (which of
+/// two the game reads is not known), and the ones left out with why.
+fn for_stores(d: &[u8], map: &str, game: &Path, stores: &Stores) -> Result<(Vec<ForStore>, Vec<(String, String)>)> {
+    let lines = listed(map)?;
+    let named: HashSet<u32> = lines.iter().map(|l| joaat(l.1)).collect();
+    let c = convert_some(d, |name| named.contains(&joaat(name)))?;
+    let (virt, z) = crate::modpack::sized(&c.file).context("the .ztd does not read back")?;
+    let textures = texture::dictionary(&XBOX_SERIES, z, virt as usize)?;
+    let (mut out, mut left) = (Vec::<ForStore>::new(), c.left);
+    for (line, from, to) in lines {
         let Some(t) = textures.iter().find(|t| joaat(&t.name) == joaat(from)) else {
-            if !c.left.iter().any(|l| joaat(&l.0) == joaat(from)) {
+            if !left.iter().any(|l| joaat(&l.0) == joaat(from)) {
                 left.push((from.to_string(), "the .ytd has no texture of that name".into()));
             }
             continue;
         };
         let hash = stores.stored(crate::ttpf::key(to));
-        let store = stores.file(hash);
-        let file = match store {
-            Some(p) => p.strip_prefix(game).with_context(|| p.display().to_string())?.to_path_buf(),
-            // the store a new name belongs in goes by its hash's last bit (docs/FORMAT.md, the index reader)
-            None => Path::new("data/ttdb/vehicles").join(format!("ttdb_vehicles_loose_{}_1.ttpf", hash & 1)),
-        };
-        let path = file.join(format!("{hash:016x}.png"));
-        if let Some(o) = out.iter().find(|o| o.path == path) {
-            bail!("line {}: {to} is the same GTA VI texture as {}, which gets {}", i + 1, o.to, o.from);
+        let mut places = Vec::new();
+        for (p, w) in stores.all(hash) {
+            places.push((p.strip_prefix(game).with_context(|| p.display().to_string())?.to_path_buf(), Some((w.width, w.height, w.dxgi))));
         }
-        match texture::level0(t).and_then(|l| texture::png(t, &l)) {
-            Ok(png) => out.push(ForStore { from: t.name.clone(), to: to.to_string(), path, new: store.is_none(), png }),
-            Err(e) => left.push((t.name.clone(), format!("{e:#}"))),
+        if places.is_empty() {
+            // the store a new name belongs in goes by its hash's last bit (docs/FORMAT.md, the index reader)
+            places.push((Path::new("data/ttdb/vehicles").join(format!("ttdb_vehicles_loose_{}_1.ttpf", hash & 1)), None));
+        }
+        let png = match texture::level0(t).and_then(|l| texture::png(t, &l)) {
+            Ok(png) => png,
+            Err(_) => {
+                left.push((t.name.clone(), format!("its format (DXGI {}) has no PNG form", t.format.dxgi)));
+                continue;
+            }
+        };
+        for (file, was) in places {
+            let path = file.join(format!("{hash:016x}.png"));
+            if let Some(o) = out.iter().find(|o| o.path == path) {
+                bail!("line {line}: {to} is the same GTA VI texture as {}, which gets {}", o.to, o.from);
+            }
+            out.push(ForStore { from: t.name.clone(), to: to.to_string(), path, was, size: (t.width, t.height), png: png.clone() });
         }
     }
-    left.extend(textures.iter().filter(|t| !named.contains(&joaat(&t.name))).map(|t| (t.name.clone(), "the list does not name it".to_string())));
     Ok((out, left))
 }
 
 /// `vicerpf gta5 textures --map`: writes the PNGs into the mod folder `out`, and says what was left out.
 pub fn print_stores(ytd: &Path, map: &Path, game: &Path, stores: &Stores, out: &Path, json: bool) -> Result<()> {
-    let c = convert(&std::fs::read(ytd).with_context(|| ytd.display().to_string())?).with_context(|| ytd.display().to_string())?;
+    ensure!(stores.hashes().next().is_some(), "{}: no texture store in it, give the game folder", game.display());
+    let d = std::fs::read(ytd).with_context(|| ytd.display().to_string())?;
     let list = std::fs::read_to_string(map).with_context(|| map.display().to_string())?;
-    let (files, left) = for_stores(&c, &list, game, stores).with_context(|| map.display().to_string())?;
+    let (files, left) = for_stores(&d, &list, game, stores).with_context(|| format!("{} with {}", ytd.display(), map.display()))?;
     if let Some(p) = files.iter().map(|f| out.join(&f.path)).find(|p| p.exists()) {
         bail!("{} is there already: give another folder", p.display());
     }
@@ -389,11 +428,11 @@ pub fn print_stores(ytd: &Path, map: &Path, game: &Path, stores: &Stores, out: &
         std::fs::write(&p, &f.png).with_context(|| p.display().to_string())?;
     }
     if json {
-        println!("{}", serde_json::json!({ "folder": out, "textures": files.iter().map(|f| serde_json::json!({ "name": f.from, "to": f.to, "file": out.join(&f.path), "new": f.new })).collect::<Vec<_>>(), "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() }));
+        println!("{}", serde_json::json!({ "folder": out, "textures": files.iter().map(|f| serde_json::json!({ "name": f.from, "to": f.to, "file": out.join(&f.path), "new": f.was.is_none(), "width": f.size.0, "height": f.size.1, "game": f.was.map(|(w, h, dxgi)| serde_json::json!({ "width": w, "height": h, "dxgi": dxgi })) })).collect::<Vec<_>>(), "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() }));
     } else {
         println!("{}, textures: {}", out.display(), files.len());
         for f in &files {
-            println!("  {} -> {}  {}{}", f.from, f.to, f.path.display(), if f.new { "  (the game has no texture of that name, so it is a new one)" } else { "" });
+            println!("  {} -> {}  {}{}", f.from, f.to, f.path.display(), f.note());
         }
         if !left.is_empty() {
             println!("left out: {}", left.len());
@@ -796,37 +835,54 @@ mod tests {
         }
     }
 
-    /// A texture the list names goes to the store that has it, a new name to the vehicle store of its hash, and the store
-    /// takes what was written. The rest are listed with why.
+    /// A texture the list names goes to each store that has it, a new name to the vehicle store of its hash, and the store
+    /// takes what was written, with its colours and alpha. The rest are listed with why.
     #[test]
     fn a_listed_texture_goes_to_its_store() {
         let dir = std::env::temp_dir().join(format!("vicerpf-ytd-stores-{}", std::process::id()));
         let (game, out) = (dir.join("game"), dir.join("mod"));
         let store = game.join("data/ttdb/vehicles/ttdb_vehicles.ttpf");
-        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
-        crate::ttpf::tests::store(&store);
-        let red = [0, 0, 255, 255].repeat(64 * 64);
+        for f in [&store, &game.join("data/ttdb/maps/ttdb_maps_1.ttpf")] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            crate::ttpf::tests::store(f);
+        }
+        // blue, green, red, alpha
+        let px = |n: usize| [30, 90, 200, 128].repeat(n * n);
         let argb = &21u32.to_le_bytes();
-        std::fs::write(dir.join("car.ytd"), ytd(&[("Body", 64, 64, argb, 1, red.clone()), ("sign", 64, 64, argb, 1, red.clone()), ("other", 64, 64, argb, 1, red), ("d3", 64, 64, b"DXT3", 1, vec![0; 64 * 64])])).unwrap();
+        let car = ytd(&[("Body", 64, 64, argb, 1, px(64)), ("small", 64, 64, argb, 1, px(64)), ("sign", 64, 64, argb, 1, px(64)), ("other", 64, 64, argb, 1, px(64)), ("d3", 64, 64, b"DXT3", 1, vec![0; 64 * 64])]);
+        std::fs::write(dir.join("car.ytd"), &car).unwrap();
         let list = |text: &str| std::fs::write(dir.join("names.txt"), text).unwrap();
-        let run = || print_stores(&dir.join("car.ytd"), &dir.join("names.txt"), &game, &Stores::open(&game), &out, false);
-        list("# mine\n\nbody, 0000000000000001\nsign,my_new_sign\ngone, my_gone\nd3, 0000000000000002\n");
-        let c = convert(&std::fs::read(dir.join("car.ytd")).unwrap()).unwrap();
-        let (files, left) = for_stores(&c, &std::fs::read_to_string(dir.join("names.txt")).unwrap(), &game, &Stores::open(&game)).unwrap();
+        let run = |game: &Path| print_stores(&dir.join("car.ytd"), &dir.join("names.txt"), game, &Stores::open(game), &out, false);
+        let text = "# mine\n\nbody, 0000000000000001\nsmall, 0000000000000002\nsign,my_new_sign\ngone, my_gone\nd3, my_d3\n";
+        list(text);
+        let mut stores = Stores::open(&game);
+        let (files, left) = for_stores(&car, text, &game, &stores).unwrap();
         let new = vicerpf_core::hash::name64("my_new_sign");
-        assert_eq!(files.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.new)).collect::<Vec<_>>(), [
-            ("data/ttdb/vehicles/ttdb_vehicles.ttpf/0000000000000001.png".into(), false),
-            (format!("data/ttdb/vehicles/ttdb_vehicles_loose_{}_1.ttpf/{new:016x}.png", new & 1), true),
+        assert_eq!(files.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.was)).collect::<Vec<_>>(), [
+            ("data/ttdb/maps/ttdb_maps_1.ttpf/0000000000000001.png".into(), Some((64, 64, 71))),
+            ("data/ttdb/vehicles/ttdb_vehicles.ttpf/0000000000000001.png".into(), Some((64, 64, 71))),
+            ("data/ttdb/maps/ttdb_maps_1.ttpf/0000000000000002.png".into(), Some((256, 256, 71))),
+            ("data/ttdb/vehicles/ttdb_vehicles.ttpf/0000000000000002.png".into(), Some((256, 256, 71))),
+            (format!("data/ttdb/vehicles/ttdb_vehicles_loose_{}_1.ttpf/{new:016x}.png", new & 1), None),
         ]);
-        assert_eq!(left.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["gone", "d3", "other"], "{left:?}");
-        run().unwrap();
-        assert!(run().unwrap_err().to_string().contains("there already"));
+        assert_eq!(files.iter().map(|f| f.note().split(['(', ',']).nth(1).unwrap_or("").to_string()).collect::<Vec<_>>(), ["", "", "64 x 64", "64 x 64", "no texture store has that name"]);
+        assert_eq!(left.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["other", "gone", "d3"], "{left:?}");
+        assert_eq!(left[2].1, "its format (DXGI 74) has no PNG form");
+        // a name of the duplicates table is the texture it stands for
+        let twin = vicerpf_core::hash::name64("my_twin");
+        stores.duplicates(&[&b"EDUP"[..], &1u32.to_le_bytes(), &twin.to_le_bytes(), &1u64.to_le_bytes()].concat()).unwrap();
+        assert!(for_stores(&car, "body, my_twin", &game, &stores).unwrap().0[0].path.ends_with("0000000000000001.png"));
+        assert!(run(&dir.join("nowhere")).unwrap_err().to_string().contains("no texture store"));
+        run(&game).unwrap();
+        assert!(run(&game).unwrap_err().to_string().contains("there already"));
+        let img = texture::read_png(&std::fs::read(out.join(&files[0].path)).unwrap()).unwrap();
+        assert!((img.width, img.height) == (64, 64) && img.px == [200, 90, 30, 128].repeat(64 * 64));
         let st = crate::ttpf::Store::open(&store).unwrap();
-        let (edits, errors) = crate::ttpf::edits(&st, &[("0000000000000001.png".into(), out.join(&files[0].path))], false);
+        let (edits, errors) = crate::ttpf::edits(&st, &[("0000000000000001.png".into(), out.join(&files[1].path))], false);
         assert!(edits.len() == 1 && errors.is_empty(), "{errors:?}");
         for bad in ["body", "body,", "body, a, b", "body, 0000000000000001\nsign, 0000000000000001"] {
             list(bad);
-            assert!(format!("{:#}", run().unwrap_err()).contains("line "), "{bad}");
+            assert!(format!("{:#}", run(&game).unwrap_err()).contains("line "), "{bad}");
         }
         let _ = std::fs::remove_dir_all(dir);
     }
