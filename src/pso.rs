@@ -849,10 +849,12 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
         let arrays = own_arrays(&doc)?.1;
         let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array cannot get items"))?;
         ensure!(a.count > 0, "line {line}: an empty array cannot get items yet (it has no item to copy)");
-        (cur, v) = grow(&doc, &cur, (virt as usize, v), a, i, &list).with_context(|| format!("line {line}"))?;
+        (cur, v) = grow(&doc, &cur, v, a, i, &list).with_context(|| format!("line {line}"))?;
     }
     if cur.starts_with(b"PSIN") {
         checksum(&mut cur);
+    } else {
+        (cur, v) = padded(&cur, virt as usize, v)?;
     }
     Ok(Some((cur, v as u64)))
 }
@@ -926,7 +928,7 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
 /// `d` (`virt` bytes of virtual block) with copies of items of `a` (array `i` of `own_arrays`) put in
 /// where `adds` says: (its place among the items after, the item copied). What a copy points at is copied
 /// too (`Copies`), so a new item shares nothing with the one it copies and its values can change apart.
-fn grow(doc: &Doc, d: &[u8], (orig, virt): (usize, usize), a: &Arr, i: usize, adds: &[(usize, usize)]) -> Result<(Vec<u8>, usize)> {
+fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, i: usize, adds: &[(usize, usize)]) -> Result<(Vec<u8>, usize)> {
     let refd = |r: u64| ((r & 0xF_FFFF) as usize, (r >> 20 & 0xF_FFFF_FFFF) as usize);
     let (bi, off) = refd(a.refr);
     let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
@@ -943,7 +945,7 @@ fn grow(doc: &Doc, d: &[u8], (orig, virt): (usize, usize), a: &Arr, i: usize, ad
     for (bi, b) in copies.regions {
         let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
         let want = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2.next_multiple_of(doc.unit(bi));
-        let (c, nv, start, _) = append(&doc, &cur, (orig, v), bi, &b)?;
+        let (c, nv, start, _) = append(&doc, &cur, v, bi, &b)?;
         ensure!(start == want, "the copies went in at 0x{start:x} of region {bi}, not 0x{want:x}");
         (cur, v) = (c, nv);
     }
@@ -963,7 +965,7 @@ fn grow(doc: &Doc, d: &[u8], (orig, virt): (usize, usize), a: &Arr, i: usize, ad
             o += 1;
         }
     }
-    place(&doc2, &cur, (orig, v), &a2, &items)
+    place(&doc2, &cur, v, &a2, &items)
 }
 
 /// Copies of what new items point at: structs, arrays and maps, and what they point at in turn. Each
@@ -1053,7 +1055,7 @@ impl Copies<'_> {
 }
 
 /// `d` with `items` as the elements of the array `a`, in a copy of its region (`append`).
-fn place(doc: &Doc, d: &[u8], virt: (usize, usize), a: &Arr, items: &[u8]) -> Result<(Vec<u8>, usize)> {
+fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec<u8>, usize)> {
     let count = items.len() / a.stride;
     ensure!(a.ty == 92 || count <= 0xFFFF, "an array of this kind holds at most 65,535 items");
     let bi = (a.refr & 0xF_FFFF) as usize;
@@ -1081,9 +1083,9 @@ fn place(doc: &Doc, d: &[u8], virt: (usize, usize), a: &Arr, items: &[u8]) -> Re
 
 /// `d` with region `bi` copied to the end of the virtual block and `extra` after it (at a multiple of
 /// 16 from the region's start): the bytes, the new virtual size, where `extra` starts in the region,
-/// and from where the old bytes moved and by how much. `orig` is the virtual size before the whole edit, `virt` the
-/// one now. A PSIN file: `append_psin`.
-fn append(doc: &Doc, d: &[u8], (orig, virt): (usize, usize), bi: usize, extra: &[u8]) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
+/// and from where the old bytes moved and by how much. The block is padded for the game's memory once, after the
+/// whole edit (`padded`). A PSIN file: `append_psin`.
+fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
     if d.starts_with(b"PSIN") {
         return append_psin(doc, d, bi, extra);
     }
@@ -1095,9 +1097,7 @@ fn append(doc: &Doc, d: &[u8], (orig, virt): (usize, usize), bi: usize, extra: &
     let start = region.len();
     region.extend_from_slice(extra);
     ensure!(region.len() <= u32::MAX as usize, "a region would pass 4 GiB");
-    // the copy whole in one memory block, and no more of those than before (docs/FORMAT.md, Memory map)
-    let end = virt + region.len();
-    let nv = vicerpf_core::write::grown(orig, end, &[(virt, end)]);
+    let nv = (virt + region.len()).next_multiple_of(16);
     ensure!(nv <= 0x7FFF_FFF0, "the virtual block would pass 2 GiB");
     let mut out = Vec::with_capacity(d.len() + nv - virt);
     out.extend_from_slice(&d[..virt]);
@@ -1115,6 +1115,22 @@ fn append(doc: &Doc, d: &[u8], (orig, virt): (usize, usize), bi: usize, extra: &
     // the used size: a nonzero one would free what lies past it, the moved region among it (docs/FORMAT.md)
     out[0x4E..0x50].fill(0);
     Ok((out, nv, start, (virt, nv - virt)))
+}
+
+/// The PSO resource `d` after an edit that took its virtual block from `orig` to `virt` bytes, padded so that each
+/// region put in is whole in one memory block, with no more of those than before (docs/FORMAT.md, Memory map): the
+/// bytes and the new virtual size. The regions put in are the ones the table says start after the old end; all that
+/// `append` adds, nested structs and arrays too, is in one. The zeros go after the last of them, so none moves and every
+/// pointer into the block stays right; one into the physical block counts from that block's own start.
+fn padded(d: &[u8], orig: usize, virt: usize) -> Result<(Vec<u8>, usize)> {
+    let doc = Doc::parse(d, virt as u64)?.context("not a PSO resource")?;
+    let pieces: Vec<_> = doc.blocks.iter().filter(|b| (orig..virt).contains(&b.1)).map(|b| (b.1, b.1 + b.2)).collect();
+    let nv = vicerpf_core::write::grown(orig, virt, &pieces);
+    ensure!(nv <= 0x7FFF_FFF0, "the virtual block would pass 2 GiB");
+    let mut out = d[..virt].to_vec();
+    out.resize(nv, 0);
+    out.extend_from_slice(&d[virt..]);
+    Ok((out, nv))
 }
 
 /// `append` for a PSIN file: block `bi` grows in place by `extra` (at `Doc::unit` from its start; its
