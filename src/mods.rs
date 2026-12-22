@@ -2609,13 +2609,16 @@ pub(crate) mod tests {
     /// No error names a folder a zip was unpacked to: a file in it is named as it is in the mod.
     #[test]
     fn no_error_names_a_temporary_folder() {
-        for kind in ["zip", "check-zip", "foreign", "foreign-check"] {
-            let d = std::env::temp_dir().join(format!("vicerpf-{kind}-{}", std::process::id()));
+        for kind in ["install", "check", "zip", "check-zip", "foreign", "foreign-check"] {
+            let d = std::env::temp_dir().join(format!("vicerpf-{kind}-{}-3", std::process::id()));
             let e = anyhow!("reading {}: {} holds no files", d.join("a.txt").display(), d.display());
             assert_eq!(crate::explain(&e), "reading a.txt: the mod holds no files");
         }
-        let e = anyhow!("reading {}", std::env::temp_dir().join("own/a.txt").display());
-        assert_eq!(crate::explain(&e), format!("{e}"));
+        // a folder of the person's own, whatever its name starts with
+        for own in ["own", "vicerpf-zip", "vicerpf-my-mod-2"] {
+            let e = anyhow!("reading {}", std::env::temp_dir().join(own).join("a.txt").display());
+            assert_eq!(crate::explain(&e), format!("{e}"));
+        }
     }
 
     /// What used to be refused and is a mod all the same: the folder around the mod, a mod further down in its
