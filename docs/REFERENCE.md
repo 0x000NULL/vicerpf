@@ -130,7 +130,11 @@ texture dictionary, say), an XML, JSON or sound file that does not go back into 
 any file on a store are refused when given, in one sentence that says what the entry takes. A whole file is also refused
 while any edit of its entry is staged: an XML, a JSON, a sound, or a file for one part (a texture, one of several sounds).
 A text table's JSON and a file for one part are refused while a whole file for the entry is staged. Remove the staged one
-first. An XML, or the sound of an entry with one sound, is taken after a whole file: a build puts it into that file. Staged changes are listed in the Changes panel (the x removes one; they stay there
+first. An XML, or the sound of an entry with one sound, is taken after a whole file: a build puts it into that file. That whole file can't be removed while an XML made after it is staged, because the XML holds
+all its values: remove the XML first. An entry shown by its hash and a file put into the work folder by the entry's name (or
+the other way round) are the same entry. The open editor loads again when you replace or remove its staged file; text you
+typed and did not stage stays, and a message says that the staged file changed.
+Staged changes are listed in the Changes panel (the x removes one; they stay there
 after a build, so a second build repeats them) until **Build and install** makes them a mod (its name, version, author and
 description from the fields above it) and installs it with the mod manager (below); **Check** reads them
 as `mod check` does first, and the toast says which folder it went into and that the mod loader there
@@ -219,7 +223,7 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,
   the installed mods with their load order and Uninstall, Redeploy all, and the mod loader (Download or Choose).
 - **Tools**: search by name or by the text inside entries (a hit opens in Browse), and the jobs: verify, the name
-  list, the search, reference and map indexes, compare with another build, each with its log and Stop.
+  list, the search, reference and map indexes, compare with another build, each with its log and Stop. A job that failed says so, with its exit code.
 - **Sound**: find a sound pack, see its name (a radio song's artist and title when `credits.tsv` in the vicerpf data
   folder lists it) or why it has none (594 of the 3,008 music packs are known only by their hash), each stream's
   waveform over its spectrogram, play one, or **Play the layers together**: a music pack's channels are its layers
@@ -616,7 +620,7 @@ UTF-8. A refusal names the file and says what to give instead.
   added this way opened from the launcher. A name of 16 hex digits (`4f3db8e29dfc7de2.zmt.xml`) is
   taken as the hash it spells, as for a replacement; such an entry gets no 32-bit hash, which is not known.
   An added `.xml` must be UTF-8, as a replacement must; an `<rbf>` file that does not read is refused, not added as text.
-- `<entry>.json`: a text table's texts by label. A changed text no longer than the old one goes over it;
+- `<entry>.json`: a text table's texts by label. A label that is there twice, also as its hash, is refused. A changed text no longer than the old one goes over it;
   other changed texts go at the end of the last string page (a table keeps up to 1 MiB of text per page).
   When they do not fit there, every text of the table is written again into its own pages, the old texts
   nothing points at dropped and equal texts shared, and a new page is added only when those are full
