@@ -2036,6 +2036,13 @@ pub(crate) mod tests {
         SAID.with_borrow_mut(|s| s.push(text.to_string()));
     }
 
+    /// How many files `mod check` counts in the mod, or what it says against it.
+    fn mod_check(ctx: &Ctx, g: &Path, p: &Path) -> Result<usize> {
+        let (n, r) = crate::modpack::check_report(ctx, g, p, None)?;
+        ensure!(r.errors.is_empty(), "{}", r.errors.join("\n"));
+        Ok(n)
+    }
+
     /// VIctory's request log: files by id, requests by file, offset and size; title paths as package paths.
     #[test]
     fn a_dstorage_log_gives_the_reads_of_each_file() {
@@ -3602,7 +3609,7 @@ pub(crate) mod tests {
         let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
         let (good, file) = (m("good"), ("a.rpf/hello.txt", b"hi".as_slice()));
 
-        let check = |p: &Path| crate::modpack::check_report(&ctx, &g, p, None).map(|r| r.0);
+        let check = |p: &Path| mod_check(&ctx, &g, p);
 
         // not there, and the name typed without the .zip that Windows does not show
         said(&dir.join("gone.zip"), &["there is nothing at", "check the folder and the file name"]);
@@ -4202,7 +4209,7 @@ pub(crate) mod tests {
         fn refused(&self, src: &Path, what: &str) -> String {
             let before = snapshot(&self.dir);
             let i = if src.is_dir() { install(&self.ctx, &self.g, &self.root, src, false) } else { install_zip(&self.ctx, &self.g, &self.root, src, false) };
-            let c = crate::modpack::check_report(&self.ctx, &self.g, src, None).map(|_| ());
+            let c = mod_check(&self.ctx, &self.g, src).map(|_| ());
             let after: Vec<_> = snapshot(&self.dir).into_iter().filter(|x| !before.contains(x)).map(|x| x.0).collect();
             assert!(after.is_empty(), "{what}: wrote {after:?}, install said {i:?}");
             assert!(snapshot(&self.dir) == before, "{what}: a file is gone");

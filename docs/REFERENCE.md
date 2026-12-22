@@ -1980,7 +1980,8 @@ The zip is unpacked into a new temporary folder, installed from there, and the c
 leaves the folder, that is a link, or that has a name Windows can't hold (`What is this?.txt`, `aux.txt`,
 `Notes 12:30.txt`) refuses the whole zip before anything is installed, and the message names the entry.
 
-`mod check` finds the mod like `mod install` does, and has an error for a manifest `mod install` refuses. A mod
+`mod check` finds the mod like `mod install` does, and has an error for a manifest, a file name or a link that
+`mod install` refuses, in a folder, a zip or another tool's package. With `--json` it is in `errors` too. A mod
 for another game version is only a warning in `mod check`, so it still exits 0. When the mod is in a folder below the
 one you gave, a warning says which.
 

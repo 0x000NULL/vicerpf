@@ -1145,20 +1145,25 @@ pub fn signed_list(root: &Path, gone: &[String], built: &[Built]) -> Result<()> 
 /// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
 /// `mods`, the mods folder it is for, when given). Fails when there are errors.
 pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<()> {
+    if !check_to(ctx, game, src, mods, &mut std::io::stdout())? {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// `check`, with what it prints on stdout written to `out`: whether there are no errors.
+fn check_to(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>, out: &mut dyn std::io::Write) -> Result<bool> {
     let (n, r) = check_report(ctx, game, src, mods)?;
     if ctx.json {
-        println!("{}", serde_json::json!({ "files": n, "errors": r.errors, "warnings": r.warnings }));
+        writeln!(out, "{}", serde_json::json!({ "files": n, "errors": r.errors, "warnings": r.warnings }))?;
     } else {
         print_warnings(&r);
         for e in &r.errors {
             eprintln!("error: {e}");
         }
-        println!("{n} files: {} errors, {} warnings", r.errors.len(), r.warnings.len());
+        writeln!(out, "{n} files: {} errors, {} warnings", r.errors.len(), r.warnings.len())?;
     }
-    if !r.errors.is_empty() {
-        std::process::exit(1);
-    }
-    Ok(())
+    Ok(r.errors.is_empty())
 }
 
 /// `check`'s findings, said nowhere: how many files the mod has, and its errors, warnings and notes.
@@ -1176,10 +1181,14 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
     // a zip: checked as the mod folder `mod install` finds in it
     if src.is_file() {
         let tmp = crate::mods::new_temp("check-zip")?;
-        let r = crate::mods::unzip(src, &tmp).and_then(|_| {
-            let (dir, name, from) = crate::mods::package_in(&tmp, src)?;
-            check_as(ctx, game, &dir, Some((&name, from)), mods).map(clean)
-        });
+        let r = match crate::mods::unzip(src, &tmp) {
+            // refused for what is in it. A file that is no zip has no mod to check
+            Err(e) if std::fs::File::open(src).is_ok_and(|z| zip::ZipArchive::new(z).is_ok()) => found(Err(e)),
+            r => r.and_then(|_| {
+                let (dir, name, from) = crate::mods::package_in(&tmp, src)?;
+                check_as(ctx, game, &dir, Some((&name, from)), mods).map(clean)
+            }),
+        };
         let _ = std::fs::remove_dir_all(&tmp);
         return r.with_context(|| format!("checking {}", src.display()));
     }
@@ -1194,8 +1203,25 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
         let tmp = crate::mods::new_temp("foreign-check")?;
         let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods)).map(clean);
         let _ = std::fs::remove_dir_all(&tmp);
-        return r;
+        return found(r);
     }
+    match check_own(ctx, game, src, mods).transpose() {
+        Some(r) => found(r),
+        None => bail!("{} holds no files", src.display()),
+    }
+}
+
+/// A mod that is refused is a finding like the others, so a launcher gets it as one. A file held open by another
+/// program says nothing about the mod: that stays an error, with its own exit code.
+fn found(r: Result<(usize, Report)>) -> Result<(usize, Report)> {
+    match r {
+        Err(e) if !crate::held(&e) => Ok((0, Report { errors: vec![crate::failure(&e).1], ..Default::default() })),
+        r => r,
+    }
+}
+
+/// `check_as` of a mod folder of vicerpf's own. None when there is nothing in it.
+fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<Option<(usize, Report)>> {
     // the name and the paths `mod install` would refuse are refused here too
     if let Ok(m) = crate::mods::manifest_json(src) {
         m["name"].as_str().map_or(Ok(()), crate::mods::check_name)?;
@@ -1212,9 +1238,9 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
     };
     if list.is_empty() {
         if !r.errors.is_empty() {
-            return Ok((0, r));
+            return Ok(Some((0, r)));
         }
-        bail!("{} holds no files", src.display());
+        return Ok(None);
     }
     if let Ok(m) = crate::mods::manifest_json(src) {
         let (want, have) = (m["build"].as_str().unwrap_or_default().to_string(), crate::mods::game_build(game)?);
@@ -1240,7 +1266,7 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
         let a = Archive::open(&ctx.exe, &archive)?;
         rebuild(ctx, &a, files, None, &mut r)?;
     }
-    Ok((n, r))
+    Ok(Some((n, r)))
 }
 
 #[cfg(test)]
@@ -2261,5 +2287,85 @@ pub(crate) mod tests {
         let e = e.expect("the added table is in the archive");
         assert_eq!((b.read(&ctx.exe, &e).unwrap(), e.hash32), (table, Some(vicerpf_core::hash::joaat("vicerpf_test"))));
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// `mod check --json` of a mod that is refused for a file name or a link prints its JSON, with the refusal in
+    /// `errors`, for a folder, a zip and another tool's package. Nothing is read through the link or written outside.
+    #[test]
+    fn a_refused_mod_is_json_too() {
+        use crate::mods::tests::{a_mod, a_zip, game, left_in_temp, link, one_temp, snapshot};
+        let _one = one_temp();
+        let ctx = Ctx { json: true, ..ctx() };
+        let dir = std::env::temp_dir().join(format!("vicerpf-check-json-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let out = dir.join("outside");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("hello.txt"), "SECRET").unwrap();
+        let own = |name: &str, file: &str| format!(r#"{{"name":"{name}","version":"1","description":"","build":"1.0.2.1","files":["{file}"]}}"#);
+        let or = |body: &str| format!(r#"{{"schema":"openrage-mod/1","id":"o","archive_patches":[{{"archive":"a.rpf","row":["hello.txt"],"body":"{body}"}}]}}"#);
+        let folder = |n: &str, manifest: &str, text: &str| {
+            let d = a_mod(&dir, n, &[("a.rpf/w.xml", b"<w a='1'/>")]);
+            std::fs::remove_file(d.join("vicerpf-mod.json")).unwrap(); // a good one, from a_mod
+            std::fs::write(d.join(manifest), text).unwrap();
+            d
+        };
+        let path = folder("path", "vicerpf-mod.json", &own("m", "../outside/hello.txt"));
+        let name = folder("name", "vicerpf-mod.json", &own("../m", "a.rpf/w.xml"));
+        let behind = folder("behind", "vicerpf-mod.json", &own("m", "sub/hello.txt"));
+        link(&out, &behind.join("sub"));
+        let or_path = folder("or-path", "mod.json", &or("../outside/hello.txt"));
+        let or_behind = folder("or-behind", "mod.json", &or("sub/hello.txt"));
+        link(&out, &or_behind.join("sub"));
+        let zip = |n: &str, files: &[(&str, &[u8])]| {
+            let z = dir.join(n);
+            a_zip(&z, files);
+            z
+        };
+        let (m, o) = (own("m", "a.rpf/w.xml"), or("../outside/hello.txt"));
+        let stray = zip("stray.zip", &[("vicerpf-mod.json", m.as_bytes()), ("a.rpf/w.xml", b"<w a='1'/>"), ("../stray.txt", b"x")]);
+        let zipped = zip("name.zip", &[("vicerpf-mod.json", own("m", "../outside/hello.txt").as_bytes()), ("a.rpf/w.xml", b"<w a='1'/>")]);
+        let or_zip = zip("or.zip", &[("mod.json", o.as_bytes())]);
+        let linked = dir.join("linked.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&linked).unwrap());
+        let how = zip::write::SimpleFileOptions::default();
+        z.start_file("vicerpf-mod.json", how).unwrap();
+        std::io::Write::write_all(&mut z, m.as_bytes()).unwrap();
+        z.add_symlink("a.rpf/hello.txt", "../../outside/hello.txt", how).unwrap();
+        z.finish().unwrap();
+        // no mod: a plain error line, and nothing on stdout
+        let text = zip("t.zip", &[("readme.txt", b"x")]);
+        std::fs::write(dir.join("not.zip"), "hello").unwrap();
+        let two = zip("two.zip", &[("x/vicerpf-mod.json", m.as_bytes()), ("x/a.rpf/w.xml", b"<w/>"), ("y/vicerpf-mod.json", m.as_bytes()), ("y/a.rpf/w.xml", b"<w/>")]);
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        let before = snapshot(&dir);
+        let run = |src: &Path| {
+            let mut out = Vec::new();
+            let r = check_to(&ctx, &g, src, None, &mut out);
+            (r, String::from_utf8(out).unwrap())
+        };
+        let mut wrong = Vec::new();
+        for (what, src) in [
+            ("folder, path", &path), ("folder, name", &name), ("folder, link", &behind),
+            ("zip, path", &stray), ("zip, listed path", &zipped), ("zip, link", &linked),
+            ("foreign, path", &or_path), ("foreign, link", &or_behind), ("foreign, zip", &or_zip),
+        ] {
+            let (r, text) = run(src);
+            let j: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let errors = j["errors"].as_array().map_or(0, Vec::len);
+            if errors == 0 || !j["files"].is_u64() || !j["warnings"].is_array() || !matches!(r, Ok(false)) || text.contains("SECRET") || ["vicerpf-check-zip", "vicerpf-foreign"].iter().any(|t| text.contains(t)) {
+                wrong.push(format!("{what}: {text:?} {:?}", r.map_err(|e| format!("{e:#}"))));
+            }
+        }
+        for (what, src) in [("nothing there", &dir.join("none")), ("not a zip", &dir.join("not.zip")), ("two mods", &two), ("an empty folder", &dir.join("empty")), ("no mod in the zip", &text)] {
+            let (r, text) = run(src);
+            if r.is_ok() || !text.is_empty() {
+                wrong.push(format!("{what}: {text:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert!(snapshot(&dir) == before, "written outside");
+        assert_eq!(left_in_temp(), Vec::<String>::new());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

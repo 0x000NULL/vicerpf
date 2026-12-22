@@ -29,8 +29,10 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    vicerpf mod check "<game folder>" "<mod folder or zip>" --mods "<mods folder>" --json
    ```
 
-   It exits non-zero on errors and prints `{"files": n, "errors": [...], "warnings": [...]}`. When there is
-   no mod to check (nothing at the path, not a zip, two mods in it), it prints an error line on stderr instead.
+   It exits non-zero on errors and prints `{"files": n, "errors": [...], "warnings": [...]}`. A mod that is refused
+   (a file name Windows can't hold, a file outside its folder or behind a link) has the reason in `errors`, and
+   `files` is 0. When there is no mod to check (nothing at the path, not a zip, two mods in it), it prints an error
+   line on stderr instead. It does the same when another program has a file open, and exits 3.
    A mod for another game version is only a warning here and exits 0, so show the warnings too.
 4. Install it:
 
