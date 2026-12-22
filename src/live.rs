@@ -24,32 +24,52 @@ use std::time::SystemTime;
 /// The files of one entry: (the member name `unconvert` takes, or "" for a raw file; the file).
 type Group = Vec<(String, PathBuf)>;
 
-/// The mod's files grouped by the entry they change (its path in the package). A file whose path names
+/// What `groups` looked up before: each look reads a table of contents.
+#[derive(Default)]
+struct Known {
+    /// Whether a path names an entry of the game itself.
+    whole: BTreeMap<String, bool>,
+    /// The entry a path names.
+    places: BTreeMap<String, Option<Place>>,
+    /// The path each entry is listed under: the first one that named it.
+    names: BTreeMap<Place, String>,
+}
+
+/// The mod's files grouped by the entry they change, whole files first as `mod pack` takes them. The entry is
+/// listed under its path in the package. Two spellings of it (`LANG` and `lang.json`, or its hash) are one
+/// entry, so a save of one file writes the other's changes too. A file whose path names
 /// an entry of the game is that entry's whole file whatever its extension (`is_entry`, kept in `known`).
 /// A file whose path is not plain is left out, said once: edits are written by that path below the output folder.
-fn groups(ctx: &Ctx, game: &Path, src: &Path, known: &mut BTreeMap<String, bool>) -> Result<BTreeMap<String, Group>> {
+fn groups(ctx: &Ctx, game: &Path, src: &Path, known: &mut Known) -> Result<BTreeMap<String, Group>> {
     let exts = mods::plugin_exts(ctx);
     let mut by: BTreeMap<String, Group> = BTreeMap::new();
     for (rel, file) in modpack::files(src)?.into_iter().filter(|f| f.0 != mods::MANIFEST) {
         if !mods::plain(&rel) {
-            if known.insert(rel, false).is_none() {
+            if known.whole.insert(rel, false).is_none() {
                 eprintln!("warning: {}: not a plain name, so its edits are not followed: rename it", file.display());
             }
             continue;
         }
         let mut t = mods::target(&rel, &exts);
         if t != rel {
-            let whole = match known.get(&rel) {
+            let whole = match known.whole.get(&rel) {
                 Some(&w) => w,
-                None => *known.entry(rel.clone()).or_insert(mods::is_entry(ctx, game, &rel)?),
+                None => *known.whole.entry(rel.clone()).or_insert(mods::is_entry(ctx, game, &rel)?),
             };
             if whole {
                 t = rel.clone();
             }
         }
         let member = if t == rel { String::new() } else if let Some(m) = rel.strip_prefix(&format!("{t}/")) { m.to_string() } else { rel[t.len()..].to_string() };
+        // a store is listed by its path. An entry that cannot be looked up now is too, and its save says why
+        if !t.to_ascii_lowercase().ends_with(".ttpf") && modpack::archive_parts(game, &t).is_some() {
+            if let Ok(Some(p)) = entry_at(ctx, game, &t, &mut known.places) {
+                t = known.names.entry(p).or_insert(t).clone();
+            }
+        }
         by.entry(t).or_default().push((member, file));
     }
+    by.values_mut().for_each(|g| g.sort_by_key(|(m, _)| !m.is_empty()));
     Ok(by)
 }
 
@@ -67,12 +87,12 @@ struct Seen {
     /// another save changes).
     stamps: BTreeMap<String, Stamp>,
     /// `groups`' lookups.
-    known: BTreeMap<String, bool>,
+    known: Known,
 }
 
 impl Seen {
     fn new(ctx: &Ctx, game: &Path, src: &Path) -> Result<Seen> {
-        let mut known = BTreeMap::new();
+        let mut known = Known::default();
         let stamps = groups(ctx, game, src, &mut known)?.iter().map(|(t, g)| (t.clone(), stamp(g))).collect();
         Ok(Seen { stamps, known })
     }
@@ -126,22 +146,28 @@ struct Installed {
     known: BTreeMap<String, Option<Place>>,
 }
 
+/// The entry `rel` names in the game (none: no entry), kept in `known`.
+fn entry_at(ctx: &Ctx, game: &Path, rel: &str, known: &mut BTreeMap<String, Option<Place>>) -> Result<Option<Place>> {
+    if let Some(p) = known.get(rel) {
+        return Ok(p.clone());
+    }
+    let p = match ctx.open(&format!("{}/{rel}", game.display())) {
+        Ok((a, e)) => e.map(|e| (a.path.to_string_lossy().to_ascii_lowercase(), a.base, e.name, e.ty)),
+        Err(e) if e.is::<crate::NoEntry>() => None,
+        Err(e) => return Err(e),
+    };
+    known.insert(rel.to_string(), p.clone());
+    Ok(p)
+}
+
 impl Installed {
     fn place(&mut self, ctx: &Ctx, game: &Path, rel: &str) -> Result<Option<Place>> {
-        if let Some(p) = self.known.get(rel) {
-            return Ok(p.clone());
-        }
-        let p = match ctx.open(&format!("{}/{rel}", game.display())) {
-            Ok((a, e)) => e.map(|e| (a.path.to_string_lossy().to_ascii_lowercase(), a.base, e.name, e.ty)),
-            Err(e) if e.is::<crate::NoEntry>() => None,
-            Err(e) => return Err(e),
-        };
-        self.known.insert(rel.to_string(), p.clone());
-        Ok(p)
+        entry_at(ctx, game, rel, &mut self.known)
     }
 
     /// The files that change the entry `target` names, however each spells it, found as `mod pack` finds
-    /// them: the longest run of a path's parts that names an entry, else the path without its extension.
+    /// them: the longest run of a path's parts that names an entry, else the path without its extension. In
+    /// one mod the whole file goes first, whatever the names are.
     fn of(&mut self, ctx: &Ctx, game: &Path, target: &str) -> Result<Group> {
         // only the files that go into the same archive file are looked at
         let archive = |rel: &str| modpack::archive_parts(game, rel).map(|n| (n, rel.split('/').take(n).collect::<Vec<_>>().join("/").to_ascii_lowercase()));
@@ -152,7 +178,7 @@ impl Installed {
         }
         let Some(want) = self.place(ctx, game, target)? else { return Ok(Vec::new()) };
         let exts = mods::plugin_exts(ctx);
-        let mut g = Vec::new();
+        let mut g = Group::new();
         for (rel, file) in near {
             let parts: Vec<&str> = rel.split('/').collect();
             let mut found = None;
@@ -169,7 +195,10 @@ impl Installed {
             if let Some((_, member)) = found.filter(|f| f.0 == want) {
                 // as pack names a patch, whatever the case of its extension
                 let member = if crate::patch::stem(&member) == Some("") { crate::patch::SUFFIX.to_string() } else { member };
-                g.push((member, file));
+                // a mod's files are together in the list, below its folder
+                let dir = file.ancestors().nth(parts.len());
+                let own = g.iter().rev().take_while(|(m, f)| member.is_empty() && !m.is_empty() && dir.is_some_and(|d| f.starts_with(d))).count();
+                g.insert(g.len() - own, (member, file));
             }
         }
         Ok(g)
@@ -676,6 +705,52 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A whole file and an edit of the same entry are one entry's files however each path spells it: a save
+    /// of either gives what `mod pack` of the folder gives, also when the edit's path sorts before the whole
+    /// file's.
+    #[test]
+    fn a_save_keeps_the_other_file_of_the_entry_however_they_spell_it() {
+        let ctx = ctx();
+        for (i, (whole, edit)) in [("LANG", "lang.json"), ("lang", "LANG.json")].into_iter().enumerate() {
+            let dir = std::env::temp_dir().join(format!("vicerpf-livespell{i}-{}", std::process::id()));
+            let (game, src, out) = (dir.join("game"), dir.join("src"), dir.join("out"));
+            std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+            std::fs::create_dir_all(&game).unwrap();
+            archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+            let raw = |b: u8| {
+                let mut t = table();
+                t[0xF0] = b; // a byte the edits leave alone
+                std::fs::write(src.join("x.rpf").join(whole), t).unwrap();
+            };
+            let text = |t: &str| std::fs::write(src.join("x.rpf").join(edit), format!(r#"{{"0x7C407083": "{t}"}}"#)).unwrap();
+            let packed = |to: &str| {
+                let to = dir.join(to);
+                modpack::pack_files_with(&ctx, &game, modpack::mod_files(&src, &mut Vec::new()).unwrap(), &to, true).unwrap();
+                std::fs::read(to.join("x.rpf")).unwrap()
+            };
+            let now = || {
+                let a = modpack::open_unmapped(&ctx, &out.join("x.rpf")).unwrap();
+                let t = a.read(&ctx.exe, &a.entries[0]).unwrap();
+                (t[0xF0], texttable::entries(&t).unwrap().unwrap()[0].1.clone())
+            };
+            raw(0xAA);
+            text("Edit");
+            let r = watching(&game, &src, &out, |_| {
+                assert_eq!(now(), (0xAA, "Edit".to_string()), "{whole}, {edit}: at the start");
+                text("Exit");
+                a_while();
+                assert_eq!(now(), (0xAA, "Exit".to_string()), "{whole}, {edit}: after a save of the edit");
+                assert!(std::fs::read(out.join("x.rpf")).unwrap() == packed("one"));
+                raw(0xBB);
+                a_while();
+                assert_eq!(now(), (0xBB, "Exit".to_string()), "{whole}, {edit}: after a save of the whole file");
+                assert!(std::fs::read(out.join("x.rpf")).unwrap() == packed("two"));
+            });
+            assert!(r.is_ok(), "{r:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// `live` ends at once when told to before it starts: only its pack runs.
     #[cfg(unix)]
     fn live_once(manifest: bool) {
@@ -786,7 +861,7 @@ pub(crate) mod tests {
         archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("b.txt", None, b"b".to_vec())]);
         std::fs::write(src.join("x.rpf/b.txt"), b"c").unwrap();
         std::fs::write(src.join(r"..\game\x.rpf\b.txt"), b"c").unwrap();
-        let g = groups(&ctx, &game, &src, &mut BTreeMap::new()).unwrap();
+        let g = groups(&ctx, &game, &src, &mut Known::default()).unwrap();
         assert_eq!(g.keys().collect::<Vec<_>>(), ["x.rpf/b.txt"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -804,7 +879,7 @@ pub(crate) mod tests {
         archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("a.xml", None, vec![b'a'; 3000]), ("b.txt", None, vec![b'b'; 3000])]);
         let a_file = src.join("x.rpf").join("a.xml");
         std::fs::write(&a_file, vec![b'1'; 3000]).unwrap();
-        let mut known = BTreeMap::new();
+        let mut known = Known::default();
         let g = groups(&ctx, &game, &src, &mut known).unwrap();
         assert_eq!(g.keys().collect::<Vec<_>>(), ["x.rpf/a.xml"]);
         modpack::pack_files_with(&ctx, &game, vec![("x.rpf/a.xml".into(), a_file.clone())], &out, true).unwrap();
@@ -924,6 +999,22 @@ pub(crate) mod tests {
         modpack::pack_files_with(&ctx, &game, files, &dir.join("fresh"), true).unwrap();
         assert_eq!(then, texts(&ctx, &dir.join("fresh")).unwrap());
         assert_eq!(texts(&ctx, &root.join("rpf")).unwrap(), installed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An installed mod's edit of its own whole file stays in too when its path sorts before the whole file's.
+    #[test]
+    fn a_live_save_keeps_an_installed_mods_edit_of_its_own_file() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "liveown");
+        let whole = &b"MMMM NNNN"[..];
+        let both = [("x.rpf/T.TXT.patch.json", patch(whole, "MMMM", "mmmm")), ("x.rpf/t.txt", whole.to_vec())];
+        mods::install(&ctx, &game, &root, &a_mod(&dir, "m1", &both), false).unwrap();
+        assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "mmmm NNNN");
+        let src = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(whole, "NNNN", "nnnn"))]);
+        let edits = [("x.rpf/t.txt.patch.json", patch(whole, "NNNN", "OOOO"))];
+        let (first, then) = live_edits(&ctx, &game, &src, &root, ["mmmm nnnn", "UUUU VVVV"], &edits, ["mmmm OOOO", "UUUU VVVV"]);
+        assert_eq!((first[0].as_str(), then[0].as_str()), ("mmmm nnnn", "mmmm OOOO"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1291,7 +1382,7 @@ pub(crate) mod tests {
                 }
             })));
             let mut installed = Installed { files: Vec::new(), list: Some((list.clone(), mods_list(&list))), known: BTreeMap::new() };
-            let seen = Seen { stamps: BTreeMap::new(), known: BTreeMap::new() };
+            let seen = Seen { stamps: BTreeMap::new(), known: Known::default() };
             let stop = AtomicBool::new(false);
             std::thread::scope(|s| {
                 s.spawn(|| {
