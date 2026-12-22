@@ -614,11 +614,14 @@ async function select(row, path) {
 
 // a preview that fails says why, rather than staying on "Decoding…"
 async function preview(path, info) {
-  try { await showPreview(path, info); }
-  catch (e) { const pane = $('#pane'); if (pane) pane.innerHTML = `<div class="meta">Not shown: ${esc(e.message)}</div>`; }
-}
-async function showPreview(path, info) {
+  if (selected !== path) return;
   const pane = $('#pane');
+  try { await showPreview(path, info, pane); }
+  catch (e) { if (pane) pane.innerHTML = `<div class="meta">Not shown: ${esc(e.message)}</div>`; }
+}
+async function showPreview(path, info, pane) {
+  // another entry can be picked while this one loads: its buttons must not send this one's text
+  const left = () => selected !== path || !pane.isConnected;
   pane.innerHTML = '<div class="meta">Decoding…</div>';
   if (info.kind === 'textures') {
     // a replaced texture's card shows the staged file (&staged=, new each time); its PNG button the game's texture
@@ -641,8 +644,8 @@ async function showPreview(path, info) {
       c.querySelector('.rep').onclick = () => pick('.png,.dds,image/png', go);
       dropTarget(c, go);
     });
-    if (anyHdr) $('#ev').onchange = e => {
-      $('#evn').textContent = e.target.value;
+    if (anyHdr) pane.querySelector('#ev').onchange = e => {
+      pane.querySelector('#evn').textContent = e.target.value;
       pane.querySelectorAll('.card').forEach(c => { const t = info.textures[c.dataset.i]; if (hdr(t)) c.querySelector('img').src = src(t, e.target.value); });
     };
   } else if (info.kind === 'audio') {
@@ -667,6 +670,7 @@ async function showPreview(path, info) {
   } else if (info.kind === 'table') {
     const map = await (await api('/api/text?p=' + enc(path))).json();
     const mine = await stagedText(path.slice(1) + '.json');
+    if (left()) return;
     const keys = Object.keys(map), edits = {};
     if (mine !== null) {   // a staged edit goes on: its labels may be spelled another way (a name, a letter case, or 0x and the hash)
       const spelled = new Map(keys.map(k => [labelHash(k), k]));
@@ -678,7 +682,7 @@ async function showPreview(path, info) {
     }
     pane.innerHTML = `<div class="bar"><input id="tf" placeholder="Filter ${keys.length} labels…"><button id="tadd" title="A label this table does not have yet: by its name (hashed as the game's scripts hash it) or 0x and 8 hex digits">Add a label…</button><button class="primary" id="tsave" disabled>Stage edits</button>${mine !== null ? '<span class="staged">Showing your staged edit.</span>' : ''}</div>
       <table><thead><tr><th>Label</th><th>Text (click to edit)</th></tr></thead><tbody></tbody></table>`;
-    const tb = pane.querySelector('tbody');
+    const tb = pane.querySelector('tbody'), find = pane.querySelector('#tf'), save = pane.querySelector('#tsave');
     const draw = f => {
       tb.innerHTML = '';
       let n = 0;
@@ -689,34 +693,35 @@ async function showPreview(path, info) {
         const tr = document.createElement('tr');
         tr.innerHTML = `<td class="k">${esc(k)}</td><td contenteditable="plaintext-only" class="${k in edits ? 'edited' : ''}">${esc(t)}</td>`;
         const td = tr.lastChild;
-        td.oninput = () => { edits[k] = td.textContent; td.classList.add('edited'); $('#tsave').disabled = false; };
+        td.oninput = () => { edits[k] = td.textContent; td.classList.add('edited'); save.disabled = false; };
         tb.append(tr);
       }
     };
     draw('');
-    $('#tf').oninput = e => draw(e.target.value.toLowerCase());
-    $('#tadd').onclick = () => {
+    find.oninput = e => draw(e.target.value.toLowerCase());
+    pane.querySelector('#tadd').onclick = () => {
       const k = (prompt('The new label\'s name (for example MY_MOD_TITLE), or 0x and its 8-digit hash:') || '').trim();
       if (!k) return;
       if (k in map || k in edits) return toast(`${k} is in this table already: filter for it and edit its text.`, 6000);
       const t = prompt(`The text of ${k}:`);
       if (t === null) return;
-      keys.unshift(k); map[k] = ''; edits[k] = t; $('#tsave').disabled = false;
-      $('#tf').value = k; draw(k.toLowerCase());
+      keys.unshift(k); map[k] = ''; edits[k] = t; save.disabled = false;
+      find.value = k; draw(k.toLowerCase());
     };
-    $('#tsave').onclick = () => stageFile(path, '.json', new Blob([JSON.stringify({ ...map, ...edits }, null, 1)]));
+    save.onclick = () => stageFile(path, '.json', new Blob([JSON.stringify({ ...map, ...edits }, null, 1)]));
   } else if (info.kind === 'xml') {
     // the XML convert writes, edited here: Stage takes it back as mod pack does (values; items added at the end of an array)
     const t = await (await api('/api/text?p=' + enc(path))).text();
     const mine = await stagedText(path.slice(1) + '.xml');
+    if (left()) return;
     if (t.length > 8 << 20) { pane.innerHTML = '<div class="meta">Too long to edit here: Extract as XML, edit it, and drop it below.</div><pre></pre>'; pane.lastChild.textContent = t.slice(0, 400000) + '\n…'; return; }
     pane.innerHTML = `<div class="bar"><button class="primary" id="xsave" disabled>Stage edits</button><button id="xreset">Back to the game's</button>
       <span class="meta" style="margin:0">Values can change; in an array, copy the last &lt;Item&gt; to add one and raise n.${mine !== null ? ' <span class="staged">Showing your staged edit.</span>' : ''}</span></div><textarea class="xml" spellcheck="false"></textarea>`;
-    const ta = pane.querySelector('textarea'); ta.value = mine ?? t;
-    ta.oninput = () => { ta.classList.add('edited'); $('#xsave').disabled = false; };
+    const ta = pane.querySelector('textarea'), save = pane.querySelector('#xsave'); ta.value = mine ?? t;
+    ta.oninput = () => { ta.classList.add('edited'); save.disabled = false; };
     ta.onkeydown = e => { if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('  ', ta.selectionStart, ta.selectionEnd, 'end'); ta.oninput(); } };
-    $('#xsave').onclick = async () => { await stageFile(path, '.xml', new Blob([ta.value])); if (staged.includes(path.slice(1) + '.xml')) { ta.classList.remove('edited'); $('#xsave').disabled = true; } };
-    $('#xreset').onclick = () => { ta.value = t; ta.oninput(); };
+    save.onclick = async () => { await stageFile(path, '.xml', new Blob([ta.value])); if (staged.includes(path.slice(1) + '.xml')) { ta.classList.remove('edited'); save.disabled = true; } };
+    pane.querySelector('#xreset').onclick = () => { ta.value = t; ta.oninput(); };
   } else if (info.kind === 'model') {
     pane.innerHTML = '<div class="meta">Drag to turn, wheel to zoom.</div><canvas class="model"></canvas>';
     try { await viewModel(pane.querySelector('canvas'), await (await api('/api/glb?p=' + enc(path))).arrayBuffer()); }
