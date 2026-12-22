@@ -69,7 +69,9 @@ enum Msg {
     Note(String, bool),
     /// a job was started
     Job(usize, String),
-    JobLog { lines: Vec<String>, next: usize, running: bool },
+    JobLog { id: usize, lines: Vec<String>, next: usize, running: bool, ended: Option<String> },
+    /// the log of job `.0` could not be read: why
+    NoLog(usize, String),
     /// a worker thread ended
     Done,
 }
@@ -80,8 +82,35 @@ struct Job {
     log: Vec<String>,
     next: usize,
     running: bool,
+    /// how it ended, in the server's words: "done", "stopped", "failed (exit 1)"
+    ended: Option<String>,
+    /// why the log could not be read the last time
+    lost: Option<String>,
     polling: bool,
     last_poll: Instant,
+}
+
+/// The state shown for a job, and whether it failed.
+fn job_state(j: &Job, t: &Texts) -> (String, bool) {
+    if j.running {
+        return (t.t("running").to_string(), false);
+    }
+    match j.ended.as_deref() {
+        Some(e) if e.starts_with("failed") => {
+            let code: String = e.chars().filter(|c| c.is_ascii_digit() || *c == '-').collect();
+            (t.t("failed (exit {n})").replace("{n}", &code), true)
+        }
+        Some(e) if e.starts_with("stopped") => (t.t("stopped").to_string(), false),
+        _ => (t.t("finished").to_string(), false),
+    }
+}
+
+/// Asks for the log of job `id` from line `next` on.
+fn job_log(api: &Api, id: usize, next: usize) -> Msg {
+    match api.json(&format!("/api/job-log?id={id}&from={next}")) {
+        Ok(r) => Msg::JobLog { id, lines: parse_staged(&r["lines"]), next: r["next"].as_u64().unwrap_or(next as u64) as usize, running: r["running"].as_bool().unwrap_or(false), ended: r["ended"].as_str().map(String::from) },
+        Err(e) => Msg::NoLog(id, e),
+    }
 }
 
 pub struct ChangesView {
@@ -160,13 +189,22 @@ impl ChangesView {
                 Msg::Mods(m) => self.mods = m,
                 Msg::Loader(l) => self.loader = l,
                 Msg::Note(n, ok) => self.note = Some((n, ok)),
-                Msg::Job(id, kind) => self.job = Some(Job { id, kind, log: Vec::new(), next: 0, running: true, polling: false, last_poll: Instant::now() - Duration::from_secs(5) }),
-                Msg::JobLog { lines, next, running } => {
-                    if let Some(j) = &mut self.job {
+                Msg::Job(id, kind) => self.job = Some(Job { id, kind, log: Vec::new(), next: 0, running: true, ended: None, lost: None, polling: false, last_poll: Instant::now() - Duration::from_secs(5) }),
+                Msg::NoLog(id, why) => {
+                    // asked again a second later: the job goes on without us
+                    if let Some(j) = self.job.as_mut().filter(|j| j.id == id) {
+                        j.polling = false;
+                        j.lost = Some(why);
+                    }
+                }
+                Msg::JobLog { id, lines, next, running, ended } => {
+                    if let Some(j) = self.job.as_mut().filter(|j| j.id == id) {
                         j.log.extend(lines);
                         j.next = next;
                         j.polling = false;
                         j.running = running;
+                        j.ended = ended;
+                        j.lost = None;
                         if j.log.len() > 2000 {
                             j.log.drain(..j.log.len() - 2000);
                         }
@@ -193,20 +231,20 @@ impl ChangesView {
             j.last_poll = Instant::now();
             (j.id, j.next)
         });
-        if let (Some((id, next)), Ok(api)) = (poll, b.api()) {
+        if let Some((id, next)) = poll {
             let (tx, c) = (self.tx.clone(), ctx.clone());
-            std::thread::spawn(move || {
-                let m = match api.json(&format!("/api/job-log?id={id}&from={next}")) {
-                    Ok(r) => Msg::JobLog { lines: parse_staged(&r["lines"]), next: r["next"].as_u64().unwrap_or(next as u64) as usize, running: r["running"].as_bool().unwrap_or(false) },
-                    Err(e) => Msg::Note(e, false),
-                };
-                let ended = matches!(m, Msg::JobLog { running: false, .. });
-                let _ = tx.send(m);
-                if ended {
-                    refresh(&api, &tx);
-                }
-                c.request_repaint();
-            });
+            match b.api() {
+                Ok(api) => drop(std::thread::spawn(move || {
+                    let m = job_log(&api, id, next);
+                    let ended = matches!(m, Msg::JobLog { running: false, .. });
+                    let _ = tx.send(m);
+                    if ended {
+                        refresh(&api, &tx);
+                    }
+                    c.request_repaint();
+                })),
+                Err(e) => drop(tx.send(Msg::NoLog(id, e))),
+            }
         }
         if self.job.as_ref().is_some_and(|j| j.running) || self.busy > 0 {
             ctx.request_repaint_after(Duration::from_millis(500));
@@ -338,7 +376,13 @@ impl ChangesView {
 
             if let Some(j) = &self.job {
                 ui.separator();
-                ui.label(format!("{}: {}", j.kind, if j.running { t.t("running") } else { t.t("finished") }));
+                let red = egui::Color32::from_rgb(230, 100, 90);
+                let (state, failed) = job_state(j, t);
+                let line = egui::RichText::new(format!("{}: {state}", j.kind));
+                ui.label(if failed { line.color(red) } else { line });
+                if let Some(why) = &j.lost {
+                    ui.colored_label(red, why);
+                }
                 egui::ScrollArea::vertical().id_salt("joblog").max_height(240.0).stick_to_bottom(true).show(ui, |ui| {
                     ui.add(egui::Label::new(egui::RichText::new(j.log.join("\n")).monospace()).wrap());
                 });
@@ -405,6 +449,30 @@ mod tests {
         let l = parse_loader(&json!({ "warning": "missing", "beside": false, "root": "R" }));
         assert_eq!((l.warning.as_deref(), l.beside), (Some("missing"), false));
         assert_eq!(parse_loader(&json!({ "warning": null, "beside": true, "root": "R" })).warning, None);
+    }
+
+    /// A failed job says so, and one failed request for its log is not the end: it is asked for again.
+    #[test]
+    fn a_job_shows_how_it_ended() {
+        let (mut v, t) = (ChangesView::default(), Texts::default());
+        let log = |id, running, ended: Option<&str>| Msg::JobLog { id, lines: vec!["a line".into()], next: 1, running, ended: ended.map(String::from) };
+        v.tx.send(Msg::Job(3, "redeploy".into())).unwrap();
+        v.drain();
+        v.job.as_mut().unwrap().polling = true;
+        v.tx.send(Msg::NoLog(3, "no answer".into())).unwrap();
+        v.drain();
+        let j = v.job.as_ref().unwrap();
+        assert_eq!((j.running, j.polling, j.lost.as_deref()), (true, false, Some("no answer")));
+        // the log of an older job is not this one's
+        v.tx.send(log(2, false, Some("done"))).unwrap();
+        v.drain();
+        assert!(v.job.as_ref().unwrap().running && v.job.as_ref().unwrap().log.is_empty());
+        for (ended, want) in [(Some("failed (exit 1)"), ("failed (exit 1)", true)), (Some("failed (exit -1073741510)"), ("failed (exit -1073741510)", true)), (Some("stopped (cleanly)"), ("stopped", false)), (Some("stopped"), ("stopped", false)), (Some("done"), ("finished", false)), (None, ("finished", false))] {
+            v.tx.send(log(3, false, ended)).unwrap();
+            v.drain();
+            let j = v.job.as_ref().unwrap();
+            assert_eq!((job_state(j, &t), &j.lost), ((want.0.to_string(), want.1), &None));
+        }
     }
 
     #[test]
