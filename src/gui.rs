@@ -39,7 +39,9 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const PAGE: &str = include_str!("gui.html");
 
@@ -71,6 +73,8 @@ struct App<'a> {
     page: String,
     /// held while the installed mods change: two deploys at once would rebuild the same archives, and the window does not end during one
     install: Arc<Mutex<()>>,
+    /// set once this program is to end: no new change of the mods starts
+    closing: Arc<AtomicBool>,
     /// songs by the snake_case forms of their titles, from credits.tsv in the data folder (`credits`)
     credits: HashMap<String, String>,
 }
@@ -623,6 +627,7 @@ impl App<'_> {
     fn install(&self, r: &mut impl Read, len: u64, shown: Option<&str>, name: &str, force: bool) -> Result<Reply> {
         let (_gone, zip) = receive(r, len, name, mods::new_temp("install"))?;
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        self.not_closing()?;
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
         match mods::install_zip(self.ctx, &self.game, &root, &zip, force) {
@@ -807,6 +812,15 @@ impl App<'_> {
             }
             Err(e) => json!({ "built": false, "why": crate::explain(&e) }),
         }
+    }
+
+    fn changes(&self) -> Changes {
+        Changes { install: self.install.clone(), jobs: self.jobs.clone(), closing: self.closing.clone() }
+    }
+
+    fn not_closing(&self) -> Result<()> {
+        ensure!(!self.closing.load(Ordering::SeqCst), Refused("vicerpf is closing, so it takes no new change.".into()));
+        Ok(())
     }
 
     /// Starts a job of `kind` (`job_args`); `other` is the folder of the build to compare with, for diff; `shown` the
@@ -1083,7 +1097,8 @@ impl App<'_> {
                     let mut body = Vec::new();
                     r.by_ref().take(len as u64).read_to_end(&mut body)?;
                     ensure!(body.len() == len, "request cut short");
-                    self.route(&method, &target, &body)
+                    let free = if method == "POST" { self.not_closing() } else { Ok(()) };
+                    free.and_then(|()| self.route(&method, &target, &body))
                 }
             };
             let reply = reply.unwrap_or_else(|e| {
@@ -1317,6 +1332,18 @@ impl Job {
             let _ = c.kill();
         }
     }
+
+    /// Kills it, `mod live` too, and waits a little until it is gone: what it left half done is for the next mod command to put right.
+    fn cut_off(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let _ = self.child.lock().unwrap().kill();
+        for _ in 0..50 {
+            if !self.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 /// Reads `out` into `log`, a line at each `\n` or `\r` (progress lines rewrite themselves with `\r`), keeping
@@ -1422,15 +1449,32 @@ fn converted_form(as_: &str, body: &[u8], entry_is_image: impl FnOnce() -> Resul
 pub enum Open {
     Window,
     Browser,
-    No,
+    /// Only served. `until_stdin_closes`: the program that started this one closes its standard input to end it.
+    No { until_stdin_closes: bool },
 }
+
+/// How long a server that is to end waits for a change of the mods. Then it stops the command that makes it.
+const SERVER_WAITS: Duration = Duration::from_secs(15 * 60);
 
 pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Option<PathBuf>, mods_root: Option<PathBuf>, open: Open) -> Result<()> {
     let saved = vicerpf_core::names::Names::default_path().map(|p| p.with_file_name("gui-launcher.txt"));
     let launcher = Launcher::open(mods_root, mods::layer(), saved, &|k| std::env::var_os(k))?;
-    if open == Open::No && launcher.root.is_none() {
+    let serves = matches!(open, Open::No { .. });
+    if serves && launcher.root.is_none() {
         // served for another program, and no launcher's folder to name: said at start, as before there was a pick
         mods::default_root()?;
+    }
+    // not looked at without the flag: a program may start the server with its input closed
+    let changes: Arc<OnceLock<Changes>> = Default::default();
+    let ends = open == Open::No { until_stdin_closes: true };
+    if ends {
+        let (input, changes) = (to_null(0)?, changes.clone());
+        std::thread::spawn(move || {
+            when_closed(input, &changes, SERVER_WAITS, || {
+                remove_own_temp(&std::env::temp_dir(), std::process::id());
+                std::process::exit(0);
+            })
+        });
     }
     eprintln!("reading the archives of {} ...", game.display());
     // a plugin this window runs can read the package itself: `"$VICERPF_BIN" cat "$VICERPF_GAME/<archive>/<entry>"`
@@ -1464,7 +1508,8 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: open != Open::No, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), credits: credits() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), closing: Default::default(), credits: credits() };
+    let _ = changes.set(app.changes());
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     std::thread::scope(|scope| -> Result<()> {
@@ -1475,18 +1520,69 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
             }
         });
         match open {
-            Open::Window => window(&url, app.install.clone(), app.jobs.clone()),
+            Open::Window => window(&url, app.changes()),
             Open::Browser => open_browser(&url),
-            Open::No => {
+            Open::No { .. } => {
                 // for a program that runs this as its backend (the native app): the token its calls carry
                 println!("token {}", app.token);
                 println!("Ctrl+C stops");
+                if ends {
+                    // the program that read this may be gone before a change is through, and a print that fails would stop the change
+                    std::io::stdout().flush()?;
+                    std::mem::forget((to_null(1)?, to_null(2)?));
+                }
                 loop {
                     std::thread::park();
                 }
             }
         }
     })
+}
+
+/// Points this program's standard stream `n` (0 input, 1 output, 2 errors) at the null device. Gives what it was.
+#[cfg(windows)]
+fn to_null(n: u32) -> std::io::Result<std::fs::File> {
+    use std::os::windows::io::{FromRawHandle, IntoRawHandle};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    let null = std::fs::OpenOptions::new().read(true).write(true).open("NUL")?;
+    let which = (-10 - n as i32) as u32; // STD_INPUT_HANDLE is -10, output -11, error -12
+    unsafe {
+        let was = GetStdHandle(which);
+        if SetStdHandle(which, null.into_raw_handle()) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(std::fs::File::from_raw_handle(was))
+    }
+}
+
+#[cfg(unix)]
+fn to_null(n: u32) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    extern "C" {
+        fn dup(fd: i32) -> i32;
+        fn dup2(from: i32, to: i32) -> i32;
+    }
+    let null = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null")?;
+    unsafe {
+        let was = dup(n as i32);
+        if was < 0 || dup2(null.as_raw_fd(), n as i32) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(std::fs::File::from_raw_fd(was))
+    }
+}
+
+/// Reads `input` until it is closed: the program that started this one is done with it, or gone. Then `finish`, for no longer than
+/// `limit`, and `end` while no other change can start. Closed before there is anything to serve, only `end`.
+fn when_closed(mut input: impl Read, changes: &OnceLock<Changes>, limit: Duration, end: impl FnOnce()) {
+    let _ = std::io::copy(&mut input, &mut std::io::sink());
+    let since = Instant::now();
+    let _held = changes.get().map(|c| finish(c, &|| since.elapsed() >= limit));
+    end();
 }
 
 /// The window and taskbar icon, assets/icon-256.png (assets/src/icon.py makes it), as RGBA.
@@ -1501,34 +1597,54 @@ fn window_icon() -> Option<tao::window::Icon> {
     tao::window::Icon::from_rgba(buf, info.width, info.height).ok()
 }
 
-/// Whether a command the window runs is changing the installed mods. It writes to this program as it goes, so it is not left alone.
-#[cfg(any(windows, target_os = "macos", test))]
+/// What tells whether the installed mods are being changed, and keeps a new change from starting (`App`).
+#[derive(Clone, Default)]
+struct Changes {
+    install: Arc<Mutex<()>>,
+    jobs: Arc<Mutex<Vec<Arc<Job>>>>,
+    closing: Arc<AtomicBool>,
+}
+
+/// Whether a command this program runs is changing the installed mods. It writes to this program as it goes, so it is not left alone.
 fn changing(jobs: &[Arc<Job>]) -> bool {
     jobs.iter().any(|j| ["redeploy", "live"].contains(&j.kind.as_str()) && j.running())
 }
 
-/// Waits until nothing changes the installed mods, for the window to close. Gives both locks: while they are kept, no other
+/// Waits until nothing changes the installed mods, for this program to end. Gives both locks: while they are kept, no other
 /// change starts. `mod live` puts the archives back without its edits when it is stopped, which needs the mods folder: it is
-/// stopped only after an install is through. One that was started since is stopped too.
-#[cfg(any(windows, target_os = "macos", test))]
-fn finish<'a>(install: &'a Mutex<()>, jobs: &'a Mutex<Vec<Arc<Job>>>) -> (std::sync::MutexGuard<'a, ()>, std::sync::MutexGuard<'a, Vec<Arc<Job>>>) {
-    let held = install.lock().unwrap_or_else(|e| e.into_inner());
+/// stopped only after an install is through. One that was started since is stopped too. Once `give_up` says so, the command that is
+/// still changing them is cut off. An install that hangs keeps its lock then, and ends with this program.
+fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::MutexGuard<'a, ()>>, std::sync::MutexGuard<'a, Vec<Arc<Job>>>) {
+    use std::sync::TryLockError::{Poisoned, WouldBlock};
+    c.closing.store(true, Ordering::SeqCst);
+    let mut held = None;
     loop {
-        let list = jobs.lock().unwrap_or_else(|e| e.into_inner());
-        if !changing(&list) {
+        if held.is_none() {
+            held = match c.install.try_lock() {
+                Ok(g) => Some(g),
+                Err(Poisoned(e)) => Some(e.into_inner()),
+                Err(WouldBlock) => None,
+            };
+        }
+        let list = c.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_some() && !changing(&list) {
             return (held, list);
         }
-        for j in list.iter().filter(|j| j.kind == "live" && j.running()) {
-            j.stop();
+        let busy = list.iter().filter(|j| ["redeploy", "live"].contains(&j.kind.as_str()) && j.running());
+        if give_up() {
+            busy.for_each(|j| j.cut_off());
+            return (held, list);
+        }
+        if held.is_some() {
+            busy.filter(|j| j.kind == "live").for_each(|j| j.stop());
         }
         drop(list);
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
 /// Removes what process `pid` left in the temporary folder `dir`: the zips the page sent, their unpacked copies and the window's
 /// other files. The folders of another vicerpf that runs stay.
-#[cfg(any(windows, target_os = "macos", test))]
 fn remove_own_temp(dir: &Path, pid: u32) {
     let own = |name: &str| {
         name == format!("vicerpf_mods.{pid}.dll")
@@ -1548,8 +1664,51 @@ fn remove_own_temp(dir: &Path, pid: u32) {
     }
 }
 
+/// The clicks on the window's X. The first one closes it when the change to the mods is through. That may hang, so one that comes
+/// `limit` or more after it closes the window anyway.
+#[cfg(any(windows, target_os = "macos", test))]
+struct Closing {
+    first: Option<Instant>,
+    limit: Duration,
+    told: bool,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+#[derive(Debug, PartialEq)]
+enum Click {
+    Finish,
+    Wait,
+    Stop,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+impl Closing {
+    fn click(&mut self, now: Instant) -> Click {
+        match self.first {
+            None => {
+                self.first = Some(now);
+                Click::Finish
+            }
+            Some(t) if now.duration_since(t) >= self.limit => Click::Stop,
+            Some(_) => Click::Wait,
+        }
+    }
+
+    /// When the title is to say that another click stops the change: none before the first click, and once it says so.
+    fn tells_at(&self) -> Option<Instant> {
+        self.first.filter(|_| !self.told).map(|t| t + self.limit)
+    }
+
+    /// Whether the title is to say it now. True once.
+    fn tells(&mut self, now: Instant) -> bool {
+        let due = self.tells_at().is_some_and(|t| now >= t);
+        self.told |= due;
+        due
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
-fn window(url: &str, install: Arc<Mutex<()>>, jobs: Arc<Mutex<Vec<Arc<Job>>>>) -> Result<()> {
+fn window(url: &str, changes: Changes) -> Result<()> {
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop};
     let event_loop = EventLoop::new();
@@ -1579,25 +1738,31 @@ fn window(url: &str, install: Arc<Mutex<()>>, jobs: Arc<Mutex<Vec<Arc<Job>>>>) -
             ShowWindow(console, 0); // SW_HIDE
         }
     }
-    let mut closing = false;
+    let mut closing = Closing { first: None, limit: Duration::from_secs(30), told: false };
+    let stop = Arc::new(AtomicBool::new(false));
     event_loop.run(move |event, _, flow| {
-        *flow = ControlFlow::Wait;
-        let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event else { return };
-        if closing {
-            return;
+        if closing.tells(Instant::now()) {
+            window.set_title("vicerpf: still finishing the change to your mods. Close the window again to stop it");
         }
-        closing = true;
+        *flow = closing.tells_at().map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
+        let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event else { return };
+        match closing.click(Instant::now()) {
+            Click::Finish => {}
+            Click::Wait => return,
+            Click::Stop => return stop.store(true, Ordering::SeqCst),
+        }
+        *flow = closing.tells_at().map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         // a change of the installed mods is finished first: stopped half way, it would leave them to the next command to put right.
         // An upload that is still arriving has changed nothing, and is dropped
-        let free = !matches!(install.try_lock(), Err(std::sync::TryLockError::WouldBlock));
-        if !free || changing(&jobs.lock().unwrap_or_else(|e| e.into_inner())) {
+        let free = !matches!(changes.install.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        if !free || changing(&changes.jobs.lock().unwrap_or_else(|e| e.into_inner())) {
             window.set_title("vicerpf: finishing the change to your mods, then this window closes");
             let _ = view.evaluate_script("closing()");
         }
-        let (install, jobs) = (install.clone(), jobs.clone());
+        let (changes, stop) = (changes.clone(), stop.clone());
         std::thread::spawn(move || {
             // kept to the end, so that no other change starts
-            let _held = finish(&install, &jobs);
+            let _held = finish(&changes, &|| stop.load(Ordering::SeqCst));
             remove_own_temp(&std::env::temp_dir(), std::process::id());
             std::process::exit(0);
         });
@@ -1605,7 +1770,7 @@ fn window(url: &str, install: Arc<Mutex<()>>, jobs: Arc<Mutex<Vec<Arc<Job>>>>) -
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn window(url: &str, _: Arc<Mutex<()>>, _: Arc<Mutex<Vec<Arc<Job>>>>) -> Result<()> {
+fn window(url: &str, _: Changes) -> Result<()> {
     open_browser(url)
 }
 
@@ -1810,7 +1975,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), credits: HashMap::new() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), closing: Default::default(), credits: HashMap::new() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -1917,17 +2082,17 @@ mod tests {
     #[test]
     fn closing_waits_for_the_change_to_the_mods() {
         use std::sync::atomic::Ordering::SeqCst;
-        use std::time::Duration;
-        let (install, jobs) = (Arc::new(Mutex::new(())), Arc::new(Mutex::new(vec![waiting_job(0, "live"), waiting_job(1, "redeploy"), waiting_job(2, "index")])));
+        let changes = Changes { jobs: Arc::new(Mutex::new(vec![waiting_job(0, "live"), waiting_job(1, "redeploy"), waiting_job(2, "index")])), ..Default::default() };
+        let (install, jobs) = (changes.install.clone(), changes.jobs.clone());
         let _ends = Ends(jobs.clone());
         let job = |i: usize| jobs.lock().unwrap()[i].clone();
         let installing = install.lock().unwrap();
         let (say, done) = std::sync::mpsc::channel();
         let (let_go, held) = std::sync::mpsc::channel::<()>();
         let closing = std::thread::spawn({
-            let (install, jobs) = (install.clone(), jobs.clone());
+            let changes = changes.clone();
             move || {
-                let _held = finish(&install, &jobs);
+                let _held = finish(&changes, &|| false);
                 say.send(()).unwrap();
                 let _ = held.recv();
             }
@@ -1951,6 +2116,163 @@ mod tests {
         drop(let_go);
         closing.join().unwrap();
         assert!(job(2).running());
+    }
+
+    /// The server the native app started: once its input is closed it waits for the Redeploy that runs, and no longer than its limit.
+    /// Then it stops it, and a Live too. An install that hangs does not keep it either. Input that stays open ends nothing.
+    #[test]
+    fn a_server_ends_after_its_input_is_closed() {
+        let run = |c: &Changes, input: Box<dyn Read + Send>, limit: Duration| {
+            let (say, done) = std::sync::mpsc::channel();
+            let state = OnceLock::from(c.clone());
+            std::thread::spawn(move || when_closed(input, &state, limit, || say.send(()).unwrap()));
+            done
+        };
+        let (long, short) = (Duration::from_secs(600), Duration::from_millis(700));
+        let busy = |kinds: &[&str]| Changes { jobs: Arc::new(Mutex::new(kinds.iter().enumerate().map(|(i, k)| waiting_job(i, k)).collect())), ..Default::default() };
+        // nothing changes: at once, but only once the input is closed
+        let idle = busy(&["index"]);
+        let _ends = Ends(idle.jobs.clone());
+        let (server, app) = (TcpListener::bind(("127.0.0.1", 0)).unwrap(), Mutex::new(None));
+        *app.lock().unwrap() = Some(TcpStream::connect(server.local_addr().unwrap()).unwrap());
+        let done = run(&idle, Box::new(server.accept().unwrap().0), long);
+        assert!(done.recv_timeout(Duration::from_millis(400)).is_err() && !idle.closing.load(Ordering::SeqCst), "ended with its input open");
+        drop(app.lock().unwrap().take());
+        done.recv_timeout(Duration::from_secs(10)).expect("its input is closed");
+        // a Redeploy is waited for
+        let c = busy(&["redeploy"]);
+        let _ends = Ends(c.jobs.clone());
+        let done = run(&c, Box::new(std::io::empty()), long);
+        assert!(done.recv_timeout(Duration::from_millis(500)).is_err(), "ended during a Redeploy");
+        let job = c.jobs.lock().unwrap()[0].clone();
+        assert!(job.running() && c.closing.load(Ordering::SeqCst));
+        drop(job.child.lock().unwrap().stdin.take());
+        done.recv_timeout(Duration::from_secs(10)).expect("the Redeploy is through");
+        assert!(!job.stopped.load(Ordering::SeqCst));
+        // but not for ever, and an install that hangs is not either
+        let c = busy(&["redeploy", "live", "index"]);
+        let _ends = Ends(c.jobs.clone());
+        let hung = c.install.lock().unwrap();
+        let list = c.jobs.lock().unwrap().clone();
+        run(&c, Box::new(std::io::empty()), short).recv_timeout(Duration::from_secs(20)).expect("waits for ever on a hung command");
+        assert_eq!(list.iter().map(|j| j.running()).collect::<Vec<_>>(), [false, false, true]);
+        drop(hung);
+    }
+
+    /// The window's X: the first click waits for the change, the next ones do nothing until the limit, and then one stops it. The title
+    /// says so once, when the limit is over.
+    #[test]
+    fn a_later_click_on_the_x_stops_a_hung_change() {
+        let (t, limit) = (Instant::now(), Duration::from_secs(30));
+        let at = |s: u64| t + Duration::from_secs(s);
+        let mut c = Closing { first: None, limit, told: false };
+        assert!(c.tells_at().is_none() && !c.tells(at(100)));
+        assert_eq!(c.click(at(100)), Click::Finish);
+        assert_eq!(c.tells_at(), Some(at(130)));
+        assert_eq!((c.click(at(101)), c.click(at(129))), (Click::Wait, Click::Wait));
+        assert!(!c.tells(at(129)) && c.tells(at(130)) && !c.tells(at(131)) && c.tells_at().is_none());
+        assert_eq!((c.click(at(130)), c.click(at(200))), (Click::Stop, Click::Stop));
+    }
+
+    /// Once vicerpf is closing it takes no change, one that waited behind the last included. What only reads still answers.
+    #[test]
+    fn no_change_is_taken_while_it_closes() {
+        let (d, env) = crate::launcher::tests::world("gui-closing");
+        let ctx = no_game();
+        let app = window(&ctx, &d, false, &env);
+        app.closing.store(true, Ordering::SeqCst);
+        let ask = |head: &str| {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            write!(c, "{head} HTTP/1.1\r\nHost: 127.0.0.1:0\r\nContent-Length: 0\r\n\r\n").unwrap();
+            c.shutdown(std::net::Shutdown::Write).unwrap();
+            let _ = app.handle(l.accept().unwrap().0);
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            out
+        };
+        for what in ["install?name=m.zip&", "uninstall?name=m&", "job?kind=redeploy&", "loader?"] {
+            let r = ask(&format!("POST /api/{what}t="));
+            assert!(r.starts_with("HTTP/1.1 400 ") && r.contains("vicerpf is closing"), "{what}: {r}");
+        }
+        assert!(ask("GET /api/jobs?t=").starts_with("HTTP/1.1 200 "));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Not a test of its own: the server that the next one starts as a program, in the folder VICERPF_TEST_SERVE.
+    #[test]
+    #[ignore = "started by a_server_outlives_the_program_that_started_it"]
+    fn serve_for_a_test() {
+        let Some(d) = std::env::var_os("VICERPF_TEST_SERVE").map(PathBuf::from) else { return };
+        let ends = std::env::var_os("VICERPF_TEST_ENDS").is_some();
+        run(&crate::modpack::tests::ctx(), &d.join("game"), &d.join("game.exe"), None, Some(d.join("work")), Some(d.join("mods")), Open::No { until_stdin_closes: ends }).unwrap();
+    }
+
+    /// A real server program. The program that started it is gone, its output pipes too: a change still goes through, though it
+    /// prints. It ends when its input is closed, without its own temporary files. Without the flag a closed input ends nothing.
+    #[test]
+    fn a_server_outlives_the_program_that_started_it() {
+        use std::process::{Child, Command, Stdio};
+        struct Stop(Child);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let ctx = crate::modpack::tests::ctx();
+        let dir = Gone(std::env::temp_dir().join(format!("vicerpf-serve-test-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let game = mods::tests::game(&ctx, &dir.0);
+        let root = dir.0.join("mods");
+        for m in ["m1", "m2"] {
+            mods::install(&ctx, &game, &root, &mods::tests::a_mod(&dir.0, m, &[("a.rpf/hello.txt", m.as_bytes())]), false).unwrap();
+        }
+        // started, its address and token read, then its output closed
+        let start = |ends: bool| {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", "gui::tests::serve_for_a_test", "--ignored", "--nocapture"]).env("VICERPF_TEST_SERVE", &dir.0).env_remove("VICERPF_TEST_ENDS");
+            if ends {
+                cmd.env("VICERPF_TEST_ENDS", "1");
+            }
+            let mut s = Stop(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+            let (mut port, mut token) = (0u16, String::new());
+            for l in BufReader::new(s.0.stdout.take().unwrap()).lines().map_while(|l| l.ok()) {
+                if let Some(i) = l.find("http://127.0.0.1:") {
+                    port = l[i + 17..].split('/').next().unwrap().parse().unwrap();
+                } else if let Some(t) = l.strip_prefix("token ") {
+                    token = t.to_string();
+                } else if l == "Ctrl+C stops" {
+                    break;
+                }
+            }
+            drop(s.0.stderr.take());
+            assert!(port != 0 && !token.is_empty(), "the server did not start");
+            std::thread::sleep(Duration::from_millis(300));
+            (s, port, token)
+        };
+        let ask = |port: u16, head: String| {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(c, "{head} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\n\r\n").unwrap();
+            let _ = c.shutdown(std::net::Shutdown::Write);
+            let mut out = String::new();
+            let _ = c.read_to_string(&mut out);
+            out
+        };
+        let (mut s, port, token) = start(true);
+        let own = Gone(std::env::temp_dir().join(format!("vicerpf-zip-{}-0", s.0.id())));
+        std::fs::create_dir_all(&own.0).unwrap();
+        let r = ask(port, format!("POST /api/uninstall?name=m1&t={token}"));
+        assert!(r.starts_with("HTTP/1.1 200 "), "a change failed after the output was closed: {r}");
+        assert!(s.0.try_wait().unwrap().is_none(), "ended with its input open");
+        drop(s.0.stdin.take());
+        let ended = (0..200).find_map(|_| s.0.try_wait().unwrap().or_else(|| { std::thread::sleep(Duration::from_millis(50)); None }));
+        assert!(ended.expect("still there with its input closed").success());
+        assert!(!own.0.exists(), "its own temporary folder is left");
+        let (mut s, port, token) = start(false);
+        drop(s.0.stdin.take());
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(s.0.try_wait().unwrap().is_none() && ask(port, format!("GET /api/jobs?t={token}")).starts_with("HTTP/1.1 200 "), "ended without the flag");
     }
 
     /// At its end the window removes its own temporary files, and none of another vicerpf's.
@@ -2136,6 +2458,7 @@ mod tests {
             token: String::new(),
             page: String::new(),
             install: Default::default(),
+            closing: Default::default(),
             credits: HashMap::new(),
         }
     }
