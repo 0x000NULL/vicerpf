@@ -347,11 +347,18 @@ pub(crate) fn vehicle_folders<'a>(ctx: &Ctx, meta: &'a vicerpf_core::rpf::Archiv
     vs
 }
 
-/// The (key, group) of each item of the item database's XML: a `<kEY hex="1">` of 8 hex digits (the key's bytes, low
-/// first) with a `<Group hex="1">` after it in the same item.
+/// A hash as the XML shows it: `0x` and 8 hex digits, or the name the hash has when the dictionary knows it.
+fn hash_value(v: &str) -> Option<u32> {
+    match v.strip_prefix("0x") {
+        Some(h) => u32::from_str_radix(h, 16).ok(),
+        None => Some(joaat(v)),
+    }
+}
+
+/// The (key, group) of each item of the item database's XML: a `<kEY>` with a `<Group>` after it in the same item.
 fn catalog_items(xml: &str) -> Vec<(u32, u32)> {
-    let le = |h: &str| u32::from_str_radix(h, 16).ok().map(u32::swap_bytes);
-    let (key_tag, group_tag) = ("<kEY hex=\"1\">", "<Group hex=\"1\">");
+    let (key_tag, group_tag) = ("<kEY>", "<Group>");
+    let value = |at: usize| xml[at..].split('<').next().and_then(hash_value);
     let mut out = Vec::new();
     for (i, _) in xml.match_indices(group_tag) {
         let Some(k) = xml[..i].rfind(key_tag) else { continue };
@@ -359,8 +366,7 @@ fn catalog_items(xml: &str) -> Vec<(u32, u32)> {
         if xml[k..i].contains("<Item") {
             continue;
         }
-        let (key, group) = (xml.get(k + key_tag.len()..k + key_tag.len() + 8), xml.get(i + group_tag.len()..i + group_tag.len() + 8));
-        if let (Some(key), Some(group)) = (key.and_then(le), group.and_then(le)) {
+        if let (Some(key), Some(group)) = (value(k + key_tag.len()), value(i + group_tag.len())) {
             out.push((key, group));
         }
     }
@@ -370,15 +376,10 @@ fn catalog_items(xml: &str) -> Vec<(u32, u32)> {
 /// The part records of a vehicle part catalogue's XML (items of type 0x0CAEF606): (part id, slot, label), the label 0
 /// where the record gives none.
 fn part_records(xml: &str) -> Vec<(u32, u32, u32)> {
-    // a value is `0x` and 8 hex digits, or the name the hash has when the dictionary knows it (`windows`)
     let first = |chunk: &str, tag: &str| -> Option<u32> {
         let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
         let i = chunk.find(&open)? + open.len();
-        let v = &chunk[i..i + chunk[i..].find(&close)?];
-        match v.strip_prefix("0x") {
-            Some(h) => u32::from_str_radix(h, 16).ok(),
-            None => Some(joaat(v)),
-        }
+        hash_value(&chunk[i..i + chunk[i..].find(&close)?])
     };
     let mut chunks = xml.split("<Item type=\"_0x0CAEF606\">");
     chunks.next();
@@ -452,6 +453,7 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
     let (a, e) = ctx.open(&path)?;
     let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.with_context(|| format!("{path} is not an entry"))?)?, &dict).context("catalog_sp")?;
     let mut items = catalog_items(&xml);
+    anyhow::ensure!(!items.is_empty(), "catalog_sp has no items this version can read");
     items.sort();
     items.dedup();
     for (g, kind) in GROUPS {
@@ -1243,12 +1245,13 @@ mod tests {
 
     #[test]
     fn the_item_database_gives_each_items_key_and_group() {
-        let xml = r#"<Item type="_0x0C33237D"><kEY hex="1">4d05560000000000</kEY></Item>
-            <Item type="_0x00000101"><_0x063FA3F2 type="_0x78A842AD"><kEY hex="1">d92db401</kEY>
-            <_0x7A5C560D hex="1">244352e4</_0x7A5C560D><Group hex="1">984a8ae6</Group></_0x063FA3F2></Item>
-            <Item type="_0x00000101"><kEY hex="1">aea10800</kEY><Item type="_0x1"/><Group hex="1">016f28c2</Group></Item>"#;
-        // the second group's key is another item's, so it is not taken
-        assert_eq!(super::catalog_items(xml), [(0x01B4_2DD9, 0xE68A_4A98)]);
+        let xml = r#"<Item type="_0x0C33237D"><kEY>0x0056054D</kEY></Item>
+            <Item type="_0x00000101"><_0x063FA3F2 type="_0x78A842AD"><kEY>0x01B42DD9</kEY>
+            <_0x7A5C560D>0xE4524324</_0x7A5C560D><Group>0xE68A4A98</Group></_0x063FA3F2></Item>
+            <Item type="_0x00000101"><kEY>shirt</kEY><Group>0xC2286F01</Group></Item>
+            <Item type="_0x00000101"><kEY>0x0008A1AE</kEY><Item type="_0x1"/><Group>0xC2286F01</Group></Item>"#;
+        // the last group's key is another item's, so it is not taken
+        assert_eq!(super::catalog_items(xml), [(0x01B4_2DD9, 0xE68A_4A98), (super::joaat("shirt"), 0xC228_6F01)]);
     }
 
     #[test]
