@@ -70,6 +70,15 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
     Ok(doc)
 }
 
+/// Why the game would not read the PSO resource `d` as it is written: a region across two of its memory blocks,
+/// as vicerpf up to 0.9.8 could leave an array it grew. None when there is none, or `d` is not one that reads.
+pub(crate) fn cut_region(d: &[u8], virt: usize) -> Option<String> {
+    let doc = parse(d, virt).ok()?;
+    let (i, cut) = vicerpf_core::write::cut_part(virt, d.len().checked_sub(virt)?, doc.blocks.iter().map(|b| (b.1, b.2)))?;
+    let (ty, at, len) = doc.blocks[i];
+    Some(format!("region {} (type {ty:08x}, 0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}: the game crashes on it. Builds up to 0.9.8 wrote this when they added items: make the file again from its XML", i + 1))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::{apply, to_xml};
@@ -206,6 +215,68 @@ pub(crate) mod tests {
         assert!(err(&added.replace("n=\"3\"", "n=\"2\"")).contains("n=\"2\", but it holds 3 items: n is the number of items"));
         let fewer = format!("{}{}", &x[..i], &x[j..]).replace("n=\"2\"", "n=\"1\"");
         assert!(err(&fewer).contains("holds 1 items, the entry's 2: items cannot be removed"));
+    }
+
+    /// An array whose grown copy would lie across the end of the virtual block's whole 64 KiB part (two memory
+    /// blocks before and after): the block is padded to a whole 64 KiB, so the copy is in one. A smaller one that
+    /// ends before that gets no padding, and `cut_region` tells the bad layout from both.
+    #[test]
+    fn a_grown_region_stays_in_one_memory_block() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 21, 0, 0), (0x62, 4, 98, 0, 0xE1), (0x63, 8, 82, 3, 0), (0x100, 0, 5, 0, 0xA1)];
+        let none = |_: u32| None;
+        // an array of `n` items, then `fill` bytes in two regions that meet at 0x10000, as the game would lay them out
+        let grow = |n: usize, fill: usize| {
+            let recs: Vec<u8> = (0..n).flat_map(|k| [(k as u32).to_le_bytes(), 1.5f32.to_le_bytes()].concat()).collect();
+            let mut root = [0xDEAD_BEEFu32.to_le_bytes(), 2u32.to_le_bytes()].concat();
+            root.extend(1u64.to_le_bytes());
+            root.extend([(n as u16).to_le_bytes(), (n as u16).to_le_bytes()].concat());
+            root.extend([0; 4]);
+            let made = |a: usize, b: usize| resource(&[(0xA1, 8, rec), (0xB2, 0x18, top)], (0xE1, &[(1, 0x71)]), &[(0xA1, recs.clone()), (0xC3, vec![0xC3; a]), (0xC3, vec![0xC3; b]), (0xB2, root.clone())], 4);
+            let first = 0x1_0000 - made(16, 16).0.windows(16).position(|w| w == [0xC3; 16]).unwrap();
+            let (d, virt) = made(first, fill - first);
+            assert_eq!(super::cut_region(&d, virt as usize), None);
+            let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+            let i = x[..x.rfind("<Item").unwrap()].rfind('\n').unwrap() + 1;
+            let j = i + x[i..].find("</Item>\n").unwrap() + 8;
+            let y = format!("{}{}{}", &x[..j], &x[i..j], &x[j..]).replace(&format!("n=\"{n}\""), &format!("n=\"{}\"", n + 1));
+            let e = apply(&d, virt, &y).unwrap();
+            let nv = e.len() - (d.len() - virt as usize);
+            assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y);
+            assert_eq!(super::cut_region(&e, nv), None);
+            (virt as usize, e, nv)
+        };
+        // 0x4000 bytes of items, copied from 0x11xxx: the copy ends before 0x20000, no padding but to 16
+        let (virt, _, nv) = grow(0x800, 0xD000);
+        assert!(virt > 0x1_0000 && virt & 0xFFFF != 0 && nv == virt + 0x4010, "0x{virt:x} 0x{nv:x}");
+        // the same items from 0x1Fxxx: across 0x20000
+        let (virt, e, nv) = grow(0x800, 0x1_B000);
+        assert!(virt < 0x2_0000 && virt + 0x4008 > 0x2_0000 && nv == 0x3_0000, "0x{virt:x} 0x{nv:x}");
+        // as 0.9.8 wrote it, without the padding: found
+        let bad = [&e[..virt + 0x4010], &e[nv..]].concat();
+        let why = super::cut_region(&bad, virt + 0x4010).unwrap();
+        assert!(why.starts_with("region 1 (type 000000a1, 0x4008 bytes at ") && why.contains("part at 0x20000"), "{why}");
+    }
+
+    /// With VICERPF_GAME_DIR: no region of the package's PSO resources lies across two memory blocks, and many
+    /// resources have two, so the rule `cut_region` checks is the game's own.
+    #[test]
+    #[ignore = "reads the PSO resources of the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn no_region_of_the_game_lies_across_two_memory_blocks() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (mut read, mut two, mut bad) = (0usize, 0usize, Vec::new());
+        for a in ctx.archives(&dir).unwrap() {
+            for e in a.entries.iter().filter(|e| e.virt > 0 && e.ty.is_some_and(|t| [11u8, 73, 74, 87, 93, 94, 108, 111, 113, 115].contains(&t))) {
+                let Ok(d) = a.read(&ctx.exe, e) else { continue };
+                let virt = e.virt as usize;
+                if d.get(0x10..0x14) != Some(b"0DRP") || super::parse(&d, virt).is_err() { continue }
+                read += 1;
+                two += [virt, d.len() - virt].iter().any(|&n| n > 0x1_0000 && n % 0x1_0000 != 0) as usize;
+                bad.extend(super::cut_region(&d, virt).map(|w| format!("{}/{}: {w}", a.label, ctx.name(e))));
+            }
+        }
+        println!("{read} resources read, {two} with a block in two parts, {} with a region across them", bad.len());
+        assert!(two > 1000 && bad.is_empty(), "{:?}", bad.iter().take(5).collect::<Vec<_>>());
     }
 
     /// An item added to an array of references (as a map file's entities are): the struct the last

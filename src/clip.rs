@@ -209,6 +209,7 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
     let old = animations(&d[..virt])?;
     ensure!(old.len() == new.len(), "the clip has {} animations, the new values {}", old.len(), new.len());
     let mut v = d[..virt].to_vec();
+    let mut put = Vec::new();
     for (((x, seqs), o), n) in heads.iter().zip(&old).zip(new) {
         ensure!(o.tracks == n.tracks && o.frames == n.frames && n.slots.len() == n.frames, "an animation's new values do not have its tracks and frames");
         let per = u16_at(d, x + 0x16)? as usize;
@@ -234,6 +235,7 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
             v.resize(v.len().div_ceil(16) * 16, 0);
             let at = v.len();
             v.extend(&s);
+            put.push((at, v.len()));
             let ps = ptr(d, x + 0x40).context("clip: no sequences")?;
             v[ps + 8 * k..ps + 8 * k + 8].copy_from_slice(&(BASE + at as u64).to_le_bytes());
         }
@@ -246,14 +248,11 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
             v[x + 0x34..x + 0x38].copy_from_slice(&(longest as u32).to_le_bytes());
         }
     }
-    v.resize(v.len().div_ceil(16) * 16, 0);
     // the page map has a slot for each memory block of the original (docs/FORMAT.md, Resources): a virtual block
     // that would take one more is padded to a whole 64 KiB, which is one. Without it the game stops at an
     // assert when it loads the clip (0x50046500 in a clip grown from 0x20000 to 0x46540, 2026-12-18)
-    let blocks = |v: usize| (v & 0x7FFF_0000 != 0) as usize + (v & 0xFFF0 != 0) as usize;
-    if blocks(v.len()) > blocks(virt) {
-        v.resize(v.len().next_multiple_of(0x1_0000), 0);
-    }
+    // it is also when a sequence would lie across two blocks, which the game gives memory apart
+    v.resize(vicerpf_core::write::grown(virt, v.len(), &put), 0);
     v.extend(&d[virt..]);
     Ok(v)
 }
