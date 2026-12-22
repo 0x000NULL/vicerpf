@@ -1069,7 +1069,13 @@ fn without_temp(text: &str) -> String {
     let mut out = parts.next().unwrap_or_default().to_string();
     for p in parts {
         // the rest of the folder's name (install-1234-0, zip-1234-1)
-        let p = p.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+        let in_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let (name, p) = p.split_at(p.find(|c| !in_name(c)).unwrap_or(p.len()));
+        // a package of another tool is made into a mod folder one level down, `mod`
+        let p = match p.strip_prefix(['/', '\\']).and_then(|p| p.strip_prefix("mod")) {
+            Some(inside) if name.starts_with("foreign-") && !inside.starts_with(|c| in_name(c) || c == '.' || c == '_') => inside,
+            _ => p,
+        };
         match p.strip_prefix(['/', '\\']) {
             Some(inside) => out.push_str(inside),
             None => {
@@ -1417,8 +1423,27 @@ fn window_icon() -> Option<tao::window::Icon> {
 
 /// Whether a command the window runs is changing the installed mods. It writes to this program as it goes, so it is not left alone.
 #[cfg(any(windows, target_os = "macos", test))]
-fn changing(jobs: &Mutex<Vec<Arc<Job>>>) -> bool {
-    jobs.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|j| ["redeploy", "live"].contains(&j.kind.as_str()) && j.running())
+fn changing(jobs: &[Arc<Job>]) -> bool {
+    jobs.iter().any(|j| ["redeploy", "live"].contains(&j.kind.as_str()) && j.running())
+}
+
+/// Waits until nothing changes the installed mods, for the window to close. Gives both locks: while they are kept, no other
+/// change starts. `mod live` puts the archives back without its edits when it is stopped, which needs the mods folder: it is
+/// stopped only after an install is through. One that was started since is stopped too.
+#[cfg(any(windows, target_os = "macos", test))]
+fn finish<'a>(install: &'a Mutex<()>, jobs: &'a Mutex<Vec<Arc<Job>>>) -> (std::sync::MutexGuard<'a, ()>, std::sync::MutexGuard<'a, Vec<Arc<Job>>>) {
+    let held = install.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let list = jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if !changing(&list) {
+            return (held, list);
+        }
+        for j in list.iter().filter(|j| j.kind == "live" && j.running()) {
+            j.stop();
+        }
+        drop(list);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Removes what process `pid` left in the temporary folder `dir`: the zips the page sent, their unpacked copies and the window's
@@ -1482,24 +1507,17 @@ fn window(url: &str, install: Arc<Mutex<()>>, jobs: Arc<Mutex<Vec<Arc<Job>>>>) -
             return;
         }
         closing = true;
-        // `mod live` puts the archives back without its edits when it is stopped
-        for j in jobs.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|j| j.kind == "live" && j.running()) {
-            j.stop();
-        }
         // a change of the installed mods is finished first: stopped half way, it would leave them to the next command to put right.
         // An upload that is still arriving has changed nothing, and is dropped
         let free = !matches!(install.try_lock(), Err(std::sync::TryLockError::WouldBlock));
-        if !free || changing(&jobs) {
+        if !free || changing(&jobs.lock().unwrap_or_else(|e| e.into_inner())) {
             window.set_title("vicerpf: finishing the change to your mods, then this window closes");
             let _ = view.evaluate_script("closing()");
         }
         let (install, jobs) = (install.clone(), jobs.clone());
         std::thread::spawn(move || {
             // kept to the end, so that no other change starts
-            let _held = install.lock().unwrap_or_else(|e| e.into_inner());
-            while changing(&jobs) {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
+            let _held = finish(&install, &jobs);
             remove_own_temp(&std::env::temp_dir(), std::process::id());
             std::process::exit(0);
         });
@@ -1727,12 +1745,29 @@ mod tests {
                 if ends {
                     c.shutdown(std::net::Shutdown::Write).unwrap();
                 }
-                let mut got = String::new();
-                let read = c.read_to_string(&mut got);
+                // by its length, not to the end: a command another test starts can have a copy of the socket, which keeps it open
+                let mut got = Vec::new();
+                let whole = |got: &[u8]| {
+                    let text = String::from_utf8_lossy(got);
+                    let (head, body) = text.split_once("\r\n\r\n")?;
+                    let len: usize = head.lines().find_map(|l| l.strip_prefix("Content-Length: "))?.parse().ok()?;
+                    Some(body.len() >= len)
+                };
+                let read = loop {
+                    let mut buf = [0u8; 4096];
+                    match c.read(&mut buf) {
+                        Ok(n) if n > 0 => got.extend(&buf[..n]),
+                        end => break end.map(|_| ()),
+                    }
+                    if whole(&got) == Some(true) {
+                        break Ok(());
+                    }
+                };
                 // closed whatever was read, so `handle` ends and a failure does not hang here
+                let _ = c.shutdown(std::net::Shutdown::Both);
                 drop(c);
                 read.unwrap();
-                (got, served.join().unwrap())
+                (String::from_utf8(got).unwrap(), served.join().unwrap())
             })
         };
         let left = |name: &str| {
@@ -1765,6 +1800,70 @@ mod tests {
         assert!(got.starts_with("HTTP/1.1 200 ") && got.contains(r#""installed":"old""#), "{got}");
         assert_eq!(std::fs::read(root.join("vicerpf/packages/old/a.rpf/hello.txt")).unwrap(), b"from old");
         assert!(!left("none.zip") && !left("short.zip") && !left("old.zip"));
+    }
+
+    /// A command that ends when its input is closed, as `mod live` does, in the place of a job of `kind`.
+    fn waiting_job(id: usize, kind: &str) -> Arc<Job> {
+        use std::process::{Command, Stdio};
+        let mut cmd = if cfg!(windows) { Command::new("findstr") } else { Command::new("cat") };
+        if cfg!(windows) {
+            cmd.arg("x");
+        }
+        let child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        Arc::new(Job { id, kind: kind.into(), child: Mutex::new(child), log: Default::default(), ended: Mutex::new(None), stopped: Default::default() })
+    }
+
+    /// Ends the commands of a test however it ends.
+    struct Ends(Arc<Mutex<Vec<Arc<Job>>>>);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            for j in self.0.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                let mut c = j.child.lock().unwrap();
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    /// The window closes: an install is through before Live is told to stop, a Live started while it closes is stopped too, a
+    /// Redeploy is waited for and not stopped, and no change starts after that.
+    #[test]
+    fn closing_waits_for_the_change_to_the_mods() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::time::Duration;
+        let (install, jobs) = (Arc::new(Mutex::new(())), Arc::new(Mutex::new(vec![waiting_job(0, "live"), waiting_job(1, "redeploy"), waiting_job(2, "index")])));
+        let _ends = Ends(jobs.clone());
+        let job = |i: usize| jobs.lock().unwrap()[i].clone();
+        let installing = install.lock().unwrap();
+        let (say, done) = std::sync::mpsc::channel();
+        let (let_go, held) = std::sync::mpsc::channel::<()>();
+        let closing = std::thread::spawn({
+            let (install, jobs) = (install.clone(), jobs.clone());
+            move || {
+                let _held = finish(&install, &jobs);
+                say.send(()).unwrap();
+                let _ = held.recv();
+            }
+        });
+        let soon = |j: &Job| (0..200).any(|_| !j.running() || { std::thread::sleep(Duration::from_millis(50)); false });
+        // while the install has the lock, Live is left alone
+        assert!(done.recv_timeout(Duration::from_millis(500)).is_err());
+        assert!(!job(0).stopped.load(SeqCst) && job(0).running(), "Live was stopped during the install");
+        drop(installing);
+        assert!(soon(&job(0)), "Live was not stopped after the install");
+        // the closing is on its way now, held up by the Redeploy
+        let late = waiting_job(3, "live");
+        jobs.lock().unwrap().push(late.clone());
+        assert!(soon(&late), "a Live started while closing was not stopped");
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "closed during a Redeploy");
+        let redeploy = job(1);
+        assert!(!redeploy.stopped.load(SeqCst) && redeploy.running());
+        drop(redeploy.child.lock().unwrap().stdin.take());
+        done.recv_timeout(Duration::from_secs(10)).expect("still waiting with nothing left to wait for");
+        assert!(install.try_lock().is_err() && jobs.try_lock().is_err(), "another change could start");
+        drop(let_go);
+        closing.join().unwrap();
+        assert!(job(2).running());
     }
 
     /// At its end the window removes its own temporary files, and none of another vicerpf's.
@@ -1802,6 +1901,12 @@ mod tests {
         let r = not_installed(&anyhow::anyhow!("no manifest").context(format!("installing {}", tmp("vicerpf-install-12-0").join("m1.zip").display())));
         assert_eq!((r.status, String::from_utf8(r.body).unwrap().as_str()), ("400 Bad Request", "installing m1.zip: no manifest"));
         assert_eq!(without_temp(&format!("{}: a package", tmp("vicerpf-zip-12").display())), "the zip: a package");
+        // the mod folder made of another tool's package is not in the zip; a folder of that name in the zip is
+        let made = tmp("vicerpf-foreign-12-1").join("mod");
+        assert_eq!(without_temp(&format!("{}: not in an archive", made.join("a.rpf").join("x").display())), format!("{}: not in an archive", Path::new("a.rpf").join("x").display()));
+        assert_eq!(without_temp(&format!("{}: no file", made.display())), "the zip: no file");
+        assert_eq!(without_temp(&format!("{}", tmp("vicerpf-foreign-12-1").join("mod-patch0.json").display())), "mod-patch0.json");
+        assert_eq!(without_temp(&format!("{}", tmp("vicerpf-zip-12-1").join("mod").join("x").display())), Path::new("mod").join("x").display().to_string());
         assert_eq!(without_temp("conflict: a/b"), "conflict: a/b");
     }
 
