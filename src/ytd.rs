@@ -131,6 +131,8 @@ fn read<'a>(v: &[u8], p: &'a [u8]) -> Result<(Vec<Source<'a>>, Vec<(String, Stri
         } else if std::str::from_utf8(raw).is_err() {
             // the game looks a texture up by the hash of its name's bytes, and changed ones have another hash
             Err(anyhow::anyhow!("its name is not UTF-8 text"))
+        } else if name.contains(char::is_control) {
+            Err(anyhow::anyhow!("its name has a control character"))
         } else if taken.contains(&joaat(&name)) {
             Err(anyhow::anyhow!("another texture has its name"))
         } else {
@@ -143,7 +145,7 @@ fn read<'a>(v: &[u8], p: &'a [u8]) -> Result<(Vec<Source<'a>>, Vec<(String, Stri
                 ensure!(used <= p.len() + MOST_SHARED, "its textures use the same pixels over and over: the first {} need {} MB, and the file holds {} MB. Save the .ytd again so that each texture has its own pixels", i + 1, used >> 20, p.len() >> 20);
                 out.push(s);
             }
-            Err(e) => left.push((if name.is_empty() { format!("texture {i}") } else { name }, format!("{e:#}"))),
+            Err(e) => left.push((if name.is_empty() { format!("texture {i}") } else { name.replace(char::is_control, "?") }, format!("{e:#}"))),
         }
     }
     Ok((out, left))
@@ -280,7 +282,11 @@ pub fn convert(d: &[u8]) -> Result<Converted> {
     let (v, p) = blocks(d)?;
     let (textures, left) = read(&v, &p)?;
     if textures.is_empty() {
-        bail!("no texture in it can be converted: {}", left.iter().map(|(n, why)| format!("{n}: {why}")).collect::<Vec<_>>().join("; "));
+        let mut whys: Vec<_> = left.iter().take(5).map(|(n, why)| format!("{n}: {why}")).collect();
+        if left.len() > whys.len() {
+            whys.push(format!("and {} more", left.len() - whys.len()));
+        }
+        bail!("no texture in it can be converted: {}", whys.join("; "));
     }
     let (mut file, virt, done) = write(textures)?;
     drop((v, p));
@@ -677,6 +683,10 @@ mod tests {
         }
         let none = convert(&ytd(&[("odd", 16, 16, b"ATI2", 1, px())])).err().unwrap().to_string();
         assert!(none.contains("odd: format ATI2"), "{none}");
+        // the error names a few, not all of them, and a name can't send codes to the terminal
+        let names: Vec<_> = (0..9).map(|i| format!("odd\x1b{i}")).collect();
+        let none = convert(&ytd(&names.iter().map(|n| (n.as_str(), 16, 16, b"DXT5", 1, px())).collect::<Vec<_>>())).err().unwrap().to_string();
+        assert!(none.contains("odd?4: its name has a control character; and 4 more") && !none.contains('\x1b'), "{none}");
     }
 
     /// Bad files stop with a plain error and never a panic.
