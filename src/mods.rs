@@ -19,7 +19,7 @@
 //! Uninstalling the last mod removes everything the manager made.
 
 use crate::{modpack, Ctx};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -265,17 +265,32 @@ pub(crate) fn unsafe_mod(what: String) -> anyhow::Error {
 /// A mod folder's manifest, checked: a name usable as a folder, every listed file a plain relative path
 /// and present, and the load order position, when it asks for one, a number from 1.
 fn manifest(dir: &Path) -> Result<Value> {
-    checked(dir, read_json(&dir.join(MANIFEST))?)
+    ensure!(dir.join(MANIFEST).exists(), "{} has no {MANIFEST}, so it is not a mod yet: `vicerpf mod init` writes one", dir.display());
+    checked(dir, manifest_json(dir)?).map_err(|e| anyhow!("there is a mistake in the mod itself ({e:#}): download it again, or tell its author"))
+}
+
+/// The manifest in `dir` as it is, not checked. Notepad and PowerShell can save it with a byte order mark or as
+/// UTF-16, so those are read too.
+pub(crate) fn manifest_json(dir: &Path) -> Result<Value> {
+    let p = dir.join(MANIFEST);
+    let b = std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?;
+    let wide = |of: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b[2..].as_chunks::<2>().0.iter().map(|c| of(*c)).collect::<Vec<_>>()).into_bytes();
+    let text = match b.get(..2) {
+        Some(b"\xFF\xFE") => wide(u16::from_le_bytes),
+        Some(b"\xFE\xFF") => wide(u16::from_be_bytes),
+        _ => b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b).to_vec(),
+    };
+    serde_json::from_slice(&text).map_err(|e| anyhow!("there is a mistake in the mod itself ({MANIFEST} is not valid JSON, {e}): download it again, or tell its author"))
 }
 
 fn checked(dir: &Path, m: Value) -> Result<Value> {
-    check_name(m["name"].as_str().context("the manifest has no name")?)?;
-    let files = m["files"].as_array().context("the manifest has no files list")?;
-    ensure!(!files.is_empty(), "the manifest lists no files");
+    check_name(m["name"].as_str().with_context(|| format!("{MANIFEST} has no name"))?)?;
+    let files = m["files"].as_array().with_context(|| format!("{MANIFEST} has no list of files"))?;
+    ensure!(!files.is_empty(), "{MANIFEST} lists no files");
     for f in files {
-        let f = f.as_str().context("files: not a string")?;
+        let f = f.as_str().with_context(|| format!("a file in {MANIFEST} is not text in quotes"))?;
         listed(dir, f)?;
-        ensure!(dir.join(f).is_file(), "{f} is listed in the manifest but missing");
+        ensure!(dir.join(f).is_file(), "{f} is listed in {MANIFEST} but is not in the mod");
     }
     ensure!(m.get("order").is_none_or(|o| o.as_u64().is_some_and(|o| o >= 1)), "order: the place in the load order the mod asks for, a number from 1 (first, lowest priority)");
     for k in RELATIONS {
@@ -1123,6 +1138,24 @@ pub(crate) fn package_in(tmp: &Path, zip: &Path) -> Result<(PathBuf, String, &'s
     Ok((dir, name, from))
 }
 
+/// `mod install` of whatever `src` is: a mod folder, the folder around one, or a zip. A zip under another name
+/// (a download with no `.zip`) is taken as one, and any other file is refused with what it is.
+pub fn install_from(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> Result<Installed> {
+    if src.is_dir() {
+        return install(ctx, game, root, &find_mod(src, "folder")?, force);
+    }
+    if let Err(e) = src.metadata() {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(e).with_context(|| format!("opening {}", src.display()));
+        }
+        // Windows shows no extension unless it is told to
+        let zip = PathBuf::from(format!("{}.zip", src.display()));
+        ensure!(!zip.is_file(), "there is nothing at {}, but there is a {}: add .zip to the name", src.display(), zip.display());
+        bail!("there is nothing at {}: check the folder and the file name", src.display());
+    }
+    install_zip(ctx, game, root, src, force)
+}
+
 /// `mod install` of a zip: unpacked into a temporary folder, the mod folder found in it (`mod_in`),
 /// installed as a folder is, and the temporary folder removed whatever happened.
 pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool) -> Result<Installed> {
@@ -1132,7 +1165,7 @@ pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool)
         install_as(ctx, game, root, &dir, Some((&name, from)), force)
     });
     let _ = std::fs::remove_dir_all(&tmp);
-    r.with_context(|| format!("installing {}", zip.display()))
+    r
 }
 
 /// `mod zip`: the mod folder `dir` as one zip, its manifest (checked) at the top and the files it lists, stored
@@ -1171,43 +1204,149 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
 /// Unpack `zip` into `to`. An entry whose path leaves `to` (a root, a drive, `..`) or that is a link is
 /// refused, so a zip cannot write outside the folder.
 pub(crate) fn unzip(zip: &Path, to: &Path) -> Result<()> {
-    let mut a = zip::ZipArchive::new(std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?).with_context(|| format!("{} is not a zip file", zip.display()))?;
-    // every entry is checked before the first is written
+    let file = std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?;
+    let mut a = match zip::ZipArchive::new(file) {
+        Ok(a) => a,
+        Err(zip::result::ZipError::Io(e)) if e.raw_os_error().is_some() => return Err(e).with_context(|| format!("reading {}", zip.display())),
+        Err(_) => bail!(not_a_zip(zip)?),
+    };
+    // all of it is looked at before any of it is written
     let mut rels = Vec::new();
     for i in 0..a.len() {
-        let f = a.by_index(i)?;
-        let name = f.name()?.replace('\\', "/");
+        let f = a.by_index_raw(i).map_err(|_| anyhow!(DAMAGED))?;
+        let raw = String::from_utf8_lossy(f.name_raw()).into_owned();
+        let name = f.name().map_err(|_| anyhow!(DAMAGED))?.replace('\\', "/");
         let rel = name.split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/");
-        if f.enclosed_name().is_none() || name.starts_with('/') || !(rel.is_empty() && f.is_dir() || plain(&rel)) {
-            return Err(unsafe_mod(format!("{name:?} leaves the zip's folder or is not a plain file name")));
-        }
-        if f.is_symlink() {
-            return Err(unsafe_mod(format!("{name:?} is a link, which could point outside the zip's folder")));
-        }
+        ensure!(f.enclosed_name().is_some() && !name.starts_with('/') && name.as_bytes().get(1) != Some(&b':'), "{raw} in this zip would be written outside the mod's own folder, so nothing was installed: do not use this zip, and tell the site you got it from");
+        ensure!(rel.is_empty() && f.is_dir() || plain(&rel), "{raw} in this zip has a name that Windows cannot hold, so nothing was installed: ask the mod's author for a zip with other names");
+        ensure!(!f.is_symlink(), "{raw} in this zip is a link, which can point outside the mod's own folder, so nothing was installed: ask the mod's author for a zip with no links");
+        ensure!(!f.encrypted(), "this zip has a password: unpack it with the password from the mod's page, zip the folder again without one, and install that");
+        ensure!(matches!(f.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated), "this zip is packed in a way vicerpf cannot read ({}): unpack it with 7-Zip, zip the folder again in Windows, and install that", f.compression());
         rels.push(rel);
     }
+    std::fs::create_dir_all(to)?;
     for (i, rel) in rels.iter().enumerate() {
-        let mut f = a.by_index(i)?;
+        let mut f = a.by_index(i).map_err(|_| anyhow!(DAMAGED))?;
         let out = to.join(rel);
         if f.is_dir() {
             std::fs::create_dir_all(&out)?;
             continue;
         }
         std::fs::create_dir_all(out.parent().unwrap())?;
-        std::io::copy(&mut f, &mut std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?).with_context(|| format!("unpacking {rel}"))?;
+        let mut to = std::fs::File::create(&out).with_context(|| format!("writing {}", out.display()))?;
+        match std::io::copy(&mut f, &mut to) {
+            // the zip's own mistake, not the disk's
+            Err(e) if e.raw_os_error().is_none() => bail!("{DAMAGED} ({rel} does not unpack)"),
+            r => r.with_context(|| format!("unpacking {rel}"))?,
+        };
     }
     Ok(())
 }
 
-/// The mod folder in an unpacked zip: the folder with `vicerpf-mod.json`, at its top, in `data\` (a
-/// ViceHook package, vicemod.json) or in its one top folder.
-fn mod_in(dir: &Path) -> Result<PathBuf> {
-    let tops: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+const DAMAGED: &str = "this zip is damaged, or its download stopped early: download it again";
+
+/// What the file `p` is, which does not open as a zip, and what to do about it.
+fn not_a_zip(p: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    std::fs::File::open(p).and_then(|f| f.take(256).read_to_end(&mut b)).with_context(|| format!("reading {}", p.display()))?;
+    let text = String::from_utf8_lossy(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).trim_start().to_ascii_lowercase();
+    Ok(match () {
+        _ if b.is_empty() => "this file is empty, so its download did not finish: download it again".into(),
+        _ if b.starts_with(b"PK") => DAMAGED.into(),
+        _ if b.starts_with(b"Rar!") || b.starts_with(b"7z\xBC\xAF") => format!("this is a {} file, not a zip: unpack it with 7-Zip, make a zip of what was in it, and install that", if b[0] == b'R' { ".rar" } else { ".7z" }),
+        _ if b.starts_with(b"MZ") => "this is a program or a plugin (.exe, .dll or .asi), not a mod for vicerpf: an .asi plugin needs ViceHook, so follow the steps on the mod's page".into(),
+        _ if b.starts_with(b"9FPR") => "this is one of the game's archives (.rpf), not a mod for vicerpf: install the zip the mod came in, or follow the steps on the mod's page".into(),
+        _ if text.starts_with("<!doctype html") || text.starts_with("<html") => "this is a web page, not a zip: open the mod's page in your browser and use its download button".into(),
+        _ if text.starts_with('{') => "this is one file out of a mod, not the mod: install the zip or the folder it came in".into(),
+        _ => "this is not a zip file: install the zip you downloaded, or the folder you unpacked it to".into(),
+    })
+}
+
+/// The mod folder in an unpacked zip.
+pub(crate) fn mod_in(dir: &Path) -> Result<PathBuf> {
+    find_mod(dir, "zip")
+}
+
+/// The mod folder in `dir` (a `what`: "zip" or "folder"): `dir` itself, its `data\` (a ViceHook package,
+/// vicemod.json), its one top folder or that one's `data\`; else the only folder deeper down that has a
+/// `vicerpf-mod.json`. With none, or more than one, the error says what is there and what to do.
+fn find_mod(dir: &Path, what: &str) -> Result<PathBuf> {
+    let tops: Vec<PathBuf> = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok()).filter(|e| !system_made(&e.file_name().to_string_lossy())).map(|e| e.path()).collect();
     let mut places = vec![dir.to_path_buf(), dir.join("data")];
     if let [one] = tops.as_slice() {
         places.extend([one.clone(), one.join("data")]);
     }
-    places.into_iter().find(|p| p.join(MANIFEST).is_file() || crate::foreign::kind(p).is_some()).with_context(|| format!("the zip has no {MANIFEST} (nor another tool's manifest) at its top, in data\\ or in its one top folder"))
+    if let Some(p) = places.into_iter().find(|p| p.join(MANIFEST).is_file() || crate::foreign::kind(p).is_some()) {
+        return Ok(p);
+    }
+    let mut found = Found::default();
+    look(dir, 6, &mut found);
+    if found.mods.len() == 1 {
+        return Ok(found.mods.remove(0));
+    }
+    let some = |v: &[String]| v.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if v.len() > 3 { ", ..." } else { "" };
+    let ending = |x: &[&str]| found.files.iter().filter(|f| x.iter().any(|x| f.to_ascii_lowercase().ends_with(x))).cloned().collect::<Vec<_>>();
+    let named = |n: &str| found.files.iter().any(|f| f.eq_ignore_ascii_case(n));
+    let (zips, packed, rpfs) = (ending(&[".zip"]), ending(&[".rar", ".7z"]), ending(&[".rpf"]));
+    if !found.mods.is_empty() {
+        let names: Vec<String> = found.mods.iter().map(|m| m.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+        bail!("there are {} mods in this {what} ({}): make a zip of each one's folder and install them one at a time", names.len(), some(&names));
+    }
+    if named("assembly.xml") {
+        bail!("this is an OpenIV package, made for an older game: it does not work in GTA VI");
+    }
+    if named("vicemod.json") || !ending(&[".asi", ".lua"]).is_empty() {
+        bail!("this is a mod for ViceHook, not for vicerpf: follow the steps on the mod's page to put it in your launcher's mods folder");
+    }
+    if !zips.is_empty() {
+        let (it, one) = if zips.len() == 1 { ("it", "that") } else { ("them", "the one you want") };
+        bail!("this {what} is not the mod, it has {} in it: take {it} out and install {one}", some(&zips));
+    }
+    if !packed.is_empty() {
+        bail!("this {what} is not the mod, it has {} in it: unpack that with 7-Zip, make a zip of what was in it, and install that", some(&packed));
+    }
+    if !rpfs.is_empty() {
+        bail!("this {what} has whole game archives in it ({}), which vicerpf does not install: follow the steps on the mod's page", some(&rpfs));
+    }
+    ensure!(!found.files.is_empty(), "this {what} is empty: download the mod again");
+    bail!("there is no mod for vicerpf in this {what} (no {MANIFEST}): check on the mod's page that this is the right file, and which tool it is for");
+}
+
+/// Files and folders a system adds on its own, to a folder or to a zip it makes (`__MACOSX`).
+fn system_made(name: &str) -> bool {
+    name.eq_ignore_ascii_case("__MACOSX") || SYSTEM_FILES.iter().any(|s| name.eq_ignore_ascii_case(s))
+}
+
+/// What `find_mod` finds: the folders with a manifest, and the names of the files outside them.
+#[derive(Default)]
+struct Found {
+    mods: Vec<PathBuf>,
+    files: Vec<String>,
+    seen: usize,
+}
+
+/// Looks `depth` folders down, not through links, and at 20,000 entries at most: the folder may be all of Downloads.
+fn look(dir: &Path, depth: usize, found: &mut Found) {
+    if dir.join(MANIFEST).is_file() {
+        found.mods.push(dir.to_path_buf());
+        return;
+    }
+    let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
+    all.sort_by_key(|e| e.file_name());
+    for e in all {
+        let name = e.file_name().to_string_lossy().into_owned();
+        found.seen += 1;
+        if found.seen > 20_000 {
+            return;
+        }
+        match e.file_type() {
+            _ if system_made(&name) => {}
+            Ok(t) if t.is_dir() && depth > 0 => look(&e.path(), depth - 1, found),
+            Ok(t) if t.is_file() => found.files.push(name),
+            _ => {}
+        }
+    }
 }
 
 /// For `mod live` into the mods folder `root`: the installed mods' files in load order, which it packs
@@ -2124,7 +2263,7 @@ pub(crate) mod tests {
         a_zip(&z, &[("readme.txt", b"hi")]);
         assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("no vicerpf-mod.json"));
         a_zip(&z, &[("../evil.txt", b"x"), ("vicerpf-mod.json", &m("evil"))]);
-        assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("leaves the zip"));
+        assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("outside the mod's own folder"));
         assert!(!std::env::temp_dir().join("evil.txt").exists());
         std::fs::write(&z, b"not a zip").unwrap();
         assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("not a zip"));
@@ -2138,6 +2277,145 @@ pub(crate) mod tests {
         assert_eq!(snapshot(&root), before);
         let done = install_zip(&ctx, &g, &root, &z, true).unwrap();
         assert!(done.notes.iter().any(|n| n.contains("loose.txt: not in a folder named as an archive")), "{:?}", done.notes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every wrong thing given to `mod install`, and what is said: one line, what it is and what to do. The mods
+    /// folder stays as it was.
+    #[test]
+    fn a_wrong_install_says_what_to_do() {
+        let _one = one_temp();
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-wrong-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        std::fs::create_dir_all(&root).unwrap();
+        let before = snapshot(&root);
+        let said = |p: &Path, want: &[&str]| {
+            let e = format!("{:#}", install_from(&ctx, &g, &root, p, false).unwrap_err());
+            assert!(want.iter().all(|w| e.contains(w)) && !e.contains('\n') && !e.contains("vicerpf-zip-"), "{}: {e}", p.display());
+            assert_eq!(snapshot(&root), before);
+        };
+        let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
+        let (good, file) = (m("good"), ("a.rpf/hello.txt", b"hi".as_slice()));
+
+        // not there, and the name typed without the .zip that Windows does not show
+        said(&dir.join("gone.zip"), &["there is nothing at", "check the folder and the file name"]);
+        a_zip(&dir.join("hidden.zip"), &[(MANIFEST, &good), file]);
+        said(&dir.join("hidden"), &["hidden.zip", "add .zip to the name"]);
+
+        // files that are no zip, whatever they are called
+        let whole = std::fs::read(dir.join("hidden.zip")).unwrap();
+        for (i, (bytes, want)) in [
+            (b"".as_slice(), ["is empty", "download it again"]),
+            (b"\n<!DOCTYPE html><html>", ["web page", "download button"]),
+            (b"<html><body>", ["web page", "download button"]),
+            (&whole[..whole.len() / 2], ["damaged", "download it again"]),
+            (b"Rar!\x1a\x07\x01\x00", ["a .rar file", "make a zip"]),
+            (b"7z\xBC\xAF\x27\x1C", ["a .7z file", "make a zip"]),
+            (b"MZ\x90\x00", ["program or a plugin", "ViceHook"]),
+            (b"9FPR\x00\x00", ["game's archives", "mod's page"]),
+            (&good, ["one file out of a mod", "install the zip or the folder"]),
+            (b"hello", ["not a zip file", "install the zip you downloaded"]),
+        ].into_iter().enumerate() {
+            let p = dir.join(format!("file{i}.zip"));
+            std::fs::write(&p, bytes).unwrap();
+            said(&p, &want);
+        }
+
+        // zips that hold something else
+        let z = dir.join("z.zip");
+        for (files, want) in [
+            (vec![("readme.txt", b"hi".as_slice())], ["no mod for vicerpf in this zip (no vicerpf-mod.json)", "which tool it is for"]),
+            (vec![], ["this zip is empty", "download the mod again"]),
+            (vec![("one/vicerpf-mod.json", &good), ("two/vicerpf-mod.json", &good)], ["2 mods in this zip (one, two)", "one at a time"]),
+            (vec![("mod.zip", b"x"), ("readme.txt", b"x")], ["it has mod.zip in it", "take it out and install that"]),
+            (vec![("a.zip", b"x"), ("b.zip", b"x")], ["it has a.zip, b.zip in it", "install the one you want"]),
+            (vec![("mod.rar", b"x")], ["it has mod.rar in it", "make a zip"]),
+            (vec![("x/plugin.asi", b"MZ")], ["for ViceHook", "mods folder"]),
+            (vec![("vicemod.json", b"{}"), ("main.lua", b"")], ["for ViceHook", "mods folder"]),
+            (vec![("assembly.xml", b"<package/>")], ["OpenIV", "does not work in GTA VI"]),
+            (vec![("mods/common.rpf", b"9FPR")], ["whole game archives in it (common.rpf)", "mod's page"]),
+            (vec![(MANIFEST, b"{ name: 1 }")], ["mistake in the mod itself (vicerpf-mod.json is not valid JSON", "tell its author"]),
+            (vec![(MANIFEST, &good)], ["a.rpf/hello.txt is listed in vicerpf-mod.json but is not in the mod", "download it again"]),
+            (vec![(MANIFEST, b"{}")], ["vicerpf-mod.json has no name", "tell its author"]),
+            (vec![(MANIFEST, br#"{"name":"x"}"#)], ["vicerpf-mod.json has no list of files", "tell its author"]),
+            (vec![(MANIFEST, br#"{"name":"x","files":[]}"#)], ["vicerpf-mod.json lists no files", "tell its author"]),
+            (vec![(MANIFEST, br#"{"name":"x","files":["../a"]}"#)], ["not a path inside the mod folder", "tell its author"]),
+            (vec![("../evil.txt", b"x"), (MANIFEST, &good)], ["outside the mod's own folder", "do not use this zip"]),
+        ] {
+            a_zip(&z, &files);
+            said(&z, &want);
+        }
+
+        // one byte of a stored file changed; then the same entry marked as having a password, and as LZMA
+        {
+            use std::io::Write;
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&z).unwrap());
+            w.start_file("a.txt", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+            w.write_all(b"SOMETEXT").unwrap();
+            w.finish().unwrap();
+        }
+        let stored = std::fs::read(&z).unwrap();
+        let at = |b: &[u8]| stored.windows(b.len()).position(|w| w == b).unwrap();
+        let (local, central) = (at(b"PK\x03\x04"), at(b"PK\x01\x02"));
+        for (edits, want) in [
+            (vec![(at(b"SOMETEXT"), b'X')], ["damaged", "download it again"]),
+            (vec![(local + 6, 1), (central + 8, 1)], ["has a password", "zip the folder again without one"]),
+            (vec![(local + 8, 14), (central + 10, 14)], ["cannot read", "zip the folder again in Windows"]),
+        ] {
+            let mut b = stored.clone();
+            edits.into_iter().for_each(|(i, v)| b[i] = v);
+            std::fs::write(&z, b).unwrap();
+            said(&z, &want);
+        }
+
+        // folders
+        let f = dir.join("folder");
+        std::fs::create_dir_all(&f).unwrap();
+        said(&f, &["this folder is empty"]);
+        std::fs::write(f.join("mod.zip"), b"x").unwrap();
+        said(&f, &["this folder is not the mod, it has mod.zip in it"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What used to be refused and is a mod all the same: the folder around the mod, a mod further down in its
+    /// zip, a zip a Mac made, a zip with no `.zip` to its name, and a manifest saved with a byte order mark or as
+    /// UTF-16.
+    #[test]
+    fn a_mod_is_found_where_it_is() {
+        let _one = one_temp();
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-found-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
+        let ok = |p: &Path, n: &str| {
+            crate::modpack::check_report(&ctx, &g, p, None).unwrap();
+            install_from(&ctx, &g, &root, p, false).unwrap();
+            assert_eq!(std::fs::read(root.join("vicerpf/packages").join(n).join("a.rpf/hello.txt")).unwrap(), b"hi", "{n}");
+            assert_eq!(read_json(&root.join("vicerpf/packages").join(n).join(MANIFEST)).unwrap()["name"], n);
+        };
+        let z = dir.join("z.zip");
+        a_zip(&z, &[("readme.txt", b""), ("x/y/vicerpf-mod.json", &m("deep")), ("x/y/a.rpf/hello.txt", b"hi")]);
+        ok(&z, "deep");
+        a_zip(&z, &[("mac/vicerpf-mod.json", &m("mac")), ("mac/a.rpf/hello.txt", b"hi"), ("__MACOSX/mac/._vicerpf-mod.json", b"x"), (".DS_Store", b"x")]);
+        ok(&z, "mac");
+        let around = dir.join("around");
+        std::fs::create_dir_all(&around).unwrap();
+        std::fs::write(around.join("readme.txt"), b"").unwrap();
+        std::fs::rename(a_mod(&dir, "inner", &[("a.rpf/hello.txt", b"hi")]), around.join("inner")).unwrap();
+        install_from(&ctx, &g, &root, &around, false).unwrap();
+        a_zip(&dir.join("no-ending"), &[(MANIFEST, &m("no-ending")), ("a.rpf/hello.txt", b"hi")]);
+        install_from(&ctx, &g, &root, &dir.join("no-ending"), false).unwrap();
+        let text = |n: &str| String::from_utf8(m(n)).unwrap();
+        let wide = |n: &str, of: fn(u16) -> [u8; 2]| std::iter::once(0xFEFF).chain(text(n).encode_utf16()).flat_map(of).collect::<Vec<u8>>();
+        for (n, b) in [("bom", format!("\u{feff}{}", text("bom")).into_bytes()), ("le", wide("le", u16::to_le_bytes)), ("be", wide("be", u16::to_be_bytes))] {
+            a_zip(&z, &[(MANIFEST, &b), ("a.rpf/hello.txt", b"hi")]);
+            ok(&z, n);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
