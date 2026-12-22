@@ -773,6 +773,8 @@ pub struct Installed {
     pub notes: Vec<String>,
     /// The one of `notes` that says which mod it took the place of.
     pub replaced: Option<String>,
+    /// Whether that mod has the new one's author, or neither names one.
+    pub same_author: bool,
 }
 
 /// A new empty folder `vicerpf-<kind>-<process id>-<n>` in the temporary folder. One that is there already is never used: a folder
@@ -857,7 +859,7 @@ fn install_as(ctx: &Ctx, game: &Path, root: &Path, src: &Path, name: Option<(&st
 /// `zip`: it was in a zip.
 fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, zip: bool, force: bool) -> Result<Installed> {
     let mut notes = Vec::new();
-    let mut over = None;
+    let (mut over, mut same_author) = (None, false);
     let mut m = manifest(src)?;
     if !made {
         m.as_object_mut().unwrap().remove(NAMED_AFTER);
@@ -899,6 +901,8 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
                 let old = std::mem::replace(&mut st.mods[i], m.clone());
                 let text = replaced(&old, &m, zip);
                 over = Some(text.clone());
+                let author = |m: &Value| m["author"].as_str().unwrap_or("").trim().to_string();
+                same_author = author(&old) == author(&m);
                 said.push(text);
                 touched.extend(archives_of(game, &old));
             }
@@ -944,7 +948,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
         Ok(())
     })?;
-    Ok(Installed { name, notes, replaced: over })
+    Ok(Installed { name, notes, replaced: over, same_author })
 }
 
 /// Removes an installed mod: the others are rebuilt first, and when that fails nothing has changed.

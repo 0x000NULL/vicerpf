@@ -9,9 +9,12 @@
   name too.
 - If you installed a package without a name with 0.9.8 or older, installing it again adds a second copy, so uninstall
   the old one. It has the folder's name, or `vicerpf-zip-` and a number.
-- In `vicerpf gui`, moving something on a map or editing an entry's XML now keeps the changes of a whole file you staged
-  for that entry before. The edit was made from the game's file, so it undid them. If your staged edit can't be read, the
-  window says so and leaves it as it is.
+- In `vicerpf gui`, editing an entry's XML now keeps the changes of a whole file you staged for that entry before. The edit
+  was made from the game's file, so it undid them. If your staged edit can't be read, the window says so and leaves it as
+  it is.
+- You can't stage a whole file for an entry that has a staged edit any more, or edit a text table that has a whole file
+  staged. One undid the other. The window says which to remove first.
 - Two files dropped on the window at the same time are no longer checked against each other's text.
 - An install that replaces a mod now says which one, with its old version and author and the new version.
+  "Build and install" says it too when that mod has another author.
 - Redeploy and Live don't start while an install runs. The window says to wait.

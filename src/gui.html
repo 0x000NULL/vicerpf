@@ -247,10 +247,18 @@ function dropTarget(el, onFile) {
 }
 function pick(accept, onFile, many) { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.multiple = !!many; i.onchange = () => i.files[0] && onFile(many ? [...i.files] : i.files[0]); i.click(); }
 
+// The text of the staged file `f`, or null when there is none. One that does not read is an error: its editor would replace it.
+async function stagedText(f) {
+  if (!staged.includes(f)) return null;
+  staged = await (await api('/api/staged')).json(); renderStaged();
+  return staged.includes(f) ? (await api('/api/staged-file?f=' + enc(f))).text() : null;
+}
 async function stageFile(path, as, blob) {
   try {
     staged = await (await api(`/api/stage?p=${enc(path)}&as=${enc(as)}`, { method: 'POST', body: blob })).json();
     renderStaged(); toast('Staged: ' + path.slice(1) + as);
+    // an open editor still holds the game's text, and an edit of that would undo this file
+    if (as === '' && selected === path) select($('.row.sel') || document.createElement('div'), path);
   } catch (e) { toast('Not staged: ' + e.message, 6000); }
 }
 
@@ -683,7 +691,7 @@ async function showPreview(path, info) {
   } else if (info.kind === 'xml') {
     // the XML convert writes, edited here: Stage takes it back as mod pack does (values; items added at the end of an array)
     const t = await (await api('/api/text?p=' + enc(path))).text();
-    const mine = staged.includes(path.slice(1) + '.xml') ? await fetch(u('/api/staged-file?f=' + enc(path.slice(1) + '.xml'))).then(r => r.ok ? r.text() : null) : null;
+    const mine = await stagedText(path.slice(1) + '.xml');
     if (t.length > 8 << 20) { pane.innerHTML = '<div class="meta">Too long to edit here: Extract as XML, edit it, and drop it below.</div><pre></pre>'; pane.lastChild.textContent = t.slice(0, 400000) + '\n…'; return; }
     pane.innerHTML = `<div class="bar"><button class="primary" id="xsave" disabled>Stage edits</button><button id="xreset">Back to the game's</button>
       <span class="meta" style="margin:0">Values can change; in an array, copy the last &lt;Item&gt; to add one and raise n.${mine !== null ? ' <span class="staged">Showing your staged edit.</span>' : ''}</span></div><textarea class="xml" spellcheck="false"></textarea>`;

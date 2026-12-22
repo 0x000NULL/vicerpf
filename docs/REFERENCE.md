@@ -127,7 +127,9 @@ entry, a file of the wrong kind on a texture or a sound, an image of another siz
 DDS also of another format), any file that `mod check` would refuse for a whole entry (a text file on a
 texture dictionary, say), an XML, JSON or sound file that does not go back into its entry (taken back as
 `mod pack` takes it: a stale `n`, an item it cannot copy, a value out of range, a line and its reason) and
-any file on a store are refused when given, in one sentence that says what the entry takes. Staged changes are listed in the Changes panel (the x removes one; they stay there
+any file on a store are refused when given, in one sentence that says what the entry takes. A whole file is also refused
+while an XML or JSON edit of its entry is staged, and a text table's JSON while a whole table is, as a build would let the
+edit undo the file: remove the staged one first. Staged changes are listed in the Changes panel (the x removes one; they stay there
 after a build, so a second build repeats them) until **Build and install** makes them a mod (its name, version, author and
 description from the fields above it) and installs it with the mod manager (below); **Check** reads them
 as `mod check` does first, and the toast says which folder it went into and that the mod loader there
