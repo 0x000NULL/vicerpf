@@ -1221,7 +1221,7 @@ fn run(cli: Cli) -> Result<()> {
             let n = Stats::default();
             match e {
                 Some(e) => ctx.extract_one(&a, &e, &out, &n),
-                None => ctx.extract(&a, &out, &pattern, recursive, &n),
+                None => ctx.extract_all(&exe_path, &a, &out, &pattern, recursive, &n),
             }
             let (ok, failed) = (n.ok.into_inner(), n.failed.into_inner());
             if ctx.json {
@@ -1484,6 +1484,44 @@ fn safe(name: &str) -> String {
         })
         .collect();
     if parts.is_empty() { "_".into() } else { parts.join("/") }
+}
+
+/// `out`, with the folder `file` (an archive or a texture store) has in the game folder after it: what
+/// `convert` and `extract` write below it is then laid out as the package is, so `mod check` and `mod pack`
+/// take it. The game folder is the one of the executable `exe`. `out` as it is for a file at its top, for one
+/// outside it, and when `out` ends with that folder already (`-o dub/pack/story000`).
+fn placed(exe: &Path, file: &Path, out: &Path) -> PathBuf {
+    if exe.as_os_str().is_empty() {
+        return out.to_path_buf();
+    }
+    // the folder of a bare file name is empty: it is the current one
+    let dir = |p: &Path| p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
+    let (game, dir) = (dir(exe), dir(file));
+    // as the disk names them, else as they are written: a link in the game folder can lead out of it
+    let on_disk = || below(&game.canonicalize().ok()?, &dir.canonicalize().ok()?);
+    let written = || below(&plain(&game)?, &plain(&dir)?);
+    let Some(folder) = on_disk().or_else(written).filter(|f| !f.as_os_str().is_empty()) else { return out.to_path_buf() };
+    let lower = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    if plain(out).is_some_and(|o| lower(&o).ends_with(&lower(&folder))) {
+        return out.to_path_buf();
+    }
+    out.join(folder)
+}
+
+/// `p` from the root, with no `.` or `..` in it.
+fn plain(p: &Path) -> Option<PathBuf> {
+    let mut full = PathBuf::new();
+    for c in std::path::absolute(p).ok()?.components() {
+        if c == std::path::Component::ParentDir { full.pop(); } else { full.push(c) }
+    }
+    Some(full)
+}
+
+/// The path of `dir` under `game`, in any letter case where the system does not tell them apart.
+fn below(game: &Path, dir: &Path) -> Option<PathBuf> {
+    let same = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| a == b || cfg!(windows) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
+    let mut rest = dir.components();
+    game.components().all(|g| rest.next().is_some_and(|d| same(g.as_os_str(), d.as_os_str()))).then(|| rest.as_path().to_path_buf())
 }
 
 /// The file `p` taken for `name` in this run, or an error when another name already took it: `safe` makes
@@ -1820,6 +1858,11 @@ impl Ctx {
             Ok(()) => { n.ok.fetch_add(1, Ordering::Relaxed); }
             Err(err) => { n.failed.fetch_add(1, Ordering::Relaxed); eprintln!("{}/{}: {err:#}", a.label, self.name(e)) }
         }
+    }
+
+    /// `extract` of a whole archive, laid out as the package is (`placed`).
+    fn extract_all(&self, exe: &Path, a: &Archive, out: &Path, pattern: &str, recursive: bool, n: &Stats) {
+        self.extract(a, &placed(exe, &a.path, out), pattern, recursive, n)
     }
 
     fn extract(&self, a: &Archive, out: &Path, pattern: &str, recursive: bool, n: &Stats) {
@@ -2862,6 +2905,109 @@ mod tests {
         assert!(r.ctx.write_edits(Vec::new(), a, Vec::new(), &gone, &out).is_err());
         assert_eq!(std::fs::read(&out).unwrap(), b"a good archive");
         assert_eq!(files(), before);
+    }
+
+    /// The files under `dir`, by their paths in it.
+    fn written(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = modpack::files(dir).unwrap().into_iter().map(|f| f.0).collect();
+        v.sort();
+        v
+    }
+
+    /// A game folder with common.rpf at its top, pack/x/x.rpf (an archive in it too) and data/ttdb/ui/s.ttpf, and
+    /// other/x.rpf outside it: what `convert` and `extract` write of each is where the package has it, so `mod
+    /// check` takes it. An output folder that ends with the archive's folder does not get it twice.
+    #[test]
+    fn convert_and_extract_write_what_mod_check_takes() {
+        let mut ctx = modpack::tests::ctx();
+        for n in ["lang", "inner.rpf"] {
+            ctx.names.add(n);
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-placed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        for d in ["game/pack/x", "game/data/ttdb/ui", "other"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let cols = [(rpf::COL_LOC, 24), (rpf::COL_NAME, 8)];
+        let table = || ("lang", None, texttable::tests::table());
+        let inner = dir.join("inner.rpf");
+        modpack::tests::archive(&ctx, &inner, &cols, vec![table()]);
+        let inner = std::fs::read(&inner).unwrap();
+        for p in ["game/common.rpf", "game/pack/x/x.rpf", "other/x.rpf"] {
+            modpack::tests::archive(&ctx, &dir.join(p), &cols, vec![table(), ("inner.rpf", Some(0), inner.clone())]);
+        }
+        ttpf::tests::store(&game.join("data/ttdb/ui/s.ttpf"));
+        let exe = game.join("game_scarlett_master.exe");
+        let convert = |from: &str, out: &str| {
+            convert::run(&ctx, &exe, &dir.join(from).to_string_lossy(), &dir.join(out), true, false, false, None).unwrap();
+        };
+        let extract = |from: &str, out: &str| {
+            let n = Stats::default();
+            ctx.extract_all(&exe, &Archive::open(&ctx.exe, &dir.join(from)).unwrap(), &dir.join(out), "*", true, &n);
+            assert_eq!((n.ok.into_inner(), n.failed.into_inner()), (2, 0));
+        };
+        let checked = |out: &str, files: usize| {
+            let (n, r) = modpack::check_report(&ctx, &game, &dir.join(out), None).unwrap();
+            assert!(n == files && r.errors.is_empty(), "{out}: {n} files, {:?}", r.errors);
+        };
+
+        convert("game/pack/x/x.rpf", "c");
+        assert_eq!(written(&dir.join("c")), ["pack/x/x.rpf/inner.rpf/lang.json", "pack/x/x.rpf/lang.json"]);
+        checked("c", 2);
+        extract("game/pack/x/x.rpf", "e");
+        assert_eq!(written(&dir.join("e")), ["pack/x/x.rpf/inner.rpf/lang", "pack/x/x.rpf/lang"]);
+        checked("e", 2);
+        // one texture of a store, and all of them
+        convert("game/data/ttdb/ui/s.ttpf/0000000000000001", "t");
+        assert_eq!(written(&dir.join("t")), ["data/ttdb/ui/s.ttpf/0000000000000001.png"]);
+        checked("t", 1);
+        convert("game/data/ttdb/ui/s.ttpf", "s");
+        checked("s", 2);
+
+        // the output folder ends with the archive's own: nothing is doubled
+        convert("game/pack/x/x.rpf", "dub/Pack/X");
+        extract("game/pack/x/x.rpf", "dubbed/pack/x");
+        assert_eq!(written(&dir.join("dub/Pack/X")), ["x.rpf/inner.rpf/lang.json", "x.rpf/lang.json"]);
+        assert_eq!(written(&dir.join("dubbed/pack/x")), ["x.rpf/inner.rpf/lang", "x.rpf/lang"]);
+        checked("dubbed", 2);
+
+        // at the top of the game folder, and outside it: no folder in front
+        convert("game/common.rpf", "top");
+        extract("game/common.rpf", "etop");
+        assert_eq!(written(&dir.join("top")), ["common.rpf/inner.rpf/lang.json", "common.rpf/lang.json"]);
+        assert_eq!(written(&dir.join("etop")), ["common.rpf/inner.rpf/lang", "common.rpf/lang"]);
+        checked("top", 2);
+        convert("other/x.rpf", "far");
+        extract("other/x.rpf", "efar");
+        assert_eq!(written(&dir.join("far")), ["x.rpf/inner.rpf/lang.json", "x.rpf/lang.json"]);
+        assert_eq!(written(&dir.join("efar")), ["x.rpf/inner.rpf/lang", "x.rpf/lang"]);
+
+        // the same archive, however its path is written
+        let (x, out, want) = (game.join("pack/x/x.rpf"), dir.join("o"), dir.join("o/pack/x"));
+        assert_eq!(placed(&exe, &x.canonicalize().unwrap(), &out), want);
+        assert_eq!(placed(&exe, &game.join("data/../pack/x/../x/x.rpf"), &out), want);
+        assert_eq!(placed(&dir.join("game/pack/../g.exe"), &x, &out), want);
+        if cfg!(windows) {
+            assert_eq!(placed(&exe, &dir.join("GAME/PACK/X/X.RPF"), &out), want);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Paths relative to the current folder, and those of folders that are not there.
+    #[test]
+    fn an_archive_is_placed_by_a_relative_path_too() {
+        let here = std::env::current_dir().unwrap();
+        let at = |exe: &Path, file: &str, out: &str| placed(exe, Path::new(file), Path::new(out));
+        assert_eq!(at(Path::new("g.exe"), "pack/x/x.rpf", "out"), Path::new("out/pack/x"));
+        assert_eq!(at(&here.join("g.exe"), "./no/../pack/x/x.rpf", "out"), Path::new("out/pack/x"));
+        assert_eq!(at(Path::new("g/g.exe"), "g/pack/x/x.rpf", "a/pack/no/../x/"), Path::new("a/pack/no/../x/"));
+        assert_eq!(at(Path::new("g.exe"), "x.rpf", "out"), Path::new("out"));
+        assert_eq!(at(Path::new("g/g.exe"), "pack/x/x.rpf", "out"), Path::new("out"));
+        // half of the folder's name is not the folder
+        assert_eq!(at(Path::new("g.exe"), "pack/x/x.rpf", "a/mypack/x"), Path::new("a/mypack/x/pack/x"));
+        // a texture store needs no executable
+        assert_eq!(at(Path::new(""), "data/ttdb/ui/s.ttpf", "out"), Path::new("out"));
     }
 
     /// The window has no input to watch, so the flag needs `--serve`.

@@ -295,7 +295,13 @@ vicerpf convert shaders.rpf -o out -r                       # effect databases (
 vicerpf convert packs.rpf/packs/base/models/metapeds_player.rpf -o out --join "<ped>_head*+hi.zdd" --join "<ped>_pants*+hi.zdd" --join packs.rpf/packs/base/models/metapeds_hand.rpf/<hands>+hi.zdd --skeleton packs.rpf/packs/base/models/metaped_fragments.rpf/<body>.zft   # a ped's parts as one glTF on its skeleton
 ```
 
-Each entry goes to its own path under the output folder, by what it holds:
+Each entry goes to its own path under the output folder. That is its path in the game folder, so a mod can
+take it as it is: the entries of `pack/story000/story000.rpf` go to `out/pack/story000/story000.rpf/...`, and
+the textures of `data/ttdb/ui/platform.ttpf` to `out/data/ttdb/ui/platform.ttpf/...`. If the output folder
+already ends with that folder (`-o mymod/pack/story000`), it isn't added again. An archive outside the game
+folder goes straight under the output folder. `extract` of a whole archive writes to the same places.
+
+What it writes depends on what the entry holds:
 
 - A script program (`.zscript`) goes to a listing of its bytecode (`.asm`): each instruction at its code
   offset, labels where branches and switches go, calls by module and offset, and natives by name when
@@ -581,8 +587,9 @@ have read), and exits with status 1 when at least one failed.
 bcpack-rs (MIT OR Apache-2.0, https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler decodes
 BCPack and BCn; forge9 (MIT) parses PSIN; see THIRD_PARTY_NOTICES.md.
 
-**And back.** Edit what `convert` wrote and give it to `mod pack` (or `mod install`) in the same layout:
-the original entry is the template, and an unedited file gives back the entry's own bytes. Extensions are
+**And back.** Edit what `convert` wrote and give it to `mod pack` (or `mod install`) in the same layout.
+`-o` is the mod folder then, or its folder for that archive (`-o mymod/pack/story000`). The
+original entry is the template, and an unedited file gives back the entry's own bytes. Extensions are
 taken in any letter case (`.PNG` is `.png`). A JSON or XML file saved with a byte order mark (Notepad,
 PowerShell) is taken; UTF-16 or another encoding is refused with the file and the sentence to save it as
 UTF-8. A refusal names the file and says what to give instead.

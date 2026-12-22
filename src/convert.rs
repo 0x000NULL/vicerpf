@@ -508,7 +508,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let mut n = Count::default();
     if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() {
         ensure!(join.is_none(), "--join takes an archive: {path} is a texture store");
-        store(Path::new(path), None, out, &ctx.names, dds_too, &mut n)?;
+        store(Path::new(path), None, &crate::placed(exe, Path::new(path), out), &ctx.names, dds_too, &mut n)?;
         return report(ctx, &n);
     }
     if let Some((file, stem)) = path.rsplit_once(['/', '\\']).filter(|(f, _)| f.to_ascii_lowercase().ends_with(".ttpf") && Path::new(f).is_file()) {
@@ -516,7 +516,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         // `<hash>.dds` asks for the DDS, as --dds does
         let dds = dds_too || stem.to_ascii_lowercase().ends_with(".dds");
         let stem = stem.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map_or(stem, |x| x.0);
-        store(Path::new(file), Some(stem), out, &ctx.names, dds, &mut n)?;
+        store(Path::new(file), Some(stem), &crate::placed(exe, Path::new(file), out), &ctx.names, dds, &mut n)?;
         return report(ctx, &n);
     }
     let names = dictionary(ctx, exe);
@@ -536,6 +536,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         r => r?,
     };
     let (a, e) = opened;
+    let out = &crate::placed(exe, &a.path, out);
     let dds_too = dds_too || only.is_some_and(|o| o.1);
     if let Some((patterns, skeleton)) = join {
         ensure!(e.is_none(), "--join takes an archive: {path} is an entry");
