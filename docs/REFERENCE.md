@@ -1172,6 +1172,21 @@ vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
 
+`vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
+GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
+of the whole entry. The result has not been tried in the game yet.
+
+- DXT1, DXT3, DXT5, BC7 and A8R8G8B8 textures carry over with their names, sizes and pixels. Nothing is compressed
+  again.
+- Every mip level carries over, down to 1 x 1. If the file ends early, the levels past its end are dropped and counted.
+- A texture in another format is listed with why it was left out. So is a second texture of the same name.
+- The game asks for a texture by name. The new dictionary replaces the whole old one, so it needs every texture name
+  the old one had.
+- A GTA VI car's body textures are not in a dictionary. They are in the texture stores (`.ttpf`), which this command
+  doesn't write.
+- It reads the `.ytd` of GTA V Legacy (resource version 13). One from GTA V Enhanced stops with an error.
+- The dictionary is laid out for the Xbox build only.
+
 ## Mods
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's

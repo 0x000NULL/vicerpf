@@ -1426,6 +1426,21 @@ textures of DXGI 10, 24, 34, 41, 49, 61 and 65 (9 dictionaries) were left out by
 them read now, the other 118 are volumes, which vicerpf does not read in any format (177 arrays and
 volumes in all). A texture without a name is named by its hash.
 
+What a dictionary written from nothing needs (src/ytd.rs), read from 13 dictionaries of the Xbox build with 321
+textures:
+
+- Root, 0x40 bytes: +0x08 a pointer to the page map, +0x18 a u64 of 1, and after each count its capacity (u16, the same
+  number, at +0x2A and +0x3A). A hash is the joaat of the lowercase name. The hashes go up, and the texture pointers
+  are in the same order.
+- The page map's +8 and +9 are the number of virtual and physical memory blocks (Memory map of a resource): one for
+  the size's whole 64 KiB part and one for the rest. This held in all 21 dictionaries checked.
+- A texture header is 0x70 bytes: +0x0E a u16 of 8, +0x10 a u64 of 0x980, and +0x28 points at the header's own +0x50,
+  16 bytes of zeros. The bytes at +0x43 are `00 00 00 01 00 00 00 00 02 00 00 00 00` in 312 of the 321 (the other 9 start
+  with 0x80), and those at +0x60 are `41 02 FF FF FF FF FF FF` in 305. What they mean isn't known.
+- A name record starts with 8 bytes of zeros.
+- Each texture's pixels start at a multiple of 4 KiB.
+- The mip levels often stop when the smaller side is 4, but those in `graphics.ztd` go down to 1 x 1.
+
 Tile mode 5 is Gfx10 with 4 KiB tiles. Inside a tile the element number's bits, lowest first, go to x
 or y by a pattern: 16-byte blocks `yyxxyxyx`, 8-byte blocks and pixels `xyyxxyxyx`, 4-byte pixels
 `xxyyyxyxyx`, 2-byte pixels `xxxyyyxyxyx`, 1-byte pixels `xxxxyyyyyxyx` (so a tile is 16 x 16, 32 x 16,
