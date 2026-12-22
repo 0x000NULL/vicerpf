@@ -58,7 +58,7 @@ pub fn mod_files(src: &Path, warnings: &mut Vec<String>) -> Result<Vec<(String, 
     let m = crate::mods::manifest_json(src)?;
     let listed: Vec<&str> = m["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
     let (kept, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| listed.iter().any(|l| l.eq_ignore_ascii_case(&f.0)));
-    warnings.extend(left.into_iter().map(|f| format!("{}: not in the files of {}, so it is left out (add it there, or run `mod init` again)", f.1.display(), crate::mods::MANIFEST)));
+    warnings.extend(left.into_iter().map(|f| format!("{}: not in the files of {}, so it is left out (add it there, or run `mod init` again)", f.0, crate::mods::MANIFEST)));
     all_plain(kept)
 }
 
@@ -1117,26 +1117,30 @@ pub fn check_report(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> 
 
 /// `check_report`, with the name an install gives another tool's package that has none (`foreign::convert`).
 fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods: Option<&Path>) -> Result<(usize, Report)> {
+    let clean = |(n, mut r): (usize, Report)| {
+        r.errors.iter_mut().chain(&mut r.warnings).for_each(|t| *t = crate::no_temp(std::mem::take(t)));
+        (n, r)
+    };
     // a zip: checked as the mod folder `mod install` finds in it
-    if src.is_file() && src.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
-        let tmp = std::env::temp_dir().join(format!("vicerpf-check-zip-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
+    if src.is_file() {
+        let tmp = crate::mods::new_temp("check-zip")?;
         let r = crate::mods::unzip(src, &tmp).and_then(|_| {
             let (dir, name, from) = crate::mods::package_in(&tmp, src)?;
-            check_as(ctx, game, &dir, Some((&name, from)), mods)
+            check_as(ctx, game, &dir, Some((&name, from)), mods).map(clean)
         });
         let _ = std::fs::remove_dir_all(&tmp);
         return r.with_context(|| format!("checking {}", src.display()));
     }
+    let src = &crate::mods::mod_or_self(src)?;
     // another tool's package: checked as the mod folder `mod install` makes of it
     if crate::foreign::kind(src).is_some() {
-        let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-check-{}", std::process::id()));
-        let r = crate::foreign::convert(ctx, game, src, name, &tmp, &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods));
+        let tmp = crate::mods::new_temp("foreign-check")?;
+        let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods)).map(clean);
         let _ = std::fs::remove_dir_all(&tmp);
         return r;
     }
     // the name and the paths `mod install` would refuse are refused here too
-    if let Some(m) = std::fs::read(src.join(crate::mods::MANIFEST)).ok().and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok()) {
+    if let Ok(m) = crate::mods::manifest_json(src) {
         m["name"].as_str().map_or(Ok(()), crate::mods::check_name)?;
         m["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).try_for_each(|f| crate::mods::listed(src, f))?;
     }

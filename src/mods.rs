@@ -266,7 +266,14 @@ pub(crate) fn unsafe_mod(what: String) -> anyhow::Error {
 /// and present, and the load order position, when it asks for one, a number from 1.
 fn manifest(dir: &Path) -> Result<Value> {
     ensure!(dir.join(MANIFEST).exists(), "{} has no {MANIFEST}, so it is not a mod yet: `vicerpf mod init` writes one", dir.display());
-    checked(dir, manifest_json(dir)?).map_err(|e| anyhow!("there is a mistake in the mod itself ({e:#}): download it again, or tell its author"))
+    checked(dir, manifest_json(dir)?).map_err(|e| mistake(dir, format!("{e:#}")))
+}
+
+/// The error for a mod with a wrong manifest. A zip is somebody else's mod; a folder can be the author's own.
+fn mistake(dir: &Path, what: String) -> anyhow::Error {
+    let at = dir.display().to_string();
+    let own = if crate::no_temp(at.clone()) == at { "; if it is your own mod, correct that file" } else { "" };
+    anyhow!("there is a mistake in the mod itself ({what}): download it again, or tell its author{own}")
 }
 
 /// The manifest in `dir` as it is, not checked. Notepad and PowerShell can save it with a byte order mark or as
@@ -280,7 +287,7 @@ pub(crate) fn manifest_json(dir: &Path) -> Result<Value> {
         Some(b"\xFE\xFF") => wide(u16::from_be_bytes),
         _ => b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b).to_vec(),
     };
-    serde_json::from_slice(&text).map_err(|e| anyhow!("there is a mistake in the mod itself ({MANIFEST} is not valid JSON, {e}): download it again, or tell its author"))
+    serde_json::from_slice(&text).map_err(|e| mistake(dir, format!("{MANIFEST} is not valid JSON, {e}")))
 }
 
 fn checked(dir: &Path, m: Value) -> Result<Value> {
@@ -289,6 +296,8 @@ fn checked(dir: &Path, m: Value) -> Result<Value> {
     ensure!(!files.is_empty(), "{MANIFEST} lists no files");
     for f in files {
         let f = f.as_str().with_context(|| format!("a file in {MANIFEST} is not text in quotes"))?;
+        let inside = !leaves(f) && !f.contains('\\') && !f.split('/').any(|s| matches!(s, "" | "." | ".."));
+        ensure!(plain(f) || !inside, "Windows cannot hold the name {f:?}, which {MANIFEST} lists: the file needs another name");
         listed(dir, f)?;
         ensure!(dir.join(f).is_file(), "{f} is listed in {MANIFEST} but is not in the mod");
     }
@@ -317,7 +326,7 @@ fn broken(st: &State) -> Option<String> {
     for (i, m) in st.mods.iter().enumerate() {
         let me = State::name(m);
         if let Some(r) = names_in(m, "requires").find(|r| st.position(r).is_none()) {
-            return Some(format!("{me} requires {r}, which is not installed: install {r} first"));
+            return Some(format!("{me} requires {r}, which is not installed: install {r} first (look for it on the page of {me})"));
         }
         for (j, o) in st.mods.iter().enumerate().filter(|(j, _)| *j != i) {
             let other = State::name(o);
@@ -798,7 +807,7 @@ pub struct WrongBuild {
 }
 impl std::fmt::Display for WrongBuild {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{} is for game version {:?}, this game is {}: --force installs it anyway", self.name, self.want, self.have)
+        write!(f, "{} is for game version {:?}, this game is {}: look for a newer version of the mod, or install it anyway (--force on the command line)", self.name, self.want, self.have)
     }
 }
 impl std::error::Error for WrongBuild {}
@@ -915,7 +924,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
     // a listed file in no archive of the game is said here, once, and not copied in
     let (files, loose): (Vec<&str>, Vec<&str>) = m["files"].as_array().unwrap().iter().filter_map(Value::as_str).partition(|f| modpack::archive_parts(game, f).is_some());
     for f in &loose {
-        note(&mut notes, format!("{}: not in a folder named as an archive or texture store of the game, so it is left out", src.join(f).display()), "warning: ");
+        note(&mut notes, format!("{f}: not in a folder named as an archive or texture store of the game, so it is left out"), "warning: ");
     }
     ensure!(!files.is_empty(), "{name}: none of its files is in a folder named as an archive or texture store of the game, so there is nothing to install");
     m["files"] = json!(files);
@@ -1201,8 +1210,8 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// Unpack `zip` into `to`. An entry whose path leaves `to` (a root, a drive, `..`) or that is a link is
-/// refused, so a zip cannot write outside the folder.
+/// Unpack `zip` into `to`. An entry whose path leaves `to` (`..`, a root, a drive), that is a link, or that has a
+/// name Windows cannot hold is refused before anything is written.
 pub(crate) fn unzip(zip: &Path, to: &Path) -> Result<()> {
     let file = std::fs::File::open(zip).with_context(|| format!("opening {}", zip.display()))?;
     let mut a = match zip::ZipArchive::new(file) {
@@ -1213,20 +1222,20 @@ pub(crate) fn unzip(zip: &Path, to: &Path) -> Result<()> {
     // all of it is looked at before any of it is written
     let mut rels = Vec::new();
     for i in 0..a.len() {
-        let f = a.by_index_raw(i).map_err(|_| anyhow!(DAMAGED))?;
+        let f = a.by_index_raw(i).map_err(zip_error)?;
         let raw = String::from_utf8_lossy(f.name_raw()).into_owned();
-        let name = f.name().map_err(|_| anyhow!(DAMAGED))?.replace('\\', "/");
+        let name = f.name().map_err(zip_error)?.replace('\\', "/");
         let rel = name.split('/').filter(|s| !s.is_empty() && *s != ".").collect::<Vec<_>>().join("/");
-        ensure!(f.enclosed_name().is_some() && !name.starts_with('/') && name.as_bytes().get(1) != Some(&b':'), "{raw} in this zip would be written outside the mod's own folder, so nothing was installed: do not use this zip, and tell the site you got it from");
-        ensure!(rel.is_empty() && f.is_dir() || plain(&rel), "{raw} in this zip has a name that Windows cannot hold, so nothing was installed: ask the mod's author for a zip with other names");
+        ensure!(!leaves(&raw) && !leaves(&name), "{raw} in this zip would be written outside the mod's own folder, so nothing was installed: do not use this zip, and tell the site you got it from");
+        ensure!(rel.is_empty() && f.is_dir() || plain(&rel) && f.enclosed_name().is_some(), "{raw:?} in this zip has a name that Windows cannot hold, so nothing was installed: ask the mod's author for a zip with other names");
         ensure!(!f.is_symlink(), "{raw} in this zip is a link, which can point outside the mod's own folder, so nothing was installed: ask the mod's author for a zip with no links");
         ensure!(!f.encrypted(), "this zip has a password: unpack it with the password from the mod's page, zip the folder again without one, and install that");
-        ensure!(matches!(f.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated), "this zip is packed in a way vicerpf cannot read ({}): unpack it with 7-Zip, zip the folder again in Windows, and install that", f.compression());
+        ensure!(matches!(f.compression(), zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated), "this zip is packed in a way vicerpf cannot read ({}): unpack it with 7-Zip, then install the folder from the command line, or zip it again with 7-Zip and install that", f.compression());
         rels.push(rel);
     }
     std::fs::create_dir_all(to)?;
     for (i, rel) in rels.iter().enumerate() {
-        let mut f = a.by_index(i).map_err(|_| anyhow!(DAMAGED))?;
+        let mut f = a.by_index(i).map_err(zip_error)?;
         let out = to.join(rel);
         if f.is_dir() {
             std::fs::create_dir_all(&out)?;
@@ -1241,6 +1250,32 @@ pub(crate) fn unzip(zip: &Path, to: &Path) -> Result<()> {
         };
     }
     Ok(())
+}
+
+/// Whether the path `name` in a zip or a manifest goes outside the folder it is in: a root, a drive, or more `..`
+/// than folders before it.
+fn leaves(name: &str) -> bool {
+    let b = name.as_bytes();
+    let mut depth = 0i64;
+    name.starts_with(['/', '\\'])
+        || (b.len() > 1 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        || name.split(['/', '\\']).any(|p| {
+            depth += match p {
+                "" | "." => 0,
+                ".." => -1,
+                _ => 1,
+            };
+            depth < 0
+        })
+}
+
+/// A zip that cannot be read: the disk's error as it is (a file another program holds is exit code 3), and
+/// anything else is the zip's own mistake.
+fn zip_error(e: zip::result::ZipError) -> anyhow::Error {
+    match e {
+        zip::result::ZipError::Io(e) if e.raw_os_error().is_some() => anyhow::Error::new(e).context("reading the zip"),
+        _ => anyhow!(DAMAGED),
+    }
 }
 
 const DAMAGED: &str = "this zip is damaged, or its download stopped early: download it again";
@@ -1269,30 +1304,19 @@ pub(crate) fn mod_in(dir: &Path) -> Result<PathBuf> {
 }
 
 /// The mod folder in `dir` (a `what`: "zip" or "folder"): `dir` itself, its `data\` (a ViceHook package,
-/// vicemod.json), its one top folder or that one's `data\`; else the only folder deeper down that has a
-/// `vicerpf-mod.json`. With none, or more than one, the error says what is there and what to do.
+/// vicemod.json), its one top folder or that one's `data\`; else the only folder deeper down that is a mod: one
+/// with a `vicerpf-mod.json`, or another tool's package. With none, or more than one, the error says what is
+/// there and what to do.
 fn find_mod(dir: &Path, what: &str) -> Result<PathBuf> {
-    let tops: Vec<PathBuf> = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok()).filter(|e| !system_made(&e.file_name().to_string_lossy())).map(|e| e.path()).collect();
-    let mut places = vec![dir.to_path_buf(), dir.join("data")];
-    if let [one] = tops.as_slice() {
-        places.extend([one.clone(), one.join("data")]);
-    }
-    if let Some(p) = places.into_iter().find(|p| p.join(MANIFEST).is_file() || crate::foreign::kind(p).is_some()) {
-        return Ok(p);
-    }
-    let mut found = Found::default();
-    look(dir, 6, &mut found);
-    if found.mods.len() == 1 {
-        return Ok(found.mods.remove(0));
-    }
-    let some = |v: &[String]| v.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if v.len() > 3 { ", ..." } else { "" };
+    let found = match search(dir, what)? {
+        Ok(p) => return Ok(p),
+        Err(found) => found,
+    };
+    ensure!(!found.cut, too_big(what));
     let ending = |x: &[&str]| found.files.iter().filter(|f| x.iter().any(|x| f.to_ascii_lowercase().ends_with(x))).cloned().collect::<Vec<_>>();
     let named = |n: &str| found.files.iter().any(|f| f.eq_ignore_ascii_case(n));
     let (zips, packed, rpfs) = (ending(&[".zip"]), ending(&[".rar", ".7z"]), ending(&[".rpf"]));
-    if !found.mods.is_empty() {
-        let names: Vec<String> = found.mods.iter().map(|m| m.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
-        bail!("there are {} mods in this {what} ({}): make a zip of each one's folder and install them one at a time", names.len(), some(&names));
-    }
+    let own = if what == "folder" { "; if it is your own mod, `vicerpf mod init` writes that file" } else { "" };
     if named("assembly.xml") {
         bail!("this is an OpenIV package, made for an older game: it does not work in GTA VI");
     }
@@ -1307,10 +1331,46 @@ fn find_mod(dir: &Path, what: &str) -> Result<PathBuf> {
         bail!("this {what} is not the mod, it has {} in it: unpack that with 7-Zip, make a zip of what was in it, and install that", some(&packed));
     }
     if !rpfs.is_empty() {
-        bail!("this {what} has whole game archives in it ({}), which vicerpf does not install: follow the steps on the mod's page", some(&rpfs));
+        bail!("this {what} has whole game archives in it ({}), which vicerpf does not install: follow the steps on the mod's page{own}", some(&rpfs));
     }
     ensure!(!found.files.is_empty(), "this {what} is empty: download the mod again");
-    bail!("there is no mod for vicerpf in this {what} (no {MANIFEST}): check on the mod's page that this is the right file, and which tool it is for");
+    bail!("there is no mod for vicerpf in this {what} (no {MANIFEST}): check on the mod's page that this is the right file, and which tool it is for{own}");
+}
+
+/// `mod check` of the folder `dir`: the mod `find_mod` finds there, else `dir` itself, which an author checks
+/// before it has a manifest.
+pub(crate) fn mod_or_self(dir: &Path) -> Result<PathBuf> {
+    Ok(search(dir, "folder")?.unwrap_or_else(|_| dir.to_path_buf()))
+}
+
+fn some(v: &[String]) -> String {
+    v.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if v.len() > 3 { ", ..." } else { "" }
+}
+
+fn too_big(what: &str) -> String {
+    let then = if what == "zip" { "unpack it, make a zip of the mod's own folder, and install that" } else { "give the mod's own folder instead" };
+    format!("this {what} holds too many files or folders to look through all of it for the mod: {then}")
+}
+
+/// The one mod in `dir`, or what is there when there is none. More than one is an error, and so is one with a part
+/// of `dir` not looked at, which can hold another.
+fn search(dir: &Path, what: &str) -> Result<std::result::Result<PathBuf, Found>> {
+    let tops: Vec<PathBuf> = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?.filter_map(|e| e.ok()).filter(|e| !system_made(&e.file_name().to_string_lossy())).map(|e| e.path()).collect();
+    let mut places = vec![dir.to_path_buf(), dir.join("data")];
+    if let [one] = tops.as_slice() {
+        places.extend([one.clone(), one.join("data")]);
+    }
+    if let Some(p) = places.into_iter().find(|p| p.join(MANIFEST).is_file() || crate::foreign::kind(p).is_some()) {
+        return Ok(Ok(p));
+    }
+    let mut found = Found::default();
+    look(dir, 32, &mut found);
+    if found.mods.len() > 1 {
+        let names: Vec<String> = found.mods.iter().map(|m| m.strip_prefix(dir).unwrap_or(m).to_string_lossy().replace('\\', "/")).collect();
+        bail!("there are {} mods in this {what} ({}): make a zip of each one's folder and install them one at a time", names.len(), some(&names));
+    }
+    ensure!(found.mods.is_empty() || !found.cut, too_big(what));
+    Ok(found.mods.pop().ok_or(found))
 }
 
 /// Files and folders a system adds on its own, to a folder or to a zip it makes (`__MACOSX`).
@@ -1318,17 +1378,22 @@ fn system_made(name: &str) -> bool {
     name.eq_ignore_ascii_case("__MACOSX") || SYSTEM_FILES.iter().any(|s| name.eq_ignore_ascii_case(s))
 }
 
-/// What `find_mod` finds: the folders with a manifest, and the names of the files outside them.
+/// What `look` finds: the mod folders, and the names of the files outside them.
 #[derive(Default)]
 struct Found {
     mods: Vec<PathBuf>,
     files: Vec<String>,
     seen: usize,
+    /// a part was not looked at
+    cut: bool,
 }
 
-/// Looks `depth` folders down, not through links, and at 20,000 entries at most: the folder may be all of Downloads.
+/// The most entries `look` goes through (few in the tests, which make that many).
+const LOOK: usize = if cfg!(test) { 200 } else { 20_000 };
+
+/// Looks `depth` folders down, not through links, and at `LOOK` entries at most: the folder may be all of Downloads.
 fn look(dir: &Path, depth: usize, found: &mut Found) {
-    if dir.join(MANIFEST).is_file() {
+    if dir.join(MANIFEST).is_file() || crate::foreign::kind(dir).is_some() {
         found.mods.push(dir.to_path_buf());
         return;
     }
@@ -1337,12 +1402,14 @@ fn look(dir: &Path, depth: usize, found: &mut Found) {
     for e in all {
         let name = e.file_name().to_string_lossy().into_owned();
         found.seen += 1;
-        if found.seen > 20_000 {
+        if found.seen > LOOK {
+            found.cut = true;
             return;
         }
         match e.file_type() {
             _ if system_made(&name) => {}
             Ok(t) if t.is_dir() && depth > 0 => look(&e.path(), depth - 1, found),
+            Ok(t) if t.is_dir() => found.cut = true,
             Ok(t) if t.is_file() => found.files.push(name),
             _ => {}
         }
@@ -2271,7 +2338,7 @@ pub(crate) mod tests {
         let old = serde_json::to_vec(&json!({ "name": "old", "build": "1.0.1.0", "files": ["a.rpf/hello.txt", "loose.txt"] })).unwrap();
         a_zip(&z, &[("vicerpf-mod.json", &old), ("a.rpf/hello.txt", b"old"), ("loose.txt", b"x")]);
         let e = install_zip(&ctx, &g, &root, &z, false).unwrap_err();
-        assert!(format!("{e:#}").contains("--force installs it anyway"));
+        assert!(format!("{e:#}").contains("install it anyway (--force on the command line)"));
         let w = e.downcast_ref::<WrongBuild>().unwrap();
         assert_eq!((w.name.as_str(), w.want.as_str(), w.have.as_str()), ("old", "1.0.1.0", "1.0.2.1"));
         assert_eq!(snapshot(&root), before);
@@ -2279,6 +2346,8 @@ pub(crate) mod tests {
         assert!(done.notes.iter().any(|n| n.contains("loose.txt: not in a folder named as an archive")), "{:?}", done.notes);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    const LML: &[u8] = br#"<?xml version="1.0"?><EasyInstall><Name>LML Deep</Name><Author>a</Author><Version>0.1</Version><Resources><Resource><FileReplacement><GamePath>a.rpf\hello.txt</GamePath><FilePath>bodies/hello.txt</FilePath></FileReplacement></Resource></Resources></EasyInstall>"#;
 
     /// Every wrong thing given to `mod install`, and what is said: one line, what it is and what to do. The mods
     /// folder stays as it was.
@@ -2293,8 +2362,10 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let before = snapshot(&root);
         let said = |p: &Path, want: &[&str]| {
-            let e = format!("{:#}", install_from(&ctx, &g, &root, p, false).unwrap_err());
+            let e = crate::explain(&install_from(&ctx, &g, &root, p, false).unwrap_err());
             assert!(want.iter().all(|w| e.contains(w)) && !e.contains('\n') && !e.contains("vicerpf-zip-"), "{}: {e}", p.display());
+            // a zip is somebody else's mod
+            assert!(p.is_dir() || !e.contains("your own mod"), "{e}");
             assert_eq!(snapshot(&root), before);
         };
         let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
@@ -2342,8 +2413,14 @@ pub(crate) mod tests {
             (vec![(MANIFEST, b"{}")], ["vicerpf-mod.json has no name", "tell its author"]),
             (vec![(MANIFEST, br#"{"name":"x"}"#)], ["vicerpf-mod.json has no list of files", "tell its author"]),
             (vec![(MANIFEST, br#"{"name":"x","files":[]}"#)], ["vicerpf-mod.json lists no files", "tell its author"]),
-            (vec![(MANIFEST, br#"{"name":"x","files":["../a"]}"#)], ["not a path inside the mod folder", "tell its author"]),
+            (vec![(MANIFEST, br#"{"name":"x","files":["../a"]}"#)], ["a file of the manifest is a path relative to the mod folder", "tell its author"]),
             (vec![("../evil.txt", b"x"), (MANIFEST, &good)], ["outside the mod's own folder", "do not use this zip"]),
+            (vec![("a/../../evil.txt", b"x"), (MANIFEST, &good)], ["outside the mod's own folder", "do not use this zip"]),
+            (vec![("../aux.txt", b"x"), (MANIFEST, &good)], ["outside the mod's own folder", "do not use this zip"]),
+            (vec![(MANIFEST, br#"{"name":"x","files":["a.rpf/aux.txt"]}"#), ("a.rpf/aux.txt", b"x")], ["\"a.rpf/aux.txt\" in this zip has a name that Windows cannot hold", "zip with other names"]),
+            (vec![(MANIFEST, br#"{"name":"x","files":["a.rpf/What is this?.txt"]}"#), ("a.rpf/x.txt", b"x")], ["Windows cannot hold the name \"a.rpf/What is this?.txt\"", "needs another name"]),
+            (vec![("one/data/vicerpf-mod.json", &good), ("two/data/vicerpf-mod.json", &good)], ["2 mods in this zip (one/data, two/data)", "one at a time"]),
+            (vec![("one/vicerpf-mod.json", &good), ("two/install.xml", LML)], ["2 mods in this zip (one, two)", "one at a time"]),
         ] {
             a_zip(&z, &files);
             said(&z, &want);
@@ -2363,7 +2440,7 @@ pub(crate) mod tests {
         for (edits, want) in [
             (vec![(at(b"SOMETEXT"), b'X')], ["damaged", "download it again"]),
             (vec![(local + 6, 1), (central + 8, 1)], ["has a password", "zip the folder again without one"]),
-            (vec![(local + 8, 14), (central + 10, 14)], ["cannot read", "zip the folder again in Windows"]),
+            (vec![(local + 8, 14), (central + 10, 14)], ["cannot read", "install the folder"]),
         ] {
             let mut b = stored.clone();
             edits.into_iter().for_each(|(i, v)| b[i] = v);
@@ -2371,13 +2448,67 @@ pub(crate) mod tests {
             said(&z, &want);
         }
 
+        // a drive or a root in front, and a name Windows cannot hold: refused, and nothing is unpacked
+        let to = dir.join("rooted");
+        for (n, want) in [("/one.txt", "outside the mod's own folder"), ("C:/two.txt", "outside the mod's own folder"), ("C:three.txt", "outside the mod's own folder"), ("\\four.txt", "outside the mod's own folder")]
+            .into_iter()
+            .chain(["Icon\r", "What is this?.txt", "notes /a.txt", "docs./a.txt", "aux.txt"].map(|n| (n, "a name that Windows cannot hold")))
+        {
+            a_zip(&z, &[("good.txt", b"x"), (n, b"x")]);
+            let e = format!("{:#}", unzip(&z, &to).unwrap_err());
+            assert!(e.contains(want) && !to.exists(), "{n:?}: {e}");
+        }
+
+        // a search that stops early says so: another mod can be in the part not looked at
+        let many: Vec<String> = (0..LOOK).map(|i| format!("b/{i}.txt")).collect();
+        let mut files: Vec<(&str, &[u8])> = vec![("a/vicerpf-mod.json", &good), ("a/a.rpf/hello.txt", b"hi")];
+        files.extend(many.iter().map(|n| (n.as_str(), b"".as_slice())));
+        files.extend([("c/vicerpf-mod.json", good.as_slice()), ("c/a.rpf/hello.txt", b"hi")]);
+        a_zip(&z, &files);
+        said(&z, &["too many files or folders", "the mod's own folder"]);
+        a_zip(&z, &files[2..]);
+        said(&z, &["too many files or folders", "the mod's own folder"]);
+        let far = format!("{}vicerpf-mod.json", "d/".repeat(34));
+        a_zip(&z, &[("a/vicerpf-mod.json", &good), ("a/a.rpf/hello.txt", b"hi"), (&far, &good)]);
+        said(&z, &["too many files or folders", "the mod's own folder"]);
+
+        // the disk's error, not the zip's: a file another program holds keeps its exit code
+        let disk = zip_error(zip::result::ZipError::Io(std::io::Error::from_raw_os_error(33)));
+        assert!(disk.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|e| e.raw_os_error() == Some(33))) && !format!("{disk:#}").contains("damaged"));
+        #[cfg(windows)]
+        {
+            let held = std::fs::File::open(&z).unwrap();
+            held.lock().unwrap();
+            assert_eq!(crate::failure(&install_from(&ctx, &g, &root, &z, false).unwrap_err()).0, 3);
+        }
+
         // folders
+        let own = a_mod(&dir, "own", &[("a.rpf/hello.txt", b"hi")]);
+        std::fs::write(own.join(MANIFEST), b"{").unwrap();
+        said(&own, &["is not valid JSON", "if it is your own mod, correct that file"]);
+        std::fs::write(own.join(MANIFEST), b"{}").unwrap();
+        said(&own, &["has no name", "if it is your own mod, correct that file"]);
+        std::fs::remove_file(own.join(MANIFEST)).unwrap();
+        said(&own, &["no mod for vicerpf in this folder", "if it is your own mod, `vicerpf mod init` writes that file"]);
+        assert!(format!("{:#}", zip(&own, None).unwrap_err()).contains("`vicerpf mod init` writes one"));
         let f = dir.join("folder");
         std::fs::create_dir_all(&f).unwrap();
         said(&f, &["this folder is empty"]);
         std::fs::write(f.join("mod.zip"), b"x").unwrap();
         said(&f, &["this folder is not the mod, it has mod.zip in it"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No error names a folder a zip was unpacked to: a file in it is named as it is in the mod.
+    #[test]
+    fn no_error_names_a_temporary_folder() {
+        for kind in ["zip", "check-zip", "foreign", "foreign-check"] {
+            let d = std::env::temp_dir().join(format!("vicerpf-{kind}-{}", std::process::id()));
+            let e = anyhow!("reading {}: {} holds no files", d.join("a.txt").display(), d.display());
+            assert_eq!(crate::explain(&e), "reading a.txt: the mod holds no files");
+        }
+        let e = anyhow!("reading {}", std::env::temp_dir().join("own/a.txt").display());
+        assert_eq!(crate::explain(&e), format!("{e}"));
     }
 
     /// What used to be refused and is a mod all the same: the folder around the mod, a mod further down in its
@@ -2393,7 +2524,8 @@ pub(crate) mod tests {
         let root = dir.join("mods");
         let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
         let ok = |p: &Path, n: &str| {
-            crate::modpack::check_report(&ctx, &g, p, None).unwrap();
+            let (files, r) = crate::modpack::check_report(&ctx, &g, p, None).unwrap();
+            assert!(files == 1 && r.errors.is_empty(), "{n}: {files} files, {:?}", r.errors);
             install_from(&ctx, &g, &root, p, false).unwrap();
             assert_eq!(std::fs::read(root.join("vicerpf/packages").join(n).join("a.rpf/hello.txt")).unwrap(), b"hi", "{n}");
             assert_eq!(read_json(&root.join("vicerpf/packages").join(n).join(MANIFEST)).unwrap()["name"], n);
@@ -2407,9 +2539,21 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&around).unwrap();
         std::fs::write(around.join("readme.txt"), b"").unwrap();
         std::fs::rename(a_mod(&dir, "inner", &[("a.rpf/hello.txt", b"hi")]), around.join("inner")).unwrap();
-        install_from(&ctx, &g, &root, &around, false).unwrap();
+        ok(&around, "inner");
         a_zip(&dir.join("no-ending"), &[(MANIFEST, &m("no-ending")), ("a.rpf/hello.txt", b"hi")]);
-        install_from(&ctx, &g, &root, &dir.join("no-ending"), false).unwrap();
+        ok(&dir.join("no-ending"), "no-ending");
+        // another tool's package one folder down, with a file next to it: in a zip and as a folder
+        a_zip(&z, &[("readme.txt", b""), ("p/install.xml", LML), ("p/bodies/hello.txt", b"hi")]);
+        ok(&z, "LML Deep");
+        uninstall(&ctx, &g, &root, "LML Deep").unwrap();
+        a_zip(&z, &[("readme.txt", b""), ("p/mod.json", br#"{"schema":"openrage-mod/1","id":"or-deep","version":"1"}"#), ("p/data/a/hello.txt", b"hi")]);
+        ok(&z, "or-deep");
+        let deep = dir.join("lml-deep");
+        std::fs::create_dir_all(deep.join("p/bodies")).unwrap();
+        for (n, b) in [("readme.txt", b"".as_slice()), ("p/install.xml", LML), ("p/bodies/hello.txt", b"hi")] {
+            std::fs::write(deep.join(n), b).unwrap();
+        }
+        ok(&deep, "LML Deep");
         let text = |n: &str| String::from_utf8(m(n)).unwrap();
         let wide = |n: &str, of: fn(u16) -> [u8; 2]| std::iter::once(0xFEFF).chain(text(n).encode_utf16()).flat_map(of).collect::<Vec<u8>>();
         for (n, b) in [("bom", format!("\u{feff}{}", text("bom")).into_bytes()), ("le", wide("le", u16::to_le_bytes)), ("be", wide("be", u16::to_be_bytes))] {
