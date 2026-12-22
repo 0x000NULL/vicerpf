@@ -1324,7 +1324,8 @@ impl Job {
             let log = self.log.lock().unwrap();
             (log.get(from..).unwrap_or_default().to_vec(), log.len())
         };
-        json!({ "lines": lines, "next": next, "running": self.running() })
+        let running = self.running();   // sets `ended`
+        json!({ "lines": lines, "next": next, "running": running, "ended": *self.ended.lock().unwrap() })
     }
 
     /// `mod live` is stopped by closing its input (it then rebuilds the archives without its edits); any other job is killed.
@@ -2123,6 +2124,20 @@ mod tests {
                 let _ = c.wait();
             }
         }
+    }
+
+    /// The log of a job says how it ended, so a failed one is not shown as finished.
+    #[test]
+    fn a_job_log_says_how_the_job_ended() {
+        let job = waiting_job(0, "redeploy");
+        assert_eq!((&job.log_from(0)["running"], &job.log_from(0)["ended"]), (&json!(true), &json!(null)));
+        drop(std::mem::replace(&mut *job.child.lock().unwrap(), {
+            let mut c = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
+            c.args(if cfg!(windows) { ["/c", "exit 3"] } else { ["-c", "exit 3"] }).spawn().unwrap()
+        }).stdin.take());   // the waiting command's input ends, so it does too
+        job.child.lock().unwrap().wait().unwrap();
+        let r = job.log_from(0);
+        assert_eq!((&r["running"], &r["ended"]), (&json!(false), &json!("failed (exit 3)")));
     }
 
     /// The window closes: an install is through before Live is told to stop, a Live started while it closes is stopped too, a

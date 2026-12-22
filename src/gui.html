@@ -543,7 +543,16 @@ async function startJob(kind, other, root) {
 function showJob(id) { shownJob = id; logNext = 0; $('#joblog').textContent = ''; $('#joblog').hidden = false; $('#jobbar').hidden = false; pollJobs(); }
 async function pollJobs() {
   clearTimeout(jobTimer);
-  const jobs = await (await api('/api/jobs')).json();
+  const id = shownJob, from = logNext;
+  let jobs, r;
+  try {
+    jobs = await (await api('/api/jobs')).json();
+    if (id !== null) r = await (await api(`/api/job-log?id=${id}&from=${from}`)).json();
+  } catch (e) {   // one failed request is not the end of a job: ask again
+    if (id !== null) $('#jobname').textContent = 'No answer about this job, asking again: ' + e.message;
+    clearTimeout(jobTimer); jobTimer = setTimeout(pollJobs, 1000); return;
+  }
+  if (id !== shownJob || from !== logNext) return;   // another job was picked meanwhile, or this part of the log is shown already
   const ul = $('#jobs'); ul.innerHTML = '';
   for (const j of jobs.slice().reverse()) {
     const li = document.createElement('li');
@@ -552,8 +561,7 @@ async function pollJobs() {
     li.onclick = () => showJob(j.id);
     ul.append(li);
   }
-  if (shownJob !== null) {
-    const r = await (await api(`/api/job-log?id=${shownJob}&from=${logNext}`)).json();
+  if (r) {
     const pre = $('#joblog'), atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
     if (r.lines.length) { pre.textContent += r.lines.join('\n') + '\n'; if (atEnd) pre.scrollTop = pre.scrollHeight; }
     logNext = r.next;
@@ -561,7 +569,7 @@ async function pollJobs() {
     $('#jobname').textContent = j ? `${j.kind}: ${j.running ? 'running' : j.ended}` : '';
     $('#jobstop').hidden = !(j && j.running);
   }
-  if (jobs.some(j => j.running) || $('#tools').style.display === 'block') jobTimer = setTimeout(pollJobs, 1000);
+  if (jobs.some(j => j.running) || $('#tools').style.display === 'block') { clearTimeout(jobTimer); jobTimer = setTimeout(pollJobs, 1000); }
   if (!jobs.some(j => j.running && j.kind === 'live') && liveOn) installed();
 }
 $('#jobstop').onclick = () => shownJob !== null && api('/api/job-stop?id=' + shownJob, { method: 'POST' }).then(pollJobs);
