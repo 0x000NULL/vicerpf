@@ -2282,8 +2282,6 @@ Both as of 2026-12-17.
   the part's normal map does not pick one, so head, hands and feet can differ. A head that no kit
   lists and whose shaders name no texture (the player's, a cutscene head that names none of its
   own) and a child's skin stay plain.
-- `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9): its function is not
-  identified (not MD5, SHA-1/2/3, BLAKE2, xxh64, XXH3-64/128, MurmurHash3 or FNV-1a of the stored or
-  decoded bytes, unseeded or seeded with the entry's name hash),
-  and the game does not check it either: its column hash is nowhere in the executable, and the game used
+- `verify` does not check the per-entry trailer digest (column 0xB6F5BDB2C66DA2E9, MurmurHash3 of the
+  stored bytes, see Columns in FORMAT.md), and the game does not check it either: its column hash is nowhere in the executable, and the game used
   a rebuilt entry that has no digest (the writer leaves it out for new contents). The signature covers it.

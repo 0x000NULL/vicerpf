@@ -389,7 +389,7 @@ What the executable shows of other platforms:
   row 0 with `i` in place of every leading `z` (`rpf imf idr ift idd itd ibn ibd ipd ibs isd imt isc ics
   idatb ibdr ibdd ibft ivert`), row 2 with `#` (`rpf #mf #dr #ft #dd #td ...`). The extensions without
   a `z` are the same in every row (`rpf`; `mrf cut gfx iasf rdb`). The executable names no platform
-  beside the rows, so which platform `i` and `#` stand for is not known.
+  beside the rows, so which platforms `i` and `#` stand for is not known. Neither is PS5: its letter is `p`.
 - How the row is chosen: the readers take it as an argument and multiply it by the row size (0x144EBBC60:
   `row * 0x98`; 0x144EBBCF0: `row * 0x1A0`), both reached through 0x144EBBC30, which returns nothing
   for type 0xFF or row 0xFFFF (0x144EBBC36 to 0x144EBBC44) and passes the row unchanged to the handler
@@ -417,8 +417,8 @@ What the executable shows of other platforms:
 - The executable names no other platform: `.rdata` has no `prospero`, `orbis`, `durango`, `win64` or
   `ps5` string. Its platform strings are Xbox ones (`:xbsx` 0x146778A40, `:scarlett` 0x146779B78,
   `:xbox` 0x146778A51), tried in turn when a name is looked up (0x141A42F00, 0x14580F960), away from the
-  extension code. Which platform `i` and `#` stand for is still not known; a PC or PS5 executable would
-  show its own row 0.
+  extension code. Which platforms `i` and `#` stand for is still not known; a PC executable would show
+  its own row 0.
 - The tile mode: the game accepts any value at +0x40 of a texture header and checks none. The 14 bytes
   from +0x38 are a block (its fields named by 0x14501F4A0, which builds one: width +0, height +2, depth
   +4, kind +6, format +7, tile mode +8, sample count +9, levels +0xA) that two builders of a D3D12
@@ -519,7 +519,8 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   one, so the game can't find a new file there whose type it looks up by joaat. vicerpf doesn't warn about it yet.
 - Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the
   descriptor's u16). A replaced entry keeps every column it had except three: the cipher (the new
-  contents are not encrypted), the chunk table (rebuilt) and the digest (a hash of the stored bytes, Columns; the game never reads it). Column 0x90456C0FBC4D5746 is kept.
+  contents are not encrypted), the chunk table (rebuilt) and the digest (a hash of the stored bytes,
+  Columns; the game never reads it). Column 0x90456C0FBC4D5746 is kept.
 - Values are dictionaries: equal values share a row, except locations and chunk values (each points at
   its own chunk table, written after the main column values). Index width: the smallest of 1, 2 or 4
   bytes whose all-ones value is above the number of rows.
