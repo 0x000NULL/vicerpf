@@ -1,11 +1,12 @@
 //! Writes one geometry of a vehicle model anew, with its own numbers of vertices, triangles and meshlets, which
-//! `modeledit` does not do. The geometry has to follow one bone as a whole. A new vertex takes what the mesh
-//! does not say (colours, a texture coordinate set left out) from the closest vertex of the entry's own. The
+//! `modeledit` does not do. The geometry follows one bone as a whole, or each of its vertices follows one
+//! bone; vertices with weights are not handled. A new vertex takes what the mesh does not say (colours, a
+//! texture coordinate set left out) from the closest vertex of the entry's own. The
 //! new buffers go to the end of the physical block and the old ones stay where they are, unused, so every other
 //! part of the entry keeps its bytes. The result has another physical length: `to_sized` stores it with both
 //! lengths (docs/FORMAT.md, "Writing a geometry with other counts").
 
-use crate::model::R;
+use crate::model::{skeleton, R};
 use crate::modeledit::{encode_normal, field_axes, fields, pack, FIELD_MAX};
 use anyhow::{ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -16,6 +17,10 @@ const MESHLET: usize = 128;
 const UV: [usize; 4] = [28, 29, 30, 31];
 /// The physical block is stored in blocks of this size and a rest; no buffer may lie across the two.
 const BLOCK: usize = 0x10000;
+/// The bone table's entry of a meshlet whose vertices follow different bones.
+const MIXED: u16 = 0xFFFF;
+/// A geometry's row of bone bits, in bytes.
+const ROW: usize = 144;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
@@ -31,6 +36,8 @@ pub struct Vertex {
     pub tangent: [f64; 3],
     /// Texture coordinate sets 0 to 3; one left out is the closest vertex's.
     pub uv: [Option<[f64; 2]>; 4],
+    /// The name of the bone it follows. In a geometry that follows one bone as a whole it may be left out.
+    pub bone: Option<String>,
 }
 
 /// A triangle's corners run so that `cross(b - a, c - a)` points out of the body.
@@ -44,6 +51,8 @@ struct Meshlet {
     triangles: Vec<[u32; 3]>,
     /// Vertex numbers, in the order the triangles first name them.
     references: Vec<u32>,
+    /// Its entry in the bone table.
+    bone: u16,
 }
 
 /// The entry of `virt` virtual bytes with `mesh` in the geometry at `at`; `keep` leaves the geometry's own
@@ -69,8 +78,8 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the entry's own meshlets
     let flags = r.u16(md + 2)?;
-    ensure!(flags >> 13 == 7, "the geometry does not follow one bone as a whole (meshlet flags 0x{flags:04x})");
-    let bone = flags >> 1 & 0xFFF;
+    let whole = (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF);
+    ensure!(whole.is_some() || matches!(flags, 0xC000 | 0xC002), "meshlet flags 0x{flags:04x} are not handled");
 
     // the streams
     let word = r.u32(decl + 0x138)?;
@@ -78,7 +87,10 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     ensure!(n > 0, "the geometry has no vertices of its own to take the rest from");
     let streams: BTreeMap<usize, (usize, usize)> =
         (0..52).filter(|&s| data[decl + 0xD0 + s] != 0).map(|s| Ok((s, (r.u32(decl + 4 * s)? as usize, data[decl + 0xD0 + s] as usize)))).collect::<Result<_>>()?;
-    ensure!(!streams.contains_key(&20), "the geometry's vertices follow bones of their own");
+    ensure!(!streams.contains_key(&16), "the geometry's vertices have weights, only one bone a vertex is handled");
+    let number = (data[decl + 0xD0 + 20], data[decl + 0x104 + 20]);
+    let expected = if whole.is_some() { 0 } else { 1 + (flags as u8 >> 1 & 1) };
+    ensure!(number.0 == expected && matches!(number, (0, _) | (1, 0x3E) | (2, 0x39)), "bone numbers of {} bytes, format 0x{:x}, do not go with meshlet flags 0x{flags:04x}", number.0, number.1);
     for (s, size, format) in [(0, 8, 0x10), (4, 4, 0x29), (9, 4, 0x18), (28, 4, 0x26), (29, 4, 0x26), (30, 4, 0x26), (31, 4, 0x26)] {
         let (z, f) = (data[decl + 0xD0 + s], data[decl + 0x104 + s]);
         ensure!((z, f) == (size, format) || z == 0 && s > 4, "vertex stream {s} of {z} bytes, format 0x{f:x}, is not handled");
@@ -87,11 +99,20 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
         ensure!(vd + o + n * z <= data.len(), "vertex stream {s} runs past the end");
     }
     ensure!(vd + 128 <= data.len(), "the vertex data's header runs past the end");
-    let own = if keep { read_meshlets(&r, md, n)? } else { Vec::new() };
     let raw = |s: usize, i: usize| -> &[u8] {
         let (o, z) = streams[&s];
         &data[vd + o + i * z..vd + o + (i + 1) * z]
     };
+    let own = if keep || whole.is_none() { read_meshlets(&r, md, n)? } else { Vec::new() };
+
+    // the bones: of each new vertex, and what the bone table says for a meshlet on one bone (some shaders'
+    // geometries have no bone there even then)
+    let bones = vertex_bones(&r, drawable, mesh, whole)?;
+    ensure!(number.0 != 1 || bones.iter().all(|&b| b < 256), "the geometry has 1 byte a bone number, a bone of the mesh has a number over 255");
+    let old_bone = |v: &u32| raw(20, *v as usize).iter().rev().fold(0, |a, &b| a << 8 | b as u16);
+    let unnamed = whole.is_none() && own.iter().any(|m| m.bone == MIXED && m.references.iter().all(|v| old_bone(v) == old_bone(&m.references[0])));
+    let row = if whole.is_none() { Some(bone_row(&r, model, at.geometry)?) } else { None };
+    let own = if keep { own } else { Vec::new() };
 
     // positions: the entry's grid, and on an axis where a vertex leaves it a grid of the new extent
     let axes = field_axes(r.u32(vd + 0x6C)?)?;
@@ -110,7 +131,15 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     // the triangles
     limits(own.iter().map(|m| m.triangles.len()).sum::<usize>() + mesh.triangles.len(), 0)?;
     let mut meshlets = own;
-    meshlets.extend(group(mesh, &positions[first..]).into_iter().map(|ts| meshlet(ts.iter().map(|&t| mesh.triangles[t].map(|v| v + first as u32)).collect())));
+    let mut by_bone: BTreeMap<u16, Vec<[u32; 3]>> = BTreeMap::new();
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|v| bones[v as usize]);
+        by_bone.entry(if a == b && b == c { a } else { MIXED }).or_default().push(*t);
+    }
+    for (bone, ts) in by_bone {
+        let entry = if unnamed { MIXED } else { bone };
+        meshlets.extend(group(&ts, &positions[first..]).into_iter().map(|g| meshlet(g.iter().map(|&t| ts[t].map(|v| v + first as u32)).collect(), entry)));
+    }
     let triangles: usize = meshlets.iter().map(|m| m.triangles.len()).sum();
     let references: usize = meshlets.iter().map(|m| m.references.len()).sum();
     limits(triangles, references)?;
@@ -140,6 +169,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
             match (s, UV.iter().position(|&u| u == s).and_then(|u| v.uv[u])) {
                 (0, _) => vertex_data.extend(packed[first + i].to_le_bytes()),
                 (4, _) => vertex_data.extend(encode_normal(0x29, 1 << 31, unit(v.normal).map(|c| c as f32)).unwrap().to_le_bytes()),
+                (20, _) => vertex_data.extend(&bones[i].to_le_bytes()[..number.0 as usize]),
                 (9, _) => {
                     let f = unit(v.tangent).map(|c| ((c * 0.5 + 0.5) * 1023.0).round_ties_even() as u32);
                     vertex_data.extend((old_word() & 0xC000_0000 | f[0] | f[1] << 10 | f[2] << 20).to_le_bytes());
@@ -163,7 +193,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
             put(&mut vertex_data, 4 * k, &((offsets[s] as u32 / 2) << 8 | w & 0xFF).to_le_bytes());
         }
     }
-    let meshlet_data = meshlet_block(&meshlets, &positions, flags, bone)?;
+    let meshlet_data = meshlet_block(&meshlets, &positions, flags)?;
 
     // both buffers, after everything the physical block holds
     let (places, length) = lay_out(data.len() - virt, [vertex_data.len(), meshlet_data.len()]);
@@ -173,6 +203,16 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
         put(&mut out, virt + start, bytes);
         put(&mut out, buffer + 0x18, &(0x6000_0000 + start as u64).to_le_bytes());
         put(&mut out, buffer + 8, &(bytes.len().div_ceil(4) as u32).to_le_bytes());
+    }
+    // the row names every bone the geometry's vertices follow, and bone 0
+    if let Some(row) = row {
+        if !keep {
+            out[row..row + ROW].fill(0);
+            out[row] = 1;
+        }
+        for &b in &bones {
+            out[row + b as usize / 8] |= 1 << (b % 8);
+        }
     }
     for (s, o) in &offsets {
         put(&mut out, decl + 4 * s, &(*o as u32).to_le_bytes());
@@ -228,6 +268,34 @@ fn check(mesh: &Mesh) -> Result<()> {
     Ok(())
 }
 
+/// The number of the bone each vertex of the mesh follows. `whole` is the bone of a geometry that follows one bone
+/// as a whole.
+fn vertex_bones(r: &R, drawable: usize, mesh: &Mesh, whole: Option<u16>) -> Result<Vec<u16>> {
+    let bones = match r.v(drawable + 0x18) {
+        Some(s) if mesh.vertices.iter().any(|v| v.bone.is_some()) => skeleton(r, s).context("the entry's skeleton does not read")?,
+        _ => Vec::new(),
+    };
+    // a doubled name is the first bone's
+    let numbers: HashMap<&str, usize> = bones.iter().enumerate().rev().map(|(i, b)| (b.name.as_str(), i)).collect();
+    mesh.vertices.iter().enumerate().map(|(i, v)| {
+        let Some(name) = v.bone.as_deref() else {
+            return whole.with_context(|| format!("vertex {i} names no bone, and the geometry's vertices follow bones of their own"));
+        };
+        let bone = *numbers.get(name).with_context(|| format!("the entry has no bone named {name:?}"))?;
+        ensure!(bone < 8 * ROW, "bone {name:?} is number {bone}, a geometry can name bones up to {}", 8 * ROW - 1);
+        ensure!(whole.is_none_or(|w| w as usize == bone), "vertex {i} is on bone {name:?}, the geometry follows bone {} as a whole", whole.unwrap_or_default());
+        Ok(bone as u16)
+    }).collect()
+}
+
+/// Where the row of bone bits of a geometry of the model at `model` is.
+fn bone_row(r: &R, model: usize, geometry: usize) -> Result<usize> {
+    ensure!(r.u16(model + 0x30)? >> 8 & 0x34 != 4, "the model names its bones by hash, which is not handled");
+    let row = r.v(model + 0x28).context("the model has no rows of bones")? + ROW * geometry;
+    ensure!(row + ROW <= r.virt, "the geometry's row of bones runs past the end");
+    Ok(row)
+}
+
 /// The models of a level of the drawable at `d`; none when it has no such level.
 fn model_list(r: &R, d: usize, level: usize) -> Result<Option<Vec<usize>>> {
     ensure!(level < 4, "a drawable has levels 0 to 3, no level {level}");
@@ -257,12 +325,13 @@ fn not_shared(r: &R, drawable: usize, own: usize, parts: [usize; 4]) -> Result<(
     Ok(())
 }
 
-/// The meshlets of the block at `md`, a triangle's corners as numbers of the geometry's `n` vertices.
+/// The meshlets of the block at `md`, which has a bone table, a triangle's corners as numbers of the geometry's `n` vertices.
 fn read_meshlets(r: &R, md: usize, n: usize) -> Result<Vec<Meshlet>> {
     let (count, triangles, references) = (r.u16(md)? as usize, r.u32(md + 4)? as usize, r.u32(md + 8)? as usize);
     let (tris, refs) = (md + 12 + 16 * count, md + 12 + 16 * count + 4 * triangles);
     // before any memory is asked for by these counts
-    ensure!(refs + 2 * references <= r.d.len(), "the meshlets run past the end");
+    let table = refs + 2 * references;
+    ensure!(table + 2 * count <= r.d.len(), "the meshlets run past the end");
     let mut starts = Vec::with_capacity(count + 1);
     for k in 0..count {
         let (w, f) = (r.u16(md + 12 + 16 * k)? as usize, r.u16(md + 16 + 16 * k)? as usize);
@@ -286,32 +355,32 @@ fn read_meshlets(r: &R, md: usize, n: usize) -> Result<Vec<Meshlet>> {
             ts.push(corners);
         }
         if !ts.is_empty() {
-            out.push(meshlet(ts));
+            out.push(meshlet(ts, r.u16(table + 2 * k)?));
         }
     }
     Ok(out)
 }
 
-fn meshlet(triangles: Vec<[u32; 3]>) -> Meshlet {
+fn meshlet(triangles: Vec<[u32; 3]>, bone: u16) -> Meshlet {
     let mut seen = BTreeSet::new();
     let references = triangles.iter().flatten().copied().filter(|&v| seen.insert(v)).collect();
-    Meshlet { triangles, references }
+    Meshlet { triangles, references, bone }
 }
 
-/// The mesh's triangles in groups of up to 128 triangles and 128 vertices. A group starts at the first triangle
+/// The triangles in groups of up to 128 triangles and 128 vertices. A group starts at the first triangle
 /// left and grows by the triangle next to it that adds the fewest vertices, then the closest one; with none next
 /// to it, by the closest one left. Vertices at one position count as neighbours (a hard edge has two of each).
-/// The triangles of a group are in the mesh's order.
-fn group(mesh: &Mesh, positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
+/// The triangles of a group stay in their order.
+fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
     let key = |v: u32| positions[v as usize].map(f64::to_bits);
     let mut around: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
-    for (t, c) in mesh.triangles.iter().enumerate() {
+    for (t, c) in triangles.iter().enumerate() {
         for &v in c {
             around.entry(key(v)).or_default().push(t);
         }
     }
-    let centre: Vec<[f64; 3]> = mesh.triangles.iter().map(|t| [0, 1, 2].map(|k| t.iter().map(|&v| positions[v as usize][k]).sum::<f64>() / 3.0)).collect();
-    let mut left: BTreeSet<usize> = (0..mesh.triangles.len()).collect();
+    let centre: Vec<[f64; 3]> = triangles.iter().map(|t| [0, 1, 2].map(|k| t.iter().map(|&v| positions[v as usize][k]).sum::<f64>() / 3.0)).collect();
+    let mut left: BTreeSet<usize> = (0..triangles.len()).collect();
     let mut out = Vec::new();
     while let Some(&start) = left.iter().next() {
         let (mut ts, mut vs, mut next, mut sum) = (Vec::new(), BTreeSet::new(), BTreeSet::new(), [0.0; 3]);
@@ -323,7 +392,7 @@ fn group(mesh: &Mesh, positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
             for k in 0..3 {
                 sum[k] += centre[t][k];
             }
-            for &v in &mesh.triangles[t] {
+            for &v in &triangles[t] {
                 if vs.insert(v) {
                     next.extend(around[&key(v)].iter().copied().filter(|t| left.contains(t)));
                 }
@@ -332,7 +401,7 @@ fn group(mesh: &Mesh, positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
                 break;
             }
             let middle = sum.map(|s| s / ts.len() as f64);
-            let added = |t: usize| mesh.triangles[t].iter().filter(|v| !vs.contains(v)).count();
+            let added = |t: usize| triangles[t].iter().filter(|v| !vs.contains(v)).count();
             let better = |a: &usize, b: &usize| distance(centre[*a], middle).total_cmp(&distance(centre[*b], middle)).then(a.cmp(b));
             take = next.iter().copied().min_by(|a, b| added(*a).cmp(&added(*b)).then(better(a, b)));
             if take.is_none() {
@@ -346,9 +415,9 @@ fn group(mesh: &Mesh, positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
     out
 }
 
-/// The meshlet buffer of a geometry that follows `bone` as a whole: the header, a record a meshlet, the
+/// The meshlet buffer of a geometry: the header, a record a meshlet, the
 /// triangles, the references and the bone table.
-fn meshlet_block(meshlets: &[Meshlet], positions: &[[f64; 3]], flags: u16, bone: u16) -> Result<Vec<u8>> {
+fn meshlet_block(meshlets: &[Meshlet], positions: &[[f64; 3]], flags: u16) -> Result<Vec<u8>> {
     ensure!(meshlets.len() <= 65_535, "{} meshlets are more than the 65,535 a geometry can hold", meshlets.len());
     let triangles: usize = meshlets.iter().map(|m| m.triangles.len()).sum();
     let references: usize = meshlets.iter().map(|m| m.references.len()).sum();
@@ -391,7 +460,7 @@ fn meshlet_block(meshlets: &[Meshlet], positions: &[[f64; 3]], flags: u16, bone:
     }
     // the table follows the references at once; the buffer's length counts it from a multiple of 4
     let length = (out.len().next_multiple_of(4) + 2 * meshlets.len()).next_multiple_of(16);
-    out.extend(meshlets.iter().flat_map(|_| bone.to_le_bytes()));
+    out.extend(meshlets.iter().flat_map(|m| m.bone.to_le_bytes()));
     out.resize(length, 0);
     Ok(out)
 }
@@ -599,6 +668,8 @@ mod tests {
     /// slot, bytes, format, header word, header code
     const STREAMS: [(usize, usize, u8, usize, u32); 6] = [(0, 8, 0x10, 0, 0x42), (4, 4, 0x29, 2, 0x21), (9, 4, 0x18, 11, 0x27), (24, 4, 0x1C, 1, 0x26), (28, 4, 0x26, 3, 0x28), (33, 2, 0x0E, 17, 0x42)];
 
+    const SQUARE: [[f64; 3]; 4] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+
     /// A box of six sides with hard edges, as a mesh.
     fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Mesh {
         let mut mesh = Mesh::default();
@@ -611,7 +682,7 @@ mod tests {
                 for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     let position = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0 + (hi[k] - lo[k]) / 2.0 * (n[k] + a * u[k] + b * w[k]));
                     let uv = [1.0, 1.0 / 7.0, 1.0 / 5.5, 1.0 / 6.0].map(|c| Some([a * 0.15 * c, b * 0.15 * c]));
-                    mesh.vertices.push(Vertex { position, normal: n, tangent: u, uv });
+                    mesh.vertices.push(Vertex { position, normal: n, tangent: u, uv, bone: None });
                 }
                 mesh.triangles.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
             }
@@ -626,7 +697,7 @@ mod tests {
             for j in 0..around {
                 let (p, t) = ((i as f64 + 0.5) / (rings + 1) as f64 * std::f64::consts::PI, j as f64 / around as f64 * std::f64::consts::TAU);
                 let normal = [p.sin() * t.cos(), p.sin() * t.sin(), p.cos()];
-                mesh.vertices.push(Vertex { position: [0, 1, 2].map(|k| middle[k] + radius * normal[k]), normal, tangent: [-t.sin(), t.cos(), 0.0], uv: [None; 4] });
+                mesh.vertices.push(Vertex { position: [0, 1, 2].map(|k| middle[k] + radius * normal[k]), normal, tangent: [-t.sin(), t.cos(), 0.0], uv: [None; 4], bone: None });
             }
         }
         for (i, j) in (0..rings).flat_map(|i| (0..around).map(move |j| (i, j))) {
@@ -698,7 +769,7 @@ mod tests {
             put(&mut d, vd + 0x6C, &2u32.to_le_bytes());
             put(&mut d, vd + 0x70, &f(&[2.0 / 16_777_215.0, 2.0 / 16_777_215.0, 2.0 / 65_535.0, 4.0]));
             let grid = Grid { offset: [-1.0; 3], scale: [2.0 / 16_777_215.0, 2.0 / 16_777_215.0, 2.0 / 65_535.0], axes: [0, 1, 2] };
-            for (k, q) in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]].into_iter().enumerate() {
+            for (k, q) in SQUARE.into_iter().enumerate() {
                 put(&mut d, vd + 0x80 + 8 * k, &grid.pack(q).to_le_bytes());
                 put(&mut d, vd + 0xA0 + 4 * k, &(1u32 << 31 | 511 | 511 << 10).to_le_bytes());
                 put(&mut d, vd + 0xB0 + 4 * k, &((k as u32) << 30 | 1023 | 511 << 10 | 511 << 20).to_le_bytes());
@@ -706,13 +777,97 @@ mod tests {
                 put(&mut d, vd + 0xD0 + 4 * k, &(k as u32 * 0x0400_0200).to_le_bytes());
                 put(&mut d, vd + 0xE0 + 2 * k, &(k as u16 + 7).to_le_bytes());
             }
-            let block = meshlet_block(&[meshlet(vec![[0, 1, 2], [0, 2, 3]])], &[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], 0xE00A, 5).unwrap();
+            let block = meshlet_block(&[meshlet(vec![[0, 1, 2], [0, 2, 3]], 5)], &SQUARE, 0xE00A).unwrap();
             put(&mut d, vd + 0x180, &block);
         }
         for i in 0..2 {
             put(&mut d, 0x280 + 0x50 * i, &f(&[9.0; 20]));
         }
         d
+    }
+
+    /// The length of the virtual block of `jointed`.
+    const JOINTED: usize = 0x7000;
+
+    /// `fixture` with a skeleton of `bones` bones, where the vertices of the second geometry follow the bones 1, 1, 1
+    /// and 2, by numbers of `bytes` bytes. Its two triangles are a meshlet each, the first on bone 1, the second on
+    /// both.
+    fn jointed(bytes: usize, bones: usize) -> Vec<u8> {
+        let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
+        let mut d = fixture();
+        put(&mut d, DRAWABLE + 0x18, &v(0xB00));
+        put(&mut d, 0xB28, &v(VIRT));
+        put(&mut d, 0xB30, &v(VIRT));
+        put(&mut d, 0xB6C, &(bones as u16).to_le_bytes());
+        for (i, name) in ["root", "door_a", "door_b", "last"].iter().enumerate() {
+            put(&mut d, 0xB80 + 0x10 * i, name.as_bytes());
+        }
+        // the rows of bone bits: words nobody uses in the first, the bones 0, 1 and 2 in the second
+        put(&mut d, 0x148, &v(0xC00));
+        d[0x151] = 0x31;
+        put(&mut d, 0xC00, &[0xEE; ROW]);
+        d[0xC00 + ROW] = 0b111;
+        let vd = VIRT + 0x200;
+        let (format, flags) = if bytes == 1 { (0x3E, 0xC000) } else { (0x39, 0xC002) };
+        put(&mut d, 0x900 + 4 * 20, &0xE8u32.to_le_bytes());
+        (d[0x900 + 0xD0 + 20], d[0x900 + 0x104 + 20]) = (bytes as u8, format);
+        put(&mut d, vd + 4 * 8, &(0x74u32 << 8).to_le_bytes());
+        for (k, b) in [1u16, 1, 1, 2].iter().enumerate() {
+            put(&mut d, vd + 0xE8 + bytes * k, &b.to_le_bytes()[..bytes]);
+        }
+        let block = meshlet_block(&[meshlet(vec![[0, 1, 2]], 1), meshlet(vec![[0, 2, 3]], MIXED)], &SQUARE, flags).unwrap();
+        put(&mut d, vd + 0x180, &block);
+        put(&mut d, 0xA88, &2u16.to_le_bytes());
+        put(&mut d, 0xA8C, &(6u32 << 8 | 0x8000_0080).to_le_bytes());
+        let physical = d.split_off(VIRT);
+        d.resize(JOINTED, 0);
+        for i in 0..bones {
+            let b = VIRT + 0x50 * i;
+            put(&mut d, b + 0x46, &(if i == 0 { -1i16 } else { 0 }).to_le_bytes());
+            if i < 3 || i + 1 == bones {
+                put(&mut d, b + 0x30, &v(0xB80 + 0x10 * i.min(3)));
+            }
+        }
+        d.extend(physical);
+        d
+    }
+
+    fn on(mut mesh: Mesh, bone: &str) -> Mesh {
+        mesh.vertices.iter_mut().for_each(|v| v.bone = Some(bone.to_string()));
+        mesh
+    }
+
+    fn join(meshes: &[Mesh]) -> Mesh {
+        let mut out = Mesh::default();
+        for m in meshes {
+            let first = out.vertices.len() as u32;
+            out.vertices.extend(m.vertices.iter().cloned());
+            out.triangles.extend(m.triangles.iter().map(|t| t.map(|v| v + first)));
+        }
+        out
+    }
+
+    /// Two boxes on two bones and a triangle between them.
+    fn two_boxes() -> Mesh {
+        let mut mesh = join(&[on(cuboid([-0.25, -0.5, 0.25], [0.0, 0.25, 0.75]), "door_b"), on(cuboid([0.25, -0.5, 0.25], [0.5, 0.25, 0.75]), "last")]);
+        mesh.triangles.push([0, 1, 24]);
+        mesh
+    }
+
+    /// The bone of each vertex, the meshlets with their entries in the bone table, and the row of bone bits, of the
+    /// second geometry of `jointed`.
+    #[allow(clippy::type_complexity)]
+    fn bones_of(d: &[u8]) -> (Vec<u16>, Vec<(u16, Vec<u16>)>, Vec<usize>) {
+        let physical = |at: usize| JOINTED + word32(d, at) as usize - 0x6000_0000;
+        let (vd, md) = (physical(0x880 + 0x18), physical(0xAC0 + 0x18));
+        let at = vd + word32(d, 0x900 + 4 * 20) as usize;
+        assert_eq!(word32(d, vd + 4 * 8), ((at - vd) as u32 / 2) << 8);
+        let bones: Vec<u16> = (0..word32(d, 0x900 + 0x138) as usize >> 10).map(|i| if d[0x900 + 0xD0 + 20] == 1 { d[at + i] as u16 } else { word16(d, at + 2 * i) }).collect();
+        let (count, triangles, references) = (word16(d, md) as usize, word32(d, md + 4) as usize, word32(d, md + 8) as usize);
+        let refs = md + 12 + 16 * count + 4 * triangles;
+        let start = |k: usize| if k < count { word16(d, md + 16 + 16 * k) as usize } else { references };
+        let meshlets = (0..count).map(|k| (word16(d, refs + 2 * references + 2 * k), (start(k)..start(k + 1)).map(|i| bones[word16(d, refs + 2 * i) as usize]).collect())).collect();
+        (bones, meshlets, (0..8 * ROW).filter(|b| d[0xC00 + ROW + b / 8] >> (b % 8) & 1 == 1).collect())
     }
 
     // read here and not through the writer's own readers
@@ -807,6 +962,83 @@ mod tests {
         assert_eq!(out[VIRT..d.len()], d[VIRT..]);
         let own = |o: usize| (0x180..0x1A0).contains(&o) || (0x1C0..0x1E0).contains(&o) || (0x2D0..0x320).contains(&o) || (0x880..0xAE0).contains(&o);
         assert!((0..VIRT).all(|o| own(o) || out[o] == d[o]));
+    }
+
+    #[test]
+    fn a_mesh_on_several_bones_joins_a_geometry() {
+        for (bytes, count) in [(1, 40), (2, 40), (2, 300)] {
+            let (d, mesh, last) = (jointed(bytes, count), two_boxes(), count - 1);
+            let out = write(&d, JOINTED, SECOND, &mesh, true).unwrap();
+            let (bones, meshlets, row) = bones_of(&out);
+            let want: Vec<u16> = [[1, 1, 1, 2].as_slice(), &[2; 24], &vec![last as u16; 24]].concat();
+            assert_eq!(bones, want);
+            assert_eq!(row, [0, 1, 2, last]);
+            assert_eq!(meshlets.iter().map(|m| m.0).collect::<Vec<_>>(), [1, MIXED, 2, last as u16, MIXED]);
+            for (entry, bones) in &meshlets {
+                let one = bones.iter().all(|b| b == &bones[0]);
+                assert_eq!(*entry, if one { bones[0] } else { MIXED });
+            }
+            // the program's reader names the same bones
+            let drawable = &model::drawables(&out, JOINTED).unwrap()[0];
+            let g = &drawable.geometries[1];
+            for (i, v) in mesh.vertices.iter().enumerate() {
+                assert_eq!(drawable.bones[g.joints[4 + i][0] as usize].name, *v.bone.as_ref().unwrap());
+            }
+            assert_eq!((g.positions.len(), g.indices.len()), (52, 6 + 75));
+            // the first geometry's row keeps its bytes
+            assert_eq!(out[0xC00..0xC00 + ROW], d[0xC00..0xC00 + ROW]);
+            assert_eq!(word32(&out, VIRT), word32(&d, VIRT));
+            assert_eq!(out[JOINTED..d.len()], d[JOINTED..]);
+            // in place of the geometry's own triangles, its own bones go from the row
+            let out = write(&d, JOINTED, SECOND, &mesh, false).unwrap();
+            let (bones, meshlets, row) = bones_of(&out);
+            assert_eq!((bones, row), (want[4..].to_vec(), vec![0, 2, last]));
+            assert_eq!(meshlets.iter().map(|m| m.0).collect::<Vec<_>>(), [2, last as u16, MIXED]);
+        }
+    }
+
+    #[test]
+    fn a_table_without_bones_stays_without() {
+        // the geometry's own meshlet on one bone has no bone in the table
+        let mut d = jointed(2, 40);
+        let table = JOINTED + 0x380 + 12 + 2 * 16 + 2 * 4 + 2 * 6;
+        assert_eq!((word16(&d, table), word16(&d, table + 2)), (1, MIXED));
+        put(&mut d, table, &MIXED.to_le_bytes());
+        for keep in [true, false] {
+            let (_, meshlets, _) = bones_of(&write(&d, JOINTED, SECOND, &two_boxes(), keep).unwrap());
+            assert!(meshlets.len() >= 3 && meshlets.iter().all(|m| m.0 == MIXED));
+        }
+    }
+
+    #[test]
+    fn a_bone_the_geometry_cannot_take_is_refused() {
+        let error = |d: &[u8], mesh: &Mesh| format!("{:#}", write(d, JOINTED, SECOND, mesh, true).unwrap_err());
+        let (d, box_) = (jointed(2, 40), cuboid([0.0; 3], [0.5; 3]));
+        assert_eq!(error(&d, &on(box_.clone(), "wing_z")), "the entry has no bone named \"wing_z\"");
+        assert_eq!(error(&d, &box_), "vertex 0 names no bone, and the geometry's vertices follow bones of their own");
+        assert_eq!(error(&jointed(1, 300), &on(box_.clone(), "last")), "the geometry has 1 byte a bone number, a bone of the mesh has a number over 255");
+        let mut other = d.clone();
+        other[0x151] = 0x05;
+        assert_eq!(error(&other, &on(box_.clone(), "last")), "the model names its bones by hash, which is not handled");
+        let mut other = d.clone();
+        put(&mut other, 0x148, &(0x5000_0000 + JOINTED as u64 - 2 * ROW as u64 + 1).to_le_bytes());
+        assert_eq!(error(&other, &on(box_.clone(), "last")), "the geometry's row of bones runs past the end");
+        let mut other = d.clone();
+        (other[0x900 + 0xD0 + 16], other[0x900 + 0x104 + 16]) = (4, 0x1C);
+        assert_eq!(error(&other, &on(box_.clone(), "last")), "the geometry's vertices have weights, only one bone a vertex is handled");
+        // meshlet flags of the other size of number
+        let mut other = d.clone();
+        put(&mut other, JOINTED + 0x382, &0xC000u16.to_le_bytes());
+        assert_eq!(error(&other, &on(box_.clone(), "last")), "bone numbers of 2 bytes, format 0x39, do not go with meshlet flags 0xc000");
+        // a geometry on one bone as a whole takes that bone's name and no other
+        let mut one = d.clone();
+        put(&mut one, 0x160 + 8, &0x5000_0400u64.to_le_bytes());
+        put(&mut one, 0x156, &1u16.to_le_bytes());
+        put(&mut one, JOINTED + 0x182, &0xE002u16.to_le_bytes());
+        let first = Place { geometry: 0, ..SECOND };
+        assert!(write(&one, JOINTED, first, &on(box_.clone(), "door_a"), true).is_ok());
+        let e = write(&one, JOINTED, first, &on(box_, "door_b"), true).unwrap_err();
+        assert_eq!(e.to_string(), "vertex 0 is on bone \"door_b\", the geometry follows bone 1 as a whole");
     }
 
     #[test]
@@ -921,6 +1153,19 @@ mod tests {
             put(&mut d, 0x900 + 4 * s, &0u32.to_le_bytes());
         }
         assert_eq!(error(&d, SECOND, &cuboid([0.0; 3], [0.5; 3])), "the vertex data's header runs past the end");
+        // 128 bytes from the end the header fits, one byte later it does not; the last number read is at 0x78
+        let length = d.len() + 128;
+        d.resize(length, 0);
+        for (left, fits) in [(128, true), (127, false)] {
+            let last = d.len() - VIRT - left;
+            put(&mut d, 0x880 + 0x18, &(0x6000_0000 + last as u64).to_le_bytes());
+            let header = [1.0f32 / 4096.0; 3].map(f32::to_le_bytes).concat();
+            d[VIRT + last..].fill(0);
+            put(&mut d, VIRT + last + 0x6C, &2u32.to_le_bytes());
+            put(&mut d, VIRT + last + 0x70, &header);
+            let result = write(&d, VIRT, SECOND, &cuboid([0.0; 3], [0.5; 3]), false).map(|_| ()).map_err(|e| e.to_string());
+            assert_eq!(result, if fits { Ok(()) } else { Err("the vertex data's header runs past the end".to_string()) });
+        }
     }
 
     #[test]
@@ -932,6 +1177,30 @@ mod tests {
         let result = put_bounds(&mut out, &R { d: &d, virt: VIRT }, DRAWABLE, 0x120, 1, 0, [0.0; 3], [1.0; 3]);
         assert_eq!(result.unwrap_err().to_string(), "model: read past the end");
         assert!(out == d);
+        // two geometries: the model's box, then one each. The second one's ends 16 bytes past the block, then with it
+        for (at, fits) in [(VIRT - 80, false), (VIRT - 96, true)] {
+            put(&mut d, 0x138, &(0x5000_0000 + at as u64).to_le_bytes());
+            let mut out = d.clone();
+            let result = put_bounds(&mut out, &R { d: &d, virt: VIRT }, DRAWABLE, 0x120, 2, 1, [0.0; 3], [1.0; 3]);
+            assert_eq!(result.is_ok(), fits);
+            assert_eq!(out == d, !fits);
+        }
+    }
+
+    #[test]
+    fn the_boxes_of_a_model_of_two_geometries() {
+        // the model's box and the drawable's grow, the geometry's is the new one, the other geometry's stays
+        for (geometry, count) in [(0, 2), (1, 2), (1, 3)] {
+            let d = fixture();
+            let mut out = d.clone();
+            put_bounds(&mut out, &R { d: &d, virt: VIRT }, DRAWABLE, 0x120, count, geometry, [0.25, -3.0, 0.5], [0.5, 0.5, 2.0]).unwrap();
+            let floats = |at: usize| (0..8).map(|k| float(&out, at + 4 * k)).collect::<Vec<_>>();
+            assert_eq!(floats(0x180), [0.0, -3.0, 0.0, 0.0, 1.0, 1.0, 2.0, 1.0]);
+            assert_eq!(floats(0x1A0 + 32 * geometry), [0.25, -3.0, 0.5, 0.25, 0.5, 0.5, 2.0, 0.5]);
+            assert_eq!(floats(0x1A0 + 32 * (1 - geometry)), [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0]);
+            assert_eq!(floats(DRAWABLE + 0x30), [-1.0, -3.0, -1.0, 0.0, 1.0, 1.0, 2.0, 0.0]);
+            assert_eq!(out[0x80..0x90], out[DRAWABLE + 0x20..DRAWABLE + 0x30]);
+        }
     }
 
     #[test]
@@ -953,14 +1222,27 @@ mod tests {
 
     #[test]
     fn a_changed_byte_does_not_stop_the_program() {
-        let (d, mesh) = (fixture(), cuboid([-1.25, -0.5, 0.25], [0.5, 0.25, 0.75]));
+        let mesh = cuboid([-1.25, -0.5, 0.25], [0.5, 0.25, 0.75]);
+        let d = fixture();
+        let all = 0..d.len();
+        change_every_byte(&d, VIRT, &mesh, all);
+    }
+
+    #[test]
+    fn a_changed_byte_of_a_jointed_geometry_does_not_stop_the_program() {
+        // the first bones are enough of the skeleton
+        let d = jointed(2, 40);
+        change_every_byte(&d, JOINTED, &two_boxes(), (0..VIRT + 0x150).chain(JOINTED..d.len()));
+    }
+
+    fn change_every_byte(d: &[u8], virt: usize, mesh: &Mesh, places: impl Iterator<Item = usize>) {
         let (mut written, mut refused) = (0, 0);
-        for at in 0..d.len() {
+        for at in places {
             for value in [0, 1, 0x7F, 0xFF, d[at] ^ 0x80, d[at].wrapping_add(1), d[at].wrapping_sub(1)] {
-                let mut other = d.clone();
+                let mut other = d.to_vec();
                 other[at] = value;
                 for keep in [true, false] {
-                    match std::panic::catch_unwind(|| write(&other, VIRT, SECOND, &mesh, keep)) {
+                    match std::panic::catch_unwind(|| write(&other, virt, SECOND, mesh, keep)) {
                         Ok(Ok(_)) => written += 1,
                         Ok(Err(_)) => refused += 1,
                         Err(_) => panic!("byte 0x{at:x} as 0x{value:02x}, keep {keep}"),
@@ -979,7 +1261,7 @@ mod tests {
             let first = mesh.vertices.len() as u32;
             for k in 0..25 {
                 let position = [(k % 5) as f64 * 0.01 + (s % 40) as f64 * 0.05 - 1.0, (k / 5) as f64 * 0.01 + (s / 40) as f64 * 0.05 - 1.0, 0.5];
-                mesh.vertices.push(Vertex { position, normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0], uv: [None; 4] });
+                mesh.vertices.push(Vertex { position, normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0], uv: [None; 4], bone: None });
             }
             for q in (0..20).filter(|q| q % 5 != 4) {
                 mesh.triangles.push([q, q + 1, q + 6].map(|k| first + k));
@@ -987,9 +1269,9 @@ mod tests {
         }
         // each sheet three times over: 62,400 triangles, 93,600 references
         let sets: Vec<Vec<[u32; 3]>> = (0..3).flat_map(|_| mesh.triangles.chunks(16)).map(|c| c.to_vec()).collect();
-        let meshlets: Vec<Meshlet> = sets.iter().cloned().map(meshlet).collect();
+        let meshlets: Vec<Meshlet> = sets.iter().cloned().map(|ts| meshlet(ts, 5)).collect();
         let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.position).collect();
-        let mut block = meshlet_block(&meshlets, &positions, 0xE00A, 5).unwrap();
+        let mut block = meshlet_block(&meshlets, &positions, 0xE00A).unwrap();
         assert!(meshlets.iter().map(|m| m.references.len()).sum::<usize>() == 93_600);
         block.splice(..0, vec![0; 16]);
         let read = read_meshlets(&R { d: &block, virt: 16 }, 16, positions.len()).unwrap();
@@ -1021,10 +1303,12 @@ mod tests {
         assert_eq!(error(&d, SECOND, &many), "vertex 2 has a value that is not a number");
         assert_eq!(error(&d, Place { geometry: 2, ..SECOND }, &mesh), "the model has 2 geometries, no geometry 2");
         assert_eq!(error(&d, Place { level: 1, ..SECOND }, &mesh), "the entry has no level 1");
-        // a geometry on several bones, and one whose declaration another one uses
+        // meshlet flags of several bones without a stream of them, others, and a declaration another geometry uses
         let mut other = d.clone();
         put(&mut other, VIRT + 0x380 + 2, &0xC002u16.to_le_bytes());
-        assert_eq!(error(&other, SECOND, &mesh), "the geometry does not follow one bone as a whole (meshlet flags 0xc002)");
+        assert_eq!(error(&other, SECOND, &mesh), "bone numbers of 0 bytes, format 0x0, do not go with meshlet flags 0xc002");
+        put(&mut other, VIRT + 0x380 + 2, &0x8002u16.to_le_bytes());
+        assert_eq!(error(&other, SECOND, &mesh), "meshlet flags 0x8002 are not handled");
         let mut other = d.clone();
         put(&mut other, 0x880 + 0x40, &0x5000_0500u64.to_le_bytes());
         assert_eq!(error(&other, SECOND, &mesh), "the geometry shares its buffers with another one");
@@ -1062,48 +1346,71 @@ mod tests {
         assert_eq!(crate::modpack::sized(&to_sized(&d, VIRT)), Some((VIRT as u64, &d[..])));
     }
 
-    /// Adds a box to a real entry: `VICERPF_CAR` is `<decoded .zft>;<virtual bytes>;<level>;<model>;<geometry>;<out>`.
+    /// Adds shapes to a real entry. `VICERPF_CAR` is `<decoded .zft>;<virtual bytes>;<list of shapes>;<out>`, and
+    /// the program writes `<out>` and, as a sized file, `<out>.vres`. A line of the list is a shape: `<level> <model>
+    /// <geometry> <box, -x or +x> <bone> <six numbers: the smallest corner and the largest>`. `-x` and `+x` are one
+    /// flat side that faces there.
     #[test]
     #[ignore]
-    fn a_box_joins_a_real_car() {
+    fn shapes_join_a_real_car() {
         let Ok(args) = std::env::var("VICERPF_CAR") else {
             eprintln!("skipped: VICERPF_CAR is not set");
             return;
         };
         let a: Vec<&str> = args.split(';').collect();
-        let (d, n) = (std::fs::read(a[0]).unwrap(), |i: usize| a[i].parse::<usize>().unwrap());
-        let (virt, place) = (n(1), Place { level: n(2), model: n(3), geometry: n(4) });
-        let mesh = cuboid([-0.15, -2.35, 0.30], [0.15, -2.05, 0.70]);
-        let out = write(&d, virt, place, &mesh, true).unwrap();
-        std::fs::write(a[5], &out).unwrap();
-        std::fs::write(format!("{}.vres", a[5]), to_sized(&out, virt)).unwrap();
-
-        // the old physical block stays, and the page map has a slot for every memory block
-        assert_eq!(out[virt..d.len()], d[virt..]);
+        let (d, virt) = (std::fs::read(a[0]).unwrap(), a[1].parse::<usize>().unwrap());
+        let mut lists: BTreeMap<[usize; 3], Vec<Mesh>> = BTreeMap::new();
+        for line in std::fs::read_to_string(a[2]).unwrap().lines().filter(|l| !l.trim().is_empty()) {
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let c = [5, 6, 7, 8, 9, 10].map(|i| w[i].parse::<f64>().unwrap());
+            let mut mesh = on(cuboid([c[0], c[1], c[2]], [c[3], c[4], c[5]]), w[4]);
+            if w[3] != "box" {
+                // the first two sides of a box are the ones to -x and +x
+                let first = ["-x", "+x"].iter().position(|s| *s == w[3]).unwrap() * 4;
+                assert!(c[0] == c[3]);
+                mesh.vertices = mesh.vertices[first..first + 4].to_vec();
+                mesh.triangles.truncate(2);
+            }
+            lists.entry([0, 1, 2].map(|i| w[i].parse().unwrap())).or_default().push(mesh);
+        }
         let pointer = |d: &[u8], at: usize| word32(d, at) as usize & 0xFFF_FFFF;
+        let drawable = pointer(&d, 0x18);
+        let mut out = d.clone();
+        for ([level, model, geometry], meshes) in &lists {
+            let (mesh, before) = (join(meshes), out.clone());
+            out = write(&before, virt, Place { level: *level, model: *model, geometry: *geometry }, &mesh, true).unwrap();
+            let model = pointer(&d, pointer(&d, pointer(&d, drawable + 0x50 + 8 * level)) + 8 * model);
+            let g = pointer(&d, pointer(&d, model + 8) + 8 * geometry);
+            let (decl, mo) = (pointer(&d, pointer(&d, g + 8) + 0x40), pointer(&d, g + 0x40));
+            let counts = |d: &[u8]| (word32(d, decl + 0x138) as usize >> 10, word16(d, mo + 0xA) as usize);
+            let ((v0, t0), (v1, t1)) = (counts(&before), counts(&out));
+            assert_eq!((v1, t1), (v0 + mesh.vertices.len(), t0 + mesh.triangles.len()));
+            // the drawable's box holds the new shapes
+            for k in 0..3 {
+                let (lo, hi) = (float(&out, drawable + 0x30 + 4 * k), float(&out, drawable + 0x40 + 4 * k));
+                assert!(mesh.vertices.iter().all(|v| (lo - 1e-3..=hi + 1e-3).contains(&v.position[k])));
+            }
+            // the reader has the first level's geometries; each new vertex is on its bone there
+            if *level == 0 {
+                let (old, new) = (&model::drawables(&before, virt).unwrap()[0], &model::drawables(&out, virt).unwrap()[0]);
+                assert_eq!(old.geometries.len(), new.geometries.len());
+                let other: Vec<_> = old.geometries.iter().zip(&new.geometries).filter(|(a, b)| a.positions != b.positions || a.indices != b.indices || a.joints != b.joints).collect();
+                assert_eq!(other.len(), 1);
+                let g = other[0].1;
+                assert_eq!((g.positions.len(), g.indices.len()), (v1, 3 * t1));
+                for (i, v) in mesh.vertices.iter().enumerate() {
+                    assert_eq!(new.bones[g.joints[v0 + i][0] as usize].name, *v.bone.as_ref().unwrap());
+                    assert!((0..3).all(|k| (g.positions[v0 + i][k] as f64 - v.position[k]).abs() < 1e-3));
+                    assert!((0..3).all(|k| (g.normals[v0 + i][k] as f64 - v.normal[k]).abs() < 3e-3));
+                }
+            }
+        }
+        std::fs::write(a[3], &out).unwrap();
+        std::fs::write(format!("{}.vres", a[3]), to_sized(&out, virt)).unwrap();
+        // the old physical block stays, the page map has a slot for every memory block, the root has the sphere twice
+        assert_eq!(out[virt..d.len()], d[virt..]);
         let map = pointer(&out, 8);
         assert_eq!((memory_blocks(virt), memory_blocks(out.len() - virt)), (out[map + 8] as usize, out[map + 9] as usize));
-        // the drawable, the model, the geometry
-        let drawable = pointer(&d, 0x18);
-        let model = pointer(&d, pointer(&d, pointer(&d, drawable + 0x50 + 8 * place.level)) + 8 * place.model);
-        let g = pointer(&d, pointer(&d, model + 8) + 8 * place.geometry);
-        let (decl, mo) = (pointer(&d, pointer(&d, g + 8) + 0x40), pointer(&d, g + 0x40));
-        let counts = |d: &[u8]| (word32(d, decl + 0x138) >> 10, word16(d, mo + 0xA));
-        let ((v0, t0), (v1, t1)) = (counts(&d), counts(&out));
-        assert_eq!((v1, t1), (v0 + 24, t0 + 12));
-        // the reader finds one geometry with more in it, the others as they were
-        let sizes = |d: &[u8]| -> Vec<(usize, usize)> { model::drawables(d, virt).unwrap().iter().flat_map(|x| x.geometries.iter().map(|g| (g.positions.len(), g.indices.len()))).collect() };
-        let (old, new) = (sizes(&d), sizes(&out));
-        assert_eq!(old.len(), new.len());
-        let other: Vec<_> = old.iter().zip(&new).filter(|(a, b)| a != b).collect();
-        if place.level == 0 {
-            assert_eq!(other, [(&(v0 as usize, 3 * t0 as usize), &(v1 as usize, 3 * t1 as usize))]);
-        }
-        // the drawable's box holds the new one, and the root still has the sphere twice
-        for k in 0..3 {
-            let (lo, hi) = (float(&out, drawable + 0x30 + 4 * k), float(&out, drawable + 0x40 + 4 * k));
-            assert!(mesh.vertices.iter().all(|v| (lo - 1e-3..=hi + 1e-3).contains(&v.position[k])));
-        }
         assert_eq!(out[0x80..0x90], out[drawable + 0x20..drawable + 0x30]);
     }
 }
