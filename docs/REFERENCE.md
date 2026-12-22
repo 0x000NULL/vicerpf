@@ -1889,7 +1889,8 @@ When `mod live` is stopped with Ctrl+C it rebuilds them from the installed mods 
 next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then). If that rebuild fails,
 the archives still hold the live folder's edits: fix what the error names, then run `mod redeploy`. A file
 saved while `mod live` still packs is written right after. One that another program holds is tried again until
-it can be read. A raw file that is the entry itself (`x.xml` of the
+it can be read. `mod live` keeps no copy of a file of your own where it writes an archive, so move
+that out first. A raw file that is the entry itself (`x.xml` of the
 game's own `x.xml`) is edited live like any other.
 
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
@@ -2027,7 +2028,13 @@ Windows does not let vicerpf delete an archive that the game has open. The archi
 it. The command warns you and names the file, and `mod list` names it until it is gone. Close the game and run
 `mod redeploy`, or make any other change with `mod install`, `uninstall` or `order`. Each of them deletes it, but only
 if it is still the same file: vicerpf keeps its size and write time in `mods.json`. If you put a file of your own there,
-vicerpf leaves it alone, says so once and forgets about it. A mod that goes into that same archive replaces your file.
+vicerpf leaves it alone, says so once and forgets about it.
+
+If a mod goes into an archive and a file of your own is already there, vicerpf renames your file first, to `a.rpf.kept`,
+or `a.rpf.kept-2` if that name is taken. The game does not read it under that name. The command warns you once with the
+full path. Your file does not come back by itself: uninstall the mods that go into that archive, then rename it back.
+If the change fails or is stopped, your file gets its own name back. If you replace an archive that your mods use,
+vicerpf cannot tell, and the next change that touches it writes over your file.
 
 An archive that 0.9.8 or older left has no size and write time in the list. Only `mod redeploy`, or turning Live off,
 deletes that one, so move the file out first if it is your own. The same goes if you go back to 0.9.8 for a change, because it drops them.

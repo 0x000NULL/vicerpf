@@ -58,8 +58,9 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    `mod order`, and after a game update rebuild everything with `mod redeploy`.
    Close the game first. If it has an archive of the removed mod open, `mod uninstall` still ends with 0, warns on
    stderr and leaves that archive. The next `mod` command that changes the folder deletes it, if it is still the same
-   file. A file of your own put there since then stays, but a mod that goes into that same archive replaces it. For an
-   archive that 0.9.8 or older left, only `mod redeploy`, or turning Live off, deletes it.
+   file. A file of your own put there since then stays. If a mod goes into that same archive, your file is kept beside it
+   as `<archive>.kept`, and a warning on stderr gives its full path. For an archive that 0.9.8 or older left, only
+   `mod redeploy`, or turning Live off, deletes it.
 
 ## Other packages
 
