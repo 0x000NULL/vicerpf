@@ -515,11 +515,36 @@ impl App<'_> {
         self.staged()
     }
 
+    /// Whether a file is staged for entry `p` as `as_` (empty: the whole file), in any letter case, or by the entry's hash
+    /// where `p` has its name (a names file came or went since).
+    fn is_staged(&self, p: &str, as_: &str) -> Result<bool> {
+        if !self.work.is_dir() {
+            return Ok(false);
+        }
+        let (a, e) = self.file(p)?;
+        let ent = self.tree.entry(a, e).1;
+        let (dir, _) = p.rsplit_once('/').unwrap_or(("", p));
+        // `m.xml` can be an entry of its own beside `m`
+        let other = |f: &str| self.file(f).is_ok_and(|at| at != (a, e));
+        Ok(modpack::files(&self.work)?.into_iter().any(|(f, _)| {
+            let f = format!("/{f}");
+            let Some((stem, end)) = f.split_at_checked(f.len().saturating_sub(as_.len())) else { return false };
+            let same = || stem.rsplit_once('/').is_some_and(|(d, n)| d.eq_ignore_ascii_case(dir) && self.ctx.names_entry(n, ent));
+            end.eq_ignore_ascii_case(as_) && (stem.eq_ignore_ascii_case(p) || same()) && !other(&f) && !other(stem)
+        }))
+    }
+
     /// Whether `body` may be staged for `p` as `as_`: an entry of the package, in a form it takes.
     fn check_stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<()> {
         let (a, e) = self.file(p)?;
         ensure!(a != STORE || as_.ends_with(".png") || as_.ends_with(".dds"), "a texture store is not replaced whole: give a PNG or a DDS to one of its textures");
         converted_form(as_, body, || Ok(self.bytes(p)?.starts_with(PNG) || self.bytes(p)?.starts_with(DDS)))?;
+        // a build puts an edit into the whole file, so an edit made before it would undo it. An XML made now is of that file,
+        // but the page's text edits hold every label of the game's table
+        if as_.is_empty() {
+            ensure!(!self.is_staged(p, ".xml")? && !self.is_staged(p, ".json")?, "This entry has a staged edit that would undo this file. Remove it under Changes first.");
+        }
+        ensure!(as_ != ".json" || !self.is_staged(p, "")?, "This entry has a whole file staged, and this edit would undo it. Remove that file under Changes first.");
         // a texture takes an image of its own size: a DDS also of its own format, as it is (a PNG is encoded)
         if let Some((stem, dds)) = as_.strip_prefix('/').and_then(|s| s.strip_suffix(".dds").map(|s| (s, true)).or_else(|| s.strip_suffix(".png").map(|s| (s, false)))) {
             let t = self.texture(p, stem)?;
@@ -581,9 +606,9 @@ impl App<'_> {
         mods::init(&self.work, name, version, author.trim(), description, &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
         let done = mods::install(self.ctx, &self.game, &root, &self.work, false)?;
-        // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building a mod again
-        // replaces it every time, so that is not one
-        let notes: Vec<&String> = done.notes.iter().filter(|n| Some(*n) != done.replaced.as_ref()).collect();
+        // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building their own mod
+        // again replaces it every time, so that is not one
+        let notes: Vec<&String> = done.notes.iter().filter(|n| !done.same_author || Some(*n) != done.replaced.as_ref()).collect();
         Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes }))
     }
 
@@ -953,7 +978,11 @@ impl App<'_> {
             // a staged file's own bytes (the XML editor shows a staged edit again)
             ("GET", "/api/staged-file") => {
                 let f = under(&self.work, q.get("f").map(String::as_str).unwrap_or(""))?;
-                Ok(Reply { status: "200 OK", kind: "text/plain; charset=utf-8", body: std::fs::read(&f).with_context(|| format!("{} is not staged", f.display()))?, name: None })
+                let body = std::fs::read(&f).map_err(|e| {
+                    let why = if e.kind() == std::io::ErrorKind::NotFound { format!("{} is not staged", f.display()) } else { format!("reading {}, your staged edit of this file", f.display()) };
+                    anyhow::Error::new(e).context(why)
+                })?;
+                Ok(Reply { status: "200 OK", kind: "text/plain; charset=utf-8", body, name: None })
             }
             ("GET", "/api/loader") => ok_json(self.loader()),
             ("GET", "/api/mods") => ok_json(self.mods()?),
@@ -2249,6 +2278,106 @@ mod tests {
         let built = crate::pso::apply(&longer, 0, &xml).unwrap();
         let x = crate::pso::to_xml(&built, 0, &crate::psin::Dict(&|h| app.dict.get(&h).cloned())).unwrap().unwrap();
         assert!(x.contains("<position>1, 2, 3</position>") && x.contains("<position>7, 8, 9</position>") && !x.contains("4, 5, 6"), "{x}");
+        // the second can go too, which the game's file has no second one for
+        let (status, why) = post(&app, &format!("/api/entity?p={m}&x=7&y=8&z=9&a=1234&do=delete"), None, b"");
+        assert_eq!(status, "200 OK", "{why}");
+        let xml = std::fs::read_to_string(app.work.join(format!("{}.xml", &m[1..]))).unwrap();
+        let built = crate::pso::apply(&longer, 0, &xml).unwrap();
+        let x = crate::pso::to_xml(&built, 0, &crate::psin::Dict(&|h| app.dict.get(&h).cloned())).unwrap().unwrap();
+        assert!(x.contains("<position>1, 2, 3</position>") && !x.contains("7, 8, 9") && !x.contains("4, 5, 6"), "{x}");
+    }
+
+    /// A build puts an edit into the whole file staged for its entry, so the one that came first would undo the other.
+    #[test]
+    fn a_whole_file_and_an_older_edit_do_not_undo_each_other() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("edit-first").unwrap());
+        let table = texttable::tests::table();
+        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7)), ("lang", table.clone()), ("free", a_map(7))]);
+        app.dict.insert(POSITION.0, POSITION.1.into());
+        let (m, lang) = (&paths[0], &paths[1]);
+        let stage = |p: &str, as_: &str, body: &[u8]| post(&app, &format!("/api/stage?p={p}&as={as_}"), None, body);
+        let ok = |r: (&str, String)| assert_eq!(r.0, "200 OK", "{}", r.1);
+        let no = |r: (&str, String), why: &str| assert!(r.0.starts_with("400") && r.1.starts_with(why) && r.1.contains("under Changes"), "{} {}", r.0, r.1);
+        let moved = |to: &str| post(&app, &format!("/api/entity?p={m}&x=1&y=2&z=3&a=1234&do=move&{to}"), None, b"");
+        let at = |rel: String| app.work.join(rel);
+        let xml = at(format!("{}.xml", &m[1..]));
+
+        // the edit first
+        ok(moved("tx=4&ty=5&tz=6"));
+        let mine = std::fs::read(&xml).unwrap();
+        no(stage(m, "", &a_map(8)), "This entry has a staged edit");
+        assert!(!at(m[1..].into()).exists() && std::fs::read(&xml).unwrap() == mine);
+        // in other letters, and by its name (this window has no names, so it shows the hash)
+        for other in [format!("{}.XML", m[1..].to_uppercase()), "x.rpf/m.xml".to_string()] {
+            std::fs::remove_dir_all(&app.work).unwrap();
+            std::fs::create_dir_all(at(other.clone()).parent().unwrap()).unwrap();
+            std::fs::write(at(other.clone()), &mine).unwrap();
+            no(stage(m, "", &a_map(8)), "This entry has a staged edit");
+        }
+        std::fs::remove_dir_all(&app.work).unwrap();
+
+        // a whole file, an edit of it, then a newer whole file
+        ok(stage(m, "", &a_map(8)));
+        ok(stage(m, "", &a_map(8)));
+        ok(moved("tx=4&ty=5&tz=6"));
+        no(stage(m, "", &a_map(9)), "This entry has a staged edit");
+        assert_eq!(std::fs::read(at(m[1..].into())).unwrap(), a_map(8));
+        // an edit of another entry is no reason
+        ok(stage(&paths[2], "", &a_map(9)));
+
+        // a text table: the window sends every label of the game's
+        let whole = texttable::apply(&table, &[(0x7C40_7083, "Whole".into())]).unwrap();
+        let mut page: serde_json::Map<String, Value> = serde_json::from_slice(&app.route("GET", &format!("/api/text?p={lang}"), b"").unwrap().body).unwrap();
+        page.insert("0x00002222".into(), json!("Mine"));
+        let page = serde_json::to_vec(&page).unwrap();
+        ok(stage(lang, "", &whole));
+        no(stage(lang, ".json", &page), "This entry has a whole file staged");
+        std::fs::remove_file(at(lang[1..].into())).unwrap();
+        ok(stage(lang, ".json", &page));
+        ok(stage(lang, ".json", &page));
+        no(stage(lang, "", &whole), "This entry has a staged edit");
+    }
+
+    /// A staged whole file that cannot be read is not taken for none: the edit would be made of the game's file.
+    #[test]
+    fn a_staged_whole_file_that_does_not_read_is_said() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("whole-unread").unwrap());
+        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        app.dict.insert(POSITION.0, POSITION.1.into());
+        let m = &paths[0];
+        let game = app.route("GET", &format!("/api/text?p={m}"), b"").unwrap().body;
+        assert_eq!(post(&app, &format!("/api/stage?p={m}&as="), None, &a_map(8)).0, "200 OK");
+        let f = app.work.join(&m[1..]);
+        let (unread, said) = unreadable(&f, || {
+            [
+                app.route("GET", &format!("/api/text?p={m}"), b"").map(|_| ()).map_err(|e| format!("{e:#}")),
+                Err(post(&app, &format!("/api/entity?p={m}&x=1&y=2&z=3&a=1234&do=move&tx=4&ty=5&tz=6"), None, b"").1),
+                Err(post(&app, &format!("/api/stage?p={m}&as=.xml"), None, &game).1),
+            ]
+        });
+        if unread {
+            for r in said {
+                assert!(r.as_ref().is_err_and(|w| w.contains("the whole file staged for this entry")), "{r:?}");
+            }
+            assert!(!app.work.join(format!("{}.xml", &m[1..])).exists());
+        }
+    }
+
+    /// What `run` gives while `f` can't be read, and whether that holds here (root reads it all the same).
+    fn unreadable<T>(f: &Path, run: impl FnOnce() -> T) -> (bool, T) {
+        // another program has it open and lets others only delete it
+        #[cfg(windows)]
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 4).open(f).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(f, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        let r = (std::fs::read(f).is_err(), run());
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        std::fs::set_permissions(f, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        r
     }
 
     /// A staged edit that cannot be read is not taken for none: a new edit would replace it.
@@ -2263,19 +2392,12 @@ mod tests {
         assert_eq!(go("tx=1&ty=2&tz=3").0, "200 OK");
         let mine = std::fs::read_to_string(&f).unwrap().replace(">7</_0x00000099>", ">9</_0x00000099>");
         std::fs::write(&f, &mine).unwrap();
-        // another program has it open and lets others only delete it
-        #[cfg(windows)]
-        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 4).open(&f).unwrap();
-        #[cfg(unix)]
-        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
-        let unread = std::fs::read(&f).is_err(); // root reads it all the same
-        let (status, why) = go("tx=4&ty=5&tz=6");
-        #[cfg(windows)]
-        drop(held);
-        #[cfg(unix)]
-        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let shown = || app.route("GET", &format!("/api/staged-file?f={}.xml", &paths[0][1..]), b"").map(|_| ()).map_err(|e| format!("{e:#}"));
+        let (unread, ((status, why), shown)) = unreadable(&f, || (go("tx=4&ty=5&tz=6"), shown()));
         if unread {
             assert!(status != "200 OK" && why.starts_with("reading "), "{status} {why}");
+            // the editor shows this in the edit's place
+            assert!(shown.as_ref().is_err_and(|w| w.starts_with("reading ") && w.contains("your staged edit of this file")), "{shown:?}");
             assert_eq!(std::fs::read_to_string(&f).unwrap(), mine);
         }
     }
@@ -2333,6 +2455,33 @@ mod tests {
         mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir.0, "other", &[("a.rpf/hello.txt", b"other")]), false).unwrap();
         let notes = build();
         assert!(notes.as_array().unwrap().len() == 1 && notes[0].as_str().unwrap().starts_with("conflict: a.rpf/hello.txt"), "{notes}");
+    }
+
+    /// A build that takes the place of another author's mod says so. One of the same author is their own, built again.
+    #[test]
+    fn a_build_over_another_authors_mod_says_so() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = Gone(mods::new_temp("build-over").unwrap());
+        let root = dir.0.join("mods");
+        let mut app = window(&ctx, &dir.0, false, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap());
+        app.game = mods::tests::game(&ctx, &dir.0);
+        let ann = mods::tests::a_mod(&dir.0, "Realism", &[("a.rpf/hello.txt", b"ann")]);
+        let mut v: Value = serde_json::from_slice(&std::fs::read(ann.join(mods::MANIFEST)).unwrap()).unwrap();
+        (v["author"], v["version"]) = (json!("Ann"), json!("3.0"));
+        std::fs::write(ann.join(mods::MANIFEST), v.to_string()).unwrap();
+        mods::install(&ctx, &app.game, &root, &ann, false).unwrap();
+        std::fs::create_dir_all(app.work.join("a.rpf")).unwrap();
+        std::fs::write(app.work.join("a.rpf/hello.txt"), b"mine").unwrap();
+        let build = |author: &str| {
+            let (status, body) = post(&app, &format!("/api/build?name=Realism&author={author}"), Some(&root), b"");
+            assert_eq!(status, "200 OK", "{body}");
+            serde_json::from_str::<Value>(&body).unwrap()["notes"].clone()
+        };
+        assert_eq!(build("Bob"), json!(["Realism was installed already, version 3.0 by Ann. Version 1.0 replaced it."]));
+        assert_eq!(build("Bob"), json!([]));
+        assert_eq!(build(""), json!(["Realism was installed already, version 1.0 by Bob. Version 1.0 replaced it."]));
+        assert_eq!(build(""), json!([]));
     }
 
     #[test]
