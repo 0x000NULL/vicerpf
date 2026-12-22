@@ -977,18 +977,26 @@ pub fn check(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
 
 /// `check`'s findings, said nowhere: how many files the mod has, and its errors, warnings and notes.
 pub fn check_report(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<(usize, Report)> {
+    check_as(ctx, game, src, None, mods)
+}
+
+/// `check_report`, with the name an install gives another tool's package that has none (`foreign::convert`).
+fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods: Option<&Path>) -> Result<(usize, Report)> {
     // a zip: checked as the mod folder `mod install` finds in it
     if src.is_file() && src.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
         let tmp = std::env::temp_dir().join(format!("vicerpf-check-zip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        let r = crate::mods::unzip(src, &tmp).and_then(|_| check_report(ctx, game, &crate::mods::mod_in(&tmp)?, mods));
+        let r = crate::mods::unzip(src, &tmp).and_then(|_| {
+            let (dir, name, from) = crate::mods::package_in(&tmp, src)?;
+            check_as(ctx, game, &dir, Some((&name, from)), mods)
+        });
         let _ = std::fs::remove_dir_all(&tmp);
         return r.with_context(|| format!("checking {}", src.display()));
     }
     // another tool's package: checked as the mod folder `mod install` makes of it
     if crate::foreign::kind(src).is_some() {
         let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-check-{}", std::process::id()));
-        let r = crate::foreign::convert(ctx, game, src, None, &tmp, &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods));
+        let r = crate::foreign::convert(ctx, game, src, name, &tmp, &mut Vec::new()).and_then(|d| check_report(ctx, game, &d, mods));
         let _ = std::fs::remove_dir_all(&tmp);
         return r;
     }

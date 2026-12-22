@@ -1877,7 +1877,13 @@ mod install makes of it:
   plugins for a framework, which ViceHook's installer installs. HorizonMods packs write only under
   `<game>\horizon`, never into the game's archives.
 
-A package that gives no name gets its folder's name. In a zip with no top folder it gets the zip's file name.
+An `openrage-mod/1` or LML package that gives no name gets its folder's name. In a zip with no top folder it gets the
+zip's file name, without the ` (1)` that a browser adds to a second download. A forge9 package with no name is refused.
+The installed mod's manifest says what the name was made from: `"named_after": {"zip": "mod"}`, or `folder`. Such a package only
+replaces a mod that was named after the same. If another mod has the name, it is installed as `mod-zip` or
+`mod-folder`, and a note says so. Mods that an older vicerpf named have no `named_after`, so they count as another mod.
+
+Every install that replaces a mod says which one, with its old version and author and the new version.
 
 `mod install` also takes a `.zip`, and so does **Install a mod...** in the window. The mod folder in it is the one
 with `vicerpf-mod.json`: at the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in its one top folder. The zip is
