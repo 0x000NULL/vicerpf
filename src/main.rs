@@ -1604,7 +1604,9 @@ impl Ctx {
     /// `write` with entries of the innermost archive taken out or renamed (`edits`).
     fn write_edits(&self, mut chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, edits: &write::Edits, out: &Path) -> Result<()> {
         let mut edits = edits.clone();
-        modpack::texture_lists(self, &a, changes.iter(), &mut edits)?;
+        for i in modpack::texture_lists(self, &a, changes.iter(), &mut edits)? {
+            eprintln!("warning: {}: entry {:016x}: {}", a.label, changes[i].name, modpack::UNLISTED);
+        }
         let edits = &edits;
         let none = write::Edits::default();
         let edits_n = (edits.delete.len(), edits.rename.len());

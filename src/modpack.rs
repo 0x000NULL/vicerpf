@@ -179,18 +179,28 @@ pub(crate) fn resource_file(bytes: Vec<u8>) -> (Option<u64>, Vec<u8>) {
 
 /// Puts into `edits` the texture list of each model in `changes` whose entry has none, or one without a texture the
 /// new model names. A list given already stays, and so does one that has them all (some list more than the model's own)
-/// or one whose model named the same textures before.
-pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<Item = &'c write::Change>, edits: &mut write::Edits) -> Result<()> {
-    let mut have = None;
+/// or one whose model named the same textures before. Gives the places in `changes` of the new models that name
+/// textures where the archive has no column for the lists, so they get none.
+pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<Item = &'c write::Change>, edits: &mut write::Edits) -> Result<Vec<usize>> {
+    let (mut have, mut unlisted) = (None, Vec::new());
+    let column = a.columns.iter().any(|c| c.0 == rpf::COL_TEXTURES);
     // the platform's own types of a model (.zdr on Xbox): `ext` gives them with the dot
     let models = ["dr", "dd", "ft"].map(|k| ctx.exe.platform.ext(k));
-    for c in changes {
+    for (n, c) in changes.enumerate() {
         let key = (c.name, c.ty);
-        if !c.ty.and_then(|t| ctx.exe.ext(t)).is_some_and(|x| models.iter().any(|m| m[1..] == *x)) || edits.textures.iter().any(|t| t.0 == key) || !a.columns.iter().any(|c| c.0 == rpf::COL_TEXTURES) {
+        // the name it is written under: a rename in the same mod takes the list along
+        let written = edits.rename.iter().find(|r| r.0.0 == c.name && r.0.1.is_none_or(|t| Some(t) == c.ty)).map_or(key, |r| (r.1, c.ty));
+        if !c.ty.and_then(|t| ctx.exe.ext(t)).is_some_and(|x| models.iter().any(|m| m[1..] == *x)) || edits.textures.iter().any(|t| t.0 == written) {
             continue;
         }
         let old = a.entries.iter().position(|e| (e.name, e.ty) == key);
         let Some(virt) = c.virt.or(old.map(|i| a.entries[i].virt)) else { continue };
+        if !column {
+            if old.is_none() && crate::model::listed_textures(&c.bytes, virt as usize).is_ok_and(|l| !l.is_empty()) {
+                unlisted.push(n);
+            }
+            continue;
+        }
         let list = crate::model::listed_textures(&c.bytes, virt as usize)?;
         // the same textures as the entry's model now: the archive's list is as the game had it, and stays
         let set = |l: &[u64]| l.iter().copied().collect::<std::collections::BTreeSet<_>>();
@@ -206,11 +216,14 @@ pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<I
         let from = old.or_else(|| edits.like.iter().find(|l| l.0 == key).and_then(|l| a.entries.iter().position(|e| (e.name, e.ty) == l.1)));
         let has = from.and_then(|i| lists[i].as_ref());
         if list.iter().any(|t| has.is_none_or(|h| !h.contains(t))) {
-            edits.textures.push((key, list));
+            edits.textures.push((written, list));
         }
     }
-    Ok(())
+    Ok(unlisted)
 }
+
+/// What to say of a new model that `texture_lists` could give no list.
+pub(crate) const UNLISTED: &str = "this archive keeps no texture lists, so the new model gets none and may show without its textures";
 
 /// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
 /// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
@@ -297,18 +310,25 @@ fn check_archive(ctx: &Ctx, a: Result<Archive>, path: &str, r: &mut Report) {
     }
 }
 
-/// What the writer refuses in `a` with `changes` (`paths`: the file each came from) and the texture lists `edits`
-/// has for them, as errors against the files that cause them; the whole archive when it refuses with no change at all.
+/// What the writer refuses in `a` with `changes` (`paths`: the file each came from) and `edits`, as errors against
+/// the files that cause them; the whole archive when it refuses the .delete and .rename files alone.
 fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits: &write::Edits, paths: &[String], r: &mut Report) {
     let dup = |c: &write::Change| write::Change { virt: c.virt, name: c.name, hash32: c.hash32, ty: c.ty, bytes: c.bytes.clone(), raw: c.raw };
     let Err(e) = write::check_edits(&ctx.exe, a, changes.iter().map(dup).collect(), edits) else { return };
-    if let Err(e) = write::check(&ctx.exe, a, Vec::new()) {
+    let base = write::Edits { delete: edits.delete.clone(), rename: edits.rename.clone(), ..Default::default() };
+    if let Err(e) = write::check_edits(&ctx.exe, a, Vec::new(), &base) {
         r.errors.push(format!("{}: {e:#}", a.label));
         return;
     }
     let n = r.errors.len();
     for (p, c) in paths.iter().zip(changes) {
-        let own = write::Edits { textures: edits.textures.iter().filter(|t| t.0 == (c.name, c.ty)).cloned().collect(), ..Default::default() };
+        let key = (c.name, c.ty);
+        let renamed = |k: (u64, Option<u8>)| k.1 == c.ty && edits.rename.iter().any(|r| r.0.0 == c.name && r.0.1.is_none_or(|t| Some(t) == c.ty) && r.1 == k.0);
+        let own = write::Edits {
+            textures: edits.textures.iter().filter(|t| t.0 == key || renamed(t.0)).cloned().collect(),
+            like: edits.like.iter().filter(|l| l.0 == key).cloned().collect(),
+            ..base.clone()
+        };
         if let Err(e) = write::check_edits(&ctx.exe, a, vec![dup(c)], &own) {
             r.errors.push(format!("{p}: {e:#}"));
         }
@@ -524,20 +544,15 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
         edits.like.retain(|l| l.0 != key);
     }
-    let by_hand = !edits.is_empty();
-    if let Err(e) = texture_lists(ctx, a, changes.iter(), &mut edits) {
-        r.errors.push(format!("{}: a model's texture list: {e:#}", a.label));
+    match texture_lists(ctx, a, changes.iter(), &mut edits) {
+        Ok(l) => r.warnings.extend(l.into_iter().map(|i| format!("{}: {UNLISTED}", paths[i]))),
+        Err(e) => r.errors.push(format!("{}: a model's texture list: {e:#}", a.label)),
     }
     let edited = !edits.is_empty();
     match out {
         Some(out) if r.errors.is_empty() && edited => {
             r.rebuilt = true;
             write::rebuild_edits(&ctx.exe, a, changes, &edits, out)?
-        }
-        None if by_hand => {
-            if let Err(e) = write::check_edits(&ctx.exe, a, changes, &edits) {
-                r.errors.push(format!("{}: {e:#}", a.label));
-            }
         }
         // in place when every change fits its entry: the signature still holds, so the game needs no switch for it
         Some(out) if r.errors.is_empty() => match (r.stored, write::patch_plan(&ctx.exe, a, &changes)) {
@@ -1344,10 +1359,31 @@ pub(crate) mod tests {
             edits.textures
         };
         assert!(edits(stock).is_empty());
+        put(&[(name, &loose(stock))]);
+        let one = |a: &Archive, file: &str, out: Option<&mut dyn std::io::Write>| {
+            let mut r = Report::default();
+            let _ = rebuild(&ctx, a, vec![(vec![file.into()], src.join("common.rpf").join(file))], out, &mut r);
+            r
+        };
+        let r = one(&a, name, Some(&mut Vec::new()));
+        assert!(r.errors.is_empty() && !r.rebuilt && r.in_place.len() == 1, "{:?} {:?}", r.errors, r.notes);
         let other = (0..a.entries.len()).find(|&i| a.entries[i].virt > 0 && ours(i).iter().any(|t| !sorted(stock).contains(t))).unwrap();
         assert_eq!(edits(other).len(), 1);
         put(&[(name, &loose(other))]);
         assert!(ours(other).iter().all(|t| list(&pack(), a.entries[stock].name).contains(t)));
+        // and renamed in the same mod: the list goes to the new name
+        put(&[(name, &loose(other)), ("prefab_am_billboard_l_10a.zdr.rename", b"vh_renamed.zdr")]);
+        let n = pack();
+        assert_eq!(n.entries.len(), a.entries.len());
+        assert!(n.entries.iter().all(|e| e.name != a.entries[stock].name));
+        assert!(ours(other).iter().all(|t| list(&n, write::naming(&ctx.exe, "vh_renamed.zdr").0).contains(t)));
+
+        // an archive with no column for the lists: a new model gets one warning, against its file
+        archive(&ctx, &tmp.join("nolists.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("a", None, b"a".to_vec())]);
+        put(&[("vh_test_billboard.zdr", &loose(more))]);
+        let r = one(&Archive::open(&ctx.exe, &tmp.join("nolists.rpf")).unwrap(), "vh_test_billboard.zdr", None);
+        let of: Vec<_> = r.warnings.iter().filter(|w| w.contains(UNLISTED)).collect();
+        assert!(of.len() == 1 && of[0].contains("vh_test_billboard.zdr: "), "{:?}", r.warnings);
 
         // .like files that have nothing to do
         for (files, want) in [
@@ -1378,6 +1414,52 @@ pub(crate) mod tests {
         let edits = write::Edits { textures: vec![((hash::name64("c"), None), vec![1])], ..Default::default() };
         refusals(&ctx, &a, &[c("b"), c("c")], &edits, &paths, &mut r);
         assert!(r.errors.len() == 1 && r.errors[0].starts_with("x.rpf/c: ") && r.errors[0].contains("texture list"), "{:?}", r.errors);
+
+        // also beside a .delete file: a resource file the writer can't add is named, not the archive
+        let file = |n: &str, b: &[u8]| {
+            std::fs::write(dir.join(n), b).unwrap();
+            (vec![n.to_string()], dir.join(n))
+        };
+        let vres = [&b"VRES"[..], &1u32.to_le_bytes(), &16u32.to_le_bytes(), &0u32.to_le_bytes(), &[7; 16]].concat();
+        let mut r = Report::default();
+        let _ = rebuild(&ctx, &a, vec![file("a.delete", b""), file("b", b"b"), file("d", &vres)], None, &mut r);
+        assert!(r.errors.len() == 1 && r.errors[0].contains("x.rpf/d: "), "{:?}", r.errors);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A new resource is checked with the virtual size its file gives: one with a part across two of the game's
+    /// memory blocks is an error as a sized (VRES) and as a loose (RSC8) file.
+    #[test]
+    fn a_new_resource_with_a_part_across_two_blocks_is_an_error() {
+        let mut exts = vec![""; 12];
+        exts[11] = "zmt";
+        let ctx = Ctx { exe: Exe::with_exts(&exts), ..ctx() };
+        let dir = std::env::temp_dir().join(format!("vicerpf-newcut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("a", None, b"a".to_vec())]);
+        let a = Archive::open(&ctx.exe, &dir.join("x.rpf")).unwrap();
+        let (mut whole, virt) = crate::pso::resource::tests::resource(&[(0xB2, 4, &[(0x61, 0, 21, 0, 0)])], (0xE1, &[]), &[(0xB2, 7u32.to_le_bytes().to_vec())], 1);
+        whole.resize(virt as usize + 16, 0);
+        let mut cut = whole.clone();
+        let rg = u64::from_le_bytes(whole[0x38..0x40].try_into().unwrap()) as usize - 0x5000_0000;
+        cut[rg + 4..rg + 8].copy_from_slice(&8u32.to_le_bytes());
+        cut[rg + 8..rg + 16].copy_from_slice(&(0x5000_0000 + virt - 4).to_le_bytes());
+        let sized = |d: &[u8]| [&b"VRES"[..], &1u32.to_le_bytes(), &(virt as u32).to_le_bytes(), &(d.len() as u32 - virt as u32).to_le_bytes(), d].concat();
+        let mut l = [0u8; 20];
+        l[..4].copy_from_slice(&(virt as u32).to_le_bytes());
+        l[4..8].copy_from_slice(&(whole.len() as u32 - virt as u32).to_le_bytes());
+        let rsc8 = |d: &[u8]| {
+            let mut f = write::loose_resource(&l, d, Some(virt)).unwrap();
+            f[4] = 1; // a version, which `l` has none of
+            f
+        };
+        let across = |b: Vec<u8>| {
+            std::fs::write(dir.join("f"), b).unwrap();
+            let mut r = Report::default();
+            let _ = rebuild(&ctx, &a, vec![(vec!["x.zmt".into()], dir.join("f"))], None, &mut r);
+            r.errors.iter().filter(|e| e.contains("x.zmt") && e.contains("lies across two")).count()
+        };
+        assert_eq!([across(sized(&whole)), across(rsc8(&whole)), across(sized(&cut)), across(rsc8(&cut))], [0, 0, 1, 1]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
