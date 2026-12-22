@@ -360,13 +360,6 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop_on_stdi
 
 /// `live` until `stop` is set.
 fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool) -> Result<()> {
-    let seen = Seen::new(ctx, game, src)?;
-    let mut warnings = Vec::new();
-    let list = modpack::mod_files(src, &mut warnings)?;
-    for w in &warnings {
-        eprintln!("warning: {w}");
-    }
-    ensure!(!list.is_empty(), "{} holds no files", src.display());
     // absolute: the folder of a bare `rpf` is the current one, and its parent as given is an empty path
     let given = out.map(std::path::absolute).transpose()?;
     let (out, root) = match given.as_deref() {
@@ -380,6 +373,13 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
         check_root(src, r, given.is_some())?;
     }
     modpack::check_out(src, &out)?;
+    let seen = Seen::new(ctx, game, src)?;
+    let mut warnings = Vec::new();
+    let list = modpack::mod_files(src, &mut warnings)?;
+    for w in &warnings {
+        eprintln!("warning: {w}");
+    }
+    ensure!(!list.is_empty(), "{} holds no files", src.display());
     let (lock, mut files) = match &root {
         Some(r) => mods::installed(r).map(|(l, f)| (Some(l), f))?,
         None => (None, Vec::new()),
