@@ -176,24 +176,39 @@ impl Installed {
     }
 }
 
-/// The new contents of `target` from the files that change it, in load order. As in `mod pack`, the last
-/// whole file is the base (none: the game's entry), and the edits after it go on top.
-fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<Vec<u8>> {
+/// The new contents of `target` from the files that change it, in load order, and for a resource where its
+/// virtual block ends. As in `mod pack`, the last whole file is the base (none: the game's entry), and the
+/// edits after it go on top. A whole file loses a resource header (`modpack::resource_file`).
+fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<(Vec<u8>, Option<u64>)> {
     let whole = g.iter().rposition(|(m, _)| m.is_empty());
     let raw = whole.map(|i| std::fs::read(&g[i].1)).transpose()?;
     let edits = &g[whole.map_or(0, |i| i + 1)..];
-    if edits.is_empty() {
-        if let Some(raw) = raw {
-            return Ok(raw);
-        }
-    }
-    let (a, e) = ctx.open(&format!("{}/{target}", game.display()))?;
-    let e = e.with_context(|| format!("{target} is an archive"))?;
+    let (a, e) = match (ctx.open(&format!("{}/{target}", game.display())), &raw) {
+        (Ok((a, Some(e))), _) => (a, e),
+        // a file the mod adds, or a whole archive
+        (Ok((_, None)), Some(_)) if edits.is_empty() => return Ok((raw.unwrap_or_default(), None)),
+        (Err(e), Some(_)) if edits.is_empty() && e.is::<crate::NoEntry>() => return Ok((raw.unwrap_or_default(), None)),
+        (Ok((_, None)), _) => bail!("{target} is an archive"),
+        (Err(e), _) => return Err(e),
+    };
     let base = match raw {
+        Some(raw) if e.virt > 0 => match modpack::resource_file(raw) {
+            (Some(_), _) if !edits.is_empty() => bail!("a resource file with its header (VRES or RSC8) and converted files for the same entry: give one or the other"),
+            (Some(virt), body) => return Ok((body, Some(virt))),
+            (None, raw) => raw,
+        },
+        Some(raw) if modpack::sized(&raw).is_some() => bail!("a sized resource file (VRES), but the entry is not a resource"),
         Some(raw) => raw,
         None => a.read(&ctx.exe, &e)?,
     };
-    unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &ctx.name(&e), e.virt, edits)
+    let virt = modpack::virt_of(&e, base.len())?;
+    if edits.is_empty() {
+        return Ok((base, (e.virt > 0).then_some(virt)));
+    }
+    let bytes = unconvert::entry(&ctx.plugins, ctx.exe.platform, &base, &ctx.name(&e), virt, edits)?;
+    // a converted form keeps the physical block
+    let virt = (e.virt > 0).then(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
+    Ok((bytes, virt))
 }
 
 /// The archive under `out` was rebuilt by something else since `mod live` packed it.
@@ -259,7 +274,7 @@ fn without_copys_archives(game: &Path, out: &Path, copy: &[(String, PathBuf)], w
     if gone.is_empty() { Ok(()) } else { modpack::signed_list(out, &gone, &[]) }
 }
 
-/// Where the rebuilt archive under `out` holds `target` now, read from the file (not a map of it):
+/// Where the rebuilt archive under `out` holds `target` now, looked up in the file as it is now:
 /// (its offset in the file, its stored length).
 fn place(ctx: &Ctx, out: &Path, target: &str) -> Result<(u64, u64)> {
     let (a, e) = ctx.open_unmapped(&format!("{}/{target}", out.display()))?;
@@ -267,9 +282,10 @@ fn place(ctx: &Ctx, out: &Path, target: &str) -> Result<(u64, u64)> {
     Ok((a.base + e.offset, e.stored))
 }
 
-/// Writes `bytes` over `target` in the rebuilt archive under `out`, when it has room for exactly them
-/// and the entry is still at `packed` (where `place` found it after the pack).
-fn write_in_place(ctx: &Ctx, out: &Path, target: &str, bytes: &[u8], packed: Option<(u64, u64)>) -> Result<()> {
+/// Writes `bytes` over `target` in the rebuilt archive under `out`, when it has room for exactly them, a
+/// resource's virtual block still ends at `virt`, and the entry is still at `packed` (where `place` found it
+/// after the pack).
+fn write_in_place(ctx: &Ctx, out: &Path, target: &str, bytes: &[u8], virt: Option<u64>, packed: Option<(u64, u64)>) -> Result<()> {
     let (a, e) = ctx.open_unmapped(&format!("{}/{target}", out.display()))?;
     let e = e.with_context(|| format!("{target} is an archive"))?;
     if packed.is_some_and(|p| p != (a.base + e.offset, e.stored)) {
@@ -277,6 +293,10 @@ fn write_in_place(ctx: &Ctx, out: &Path, target: &str, bytes: &[u8], packed: Opt
     }
     if bytes.len() as u64 != e.size {
         bail!("{target} is now {} bytes, {} before: restart the game (mod live packs it again)", bytes.len(), e.size);
+    }
+    // the table of contents gives both sizes to the game, and it is not written here
+    if let Some(v) = virt.filter(|&v| v != e.virt) {
+        bail!("{target} now has a virtual block of {v} bytes, {} before: restart the game (mod live packs it again)", e.virt);
     }
     // The form `mod live` packed it in: the contents as they are (after 16 zero bytes for a resource),
     // in stored chunks if in any.
@@ -457,7 +477,7 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Install
                 });
                 let new = all.and_then(|all| contents(ctx, game, t, &all));
                 installed.unchanged()?;
-                new.and_then(|b| write_in_place(ctx, out, t, &b, packed.get(t).copied()))
+                new.and_then(|(b, virt)| write_in_place(ctx, out, t, &b, virt, packed.get(t).copied()))
             };
             match done {
                 Ok(()) => say(false, &format!("updated {t}")),
@@ -584,8 +604,75 @@ pub(crate) mod tests {
         std::fs::write(&raw_f, &raw).unwrap();
         std::fs::write(&edit_f, br#"{"0x7C407083": "Edit"}"#).unwrap();
         let g: Group = vec![(String::new(), raw_f), (".json".to_string(), edit_f)];
-        let got = contents(&ctx, &dir, "x.rpf/lang", &g).unwrap();
+        let got = contents(&ctx, &dir, "x.rpf/lang", &g).unwrap().0;
         assert_eq!((got[0xF0], texttable::entries(&got).unwrap().unwrap()[0].1.clone()), (0xAA, "Edit".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// So does a resource's whole file with a longer virtual block than the game's.
+    #[test]
+    fn a_longer_whole_file_is_the_base_of_its_edits() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-livelonger-{}", std::process::id()));
+        let (ctx, game, files, want) = crate::modpack::tests::grown_resource(&dir);
+        let phys = {
+            let (_, e) = ctx.open(&format!("{}/x.rpf/x.zmt", game.display())).unwrap();
+            e.map(|e| e.size - e.virt).unwrap()
+        };
+        let g: Group = files.into_iter().map(|(n, f)| (n["x.rpf/x.zmt".len()..].to_string(), f)).collect();
+        let virt = Some(want.len() as u64 - phys);
+        assert_eq!(contents(&ctx, &game, "x.rpf/x.zmt", &g).unwrap(), (want, virt));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A resource's whole file with a header (VRES or RSC8) goes in without it, as `mod pack` writes the
+    /// blocks; one whose virtual block has another size does not go in, although the length is the same.
+    #[test]
+    fn a_resource_file_goes_in_without_its_header() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-liveheader-{}", std::process::id()));
+        let (ctx, game, _, _) = crate::modpack::tests::grown_resource(&dir);
+        let (a, e) = ctx.open(&format!("{}/x.rpf/x.zmt", game.display())).unwrap();
+        let e = e.unwrap();
+        let body = a.read(&ctx.exe, &e).unwrap();
+        let (virt, phys) = (e.virt as u32, (e.size - e.virt) as u32);
+        let mut saved = body.clone();
+        *saved.last_mut().unwrap() ^= 0x55;
+        let headed = |magic: &[u8], words: [u32; 3], body: &[u8]| [magic, &words.map(u32::to_le_bytes).concat(), body].concat();
+        let vres = |v: u32, body: &[u8]| headed(b"VRES", [1, v, virt + phys - v], body);
+        let rsc8 = |v: u32, body: &[u8]| {
+            let words = [v.to_le_bytes(), ((virt + phys - v) | 1).to_le_bytes()].concat();
+            let f = vicerpf_core::write::loose_resource(&words, body, Some(v as u64)).unwrap();
+            assert_eq!(vicerpf_core::write::read_loose(&f).unwrap(), (v as u64, body));
+            f
+        };
+        let file = dir.join("live/x.rpf/x.zmt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let pack = |bytes: &[u8], out: &str| {
+            std::fs::write(&file, bytes).unwrap();
+            modpack::pack_files_with(&ctx, &game, vec![("x.rpf/x.zmt".into(), file.clone())], &dir.join(out), true).unwrap();
+        };
+        let now = |out: &str| std::fs::read(dir.join(out).join("x.rpf")).unwrap();
+        let g: Group = vec![(String::new(), file.clone())];
+        // the archive a save should give: `mod pack` of the same file, and of its blocks alone
+        pack(&vres(virt, &saved), "want");
+        pack(&saved, "bare");
+        assert!(now("want") == now("bare"));
+        for (what, same, other) in [("VRES", vres(virt, &saved), vres(virt - 16, &saved)), ("RSC8", rsc8(virt, &saved), rsc8(virt - 16, &saved))] {
+            pack(&body, what);
+            let before = now(what);
+            std::fs::write(&file, &other).unwrap();
+            let (b, v) = contents(&ctx, &game, "x.rpf/x.zmt", &g).unwrap();
+            let e = write_in_place(&ctx, &dir.join(what), "x.rpf/x.zmt", &b, v, None).unwrap_err().to_string();
+            assert!(e.contains("virtual block") && e.contains("restart the game"), "{what}: {e}");
+            assert!(now(what) == before, "{what}: a refused save was written");
+            std::fs::write(&file, &same).unwrap();
+            let (b, v) = contents(&ctx, &game, "x.rpf/x.zmt", &g).unwrap();
+            write_in_place(&ctx, &dir.join(what), "x.rpf/x.zmt", &b, v, None).unwrap();
+            assert!(now(what) == now("want"), "{what}: not the archive mod pack writes");
+        }
+        // an edit beside one is refused, as in a pack
+        std::fs::write(dir.join("e.json"), b"{}").unwrap();
+        let both = vec![(String::new(), file.clone()), (".json".to_string(), dir.join("e.json"))];
+        assert!(contents(&ctx, &game, "x.rpf/x.zmt", &both).unwrap_err().to_string().contains("one or the other"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -729,7 +816,7 @@ pub(crate) mod tests {
         };
         let size = || std::fs::metadata(out.join("x.rpf")).unwrap().len();
         let packed_size = size();
-        write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'2'; 3000], Some(packed)).unwrap();
+        write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'2'; 3000], None, Some(packed)).unwrap();
         // the mod manager tells `mod live`'s archive from another file by its size
         assert_eq!(size(), packed_size);
         assert_eq!(read("a.xml"), vec![b'2'; 3000]);
@@ -741,11 +828,11 @@ pub(crate) mod tests {
         modpack::pack_files_with(&ctx, &game, vec![("x.rpf/b.txt".into(), b_file), ("x.rpf/a.xml".into(), a_file)], &out, true).unwrap();
         let now = place(&ctx, &out, "x.rpf/a.xml").unwrap();
         let before = std::fs::read(out.join("x.rpf")).unwrap();
-        let e = write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'3'; 3000], Some((now.0 + 16, now.1))).unwrap_err();
+        let e = write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'3'; 3000], None, Some((now.0 + 16, now.1))).unwrap_err();
         assert!(e.is::<Rebuilt>(), "{e:#}");
         assert_eq!(std::fs::read(out.join("x.rpf")).unwrap(), before);
         // written where the file says it is now: the other entry is untouched
-        write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'3'; 3000], Some(now)).unwrap();
+        write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'3'; 3000], None, Some(now)).unwrap();
         assert_eq!((read("a.xml"), read("b.txt")), (vec![b'3'; 3000], vec![b'c'; 9000]));
         let _ = std::fs::remove_dir_all(dir);
     }

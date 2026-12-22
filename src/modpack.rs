@@ -263,6 +263,18 @@ pub(crate) fn sized(bytes: &[u8]) -> Option<(u64, &[u8])> {
     (16 + word(8) + word(12) == bytes.len() as u64).then(|| (word(8), &bytes[16..]))
 }
 
+/// A file that says where a resource's virtual block ends: a sized resource file (VRES) or a loose resource
+/// (RSC8, as `cat --loose` writes it). Gives that size and the blocks; any other file comes back as it is.
+pub(crate) fn resource_file(bytes: Vec<u8>) -> (Option<u64>, Vec<u8>) {
+    if let Some((v, body)) = sized(&bytes) {
+        return (Some(v), body.to_vec());
+    }
+    match write::read_loose(&bytes) {
+        Ok((v, body)) => (Some(v), body.to_vec()),
+        Err(_) => (None, bytes),
+    }
+}
+
 /// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
 /// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
 /// would not keep its size.
