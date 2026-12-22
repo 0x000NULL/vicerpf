@@ -257,6 +257,17 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
     Ok(v)
 }
 
+/// Why the game would not read the clip `d` as it is written: a sequence across two of its memory blocks, as
+/// vicerpf 0.6.0 to 0.9.8 could leave one it wrote again. None when there is none, or `d` does not read.
+pub(crate) fn cut_sequence(d: &[u8], virt: usize) -> Option<String> {
+    let v = d.get(..virt)?;
+    let hs: Vec<usize> = heads(v).ok()?.into_iter().flat_map(|(_, s)| s).collect();
+    let parts = hs.iter().map(|&h| u32_at(v, h + 4).map(|n| (h, 0x20 + n as usize))).collect::<Result<Vec<_>>>().ok()?;
+    let (i, cut) = vicerpf_core::write::cut_part(virt, d.len() - virt, parts.iter().copied())?;
+    let (at, len) = parts[i];
+    Some(format!("a sequence (0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}. Builds 0.6.0 to 0.9.8 could write this from an edited .glb: make the clip again from it"))
+}
+
 /// One sequence's frames of slots.
 fn sequence(d: &[u8], h: usize, ntracks: usize) -> Result<Vec<Vec<f32>>> {
     let (foff, nf, flen) = (u32_at(d, h + 12)? as usize, u16_at(d, h + 0x16)? as usize, u16_at(d, h + 0x18)? as usize);
@@ -750,6 +761,16 @@ mod tests {
         let virt = e.virt as usize;
         let mut anims = animations(&d[..virt]).unwrap();
         assert_eq!(replace(&d, virt, &anims).unwrap(), d, "unchanged values give the clip's own bytes");
+        // the rule `cut_sequence` checks is the game's own: no clip of this archive breaks it
+        let (mut clips, mut two) = (0, 0);
+        for e in a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(".zcd")) {
+            let d = a.read(&ctx.exe, e).unwrap();
+            clips += 1;
+            two += (e.virt > 0x1_0000 && e.virt % 0x1_0000 != 0) as usize;
+            assert_eq!(cut_sequence(&d, e.virt as usize), None, "{}", ctx.name(e));
+        }
+        println!("{clips} clips read, {two} with a virtual block in two parts");
+        assert!(two > 0, "no clip here has two blocks, so the rule was not tried");
         let arm = vicerpf_core::hash::joaat("skel_l_upperarm");
         let i = anims[0].tracks.iter().position(|&(b, k, f)| b == arm && k == ROTATION && f == 0).unwrap();
         let (s, c) = (0.3f32.sin(), 0.3f32.cos());
@@ -762,6 +783,7 @@ mod tests {
         let nv = out.len() - (e.size - e.virt) as usize;
         // one memory block as before (a whole 64 KiB): the page map has no slot for a second
         assert!(out.len() > d.len() && nv % 0x1_0000 == 0, "a virtual block of 0x{nv:x}");
+        assert_eq!(cut_sequence(&out, nv), None);
         let back = animations(&out[..out.len() - (e.size - e.virt) as usize]).unwrap();
         for (n, b) in anims.iter().zip(&back) {
             for (f, (r, q)) in n.slots.iter().zip(&b.slots).enumerate() {
@@ -777,6 +799,27 @@ mod tests {
             }
         }
         println!("{} bytes, then {} with the arm turned", d.len(), out.len());
+    }
+
+    /// A sequence is found where it lies across the end of the virtual block's whole 64 KiB part, and not before it,
+    /// after it, or in a block that is a whole 64 KiB.
+    #[test]
+    fn a_sequence_across_two_memory_blocks_is_found() {
+        let clip = |at: usize, virt: usize| {
+            let mut d = vec![0u8; virt];
+            d[0x40..0x48].copy_from_slice(&(BASE + 0x60).to_le_bytes());
+            d[0x48..0x4C].copy_from_slice(&[1, 0, 1, 0]);
+            d[0x50..0x58].copy_from_slice(&(BASE + 0x70).to_le_bytes());
+            d[0x58..0x5C].copy_from_slice(&[1, 0, 1, 0]);
+            d[0x60..0x68].copy_from_slice(&(BASE + at as u64).to_le_bytes());
+            d[at + 4..at + 8].copy_from_slice(&0x100u32.to_le_bytes());
+            d
+        };
+        for (at, virt) in [(0xFEE0, 0x1_0200), (0x1_0000, 0x1_0200), (0xFF00, 0x2_0000)] {
+            assert_eq!(cut_sequence(&clip(at, virt), virt), None, "0x{at:x} of 0x{virt:x}");
+        }
+        let why = cut_sequence(&clip(0xFF00, 0x1_0200), 0x1_0200).unwrap();
+        assert!(why.starts_with("a sequence (0x120 bytes at 0xff00)") && why.contains("part at 0x10000"), "{why}");
     }
 
     /// A linear float channel of 3 frames: start 5, then second differences +2 and -1 (zigzag 4 and 1) in lanes 0

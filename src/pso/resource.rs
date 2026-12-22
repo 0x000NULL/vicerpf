@@ -246,25 +246,27 @@ pub(crate) mod tests {
             assert_eq!(super::cut_region(&e, nv), None);
             (virt as usize, e, nv)
         };
-        // 0x4000 bytes of items, copied from 0x11xxx: the copy ends before 0x20000, no padding but to 16
+        // a region of 0x4000 bytes, copied from 0x11xxx with the new array of 0x4008 after it: the copy ends before 0x20000, no padding but to 16
         let (virt, _, nv) = grow(0x800, 0xD000);
-        assert!(virt > 0x1_0000 && virt & 0xFFFF != 0 && nv == virt + 0x4010, "0x{virt:x} 0x{nv:x}");
+        assert!(virt > 0x1_0000 && virt & 0xFFFF != 0 && nv == virt + 0x8010, "0x{virt:x} 0x{nv:x}");
         // the same items from 0x1Fxxx: across 0x20000
         let (virt, e, nv) = grow(0x800, 0x1_B000);
-        assert!(virt < 0x2_0000 && virt + 0x4008 > 0x2_0000 && nv == 0x3_0000, "0x{virt:x} 0x{nv:x}");
+        assert!(virt < 0x2_0000 && virt + 0x8008 > 0x2_0000 && nv == 0x3_0000, "0x{virt:x} 0x{nv:x}");
         // as 0.9.8 wrote it, without the padding: found
-        let bad = [&e[..virt + 0x4010], &e[nv..]].concat();
-        let why = super::cut_region(&bad, virt + 0x4010).unwrap();
-        assert!(why.starts_with("region 1 (type 000000a1, 0x4008 bytes at ") && why.contains("part at 0x20000"), "{why}");
+        let bad = [&e[..virt + 0x8010], &e[nv..]].concat();
+        let why = super::cut_region(&bad, virt + 0x8010).unwrap();
+        assert!(why.starts_with("region 1 (type 000000a1, 0x8008 bytes at ") && why.contains("part at 0x20000"), "{why}");
     }
 
     /// With VICERPF_GAME_DIR: no region of the package's PSO resources lies across two memory blocks, and many
-    /// resources have two, so the rule `cut_region` checks is the game's own.
+    /// resources have two, so the rule `cut_region` checks is the game's own. Then the longest region of each one
+    /// up to 4 MiB is grown by a little and past the next 64 KiB: still none does, with no more blocks than before.
     #[test]
     #[ignore = "reads the PSO resources of the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn no_region_of_the_game_lies_across_two_memory_blocks() {
         let Some((dir, ctx)) = crate::tests::game() else { return };
-        let (mut read, mut two, mut bad) = (0usize, 0usize, Vec::new());
+        let (mut read, mut two, mut grown, mut padded, mut bad) = (0usize, 0usize, 0usize, 0usize, Vec::new());
+        let parts = |n: usize| (n & 0x7FFF_0000 != 0) as usize + (n & 0xFFF0 != 0) as usize;
         for a in ctx.archives(&dir).unwrap() {
             for e in a.entries.iter().filter(|e| e.virt > 0 && e.ty.is_some_and(|t| [11u8, 73, 74, 87, 93, 94, 108, 111, 113, 115].contains(&t))) {
                 let Ok(d) = a.read(&ctx.exe, e) else { continue };
@@ -273,10 +275,20 @@ pub(crate) mod tests {
                 read += 1;
                 two += [virt, d.len() - virt].iter().any(|&n| n > 0x1_0000 && n % 0x1_0000 != 0) as usize;
                 bad.extend(super::cut_region(&d, virt).map(|w| format!("{}/{}: {w}", a.label, ctx.name(e))));
+                let doc = super::parse(&d, virt).unwrap();
+                let Some((i, len)) = doc.blocks.iter().enumerate().filter(|(_, b)| b.1 < virt && b.2 > 0).map(|(i, b)| (i, b.2)).max_by_key(|x| x.1) else { continue };
+                if d.len() > 4 << 20 { continue }
+                for extra in [0x10, (virt + len).next_multiple_of(0x1_0000) - (virt + len) + 0x4010] {
+                    let (out, nv, _, _) = super::super::append(&doc, &d, virt, i + 1, &vec![0; extra]).unwrap();
+                    grown += 1;
+                    padded += (nv - virt >= len + extra + 0x1000) as usize;
+                    let why = super::cut_region(&out, nv).or((parts(nv) > parts(virt)).then(|| format!("0x{nv:x} bytes take more blocks than 0x{virt:x}")));
+                    bad.extend(why.map(|w| format!("{}/{} grown by 0x{extra:x}: {w}", a.label, ctx.name(e))));
+                }
             }
         }
-        println!("{read} resources read, {two} with a block in two parts, {} with a region across them", bad.len());
-        assert!(two > 1000 && bad.is_empty(), "{:?}", bad.iter().take(5).collect::<Vec<_>>());
+        println!("{read} resources read, {two} with a block in two parts, {grown} grown ones made, {padded} of them padded, {} with a region across", bad.len());
+        assert!(two > 1000 && padded > 1000 && bad.is_empty(), "{:?}", bad.iter().take(5).collect::<Vec<_>>());
     }
 
     /// An item added to an array of references (as a map file's entities are): the struct the last

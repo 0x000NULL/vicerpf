@@ -2141,7 +2141,7 @@ deletes that one, so move the file out first if it is your own. The same goes if
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files
 that do not read as the entry's format (a file for a nested archive has to open as an archive whose table
 of contents passes `verify`'s checks, in the archives nested in it too; a file for a PSIN file, a text
-table, a texture dictionary, a model or a sound has to read as one), PSO resources with a part that lies across
+table, a texture dictionary, a model or a sound has to read as one), PSO resources and clips with a part that lies across
 two of the game's memory blocks (docs/FORMAT.md, "Memory map of a resource"; the game stops at one), resources
 whose physical block would change, every refusal of the writer (it runs the writer's checks on each
 archive the mod touches, nested ones included, without copying them; a file cut short is one line), a
@@ -2210,7 +2210,7 @@ entries whose joaat column disagrees, with `--data` entries that do not decode t
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
 texture table, an AWC file's header and pages, a model's header), each with the reason `convert` would
-give, and PSO resources with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
+give, and PSO resources and clips with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039
 entries) checks in 1.7 s without `--data` and has no problem; an archive written by vicerpf 0.2.1
