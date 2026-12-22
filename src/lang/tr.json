@@ -156,7 +156,7 @@
   "The other build's game folder (compared as the older one)": "Diğer sürümün oyun klasörü (daha eski olan olarak karşılaştırılır)",
   "The plugin failed:": "Eklenti başarısız oldu:",
   "The text inside entries (words, \"a phrase\")": "Girdilerin içindeki metin (sözcükler, \"bir ifade\")",
-  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "Hazırlanan dosya değişti, ama yazdığınız metin hâlâ burada ve hazırlanmadı. Hazırlanan dosyayı görmek için girdiyi yeniden seçin.",
+  "The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.": "Hazırlanan dosya değişti. Yazdığınız metin hâlâ burada, ama onu hazırlarsanız metnin alındığı sürüm geri gelir. Yeni sürümden başlamak için girdiyi yeniden seçin.",
   "They become a mod, installed for the mod loader in your mods folder.": "Bir mod hâline gelir ve mod yükleyici için mod klasörünüze yüklenir.",
   "This picture is not shown here: save it to open it.": "Bu resim burada gösterilmiyor: açmak için kaydedin.",
   "Tile": "Karo",

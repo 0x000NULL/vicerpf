@@ -156,7 +156,7 @@
   "The other build's game folder (compared as the older one)": "Spielordner des anderen Builds (wird als der ältere verglichen)",
   "The plugin failed:": "Das Plugin ist fehlgeschlagen:",
   "The text inside entries (words, \"a phrase\")": "Der Text in Einträgen (Wörter, „eine Wendung“)",
-  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "Die bereitgestellte Datei hat sich geändert, aber dein eingegebener Text ist noch da und nicht bereitgestellt. Wähle den Eintrag noch einmal, um die bereitgestellte Datei zu sehen.",
+  "The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.": "Die bereitgestellte Datei hat sich geändert. Dein eingegebener Text ist noch da, aber wenn du ihn bereitstellst, kommt die Version zurück, aus der er entstanden ist. Wähle den Eintrag noch einmal, um mit der neuen anzufangen.",
   "They become a mod, installed for the mod loader in your mods folder.": "Sie werden zu einem Mod, der für den Mod-Loader in deinem Mods-Ordner installiert wird.",
   "This picture is not shown here: save it to open it.": "Dieses Bild wird hier nicht angezeigt: Speichere es, um es zu öffnen.",
   "Tile": "Kachel",

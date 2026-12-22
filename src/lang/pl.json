@@ -156,7 +156,7 @@
   "The other build's game folder (compared as the older one)": "Folder gry drugiej wersji (porównywany jako starszy)",
   "The plugin failed:": "Wtyczka zawiodła:",
   "The text inside entries (words, \"a phrase\")": "Tekst wewnątrz wpisów (słowa, „fraza”)",
-  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "Przygotowany plik się zmienił, ale wpisany tekst nadal tu jest i nie jest przygotowany. Wybierz wpis ponownie, aby zobaczyć przygotowany plik.",
+  "The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.": "Przygotowany plik się zmienił. Wpisany tekst nadal tu jest, ale jego przygotowanie przywróci wersję, z której powstał. Wybierz wpis ponownie, aby zacząć od nowej.",
   "They become a mod, installed for the mod loader in your mods folder.": "Staną się modem, zainstalowanym dla loadera modów w Twoim folderze modów.",
   "This picture is not shown here: save it to open it.": "Ten obraz nie jest tu wyświetlany: zapisz go, aby go otworzyć.",
   "Tile": "Kafel",

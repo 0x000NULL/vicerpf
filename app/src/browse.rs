@@ -206,6 +206,11 @@ fn textures(info: &Value) -> Vec<Tex> {
     info["textures"].as_array().into_iter().flatten().map(|t| Tex { i: n(t, "i") as usize, name: s(t, "name"), file: s(t, "file"), w: n(t, "w"), h: n(t, "h"), dxgi: n(t, "dxgi"), levels: n(t, "levels") }).collect()
 }
 
+/// The row of `rows` that is label `k` already, by its name, its hash or in other letter case.
+fn same_label<'a>(rows: &'a [(String, String, bool)], k: &str) -> Option<&'a str> {
+    rows.iter().find(|r| label_hash(&r.0) == label_hash(k)).map(|r| r.0.as_str())
+}
+
 /// A text label's key, as vicerpf's texttable::from_json reads it: 0x and 8 hex digits, or the name's joaat hash.
 fn label_hash(k: &str) -> u32 {
     if let Some(h) = k.strip_prefix("0x").filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()) {
@@ -376,7 +381,7 @@ impl BrowseView {
         let note = self.note.take();
         let Some(e) = &self.entry else { return };
         if e.xml.as_ref().is_some_and(|x| x.dirty) || e.table.as_ref().is_some_and(|x| x.dirty) {
-            let why = t.t("The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.");
+            let why = t.t("The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.");
             self.note = Some(Ok(match note {
                 Some(Ok(n)) => format!("{n}. {why}"),
                 _ => why.to_string(),
@@ -826,8 +831,8 @@ fn table_pane(ui: &mut egui::Ui, tb: &mut Table, t: &Texts, acts: &mut Vec<Act>)
         }
     }
     if let Some((k, v)) = added {
-        if tb.rows.iter().any(|r| r.0 == k) {
-            tb.why = Some(t.t("{label} is in this table already: filter for it and edit its text.").replace("{label}", &k));
+        if let Some(was) = same_label(&tb.rows, &k) {
+            tb.why = Some(t.t("{label} is in this table already: filter for it and edit its text.").replace("{label}", was));
         } else {
             tb.filter = k.clone();
             tb.rows.insert(0, (k, v, true));
@@ -942,6 +947,16 @@ mod tests {
     const XML: &str = r#"{"kind":"xml"}"#;
     const TABLE: &str = r#"{"kind":"table"}"#;
 
+    /// A label is in the table already when its hash is there, by whatever spelling: staging the same label twice is refused.
+    #[test]
+    fn a_label_that_is_there_in_another_spelling_is_found() {
+        let rows = [("0xD008E24D".to_string(), String::new(), false), ("cash".to_string(), String::new(), false)];
+        assert_eq!(same_label(&rows, "MY_LABEL"), Some("0xD008E24D"));
+        assert_eq!(same_label(&rows, "0xd008e24d"), Some("0xD008E24D"));
+        assert_eq!(same_label(&rows, "CASH"), Some("cash"));
+        assert_eq!(same_label(&rows, "CASH_2"), None);
+    }
+
     /// The XML editor kept the old text after Replace…, and its next Stage edits put that over the new file.
     #[test]
     fn an_open_editor_is_read_again_after_its_file_is_replaced() {
@@ -986,7 +1001,7 @@ mod tests {
         v.stage(&b, ".xml".into(), true, || Ok(b"<dropped/>".to_vec()));
         settle(&mut v, &b);
         assert_eq!(xml(&v), ("<typed/>".into(), true, true));
-        assert!(matches!(&v.note, Some(Ok(n)) if n.starts_with("Staged: a.ymt.xml. ") && n.contains("still here")), "{:?}", v.note);
+        assert!(matches!(&v.note, Some(Ok(n)) if n.starts_with("Staged: a.ymt.xml. ") && n.contains("still here") && n.contains("puts back")), "{:?}", v.note);
         // the editor's own Stage edits
         v.stage(&b, ".xml".into(), false, || Ok(b"<typed/>".to_vec()));
         settle(&mut v, &b);

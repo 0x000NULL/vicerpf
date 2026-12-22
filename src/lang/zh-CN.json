@@ -156,7 +156,7 @@
   "The other build's game folder (compared as the older one)": "另一个版本的游戏文件夹（作为较旧的版本进行比较）",
   "The plugin failed:": "插件失败：",
   "The text inside entries (words, \"a phrase\")": "条目内的文本（词语、“短语”）",
-  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "暂存的文件已更改，但你输入的文本仍在这里，尚未暂存。再次选择该条目即可查看暂存的文件。",
+  "The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.": "暂存的文件已更改。你输入的文本仍在这里，但暂存它会恢复到该文本所依据的旧版本。再次选择该条目即可从新版本开始。",
   "They become a mod, installed for the mod loader in your mods folder.": "它们会成为一个模组，为模组加载器安装到你的模组文件夹中。",
   "This picture is not shown here: save it to open it.": "此图片无法在这里显示：请保存后打开。",
   "Tile": "图块",

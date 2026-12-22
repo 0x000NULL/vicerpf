@@ -156,7 +156,7 @@
   "The other build's game folder (compared as the older one)": "Папка игры другой сборки (сравнивается как более старая)",
   "The plugin failed:": "Плагин завершился с ошибкой:",
   "The text inside entries (words, \"a phrase\")": "Текст внутри записей (слова, «фраза»)",
-  "The staged file changed, but the text you typed is still here and not staged. Choose the entry again to see the staged file.": "Подготовленный файл изменился, но введённый вами текст остался здесь и не подготовлен. Выберите запись ещё раз, чтобы увидеть подготовленный файл.",
+  "The staged file changed. Your typed text is still here, but staging it puts back the version it was made from. Choose the entry again to start from the new one.": "Подготовленный файл изменился. Введённый вами текст остался здесь, но если его подготовить, вернётся версия, из которой он сделан. Выберите запись ещё раз, чтобы начать с новой.",
   "They become a mod, installed for the mod loader in your mods folder.": "Они станут модом, установленным для загрузчика модов в вашу папку модов.",
   "This picture is not shown here: save it to open it.": "Это изображение здесь не показывается: сохраните его, чтобы открыть.",
   "Tile": "Тайл",
