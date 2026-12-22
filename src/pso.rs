@@ -983,9 +983,9 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
     fn walk(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, gone: &mut Vec<(usize, Vec<usize>, usize)>, cut: &mut Cuts, own_cut: &mut Cuts) -> Result<()> {
         let (mut gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
         let n_items = gk.len();
-        // the items new="1" adds are not in the old array: the rest pair up with its own
+        // the items and pairs new="1" adds are not in the old array or hash map: the rest pair up with its own
         let old = |n: &roxmltree::Node| !matches!(n.attribute("new"), Some("1" | "true"));
-        if index.contains_key(&o.id()) && gk.iter().filter(|n| old(n)).count() == ok.len() {
+        if gk.len() != ok.len() && gk.iter().filter(|n| old(n)).count() == ok.len() {
             gk.retain(old);
         }
         let line = |n: roxmltree::Node| x.text_pos_at(n.range().start).row;
@@ -1832,6 +1832,41 @@ pub(crate) mod tests {
         let g = apply(&d, 0, &y).unwrap();
         let want = x.replace(first, &(new.replace(" new=\"1\"", "") + first)).replace("n=\"2\">\n        <Item>3</Item>\n", "n=\"1\">\n").replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
         assert_eq!(to_xml(&g, 0, &Dict(&|_: u32| None)).unwrap().unwrap(), want);
+    }
+
+    /// A hash map gets a pair (new="1") written before its own, and the array of a pair after it loses an item: that pair
+    /// loses it, not the one after.
+    #[test]
+    fn an_item_is_deleted_after_a_new_pair() {
+        let mut table = vec![0u8; 0x110];
+        table[..16].fill(0x80);
+        for (k, key) in [5u32, 6].into_iter().enumerate() {
+            table[k] = key as u8;
+            table[16 + k * 16..20 + k * 16].copy_from_slice(&key.to_le_bytes());
+            table[24 + k * 16..32 + k * 16].copy_from_slice(&(2u64 | (k as u64 * 0x18) << 20).to_le_bytes());
+        }
+        let mut recs = u32s(&[10, 0, 2, 2]);
+        recs.extend(3u64.to_le_bytes());
+        recs.extend(u32s(&[30, 0, 2, 2]));
+        recs.extend((3u64 | 8 << 20).to_le_bytes());
+        let mut root = u32s(&[1, 2]);
+        root.extend(1u64.to_le_bytes());
+        let top: &[_] = &[(0x51, 0, 117, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 7, 0, 0)];
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 8, 92, 2, 0), (0x100, 0, 21, 0, 0)];
+        let d = psin(&[(0x101, table), (0xA, recs), (0xB4, u32s(&[1, 2, 3, 4])), (0xC2, root)], &[(0xC2, 0x10, top), (0xA, 0x18, rec)], 4);
+        let xml = |d: &[u8]| to_xml(d, 0, &Dict(&|_: u32| None)).unwrap().unwrap();
+        let x = xml(&d);
+        let i = x.find("    <Item key=\"0x00000005\">").unwrap();
+        let j = i + x[i..].find("\n    </Item>\n").unwrap() + 13;
+        let pair = x[i..j].replace("0x00000005", "0x00000004").replace(">10<", ">20<");
+        let gone = |t: &str, v: u32| t.replace(&format!("<Item>{v}<"), &format!("<Item delete=\"1\">{v}<"));
+        let end = x.rfind("  </_0x00000051>").unwrap();
+        for (v, left) in [(1, 2), (3, 4)] {
+            let y = format!("{}{}{}", &x[..i], pair.replace("<Item key", "<Item new=\"1\" key"), gone(&x[i..], v));
+            let own = x[i..end].replace(&format!("n=\"2\">\n          <Item>{v}</Item>\n          <Item>{left}<"), &format!("n=\"1\">\n          <Item>{left}<"));
+            assert_ne!(own, x[i..end]);
+            assert_eq!(xml(&apply(&d, 0, &y).unwrap()), format!("{}{own}{pair}{}", &x[..i], &x[end..]), "{v}");
+        }
     }
 
     /// Two arrays that share their items lose one once, with both counts down; a delete in only one of
