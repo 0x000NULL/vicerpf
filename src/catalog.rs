@@ -593,23 +593,42 @@ fn vehicle_model(ctx: &Ctx, game: &Path, key: u64) -> Result<(String, Vec<String
 /// The metapeds archives of packs.rpf's `packs/base/models/`, which hold the drawables (`.zdd`) peds are dressed with.
 const METAPEDS: [&str; 33] = ["a", "animals", "b", "c", "cutscene_a_f", "cutscene_g_l", "cutscene_m_r", "cutscene_s_z", "d", "e", "f", "g", "h", "hair", "hand", "head_fb", "head_fo", "head_fr", "head_mb", "head_mo", "head_mr", "j", "l", "m", "n", "p", "player", "r", "s", "t", "u", "v", "w"];
 
+/// The joaat hash in the child `tag` of a kit's record, written as 0x and hex digits or as the name itself.
+fn kit_hash(n: roxmltree::Node, tag: &str) -> Option<u32> {
+    let t = n.children().find(|c| c.has_tag_name(tag))?.text()?;
+    t.strip_prefix("0x").map_or(Some(joaat(t)), |h| u32::from_str_radix(h, 16).ok())
+}
+
+/// The name64 of the first drawable under a kit's record (0x41ACF8EB, written as its 8 bytes), None for 0.
+fn kit_drawable(n: roxmltree::Node) -> Option<u64> {
+    let t = n.descendants().find(|c| c.has_tag_name("_0x41ACF8EB"))?.text()?;
+    let b: Vec<u8> = (0..t.len()).step_by(2).filter_map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok()).collect();
+    Some(u64::from_le_bytes(b.try_into().ok()?)).filter(|&d| d != 0)
+}
+
 /// The drawables a kit's first outfit wears, by name64: the outfit (0x9BCF5F90's first 0xFB5BB20D) names parts by the
-/// joaat of their names, and each part (0xF795E8BA, its name's joaat in 0x65121749) names its drawable's name64 in
-/// 0x41ACF8EB, written as its 8 bytes. A part with no drawable of its own (0, or not in the kit) is None.
+/// joaat of their names, and each part (0xF795E8BA, its name's joaat in 0x65121749) names its drawable. A part with no
+/// drawable of its own (0, or not in the kit) is None.
 fn kit_drawables(xml: &str) -> Result<Vec<Option<u64>>> {
     let doc = roxmltree::Document::parse(xml).context("the kit's XML")?;
-    let hash = |t: &str| t.strip_prefix("0x").map_or(Some(joaat(t)), |h| u32::from_str_radix(h, 16).ok());
-    fn text<'a>(n: roxmltree::Node<'a, '_>, tag: &str) -> Option<&'a str> {
-        n.children().find(|c| c.has_tag_name(tag)).and_then(|c| c.text())
-    }
-    let drawable = |n: roxmltree::Node| -> Option<u64> {
-        let t = n.descendants().find(|c| c.has_tag_name("_0x41ACF8EB"))?.text()?;
-        let b: Vec<u8> = (0..t.len()).step_by(2).filter_map(|i| u8::from_str_radix(t.get(i..i + 2)?, 16).ok()).collect();
-        Some(u64::from_le_bytes(b.try_into().ok()?)).filter(|&d| d != 0)
-    };
-    let parts: HashMap<u32, u64> = doc.descendants().filter(|n| n.attribute("type") == Some("_0xF795E8BA")).filter_map(|n| Some((hash(text(n, "_0x65121749")?)?, drawable(n)?))).collect();
+    let parts: HashMap<u32, u64> = doc.descendants().filter(|n| n.attribute("type") == Some("_0xF795E8BA")).filter_map(|n| Some((kit_hash(n, "_0x65121749")?, kit_drawable(n)?))).collect();
     let outfit = doc.descendants().find(|n| n.has_tag_name("_0x9BCF5F90")).and_then(|o| o.descendants().find(|n| n.has_tag_name("_0xFB5BB20D")));
-    Ok(outfit.into_iter().flat_map(|o| o.children()).filter(|i| i.is_element()).map(|i| parts.get(&hash(text(i, "_0x65121749")?)?).copied()).collect())
+    Ok(outfit.into_iter().flat_map(|o| o.children()).filter(|i| i.is_element()).map(|i| parts.get(&kit_hash(i, "_0x65121749")?).copied()).collect())
+}
+
+/// The drawable of a player kit's part `key`, by name64. A shop's item is a part (0xF795E8BA) with no drawable of its
+/// own: it names the part it is a style of (0x080EEC39), and that one lists its shapes (0xEBACF18C, each with its name
+/// in 0x3EADDCD7). The shape is `Base`, or the first with a drawable where there is no Base. None when the kit has no
+/// such part.
+fn item_drawable(xml: &str, key: u32) -> Result<Option<u64>> {
+    let doc = roxmltree::Document::parse(xml).context("the kit's XML")?;
+    let part = |k: u32| doc.descendants().filter(|n| n.attribute("type") == Some("_0xF795E8BA")).find(|n| kit_hash(*n, "_0x65121749") == Some(k));
+    let shape = |p: roxmltree::Node| {
+        let shapes: Vec<_> = p.children().find(|c| c.has_tag_name("_0xEBACF18C")).into_iter().flat_map(|l| l.children().filter(|c| c.is_element())).collect();
+        let base = shapes.iter().find(|s| kit_hash(**s, "_0x3EADDCD7") == Some(joaat("Base"))).and_then(|s| kit_drawable(*s));
+        base.or_else(|| shapes.iter().find_map(|s| kit_drawable(*s)))
+    };
+    Ok(part(key).and_then(|p| shape(p).or_else(|| shape(part(kit_hash(p, "_0x080EEC39")?)?))))
 }
 
 /// The drawables of the ped `key` (a kit of character_kits_streamed.rpf by its name64): what its first outfit wears, as
@@ -617,12 +636,35 @@ fn kit_drawables(xml: &str) -> Result<Vec<Option<u64>>> {
 /// with no drawable of their own (a head, a body by type, from elsewhere), which this does not follow yet, so a ped
 /// with such a part, or a drawable not in the archives, gets no model rather than some of one.
 fn ped_drawables(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Vec<String>> {
+    let xml = kit_xml(ctx, exe, game, key)?.with_context(|| format!("no ped has the key {key:016x}"))?;
+    let want: Vec<u64> = kit_drawables(&xml)?.into_iter().collect::<Option<_>>().filter(|w: &Vec<u64>| !w.is_empty()).with_context(|| format!("ped {key:016x}: its outfit has parts with no drawable of their own (a person: catalog glb writes animals; a person's head and body are not followed yet)"))?;
+    metaped_paths(ctx, game, &want).with_context(|| format!("ped {key:016x}"))
+}
+
+/// The drawable of the clothing item `key` (its catalog key), as a path of the metapeds archives: a part of one of the
+/// two playable characters' kits, by `item_drawable`.
+fn clothing_drawable(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<String>> {
+    for kit in ["player_story000_00", "player_story000_01"] {
+        let xml = kit_xml(ctx, exe, game, vicerpf_core::hash::name64(kit))?.with_context(|| format!("the game has no kit {kit}"))?;
+        if let Some(d) = item_drawable(&xml, key)? {
+            return metaped_paths(ctx, game, &[d]).with_context(|| format!("clothing {key:08x}"));
+        }
+    }
+    anyhow::bail!("clothing {key:08x}: neither player kit has a part with that key and a drawable (most items' models are not followed yet)")
+}
+
+/// The kit of character_kits_streamed.rpf with the name64 `key`, as XML. None when there is no such kit.
+fn kit_xml(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Option<String>> {
     let (kits, _) = open_top(ctx, game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
-    let e = kits.entries.iter().find(|e| e.name == key).with_context(|| format!("no ped has the key {key:016x}"))?;
+    let Some(e) = kits.entries.iter().find(|e| e.name == key) else { return Ok(None) };
     let names = crate::convert::joaat_names(exe)?;
     let lookup = |h: u32| names.get(&h).cloned();
-    let xml = crate::pso::to_xml(&kits.read(&ctx.exe, e)?, e.virt, &crate::psin::Dict(&lookup))?.with_context(|| format!("ped {key:016x}: its kit is not PSO data"))?;
-    let want: Vec<u64> = kit_drawables(&xml)?.into_iter().collect::<Option<_>>().filter(|w: &Vec<u64>| !w.is_empty()).with_context(|| format!("ped {key:016x}: its outfit has parts with no drawable of their own (a person: catalog glb writes animals; a person's head and body are not followed yet)"))?;
+    crate::pso::to_xml(&kits.read(&ctx.exe, e)?, e.virt, &crate::psin::Dict(&lookup))?.with_context(|| format!("the kit {key:016x} is not PSO data")).map(Some)
+}
+
+/// The drawables `want` (by name64) as paths of the metapeds archives, in that order, each once. An error when one is
+/// in none of them.
+fn metaped_paths(ctx: &Ctx, game: &Path, want: &[u64]) -> Result<Vec<String>> {
     let mut found = Vec::new();
     for m in METAPEDS {
         let rest = format!("packs/base/models/metapeds_{m}.rpf");
@@ -633,7 +675,7 @@ fn ped_drawables(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Vec<Str
     found.sort_by_key(|f| want.iter().position(|&w| w == f.0));
     found.dedup_by_key(|f| f.0);
     let distinct = want.iter().collect::<std::collections::HashSet<_>>().len();
-    anyhow::ensure!(found.len() == distinct, "ped {key:016x}: {} of its outfit's {distinct} drawables are not in the metapeds archives", distinct - found.len());
+    anyhow::ensure!(found.len() == distinct, "{} of its {distinct} drawables are not in the metapeds archives", distinct - found.len());
     Ok(found.into_iter().map(|f| f.1).collect())
 }
 
@@ -741,8 +783,9 @@ fn weapon_parts(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<Stri
 }
 
 /// `vicerpf catalog glb <game> <kind> <key> -o <file>`: the model of one entry of `catalog export` (kind vehicle,
-/// weapon or ped, by its key) as one .glb to make a thumbnail from: `convert`'s glTF of it (a vehicle with its wheels
-/// and paint; a weapon's default parts put together by `assemble`; an animal's drawables), cut down by `thumb`.
+/// weapon, ped or clothing, by its key) as one .glb to make a thumbnail from: `convert`'s glTF of it (a vehicle with
+/// its wheels and paint; a weapon's default parts put together by `assemble`; an animal's drawables; a clothing item's
+/// one), cut down by `thumb`.
 pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, out: &Path) -> Result<()> {
     let entries = match kind {
         "vehicle" => {
@@ -754,8 +797,9 @@ pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, ou
         }
         "weapon" => weapon_parts(ctx, exe, game, u32::from_str_radix(key, 16).ok().filter(|_| key.len() == 8).with_context(|| format!("a weapon's key is 8 hex digits, not {key}"))?)?,
         "ped" => ped_drawables(ctx, exe, game, u64::from_str_radix(key, 16).ok().filter(|_| key.len() == 16).with_context(|| format!("a ped's key is 16 hex digits, not {key}"))?)?,
-        "clothing" | "kit" | "part" | "paint" | "shopitem" => anyhow::bail!("catalog glb writes vehicle, weapon and ped models; {kind} has none yet"),
-        k => anyhow::bail!("no catalog kind {k}: vehicle, weapon or ped"),
+        "clothing" => clothing_drawable(ctx, exe, game, u32::from_str_radix(key, 16).ok().filter(|_| key.len() == 8).with_context(|| format!("a clothing item's key is 8 hex digits, not {key}"))?)?,
+        "kit" | "part" | "paint" | "shopitem" => anyhow::bail!("catalog glb writes vehicle, weapon, ped and clothing models; {kind} has none yet"),
+        k => anyhow::bail!("no catalog kind {k}: vehicle, weapon, ped or clothing"),
     };
     // each model's own name and its archive's (`models/weapons`, `w_pi_duke_01_hi`), so the glTF's nodes and meshes are
     // named as they are with a name list
@@ -1368,6 +1412,24 @@ mod tests {
         // head_00 is the part written by its joaat
         assert_eq!(super::joaat("crm_tiger_bengal_m_00_head_00"), 0x8B98_0FD7);
         assert_eq!(super::kit_drawables(&xml).unwrap(), [Some(0xF8F8_0C6B_643E_07F0), None, Some(vicerpf_core::hash::name64("crm_tiger_bengal_m_00_body_00"))]);
+    }
+
+    /// A shop's item takes the drawable of the part it is a style of: its Base shape, or the first with a drawable.
+    #[test]
+    fn a_clothing_item_takes_the_drawable_of_its_base_part() {
+        let shape = |name: &str, d: &str| format!(r#"<Item type="_0x37E52277"><_0x3EADDCD7>{name}</_0x3EADDCD7><_0xE7CB9E1B><_0x41ACF8EB hex="1">{d}</_0x41ACF8EB></_0xE7CB9E1B></Item>"#);
+        let part = |key: &str, of: &str, shapes: &str| format!(r#"<Item type="_0xF795E8BA"><_0x65121749>{key}</_0x65121749><_0x080EEC39>{of}</_0x080EEC39><_0xEBACF18C>{shapes}</_0xEBACF18C></Item>"#);
+        let xml = format!(
+            "<k>{}{}{}{}{}</k>",
+            part("0x00000001", "0x0000000A", ""),
+            part("0x00000002", "0x0000000B", ""),
+            part("0x00000003", "0x0000000C", ""),
+            part("0x0000000A", "0x00000000", &(shape("0xDAFF4881", "0200000000000000") + &shape("Base", "0100000000000000"))),
+            part("0x0000000B", "0x00000000", &(shape("0xDAFF4881", "0000000000000000") + &shape("0xDAFF4882", "0300000000000000"))),
+        );
+        let got = |k: u32| super::item_drawable(&xml, k).unwrap();
+        // through its base part, without a Base, a base part the kit has not, its own drawable, no such part
+        assert_eq!([got(1), got(2), got(3), got(0xA), got(9)], [Some(1), Some(3), None, Some(1), None]);
     }
 
     /// `assemble` puts a part where its AAP_ bone meets a WAP_ bone of the part before it, whatever the names' case.

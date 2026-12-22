@@ -468,7 +468,7 @@ enum Cmd {
     Catalog {
         /// What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing,
         /// kits, parts, paints and shop items with stable keys (JSON and CSV) into --out; glb writes one vehicle's,
-        /// weapon's or animal's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)
+        /// weapon's, animal's or clothing item's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)
         kind: String,
         /// The game folder
         dir: PathBuf,
@@ -1275,7 +1275,7 @@ fn run(cli: Cli) -> Result<()> {
             "export" => catalog::export(&ctx, &exe_path, &dir, &out.context("catalog export needs --out <folder>")?),
             "glb" => match &what[..] {
                 [k, key] => catalog::glb_one(&mut ctx, &exe_path, &dir, k, &key.to_ascii_lowercase(), &out.context("catalog glb needs -o <file.glb>")?),
-                _ => bail!("catalog glb <game> <kind> <key> -o <file.glb>: kind vehicle, weapon or ped, key as catalog export gives it"),
+                _ => bail!("catalog glb <game> <kind> <key> -o <file.glb>: kind vehicle, weapon, ped or clothing, key as catalog export gives it"),
             },
             "weapons" => catalog::run(&ctx, &exe_path, &dir, glb.as_deref()),
             "items" => catalog::items(&ctx, &dir),

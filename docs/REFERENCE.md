@@ -910,7 +910,7 @@ Checked against what ViceHook read in the game (17 entries of weapon, clothing, 
 1.0.2.1 under larp): every key is in the export, with the same id, label and name where the game gave one.
 
 `vicerpf catalog glb <game folder> <kind> <key> -o <file.glb>` writes the model of one entry of the export as one
-glTF binary to make a thumbnail from. The kind is `vehicle`, `weapon` or `ped` and the key is the export's. It exits
+glTF binary to make a thumbnail from. The kind is `vehicle`, `weapon`, `ped` or `clothing` and the key is the export's. It exits
 0 with the file written, or non-zero with a one-line reason. The file holds only the highest level of detail (a ped:
 the one its kit names), with no glass, skins or animation, and each material keeps only its base colour texture,
 embedded as PNG at 512 pixels a side or less (the rest of a material keeps its colour factor). It needs no name list.
@@ -933,6 +933,11 @@ embedded as PNG at 512 pixels a side or less (the rest of a material keeps its c
   with no drawable of their own (the head and body come from elsewhere), so a person exits non-zero rather than come
   out as one piece of clothing. In 1.0.2.1, of every tenth ped of the export (272), the 22 animals and a shop
   mannequin come out and the 249 people are refused.
+- A clothing item is one piece on its own, with nobody in it: for now, one that is a part of a playable character's
+  kit (`player_story000_00` or `_01`), 269 of the export's 4,859. The item's part names the part it is a style of,
+  and that one lists its shapes, each with a drawable. The picture is of the shape named Base, or of the first one
+  where there is no Base. Styles of one part share the drawable, so their pictures are the same: the game puts a
+  style's own colours on with its material system, which this does not read. Any other item exits non-zero.
 
 `vicerpf catalog peds <game folder>` lists the peds' base fragments, packs.rpf's
 `packs/base/models/metaped_fragments.rpf` (a ped is one of them dressed with the parts its kits list), each with its
