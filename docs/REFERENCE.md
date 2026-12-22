@@ -1836,7 +1836,8 @@ loaded were not tried. An edit that changes an entry's size (most text and sound
 Each edit reads the archive's table of contents again from the file; when something else has rebuilt the
 archive since (an install, the window's build) and the entry has moved, `mod live` stops and says so
 rather than write. Into the mods folder's `rpf` (the default) the installed mods are packed together with
-the live folder (it comes last in the load order) and the archives are listed in `mods.json`; when
+the live folder (it comes last in the load order; an installed copy of the same mod is left out
+meanwhile), an edit is written on top of the installed mods' edits of the same entry, and the archives are listed in `mods.json`; when
 `mod live` is stopped with Ctrl+C it rebuilds them from the installed mods alone (killed otherwise, the
 next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then). A raw file that is the entry itself (`x.xml` of the
 game's own `x.xml`) is edited live like any other.
