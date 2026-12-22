@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use vicerpf_core::{platform::Platform, rpf::Archive, write};
 
+/// The end of the name of a file that is still being written into a work folder: it is no file of the mod yet.
+pub const PART: &str = ".vicerpf-part";
+
 /// The files under `dir`, by their path relative to it (with '/').
 pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut out = Vec::new();
@@ -25,7 +28,7 @@ pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
                 eprintln!("warning: {}: a link, not followed, so it is left out", p.display());
             } else if p.is_dir() {
                 stack.push(p);
-            } else {
+            } else if !f.file_name().to_string_lossy().ends_with(PART) {
                 out.push((p.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/"), p));
             }
         }
