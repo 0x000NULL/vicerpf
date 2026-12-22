@@ -110,13 +110,20 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd); textures GTA VI has no match for are listed
+    /// A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd), or with --map its textures for GTA VI's texture stores,
+    /// where a car's body textures are; textures GTA VI has no match for are listed
     Textures {
         /// The .ytd
         ytd: PathBuf,
-        /// The .ztd to write: at its place in a mod folder, `mod pack` puts it in the archive
+        /// The .ztd to write: at its place in a mod folder, `mod pack` puts it in the archive. With --map: the mod folder
         #[arg(short, long)]
         out: PathBuf,
+        /// A text file that says which texture replaces which, one a line: GTA V name, GTA VI name (or its 16 hex digits)
+        #[arg(long, requires = "game")]
+        map: Option<PathBuf>,
+        /// With --map: the game folder, where the store of each texture is looked up
+        #[arg(long, requires = "map")]
+        game: Option<PathBuf>,
     },
 }
 
@@ -1105,7 +1112,11 @@ fn run(cli: Cli) -> Result<()> {
         return match cmd {
             Gta5Cmd::Ls { path } => gta5::print_ls(path, cli.json),
             Gta5Cmd::Handling { meta, to, car, out } => gta5::print_handling(meta, car.as_deref(), to, out, cli.json),
-            Gta5Cmd::Textures { ytd, out } => ytd::print(ytd, out, cli.json),
+            Gta5Cmd::Textures { ytd, out, map: Some(map), game: Some(game) } => {
+                let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
+                ytd::print_stores(ytd, map, game, &convert::open_stores(&exe, game), out, cli.json)
+            }
+            Gta5Cmd::Textures { ytd, out, .. } => ytd::print(ytd, out, cli.json),
         };
     }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {

@@ -774,7 +774,7 @@ impl Stores {
     }
 
     /// The hash the stores hold the texture `hash` under: its own, else the one a duplicates table names.
-    fn stored(&self, hash: u64) -> u64 {
+    pub(crate) fn stored(&self, hash: u64) -> u64 {
         if self.index.contains_key(&hash) { hash } else { self.alias.get(&hash).copied().unwrap_or(hash) }
     }
 

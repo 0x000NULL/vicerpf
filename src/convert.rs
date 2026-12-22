@@ -436,7 +436,7 @@ static STORES: std::sync::Mutex<Option<model::Stores>> = std::sync::Mutex::new(N
 
 /// The texture stores beside the executable, and the duplicates tables (`ttdb/globalduplicates.ztdup`)
 /// of textures.rpf and the packs' archives: textures the models name by a hash the stores lack.
-fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
+pub(crate) fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::Stores {
     let mut stores = model::Stores::open(game);
     let name = hash::name64(&format!("ttdb/globalduplicates{}", exe.platform.ext("tdup")));
     let packs = std::fs::read_dir(game.join("pack")).into_iter().flatten().flatten().flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten().map(|f| f.path()));
