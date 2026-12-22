@@ -48,6 +48,10 @@ const PAGE: &str = include_str!("gui.html");
 /// The tree's archive number of a texture store; its entry number is its place in `App::stores`.
 const STORE: usize = usize::MAX;
 
+// Told when `stage_on` on this thread has made its check and has not taken the lock yet.
+#[cfg(test)]
+thread_local!(static CHECKED: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) });
+
 struct App<'a> {
     ctx: &'a Ctx,
     game: PathBuf,
@@ -567,6 +571,8 @@ impl App<'_> {
         // what is wrong with the request (no such entry, a file of the wrong form or size) is the caller's: 400
         let refused = |e: anyhow::Error| anyhow::Error::new(Refused(crate::explain(&e)));
         self.check_stage(p, as_, body).map_err(refused)?;
+        #[cfg(test)]
+        CHECKED.with_borrow(|t| t.iter().for_each(|t| t.send(()).unwrap()));
         let _held = self.staging.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
         // the check is made without the lock, and a staged file can come or go in that time
@@ -3079,8 +3085,12 @@ mod tests {
         let during = |as_: &str, body: &[u8], change: &dyn Fn()| {
             std::thread::scope(|s| {
                 let held = app.staging.lock().unwrap();
-                let t = s.spawn(|| post(app, &format!("/api/stage?p={p}&as={as_}"), None, body));
-                std::thread::sleep(std::time::Duration::from_millis(700));
+                let (tell, checked) = std::sync::mpsc::channel();
+                let t = s.spawn(move || {
+                    CHECKED.set(Some(tell));
+                    post(app, &format!("/api/stage?p={p}&as={as_}"), None, body)
+                });
+                checked.recv_timeout(Duration::from_secs(60)).expect("the check was not made");
                 change();
                 drop(held);
                 t.join().unwrap()
