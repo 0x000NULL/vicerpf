@@ -1255,6 +1255,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn the_package_has_items_of_every_kind() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let items = super::export_items(&ctx, &dir.join("game_scarlett_master.exe"), &dir).unwrap();
+        // 1.0.2.1 has these many, in the order of KINDS
+        let counts = super::KINDS.map(|k| items.iter().filter(|i| i.kind == k).count());
+        assert_eq!(counts, [131, 327, 2715, 4859, 1452, 51953, 830, 1396]);
+    }
+
+    #[test]
     fn a_part_record_gives_its_id_slot_and_label() {
         let xml = r#"<Item type="_0x77F2B89E"><name>0x1E1E7A56</name></Item>
             <Item type="_0x0CAEF606"><name>0x00022AE1</name><slot>0x45080836</slot><_0x73B59518>0x17B2EB72</_0x73B59518>
