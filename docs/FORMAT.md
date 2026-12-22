@@ -1890,6 +1890,11 @@ above their originals, were added the same way; the copy of a portable cabin was
 above the original, and the copy of a building with a low-detail parent (`_0xD89231BD` 9) was not seen,
 the camera could not be turned to it.
 
+A hash map (type 117) takes a new pair, `<Item new="1" key="...">`, wherever it is put among the others. The key's group is
+(key >> 7) modulo the groups, or the next one with room when that is full, and the slot is the group's first free one. That
+holds for all 327,951 pairs of the 7,629 maps in every 23rd entry of the package, and none of those maps is more than 7/8
+full, so a pair that would pass that is refused.
+
 The PSO resources of the package (`pso_resource_survey` in src/pso/resource.rs; every resource of the
 types below read whole, and the first 20 of each archive of every other resource type, 85,992 in all,
 none of which has `0DRP` at +0x10):
