@@ -57,9 +57,12 @@ impl vicerpf_core::rpf::Source for Unmapped {
     fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
         use std::io::{Read, Seek};
         let mut f = std::fs::File::open(&self.0).with_context(|| format!("opening {}", self.0.display()))?;
+        let past = || format!("0x{off:X}+0x{len:X} is past the end of {}", self.0.display());
+        // before there is room for that many bytes
+        ensure!(off.checked_add(len as u64).is_some_and(|end| f.metadata().is_ok_and(|m| end <= m.len())), past());
         f.seek(std::io::SeekFrom::Start(off))?;
         let mut b = vec![0; len];
-        f.read_exact(&mut b).with_context(|| format!("0x{off:X}+0x{len:X} is past the end of {}", self.0.display()))?;
+        f.read_exact(&mut b).with_context(past)?;
         Ok(b)
     }
 }
@@ -1027,6 +1030,21 @@ pub fn check_report(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A length from a damaged table is an error, not that much memory.
+    #[test]
+    fn an_unmapped_file_is_not_read_past_its_end() {
+        use vicerpf_core::rpf::Source;
+        let p = std::env::temp_dir().join(format!("vicerpf-unmapped-{}", std::process::id()));
+        std::fs::write(&p, [7u8; 32]).unwrap();
+        let f = Unmapped(p.clone());
+        assert_eq!(f.read_at(16, 16).unwrap(), [7; 16]);
+        for (off, len) in [(0, 1usize << 44), (16, 17), (u64::MAX, 2)] {
+            let err = format!("{:#}", f.read_at(off, len).unwrap_err());
+            assert!(err.contains("past the end"), "{err}");
+        }
+        std::fs::remove_file(&p).unwrap();
+    }
 
     /// `pack --loose`: a file of common.rpf comes out as common/<path>, and one inside credits.rpf (nested in
     /// data.rpf) as the whole credits.rpf under platform/, readable with the change in it (VICERPF_GAME_DIR).
