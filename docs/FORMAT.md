@@ -2301,6 +2301,10 @@ dictionary's or a fragment's drawables without their own roots.
     words and their declaration slots: 0 position, 1 slot 24, 2 normal (4), 3 slot 28, 4 slot 29,
     6 weights (16), 8 bone numbers (20), 11 tangent (9), 12 slot 25, 13 slot 26, 14 slot 30, 15 slot 31,
     17 slot 33. The code goes with the stream's size and format, so a writer keeps the donor's.
+  - A texture coordinate set is two 16-bit integers (code 0x28) or two floats (code 0x42). In 734 geometries of
+    8 cars, 123 sets are floats and each has a value outside -4 to 4, which the integers cannot hold. `carwrite` turns
+    a set into floats when a new vertex needs it. That is checked against the files only and not seen in the game yet.
+  - The u32 at +0x138 of the declaration is `vertices << 10 | 4 * bytes a vertex + 1` (734 of 734).
   - The streams follow in slot order, each on a multiple of 4.
   - The flags of the meshlet block: bit 15 is always set, bit 14 says a bone table follows, bit 13 says the
     whole geometry is on the bone in bits 1 to 12. Without bit 13, bit 1 says the bone numbers of the vertices
