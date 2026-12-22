@@ -1251,7 +1251,11 @@ fn run(cli: Cli) -> Result<()> {
                 let names: HashMap<u32, &str> = ctx.names.all().map(|n| (vicerpf_core::hash::joaat(n), n)).collect();
                 let name = |h: u32| names.get(&h).map(|n| n.to_string());
                 let n = match &out {
-                    Some(o) => map::export(&index, name, &mut std::io::BufWriter::new(std::fs::File::create(o).with_context(|| format!("creating {}", o.display()))?))?,
+                    Some(o) => {
+                        let mut n = 0;
+                        write_whole(o, |f| { n = map::export(&index, name, f)?; Ok(()) }, |_| Ok(()))?;
+                        n
+                    }
                     None => map::export(&index, name, &mut std::io::stdout().lock())?,
                 };
                 eprintln!("{n} entities");
@@ -1304,7 +1308,6 @@ fn run(cli: Cli) -> Result<()> {
                 None => Vec::new(),
             };
             if let Some(p) = changelog {
-                let mut f = std::io::BufWriter::new(std::fs::File::create(&p).with_context(|| format!("creating {}", p.display()))?);
                 let name = |p: &Path| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
                 let (mut o, mut n) = (name(&old), name(&new));
                 if o == n {
@@ -1312,14 +1315,16 @@ fn run(cli: Cli) -> Result<()> {
                     let up = |p: &Path, s: &str| p.parent().and_then(|d| d.file_name()).map_or_else(|| s.to_string(), |d| format!("{}/{s}", d.to_string_lossy()));
                     (o, n) = (up(&old, &o), up(&new, &n));
                 }
-                package::changelog(&d, &o, &n, &mut f)?;
-                if !hit.is_empty() {
-                    writeln!(f, "\n## Installed mods the update touches\n")?;
-                    for l in &hit {
-                        writeln!(f, "- {l}")?;
+                write_whole(&p, |f| {
+                    package::changelog(&d, &o, &n, f)?;
+                    if !hit.is_empty() {
+                        writeln!(f, "\n## Installed mods the update touches\n")?;
+                        for l in &hit {
+                            writeln!(f, "- {l}")?;
+                        }
                     }
-                }
-                f.flush()?;
+                    Ok(())
+                }, |_| Ok(()))?;
             }
             package::print_diff(&d, json)
         }
@@ -1352,27 +1357,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Repack { archive, dir, out, only } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
-            let mut changes = Vec::new();
-            let mut stack = vec![dir.clone()];
-            while let Some(d) = stack.pop() {
-                for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
-                    let p = f?.path();
-                    if p.is_dir() { stack.push(p); continue }
-                    let rel = p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
-                    let (name, ty, hash32) = write::naming(&ctx.exe, &rel);
-                    // an unnamed entry extracted as <hash>.<guessed extension>: back to its hash
-                    let hex = rel.split('.').next().filter(|s| s.len() == 16).and_then(|s| u64::from_str_radix(s, 16).ok());
-                    let (name, ty, hash32) = match hex.and_then(|h| a.entries.iter().find(|e| e.name == h)) {
-                        Some(e) => (e.name, e.ty, e.hash32),
-                        None => (name, ty, hash32),
-                    };
-                    changes.push(write::Change { virt: None, name, hash32, ty, bytes: std::fs::read(&p)?, raw: ty == Some(0) });
-                }
-            }
-            if !only {
-                return ctx.write(chain, a, changes, &out);
-            }
-            let delete = a.entries.iter().filter(|e| !changes.iter().any(|c| c.name == e.name)).map(|e| (e.name, e.ty)).collect();
+            let (changes, delete) = ctx.repack_changes(&a, &dir, only)?;
             ctx.write_edits(chain, a, changes, &write::Edits { delete, ..Default::default() }, &out)
         }
         Cmd::Verify { path, data, deep } => {
@@ -1560,6 +1545,73 @@ impl Ctx {
         Ok((chain, a, None))
     }
 
+    /// What `repack` does to `a`: the files below `dir` as changes, and with `only` the entries no file is for,
+    /// to be taken out.
+    fn repack_changes(&self, a: &Archive, dir: &Path, only: bool) -> Result<(Vec<write::Change>, Vec<(u64, Option<u8>)>)> {
+        let mut changes: Vec<write::Change> = Vec::new();
+        let mut from: HashMap<(u64, Option<u8>), String> = HashMap::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
+                let p = f?.path();
+                if p.is_dir() { stack.push(p); continue }
+                let rel = p.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+                let (name, ty, hash32) = self.repack_target(a, &rel)?;
+                if let Some(other) = from.insert((name, ty), rel.clone()) {
+                    bail!("two files, {other} and {rel}, are for one entry of {}: leave one out", a.label);
+                }
+                changes.push(write::Change { virt: None, name, hash32, ty, bytes: std::fs::read(&p)?, raw: ty == Some(0) });
+            }
+        }
+        if !only {
+            return Ok((changes, Vec::new()));
+        }
+        // a change without a type is also for the entry of its name whose type has no extension (write::plan_edits)
+        let extless = |e: &Entry| e.ty.is_none_or(|t| self.exe.ext(t).is_none());
+        let kept = |e: &Entry| from.contains_key(&(e.name, e.ty)) || (extless(e) && from.contains_key(&(e.name, None)));
+        let delete = a.entries.iter().filter(|e| !kept(e)).map(|e| (e.name, e.ty)).collect();
+        Ok((changes, delete))
+    }
+
+    /// The entry of `a` a file `rel` of the folder given to `repack` is for: its name hash, type and joaat. A file
+    /// named by 16 hex digits is for the entry of that hash its extension names (several entries may share a hash,
+    /// each with a type of its own), or for a new one.
+    fn repack_target(&self, a: &Archive, rel: &str) -> Result<(u64, Option<u8>, Option<u32>)> {
+        let named = write::naming(&self.exe, rel);
+        let Some(h) = rel.split('.').next().filter(|s| s.len() == 16).and_then(|s| u64::from_str_radix(s, 16).ok()) else { return Ok(named) };
+        let ext = rel.rsplit_once('.').map(|x| x.1.to_ascii_lowercase());
+        let all: Vec<&Entry> = a.entries.iter().filter(|e| e.name == h).collect();
+        let typed = named.1.is_some();
+        let mut fit: Vec<&Entry> = match &ext {
+            None => all.clone(),
+            Some(_) => all.iter().copied().filter(|e| typed && e.ty == named.1).collect(),
+        };
+        if let Some(x) = &ext {
+            // an entry without a type is extracted under an extension its contents suggest (`sniff`)
+            let guess = ["rpf", "pso", "sgd", "rbf", "xml", "bin"].contains(&x.as_str());
+            let untyped = all.iter().copied().filter(|e| e.ty.is_none());
+            if all.len() == 1 && guess {
+                fit.extend(untyped);
+            } else if guess {
+                for e in untyped {
+                    if a.is_archive(e) && x == "rpf" || a.read(&self.exe, e).is_ok_and(|b| sniff(&b) == x) {
+                        fit.push(e);
+                    }
+                }
+            }
+            if fit.is_empty() && !typed {
+                fit = all.iter().copied().filter(|e| e.ty.is_none_or(|t| self.exe.ext(t).is_none())).collect();
+            }
+        }
+        let shown = || all.iter().map(|e| self.name(e)).collect::<Vec<_>>().join(", ");
+        match fit[..] {
+            [e] => Ok((e.name, e.ty, e.hash32)),
+            [] if all.is_empty() || typed => Ok((h, named.1, all.first().and_then(|e| e.hash32))),
+            [] => bail!("{rel} names no entry of {}: that hash is {} there. Give the file that extension", a.label, shown()),
+            _ => bail!("{rel} fits {} entries of {} ({}): give the file the extension of the one it is for", fit.len(), a.label, shown()),
+        }
+    }
+
     /// Rebuilds `a` with `changes`, then each enclosing archive with the one inside replaced, and writes
     /// the outermost to `out`; reads it back to check the changed entries.
     fn write(&self, chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, out: &Path) -> Result<()> {
@@ -1589,25 +1641,8 @@ impl Ctx {
         if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
         }
-        let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(|| format!("creating {}", out.display()))?);
-        write::rebuild_edits(&self.exe, &current, changes, edits.take().unwrap_or(&none), &mut f)?;
-        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        // read back: the innermost archive's changed entries decode to what was given
-        let mut back = write::read_back(&self.exe, out)?;
-        for h in path {
-            let e = back.entries.iter().find(|e| e.name == h && back.is_archive(e)).cloned().with_context(|| format!("{h:016x} missing from what was written"))?;
-            back = back.nested(&self.exe, &e, &self.name(&e))?;
-        }
-        // two entries may share a name: one of them holds the new contents
-        for (name, bytes) in &expect {
-            let mut found = back.entries.iter().filter(|e| e.name == *name).peekable();
-            ensure!(found.peek().is_some(), "{name:016x} missing from what was written");
-            let mut same = false;
-            for e in found {
-                same = same || back.is_archive(e) || back.read(&self.exe, e)? == *bytes;
-            }
-            ensure!(same, "{name:016x} reads back differently");
-        }
+        let edits = edits.take().unwrap_or(&none);
+        write_whole(out, |f| write::rebuild_edits(&self.exe, &current, changes, edits, f).map(|_| ()), |tmp| self.reads_back(tmp, &path, &expect))?;
         if quiet() {
         } else if self.json {
             emit(&mut std::io::stdout(), serde_json::json!({ "written": out, "changed": n, "archive": label }))?;
@@ -1617,6 +1652,28 @@ impl Ctx {
                 (0, (d, r)) => format!("{d} taken out and {r} renamed in "),
                 (n, (d, r)) => format!("{n} entries changed, {d} taken out and {r} renamed in "),
             });
+        }
+        Ok(())
+    }
+
+    /// Whether the archive file `written` holds `expect` (name hash, contents) in the archive the name hashes `path`
+    /// lead to.
+    fn reads_back(&self, written: &Path, path: &[u64], expect: &[(u64, Vec<u8>)]) -> Result<()> {
+        // not through the handle `Archive::open` keeps: the file is renamed next
+        let mut back = modpack::open_unmapped(self, written).context("reading back the archive written")?;
+        for &h in path {
+            let e = back.entries.iter().find(|e| e.name == h && back.is_archive(e)).cloned().with_context(|| format!("{h:016x} missing from what was written"))?;
+            back = back.nested(&self.exe, &e, &self.name(&e))?;
+        }
+        // two entries may share a name: one of them holds the new contents
+        for (name, bytes) in expect {
+            let mut found = back.entries.iter().filter(|e| e.name == *name).peekable();
+            ensure!(found.peek().is_some(), "{name:016x} missing from what was written");
+            let mut same = false;
+            for e in found {
+                same = same || back.is_archive(e) || back.read(&self.exe, e)? == *bytes;
+            }
+            ensure!(same, "{name:016x} reads back differently");
         }
         Ok(())
     }
@@ -1751,6 +1808,35 @@ impl Ctx {
 
 #[derive(Default)]
 struct Stats { ok: AtomicUsize, failed: AtomicUsize }
+
+/// Writes `out` whole or not at all: `fill` writes a new file beside it, which takes its name once `check` passed.
+/// When either fails, the new file goes and what `out` was stays.
+pub(crate) fn write_whole(out: &Path, fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<()>, check: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let creating = || format!("creating {}", out.display());
+    let there = std::fs::metadata(out).ok();
+    if there.as_ref().is_some_and(|m| !m.is_file()) {
+        // a device or a pipe is written to, never replaced (a folder is an error here)
+        let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(creating)?);
+        fill(&mut f)?;
+        return Ok(f.flush()?);
+    }
+    // a link stays one: the file it names is replaced
+    let out = if there.is_some() { std::fs::canonicalize(out).with_context(creating)? } else { out.to_path_buf() };
+    let mut name = out.file_name().with_context(creating)?.to_os_string();
+    name.push(format!(".{}.partial", std::process::id()));
+    let tmp = out.with_file_name(name);
+    let done = (|| {
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(creating)?);
+        fill(&mut f)?;
+        f.into_inner().map_err(|e| e.into_error()).with_context(|| format!("writing {}", out.display()))?.sync_all()?;
+        check(&tmp)?;
+        mods::patiently(|| std::fs::rename(&tmp, &out)).with_context(|| format!("replacing {}", out.display()))
+    })();
+    if done.is_err() {
+        let _ = mods::patiently(|| std::fs::remove_file(&tmp));
+    }
+    done
+}
 
 fn sniff(data: &[u8]) -> &'static str {
     let d = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
@@ -2507,6 +2593,129 @@ mod tests {
         }
         let cli = Cli::try_parse_from(["vicerpf", "whatis", "-131971534"]).unwrap();
         assert!(matches!(cli.cmd, Cmd::Whatis { hash } if hash == "-131971534"));
+    }
+
+    /// `repack` in a folder of its own: an archive of (name hash, type, contents) entries beside a folder of files,
+    /// with the types 0 to 3 named .rpf, .ztyp, .zmap and .xml, 4 with no extension.
+    struct Repack { dir: PathBuf, ctx: Ctx }
+
+    impl Repack {
+        fn new(tag: &str, entries: &[(u64, Option<u8>, &[u8])], files: &[(&str, &[u8])]) -> Repack {
+            use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+            let dir = std::env::temp_dir().join(format!("vicerpf-repack-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("in")).unwrap();
+            let ctx = Ctx { exe: Exe::with_exts(&["rpf", "ztyp", "zmap", "xml", ""]), ..modpack::tests::ctx() };
+            write::empty_archive(&dir.join("start"), &[(COL_LOC, 24), (COL_NAME, 8)]);
+            let changes = entries.iter().map(|&(name, ty, b)| write::Change { virt: None, name, hash32: None, ty, bytes: b.to_vec(), raw: ty == Some(0) }).collect();
+            write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &dir.join("start")).unwrap(), changes, &mut std::fs::File::create(dir.join("a.rpf")).unwrap()).unwrap();
+            for (n, b) in files {
+                std::fs::write(dir.join("in").join(n), b).unwrap();
+            }
+            Repack { dir, ctx }
+        }
+
+        /// The archive `repack` writes: its entries and their contents, sorted.
+        fn run(&self, only: bool) -> Result<Vec<(u64, Option<u8>, String)>> {
+            let a = Archive::open(&self.ctx.exe, &self.dir.join("a.rpf"))?;
+            let (changes, delete) = self.ctx.repack_changes(&a, &self.dir.join("in"), only)?;
+            let out = self.dir.join("out.rpf");
+            self.ctx.write_edits(Vec::new(), a, changes, &write::Edits { delete, ..Default::default() }, &out)?;
+            let b = modpack::open_unmapped(&self.ctx, &out)?;
+            let mut all: Vec<_> = b.entries.iter().map(|e| (e.name, e.ty, String::from_utf8(b.read(&self.ctx.exe, e).unwrap()).unwrap())).collect();
+            all.sort();
+            Ok(all)
+        }
+    }
+
+    impl Drop for Repack {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
+    }
+
+    const H: u64 = 0x0123_4567_89ab_cdef;
+
+    fn want(all: &[(u64, Option<u8>, &str)]) -> Vec<(u64, Option<u8>, String)> {
+        all.iter().map(|&(h, t, s)| (h, t, s.to_string())).collect()
+    }
+
+    /// A file named by its hash replaces the entry of its extension, not the first one of that hash.
+    #[test]
+    fn repack_matches_the_extension_of_a_hash_named_file() {
+        let two: [(u64, Option<u8>, &[u8]); 2] = [(H, Some(1), b"types"), (H, Some(2), b"map")];
+        for order in [[0, 1], [1, 0]] {
+            let r = Repack::new("ext", &order.map(|i| two[i]), &[("0123456789abcdef.zmap", b"MAP"), ("0123456789abcdef.ztyp", b"TYPES")]);
+            assert_eq!(r.run(false).unwrap(), want(&[(H, Some(1), "TYPES"), (H, Some(2), "MAP")]));
+            let r = Repack::new("ext1", &order.map(|i| two[i]), &[("0123456789ABCDEF.zmap", b"MAP")]);
+            assert_eq!(r.run(false).unwrap(), want(&[(H, Some(1), "types"), (H, Some(2), "MAP")]));
+            // with --only the other entry of the hash has no file, so it goes
+            assert_eq!(r.run(true).unwrap(), want(&[(H, Some(2), "MAP")]));
+        }
+    }
+
+    /// What `extract` named by the contents goes back to the entry without an extension; a hash with a type the
+    /// archive has no entry of is a new entry, and neither replaces another type's.
+    #[test]
+    fn repack_takes_back_what_extract_named() {
+        let r = Repack::new("sniff", &[(H, None, b"\x01"), (H, Some(2), b"map"), (H + 1, None, b"<a/>"), (H + 2, Some(4), b"four")],
+            &[("0123456789abcdef.bin", b"BIN"), ("0123456789abcdf0.xml", b"<b/>"), ("0123456789abcdf1", b"FOUR"), ("0123456789abcdf2.ztyp", b"new")]);
+        assert_eq!(r.run(false).unwrap(), want(&[(H, None, "BIN"), (H, Some(2), "map"), (H + 1, None, "<b/>"), (H + 2, Some(4), "FOUR"), (H + 3, Some(1), "new")]));
+        let r = Repack::new("other", &[(H, Some(2), b"map")], &[("0123456789abcdef.ztyp", b"TYPES")]);
+        assert_eq!(r.run(false).unwrap(), want(&[(H, Some(1), "TYPES"), (H, Some(2), "map")]));
+        // no extension: the only entry of the hash
+        let r = Repack::new("bare", &[(H, Some(2), b"map")], &[("0123456789abcdef", b"MAP")]);
+        assert_eq!(r.run(false).unwrap(), want(&[(H, Some(2), "MAP")]));
+    }
+
+    /// Where the entry meant is not known, or two files are for one entry, `repack` stops and names them.
+    #[test]
+    fn repack_stops_where_two_entries_fit() {
+        let two: [(u64, Option<u8>, &[u8]); 2] = [(H, Some(1), b"types"), (H, Some(2), b"map")];
+        for (file, says) in [("0123456789abcdef", "0123456789abcdef.ztyp, 0123456789abcdef.zmap"), ("0123456789abcdef.txt", "0123456789abcdef.ztyp, 0123456789abcdef.zmap")] {
+            let r = Repack::new("fit", &two, &[(file, b"new")]);
+            std::fs::write(r.dir.join("out.rpf"), b"good").unwrap();
+            let e = format!("{:#}", r.run(false).unwrap_err());
+            assert!(e.contains(file) && e.contains(says), "{e}");
+            assert_eq!(std::fs::read(r.dir.join("out.rpf")).unwrap(), b"good");
+        }
+        let r = Repack::new("twice", &two, &[("0123456789abcdef.zmap", b"1"), ("0123456789ABCDEF.x.zmap", b"2")]);
+        let e = format!("{:#}", r.run(false).unwrap_err());
+        assert!(e.contains("two files"), "{e}");
+    }
+
+    /// A file written whole: a fault while it is written or read back leaves the old one, and nothing beside it.
+    #[test]
+    fn a_file_is_replaced_only_once_the_new_one_is_checked() {
+        let d = std::env::temp_dir().join(format!("vicerpf-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("out.rpf");
+        let put = |b: &'static [u8]| move |f: &mut std::io::BufWriter<std::fs::File>| Ok(f.write_all(b)?);
+        let files = || std::fs::read_dir(&d).unwrap().count();
+        assert!(write_whole(&out, put(b"new"), |_| bail!("reads back differently")).is_err());
+        assert_eq!(files(), 0);
+        std::fs::write(&out, b"good").unwrap();
+        assert!(write_whole(&out, put(b"new"), |_| bail!("reads back differently")).is_err());
+        assert!(write_whole(&out, |f| { f.write_all(b"half")?; bail!("refused") }, |_| Ok(())).is_err());
+        assert_eq!((std::fs::read(&out).unwrap(), files()), (b"good".to_vec(), 1));
+        write_whole(&out, put(b"new"), |t| { assert_eq!(std::fs::read(t)?, b"new"); Ok(()) }).unwrap();
+        assert_eq!((std::fs::read(&out).unwrap(), files()), (b"new".to_vec(), 1));
+        assert!(write_whole(&d, put(b"new"), |_| Ok(())).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An edit that is refused leaves the file it would have written over as it was, and no other file.
+    #[test]
+    fn a_refused_edit_leaves_the_file_it_would_write_over() {
+        let r = Repack::new("refused", &[(H, Some(1), b"types")], &[]);
+        let out = r.dir.join("out.rpf");
+        std::fs::write(&out, b"a good archive").unwrap();
+        let files = || { let mut v: Vec<_> = std::fs::read_dir(&r.dir).unwrap().map(|f| f.unwrap().file_name()).collect(); v.sort(); v };
+        let before = files();
+        let a = Archive::open(&r.ctx.exe, &r.dir.join("a.rpf")).unwrap();
+        let gone = write::Edits { delete: vec![(5, None)], ..Default::default() };
+        assert!(r.ctx.write_edits(Vec::new(), a, Vec::new(), &gone, &out).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"a good archive");
+        assert_eq!(files(), before);
     }
 
     #[test]
