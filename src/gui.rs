@@ -551,8 +551,10 @@ impl App<'_> {
         mods::init(&self.work, name, version, author.trim(), description, &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
         let done = mods::install(self.ctx, &self.game, &root, &self.work, false)?;
-        // the page shows the warning: nobody reads the console of a window they double-clicked
-        Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root), "notes": done.notes }))
+        // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building a mod again
+        // replaces it every time, so that is not one
+        let notes: Vec<&String> = done.notes.iter().filter(|n| Some(*n) != done.replaced.as_ref()).collect();
+        Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes }))
     }
 
     /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
@@ -2121,6 +2123,28 @@ mod tests {
         let l = get(&app, "/api/launcher");
         assert_eq!((&l["chosen"], &l["id"], &l["root"]), (&json!(true), &json!("victory"), &json!(root)));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// Building the same mod again replaces it, which is no warning. A conflict is one, each time.
+    #[test]
+    fn a_second_build_warns_only_of_what_is_wrong() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = Gone(mods::new_temp("rebuild").unwrap());
+        let root = dir.0.join("mods");
+        let mut app = window(&ctx, &dir.0, false, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap());
+        app.game = mods::tests::game(&ctx, &dir.0);
+        std::fs::create_dir_all(app.work.join("a.rpf")).unwrap();
+        std::fs::write(app.work.join("a.rpf/hello.txt"), b"mine").unwrap();
+        let build = || {
+            let (status, body) = post(&app, "/api/build?name=mine", Some(&root), b"");
+            assert_eq!(status, "200 OK", "{body}");
+            serde_json::from_str::<Value>(&body).unwrap()["notes"].clone()
+        };
+        assert_eq!((build(), build()), (json!([]), json!([])));
+        mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir.0, "other", &[("a.rpf/hello.txt", b"other")]), false).unwrap();
+        let notes = build();
+        assert!(notes.as_array().unwrap().len() == 1 && notes[0].as_str().unwrap().starts_with("conflict: a.rpf/hello.txt"), "{notes}");
     }
 
     #[test]

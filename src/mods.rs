@@ -633,6 +633,7 @@ fn note(notes: &mut Vec<String>, text: String, shown: &str) {
 }
 
 fn report_conflicts(json_out: bool, st: &State, is_entry: &dyn Fn(&str) -> Result<bool>, exts: &[String], notes: &mut Vec<String>) -> Result<()> {
+    let mut told = Vec::new();
     for (entry, mods) in conflicts(st, is_entry, exts)? {
         let what = outcome(&mods);
         let mut names: Vec<_> = mods.into_iter().map(|m| m.0).collect();
@@ -644,8 +645,28 @@ fn report_conflicts(json_out: bool, st: &State, is_entry: &dyn Fn(&str) -> Resul
         } else {
             note(notes, text, "");
         }
+        // the last to win stays, unless that is one of them too and another is not
+        let keep = names.iter().rfind(|n| !is_old_zip(st, n)).or(names.last()).cloned().unwrap_or_default();
+        for old in names.into_iter().filter(|n| *n != keep && is_old_zip(st, n)) {
+            if !told.contains(&old) {
+                let text = format!("{old} came from a zip without a name, installed with vicerpf 0.9.8 or older. If it is the same mod as {keep}, uninstall {old}.");
+                if json_out {
+                    notes.push(text);
+                } else {
+                    note(notes, text, "");
+                }
+                told.push(old);
+            }
+        }
     }
     Ok(())
+}
+
+/// Whether the mod `name` is a package without a name that vicerpf 0.9.8 or older installed from a zip: it was called what its
+/// temporary folder was, `vicerpf-zip-<process id>`, so the same zip never replaced it.
+fn is_old_zip(st: &State, name: &str) -> bool {
+    let id = name.strip_prefix("vicerpf-zip-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    id && st.position(name).is_some_and(|i| named_after(&st.mods[i]).is_none())
 }
 
 /// Whether `f` (a mod file's path in the package) names an entry of the game itself, as modpack::rebuild
@@ -773,6 +794,8 @@ impl std::error::Error for WrongBuild {}
 pub struct Installed {
     pub name: String,
     pub notes: Vec<String>,
+    /// The one of `notes` that says which mod it took the place of.
+    pub replaced: Option<String>,
 }
 
 /// A new empty folder `vicerpf-<kind>-<process id>-<n>` in the temporary folder. One that is there already is never used: a folder
@@ -817,8 +840,8 @@ fn free_name(st: &State, kind: &str, name: &str) -> String {
     all.into_iter().find(|n| !held(n)).unwrap()
 }
 
-/// What an install says when the mod `new` took the place of `old`.
-fn replaced(old: &Value, new: &Value) -> String {
+/// What an install says when the mod `new` took the place of `old`. `zip`: `new` came in a zip.
+fn replaced(old: &Value, new: &Value, zip: bool) -> String {
     let said = |m: &Value, k: &str| m[k].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let was = match (said(old, "version"), said(old, "author")) {
         (Some(v), Some(a)) => format!(", version {v} by {a}"),
@@ -828,7 +851,10 @@ fn replaced(old: &Value, new: &Value) -> String {
     };
     let now = said(new, "version").map_or("The new one".into(), |v| format!("Version {v}"));
     let other = match (named_after(new), named_after(old)) {
+        (Some(("folder", _)), _) if zip => " If that was a different mod, rename the folder in the zip and install both.".into(),
         (Some((kind, _)), _) => format!(" If that was a different mod, rename the {kind} and install both."),
+        // whether the old one came in a zip is not known
+        (None, Some(("folder", _))) => " It had its name from its folder, or from the folder in its zip. If that was a different mod, rename that folder and install both.".into(),
         (None, Some((kind, _))) => format!(" It had its name from its {kind}. If that was a different mod, rename that {kind} and install both."),
         (None, None) => String::new(),
     };
@@ -843,16 +869,18 @@ fn install_as(ctx: &Ctx, game: &Path, root: &Path, src: &Path, name: Option<(&st
     if crate::foreign::kind(src).is_some() {
         let tmp = new_temp("foreign")?;
         // one level down: the patches it writes beside the mod folder are in `tmp` too
-        let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut notes).and_then(|d| install_folder(ctx, game, root, &d, true, force));
+        let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut notes).and_then(|d| install_folder(ctx, game, root, &d, true, name.is_some(), force));
         let _ = std::fs::remove_dir_all(&tmp);
         return r.map(|i| Installed { notes: notes.into_iter().chain(i.notes).collect(), ..i });
     }
-    install_folder(ctx, game, root, src, false, force)
+    install_folder(ctx, game, root, src, false, name.is_some(), force)
 }
 
 /// `install` of a mod folder of vicerpf's own. `made`: `foreign::convert` made it just now, so its `NAMED_AFTER` is true.
-fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, force: bool) -> Result<Installed> {
+/// `zip`: it was in a zip.
+fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, zip: bool, force: bool) -> Result<Installed> {
     let mut notes = Vec::new();
+    let mut over = None;
     let mut m = manifest(src)?;
     if !made {
         m.as_object_mut().unwrap().remove(NAMED_AFTER);
@@ -879,7 +907,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, f
         if let Some((kind, after)) = named_after(&m) {
             name = free_name(st, kind, after);
             if !name.eq_ignore_ascii_case(after) && st.position(&name).is_none() {
-                said.push(format!("{after} is installed already and may be a different mod, so this one is installed as {name}."));
+                said.push(format!("{after} is installed already and may be a different mod, so this one is installed as {name}. If it is the same mod, uninstall {after}."));
             }
             m["name"] = json!(name);
         }
@@ -892,7 +920,9 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, f
         match st.position(&name) {
             Some(i) => {
                 let old = std::mem::replace(&mut st.mods[i], m.clone());
-                said.push(replaced(&old, &m));
+                let text = replaced(&old, &m, zip);
+                over = Some(text.clone());
+                said.push(text);
                 touched.extend(archives_of(game, &old));
             }
             None => {
@@ -937,7 +967,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, f
         println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
         Ok(())
     })?;
-    Ok(Installed { name, notes })
+    Ok(Installed { name, notes, replaced: over })
 }
 
 /// Removes an installed mod: the others are rebuilt first, and when that fails nothing has changed.
@@ -1067,10 +1097,11 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
 }
 
 /// The mod name that the file name of `zip` gives: the same one each time, so a newer zip of that name replaces the mod.
-/// A browser calls the second download of `mod.zip` `mod (1).zip`: that is `mod` too.
+/// A browser calls the second download of `mod.zip` `mod (1).zip`, or `mod(1).zip` (Firefox): that is `mod` too. One or two digits
+/// only: `mod (2025).zip` and `mod (2026).zip` are two mods.
 pub(crate) fn zip_name(zip: &Path) -> String {
     let stem = zip.file_stem().unwrap_or_default().to_string_lossy();
-    let copy = stem.strip_suffix(')').and_then(|s| s.rsplit_once(" (")).filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let copy = stem.strip_suffix(')').and_then(|s| s.rsplit_once('(')).filter(|(_, n)| (1..=2).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
     let stem = copy.map(|(s, _)| s.trim_end()).filter(|s| !s.is_empty()).unwrap_or(&stem);
     let kept: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || "-_. ".contains(c) { c } else { '-' }).collect();
     let kept = kept.trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
@@ -1590,7 +1621,7 @@ pub(crate) mod tests {
     }
 
     /// A mod folder `name` with `files` (path, contents) and its manifest.
-    fn a_mod(dir: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+    pub(crate) fn a_mod(dir: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
         let d = dir.join(format!("src-{name}"));
         for (p, b) in files {
             std::fs::create_dir_all(d.join(p).parent().unwrap()).unwrap();
@@ -1932,7 +1963,8 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A package that gives no name is called what its zip is, each time, so the next zip of that name replaces it.
+    /// A package that gives no name replaces only a mod that was named after the same zip or folder, and every note about it says
+    /// what to do when that was wrong.
     #[test]
     fn a_package_without_a_name_never_replaces_another_mod() {
         let ctx = crate::modpack::tests::ctx();
@@ -1962,7 +1994,7 @@ pub(crate) mod tests {
         assert_eq!((name.as_str(), notes.contains("installed already"), &after), ("mod", false, &Value::Null));
         let (name, notes, after) = install("mod.zip", &[("install.xml", lml), ("new.txt", b"bob")]);
         assert_eq!((name.as_str(), &after), ("mod-zip", &json!({ "zip": "mod" })));
-        assert!(notes.contains("mod is installed already and may be a different mod, so this one is installed as mod-zip."), "{notes}");
+        assert!(notes.contains("mod is installed already and may be a different mod, so this one is installed as mod-zip. If it is the same mod, uninstall mod."), "{notes}");
         let (name, notes, _) = install("mod (1).zip", &[("install.xml", lml), ("new.txt", b"bob two")]);
         assert_eq!((name.as_str(), names()), ("mod-zip", vec!["mod".to_string(), "mod-zip".into()]));
         assert!(notes.contains("mod-zip was installed already, version 1.0. Version 1.0 replaced it. If that was a different mod, rename the zip and install both."), "{notes}");
@@ -1972,8 +2004,15 @@ pub(crate) mod tests {
         // a zip of the name that Bob's got is another mod's
         assert_eq!(install("mod-zip.zip", &[("install.xml", lml), ("new.txt", b"c")]).0, "mod-zip-zip");
         // named after a folder in the zip
-        let (name, _, after) = install("other.zip", &[("mod/install.xml", lml), ("mod/new.txt", b"bob three")]);
+        let (name, notes, after) = install("other.zip", &[("mod/install.xml", lml), ("mod/new.txt", b"bob three")]);
         assert_eq!((name.as_str(), after), ("mod-zip", json!({ "folder": "mod" })));
+        assert!(notes.ends_with(" If that was a different mod, rename the folder in the zip and install both."), "{notes}");
+        // installed as a folder, it is that folder
+        std::fs::create_dir_all(dir.join("mod")).unwrap();
+        std::fs::write(dir.join("mod/install.xml"), lml).unwrap();
+        std::fs::write(dir.join("mod/new.txt"), b"bob four").unwrap();
+        let i = super::install(&ctx, &g, &root, &dir.join("mod"), false).unwrap();
+        assert!(i.name == "mod-zip" && i.replaced.unwrap().ends_with(" If that was a different mod, rename the folder and install both."));
 
         // one that gives its own name replaces the mod of that name, and says which it was
         let (_, notes, _) = install("ann.zip", &[(MANIFEST, &own("mod", "2.0", "Ann")), ("a.rpf/hello.txt", b"ann 2")]);
@@ -1986,10 +2025,37 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A browser names the second download of mod.zip "mod (1).zip".
+    /// vicerpf 0.9.8 called a package without a name `vicerpf-zip-<process id>`. The next install of it is a second copy: the
+    /// conflict says which one is the old, once.
+    #[test]
+    fn a_copy_an_older_vicerpf_named_is_told_of() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-old-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let files: &[(&str, &[u8])] = &[("a.rpf/hello.txt", b"one"), ("a.rpf/w.xml", b"<w/>")];
+        let told = |i: &Installed| i.notes.iter().filter(|n| n.contains("0.9.8")).cloned().collect::<Vec<_>>();
+        for name in ["vicerpf-zip-12", "vicerpf-zip-x"] {
+            let i = install(&ctx, &g, &root, &a_mod(&dir, name, files), false).unwrap();
+            assert!(name == "vicerpf-zip-12" && i.notes.is_empty() || told(&i) == ["vicerpf-zip-12 came from a zip without a name, installed with vicerpf 0.9.8 or older. If it is the same mod as vicerpf-zip-x, uninstall vicerpf-zip-12."], "{:?}", i.notes);
+        }
+        uninstall(&ctx, &g, &root, "vicerpf-zip-x").unwrap();
+        let z = dir.join("mod.zip");
+        a_zip(&z, &[("install.xml", b"<EasyInstall><FileReplacement><GamePath>a.rpf/hello.txt</GamePath><FilePath>new.txt</FilePath></FileReplacement></EasyInstall>"), ("new.txt", b"two")]);
+        let i = install_zip(&ctx, &g, &root, &z, false).unwrap();
+        assert_eq!((i.name.as_str(), told(&i)), ("mod", vec!["vicerpf-zip-12 came from a zip without a name, installed with vicerpf 0.9.8 or older. If it is the same mod as mod, uninstall vicerpf-zip-12.".to_string()]));
+        // of two old ones, one stays
+        uninstall(&ctx, &g, &root, "mod").unwrap();
+        let i = install(&ctx, &g, &root, &a_mod(&dir, "vicerpf-zip-34", files), false).unwrap();
+        assert!(told(&i).len() == 1 && told(&i)[0].ends_with("same mod as vicerpf-zip-34, uninstall vicerpf-zip-12."), "{:?}", i.notes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A browser names the second download of mod.zip "mod (1).zip", and Firefox "mod(1).zip".
     #[test]
     fn a_second_download_has_the_first_ones_name() {
-        for (file, want) in [("mod.zip", "mod"), ("mod (1).zip", "mod"), ("mod (12).zip", "mod"), ("Hello (v2).zip", "Hello -v2-"), ("Hello (v2) (1).zip", "Hello -v2-"), ("mod().zip", "mod--"), ("mod(1).zip", "mod-1-"), ("mod ().zip", "mod --")] {
+        for (file, want) in [("mod.zip", "mod"), ("mod (1).zip", "mod"), ("mod (12).zip", "mod"), ("Hello (v2).zip", "Hello -v2-"), ("Hello (v2) (1).zip", "Hello -v2-"), ("mod().zip", "mod--"), ("mod(1).zip", "mod"), ("mod(12).zip", "mod"), ("Realism (2025).zip", "Realism -2025-"), ("Realism (2026).zip", "Realism -2026-"), ("mod(123).zip", "mod-123-"), ("mod ().zip", "mod --")] {
             assert_eq!(zip_name(Path::new(file)), want, "{file}");
         }
         let odd = |s: &str| zip_name(Path::new(&format!("\u{43c}\u{43e}\u{434}{s}.zip")));
@@ -1997,6 +2063,7 @@ pub(crate) mod tests {
         check_name(&zip_name(Path::new(" (1).zip"))).unwrap();
     }
 
+    /// A package that gives no name is called what its zip is, each time, so the next zip of that name replaces it.
     #[test]
     fn a_package_without_a_name_is_called_what_its_zip_is() {
         let ctx = crate::modpack::tests::ctx();

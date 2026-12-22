@@ -4,7 +4,10 @@
   If you close the window during an install, it finishes first. If Live is on too, Live then stops and puts your archives
   back before the window closes.
 - A mod package from another tool that gives no name now gets its zip's file name. Installing it again replaces it, where
-  before each install added one more copy. A second download, `mod (1).zip`, replaces `mod.zip` too. If a different mod has the
-  name already, both stay: the new one is called `mod-zip`. `mod check` of a zip shows the name too.
+  before each install added one more copy. A second download, `mod (1).zip` or `mod(1).zip`, replaces `mod.zip`
+  too. If a different mod has the name already, both stay: the new one is called `mod-zip`. `mod check` of a zip shows the
+  name too.
+- If you installed a package without a name with 0.9.8 or older, installing it again adds a second copy, so uninstall
+  the old one. It has the folder's name, or `vicerpf-zip-` and a number.
 - An install that replaces a mod now says which one, with its old version and author and the new version.
 - Redeploy and Live don't start while an install runs. The window says to wait.
