@@ -395,7 +395,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
 const NO_JOAAT: [&str; 14] = ["ascd", "bdd", "bdr", "bft", "bn", "dd", "dr", "ft", "map", "nv", "sm", "sp", "td", "vert"];
 
 /// Whether an entry of type `ty` is found by its 64-bit name alone and has no joaat (`NO_JOAAT`, and nested archives).
-fn no_joaat(exe: &Exe, ty: Option<u8>) -> bool {
+pub fn no_joaat(exe: &Exe, ty: Option<u8>) -> bool {
     ty == Some(0) || ty.and_then(|t| exe.ext(t)).is_some_and(|x| x.is_char_boundary(1) && NO_JOAAT.contains(&&x[1..]))
 }
 

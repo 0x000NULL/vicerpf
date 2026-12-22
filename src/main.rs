@@ -1641,7 +1641,14 @@ impl Ctx {
         let shown = || all.iter().map(|e| self.name(e)).collect::<Vec<_>>().join(", ");
         match fit[..] {
             [e] => Ok((e.name, e.ty, e.hash32)),
-            [] if all.is_empty() || typed => Ok((h, named.1, all.first().and_then(|e| e.hash32))),
+            [] if all.is_empty() || typed => {
+                // some types have no joaat (a drawable), so any entry of the hash that has one gives it
+                let hash32 = all.iter().find_map(|e| e.hash32.filter(|&j| j != 0));
+                if hash32.is_none() && !write::no_joaat(&self.exe, named.1) && a.entries.iter().any(|e| e.hash32.is_some()) {
+                    eprintln!("warning: {rel} is new in {} and its joaat is not known, so the game may not find it. Name the file by its full name instead of its hash", a.label);
+                }
+                Ok((h, named.1, hash32))
+            }
             [] => bail!("{rel} names no entry of {}: that hash is {} there. Give the file that extension", a.label, shown()),
             // the extension tells nothing more
             _ if fit.iter().all(|e| self.name(e) == self.name(fit[0])) => bail!("{rel} fits {} entries of {} (types {}): which one it is for is not known", fit.len(), a.label, types(&fit)),
@@ -2735,6 +2742,21 @@ mod tests {
         // no extension: the only entry of the hash
         let r = Repack::new("bare", &[(H, Some(2), b"map")], &[("0123456789abcdef", b"MAP")]);
         assert_eq!(r.run(false).unwrap(), want(&[(H, Some(2), "MAP")]));
+    }
+
+    /// A new file named by its hash takes the joaat of an entry of that hash, also where the first of them is of a type
+    /// that has none (.zmap).
+    #[test]
+    fn repack_gives_a_new_file_the_joaat_another_entry_of_its_hash_has() {
+        let r = Repack::new("joaat", &[(H, Some(2), b"map"), (H, Some(1), b"types"), (H + 1, Some(2), b"map")], &[]);
+        let mut a = Archive::open(&r.ctx.exe, &r.dir.join("a.rpf")).unwrap();
+        for e in a.entries.iter_mut().filter(|e| e.ty == Some(1)) {
+            e.hash32 = Some(77);
+        }
+        a.entries.sort_by_key(|e| e.hash32);
+        assert_eq!((a.entries[0].name, a.entries[0].hash32), (H, None));
+        assert_eq!(r.ctx.repack_target(&a, "0123456789abcdef.xml").unwrap(), (H, Some(3), Some(77)));
+        assert_eq!(r.ctx.repack_target(&a, "0123456789abcdf0.xml").unwrap(), (H + 1, Some(3), None));
     }
 
     /// Where the entry meant is not known, or two files are for one entry, `repack` stops and names them.
