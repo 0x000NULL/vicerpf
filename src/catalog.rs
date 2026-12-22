@@ -12,7 +12,7 @@
 use crate::Ctx;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use vicerpf_core::hash::joaat;
 
 const LABEL: &str = "_0xBA466B50";
@@ -78,19 +78,26 @@ pub fn weapons(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Weapon>> {
     Ok(out)
 }
 
+/// The model `name` as its file in `dir` (`convert::glb_file`): `convert` makes the glb of the entry `entry` in the folder
+/// it is given and says where, and it is moved from there.
+fn model_file(dir: &Path, name: &str, entry: &str, convert: impl FnOnce(&Path) -> Result<PathBuf>) -> Result<()> {
+    let to = crate::convert::glb_file(dir, name)?;
+    std::fs::rename(convert(&dir.join(".convert"))?, &to).with_context(|| format!("{name}: no glb from {entry}"))
+}
+
 /// `vicerpf catalog weapons`: a line a weapon (JSON with --json), then the counts; with `glb`, each named weapon's
 /// model converted into that folder as `<id>.glb` (its textures in it), to make its picture from.
 pub fn run(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<()> {
     let ws = weapons(ctx, exe, game)?;
     if let Some(dir) = glb {
-        let tmp = dir.join(".convert");
         for w in ws.iter().filter(|w| w.label.is_some()) {
             let Some(entry) = &w.entry else { continue };
-            crate::convert::run(ctx, exe, &format!("{}/data.rpf/models/weapons.rpf/{entry}", game.display()), &tmp, false, false, false, None)?;
-            let made = tmp.join("data.rpf").join("models").join("weapons.rpf").join(format!("{entry}.glb"));
-            std::fs::rename(&made, dir.join(format!("{}.glb", w.id))).with_context(|| format!("{}: no glb from {entry}", w.id))?;
+            model_file(dir, &w.id, entry, |tmp| {
+                crate::convert::run(ctx, exe, &format!("{}/data.rpf/models/weapons.rpf/{entry}", game.display()), tmp, false, false, false, None)?;
+                Ok(tmp.join("data.rpf").join("models").join("weapons.rpf").join(format!("{}.glb", crate::safe(entry))))
+            })?;
         }
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(dir.join(".convert"));
     }
     for w in &ws {
         if ctx.json {
@@ -165,10 +172,10 @@ pub fn peds(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<()
             println!("{stem}  {kind}");
         }
         if let Some(dir) = glb {
-            let tmp = dir.join(".convert");
-            crate::convert::run(ctx, exe, &format!("{arch}/{n}"), &tmp, false, false, false, None)?;
-            let made = tmp.join("packs.rpf").join("packs").join("base").join("models").join("metaped_fragments.rpf").join(format!("{n}.glb"));
-            std::fs::rename(&made, dir.join(format!("{stem}.glb"))).with_context(|| format!("no glb from {n}"))?;
+            model_file(dir, stem, n, |tmp| {
+                crate::convert::run(ctx, exe, &format!("{arch}/{n}"), tmp, false, false, false, None)?;
+                Ok(tmp.join("packs.rpf").join("packs").join("base").join("models").join("metaped_fragments.rpf").join(format!("{}.glb", crate::safe(n))))
+            })?;
         }
     }
     if let Some(dir) = glb {
@@ -225,11 +232,11 @@ pub fn props(ctx: &Ctx, exe: &Path, game: &Path, glb: Option<&Path>) -> Result<(
                 println!("{stem}  {category}  {archive}  {kind}");
             }
             if let Some(dir) = glb {
-                let tmp = dir.join(".convert");
-                crate::convert::run(ctx, exe, &format!("{}/{m}", a.label), &tmp, false, false, false, None)?;
-                let made = crate::modpack::files(&tmp)?.into_iter().find(|(r, _)| r.ends_with(&format!("{m}.glb"))).with_context(|| format!("no glb from {m}"))?;
-                std::fs::rename(&made.1, dir.join(format!("{stem}.glb")))?;
-                let _ = std::fs::remove_dir_all(&tmp);
+                model_file(dir, stem, m, |tmp| {
+                    crate::convert::run(ctx, exe, &format!("{}/{m}", a.label), tmp, false, false, false, None)?;
+                    Ok(crate::modpack::files(tmp)?.into_iter().find(|(r, _)| r.ends_with(&format!("{}.glb", crate::safe(m)))).with_context(|| format!("no glb from {m}"))?.1)
+                })?;
+                let _ = std::fs::remove_dir_all(dir.join(".convert"));
             }
         }
         *counts.entry(category).or_default() += models.len();
@@ -1415,6 +1422,30 @@ pub fn export(ctx: &Ctx, exe: &Path, game: &Path, dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A model comes out as the file of its own name in the folder, whatever it is made as, and a second model does not
+    /// take it.
+    #[test]
+    fn a_model_is_moved_to_the_file_of_its_name() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-model-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let one = |name: &str, bytes: &str| {
+            super::model_file(&dir, name, "made.zdr", |tmp| {
+                std::fs::create_dir_all(tmp)?;
+                std::fs::write(tmp.join("made.zdr.glb"), bytes)?;
+                Ok(tmp.join("made.zdr.glb"))
+            })
+        };
+        one("w_pi_model", "1").unwrap();
+        one("a/model", "2").unwrap();
+        let e = format!("{:#}", one("a_model", "3").unwrap_err());
+        assert!(e.contains("already the file of a/model"), "{e}");
+        assert!(format!("{:#}", super::model_file(&dir, "none", "none.zdr", |tmp| Ok(tmp.join("none.zdr.glb"))).unwrap_err()).contains("none: no glb from none.zdr"));
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        assert_eq!((read("w_pi_model.glb"), read("a_model.glb")), ("1".into(), "2".into()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3); // the two and `.convert`
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_level_archive_gives_its_folder_and_name() {

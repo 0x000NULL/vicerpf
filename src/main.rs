@@ -1346,22 +1346,26 @@ fn desktop_folder() -> Option<PathBuf> {
     None
 }
 
-/// `text` with no path into the temporary folders a mod goes through (`mods::new_temp`: a zip sent to the window, a zip
+/// `text` with no path into the temporary folders a mod goes through (`vicerpf_core::temp::folder`: a zip sent to the window, a zip
 /// unpacked, another tool's package), which are gone when a person reads it: a file in one is named as it is in the mod.
 pub(crate) fn no_temp(text: String) -> String {
     let start = std::env::temp_dir().join("vicerpf-").display().to_string();
     let mut parts = text.split(start.as_str());
     let mut out = parts.next().unwrap_or_default().to_string();
     for p in parts {
-        // the rest of the folder's name (zip-1234-1), then the path inside it
+        // the rest of the folder's name (zip-1234-0123456789abcdef), then the path inside it
         let in_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
         let (name, inside) = p.split_at(p.find(|c| !in_name(c)).unwrap_or(p.len()));
-        let kind = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-');
-        if kind == name || !["install", "check", "zip", "check-zip", "foreign", "foreign-check", "window"].contains(&kind) {
+        let numbers = |rest: &str| {
+            let (pid, random) = rest.split_once('-').unwrap_or((rest, "0"));
+            !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) && random.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        let of_a_mod = |k: &&str| name.strip_prefix(*k).and_then(|r| r.strip_prefix('-')).is_some_and(numbers);
+        let Some(kind) = ["install", "check", "zip", "check-zip", "foreign", "foreign-check", "window"].into_iter().find(of_a_mod) else {
             out.push_str(&start);
             out.push_str(p);
             continue;
-        }
+        };
         // a package of another tool is made into a mod folder one level down, `mod`
         let inside = match inside.strip_prefix(['/', '\\']).and_then(|p| p.strip_prefix("mod")) {
             Some(rest) if kind.starts_with("foreign") && !rest.starts_with(|c| in_name(c) || c == '.' || c == '_') => rest,
@@ -1987,9 +1991,7 @@ fn safe(name: &str) -> String {
             let mut s: String = p.chars().map(|c| if "<>:\"|?*".contains(c) || c.is_control() { '_' } else { c }).collect();
             let kept = s.trim_end_matches(['.', ' ']).len();
             s.replace_range(kept.., &"_".repeat(s.len() - kept));
-            let stem = s.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-            let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
-            if device { format!("_{s}") } else { s }
+            if device(&s) { format!("_{s}") } else { s }
         })
         .collect();
     if parts.is_empty() { "_".into() } else { parts.join("/") }
@@ -2037,6 +2039,13 @@ fn below(game: &Path, dir: &Path) -> Option<PathBuf> {
     let same = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| a == b || cfg!(windows) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
     let mut rest = dir.components();
     game.components().all(|g| rest.next().is_some_and(|d| same(g.as_os_str(), d.as_os_str()))).then(|| rest.as_path().to_path_buf())
+}
+
+/// Whether Windows keeps a file name for a device: `CON`, `nul.txt`, `COM1`, and `COM` or `LPT` with a superscript digit too.
+pub(crate) fn device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|n| n.len() == n.chars().next().map_or(0, char::len_utf8) && n.starts_with(|c: char| c.is_ascii_digit() || "\u{b9}\u{b2}\u{b3}".contains(c)))
 }
 
 /// The file `p` taken for `name` in this run, or an error when another name already took it: `safe` makes
@@ -3592,6 +3601,10 @@ mod tests {
         assert_eq!(safe("CON"), "_CON");
         assert_eq!(safe("data/nul.txt"), "data/_nul.txt");
         assert_eq!(safe("com1"), "_com1");
+        assert_eq!(safe("LPT\u{b9}.txt"), "_LPT\u{b9}.txt");
+        assert_eq!(safe("a/com\u{b3}"), "a/_com\u{b3}");
+        assert_eq!(safe("com\u{b2}\u{b2}"), "com\u{b2}\u{b2}");
+        assert_eq!(safe("com10"), "com10");
         assert_eq!(safe("console"), "console");
         assert_eq!(safe("stream:ads"), "stream_ads");
         assert_eq!(safe(""), "_");

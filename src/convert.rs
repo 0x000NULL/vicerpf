@@ -139,6 +139,19 @@ fn with_ext(base: &Path, ext: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// The model `name` in the folder `dir`, without its `.glb`: always one file of that folder ('/' in the name becomes
+/// '_'), and an error when another name already took that file.
+fn glb_base(dir: &Path, name: &str) -> Result<PathBuf> {
+    let base = dir.join(crate::safe(name).replace('/', "_"));
+    crate::claim(&with_ext(&base, "glb"), name)?;
+    Ok(base)
+}
+
+/// `glb_base` with its `.glb`.
+pub fn glb_file(dir: &Path, name: &str) -> Result<PathBuf> {
+    Ok(with_ext(&glb_base(dir, name)?, "glb"))
+}
+
 /// For the MCP server: one entry converted under `base`, and what was written.
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
@@ -452,7 +465,12 @@ pub fn all_models(ctx: &Ctx, exe: &Path, a: &Archive, name: &str, out: &Path) ->
     if let Some(g) = exe.parent() {
         let _ = GAME.set(g.to_path_buf());
     }
-    let names = joaat_names(exe)?;
+    models_in_one(ctx, &joaat_names(exe)?, a, name, out)
+}
+
+/// `all_models`, with the executable's `names`.
+fn models_in_one(ctx: &Ctx, names: &HashMap<u32, String>, a: &Archive, name: &str, out: &Path) -> Result<usize> {
+    let base = glb_base(out, name)?;
     let lookup = |h: u32| names.get(&h).cloned();
     let (mut ds, mut n) = (Vec::new(), 0);
     for e in a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(&ctx.exe.platform.ext("dr"))) {
@@ -463,7 +481,7 @@ pub fn all_models(ctx: &Ctx, exe: &Path, a: &Archive, name: &str, out: &Path) ->
         }
     }
     ensure!(!ds.is_empty(), "{} has no model vicerpf reads", a.label);
-    glb(ctx, ds, name, &out.join(name), &Dict(&lookup), None, &[])?;
+    glb(ctx, ds, name, &base, &Dict(&lookup), None, &[])?;
     Ok(n)
 }
 
@@ -901,6 +919,45 @@ mod tests {
             }
             assert_eq!(dictionary(&ctx, Path::new("")).get(&h).map(String::as_str), Some("cold_door_29"));
         }
+    }
+
+    /// A model's file is one file of the output folder, named as the model is when the name is a plain one, and a
+    /// second name that comes out as the same file is an error.
+    #[test]
+    fn a_model_is_one_file_of_the_output_folder() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-glb-{}", std::process::id()));
+        for n in ["w_pi_duke_01", "am_int_shop.v2", "it_motel", "0123456789abcdef"] {
+            assert_eq!(glb_file(&dir, n).unwrap(), dir.join(format!("{n}.glb")));
+            // the same name again is the same model
+            glb_file(&dir, n).unwrap();
+        }
+        for (n, file) in [("p1/../../x", "p1_______x.glb"), ("../y", "___y.glb"), ("..\\z", "___z.glb"), ("/r/s", "r_s.glb"), ("c:/t", "c__t.glb"), ("", "_.glb")] {
+            let p = glb_file(&dir, n).unwrap();
+            assert_eq!(p.parent(), Some(dir.as_path()), "{n}");
+            assert_eq!(p.file_name().unwrap().to_str(), Some(file), "{n}");
+        }
+        glb_file(&dir, "q:1").unwrap();
+        let e = glb_file(&dir, "q_1").unwrap_err();
+        assert!(format!("{e:#}").contains("already the file of q:1"), "{e:#}");
+    }
+
+    /// An archive's models go through the same check, before any of them is read or written.
+    #[test]
+    fn an_archives_models_do_not_take_another_ones_file() {
+        use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-glbs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::modpack::tests::archive(&ctx, &dir.join("a.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("hello.txt", None, b"hello".to_vec())]);
+        let a = Archive::open(&ctx.exe, &dir.join("a.rpf")).unwrap();
+        let out = dir.join("out");
+        let run = |n: &str| format!("{:#}", models_in_one(&ctx, &HashMap::new(), &a, n, &out).unwrap_err());
+        assert!(run("room/1").contains("no model vicerpf reads"));
+        assert!(run("room/1").contains("no model vicerpf reads"));
+        let e = run("room_1");
+        assert!(e.contains("already the file of room/1"), "{e}");
+        assert!(!out.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Every texture of every store converts as `convert` writes it, or is one vicerpf does not read (VICERPF_GAME_DIR;
