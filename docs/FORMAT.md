@@ -1798,7 +1798,7 @@ it. Its root object at offset 0:
 
 | Offset | Type | Meaning |
 |---|---|---|
-| 0x08 | pointer | the page map block: 0x10 bytes + 8 for each memory block. Byte +8 is the number of virtual blocks, byte +9 the number of physical ones (32 of 32 car files). The base constructor 0x144DA6330 fills one 8-byte entry a block at load, so a rebuilt table must not have more blocks than the original |
+| 0x08 | pointer | the page map block: 0x10 bytes + 8 for each memory block. Byte +8 is the number of virtual blocks, byte +9 the number of physical ones (all 34 different car files looked at, 26 `.zft` and 8 `_batchlod.zdr`). The base constructor 0x144DA6330 fills one 8-byte entry a block at load, so a rebuilt table must not have more blocks than the original |
 | 0x10 | char[4], u8 | `0DRP`, 0x7A |
 | 0x20 | u64 | the root's reference, as PSIN's: region number (from 1) in the low 20 bits, offset in the next 36 (region 2 in a text table) |
 | 0x28 | pointer | structure schemas, count u16 +0x48: 32 bytes each, `{ u32 name, u32 signature, 8 bytes, pointer to the members, u32 size, u16, u16 member count }`, the members 16 bytes each as in PSIN's `LSCH` |
@@ -2515,7 +2515,7 @@ dictionary's or a fragment's drawables without their own roots.
   meshlets: up to 128 vertices and 128 triangles, the first word above, the radius and the centre. (6) Streams the
   file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
 - Writing a geometry with other counts (`carwrite`, library code with no command yet, and not seen in the
-  game yet). It takes a rigid geometry on one bone of a `.zft` or a drawable with tilted boxes. The counts
+  game yet). It takes a rigid geometry on one bone of a `.zft` with tilted boxes; a drawable alone (`.zdr`) is refused. The counts
   below come from 26 different files of 8 cars: 742 geometries, 16,695 meshlets, 925 tilted boxes.
   - The vertex data starts with 128 bytes. Words 0 to 22 each stand for one kind of data and hold
     `(offset / 2) << 8 | code`, with the stream's offset from the start of the 128 bytes, or 0 for a kind
