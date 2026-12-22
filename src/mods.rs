@@ -432,8 +432,12 @@ impl State {
     fn save(&self) -> Result<()> {
         let p = self.dir().join("mods.json");
         if self.mods.is_empty() && self.deployed.is_empty() && self.undo.is_empty() {
-            // nothing installed: leave no trace (the lock removes the rest)
-            let _ = std::fs::remove_file(&p);
+            // nothing installed: leave no trace (the lock removes the rest). A list that stays still names the
+            // last mod, so the change fails rather than have the mod back with the next command.
+            match patiently(|| std::fs::remove_file(&p)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("removing {}", p.display())),
+                _ => {}
+            }
             let _ = std::fs::remove_dir(self.dir().join("packages"));
             let _ = std::fs::remove_dir(self.root.join("rpf"));
             return Ok(());
@@ -1928,6 +1932,64 @@ pub(crate) mod tests {
         drop(held);
         redeploy(&ctx, &g, &root).unwrap();
         assert_eq!(snapshot(&root), []);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The save after the last mod goes removes mods.json: when it cannot, it says so. An uninstall that
+    /// only seemed to work would have the mod back with the next command.
+    #[test]
+    fn a_list_that_cannot_be_removed_is_said() {
+        let root = std::env::temp_dir().join(format!("vicerpf-listkept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let st = State::load(&root).unwrap();
+        // none there: nothing to do
+        st.save().unwrap();
+        // a folder of that name is the one thing neither system removes as a file
+        std::fs::create_dir_all(root.join("vicerpf").join("mods.json")).unwrap();
+        let e = st.save().unwrap_err();
+        assert!(format!("{e:#}").contains("mods.json"), "{e:#}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Another program has mods.json open just as the last mod goes: for a moment, and the mod goes; for
+    /// longer, and the change fails, with the mod still installed after it.
+    #[cfg(windows)]
+    #[test]
+    fn the_last_mod_does_not_come_back_when_the_list_is_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-listopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let m1 = a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]);
+        install(&ctx, &g, &root, &m1, false).unwrap();
+        let before = snapshot(&root);
+        // others may read it, nobody may delete or replace it
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(1).open(root.join("vicerpf").join("mods.json")).unwrap();
+        // what `uninstall` does, with the list opened right before its save
+        let last_goes = |opened: &mut dyn FnMut()| {
+            change(&root, |st| {
+                st.mods.clear();
+                deploy(&ctx, &g, st, None, None, &mut Vec::new())?;
+                opened();
+                st.save()
+            })
+        };
+        let mut held = None;
+        assert!(last_goes(&mut || held = Some(hold())).is_err());
+        drop(held);
+        list(false, &root, None, &[]).unwrap();
+        assert_eq!(snapshot(&root), before);
+        last_goes(&mut || {
+            let held = hold();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                drop(held);
+            });
+        })
+        .unwrap();
+        assert!(snapshot(&root).is_empty(), "the mod is back");
         let _ = std::fs::remove_dir_all(dir);
     }
 

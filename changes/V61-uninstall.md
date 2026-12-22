@@ -4,3 +4,5 @@
   it only said the mod was uninstalled.
 - `mod list` names archives left from a removed mod and says how to clear them. With `--json` that is one more line,
   `{"leftovers": [...], "note": ...}`.
+- Uninstalling the last mod while another program has `mods.json` open now waits up to three seconds for it, then fails and
+  says so. Before this, it said the mod was uninstalled and the mod came back.
