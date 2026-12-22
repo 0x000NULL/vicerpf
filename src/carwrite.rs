@@ -15,6 +15,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 const MESHLET: usize = 128;
 /// The texture coordinate sets' slots in the declaration.
 const UV: [usize; 4] = [28, 29, 30, 31];
+/// The size and format of a texture coordinate set as two floats, and its code in the vertex data's header.
+const FLOATS: (u8, u8) = (8, 0x10);
+const FLOATS_CODE: u32 = 0x42;
 /// The physical block is stored in blocks of this size and a rest; no buffer may lie across the two.
 const BLOCK: usize = 0x10000;
 /// The bone table's entry of a meshlet whose vertices follow different bones.
@@ -93,7 +96,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     ensure!(number.0 == expected && matches!(number, (0, _) | (1, 0x3E) | (2, 0x39)), "bone numbers of {} bytes, format 0x{:x}, do not go with meshlet flags 0x{flags:04x}", number.0, number.1);
     for (s, size, format) in [(0, 8, 0x10), (4, 4, 0x29), (9, 4, 0x18), (28, 4, 0x26), (29, 4, 0x26), (30, 4, 0x26), (31, 4, 0x26)] {
         let (z, f) = (data[decl + 0xD0 + s], data[decl + 0x104 + s]);
-        ensure!((z, f) == (size, format) || z == 0 && s > 4, "vertex stream {s} of {z} bytes, format 0x{f:x}, is not handled");
+        ensure!((z, f) == (size, format) || z == 0 && s > 4 || UV.contains(&s) && (z, f) == FLOATS, "vertex stream {s} of {z} bytes, format 0x{f:x}, is not handled");
     }
     for (s, (o, z)) in &streams {
         ensure!(vd + o + n * z <= data.len(), "vertex stream {s} runs past the end");
@@ -152,15 +155,19 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
         put(&mut vertex_data, 0x60 + 4 * k, &grid.offset[k].to_le_bytes());
         put(&mut vertex_data, 0x70 + 4 * k, &grid.scale[k].to_le_bytes());
     }
+    // a texture coordinate set with a value outside -4 to 4 becomes floats, as in the game's own cars
+    let widened: Vec<usize> = (0..4).filter(|&u| streams.get(&UV[u]).is_some_and(|&(_, z)| z == 4) && mesh.vertices.iter().any(|v| v.uv[u].is_some_and(|uv| short(uv).is_none()))).map(|u| UV[u]).collect();
     let mut offsets = BTreeMap::new();
     for &s in streams.keys() {
+        let wide = widened.contains(&s);
+        let own_bytes = |i: usize| if wide { floats(raw(s, i)) } else { raw(s, i).to_vec() };
         vertex_data.resize(vertex_data.len().next_multiple_of(4), 0);
         offsets.insert(s, vertex_data.len());
         for i in 0..first {
             if s == 0 {
                 vertex_data.extend(packed[i].to_le_bytes());
             } else {
-                vertex_data.extend(raw(s, i));
+                vertex_data.extend(own_bytes(i));
             }
         }
         for (i, v) in mesh.vertices.iter().enumerate() {
@@ -174,14 +181,9 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
                     let f = unit(v.tangent).map(|c| ((c * 0.5 + 0.5) * 1023.0).round_ties_even() as u32);
                     vertex_data.extend((old_word() & 0xC000_0000 | f[0] | f[1] << 10 | f[2] << 20).to_le_bytes());
                 }
-                (_, Some(uv)) => {
-                    for c in uv {
-                        let q = (c * 8192.0).round_ties_even();
-                        ensure!((-32768.0..=32767.0).contains(&q), "vertex {i}: the texture coordinate {c} is outside -4 to 4");
-                        vertex_data.extend((q as i16).to_le_bytes());
-                    }
-                }
-                _ => vertex_data.extend(donor),
+                (_, Some(uv)) if wide || donor.len() == 8 => vertex_data.extend(uv.iter().flat_map(|&c| (c as f32).to_le_bytes())),
+                (_, Some(uv)) => vertex_data.extend(short(uv).unwrap().iter().flat_map(|q| q.to_le_bytes())),
+                _ => vertex_data.extend(own_bytes(donors[i])),
             }
         }
     }
@@ -190,7 +192,8 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
         let w = r.u32(vd + 4 * k)?;
         if w != 0 {
             let s = streams.iter().find(|(_, (o, _))| *o == 2 * (w >> 8) as usize).with_context(|| format!("word {k} of the vertex data names no stream"))?.0;
-            put(&mut vertex_data, 4 * k, &((offsets[s] as u32 / 2) << 8 | w & 0xFF).to_le_bytes());
+            let code = if widened.contains(s) { FLOATS_CODE } else { w & 0xFF };
+            put(&mut vertex_data, 4 * k, &((offsets[s] as u32 / 2) << 8 | code).to_le_bytes());
         }
     }
     let meshlet_data = meshlet_block(&meshlets, &positions, flags)?;
@@ -217,7 +220,11 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     for (s, o) in &offsets {
         put(&mut out, decl + 4 * s, &(*o as u32).to_le_bytes());
     }
-    put(&mut out, decl + 0x138, &((total as u32) << 10 | word & 0x3FF).to_le_bytes());
+    for &s in &widened {
+        (out[decl + 0xD0 + s], out[decl + 0x104 + s]) = FLOATS;
+    }
+    // the low bits are 4 times the bytes a vertex, and 1
+    put(&mut out, decl + 0x138, &((total as u32) << 10 | (word & 0x3FF) + 16 * widened.len() as u32).to_le_bytes());
     put(&mut out, mo + 8, &(meshlets.len() as u16).to_le_bytes());
     put(&mut out, mo + 0xA, &(triangles as u16).to_le_bytes());
     put(&mut out, mo + 0xC, &((references as u32) << 8 | r.u32(mo + 0xC)? & 0x8000_00FF).to_le_bytes());
@@ -252,12 +259,24 @@ fn limits(triangles: usize, references: usize) -> Result<()> {
     Ok(())
 }
 
+/// A texture coordinate as two signed 16-bit integers, 8192 a tile, when it fits.
+fn short(uv: [f64; 2]) -> Option<[i16; 2]> {
+    let q = uv.map(|c| (c * 8192.0).round_ties_even());
+    q.iter().all(|q| (-32768.0..=32767.0).contains(q)).then(|| q.map(|q| q as i16))
+}
+
+/// The same coordinate as two floats.
+fn floats(short: &[u8]) -> Vec<u8> {
+    short.chunks_exact(2).flat_map(|b| (i16::from_le_bytes([b[0], b[1]]) as f32 / 8192.0).to_le_bytes()).collect()
+}
+
 fn check(mesh: &Mesh) -> Result<()> {
     ensure!(!mesh.triangles.is_empty(), "the mesh has no triangles");
     ensure!(mesh.triangles.len() <= 65_535, "{} triangles are more than the 65,535 a geometry can hold", mesh.triangles.len());
     for (i, v) in mesh.vertices.iter().enumerate() {
         let numbers = v.position.iter().chain(&v.normal).chain(&v.tangent).chain(v.uv.iter().flatten().flatten());
         ensure!(numbers.clone().all(|c| c.is_finite()), "vertex {i} has a value that is not a number");
+        ensure!(v.uv.iter().flatten().flatten().all(|c| (*c as f32).is_finite()), "vertex {i} has a texture coordinate too large for a float");
         ensure!(v.position.iter().all(|c| c.abs() < 127.0), "vertex {i} is more than 127 m from the model's origin");
         ensure!([v.normal, v.tangent].iter().all(|n| dot(*n, *n) > 1e-12), "vertex {i} has a normal or tangent without length");
     }
@@ -1296,8 +1315,8 @@ mod tests {
         many.triangles[3][1] = 24;
         assert_eq!(error(&d, SECOND, &many), "triangle 3 names a vertex the mesh does not have");
         many = mesh.clone();
-        many.vertices[2].uv[0] = Some([4.5, 0.0]);
-        assert_eq!(error(&d, SECOND, &many), "vertex 2: the texture coordinate 4.5 is outside -4 to 4");
+        many.vertices[2].uv[0] = Some([1e39, 0.0]);
+        assert_eq!(error(&d, SECOND, &many), "vertex 2 has a texture coordinate too large for a float");
         many = mesh.clone();
         many.vertices[2].position[1] = f64::NAN;
         assert_eq!(error(&d, SECOND, &many), "vertex 2 has a value that is not a number");
@@ -1338,6 +1357,39 @@ mod tests {
             assert!(h >= x && h <= x * 1.001 + 6e-8, "{x} -> {h}");
         }
         assert_eq!(half_up(0.0), 0);
+    }
+
+    #[test]
+    fn a_large_texture_coordinate_makes_the_set_floats() {
+        let d = fixture();
+        let mut mesh = cuboid([-0.25, -0.5, 0.25], [0.5, 0.25, 0.75]);
+        let narrow = write(&d, VIRT, SECOND, &mesh, true).unwrap();
+        mesh.vertices[2].uv[0] = Some([-1077.5, 4.5]);
+        mesh.vertices[3].uv[0] = None;
+        let wide = write(&d, VIRT, SECOND, &mesh, true).unwrap();
+        let of = |d: &[u8]| model::drawables(d, VIRT).unwrap()[0].geometries.swap_remove(1);
+        let (a, b) = (of(&narrow), of(&wide));
+        assert_eq!((&a.positions, &a.normals, &a.indices), (&b.positions, &b.normals, &b.indices));
+        // the old vertices and the one with no coordinate of its own keep a value, as floats
+        let (p, q) = (a.uvs.unwrap(), b.uvs.unwrap());
+        let own = p.len() - mesh.vertices.len();
+        for i in 0..p.len() {
+            match i.checked_sub(own).map(|k| mesh.vertices[k].uv[0]) {
+                Some(Some(uv)) => assert_eq!(q[i], uv.map(|c| c as f32), "vertex {i}"),
+                Some(None) => assert!(q[..own].contains(&q[i])),
+                None => assert_eq!(p[i], q[i], "vertex {i}"),
+            }
+        }
+        // the declaration, its bytes a vertex and the header say so
+        let decl = 0x900;
+        assert_eq!((wide[decl + 0xD0 + 28], wide[decl + 0x104 + 28]), (8, 0x10));
+        assert_eq!(word32(&wide, decl + 0x138), word32(&narrow, decl + 0x138) + 16);
+        let r = R { d: &wide, virt: VIRT };
+        assert_eq!(r.u32(r.p(0x880 + 0x18).unwrap() + 4 * 3).unwrap(), word32(&wide, decl + 4 * 28) / 2 << 8 | 0x42);
+        // a geometry that has floats keeps them for small coordinates
+        mesh.vertices[2].uv[0] = Some([0.5, 0.25]);
+        let again = of(&write(&wide, VIRT, SECOND, &mesh, true).unwrap()).uvs.unwrap();
+        assert_eq!((&again[..q.len()], again[q.len() + 2]), (&q[..], [0.5, 0.25]));
     }
 
     #[test]
