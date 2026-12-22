@@ -1,0 +1,2 @@
+- `catalog glb` writes people too, in the clothes their kit gives them. Of every tenth ped of the export, 269 of 272 come out. They have the game's base face, no hair, and stand-in colours.
+- `convert --join` leaves a watch out and says so, because its model lies at the ped's feet.

@@ -577,7 +577,8 @@ What it writes depends on what the entry holds:
   ped archives hold stand-ins: of the 553 models of `metapeds_hair.rpf`, 531 are one triangle 1.5 cm
   across and 7 a cube half a metre wide on the origin, which a ped would wear as a box at the pelvis;
   `metapeds_s.rpf` has one such cube too, an accessory; `--join` leaves such a cube out and names it,
-  so a ped joined with a hair is bald unless the hair is a real model).
+  so a ped joined with a hair is bald unless the hair is a real model). `--join` leaves a watch out
+  too, and names it: its model lies at the ped's feet, and where the game puts it on the wrist was not found.
 
 `convert` prints how many entries it wrote, how many it did not convert (a form it has no converter for,
 or one of the limits above that vicerpf does not read, array and volume textures and sounds of a codec it
@@ -926,13 +927,17 @@ embedded as PNG at 512 pixels a side or less (the rest of a material keeps its c
   wrench, a gas can or a volleyball. In 1.0.2.1, 116 of the 131 weapons come out. The other 15 have no model: Unarmed,
   the Sticky Bomb and 13 items with no name. A gun's own textures mostly don't come through yet, so its parts have
   their colour factor; a prop's do.
-- A ped is an animal for now: what the first outfit of its kit (`character_kits_streamed.rpf`) wears. The outfit
-  names parts, each part names its drawable by name64, and the drawables are `.zdd` files of the 33 metapeds
-  archives of packs.rpf, all in the skeleton's space. The kit names the drawable without `+hi` or `+lo`. The tiger is
-  its body, head, eyes, teeth and two fur layers, with their textures (1.5 MB, 5 s). A person's outfit names parts
-  with no drawable of their own (the head and body come from elsewhere), so a person exits non-zero rather than come
-  out as one piece of clothing. In 1.0.2.1, of every tenth ped of the export (272), the 22 animals and a shop
-  mannequin come out and the 249 people are refused.
+- A ped is what its kit (`character_kits_streamed.rpf`) wears, put on the skeleton its definition in
+  `packs/base/data/metapeds.zmt` names, as `convert --join` does it. An animal wears the first outfit of its kit: the
+  tiger is its body, head, eyes, teeth and two fur layers, with their textures. A person wears the outfit tagged as
+  the character, and the head and the body that outfit names. A part names its drawable by name64, or the part it is a
+  style of. The drawables are `.zdd` files of the 33 metapeds archives of packs.rpf. A person takes 3 to 6 s and comes
+  to 2 to 4 MB. In 1.0.2.1, of every tenth ped of the export (272), 269 come out. The other 3 name drawables that are
+  not in those archives, and exit non-zero.
+- A person's picture is not how they look in the game. Everyone of one sex has the same face, the base head, because
+  the game shapes and colours a face when it builds the ped. Only the eyes are the ped's own. They have no hair or
+  beard. The colours and the skin tone are stand-ins and can differ from one part to the next. Skin shows through
+  clothes and shoes in places. A watch is left out, because its model lies at the ped's feet.
 - A clothing item is one piece on its own, with nobody in it: for now, one that is a part of a playable character's
   kit (`player_story000_00` or `_01`): 269 of the export's 4,859, and one more whose drawable is not in the archives. The item's part names the part it is a style of,
   and that one lists its shapes, each with a drawable. The picture is of the shape named Base, or of the first one

@@ -349,7 +349,7 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     });
     let (own, mut parts) = (bones.len(), Vec::new());
     // the first entry the first pattern matched names the file; the entries a part was taken from; the stand-in boxes left out
-    let (mut first, mut took, mut boxes) = (None, Vec::new(), Vec::new());
+    let (mut first, mut took, mut boxes, mut watches) = (None, Vec::new(), Vec::new(), Vec::new());
     let mut stores = STORES.lock().unwrap();
     for &(a, globs) in &groups {
         let file = std::fs::canonicalize(&a.path).unwrap_or_else(|_| a.path.clone());
@@ -376,6 +376,11 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
                     boxes.push(name.clone());
                     continue;
                 }
+                // only a watch has this bone; it is modelled at the ped's feet
+                if d.bones.iter().any(|b| b.hash == hash::joaat("Watch_L_Wrist")) {
+                    watches.push(name.clone());
+                    continue;
+                }
                 if let Some(s) = game.as_ref().map(|g| stores.get_or_insert_with(|| open_stores(&ctx.exe, g))) {
                     // a shader's own texture first; the kit's only where the shader has a DiffuseTex
                     // (the game sets it by that name: 0x140293E90), so not on the material shaders,
@@ -397,6 +402,9 @@ fn joined(ctx: &Ctx, a: &Archive, patterns: &[String], skeleton: &str, out: &Pat
     ensure!(missed.is_empty(), "--join: {}", missed.join("; "));
     if !boxes.is_empty() {
         eprintln!("left out {} stand-in boxes (half a metre wide at the origin: what the ped archives hold for a hair or an accessory they do not draw as a model): {}", boxes.len(), boxes.join(", "));
+    }
+    if !watches.is_empty() {
+        eprintln!("left out {} watches (modelled at the ped's feet; the game puts them on a wrist): {}", watches.len(), watches.join(", "));
     }
     ensure!(!parts.is_empty(), "the models {} matches hold no drawable", patterns.join(" or "));
     eprintln!("joined {} parts: {}", took.len(), took.join(", "));

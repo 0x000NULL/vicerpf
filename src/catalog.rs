@@ -589,7 +589,11 @@ const METAPEDS: [&str; 33] = ["a", "animals", "b", "c", "cutscene_a_f", "cutscen
 
 /// The joaat hash in the child `tag` of a kit's record, written as 0x and hex digits or as the name itself.
 fn kit_hash(n: roxmltree::Node, tag: &str) -> Option<u32> {
-    let t = n.children().find(|c| c.has_tag_name(tag))?.text()?;
+    kit_text_hash(n.children().find(|c| c.has_tag_name(tag))?.text()?)
+}
+
+/// The joaat hash a kit's text is: 0x and hex digits, or a name.
+fn kit_text_hash(t: &str) -> Option<u32> {
     t.strip_prefix("0x").map_or(Some(joaat(t)), |h| u32::from_str_radix(h, 16).ok())
 }
 
@@ -600,39 +604,112 @@ fn kit_drawable(n: roxmltree::Node) -> Option<u64> {
     Some(u64::from_le_bytes(b.try_into().ok()?)).filter(|&d| d != 0)
 }
 
-/// The drawables a kit's first outfit wears, by name64: the outfit (0x9BCF5F90's first 0xFB5BB20D) names parts by the
-/// joaat of their names, and each part (0xF795E8BA, its name's joaat in 0x65121749) names its drawable. A part with no
-/// drawable of its own (0, or not in the kit) is None.
+/// A kit's parts (0xF795E8BA) by the joaat of their names (0x65121749).
+fn kit_parts<'a, 'i>(doc: &'a roxmltree::Document<'i>) -> HashMap<u32, roxmltree::Node<'a, 'i>> {
+    let mut parts = HashMap::new();
+    for n in doc.descendants().filter(|n| n.attribute("type") == Some("_0xF795E8BA")) {
+        if let Some(k) = kit_hash(n, "_0x65121749") {
+            parts.entry(k).or_insert(n);
+        }
+    }
+    parts
+}
+
+/// The drawable of a kit's part, by name64. A part lists its shapes (0xEBACF18C, each with its name in 0x3EADDCD7): the
+/// one asked for, or `Base`, or the first with a drawable. A part with none is a style of another part (0x080EEC39),
+/// which can be a style of a third, and takes that one's.
+fn part_drawable(parts: &HashMap<u32, roxmltree::Node>, key: u32, shape: u32) -> Option<u64> {
+    let mut at = key;
+    // no chain is longer than the kit has parts, unless it is a ring
+    for _ in 0..parts.len() {
+        let p = *parts.get(&at)?;
+        let shapes: Vec<_> = p.children().find(|c| c.has_tag_name("_0xEBACF18C")).into_iter().flat_map(|l| l.children().filter(|c| c.is_element())).collect();
+        let named = |h: u32| shapes.iter().find(|s| kit_hash(**s, "_0x3EADDCD7") == Some(h)).and_then(|s| kit_drawable(*s));
+        if let Some(d) = named(shape).or_else(|| named(joaat("Base"))).or_else(|| shapes.iter().find_map(|s| kit_drawable(*s))) {
+            return Some(d);
+        }
+        at = kit_hash(p, "_0x080EEC39")?;
+    }
+    None
+}
+
+/// The drawables a kit wears, by name64. The kit's outfits (0x9BCF5F90) are lists (0xFB5BB20D) of parts by the joaat of
+/// their names. The one worn is the first tagged as a `character`, or else the first. A person's names more outfits of
+/// the kit in its list, a head and a body, which are worn too. None is something the kit does not have, or a part of an
+/// animal with no drawable; a character's part with none (a skin tone, makeup, no hat) is left out.
 fn kit_drawables(xml: &str) -> Result<Vec<Option<u64>>> {
     let doc = roxmltree::Document::parse(xml).context("the kit's XML")?;
-    let parts: HashMap<u32, u64> = doc.descendants().filter(|n| n.attribute("type") == Some("_0xF795E8BA")).filter_map(|n| Some((kit_hash(n, "_0x65121749")?, kit_drawable(n)?))).collect();
-    let outfit = doc.descendants().find(|n| n.has_tag_name("_0x9BCF5F90")).and_then(|o| o.descendants().find(|n| n.has_tag_name("_0xFB5BB20D")));
-    Ok(outfit.into_iter().flat_map(|o| o.children()).filter(|i| i.is_element()).map(|i| parts.get(&kit_hash(i, "_0x65121749")?).copied()).collect())
+    let parts = kit_parts(&doc);
+    let lists: Vec<_> = doc.descendants().find(|n| n.has_tag_name("_0x9BCF5F90")).into_iter().flat_map(|o| o.descendants().filter(|n| n.has_tag_name("_0xFB5BB20D"))).collect();
+    // a tag is its name (0x6098A50E) and its values (0x063FA3F2)
+    let is_character = |l: &roxmltree::Node| {
+        let tags = l.parent().and_then(|o| o.children().find(|c| c.has_tag_name("_0x12F85293")));
+        tags.into_iter().flat_map(|t| t.children()).any(|t| kit_hash(t, "_0x6098A50E") == Some(joaat("kittype")) && t.descendants().filter_map(|v| v.text()).any(|v| kit_text_hash(v) == Some(joaat("character"))))
+    };
+    let character = lists.iter().position(is_character);
+    let mut out = Vec::new();
+    let mut worn = std::collections::HashSet::new();
+    let mut todo: Vec<_> = lists.get(character.unwrap_or(0)).into_iter().copied().collect();
+    while let Some(list) = todo.pop() {
+        if !worn.insert(list.id()) {
+            continue;
+        }
+        for i in list.children().filter(|i| i.is_element()) {
+            let Some(key) = kit_hash(i, "_0x65121749") else {
+                out.push(None);
+                continue;
+            };
+            let other = || lists.iter().find(|l| l.parent().and_then(|o| kit_hash(o, "_0x65121749")) == Some(key));
+            if parts.contains_key(&key) {
+                let d = part_drawable(&parts, key, kit_hash(i, "_0x3EADDCD7").unwrap_or(0));
+                out.extend((d.is_some() || character.is_none()).then_some(d));
+            } else if let Some(o) = other() {
+                todo.push(*o);
+            } else {
+                out.push(None);
+            }
+        }
+    }
+    Ok(out)
 }
 
-/// The drawable of a player kit's part `key`, by name64. A shop's item is a part (0xF795E8BA) with no drawable of its
-/// own: it names the part it is a style of (0x080EEC39), and that one lists its shapes (0xEBACF18C, each with its name
-/// in 0x3EADDCD7). The shape is `Base`, or the first with a drawable where there is no Base. None when the kit has no
-/// such part.
+/// The drawable of a player kit's part `key`, by name64. A shop's item is a part with no drawable of its own: it names
+/// the part it is a style of. None when the kit has no such part.
 fn item_drawable(xml: &str, key: u32) -> Result<Option<u64>> {
     let doc = roxmltree::Document::parse(xml).context("the kit's XML")?;
-    let part = |k: u32| doc.descendants().filter(|n| n.attribute("type") == Some("_0xF795E8BA")).find(|n| kit_hash(*n, "_0x65121749") == Some(k));
-    let shape = |p: roxmltree::Node| {
-        let shapes: Vec<_> = p.children().find(|c| c.has_tag_name("_0xEBACF18C")).into_iter().flat_map(|l| l.children().filter(|c| c.is_element())).collect();
-        let base = shapes.iter().find(|s| kit_hash(**s, "_0x3EADDCD7") == Some(joaat("Base"))).and_then(|s| kit_drawable(*s));
-        base.or_else(|| shapes.iter().find_map(|s| kit_drawable(*s)))
-    };
-    Ok(part(key).and_then(|p| shape(p).or_else(|| shape(part(kit_hash(p, "_0x080EEC39")?)?))))
+    Ok(part_drawable(&kit_parts(&doc), key, joaat("Base")))
 }
 
-/// The drawables of the ped `key` (a kit of character_kits_streamed.rpf by its name64): what its first outfit wears, as
-/// paths of the metapeds archives. An animal's are its body, head, eyes, teeth and fur. A person's outfit names parts
-/// with no drawable of their own (a head, a body by type, from elsewhere), which this does not follow yet, so a ped
-/// with such a part, or a drawable not in the archives, gets no model rather than some of one.
+/// The drawables of the ped `key` (a kit of character_kits_streamed.rpf by its name64): what `kit_drawables` says it
+/// wears, as paths of the metapeds archives. An animal's are its body, head, eyes, teeth and fur; a person's their body,
+/// head, hair and clothes. A ped with something missing gets no model rather than some of one.
 fn ped_drawables(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Vec<String>> {
     let xml = kit_xml(ctx, exe, game, key)?.with_context(|| format!("no ped has the key {key:016x}"))?;
-    let want: Vec<u64> = kit_drawables(&xml)?.into_iter().collect::<Option<_>>().filter(|w: &Vec<u64>| !w.is_empty()).with_context(|| format!("ped {key:016x}: its outfit has parts with no drawable of their own (a person: catalog glb writes animals; a person's head and body are not followed yet)"))?;
+    let want: Vec<u64> = kit_drawables(&xml)?.into_iter().collect::<Option<_>>().filter(|w: &Vec<u64>| !w.is_empty()).with_context(|| format!("ped {key:016x}: its kit has no outfit, or names a part that is not in it"))?;
     metaped_paths(ctx, game, &want).with_context(|| format!("ped {key:016x}"))
+}
+
+/// The entry that holds the skeleton of the ped `key`: the fragment (0x93124EBD) its definition in metapeds names.
+fn ped_skeleton(ctx: &Ctx, game: &Path, key: u64) -> Result<String> {
+    let (a, e) = open_top(ctx, game, "packs", &format!("packs/base/data/metapeds{}", ctx.exe.platform.ext("mt")))?;
+    let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.context("metapeds is not an entry")?)?, &crate::psin::Dict(&|_| None)).context("metapeds")?;
+    let want = definition_fragment(&xml, key).with_context(|| format!("ped {key:016x} has no definition in metapeds"))?;
+    let rest = "packs/base/models/metaped_fragments.rpf";
+    let (a, _) = open_top(ctx, game, "packs", rest)?;
+    let ext = ctx.exe.platform.ext("ft");
+    let name = a.entries.iter().filter(|e| e.name == want).map(|e| ctx.name(e)).find(|n| n.ends_with(&ext)).with_context(|| format!("ped {key:016x}: its skeleton {want:016x} is not in metaped_fragments.rpf"))?;
+    let top = if ctx.open(&format!("{}/packs.rpf/{rest}", game.display())).is_ok() { "packs" } else { "packs_concat" };
+    Ok(format!("{}/{top}.rpf/{rest}/{name}", game.display()))
+}
+
+/// The name64 of the fragment in the definition (0xEB66D086) of metapeds whose key (0xE91FA78E) is `key`. Both are
+/// written as their 8 bytes.
+fn definition_fragment(xml: &str, key: u64) -> Option<u64> {
+    let field = |item: &str, tag: &str| {
+        let t = item.split_once(&format!("<{tag} hex=\"1\">"))?.1.split_once('<')?.0;
+        u64::from_str_radix(t, 16).ok().filter(|_| t.len() == 16).map(u64::swap_bytes)
+    };
+    xml.split("<Item type=\"_0xEB66D086\">").skip(1).find(|i| field(i, "_0xE91FA78E") == Some(key)).and_then(|i| field(i, "_0x93124EBD"))
 }
 
 /// The item database's items (`catalog_sp`), sorted, each with its group.
@@ -681,7 +758,7 @@ fn metaped_paths(ctx: &Ctx, game: &Path, want: &[u64]) -> Result<Vec<String>> {
         let rest = format!("packs/base/models/metapeds_{m}.rpf");
         let Ok((a, _)) = open_top(ctx, game, "packs", &rest) else { continue };
         let top = if ctx.open(&format!("{}/packs.rpf/{rest}", game.display())).is_ok() { "packs" } else { "packs_concat" };
-        found.extend(a.entries.iter().filter(|e| want.contains(&e.name)).map(|e| (e.name, format!("{}/{top}.rpf/{rest}/{}", game.display(), ctx.name(e)))));
+        found.extend(a.entries.iter().filter(|e| want.contains(&e.name) && ctx.name(e).ends_with(&ctx.exe.platform.ext("dd"))).map(|e| (e.name, format!("{}/{top}.rpf/{rest}/{}", game.display(), ctx.name(e)))));
     }
     found.sort_by_key(|f| want.iter().position(|&w| w == f.0));
     found.dedup_by_key(|f| f.0);
@@ -812,6 +889,7 @@ pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, ou
         "kit" | "part" | "paint" | "shopitem" => anyhow::bail!("catalog glb writes vehicle, weapon, ped and clothing models; {kind} has none yet"),
         k => anyhow::bail!("no catalog kind {k}: vehicle, weapon, ped or clothing"),
     };
+    let skeleton = if kind == "ped" { Some(ped_skeleton(ctx, game, u64::from_str_radix(key, 16)?)?) } else { None };
     // each model's own name and its archive's (`models/weapons`, `w_pi_duke_01_hi`), so the glTF's nodes and meshes are
     // named as they are with a name list
     for e in &entries {
@@ -828,12 +906,19 @@ pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, ou
     let _ = std::fs::remove_dir_all(&tmp);
     let r = (|| {
         let mut glbs = Vec::new();
-        for (i, entry) in entries.iter().enumerate() {
-            let dir = tmp.join(i.to_string());
-            crate::convert::run(ctx, exe, entry, &dir, false, false, false, None)?;
-            glbs.push(std::fs::read(walk_glb(&dir).with_context(|| format!("{entry}: convert wrote no glb"))?)?);
+        if let Some(skeleton) = &skeleton {
+            // a ped's parts in one glTF on its skeleton, as `convert --join` writes them
+            let archive = entries[0].rsplit_once('/').context("a drawable in no archive")?.0;
+            crate::convert::run(ctx, exe, archive, &tmp, false, false, false, Some((&entries, skeleton)))?;
+            glbs.push(std::fs::read(walk_glb(&tmp).with_context(|| format!("{archive}: convert wrote no glb"))?)?);
+        } else {
+            for (i, entry) in entries.iter().enumerate() {
+                let dir = tmp.join(i.to_string());
+                crate::convert::run(ctx, exe, entry, &dir, false, false, false, None)?;
+                glbs.push(std::fs::read(walk_glb(&dir).with_context(|| format!("{entry}: convert wrote no glb"))?)?);
+            }
         }
-        let glb = thumb(&if glbs.len() == 1 { glbs.remove(0) } else { assemble(&glbs, kind == "weapon")? })?;
+        let glb = thumb(&if glbs.len() == 1 { glbs.remove(0) } else { assemble(&glbs)? })?;
         if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(d)?;
         }
@@ -847,8 +932,8 @@ pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, ou
 
 /// The glTF binaries of a weapon's parts, its root first, as one: each part is put where its root bone `AAP_<x>` meets the
 /// bone `WAP_<x>` of a part already placed (frame on the root's WAP_Frame, barrel on the frame's WAP_Barrel). A part
-/// with no place stays out. Without `by_bones` every part stays where it is (a ped's parts share its skeleton's space).
-fn assemble(glbs: &[Vec<u8>], by_bones: bool) -> Result<Vec<u8>> {
+/// with no place stays out.
+fn assemble(glbs: &[Vec<u8>]) -> Result<Vec<u8>> {
     use serde_json::{json, Value};
     type M = [f32; 16];
     let mul = |a: &M, b: &M| -> M {
@@ -915,9 +1000,6 @@ fn assemble(glbs: &[Vec<u8>], by_bones: bool) -> Result<Vec<u8>> {
     let id: M = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
     let mut place: Vec<Option<M>> = vec![None; parts.len()];
     place[0] = Some(id);
-    if !by_bones {
-        place.fill(Some(id));
-    }
     let aap = |p: &Part| p.world.keys().find(|k| k.starts_with("AAP_")).map(|k| k[4..].to_string());
     loop {
         let mut moved = false;
@@ -1430,6 +1512,38 @@ mod tests {
         assert_eq!(super::kit_drawables(&xml).unwrap(), [Some(0xF8F8_0C6B_643E_07F0), None, Some(vicerpf_core::hash::name64("crm_tiger_bengal_m_00_body_00"))]);
     }
 
+    /// A person wears the kit's character, not its first outfit, with the head and body it names by their ids. A part
+    /// that is a style of a style takes the drawable at the end, a part with none is left out, and a ring of styles ends.
+    #[test]
+    fn a_person_wears_the_kits_character_with_its_head_and_body() {
+        let part = |key: u32, of: u32, d: &str| format!(r#"<Item type="_0xF795E8BA"><_0x65121749>0x{key:08X}</_0x65121749><_0x080EEC39>0x{of:08X}</_0x080EEC39><_0xEBACF18C><Item><_0x3EADDCD7>Base</_0x3EADDCD7><_0x41ACF8EB hex="1">{d}</_0x41ACF8EB></Item></_0xEBACF18C></Item>"#);
+        let outfit = |key: u32, kind: &str, names: &[u32]| {
+            let list: String = names.iter().map(|n| format!("<Item><_0x65121749>0x{n:08X}</_0x65121749><_0x3EADDCD7>Base</_0x3EADDCD7></Item>")).collect();
+            format!("<Item><_0x65121749>0x{key:08X}</_0x65121749><_0x12F85293><Item><_0x6098A50E>0x2D497CDB</_0x6098A50E><_0x063FA3F2><Item>{kind}</Item></_0x063FA3F2></Item></_0x12F85293><_0xFB5BB20D>{list}</_0xFB5BB20D></Item>")
+        };
+        let kit = |character: &[u32]| {
+            format!(
+                "<k>{}{}{}{}{}{}{}<_0x9BCF5F90>{}{}{}{}</_0x9BCF5F90></k>",
+                part(1, 0, "0100000000000000"),
+                part(2, 0, "0200000000000000"),
+                part(3, 4, "0000000000000000"),
+                part(4, 5, "0000000000000000"),
+                part(5, 0, "0500000000000000"),
+                part(6, 0, "0000000000000000"),
+                part(7, 7, "0000000000000000"),
+                outfit(0xA1, "HEAD", &[1]),
+                outfit(0xA2, "HEAD", &[5]),
+                outfit(0xA3, "0xBF43786B", &[2]),
+                outfit(0xA4, "0x4F31C2D3", character),
+            )
+        };
+        let mut got = super::kit_drawables(&kit(&[0xA1, 3, 6, 7, 0xA3, 0xA4])).unwrap();
+        got.sort();
+        assert_eq!(got, [Some(1), Some(2), Some(5)]);
+        // something the kit does not have
+        assert_eq!(super::kit_drawables(&kit(&[3, 9])).unwrap(), [Some(5), None]);
+    }
+
     /// A shop's item takes the drawable of the part it is a style of: its Base shape, or the first with a drawable.
     #[test]
     fn a_clothing_item_takes_the_drawable_of_its_base_part() {
@@ -1448,6 +1562,16 @@ mod tests {
         assert_eq!([got(1), got(2), got(3), got(0xA), got(9)], [Some(1), Some(3), None, Some(1), None]);
     }
 
+    /// A ped's skeleton is the fragment its own definition names, not the next one's.
+    #[test]
+    fn a_ped_definition_names_its_skeleton() {
+        let item = |key: &str, rest: &str| format!("<Item type=\"_0xEB66D086\">\n<_0xE91FA78E hex=\"1\">{key}</_0xE91FA78E>\n{rest}</Item>");
+        let bone = |f: &str| format!("<_0x93124EBD hex=\"1\">{f}</_0x93124EBD>\n");
+        let xml = item("e31e497f36e41a30", &bone("43803930f036c164")) + &item("0100000000000000", "") + &item("0200000000000000", &bone("b7339b00658b88c9"));
+        let got = |k: u64| super::definition_fragment(&xml, k);
+        assert_eq!([got(0x301ae4367f491ee3), got(1), got(2), got(3)], [Some(0x64c136f030398043), None, Some(0xc9888b65009b33b7), None]);
+    }
+
     /// `assemble` puts a part where its AAP_ bone meets a WAP_ bone of the part before it, whatever the names' case.
     #[test]
     fn a_part_goes_on_its_attach_bone() {
@@ -1456,7 +1580,7 @@ mod tests {
             "nodes": [{ "name": "Wpn_Root", "translation": [1.0, 0.0, 0.0], "children": [1] }, { "name": "WAP_PGrip", "translation": [0.0, 2.0, 0.0] }] });
         let grip = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "AAP_Pgrip" }] });
         let lost = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "AAP_Scope" }] });
-        let j = json_of(&super::assemble(&[glb_of(root, &[]), glb_of(grip, &[]), glb_of(lost, &[])], true).unwrap());
+        let j = json_of(&super::assemble(&[glb_of(root, &[]), glb_of(grip, &[]), glb_of(lost, &[])]).unwrap());
         let roots: Vec<u64> = j["scenes"][0]["nodes"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
         assert_eq!(roots.len(), 2);
         let m = &j["nodes"][roots[1] as usize]["matrix"];
