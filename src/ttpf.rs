@@ -842,6 +842,10 @@ pub fn in_place(rebuilt: &Path, files: &[(String, PathBuf)]) -> Result<Vec<(u64,
         let others: String = errors.iter().map(|(f, e)| format!("{f}: {e:#}; ")).collect();
         return Err(e.context(format!("{others}{f}")));
     }
+    if let Some(e) = edits.iter().find(|e| e.replaces) {
+        let size = st.textures.iter().find(|t| t.hash == e.hash).map_or(String::new(), |t| format!("{} x {}", t.width, t.height));
+        bail!("{}: texture {:016x} is {size} in the archive the game has open, and mod live writes only a picture of that size: save it at that size, or stop the game and run mod live again", e.file, e.hash);
+    }
     ensure!(edits.iter().all(|e| e.new.is_none()), "a texture the store does not have is added by mod pack, not live: run mod live again");
     let mut writes = Vec::new();
     for e in edits {
@@ -1218,6 +1222,9 @@ pub(crate) mod tests {
         assert_eq!(new.textures.iter().map(|t| (t.hash, t.width, t.height)).collect::<Vec<_>>(), [(1, 256, 256), (2, 256, 256)]);
         assert!(texture::read_png(&new.png(&new.textures[0]).unwrap()).unwrap().px.chunks_exact(4).all(|p| p == [0, 255, 0, 255]));
         assert_eq!(new.png(&new.textures[1]).unwrap(), st.png(&st.textures[1]).unwrap());
+        // mod live has no room for it, and says the size it takes
+        let e = in_place(&src, &[("0000000000000001.png".into(), big)]).unwrap_err().to_string();
+        assert!(e.starts_with("0000000000000001.png: texture 0000000000000001 is 64 x 64 ") && e.contains("save it at that size"), "{e}");
         // no texture of 128 x 128 to take the form of
         let mid = dir.join("mid.png");
         std::fs::write(&mid, flat_png(128, [0, 0, 255, 255])).unwrap();

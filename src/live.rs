@@ -112,13 +112,31 @@ pub(crate) fn may_end(e: &anyhow::Error) -> bool {
     e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| e.raw_os_error().is_some() && e.kind() != std::io::ErrorKind::NotFound)
 }
 
+/// The executable `--exe` named, for the commands `mod live` prints.
+pub static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The command that builds the archives of the mods folder `root` again; `exe` as `--exe` gave it.
+fn redeploy_command(exe: Option<&Path>, game: &Path, root: &Path) -> String {
+    let exe = exe.map_or(String::new(), |e| format!(" --exe {}", quoted(e)));
+    format!("vicerpf{exe} mod redeploy {} --mods {}", quoted(game), quoted(root))
+}
+
 /// `p` as an argument of a command to paste: absolute, in quotes. A backslash before the closing quote would
-/// take the quote into the argument on Windows (`"G:\"`), so a path that ends in one gets a `.` after it.
+/// take the quote into the argument on Windows (`"G:\"`), so a path that ends in one gets a `.` after it. Windows
+/// takes that `.` for a name in a `\\?\` path, so there the backslash goes, or for a drive the `\\?\` does. In single
+/// quotes elsewhere: a shell reads `$` in double ones.
 fn quoted(p: &Path) -> String {
     let p = if p.as_os_str().is_empty() { Path::new(".") } else { p };
     let mut s = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
+    if cfg!(unix) {
+        return format!("'{}'", s.replace('\'', r"'\''"));
+    }
     if cfg!(windows) && s.ends_with('\\') {
-        s.push('.');
+        s = match s.strip_prefix(r"\\?\").map(|p| p.trim_end_matches('\\')) {
+            Some(p) if p.len() > 2 => format!(r"\\?\{p}"),
+            Some(p) => format!(r"{p}\."),
+            None => format!("{s}."),
+        };
     }
     format!("\"{s}\"")
 }
@@ -457,7 +475,7 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
         // the command that made watch stop may still be at work
         wait_for_lock(root);
         let back = mods::redeploy(ctx, game, root).with_context(|| {
-            let again = format!("`vicerpf mod redeploy {} --mods {}`", quoted(game), quoted(root));
+            let again = format!("`{}`", redeploy_command(EXE.get().map(|p| p.as_path()), game, root));
             // an install that stopped it may have rebuilt them
             let hold = if r.is_err() { "may still hold" } else { "still hold" };
             format!("the archives in {} {hold} the live folder's edits. Fix the cause, then run {again} (Redeploy all in the window). The cause", out.display())
@@ -608,15 +626,28 @@ pub(crate) mod tests {
     #[test]
     fn a_path_in_a_command_is_absolute_and_quoted() {
         let here = std::env::current_dir().unwrap();
-        assert_eq!(quoted(Path::new("")), format!("\"{}\"", here.display()));
-        assert_eq!(quoted(Path::new("my mods")), format!("\"{}\"", here.join("my mods").display()));
+        let q = if cfg!(unix) { '\'' } else { '"' };
+        assert_eq!(quoted(Path::new("")), format!("{q}{}{q}", here.display()));
+        assert_eq!(quoted(Path::new("my mods")), format!("{q}{}{q}", here.join("my mods").display()));
         #[cfg(windows)]
-        for (p, want) in [(r"G:\", r#""G:\.""#), (r"C:\my mods\", r#""C:\my mods\.""#), (r"C:\my mods", r#""C:\my mods""#), ("C:/my mods/", r#""C:\my mods\.""#)] {
+        for (p, want) in [(r"G:\", r#""G:\.""#), (r"C:\my mods\", r#""C:\my mods\.""#), (r"C:\my mods", r#""C:\my mods""#), ("C:/my mods/", r#""C:\my mods\.""#),
+            (r"\\?\G:\", r#""G:\.""#), (r"\\?\C:\my mods\", r#""\\?\C:\my mods""#), (r"\\?\C:\my mods", r#""\\?\C:\my mods""#)] {
             assert_eq!(quoted(Path::new(p)), want);
         }
-        // a backslash is a part of the name there
+        // a backslash is a part of the name there, and so are `$` and a quote
         #[cfg(unix)]
-        assert_eq!(quoted(Path::new("/my mods\\")), "\"/my mods\\\"");
+        for (p, want) in [("/my mods\\", r"'/my mods\'"), ("/$HOME/`x`", "'/$HOME/`x`'"), ("/it's", r"'/it'\''s'")] {
+            assert_eq!(quoted(Path::new(p)), want);
+        }
+    }
+
+    /// The command `mod live` prints has the executable it was started with: without it, that game folder has none.
+    #[test]
+    fn the_command_to_run_again_keeps_the_executable() {
+        let (exe, game, root) = (Path::new("a/g.exe"), Path::new("game"), Path::new("mods"));
+        let end = format!("mod redeploy {} --mods {}", quoted(game), quoted(root));
+        assert_eq!(redeploy_command(None, game, root), format!("vicerpf {end}"));
+        assert_eq!(redeploy_command(Some(exe), game, root), format!("vicerpf --exe {} {end}", quoted(exe)));
     }
 
     /// A whole file and an edit of one entry make the contents the way `mod pack` does: the edit goes on
@@ -1496,7 +1527,7 @@ pub(crate) mod tests {
         .unwrap_err();
         let e = format!("{e:#}");
         assert!(e.starts_with(&format!("the archives in {} still hold the live folder's edits. ", root.join("rpf").display())), "{e}");
-        assert!(e.contains(&format!("run `vicerpf mod redeploy \"{}\" --mods \"{}\"` (Redeploy all in the window). The cause: ", game.display(), root.display())) && e.contains("u.txt.patch.json"), "{e}");
+        assert!(e.contains(&format!("run `vicerpf mod redeploy {} --mods {}` (Redeploy all in the window). The cause: ", quoted(&game), quoted(&root))) && e.contains("u.txt.patch.json"), "{e}");
         assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "AAAA bbbb");
         let _ = std::fs::remove_dir_all(dir);
     }

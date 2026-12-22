@@ -7,3 +7,7 @@
   in the archive, as `vicerpf repack` does. Before, it had none, so the game could miss it.
 - `vicerpf tui` opened on one archive or on a folder below the game folder extracts with that folder in front
   (`out/pack/story000/...`), as `vicerpf extract` does. Before, `mod pack` did not know where the files belong.
+- `mod live` says the size a store's texture has when the new picture has another one. Before, it said the store does not
+  have that texture.
+- The `mod redeploy` command `mod live` prints when it could not rebuild the archives has the `--exe` you gave, and its
+  paths can be pasted on Linux (single quotes) and for a `\\?\` path on Windows.
