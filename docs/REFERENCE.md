@@ -144,7 +144,8 @@ installed mods (`mod list`), each with up and down buttons (`mod order`) and an 
 button (`mod uninstall`: the mod goes and the archives it went into are rebuilt from the others), and
 **Redeploy all** (`mod redeploy`); **Live** keeps the staged changes in step with the running game (`mod
 live` into the mods folder with the installed mods; turning it off gives them their own archives back).
-If the game has an archive of a removed mod open, the panel names the file and says to close the game and redeploy.
+If the game has an archive open that no installed mod uses any more, the panel names the file and says to close the
+game and redeploy.
 The **Tools** panel runs Verify, Verify deeply, Compare with another build (`diff`, the other build chosen
 in the system's folder dialog on Windows, as the older one), Build name list, Build search index and Build
 reference index. These, Check, Redeploy and Live are jobs: the window starts `vicerpf` again with
@@ -162,7 +163,7 @@ requests, not other programs of the same user. `--serve` only serves it, for any
 The window asks once which launcher you play with: VIctory, larp, darner or VODKA. It asks in the Changes panel, and
 at the latest before Build and install, Live or the mod loader's buttons put anything into a mods folder. Those wait
 until you pick. Until then the list under Installed mods is of VIctory's folder. If there are mods in it already, the
-order buttons, Uninstall and Redeploy work on that folder. If there are none, and nothing is left from a removed one, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
+order buttons, Uninstall and Redeploy work on that folder. If there are none, and no archive is left from an earlier change, Redeploy does nothing. The pick is kept in `gui-launcher.txt` beside the name list, and Change under Installed mods
 changes it. For VODKA it asks for the folder with `vodka.exe` in it, and uses `mods` beside that file, or `LARP_MODS_DIR` when that is set. On Windows it
 asks with the system's folder dialog. On Linux and macOS you type the path. When the launcher's folder is gone at the
 next start, the window asks again. It does not change while Redeploy or Live runs. If you change it in
@@ -1938,7 +1939,12 @@ whole file for an archive together with files that go inside it. Uninstalling th
 
 Windows does not let vicerpf delete an archive that the game has open. The archive then stays, and the game still reads
 it. The command warns you and names the file, and `mod list` names it until it is gone. Close the game and run
-`mod redeploy`, or make any other change with `mod install`, `uninstall` or `order`. Each of them deletes it.
+`mod redeploy`, or make any other change with `mod install`, `uninstall` or `order`. Each of them deletes it, but only
+if it is still the same file: vicerpf keeps its size and write time in `mods.json`. If you put a file of your own there,
+vicerpf leaves it alone, says so once and forgets about it.
+
+An archive that 0.9.8 or older left has no size and write time in the list. Only `mod redeploy` deletes that one, so move
+the file out first if it is your own. The same goes if you go back to 0.9.8 for a change, because it drops them.
 
 `mod check` reports unknown entries, converted files that would not go back (image size, unknown
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files

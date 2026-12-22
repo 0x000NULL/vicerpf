@@ -935,6 +935,11 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
 /// on when every rebuilt file it finds is listed with its size and write time.
 pub const SIGNED: &str = "vicerpf-signed.txt";
 
+/// When a file was last written, as Windows counts it (FILETIME).
+pub fn filetime(m: &std::fs::Metadata) -> Result<u64> {
+    Ok(m.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_nanos() as u64 / 100 + 116_444_736_000_000_000)
+}
+
 /// `root`'s list with `built` in it: each of them listed when written in place, else left out; `gone`
 /// (taken away, no mod needs them) left out; the others' lines kept. A line is `<path>\t<size>\t<write time, FILETIME>`, the path as under `root`, lower case.
 pub fn signed_list(root: &Path, gone: &[String], built: &[Built]) -> Result<()> {
@@ -943,9 +948,7 @@ pub fn signed_list(root: &Path, gone: &[String], built: &[Built]) -> Result<()> 
     let mut lines: Vec<String> = std::fs::read_to_string(&p).unwrap_or_default().lines().filter(|l| l.split('\t').next().is_some_and(|r| !ours.contains(&r.to_string()))).map(String::from).collect();
     for b in built.iter().filter(|b| b.signed) {
         let m = std::fs::metadata(&b.dest)?;
-        let unix = m.modified()?.duration_since(std::time::UNIX_EPOCH)?;
-        let filetime = unix.as_nanos() as u64 / 100 + 116_444_736_000_000_000;
-        lines.push(format!("{}\t{}\t{filetime}", b.rel.to_ascii_lowercase(), m.len()));
+        lines.push(format!("{}\t{}\t{}", b.rel.to_ascii_lowercase(), m.len(), filetime(&m)?));
     }
     lines.sort();
     if lines.is_empty() {
