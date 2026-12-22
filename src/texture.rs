@@ -464,11 +464,60 @@ fn encode(dxgi: u32, img: &Image) -> Result<Vec<u8>> {
                     padded[(y * pw + x) * 4..][..4].copy_from_slice(&src[o..o + 4]);
                 }
             }
+            let clear = if matches!(dxgi, 70..=72) { fill_clear(&mut padded, pw) } else { Vec::new() };
             let mut out = vec![0u8; variant.blocks_byte_size(pw as u32, ph as u32)];
             compress_rgba8(variant, &padded, &mut out, pw as u32, ph as u32, pw as u32 * 4);
+            for (k, mask) in clear {
+                clear_block(&mut out[k * 8..][..8], &std::array::from_fn(|i| padded[block_px(k, i, pw)..][..3].try_into().unwrap()), mask);
+            }
             out
         }
     })
+}
+
+/// Where pixel `i` (of 16) of block `k` is in an RGBA image `pw` pixels wide.
+fn block_px(k: usize, i: usize, pw: usize) -> usize {
+    let bw = pw / 4;
+    ((k / bw * 4 + i / 4) * pw + k % bw * 4 + i % 4) * 4
+}
+
+/// The blocks of `px` (whole blocks, `pw` pixels wide) with see-through pixels, alpha under 128, and a bit for each
+/// of those pixels. They take the mean colour of the block's solid ones, so that they don't pull at its colours.
+fn fill_clear(px: &mut [u8], pw: usize) -> Vec<(usize, u16)> {
+    let mut found = Vec::new();
+    for k in 0..px.len() / 64 {
+        let mask = (0..16).filter(|&i| px[block_px(k, i, pw) + 3] < 128).fold(0u16, |m, i| m | 1 << i);
+        if mask == 0 {
+            continue;
+        }
+        let solid = 16 - mask.count_ones();
+        let mean: [u8; 3] = std::array::from_fn(|c| ((0..16).filter(|i| mask >> i & 1 == 0).map(|i| px[block_px(k, i, pw) + c] as u32).sum::<u32>() / solid.max(1)) as u8);
+        for i in (0..16).filter(|i| mask >> i & 1 == 1) {
+            px[block_px(k, i, pw)..][..3].copy_from_slice(&mean);
+        }
+        found.push((k, mask));
+    }
+    found
+}
+
+/// The BC1 block `b` of the colours `px` with the pixels of `mask` see-through: its two colours the other way round,
+/// which makes index 2 their middle and index 3 see-through, and each other pixel the nearest of the three.
+fn clear_block(b: &mut [u8], px: &[[u8; 3]; 16], mask: u16) {
+    let (p, q) = (u16::from_le_bytes([b[0], b[1]]), u16::from_le_bytes([b[2], b[3]]));
+    let (lo, hi) = (p.min(q), p.max(q));
+    let rgb = |v: u16| {
+        let (r, g, b) = ((v >> 11) as i32, (v >> 5 & 63) as i32, (v & 31) as i32);
+        [r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2]
+    };
+    let (l, h) = (rgb(lo), rgb(hi));
+    let three = [l, h, std::array::from_fn(|c| (l[c] + h[c]) / 2)];
+    let bits = (0..16).fold(0u32, |bits, i| {
+        let far = |j: &u32| (0..3).map(|c| (three[*j as usize][c] - px[i][c] as i32).pow(2)).sum::<i32>();
+        bits | if mask >> i & 1 == 1 { 3 } else { (0..3).min_by_key(far).unwrap() } << (2 * i)
+    });
+    b[..2].copy_from_slice(&lo.to_le_bytes());
+    b[2..4].copy_from_slice(&hi.to_le_bytes());
+    b[4..].copy_from_slice(&bits.to_le_bytes());
 }
 
 /// Row-major elements of one level into its stored bytes (the inverse of `detile`); the padding,
@@ -820,6 +869,33 @@ mod tests {
         // level 0: blocks 2 and 3 of rows 2 and 3 (16 a row); level 1 (8 a row): block 1 of row 1; then the first
         assert_eq!(changed, [vec![34, 35, 50, 51], vec![9], vec![0], vec![0], vec![0], vec![0], vec![0]]);
         assert!(pixels(&t, &got[0]).unwrap().px.chunks_exact(4).enumerate().filter(|(i, _)| (8..16).contains(&(i % 64)) && (8..16).contains(&(i / 64))).all(|(_, p)| p == [255, 0, 0, 255]));
+    }
+
+    /// A BC1 texture's see-through pixels stay see-through, on every level made from the image, and the solid
+    /// ones beside them keep their colour.
+    #[test]
+    fn bc1_keeps_what_is_see_through() {
+        let t = texture(71, 64, 64, 7, 9);
+        // red over blue, with a hole: 24 pixels from the middle and further is see-through (green under it)
+        let px = |i: usize| {
+            let (x, y) = ((i % 64) as i32 - 32, (i / 64) as i32 - 32);
+            if x * x + y * y > 24 * 24 { [0, 255, 0, 0] } else if y < 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }
+        };
+        let img = Image { width: 64, height: 64, kind: Px::Rgba8, px: (0..64 * 64).flat_map(px).collect() };
+        let mut entry = t.data.clone();
+        assert!(replace(&mut entry, &t, &img).unwrap());
+        let got = levels(&Texture { data: entry, ..texture(71, 64, 64, 7, 9) }).unwrap();
+        let mut want = img.clone();
+        for (i, lv) in got.iter().enumerate() {
+            if i > 0 {
+                want = half(&want);
+            }
+            let g = decode(71, want.width, want.height, lv).unwrap();
+            let clear = |m: &Image| m.px.chunks_exact(4).map(|p| p[3] < 128).collect::<Vec<_>>();
+            assert_eq!(clear(&g), clear(&want), "level {i}");
+        }
+        let g = decode(71, 64, 64, &got[0]).unwrap();
+        assert!(g.px.chunks_exact(4).zip(img.px.chunks_exact(4)).all(|(g, w)| w[3] == 0 || g == w));
     }
 
     /// An HDR texture's preview: 1.0 is x / (1 + x) = 0.5, then to the power 1/2.2 (186 of 255); a stop

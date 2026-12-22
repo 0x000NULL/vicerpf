@@ -1,0 +1,1 @@
+- A PNG with see-through pixels for a BC1 texture (a decal, a sign, a fence) keeps them. They came out solid before. A pixel with alpha under 128 is see-through, the rest are solid.

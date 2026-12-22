@@ -601,7 +601,8 @@ UTF-8. A refusal names the file and says what to give instead.
   filter), encoded in the texture's own format (BC1-5, BC6H and BC7 by block_compression; BC6H from the
   PNG's samples as values 0 to 1, as a PNG holds no more range; RGBA/BGRA, 16-bit
   R from 16-bit grey, and the pixel formats from the PNG form `convert` writes, the exact inverse) and
-  tiled the way the console reads it. Only what the image changes is encoded again: a block of 4x4
+  tiled the way the console reads it. BC1 has no half see-through pixels: one with alpha under 128 is
+  see-through, and the rest are solid. Only what the image changes is encoded again: a block of 4x4
   (a pixel, in a pixel format) keeps its stored bytes when none of the level-0 pixels it is made from
   changed, so a painted square changes its own blocks and the mip blocks made from them, and the rest
   of the texture, the game's own mip levels included, stays as it was. A 16-bit PNG of an 8-bit
