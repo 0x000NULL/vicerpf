@@ -1342,8 +1342,8 @@ Both:
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
-of the whole entry. The result has not been tried in the game yet, and the command has only been tried on `.ytd` files
-we made ourselves.
+of the whole entry. Seen in game under larp (2026-12-22): DXT1, DXT5 and A8R8G8B8 textures, on a car's instrument
+cluster. DXT3 and BC7 are only tested offline. We only tried it on `.ytd` files we made ourselves, not on one from GTA V.
 
 - DXT1, DXT3, DXT5, BC7 and A8R8G8B8 textures carry over with their names, sizes and pixels. Nothing is compressed
   again.
