@@ -345,7 +345,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             ensure!(taken.insert((r.1, e.ty)), "{}: two entries cannot both take the name {:016x}", a.label, r.1);
         }
     }
-    let (toc, raws) = a.raw_toc(exe)?;
+    let (mut toc, raws) = a.raw_toc(exe)?;
     let mut runs = array_runs(&a.header, &toc).with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
     let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
     ensure!(has(COL_NAME), "{}: no name column", a.label);
@@ -372,6 +372,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             }
         }
     }
+    let starts: Vec<(u64, usize)> = raws.iter().flatten().filter_map(|(c, v)| Some((*c, rd32(v, array_field(*c)?) as usize))).collect();
     let mut items = Vec::new();
     let mut likes = HashMap::new();
     for (new, old) in &edits.like {
@@ -455,14 +456,52 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         let form = collision_row(&mut raw, &c, form, chunk4, &has).with_context(|| format!("{}: entry {name:016x}", a.label))?;
         items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
     }
-    name_lists(&mut items, &changed, &has).with_context(|| a.label.clone())?;
     in_table_order(exe, &mut items);
     let hashes = set_textures(a, &toc, &mut items, &edits.textures).with_context(|| format!("{}: a model's texture list", a.label))?;
     if hashes.is_some() {
         runs.retain(|r| r.0 != COL_TEXTURES); // written anew
     }
+    if !edits.delete.is_empty() {
+        drop_arrays(&mut toc, &mut items, &mut runs, starts);
+    }
+    // after `drop_arrays`: a new list is not in the old table yet
+    name_lists(&mut items, &changed, &has).with_context(|| a.label.clone())?;
     let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, hashes.as_deref())?;
     Ok((toc_bytes, items, offsets))
+}
+
+/// Takes the arrays of entries taken out from the runs `lay_out` copies: the ones still used move up in `toc`, to a place
+/// of the same alignment. Left in, they would be data no value points at, and the archive written could not be rebuilt
+/// (`array_runs`). An archive with `COL_BLOCKS`, whose blocks lie in its run too, keeps them.
+fn drop_arrays(toc: &mut [u8], items: &mut [Item], runs: &mut Vec<(u64, usize, usize)>, mut starts: Vec<(u64, usize)>) {
+    if runs.iter().any(|r| r.0 == COL_BLOCKS) {
+        return;
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    runs.retain_mut(|(col, start, end)| {
+        let k = array_field(*col).unwrap_or(0);
+        let old = toc[*start..*end].to_vec();
+        let mut at = *start;
+        let mut moved = HashMap::new();
+        for (i, &(_, s)) in starts.iter().enumerate().filter(|(_, s)| s.0 == *col) {
+            if !items.iter().flat_map(|it| &it.raw).any(|(c, v)| c == col && rd32(v, k) as usize == s) {
+                continue;
+            }
+            let e = starts.get(i + 1).filter(|n| n.0 == *col).map_or(*end, |n| n.1);
+            let to = at + (s - at) % 16;
+            toc[at..to].fill(0);
+            toc[to..to + e - s].copy_from_slice(&old[s - *start..e - *start]);
+            moved.insert(s, to);
+            at = to + e - s;
+        }
+        for (_, v) in items.iter_mut().flat_map(|it| &mut it.raw).filter(|r| r.0 == *col) {
+            let to = moved[&(rd32(v, k) as usize)] as u32;
+            v[k..k + 4].copy_from_slice(&to.to_le_bytes());
+        }
+        *end = at;
+        at > *start
+    });
 }
 
 /// Gives `items` the texture lists of `lists`. The lists are indices into chunk 4's sorted hashes, so new hashes move
@@ -2008,6 +2047,11 @@ mod tests {
         let (_, l, c4, w, n) = write(&p2, "3.rpf", vec![], &Edits { textures: vec![(key(2), (100..400).collect())], ..Default::default() });
         assert_eq!((&l[&1], l[&2].as_ref().unwrap().len(), c4.len(), w), (&Some(vec![10, 30]), 300, 304, vec![2; 4]));
         assert!(n.entries.iter().all(|e| n.read(&exe, e).unwrap() == vec![e.name as u8; 40]));
+        // taking entries out takes their lists too: what is written can be rebuilt again, and the lists left are the same
+        let (p4, l, _, _, _) = write(&p2, "4.rpf", vec![], &Edits { delete: vec![key(1), key(3)], ..Default::default() });
+        assert_eq!((l.len(), &l[&2], &l[&4]), (2, &Some(vec![30]), &Some(vec![10, 30])));
+        let (_, l, _, _, _) = write(&p4, "5.rpf", vec![add(7)], &Edits { delete: vec![key(2)], ..Default::default() });
+        assert_eq!((l.len(), &l[&4], &l[&7]), (2, &Some(vec![10, 30]), &None));
         // refused: an entry that isn't there, columns taken by an entry that is, and from one that isn't
         let a = Archive::open(&exe, &p2).unwrap();
         for (changes, edits, why) in [
@@ -2301,6 +2345,15 @@ mod tests {
         let mut items = vec![item(vec![name(4), (COL_NAMES, vec![9; 8])], 11), item(vec![name(4)], 6)];
         name_lists(&mut items, &[(4, Some(11)), (4, Some(6))].into(), &|_| true).unwrap();
         assert_eq!(items[0].raw, [name(4), (COL_NAMES, vec![9; 8])]);
+        // a new room while another is taken out, and while all of them are
+        for gone in [vec![1], vec![1, 4]] {
+            let edits = Edits { delete: gone.iter().flat_map(|&n| [(n, Some(11)), (n, Some(6))]).collect(), ..Default::default() };
+            rebuild_edits(&exe, &a1, vec![change(8, 11, vec![3; 50]), change(8, 6, bounds())], &edits, &mut std::fs::File::create(&p[7]).unwrap()).unwrap();
+            let mut left = want.clone();
+            left.retain(|k, _| !gone.contains(&k.0));
+            left.insert((8, Some(11)), vec![8]);
+            assert_eq!(lists(&exe, &Archive::open(&exe, &p[7]).unwrap()), left);
+        }
         // an archive without the column: refused only where a list is needed
         cols.retain(|c| c.0 != COL_NAMES);
         empty_archive(&p[4], &cols);
