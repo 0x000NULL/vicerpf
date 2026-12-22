@@ -249,7 +249,6 @@ function pick(accept, onFile, many) { const i = document.createElement('input');
 
 // The text of the staged file `f`, or null when there is none. One that does not read is an error: its editor would replace it.
 async function stagedText(f) {
-  if (!staged.includes(f)) return null;
   staged = await (await api('/api/staged')).json(); renderStaged();
   return staged.includes(f) ? (await api('/api/staged-file?f=' + enc(f))).text() : null;
 }
