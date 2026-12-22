@@ -1362,10 +1362,33 @@ cluster. DXT3 and BC7 are only tested offline. We only tried it on `.ytd` files 
   it stops with an error. Save the `.ytd` again so that each texture has its own pixels.
 - The game asks for a texture by name. The new dictionary replaces the whole old one, so it needs every texture name
   the old one had.
-- A GTA VI car's body textures are not in a dictionary. They are in the texture stores (`.ttpf`), which this command
-  doesn't write.
+- A GTA VI car's body textures are not in a dictionary. They are in the texture stores (`.ttpf`): use `--map`, below.
 - It reads the `.ytd` of GTA V Legacy (resource version 13). One from GTA V Enhanced stops with an error.
 - The dictionary is laid out for the Xbox build only.
+
+`vicerpf gta5 textures car.ytd --map names.txt --game <game folder> -o <mod folder>` puts the textures into GTA VI's
+texture stores instead. You say which texture replaces which in `names.txt`, one a line: the GTA V name, a comma, then
+the GTA VI name or its 16 hex digits. Lines that start with `#` are skipped.
+
+```
+# GTA V name, GTA VI texture
+adder_body, e2a94fec5fcbceb5
+adder_livery, my_new_livery
+```
+
+`vicerpf refs <game folder> <path of the model>` lists the textures a GTA VI car uses. Each texture is written as
+`<mod folder>/<store>.ttpf/<16 hex digits>.png`, in the store the game keeps it in. Run `mod check` next: it reports a
+texture its store can't take. It has not been tried in the game yet.
+
+- The store keeps its own format, mostly BC7. So the picture is compressed again and loses a little quality, and its mip
+  levels are made from the largest one.
+- Many cars share textures. A changed one shows on every car that uses it.
+- A name the game doesn't have becomes a new texture, in `ttdb_vehicles_loose_0_1.ttpf` or `_1_1` by its hash. Nothing
+  shows it until a model or a sticker asks for it.
+- The new size may differ from the old one, but the store needs another texture of that size.
+- `mod pack` writes the whole store again, and the vehicle stores are 195 to 890 MB. To use
+  two mods that change one store, put both in with `mod install`.
+- DXT3 textures are left out. Normal and specular maps go in as they are, but GTA VI may use their channels differently.
 
 ## Mods
 
