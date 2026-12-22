@@ -2308,6 +2308,7 @@ mod tests {
     /// Once vicerpf is closing it takes no change, one that waited behind the last included. What only reads still answers.
     #[test]
     fn no_change_is_taken_while_it_closes() {
+        let _one = mods::tests::one_temp();
         let (d, env) = crate::launcher::tests::world("gui-closing");
         let ctx = no_game();
         let app = window(&ctx, &d, false, &env);
