@@ -430,14 +430,23 @@ pub struct Lock {
 }
 
 fn lock(root: &Path) -> Result<Lock> {
-    let made = !root.exists();
     let dir = root.join("vicerpf");
-    std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock")).with_context(|| format!("opening {}", dir.join("lock").display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Lock { _file: file, root: root.to_path_buf(), made }),
-        Err(std::fs::TryLockError::WouldBlock) => bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, the window's Build and install): run this again when it has finished", root.display()),
-        Err(std::fs::TryLockError::Error(e)) => Err(e).with_context(|| format!("locking {}", dir.join("lock").display())),
+    let (mut made, mut tries) = (false, 0);
+    loop {
+        made |= !root.exists();
+        // opened again for each try: a command that ends with nothing installed removes the file
+        let file = std::fs::create_dir_all(&dir)
+            .with_context(|| format!("making {}", dir.display()))
+            .and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("lock")).with_context(|| format!("opening {}", dir.join("lock").display())));
+        match file.map(|f| (f.try_lock(), f)) {
+            Ok((Ok(()), file)) => return Ok(Lock { _file: file, root: root.to_path_buf(), made }),
+            Ok((Err(std::fs::TryLockError::Error(e)), _)) => return Err(e).with_context(|| format!("locking {}", dir.join("lock").display())),
+            Err(e) if tries == 0 || tries == 20 => return Err(e),
+            Ok(_) if tries == 20 => bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, the window's Build and install): run this again when it has finished", root.display()),
+            // up to a second: on Linux a program being started has a copy of every open file, so a lock that was let go is held a moment longer
+            _ => tries += 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -3243,6 +3252,59 @@ pub(crate) mod tests {
         assert!(format!("{e:#}").contains("link or junction"), "{e:#}");
         checked(&src, json!({ "name": "m", "files": ["a.rpf/hello.txt"] })).unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A lock that is let go within a second is waited for, also when the command that held it removes the file and
+    /// the folders. One that is held longer is refused with the note, after that second.
+    #[test]
+    fn a_lock_let_go_within_a_second_is_waited_for() {
+        let dir = new_temp("lock-wait").unwrap();
+        for installed in [true, false] {
+            let root = dir.join(format!("mods-{installed}"));
+            let held = lock(&root).unwrap();
+            if installed {
+                std::fs::write(root.join("vicerpf").join("mods.json"), b"{}").unwrap();
+            }
+            let at = std::time::Instant::now();
+            let e = lock(&root).err().expect("two hold the lock");
+            assert!(format!("{e:#}").contains("another vicerpf command") && at.elapsed().as_millis() >= 1000, "{e:#}, after {:?}", at.elapsed());
+            let ends = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                drop(held);
+            });
+            let got = lock(&root).unwrap_or_else(|e| panic!("installed {installed}: {e:#}"));
+            ends.join().unwrap();
+            assert!(lock(&root).is_err(), "installed {installed}: two hold the lock");
+            drop(got);
+            assert_eq!(root.exists(), installed, "the folder it made");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On Linux a program that another thread starts holds a copy of the lock until it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_starts_does_not_hold_the_lock() {
+        let dir = new_temp("lock-start").unwrap();
+        let root = dir.join("mods");
+        drop(lock(&root).unwrap());
+        std::fs::create_dir_all(root.join("vicerpf")).unwrap();
+        std::fs::write(root.join("vicerpf").join("mods.json"), b"{}").unwrap();
+        let end = std::sync::atomic::AtomicBool::new(false);
+        let failed = std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !end.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::process::Command::new("true").status().unwrap();
+                    }
+                });
+            }
+            let failed = (0..2000).filter(|_| lock(&root).is_err()).count();
+            end.store(true, std::sync::atomic::Ordering::Relaxed);
+            failed
+        });
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(failed, 0, "of 2000");
     }
 
     /// One command at a time: while one holds the folder, another change is refused and `mod list` removes
