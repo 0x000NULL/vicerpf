@@ -251,13 +251,62 @@ pub(crate) fn virt_of(e: &vicerpf_core::rpf::Entry, len: usize) -> Result<u64> {
     (len as u64).checked_sub(phys).filter(|&v| v > 0).with_context(|| format!("the whole file is {len} bytes, too short for this resource: its physical block alone is {phys}"))
 }
 
-/// Why the game would crash on `d`, which reads here: a part of it across two of the game's memory blocks, in the
-/// two kinds of resource vicerpf makes longer (PSO data and clips).
-fn cut(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
-    if name.to_ascii_lowercase().ends_with(&pf.ext("cd")) {
-        return crate::clip::cut_sequence(d, virt as usize);
+/// Why the game would crash on `d`, which reads here: a part of it across two of the game's memory blocks. The parts
+/// are the regions of PSO data, the sequences of clips, the textures of a dictionary, and the vertices and meshlets
+/// of a model.
+pub(crate) fn cut(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
+    let (name, v) = (name.to_ascii_lowercase(), virt as usize);
+    let is = |k: &str| name.ends_with(&pf.ext(k));
+    if is("cd") {
+        return crate::clip::cut_sequence(d, v);
     }
-    crate::pso::resource::cut_region(d, virt as usize)
+    if virt == 0 || !["td", "vert", "dr", "dd", "ft"].iter().any(|k| is(k)) {
+        return crate::pso::resource::cut_region(d, v);
+    }
+    let parts: Vec<(String, usize, usize)> = match is("td") {
+        true => crate::texture::dictionary(pf, d, v).ok()?.into_iter().map(|t| (format!("the texture {}", t.name), t.at, t.data.len())).collect(),
+        false => crate::model::data_parts(d, v, is("vert")).ok()?.into_iter().map(|(k, at, len)| (format!("a piece of its {k}"), at, len)).collect(),
+    };
+    let (i, cut) = write::cut_part(v, d.len().checked_sub(v)?, parts.iter().map(|p| (p.1, p.2)))?;
+    let (what, at, len) = &parts[i];
+    Some(format!("{what} (0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}: the game crashes on it"))
+}
+
+/// `cut` for what `add`, `replace`, `repack` and `patch` put into `a`, in place of the entry it has or as a new one.
+pub(crate) fn cut_changes(ctx: &Ctx, a: &Archive, changes: &[write::Change]) -> Result<()> {
+    for c in changes {
+        let old = a.entries.iter().find(|e| (e.name, e.ty) == (c.name, c.ty));
+        let len = c.bytes.len() as u64;
+        let (name, virt) = match old {
+            Some(e) if e.virt == 0 => continue,
+            Some(e) => (ctx.name(e), c.virt.unwrap_or_else(|| len.saturating_sub(e.size - e.virt))),
+            None => (format!("{:016x}{}", c.name, c.ty.and_then(|t| ctx.exe.ext(t)).map_or(String::new(), |x| format!(".{x}"))), c.virt.unwrap_or(len)),
+        };
+        if let Some(why) = cut(ctx.exe.platform, &c.bytes, &name, virt) {
+            bail!("{}/{name}: {why}", a.label);
+        }
+    }
+    Ok(())
+}
+
+/// Why a new entry `rel` whose contents are `d` cannot go into `a`: it does not read as what its name or its header
+/// says, it holds nothing, or it is of another kind than the archive's own resources of its type. `virt` is what a
+/// resource file's header gives. A replacement is asked the same against the entry it replaces (`check_raw`).
+fn new_problem(ctx: &Ctx, a: &Archive, rel: &str, ty: Option<u8>, d: &[u8], virt: Option<u64>) -> Option<String> {
+    let pf = ctx.exe.platform;
+    // without a header there is no physical block: all of it is virtual
+    let v = virt.unwrap_or(d.len() as u64);
+    let hint = if virt.is_none() { ". One with a physical block is added from a loose or sized resource file, which says where its blocks part" } else { "" };
+    match contents(pf, d, &rel.to_ascii_lowercase(), v, !crate::convert::pso_resource(d)) {
+        Some((k, _, Err(err))) => return Some(format!("the new entry is {k}; the file does not read as one: {err:#}{hint}")),
+        Some((k, what, Ok(0))) if matches!(what, "textures" | "vertex buffers" | "drawables") && !(what == "textures" && crate::texture::empty_dictionary(d, v as usize)) => return Some(format!("the new entry is {k} ({what}); the file holds none{hint}")),
+        Some(_) => return None,
+        None => {}
+    }
+    virt?;
+    let like = a.entries.iter().find(|e| e.virt > 0 && e.ty == ty && ty.is_some())?;
+    let k = kind(&a.read(&ctx.exe, like).ok()?)?;
+    (kind(d) != Some(k)).then(|| format!("{} of the same type is {k}, the file is not", ctx.name(like)))
 }
 
 /// A sized resource file (VicePeds' `VRES`): `VRES`, u32 1, u32 virtual block bytes, u32 physical block
@@ -287,8 +336,8 @@ pub(crate) fn resource_file(bytes: Vec<u8>) -> (Option<u64>, Vec<u8>) {
 /// Puts into `edits` the texture list of each model in `changes` whose entry has none, or one without a texture the
 /// new model names. A list given already stays, and so does one that has them all (some list more than the model's own)
 /// or one whose model named the same textures before. Gives the places in `changes` of the new models that name
-/// textures where the archive has no column for the lists, so they get none.
-pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<Item = &'c write::Change>, edits: &mut write::Edits) -> Result<Vec<usize>> {
+/// textures where the archive has no column for the lists, so they get none. `label` names a change in an error.
+pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<Item = &'c write::Change>, edits: &mut write::Edits, label: &dyn Fn(usize) -> String) -> Result<Vec<usize>> {
     let (mut have, mut unlisted) = (None, Vec::new());
     let column = a.columns.iter().any(|c| c.0 == rpf::COL_TEXTURES);
     // the platform's own types of a model (.zdr on Xbox): `ext` gives them with the dot
@@ -308,7 +357,7 @@ pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<I
             }
             continue;
         }
-        let list = crate::model::listed_textures(&c.bytes, virt as usize)?;
+        let list = crate::model::listed_textures(&c.bytes, virt as usize).with_context(|| format!("{}: its texture list", label(n)))?;
         // the same textures as the entry's model now: the archive's list is as the game had it, and stays
         let set = |l: &[u64]| l.iter().copied().collect::<std::collections::BTreeSet<_>>();
         let now = old.map(|i| &a.entries[i]).filter(|e| e.virt > 0).and_then(|e| crate::model::listed_textures(&a.read(&ctx.exe, e).ok()?, e.virt as usize).ok());
@@ -317,7 +366,7 @@ pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<I
         }
         let lists = match &have {
             Some(l) => l,
-            None => have.insert(a.texture_lists(&ctx.exe)?),
+            None => have.insert(a.texture_lists(&ctx.exe).with_context(|| format!("{}: the archive's texture lists", label(n)))?),
         };
         // an entry added like another starts with that one's list
         let from = old.or_else(|| edits.like.iter().find(|l| l.0 == key).and_then(|l| a.entries.iter().position(|e| (e.name, e.ty) == l.1)));
@@ -578,8 +627,8 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 let hash32 = hash32.or_else(|| crate::joaat_of(a, name));
                 // a new resource with a physical block comes as a loose or sized resource file, which says its blocks
                 let (virt, bytes) = resource_file(bytes);
-                // without that header there is no physical block: all of it is virtual
-                r.errors.extend(cut(ctx.exe.platform, &bytes, rel, virt.unwrap_or(bytes.len() as u64)).map(|why| format!("{path}: {why}")));
+                let why = new_problem(ctx, a, rel, ty, &bytes, virt).or_else(|| cut(ctx.exe.platform, &bytes, rel, virt.unwrap_or(bytes.len() as u64)));
+                r.errors.extend(why.map(|why| format!("{path}: {why}")));
                 changes.push((path, write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
             }
         }
@@ -670,9 +719,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         }
         edits.like.retain(|l| l.0 != key);
     }
-    match texture_lists(ctx, a, changes.iter(), &mut edits) {
+    match texture_lists(ctx, a, changes.iter(), &mut edits, &|i| paths[i].clone()) {
         Ok(l) => r.warnings.extend(l.into_iter().map(|i| format!("{}: {UNLISTED}", paths[i]))),
-        Err(e) => r.errors.push(format!("{}: a model's texture list: {e:#}", a.label)),
+        Err(e) => r.errors.push(format!("{e:#}")),
     }
     let edited = !edits.is_empty();
     match out {
@@ -1604,7 +1653,7 @@ pub(crate) mod tests {
         let (name, ty, hash32) = write::naming(&ctx.exe, "vh_test_billboard.zdr");
         let changes = || vec![write::Change { virt: Some(e.virt), name, hash32, ty, bytes: bytes.clone(), raw: false }];
         let mut edits = write::Edits { delete: a.entries.iter().map(|e| (e.name, e.ty)).collect(), like: vec![((name, ty), (e.name, e.ty))], ..Default::default() };
-        texture_lists(&ctx, &a, changes().iter(), &mut edits).unwrap();
+        texture_lists(&ctx, &a, changes().iter(), &mut edits, &|i| i.to_string()).unwrap();
         let out = std::env::temp_dir().join(format!("vicerpf-newprop-{}.rpf", std::process::id()));
         write::rebuild_edits(&ctx.exe, &a, changes(), &edits, &mut std::fs::File::create(&out).unwrap()).unwrap();
         let n = Archive::open(&ctx.exe, &out).unwrap();
@@ -1699,7 +1748,7 @@ pub(crate) mod tests {
             let (e, m) = (&a.entries[stock], &a.entries[i]);
             let c = write::Change { virt: Some(m.virt), name: e.name, hash32: e.hash32, ty: e.ty, bytes: a.read(&ctx.exe, m).unwrap(), raw: false };
             let mut edits = write::Edits::default();
-            texture_lists(&ctx, &a, [&c].into_iter(), &mut edits).unwrap();
+            texture_lists(&ctx, &a, [&c].into_iter(), &mut edits, &|i| i.to_string()).unwrap();
             edits.textures
         };
         assert!(edits(stock).is_empty());
@@ -1771,6 +1820,239 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Columns of an archive with resources and texture lists.
+    const RESOURCES: [(u64, u16); 5] = [(COL_LOC, 24), (COL_NAME, 8), (rpf::COL_TEXTURES, 8), (COL_LOC_RSC, 20), (rpf::COL_CHUNKS, 8)];
+
+    /// A context whose type 11 is `ext`, and a new folder.
+    fn typed(ext: &str, dir: &str) -> (Ctx, PathBuf) {
+        let mut exts = vec![""; 12];
+        exts[11] = ext;
+        let dir = std::env::temp_dir().join(format!("vicerpf-{dir}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (Ctx { exe: Exe::with_exts(&exts), ..ctx() }, dir)
+    }
+
+    /// `d` as a sized resource file.
+    fn vres(d: &[u8], virt: usize) -> Vec<u8> {
+        [&b"VRES"[..], &1u32.to_le_bytes(), &(virt as u32).to_le_bytes(), &((d.len() - virt) as u32).to_le_bytes(), d].concat()
+    }
+
+    /// A PSO resource whose one region is whole, the same with the region across two blocks, and the virtual size.
+    fn whole_and_cut() -> (Vec<u8>, Vec<u8>, usize) {
+        let (mut whole, virt) = crate::pso::resource::tests::resource(&[(0xB2, 4, &[(0x61, 0, 21, 0, 0)])], (0xE1, &[]), &[(0xB2, 7u32.to_le_bytes().to_vec())], 1);
+        whole.resize(virt as usize + 16, 0);
+        let mut cut = whole.clone();
+        let rg = u64::from_le_bytes(whole[0x38..0x40].try_into().unwrap()) as usize - 0x5000_0000;
+        cut[rg + 4..rg + 8].copy_from_slice(&8u32.to_le_bytes());
+        cut[rg + 8..rg + 16].copy_from_slice(&(0x5000_0000 + virt - 4).to_le_bytes());
+        (whole, cut, virt as usize)
+    }
+
+    /// The errors `rebuild` finds in `bytes` given as the new entry `rel` of `a`.
+    fn new_errors(ctx: &Ctx, a: &Archive, dir: &Path, rel: &str, bytes: &[u8]) -> Vec<String> {
+        std::fs::write(dir.join("given"), bytes).unwrap();
+        let mut r = Report::default();
+        if let Err(e) = rebuild(ctx, a, vec![(vec![rel.into()], dir.join("given"))], None, &mut r) {
+            r.errors.push(format!("{e:#}"));
+        }
+        r.errors
+    }
+
+    /// A new model whose file has a good header and a body that is none is refused as a replacement is, and so is a
+    /// new PSO resource that is not one; whole ones pass.
+    #[test]
+    fn a_new_resource_that_does_not_read_is_an_error() {
+        let (ctx, dir) = typed("zdr", "newbad");
+        let (model, virt) = crate::model::tests::textured_model(0xABCD, 0x100, 0);
+        write::resource_archive(&dir.join("m.rpf"), &RESOURCES, 1, 11, virt as u32, &model);
+        let a = Archive::open(&ctx.exe, &dir.join("m.rpf")).unwrap();
+        let bad = new_errors(&ctx, &a, &dir, "bad.zdr", &vres(&vec![0xFF; model.len()], virt));
+        assert!(bad.len() == 1 && bad[0].contains("bad.zdr: the new entry is") && bad[0].contains("the file holds none"), "{bad:?}");
+        assert_eq!(new_errors(&ctx, &a, &dir, "good.zdr", &vres(&model, virt)), [""; 0]);
+
+        // a dictionary without textures, as the game has some of, is one; one of zeros is not
+        let (ctx, dir3) = typed("ztd", "newempty");
+        let mut empty = vec![0u8; 96];
+        empty[8..16].copy_from_slice(&0x5000_0040u64.to_le_bytes());
+        empty[0x18] = 1;
+        empty[0x48] = 1;
+        write::resource_archive(&dir3.join("t.rpf"), &RESOURCES, 1, 11, 96, &empty);
+        let a = Archive::open(&ctx.exe, &dir3.join("t.rpf")).unwrap();
+        assert_eq!(new_errors(&ctx, &a, &dir3, "empty.ztd", &vres(&empty, 96)), [""; 0]);
+        let bad = new_errors(&ctx, &a, &dir3, "zeros.ztd", &vres(&[0; 96], 96));
+        assert!(bad.len() == 1 && bad[0].contains("the file holds none"), "{bad:?}");
+        let _ = std::fs::remove_dir_all(dir3);
+
+        let (ctx, dir2) = typed("zmt", "newbadpso");
+        let (whole, _, virt) = whole_and_cut();
+        write::resource_archive(&dir2.join("p.rpf"), &RESOURCES, 1, 11, virt as u32, &whole);
+        let a = Archive::open(&ctx.exe, &dir2.join("p.rpf")).unwrap();
+        let bad = new_errors(&ctx, &a, &dir2, "bad.zmt", &vres(&vec![0xFF; whole.len()], virt));
+        assert!(bad.len() == 1 && bad[0].contains("bad.zmt") && bad[0].contains("is a PSO resource, the file is not"), "{bad:?}");
+        assert_eq!(new_errors(&ctx, &a, &dir2, "good.zmt", &vres(&whole, virt)), [""; 0]);
+        let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(dir2));
+    }
+
+    /// `replace` and `add` (`Ctx::write`, as `repack` and `patch`) refuse a resource with a part across two blocks
+    /// and write nothing; a whole one goes in.
+    #[test]
+    fn add_and_replace_refuse_a_part_across_two_blocks() {
+        let (ctx, dir) = typed("zmt", "addcut");
+        let (whole, cut, virt) = whole_and_cut();
+        write::resource_archive(&dir.join("p.rpf"), &RESOURCES, 1, 11, virt as u32, &whole);
+        let put = |name: u64, virt: Option<u64>, bytes: &[u8], out: &str| {
+            let a = Archive::open(&ctx.exe, &dir.join("p.rpf")).unwrap();
+            let c = write::Change { virt, name, hash32: None, ty: Some(11), bytes: bytes.to_vec(), raw: false };
+            ctx.write(vec![], a, vec![c], &dir.join(out)).err().map(|e| format!("{e:#}"))
+        };
+        let v = Some(virt as u64);
+        // replace by a resource file, replace by a plain one, add
+        for (i, (name, virt)) in [(1, v), (1, None), (2, v)].into_iter().enumerate() {
+            let e = put(name, virt, &cut, &format!("cut{i}.rpf")).unwrap_or_default();
+            assert!(e.contains(&format!("{name:016x}.zmt: ")) && e.contains("lies across two of the game's memory blocks"), "{i}: {e:?}");
+            assert!(!dir.join(format!("cut{i}.rpf")).exists(), "{i}");
+            assert_eq!(put(name, virt, &whole, &format!("whole{i}.rpf")), None, "{i}");
+            assert!(dir.join(format!("whole{i}.rpf")).is_file());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A model's vertices and a dictionary's texture across two blocks of the physical part are named; ending on the
+    /// block's edge is fine.
+    #[test]
+    fn a_model_or_texture_across_two_blocks_is_named() {
+        let pf = Exe::empty().platform;
+        let model = |at| {
+            let (d, virt) = crate::model::tests::textured_model(1, 0x1_0100, at);
+            cut(pf, &d, "X.ZDR", virt as u64)
+        };
+        assert_eq!([0, 0xFFDC, 0x1_0000].map(model), [None, None, None]);
+        let why = model(0xFFF8).unwrap();
+        assert!(why.starts_with("a piece of its vertices (0x24 bytes at 0x106f8) lies across two") && why.contains("part at 0x10700"), "{why}");
+        // a dictionary of one 8x8 texture of 256 bytes
+        let dictionary = |at: u64| {
+            let mut d = vec![0u8; 0x100 + 0x1_0200];
+            let mut put = |o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
+            put(0x20, &0x5000_00F0u64.to_le_bytes());
+            put(0x28, &1u16.to_le_bytes());
+            put(0x30, &0x5000_0040u64.to_le_bytes());
+            put(0x38, &1u16.to_le_bytes());
+            put(0x40, &0x5000_0050u64.to_le_bytes());
+            put(0x58, &64u32.to_le_bytes());
+            put(0x5C, &4u16.to_le_bytes());
+            put(0x68, &(0x6000_0000 + at).to_le_bytes());
+            put(0x88, &[8, 0, 8, 0, 1, 0, 1, 28, 5, 0, 1]);
+            put(0xF0, &7u32.to_le_bytes());
+            assert_eq!(crate::texture::dictionary(pf, &d, 0x100).unwrap().len(), 1);
+            cut(pf, &d, "x.ztd", 0x100)
+        };
+        assert_eq!([0, 0xFF00, 0x1_0000].map(dictionary), [None, None, None]);
+        let why = dictionary(0xFF80).unwrap();
+        assert!(why.starts_with("the texture 0x00000007 (0x100 bytes at 0x10080) lies across two"), "{why}");
+    }
+
+    /// A new model lists the textures its shaders name, without `.textures`: in a mod and with `add`.
+    #[test]
+    fn a_new_model_lists_its_textures() {
+        let (ctx, dir) = typed("zdr", "autolist");
+        let (stock, virt) = crate::model::tests::textured_model(0xAAAA, 0x100, 0);
+        let (new, _) = crate::model::tests::textured_model(0xBBBB, 0x100, 0);
+        write::resource_archive(&dir.join("m.rpf"), &RESOURCES, 1, 11, virt as u32, &stock);
+        let a = Archive::open(&ctx.exe, &dir.join("m.rpf")).unwrap();
+        std::fs::write(dir.join("new"), vres(&new, virt)).unwrap();
+        let mut r = Report::default();
+        rebuild(&ctx, &a, vec![(vec!["n.zdr".into()], dir.join("new"))], Some(&mut std::fs::File::create(dir.join("mod.rpf")).unwrap()), &mut r).unwrap();
+        assert!(r.errors.is_empty() && !r.warnings.iter().any(|w| w.contains(UNLISTED)), "{:?} {:?}", r.errors, r.warnings);
+        let (name, ty, hash32) = write::naming(&ctx.exe, "n.zdr");
+        let c = write::Change { virt: Some(virt as u64), name, hash32, ty, bytes: new, raw: false };
+        ctx.write(vec![], a, vec![c], &dir.join("add.rpf")).unwrap();
+        let listed = ["mod.rpf", "add.rpf"].map(|f| {
+            let a = Archive::open(&ctx.exe, &dir.join(f)).unwrap();
+            let i = a.entries.iter().position(|e| (e.name, e.ty) == (name, ty)).unwrap();
+            a.texture_lists(&ctx.exe).unwrap().swap_remove(i)
+        });
+        assert_eq!(listed, [Some(vec![0xBBBB]), Some(vec![0xBBBB])]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The error about a model's texture list names the model.
+    #[test]
+    fn a_texture_list_error_names_the_model() {
+        let (ctx, dir) = typed("zdr", "listerr");
+        let (model, virt) = crate::model::tests::textured_model(1, 0x100, 0);
+        write::resource_archive(&dir.join("m.rpf"), &RESOURCES, 1, 11, virt as u32, &model);
+        let a = Archive::open(&ctx.exe, &dir.join("m.rpf")).unwrap();
+        let (name, ty, hash32) = write::naming(&ctx.exe, "short.zdr");
+        // a virtual block longer than the file, which `resource_file` never gives
+        let c = write::Change { virt: Some(0x7000), name, hash32, ty, bytes: model, raw: false };
+        let e = texture_lists(&ctx, &a, [&c].into_iter(), &mut write::Edits::default(), &|_| "x.rpf/short.zdr".into()).unwrap_err();
+        assert!(format!("{e:#}").starts_with("x.rpf/short.zdr: its texture list: "), "{e:#}");
+        let e = ctx.write(vec![], a, vec![c], &dir.join("out.rpf")).unwrap_err();
+        assert!(format!("{e:#}").contains(&format!("m.rpf: entry {name:016x}: its texture list: ")), "{e:#}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nothing `new_problem` and `cut` refuse is in the game: every `VICERPF_SAMPLE`th (20th) model, texture and
+    /// vertex buffer dictionary of the package reads, holds something (or is an empty texture dictionary) and has no part across two blocks, and the
+    /// resources of a type in one archive are of one kind.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn no_stock_resource_is_refused() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let every = std::env::var("VICERPF_SAMPLE").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+        let pf = ctx.exe.platform;
+        // type -> all, read, split in blocks, without a physical block, does not read, holds none, cut
+        let mut by = std::collections::BTreeMap::<String, [usize; 7]>::new();
+        let (mut n, mut mixed, mut kinds, mut bad) = (0usize, Vec::new(), 0usize, Vec::new());
+        for a in ctx.archives(&dir).unwrap() {
+            let mut seen = std::collections::HashMap::<Option<u8>, Option<&str>>::new();
+            for e in &a.entries {
+                let Some(x) = e.ty.and_then(|t| ctx.exe.ext(t)) else { continue };
+                let model = ["dr", "dd", "ft", "td", "vert"].iter().any(|k| format!(".{x}") == pf.ext(k));
+                if !model && e.virt == 0 {
+                    continue;
+                }
+                n += 1;
+                let first = !seen.contains_key(&e.ty);
+                if model {
+                    by.entry(x.to_string()).or_default()[0] += 1;
+                }
+                if !first && n % every != 0 {
+                    continue;
+                }
+                let Ok(d) = a.read(&ctx.exe, e) else { continue };
+                let k = kind(&d);
+                kinds += 1;
+                if *seen.entry(e.ty).or_insert(k) != k {
+                    mixed.push(format!("{}: {x}", a.label));
+                }
+                if !model {
+                    continue;
+                }
+                let t = by.get_mut(x).unwrap();
+                let name = ctx.name(e);
+                t[1] += 1;
+                t[2] += [e.virt, d.len() as u64 - e.virt].iter().any(|&n| n > 0x1_0000 && n % 0x1_0000 != 0) as usize;
+                t[3] += (e.virt == 0) as usize;
+                let r = contents(pf, &d, &name.to_ascii_lowercase(), e.virt, true);
+                let c = cut(pf, &d, &name, e.virt);
+                t[4] += matches!(r, Some((_, _, Err(_)))) as usize;
+                t[5] += matches!(r, Some((_, _, Ok(0)))) as usize;
+                t[6] += c.is_some() as usize;
+                let empty = format!(".{x}") == pf.ext("td") && crate::texture::empty_dictionary(&d, e.virt as usize);
+                if c.is_some() || !(empty || matches!(r, Some((_, _, Ok(1..))))) {
+                    bad.push(format!("{}/{name}: {:?} {c:?}", a.label, r.map(|r| r.2.map_err(|e| format!("{e:#}")))));
+                }
+            }
+        }
+        mixed.dedup();
+        println!("type: all, read, split, virt 0, unread, none, cut: {by:#?}");
+        println!("{kinds} resources for kinds; mixed: {} {:?}", mixed.len(), &mixed[..mixed.len().min(20)]);
+        println!("{} refused:\n{}", bad.len(), bad[..bad.len().min(30)].join("\n"));
+        assert!(bad.is_empty() && mixed.is_empty());
+    }
+
     /// A new resource is checked with the virtual size its file gives: one with a part across two of the game's
     /// memory blocks is an error as a sized (VRES) and as a loose (RSC8) file.
     #[test]
@@ -1782,18 +2064,13 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("a", None, b"a".to_vec())]);
         let a = Archive::open(&ctx.exe, &dir.join("x.rpf")).unwrap();
-        let (mut whole, virt) = crate::pso::resource::tests::resource(&[(0xB2, 4, &[(0x61, 0, 21, 0, 0)])], (0xE1, &[]), &[(0xB2, 7u32.to_le_bytes().to_vec())], 1);
-        whole.resize(virt as usize + 16, 0);
-        let mut cut = whole.clone();
-        let rg = u64::from_le_bytes(whole[0x38..0x40].try_into().unwrap()) as usize - 0x5000_0000;
-        cut[rg + 4..rg + 8].copy_from_slice(&8u32.to_le_bytes());
-        cut[rg + 8..rg + 16].copy_from_slice(&(0x5000_0000 + virt - 4).to_le_bytes());
-        let sized = |d: &[u8]| [&b"VRES"[..], &1u32.to_le_bytes(), &(virt as u32).to_le_bytes(), &(d.len() as u32 - virt as u32).to_le_bytes(), d].concat();
+        let (whole, cut, virt) = whole_and_cut();
+        let sized = |d: &[u8]| vres(d, virt);
         let mut l = [0u8; 20];
         l[..4].copy_from_slice(&(virt as u32).to_le_bytes());
         l[4..8].copy_from_slice(&(whole.len() as u32 - virt as u32).to_le_bytes());
         let rsc8 = |d: &[u8]| {
-            let mut f = write::loose_resource(&l, d, Some(virt)).unwrap();
+            let mut f = write::loose_resource(&l, d, Some(virt as u64)).unwrap();
             f[4] = 1; // a version, which `l` has none of
             f
         };

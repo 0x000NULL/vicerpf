@@ -202,6 +202,30 @@ pub(crate) fn locate(d: &[u8], virt: usize) -> Result<Vec<(usize, Vec<(usize, us
     Ok(out)
 }
 
+/// The vertices and meshlets of a decoded model, or the vertices of a vertex buffer dictionary when `buffers`: each
+/// one's kind, place in `d` and length. The game maps each as one piece, so none may lie across two memory blocks.
+pub(crate) fn data_parts(d: &[u8], virt: usize, buffers: bool) -> Result<Vec<(&'static str, usize, usize)>> {
+    ensure!(virt <= d.len(), "virtual block past the end");
+    let r = R { d, virt };
+    let vertices = |vb: usize| -> Result<_> {
+        let at = r.p(vb + 0x18).context("vertex data not in the physical block")?;
+        Ok(("vertices", at, r.u32(vb + 8)? as usize * (r.u16(vb + 0xC)? & 0xFFF) as usize))
+    };
+    if buffers {
+        let a = r.v(0x10).context("not a vertex buffer dictionary")?;
+        return (0..r.u16(0x18)? as usize).map(|i| vertices(r.v(a + 8 * i).context("vertex buffer pointer")?)).collect();
+    }
+    let mut out = Vec::new();
+    for (_, g) in locate(d, virt)?.into_iter().flat_map(|(_, g)| g) {
+        out.extend(r.v(g + 8).and_then(|vb| vertices(vb).ok()));
+        let ml = r.v(g + 0x40).and_then(|l| r.v(l));
+        if let Some((ml, at)) = ml.and_then(|ml| Some((ml, r.p(ml + 0x18)?))) {
+            out.push(("meshlets", at, r.u32(ml + 8)? as usize * (r.u16(ml + 0xC)? & 0xFFF) as usize));
+        }
+    }
+    Ok(out)
+}
+
 /// The name of the material `glb` gives the geometry `gi` of the drawable `di` of `d`: the shader's place, and
 /// the geometry's number when an earlier geometry of the drawable uses the same shader (a material of
 /// its own each, so that Blender does not merge their meshes).
@@ -1020,8 +1044,55 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A model built by hand, one triangle whose shader names the texture `tex` as its diffuse map, and its virtual
+    /// block's size. The physical block is `phys` bytes, with the vertices (36 bytes) at `at` and the meshlet (40)
+    /// 0x80 after them.
+    pub(crate) fn textured_model(tex: u64, phys: usize, at: usize) -> (Vec<u8>, usize) {
+        const VIRT: usize = 0x700;
+        let (v, p) = (|o: u64| (0x5000_0000 + o).to_le_bytes(), |o: usize| (0x6000_0000 + o as u64).to_le_bytes());
+        let mut d = vec![0u8; VIRT + phys];
+        // drawable -> models -> model -> geometry -> vertex buffer and meshlets; drawable -> shaders -> shader -> maps
+        for (o, to) in [(0x50, 0x100), (0x100, 0x110), (0x110, 0x120), (0x128, 0x158), (0x158, 0x160), (0x168, 0x1C0), (0x1A0, 0x210), (0x200, 0x440), (0x210, 0x220), (0x10, 0x600), (0x610, 0x620), (0x620, 0x640), (0x650, 0x680), (0x660, 0x690), (0x680, 0x6A0), (0x6D0, 0x6E0)] {
+            put(&mut d, o, &v(to));
+        }
+        for o in [0x108, 0x130, 0x156, 0x618] {
+            put(&mut d, o, &1u16.to_le_bytes());
+        }
+        put(&mut d, 0x1C8, &3u32.to_le_bytes());
+        put(&mut d, 0x1CC, &12u16.to_le_bytes());
+        put(&mut d, 0x1D8, &p(at));
+        put(&mut d, 0x228, &10u32.to_le_bytes());
+        put(&mut d, 0x22C, &4u16.to_le_bytes());
+        put(&mut d, 0x238, &p(at + 0x80));
+        (d[0x440 + 0xD0], d[0x440 + 0x104]) = (12, 6);
+        d[0x691] = 1;
+        put(&mut d, 0x698, &DIFFUSE.to_le_bytes());
+        put(&mut d, 0x6E8, &tex.to_le_bytes());
+        for (i, x) in [0f32, 0., 0., 1., 0., 0., 0., 1., 0.].iter().enumerate() {
+            put(&mut d, VIRT + at + 4 * i, &x.to_le_bytes());
+        }
+        let m = VIRT + at + 0x80;
+        put(&mut d, m, &1u16.to_le_bytes());
+        put(&mut d, m + 4, &1u32.to_le_bytes());
+        put(&mut d, m + 8, &3u32.to_le_bytes());
+        put(&mut d, m + 28, &(1u32 << 7 | 2 << 14).to_le_bytes());
+        for i in 0..3u16 {
+            put(&mut d, m + 32 + 2 * i as usize, &i.to_le_bytes());
+        }
+        (d, VIRT)
+    }
+
+    #[test]
+    fn a_model_built_by_hand_reads() {
+        let (d, virt) = textured_model(0xABCD, 0x100, 0);
+        let m = drawables(&d, virt).unwrap();
+        assert_eq!((m.len(), m[0].geometries.len(), m[0].geometries[0].positions.len(), &m[0].geometries[0].indices[..]), (1, 1, 3, &[0, 1, 2][..]));
+        assert_eq!(listed_textures(&d, virt).unwrap(), [0xABCD]);
+        assert_eq!(data_parts(&d, virt, false).unwrap(), [("vertices", virt, 36), ("meshlets", virt + 0x80, 40)]);
+    }
 
     /// Every map of every shader is read, not the diffuse one alone; "no texture" is left out.
     #[test]

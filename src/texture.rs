@@ -46,6 +46,13 @@ fn u64_(d: &[u8], o: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(d.get(o..o + 8).context("texture dictionary: read past the end")?.try_into()?))
 }
 
+/// Whether `d` is a texture dictionary without textures, as some of the game's are: its header points to its block map,
+/// and its counts and lists are all zero.
+pub fn empty_dictionary(d: &[u8], virt: usize) -> bool {
+    let map = u64_(d, 8).is_ok_and(|p| (0x5000_0040..0x5000_0000 + virt as u64).contains(&p));
+    map && d.get(0x20..0x40).is_some_and(|l| l.iter().all(|&b| b == 0))
+}
+
 /// The textures of a decoded `.ztd` entry of `platform` whose virtual block is `virt` bytes.
 pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<Vec<Texture>> {
     let v = |p: u64| -> Result<usize> {
