@@ -1913,9 +1913,11 @@ With a list from 0.9.9 or older only `redeploy` clears an archive that no instal
 and `order` leave it). If that rebuild fails,
 the archives still hold the live folder's edits: fix what the error names, then run `mod redeploy`. A file
 saved while `mod live` still packs is written right after. One that another program holds is tried again until
-it can be read. `mod live` keeps no copy of a file of your own where it writes an archive, so move
-that out first. If it is killed while it puts its archives in place, the next `mod` command puts your file back, or keeps it
-as `<archive>.kept` and says so. A file of your own that you put in place of an archive `mod live` wrote stays, or is
+it can be read. A file of your own where `mod live` writes an archive is kept as
+`<archive>.kept`. `mod live` says its full path, and the file stays there after the stop. If it is killed while it puts its
+archives in place, the next `mod` command puts your file back, or leaves it as `<archive>.kept` and says so. With `--out` to
+a folder that is not a mods folder's `rpf`, vicerpf has no list of what it wrote there, so the archives in it are replaced
+and nothing is kept. A file of your own that you put in place of an archive `mod live` wrote stays, or is
 kept the same way when a mod goes into that archive. vicerpf tells it apart by its size, so one of exactly the same size
 counts as `mod live`'s. A raw file that is the entry itself (`x.xml` of the
 game's own `x.xml`) is edited live like any other.

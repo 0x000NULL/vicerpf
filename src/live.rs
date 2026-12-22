@@ -1097,6 +1097,85 @@ pub(crate) mod tests {
         })
     }
 
+    /// One session with a resource, a whole file with an edit beside it and a texture: after each save every
+    /// archive is what `mod pack` makes of the folder then. The player's own archive, in the place of one of
+    /// them, is there under its kept name after the stop, whether `mod live` was stopped or an install ended it.
+    #[test]
+    fn a_session_writes_what_a_pack_does_and_keeps_the_players_file() {
+        const OWN: &[u8] = b"an archive of the player's own";
+        let ctx = ctx();
+        for installs in [false, true] {
+            let dir = std::env::temp_dir().join(format!("vicerpf-livesession{installs}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (_, game, _, _) = crate::modpack::tests::grown_resource(&dir);
+            std::fs::write(game.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
+            archive(&ctx, &game.join("y.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("lang", None, table())]);
+            crate::ttpf::tests::store(&game.join("s.ttpf"));
+            let (src, root) = (dir.join("live"), dir.join("mods"));
+            for d in [src.join("x.rpf"), src.join("y.rpf"), src.join("s.ttpf"), root.join("rpf"), root.join("vicerpf")] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            std::fs::write(root.join("vicerpf/mods.json"), r#"{"mods": []}"#).unwrap();
+            std::fs::write(root.join("rpf/y.rpf"), OWN).unwrap();
+            let a = vicerpf_core::rpf::Archive::open(&ctx.exe, &game.join("x.rpf")).unwrap();
+            let e = &a.entries[0];
+            let body = a.read(&ctx.exe, e).unwrap();
+            let resource = |last: u8| {
+                let sizes = [1, e.virt as u32, (e.size - e.virt) as u32].map(u32::to_le_bytes).concat();
+                let mut b = [&b"VRES"[..], &sizes, &body].concat();
+                *b.last_mut().unwrap() = last;
+                std::fs::write(src.join(format!("x.rpf/{:016x}", e.name)), b).unwrap();
+            };
+            let whole = |b: u8| {
+                let mut t = table();
+                t[0xF0] = b; // a byte the edit leaves alone
+                std::fs::write(src.join("y.rpf/lang"), t).unwrap();
+            };
+            let edit = |t: &str| std::fs::write(src.join("y.rpf/lang.json"), format!(r#"{{"0x7C407083": "{t}"}}"#)).unwrap();
+            let picture = |green: u8| std::fs::write(src.join("s.ttpf/0000000000000001.png"), crate::ttpf::tests::flat_png(64, [255, green, 0, 255])).unwrap();
+            let read = |to: &Path| ["x.rpf", "y.rpf", "s.ttpf"].map(|n| std::fs::read(to.join(n)).unwrap());
+            let last = std::cell::RefCell::new(Vec::new());
+            let same = |what: &str| {
+                let to = dir.join(format!("pack {what}"));
+                modpack::pack_files_with(&ctx, &game, modpack::mod_files(&src, &mut Vec::new()).unwrap(), &to, true).unwrap();
+                let (now, want) = (read(&root.join("rpf")), read(&to));
+                for (i, n) in ["x.rpf", "y.rpf", "s.ttpf"].iter().enumerate() {
+                    assert!(now[i] == want[i], "{what}: {n} is not what mod pack writes");
+                }
+                assert!(last.replace(now.concat()) != now.concat(), "{what}: nothing was written");
+            };
+            resource(1);
+            whole(0xAA);
+            edit("Edit");
+            picture(0);
+            let r = watching(&game, &src, &root.join("rpf"), |_| {
+                same("start");
+                resource(2);
+                a_while();
+                same("resource");
+                edit("Exit");
+                a_while();
+                same("edit");
+                whole(0xBB);
+                a_while();
+                same("whole file");
+                picture(255);
+                a_while();
+                same("texture");
+                if installs {
+                    let other = a_mod(&dir, "other", &[("y.rpf/lang.json", br#"{"0x7C407083": "Ours"}"#.to_vec())]);
+                    mods::install(&ctx, &game, &root, &other, false).unwrap();
+                    a_while();
+                }
+            });
+            assert_eq!(r.map_err(|e| format!("{e:#}")), if installs { Err(CHANGED.to_string()) } else { Ok(()) });
+            assert_eq!(std::fs::read(root.join("rpf/y.rpf.kept")).unwrap(), OWN);
+            assert_eq!(["x.rpf", "y.rpf", "s.ttpf"].map(|n| root.join("rpf").join(n).exists()), [false, installs, false]);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     const CHANGED: &str = "the installed mods changed while mod live was running: start mod live again";
 
     /// An archive that only the installed copy of the live mod changes is not in the mods folder while
