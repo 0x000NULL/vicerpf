@@ -38,6 +38,8 @@ a PC port. They link to installers. Don't run them.
    "Download the mod loader".
 4. Start the game under your layer like normal.
 
+If you close the window while it's installing, it finishes first and then closes.
+
 If the mod was made for another game version, the window asks before it installs it. To remove a mod, click Uninstall
 next to it in the same panel.
 

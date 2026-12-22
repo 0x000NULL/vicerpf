@@ -775,6 +775,20 @@ pub struct Installed {
     pub notes: Vec<String>,
 }
 
+/// A new empty folder `vicerpf-<kind>-<process id>-<n>` in the temporary folder. One that is there already is never used: a folder
+/// an earlier call could not remove would put its files under the next mod.
+pub(crate) fn new_temp(kind: &str) -> Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    loop {
+        let dir = std::env::temp_dir().join(format!("vicerpf-{kind}-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("making {}", dir.display())),
+        }
+    }
+}
+
 /// Installs the mod in `src`, all or nothing: its files are copied in beside its package, its archives
 /// (with every installed mod's) are built and put in place, the copy takes the package's place and the
 /// mod is listed; a failure at any step leaves the mods folder as it was (`change`).
@@ -782,8 +796,9 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
     let mut notes = Vec::new();
     // another tool's package: made into a mod folder of vicerpf's own first
     if crate::foreign::kind(src).is_some() {
-        let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-{}", std::process::id()));
-        let r = crate::foreign::convert(ctx, game, src, &tmp, &mut notes).and_then(|d| install(ctx, game, root, &d, force));
+        let tmp = new_temp("foreign")?;
+        // one level down: the patches it writes beside the mod folder are in `tmp` too
+        let r = crate::foreign::convert(ctx, game, src, &tmp.join("mod"), &mut notes).and_then(|d| install(ctx, game, root, &d, force));
         let _ = std::fs::remove_dir_all(&tmp);
         return r.map(|i| Installed { notes: notes.into_iter().chain(i.notes).collect(), ..i });
     }
@@ -987,8 +1002,7 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
 /// `mod install` of a zip: unpacked into a temporary folder, the mod folder found in it (`mod_in`),
 /// installed as a folder is, and the temporary folder removed whatever happened.
 pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool) -> Result<Installed> {
-    let tmp = std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = new_temp("zip")?;
     let r = unzip(zip, &tmp).and_then(|_| install(ctx, game, root, &mod_in(&tmp)?, force));
     let _ = std::fs::remove_dir_all(&tmp);
     r.with_context(|| format!("installing {}", zip.display()))
@@ -1470,7 +1484,7 @@ pub(crate) mod tests {
     }
 
     /// A synthetic game: appxmanifest.xml, a.rpf with hello.txt, b.rpf with a text table `lang`.
-    fn game(ctx: &Ctx, dir: &Path) -> PathBuf {
+    pub(crate) fn game(ctx: &Ctx, dir: &Path) -> PathBuf {
         use crate::modpack::tests::archive;
         use vicerpf_core::rpf::{COL_LOC, COL_NAME};
         let g = dir.join("game");
@@ -1747,7 +1761,7 @@ pub(crate) mod tests {
     }
 
     /// A zip of `files` (path, contents), deflated.
-    fn a_zip(path: &Path, files: &[(&str, &[u8])]) {
+    pub(crate) fn a_zip(path: &Path, files: &[(&str, &[u8])]) {
         use std::io::Write;
         let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
         let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -1756,6 +1770,47 @@ pub(crate) mod tests {
             z.write_all(b).unwrap();
         }
         z.finish().unwrap();
+    }
+
+    /// A folder an earlier install could not remove, with another mod in it, does not change what the next zip installs.
+    #[test]
+    fn a_leftover_folder_is_not_installed() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let m = |n: &str| serde_json::to_vec(&json!({ "name": n, "build": "1.0.2.1", "files": ["a.rpf/hello.txt"] })).unwrap();
+        let first = new_temp("zip").unwrap();
+        let (base, n) = first.to_str().unwrap().rsplit_once('-').unwrap();
+        let n: usize = n.parse().unwrap();
+        // the name used before each call had its own, and the names of the next calls
+        let mut left = Vec::new();
+        for d in std::iter::once(PathBuf::from(base)).chain((n + 1..n + 65).map(|i| PathBuf::from(format!("{base}-{i}")))) {
+            if std::fs::create_dir(&d).is_err() {
+                continue; // another test's
+            }
+            std::fs::create_dir(d.join("a.rpf")).unwrap();
+            std::fs::write(d.join(MANIFEST), m("leftover")).unwrap();
+            std::fs::write(d.join("a.rpf/hello.txt"), b"from the leftover").unwrap();
+            // held open without letting it be deleted, as a virus scanner holds it
+            let mut o = std::fs::OpenOptions::new();
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 1);
+            left.push((o.read(true).open(d.join(MANIFEST)).unwrap(), d));
+        }
+        assert!(left.len() > 1);
+        let z = dir.join("mine.zip");
+        a_zip(&z, &[("top/vicerpf-mod.json", &m("mine")), ("top/a.rpf/hello.txt", b"from mine")]);
+        let done = install_zip(&ctx, &g, &dir.join("mods"), &z, false);
+        for (held, d) in left {
+            drop(held);
+            let _ = std::fs::remove_dir_all(d);
+        }
+        let _ = std::fs::remove_dir_all(&first);
+        assert_eq!(done.unwrap().name, "mine");
+        assert_eq!(std::fs::read(dir.join("mods/vicerpf/packages/mine/a.rpf/hello.txt")).unwrap(), b"from mine");
+        assert!(!dir.join("mods/vicerpf/packages/leftover").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A zip installs as its folder does, with the mod at its top, in data\ (a ViceHook package) or in its
@@ -1788,7 +1843,13 @@ pub(crate) mod tests {
             assert!(done.notes.iter().all(|n| n.starts_with("conflict: a.rpf/hello.txt is changed by z0, ")), "{:?}", done.notes);
             assert_eq!(std::fs::read(root.join("vicerpf/packages").join(&name).join("a.rpf/hello.txt")).unwrap(), body.as_bytes());
         }
-        assert!(!std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id())).exists());
+        // the other tests of this process have folders of that name too: none holds a file of these zips
+        let ours = format!("vicerpf-zip-{}-", std::process::id());
+        for d in std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|d| d.file_name().to_string_lossy().starts_with(&ours)) {
+            for (_, p) in crate::modpack::files(&d.path()).unwrap_or_default() {
+                assert!(!std::fs::read(&p).unwrap_or_default().starts_with(b"from z"), "{}", p.display());
+            }
+        }
         let before = snapshot(&root);
         let z = dir.join("none.zip");
         a_zip(&z, &[("readme.txt", b"hi")]);
