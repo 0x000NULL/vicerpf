@@ -175,6 +175,8 @@
   "{label} is in this table already: filter for it and edit its text.": "{label} is in this table already: filter for it and edit its text.",
   "{name} is waiting.": "{name} is waiting.",
   "{name} was not installed.": "{name} was not installed.",
+  "Not installed, only a .zip is: {names}": "Not installed, only a .zip is: {names}",
+  "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf is finishing the change to your mods. This window closes when it is done.",
   "{n} entities in {files} map files": "{n} entities in {files} map files",
   "{n} entries mention it (as text, joaat or name64):": "{n} entries mention it (as text, joaat or name64):",
   "New place": "New place",
