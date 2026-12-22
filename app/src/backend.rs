@@ -107,6 +107,12 @@ impl Backend {
         Backend { child: Some(child), wait, shared }
     }
 
+    /// A test's own server at `url`.
+    #[cfg(test)]
+    pub fn at(url: String) -> Backend {
+        Backend { child: None, wait: CLOSE_WAIT, shared: Arc::new(Mutex::new((State::Ready, Some((url, "0".into()))))) }
+    }
+
     pub fn state(&self) -> State {
         self.shared.lock().unwrap().0.clone()
     }

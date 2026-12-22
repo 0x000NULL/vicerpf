@@ -77,6 +77,8 @@ struct Table {
     adding: Option<(String, String)>,
     why: Option<String>,
     dirty: bool,
+    /// its texts are the staged edit's
+    mine: bool,
 }
 
 /// PSIN, PSO or RBF0 data as XML being edited: the game's own, the text shown, and whether that is the staged edit.
@@ -113,9 +115,9 @@ struct Entry {
 
 /// What a worker thread sends back.
 enum Got {
-    Entry { info: Result<Value, String>, staged: Vec<String>, text: Option<Result<String, String>>, mine: Option<String> },
-    /// the staged list after a stage, and what was staged (`<entry><as>`)
-    Staged(Result<Vec<String>, String>, String),
+    Entry { info: Result<Value, String>, staged: Vec<String>, text: Option<Result<String, String>>, mine: Option<Result<String, String>> },
+    /// the staged list after a stage, what was staged (`<entry><as>`), and the entry when a file replaced it
+    Staged(Result<Vec<String>, String>, String, Option<String>),
     Saved(Result<String, String>),
     Tex(usize, f32, Result<egui::ColorImage, String>),
     Hex(Result<String, String>),
@@ -202,6 +204,45 @@ fn textures(info: &Value) -> Vec<Tex> {
     let n = |t: &Value, k: &str| t[k].as_u64().unwrap_or(0);
     let s = |t: &Value, k: &str| t[k].as_str().unwrap_or("").to_string();
     info["textures"].as_array().into_iter().flatten().map(|t| Tex { i: n(t, "i") as usize, name: s(t, "name"), file: s(t, "file"), w: n(t, "w"), h: n(t, "h"), dxgi: n(t, "dxgi"), levels: n(t, "levels") }).collect()
+}
+
+/// A text label's key, as vicerpf's texttable::from_json reads it: 0x and 8 hex digits, or the name's joaat hash.
+fn label_hash(k: &str) -> u32 {
+    if let Some(h) = k.strip_prefix("0x").filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()) {
+        return h;
+    }
+    let mut h = 0u32;
+    for b in k.bytes() {
+        h = h.wrapping_add(b.to_ascii_lowercase() as u32);
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// A table's rows from the game's texts and the staged edit's, `mine`. Its labels may be spelled another way (a name, a
+/// letter case, or 0x and the hash), and those the table does not have come first.
+fn table(game: &str, mine: Option<&str>) -> Result<Table, String> {
+    let read = |s: &str| -> Result<Vec<(String, String)>, String> {
+        let m: serde_json::Map<String, Value> = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        m.into_iter().map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())).ok_or(format!("{k}: not a string"))).collect()
+    };
+    let mut rows: Vec<_> = read(game)?.into_iter().map(|(k, v)| (k, v, false)).collect();
+    let mut new = Vec::new();
+    if let Some(mine) = mine {
+        let at: HashMap<u32, usize> = rows.iter().enumerate().map(|(i, r)| (label_hash(&r.0), i)).collect();
+        for (k, v) in read(mine).map_err(|e| format!("your staged edit: {e}"))? {
+            match at.get(&label_hash(&k)) {
+                Some(&i) if rows[i].1 == v => {}
+                Some(&i) => (rows[i].1, rows[i].2) = (v, true),
+                None => new.push((k, v, true)),
+            }
+        }
+    }
+    new.append(&mut rows);
+    Ok(Table { rows: new, mine: mine.is_some(), ..Default::default() })
 }
 
 /// The `as` a file chosen to replace the whole entry is staged with: an edited table's .json, an XML, or the
@@ -327,9 +368,14 @@ impl BrowseView {
             let staged = api.json("/api/staged").map(|v| strings(&v)).unwrap_or_default();
             let k = info.as_ref().map_or(Kind::Binary, kind);
             let text = matches!(k, Kind::Xml | Kind::Table | Kind::Text).then(|| api.get(&format!("/api/text?p={}", enc(&path))).map(|d| String::from_utf8_lossy(&d).into_owned()));
-            // a staged edit of the XML is shown again, to go on with it
-            let mine = format!("{}.xml", path.trim_start_matches('/'));
-            let mine = (k == Kind::Xml && staged.contains(&mine)).then(|| api.get(&format!("/api/staged-file?f={}", enc(&mine))).ok()).flatten().map(|d| String::from_utf8_lossy(&d).into_owned());
+            // a staged edit is shown again, to go on with it. One that does not read is an error: its editor would replace it
+            let mine = match k {
+                Kind::Xml => Some(".xml"),
+                Kind::Table => Some(".json"),
+                _ => None,
+            };
+            let mine = mine.map(|x| format!("{}{x}", path.trim_start_matches('/'))).filter(|f| staged.contains(f));
+            let mine = mine.map(|f| api.get(&format!("/api/staged-file?f={}", enc(&f))).and_then(|d| String::from_utf8(d).map_err(|e| format!("{f}: {e}"))));
             Got::Entry { info, staged, text, mine }
         });
     }
@@ -337,7 +383,7 @@ impl BrowseView {
     fn got(&mut self, ctx: &egui::Context, t: &Texts, gen: u64, got: Got) {
         let e = self.entry.as_mut();
         match got {
-            Got::Staged(Ok(list), what) => {
+            Got::Staged(Ok(list), what, _) => {
                 self.note = Some(Ok(format!("{} {what}", t.t("Staged:"))));
                 if let Some(e) = e.filter(|e| what.starts_with(e.path.trim_start_matches('/'))) {
                     // a replaced texture is drawn again from the staged file
@@ -347,13 +393,13 @@ impl BrowseView {
                             (x.dirty, x.mine) = (false, true);
                         }
                         if let Some(tb) = &mut e.table {
-                            tb.dirty = false;
+                            (tb.dirty, tb.mine) = (false, true);
                         }
                     }
                 }
                 self.staged = list;
             }
-            Got::Staged(Err(why), _) => self.note = Some(Err(format!("{} {why}", t.t("Not staged:")))),
+            Got::Staged(Err(why), ..) => self.note = Some(Err(format!("{} {why}", t.t("Not staged:")))),
             Got::Saved(r) => self.note = Some(r.map(|f| format!("{} {f}", t.t("Saved:"))).map_err(|e| format!("{} {e}", t.t("Not saved:")))),
             _ if gen != self.gen => {}
             got => {
@@ -364,13 +410,17 @@ impl BrowseView {
                         if let Ok(v) = &info {
                             (e.kind, e.store, e.texs) = (kind(v), v["what"] == "texture store", textures(v));
                         }
-                        match (e.kind, text) {
-                            (Kind::Table, Some(Ok(s))) => match serde_json::from_str::<serde_json::Map<String, Value>>(&s) {
-                                Ok(m) => e.table = Some(Table { rows: m.into_iter().map(|(k, v)| (k, v.as_str().unwrap_or("").to_string(), false)).collect(), ..Default::default() }),
-                                Err(why) => e.text = Some(Err(why.to_string())),
+                        match (e.kind, text, mine) {
+                            (_, _, Some(Err(why))) => e.text = Some(Err(why)),
+                            (Kind::Table, Some(Ok(s)), mine) => match table(&s, mine.and_then(Result::ok).as_deref()) {
+                                Ok(tb) => e.table = Some(tb),
+                                Err(why) => e.text = Some(Err(why)),
                             },
-                            (Kind::Xml, Some(Ok(s))) if s.len() <= EDIT_MAX => e.xml = Some(Xml { text: mine.clone().unwrap_or_else(|| s.clone()), game: s, mine: mine.is_some(), dirty: false }),
-                            (_, text) => e.text = text.map(|r| r.map(|s| cut(s, SHOW_MAX))),
+                            (Kind::Xml, Some(Ok(s)), mine) if s.len() <= EDIT_MAX => {
+                                let mine = mine.and_then(Result::ok);
+                                e.xml = Some(Xml { mine: mine.is_some(), text: mine.unwrap_or_else(|| s.clone()), game: s, dirty: false });
+                            }
+                            (_, text, _) => e.text = text.map(|r| r.map(|s| cut(s, SHOW_MAX))),
                         }
                         e.info = Some(info);
                     }
@@ -424,24 +474,25 @@ impl BrowseView {
                 let Some(f) = rfd::FileDialog::new().pick_file() else { return };
                 let one = e.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i["streams"].as_array()).is_some_and(|s| s.len() == 1);
                 let as_ = replace_as(e.kind, &f.file_name().unwrap_or_default().to_string_lossy(), one);
-                self.stage(b, as_, move || std::fs::read(&f));
+                self.stage(b, as_, true, move || std::fs::read(&f));
             }
             Act::ReplaceTex(file) => {
                 let Some(f) = rfd::FileDialog::new().pick_file() else { return };
                 // a DDS is taken as it is (the texture's own size and format), a PNG is encoded
                 let dds = f.extension().is_some_and(|x| x.eq_ignore_ascii_case("dds"));
-                self.stage(b, format!("/{file}.{}", if dds { "dds" } else { "png" }), move || std::fs::read(&f));
+                self.stage(b, format!("/{file}.{}", if dds { "dds" } else { "png" }), false, move || std::fs::read(&f));
             }
-            Act::Stage(as_, body) => self.stage(b, as_, move || Ok(body)),
+            Act::Stage(as_, body) => self.stage(b, as_, false, move || Ok(body)),
         }
     }
 
-    /// POST the body `read` gives to /api/stage as `as_` of the chosen entry.
-    fn stage(&mut self, b: &Backend, as_: String, read: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static) {
+    /// POST the body `read` gives to /api/stage as `as_` of the chosen entry. `reload`: its view does not have it yet.
+    fn stage(&mut self, b: &Backend, as_: String, reload: bool, read: impl FnOnce() -> std::io::Result<Vec<u8>> + Send + 'static) {
         let Some(e) = &self.entry else { return };
         let p = e.path.clone();
         let what = format!("{}{as_}", p.trim_start_matches('/'));
-        self.go(b, move |api| Got::Staged(read().map_err(|e| e.to_string()).and_then(|d| api.post(&format!("/api/stage?p={}&as={}", enc(&p), enc(&as_)), &d)).map(|v| strings(&v)), what));
+        let again = reload.then(|| p.clone());
+        self.go(b, move |api| Got::Staged(read().map_err(|e| e.to_string()).and_then(|d| api.post(&format!("/api/stage?p={}&as={}", enc(&p), enc(&as_)), &d)).map(|v| strings(&v)), what, again));
     }
 
     fn tree(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts, path: &str) {
@@ -473,18 +524,34 @@ impl BrowseView {
         }
     }
 
+    /// Takes in what the worker threads have sent.
+    fn replies(&mut self, ctx: &egui::Context, b: &Backend, t: &Texts) {
+        while let Ok((gen, got)) = self.rx.try_recv() {
+            self.busy -= 1;
+            // the open entry's file was replaced: what is shown of it is read again
+            let again = match (&got, &self.entry) {
+                (Got::Staged(Ok(_), _, Some(p)), Some(e)) if e.path == *p => Some((p.clone(), e.pane)),
+                _ => None,
+            };
+            self.got(ctx, t, gen, got);
+            if let Some((path, pane)) = again {
+                let note = self.note.take();
+                self.select(b, path);
+                self.note = note;
+                self.entry.as_mut().unwrap().pane = pane;
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, b: &Backend, t: &Texts) {
         // a file dropped on the window replaces the chosen entry, as Replace… does
         let dropped = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.is_file()));
         if let (Some(f), Some(e)) = (dropped, &self.entry) {
             let one = e.info.as_ref().and_then(|i| i.as_ref().ok()).and_then(|i| i["streams"].as_array()).is_some_and(|s| s.len() == 1);
             let as_ = replace_as(e.kind, &f.file_name().unwrap_or_default().to_string_lossy(), one);
-            self.stage(b, as_, move || std::fs::read(&f));
+            self.stage(b, as_, true, move || std::fs::read(&f));
         }
-        while let Ok((gen, got)) = self.rx.try_recv() {
-            self.busy -= 1;
-            self.got(ui.ctx(), t, gen, got);
-        }
+        self.replies(ui.ctx(), b, t);
         if self.busy > 0 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -705,6 +772,9 @@ fn table_pane(ui: &mut egui::Ui, tb: &mut Table, t: &Texts, acts: &mut Vec<Act>)
             let all: serde_json::Map<String, Value> = tb.rows.iter().map(|(k, v, _)| (k.clone(), v.as_str().into())).collect();
             acts.push(Act::Stage(".json".into(), serde_json::to_vec_pretty(&all).unwrap_or_default()));
         }
+        if tb.mine {
+            ui.colored_label(WARN, t.t("Showing your staged edit."));
+        }
     });
     let mut added = None;
     if let Some((k, v)) = &mut tb.adding {
@@ -792,6 +862,103 @@ fn size(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server for the view: the replies by address (status, body), changed as a test goes on.
+    type Replies = std::sync::Arc<std::sync::Mutex<HashMap<String, (u16, String)>>>;
+
+    fn server(replies: &[(&str, u16, &str)]) -> (Backend, Replies) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let all: Replies = Default::default();
+        all.lock().unwrap().extend(replies.iter().map(|(p, s, b)| (p.to_string(), (*s, b.to_string()))));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let b = Backend::at(format!("http://{}", l.local_addr().unwrap()));
+        let shown = all.clone();
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = BufReader::new(c.unwrap());
+                let (mut first, mut len) = (String::new(), 0);
+                c.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    if c.read_line(&mut h).unwrap() < 3 {
+                        break;
+                    }
+                    if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = n.trim().parse().unwrap();
+                    }
+                }
+                c.read_exact(&mut vec![0; len]).unwrap();
+                let path = first.split(' ').nth(1).unwrap().rsplit_once("t=").unwrap().0.trim_end_matches(['?', '&']).to_string();
+                let (status, body) = shown.lock().unwrap().get(&path).cloned().unwrap_or((404, format!("no {path}")));
+                write!(c.get_mut(), "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        (b, all)
+    }
+
+    /// Takes in replies until every worker is done.
+    fn settle(v: &mut BrowseView, b: &Backend) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while v.busy > 0 {
+            assert!(std::time::Instant::now() < end, "no reply");
+            v.replies(&egui::Context::default(), b, &Texts::default());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    const XML: &str = r#"{"kind":"xml"}"#;
+    const TABLE: &str = r#"{"kind":"table"}"#;
+
+    /// The XML editor kept the old text after Replace…, and its next Stage edits put that over the new file.
+    #[test]
+    fn an_open_editor_is_read_again_after_its_file_is_replaced() {
+        let (b, all) = server(&[("/api/info?p=/a.ymt", 200, XML), ("/api/staged", 200, "[]"), ("/api/text?p=/a.ymt", 200, "<old/>"), ("/api/stage?p=/a.ymt&as=", 200, r#"["a.ymt"]"#)]);
+        let mut v = BrowseView::default();
+        v.select(&b, "/a.ymt".into());
+        settle(&mut v, &b);
+        assert_eq!(v.entry.as_ref().unwrap().xml.as_ref().unwrap().text, "<old/>");
+        all.lock().unwrap().insert("/api/text?p=/a.ymt".into(), (200, "<new/>".into()));
+        all.lock().unwrap().insert("/api/staged".into(), (200, r#"["a.ymt"]"#.into()));
+        v.stage(&b, String::new(), true, || Ok(b"new".to_vec()));
+        settle(&mut v, &b);
+        let x = v.entry.as_ref().unwrap().xml.as_ref().unwrap();
+        assert_eq!((x.text.as_str(), x.mine, x.dirty), ("<new/>", false, false));
+        assert_eq!((v.note.clone(), v.staged.clone()), (Some(Ok("Staged: a.ymt".into())), vec!["a.ymt".to_string()]));
+    }
+
+    /// A staged edit that does not read is an error, not the game's own text: staging that would undo the edit.
+    #[test]
+    fn a_staged_edit_that_does_not_read_is_an_error() {
+        let why = "reading W, your staged edit of this file";
+        for (kind, x, text, status, reply, want) in [
+            (XML, "xml", "<a/>", 400, why, why),
+            (TABLE, "json", r#"{"0x00000001":"a"}"#, 400, why, why),
+            (TABLE, "json", r#"{"0x00000001":"a"}"#, 200, "{", "your staged edit: "),
+        ] {
+            let list = format!(r#"["a.{x}"]"#);
+            let (b, _) = server(&[("/api/info?p=/a", 200, kind), ("/api/staged", 200, &list), ("/api/text?p=/a", 200, text), (&format!("/api/staged-file?f=a.{x}"), status, reply)]);
+            let mut v = BrowseView::default();
+            v.select(&b, "/a".into());
+            settle(&mut v, &b);
+            let e = v.entry.as_ref().unwrap();
+            assert!(e.xml.is_none() && e.table.is_none(), "{x}: an editor is shown");
+            assert!(matches!(&e.text, Some(Err(w)) if w.starts_with(want)), "{:?}", e.text);
+        }
+    }
+
+    /// The table view goes on with the staged edit, however its labels are spelled.
+    #[test]
+    fn a_table_starts_from_its_staged_edit() {
+        let (game, mine) = (r#"{"0x00000001":"one","0x74D6FEC5":"Shirt"}"#, r#"{"0x00000001":"one","MY_NEW":"New","Shirt":"Hat"}"#);
+        let (b, _) = server(&[("/api/info?p=/a", 200, TABLE), ("/api/staged", 200, r#"["a.json"]"#), ("/api/text?p=/a", 200, game), ("/api/staged-file?f=a.json", 200, mine)]);
+        let mut v = BrowseView::default();
+        v.select(&b, "/a".into());
+        settle(&mut v, &b);
+        let tb = v.entry.as_ref().unwrap().table.as_ref().unwrap();
+        let rows: Vec<_> = tb.rows.iter().map(|(k, t, e)| (k.as_str(), t.as_str(), *e)).collect();
+        assert_eq!(rows, [("MY_NEW", "New", true), ("0x00000001", "one", false), ("0x74D6FEC5", "Hat", true)]);
+        assert!(!tb.dirty && tb.mine);
+    }
 
     #[test]
     fn a_folder_reply_gives_its_items_and_paths_join() {
