@@ -45,16 +45,24 @@ pub(crate) fn files_and_links(dir: &Path) -> Result<(Vec<(String, PathBuf)>, Vec
 
 /// The files of the mod folder `src` that `mod check`, `pack` and `install` take: the ones its manifest
 /// lists when it has one (a file there that the manifest does not name is left out, said in a warning),
-/// else every file but the manifest.
+/// else every file but the manifest. A path that is not plain (`mods::plain`) is an error: what is written
+/// for it goes by that path below the output folder.
 pub fn mod_files(src: &Path, warnings: &mut Vec<String>) -> Result<Vec<(String, PathBuf)>> {
     let all: Vec<_> = files(src)?.into_iter().filter(|f| f.0 != crate::mods::MANIFEST).collect();
     let path = src.join(crate::mods::MANIFEST);
-    let Ok(m) = std::fs::read(&path) else { return Ok(all) };
+    let Ok(m) = std::fs::read(&path) else { return all_plain(all) };
     let m: serde_json::Value = serde_json::from_slice(&m).with_context(|| format!("{} is not JSON", path.display()))?;
     let listed: Vec<&str> = m["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
     let (kept, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| listed.iter().any(|l| l.eq_ignore_ascii_case(&f.0)));
     warnings.extend(left.into_iter().map(|f| format!("{}: not in the files of {}, so it is left out (add it there, or run `mod init` again)", f.1.display(), crate::mods::MANIFEST)));
-    Ok(kept)
+    all_plain(kept)
+}
+
+fn all_plain(files: Vec<(String, PathBuf)>) -> Result<Vec<(String, PathBuf)>> {
+    if let Some((_, p)) = files.iter().find(|f| !crate::mods::plain(&f.0)) {
+        bail!("{}: rename it, or take it out of the mod: a mod's files and folders have plain names (no '\\', ':', '*', '?', '\"', '<', '>' or '|', no '.' or '..', no name ending in '.' or a space, no device name such as CON)", p.display());
+    }
+    Ok(files)
 }
 
 /// A file's bytes read from the file each time, not from a memory map: `Archive::open` maps a file once
@@ -633,6 +641,7 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         let top = parts[..k].join("/");
         let whole = |top: &str| std::fs::read(work.join(top)).with_context(|| format!("reading the packed {top}"));
         let Some(mount) = mount_of(&top).filter(|_| !is_store(&top)) else {
+            make_folder(&out.join("g").join(&top), &game.join(&top), &top)?;
             put(format!("g/{top}"), &whole(&top)?)?;
             continue;
         };
@@ -831,6 +840,22 @@ pub struct Built {
     pub signed: bool,
 }
 
+/// Makes the folder `dest` goes in; an error when `dest` is the game's own file `archive`. That is looked at
+/// after the folder is made: a path through a folder that is not there yet leads nowhere.
+fn make_folder(dest: &Path, archive: &Path, rel: &str) -> Result<()> {
+    std::fs::create_dir_all(dest.parent().unwrap())?;
+    ensure!(dest.canonicalize().ok() != Some(archive.canonicalize()?), "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
+    Ok(())
+}
+
+/// Removes the folders made for `file` under `out`, when empty (`out` too).
+fn remove_empty(file: &Path, out: &Path) {
+    let mut d = file.parent();
+    while let Some(dir) = d.filter(|d| d.starts_with(out) && std::fs::remove_dir(d).is_ok()) {
+        d = dir.parent();
+    }
+}
+
 /// Every archive and store `files` go into, written beside its place under `out` and read back; on any
 /// error none of them is left, and nothing in `out` has changed (`commit` puts them in place).
 pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<Built>> {
@@ -841,8 +866,10 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     let r = (|| -> Result<()> {
         for (_, (archive, rel, files)) in plan {
             let dest = out.join(&rel);
-            ensure!(dest.canonicalize().ok() != Some(archive.canonicalize()?), "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
-            std::fs::create_dir_all(dest.parent().unwrap())?;
+            if let Err(e) = make_folder(&dest, &archive, &rel) {
+                remove_empty(&dest, out);
+                return Err(e);
+            }
             let mut r = Report { stored, ..Report::default() };
             let n = files.len();
             let tmp = PathBuf::from(format!("{}.partial", dest.display()));
@@ -870,11 +897,7 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     if let Err(e) = r {
         for b in &built {
             let _ = std::fs::remove_file(&b.tmp);
-            // and the folders made for it, when empty (`out` too)
-            let mut d = b.tmp.parent();
-            while let Some(dir) = d.filter(|d| d.starts_with(out) && std::fs::remove_dir(d).is_ok()) {
-                d = dir.parent();
-            }
+            remove_empty(&b.tmp, out);
         }
         return Err(e);
     }
@@ -1271,6 +1294,109 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(&outside, src.join("common.rpf/linked")).unwrap();
         std::os::unix::fs::symlink(outside.join("secret.txt"), src.join("common.rpf/b.txt")).unwrap();
         assert_eq!(files(&src).unwrap().into_iter().map(|f| f.0).collect::<Vec<_>>(), ["common.rpf/a.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A game `dir/g/GTA` with x.rpf, and a mod `dir/out/mod` whose one file has a name that is not plain;
+    /// `run` (game, mod, `dir/out`) refuses it, says which file, and leaves every file as it was.
+    #[cfg(unix)]
+    pub(crate) fn refuses_a_name_that_is_not_plain(what: &str, manifest: bool, run: impl Fn(&Ctx, &Path, &Path, &Path) -> Result<()>) {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-plain-{what}-{manifest}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (game, out) = (dir.join("g/GTA"), dir.join("out"));
+        let src = out.join("mod");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("b.txt", None, b"game".to_vec())]);
+        let name = r"..\..\g\GTA\x.rpf\b.txt";
+        std::fs::write(src.join(name), b"changed").unwrap();
+        if manifest {
+            let m = serde_json::json!({ "name": "m", "files": [name.replace('\\', "/")] });
+            std::fs::write(src.join(crate::mods::MANIFEST), m.to_string()).unwrap();
+        }
+        let all = || files(&dir).unwrap().into_iter().map(|(rel, p)| (rel, std::fs::read(p).unwrap())).collect::<Vec<_>>();
+        let before = all();
+        let r = run(&ctx, &game, &src, &out);
+        let after = all();
+        let changed: Vec<_> = after.iter().filter(|f| !before.contains(f)).map(|f| &f.0).collect();
+        assert!(changed.is_empty() && after.len() == before.len(), "{what}: changed {changed:?}, returned {r:?}");
+        let e = format!("{:#}", r.unwrap_err());
+        assert!(e.contains(name) && e.contains("rename it"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pack_takes_plain_names_only() {
+        refuses_a_name_that_is_not_plain("pack", false, |c, g, s, o| pack(c, g, s, &o.join("packed")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pack_takes_plain_names_only_with_a_manifest() {
+        refuses_a_name_that_is_not_plain("pack", true, |c, g, s, o| pack(c, g, s, &o.join("packed")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pack_loose_takes_plain_names_only() {
+        refuses_a_name_that_is_not_plain("loose", false, |c, g, s, o| pack_loose(c, g, s, o).map(|_| ()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pack_loose_takes_plain_names_only_with_a_manifest() {
+        refuses_a_name_that_is_not_plain("loose", true, |c, g, s, o| pack_loose(c, g, s, o).map(|_| ()));
+    }
+
+    /// Names with spaces, brackets and other languages, and subfolders, pack; with a manifest too.
+    #[test]
+    fn everyday_names_pack() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-everyday-{}", std::process::id()));
+        let (game, src) = (dir.join("game"), dir.join("My mod [v2] (final)"));
+        let names = ["my file.txt", "[HD] road (new).txt", "\u{e9}t\u{e9} \u{8f66} \u{43c}\u{43e}\u{434}.txt", "a+b,c;d=e & f'g!.txt", ".hidden"];
+        std::fs::create_dir_all(game.join("pack/a b")).unwrap();
+        archive(&ctx, &game.join("pack/a b/x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], names.iter().map(|n| (*n, None, b"game".to_vec())).collect());
+        std::fs::create_dir_all(src.join("pack/a b/x.rpf")).unwrap();
+        for n in names {
+            std::fs::write(src.join("pack/a b/x.rpf").join(n), n).unwrap();
+        }
+        for manifest in [false, true] {
+            if manifest {
+                let m = serde_json::json!({ "name": "m", "files": names.map(|n| format!("pack/a b/x.rpf/{n}")) });
+                std::fs::write(src.join(crate::mods::MANIFEST), m.to_string()).unwrap();
+            }
+            let out = dir.join(format!("out {manifest}"));
+            pack(&ctx, &game, &src, &out).unwrap();
+            let a = open_unmapped(&ctx, &out.join("pack/a b/x.rpf")).unwrap();
+            for n in names {
+                let e = a.entries.iter().find(|e| ctx.names_entry(n, e)).unwrap();
+                assert_eq!(a.read(&ctx.exe, e).unwrap(), n.as_bytes(), "{n}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The game's own archive is never the one written: not when the output folder leads to it only once a
+    /// folder on the way is made, and not when `g/` of the loose form is the game folder.
+    #[test]
+    fn the_games_own_archive_is_not_written() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (game, src) = (dir.join("g"), dir.join("src"));
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("b.txt", None, b"game".to_vec())]);
+        std::fs::write(src.join("x.rpf/b.txt"), b"changed").unwrap();
+        let own = std::fs::read(game.join("x.rpf")).unwrap();
+        for r in [pack(&ctx, &game, &src, &dir.join("new/../g")), pack_loose(&ctx, &game, &src, &dir).map(|_| ())] {
+            assert!(std::fs::read(game.join("x.rpf")).unwrap() == own, "the game's archive changed: {r:?}");
+            assert!(format!("{:#}", r.unwrap_err()).contains("the output folder is the game's"));
+        }
+        assert_eq!(files(&game).unwrap().iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["x.rpf", "x.start"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

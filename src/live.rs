@@ -26,10 +26,17 @@ type Group = Vec<(String, PathBuf)>;
 
 /// The mod's files grouped by the entry they change (its path in the package). A file whose path names
 /// an entry of the game is that entry's whole file whatever its extension (`is_entry`, kept in `known`).
+/// A file whose path is not plain is left out, said once: edits are written by that path below the output folder.
 fn groups(ctx: &Ctx, game: &Path, src: &Path, known: &mut BTreeMap<String, bool>) -> Result<BTreeMap<String, Group>> {
     let exts = mods::plugin_exts(ctx);
     let mut by: BTreeMap<String, Group> = BTreeMap::new();
     for (rel, file) in modpack::files(src)?.into_iter().filter(|f| f.0 != mods::MANIFEST) {
+        if !mods::plain(&rel) {
+            if known.insert(rel, false).is_none() {
+                eprintln!("warning: {}: not a plain name, so its edits are not followed: rename it", file.display());
+            }
+            continue;
+        }
         let mut t = mods::target(&rel, &exts);
         if t != rel {
             let whole = match known.get(&rel) {
@@ -242,6 +249,43 @@ mod tests {
         let got = contents(&ctx, &dir, "x.rpf/lang", &g).unwrap();
         assert_eq!((got[0xF0], texttable::entries(&got).unwrap().unwrap()[0].1.clone()), (0xAA, "Edit".to_string()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `live` ends at once when told to before it starts: only its pack runs.
+    #[cfg(unix)]
+    fn live_once(manifest: bool) {
+        STOP.store(true, Ordering::SeqCst);
+        modpack::tests::refuses_a_name_that_is_not_plain("live", manifest, |c, g, s, o| live(c, g, s, Some(&o.join("packed")), false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_takes_plain_names_only() {
+        live_once(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_takes_plain_names_only_with_a_manifest() {
+        live_once(true);
+    }
+
+    /// A file whose name is not plain, put in the mod folder while `mod live` runs, is not followed; the
+    /// others are.
+    #[cfg(unix)]
+    #[test]
+    fn live_follows_plain_names_only() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-liveplain-{}", std::process::id()));
+        let (game, src) = (dir.join("game"), dir.join("src"));
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        archive(&ctx, &game.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("b.txt", None, b"b".to_vec())]);
+        std::fs::write(src.join("x.rpf/b.txt"), b"c").unwrap();
+        std::fs::write(src.join(r"..\game\x.rpf\b.txt"), b"c").unwrap();
+        let g = groups(&ctx, &game, &src, &mut BTreeMap::new()).unwrap();
+        assert_eq!(g.keys().collect::<Vec<_>>(), ["x.rpf/b.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// An edit after the archive was rebuilt by something else (another pack into the same folder) is

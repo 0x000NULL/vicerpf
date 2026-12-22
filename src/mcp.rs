@@ -359,6 +359,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
     }
 
+    #[cfg(unix)]
+    fn pack_tool(manifest: bool) {
+        crate::modpack::tests::refuses_a_name_that_is_not_plain("mcp", manifest, |c, g, _, o| call(c, g, Some(o), "pack", &json!({ "mod": "mod", "dest": "packed" })).map(|_| ()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_pack_tool_takes_plain_names_only() {
+        pack_tool(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_pack_tool_takes_plain_names_only_with_a_manifest() {
+        pack_tool(true);
+    }
+
     /// `--out` in the game folder, or the game folder itself, is refused; beside it is fine.
     #[test]
     fn out_may_not_be_in_the_game_folder() {
