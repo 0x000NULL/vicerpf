@@ -64,8 +64,9 @@ struct Made {
     warnings: Vec<String>,
 }
 
-/// The vicerpf mod folder made of the package in `dir` (under `out`, which is emptied first), for `game`.
-pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<PathBuf> {
+/// The vicerpf mod folder made of the package in `dir` (under `out`, which is emptied first), for `game`. What it
+/// says on the way is added to `notes`.
+pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, out: &Path, notes: &mut Vec<String>) -> Result<PathBuf> {
     let k = kind(dir).context("not a package of a kind vicerpf reads")?;
     let made = match k {
         "openrage-mod/1" => openrage(dir)?,
@@ -76,6 +77,7 @@ pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<PathBuf
     };
     for w in &made.warnings {
         eprintln!("warning: {}: {w}", dir.display());
+        notes.push(format!("{}: {w}", dir.display()));
     }
     ensure!(!made.files.is_empty(), "{}: the package of {k} has no file vicerpf can place in the game's archives", dir.display());
     let _ = std::fs::remove_dir_all(out);
@@ -95,7 +97,9 @@ pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, out: &Path) -> Result<PathBuf
         m["build"] = json!(crate::mods::game_build(game)?);
     }
     std::fs::write(out.join(crate::mods::MANIFEST), serde_json::to_string_pretty(&m)?)?;
-    eprintln!("{}: a package of {k}, taken as the vicerpf mod {}", dir.display(), m["name"].as_str().unwrap_or_default());
+    let taken = format!("{}: a package of {k}, taken as the vicerpf mod {}", dir.display(), m["name"].as_str().unwrap_or_default());
+    eprintln!("{taken}");
+    notes.push(taken);
     Ok(out.to_path_buf())
 }
 

@@ -1,0 +1,3 @@
+- Install a mod from the window. Click Changes, then "Install a mod...", or drop the mod's `.zip` anywhere in the window. It
+  says what it installed, warns when two mods change the same thing, and asks first when the mod is for another game version.
+  A zip it can't install changes nothing and the window says why.
