@@ -137,7 +137,9 @@ Dropping a `.zip` anywhere in the window does the same, also on an entry: a zip 
 They install one after another, and the panel keeps what happened to each: the mod's name, the warnings `mod install`
 prints (`conflict: ...`, a file it left out), or why it was not installed. A failed install changes nothing. A mod for
 another game version is a question with **Install it anyway** and **Cancel**, as `--force` is in a terminal. Any other
-file dropped where nothing takes it is refused with a message, and the page stays open. The panel then lists the
+file dropped where nothing takes it is refused with a message, and the page stays open. Files dropped together with a
+zip are not installed, and the panel names them. If you close the window while the installed mods change, it says so,
+finishes the change and then closes. A zip it was still reading or had not started on is not installed. The panel then lists the
 installed mods (`mod list`), each with up and down buttons (`mod order`) and an **Uninstall**
 button (`mod uninstall`: the mod goes and the archives it went into are rebuilt from the others), and
 **Redeploy all** (`mod redeploy`); **Live** keeps the staged changes in step with the running game (`mod
@@ -1920,7 +1922,7 @@ mod install makes of it:
 
 `mod install` also takes a `.zip`, and so does **Install a mod...** in the window. The mod folder in it is the one
 with `vicerpf-mod.json`: at the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in its one top folder. The zip is
-unpacked into a temporary folder, installed from there, and the copy is removed. A zip entry whose path
+unpacked into a new temporary folder, installed from there, and the copy is removed. A zip entry whose path
 leaves the folder, or that is a link, is refused before anything is installed.
 
 VIctory's mods folder is `mods` in the folder `VICTORY_HOME` names when that is set (VIctory's own

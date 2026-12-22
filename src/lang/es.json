@@ -175,6 +175,8 @@
   "{label} is in this table already: filter for it and edit its text.": "{label} ya está en esta tabla: fíltralo y edita su texto.",
   "{name} is waiting.": "{name} está en espera.",
   "{name} was not installed.": "{name} no se ha instalado.",
+  "Not installed, only a .zip is: {names}": "No instalado, solo se instalan archivos .zip: {names}",
+  "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf está terminando el cambio en tus mods. Esta ventana se cerrará cuando acabe.",
   "{n} entities in {files} map files": "{n} entidades en {files} archivos de mapa",
   "{n} entries mention it (as text, joaat or name64):": "{n} entradas lo mencionan (como texto, joaat o name64):",
   "New place": "Nueva posición",
