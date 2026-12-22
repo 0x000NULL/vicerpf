@@ -574,7 +574,7 @@ UTF-8. A refusal names the file and says what to give instead.
   end moves every item after it one place on, and nothing else is renumbered: a value elsewhere that
   points at those items by their index (a parent index, for example) must be changed by hand. A hash map takes a new
   pair the same way: `<Item new="1" key="...">`, anywhere among the others. A map that would be more than 7/8 full is
-  refused. New hash map pairs were not tried in game. New array items were: the colour table
+  refused. New hash map pairs, those of the mount table included, have not been tried in the game yet. New array items were: the colour table
   (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
@@ -1062,16 +1062,23 @@ columns. In a mod, a file named `<entry>.delete` (empty) takes the entry out, an
 new name, renames it (`textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_map.ztd.delete`). An entry the game
 doesn't have is refused.
 
-An entry the archive doesn't have is added. A resource can be added only where its type has no physical block,
-as text tables don't: a new `.zldbmt` in a language archive takes the location of one of its tables, with its own
+An entry the archive doesn't have is added. A resource can be added from a plain file only where its type has no
+physical block, as text tables don't: a new `.zldbmt` in a language archive takes the location of one of its tables, with its own
 sizes. The game loads a table its language's `textdatabases.zmt` names, so add its name there too (an `<Item>` in
 the list, `n` raised). A resource with a physical block (a model, a texture dictionary) is added from a loose resource
 file, as `cat --loose` writes it, or a sized one (`VRES`), since those say where its virtual block ends.
+A new resource is checked as a replacement is: `mod check` and `mod pack` refuse one that doesn't read as what its name
+says, that holds no model, texture or vertex buffer, or that is of another kind than the archive's own ones of its type. An empty texture dictionary with a good header passes, since
+the game has some.
+
+`add`, `replace`, `repack`, MCP `patch` and mods also refuse a resource with a part across two of the game's memory
+blocks, since the game crashes on it: a region of PSO data, a sequence of a clip, a texture of a dictionary, or the
+vertices or meshlets of a model. Skeletons, collision data and other parts of a model are not checked.
 
 A model's archive also lists its textures (column 0x97C27D974803FFEC). The game makes the listed ones ready for the far
 levels, and a model without the list draws blank from about 10 m. Thanks to GTSuya-Studio for finding that (#18, #19).
 vicerpf writes the list for you, from the textures the model names, when you add a model or replace one with a model
-that names other textures. `add --textures a,b` gives a list by hand.
+that names other textures. `add --textures a,b` gives a list by hand. Added models have not been tried in the game yet.
 
 `repack --only` makes a new archive: the folder's files are its only entries, laid out as the archive you
 give is (its columns and storage). Give a standalone archive, such as one `extract` wrote, or the whole chain
@@ -1921,7 +1928,7 @@ whole file for an archive together with files that go inside it. Uninstalling th
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files
 that do not read as the entry's format (a file for a nested archive has to open as an archive whose table
 of contents passes `verify`'s checks, in the archives nested in it too; a file for a PSIN file, a text
-table, a texture dictionary, a model or a sound has to read as one), PSO resources and clips with a part that lies across
+table, a texture dictionary, a model or a sound has to read as one), PSO resources, clips, texture dictionaries and models with a part that lies across
 two of the game's memory blocks (docs/FORMAT.md, "Memory map of a resource"; the game stops at one), resources
 whose physical block would change, every refusal of the writer (it runs the writer's checks on each
 archive the mod touches, nested ones included, without copying them; a file cut short is one line), a
@@ -1988,7 +1995,7 @@ entries whose joaat column disagrees, with `--data` entries that do not decode t
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
 texture table, an AWC file's header and pages, a model's header), each with the reason `convert` would
-give, and PSO resources and clips with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
+give, and PSO resources, clips, texture dictionaries and models with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039
 entries) checks in 1.7 s without `--data` and has no problem; an archive written by vicerpf 0.2.1
