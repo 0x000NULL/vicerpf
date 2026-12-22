@@ -1126,7 +1126,7 @@ It doesn't read encrypted archives: those stop with an error.
 
 `vicerpf gta5 handling handling.meta --to banshee -o <mod folder>` puts a GTA V car's handling on one GTA VI car. It
 writes a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder, which you pack like any other mod. `--car
-NAME` picks the car when the file has more than one.
+NAME` picks the car when the file has more than one. The result has not been tried in the game yet.
 
 - These fields carry over: `fMass`, `vecInertiaMultiplier`, `fDriveBiasFront`, `fBrakeForce`, `fBrakeBiasFront`,
   `fHandBrakeForce`, `fTractionBiasFront`, `fLowSpeedTractionLossMult`, `fSuspensionUpperLimit`,
@@ -1630,6 +1630,12 @@ code of 852b450, the icon): `vicerpf mod loader --yes` fetched vicerpf-modloader
 `mod install` took V10's billboards zip. Both runs read all three changed models, and the steel below the billboard's
 sign was 0.1247 and 0.1675 against 0.3871 and 0.4192 with no mod. Logs in
 `H:\GTA6\layers\results\vicerpf-v27-v83-rel096-1-larp-20261221-104913` and `vicerpf-v27-v83-rel096-2-larp-20261221-105708`.
+
+A release check for 0.9.7 (2026-12-21, larp 16:31 and 16:39, ViceHook 0.25.0) did the same with the code of d0c1bff:
+`vicerpf mod loader --yes` fetched vicerpf-modloader v0.2.5 (SHA-256 `345c13d1...`), and `mod install` took V10's
+billboards zip. Both runs read all three changed models with no exceptions, and the steel below the billboard's sign was
+0.1988 and 0.1937 against 0.3871 and 0.4192 with no mod. Logs in
+`H:\GTA6\layers\results\vicerpf-v27-v94-rel097-1-larp-20261221-163126` and `vicerpf-v27-v94-rel097-2-larp-20261221-163913`.
 
 A launch on 2026-12-20 (larp 13:44, V43) installed V10's three billboards as sized resource files (`VRES`) with each
 block 4 KiB larger than the game's, from a zip. The game read all three and drew them: the steel below the sign was
