@@ -558,10 +558,7 @@ impl App<'_> {
     /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
     /// file first, however long it takes, then installed by one request at a time. A mod it does not take is the caller's error, with every word of the reason.
     fn install(&self, r: &mut impl Read, len: u64, shown: Option<&str>, name: &str, force: bool) -> Result<Reply> {
-        let dir = mods::new_temp("install")?;
-        let _gone = Gone(dir.clone());
-        let zip = under(&dir, name).or_else(|_| under(&dir, "mod.zip"));
-        let zip = spool(r, len, zip)?;
+        let (_gone, zip) = receive(r, len, name, mods::new_temp("install"))?;
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
@@ -765,7 +762,12 @@ impl App<'_> {
         let other = other.map(|o| crate::game_folder(&o).ok_or_else(|| anyhow::Error::new(Refused(format!("{} is not a game folder: neither it nor a folder above it holds the game's executable and archives", o.display()))))).transpose()?;
         // held from here until the job is in the list: the launcher is not changed between reading its folder and starting on it
         let mut jobs = self.jobs.lock().unwrap();
-        let root = if matches!(kind, "redeploy" | "live") { self.same_mods_root(shown)? } else { self.mods_root() };
+        // it changes the installed mods too, and would only fail on the mods folder's lock. Not waited for: `finish` takes this
+        // lock first, then the jobs
+        let changes = matches!(kind, "redeploy" | "live");
+        let held = changes.then(|| self.install.try_lock());
+        ensure!(!matches!(held, Some(Err(std::sync::TryLockError::WouldBlock))), Refused(BUSY.into()));
+        let root = if changes { self.same_mods_root(shown)? } else { self.mods_root() };
         let args = job_args(kind, &self.game, &self.work, &root, other.as_deref()).map_err(|e| anyhow::Error::new(Refused(e.to_string())))?;
         let installed = root.join("vicerpf").join("mods.json").is_file();
         // it would only make an empty folder there, which then looks like a launcher that was found
@@ -1060,6 +1062,17 @@ fn spool(r: &mut impl Read, len: u64, to: Result<PathBuf>) -> Result<PathBuf> {
         }
     }
     out.map(|(_, to)| to)
+}
+
+/// Why a job that changes the installed mods doesn't start while another change of them runs.
+const BUSY: &str = "The installed mods are being changed right now. Wait until that has finished, then try again.";
+
+/// The zip `name` that is `len` bytes of `r`, written into the new folder `dir` (`spool`), and what removes that folder. A name
+/// that can't be a file here is the mod name `mod install` makes of it, so the mod is called the same either way.
+fn receive(r: &mut impl Read, len: u64, name: &str, dir: Result<PathBuf>) -> Result<(Option<Gone>, PathBuf)> {
+    let gone = dir.as_ref().ok().map(|d| Gone(d.clone()));
+    let zip = dir.and_then(|d| under(&d, name).or_else(|_| under(&d, &format!("{}.zip", mods::zip_name(Path::new(name))))));
+    Ok((gone, spool(r, len, zip)?))
 }
 
 /// `text` without the temporary folders a dropped zip goes through: the person knows its files by their place in the zip.
@@ -1763,10 +1776,17 @@ mod tests {
                         break Ok(());
                     }
                 };
+                // the server ends such a request by itself, while its body has not come and this side is still open
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !ends && !served.is_finished() && std::time::Instant::now() < until {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let by_itself = ends || served.is_finished();
                 // closed whatever was read, so `handle` ends and a failure does not hang here
                 let _ = c.shutdown(std::net::Shutdown::Both);
                 drop(c);
                 read.unwrap();
+                assert!(by_itself, "waited for the body of a refused request");
                 (String::from_utf8(got).unwrap(), served.join().unwrap())
             })
         };
@@ -2101,6 +2121,45 @@ mod tests {
         let l = get(&app, "/api/launcher");
         assert_eq!((&l["chosen"], &l["id"], &l["root"]), (&json!(true), &json!("victory"), &json!(root)));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_job_that_changes_mods_waits_its_turn() {
+        let (d, env) = crate::launcher::tests::world("gui-busy");
+        let ctx = no_game();
+        let app = window(&ctx, &d, true, &env);
+        app.launcher.write().unwrap().pick(mods::Layer::Victory, None, &env).unwrap();
+        let root = d.join("victory").join("mods");
+        put_mod(&root);
+        let install = app.install.lock().unwrap();
+        for kind in ["redeploy", "live"] {
+            let (status, why) = post(&app, &format!("/api/job?kind={kind}"), Some(&root), b"");
+            assert!(status.starts_with("400") && why.contains(BUSY), "{kind}: {status} {why}");
+        }
+        assert!(app.jobs.lock().unwrap().is_empty());
+        drop(install);
+        let (_, why) = post(&app, "/api/job?kind=live", Some(&root), b"");
+        assert!(why.contains("nothing is staged"), "{why}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// What an install gets from the page: the zip's bytes are read whatever goes wrong with its folder, and a name that can't
+    /// be a file here gives the mod the name that `mod install` gives it.
+    #[test]
+    fn a_dropped_zip_is_read_whole_and_keeps_its_name() {
+        let sent = vec![7u8; 3000];
+        let mut r = &sent[..];
+        assert!(receive(&mut r, 2000, "mod.zip", mods::new_temp("none/there")).is_err());
+        assert_eq!(r.len(), 1000, "the next request's bytes stay");
+        for name in ["con.zip", "nul (1).zip", "better: hello.zip", "what?.zip ", "hello.zip"] {
+            let (gone, zip) = receive(&mut &sent[..], 3000, name, mods::new_temp("receive")).unwrap();
+            assert_eq!(std::fs::read(&zip).unwrap(), sent);
+            assert_eq!(mods::zip_name(&zip), mods::zip_name(Path::new(name)), "{name}");
+            assert_ne!(mods::zip_name(&zip), "mod", "{name}");
+            let dir = zip.parent().unwrap().to_path_buf();
+            drop(gone);
+            assert!(!dir.exists());
+        }
     }
 
     #[test]
