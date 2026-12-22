@@ -334,7 +334,7 @@ fn check_root(src: &Path, root: &Path, given: bool) -> Result<()> {
 /// Takes the installed copy of the mod in `src` (the same name in its manifest) out of `files`, the files
 /// installed under `root`: the live folder takes its place. Its name and the files taken out, if there was one.
 fn without_own_copy(root: &Path, src: &Path, files: &mut Vec<(String, PathBuf)>) -> Option<(String, Vec<(String, PathBuf)>)> {
-    let m: serde_json::Value = serde_json::from_slice(&std::fs::read(src.join(mods::MANIFEST)).ok()?).ok()?;
+    let m = mods::manifest_json(src).ok()?;
     let name = m["name"].as_str()?;
     let packages = root.join("vicerpf").join("packages");
     // names are not told apart by case, as in an install
@@ -849,6 +849,46 @@ pub(crate) mod tests {
         assert_eq!((first[0].as_str(), then[0].as_str()), ("aaaa bbbb", "aaaa CCCC"));
         assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "aaaa bbbb");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// That also goes for a manifest saved with a byte order mark or as UTF-16.
+    #[test]
+    fn a_live_mod_is_its_installed_copy_in_every_encoding_of_the_manifest() {
+        let ctx = ctx();
+        let t = &b"AAAA BBBB"[..];
+        let utf16 = |s: &str, to: fn(u16) -> [u8; 2]| std::iter::once(0xFEFF).chain(s.encode_utf16()).flat_map(to).collect::<Vec<u8>>();
+        let mut got = Vec::new();
+        for kind in ["plain", "mark", "utf16le", "utf16be"] {
+            let (dir, game, root) = setup(&ctx, &format!("livecopy-{kind}"));
+            let mine = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", patch(t, "BBBB", "bbbb"))]);
+            mods::install(&ctx, &game, &root, &mine, false).unwrap();
+            std::fs::write(mine.join("x.rpf/t.txt.patch.json"), patch(t, "BBBB", "CCCC")).unwrap();
+            let m = std::fs::read_to_string(mine.join(mods::MANIFEST)).unwrap();
+            let m = match kind {
+                "plain" => m.into_bytes(),
+                "mark" => format!("\u{FEFF}{m}").into_bytes(),
+                "utf16le" => utf16(&m, u16::to_le_bytes),
+                _ => utf16(&m, u16::to_be_bytes),
+            };
+            std::fs::write(mine.join(mods::MANIFEST), m).unwrap();
+            let (stop, out) = (AtomicBool::new(false), root.join("rpf"));
+            let ended = std::thread::scope(|s| {
+                let h = s.spawn(|| run(&crate::modpack::tests::ctx(), &game, &mine, Some(&out), &stop));
+                let mut now = String::new();
+                for _ in 0..50 {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    now = texts(&ctx, &out).map(|t| t[0].clone()).unwrap_or_default();
+                    if now == "AAAA CCCC" || h.is_finished() {
+                        break;
+                    }
+                }
+                stop.store(true, Ordering::SeqCst);
+                h.join().unwrap().map_or_else(|e| format!("{e:#}"), |()| now)
+            });
+            got.push((kind, ended));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        assert!(got.iter().all(|g| g.1 == "AAAA CCCC"), "{got:#?}");
     }
 
     /// Runs `mod live` of `src` into the mods folder `root` and calls `f` once it watches. How it ended by
