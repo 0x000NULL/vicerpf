@@ -427,8 +427,10 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             _ if bounds => Form::Plain,
             // given as a resource and like one: stored as that one is, also where another of the type is a file
             _ if c.virt.is_some() && has(COL_CHUNKS) && matches!(like, Some((_, Form::Resource(_)))) => like.as_ref().unwrap().1,
-            _ if like.is_some() && !matches!(like, Some((_, Form::Resource(_)))) => like.as_ref().unwrap().1,
+            _ if matches!(like, Some((_, Form::Plain | Form::Chunks(_)))) => like.as_ref().unwrap().1,
             _ if c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
+            // never a deflate stream: the game goes by the flag in the location, which is a new one here and has it 0
+            _ if matches!(like, Some((_, Form::Deflate))) => chunked,
             // a resource takes the location of one of its type (its flags are one value per type), with the
             // sizes set from its contents: all of them for one with no physical block (text tables); one with a
             // physical block needs its blocks' split, which a sized or loose resource file gives (`virt`)
@@ -2035,6 +2037,24 @@ mod tests {
         refused(&a, 9, 9, &Edits::default(), "not as a resource");
         refused(&a, 7, 11, &Edits::default(), "not as a resource");
         check(&exe, &a, given(6, 7)).unwrap();
+
+        // like an entry stored with Deflate: chunked, or plain where the archive has no chunks, as without `like`.
+        // The flag and the stored bytes have to agree: the game goes by the flag, `read` by the size
+        let added = |a: &Archive, out: &str| {
+            let edits = Edits { like: vec![((0x300, Some(9)), (9, Some(9)))], ..Default::default() };
+            let c = Change { virt: None, name: 0x300, hash32: None, ty: Some(9), bytes: vec![b'x'; 1000], raw: false };
+            let p = dir.join(out);
+            rebuild_edits(&exe, a, vec![c], &edits, &mut std::fs::File::create(&p).unwrap()).unwrap();
+            let n = Archive::open(&exe, &p).unwrap();
+            let i = n.entries.iter().position(|e| e.name == 0x300).unwrap();
+            assert_eq!(n.read(&exe, &n.entries[i]).unwrap(), vec![b'x'; 1000]);
+            (form_of(&n.entries[i], &n.raw_toc(&exe).unwrap().1[i]), n.entries[i].stored)
+        };
+        assert_eq!(added(&a, "like-deflate.rpf").0, Form::Chunks(3));
+        let p = dir.join("no-chunks.rpf");
+        synthetic(&p, &[(COL_LOC, 24), (COL_NAME, 8)], 0, vec![item(9, Some(9), vec![loc(COL_LOC, 9, 0, 0, true)], &[9; 1000], Form::Deflate)], &[], &[]);
+        let (form, stored) = added(&Archive::open(&exe, &p).unwrap(), "like-deflate-plain.rpf");
+        assert!(form == Form::Plain && stored >= 1000, "{form:?}, {stored} bytes stored");
         let _ = std::fs::remove_dir_all(dir);
     }
 

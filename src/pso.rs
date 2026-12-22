@@ -1122,6 +1122,9 @@ fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, i: usize, adds: &[(usize, usi
     place(&doc2, &cur, v, &a2, &items)
 }
 
+/// What is wrong with a schema (of a damaged file) that puts a member where its struct has no bytes.
+const PAST: &str = "a member past the end of its struct";
+
 /// Copies of what new items point at: structs, arrays and maps, and what they point at in turn. Each
 /// region's copies go at its end in one `append`, which puts them at its length rounded up to `Doc::unit`.
 struct Copies<'a> {
@@ -1143,7 +1146,7 @@ impl Copies<'_> {
         Ok((cur, v))
     }
 
-    /// `out`, which starts as the bytes of the value `m` at `at`, pointed at copies of what it points at.
+    /// `out`, which starts as the bytes of the value `m` at `at` (too few of them in a damaged file), pointed at copies of what it points at.
     fn value(&mut self, m: &Member, mems: &[Member], at: usize, out: &mut [u8], depth: usize) -> Result<()> {
         ensure!(depth < 64, "PSIN nested too deep");
         let doc = self.doc;
@@ -1157,7 +1160,8 @@ impl Copies<'_> {
                         ensure!(p + size <= doc.d.len(), "struct past the end");
                         let mut b = doc.d[p..p + size].to_vec();
                         self.fields(t, p, &mut b, depth)?;
-                        out[..8].copy_from_slice(&self.put(r, b)?.to_le_bytes());
+                        let at = self.put(r, b)?.to_le_bytes();
+                        out.get_mut(..8).context(PAST)?.copy_from_slice(&at);
                     }
                 }
             }
@@ -1165,7 +1169,7 @@ impl Copies<'_> {
                 let e = mems.get(m.refi as usize).filter(|e| e.name == 0x100).copied();
                 if let Some((e, stride)) = e.and_then(|e| doc.stride(&e).map(|s| (e, s))) {
                     for k in 0..m.extra as usize {
-                        self.value(&e, mems, at + k * stride, &mut out[k * stride..(k + 1) * stride], depth + 1)?;
+                        self.value(&e, mems, at + k * stride, out.get_mut(k * stride..(k + 1) * stride).context(PAST)?, depth + 1)?;
                     }
                 }
             }
@@ -1189,7 +1193,8 @@ impl Copies<'_> {
                 for k in 0..count {
                     self.value(&e, mems, p + k * stride, &mut b[k * stride..(k + 1) * stride], depth + 1)?;
                 }
-                out[ro..ro + 8].copy_from_slice(&self.put(r, b)?.to_le_bytes());
+                let at = self.put(r, b)?.to_le_bytes();
+                out.get_mut(ro..ro + 8).context(PAST)?.copy_from_slice(&at);
             }
             // shortcut: a hash map is not copied, the data has none in an item that would be (catalog_sp's tables); copy its groups when one is needed
             117 => ensure!(doc.ref_at(at + 8)? << 8 == 0, "an item that holds a hash map (type 117) cannot be copied yet"),
@@ -1203,7 +1208,7 @@ impl Copies<'_> {
         let (_, mems) = doc.structs.get(&t).context("struct not in the schema")?;
         for m in mems.iter().filter(|m| m.name != 0x100) {
             let o = m.off as usize;
-            self.value(m, mems, at + o, &mut out[o..], depth + 1)?;
+            self.value(m, mems, at + o, out.get_mut(o..).context(PAST)?, depth + 1)?;
         }
         Ok(())
     }
@@ -2076,6 +2081,25 @@ pub(crate) mod tests {
             let y = format!("{}{}", &x[..j], &x[i..]).replace("n=\"1\"", "n=\"2\"");
             let err = format!("{:#}", apply(&d, virt, &y).unwrap_err());
             assert!(err.contains("an array's header is past the end"), "{err}");
+        }
+    }
+
+    /// A damaged schema, with a member past the end of its struct, is refused when an item of it is copied.
+    #[test]
+    fn a_member_past_its_struct_is_refused_when_its_item_is_copied() {
+        let arr: &[_] = &[(0x63, 0, 82, 1, 0), (0x100, 0, 5, 0, 0xA1)];
+        let head = 1u64.to_le_bytes().into_iter().chain([1, 0, 1, 0, 0, 0, 0, 0]).collect::<Vec<u8>>();
+        let none = |_: u32| None;
+        // a number wholly past the 8 bytes, a reference half past them, and a fixed array of 4 numbers from their middle
+        let cases: [&[_]; 3] = [&[(0x51, 0, 21, 0, 0), (0x52, 0x10, 21, 0, 0)], &[(0x51, 0, 21, 0, 0), (0x52, 4, 7, 0, 0)], &[(0x51, 0, 21, 0, 0), (0x52, 4, 80, 2, 4), (0x100, 0, 21, 0, 0)]];
+        for (i, rec) in cases.into_iter().enumerate() {
+            let d = psin(&[(0xA1, u32s(&[5, 2, 0, 0, 0, 0, 0, 0])), (0xA2, u32s(&[6])), (0xC1, head.clone())], &[(0xA1, 8, rec), (0xA2, 4, &[(0x71, 0, 21, 0, 0)]), (0xC1, 16, arr)], 3);
+            let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+            let s = x[..x.find("<Item type=").unwrap()].rfind('\n').unwrap() + 1;
+            let e = s + x[s..].find("\n    </Item>\n").unwrap() + 13;
+            let y = format!("{}{}", &x[..e], &x[s..]).replacen("n=\"1\"", "n=\"2\"", 1);
+            let err = format!("{:#}", apply(&d, 0, &y).unwrap_err());
+            assert!(err.contains(PAST), "{i}: {err}");
         }
     }
 
