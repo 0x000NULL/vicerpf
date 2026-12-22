@@ -40,14 +40,14 @@ larp and their forks.
 2. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with `game_scarlett_master.exe` in
    it. It remembers it. The first start also builds the name list, so entries show by name. That only happens once.
    It takes several minutes.
-3. In the window, click Changes. If it warns that the mod loader is missing, click "Download the mod loader". It downloads the loader and checks it.
+3. In the window, click Changes and pick the launcher you play with: VIctory, larp, darner or VODKA. For VODKA it asks for
+   the folder with `vodka.exe` in it. It remembers your pick. If it then warns that the mod loader is missing, click "Download the mod loader". It downloads the loader and checks it.
    Without `vicerpf_mods.dll` in the mods folder, the game stops on a rebuilt archive.
 4. Type `pausemenu_textures` in the search box and open the texture dictionary. Click a texture's PNG button to save
    it.
 5. Paint the PNG and keep it the same size. Drop it on the texture's picture. Changes now shows 1.
-6. Name the mod in the Changes panel and click "Build and install". It goes into VIctory's mods folder
-   (`%LOCALAPPDATA%\victory\mods`). For another layer, start vicerpf with `--layer larp`, `darner` or `vodka`, or
-   give `--mods`.
+6. Name the mod in the Changes panel and click "Build and install". It goes into the mods folder of the
+   launcher you picked. To use another one, click Change under Installed mods.
 7. Start the game under your layer like normal and open the pause menu. The icons on its first page come from this
    dictionary. So the one you painted shows up there.
 

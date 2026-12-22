@@ -41,12 +41,13 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
    解压到任意位置。
 2. 双击 `vicerpf.exe`。按提示选择游戏文件夹（包含 `game_scarlett_master.exe` 的文件夹）；它会被记住。第一次启动
    还会构建一次名称列表（需要几分钟），这样条目会按名称显示。
-3. 在窗口中点击 **Changes**。如果它警告模组加载器缺失，点击 **Download the mod loader**（下载加载器并校验）：mods 文件夹中没有
+3. 在窗口中点击 **Changes**，选择你使用的启动器：VIctory、larp、darner 或 VODKA。选择 VODKA 时，它会让你指定 `vodka.exe`
+   所在的文件夹。它会记住你的选择。如果它随后警告模组加载器缺失，点击 **Download the mod loader**（下载加载器并校验）：mods 文件夹中没有
    `vicerpf_mods.dll` 时，游戏遇到重建的归档会停止。
 4. 在搜索框中输入 `pausemenu_textures`，打开这个纹理字典。点击某个纹理的 **PNG** 把它保存下来。
 5. 修改这个 PNG（保持尺寸不变），然后把它拖放到该纹理的图片上。**Changes** 现在显示 1。
-6. 在 Changes 面板中为模组命名，然后点击 **Build and install**。它会被放进 VIctory 的 mods 文件夹
-   （`%LOCALAPPDATA%\victory\mods`）；其他兼容层请用 `--layer larp`、`darner` 或 `vodka` 启动 vicerpf，或用 `--mods` 指定。
+6. 在 Changes 面板中为模组命名，然后点击 **Build and install**。它会被放进你所选启动器的 mods 文件夹。
+   要换成另一个启动器，点击 **Installed mods** 下的 **Change**。
 7. 像平常一样在你的兼容层下启动游戏并打开暂停菜单：菜单第一页的图标来自这个字典，所以你修改过的图标会显示在那里。
 
 要撤销，在 Changes 面板中点击该模组旁边的 **Uninstall**。文本（某个表的标签）、声音（WAV、Ogg、FLAC 或 MP3 文件）和其他条目也用同样的方法替换，`new_<名称>.wav` 则往声音包里加一个新声音（`.patch.json` 文件只改条目的一部分，所以两个模组可以往同一个列表里各加一项；ragetools、LML 和 forge9 的包也能这样安装）：

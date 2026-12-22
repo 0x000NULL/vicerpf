@@ -16,18 +16,18 @@
 //! RSC8 header), /api/text?p= (table JSON, PSIN XML, or the text), /api/plugin?p= (the output of the plugin that takes the entry), /api/tex?p=&i= (PNG; with
 //! &staged=1 the staged replacement, a staged DDS's level 0; with &ev= an HDR texture at that exposure, in stops), /api/audio?p=&i= (Ogg Opus, or WAV for a PCM sound), /api/staged,
 //! /api/loader (why the mod loader is missing, or null, and whether it lies beside the program), /api/mods (the installed
-//! mods), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
+//! mods), /api/launcher (the launcher they are installed for, and the ones to pick from), /api/staged-file?f=, /api/glb?p= (a model as glTF binary; p=/world/<tile>/<kind> a terrain tile's collision,
 //! navmesh, lights, water or height, src/world.rs), /api/world (the terrain tiles), /api/search?q= (full-text hits), /api/jobs,
 //! /api/job-log?id=&from=; POST /api/stage?p=&as= (body: the file), /api/unstage?f=, /api/loader (copy it from beside the program, or the file
 //! in the body), /api/build?name=&version=&author=&description=, /api/uninstall?name=, /api/order?name=&to=,
-//! /api/job?kind=[&other=], /api/job-stop?id=.
+//! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).
 //!
 //! Only this page may call the API: the page is served with a token made at start, every /api/ request carries it
 //! (`&t=`), the Host must be this server's own address and an Origin its own page. All of that is checked, and the
 //! length a route takes is capped, before a body is read.
 
 use crate::dav::{pct_decode, Node, Tree};
-use crate::{awc, convert, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
+use crate::{awc, convert, launcher::Launcher, map, mods, modpack, search, texttable, texture, ttpf, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -53,7 +53,9 @@ struct App<'a> {
     tree: Tree,
     /// staged changes, laid out as a mod folder
     work: PathBuf,
-    mods_root: std::sync::RwLock<PathBuf>,
+    launcher: std::sync::RwLock<Launcher>,
+    /// A person is at the page, so nothing goes into a mods folder before a launcher is picked (`--serve` keeps VIctory's: its program may have nothing to ask with).
+    asks: bool,
     dict: HashMap<u32, String>,
     cache: Mutex<Vec<((usize, usize), Arc<Vec<u8>>)>>,
     /// the texture stores of the game folder, and the one whose tables were read last
@@ -535,6 +537,7 @@ impl App<'_> {
 
     fn build(&self, name: &str, version: &str, author: &str, description: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        self.launcher_known()?;
         // the manager's rule, so that the window and `mod install` refuse the same names
         mods::check_name(name).with_context(|| format!("{name:?}: a mod name is a plain folder name"))?;
         let build = mods::game_build(&self.game)?;
@@ -733,12 +736,14 @@ impl App<'_> {
             _ => None,
         };
         let other = other.map(|o| crate::game_folder(&o).ok_or_else(|| anyhow::Error::new(Refused(format!("{} is not a game folder: neither it nor a folder above it holds the game's executable and archives", o.display()))))).transpose()?;
+        // held from here until the job is in the list: the launcher is not changed between reading its folder and starting on it
+        let mut jobs = self.jobs.lock().unwrap();
         let args = job_args(kind, &self.game, &self.work, &self.mods_root(), other.as_deref()).map_err(|e| anyhow::Error::new(Refused(e.to_string())))?;
         if kind == "live" {
+            self.launcher_known()?;
             ensure!(self.mods_root().join("vicerpf").join("mods.json").is_file(), Refused("live edits go into the mods folder's archives with the installed mods: build and install the mod once first".into()));
             ensure!(self.work.is_dir() && !self.staged()?.as_array().is_some_and(Vec::is_empty), Refused("nothing is staged to keep live".into()));
         }
-        let mut jobs = self.jobs.lock().unwrap();
         if let Some(j) = jobs.iter().find(|j| j.kind == kind && j.running()) {
             bail!(Refused(format!("a {kind} job is running already (job {})", j.id)));
         }
@@ -762,7 +767,57 @@ impl App<'_> {
 
     /// The mods folder now: the launcher picked in the window can change it. A change of the installed mods reads it after taking `install`.
     fn mods_root(&self) -> PathBuf {
-        self.mods_root.read().unwrap_or_else(|e| e.into_inner()).clone()
+        // with no launcher's folder to name (Linux, nothing picked) the list is of a folder that is not there
+        self.launcher.read().unwrap_or_else(|e| e.into_inner()).root.clone().unwrap_or_else(|| self.work.join("no-launcher"))
+    }
+
+    /// Refuse to put anything into a mods folder nobody picked. The page asks first, so this is for a page that did not.
+    fn launcher_known(&self) -> Result<()> {
+        let l = self.launcher.read().unwrap_or_else(|e| e.into_inner());
+        ensure!(l.chosen() || (!self.asks && l.root.is_some()), Refused("no launcher is picked yet: open Changes and pick the one you play with, so the mod goes into its mods folder".into()));
+        Ok(())
+    }
+
+    /// The launcher mods are installed for, and the ones to pick from.
+    fn launcher(&self) -> Value {
+        self.launcher.read().unwrap_or_else(|e| e.into_inner()).json(&|k| std::env::var_os(k))
+    }
+
+    /// Pick the launcher. VODKA has no fixed place: its folder is `folder`, else the one known (not with `ask`), else asked for.
+    fn set_launcher(&self, id: &str, folder: Option<&str>, ask: bool) -> Result<Value> {
+        let refuse = |e: anyhow::Error| anyhow::Error::new(Refused(format!("{e:#}")));
+        let env = |k: &str| std::env::var_os(k);
+        let layer = mods::Layer::from_id(id).ok_or_else(|| Refused(format!("{id:?}: no such launcher (victory, larp, darner or vodka)")))?;
+        // a job was given its folder when it started: half of it would be in the old one
+        let busy = |jobs: &[Arc<Job>]| match jobs.iter().find(|j| matches!(j.kind.as_str(), "redeploy" | "live") && j.running()) {
+            Some(j) => Err(anyhow::Error::new(Refused(format!("a {} job is running in the mods folder: stop it or let it end, then change the launcher", j.kind)))),
+            None => Ok(()),
+        };
+        busy(&self.jobs.lock().unwrap())?;
+        let now = self.launcher.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let vodka = match folder.filter(|f| !f.trim().is_empty()) {
+            // LARP_MODS_DIR names VODKA's folder to VODKA too, so there is nothing to ask
+            _ if now.fixed || layer != mods::Layer::Vodka || mods::layer_root(layer, env).is_ok() => None,
+            Some(f) => Some(PathBuf::from(f)),
+            None if !ask && now.root_of(layer, &env).is_ok() => None,
+            #[cfg(windows)]
+            None => match crate::browse_folder("vicerpf: choose the folder VODKA is in (the one with vodka.exe)") {
+                Ok(Some(p)) => Some(p),
+                Ok(None) => return Ok(json!({ "cancelled": true })),
+                Err(e) => bail!(Refused(e.to_string())),
+            },
+            #[cfg(not(windows))]
+            None => bail!(Refused("give the folder VODKA is in (the one with vodka.exe)".into())),
+        };
+        let vodka = vodka.map(|v| crate::launcher::vodka_mods(&v)).transpose().map_err(refuse)?;
+        // not while mods are being installed, nor while a job starts
+        let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+        let jobs = self.jobs.lock().unwrap();
+        busy(&jobs)?;
+        let unsaved = self.launcher.write().unwrap_or_else(|e| e.into_inner()).pick(layer, vodka, &env).map_err(refuse)?;
+        let mut v = self.launcher();
+        v["unsaved"] = json!(unsaved);
+        Ok(v)
     }
 
     /// `mod uninstall`: the mod and its archives go, the others are rebuilt.
@@ -817,7 +872,11 @@ impl App<'_> {
             }
             ("GET", "/api/loader") => ok_json(self.loader()),
             ("GET", "/api/mods") => ok_json(self.mods()?),
+            ("GET", "/api/launcher") => ok_json(self.launcher()),
+            ("POST", "/api/launcher") => ok_json(self.set_launcher(q.get("id").map(String::as_str).unwrap_or(""), q.get("folder").map(String::as_str), q.contains_key("ask"))?),
             ("POST", "/api/loader") => {
+                let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
+                self.launcher_known()?;
                 if body.is_empty() {
                     // beside the program (a release zip up to 0.3.4) it is copied; else the pinned release is downloaded and checked
                     match mods::loader_beside() {
@@ -1159,7 +1218,13 @@ pub enum Open {
     No,
 }
 
-pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Option<PathBuf>, mods_root: PathBuf, open: Open) -> Result<()> {
+pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Option<PathBuf>, mods_root: Option<PathBuf>, open: Open) -> Result<()> {
+    let saved = vicerpf_core::names::Names::default_path().map(|p| p.with_file_name("gui-launcher.txt"));
+    let launcher = Launcher::open(mods_root, mods::layer(), saved, &|k| std::env::var_os(k))?;
+    if open == Open::No && launcher.root.is_none() {
+        // served for another program, and no launcher's folder to name: said at start, as before there was a pick
+        mods::default_root()?;
+    }
     eprintln!("reading the archives of {} ...", game.display());
     // a plugin this window runs can read the package itself: `"$VICERPF_BIN" cat "$VICERPF_GAME/<archive>/<entry>"`
     std::env::set_var("VICERPF_GAME", game);
@@ -1192,7 +1257,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root: std::sync::RwLock::new(mods_root), dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()), credits: credits() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, launcher: std::sync::RwLock::new(launcher), asks: open != Open::No, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()), credits: credits() };
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     std::thread::scope(|scope| -> Result<()> {
