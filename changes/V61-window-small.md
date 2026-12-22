@@ -9,6 +9,9 @@
   the other way round. The Changes panel and the editors use the name that the window shows.
 - A build puts a mod's whole file for an entry in before the mod's edits of it, whatever the file names are. Before, an edit
   whose name sorted first was lost.
+- An edit that lies beside a whole file of the same entry in one mod now applies. Before, some of these edits were dropped
+  without a word.
+- An install is refused when a later mod has the same kind of edit for that entry.
 - "Add a label" finds a label that is in the table by its hash or in other letter case, and names it. Before, staging was
   refused later and the typed texts were lost.
 - An edit is refused when the whole file staged for its entry changes while the edit is checked.
