@@ -580,8 +580,8 @@ impl App<'_> {
         ensure!(as_.is_empty() || self.whole(p)? == seen, Refused("The whole file staged for this entry changed while this edit was checked. Choose the entry again and repeat the edit.".into()));
         let rel = format!("{}{as_}", p.trim_start_matches('/'));
         put_staged(&self.work, &self.kept_as(&rel)?, body)?;
-        // a texture's PNG and DDS replace each other, also where the other one is under the entry's other name. Whole entries
-        // named x.png and x.dds are two entries
+        // a texture's PNG and DDS replace each other (the build refuses both), also where the other one is under the
+        // entry's other name. Whole entries named x.png and x.dds are two entries
         let twin = rel.strip_suffix(".png").map(|s| format!("{s}.dds")).or_else(|| rel.strip_suffix(".dds").map(|s| format!("{s}.png")));
         if let Some(twin) = twin.filter(|_| as_.starts_with('/')) {
             let _ = std::fs::remove_file(under(&self.work, &self.kept_as(&twin)?)?);
@@ -1649,12 +1649,6 @@ fn put_staged(work: &Path, rel: &str, body: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&part);
         return Err(e).with_context(|| format!("writing {}", to.display()));
     }
-    // a texture's PNG and DDS replace each other: the build refuses both
-    for (a, b) in [(".png", ".dds"), (".dds", ".png")] {
-        if let Some(stem) = rel.strip_suffix(a) {
-            let _ = std::fs::remove_file(work.join(format!("{stem}{b}")));
-        }
-    }
     Ok(())
 }
 
@@ -2429,7 +2423,7 @@ mod tests {
             bad
         });
         assert!(seen.is_empty(), "{seen:?}");
-        // one that cannot be written leaves the texture's other form, and nothing half done
+        // one that cannot be written leaves the file beside it, and nothing half done
         std::fs::remove_dir_all(w).unwrap();
         put_staged(w, "x.rpf/t/a.dds", b"dds").unwrap();
         std::fs::create_dir_all(w.join("x.rpf/t/a.png/in")).unwrap();
@@ -2437,6 +2431,7 @@ mod tests {
         assert_eq!(list(), json!(["x.rpf/t/a.dds"]));
         assert_eq!(std::fs::read_dir(w.join("x.rpf/t")).unwrap().count(), 2);
         std::fs::remove_dir_all(w.join("x.rpf/t/a.png")).unwrap();
+        std::fs::remove_file(w.join("x.rpf/t/a.dds")).unwrap();
         put_staged(w, "x.rpf/t/a.png", b"png").unwrap();
         assert_eq!(list(), json!(["x.rpf/t/a.png"]));
         // what an exit left half written is not staged, and is no matter to the next stage
@@ -2446,6 +2441,47 @@ mod tests {
         assert_eq!(modpack::mod_files(w, &mut Vec::new()).unwrap().len(), 1);
         put_staged(w, "x.rpf/t/a.png", b"png2").unwrap();
         assert!(!part.exists() && std::fs::read(w.join("x.rpf/t/a.png")).unwrap() == b"png2");
+    }
+
+    /// Whole files for the entries x.png and x.dds of one folder are two edits: both stay staged.
+    #[test]
+    fn two_whole_entries_with_one_stem_both_stay_staged() {
+        let mut ctx = no_game();
+        assert!(ctx.names.add("x.png") && ctx.names.add("x.dds"));
+        let dir = Gone(mods::new_temp("one-stem").unwrap());
+        let (app, paths) = window_on(&ctx, &dir.0, vec![("x.png", b"\x89PNG\r\n\x1a\nold".to_vec()), ("x.dds", b"DDS |old".to_vec())]);
+        for (p, body) in [(0, &b"\x89PNG\r\n\x1a\nnew"[..]), (1, &b"DDS |new"[..]), (0, &b"\x89PNG\r\n\x1a\nnew2"[..])] {
+            let r = post(&app, &format!("/api/stage?p={}&as=", paths[p]), None, body);
+            assert_eq!(r.0, "200 OK", "{}", r.1);
+        }
+        assert_eq!(app.staged().unwrap(), json!(["x.rpf/x.dds", "x.rpf/x.png"]));
+    }
+
+    /// A texture has one staged picture: its PNG and its DDS replace each other, once the new one is written.
+    #[test]
+    fn a_textures_png_and_dds_replace_each_other() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("one-picture").unwrap());
+        let (mut app, _) = window_on(&ctx, &dir.0, vec![]);
+        ttpf::tests::store(&dir.0.join("s.ttpf"));
+        app.stores = vec![dir.0.join("s.ttpf")];
+        app.tree.add("s.ttpf", STORE, 0, 1);
+        let t = app.texture("/s.ttpf", "0000000000000001").unwrap();
+        let (png, dds) = (ttpf::tests::flat_png(64, [255, 0, 0, 255]), texture::dds(&t, &texture::levels(&t).unwrap()));
+        let stage = |end: &str, body: &[u8]| post(&app, &format!("/api/stage?p=/s.ttpf&as=/0000000000000001{end}"), None, body);
+        let file = |end: &str| format!("s.ttpf/0000000000000001{end}");
+        for (new, body, old) in [(".png", &png, ".dds"), (".dds", &dds, ".png"), (".png", &png, ".dds")] {
+            // one that cannot be written leaves the other form, and nothing half done
+            let was = app.staged().unwrap();
+            std::fs::create_dir_all(app.work.join(file(new)).join("in")).unwrap();
+            assert_ne!(stage(new, body).0, "200 OK");
+            assert_eq!(app.staged().unwrap(), was);
+            assert_eq!(std::fs::read_dir(app.work.join("s.ttpf")).unwrap().count(), 1 + app.work.join(file(old)).exists() as usize);
+            std::fs::remove_dir_all(app.work.join(file(new))).unwrap();
+            let r = stage(new, body);
+            assert_eq!(r.0, "200 OK", "{}", r.1);
+            assert_eq!(app.staged().unwrap(), json!([file(new)]));
+        }
     }
 
     /// Not a test of its own: the server that the next one starts as a program, in the folder VICERPF_TEST_SERVE.
