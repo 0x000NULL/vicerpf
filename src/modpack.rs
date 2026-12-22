@@ -218,7 +218,7 @@ fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
 pub(crate) fn unreadable(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
     match contents(pf, d, name, virt, !crate::convert::pso_resource(d)) {
         Some((k, _, Err(err))) => Some(format!("{k} that does not read: {err:#}")),
-        _ => crate::pso::resource::cut_region(d, virt as usize),
+        _ => cut(pf, d, name, virt),
     }
 }
 
@@ -230,6 +230,15 @@ pub(crate) fn virt_of(e: &vicerpf_core::rpf::Entry, len: usize) -> Result<u64> {
     }
     let phys = e.size.saturating_sub(e.virt);
     (len as u64).checked_sub(phys).filter(|&v| v > 0).with_context(|| format!("the whole file is {len} bytes, too short for this resource: its physical block alone is {phys}"))
+}
+
+/// Why the game would crash on `d`, which reads here: a part of it across two of the game's memory blocks, in the
+/// two kinds of resource vicerpf makes longer (PSO data and clips).
+fn cut(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
+    if name.ends_with(&pf.ext("cd")) {
+        return crate::clip::cut_sequence(d, virt as usize);
+    }
+    crate::pso::resource::cut_region(d, virt as usize)
 }
 
 /// A sized resource file (VicePeds' `VRES`): `VRES`, u32 1, u32 virtual block bytes, u32 physical block
@@ -277,7 +286,7 @@ fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: 
     if e.virt > 0 {
         // a whole file made by an earlier build: `unreadable` asks this of the converted ones
         let virt = given.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
-        r.errors.extend(crate::pso::resource::cut_region(bytes, virt as usize).map(|why| format!("{path}: {why}")));
+        r.errors.extend(cut(ctx.exe.platform, bytes, &name, virt).map(|why| format!("{path}: {why}")));
     }
     if let Some(v) = given {
         if e.virt == 0 {
