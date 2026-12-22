@@ -1894,8 +1894,8 @@ above the original, and the copy of a building with a low-detail parent (`_0xD89
 the camera could not be turned to it.
 
 A hash map (type 117) takes a new pair, `<Item new="1" key="...">`, wherever it is put among the others. The key's group is
-(key >> 7) modulo the groups, or the next one with room when that is full, and the slot is the group's first free one. That
-holds for all 327,951 pairs of the 7,629 maps in every 23rd entry of the package, and none of those maps is more than 7/8
+(h >> 7) modulo the groups, where h is the key's hash (type 117, below), or the next one with room when that is full, and the slot is the group's first free one. That
+holds for all 419,983 pairs of the 18,719 maps in every 23rd entry of the package, and none of those maps is more than 7/8
 full, so a pair that would pass that is refused.
 
 The PSO resources of the package (`pso_resource_survey` in src/pso/resource.rs; every resource of the
@@ -1916,8 +1916,9 @@ none of which has `0DRP` at +0x10):
 No resource of types 93 and 94 was found. The values shown as hex, by member type (PSIN, below):
 99: 62,736,235; 79: 16,364,909; 77: 10,350,117; 8: 5,827,725; 101: 3,109,642; 103: 926,301; 0:
 852,947; 117: 783,279; 68: 704,144; 90: 45,120; 115: 33,889; 100: 19,618; 66: 1,308; 86: 785; 83:
-696; 84: 133. Where a container of a type not decoded (115, 90, and 117 but for its hash maps) holds most
-of a file, most of it does not reach the XML.
+696; 84: 133. These counts are from before the hash maps of numbers and of values in place were decoded. In every 23rd of these
+resources since then, no map is left as hex, and all go back byte for byte. Where a container of a type not decoded (115,
+90) holds most of a file, most of it does not reach the XML.
 
 The parser records. The executable also describes the structures it reads, in `.data`, one record after
 another and not aligned (found by their shape and by the name hashes of resources' schemas): a
@@ -1995,19 +1996,27 @@ the data):
 | 82 | array `{ u64 reference, u16 count, u16 capacity }` |
 | 92 | array `{ u32 count, u32 capacity, u64 reference }` |
 | 113 | map `{ u8, 7 bytes, u64 reference, u16 count, u16 capacity }` (24 bytes): `count` pairs, each a structure of the type of the block the reference points into |
-| 117 | hash map `{ u32 groups, u32 count, u64 reference }` (16 bytes), shown when its key is a hash (74, 75) and its value a reference (7): see below |
+| 117 | hash map `{ u32 groups, u32 count, u64 reference }` (16 bytes): see below |
 
 Type 117 holds `extra` as two member numbers, the key's (low 16 bits) and the value's (high 16 bits). Its
-reference points at `groups` groups of 0x110 bytes, each 16 control bytes then 16 slots of 16 bytes `{ u32
-key, u32 0, u64 value }`. A control byte is 0x80 for an empty slot, else its slot's key & 0x7F, and `count`
-is the number of full slots. An anim scene (`.zas`) has three at its root, keyed by joaat:
+reference points at `groups` groups (a power of two), each 16 control bytes then 16 slots. A slot is a key and
+a value, and its size is in the schema: the block's structure holds a fixed array 0x93C495AF of 16 at +16, whose
+structure has the key (0x6098A50E) at 0 and the value (0x063FA3F2) after it. The value can be of any type: a
+number, a structure in the slot itself, a reference or another map. A u32 key with a reference takes 16 bytes,
+so a group of those is 0x110. A control byte is 0x80 for an empty slot, else h & 0x7F, and `count` is the
+number of full slots. h is the key itself for a hash (74, 75, 77, 79). For a number it is the last step of
+MurmurHash3, in 32 bits for the types 17, 19, 20, 21, 96 and 98 and in 64 bits for 22 and 23. A key is in the
+group (h >> 7) modulo the groups, or in the next one with room, and the first group comes after the last. An
+empty map is 16 zero bytes. An anim scene (`.zas`) has three at its root, keyed by joaat:
 `scripted@activities@gym@curl_bar` has 21 pairs in 2 groups (`ped`, four props of one structure type and 16
 others), 6 and 7. The structures of the second and third hold maps of their own keyed by `ped` and the four
 props, and two of the props' keys are models of `am_gym.ztyp`. In a sample of every 20th PSO resource, the 437
 anim scenes now convert with no value as hex, and every resource converts back byte for byte. vicerpf shows each pair as `<Item key="...">` with the structure in its
-`<value>`. The key is not a value: changing it would leave its control byte and group wrong. A map of
-another form, or an empty one, stays hex. XML that vicerpf 0.8.0 or before wrote shows these maps as hex: it is
-refused with "convert the entry again" rather than applied.
+`<value>`. The key is not a value: changing it would leave its control byte and group wrong, so a changed key is
+refused. An empty map is shown as `n="0"` and cannot get a pair yet. A map stays hex when a key is not where the
+game would look for it, and so does every map of the older form. XML that vicerpf 0.9.9 or before wrote shows more
+maps as hex, and it still applies. XML that 0.8.0 or before wrote shows them all as hex: it is refused with
+"convert the entry again" rather than applied.
 
 Types 48 and 50: the game swaps a value of type 48 as two u32 (0x14407C9F0) and one of type 50 as
 three (0x14407CA10, the u32s at +0, +4 and +8) when it reads the older form (0x145B4C5B0). In the
@@ -2037,17 +2046,17 @@ file of the package, from the survey `psin_survey` in src/pso.rs):
 
 | Type | Bytes 0x145B4C5B0 swaps | Reference in 0x140C0F8E0's list | Values |
 |---|---|---|---|
-| 8, 79 | one u64 | no | 253,729; 757,552 |
+| 8, 79 | one u64 | no | 276,238; 935,867 |
 | 12 | one u32 | yes (kind 4) | 47,464 |
-| 13, 34 | four u32 | no | 12,970; 1,346 |
-| 64, 99 | none | no | 7,296; 117,188 |
-| 66, 90 | one u32, as type 7 | yes, at +0 (kind 2, as type 7) | 370,867; 81 |
-| 68 | a u32 at +0, two u16 at +8 (when the byte at +0xF has its top bit clear) | yes (kind 0xA) | 27,562 |
-| 77 | one u32 | no | 2,084,911 |
-| 83 | its elements, then a u32 count after them | an array in place (kind 0xC, with `extra` and the element size), as type 80 | 8,383 |
-| 84 | a u32 count at +4, its elements from +8 | the same, as type 80 | 1,532 |
-| 100, 101, 104 | `ref` bits, in u16, u32 or u64 words | no | 41,458; 975,317; 13,189 |
-| 115, 117, 118, 119 | two u32 at +0, a u32 at +8 | yes (kind 9) | 2,249; 66,749; 251; 721 |
+| 13, 34 | four u32 | no | 14,156; 1,346 |
+| 64, 99 | none | no | 7,296; 121,896 |
+| 66, 90 | one u32, as type 7 | yes, at +0 (kind 2, as type 7) | 371,686; 81 |
+| 68 | a u32 at +0, two u16 at +8 (when the byte at +0xF has its top bit clear) | yes (kind 0xA) | 42,110 |
+| 77 | one u32 | no | 0, shown as a hash (above) |
+| 83 | its elements, then a u32 count after them | an array in place (kind 0xC, with `extra` and the element size), as type 80 | 9,654 |
+| 84 | a u32 count at +4, its elements from +8 | the same, as type 80 | 1,540 |
+| 100, 101, 104 | `ref` bits, in u16, u32 or u64 words | no | 41,908; 1,075,062; 13,205 |
+| 115, 117, 118, 119 | two u32 at +0, a u32 at +8 | yes (kind 9) | 12,677; 1 (a map that is not where it should be); 251; 721 |
 
 A reference or array that leads to a type outside the schema is hex as well, and so is a member of
 the older form that has no type (130,511 values).

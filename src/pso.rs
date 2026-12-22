@@ -25,7 +25,7 @@
 //! | 82 | array { u64 ref, u16 count, u16 capacity } |
 //! | 92 | array { u32 count, u32 capacity, u64 ref } |
 //! | 113 | map { u8 1, 7 bytes, u64 ref, u16 count, u16 capacity }: count structs of the type of the block ref points into |
-//! | 117 | hash map { u32 groups, u32 count, u64 ref } of a hash to a reference (`Doc::hash_map`); each pair an `<Item key="...">` with its `<value>` |
+//! | 117 | hash map { u32 groups, u32 count, u64 ref } (`Doc::hash_map`); each pair an `<Item key="...">` with its `<value>`, an empty one `n="0"` |
 //!
 //! Other types (8, 12, 66, 68, 79, 83, 99, 101, ...) are shown as hex. The XML holds
 //! one element per value, in order; converting back walks the same order and writes only the values
@@ -153,6 +153,8 @@ struct Out<'a> {
     arrays: Option<Vec<Option<Arr>>>,
     /// with `arrays`: every hash map (117) shown as its pairs, in the XML's order
     maps: Vec<Pairs>,
+    /// the key of every pair of a hash map, in the XML's order: shown, but not a value that can change
+    keys: Vec<Leaf>,
     /// non-empty arrays and maps, and non-null references, walked
     links: usize,
 }
@@ -168,17 +170,53 @@ struct Arr {
     el: Member,
 }
 
-/// A hash map (117) as `paired` adds to it: where it is, its key, its value, and where each pair's slot is.
+/// A hash map (117): where it is, its key and its value (and, for `paired`, the members of its struct, which its value's
+/// own numbers count in), a key's bytes, a pair's bytes, where in a pair its value is, and where each pair is.
 struct Pairs {
     at: usize,
     key: Member,
     value: Member,
+    mems: Vec<Member>,
+    klen: usize,
+    pair: usize,
+    voff: usize,
     slots: Vec<usize>,
 }
 
+/// The bytes of a hash map's key, for the types the data has as keys (79 is a 64-bit hash).
+fn key_len(ty: u8) -> Option<usize> {
+    Some(match ty {
+        17 | 96 => 1,
+        19 => 2,
+        20 | 21 | 74 | 75 | 77 | 98 => 4,
+        22 | 23 | 79 => 8,
+        _ => return None,
+    })
+}
+
+/// What a hash map places a key by: a hash as it is, a number (its bytes, zeros after) mixed as MurmurHash3's last step
+/// does, in 32 bits or 64. Its low 7 bits are the control byte, the rest modulo the groups the group it goes in.
+fn key_hash(ty: u8, k: u64) -> u64 {
+    match ty {
+        17 | 19 | 20 | 21 | 96 | 98 => {
+            let mut h = k as u32;
+            h = (h ^ h >> 16).wrapping_mul(0x85EB_CA6B);
+            h = (h ^ h >> 13).wrapping_mul(0xC2B2_AE35);
+            (h ^ h >> 16) as u64
+        }
+        22 | 23 => {
+            let mut h = (k ^ k >> 33).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+            h = (h ^ h >> 33).wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+            h ^ h >> 33
+        }
+        _ => k,
+    }
+}
+
 thread_local! {
-    /// Type 77 as builds up to 0.9.4 showed it, as hex, while XML they wrote is applied (`apply`).
-    static HEX77: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What is shown as earlier builds showed it, while XML they wrote is applied (`apply`): 0 nothing; 1 as builds up to
+    /// 0.9.9, hash maps of a hash to a reference only, and an empty one as hex; 2 as builds up to 0.9.4, type 77 as hex too.
+    static BEFORE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 fn size(ty: u8) -> Option<usize> {
@@ -186,7 +224,7 @@ fn size(ty: u8) -> Option<usize> {
         1 | 16 | 17 | 96 => 1,
         18 | 19 | 32 | 97 => 2,
         20 | 21 | 33 | 74 | 75 | 98 => 4,
-        77 if !HEX77.get() => 4,
+        77 if BEFORE.get() < 2 => 4,
         22 | 23 | 48 | 7 => 8,
         50 => 12,
         49 | 51 | 52 | 82 | 92 => 16,
@@ -429,7 +467,7 @@ impl<'a> Doc<'a> {
     #[cfg(test)]
     fn walk(&self, old: bool) -> Result<Out<'static>> {
         let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
-        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), links: 0 };
+        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0 };
         self.walk_struct(t, at, 0, &mut out)?;
         Ok(out)
     }
@@ -445,36 +483,81 @@ impl<'a> Doc<'a> {
         Ok(Some((t, at + off, at + n)))
     }
 
-    /// A hash map (type 117) of a 32-bit hash to a reference: { u32 groups, u32 count, u64 ref }, the
-    /// reference to `groups` groups of 0x110 bytes, each 16 control bytes (a slot's key & 0x7F, 0x80 for an
-    /// empty slot) then 16 slots { u32 key, u32 0, u64 value }. `extra` holds the key's and the value's
-    /// member numbers (low and high 16 bits). The key, the value and where each pair's slot is, in the
-    /// groups' order; None for an empty map, or a map of another form, which stays hex (the data: anim
-    /// scenes' entities, sections and events, `.zas`).
-    #[allow(clippy::type_complexity)]
-    fn hash_map(&self, m: &Member, mems: &[Member], at: usize) -> Result<Option<(Member, Member, Vec<usize>)>> {
+    /// A hash map (type 117): { u32 groups, u32 count, u64 ref }, the reference to `groups` (a power of two) groups, each
+    /// 16 control bytes (the low 7 bits of a slot's key as `key_hash` has it, 0x80 for an empty slot) then 16 pairs, whose
+    /// form is in the schema (`pair_form`). `extra` holds the key's and the value's member numbers (low and high 16 bits).
+    /// Its pairs are in the groups' order. None for an empty map (shown as `n="0"`), and for one of the older form and one
+    /// where a key is not where the game looks for it, which stay hex: a key is in its group, or in a later one when all from its own on are full.
+    fn hash_map(&self, m: &Member, mems: &[Member], at: usize) -> Result<Option<Pairs>> {
+        let before = BEFORE.get() > 0;
         let el = |i: u32| mems.get(i as usize).filter(|e| e.name == 0x100).copied();
-        let (Some(k), Some(v)) = (el(m.extra & 0xFFFF), el(m.extra >> 16)) else { return Ok(None) };
-        if !matches!(k.ty, 74 | 75) || v.ty != 7 {
+        let (Some(key), Some(value)) = (el(m.extra & 0xFFFF), el(m.extra >> 16)) else { return Ok(None) };
+        let Some(klen) = key_len(key.ty) else { return Ok(None) };
+        if if before { !matches!(key.ty, 74 | 75) || value.ty != 7 } else { self.be } {
             return Ok(None);
         }
         let (groups, count) = (self.num(at, 4)? as usize, self.num(at + 4, 4)? as usize);
-        let Some((_, p, end)) = self.reference(self.ref_at(at + 8)?)? else { return Ok(None) };
-        if count == 0 || groups.checked_mul(0x110).is_none_or(|n| p + n > end) {
+        let Some((t, p, end)) = self.reference(self.ref_at(at + 8)?)? else { return Ok(None) };
+        let form = if before { Some((16, 8)) } else { self.pair_form(t, klen, &key, &value) };
+        let Some((pair, voff)) = form.filter(|_| count > 0 && (before || groups.is_power_of_two())) else { return Ok(None) };
+        let step = 16 + 16 * pair;
+        if groups.checked_mul(step).is_none_or(|n| n > end - p) {
             return Ok(None);
         }
+        let full = |g: usize| (0..16).all(|i| self.d[p + g * step + i] != 0x80);
+        // how many groups right before this one are full, the last ones before the first
+        let mut run = (0..groups).rev().take_while(|&g| full(g)).count();
         let mut slots = Vec::new();
-        for g in (0..groups).map(|g| p + g * 0x110) {
-            for i in (0..16).filter(|&i| self.d[g + i] != 0x80) {
-                let s = g + 16 + i * 16;
-                // a control byte that is not its key's: not this form
-                if self.d[g + i] as u64 != self.num(s, 4)? & 0x7F {
+        for g in 0..groups {
+            let c = p + g * step;
+            for i in (0..16).filter(|&i| self.d[c + i] != 0x80) {
+                let s = c + 16 + i * pair;
+                let h = key_hash(key.ty, self.num(s, klen)?);
+                let past = g.wrapping_sub((h >> 7) as usize) & (groups - 1);
+                // a control byte that is not its key's, or a key the game would not find: not this form
+                if self.d[c + i] as u64 != h & 0x7F || !before && past > run {
                     return Ok(None);
                 }
                 slots.push(s);
             }
+            run = if full(g) { run + 1 } else { 0 };
         }
-        Ok((slots.len() == count).then_some((k, v, slots)))
+        Ok((slots.len() == count).then_some(Pairs { at, key, value, mems: Vec::new(), klen, pair, voff, slots }))
+    }
+
+    /// The bytes of a pair, and where in it the value is, in a hash map whose groups are the struct `t`: its 16 control
+    /// bytes, then a fixed array of 16 pairs, each a struct of the key and the value.
+    fn pair_form(&self, t: u32, klen: usize, key: &Member, value: &Member) -> Option<(usize, usize)> {
+        let Some((size, mems)) = self.structs.get(&t) else { return (matches!(key.ty, 74 | 75) && value.ty == 7).then_some((16, 8)) };
+        let find = |ms: &[Member], n: u32| ms.iter().find(|m| m.name == n).copied();
+        let pairs = find(mems, 0x93C4_95AF).filter(|m| m.ty == 80 && m.off == 16 && m.extra == 16)?;
+        let el = mems.get(pairs.refi as usize).filter(|e| e.name == 0x100 && e.ty == 5)?;
+        let (pair, ms) = self.structs.get(&el.extra)?;
+        let (k, v) = (find(ms, 0x6098_A50E)?, find(ms, 0x063F_A3F2)?);
+        let (pair, voff) = (*pair as usize, v.off as usize);
+        let long = match value.ty {
+            117 => 16,
+            113 => 24,
+            _ => self.stride(value).unwrap_or(1),
+        };
+        (k.off == 0 && voff >= klen && voff + long <= pair && *size as usize == 16 + 16 * pair).then_some((pair, voff))
+    }
+
+    /// A hash map's key as text: a 64-bit hash as 0x and 16 digits, any other as a value of its type.
+    fn show_key(&self, k: &Leaf, dict: Option<&Dict>) -> String {
+        if k.ty != 79 {
+            return self.show(k.at, k.ty, k.len, k.extra, dict);
+        }
+        format!("0x{:016X}", self.num(k.at, 8).unwrap_or(0))
+    }
+
+    /// Text back to the bytes of a key like `k`.
+    fn parse_key(&self, text: &str, k: &Leaf) -> Result<Vec<u8>> {
+        if k.ty != 79 {
+            return self.parse_value(text, k);
+        }
+        let h = text.trim().strip_prefix("0x").filter(|h| h.len() == 16).and_then(|h| u64::from_str_radix(h, 16).ok());
+        Ok(h.with_context(|| format!("{text:?}: 0x and 16 hex digits expected"))?.to_le_bytes().to_vec())
     }
 
     /// Where new items of block `bi` may start: a multiple of its struct's size, where the game steps
@@ -609,22 +692,33 @@ impl<'a> Doc<'a> {
                     _ => self.leaf(out, d, tag, at, 0, if matches!(m.ty, 80 | 113) { room } else { 16 }, 0)?,
                 }
             }
-            117 if !out.old && self.hash_map(m, mems, at)?.is_some() => {
-                let (k, v, slots) = self.hash_map(m, mems, at)?.unwrap();
-                out.links += 1;
-                if out.arrays.is_some() {
-                    out.maps.push(Pairs { at, key: k, value: v, slots: slots.clone() });
+            117 if !out.old => match self.hash_map(m, mems, at)? {
+                Some(p) => {
+                    out.links += 1;
+                    self.open(out, d, tag, "");
+                    if out.arrays.is_some() {
+                        out.maps.push(Pairs { mems: mems.to_vec(), slots: p.slots.clone(), ..p });
+                    }
+                    for &s in &p.slots {
+                        // the key is shown, not a value: its control byte and group go with it
+                        let k = Leaf { at: s, ty: p.key.ty, len: p.klen, extra: p.key.extra };
+                        let key = match &out.xml { Some((_, dict)) => esc(&self.show_key(&k, Some(dict))), None => String::new() };
+                        out.keys.push(k);
+                        self.open(out, d + 1, "Item", &format!(" key=\"{key}\""));
+                        self.walk_value(&p.value, mems, s + p.voff, p.pair - p.voff, "value", d + 1, out)?;
+                        self.close(out, d + 1, "Item");
+                    }
+                    self.close(out, d, tag);
                 }
-                self.open(out, d, tag, "");
-                for s in slots {
-                    // the key is shown, not a value: its control byte and group go with it
-                    let key = match &out.xml { Some((_, dict)) => esc(&self.show(s, k.ty, 4, k.extra, Some(dict))), None => String::new() };
-                    self.open(out, d + 1, "Item", &format!(" key=\"{key}\""));
-                    self.walk_value(&v, mems, s + 8, 8, "value", d + 1, out)?;
-                    self.close(out, d + 1, "Item");
+                None if BEFORE.get() == 0 && self.d.get(at..at + 16).is_some_and(|b| b.iter().all(|&x| x == 0)) => {
+                    // it has no item to copy, like a fixed array
+                    if let Some(a) = &mut out.arrays {
+                        a.push(None);
+                    }
+                    self.empty(out, d, tag, " n=\"0\"")
                 }
-                self.close(out, d, tag);
-            }
+                None => self.leaf(out, d, tag, at, 117, room.min(self.d.len().saturating_sub(at)), 0)?,
+            },
             t if size(t).is_some() => self.leaf(out, d, tag, at, t, size(t).unwrap(), m.extra)?,
             // hex; the member type is kept for the survey (show and parse_value treat it as hex)
             t => self.leaf(out, d, tag, at, t, room.min(self.d.len().saturating_sub(at)), 0)?,
@@ -751,7 +845,7 @@ impl<'a> Doc<'a> {
 pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(None) };
     let Some((root, at, block)) = doc.root else { return Ok(None) };
-    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), links: 0 };
+    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0 };
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
@@ -769,13 +863,15 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
 /// to arrays and maps (`grown`), which make a PSO resource's virtual block or a PSIN file longer.
 pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
     let now = apply_as(d, virt, xml);
-    // XML of builds up to 0.9.4, which showed type 77 (text labels) as hex
+    // XML of builds up to 0.9.9, and up to 0.9.4, which showed more as hex
     if now.is_err() && xml.contains("hex=\"1\"") {
-        HEX77.set(true);
-        let before = apply_as(d, virt, xml);
-        HEX77.set(false);
-        if before.is_ok() {
-            return before;
+        for b in [1, 2] {
+            BEFORE.set(b);
+            let before = apply_as(d, virt, xml);
+            BEFORE.set(0);
+            if before.is_ok() {
+                return before;
+            }
         }
     }
     now
@@ -806,7 +902,7 @@ fn own_all(doc: &Doc) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
     let dict = Dict(&none);
     let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), links: 0 };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0 };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -881,8 +977,7 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
 /// `d` with the first pair `xml` marks `<Item new="1" key="...">` in a hash map (117), and `xml` with that item where the
 /// pair's slot puts it and no longer marked; None when it marks none. The pair's value is a copy of what the last pair of
 /// its shape points at, and takes the item's values after, as any item does. The slot is the first free one of the key's
-/// group, (key >> 7) modulo the groups (a power of two), or of the next group with room: so on every pair of the maps of
-/// 1.0.2.1 looked at (`the_games_hash_maps_keep_their_keys_in_place`), none of which is more than 7/8 full.
+/// group (`key_hash`), or of the next group with room: so on every pair of the maps of 1.0.2.1 looked at (`the_games_hash_maps_keep_their_keys_in_place`), none of which is more than 7/8 full.
 // shortcut: a map that would be more than 7/8 full is refused, not made larger; grow the table once a map needs it
 fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String)>> {
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
@@ -911,13 +1006,17 @@ fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String
     // what its value is copied from: the last pair of its shape
     let from = o.children().filter(|c| c.is_element()).collect::<Vec<_>>().into_iter().rposition(|p| like(item, p)).with_context(|| format!("line {line}: no pair of the map has the shape of this one (its types and array sizes): copy one whole"))?;
     let text = item.attribute("key").unwrap();
-    let key = text.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(text));
-    ensure!(!m.slots.iter().any(|&s| d[s..s + 4] == key.to_le_bytes()), "line {line}: the map has the key {text} already");
-    ensure!(matches!(m.key.ty, 74 | 75), "line {line}: this map's keys are not hashes");
+    ensure!(!doc.be, "line {line}: a map of the older form cannot get pairs");
+    let src = m.slots[from];
+    let (klen, pair, voff) = (m.klen, m.pair, m.voff);
+    let key = doc.parse_key(text, &Leaf { at: src, ty: m.key.ty, len: klen, extra: m.key.extra }).with_context(|| format!("line {line}: the key"))?;
+    ensure!(!m.slots.iter().any(|&s| d[s..s + klen] == key[..]), "line {line}: the map has the key {text} already");
 
-    let mut value = d[m.slots[from] + 8..m.slots[from] + 16].to_vec();
+    let mut new = d[src..src + pair].to_vec();
+    new[..klen].copy_from_slice(&key);
+    new[klen..voff].fill(0);
     let mut copies = Copies { doc: &doc, regions: std::collections::BTreeMap::new() };
-    copies.value(&m.value, &[], m.slots[from] + 8, &mut value, 0)?;
+    copies.value(&m.value, &m.mems, src + voff, &mut new[voff..], 0)?;
     let (mut cur, v) = copies.put_in(d, virt as usize)?;
     let after = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
     let m = own_all(&after)?.2.into_iter().nth(i).context("the map, after its pair's value went in")?;
@@ -926,15 +1025,16 @@ fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String
     let (_, table, _) = after.reference(after.ref_at(m.at + 8)?)?.context("a map without its groups")?;
     let count = after.num(m.at + 4, 4)? as u32;
     ensure!((count as usize + 1) * 8 <= groups * 16 * 7, "line {line}: the map has {count} pairs and no room for another");
+    let mut k = [0u8; 8];
+    k[..klen].copy_from_slice(&key);
+    let h = key_hash(m.key.ty, u64::from_le_bytes(k));
     let (g, free) = (0..groups)
-        .map(|i| table + (((key >> 7) as usize + i) & (groups - 1)) * 0x110)
+        .map(|i| table + (((h >> 7) as usize).wrapping_add(i) & (groups - 1)) * (16 + 16 * pair))
         .find_map(|g| (0..16).find(|&k| cur[g + k] == 0x80).map(|k| (g, k)))
         .context("a map without a free slot")?;
-    let slot = g + 16 + free * 16;
-    cur[g + free] = (key & 0x7F) as u8;
-    cur[slot..slot + 4].copy_from_slice(&key.to_le_bytes());
-    cur[slot + 4..slot + 8].fill(0);
-    cur[slot + 8..slot + 16].copy_from_slice(&value);
+    let slot = g + 16 + free * pair;
+    cur[g + free] = (h & 0x7F) as u8;
+    cur[slot..slot + pair].copy_from_slice(&new);
     cur[m.at + 4..m.at + 8].copy_from_slice(&(count + 1).to_le_bytes());
     if cur.starts_with(b"PSIN") {
         checksum(&mut cur);
@@ -1333,13 +1433,20 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let dict = Dict(&none);
     let (t, at) = if block.is_none() { doc.first() } else { doc.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), links: 0 };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0 };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
     let leaves = out.leaves;
     let old = if block.is_none() { " (XML whose root element has no `block` attribute is read as earlier builds wrote it: from the first block, maps as hex)" } else { "" };
     same_shape(x, x.root_element(), roxmltree::Document::parse(&own).context("the entry's own XML")?.root_element()).map_err(|e| anyhow::anyhow!("{e}{old}"))?;
+    // a changed key would need another slot: say so, not take it as the old one
+    let keys: Vec<roxmltree::Node> = x.descendants().filter(|n| n.has_attribute("key")).collect();
+    ensure!(keys.len() == out.keys.len(), "the XML has {} keys of hash maps, the entry {}: convert the entry again", keys.len(), out.keys.len());
+    for (n, k) in keys.iter().zip(&out.keys) {
+        let text = n.attribute("key").unwrap();
+        ensure!(doc.show_key(k, None) == text || doc.parse_key(text, k).is_ok_and(|b| b == d[k.at..k.at + k.len]), "line {}: the entry has the key {} here, not {text}: a pair's key cannot change (add a pair with new=\"1\" instead)", x.text_pos_at(n.range().start).row, doc.show_key(k, None));
+    }
     let texts: Vec<(String, roxmltree::Node)> = x
         .descendants()
         .filter(|n| n.is_element() && !n.children().any(|c| c.is_element()) && !["n", "type", "null"].iter().any(|a| n.has_attribute(*a)))
@@ -1682,6 +1789,87 @@ pub(crate) mod tests {
         assert!(e(at(end, &many(13))).contains("no room for another"));
     }
 
+    /// A file whose root is one hash map with keys of the type `kt` and values that are a struct of one number, in the pairs
+    /// themselves; its form is in the schema. `at` is each pair's group, slot, key and value.
+    fn a_map(kt: u8, pair: usize, voff: usize, groups: usize, at: &[(usize, usize, u64, u32)]) -> Vec<u8> {
+        let step = 16 + 16 * pair;
+        let mut table = vec![0u8; groups * step];
+        (0..groups).for_each(|g| table[g * step..g * step + 16].fill(0x80));
+        for &(g, i, key, v) in at {
+            table[g * step + i] = (key_hash(kt, key) & 0x7F) as u8;
+            let s = g * step + 16 + i * pair;
+            let n = key_len(kt).unwrap();
+            table[s..s + n].copy_from_slice(&key.to_le_bytes()[..n]);
+            table[s + voff..s + voff + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut root = u32s(&[groups as u32, at.len() as u32]);
+        root.extend((!at.is_empty() as u64).to_le_bytes());
+        let top: &[_] = &[(0x51, 0, 117, 0, 0x20001), (0x100, 0, kt, 0, 0), (0x100, 0, 5, 0, 0xA)];
+        let group: &[_] = &[(0x93C4_95AF, 16, 80, 1, 16), (0x100, 0, 5, 0, 0xB1)];
+        let one: &[_] = &[(0x6098_A50E, 0, kt, 0, 0), (0x063F_A3F2, voff as u32, 5, 0, 0xA)];
+        let structs = [(0xC2, 0x10, top), (0xB0, step as u32, group), (0xB1, pair as u32, one), (0xA, 4, &[(0x52, 0, 21, 0, 0)][..])];
+        if at.is_empty() { psin(&[(0xC2, vec![0; 16])], &structs, 1) } else { psin(&[(0xB0, table), (0xC2, root)], &structs, 2) }
+    }
+
+    fn plain_xml(d: &[u8]) -> String {
+        to_xml(d, 0, &Dict(&|_| None)).unwrap().unwrap()
+    }
+
+    /// Number keys are placed by MurmurHash3's last step (the values are its own, of 1), and every kind of key is shown, takes a
+    /// changed value and gets a pair, in a map whose values are in its pairs.
+    #[test]
+    fn hash_maps_of_every_key_get_pairs() {
+        assert_eq!((key_hash(21, 1), key_hash(22, 1), key_hash(74, 1)), (0x514E_28B7, 0xB456_BCFC_34C2_CB2C, 1));
+        for (kt, pair, voff, new) in [(17u8, 8, 4, "7"), (19, 8, 4, "7"), (20, 8, 4, "-7"), (21, 8, 4, "7"), (22, 16, 8, "-7"), (23, 16, 8, "7"), (74, 12, 8, "0x00000007"), (79, 16, 8, "0x0123456789ABCDEF")] {
+            let at = |k: u64| (key_hash(kt, k) >> 7 & 1) as usize;
+            let d = a_map(kt, pair, voff, 2, &[(at(1), 0, 1, 11), (at(2), 1, 2, 22)]);
+            let x = plain_xml(&d);
+            assert!(x.matches("<Item key=").count() == 2 && !x.contains("hex="), "{kt}: {x}");
+            assert_eq!(apply(&d, 0, &x).unwrap(), d);
+            let y = x.replace(">22<", ">23<");
+            assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), y);
+            // a pair more: a copy of the first with another key and value
+            let i = x.find("    <Item key=").unwrap();
+            let j = i + x[i..].find("    </Item>\n").unwrap() + "    </Item>\n".len();
+            let was = x[i..].split('"').nth(1).unwrap();
+            let item = x[i..j].replace(&format!("key=\"{was}\""), &format!("new=\"1\" key=\"{new}\"")).replace(">11<", ">33<").replace(">22<", ">33<");
+            let g = apply(&d, 0, &format!("{}{item}{}", &x[..j], &x[j..])).unwrap_or_else(|e| panic!("{kt}: {e:#}"));
+            let z = plain_xml(&g);
+            assert!(z.matches("<Item key=").count() == 3 && z.contains(&format!("key=\"{new}\"")) && z.contains(">33<"), "{kt}: {z}");
+            assert_eq!(z.replacen(&item.replace("new=\"1\" ", ""), "", 1), x, "{kt}: the others are as they were");
+            let e = format!("{:#}", apply(&d, 0, &x.replacen(&format!("key=\"{was}\""), &format!("key=\"{new}\""), 1)).unwrap_err());
+            assert!(e.contains("a pair's key cannot change"), "{kt}: {e}");
+        }
+    }
+
+    /// A pair past the last group is in the first one; one a group with room comes before is not where the game looks, so
+    /// that map stays hex.
+    #[test]
+    fn a_hash_map_goes_round() {
+        // sixteen keys of group 1 fill it; the next is in group 0
+        let full = |n: usize| (0..n).map(|k| (1, k, 0x80 + k as u64, k as u32)).collect::<Vec<_>>();
+        let mut at = full(16);
+        at.push((0, 0, 0x90 + 0x100, 99));
+        assert_eq!(plain_xml(&a_map(74, 12, 8, 2, &at)).matches("<Item key=").count(), 17);
+        let mut at = full(15);
+        at.push((0, 0, 0x90 + 0x100, 99));
+        assert!(plain_xml(&a_map(74, 12, 8, 2, &at)).contains("<_0x00000051 hex=\"1\">"));
+    }
+
+    /// An empty map says so, and XML of builds up to 0.9.9, which showed it as hex, still applies.
+    #[test]
+    fn an_empty_hash_map_and_its_old_xml() {
+        let d = a_map(74, 12, 8, 2, &[]);
+        let x = plain_xml(&d);
+        assert!(x.contains("<_0x00000051 n=\"0\" />"), "{x}");
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        BEFORE.set(1);
+        let old = plain_xml(&d);
+        BEFORE.set(0);
+        assert!(old.contains("<_0x00000051 hex=\"1\">"), "{old}");
+        assert_eq!(apply(&d, 0, &old).unwrap(), d);
+    }
+
     /// The package's hash maps (VICERPF_GAME_DIR, one entry in 23) keep each key where `paired` puts one: in its group, or the
     /// next with room when that is full, its slots taken from the first on, the groups a power of two, 7/8 full at most.
     #[test]
@@ -1700,13 +1888,14 @@ pub(crate) mod tests {
                 for m in own_all(&doc).ok()?.2 {
                     let groups = doc.num(m.at, 4).unwrap() as usize;
                     let (_, t, _) = doc.reference(doc.ref_at(m.at + 8).unwrap()).unwrap().unwrap();
+                    let step = 16 + 16 * m.pair;
                     n[0] += 1;
                     n[1] += m.slots.len();
-                    n[2] += (0..groups).any(|g| (1..16).any(|k| b[t + g * 0x110 + k] != 0x80 && b[t + g * 0x110 + k - 1] == 0x80)) as usize;
+                    n[2] += (0..groups).any(|g| (1..16).any(|k| b[t + g * step + k] != 0x80 && b[t + g * step + k - 1] == 0x80)) as usize;
                     n[3] += !groups.is_power_of_two() as usize;
-                    let full = |g: usize| (0..16).all(|k| b[t + g * 0x110 + k] != 0x80);
+                    let full = |g: usize| (0..16).all(|k| b[t + g * step + k] != 0x80);
                     for &s in &m.slots {
-                        let (at, home) = ((s - t) / 0x110, (doc.num(s, 4).unwrap() as usize >> 7) % groups);
+                        let (at, home) = ((s - t) / step, (key_hash(m.key.ty, doc.num(s, m.klen).unwrap()) >> 7) as usize % groups);
                         n[4] += (0..groups).map(|i| (home + i) % groups).take_while(|&g| g != at).any(|g| !full(g)) as usize;
                     }
                     n[5] += (m.slots.len() * 8 > groups * 16 * 7) as usize;
@@ -2020,9 +2209,9 @@ pub(crate) mod tests {
         let pool = &g[doc.blocks[1].1..doc.blocks[1].1 + 8];
         assert_eq!(pool, &u32s(&[0x1111_1111, 0xB77A_8708])[..], "the item's label stays");
         // as builds up to 0.9.4 wrote it: hex, a label edited in place
-        HEX77.set(true);
+        BEFORE.set(2);
         let old = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
-        HEX77.set(false);
+        BEFORE.set(0);
         assert!(old.contains("<_0x00000051 hex=\"1\">3268187300000000</_0x00000051>"), "{old}");
         let e = apply(&d, 0, &old.replace("3268187300000000", "bba1321e00000000")).unwrap();
         assert!(to_xml(&e, 0, &Dict(&none)).unwrap().unwrap().contains("<_0x00000051>0x1E32A1BB</_0x00000051>"));
