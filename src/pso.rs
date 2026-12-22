@@ -38,7 +38,7 @@ pub(crate) mod resource;
 
 use crate::psin::Dict;
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use vicerpf_core::hash::joaat;
 
@@ -872,10 +872,10 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
     let own = roxmltree::Document::parse(&own).context("the entry's own XML")?;
     let index: HashMap<roxmltree::NodeId, usize> = own.descendants().filter(|n| n.has_attribute("n")).enumerate().map(|(i, n)| (n.id(), i)).collect();
     ensure!(index.len() == arrays.len(), "{} arrays in the XML, {} walked", index.len(), arrays.len());
-    // (the array's place in that order, the numbers of its items taken out), and the XML's edits: each
-    // item's text cut, each array's n set to what it keeps
+    // (the array's place in that order, the numbers of its items taken out, where it is in the XML) for each array the
+    // walk comes to, and the XML's edits: each item's text cut, each array's n set to what it keeps
     let (mut gone, mut cut) = (Vec::new(), Vec::new());
-    fn walk(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, gone: &mut Vec<(usize, Vec<usize>, u32)>, cut: &mut Vec<(std::ops::Range<usize>, String)>) -> Result<()> {
+    fn walk(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, gone: &mut Vec<(usize, Vec<usize>, usize)>, cut: &mut Vec<(std::ops::Range<usize>, String)>) -> Result<()> {
         let (mut gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
         let n_items = gk.len();
         // the items new="1" adds are not in the old array: the rest pair up with its own
@@ -893,32 +893,50 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
                 cut.push((c.range(), String::new()));
             }
         }
+        if let Some(&i) = index.get(&o.id()) {
+            gone.push((i, here.clone(), g.range().start));
+        }
         if !here.is_empty() {
-            gone.push((index[&o.id()], here.clone(), line(g)));
             let n = g.attribute_node("n").context("an array without n")?.range_value();
             cut.push((n, (n_items - here.len()).to_string()));
         }
         gk.into_iter().zip(ok).enumerate().filter(|(k, _)| !here.contains(k)).try_for_each(|(_, (g, o))| walk(x, g, o, index, gone, cut))
     }
     walk(&x, x.root_element(), own.root_element(), &index, &mut gone, &mut cut)?;
+    let line = |at: usize| x.text_pos_at(at).row;
     // a mark the walk did not come to would still be there the next time round
     for n in x.descendants().filter(marked) {
-        let (r, line) = (n.range(), x.text_pos_at(n.range().start).row);
-        ensure!(n != x.root_element(), "line {line}: the root cannot be deleted, only an item of an array");
-        ensure!(cut.iter().any(|(c, _)| c.start <= r.start && r.end <= c.end), "line {line}: an item added in this XML has nothing to delete: leave the item out");
+        let r = n.range();
+        ensure!(n != x.root_element(), "line {}: the root cannot be deleted, only an item of an array", line(r.start));
+        ensure!(cut.iter().any(|(c, _)| c.start <= r.start && r.end <= c.end), "line {}: an item added in this XML has nothing to delete: leave the item out", line(r.start));
+    }
+    // arrays may share their items: one that lost some while another kept them would change both
+    let mut shared: HashMap<u64, (&[usize], usize)> = HashMap::new();
+    for (i, ks, p) in &gone {
+        if let Some(a) = arrays[*i].as_ref().filter(|a| a.count > 0) {
+            let &mut (other, n) = shared.entry(a.refr).or_insert((ks.as_slice(), a.count));
+            ensure!(other == ks.as_slice() && (ks.is_empty() || n == a.count), "line {}: this array shares its items with another one of the file: delete the same items in both", line(*p));
+        }
     }
     let mut out = d.to_vec();
+    let (mut headers, mut moved) = (HashSet::new(), HashSet::new());
     // the inner arrays first: an outer one moves their headers
-    for (i, ks, line) in gone.into_iter().rev() {
-        let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array cannot lose items"))?;
+    for (i, ks, p) in gone.iter().rev().filter(|g| !g.1.is_empty()) {
+        let a = arrays[*i].as_ref().with_context(|| format!("line {}: a fixed array cannot lose items", line(*p)))?;
+        if !headers.insert(a.at) {
+            continue;
+        }
         let (bi, off) = ((a.refr & 0xF_FFFF) as usize, (a.refr >> 20 & 0xF_FFFF_FFFF) as usize);
         let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
         let base = at + off;
-        let keep: Vec<u8> = (0..a.count).filter(|k| !ks.contains(k)).flat_map(|k| out[base + k * a.stride..base + (k + 1) * a.stride].to_vec()).collect();
-        out[base..base + keep.len()].copy_from_slice(&keep);
-        // the freed tail is zeroed; the capacity after the count stays as it was
-        out[base + keep.len()..base + a.count * a.stride].fill(0);
-        let n = keep.len() / a.stride;
+        // items two arrays share move once
+        if moved.insert(base) {
+            let keep: Vec<u8> = (0..a.count).filter(|k| !ks.contains(k)).flat_map(|k| out[base + k * a.stride..base + (k + 1) * a.stride].to_vec()).collect();
+            out[base..base + keep.len()].copy_from_slice(&keep);
+            // the freed tail is zeroed; the capacity after the count stays as it was
+            out[base + keep.len()..base + a.count * a.stride].fill(0);
+        }
+        let n = a.count - ks.len();
         match a.ty {
             82 => out[a.at + 8..a.at + 10].copy_from_slice(&(n as u16).to_le_bytes()),
             113 => out[a.at + 16..a.at + 18].copy_from_slice(&(n as u16).to_le_bytes()),
@@ -1271,7 +1289,7 @@ fn checksum(d: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::BTreeMap;
 
     /// With VICERPF_GAME_DIR: every PSIN file of the package (type 11 entries stored as files), by top
     /// archive: roots that are not the first block; files whose XML leaves blocks unreached (none of
@@ -1526,11 +1544,16 @@ mod tests {
     /// Two records, each with an array of numbers of its own (1 2 and 3 4), in an array of the root: of
     /// references to them, or of the records themselves.
     fn records(inline: bool) -> (Vec<u8>, String) {
+        records_at(inline, 8)
+    }
+
+    /// `records`, the second one's array at `off` of the numbers: at 0 the two share their items (1 2).
+    fn records_at(inline: bool, off: u64) -> (Vec<u8>, String) {
         let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 8, 92, 2, 0), (0x100, 0, 21, 0, 0)];
         let mut recs = u32s(&[10, 0, 2, 2]);
         recs.extend(3u64.to_le_bytes()); // block 3, offset 0
         recs.extend(u32s(&[30, 0, 2, 2]));
-        recs.extend((3u64 | 8 << 20).to_le_bytes());
+        recs.extend((3u64 | off << 20).to_le_bytes());
         let refs = [1u64.to_le_bytes(), (1u64 | 0x18 << 20).to_le_bytes()].concat();
         let mut root = if inline { 1u64 } else { 2 }.to_le_bytes().to_vec();
         root.extend([2, 0, 2, 0, 0, 0, 0, 0]);
@@ -1557,6 +1580,21 @@ mod tests {
         let g = apply(&d, 0, &y).unwrap();
         let want = x.replace(first, &(new.replace(" new=\"1\"", "") + first)).replace("n=\"2\">\n        <Item>3</Item>\n", "n=\"1\">\n").replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
         assert_eq!(to_xml(&g, 0, &Dict(&|_: u32| None)).unwrap().unwrap(), want);
+    }
+
+    /// Two arrays that share their items lose one once, with both counts down; a delete in only one of
+    /// them is refused, it would change the other too.
+    #[test]
+    fn an_item_two_arrays_share_is_deleted_once() {
+        for inline in [true, false] {
+            let (d, x) = records_at(inline, 0);
+            assert_eq!(x.matches("<Item>1<").count(), 2, "{x}");
+            let g = apply(&d, 0, &x.replace("<Item>1<", "<Item delete=\"1\">1<")).unwrap();
+            let want = x.replace("n=\"2\">\n        <Item>1</Item>\n", "n=\"1\">\n");
+            assert_eq!(to_xml(&g, 0, &Dict(&|_: u32| None)).unwrap().unwrap(), want, "inline {inline}");
+            let e = format!("{:#}", apply(&d, 0, &x.replacen("<Item>1<", "<Item delete=\"1\">1<", 1)).unwrap_err());
+            assert!(e.contains("shares its items"), "{e}");
+        }
     }
 
     /// `delete` where nothing of the file can go is refused with the line it is on: in an added item, and

@@ -1025,6 +1025,16 @@ pub fn put_back(dest: &Path, had: bool) -> std::io::Result<()> {
     }
 }
 
+/// `put_back` for each of `done`, whatever happens to the others: what to add to the error, a line for each one that
+/// is not as it was.
+fn put_all_back<'a>(done: impl Iterator<Item = (&'a Path, bool)>) -> String {
+    done.filter_map(|(d, had)| {
+        let e = put_back(d, had).err()?;
+        Some(if had { format!("\n{} could not be put back ({e}): the old one is {}", d.display(), aside(d).display()) } else { format!("\n{} is new and could not be removed ({e})", d.display()) })
+    })
+    .collect()
+}
+
 /// Puts what `build` wrote in place, all or none (the mod loader never sees half an archive, nor half a
 /// change): a file it replaces is moved aside first (`aside`), and when one cannot be put in place those
 /// before it are put back. Returns their paths relative to the output folder; the files kept aside are
@@ -1042,13 +1052,11 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
         })();
         if let Err(e) = r {
             // this one only when it was moved aside
-            for (d, had) in done.iter().copied().chain([(b.dest.as_path(), true)]) {
-                let _ = put_back(d, had);
-            }
+            let left = put_all_back(done.iter().copied().chain([(b.dest.as_path(), true)]));
             for rest in &built {
                 let _ = std::fs::remove_file(&rest.tmp);
             }
-            return Err(e).with_context(|| format!("replacing {}", b.dest.display()));
+            return Err(e).with_context(|| format!("replacing {}{left}", b.dest.display()));
         }
         done.push((&b.dest, had));
         if crate::quiet() {
@@ -1064,20 +1072,14 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
         let list = root.join(SIGNED);
         let (had_list, old_list) = (list.exists(), std::fs::read(&list));
         if let Err(e) = signed_list(root, &[], &built) {
-            // out again, with the folders made for them; the list back last, it may be half written
-            for (d, had) in done {
-                let _ = put_back(d, had);
-                let mut up = d.parent();
-                while let Some(dir) = up.filter(|u| *u != root && u.starts_with(root) && std::fs::remove_dir(u).is_ok()) {
-                    up = dir.parent();
-                }
-            }
+            // the folders made for them stay; the list back last, it may be half written
+            let left = put_all_back(done.into_iter());
             let _ = match old_list {
                 Ok(old) => std::fs::write(&list, old),
                 Err(_) if !had_list => std::fs::remove_file(&list),
                 Err(_) => Ok(()),
             };
-            return Err(e).with_context(|| format!("writing {}", list.display()));
+            return Err(e).with_context(|| format!("writing {}{left}", list.display()));
         }
     }
     Ok(written)
@@ -1514,10 +1516,10 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// When the list of signed archives cannot be written, the archives put in place go out again: the ones
-    /// they replaced come back, and nothing else stays.
+    /// When the list of signed archives cannot be written, the archives put in place go out again and the ones
+    /// they replaced come back. Folders stay.
     #[test]
-    fn a_pack_that_cannot_write_its_list_leaves_the_folder_as_it_was() {
+    fn a_pack_that_cannot_write_its_list_puts_the_old_archives_back() {
         let out = std::env::temp_dir().join(format!("vicerpf-nolist-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(out.join(SIGNED)).unwrap(); // a folder where the list goes
@@ -1533,7 +1535,24 @@ pub(crate) mod tests {
         assert!(e.contains(SIGNED), "{e}");
         let mut left: Vec<_> = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!((left, std::fs::read(out.join("a.rpf")).unwrap()), (vec!["a.rpf".to_string(), SIGNED.to_string()], b"old".to_vec()));
+        assert_eq!((left, std::fs::read(out.join("a.rpf")).unwrap()), (vec!["a.rpf".to_string(), "sub".to_string(), SIGNED.to_string()], b"old".to_vec()));
+        assert_eq!(std::fs::read_dir(out.join("sub")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(out);
+    }
+
+    /// One archive that cannot go back is named, and the ones after it still go back.
+    #[test]
+    fn an_archive_that_cannot_go_back_is_named() {
+        let out = std::env::temp_dir().join(format!("vicerpf-putback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let (a, b) = (out.join("a.rpf"), out.join("b.rpf"));
+        std::fs::create_dir_all(a.join("in the way")).unwrap();
+        for p in [&a, &b] {
+            std::fs::write(aside(p), b"old").unwrap();
+        }
+        let left = put_all_back([(a.as_path(), true), (b.as_path(), true)].into_iter());
+        assert!(left.contains(&aside(&a).display().to_string()) && !left.contains("b.rpf"), "{left}");
+        assert_eq!(std::fs::read(&b).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(out);
     }
 

@@ -1103,10 +1103,12 @@ contents is written in the clear: the executable carries only the decrypting hal
 archive's signature is kept but no longer matches its contents, so the game loads such an archive only
 with its signature check off, which the mod loader does (below). A resource without a physical block may
 change size; one with a physical block (pixels, vertices) keeps its length, because the whole file doesn't say
-where its virtual block ends. A whole file shorter than the physical block is refused. A sized resource file says it, so both blocks may change length (a model written
+where its virtual block ends. A sized resource file says it, so both blocks may change length (a model written
 anew): `VRES`, u32 1, u32 virtual block bytes, u32 physical block bytes, then the two blocks, each a multiple of 16
 bytes. `mod pack`, `mod install` and `--loose` take one in place of the whole entry and write both sizes into the
-resource's location. The format is VicePeds' (its importer writes it); thanks to VicePeds for it.
+resource's location. The format is VicePeds' (its importer writes it); thanks to VicePeds for it. Without it, a longer
+whole file of a resource with a physical block works only with an edit (`.zmt.xml` and so on) on top of it. Alone it is
+refused, and so is one shorter than the physical block.
 
 `vicerpf texture encode --header grc.bin --stored old.bin image.png -o new.bin` makes the stored bytes of one Xbox
 texture from a PNG, with no game folder and no archive, for a tool that writes a texture into the running game
@@ -2126,7 +2128,8 @@ Both as of 2026-12-17.
 - PSIN and PSO resources: values change, references do not; items can be added to an array or a
   map, anywhere in it (a map file's entities: copy the last `<Item>`, edit it, set `n`), but not in a
   PSIN file of the older form. An item is taken out when its `<Item>` gets `delete="1"` (not the root, nor
-  anything inside an item the same XML adds: both are refused with the line): the later
+  anything inside an item the same XML adds: both are refused with the line). When the same XML adds an item, one of its
+  shape has to stay in the array to copy. Two arrays that share their items need the same ones deleted in both. The later
   items move down in place and the count goes down, so the entry keeps its size (a value that points at
   items by their number is not renumbered; a map file's high-detail entities are pointed at only from
   their low-detail parents in other files). An empty array gets none. A new item copies what the item

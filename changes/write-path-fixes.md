@@ -1,7 +1,8 @@
 - `mod pack` puts converted edits on a whole file that is longer than the game's own resource. It read that file with the old size and refused it. A whole file too short for the resource is refused with both sizes.
 - `mod pack --loose` keeps the edits that come after a whole file for the same resource. It left them out without a word.
-- A `mod pack` that cannot write `vicerpf-signed.txt` puts the old archives back, so the output folder is as it was.
-- `delete="1"` works in an XML that also adds items with `new="1"`. That crashed vicerpf before.
+- A `mod pack` that cannot write `vicerpf-signed.txt` puts the old archives back. An archive it cannot put back is named in the error.
+- `delete="1"` works in an XML that also adds items with `new="1"`, as long as an item of the new one's shape stays to copy. That crashed vicerpf before.
+- `delete="1"` in two arrays that share their items takes each item out once. In only one of them it is refused, because it would change the other.
 - `delete="1"` on an item works when the next item has a delete inside it. That was refused before.
 - `delete="1"` on the root, or inside an item the same XML adds, is refused with the line instead of a crash.
 - A patch whose `expect` is not in quotes is refused. The check was skipped before, so the patch was applied over any value.
