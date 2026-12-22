@@ -626,15 +626,23 @@ fn outcome(mods: &[(String, bool)]) -> String {
     s
 }
 
-fn report_conflicts(json_out: bool, st: &State, is_entry: &dyn Fn(&str) -> Result<bool>, exts: &[String]) -> Result<()> {
+/// A warning of an install: said on stderr, and kept for whoever asked for the install (the window shows them).
+fn note(notes: &mut Vec<String>, text: String, shown: &str) {
+    eprintln!("{shown}{text}");
+    notes.push(text);
+}
+
+fn report_conflicts(json_out: bool, st: &State, is_entry: &dyn Fn(&str) -> Result<bool>, exts: &[String], notes: &mut Vec<String>) -> Result<()> {
     for (entry, mods) in conflicts(st, is_entry, exts)? {
         let what = outcome(&mods);
         let mut names: Vec<_> = mods.into_iter().map(|m| m.0).collect();
         names.dedup();
+        let text = format!("conflict: {entry} is changed by {}; {what}", names.join(", "));
         if json_out {
             println!("{}", json!({ "conflict": entry, "mods": names, "wins": names.last(), "outcome": what }));
+            notes.push(text);
         } else {
-            eprintln!("conflict: {entry} is changed by {}; {what}", names.join(", "));
+            note(notes, text, "");
         }
     }
     Ok(())
@@ -686,8 +694,9 @@ fn archives_of(game: &Path, m: &Value) -> BTreeSet<String> {
 /// the change; until then a failure or a stop is undone (`change`, `State::tidy`). The mod `from` names
 /// is built from that folder (an install, before its copy is in place). With `only`, just those
 /// archives are rebuilt (from every mod's files that go into them) and the others stay as they are,
-/// unless all must be: `mod live` wrote into them, the game version changed, or one is missing.
-fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, only: Option<BTreeSet<String>>) -> Result<()> {
+/// unless all must be: `mod live` wrote into them, the game version changed, or one is missing. What it
+/// warns of is added to `notes`.
+fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, only: Option<BTreeSet<String>>, notes: &mut Vec<String>) -> Result<()> {
     let rpf = st.root.join("rpf");
     let all = st.live.is_some() || st.built_for != game_build(game)? || st.deployed.iter().any(|d| !rpf.join(d).is_file());
     let only = only.filter(|_| !all);
@@ -715,7 +724,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
         if p.is_file() {
             if let Err(e) = patiently(|| std::fs::rename(&p, modpack::aside(&p))) {
                 // the game may have it open: listed still, the next deploy removes it
-                eprintln!("warning: {} is no longer needed but could not be removed ({e}); the next install, uninstall or redeploy removes it", p.display());
+                note(notes, format!("{} is no longer needed but could not be removed ({e}); the next install, uninstall or redeploy removes it", p.display()), "warning: ");
                 kept.push(old);
                 continue;
             }
@@ -730,8 +739,8 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
     st.entries = entries;
     st.types = (0..=255).filter_map(|t| ctx.exe.ext(t)).map(String::from).collect();
     st.live = None;
-    report_conflicts(ctx.json, st, &|f| Ok(holds(&st.entries, f)), &exts)?;
-    report_or_loader(ctx.json, st, game, &exts);
+    report_conflicts(ctx.json, st, &|f| Ok(holds(&st.entries, f)), &exts, notes)?;
+    report_or_loader(ctx.json, st, game, &exts, notes);
     Ok(())
 }
 
@@ -744,32 +753,55 @@ impl std::fmt::Display for NotBuilt {
     }
 }
 
+/// Why `install` refused a mod: it was made for game version `want` and the game is `have` (`--force` installs it).
+#[derive(Debug)]
+pub struct WrongBuild {
+    pub name: String,
+    pub want: String,
+    pub have: String,
+}
+impl std::fmt::Display for WrongBuild {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} is for game version {:?}, this game is {}: --force installs it anyway", self.name, self.want, self.have)
+    }
+}
+impl std::error::Error for WrongBuild {}
+
+/// What `install` did: the mod's name, and what it warned of on the way (all but the missing mod loader, which
+/// `loader_missing` tells).
+#[derive(Debug)]
+pub struct Installed {
+    pub name: String,
+    pub notes: Vec<String>,
+}
+
 /// Installs the mod in `src`, all or nothing: its files are copied in beside its package, its archives
 /// (with every installed mod's) are built and put in place, the copy takes the package's place and the
 /// mod is listed; a failure at any step leaves the mods folder as it was (`change`).
-pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> Result<()> {
+pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> Result<Installed> {
+    let mut notes = Vec::new();
     // another tool's package: made into a mod folder of vicerpf's own first
     if crate::foreign::kind(src).is_some() {
         let tmp = std::env::temp_dir().join(format!("vicerpf-foreign-{}", std::process::id()));
-        let r = crate::foreign::convert(ctx, game, src, &tmp).and_then(|d| install(ctx, game, root, &d, force));
+        let r = crate::foreign::convert(ctx, game, src, &tmp, &mut notes).and_then(|d| install(ctx, game, root, &d, force));
         let _ = std::fs::remove_dir_all(&tmp);
-        return r;
+        return r.map(|i| Installed { notes: notes.into_iter().chain(i.notes).collect(), ..i });
     }
     let mut m = manifest(src)?;
     let name = State::name(&m).to_string();
     let (want, have) = (m["build"].as_str().unwrap_or_default(), game_build(game)?);
     if want != have && !force {
-        bail!("{name} is for game version {want:?}, this game is {have}: --force installs it anyway");
+        bail!(WrongBuild { name, want: want.to_string(), have });
     }
     let mut left = Vec::new();
     modpack::mod_files(src, &mut left)?;
-    for w in &left {
-        eprintln!("warning: {w}");
+    for w in left {
+        note(&mut notes, w, "warning: ");
     }
     // a listed file in no archive of the game is said here, once, and not copied in
     let (files, loose): (Vec<&str>, Vec<&str>) = m["files"].as_array().unwrap().iter().filter_map(Value::as_str).partition(|f| modpack::archive_parts(game, f).is_some());
     for f in &loose {
-        eprintln!("warning: {}: not in a folder named as an archive or texture store of the game, so it is left out", src.join(f).display());
+        note(&mut notes, format!("{}: not in a folder named as an archive or texture store of the game, so it is left out", src.join(f).display()), "warning: ");
     }
     ensure!(!files.is_empty(), "{name}: none of its files is in a folder named as an archive or texture store of the game, so there is nothing to install");
     m["files"] = json!(files);
@@ -808,7 +840,7 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
         }
         write_json(&staging.join(MANIFEST), &m)?;
         // built from the mod's own folder: a message names its files, not the copy's
-        deploy(ctx, game, st, Some((&name, src)), Some(touched)).context(NotBuilt)?;
+        deploy(ctx, game, st, Some((&name, src)), Some(touched), &mut notes).context(NotBuilt)?;
         if pkg.exists() {
             patiently(|| std::fs::rename(&pkg, &old)).with_context(|| format!("moving {} aside", pkg.display()))?;
         }
@@ -820,7 +852,8 @@ pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> 
         }
         println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
         Ok(())
-    })
+    })?;
+    Ok(Installed { name, notes })
 }
 
 /// Removes an installed mod: the others are rebuilt first, and when that fails nothing has changed.
@@ -831,7 +864,7 @@ pub fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<()> 
         if let Some(why) = broken(st) {
             bail!("{} stays installed: {why}", State::name(&m));
         }
-        deploy(ctx, game, st, None, Some(archives_of(game, &m))).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
+        deploy(ctx, game, st, None, Some(archives_of(game, &m)), &mut Vec::new()).with_context(|| format!("{} stays installed: the other mods' archives could not be built without it", State::name(&m)))?;
         // its package, no longer listed, goes with what the change kept aside
         st.save()?;
         println!("uninstalled {}", State::name(&m));
@@ -850,7 +883,7 @@ pub fn order(ctx: &Ctx, game: &Path, root: &Path, name: &str, to: usize) -> Resu
         if let Some(why) = broken(st) {
             bail!("{name} stays where it was: {why}");
         }
-        deploy(ctx, game, st, None, Some(touched))?;
+        deploy(ctx, game, st, None, Some(touched), &mut Vec::new())?;
         st.save()
     })
 }
@@ -894,9 +927,9 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
         println!("no mods installed in {}", root.display());
     }
     // which files name a game entry whole, as the last deploy found them in the game
-    report_conflicts(json_out, &st, &|f| Ok(holds(&st.entries, f)), exts)?;
+    report_conflicts(json_out, &st, &|f| Ok(holds(&st.entries, f)), exts, &mut Vec::new())?;
     if let Some(g) = game {
-        report_or_loader(json_out, &st, g, exts);
+        report_or_loader(json_out, &st, g, exts, &mut Vec::new());
     }
     Ok(())
 }
@@ -919,12 +952,14 @@ fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, S
     out
 }
 
-fn report_or_loader(json_out: bool, st: &State, game: &Path, exts: &[String]) {
+fn report_or_loader(json_out: bool, st: &State, game: &Path, exts: &[String], notes: &mut Vec<String>) {
     for (entry, ours, other) in or_loader_clashes(st, game, exts) {
+        let text = format!("clash: {entry} is changed by {ours} and by {other} (or_loader.dll, {}\\mods); the game reads {other}'s", game.display());
         if json_out {
             println!("{}", json!({ "clash": entry, "mod": ours, "or_loader_mod": other, "wins": other }));
+            notes.push(text);
         } else {
-            eprintln!("clash: {entry} is changed by {ours} and by {other} (or_loader.dll, {}\\mods); the game reads {other}'s", game.display());
+            note(notes, text, "");
         }
     }
 }
@@ -942,7 +977,7 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
         if !stale.is_empty() {
             eprintln!("warning: made for another game version, check them: {}", stale.join(", "));
         }
-        deploy(ctx, game, st, None, None)?;
+        deploy(ctx, game, st, None, None, &mut Vec::new())?;
         st.save()
     })
 }
@@ -951,7 +986,7 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
 /// before its own, and the folder's lock, held until its archives are packed and tracked.
 /// `mod install` of a zip: unpacked into a temporary folder, the mod folder found in it (`mod_in`),
 /// installed as a folder is, and the temporary folder removed whatever happened.
-pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool) -> Result<()> {
+pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool) -> Result<Installed> {
     let tmp = std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let r = unzip(zip, &tmp).and_then(|_| install(ctx, game, root, &mod_in(&tmp)?, force));
@@ -1772,7 +1807,10 @@ pub(crate) mod tests {
             a_zip(&z, &files);
             // mod check takes the zip as install does
             crate::modpack::check(&ctx, &g, &z, None).unwrap();
-            install_zip(&ctx, &g, &root, &z, false).unwrap();
+            let done = install_zip(&ctx, &g, &root, &z, false).unwrap();
+            // each changes the file the ones before it change: the caller is told, not only the console
+            assert_eq!((done.name, done.notes.len()), (name.clone(), usize::from(i > 0)), "{:?}", done.notes);
+            assert!(done.notes.iter().all(|n| n.starts_with("conflict: a.rpf/hello.txt is changed by z0, ")), "{:?}", done.notes);
             assert_eq!(std::fs::read(root.join("vicerpf/packages").join(&name).join("a.rpf/hello.txt")).unwrap(), body.as_bytes());
         }
         assert!(!std::env::temp_dir().join(format!("vicerpf-zip-{}", std::process::id())).exists());
@@ -1785,7 +1823,16 @@ pub(crate) mod tests {
         assert!(!std::env::temp_dir().join("evil.txt").exists());
         std::fs::write(&z, b"not a zip").unwrap();
         assert!(format!("{:#}", install_zip(&ctx, &g, &root, &z, false).unwrap_err()).contains("not a zip"));
+        // another game version: said with both versions, until it is installed anyway
+        let old = serde_json::to_vec(&json!({ "name": "old", "build": "1.0.1.0", "files": ["a.rpf/hello.txt", "loose.txt"] })).unwrap();
+        a_zip(&z, &[("vicerpf-mod.json", &old), ("a.rpf/hello.txt", b"old"), ("loose.txt", b"x")]);
+        let e = install_zip(&ctx, &g, &root, &z, false).unwrap_err();
+        assert!(format!("{e:#}").contains("--force installs it anyway"));
+        let w = e.downcast_ref::<WrongBuild>().unwrap();
+        assert_eq!((w.name.as_str(), w.want.as_str(), w.have.as_str()), ("old", "1.0.1.0", "1.0.2.1"));
         assert_eq!(snapshot(&root), before);
+        let done = install_zip(&ctx, &g, &root, &z, true).unwrap();
+        assert!(done.notes.iter().any(|n| n.contains("loose.txt: not in a folder named as an archive")), "{:?}", done.notes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1810,7 +1857,9 @@ pub(crate) mod tests {
             d
         };
         let names_now = |root: &Path| State::load(root).unwrap().mods.iter().map(|m| State::name(m).to_string()).collect::<Vec<_>>();
-        let err = |r: Result<()>| format!("{:#}", r.unwrap_err());
+        fn err<T: std::fmt::Debug>(r: Result<T>) -> String {
+            format!("{:#}", r.unwrap_err())
+        }
         let needs = with("needs-base", json!({ "requires": ["base"] }));
         assert!(err(install(&ctx, &g, &root, &needs, false)).contains("needs-base requires base, which is not installed"));
         install(&ctx, &g, &root, &with("base", json!({})), false).unwrap();
