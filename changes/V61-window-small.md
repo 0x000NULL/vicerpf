@@ -13,6 +13,8 @@
   without a word.
 - If a later mod also has an `.xml` (or a `.glb`) for that entry, its install is refused, because only one can be applied.
   Textures, sounds and a text table's .json go in from both mods. Where both change the same one, the later mod wins.
+- Whole files staged for two entries `x.png` and `x.dds` of one folder both stay staged. Before, the second one took the
+  first one out without a word.
 - "Add a label" finds a label that is in the table by its hash or in other letter case, and names it. Before, staging was
   refused later and the typed texts were lost.
 - An edit is refused when the whole file staged for its entry changes while the edit is checked.
