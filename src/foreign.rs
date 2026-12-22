@@ -290,6 +290,13 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path) -> Result<Made> {
         if let Some(f) = get(pt, "file") {
             ensure!(ops.is_empty(), "{path}: a file and ops on it in one [[patch]] is not supported yet");
             made.warnings.extend(get(pt, "base_sha256").map(|_| format!("{path}: base_sha256 does not guard a whole-file replacement here")));
+            // a whole file takes the place of the ops above it. The ops left come after their file, as they are put in
+            let ops = format!("{path}{}", crate::patch::SUFFIX);
+            let before = made.patches.len();
+            made.patches.retain(|(p, _)| !p.eq_ignore_ascii_case(&ops));
+            if made.patches.len() < before {
+                made.warnings.push(format!("{path}: a later [[patch]] puts a whole file in, so the ops before it are not used"));
+            }
             made.files.push((path, inside(dir, &f)?));
             continue;
         }

@@ -2877,6 +2877,43 @@ pub(crate) mod tests {
     }
 
 
+    /// The `[[patch]]`es of a forge9 package apply in their order: ops on an entry before its whole file are gone with what they
+    /// changed, ops after it change the file.
+    #[test]
+    fn a_forge9_package_keeps_its_order() {
+        use vicerpf_core::hash::name64;
+        let _one = one_temp();
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-forge9-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let idx = |n: &str| crate::modpack::open_unmapped(&ctx, &g.join("a.rpf")).unwrap().entries.iter().position(|e| e.name == name64(n)).unwrap();
+        let (w, hello) = (idx("w.xml"), idx("hello.txt"));
+        let op = |v: &str| format!("[[patch]]\npath = \"{w}\"\n[[patch.op]]\ntype = \"xml\"\npath = \"w\"\nattr = \"k\"\nvalue = \"{v}\"\n");
+        let file = |f: &str| format!("[[patch]]\npath = \"{w}\"\nfile = \"{f}\"\n");
+        // another entry's op stays, whatever is dropped
+        let text = format!("[[patch]]\npath = \"{hello}\"\nbase_sha256 = \"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\"\n[[patch.op]]\ntype = \"text\"\nfind = \"hello\"\nreplace = \"hi\"\n");
+        for (what, patches, want, told) in [
+            ("op, file", vec![op("v"), file("one.xml")], "<w a=\"1\"/>", true),
+            ("file, op", vec![file("one.xml"), op("v")], "<w a=\"1\" k=\"v\"/>", false),
+            ("op, file, op", vec![op("v"), file("one.xml"), op("x")], "<w a=\"1\" k=\"x\"/>", true),
+            ("file, op, file", vec![file("one.xml"), op("v"), file("two.xml")], "<w a=\"2\"/>", true),
+        ] {
+            let m = dir.join("order");
+            std::fs::create_dir_all(&m).unwrap();
+            std::fs::write(m.join("one.xml"), "<w a=\"1\"/>").unwrap();
+            std::fs::write(m.join("two.xml"), "<w a=\"2\"/>").unwrap();
+            std::fs::write(m.join("mod.toml"), format!("[mod]\nname = \"order\"\ntarget_archive = \"a.rpf\"\n{text}{}", patches.concat())).unwrap();
+            let i = install(&ctx, &g, &root, &m, false).unwrap();
+            let a = crate::modpack::open_unmapped(&ctx, &root.join("rpf/a.rpf")).unwrap();
+            let read = |n: &str| String::from_utf8(a.read(&ctx.exe, a.entries.iter().find(|e| e.name == name64(n)).unwrap()).unwrap()).unwrap();
+            assert_eq!((read("w.xml").as_str(), read("hello.txt").as_str()), (want, "hi"), "{what}");
+            assert_eq!(i.notes.iter().any(|n| n.contains("the ops before it are not used")), told, "{what}: {:?}", i.notes);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `<entry>.delete` takes an entry out of an archive and `<entry>.rename` gives it the name the file holds; an
     /// entry the game does not have is refused; uninstalling puts both back.
     #[test]
