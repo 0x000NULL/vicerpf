@@ -1984,7 +1984,8 @@ package pass, as did the stores `mod pack` wrote in testing.
 chunk 6) that do not verify under the executable's RSA key (the game's own check: docs/FORMAT.md,
 "Signature"; an archive vicerpf wrote cannot pass it, so for an archive whose table is in the clear this
 is a note, printed and counted apart from the problems), entries outside their
-archive or overlapping another, resources the game could not place in memory (it replays how the game
+archive or overlapping another, entries whose type says they are an archive but that don't start as one,
+resources the game could not place in memory (it replays how the game
 fills a resource's memory blocks from its chunks: docs/FORMAT.md, "Memory map of a resource"), named
 entries whose joaat column disagrees, with `--data` entries that do not decode to their size (zlib's
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not

@@ -333,6 +333,8 @@ impl Archive {
 
     /// The entry's bytes as stored.
     pub fn read_raw(&self, e: &Entry) -> Result<Vec<u8>> {
+        // before a source makes room for that many bytes
+        ensure!(e.offset.checked_add(e.stored).is_some_and(|end| end <= self.len), "{:016x}: its 0x{:X} bytes at 0x{:X} run past the archive (0x{:X})", e.name, e.stored, e.offset, self.len);
         self.src.read_at(self.base + e.offset, e.stored as usize).with_context(|| format!("reading {:016x}", e.name))
     }
 
@@ -341,7 +343,7 @@ impl Archive {
         let mut data = self.read_raw(e)?;
         // Some entries carry zero bytes ahead of their chunks (16 in those seen): the chunks end the stored
         // data, and the cipher's stripes and counter start with them.
-        let chunked: usize = e.chunks.iter().map(|c| (c.stored + c.pad) as usize).sum();
+        let chunked: usize = e.chunks.iter().map(|c| c.stored as usize + c.pad as usize).sum();
         let mut pos = if e.chunks.is_empty() { 0 } else { data.len().checked_sub(chunked).context("chunks larger than the stored data")? };
         // An unchunked deflate entry may lead with zero bytes too (16 on PS5: 598,184 of them in 01.002.001; none on
         // Xbox): a deflate stream can't start with 16 zeros (a stored block whose length and its complement are both
@@ -362,7 +364,7 @@ impl Archive {
                 exe.settle_enc(|t| {
                     let mut d = data[span.clone()].to_vec();
                     crypto::ctr_stripes(t, key, &c.iv, &mut d, c.stripes);
-                    flate2::read::ZlibDecoder::new(&d[..]).read_to_end(&mut Vec::new()).is_ok()
+                    std::io::copy(&mut flate2::read::ZlibDecoder::new(&d[..]), &mut std::io::sink()).is_ok()
                 });
             }
             crypto::ctr_stripes(exe.enc(), key, &c.iv, &mut data[pos..], c.stripes);
@@ -372,8 +374,9 @@ impl Archive {
                 // One raw deflate stream. The game tells these by the byte after the type byte of the
                 // location (0x1400F62E0), which is 1 on exactly the 161 entries whose size exceeds their
                 // stored bytes; the Entry does not carry that byte, so the size tells them here.
-                let mut out = Vec::with_capacity(e.size as usize);
-                flate2::read::DeflateDecoder::new(&data[pos..]).read_to_end(&mut out).context("deflate entry")?;
+                ensure!(e.size <= inflated_at_most(e.stored), "deflate entry of {} bytes says it holds {}, more than deflate can", e.stored, e.size);
+                let mut out = room(e.size)?;
+                flate2::read::DeflateDecoder::new(&data[pos..]).take(e.size + 1).read_to_end(&mut out).context("deflate entry")?;
                 ensure!(out.len() as u64 == e.size, "deflate entry inflated to {} bytes, not {}", out.len(), e.size);
                 return Ok(out);
             }
@@ -381,14 +384,15 @@ impl Archive {
             data.truncate(e.size as usize); // stored sizes are padded to 16
             return Ok(data);
         }
-        let mut out = Vec::with_capacity(e.size as usize);
+        // what the chunks can hold, whatever sizes the table gives them
+        let mut out = room(e.chunks.iter().map(|c| (c.size as u64).min(if c.codec == 3 { inflated_at_most(c.stored as u64) } else { c.stored as u64 })).sum())?;
         for c in &e.chunks {
             let piece = data.get(pos..pos + c.stored as usize).context("chunk past the stored data")?;
             match c.codec {
                 0 => out.extend_from_slice(&piece[..(c.size as usize).min(piece.len())]),
                 3 => {
                     let before = out.len();
-                    flate2::read::ZlibDecoder::new(piece).read_to_end(&mut out).with_context(|| {
+                    flate2::read::ZlibDecoder::new(piece).take(c.size as u64 + 1).read_to_end(&mut out).with_context(|| {
                         format!("zlib chunk at +{pos} ({} -> {} bytes)", c.stored, c.size)
                     })?;
                     ensure!(out.len() - before == c.size as usize, "zlib chunk inflated to another size");
@@ -396,7 +400,7 @@ impl Archive {
                 // shortcut: other codecs (seen as BCPack-style texture chunks) are kept as stored; decode them once identified.
                 _ => bail!("chunk codec {} is not supported yet", c.codec),
             }
-            pos += (c.stored + c.pad) as usize;
+            pos += c.stored as usize + c.pad as usize;
         }
         Ok(out)
     }
@@ -414,6 +418,18 @@ impl Archive {
         }
         self.src.read_at(self.base + e.offset, 4).is_ok_and(|m| m == b"9FPR")
     }
+}
+
+/// The most bytes a deflate stream of `stored` bytes can hold: deflate packs at most 1032 to 1.
+fn inflated_at_most(stored: u64) -> u64 {
+    stored.saturating_mul(1032).saturating_add(64)
+}
+
+/// An empty Vec with room for `n` bytes, an error where that much memory is not to be had.
+fn room(n: u64) -> Result<Vec<u8>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(usize::try_from(n)?).with_context(|| format!("no memory for {n} bytes"))?;
+    Ok(v)
 }
 
 /// Header and TOC of an archive in the clear, parsed from bytes (fuzzing and tests): its entries.
@@ -467,9 +483,9 @@ fn decrypt_toc_streams(exe: &Exe, h: &Header, buf: &mut [u8], rest: bool) -> Res
     let k = exe.key(key, MAGIC_DEC)?;
     let iv = &exe.toc_iv(crypt >> 1, k, buf[0x40..0x50].try_into().unwrap())?;
     let a_end = 0x40 + align(h.chunk_dir_len() as usize * 8, 16);
-    let ab_end = a_end + h.chunk_data_len() as usize - h.digest_len() as usize;
+    let ab_end = (a_end + h.chunk_data_len() as usize).checked_sub(h.digest_len() as usize).context("TOC spans out of range")?;
     let end = h.toc_end() as usize;
-    ensure!(ab_end <= end && end <= buf.len() && (ab_end - 0x40) % 16 == 0, "TOC spans out of range");
+    ensure!(a_end <= ab_end && ab_end <= end && end <= buf.len() && (ab_end - 0x40) % 16 == 0, "TOC spans out of range");
     crypto::cbc_decrypt(exe.dec(), k, iv, &mut buf[0x40..ab_end]);
     if !rest {
         return Ok(());
@@ -478,8 +494,8 @@ fn decrypt_toc_streams(exe: &Exe, h: &Header, buf: &mut [u8], rest: bool) -> Res
     let n = h.chunk_dir_len() as usize;
     if let Some(i) = (0..n).find(|i| rd16(buf, 0x40 + i * 8) == 1) {
         let at = a_end + rd32(buf, 0x40 + i * 8 + 4) as usize;
-        let key = rd32(buf, at);
-        let iv: [u8; 16] = buf[at + 6..at + 22].try_into().unwrap();
+        let c = buf.get(at..at + 22).context("the TOC's key chunk is out of range")?;
+        let (key, iv) = (rd32(c, 0), <[u8; 16]>::try_from(&c[6..22]).unwrap());
         ensure!((end - ab_end) % 16 == 0 && (buf.len() - end) % 16 == 0, "TOC rest is not whole blocks");
         crypto::cbc_decrypt(exe.dec(), exe.key(key, MAGIC_DEC)?, &iv, &mut buf[ab_end..end]);
         // the trailer is a second stream with the same key and IV (0x1408EC360)
@@ -596,6 +612,19 @@ pub(crate) fn parse_toc(h: &Header, buf: &[u8], keep_raw: bool) -> Result<(Vec<E
     ensure!(tdata <= buf.len() && data <= end, "TOC sections out of range");
     let cols: Vec<(u64, u32, u32, u16)> =
         (0..ncol).map(|j| { let o = desc + j * 24; (rd64(buf, o), rd32(buf, o + 8), rd32(buf, o + 12), rd16(buf, o + 16)) }).collect();
+    ensure!(ncol > 0 || count == 0, "{count} entries and no columns");
+    for c in &cols {
+        let least = match c.0 {
+            COL_LOC => 24,
+            COL_LOC_RSC => 0x11,
+            COL_LOC_ALT => 0xF,
+            COL_NAME | COL_DIGEST | COL_CHUNKS => 8,
+            COL_HASH32 => 4,
+            COL_CIPHER => 0x38,
+            x => array_field(x).map_or(0, |k| k + 4),
+        };
+        ensure!(c.3 >= least as u16, "column {:016x} has values of {} bytes, not {least}", c.0, c.3);
+    }
     let find = |hash: u64| cols.iter().position(|c| c.0 == hash);
     let null = if w == 4 { u32::MAX as usize } else { (1usize << (8 * w)) - 1 };
     // where entry e's value of column j lives (0x140038300), None when absent
@@ -706,6 +735,11 @@ mod tests {
         }
         t[0x70..0x74].copy_from_slice(&[0, 0, 1, 1]); // indices: entry 0 -> rows 0, 0; entry 1 -> 1, 1
         assert_eq!(parse_plain(&t).unwrap().len(), 2);
+        // a column whose rows are said to be empty, 4 bytes before the end: its 8 bytes are not there
+        let mut m = t.clone();
+        m[0x40 + 24 + 12] = 0x44;
+        m[0x40 + 24 + 16] = 0;
+        let _ = parse_plain(&m);
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
         let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
         for i in 0..t.len() {
@@ -723,6 +757,86 @@ mod tests {
             }
             let _ = parse_plain(&m);
         }
+    }
+
+    /// Bytes in memory as an archive's source, refusing what lies past them.
+    struct Mem(Vec<u8>);
+
+    impl Source for Mem {
+        fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
+            assert!(len <= 1 << 20, "{len} bytes asked for, before anything checked that they are there");
+            Ok(self.0.get(off as usize..off as usize + len).context("past the data")?.to_vec())
+        }
+    }
+
+    /// An archive holding `data`, and an entry of `stored` bytes at its start that says it holds `size`.
+    fn one(data: &[u8], stored: u64, size: u64, chunks: Vec<Chunk>) -> (Archive, Entry) {
+        let e = Entry { name: 1, hash32: None, ty: None, offset: 0, stored, size, cipher: None, chunk_fmt: if chunks.is_empty() { 0 } else { 3 }, chunks, digest: None, virt: 0 };
+        let a = Archive {
+            path: PathBuf::new(), src: Arc::new(Mem(data.to_vec())), base: 0, label: "t.rpf".into(), header: Header { raw: [0; 0x40] },
+            entries: vec![e.clone()], columns: Vec::new(), len: data.len() as u64, toc_chunks: Vec::new(), platform: &crate::platform::XBOX_SERIES,
+        };
+        (a, e)
+    }
+
+    fn deflated(b: &[u8], zlib: bool) -> Vec<u8> {
+        use std::io::Write;
+        let level = flate2::Compression::best();
+        if zlib {
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), level);
+            z.write_all(b).unwrap();
+            return z.finish().unwrap();
+        }
+        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), level);
+        z.write_all(b).unwrap();
+        z.finish().unwrap()
+    }
+
+    /// A size in a damaged table is an error, not that much memory.
+    #[test]
+    fn a_deflate_entry_with_an_impossible_size_is_an_error() {
+        let zeros = vec![0u8; 1 << 20];
+        let z = deflated(&zeros, false); // about as small as deflate gets: such an entry still reads
+        let (a, e) = one(&z, z.len() as u64, zeros.len() as u64, Vec::new());
+        assert!(a.read(&Exe::empty(), &e).unwrap() == zeros);
+        let (a, e) = one(&z, z.len() as u64, 0xFFF_FFFF_FFFF, Vec::new());
+        let err = format!("{:#}", a.read(&Exe::empty(), &e).unwrap_err());
+        assert!(err.contains("more than"), "{err}");
+        // more than it says: refused once it passes the size
+        let (a, e) = one(&z, z.len() as u64, 1 << 19, Vec::new());
+        assert!(a.read(&Exe::empty(), &e).is_err());
+    }
+
+    #[test]
+    fn a_chunked_entry_with_an_impossible_size_takes_no_memory_for_it() {
+        let text = b"a chunk of an entry ".repeat(50);
+        let z = deflated(&text, true);
+        let chunk = Chunk { stored: z.len() as u32, pad: 0, size: text.len() as u32, codec: 3 };
+        let (a, e) = one(&z, z.len() as u64, 0xFFFF_FFFF_FFFF, vec![chunk]);
+        // verify says that the entry's size is another one
+        assert!(a.read(&Exe::empty(), &e).unwrap() == text);
+        let (a, e) = one(&z, z.len() as u64, text.len() as u64, vec![Chunk { size: 7, ..chunk }]);
+        assert!(a.read(&Exe::empty(), &e).is_err());
+    }
+
+    #[test]
+    fn an_entry_past_the_archive_is_an_error_before_it_is_read() {
+        let (a, e) = one(&[0; 64], 0xFF_FFFF_FFFF << 4, 64, Vec::new());
+        let err = format!("{:#}", a.read(&Exe::empty(), &e).unwrap_err());
+        assert!(err.contains("past the archive"), "{err}");
+    }
+
+    #[test]
+    fn a_table_with_entries_and_no_columns_is_an_error() {
+        let mut t = vec![0u8; 0x40];
+        t[..4].copy_from_slice(b"9FPR");
+        t[4..8].copy_from_slice(&0x40u32.to_le_bytes());
+        t[8..12].copy_from_slice(&0x40u32.to_le_bytes());
+        t[0x24..0x28].copy_from_slice(&u32::MAX.to_le_bytes()); // entries
+        t[0x2C] = 1;
+        t[0x2D] = 0x0F;
+        let err = format!("{:#}", parse_plain(&t).unwrap_err());
+        assert!(err.contains("no columns"), "{err}");
     }
 
     /// A PS5 deflate entry's 16 zero bytes ahead of its stream are its lead; a stream alone has none, and the stream
