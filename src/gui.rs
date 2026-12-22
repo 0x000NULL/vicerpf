@@ -53,7 +53,7 @@ struct App<'a> {
     tree: Tree,
     /// staged changes, laid out as a mod folder
     work: PathBuf,
-    mods_root: PathBuf,
+    mods_root: std::sync::RwLock<PathBuf>,
     dict: HashMap<u32, String>,
     cache: Mutex<Vec<((usize, usize), Arc<Vec<u8>>)>>,
     /// the texture stores of the game folder, and the one whose tables were read last
@@ -542,22 +542,22 @@ impl App<'_> {
         let description = if description.trim().is_empty() { "made in vicerpf gui" } else { description.trim() };
         mods::init(&self.work, name, version, author.trim(), description, &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
-        mods::install(self.ctx, &self.game, &self.mods_root, &self.work, false)?;
+        mods::install(self.ctx, &self.game, &self.mods_root(), &self.work, false)?;
         // the page shows the warning: nobody reads the console of a window they double-clicked
-        Ok(json!({ "installed": name, "mods": self.mods_root, "warning": mods::loader_missing(&self.mods_root) }))
+        Ok(json!({ "installed": name, "mods": self.mods_root(), "warning": mods::loader_missing(&self.mods_root()) }))
     }
 
     /// The installed mods (the manager's `mod list`), and the folder they are in.
     fn mods(&self) -> Result<Value> {
-        let list: Vec<Value> = mods::manifests(&self.mods_root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
+        let list: Vec<Value> = mods::manifests(&self.mods_root())?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
         let live = self.jobs.lock().unwrap().iter().any(|j| j.kind == "live" && j.running());
-        Ok(json!({ "root": self.mods_root, "mods": list, "live": live }))
+        Ok(json!({ "root": self.mods_root(), "mods": list, "live": live }))
     }
 
     /// `mod order`: `name` to place `to` (1 = first, lowest priority), its archives rebuilt.
     fn order(&self, name: &str, to: usize) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
-        mods::order(self.ctx, &self.game, &self.mods_root, name, to)?;
+        mods::order(self.ctx, &self.game, &self.mods_root(), name, to)?;
         self.mods()
     }
 
@@ -733,9 +733,9 @@ impl App<'_> {
             _ => None,
         };
         let other = other.map(|o| crate::game_folder(&o).ok_or_else(|| anyhow::Error::new(Refused(format!("{} is not a game folder: neither it nor a folder above it holds the game's executable and archives", o.display()))))).transpose()?;
-        let args = job_args(kind, &self.game, &self.work, &self.mods_root, other.as_deref()).map_err(|e| anyhow::Error::new(Refused(e.to_string())))?;
+        let args = job_args(kind, &self.game, &self.work, &self.mods_root(), other.as_deref()).map_err(|e| anyhow::Error::new(Refused(e.to_string())))?;
         if kind == "live" {
-            ensure!(self.mods_root.join("vicerpf").join("mods.json").is_file(), Refused("live edits go into the mods folder's archives with the installed mods: build and install the mod once first".into()));
+            ensure!(self.mods_root().join("vicerpf").join("mods.json").is_file(), Refused("live edits go into the mods folder's archives with the installed mods: build and install the mod once first".into()));
             ensure!(self.work.is_dir() && !self.staged()?.as_array().is_some_and(Vec::is_empty), Refused("nothing is staged to keep live".into()));
         }
         let mut jobs = self.jobs.lock().unwrap();
@@ -760,16 +760,21 @@ impl App<'_> {
         self.jobs.lock().unwrap().get(id).cloned().context("no such job")
     }
 
+    /// The mods folder now: the launcher picked in the window can change it. A change of the installed mods reads it after taking `install`.
+    fn mods_root(&self) -> PathBuf {
+        self.mods_root.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// `mod uninstall`: the mod and its archives go, the others are rebuilt.
     fn uninstall(&self, name: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
-        mods::uninstall(self.ctx, &self.game, &self.mods_root, name)?;
+        mods::uninstall(self.ctx, &self.game, &self.mods_root(), name)?;
         self.mods()
     }
 
     /// Why the loader is missing (or null), whether the page may offer to copy it from beside the program, and the mods folder.
     fn loader(&self) -> Value {
-        json!({ "warning": mods::loader_missing(&self.mods_root), "beside": mods::loader_beside().is_some(), "root": self.mods_root })
+        json!({ "warning": mods::loader_missing(&self.mods_root()), "beside": mods::loader_beside().is_some(), "root": self.mods_root() })
     }
 
     /// Put the file a person chose (the body of the request) into the mods folder as the mod loader, if it is one.
@@ -779,7 +784,7 @@ impl App<'_> {
         ensure!(body.starts_with(b"MZ") && body.windows(tag.len()).any(|w| w == tag), "that file is not the mod loader: choose vicerpf_mods.dll");
         let from = std::env::temp_dir().join(format!("vicerpf_mods.{}.dll", std::process::id()));
         std::fs::write(&from, body)?;
-        let done = mods::install_loader(&self.mods_root, &from);
+        let done = mods::install_loader(&self.mods_root(), &from);
         let _ = std::fs::remove_file(&from);
         done.map(|_| ())
     }
@@ -816,8 +821,8 @@ impl App<'_> {
                 if body.is_empty() {
                     // beside the program (a release zip up to 0.3.4) it is copied; else the pinned release is downloaded and checked
                     match mods::loader_beside() {
-                        Some(f) => drop(mods::install_loader(&self.mods_root, &f)?),
-                        None => drop(mods::write_loader(&self.mods_root, &mods::fetch_loader()?)?),
+                        Some(f) => drop(mods::install_loader(&self.mods_root(), &f)?),
+                        None => drop(mods::write_loader(&self.mods_root(), &mods::fetch_loader()?)?),
                     }
                 } else {
                     self.loader_from(body)?;
@@ -1187,7 +1192,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()), credits: credits() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root: std::sync::RwLock::new(mods_root), dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()), credits: credits() };
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     std::thread::scope(|scope| -> Result<()> {
