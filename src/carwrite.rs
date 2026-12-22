@@ -912,6 +912,29 @@ mod tests {
     }
 
     #[test]
+    fn a_vertex_header_past_the_end_is_refused() {
+        // the streams fit in the last 64 bytes, the 128 bytes of the header do not
+        let mut d = fixture();
+        let last = d.len() - VIRT - 64;
+        put(&mut d, 0x880 + 0x18, &(0x6000_0000 + last as u64).to_le_bytes());
+        for (s, ..) in STREAMS {
+            put(&mut d, 0x900 + 4 * s, &0u32.to_le_bytes());
+        }
+        assert_eq!(error(&d, SECOND, &cuboid([0.0; 3], [0.5; 3])), "the vertex data's header runs past the end");
+    }
+
+    #[test]
+    fn a_box_past_the_end_is_refused() {
+        // no file `write` takes gets here, its vertex data lies behind the box
+        let mut d = fixture()[..VIRT].to_vec();
+        put(&mut d, 0x138, &(0x5000_0000 + VIRT as u64 - 16).to_le_bytes());
+        let mut out = d.clone();
+        let result = put_bounds(&mut out, &R { d: &d, virt: VIRT }, DRAWABLE, 0x120, 1, 0, [0.0; 3], [1.0; 3]);
+        assert_eq!(result.unwrap_err().to_string(), "model: read past the end");
+        assert!(out == d);
+    }
+
+    #[test]
     fn a_grid_that_is_not_a_number_is_refused() {
         for at in [0x60, 0x74] {
             let mut d = fixture();
