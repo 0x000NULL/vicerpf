@@ -485,10 +485,10 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                 };
                 let (name, ty, hash32) = write::naming(&ctx.exe, rel);
                 // `<16 hex digits>[.<type>]` (an unnamed entry as vicerpf shows it) is that hash, as names_entry
-                // reads it; its 32-bit hash is not known, so it has none
+                // reads it; its 32-bit hash is the one another entry of that hash has, if one does
                 let stem = rel.rsplit_once('.').filter(|_| ty.is_some()).map_or(rel, |(s, _)| s);
                 let (name, hash32) = match u64::from_str_radix(stem, 16).ok().filter(|_| stem.len() == 16) {
-                    Some(h) => (h, None),
+                    Some(h) => (h, crate::joaat_of(a, h)),
                     None => (name, hash32),
                 };
                 changes.push((path, write::Change { virt: None, name, hash32, ty, bytes, raw: ty == Some(0) || r.stored }));
@@ -2206,6 +2206,32 @@ pub(crate) mod tests {
         assert!(e.len() == 1 && e[0].starts_with("x.rpf/ui/new3.zmt.xml: ") && e[0].ends_with("is UTF-16 (Unicode): save it as UTF-8"), "{e:?}");
         let e = errors("ui/bad.zmt.xml", b"<rbf version=\"2\"><Root/></rbf>");
         assert!(e.len() == 1 && e[0].starts_with("x.rpf/ui/bad.zmt.xml: <rbf version=\"2\">"), "{e:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An added file named by its hash takes the 32-bit hash another entry of that hash has, so the game finds it. It
+    /// has none when that one is 0, and when entries of its type have none (a zmap).
+    #[test]
+    fn a_new_file_named_by_a_hash_takes_the_joaat_of_its_siblings() {
+        let ctx = Ctx { exe: Exe::with_exts(&["rpf", "ztyp", "zmap", "xml"]), ..ctx() };
+        let dir = std::env::temp_dir().join(format!("vicerpf-sibling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let game = dir.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let (known, zero) = (hash::name64("area"), hash::name64("other"));
+        let first = dir.join("first.rpf");
+        archive(&ctx, &first, &[(COL_LOC, 24), (COL_NAME, 8), (COL_HASH32, 4)], vec![("lang", None, table())]);
+        let sibling = |name, j| write::Change { virt: None, name, hash32: Some(j), ty: Some(3), bytes: b"<a/>".to_vec(), raw: false };
+        let a = Archive::open(&ctx.exe, &first).unwrap();
+        write::rebuild(&ctx.exe, &a, vec![sibling(known, hash::joaat("area")), sibling(zero, 0)], &mut std::fs::File::create(game.join("x.rpf")).unwrap()).unwrap();
+        let file = dir.join("new");
+        std::fs::write(&file, b"new").unwrap();
+        let added = [(known, "ztyp"), (known, "zmap"), (zero, "ztyp")].map(|(h, x)| (format!("x.rpf/{h:016x}.{x}"), file.clone())).to_vec();
+        let out = dir.join("out");
+        pack_files(&ctx, &game, added, &out).unwrap();
+        let a = Archive::open(&ctx.exe, &out.join("x.rpf")).unwrap();
+        let of = |name: u64, ty: u8| a.entries.iter().find(|e| e.name == name && e.ty == Some(ty)).expect("added").hash32.filter(|&j| j != 0);
+        assert_eq!((of(known, 1), of(known, 2), of(zero, 1)), (Some(hash::joaat("area")), None, None));
         let _ = std::fs::remove_dir_all(dir);
     }
 

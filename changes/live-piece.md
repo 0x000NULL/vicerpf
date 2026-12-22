@@ -3,3 +3,5 @@
   resource's virtual block is refused too, because only a restart can take it.
 - `mod live` keeps a whole file and an edit of the same entry together, however each path spells the entry (`LANG` and
   `lang.json`, or its hash). Before, a save of one of them could write the entry without the other.
+- `mod pack` gives a new file named by its hash (`<16 hex digits>.ztyp`) the 32-bit hash another entry of that hash has
+  in the archive, as `vicerpf repack` does. Before, it had none, so the game could miss it.

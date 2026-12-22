@@ -1486,6 +1486,12 @@ fn safe(name: &str) -> String {
     if parts.is_empty() { "_".into() } else { parts.join("/") }
 }
 
+/// The joaat of the name `name` is the hash of, from any entry of `a` with that hash that has one: some types have none
+/// (a drawable). It cannot be made from the hash.
+fn joaat_of(a: &Archive, name: u64) -> Option<u32> {
+    a.entries.iter().filter(|e| e.name == name).find_map(|e| e.hash32.filter(|&j| j != 0))
+}
+
 /// `out`, with the folder `file` (an archive or a texture store) has in the game folder after it: what
 /// `convert` and `extract` write below it is then laid out as the package is, so `mod check` and `mod pack`
 /// take it. The game folder is the one of the executable `exe`. `out` as it is for a file at its top, for one
@@ -1720,8 +1726,7 @@ impl Ctx {
         match fit[..] {
             [e] => Ok((e.name, e.ty, e.hash32)),
             [] if all.is_empty() || typed => {
-                // some types have no joaat (a drawable), so any entry of the hash that has one gives it
-                let hash32 = all.iter().find_map(|e| e.hash32.filter(|&j| j != 0));
+                let hash32 = joaat_of(a, h);
                 if hash32.is_none() && !write::no_joaat(&self.exe, named.1) && a.entries.iter().any(|e| e.hash32.is_some()) {
                     eprintln!("warning: {rel} is new in {} and its joaat is not known, so the game may not find it. Name the file by its full name instead of its hash", a.label);
                 }
