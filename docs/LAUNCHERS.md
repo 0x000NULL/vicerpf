@@ -57,7 +57,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
 
 `mod install` and `mod check` also take ragetools' `openrage-mod/1` packages, LML's `install.xml` and forge9's
 `mod.toml`, as folders or zips. Keystone `mod.json` and HorizonMods packs are refused with the reason, because they
-carry nothing for the game's archives. A launcher can hand vicerpf any of these and let it decide.
+carry nothing for the game's archives. A launcher can hand vicerpf any of these and let it decide. A package that
+gives no name gets its folder's name, or the zip's file name when the zip has no top folder.
 
 ## Making a package
 

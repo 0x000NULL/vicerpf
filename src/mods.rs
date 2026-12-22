@@ -770,12 +770,17 @@ pub(crate) fn new_temp(kind: &str) -> Result<PathBuf> {
 /// (with every installed mod's) are built and put in place, the copy takes the package's place and the
 /// mod is listed; a failure at any step leaves the mods folder as it was (`change`).
 pub fn install(ctx: &Ctx, game: &Path, root: &Path, src: &Path, force: bool) -> Result<Installed> {
+    install_as(ctx, game, root, src, None, force)
+}
+
+/// `install`, with the name another tool's package gets when it gives none: None for its folder's name.
+fn install_as(ctx: &Ctx, game: &Path, root: &Path, src: &Path, name: Option<&str>, force: bool) -> Result<Installed> {
     let mut notes = Vec::new();
     // another tool's package: made into a mod folder of vicerpf's own first
     if crate::foreign::kind(src).is_some() {
         let tmp = new_temp("foreign")?;
         // one level down: the patches it writes beside the mod folder are in `tmp` too
-        let r = crate::foreign::convert(ctx, game, src, &tmp.join("mod"), &mut notes).and_then(|d| install(ctx, game, root, &d, force));
+        let r = crate::foreign::convert(ctx, game, src, name, &tmp.join("mod"), &mut notes).and_then(|d| install(ctx, game, root, &d, force));
         let _ = std::fs::remove_dir_all(&tmp);
         return r.map(|i| Installed { notes: notes.into_iter().chain(i.notes).collect(), ..i });
     }
@@ -976,11 +981,26 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
 
 /// For `mod live` into the mods folder `root`: the installed mods' files in load order, which it packs
 /// before its own, and the folder's lock, held until its archives are packed and tracked.
+/// The mod name that the file name of `zip` gives: the same one each time, so a newer zip of that name replaces the mod.
+fn zip_name(zip: &Path) -> String {
+    let stem = zip.file_stem().unwrap_or_default().to_string_lossy();
+    let kept: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || "-_. ".contains(c) { c } else { '-' }).collect();
+    let kept = kept.trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
+    // two names in letters a mod name cannot have would both be "---": the hash keeps them apart
+    if stem.is_ascii() && check_name(kept).is_ok() { kept.to_string() } else { format!("mod-{:08x}", vicerpf_core::hash::joaat(&stem)) }
+}
+
 /// `mod install` of a zip: unpacked into a temporary folder, the mod folder found in it (`mod_in`),
 /// installed as a folder is, and the temporary folder removed whatever happened.
 pub fn install_zip(ctx: &Ctx, game: &Path, root: &Path, zip: &Path, force: bool) -> Result<Installed> {
     let tmp = new_temp("zip")?;
-    let r = unzip(zip, &tmp).and_then(|_| install(ctx, game, root, &mod_in(&tmp)?, force));
+    let r = unzip(zip, &tmp).and_then(|_| {
+        let dir = mod_in(&tmp)?;
+        // a package at the zip's top is in the temporary folder, whose name is a new one each time
+        let top = if dir.ends_with("data") { dir.parent().unwrap() } else { &dir };
+        let name = if top == tmp { zip_name(zip) } else { top.file_name().unwrap_or_default().to_string_lossy().into_owned() };
+        install_as(ctx, game, root, &dir, Some(&name), force)
+    });
     let _ = std::fs::remove_dir_all(&tmp);
     r.with_context(|| format!("installing {}", zip.display()))
 }
@@ -1772,6 +1792,46 @@ pub(crate) mod tests {
         assert_eq!(done.unwrap().name, "mine");
         assert_eq!(std::fs::read(dir.join("mods/vicerpf/packages/mine/a.rpf/hello.txt")).unwrap(), b"from mine");
         assert!(!dir.join("mods/vicerpf/packages/leftover").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A package that gives no name is called what its zip is, each time, so the next zip of that name replaces it.
+    #[test]
+    fn a_package_without_a_name_is_called_what_its_zip_is() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-nameless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        let lml: &[u8] = b"<EasyInstall><FileReplacement><GamePath>a.rpf/hello.txt</GamePath><FilePath>new.txt</FilePath></FileReplacement></EasyInstall>";
+        let openrage: &[u8] = br#"{"schema":"openrage-mod/1","archive_patches":[{"archive":"a.rpf","row":["hello.txt"],"body":"new.txt"}]}"#;
+        let install = |file: &str, at: &str, manifest: (&str, &[u8]), text: &[u8]| {
+            let z = dir.join(file);
+            a_zip(&z, &[(&format!("{at}{}", manifest.0), manifest.1), (&format!("{at}new.txt"), text)]);
+            install_zip(&ctx, &g, &root, &z, false).unwrap().name
+        };
+        let names = || manifests(&root).unwrap().iter().map(|m| State::name(m).to_string()).collect::<Vec<_>>();
+        for (file, manifest, want) in [("Better Hello (v2).zip", ("install.xml", lml), "Better Hello -v2-"), ("Hello-Again.zip", ("mod.json", openrage), "hello-again")] {
+            for text in [b"one", b"two"] {
+                assert_eq!(install(file, "", manifest, text), want);
+                assert_eq!(names(), [want]);
+                assert_eq!(std::fs::read(root.join("vicerpf/packages").join(want).join("a.rpf/hello.txt")).unwrap(), text);
+            }
+            // in data\ too; in a top folder of its own it keeps that folder's name
+            assert_eq!(install(file, "data/", manifest, b"three"), want);
+            assert_eq!(names(), [want]);
+            assert_eq!(install(file, "own/", manifest, b"four"), "own");
+            assert_eq!(install(file, "own/data/", manifest, b"five"), "own");
+            assert_eq!(names(), [want, "own"]);
+            uninstall(&ctx, &g, &root, want).unwrap();
+            uninstall(&ctx, &g, &root, "own").unwrap();
+        }
+        // names a mod cannot have
+        let (a, b) = (zip_name(Path::new("\u{43c}\u{43e}\u{434}.zip")), zip_name(Path::new("\u{43c}\u{43e}\u{442}.zip")));
+        assert!(a.starts_with("mod-") && b.starts_with("mod-") && a != b, "{a} {b}");
+        for file in ["con.zip", "...zip", " .zip"] {
+            check_name(&zip_name(Path::new(file))).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

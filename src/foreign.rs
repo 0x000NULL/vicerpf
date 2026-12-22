@@ -65,12 +65,12 @@ struct Made {
 }
 
 /// The vicerpf mod folder made of the package in `dir` (under `out`, which is emptied first), for `game`. What it
-/// says on the way is added to `notes`.
-pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, out: &Path, notes: &mut Vec<String>) -> Result<PathBuf> {
+/// says on the way is added to `notes`. `name` is what a package that gives no name is called: None for its folder's name.
+pub fn convert(ctx: &Ctx, game: &Path, dir: &Path, name: Option<&str>, out: &Path, notes: &mut Vec<String>) -> Result<PathBuf> {
     let k = kind(dir).context("not a package of a kind vicerpf reads")?;
     let made = match k {
-        "openrage-mod/1" => openrage(dir)?,
-        "LML install.xml" => lml(dir)?,
+        "openrage-mod/1" => openrage(dir, name)?,
+        "LML install.xml" => lml(dir, name)?,
         "forge9 mod.toml" => forge9(ctx, game, dir, out)?,
         "Keystone mod.json" => bail!("{}: a Keystone package carries plugins or scripts for a framework, not files of the game's archives; ViceHook's installer installs it", dir.display()),
         _ => bail!("{}: a HorizonMods pack writes only under <game>/horizon/, never into the game's archives, so vicerpf has nothing to install from it", dir.display()),
@@ -112,12 +112,13 @@ fn relations(j: &Value, m: &mut Value, keys: [(&str, &str); 4]) {
     }
 }
 
-fn openrage(dir: &Path) -> Result<Made> {
+fn openrage(dir: &Path, name: Option<&str>) -> Result<Made> {
     let j = read_json(&dir.join("mod.json"))?;
     let legacy = j["format"].as_str() == Some("openrage-gta6-mod");
     ensure!(legacy || j["schema"].as_str().is_none_or(|s| s == "openrage-mod/1"), "mod.json: schema {} is not openrage-mod/1", j["schema"]);
     ensure!(j["enabled"].as_bool() != Some(false), "mod.json: the mod is turned off (enabled: false)");
-    let folder = dir.file_name().map(|f| f.to_string_lossy().trim_end_matches(".disabled").to_string()).unwrap_or_default();
+    let folder = name.map_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), String::from);
+    let folder = folder.trim_end_matches(".disabled");
     let id = j["id"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).unwrap_or(folder.to_ascii_lowercase());
     let targets = j["targets"].as_array().cloned().unwrap_or_default();
     ensure!(targets.is_empty() || targets.iter().any(|t| ["gta6", "*"].contains(&t["title"].as_str().unwrap_or("*"))), "mod.json: made for {}, not GTA VI", serde_json::to_string(&targets)?);
@@ -164,14 +165,14 @@ fn place_key(virt: &str) -> Option<String> {
     }
 }
 
-fn lml(dir: &Path) -> Result<Made> {
+fn lml(dir: &Path, name: Option<&str>) -> Result<Made> {
     let p = dir.join("install.xml");
     let text = crate::unconvert::utf8(&std::fs::read(&p)?, &p)?;
     let x = roxmltree::Document::parse(&text).with_context(|| format!("reading {}", p.display()))?;
     let root = x.root_element();
     ensure!(root.has_tag_name("EasyInstall"), "install.xml: its root is <{}>, not <EasyInstall>", root.tag_name().name());
     let child = |n: roxmltree::Node, name: &str| n.children().find(|c| c.has_tag_name(name)).and_then(|c| c.text()).map(|t| t.trim().to_string());
-    let name = child(root, "Name").unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let name = child(root, "Name").filter(|n| !n.is_empty()).unwrap_or_else(|| name.map_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned(), String::from));
     let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_. ".contains(c) { c } else { '-' }).collect();
     let m = json!({ "name": safe.trim(), "version": child(root, "Version").unwrap_or("1.0".into()), "author": child(root, "Author").unwrap_or_default() });
     let mut made = Made { m, files: Vec::new(), warnings: Vec::new() };
@@ -289,8 +290,8 @@ pub fn or_loader_mods(game: &Path) -> Vec<(String, Vec<String>)> {
             continue;
         }
         let made = match kind(&p) {
-            Some("openrage-mod/1") => openrage(&p),
-            Some("LML install.xml") => lml(&p),
+            Some("openrage-mod/1") => openrage(&p, None),
+            Some("LML install.xml") => lml(&p, None),
             _ => continue,
         };
         if let Ok(m) = made {
