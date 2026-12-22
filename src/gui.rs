@@ -589,9 +589,16 @@ impl App<'_> {
         Ok(json!(files.into_iter().map(|f| f.0).filter(|f| f != mods::MANIFEST).collect::<Vec<_>>()))
     }
 
+    /// Takes the staged file `f` away. Not a whole file while an XML edit is staged for its entry: the edit was made of that
+    /// file (`check_stage` refuses the other order), holds every value of it, and a build would put them all in.
     fn unstage(&self, f: &str) -> Result<Value> {
         let p = under(&self.work, f)?;
+        let _held = self.staging.lock().unwrap_or_else(|e| e.into_inner());
         if p.is_file() {
+            let entry = format!("/{f}");
+            if self.file(&entry).is_ok() && self.is_staged(&entry, ".xml")? {
+                return Err(anyhow::Error::new(Refused("The staged XML edit of this entry was made from this file and holds all its values. Remove that edit first.".into())));
+            }
             std::fs::remove_file(&p)?;
         }
         self.staged()
@@ -2808,6 +2815,16 @@ mod tests {
         assert_eq!(std::fs::read(at(m[1..].into())).unwrap(), a_map(8));
         // an edit of another entry is no reason
         ok(stage(&paths[2], "", &a_map(9)));
+
+        // the edit holds every value of the whole file, so that file stays as long as the edit does
+        let unstage = |f: &str| post(&app, &format!("/api/unstage?f={f}"), None, b"");
+        let r = unstage(&m[1..]);
+        assert!(r.0.starts_with("400") && r.1.contains("Remove that edit first"), "{} {}", r.0, r.1);
+        assert_eq!(std::fs::read(at(m[1..].into())).unwrap(), a_map(8));
+        ok(unstage(&paths[2][1..]));
+        ok(unstage(&format!("{}.xml", &m[1..])));
+        ok(unstage(&m[1..]));
+        assert_eq!(app.staged().unwrap(), json!([]));
 
         // a text table: the window sends every label of the game's
         let whole = texttable::apply(&table, &[(0x7C40_7083, "Whole".into())]).unwrap();
