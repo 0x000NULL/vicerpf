@@ -372,24 +372,34 @@ fn forge9(ctx: &Ctx, game: &Path, dir: &Path) -> Result<Made> {
 
 /// The mods ragetools' or_loader.dll serves from `<game>\mods`: each folder's name (from its mod.json or
 /// install.xml) and the entries it changes, as vicerpf paths in lower case. Folders turned off (`.disabled`,
-/// a leading dot) and folders of no known kind are left out.
-pub fn or_loader_mods(game: &Path) -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
+/// a leading dot, `enabled: false`) and folders of no known kind are left out. Then the folders whose mod can't be
+/// read, each with the reason.
+#[allow(clippy::type_complexity)]
+pub fn or_loader_mods(game: &Path) -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
+    let (mut out, mut unread) = (Vec::new(), Vec::new());
     for d in std::fs::read_dir(game.join("mods")).into_iter().flatten().flatten() {
         let (p, n) = (d.path(), d.file_name().to_string_lossy().into_owned());
         if !p.is_dir() || n.starts_with('.') || n.to_ascii_lowercase().ends_with(".disabled") {
             continue;
         }
+        let file = p.join("mod.json");
         let made = match kind(&p) {
+            Some("openrage-mod/1") if read_json(&file).is_ok_and(|m| m["enabled"] == json!(false)) => continue,
             Some("openrage-mod/1") => openrage(&p, &n),
             Some("LML install.xml") => lml(&p, &n),
+            // a mod.json that is not JSON says no kind, and it can be one of these
+            None if file.is_file() && !p.join(crate::mods::MANIFEST).is_file() => match read_json(&file) {
+                Ok(_) => continue,
+                Err(e) => Err(e),
+            },
             _ => continue,
         };
-        if let Ok(m) = made {
-            out.push((m.m["name"].as_str().unwrap_or(&n).to_string(), m.files.into_iter().map(|f| f.0.to_ascii_lowercase()).collect()));
+        match made {
+            Ok(m) => out.push((m.m["name"].as_str().unwrap_or(&n).to_string(), m.files.into_iter().map(|f| f.0.to_ascii_lowercase()).collect())),
+            Err(e) => unread.push((n, crate::failure(&e).1)),
         }
     }
-    out
+    (out, unread)
 }
 
 #[cfg(test)]
@@ -503,6 +513,22 @@ mod tests {
             assert_eq!(notes.iter().any(|n| n.contains("not used")), !told.is_empty(), "{what}: {notes:?}");
             assert!(told.is_empty() || notes.iter().any(|n| n.contains(told)), "{what}: {notes:?}");
         }
+        std::fs::remove_dir_all(&f.dir).unwrap();
+    }
+
+    /// An or_loader mod that can't be read is told by an install, once, and the install still goes through.
+    #[test]
+    fn an_install_names_an_or_loader_mod_it_cannot_read() {
+        let _one = one_temp();
+        let f = Forge::new("unread");
+        for (d, m) in [("broken", r#"{"schema":"openrage-mod/1","id":"#), ("off", r#"{"schema":"openrage-mod/1","id":"off","enabled":false}"#), ("other", r#"{"name":"another loader's"}"#)] {
+            std::fs::create_dir_all(f.g.join("mods").join(d)).unwrap();
+            std::fs::write(f.g.join("mods").join(d).join("mod.json"), m).unwrap();
+        }
+        let w = f.index("w.xml");
+        let (_, notes) = f.put(&format!("{HEAD}[[replace]]\nentry = {w}\nfile = \"one.xml\"\n"), "w.xml").unwrap();
+        let told: Vec<_> = notes.iter().filter(|n| n.contains("or_loader")).collect();
+        assert!(told.len() == 1 && told[0].contains("broken"), "{notes:?}");
         std::fs::remove_dir_all(&f.dir).unwrap();
     }
 }

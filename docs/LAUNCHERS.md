@@ -39,7 +39,8 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    ```
 
    One line of JSON per archive written (`{"archive": "data.rpf", "files": 1, "signed": false, "written": "..."}`;
-   a texture store has `store` in place of `archive`). The last line is plain text, not JSON:
+   a texture store has `store` in place of `archive`). The `clash` and `or_loader_unread` lines of step 5 can come
+   after them. The last line is plain text, not JSON:
    `installed <name> (2 of 5 in load order)`. It exits non-zero and leaves the mods folder as it was
    when anything fails, with the reason on stderr.
 5. List what is installed, in load order (later ones win where two change the same thing):
@@ -51,9 +52,11 @@ game's package: `data.rpf/data/lang/american_final.rpf/global.zldbmt.json`, `dat
    One object per mod: `{"name", "version", "build", "files", "order"}`. After the mods come one line for each entry
    that more than one mod changes, `{"conflict": <entry>, "mods": [...], "wins": <name>, "outcome": <text>}`, and,
    with `--game`, one `{"clash": <entry>, "mod": <name>, "or_loader_mod": <name>, "wins": <name>}` for each entry a
-   mod of `or_loader.dll` also changes. A line with no `name` is not a mod.
+   mod of `or_loader.dll` also changes. A mod of `or_loader.dll` that vicerpf can't read gets the line
+   `{"or_loader_unread": <folder>, "error": <text>}`. Its clashes are not known, and the exit code is still 0.
    `{"leftovers": [...], "note": <text>}` names archives left from an earlier change that no installed mod uses. They
    are still in the folder because the game had them open, and the game still reads them. `note` says how to clear them.
+   A line with no `name` is not a mod.
 6. Remove a mod with `vicerpf mod uninstall "<game folder>" <name> --mods "<mods folder>"`, move one with
    `mod order`, and after a game update rebuild everything with `mod redeploy`.
    Close the game first. If it has an archive of the removed mod open, `mod uninstall` still ends with 0, warns on

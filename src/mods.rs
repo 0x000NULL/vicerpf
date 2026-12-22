@@ -797,7 +797,8 @@ fn conflict_words(st: &State, is_entry: &dyn Fn(&str) -> Result<bool>, exts: &[S
 fn known(ctx: &Ctx, game: &Path, st: &State) -> Vec<String> {
     let exts = plugin_exts(ctx);
     let conflicts = conflict_words(st, &|f| Ok(holds(&st.entries, f)), &exts).unwrap_or_default();
-    conflicts.into_iter().chain(clash_words(st, game, &exts)).map(|(_, text)| text).collect()
+    let said = conflicts.into_iter().chain(clash_words(st, game, &exts)).map(|(_, text)| text);
+    said.chain(unread_words(game).into_iter().map(|(_, text)| text)).collect()
 }
 
 /// Whether the mod `name` is a package without a name that vicerpf 0.9.9 or older installed from a zip: it was called what its
@@ -1373,7 +1374,7 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
 /// installed mod, or_loader's mod). Both loaders take the game's file opens; or_loader serves its files through
 /// the game's own file functions, so its version is the one the game reads, and neither says so in the game.
 fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, String, String)> {
-    let theirs = crate::foreign::or_loader_mods(game);
+    let theirs = crate::foreign::or_loader_mods(game).0;
     let mut out = Vec::new();
     for m in &st.mods {
         for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -1388,7 +1389,24 @@ fn or_loader_clashes(st: &State, game: &Path, exts: &[String]) -> Vec<(String, S
 }
 
 fn report_or_loader(json_out: bool, st: &State, game: &Path, exts: &[String], notes: &mut Vec<String>) {
+    for (line, text) in unread_words(game) {
+        if json_out {
+            println!("{line}");
+            notes.push(text);
+        } else {
+            note(notes, text, "warning: ");
+        }
+    }
     report(json_out, clash_words(st, game, exts), notes);
+}
+
+/// The mods of or_loader.dll whose files vicerpf can't tell, so a clash with one of them is not shown.
+fn unread_words(game: &Path) -> Vec<(Value, String)> {
+    let words = |(folder, why): (String, String)| {
+        let text = format!("{folder}, a mod of or_loader.dll in {}\\mods, can't be read, so its clashes are not shown: {why}", game.display());
+        (json!({ "or_loader_unread": folder, "error": why }), text)
+    };
+    crate::foreign::or_loader_mods(game).1.into_iter().map(words).collect()
 }
 
 fn clash_words(st: &State, game: &Path, exts: &[String]) -> Vec<(Option<Value>, String)> {
