@@ -602,7 +602,9 @@ UTF-8. A refusal names the file and says what to give instead.
   PNG's samples as values 0 to 1, as a PNG holds no more range; RGBA/BGRA, 16-bit
   R from 16-bit grey, and the pixel formats from the PNG form `convert` writes, the exact inverse) and
   tiled the way the console reads it. BC1 has no half see-through pixels: one with alpha under 128 is
-  see-through, and the rest are solid. Only what the image changes is encoded again: a block of 4x4
+  see-through and loses its colour, and the rest are solid. Save the image without alpha when its alpha is something
+  else, such as a height or a gloss mask. A line one pixel wide can go missing on the small mip levels. The levels made
+  from a DDS with one level follow the same rule. Only what the image changes is encoded again: a block of 4x4
   (a pixel, in a pixel format) keeps its stored bytes when none of the level-0 pixels it is made from
   changed, so a painted square changes its own blocks and the mip blocks made from them, and the rest
   of the texture, the game's own mip levels included, stays as it was. A 16-bit PNG of an 8-bit

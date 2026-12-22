@@ -482,7 +482,8 @@ fn block_px(k: usize, i: usize, pw: usize) -> usize {
 }
 
 /// The blocks of `px` (whole blocks, `pw` pixels wide) with see-through pixels, alpha under 128, and a bit for each
-/// of those pixels. They take the mean colour of the block's solid ones, so that they don't pull at its colours.
+/// of those pixels. They take the colours of the block's solid ones in turn: one colour for all of them would pull
+/// at the block's two.
 fn fill_clear(px: &mut [u8], pw: usize) -> Vec<(usize, u16)> {
     let mut found = Vec::new();
     for k in 0..px.len() / 64 {
@@ -490,10 +491,9 @@ fn fill_clear(px: &mut [u8], pw: usize) -> Vec<(usize, u16)> {
         if mask == 0 {
             continue;
         }
-        let solid = 16 - mask.count_ones();
-        let mean: [u8; 3] = std::array::from_fn(|c| ((0..16).filter(|i| mask >> i & 1 == 0).map(|i| px[block_px(k, i, pw) + c] as u32).sum::<u32>() / solid.max(1)) as u8);
-        for i in (0..16).filter(|i| mask >> i & 1 == 1) {
-            px[block_px(k, i, pw)..][..3].copy_from_slice(&mean);
+        let solid: Vec<[u8; 3]> = (0..16).filter(|i| mask >> i & 1 == 0).map(|i| px[block_px(k, i, pw)..][..3].try_into().unwrap()).collect();
+        for (i, c) in (0..16).filter(|i| mask >> i & 1 == 1).zip(solid.iter().cycle()) {
+            px[block_px(k, i, pw)..][..3].copy_from_slice(c);
         }
         found.push((k, mask));
     }
@@ -896,6 +896,13 @@ mod tests {
         }
         let g = decode(71, 64, 64, &got[0]).unwrap();
         assert!(g.px.chunks_exact(4).zip(img.px.chunks_exact(4)).all(|(g, w)| w[3] == 0 || g == w));
+        // one block of `n` white and `n` black pixels, the rest see-through: both stay as they are
+        for n in 1..8 {
+            let px = |i| if i < n { [255; 4] } else if i < 2 * n { [0, 0, 0, 255] } else { [90, 200, 30, 0] };
+            let img = Image { width: 4, height: 4, kind: Px::Rgba8, px: (0..16).flat_map(px).collect() };
+            let g = decode(71, 4, 4, &encode(71, &img).unwrap()).unwrap();
+            assert!(g.px.chunks_exact(4).zip(img.px.chunks_exact(4)).all(|(g, w)| if w[3] == 0 { g[3] == 0 } else { g == w }), "{n}: {:?}", g.px);
+        }
     }
 
     /// An HDR texture's preview: 1.0 is x / (1 + x) = 0.5, then to the power 1/2.2 (186 of 255); a stop
