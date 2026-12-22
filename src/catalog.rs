@@ -693,7 +693,7 @@ fn ped_drawables(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<(Vec<St
 }
 
 /// Refuses a ped's model with nothing to see in it. Some kits wear only a hidden polygon of two triangles, and one
-/// person's is a mask and nothing under it (26 cm). The smallest fish has 2,274 triangles, and a baby is 63 cm.
+/// person's is a mask and nothing under it (26 cm). The fewest triangles in a real one are 899, and a baby is 63 cm.
 fn has_a_body(glb: &[u8], person: bool) -> Result<()> {
     let len = u32::from_le_bytes(glb[12..16].try_into()?) as usize;
     let j: serde_json::Value = serde_json::from_slice(&glb[20..20 + len])?;
