@@ -912,6 +912,16 @@ fn desktop_folder() -> Option<PathBuf> {
     None
 }
 
+/// `text` with no path into the folders a zip or another tool's package is unpacked to, which are gone when a person
+/// reads it: a file in one is named as it is in the mod.
+pub(crate) fn no_temp(mut text: String) -> String {
+    for kind in ["zip", "check-zip", "foreign", "foreign-check"] {
+        let dir = std::env::temp_dir().join(format!("vicerpf-{kind}-{}", std::process::id())).display().to_string();
+        text = text.replace(&format!("{dir}{}", std::path::MAIN_SEPARATOR), "").replace(&dir, "the mod");
+    }
+    text
+}
+
 /// An error as shown to a person: its chain, and what to do when the cause is one a person can fix.
 pub(crate) fn explain(e: &anyhow::Error) -> String {
     let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>());
@@ -922,7 +932,7 @@ pub(crate) fn explain(e: &anyhow::Error) -> String {
         Some((std::io::ErrorKind::StorageFull, _)) => " (the disk is full: a rebuilt archive needs as much free space as the original, 28.5 GB for audio.rpf)",
         _ => "",
     };
-    format!("{e:#}{hint}")
+    no_temp(format!("{e:#}{hint}"))
 }
 
 /// The exit code and the one line `main` prints for an error (docs/TOOLS.md): 3 when a file is held open by another
@@ -933,7 +943,7 @@ pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
     let held = cfg!(windows) && e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| matches!(io.raw_os_error(), Some(32 | 33)));
     let one = |t: String| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
     if held {
-        (3, format!("a game file is open in another program, most likely the running game: close the game and run this again ({})", one(format!("{e:#}"))))
+        (3, format!("a game file is open in another program, most likely the running game: close the game and run this again ({})", one(no_temp(format!("{e:#}")))))
     } else {
         (1, one(explain(e)))
     }

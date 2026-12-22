@@ -36,8 +36,8 @@ This is for playing with a mod you downloaded. You need Windows and GTA VI for X
 already runs in your launcher. That's VIctory, larp, darner or VODKA.
 
 1. Download `vicerpf-v<version>-windows-x64.zip` from the
-   [releases](https://github.com/0x000NULL/vicerpf/releases). Right-click it, click Extract All, and open the folder
-   you get.
+   [releases](https://github.com/0x000NULL/vicerpf/releases). Right-click it, click Extract All. Open the
+   folder you get, and the one inside it.
 2. Close the game. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with
    `game_scarlett_master.exe` in it. The first start takes several minutes. It only does that once.
 3. Click Changes. When it asks "Which launcher do you play with?", click yours. For VODKA it asks for the folder with
@@ -72,15 +72,15 @@ one is your launcher's mods folder:
 
 | Launcher | Mods folder |
 |---|---|
-| VIctory | `%LOCALAPPDATA%\victory\mods` |
+| VIctory | `%LOCALAPPDATA%\victory\mods`, or `%VICTORY_HOME%\mods` if you set `VICTORY_HOME` |
 | larp | `%LOCALAPPDATA%\larp\mods` |
-| darner | `%LOCALAPPDATA%\darner\mods` |
+| darner | `%LOCALAPPDATA%\darner\mods`, or `%DARNER_HOME%\mods` if you set `DARNER_HOME` |
 | VODKA | the `mods` folder next to `vodka.exe` |
 
-Get the mod loader once, then install the mod:
+Get the mod loader once, then install the mod. `--yes` downloads the loader without asking first:
 
 ```
-vicerpf mod loader --mods "%LOCALAPPDATA%\larp\mods"
+vicerpf mod loader --yes --mods "%LOCALAPPDATA%\larp\mods"
 vicerpf mod install "D:\Games\GTA6" "%USERPROFILE%\Downloads\some-mod.zip" --mods "%LOCALAPPDATA%\larp\mods"
 ```
 

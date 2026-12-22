@@ -300,7 +300,7 @@ pub fn serve(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>) -> Result<()> {
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 Ok(match call(ctx, dir, out_dir, name, &args) {
                     Ok(text) => json!({ "content": [{ "type": "text", "text": text }] }),
-                    Err(e) => json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true }),
+                    Err(e) => json!({ "content": [{ "type": "text", "text": crate::no_temp(format!("{e:#}")) }], "isError": true }),
                 })
             }
             _ => Err(json!({ "code": -32601, "message": format!("no method {method}") })),
