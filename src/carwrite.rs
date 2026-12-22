@@ -36,7 +36,8 @@ pub struct Place {
 pub struct Vertex {
     pub position: [f64; 3],
     pub normal: [f64; 3],
-    pub tangent: [f64; 3],
+    /// The way the second texture set (slot 29) runs along U, then 1, or -1 where that set is mirrored (as in glTF).
+    pub tangent: [f64; 4],
     /// Texture coordinate sets 0 to 3; one left out is the closest vertex's.
     pub uv: [Option<[f64; 2]>; 4],
     /// The name of the bone it follows. In a geometry that follows one bone as a whole it may be left out.
@@ -171,14 +172,15 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
         }
         for (i, v) in mesh.vertices.iter().enumerate() {
             let donor = raw(s, donors[i]);
-            let old_word = || u32::from_le_bytes(donor.try_into().unwrap());
             match (s, UV.iter().position(|&u| u == s).and_then(|u| v.uv[u])) {
                 (0, _) => vertex_data.extend(packed[first + i].to_le_bytes()),
                 (4, _) => vertex_data.extend(encode_normal(0x29, 1 << 31, unit(v.normal).map(|c| c as f32)).unwrap().to_le_bytes()),
                 (20, _) => vertex_data.extend(&bones[i].to_le_bytes()[..number.0 as usize]),
                 (9, _) => {
-                    let f = unit(v.tangent).map(|c| ((c * 0.5 + 0.5) * 1023.0).round_ties_even() as u32);
-                    vertex_data.extend((old_word() & 0xC000_0000 | f[0] | f[1] << 10 | f[2] << 20).to_le_bytes());
+                    let [x, y, z, side] = v.tangent;
+                    let f = unit([x, y, z]).map(|c| ((c * 0.5 + 0.5) * 1023.0).round_ties_even() as u32);
+                    let side = if side > 0.0 { 3 << 30 } else { 0 };
+                    vertex_data.extend((side | f[0] | f[1] << 10 | f[2] << 20).to_le_bytes());
                 }
                 (_, Some(uv)) if wide || donor.len() == 8 => vertex_data.extend(uv.iter().flat_map(|&c| (c as f32).to_le_bytes())),
                 (_, Some(uv)) => vertex_data.extend(short(uv).unwrap().iter().flat_map(|q| q.to_le_bytes())),
@@ -277,7 +279,9 @@ fn check(mesh: &Mesh) -> Result<()> {
         ensure!(numbers.clone().all(|c| c.is_finite()), "vertex {i} has a value that is not a number");
         ensure!(v.uv.iter().flatten().flatten().all(|c| (*c as f32).is_finite()), "vertex {i} has a texture coordinate too large for a float");
         ensure!(v.position.iter().all(|c| c.abs() < 127.0), "vertex {i} is more than 127 m from the model's origin");
-        ensure!([v.normal, v.tangent].iter().all(|n| dot(*n, *n) > 1e-12), "vertex {i} has a normal or tangent without length");
+        let [x, y, z, side] = v.tangent;
+        ensure!(side.abs() == 1.0, "vertex {i} has a tangent that says neither 1 nor -1 for its side");
+        ensure!([v.normal, [x, y, z]].iter().all(|n| dot(*n, *n) > 1e-12), "vertex {i} has a normal or tangent without length");
     }
     for (i, t) in mesh.triangles.iter().enumerate() {
         ensure!(t.iter().all(|&v| (v as usize) < mesh.vertices.len()), "triangle {i} names a vertex the mesh does not have");
@@ -700,7 +704,7 @@ mod tests {
                 for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     let position = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0 + (hi[k] - lo[k]) / 2.0 * (n[k] + a * u[k] + b * w[k]));
                     let uv = [1.0, 1.0 / 7.0, 1.0 / 5.5, 1.0 / 6.0].map(|c| Some([a * 0.15 * c, b * 0.15 * c]));
-                    mesh.vertices.push(Vertex { position, normal: n, tangent: u, uv, bone: None });
+                    mesh.vertices.push(Vertex { position, normal: n, tangent: [u[0], u[1], u[2], -1.0], uv, bone: None });
                 }
                 mesh.triangles.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
             }
@@ -715,7 +719,7 @@ mod tests {
             for j in 0..around {
                 let (p, t) = ((i as f64 + 0.5) / (rings + 1) as f64 * std::f64::consts::PI, j as f64 / around as f64 * std::f64::consts::TAU);
                 let normal = [p.sin() * t.cos(), p.sin() * t.sin(), p.cos()];
-                mesh.vertices.push(Vertex { position: [0, 1, 2].map(|k| middle[k] + radius * normal[k]), normal, tangent: [-t.sin(), t.cos(), 0.0], uv: [None; 4], bone: None });
+                mesh.vertices.push(Vertex { position: [0, 1, 2].map(|k| middle[k] + radius * normal[k]), normal, tangent: [-t.sin(), t.cos(), 0.0, 1.0], uv: [None; 4], bone: None });
             }
         }
         for (i, j) in (0..rings).flat_map(|i| (0..around).map(move |j| (i, j))) {
@@ -1290,7 +1294,7 @@ mod tests {
             let first = mesh.vertices.len() as u32;
             for k in 0..25 {
                 let position = [(k % 5) as f64 * 0.01 + (s % 40) as f64 * 0.05 - 1.0, (k / 5) as f64 * 0.01 + (s / 40) as f64 * 0.05 - 1.0, 0.5];
-                mesh.vertices.push(Vertex { position, normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0], uv: [None; 4], bone: None });
+                mesh.vertices.push(Vertex { position, normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], uv: [None; 4], bone: None });
             }
             for q in (0..20).filter(|q| q % 5 != 4) {
                 mesh.triangles.push([q, q + 1, q + 6].map(|k| first + k));
@@ -1370,6 +1374,26 @@ mod tests {
     }
 
     #[test]
+    fn a_tangent_says_if_the_set_is_mirrored() {
+        let mut mesh = cuboid([-0.25, -0.5, 0.25], [0.5, 0.25, 0.75]);
+        mesh.vertices[3].tangent[3] = 1.0;
+        let out = write(&fixture(), VIRT, SECOND, &mesh, true).unwrap();
+        let r = R { d: &out, virt: VIRT };
+        let decl = 0x900;
+        let first = (word32(&out, decl + 0x138) >> 10) as usize - mesh.vertices.len();
+        let at = r.p(0x880 + 0x18).unwrap() + word32(&out, decl + 4 * 9) as usize;
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            let w = word32(&out, at + 4 * (first + i));
+            assert_eq!(w >> 30, if i == 3 { 3 } else { 0 }, "vertex {i}");
+            for k in 0..3 {
+                assert!(((w >> (10 * k) & 1023) as f64 / 1023.0 * 2.0 - 1.0 - v.tangent[k]).abs() < 0.002);
+            }
+        }
+        mesh.vertices[3].tangent[3] = 0.0;
+        assert!(write(&fixture(), VIRT, SECOND, &mesh, true).is_err());
+    }
+
+    #[test]
     fn a_large_texture_coordinate_makes_the_set_floats() {
         let d = fixture();
         let mut mesh = cuboid([-0.25, -0.5, 0.25], [0.5, 0.25, 0.75]);
@@ -1406,6 +1430,36 @@ mod tests {
     fn a_sized_file_says_both_lengths() {
         let d = fixture();
         assert_eq!(crate::modpack::sized(&to_sized(&d, VIRT)), Some((VIRT as u64, &d[..])));
+    }
+
+    /// Puts a mesh in the place of a real entry's geometry. `VICERPF_MESH` is `<decoded .zft>;<virtual bytes>;<level
+    /// model geometry>;<mesh>;<out>`. A line of the mesh is `v <bone> <position> <normal> <tangent, 4 numbers> <8
+    /// numbers: 4 texture coordinates, - for one left out>` or `t <three vertices>`.
+    #[test]
+    #[ignore]
+    fn a_mesh_replaces_a_real_geometry() {
+        let Ok(args) = std::env::var("VICERPF_MESH") else {
+            eprintln!("skipped: VICERPF_MESH is not set");
+            return;
+        };
+        let a: Vec<&str> = args.split(';').collect();
+        let (d, virt) = (std::fs::read(a[0]).unwrap(), a[1].parse::<usize>().unwrap());
+        let place: Vec<usize> = a[2].split(' ').map(|n| n.parse().unwrap()).collect();
+        let mut mesh = Mesh::default();
+        for line in std::fs::read_to_string(a[3]).unwrap().lines() {
+            let w: Vec<&str> = line.split(' ').collect();
+            if w[0] == "t" {
+                mesh.triangles.push([1, 2, 3].map(|i| w[i].parse().unwrap()));
+                continue;
+            }
+            let n: Vec<Option<f64>> = w[2..].iter().map(|n| n.parse().ok()).collect();
+            let three = |i: usize| [0, 1, 2].map(|k| n[i + k].unwrap());
+            let uv = [10, 12, 14, 16].map(|i| Some([n[i]?, n[i + 1]?]));
+            mesh.vertices.push(Vertex { position: three(0), normal: three(3), tangent: [6, 7, 8, 9].map(|i| n[i].unwrap()), uv, bone: Some(w[1].to_string()) });
+        }
+        let out = write(&d, virt, Place { level: place[0], model: place[1], geometry: place[2] }, &mesh, false).unwrap();
+        std::fs::write(a[4], &out).unwrap();
+        std::fs::write(format!("{}.vres", a[4]), to_sized(&out, virt)).unwrap();
     }
 
     /// Adds shapes to a real entry. `VICERPF_CAR` is `<decoded .zft>;<virtual bytes>;<list of shapes>;<out>`, and

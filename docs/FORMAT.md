@@ -2529,6 +2529,9 @@ dictionary's or a fragment's drawables without their own roots.
   - A texture coordinate set is two 16-bit integers (code 0x28) or two floats (code 0x42). In 734 geometries of
     8 cars, 123 sets are floats and each has a value outside -4 to 4, which the integers cannot hold. `carwrite` turns
     a set into floats when a new vertex needs it. That is checked against the files only and not seen in the game yet.
+  - The tangent of car paint (slot 9) runs along rising U of the second texture set (slot 29), not the first. The
+    top two bits of its word are 3, or 0 where that set is mirrored (about 99.8% of the vertices checked in 6 paint
+    geometries of 3 cars).
   - The u32 at +0x138 of the declaration is `vertices << 10 | 4 * bytes a vertex + 1` (734 of 734).
   - The streams follow in slot order, each on a multiple of 4.
   - The flags of the meshlet block: bit 15 is always set, bit 14 says a bone table follows, bit 13 says the
