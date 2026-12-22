@@ -1326,7 +1326,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Live { game, src, out, stop_on_stdin_close } } => live::live(&ctx, &game, &src, out.as_deref(), stop_on_stdin_close),
         Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
-        Cmd::Tui { path, out } => tui::run(&ctx, &path, out),
+        Cmd::Tui { path, out } => tui::run(&ctx, &exe_path, &path, &out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;
             if !ctx.json { eprintln!("{n} entries") }

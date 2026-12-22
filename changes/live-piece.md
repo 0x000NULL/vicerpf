@@ -5,3 +5,5 @@
   `lang.json`, or its hash). Before, a save of one of them could write the entry without the other.
 - `mod pack` gives a new file named by its hash (`<16 hex digits>.ztyp`) the 32-bit hash another entry of that hash has
   in the archive, as `vicerpf repack` does. Before, it had none, so the game could miss it.
+- `vicerpf tui` opened on one archive or on a folder below the game folder extracts with that folder in front
+  (`out/pack/story000/...`), as `vicerpf extract` does. Before, `mod pack` did not know where the files belong.

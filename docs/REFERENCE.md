@@ -94,7 +94,8 @@ chunks: 16 for a resource).
 `vicerpf tui <game folder or archive>` is a terminal browser: folders and archives on the left (nested
 archives open like folders), the selected entry on the right (text, or a hex dump), `/` to filter the
 folder, Space to mark entries and `x` to extract them (to `out`, or `-o`), arrows or h/j/k/l to move,
-`q` to quit.
+`q` to quit. An archive or a folder below the game folder is extracted with its folder in front
+(`out/pack/story000/...`), so `mod check` and `mod pack` take what it wrote.
 
 ## In the browser
 

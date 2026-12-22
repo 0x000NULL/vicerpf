@@ -184,7 +184,16 @@ impl App<'_> {
     }
 }
 
-pub fn run(ctx: &Ctx, root: &Path, out: PathBuf) -> Result<()> {
+/// Where `x` writes when `root` was opened: the paths in the tree start at `root`, so what it writes needs the folder
+/// `root` has in the game folder in front (`placed`).
+fn out_for(exe: &Path, root: &Path, out: &Path) -> PathBuf {
+    // `placed` takes a file in the folder
+    crate::placed(exe, &if root.is_dir() { root.join("_") } else { root.to_path_buf() }, out)
+}
+
+/// `exe` is the game's executable, which tells where the game folder is.
+pub fn run(ctx: &Ctx, exe: &Path, root: &Path, out: &Path) -> Result<()> {
+    let out = out_for(exe, root, out);
     eprintln!("reading {} ...", root.display());
     let archives = if root.is_dir() {
         ctx.archives(root)?
@@ -219,6 +228,24 @@ mod tests {
     use ratatui::backend::TestBackend;
     use std::sync::atomic::AtomicUsize;
     use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{Archive, COL_LOC, COL_NAME}, write};
+
+    /// An archive or a folder below the game folder is written with its folder in front, as `mod pack` takes it; the
+    /// game folder itself and one outside it have none.
+    #[test]
+    fn what_is_opened_keeps_its_folder() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-tuiout-{}", std::process::id()));
+        let game = dir.join("game");
+        std::fs::create_dir_all(game.join("pack/story000")).unwrap();
+        for f in ["g.exe", "top.rpf", "pack/story000/t.rpf"] {
+            std::fs::write(game.join(f), b"").unwrap();
+        }
+        let (exe, out) = (game.join("g.exe"), dir.join("out"));
+        for (root, want) in [("game/pack/story000/t.rpf", "out/pack/story000"), ("game/pack/story000", "out/pack/story000"), ("game/pack", "out/pack"),
+            ("game", "out"), ("game/top.rpf", "out"), ("", "out")] {
+            assert_eq!(out_for(&exe, &dir.join(root), &out), dir.join(want), "{root}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn browses_previews_filters_and_extracts() {
