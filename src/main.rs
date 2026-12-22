@@ -57,6 +57,7 @@ mod update;
 mod vehicle;
 mod water;
 mod world;
+mod ytd;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
 
@@ -117,6 +118,14 @@ enum Gta5Cmd {
         #[arg(long, value_name = "NAME=GTA6NAME", conflicts_with = "to")]
         pair: Vec<String>,
         /// The mod folder to write, for `mod init` and `mod pack`
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd); textures GTA VI has no match for are listed
+    Textures {
+        /// The .ytd
+        ytd: PathBuf,
+        /// The .ztd to write: at its place in a mod folder, `mod pack` puts it in the archive
         #[arg(short, long)]
         out: PathBuf,
     },
@@ -460,7 +469,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: LangCmd,
     },
-    /// Reads GTA V mods, with no game folder: `ls` lists what is in one
+    /// Reads GTA V mods, with no game folder: `ls` lists what is in one, `handling` and `textures` convert
     Gta5 {
         #[command(subcommand)]
         cmd: Gta5Cmd,
@@ -1156,6 +1165,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { path } } => return gta5::print_ls(path, cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, to: Some(to), car, out, .. } } => return gta5::print_handling(meta, car.as_deref(), to, out, cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: None, .. } } => bail!("give --game <game folder> to convert every car, or --to <GTA VI car> for one"),
+        Cmd::Gta5 { cmd: Gta5Cmd::Textures { ytd, out } } => return ytd::print(ytd, out, cli.json),
         _ => {}
     }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {
