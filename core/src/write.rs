@@ -589,6 +589,16 @@ pub fn no_joaat(exe: &Exe, ty: Option<u8>) -> bool {
     ty == Some(0) || ty.and_then(|t| exe.ext(t)).is_some_and(|x| x.is_char_boundary(1) && NO_JOAAT.contains(&&x[1..]))
 }
 
+/// The places in `changes` of the new entries the game looks up by joaat, when `a` has no column for it: an entry added
+/// there is stored without one, so that search doesn't find it.
+pub fn without_joaat(exe: &Exe, a: &Archive, changes: &[Change]) -> Vec<usize> {
+    if a.columns.iter().any(|c| c.0 == COL_HASH32) {
+        return Vec::new();
+    }
+    let new = |c: &Change| !a.entries.iter().any(|e| (e.name, e.ty) == (c.name, c.ty));
+    changes.iter().enumerate().filter(|(_, c)| !no_joaat(exe, c.ty) && new(c)).map(|(i, _)| i).collect()
+}
+
 /// Puts `items` in the order the game searches: by joaat, those without one first and by their 64-bit name. It looks an
 /// entry up with a binary search (0x14056EC70, 0x14056F130), so one out of its place isn't found.
 fn in_table_order(exe: &Exe, items: &mut [Item]) {

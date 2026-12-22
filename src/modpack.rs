@@ -388,6 +388,9 @@ pub(crate) fn texture_lists<'c>(ctx: &Ctx, a: &Archive, changes: impl Iterator<I
 /// What to say of a new model that `texture_lists` could give no list.
 pub(crate) const UNLISTED: &str = "this archive keeps no texture lists, so the new model gets none and may show without its textures";
 
+/// What to say of a new entry that `write::without_joaat` names.
+pub(crate) const NO_JOAAT: &str = "the game looks this kind of file up by the joaat of its name, and this archive keeps none, so the game won't find it: put it in an archive that has files of its type";
+
 /// A raw replacement's problems: contents of another kind than the entry's, or that do not read as
 /// that kind, a broken archive for an archive, or a resource whose physical block (pixels, vertices)
 /// would not keep its size.
@@ -731,6 +734,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         Ok(l) => r.warnings.extend(l.into_iter().map(|i| format!("{}: {UNLISTED}", paths[i]))),
         Err(e) => r.errors.push(format!("{e:#}")),
     }
+    r.warnings.extend(write::without_joaat(&ctx.exe, a, &changes).into_iter().map(|i| format!("{}: {NO_JOAAT}", paths[i])));
     let edited = !edits.is_empty();
     match out {
         Some(out) if r.errors.is_empty() && edited => {
@@ -1786,6 +1790,15 @@ pub(crate) mod tests {
         let r = one(&Archive::open(&ctx.exe, &tmp.join("nolists.rpf")).unwrap(), "vh_test_billboard.zdr", None);
         let of: Vec<_> = r.warnings.iter().filter(|w| w.contains(UNLISTED)).collect();
         assert!(of.len() == 1 && of[0].contains("vh_test_billboard.zdr: "), "{:?}", r.warnings);
+
+        // nor one for the joaats: a new file the game looks up by joaat gets a warning, a model or a file with a joaat none
+        let joaat = |a: &Archive, file: &str| one(a, file, None).warnings.iter().filter(|w| w.contains(NO_JOAAT)).count();
+        put(&[("vh_test_billboard.zdr", &loose(more)), ("vh_new.xml", b"<a/>")]);
+        let bare = Archive::open(&ctx.exe, &tmp.join("nolists.rpf")).unwrap();
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (vicerpf_core::rpf::COL_HASH32, 4)];
+        archive(&ctx, &tmp.join("joaats.rpf"), &cols, vec![("a", None, b"a".to_vec())]);
+        let with = Archive::open(&ctx.exe, &tmp.join("joaats.rpf")).unwrap();
+        assert_eq!((joaat(&bare, "vh_new.xml"), joaat(&bare, "vh_test_billboard.zdr"), joaat(&with, "vh_new.xml")), (1, 0, 0));
 
         // .like files that have nothing to do
         for (files, want) in [

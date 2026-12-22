@@ -1802,6 +1802,9 @@ impl Ctx {
         for i in modpack::texture_lists(self, &a, changes.iter(), &mut edits, &label)? {
             eprintln!("warning: {}: entry {:016x}: {}", a.label, changes[i].name, modpack::UNLISTED);
         }
+        for i in write::without_joaat(&self.exe, &a, &changes) {
+            eprintln!("warning: {}: {}", label(i), modpack::NO_JOAAT);
+        }
         let edits = &edits;
         let none = write::Edits::default();
         let edits_n = (edits.delete.len(), edits.rename.len());

@@ -199,6 +199,9 @@ new file put after the last entry of `common.rpf`, the same search misses that f
 0x14056EC70 goes to the first entry of the joaat and walks on while the joaat is the same, so the order among
 equal ones is free (518 pairs, each a `.zcg` and a `.zcgc` of one name).
 
+An archive can lack the joaat column, when every type in it is found by the 64-bit name. A new file that the game looks up by
+joaat is stored there without one, so 0x14056EC70 does not find it. vicerpf warns of that (`without_joaat` in core/src/write.rs).
+
 Which entries have a joaat goes by type, with no exception in the 1,255,039 entries. None has one:
 `rpf`, `zascd`, `zbdd`, `zbdr`, `zbft`, `zbn`, `zdd`, `zdr`, `zft`, `zmap`, `znv`, `zsm`, `zsp`, `ztd` and
 `zvert`. Every other type has one, and so does every entry without a type. The lookup by 64-bit name (for types
