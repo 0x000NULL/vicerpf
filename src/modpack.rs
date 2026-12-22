@@ -123,9 +123,9 @@ pub(crate) fn check_out(src: &Path, out: &Path) -> Result<()> {
     links.first().map_or(Ok(()), |l| Err(refuse(l)))
 }
 
-/// A file's bytes read from the file each time, not from a memory map: `Archive::open` maps a file once
-/// for the life of the process, and an archive this process writes again (`mod live`, the window, a
-/// second build of one path) must be read as it is now.
+/// A file's bytes, the file opened for each read: `Archive::open` keeps its file open for the life of the
+/// archive, and one this process writes again (`mod live`, the window, a second build of one path) must be
+/// read as it is now.
 pub struct Unmapped(pub PathBuf);
 
 impl vicerpf_core::rpf::Source for Unmapped {

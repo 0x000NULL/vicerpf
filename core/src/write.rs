@@ -19,7 +19,7 @@ use crate::exe::Exe;
 use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 
 /// Sets the size words of a resource location (`COL_LOC_RSC`, its first 8 bytes) for new contents of
 /// `size` bytes, and returns the virtual block's size. u32[0] & 0x7FFFFFF0 = virtual block bytes,
@@ -448,21 +448,27 @@ pub fn rebuild_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits
     let (toc_bytes, items, offsets) = plan_edits(exe, a, changes, edits)?;
     out.write_all(&toc_bytes)?;
     let mut pos = toc_bytes.len() as u64;
-    let mut src = std::fs::File::open(&a.path)?;
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by_key(|&i| offsets[i]);
     for i in order {
         ensure!(offsets[i] >= pos, "layout error: entry at 0x{:X} before 0x{pos:X}", offsets[i]);
         out.write_all(&vec![0u8; (offsets[i] - pos) as usize])?;
         match &items[i].src {
-            Ok((off, len)) => {
-                src.seek(SeekFrom::Start(a.base + off))?;
-                let n = std::io::copy(&mut (&mut src).take(*len), out)?;
-                ensure!(n == *len, "{}: short read", a.label);
-            }
+            Ok((off, len)) => copy(a, *off, off + len, out)?,
             Err(bytes) => out.write_all(bytes)?,
         }
         pos = offsets[i] + stored_len(&items[i]);
+    }
+    Ok(())
+}
+
+/// The bytes `from` to `to` of `a`, from the file its table was read from.
+fn copy(a: &Archive, from: u64, to: u64, out: &mut dyn Write) -> Result<()> {
+    let mut at = from;
+    while at < to {
+        let n = (to - at).min(1 << 22) as usize;
+        out.write_all(&a.src.read_at(a.base + at, n)?)?;
+        at += n as u64;
     }
     Ok(())
 }
@@ -558,22 +564,13 @@ pub fn patch(a: &Archive, plan: &[(u64, Vec<u8>)], out: &mut dyn Write) -> Resul
     let mut places: Vec<&(u64, Vec<u8>)> = plan.iter().collect();
     places.sort_by_key(|p| p.0);
     let mut pos = 0u64;
-    let copy = |from: u64, to: u64, out: &mut dyn Write| -> Result<()> {
-        let mut at = from;
-        while at < to {
-            let n = (to - at).min(1 << 22) as usize;
-            out.write_all(&a.src.read_at(a.base + at, n)?)?;
-            at += n as u64;
-        }
-        Ok(())
-    };
     for (off, bytes) in places {
         ensure!(*off >= pos && off + bytes.len() as u64 <= a.len, "{}: overlapping or out-of-range in-place write at 0x{off:X}", a.label);
-        copy(pos, *off, out)?;
+        copy(a, pos, *off, out)?;
         out.write_all(bytes)?;
         pos = off + bytes.len() as u64;
     }
-    copy(pos, a.len, out)
+    copy(a, pos, a.len, out)
 }
 
 fn stored_len(it: &Item) -> u64 {
@@ -1341,6 +1338,35 @@ mod tests {
         assert!(err(Edits { rename: vec![((3, None), 1, Some(1))], ..Default::default() }).contains("another entry has it"));
         let c = Change { name: 2, hash32: None, ty: Some(7), bytes: b"x".to_vec(), raw: false, virt: None };
         assert!(format!("{:#}", check_edits(&exe, &a, vec![c], &Edits { delete: vec![(2, None)], ..Default::default() }).unwrap_err()).contains("both replaced and taken out"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Another program may put a new file in the place of an archive that is open here: what is copied comes from the
+    /// file the table came from, and opening the path again reads the new one.
+    #[test]
+    fn an_archive_replaced_while_open_is_copied_from_its_own_file() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.rpf");
+        let one = |name, bytes: &[u8]| item(name, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], bytes, Form::Chunks(3));
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_CHUNKS, 8)];
+        synthetic(&p, &cols, 0, vec![one(1, &b"first".repeat(100)), one(2, b"second")], &[], &[]);
+        let a = Archive::open(&exe, &p).unwrap();
+        synthetic(&dir.join("b.rpf"), &cols, 0, vec![one(5, b"5"), one(6, b"another file")], &[], &[]);
+        std::fs::rename(dir.join("b.rpf"), &p).unwrap();
+        let c = Change { name: 3, hash32: None, ty: Some(7), bytes: b"third".to_vec(), raw: false, virt: None };
+        let mut out = Vec::new();
+        rebuild(&exe, &a, vec![c], &mut out).unwrap();
+        std::fs::write(dir.join("c.rpf"), &out).unwrap();
+        let read = |p: &std::path::Path| -> Vec<(u64, Vec<u8>)> {
+            let a = Archive::open(&exe, p).unwrap();
+            a.entries.iter().map(|e| (e.name, a.read(&exe, e).unwrap_or_else(|e| format!("{e:#}").into()))).collect()
+        };
+        let mut got = vec![read(&dir.join("c.rpf"))];
+        // the old code read this path's table through the handle it kept
+        got.extend(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&p))));
+        assert_eq!(got, [vec![(1, b"first".repeat(100)), (2, b"second".to_vec()), (3, b"third".to_vec())], vec![(5, b"5".to_vec()), (6, b"another file".to_vec())]]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

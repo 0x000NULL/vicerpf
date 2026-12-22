@@ -1679,7 +1679,7 @@ impl Ctx {
     /// Whether the archive file `written` holds `expect` (name hash, contents) in the archive the name hashes `path`
     /// lead to.
     fn reads_back(&self, written: &Path, path: &[u64], expect: &[(u64, Vec<u8>)]) -> Result<()> {
-        // not through the handle `Archive::open` keeps: the file is renamed next
+        // no handle is kept open: the file is renamed next
         let mut back = modpack::open_unmapped(self, written).context("reading back the archive written")?;
         for &h in path {
             let e = back.entries.iter().find(|e| e.name == h && back.is_archive(e)).cloned().with_context(|| format!("{h:016x} missing from what was written"))?;

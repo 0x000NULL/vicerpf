@@ -15,47 +15,37 @@ pub trait Source: Send + Sync {
     fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>>;
 }
 
-/// A file on disk.
+/// A file on disk, opened once: a package is read in many small pieces, and opening the file for each cost more
+/// than reading it. An archive and the ones nested in it share the handle, so all of what they read is of one file,
+/// also when another takes its name meanwhile; opening the archive again reads that one. Positioned reads, not a
+/// memory map: a map kept every page read in the process's working set, 40 GB within seconds of `verify --data`
+/// over the PS5 files, where read pages stay in the system's file cache.
 #[cfg(not(target_arch = "wasm32"))]
-pub struct FileSource(pub PathBuf);
+pub struct FileSource {
+    path: PathBuf,
+    file: std::fs::File,
+    len: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl FileSource {
+    pub fn open(path: &Path) -> Result<FileSource> {
+        let opening = || format!("opening {}", path.display());
+        let file = std::fs::File::open(path).with_context(opening)?;
+        let len = file.metadata().with_context(opening)?.len();
+        Ok(FileSource { path: path.to_path_buf(), file, len })
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Source for FileSource {
     fn read_at(&self, off: u64, len: usize) -> Result<Vec<u8>> {
-        bytes_at(&self.0, off, len)
+        let end = off.checked_add(len as u64).context("range overflow")?;
+        ensure!(end <= self.len, "0x{off:X}+0x{len:X} is past the end of {}", self.path.display());
+        let mut b = vec![0u8; len];
+        read_exact_at(&self.file, &mut b, off).with_context(|| format!("reading 0x{off:X}+0x{len:X} of {}", self.path.display()))?;
+        Ok(b)
     }
-}
-
-/// `len` bytes at `off` of the file at `path`. Each file is opened once and its handle shared: a package is read
-/// in many small pieces, and opening the file for each cost more than reading it. Positioned reads, not a memory
-/// map: a map kept every page read in the process's working set, 40 GB within seconds of `verify --data` over
-/// the PS5 files, where read pages stay in the system's file cache.
-#[cfg(not(target_arch = "wasm32"))]
-fn bytes_at(path: &Path, off: u64, len: usize) -> Result<Vec<u8>> {
-    use std::collections::HashMap;
-    use std::fs::File;
-    use std::sync::{Mutex, OnceLock};
-    static FILES: OnceLock<Mutex<HashMap<PathBuf, Arc<(File, u64)>>>> = OnceLock::new();
-    let file = {
-        let mut files = FILES.get_or_init(Default::default).lock().unwrap();
-        match files.get(path) {
-            Some(f) => f.clone(),
-            None => {
-                // shortcut: handles are kept for the life of the process, with the size they had when opened;
-                // vicerpf never writes a file it reads
-                let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-                let size = f.metadata()?.len();
-                let f = Arc::new((f, size));
-                files.insert(path.to_path_buf(), f.clone());
-                f
-            }
-        }
-    };
-    let end = off.checked_add(len as u64).context("range overflow")?;
-    ensure!(end <= file.1, "0x{off:X}+0x{len:X} is past the end of {}", path.display());
-    let mut b = vec![0u8; len];
-    read_exact_at(&file.0, &mut b, off).with_context(|| format!("reading 0x{off:X}+0x{len:X} of {}", path.display()))?;
-    Ok(b)
 }
 
 #[cfg(unix)]
@@ -267,13 +257,14 @@ impl Archive {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(exe: &Exe, path: &Path) -> Result<Archive> {
         let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let len = std::fs::metadata(path).with_context(|| format!("opening {}", path.display()))?.len();
-        Archive::open_at(exe, path, 0, len, label)
+        let src = FileSource::open(path)?;
+        let len = src.len;
+        Archive::open_source(exe, Arc::new(src), path, 0, len, label)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_at(exe: &Exe, path: &Path, base: u64, len: u64, label: String) -> Result<Archive> {
-        Archive::open_source(exe, Arc::new(FileSource(path.to_path_buf())), path, base, len, label)
+        Archive::open_source(exe, Arc::new(FileSource::open(path)?), path, base, len, label)
     }
 
     /// The archive at `base` (`len` bytes) of `src`; `path` names the file, if it is one.
