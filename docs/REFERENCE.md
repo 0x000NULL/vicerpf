@@ -1878,10 +1878,13 @@ mod install makes of it:
   `<game>\horizon`, never into the game's archives.
 
 An `openrage-mod/1` or LML package that gives no name gets its folder's name. In a zip with no top folder it gets the
-zip's file name, without the ` (1)` that a browser adds to a second download. A forge9 package with no name is refused.
+zip's file name, without the ` (1)` or `(1)` that a browser adds to a second download. That is one
+or two digits: `mod (2025).zip` keeps its year. A forge9 package with no name is refused.
 The installed mod's manifest says what the name was made from: `"named_after": {"zip": "mod"}`, or `folder`. Such a package only
 replaces a mod that was named after the same. If another mod has the name, it is installed as `mod-zip` or
-`mod-folder`, and a note says so. Mods that an older vicerpf named have no `named_after`, so they count as another mod.
+`mod-folder`, and a note says so. Mods that an older vicerpf named have no `named_after`, so they count as another mod:
+installing such a package again adds a second copy. Uninstall the old one, which has the folder's name or
+`vicerpf-zip-` and a number.
 
 Every install that replaces a mod says which one, with its old version and author and the new version.
 
