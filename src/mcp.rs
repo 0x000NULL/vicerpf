@@ -44,7 +44,7 @@ fn tools(writes: bool) -> Value {
           "inputSchema": { "type": "object", "required": ["mod", "dest"], "properties": {
             "mod": { "type": "string", "description": "the mod folder, below the folder the server was given with --out" },
             "dest": { "type": "string", "description": "the folder to write the archives to, below the folder the server was given with --out" } } } },
-        { "name": "patch", "description": "A copy of an archive with one entry replaced by a file, or added (add), written to dest. The game folder is not changed.",
+        { "name": "patch", "description": "A copy of an archive with one entry replaced by a file, or added (add), written to dest. A new model or other resource needs an RSC8 file (as `vicerpf cat --loose` writes it) or a VRES file. The game folder is not changed.",
           "inputSchema": { "type": "object", "required": ["archive", "entry", "file", "dest"], "properties": {
             "archive": { "type": "string", "description": "the archive, relative to the game folder: common.rpf, or a nested one" },
             "entry": { "type": "string", "description": "the entry's name in that archive: data/version.txt" },
@@ -232,19 +232,18 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
         "patch" => {
             let file = writable(out_dir, arg("file")?)?;
             let dest = writable(out_dir, arg("dest")?)?;
-            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let (virt, bytes) = crate::modpack::resource_file(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
             let entry = arg("entry")?;
             let change = if args.get("add").and_then(Value::as_bool).unwrap_or(false) {
                 let (chain, a, e) = ctx.chain(&full(arg("archive")?)?)?;
                 ensure!(e.is_none(), "{}: an archive is needed", arg("archive")?);
                 let (name, ty, hash32) = vicerpf_core::write::naming(&ctx.exe, entry);
                 ensure!(!a.entries.iter().any(|e| e.name == name), "{entry} is already in {}: patch it without add", a.label);
-                let (virt, bytes) = crate::modpack::resource_file(bytes);
                 (chain, a, vicerpf_core::write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) })
             } else {
                 let (chain, a, e) = ctx.chain(&full(&format!("{}/{}", arg("archive")?.trim_end_matches(['/', '\\']), entry))?)?;
                 let e = e.with_context(|| format!("{entry} is an archive: name an entry"))?;
-                (chain, a, vicerpf_core::write::Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) })
+                (chain, a, vicerpf_core::write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) })
             };
             let (chain, a, c) = change;
             let label = a.label.clone();
@@ -400,6 +399,29 @@ mod tests {
         assert!(call(&ctx, &dir, o, "patch", &json!({ "archive": "common.rpf", "entry": "data/version.txt", "file": "mod/common.rpf/data/version.txt", "dest": "../escaped.rpf" })).is_err());
         assert!(call(&ctx, &dir, None, "pack", &json!({ "mod": "mod", "dest": "packed" })).unwrap_err().to_string().contains("without --out"));
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// With VICERPF_GAME_DIR: patch adds a model from an RSC8 file and replaces one from it, as `vicerpf add` and
+    /// `replace` do: the entry holds the resource without the header, its virtual size from it.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
+    fn patch_takes_a_resource_file() {
+        let Some((tmp, ctx)) = crate::tests::billboards("mcp-model") else { return };
+        let (game, out) = (tmp.join("game"), tmp.join("out"));
+        std::fs::create_dir_all(&out).unwrap();
+        let a = vicerpf_core::rpf::Archive::open(&ctx.exe, &game.join("common.rpf")).unwrap();
+        let m = a.entries.iter().find(|e| e.virt > 0 && !ctx.names_entry("prefab_am_billboard_l_10a.zdr", e)).unwrap();
+        let body = a.read(&ctx.exe, m).unwrap();
+        std::fs::write(out.join("m.zdr"), vicerpf_core::write::loose_resource(&a.resource_location(&ctx.exe, m).unwrap(), &body, Some(m.virt)).unwrap()).unwrap();
+        for (entry, add) in [("vh_test_billboard.zdr", true), ("prefab_am_billboard_l_10a.zdr", false)] {
+            let dest = format!("{add}.rpf");
+            call(&ctx, &game, Some(&out), "patch", &json!({ "archive": "common.rpf", "entry": entry, "file": "m.zdr", "dest": dest, "add": add })).unwrap();
+            let n = vicerpf_core::rpf::Archive::open(&ctx.exe, &out.join(&dest)).unwrap();
+            let e = n.entries.iter().find(|e| ctx.names_entry(entry, e)).unwrap();
+            assert_eq!((n.entries.len(), e.virt), (a.entries.len() + add as usize, m.virt), "{entry}");
+            assert!(n.read(&ctx.exe, e).unwrap() == body, "{entry}");
+        }
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     /// A path to read stays below the game folder.

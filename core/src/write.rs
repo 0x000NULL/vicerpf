@@ -17,7 +17,7 @@
 use crate::exe::Exe;
 use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS, COL_TEXTURES};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 
 /// Sets the size words of a resource location (`COL_LOC_RSC`, its first 8 bytes) for new contents of
@@ -359,7 +359,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             }
         }
     }
-    let starts: Vec<(u64, usize)> = raws.iter().flatten().filter_map(|(c, v)| Some((*c, rd32(v, array_field(*c)?) as usize))).collect();
+    let starts: Vec<(u64, usize, usize)> = raws.iter().flatten().filter_map(|(c, v)| Some((*c, rd32(v, array_field(*c)?) as usize, array_len(*c, v)))).collect();
     let mut items = Vec::new();
     let mut likes = HashMap::new();
     for (new, old) in &edits.like {
@@ -394,7 +394,10 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         }
         match c {
             None => items.push(Item { raw, src: Ok((e.offset, e.stored)), size: e.size, ty: e.ty, align }),
-            Some(c) => items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?),
+            Some(c) => {
+                ensure!(c.virt.is_none() || matches!(form, Form::Resource(_)), "{}: entry {:016x} is stored as an ordinary file, not as a resource: give the plain file, without an RSC8 or VRES header", a.label, e.name);
+                items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?)
+            }
         }
     }
     let mut added: Vec<Change> = by_name.into_values().collect();
@@ -403,7 +406,10 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     for c in added {
         let name = c.name;
         let like = likes.remove(&(c.name, c.ty));
+        let ext = || c.ty.map_or("untyped".into(), |t| exe.ext(t).map_or(format!("type {t}"), |x| format!(".{x}")));
         let form = match typed.get(&c.ty) {
+            // given as a resource and like one: stored as that one is, also where another of the type is a file
+            _ if c.virt.is_some() && has(COL_CHUNKS) && matches!(like, Some((_, Form::Resource(_)))) => like.as_ref().unwrap().1,
             _ if like.is_some() && !matches!(like, Some((_, Form::Resource(_)))) => like.as_ref().unwrap().1,
             _ if c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
             // a resource takes the location of one of its type (its flags are one value per type), with the
@@ -411,13 +417,14 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             // physical block needs its blocks' split, which a sized or loose resource file gives (`virt`)
             Some(f @ Form::Resource(_)) if c.virt.is_some() || rsc_of.get(&c.ty).is_some_and(|t| rd32(t, 4) & 0xFFFF_FFF0 == 0) => *f,
             Some(Form::Resource(_)) => {
-                let ty = c.ty.map_or("untyped".into(), |t| exe.ext(t).map_or(format!("type {t}"), |x| format!(".{x}")));
-                bail!("{}: entry {name:016x} cannot be added as a whole file: every {ty} entry in it is a resource with a physical block, so give it as a loose resource (RSC8, as `cat --loose` writes it) or a sized resource file (VRES), which say where its virtual block ends", a.label)
+                bail!("{}: entry {name:016x} cannot be added as a whole file: every {} entry in it is a resource with a physical block, so give it as a loose resource (RSC8, as `cat --loose` writes it) or a sized resource file (VRES), which say where its virtual block ends", a.label, ext())
             }
             // never a deflate stream: the archive's own chunk table format instead
             Some(Form::Deflate) | None => chunked,
             Some(f) => *f,
         };
+        // only a resource's location keeps where its virtual block ends
+        ensure!(c.virt.is_none() || matches!(form, Form::Resource(_)), "{}: entry {name:016x} is given as a resource (RSC8 or VRES), but {}: add it to an archive that has {} resources, or give the plain file without the header", a.label, if like.is_some() { "the entry it is like is an ordinary file" } else { "the archive stores no entry of its type as one" }, ext());
         let mut raw: RawValues = vec![(COL_NAME, c.name.to_le_bytes().to_vec())];
         if let (true, Some(h32)) = (has(COL_HASH32), c.hash32) {
             raw.push((COL_HASH32, h32.to_le_bytes().to_vec()));
@@ -445,29 +452,52 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     Ok((toc_bytes, items, offsets))
 }
 
+/// How many bytes the array of an array column's value `v` has: `count >> 29` bytes an element, or where that is 0 the
+/// size measured in the game's archives.
+fn array_len(col: u64, v: &[u8]) -> usize {
+    if col == crate::rpf::COL_EA2E {
+        return rd32(v, 8) as usize * 4;
+    }
+    let n = rd32(v, 4);
+    let size = match (n >> 29, col) { (0, 0x14BB_5EE5_D9F2_9CA6) => 8, (0, _) => 4, (s, _) => s };
+    (n & 0x1FFF_FFFF) as usize * size as usize
+}
+
 /// Takes the arrays of entries taken out from the runs `lay_out` copies: the ones still used move up in `toc`, to a place
 /// of the same alignment. Left in, they would be data no value points at, and the archive written could not be rebuilt
-/// (`array_runs`). An archive with `COL_BLOCKS`, whose blocks lie in its run too, keeps them.
-fn drop_arrays(toc: &mut [u8], items: &mut [Item], runs: &mut Vec<(u64, usize, usize)>, mut starts: Vec<(u64, usize)>) {
+/// (`array_runs`). `starts` is every array of the archive (column, place, length); arrays that share bytes move as one.
+/// An archive with `COL_BLOCKS`, whose blocks lie in its run too, keeps them.
+fn drop_arrays(toc: &mut [u8], items: &mut [Item], runs: &mut Vec<(u64, usize, usize)>, mut starts: Vec<(u64, usize, usize)>) {
     if runs.iter().any(|r| r.0 == COL_BLOCKS) {
         return;
     }
     starts.sort_unstable();
-    starts.dedup();
     runs.retain_mut(|(col, start, end)| {
         let k = array_field(*col).unwrap_or(0);
+        let used: HashSet<usize> = items.iter().flat_map(|it| &it.raw).filter(|r| r.0 == *col).map(|r| rd32(&r.1, k) as usize).collect();
+        // the arrays in groups that share bytes: where each group ends, and its arrays' places
+        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+        for &(_, s, len) in starts.iter().filter(|s| s.0 == *col) {
+            match groups.last_mut() {
+                Some((e, g)) if s < *e || g.last() == Some(&s) => {
+                    *e = (*e).max(s + len);
+                    g.push(s);
+                }
+                _ => groups.push((s + len, vec![s])),
+            }
+        }
         let old = toc[*start..*end].to_vec();
         let mut at = *start;
         let mut moved = HashMap::new();
-        for (i, &(_, s)) in starts.iter().enumerate().filter(|(_, s)| s.0 == *col) {
-            if !items.iter().flat_map(|it| &it.raw).any(|(c, v)| c == col && rd32(v, k) as usize == s) {
-                continue;
-            }
-            let e = starts.get(i + 1).filter(|n| n.0 == *col).map_or(*end, |n| n.1);
+        for (i, (_, g)) in groups.iter().enumerate() {
+            // from the first one still used, as nothing may lie before a run's first array, up to the next group
+            let Some(j) = g.iter().position(|s| used.contains(s)) else { continue };
+            let s = g[j];
+            let e = groups.get(i + 1).map_or(*end, |n| n.1[0]);
             let to = at + (s - at) % 16;
             toc[at..to].fill(0);
             toc[to..to + e - s].copy_from_slice(&old[s - *start..e - *start]);
-            moved.insert(s, to);
+            moved.extend(g[j..].iter().map(|x| (*x, to + x - s)));
             at = to + e - s;
         }
         for (_, v) in items.iter_mut().flat_map(|it| &mut it.raw).filter(|r| r.0 == *col) {
@@ -1615,10 +1645,59 @@ mod tests {
         let n5 = n.entries.iter().find(|e| e.name == 0x205).unwrap();
         assert_eq!((n.read(&exe, n5).unwrap(), n5.virt, n5.size, n5.ty), (sized.clone(), 0x60, sized.len() as u64, Some(5)));
         assert_eq!(n.read(&exe, n.entries.iter().find(|e| e.name == 5).unwrap()).unwrap(), pixels, "the type's own entry stays");
+        // an entry that is not stored as a resource cannot keep where a virtual block ends, so contents given with it are
+        // refused: added where the type is stored as a file (7, 9, 11), where it is new (12), where there are no resources at
+        // all, and with the columns of an entry that is a file; and in the place of a file
+        let given = |name: u64, ty: u8| vec![Change { virt: Some(0x10), name, hash32: None, ty: Some(ty), bytes: vec![1; 0x40], raw: false }];
+        let refused = |a: &Archive, name: u64, ty: u8, edits: &Edits, why: &str| match check_edits(&exe, a, given(name, ty), edits) {
+            Ok(()) => panic!("{name:x}.{ty} is taken"),
+            Err(e) => assert!(format!("{e:#}").contains(why), "{name:x}.{ty}: {e:#}"),
+        };
+        for ty in [7, 9, 11, 12] {
+            refused(&a, 0x300, ty, &Edits::default(), "is given as a resource");
+        }
+        refused(&Archive::open(&exe, &p5).unwrap(), 0x300, 7, &Edits::default(), "is given as a resource");
+        let like = |old: u64| Edits { like: vec![((0x300, Some(7)), (old, Some(7)))], ..Default::default() };
+        refused(&a, 0x300, 7, &like(7), "is given as a resource");
+        check_edits(&exe, &a, given(0x300, 7), &like(6)).unwrap(); // 6 is a resource, though 7 of the same type is a file
+        refused(&a, 9, 9, &Edits::default(), "not as a resource");
+        refused(&a, 7, 11, &Edits::default(), "not as a resource");
+        check(&exe, &a, given(6, 7)).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// An entry that does not fit in what is left of its 4 KiB page starts the next one.
+    /// Arrays that share bytes stay whole when an entry beside them is taken out: each one left still reads the same.
+    #[test]
+    fn arrays_that_overlap_stay_whole() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-overlap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, p0, p1) = (Exe::empty(), dir.join("0.rpf"), dir.join("1.rpf"));
+        let col = ARRAY_COLUMNS[1];
+        let value = |at: u32, n: u32| (col, [at.to_le_bytes(), n.to_le_bytes()].concat());
+        // 1 holds elements 0 to 4, 2 holds 2 to 6 (so it shares two of 1's), 3 lies inside 2, 4 stands alone
+        let spans = [(1u64, 0u32, 4u32), (2, 8, 4), (3, 12, 1), (4, 32, 2)];
+        let items = spans.iter().map(|&(n, at, count)| item(n, Some(7), vec![loc(COL_LOC, 7, 0, 0, false), value(at, count)], b"file", Form::Plain)).collect();
+        let data: Vec<u8> = (1..=48).collect();
+        synthetic(&p0, &[(COL_LOC, 24), (COL_NAME, 8), (col, 8)], 0, items, &data, &[(col, 0, 48)]);
+        let a = Archive::open(&exe, &p0).unwrap();
+        let by_name = |a: &Archive| -> HashMap<u64, Vec<u8>> {
+            let all = arrays(&a.raw_toc(&exe).unwrap().0);
+            a.entries.iter().enumerate().map(|(i, e)| (e.name, all[&(i, col)].clone())).collect()
+        };
+        let before = by_name(&a);
+        assert_eq!(before[&2], data[8..24]);
+        for gone in [vec![1], vec![2], vec![3], vec![4], vec![1, 3], vec![2, 3], vec![1, 2, 4]] {
+            let edits = Edits { delete: gone.iter().map(|&n| (n, Some(7))).collect(), ..Default::default() };
+            rebuild_edits(&exe, &a, vec![], &edits, &mut std::fs::File::create(&p1).unwrap()).unwrap();
+            let b = Archive::open(&exe, &p1).unwrap();
+            check(&exe, &b, vec![]).unwrap(); // and what is written can be rebuilt again
+            let mut left = before.clone();
+            left.retain(|n, _| !gone.contains(n));
+            assert_eq!(by_name(&b), left, "without {gone:?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Texture lists are written anew when one is given: chunk 4 stays sorted with the new hashes in it, every other
     /// entry still lists its own textures, two bytes an element past 256 hashes; an entry added like another
     /// takes its other columns.
@@ -1666,10 +1745,27 @@ mod tests {
         };
         let (p1, l, c4, w, _) = write(&p0, "1.rpf", vec![add(1), add(2), add(3)], &Edits { textures: vec![(key(1), vec![30, 10]), (key(2), vec![30])], ..Default::default() });
         assert_eq!((&l[&1], &l[&2], &l[&3], c4, w), (&Some(vec![10, 30]), &Some(vec![30]), &None, vec![10, 30], vec![1, 1]));
+        // the same archive with a tag on 1
+        let a = Archive::open(&exe, &p1).unwrap();
+        let (toc, _) = a.raw_toc(&exe).unwrap();
+        let (_, mut items, _) = plan(&exe, &a, vec![]).unwrap();
+        let one = items.iter_mut().find(|i| i.raw.iter().any(|r| r.0 == COL_NAME && rd64(&r.1, 0) == 1)).unwrap();
+        one.raw.push((tag, 0xABCD_1234u64.to_le_bytes().to_vec()));
+        let (mut f, offs) = lay_out(&toc, &a.header, &items, &array_runs(&a.header, &toc).unwrap(), None).unwrap();
+        let old = std::fs::read(&p1).unwrap();
+        for (it, &o) in items.iter().zip(&offs) {
+            let (at, n) = *it.src.as_ref().unwrap();
+            f.resize(f.len().max(o as usize + n as usize), 0);
+            f[o as usize..][..n as usize].copy_from_slice(&old[at as usize..][..n as usize]);
+        }
+        let p1 = dir.join("1t.rpf");
+        std::fs::write(&p1, f).unwrap();
         // 20 goes between them, so 30's place moves; 4 is like 1, whose list and other columns it takes
         let edits = Edits { textures: vec![(key(3), vec![20, 5])], like: vec![(key(4), key(1))], ..Default::default() };
-        let (p2, l, c4, _, _) = write(&p1, "2.rpf", vec![add(4), add(3)], &edits);
+        let (p2, l, c4, _, n) = write(&p1, "2.rpf", vec![add(4), add(3)], &edits);
         assert_eq!((&l[&1], &l[&2], &l[&3], &l[&4], c4), (&Some(vec![10, 30]), &Some(vec![30]), &Some(vec![5, 20]), &Some(vec![10, 30]), vec![5, 10, 20, 30]));
+        let tags: Vec<(u64, u64)> = n.entries.iter().zip(n.raw_toc(&exe).unwrap().1).filter_map(|(e, r)| Some((e.name, rd64(&r.iter().find(|v| v.0 == tag)?.1, 0)))).collect();
+        assert!(tags.len() == 2 && tags.contains(&(1, 0xABCD_1234)) && tags.contains(&(4, 0xABCD_1234)), "{tags:x?}");
         let (_, l, c4, w, n) = write(&p2, "3.rpf", vec![], &Edits { textures: vec![(key(2), (100..400).collect())], ..Default::default() });
         assert_eq!((&l[&1], l[&2].as_ref().unwrap().len(), c4.len(), w), (&Some(vec![10, 30]), 300, 304, vec![2; 4]));
         assert!(n.entries.iter().all(|e| n.read(&exe, e).unwrap() == vec![e.name as u8; 40]));
@@ -1691,6 +1787,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An entry that does not fit in what is left of its 4 KiB page starts the next one.
     #[test]
     fn entries_do_not_cross_a_page() {
         let dir = std::env::temp_dir().join(format!("vicerpf-pages-{}", std::process::id()));

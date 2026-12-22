@@ -572,7 +572,9 @@ UTF-8. A refusal names the file and says what to give instead.
   an existing `<Item>` whole. Mark it `<Item new="1">` when it goes anywhere but the end: then it
   goes in at that place, even when the items hold arrays of their own. An item put in before the
   end moves every item after it one place on, and nothing else is renumbered: a value elsewhere that
-  points at those items by their index (a parent index, for example) must be changed by hand. Seen in game: the colour table
+  points at those items by their index (a parent index, for example) must be changed by hand. A hash map takes a new
+  pair the same way: `<Item new="1" key="...">`, anywhere among the others. A map that would be more than 7/8 full is
+  refused. Seen in game: the colour table
   (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
@@ -1080,11 +1082,13 @@ vicerpf extract data.rpf -p data/lang/american_final.rpf -o x
 vicerpf repack x/data.rpf/data/lang/american_final.rpf extra/ --only -o vicerpf_extra.rpf
 ```
 
-The new archive gets an id of its own (header +0x10), made from its file name. Two archives the game mounts with one id
-may clash, so give each a different name.
+When the archive you give is a standalone one, the new archive gets an id of its own (header +0x10), made from its file
+name. Two archives the game mounts with one id may clash, so give each a different name. An archive inside another
+keeps the id it had.
 
 `--like <entry>` is for new models: they take the other columns of that entry of the archive, such as a stock prop's.
-`add` has it too, and in a mod folder a text file `<new entry>.like` holding the stock entry's name does the same.
+`repack --like` stops when no added file is of that entry's type. `add` has it too, and in a mod folder a text file
+`<new entry>.like` holding the stock entry's name does the same. It needs the new entry's own file beside it.
 
 Each writes a new copy of the archive on disk (never the original; the folder of `-o` is made when it
 does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
@@ -1176,6 +1180,8 @@ streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through 
 `stream/<its file name>` instead: the entry under a 16-byte header, as the game reads a loose resource (FORMAT.md, "Loose
 resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, so no archive is rebuilt
 for it, not even a 76 GB levels.rpf. A
+new model that sits directly in a mounted archive goes to `stream/` too. A loose file has no texture list and no other
+columns of an archive. A
 file the mod already has under `stream/` is copied when it reads as a loose resource. `vicerpf cat --loose <entry>`
 writes one from an entry of the game, which is how a mod adds a model under a new name
 (`cat --loose ...\mint_sign_biohazard_01a.zdr > stream\vh_sign.zdr`, plus its archetype in a `.ztyp`). The folder is
@@ -2079,8 +2085,9 @@ Both as of 2026-12-17.
 - Writing refuses: an archive with a table column vicerpf does not know (none in 1.0.2.1: the array
   columns of 1,926 archives, the map metadata archives' among them, are carried; docs/FORMAT.md,
   "Array columns"; a rebuilt map metadata archive loaded in the sixth launch); a replacement of a resource that has a physical block
-  with contents of another length (unless it is a sized resource file, `VRES`) or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
-  resources; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
+  with contents of another length (unless it is a resource file with its header, RSC8 or `VRES`) or one that is not a nonzero multiple of 16 bytes; an added entry of a type whose entries in that archive are all
+  resources, unless it is an RSC8 or `VRES` file; an RSC8 or `VRES` file for an entry that is stored as an ordinary
+  file; a file over 64 KiB under a format-4 table; a replacement of a raw deflate entry that does not
   deflate smaller. `mod check` shows these before anything is written.
 - An edited text table is padded to a multiple of 64 KiB and must stay under 32 MiB.
 - Texture stores: textures of one slice only (arrays, cube maps and volumes convert out, but are not
@@ -2096,7 +2103,7 @@ Both as of 2026-12-17.
   items move down in place and the count goes down, so the entry keeps its size (a value that points at
   items by their number is not renumbered; a map file's high-detail entities are pointed at only from
   their low-detail parents in other files). An empty array gets none. A new item copies what the item
-  it copies points at (its structs, arrays and maps), but not a hash map (type 117), and an array
+  it copies points at (its structs, arrays and maps), but not a hash map (type 117; new pairs for one go in as `<Item new="1" key="...">`), and an array
   shown as hex stays shared. An item put in before the end moves the later ones, so a value that
   points at them by index (a parent index) must be renumbered by hand; an item marked `new="1"` goes
   in at its place, others at the end. An

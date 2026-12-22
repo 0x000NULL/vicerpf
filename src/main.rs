@@ -1392,6 +1392,7 @@ fn run(cli: Cli) -> Result<()> {
             if let Some(l) = like {
                 let e = a.entries.iter().find(|e| ctx.names_entry(&l, e)).with_context(|| format!("{l} is not in {archive}"))?;
                 edits.like = changes.iter().filter(|c| c.ty == e.ty && !a.entries.iter().any(|x| x.name == c.name && x.ty == c.ty)).map(|c| ((c.name, c.ty), (e.name, e.ty))).collect();
+                ensure!(!edits.like.is_empty(), "--like {l}: no added file is of its type, so there is nothing for it to do");
             }
             if !only {
                 return ctx.write_edits(chain, a, changes, &edits, &out);
@@ -2659,6 +2660,18 @@ mod tests {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
         Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }))
+    }
+
+    /// With VICERPF_GAME_DIR: a temp folder whose `game/common.rpf` is a copy of the game's archive of billboard
+    /// models, so a test can pack against it without writing a 76 GB levels.rpf.
+    pub(crate) fn billboards(tag: &str) -> Option<(PathBuf, Ctx)> {
+        let (dir, ctx) = game()?;
+        let (a, _) = ctx.open(&format!("{}/levels.rpf/levels/americas/props/roadside/am_billboards.rpf", dir.to_string_lossy().replace('\\', "/"))).unwrap();
+        let tmp = std::env::temp_dir().join(format!("vicerpf-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("game")).unwrap();
+        std::fs::write(tmp.join("game/common.rpf"), a.src.read_at(a.base, a.len as usize).unwrap()).unwrap();
+        Some((tmp, ctx))
     }
 
     /// With VICERPF_PS5_DIR (a PS5 game folder: eboot.bin, signed or not, and its archives): every archive opens and
