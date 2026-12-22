@@ -2,7 +2,8 @@
   that entry were gone from the game until `mod live` stopped.
 - `mod live` now works on a mod that is installed too. The live folder takes the installed copy's place until you stop
   it, and an archive that only the installed copy changes is taken out of the mods folder until then. Before, a text
-  patch that no longer found its text could stop `mod live` from starting.
+  patch that no longer found its text could stop `mod live` from starting. The mod's manifest can have a byte order mark
+  or be UTF-16, as for an install.
 - `mod live` stops and tells you to start it again when you install or uninstall a mod while it runs. Before, the next
   save could drop the new mod's edits, or fail with "cannot find the path" after an uninstall.
 - `mod live` now writes an edit that you saved while it was still packing at the start. Before, that edit was missing
