@@ -515,7 +515,7 @@ impl App<'_> {
         self.staged()
     }
 
-    /// Whether a file is staged for entry `p` as `as_` (empty: the whole file), in any letter case, or by the entry's hash
+    /// Whether a file is staged for entry `p` as `as_` (empty: the whole file, `/`: any part of it), in any letter case, or by the entry's hash
     /// where `p` has its name (a names file came or went since).
     fn is_staged(&self, p: &str, as_: &str) -> Result<bool> {
         if !self.work.is_dir() {
@@ -527,7 +527,10 @@ impl App<'_> {
         // `m.xml` can be an entry of its own beside `m`
         let other = |f: &str| self.file(f).is_ok_and(|at| at != (a, e));
         Ok(modpack::files(&self.work)?.into_iter().any(|(f, _)| {
-            let f = format!("/{f}");
+            let mut f = format!("/{f}");
+            if as_ == "/" {
+                f.truncate(f.rfind('/').unwrap_or(0) + 1);
+            }
             let Some((stem, end)) = f.split_at_checked(f.len().saturating_sub(as_.len())) else { return false };
             let same = || stem.rsplit_once('/').is_some_and(|(d, n)| d.eq_ignore_ascii_case(dir) && self.ctx.names_entry(n, ent));
             end.eq_ignore_ascii_case(as_) && (stem.eq_ignore_ascii_case(p) || same()) && !other(&f) && !other(stem)
@@ -539,12 +542,15 @@ impl App<'_> {
         let (a, e) = self.file(p)?;
         ensure!(a != STORE || as_.ends_with(".png") || as_.ends_with(".dds"), "a texture store is not replaced whole: give a PNG or a DDS to one of its textures");
         converted_form(as_, body, || Ok(self.bytes(p)?.starts_with(PNG) || self.bytes(p)?.starts_with(DDS)))?;
-        // a build puts an edit into the whole file, so an edit made before it would undo it. An XML made now is of that file,
-        // but the page's text edits hold every label of the game's table
+        // a build puts an edit into the whole file, so an edit made before it would undo it. An XML or a sound made now goes into
+        // that file, but the page's text edits hold every label of the game's table. The files for parts of an entry are in a
+        // folder of its name, where the whole file goes
         if as_.is_empty() {
-            ensure!(!self.is_staged(p, ".xml")? && !self.is_staged(p, ".json")?, "This entry has a staged edit that would undo this file. Remove it under Changes first.");
+            let edited = [".xml", ".json", ".wav", ".opus", "/"].iter().map(|x| self.is_staged(p, x)).collect::<Result<Vec<_>>>()?;
+            ensure!(!edited.contains(&true), "This entry has a staged edit that would undo this file. Remove it under Changes first.");
         }
         ensure!(as_ != ".json" || !self.is_staged(p, "")?, "This entry has a whole file staged, and this edit would undo it. Remove that file under Changes first.");
+        ensure!(a == STORE || !as_.starts_with('/') || !self.is_staged(p, "")?, "This entry has a whole file staged, so a part of it can't be replaced. Remove that file under Changes first.");
         // a texture takes an image of its own size: a DDS also of its own format, as it is (a PNG is encoded)
         if let Some((stem, dds)) = as_.strip_prefix('/').and_then(|s| s.strip_suffix(".dds").map(|s| (s, true)).or_else(|| s.strip_suffix(".png").map(|s| (s, false)))) {
             let t = self.texture(p, stem)?;
@@ -2337,6 +2343,60 @@ mod tests {
         ok(stage(lang, ".json", &page));
         ok(stage(lang, ".json", &page));
         no(stage(lang, "", &whole), "This entry has a staged edit");
+    }
+
+    /// The same for sounds and pictures: a build puts a staged sound into the whole file, and files for parts of an entry are
+    /// in a folder where the whole file goes.
+    #[test]
+    fn a_whole_file_and_its_sounds_or_pictures_do_not_mix() {
+        use crate::awc::tests::{pack, pcm16};
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("part-first").unwrap());
+        let one = |v: i16| pack(&[(0, 4, 44100, pcm16(&[v; 4]))]);
+        let two = |v: i16| pack(&[(0, 4, 44100, pcm16(&[v; 4])), (0, 2, 44100, pcm16(&[v; 2]))]);
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1F\0\0\x80\x3E\0\0\x02\0\x10\0data\x06\0\0\0".to_vec();
+        wav.extend(pcm16(&[7, 8, 9]));
+        let (app, paths) = window_on(&ctx, &dir.0, vec![("one", one(1)), ("two", two(1)), ("m", a_map(7))]);
+        let stage = |p: &str, as_: &str, body: &[u8]| post(&app, &format!("/api/stage?p={p}&as={as_}"), None, body);
+        let ok = |r: (&str, String)| assert_eq!(r.0, "200 OK", "{}", r.1);
+        let no = |r: (&str, String), why: &str| assert!(r.0.starts_with("400") && r.1.starts_with(why) && r.1.contains("under Changes"), "{} {}", r.0, r.1);
+        let put = |rel: &str, body: &[u8]| {
+            let _ = std::fs::remove_dir_all(&app.work);
+            let f = app.work.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        };
+        let (edit, whole) = ("This entry has a staged edit", "This entry has a whole file staged");
+
+        // one sound: its file is beside the whole one
+        ok(stage(&paths[0], ".wav", &wav));
+        ok(stage(&paths[0], ".wav", &wav));
+        no(stage(&paths[0], "", &one(5)), edit);
+        put(&format!("{}.OPUS", &paths[0][1..]), b"any");
+        no(stage(&paths[0], "", &one(5)), edit);
+
+        // one of two sounds
+        std::fs::remove_dir_all(&app.work).unwrap();
+        let (a, b) = ("/000_00001000.wav", "/001_00001001.wav");
+        ok(stage(&paths[1], a, &wav));
+        ok(stage(&paths[1], a, &wav));
+        ok(stage(&paths[1], b, &wav));
+        no(stage(&paths[1], "", &two(5)), edit);
+        assert_eq!(app.staged().unwrap().as_array().unwrap().len(), 2);
+        std::fs::remove_dir_all(&app.work).unwrap();
+        ok(stage(&paths[1], "", &two(5)));
+        no(stage(&paths[1], a, &wav), whole);
+        assert_eq!(std::fs::read(app.work.join(&paths[1][1..])).unwrap(), two(5));
+        // another entry's sound is no reason
+        ok(stage(&paths[0], ".wav", &wav));
+
+        // a picture, also under the entry's name (this window has no names) and in other letters
+        for folder in [paths[2][1..].to_uppercase(), "x.rpf/m".to_string()] {
+            put(&format!("{folder}/tex.png"), PNG);
+            no(stage(&paths[2], "", &a_map(8)), edit);
+        }
+        put(&paths[2][1..], &a_map(8));
+        no(stage(&paths[2], "/tex.png", PNG), whole);
     }
 
     /// A staged whole file that cannot be read is not taken for none: the edit would be made of the game's file.
