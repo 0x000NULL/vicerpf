@@ -444,7 +444,7 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
     ul.append(li);
   });
   if (!l.mods.length) ul.innerHTML = '<li style="color:var(--dim)">None installed.</li>';
-  // an archive of a removed mod that could not be deleted: the server says how to clear it
+  // an archive no installed mod uses that could not be deleted: the server says how to clear it
   if (l.leftover) ul.insertAdjacentHTML('beforeend', `<li style="color:var(--warn);overflow-wrap:anywhere">${esc(l.leftover)}</li>`);
 }).catch(e => { $('#mods').textContent = e.message; });
 
@@ -457,11 +457,14 @@ function modMsg(text, bad) {
   el.say(text, bad); $('#modmsgs').append(el); el.scrollIntoView({ block: 'nearest' });
   return el;
 }
+// what a change warned of, but not of an archive the list of installed mods names: that line goes when the archive does
+const notesOf = r => r.notes.filter(n => !r.leftovers.some(p => n.startsWith(p + ' ')));
 // a change to the installed mods is done: what it warned of stays in the panel
 const changed = (r, text) => {
-  if (!r.notes.length) return toast(text, 6000);
+  const notes = notesOf(r);
+  if (!notes.length) return toast(text, 6000);
   if (!waiting) $('#modmsgs').innerHTML = '';
-  modMsg([text, ...r.notes].join('\n'), true);
+  modMsg([text, ...notes].join('\n'), true);
 };
 // a mod for another game version: the person says whether it is installed anyway
 const askAnyway = (el, why) => new Promise(done => {
@@ -486,7 +489,7 @@ async function installZip(f, el, root) {
     }
     if (!r.ok) throw new Error(await r.text());
     const m = await r.json();
-    el.say([`Installed ${m.installed}. ` + (m.warning ? 'The game still needs the mod loader before it opens it: see the top of this panel.' : 'Start the game as usual.'), ...m.notes].join('\n'), m.warning || m.notes.length);
+    el.say([`Installed ${m.installed}. ` + (m.warning ? 'The game still needs the mod loader before it opens it: see the top of this panel.' : 'Start the game as usual.'), ...notesOf(m)].join('\n'), m.warning || notesOf(m).length);
   } catch (e) {
     // fetch says only "Failed to fetch" when the file is gone or vicerpf is closed
     el.say(`${f.name} was not installed: ` + (e instanceof TypeError ? 'the file could not be sent. Check that it is still there and that vicerpf is still running, then try again.' : e.message), true);
@@ -539,7 +542,7 @@ $('#build').onclick = async () => {
     const f = id => enc($(id).value.trim());
     const r = await (await api(`/api/build?name=${f('#modname')}&version=${f('#modver')}&author=${f('#modauthor')}&description=${f('#moddesc')}&root=${enc(ready === true ? modsShown ?? '' : ready)}`, { method: 'POST' })).json();
     toast(`Installed ${r.installed} in ${r.mods}. ` + (r.warning ? 'The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: the Changes panel copies it there; then start the game as usual.' : 'The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.'), r.warning ? 20000 : 8000);
-    if (r.notes.length) { if (!waiting) $('#modmsgs').innerHTML = ''; openChanges(); modMsg(['Installed ' + r.installed + '.', ...r.notes].join('\n'), true); }
+    if (notesOf(r).length) { if (!waiting) $('#modmsgs').innerHTML = ''; openChanges(); modMsg(['Installed ' + r.installed + '.', ...notesOf(r)].join('\n'), true); }
     loader(); installed();
   } catch (e) { toast('Build failed: ' + e.message, 9000); refused(e); }
   b.textContent = 'Build and install'; b.disabled = !staged.length;
