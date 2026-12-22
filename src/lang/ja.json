@@ -175,6 +175,8 @@
   "{label} is in this table already: filter for it and edit its text.": "{label} はすでにこの表にあります。絞り込んでテキストを編集してください。",
   "{name} is waiting.": "{name} は待機中です。",
   "{name} was not installed.": "{name} はインストールされませんでした。",
+  "Not installed, only a .zip is: {names}": "インストールされませんでした（.zip のみ対応）: {names}",
+  "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf が Mod の変更を完了しています。終わるとこのウィンドウは閉じます。",
   "{n} entities in {files} map files": "{files} 個のマップファイルに {n} 個のエンティティ",
   "{n} entries mention it (as text, joaat or name64):": "{n} 件のエントリが参照しています（テキスト、joaat、name64）:",
   "New place": "新しい位置",

@@ -364,10 +364,11 @@ async function installZip(f, el) {
 }
 // one after another, in the order they were dropped: that is their load order
 let installs = Promise.resolve(), waiting = 0;
-async function installZips(files) {
+async function installZips(files, skipped = []) {
   if (!await launcherReady()) return;
   openChanges();
   if (!waiting) $('#modmsgs').innerHTML = '';
+  if (skipped.length) modMsg('Not installed, only a .zip is: ' + skipped.join(', '), true);
   for (const f of files) {
     const el = modMsg(`${f.name} is waiting.`);
     waiting++;
@@ -386,12 +387,14 @@ addEventListener('drop', e => {
 // before any element sees it: a zip on an entry is a mod too, not a replacement
 addEventListener('drop', e => {
   if (!hasFiles(e)) return;
-  const zips = [...e.dataTransfer.files].filter(f => /\.zip$/i.test(f.name));
+  const files = [...e.dataTransfer.files], zips = files.filter(f => /\.zip$/i.test(f.name));
   if (!zips.length) return;
   e.preventDefault(); e.stopPropagation();
   document.querySelectorAll('.drop').forEach(x => x.classList.remove('drop'));
-  installZips(zips);
+  installZips(zips, files.filter(f => !zips.includes(f)).map(f => f.name));
 }, true);
+// the window calls this when it is closed while the installed mods change (gui.rs, `window`)
+function closing() { toast('vicerpf is finishing the change to your mods. This window closes when it is done.', 1e9); }
 $('#changes-btn').onclick = () => { const c = $('#changes'); c.style.display = c.style.display === 'block' ? 'none' : 'block'; $('#tools').style.display = 'none'; loader(); installed(); };
 $('#build').onclick = async () => {
   if (!await launcherReady()) return;
@@ -400,7 +403,7 @@ $('#build').onclick = async () => {
     const f = id => enc($(id).value.trim());
     const r = await (await api(`/api/build?name=${f('#modname')}&version=${f('#modver')}&author=${f('#modauthor')}&description=${f('#moddesc')}`, { method: 'POST' })).json();
     toast(`Installed ${r.installed} in ${r.mods}. ` + (r.warning ? 'The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: the Changes panel copies it there; then start the game as usual.' : 'The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.'), r.warning ? 20000 : 8000);
-    if (r.notes.length) { $('#modmsgs').innerHTML = ''; openChanges(); modMsg(['Installed ' + r.installed + '.', ...r.notes].join('\n'), true); }
+    if (r.notes.length) { if (!waiting) $('#modmsgs').innerHTML = ''; openChanges(); modMsg(['Installed ' + r.installed + '.', ...r.notes].join('\n'), true); }
     loader(); installed();
   } catch (e) { toast('Build failed: ' + e.message, 9000); }
   b.textContent = 'Build and install'; b.disabled = !staged.length;

@@ -51,7 +51,7 @@ struct App<'a> {
     exe: PathBuf,
     names: Option<PathBuf>,
     /// the commands run for the page (`job_args`), in the order they were started
-    jobs: Mutex<Vec<Arc<Job>>>,
+    jobs: Arc<Mutex<Vec<Arc<Job>>>>,
     tree: Tree,
     /// staged changes, laid out as a mod folder
     work: PathBuf,
@@ -65,8 +65,8 @@ struct App<'a> {
     port: u16,
     token: String,
     page: String,
-    /// held while the installed mods change: two deploys at once would rebuild the same archives
-    install: Mutex<()>,
+    /// held while the installed mods change: two deploys at once would rebuild the same archives, and the window does not end during one
+    install: Arc<Mutex<()>>,
     /// songs by the snake_case forms of their titles, from credits.tsv in the data folder (`credits`)
     credits: HashMap<String, String>,
 }
@@ -550,11 +550,9 @@ impl App<'_> {
     }
 
     /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
-    /// file first, however long it takes, then installed by one request at a time (`mods::install_zip` unpacks into one folder
-    /// for the whole program). A mod it does not take is the caller's error, with every word of the reason.
+    /// file first, however long it takes, then installed by one request at a time. A mod it does not take is the caller's error, with every word of the reason.
     fn install(&self, r: &mut impl Read, len: u64, name: &str, force: bool) -> Result<Reply> {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("vicerpf-install-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let dir = mods::new_temp("install")?;
         let _gone = Gone(dir.clone());
         let zip = under(&dir, name).or_else(|_| under(&dir, "mod.zip"));
         let zip = spool(r, len, zip)?;
@@ -993,7 +991,7 @@ fn without_temp(text: &str) -> String {
     let mut parts = text.split(start.as_str());
     let mut out = parts.next().unwrap_or_default().to_string();
     for p in parts {
-        // the rest of the folder's name (install-1234-0, zip-1234)
+        // the rest of the folder's name (install-1234-0, zip-1234-1)
         let p = p.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
         match p.strip_prefix(['/', '\\']) {
             Some(inside) => out.push_str(inside),
@@ -1279,7 +1277,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Mutex::new(Vec::new()), tree, work, mods_root: std::sync::RwLock::new(mods_root), dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Mutex::new(()), credits: credits() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, mods_root: std::sync::RwLock::new(mods_root), dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), credits: credits() };
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
     std::thread::scope(|scope| -> Result<()> {
@@ -1290,7 +1288,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
             }
         });
         match open {
-            Open::Window => window(&url),
+            Open::Window => window(&url, app.install.clone(), app.jobs.clone()),
             Open::Browser => open_browser(&url),
             Open::No => {
                 // for a program that runs this as its backend (the native app): the token its calls carry
@@ -1316,8 +1314,36 @@ fn window_icon() -> Option<tao::window::Icon> {
     tao::window::Icon::from_rgba(buf, info.width, info.height).ok()
 }
 
+/// Whether a command the window runs is changing the installed mods. It writes to this program as it goes, so it is not left alone.
+#[cfg(any(windows, target_os = "macos", test))]
+fn changing(jobs: &Mutex<Vec<Arc<Job>>>) -> bool {
+    jobs.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|j| ["redeploy", "live"].contains(&j.kind.as_str()) && j.running())
+}
+
+/// Removes what process `pid` left in the temporary folder `dir`: the zips the page sent, their unpacked copies and the window's
+/// other files. The folders of another vicerpf that runs stay.
+#[cfg(any(windows, target_os = "macos", test))]
+fn remove_own_temp(dir: &Path, pid: u32) {
+    let own = |name: &str| {
+        name == format!("vicerpf_mods.{pid}.dll")
+            || ["install", "zip", "foreign", "gui-check", "gui-glb"].iter().any(|k| name.strip_prefix(&format!("vicerpf-{k}-{pid}")).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+    };
+    for again in [true, false] {
+        let mut left = false;
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| own(&f.file_name().to_string_lossy())) {
+            let folder = f.file_type().is_ok_and(|t| t.is_dir());
+            left |= if folder { std::fs::remove_dir_all(f.path()) } else { std::fs::remove_file(f.path()) }.is_err();
+        }
+        if !left || !again {
+            break;
+        }
+        // an upload that is still arriving, or a virus scanner, has a file open
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
-fn window(url: &str) -> Result<()> {
+fn window(url: &str, install: Arc<Mutex<()>>, jobs: Arc<Mutex<Vec<Arc<Job>>>>) -> Result<()> {
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoop};
     let event_loop = EventLoop::new();
@@ -1326,7 +1352,7 @@ fn window(url: &str) -> Result<()> {
     #[cfg(windows)]
     let builder = tao::platform::windows::WindowBuilderExtWindows::with_taskbar_icon(builder, window_icon());
     let window = builder.build(&event_loop)?;
-    let _view = wry::WebViewBuilder::new().with_url(url).build(&window)?;
+    let view = wry::WebViewBuilder::new().with_url(url).build(&window)?;
     // started with no arguments is the double click (main's desktop_folder): its console has shown the
     // reading of the archives and goes out of the way now. It is hidden, not freed, so what the program
     // prints still has somewhere to go. Windows Terminal (the default terminal of Windows 11) ignores
@@ -1347,16 +1373,40 @@ fn window(url: &str) -> Result<()> {
             ShowWindow(console, 0); // SW_HIDE
         }
     }
+    let mut closing = false;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
-        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
-            std::process::exit(0);
+        let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event else { return };
+        if closing {
+            return;
         }
+        closing = true;
+        // `mod live` puts the archives back without its edits when it is stopped
+        for j in jobs.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|j| j.kind == "live" && j.running()) {
+            j.stop();
+        }
+        // a change of the installed mods is finished first: stopped half way, it would leave them to the next command to put right.
+        // An upload that is still arriving has changed nothing, and is dropped
+        let free = !matches!(install.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        if !free || changing(&jobs) {
+            window.set_title("vicerpf: finishing the change to your mods, then this window closes");
+            let _ = view.evaluate_script("closing()");
+        }
+        let (install, jobs) = (install.clone(), jobs.clone());
+        std::thread::spawn(move || {
+            // kept to the end, so that no other change starts
+            let _held = install.lock().unwrap_or_else(|e| e.into_inner());
+            while changing(&jobs) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            remove_own_temp(&std::env::temp_dir(), std::process::id());
+            std::process::exit(0);
+        });
     })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn window(url: &str) -> Result<()> {
+fn window(url: &str, _: Arc<Mutex<()>>, _: Arc<Mutex<Vec<Arc<Job>>>>) -> Result<()> {
     open_browser(url)
 }
 
@@ -1521,6 +1571,89 @@ mod tests {
         let gone = dir.0.clone();
         drop(dir);
         assert!(!gone.exists());
+    }
+
+    /// /api/install over a socket: without the token it is refused with only its head sent, a body that stops early installs
+    /// nothing, and a mod for another game version is a 409 that force=1 installs.
+    #[test]
+    fn a_zip_installs_over_the_socket() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = Gone(std::env::temp_dir().join(format!("vicerpf-socket-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let game = mods::tests::game(&ctx, &dir.0);
+        let root = dir.0.join("mods");
+        let z = dir.0.join("old.zip");
+        let man = serde_json::to_vec(&json!({ "name": "old", "build": "1.0.1.0", "files": ["a.rpf/hello.txt"] })).unwrap();
+        mods::tests::a_zip(&z, &[("vicerpf-mod.json", &man), ("a.rpf/hello.txt", b"from old")]);
+        let zip = std::fs::read(&z).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), mods_root: std::sync::RwLock::new(root.clone()), dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), credits: HashMap::new() };
+        // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
+        let ask = |name: &str, args: &str, body: &[u8], ends: bool| {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
+            let s = listener.accept().unwrap().0;
+            std::thread::scope(|scope| {
+                let served = scope.spawn(|| app.handle(s).map_err(|e| e.to_string()));
+                write!(c, "POST /api/install?name={name}{args} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n\r\n", zip.len()).unwrap();
+                c.write_all(body).unwrap();
+                if ends {
+                    c.shutdown(std::net::Shutdown::Write).unwrap();
+                }
+                let mut got = String::new();
+                let read = c.read_to_string(&mut got);
+                // closed whatever was read, so `handle` ends and a failure does not hang here
+                drop(c);
+                read.unwrap();
+                (got, served.join().unwrap())
+            })
+        };
+        let left = |name: &str| {
+            let own = format!("vicerpf-install-{}-", std::process::id());
+            std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().any(|d| d.file_name().to_string_lossy().starts_with(&own) && d.path().join(name).exists())
+        };
+        // no token: answered and closed while the body has not come
+        for args in ["", "&t=wrong"] {
+            let (got, served) = ask("none.zip", args, b"", false);
+            assert!(got.starts_with("HTTP/1.1 403 ") && got.contains("Connection: close\r\n"), "{got}");
+            assert_eq!(served, Ok(()));
+        }
+        let (got, served) = ask("short.zip", "&force=1&t=t0", &zip[..zip.len() - 1], true);
+        assert!(got.starts_with("HTTP/1.1 500 ") && got.ends_with("request cut short"), "{got}");
+        assert_eq!(served, Ok(()));
+        assert!(!root.join("vicerpf/packages").exists());
+        let (got, served) = ask("old.zip", "&t=t0", &zip, true);
+        let (head, body) = got.split_once("\r\n\r\n").unwrap();
+        let v: Value = serde_json::from_str(body).unwrap();
+        assert!(head.starts_with("HTTP/1.1 409 "), "{head}");
+        assert_eq!((&v["want"], &v["have"], served), (&json!("1.0.1.0"), &json!("1.0.2.1"), Ok(())));
+        assert!(mods::manifests(&root).unwrap().is_empty() && !root.join("vicerpf/packages").exists() && !root.join("rpf").exists());
+        let (got, _) = ask("old.zip", "&force=1&t=t0", &zip, true);
+        assert!(got.starts_with("HTTP/1.1 200 ") && got.contains(r#""installed":"old""#), "{got}");
+        assert_eq!(std::fs::read(root.join("vicerpf/packages/old/a.rpf/hello.txt")).unwrap(), b"from old");
+        assert!(!left("none.zip") && !left("short.zip") && !left("old.zip"));
+    }
+
+    /// At its end the window removes its own temporary files, and none of another vicerpf's.
+    #[test]
+    fn only_its_own_temporary_files_are_removed() {
+        let dir = Gone(std::env::temp_dir().join(format!("vicerpf-own-temp-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let (own, other) = (["vicerpf-install-12-0", "vicerpf-zip-12-3", "vicerpf-foreign-12-4", "vicerpf-gui-glb-12-ab"], ["vicerpf-install-123-0", "vicerpf-install-1-12", "vicerpf-zip-112-3", "vicerpf-names-12", "other-12"]);
+        for d in own.iter().chain(&other) {
+            std::fs::create_dir_all(dir.0.join(d).join("a")).unwrap();
+            std::fs::write(dir.0.join(d).join("a/f"), b"x").unwrap();
+        }
+        for f in ["vicerpf-gui-check-12-m.xml", "vicerpf_mods.12.dll", "vicerpf_mods.123.dll"] {
+            std::fs::write(dir.0.join(f), b"x").unwrap();
+        }
+        remove_own_temp(&dir.0, 12);
+        let mut left: Vec<String> = std::fs::read_dir(&dir.0).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut want: Vec<&str> = other.into_iter().chain(["vicerpf_mods.123.dll"]).collect();
+        want.sort();
+        assert_eq!(left, want);
     }
 
     /// A zip that is not installed: another game version is a question (409, both versions), anything else its own reason (400),

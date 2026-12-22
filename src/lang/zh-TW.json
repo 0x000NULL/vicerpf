@@ -175,6 +175,8 @@
   "{label} is in this table already: filter for it and edit its text.": "{label} 已在此表中：請篩選後編輯其文字。",
   "{name} is waiting.": "{name} 正在等待。",
   "{name} was not installed.": "{name} 未安裝。",
+  "Not installed, only a .zip is: {names}": "未安裝，只能安裝 .zip 檔案：{names}",
+  "vicerpf is finishing the change to your mods. This window closes when it is done.": "vicerpf 正在完成對模組的變更。完成後此視窗會關閉。",
   "{n} entities in {files} map files": "{files} 個地圖檔中有 {n} 個實體",
   "{n} entries mention it (as text, joaat or name64):": "{n} 個項目提到它（以文字、joaat 或 name64 形式）：",
   "New place": "新位置",
