@@ -66,6 +66,8 @@ pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<
     ensure!(u16_(d, 0x28)? as usize == n, "hash and texture counts differ");
     let texs = v(u64_(d, 0x30)?)?;
     let mut out = Vec::with_capacity(n);
+    // headers may name the same pixels and names: how much all of them together may copy, so a small file stays small
+    let mut left = d.len().saturating_mul(8);
     for i in 0..n {
         let t = v(u64_(d, texs + 8 * i)?)?;
         let (width, height) = (u16_(d, t + 0x38)? as u32, u16_(d, t + 0x3A)? as u32);
@@ -80,8 +82,12 @@ pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<
             String::new()
         } else {
             let s = d.get(v(np)? + 8..).with_context(|| format!("texture {i}: its name is past the end"))?;
-            String::from_utf8_lossy(s.split(|&b| b == 0).next().unwrap_or_default()).into_owned()
+            let s = s.split(|&b| b == 0).next().unwrap_or_default();
+            left = left.checked_sub(s.len()).context("the textures' names take up more than the file could hold")?;
+            String::from_utf8_lossy(s).into_owned()
         };
+        let pixels = at.checked_add(size).and_then(|end| d.get(at..end)).with_context(|| format!("texture {i}: pixels past the end"))?;
+        left = left.checked_sub(size).context("the textures' pixels take up more than the file could hold")?;
         out.push(Texture {
             name: if name.is_empty() { format!("0x{:08x}", u32_(d, v(u64_(d, 0x20)?)? + 4 * i)?) } else { name },
             width,
@@ -92,7 +98,7 @@ pub fn dictionary(platform: &'static Platform, d: &[u8], virt: usize) -> Result<
             format: (platform.format)(code),
             tile_mode: *d.get(t + 0x40).context("short texture header")?,
             platform,
-            data: at.checked_add(size).and_then(|end| d.get(at..end)).with_context(|| format!("texture {i}: pixels past the end"))?.to_vec(),
+            data: pixels.to_vec(),
             at,
         });
     }
@@ -857,6 +863,34 @@ mod tests {
         d.truncate(0x100);
         d[0xC8] = 0;
         assert_eq!(read(&d), Err("short texture header".into()));
+    }
+
+    /// Many headers that name the same pixels or the same name are an error, not that many copies.
+    #[test]
+    fn a_dictionary_cannot_ask_for_far_more_than_it_holds() {
+        // `n` entries that all point at the one header at 0x50, with 0x4000 bytes of pixels and `name` bytes of name
+        let read = |n: usize, name: usize| {
+            let (texs, virt) = (0x100 + name + 16, 0x100 + name + 16 + 8 * n);
+            let mut d = vec![0u8; virt + 0x4000];
+            let mut put = |o: usize, b: &[u8]| d[o..o + b.len()].copy_from_slice(b);
+            put(0x20, &0x5000_0048u64.to_le_bytes());
+            put(0x28, &(n as u16).to_le_bytes());
+            put(0x30, &(0x5000_0000 + texs as u64).to_le_bytes());
+            put(0x38, &(n as u16).to_le_bytes());
+            put(0x58, &0x1000u32.to_le_bytes());
+            put(0x5C, &4u16.to_le_bytes());
+            put(0x68, &0x6000_0000u64.to_le_bytes());
+            put(0x80, &0x5000_00F8u64.to_le_bytes());
+            put(0x88, &[64, 0, 64, 0, 1, 0, 1, 28]);
+            put(0x100, &vec![b'a'; name]);
+            for i in 0..n {
+                put(texs + 8 * i, &0x5000_0050u64.to_le_bytes());
+            }
+            super::dictionary(&XBOX_SERIES, &d, virt).map(|t| t.len()).map_err(|e| format!("{e:#}"))
+        };
+        assert_eq!(read(4, 1), Ok(4));
+        assert_eq!(read(400, 1), Err("the textures' pixels take up more than the file could hold".into()));
+        assert_eq!(read(20, 0x40000), Err("the textures' names take up more than the file could hold".into()));
     }
 
     /// An image put into a texture with a full mip chain reads back as level 0, in a pixel format and
