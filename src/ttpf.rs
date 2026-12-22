@@ -844,15 +844,15 @@ pub fn write_in_place(rebuilt: &Path, files: &[(String, PathBuf)]) -> Result<()>
     Ok(())
 }
 
-/// `verify` of a store: its tables, and every texture vicerpf reads starting and ending on a chunk.
-pub fn verify(path: &Path) -> Result<Vec<String>> {
+/// `verify` of a store: its tables, and every texture vicerpf reads starting and ending on a chunk. With
+/// `data` also that each one's chunks decode.
+pub fn verify(path: &Path, data: bool) -> Result<Vec<String>> {
     let st = Store::open(path)?;
     let mut problems = Vec::new();
     for t in st.textures.iter().filter(|t| readable(st.platform, t)) {
-        if let Err(e) = st.layout(t) {
-            {
-                problems.push(format!("texture {:016x} ({}x{}, {} levels, DXGI {}, tile mode {}): {e:#}", t.hash, t.width, t.height, t.mips, t.dxgi, t.tile_mode));
-            }
+        let read = if data { st.texture(t).map(drop) } else { st.layout(t).map(drop) };
+        if let Err(e) = read {
+            problems.push(format!("texture {:016x} ({}x{}, {} levels, DXGI {}, tile mode {}): {e:#}", t.hash, t.width, t.height, t.mips, t.dxgi, t.tile_mode));
         }
     }
     Ok(problems)
@@ -1012,6 +1012,24 @@ pub(crate) mod tests {
     }
 
     /// The synthetic store reads as the game reads it. An unedited PNG or DDS gives the store's own bytes;
+    /// `verify` with --data reads every texture, so a damaged chunk is found; without it only the tables are.
+    #[test]
+    fn verify_with_data_finds_a_damaged_chunk() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpf-verify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("s.ttpf");
+        let mut bytes = store(&p);
+        assert_eq!(verify(&p, true).unwrap(), Vec::<String>::new());
+        for b in &mut bytes[0x204..0x20C] {
+            *b ^= 0xFF;
+        }
+        std::fs::write(&p, &bytes).unwrap();
+        assert_eq!(verify(&p, false).unwrap(), Vec::<String>::new());
+        let found = verify(&p, true).unwrap();
+        assert!(found.len() == 1 && found[0].starts_with("texture 0000000000000001 "), "{found:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// a texture replaced reads back (through bcpack-rs, as convert reads it) as the image, in zlib chunks,
     /// and the other texture keeps its bytes, moved by whole 4 KiB pages; another size is refused, and a
     /// PNG and a DDS of one texture in one folder.
@@ -1293,7 +1311,7 @@ pub(crate) mod tests {
         let (mut all, mut laid, mut bad) = (0, 0, std::collections::BTreeMap::<String, usize>::new());
         for p in &stores {
             let st = Store::open(p).unwrap();
-            let problems = verify(p).unwrap();
+            let problems = verify(p, false).unwrap();
             for x in &problems {
                 // the kind: tile mode and whether square, and the message
                 let t = st.textures.iter().find(|t| x.contains(&format!("{:016x}", t.hash))).unwrap();

@@ -2,3 +2,7 @@
 - `replace`, `add`, `delete`, `rename` and `repack` only touch the `-o` file once the new archive is written and checked. Before, a command that failed could leave an empty or broken file in place of a good one. `map export -o` and `diff --changelog` work the same way now.
 - A damaged archive that gives an entry an impossible size is now an error. Before, it could stop the program or take all the memory.
 - `verify` now reports a nested archive whose start is damaged. It used to skip it and say 0 problems.
+- A renamed entry now stays in its folder. `rename` and a mod's `.rename` file used to drop the folder from its name. Give a path (`other/hi.txt`) to move it.
+- Two entries can no longer be renamed to the same name.
+- `verify --data` and `--deep` now read the textures of a `.ttpf` store. They used to check only its tables.
+- An archive too big for its own table is now refused. Before, it could be written with wrong positions.

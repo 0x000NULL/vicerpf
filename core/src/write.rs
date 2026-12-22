@@ -293,6 +293,12 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     for r in &edits.rename {
         ensure!(!a.entries.iter().any(|e| e.name == r.1) && !changes.iter().any(|c| c.name == r.1), "{}: entry {:016x} cannot take the name {:016x}: another entry has it", a.label, r.0 .0, r.1);
     }
+    let mut taken = std::collections::HashSet::new();
+    for e in &a.entries {
+        if let Some(r) = edits.rename.iter().find(|r| hit(&r.0, e)) {
+            ensure!(taken.insert((r.1, e.ty)), "{}: two entries cannot both take the name {:016x}", a.label, r.1);
+        }
+    }
     let (toc, raws) = a.raw_toc(exe)?;
     let runs = array_runs(&a.header, &toc).with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
     let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
@@ -692,6 +698,9 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
             let Some(j) = cols.iter().position(|c| c.0 == *col) else { continue };
             let mut v = v.clone();
             let (off, stored, size, ty) = (offsets[i], stored_len(it), it.size, it.ty.unwrap_or(0xFF));
+            // a location holds both in 16-byte units: 40 bits of them, 32 in the two other columns
+            let bits = match *col { COL_LOC => 40, COL_LOC_ALT | COL_LOC_RSC => 32, _ => 60 };
+            ensure!(off >> 4 < 1 << bits && stored >> 4 < 1 << bits, "an entry of 0x{stored:X} bytes at 0x{off:X} does not fit the archive: its locations reach 0x{:X}", 1u64 << (bits + 4).min(63));
             match *col {
                 COL_LOC => {
                     let w0 = (rd64(&v, 0) & !0xFF_FFFF_FFFF & !(0xFF << 40)) | (off >> 4) | (ty as u64) << 40;
@@ -713,7 +722,6 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
                 }
                 _ => {}
             }
-            ensure!(off >> 4 < 1 << 40 && stored >> 4 < 1 << 40, "entry past the location's range");
             values[j][i] = Some(v);
         }
     }
@@ -1307,6 +1315,49 @@ mod tests {
         assert!(err(Edits { rename: vec![((3, None), 1, Some(1))], ..Default::default() }).contains("another entry has it"));
         let c = Change { name: 2, hash32: None, ty: Some(7), bytes: b"x".to_vec(), raw: false, virt: None };
         assert!(format!("{:#}", check_edits(&exe, &a, vec![c], &Edits { delete: vec![(2, None)], ..Default::default() }).unwrap_err()).contains("both replaced and taken out"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two entries cannot take one name: the archive would hold two that nothing tells apart.
+    #[test]
+    fn two_renames_to_one_name_are_refused() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-rename-twice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("0.rpf");
+        let one = |name, bytes| item(name, Some(7), vec![loc(COL_LOC, 7, 0, 0, false)], bytes, Form::Chunks(3));
+        synthetic(&p, &[(COL_LOC, 24), (COL_NAME, 8), (COL_CHUNKS, 8)], 0, vec![one(1, b"one"), one(3, b"three")], &[], &[]);
+        let a = Archive::open(&exe, &p).unwrap();
+        let to = |x, y| check_edits(&exe, &a, vec![], &Edits { rename: vec![((1, None), x, Some(9)), ((3, None), y, Some(9))], ..Default::default() });
+        to(9, 10).unwrap();
+        assert!(format!("{:#}", to(9, 9).unwrap_err()).contains("cannot both take the name 0000000000000009"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two of the location columns keep an offset and a length as 32 bits of 16-byte units (64 GiB). One
+    /// that does not fit is refused, not cut to its low bits.
+    #[test]
+    fn a_place_past_a_location_columns_range_is_refused() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-far-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (kind, past) in [(COL_LOC, 1u64 << 44), (COL_LOC_ALT, 1 << 36), (COL_LOC_RSC, 1 << 36)] {
+            let p = dir.join("0.rpf");
+            let stride = if kind == COL_LOC_RSC { 20 } else { 24 };
+            let items = || vec![item(1, Some(7), vec![loc(kind, 7, 0x10, 0, false)], b"one", Form::Plain)];
+            synthetic(&p, &[(kind, stride), (COL_NAME, 8)], 0, items(), &[], &[]);
+            let a = Archive::open(&exe, &p).unwrap();
+            let (toc, _) = a.raw_toc(&exe).unwrap();
+            let h = &a.header;
+            let desc0 = align(0x40 + align(h.chunk_dir_len() as usize * 8, 16) + h.chunk_data_len() as usize, 16);
+            let cols: Vec<_> = (0..2).map(|j| { let o = desc0 + j * 24; (rd64(&toc, o), rd16(&toc, o + 16), rd16(&toc, o + 18), rd32(&toc, o + 20)) }).collect();
+            let at = |off: u64| serialize(&toc, h, &cols, 2, &items(), &[off], &[]);
+            at(past - 16).unwrap();
+            assert!(at(past).is_err(), "an offset of 0x{past:X} in column {kind:016x}");
+            let mut long = items();
+            long[0].src = Ok((0, past));
+            assert!(serialize(&toc, h, &cols, 2, &long, &[0x1000], &[]).is_err(), "a length of 0x{past:X} in column {kind:016x}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
