@@ -33,6 +33,8 @@ vicerpf 只从两个地方发布：[GitHub 上的 releases](https://github.com/0
 
 GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶意软件：两个叫 OpenIV，一个自称 PC 移植版。它们链接到安装程序。不要运行。
 
+Install a mod someone else made: [English steps](README.md#install-a-mod-someone-else-made)
+
 ## 5 分钟做出第一个模组
 
 适用于在 Windows 上通过任意 Xbox 兼容层（VIctory、darner、larp 及其分支）运行的 Xbox Series 版 GTA VI（1.0.2.1）。

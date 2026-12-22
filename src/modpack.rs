@@ -52,9 +52,10 @@ pub(crate) fn files_and_links(dir: &Path) -> Result<(Vec<(String, PathBuf)>, Vec
 /// for it goes by that path below the output folder.
 pub fn mod_files(src: &Path, warnings: &mut Vec<String>) -> Result<Vec<(String, PathBuf)>> {
     let all: Vec<_> = files(src)?.into_iter().filter(|f| f.0 != crate::mods::MANIFEST).collect();
-    let path = src.join(crate::mods::MANIFEST);
-    let Ok(m) = std::fs::read(&path) else { return all_plain(all) };
-    let m: serde_json::Value = serde_json::from_slice(&m).with_context(|| format!("{} is not JSON", path.display()))?;
+    if !src.join(crate::mods::MANIFEST).is_file() {
+        return all_plain(all);
+    }
+    let m = crate::mods::manifest_json(src)?;
     let listed: Vec<&str> = m["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).collect();
     let (kept, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| listed.iter().any(|l| l.eq_ignore_ascii_case(&f.0)));
     warnings.extend(left.into_iter().map(|f| format!("{}: not in the files of {}, so it is left out (add it there, or run `mod init` again)", f.1.display(), crate::mods::MANIFEST)));
@@ -1191,8 +1192,7 @@ fn check_as(ctx: &Ctx, game: &Path, src: &Path, name: Option<(&str, &str)>, mods
     if list.is_empty() {
         bail!("{} holds no files", src.display());
     }
-    if let Ok(m) = std::fs::read(src.join(crate::mods::MANIFEST)) {
-        let m: serde_json::Value = serde_json::from_slice(&m).unwrap_or_default();
+    if let Ok(m) = crate::mods::manifest_json(src) {
         let (want, have) = (m["build"].as_str().unwrap_or_default().to_string(), crate::mods::game_build(game)?);
         if want != have {
             r.warnings.push(format!("the manifest says game version {want:?}, the game is {have}"));
