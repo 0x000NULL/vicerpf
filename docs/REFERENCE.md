@@ -1858,10 +1858,13 @@ mod install makes of it:
   plugins for a framework, which ViceHook's installer installs. HorizonMods packs write only under
   `<game>\horizon`, never into the game's archives.
 
-`mod install` also takes a `.zip`. The mod folder in it is the one with `vicerpf-mod.json`: at the zip's
-top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in its one top folder. The zip is
-unpacked into a temporary folder, installed from there, and the copy is removed. A zip entry whose path
-leaves the folder, or that is a link, is refused before anything is installed.
+`mod install` also takes a `.zip`, under any file name. The mod folder in it is the one with `vicerpf-mod.json`: at
+the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in a folder further down, when it is
+the only mod in there. A plain folder is searched the same way. A zip with two mods in it is refused, and the message
+names them. The zip is unpacked into a temporary folder, installed from there, and the copy is removed. A zip entry
+whose path leaves the folder, or that is a link, is refused before anything is installed. The manifest can be saved as
+UTF-8, with or without a byte order mark, or as UTF-16. Anything else you give it (a `.rar`, a web page, a
+download that stopped early, a mod for ViceHook) is refused with one line that says what it is and what to do.
 
 VIctory's mods folder is `mods` in the folder `VICTORY_HOME` names when that is set (VIctory's own
 rule, for its data on another drive), else `%LOCALAPPDATA%\victory\mods`; the window and every `mod`

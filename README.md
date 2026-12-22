@@ -30,6 +30,68 @@ each file's SHA-256 in `SHA256SUMS`. A copy from anywhere else isn't from me.
 Some GitHub repos that show up next to the real GTA VI tools look like malware. Two are named OpenIV and one says it's
 a PC port. They link to installers. Don't run them.
 
+## Install a mod someone else made
+
+This is for playing with a mod you downloaded. You need Windows and GTA VI for Xbox Series (1.0.2.1), and the game
+already runs in your launcher. That's VIctory, larp, darner or VODKA.
+
+1. Download `vicerpf-v<version>-windows-x64.zip` from the
+   [releases](https://github.com/0x000NULL/vicerpf/releases). Right-click it, click Extract All, and open the folder
+   you get.
+2. Close the game. Double-click `vicerpf.exe`. When it asks, pick the game folder. That's the one with
+   `game_scarlett_master.exe` in it. The first start takes several minutes. It only does that once.
+3. Click Changes. When it asks "Which launcher do you play with?", click yours. For VODKA it asks for the folder with
+   `vodka.exe` in it.
+4. If it warns that the mod loader is missing, click "Download the mod loader". The game needs it to open mods.
+5. Click "Install a mod..." and pick the mod's `.zip`. Leave it zipped. You can also drop the zip anywhere in the
+   window.
+6. Wait until it says the mod is installed. If it says it was not installed, the same line says why and what to do.
+   Nothing has changed in your game then.
+7. Start the game in your launcher like normal.
+
+If the mod was made for another game version, the window asks first. Click Cancel and look for a newer version of the
+mod. If there isn't one, you can click "Install it anyway", but the game may not start with it.
+
+**To remove a mod:** close the game, click Changes, and click Uninstall next to the mod under Installed mods. Your
+game folder isn't changed by any of this. The mods are only in your launcher's mods folder.
+
+**After a game update:** get the newest vicerpf first. Open it, click Changes, then click "Redeploy all". That makes your
+mods again from the updated game. If the game still stops when it starts, uninstall the mods one at a time until it
+runs. The last one you removed needs a new version from its author.
+
+If the update is in a new folder and you kept the old one, vicerpf still opens the old one. Close vicerpf, delete
+`%LOCALAPPDATA%\vicerpf\gui-folder.txt`, and start it again. Then it asks for the folder.
+
+If a mod's page says it needs ViceHook, or the download is an `.asi` or `.lua` file, it isn't for vicerpf. Follow the
+steps on the mod's page.
+
+### The same from a command line
+
+Open the vicerpf folder, click the address bar, type `cmd` and press Enter. Put your own folders in these. The last
+one is your launcher's mods folder:
+
+| Launcher | Mods folder |
+|---|---|
+| VIctory | `%LOCALAPPDATA%\victory\mods` |
+| larp | `%LOCALAPPDATA%\larp\mods` |
+| darner | `%LOCALAPPDATA%\darner\mods` |
+| VODKA | the `mods` folder next to `vodka.exe` |
+
+Get the mod loader once, then install the mod:
+
+```
+vicerpf mod loader --mods "%LOCALAPPDATA%\larp\mods"
+vicerpf mod install "D:\Games\GTA6" "%USERPROFILE%\Downloads\some-mod.zip" --mods "%LOCALAPPDATA%\larp\mods"
+```
+
+These list your mods, remove one by its name in the list, and make them all again after a game update:
+
+```
+vicerpf mod list --mods "%LOCALAPPDATA%\larp\mods"
+vicerpf mod uninstall "D:\Games\GTA6" "Some mod" --mods "%LOCALAPPDATA%\larp\mods"
+vicerpf mod redeploy "D:\Games\GTA6" --mods "%LOCALAPPDATA%\larp\mods"
+```
+
 ## First mod in 5 minutes
 
 This is for GTA VI for Xbox Series (1.0.2.1) on Windows, under any Xbox compatibility layer. That's VIctory, darner,
