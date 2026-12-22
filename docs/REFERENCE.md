@@ -1175,6 +1175,7 @@ name. Two archives the game mounts with one id may clash, so give each a differe
 keeps the id it had.
 
 `--like <entry>` is for new models: they take the other columns of that entry of the archive, such as a stock prop's.
+The list of an interior's collision is not taken along, as it names the other interior's file.
 `repack --like` stops when no added file is of that entry's type. `add` has it too, and in a mod folder a text file
 `<new entry>.like` holding the stock entry's name does the same. It needs the new entry's own file beside it.
 
