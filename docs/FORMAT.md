@@ -1764,10 +1764,11 @@ region, so the new item shares nothing with the one it copies, with one exceptio
 items have no known size is hex in the XML, reference and all, so the copy keeps pointing at the
 same items. A copied item that holds a hash map (type 117) is refused. The virtual block is padded to a whole 64 KiB when it would otherwise take one
 memory block more than before (the page map has a slot for each), and the used size (+0x4E) is
-written as 0, since a nonzero one would free the moved regions (Text tables, the used size). Not
-taken: items taken away (the items after would move, and what points at them by index, as a
-parent entity may, would not follow) and items for an empty array. An item put in before the end
-moves the items after it, and nothing renumbers what points at them by index: the mod's author must.
+written as 0, since a nonzero one would free the moved regions (Text tables, the used size). An
+item marked `<Item delete="1">` is taken out: the items after it move down in place, the freed end is
+zeroed and the count goes down. Not taken: items for an empty array. An item put in before the end, or
+taken out, moves the items after it, and nothing renumbers what points at them by index, as a parent
+entity may: the mod's author must.
 Unmarked new items are the last ones of the XML's array. An item marked `<Item new="1">` goes in at
 its place instead, and the other items are paired with the entry's around it, so items that hold
 arrays of their own can go in the middle too. Both of story000's item tables in `catalog_sp.zmt`

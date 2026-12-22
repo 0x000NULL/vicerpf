@@ -2130,8 +2130,8 @@ Both as of 2026-12-17.
   PSIN file of the older form. An item is taken out when its `<Item>` gets `delete="1"` (not the root, nor
   anything inside an item the same XML adds: both are refused with the line). When the same XML adds an item, one of its
   shape has to stay in the array to copy. Two arrays that share their items need the same ones deleted in both.
-  Where they share only some, nothing can be deleted from them. An item is also refused when something else in the
-  file points at it or at one after it. The later
+  Where they share only some, nothing can be deleted from them. An item is also refused when something else that the
+  XML shows points at it or at one after it (a reference shown as hex is not checked). The later
   items move down in place and the count goes down, so the entry keeps its size (a value that points at
   items by their number is not renumbered; a map file's high-detail entities are pointed at only from
   their low-detail parents in other files). An empty array gets none. A new item copies what the item
