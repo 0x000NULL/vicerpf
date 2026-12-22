@@ -258,6 +258,14 @@ what is left, then the remainder (for example 262,144 + 4,096). The virtual bloc
 physical. In all 1,153,560 resources nothing lies across two blocks, and a texture's pixels start exactly
 at a chunk boundary.
 
+The map blocks are not one after the other in memory: a virtual block of 0xF0A20 bytes was given 0xF0000 at
+0x301DD00000 and 0xA20 at 0x301C39F000. So a structure, or an array of them, that lies across the end of the
+whole 64 KiB part is broken. vicerpf up to 0.9.8 could write one when it added items to a PSO resource: the
+archetypes of such a `.ztyp` lay across 0xF0000, and the game, which constructs them one after the other
+(0x144E95360), stopped at a write past the first block's end (0x144E95778, from its crash dump, 2026-12-21).
+Now the block is padded to a whole 64 KiB then, and `verify --deep`, `mod check` and `mod pack` name a region
+that lies across two blocks (src/pso/resource.rs `cut_region`).
+
 The two crashes of 2026-12-02 were in the texture dictionary's place function 0x1423C5540 (handler
 vtable 0x1461CF7C0, object vtable 0x146623780; root: +0x08 page map, +0x20 hash array, +0x30 pointer
 array, count u16 +0x38). The value 1 that the pointer fix-up 0x144DA62D0 stopped on is the dictionary's
@@ -1738,7 +1746,8 @@ items of its arrays and maps, and what those point at in turn. Each copy goes at
 region, so the new item shares nothing with the one it copies, with one exception: an array whose
 items have no known size is hex in the XML, reference and all, so the copy keeps pointing at the
 same items. A copied item that holds a hash map (type 117) is refused. The virtual block is padded to a whole 64 KiB when it would otherwise take one
-memory block more than before (the page map has a slot for each), and the used size (+0x4E) is
+memory block more than before (the page map has a slot for each) or when the moved region would lie across two
+memory blocks (Memory map of a resource), and the used size (+0x4E) is
 written as 0, since a nonzero one would free the moved regions (Text tables, the used size). Not
 taken: items taken away (the items after would move, and what points at them by index, as a
 parent entity may, would not follow) and items for an empty array. An item put in before the end
@@ -2742,7 +2751,7 @@ Writing back (src/clip.rs `replace`): a sequence's u32 at +0x04 is its length af
 0x30 bytes more after its lists (+0x04 covers them, +0x10 does not); vicerpf keeps those bytes. An animation's
 u32 at +0x34 is its longest sequence's +0x04 plus 0x20. The byte at +0x1E is 11, the number of channel types.
 The u32 at +0x00 is not known: it is not crc32, adler32, joaat or FNV-1a of the sequence's bytes, and vicerpf
-keeps it. Sequences sit 16-byte aligned. A clip that grows past its memory block is padded to a whole 64 KiB: one
+keeps it. Sequences sit 16-byte aligned. A clip that grows past its memory block, or whose new sequence would lie across two, is padded to a whole 64 KiB: one
 block more than its page map has slots for stops the game at an assert when it loads the clip.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)

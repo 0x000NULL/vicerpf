@@ -1094,13 +1094,9 @@ fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(
     let start = region.len();
     region.extend_from_slice(extra);
     ensure!(region.len() <= u32::MAX as usize, "a region would pass 4 GiB");
-    // the page map has a slot for each memory block of the original (docs/FORMAT.md, Resources): a
-    // virtual block that would take one more is padded to a whole 64 KiB, which is one
-    let blocks = |v: usize| (v & 0x7FFF_0000 != 0) as usize + (v & 0xFFF0 != 0) as usize;
-    let mut nv = virt + region.len().next_multiple_of(16);
-    if blocks(nv) > blocks(virt) {
-        nv = nv.next_multiple_of(0x1_0000);
-    }
+    // the copy whole in one memory block, and no more of those than before (docs/FORMAT.md, Memory map)
+    let end = virt + region.len();
+    let nv = vicerpf_core::write::grown(virt, end, &[(virt, end)]);
     ensure!(nv <= 0x7FFF_FFF0, "the virtual block would pass 2 GiB");
     let mut out = Vec::with_capacity(d.len() + nv - virt);
     out.extend_from_slice(&d[..virt]);

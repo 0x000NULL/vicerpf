@@ -140,7 +140,7 @@ fn taken(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> String {
 pub(crate) fn unreadable(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
     match contents(pf, d, name, virt, !crate::convert::pso_resource(d)) {
         Some((k, _, Err(err))) => Some(format!("{k} that does not read: {err:#}")),
-        _ => None,
+        _ => crate::pso::resource::cut_region(d, virt as usize),
     }
 }
 
@@ -185,6 +185,11 @@ fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: 
             Some((_, _, Err(err))) => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file does not read as one: {err:#}")),
             _ => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file holds none")),
         }
+    }
+    if e.virt > 0 {
+        // a whole file made by an earlier build: `unreadable` asks this of the converted ones
+        let virt = given.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
+        r.errors.extend(crate::pso::resource::cut_region(bytes, virt as usize).map(|why| format!("{path}: {why}")));
     }
     if let Some(v) = given {
         if e.virt == 0 {
@@ -1312,6 +1317,12 @@ pub(crate) mod tests {
         // what verify --deep says of an entry: nothing when it reads, why when it does not
         assert_eq!((unreadable(pf, &d, "x.zmt", virt), unreadable(pf, &table(), "t", 0), unreadable(pf, b"text", "x.txt", 0)), (None, None, None));
         assert!(unreadable(pf, &bad, "x.zmt", virt).is_some_and(|p| p.starts_with("a PSO resource that does not read: ")));
+        // one whose last region (4 bytes at the physical block's start) is given 8 more, across the end of the virtual block
+        let mut cut = d.clone();
+        let rg = u64::from_le_bytes(d[0x38..0x40].try_into().unwrap()) as usize - 0x5000_0000;
+        cut[rg + 4..rg + 8].copy_from_slice(&8u32.to_le_bytes());
+        cut[rg + 8..rg + 16].copy_from_slice(&(0x5000_0000 + virt - 4).to_le_bytes());
+        assert!(unreadable(pf, &cut, "x.zmt", virt).is_some_and(|p| p.starts_with("region 1 (type 000000b2, 0x8 bytes at ")), "{:?}", unreadable(pf, &cut, "x.zmt", virt));
         assert!(unreadable(pf, b"ADAT\x01\x00\x00\xFF", "x.awc", 0).is_some_and(|p| p.starts_with("an AWC file that does not read: ")));
     }
 
