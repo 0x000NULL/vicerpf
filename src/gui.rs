@@ -676,8 +676,8 @@ impl App<'_> {
         if [".xml", ".json", ".opus", ".wav"].iter().any(|x| as_.ends_with(x)) {
             let (_, ent) = self.tree.entry(a, e);
             // two files may be checked at once: each gets a folder of its own, gone when this is done, however it ends
-            let tmp = Gone(mods::new_temp("check")?);
-            let file = tmp.0.join(format!("x.{}", as_.rsplit(['/', '.']).next().unwrap_or("x")));
+            let tmp = vicerpf_core::temp::folder("check")?;
+            let file = tmp.join(format!("x.{}", as_.rsplit(['/', '.']).next().unwrap_or("x")));
             std::fs::write(&file, body).with_context(|| format!("writing {}", file.display()))?;
             let m = as_.strip_prefix('/').unwrap_or(as_).to_string();
             // an XML is of the whole file staged before it, if there is one, and goes back into that
@@ -740,7 +740,7 @@ impl App<'_> {
     /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
     /// file first, however long it takes, then installed by one request at a time. A mod it does not take is the caller's error, with every word of the reason.
     fn install(&self, r: &mut impl Read, len: u64, shown: Option<&str>, name: &str, force: bool) -> Result<Reply> {
-        let (_gone, zip) = receive(r, len, name, mods::new_temp("install"))?;
+        let (_gone, zip) = receive(r, len, name, vicerpf_core::temp::folder("install"))?;
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
         self.launcher_known()?;
@@ -784,13 +784,10 @@ impl App<'_> {
         let d = self.bytes(p)?;
         let (a, e) = self.file(p)?;
         let (_, ent) = self.tree.entry(a, e);
-        let dir = std::env::temp_dir().join(format!("vicerpf-gui-glb-{}-{:x}", std::process::id(), vicerpf_core::hash::joaat(p)));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
+        let dir = vicerpf_core::temp::folder("gui-glb")?;
         let lookup = |h: u32| self.dict.get(&h).cloned();
         let made = convert::entry_to(self.ctx, &d, &self.ctx.name(ent), ent.virt, &dir.join("m"), &crate::psin::Dict(&lookup));
         let glb = made.and_then(|_| std::fs::read(dir.join("m.glb")).context("the model has no drawable vicerpf reads"));
-        let _ = std::fs::remove_dir_all(&dir);
         let name = format!("{}.glb", p.rsplit('/').next().unwrap_or("model"));
         Ok(Reply { status: "200 OK", kind: "model/gltf-binary", body: glb?, name: Some(name) })
     }
@@ -1253,8 +1250,10 @@ impl App<'_> {
     }
 }
 
-/// A temporary folder, removed when it goes out of use.
+/// A temporary folder of a test, removed when it goes out of use.
+#[cfg(test)]
 struct Gone(PathBuf);
+#[cfg(test)]
 impl Drop for Gone {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -1283,9 +1282,14 @@ const BUSY: &str = "The installed mods are being changed right now. Wait until t
 
 /// The zip `name` that is `len` bytes of `r`, written into the new folder `dir` (`spool`), and what removes that folder. A name
 /// that can't be a file here is the mod name `mod install` makes of it, so the mod is called the same either way.
-fn receive(r: &mut impl Read, len: u64, name: &str, dir: Result<PathBuf>) -> Result<(Option<Gone>, PathBuf)> {
-    let gone = dir.as_ref().ok().map(|d| Gone(d.clone()));
-    let zip = dir.and_then(|d| under(&d, name).or_else(|_| under(&d, &format!("{}.zip", mods::zip_name(Path::new(name))))));
+fn receive(r: &mut impl Read, len: u64, name: &str, dir: std::io::Result<vicerpf_core::temp::Temp>) -> Result<(Option<vicerpf_core::temp::Temp>, PathBuf)> {
+    let (gone, zip) = match dir {
+        Ok(d) => {
+            let zip = under(&d, name).or_else(|_| under(&d, &format!("{}.zip", mods::zip_name(Path::new(name)))));
+            (Some(d), zip)
+        }
+        Err(e) => (None, Err(e.into())),
+    };
     Ok((gone, spool(r, len, zip)?))
 }
 
@@ -1313,9 +1317,7 @@ fn head_line(r: &mut impl BufRead, line: &mut String) -> Result<usize> {
 /// A name Windows takes for another: a trailing dot or space is dropped (`x.` is `x`), and a device name (`CON`, `COM1`, `nul.txt`)
 /// is the device. Refused on every system: the staged folder becomes a mod folder that is used on Windows.
 fn aliased(c: &str) -> bool {
-    let stem = c.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
-    device || c.ends_with(['.', ' '])
+    crate::device(c) || c.ends_with(['.', ' '])
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -1800,7 +1802,7 @@ fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::
 fn remove_own_temp(dir: &Path, pid: u32) {
     let own = |name: &str| {
         name == format!("vicerpf_mods.{pid}.dll")
-            || ["install", "zip", "foreign", "check", "window", "gui-check", "gui-glb"].iter().any(|k| name.strip_prefix(&format!("vicerpf-{k}-{pid}")).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+            || ["install", "zip", "foreign", "check", "check-zip", "foreign-check", "original", "window", "gui-check", "gui-glb"].iter().any(|k| name.strip_prefix(&format!("vicerpf-{k}-{pid}")).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
     };
     for again in [true, false] {
         let mut left = false;
@@ -2387,8 +2389,8 @@ mod tests {
     #[test]
     fn closing_waits_for_a_staged_file() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("stage-closing").unwrap());
-        let (app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        let dir = vicerpf_core::temp::folder("stage-closing").unwrap();
+        let (app, paths) = window_on(&ctx, &dir, vec![("m", a_map(7))]);
         let stage = |v: u32| post(&app, &format!("/api/stage?p={}&as=", paths[0]), None, &a_map(v));
         assert_eq!(stage(8).0, "200 OK");
         let c = app.changes();
@@ -2409,8 +2411,8 @@ mod tests {
 
     #[test]
     fn a_read_only_staged_file_is_replaced() {
-        let d = Gone(mods::new_temp("read-only").unwrap());
-        let (w, f) = (&d.0, d.0.join("x.rpf").join("a.xml"));
+        let d = vicerpf_core::temp::folder("read-only").unwrap();
+        let (w, f) = (&*d, d.join("x.rpf").join("a.xml"));
         let lock = || {
             let mut p = std::fs::metadata(&f).unwrap().permissions();
             p.set_readonly(true);
@@ -2441,8 +2443,8 @@ mod tests {
     #[test]
     fn a_staged_edit_stays_until_the_new_one_is_written() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("stage-whole").unwrap());
-        let (app, _) = window_on(&ctx, &dir.0, vec![]);
+        let dir = vicerpf_core::temp::folder("stage-whole").unwrap();
+        let (app, _) = window_on(&ctx, &dir, vec![]);
         let w = &app.work;
         let list = || app.staged().unwrap();
         let (old, new) = (vec![1u8; 1 << 20], vec![2u8; 1 << 20]);
@@ -2496,8 +2498,8 @@ mod tests {
     fn two_whole_entries_with_one_stem_both_stay_staged() {
         let mut ctx = no_game();
         assert!(ctx.names.add("x.png") && ctx.names.add("x.dds"));
-        let dir = Gone(mods::new_temp("one-stem").unwrap());
-        let (app, paths) = window_on(&ctx, &dir.0, vec![("x.png", b"\x89PNG\r\n\x1a\nold".to_vec()), ("x.dds", b"DDS |old".to_vec())]);
+        let dir = vicerpf_core::temp::folder("one-stem").unwrap();
+        let (app, paths) = window_on(&ctx, &dir, vec![("x.png", b"\x89PNG\r\n\x1a\nold".to_vec()), ("x.dds", b"DDS |old".to_vec())]);
         for (p, body) in [(0, &b"\x89PNG\r\n\x1a\nnew"[..]), (1, &b"DDS |new"[..]), (0, &b"\x89PNG\r\n\x1a\nnew2"[..])] {
             let r = post(&app, &format!("/api/stage?p={}&as=", paths[p]), None, body);
             assert_eq!(r.0, "200 OK", "{}", r.1);
@@ -2509,10 +2511,10 @@ mod tests {
     #[test]
     fn a_textures_png_and_dds_replace_each_other() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("one-picture").unwrap());
-        let (mut app, _) = window_on(&ctx, &dir.0, vec![]);
-        ttpf::tests::store(&dir.0.join("s.ttpf"));
-        app.stores = vec![dir.0.join("s.ttpf")];
+        let dir = vicerpf_core::temp::folder("one-picture").unwrap();
+        let (mut app, _) = window_on(&ctx, &dir, vec![]);
+        ttpf::tests::store(&dir.join("s.ttpf"));
+        app.stores = vec![dir.join("s.ttpf")];
         app.tree.add("s.ttpf", STORE, 0, 1);
         let t = app.texture("/s.ttpf", "0000000000000001").unwrap();
         let (png, dds) = (ttpf::tests::flat_png(64, [255, 0, 0, 255]), texture::dds(&t, &texture::levels(&t).unwrap()));
@@ -2613,7 +2615,7 @@ mod tests {
     fn only_its_own_temporary_files_are_removed() {
         let dir = Gone(std::env::temp_dir().join(format!("vicerpf-own-temp-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir.0);
-        let (own, other) = (["vicerpf-install-12-0", "vicerpf-check-12-5", "vicerpf-zip-12-3", "vicerpf-foreign-12-4", "vicerpf-gui-glb-12-ab"], ["vicerpf-install-123-0", "vicerpf-check-123-0", "vicerpf-install-1-12", "vicerpf-zip-112-3", "vicerpf-names-12", "other-12"]);
+        let (own, other) = (["vicerpf-install-12-0", "vicerpf-check-12-5", "vicerpf-zip-12-3", "vicerpf-foreign-12-4", "vicerpf-gui-glb-12-ab", "vicerpf-install-12-0123456789abcdef", "vicerpf-check-zip-12-0123456789abcdef", "vicerpf-foreign-check-12-0123456789abcdef"], ["vicerpf-install-123-0", "vicerpf-check-123-0", "vicerpf-install-1-12", "vicerpf-zip-112-3", "vicerpf-check-zip-123-0123456789abcdef", "vicerpf-names-12", "other-12"]);
         for d in own.iter().chain(&other) {
             std::fs::create_dir_all(dir.0.join(d).join("a")).unwrap();
             std::fs::write(dir.0.join(d).join("a/f"), b"x").unwrap();
@@ -2941,8 +2943,8 @@ mod tests {
     #[test]
     fn a_map_edit_keeps_what_a_staged_whole_file_changes() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("edit-whole").unwrap());
-        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        let dir = vicerpf_core::temp::folder("edit-whole").unwrap();
+        let (mut app, paths) = window_on(&ctx, &dir, vec![("m", a_map(7))]);
         app.dict.insert(POSITION.0, POSITION.1.into());
         let m = &paths[0];
         let text = |p: &str| String::from_utf8(app.route("GET", &format!("/api/text?p={p}"), b"").unwrap().body).unwrap();
@@ -2961,9 +2963,9 @@ mod tests {
     #[test]
     fn a_text_edit_keeps_what_a_staged_whole_file_changes() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("edit-text").unwrap());
+        let dir = vicerpf_core::temp::folder("edit-text").unwrap();
         let rbf = crate::rbf::tests::sample(Some(1));
-        let (app, paths) = window_on(&ctx, &dir.0, vec![("r", rbf.clone())]);
+        let (app, paths) = window_on(&ctx, &dir, vec![("r", rbf.clone())]);
         let r = &paths[0];
         let text = |p: &str| String::from_utf8(app.route("GET", &format!("/api/text?p={p}"), b"").unwrap().body).unwrap();
         let staged = |p: &str| std::fs::read_to_string(app.work.join(format!("{}.xml", &p[1..]))).unwrap();
@@ -2985,8 +2987,8 @@ mod tests {
     #[test]
     fn an_edit_is_checked_against_the_staged_whole_file() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("edit-check").unwrap());
-        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        let dir = vicerpf_core::temp::folder("edit-check").unwrap();
+        let (mut app, paths) = window_on(&ctx, &dir, vec![("m", a_map(7))]);
         app.dict.insert(POSITION.0, POSITION.1.into());
         let m = &paths[0];
         let text = || String::from_utf8(app.route("GET", &format!("/api/text?p={m}"), b"").unwrap().body).unwrap();
@@ -3014,9 +3016,9 @@ mod tests {
     #[test]
     fn a_whole_file_and_an_older_edit_do_not_undo_each_other() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("edit-first").unwrap());
+        let dir = vicerpf_core::temp::folder("edit-first").unwrap();
         let table = texttable::tests::table();
-        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7)), ("lang", table.clone()), ("free", a_map(7))]);
+        let (mut app, paths) = window_on(&ctx, &dir, vec![("m", a_map(7)), ("lang", table.clone()), ("free", a_map(7))]);
         app.dict.insert(POSITION.0, POSITION.1.into());
         let (m, lang) = (&paths[0], &paths[1]);
         let stage = |p: &str, as_: &str, body: &[u8]| post(&app, &format!("/api/stage?p={p}&as={as_}"), None, body);
@@ -3076,7 +3078,7 @@ mod tests {
     #[test]
     fn a_name_and_a_hash_are_the_same_entry() {
         let mut ctx = no_game();
-        let dir = Gone(mods::new_temp("by-name").unwrap());
+        let dir = vicerpf_core::temp::folder("by-name").unwrap();
         let hash = |n: &str| format!("x.rpf/{:016x}", vicerpf_core::hash::name64(n));
         for (named, two) in [(false, true), (false, false), (true, true), (true, false)] {
             if named && two {
@@ -3085,7 +3087,7 @@ mod tests {
             // `m.xml` can be an entry of its own beside `m`
             let mut files = vec![("m", a_map(7)), ("m.xml", a_map(7))];
             files.truncate(1 + two as usize);
-            let (mut app, paths) = window_on(&ctx, &dir.0, files);
+            let (mut app, paths) = window_on(&ctx, &dir, files);
             app.dict.insert(POSITION.0, POSITION.1.into());
             app.tree.add("textures", STORE, 0, 1);
             let other = |n: &str| if named { hash(n) } else { format!("x.rpf/{n}") };
@@ -3128,13 +3130,13 @@ mod tests {
     #[test]
     fn a_file_staged_by_the_other_name_is_found_by_the_shown_one() {
         let mut ctx = no_game();
-        let dir = Gone(mods::new_temp("other-name").unwrap());
+        let dir = vicerpf_core::temp::folder("other-name").unwrap();
         let hash = |n: &str| format!("x.rpf/{:016x}", vicerpf_core::hash::name64(n));
         for named in [false, true] {
             if named {
                 assert!(ctx.names.add("m"));
             }
-            let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+            let (mut app, paths) = window_on(&ctx, &dir, vec![("m", a_map(7))]);
             app.dict.insert(POSITION.0, POSITION.1.into());
             let (shown, other) = (&paths[0][1..], if named { hash("m") } else { "x.rpf/m".into() });
             let on_disk = || crate::modpack::files(&app.work).unwrap().into_iter().map(|f| f.0).collect::<Vec<_>>();
@@ -3176,8 +3178,8 @@ mod tests {
     #[test]
     fn a_check_does_not_miss_a_change_made_during_it() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("stage-race").unwrap());
-        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        let dir = vicerpf_core::temp::folder("stage-race").unwrap();
+        let (mut app, paths) = window_on(&ctx, &dir, vec![("m", a_map(7))]);
         app.dict.insert(POSITION.0, POSITION.1.into());
         let (app, p) = (&app, &paths[0]);
         let file = app.work.join(&p[1..]);
@@ -3238,12 +3240,12 @@ mod tests {
     fn a_whole_file_and_its_sounds_or_pictures_do_not_mix() {
         use crate::awc::tests::{pack, pcm16};
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("part-first").unwrap());
+        let dir = vicerpf_core::temp::folder("part-first").unwrap();
         let one = |v: i16| pack(&[(0, 4, 44100, pcm16(&[v; 4]))]);
         let two = |v: i16| pack(&[(0, 4, 44100, pcm16(&[v; 4])), (0, 2, 44100, pcm16(&[v; 2]))]);
         let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1F\0\0\x80\x3E\0\0\x02\0\x10\0data\x06\0\0\0".to_vec();
         wav.extend(pcm16(&[7, 8, 9]));
-        let (app, paths) = window_on(&ctx, &dir.0, vec![("one", one(1)), ("two", two(1)), ("m", a_map(7))]);
+        let (app, paths) = window_on(&ctx, &dir, vec![("one", one(1)), ("two", two(1)), ("m", a_map(7))]);
         let stage = |p: &str, as_: &str, body: &[u8]| post(&app, &format!("/api/stage?p={p}&as={as_}"), None, body);
         let ok = |r: (&str, String)| assert_eq!(r.0, "200 OK", "{}", r.1);
         let no = |r: (&str, String), why: &str| assert!(r.0.starts_with("400") && r.1.starts_with(why) && r.1.contains("under Changes"), "{} {}", r.0, r.1);
@@ -3296,8 +3298,8 @@ mod tests {
     #[test]
     fn a_staged_whole_file_that_does_not_read_is_said() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("whole-unread").unwrap());
-        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        let dir = vicerpf_core::temp::folder("whole-unread").unwrap();
+        let (mut app, paths) = window_on(&ctx, &dir, vec![("m", a_map(7))]);
         app.dict.insert(POSITION.0, POSITION.1.into());
         let m = &paths[0];
         let game = app.route("GET", &format!("/api/text?p={m}"), b"").unwrap().body;
@@ -3337,8 +3339,8 @@ mod tests {
     #[test]
     fn a_staged_edit_that_does_not_read_stays() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("edit-unread").unwrap());
-        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        let dir = vicerpf_core::temp::folder("edit-unread").unwrap();
+        let (mut app, paths) = window_on(&ctx, &dir, vec![("m", a_map(7))]);
         app.dict.insert(POSITION.0, POSITION.1.into());
         let go = |to: &str| post(&app, &format!("/api/entity?p={}&x=1&y=2&z=3&a=1234&do=move&{to}", paths[0]), None, b"");
         let f = app.work.join(format!("{}.xml", &paths[0][1..]));
@@ -3359,9 +3361,9 @@ mod tests {
     #[test]
     fn two_files_staged_at_once_are_checked_apart() {
         let ctx = no_game();
-        let dir = Gone(mods::new_temp("two-at-once").unwrap());
+        let dir = vicerpf_core::temp::folder("two-at-once").unwrap();
         let rbf = crate::rbf::tests::sample(Some(1));
-        let (app, paths) = window_on(&ctx, &dir.0, vec![("a", rbf.clone()), ("b", rbf.clone())]);
+        let (app, paths) = window_on(&ctx, &dir, vec![("a", rbf.clone()), ("b", rbf.clone())]);
         let good = crate::rbf::to_xml(&rbf).unwrap();
         let bad = "<Root".repeat(good.len() / 5);
         let start = std::sync::Barrier::new(2);
@@ -3392,11 +3394,11 @@ mod tests {
     #[test]
     fn a_second_build_warns_only_of_what_is_wrong() {
         let ctx = crate::modpack::tests::ctx();
-        let dir = Gone(mods::new_temp("rebuild").unwrap());
-        let root = dir.0.join("mods");
-        let mut app = window(&ctx, &dir.0, false, &|_| None);
+        let dir = vicerpf_core::temp::folder("rebuild").unwrap();
+        let root = dir.join("mods");
+        let mut app = window(&ctx, &dir, false, &|_| None);
         app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap());
-        app.game = mods::tests::game(&ctx, &dir.0);
+        app.game = mods::tests::game(&ctx, &dir);
         std::fs::create_dir_all(app.work.join("a.rpf")).unwrap();
         std::fs::write(app.work.join("a.rpf/hello.txt"), b"mine").unwrap();
         let build = || {
@@ -3405,7 +3407,7 @@ mod tests {
             serde_json::from_str::<Value>(&body).unwrap()["notes"].clone()
         };
         assert_eq!((build(), build()), (json!([]), json!([])));
-        mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir.0, "other", &[("a.rpf/hello.txt", b"other")]), false).unwrap();
+        mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir, "other", &[("a.rpf/hello.txt", b"other")]), false).unwrap();
         let notes = build();
         assert!(notes.as_array().unwrap().len() == 1 && notes[0].as_str().unwrap().starts_with("conflict: a.rpf/hello.txt"), "{notes}");
     }
@@ -3414,12 +3416,12 @@ mod tests {
     #[test]
     fn a_build_over_another_authors_mod_says_so() {
         let ctx = crate::modpack::tests::ctx();
-        let dir = Gone(mods::new_temp("build-over").unwrap());
-        let root = dir.0.join("mods");
-        let mut app = window(&ctx, &dir.0, false, &|_| None);
+        let dir = vicerpf_core::temp::folder("build-over").unwrap();
+        let root = dir.join("mods");
+        let mut app = window(&ctx, &dir, false, &|_| None);
         app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap());
-        app.game = mods::tests::game(&ctx, &dir.0);
-        let ann = mods::tests::a_mod(&dir.0, "Realism", &[("a.rpf/hello.txt", b"ann")]);
+        app.game = mods::tests::game(&ctx, &dir);
+        let ann = mods::tests::a_mod(&dir, "Realism", &[("a.rpf/hello.txt", b"ann")]);
         let mut v: Value = serde_json::from_slice(&std::fs::read(ann.join(mods::MANIFEST)).unwrap()).unwrap();
         (v["author"], v["version"]) = (json!("Ann"), json!("3.0"));
         std::fs::write(ann.join(mods::MANIFEST), v.to_string()).unwrap();
@@ -3441,14 +3443,14 @@ mod tests {
     #[test]
     fn the_page_hears_of_a_leftover_archive() {
         let ctx = crate::modpack::tests::ctx();
-        let dir = Gone(mods::new_temp("left").unwrap());
-        let root = dir.0.join("mods");
-        let mut app = window(&ctx, &dir.0, false, &|_| None);
+        let dir = vicerpf_core::temp::folder("left").unwrap();
+        let root = dir.join("mods");
+        let mut app = window(&ctx, &dir, false, &|_| None);
         app.launcher = std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap());
-        app.game = mods::tests::game(&ctx, &dir.0);
+        app.game = mods::tests::game(&ctx, &dir);
         let edit: &[(&str, &[u8])] = &[("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)];
         for m in ["m1", "m2"] {
-            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir.0, m, edit), false).unwrap();
+            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir, m, edit), false).unwrap();
         }
         assert_eq!(get(&app, "/api/mods")["leftover"], Value::Null);
         for what in ["/api/order?name=m2&to=1", "/api/uninstall?name=m1"] {
@@ -3468,7 +3470,7 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir.0, "m1", edit), false).unwrap();
+            mods::install(&ctx, &app.game, &root, &mods::tests::a_mod(&dir, "m1", edit), false).unwrap();
             let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(root.join("rpf/b.rpf")).unwrap();
             let (_, body) = post(&app, "/api/uninstall?name=m1", Some(&root), b"");
             drop(held);
@@ -3509,10 +3511,10 @@ mod tests {
     fn a_dropped_zip_is_read_whole_and_keeps_its_name() {
         let sent = vec![7u8; 3000];
         let mut r = &sent[..];
-        assert!(receive(&mut r, 2000, "mod.zip", mods::new_temp("none/there")).is_err());
+        assert!(receive(&mut r, 2000, "mod.zip", vicerpf_core::temp::folder("none/there")).is_err());
         assert_eq!(r.len(), 1000, "the next request's bytes stay");
         for name in ["con.zip", "nul (1).zip", "better: hello.zip", "what?.zip ", "hello.zip"] {
-            let (gone, zip) = receive(&mut &sent[..], 3000, name, mods::new_temp("receive")).unwrap();
+            let (gone, zip) = receive(&mut &sent[..], 3000, name, vicerpf_core::temp::folder("receive")).unwrap();
             assert_eq!(std::fs::read(&zip).unwrap(), sent);
             assert_eq!(mods::zip_name(&zip), mods::zip_name(Path::new(name)), "{name}");
             assert_ne!(mods::zip_name(&zip), "mod", "{name}");
