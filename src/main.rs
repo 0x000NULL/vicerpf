@@ -1613,7 +1613,11 @@ impl Ctx {
         let all: Vec<&Entry> = a.entries.iter().filter(|e| e.name == h).collect();
         let typed = named.1.is_some();
         let mut fit: Vec<&Entry> = match &ext {
-            None => all.clone(),
+            // the name `extract` gives the entry whose type has no extension, if one has
+            None => match all.iter().copied().filter(|e| e.ty.is_some_and(|t| self.exe.ext(t).is_none())).collect::<Vec<_>>() {
+                one if one.len() == 1 => one,
+                _ => all.clone(),
+            },
             Some(_) => all.iter().copied().filter(fits).collect(),
         };
         if let Some(x) = &ext {
@@ -2705,6 +2709,14 @@ mod tests {
         let r = Repack::new("bothtypes", &[(H, Some(2), b"a"), (H, Some(5), b"b")], &[("0123456789abcdef.zmap", b"MAP")]);
         let e = format!("{:#}", r.run(false).unwrap_err());
         assert!(e.contains("fits 2 entries") && e.contains("types 2, 5"), "{e}");
+    }
+
+    /// `extract` gives an entry whose type has no extension a bare hash as its name, so that is what one means where
+    /// another entry has the hash too.
+    #[test]
+    fn repack_takes_a_bare_hash_for_the_type_without_an_extension() {
+        let r = Repack::new("noext", &[(H, Some(2), b"map"), (H, Some(4), b"four")], &[("0123456789abcdef", b"FOUR"), ("0123456789abcdef.zmap", b"MAP")]);
+        assert_eq!(r.run(false).unwrap(), want(&[(H, Some(2), "MAP"), (H, Some(4), "FOUR")]));
     }
 
     /// What `extract` named by the contents goes back to the entry without an extension; a hash with a type the

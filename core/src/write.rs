@@ -287,7 +287,9 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<(Vec<u8>, Vec<It
 }
 
 fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Result<(Vec<u8>, Vec<Item>, Vec<u64>)> {
-    let hit = |k: &(u64, Option<u8>), e: &crate::rpf::Entry| k.0 == e.name && (k.1.is_none() || k.1 == e.ty);
+    // a key without a type is for the entry without one, or, where the name has none, for all of its entries
+    let untyped: std::collections::HashSet<u64> = a.entries.iter().filter(|e| e.ty.is_none()).map(|e| e.name).collect();
+    let hit = |k: &(u64, Option<u8>), e: &crate::rpf::Entry| k.0 == e.name && (k.1 == e.ty || (k.1.is_none() && !untyped.contains(&k.0)));
     for k in edits.delete.iter().chain(edits.rename.iter().map(|r| &r.0)) {
         ensure!(a.entries.iter().any(|e| hit(k, e)), "{}: entry {:016x} is not in it", a.label, k.0);
     }
@@ -1387,6 +1389,28 @@ mod tests {
         };
         let first = build();
         assert!((0..40).all(|_| build() == first));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An entry without a type is taken out alone when another of its name has one: `repack --only` with a file for
+    /// the typed one asks for that.
+    #[test]
+    fn an_untyped_entry_is_taken_out_alone() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-untyped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.rpf");
+        empty_archive(&p, &[(COL_LOC, 24), (COL_NAME, 8)]);
+        let change = |ty, b: &[u8]| Change { name: 1, hash32: None, ty, bytes: b.to_vec(), raw: false, virt: None };
+        let build = |from: &str, to: &str, changes, edits: &Edits| {
+            let mut out = Vec::new();
+            rebuild_edits(&exe, &Archive::open(&exe, &dir.join(from))?, changes, edits, &mut out)?;
+            Ok::<_, anyhow::Error>(std::fs::write(dir.join(to), out)?)
+        };
+        build("a.rpf", "b.rpf", vec![change(None, b"untyped"), change(Some(2), b"typed")], &Edits::default()).unwrap();
+        build("b.rpf", "c.rpf", vec![change(Some(2), b"new")], &Edits { delete: vec![(1, None)], ..Default::default() }).unwrap();
+        let c = Archive::open(&exe, &dir.join("c.rpf")).unwrap();
+        assert_eq!(c.entries.iter().map(|e| (e.ty, c.read(&exe, e).unwrap())).collect::<Vec<_>>(), [(Some(2), b"new".to_vec())]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
