@@ -62,7 +62,7 @@ fn groups(ctx: &Ctx, game: &Path, src: &Path, known: &mut Known) -> Result<BTree
         }
         let member = if t == rel { String::new() } else if let Some(m) = rel.strip_prefix(&format!("{t}/")) { m.to_string() } else { rel[t.len()..].to_string() };
         // a store is listed by its path. An entry that cannot be looked up now is too, and its save says why
-        if !t.to_ascii_lowercase().ends_with(".ttpf") && modpack::archive_parts(game, &t).is_some() {
+        if !t.to_ascii_lowercase().ends_with(".ttpf") && (known.places.contains_key(&t) || modpack::archive_parts(game, &t).is_some()) {
             if let Ok(Some(p)) = entry_at(ctx, game, &t, &mut known.places) {
                 t = known.names.entry(p).or_insert(t).clone();
             }
