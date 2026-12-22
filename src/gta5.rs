@@ -32,7 +32,7 @@ pub enum Kind {
 }
 
 const RPF7: u32 = 0x5250_4637;
-const RSC7: u32 = 0x3743_5352;
+pub(crate) const RSC7: u32 = 0x3743_5352;
 const OPEN: u32 = 0x4E45_504F;
 
 /// A resource block's size from its flags (system or graphics): a base page of 0x200 << (flags & 0xF) times
@@ -48,7 +48,7 @@ fn flags_version(sys: u32, gfx: u32) -> u32 {
     (sys >> 28 & 0xF) << 4 | gfx >> 28 & 0xF
 }
 
-fn u32_at(d: &[u8], o: usize) -> Result<u32> {
+pub(crate) fn u32_at(d: &[u8], o: usize) -> Result<u32> {
     Ok(u32::from_le_bytes(d.get(o..o + 4).context("cut short")?.try_into().unwrap()))
 }
 
