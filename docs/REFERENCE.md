@@ -1065,6 +1065,12 @@ as text tables don't: a new `.zldbmt` in a language archive takes the location o
 sizes. The game loads a table its language's `textdatabases.zmt` names, so add its name there too (an `<Item>` in
 the list, `n` raised). Other resources (models, texture dictionaries) are replaced, not added.
 
+`repack` takes a file named by its hash (`0123456789abcdef.zmap`, as `extract` names an entry without a known
+name) for the entry with that hash and that extension. Two entries may share a hash and differ in extension only.
+A file with no extension is for the only entry of its hash. When more than one entry fits, or two files are for
+one entry, `repack` stops, names them and writes nothing. A hash with an extension the archive has no entry of is
+a new entry.
+
 `repack --only` makes a new archive: the folder's files are its only entries, laid out as the archive you
 give is (its columns and storage). Give a standalone archive, such as one `extract` wrote, or the whole chain
 is written:
@@ -1078,7 +1084,9 @@ The new archive keeps the id of the one it came from (header +0x10). Two archive
 one id may clash, so give it another (the id is not covered by the signature).
 
 Each writes a new copy of the archive on disk (never the original; the folder of `-o` is made when it
-does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. Entries left alone keep their bytes as
+does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. The copy is written under a temporary name beside `-o` and
+takes its name only when that check passed, so a command that stops leaves the file that was there as it was.
+Entries left alone keep their bytes as
 stored, encryption included. New contents are stored unencrypted, in the storage form of the entry they
 replace (docs/FORMAT.md, "Storage forms"): a resource as 16 zero bytes and chunks cut at its memory
 blocks, an ordinary file as 64 KiB chunks, a sound or nested archive as it is. A replaced entry keeps
