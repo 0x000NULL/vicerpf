@@ -375,7 +375,10 @@ fn listed(map: &str) -> Result<Vec<(usize, &str, &str)>> {
 fn for_stores(d: &[u8], map: &str, game: &Path, stores: &Stores) -> Result<(Vec<ForStore>, Vec<(String, String)>)> {
     let lines = listed(map)?;
     let named: HashSet<u32> = lines.iter().map(|l| joaat(l.1)).collect();
-    let c = convert_some(d, |name| named.contains(&joaat(name)))?;
+    let c = convert_some(d, |name| named.contains(&joaat(name))).with_context(|| {
+        let names: Vec<_> = lines.iter().take(5).map(|l| l.1).collect();
+        format!("the list names {}{}", names.join(", "), if lines.len() > 5 { format!(" and {} more", lines.len() - 5) } else { String::new() })
+    })?;
     let (virt, z) = crate::modpack::sized(&c.file).context("the .ztd does not read back")?;
     let textures = texture::dictionary(&XBOX_SERIES, z, virt as usize)?;
     let (mut out, mut left) = (Vec::<ForStore>::new(), c.left);
@@ -872,6 +875,9 @@ mod tests {
         let twin = vicerpf_core::hash::name64("my_twin");
         stores.duplicates(&[&b"EDUP"[..], &1u32.to_le_bytes(), &twin.to_le_bytes(), &1u64.to_le_bytes()].concat()).unwrap();
         assert!(for_stores(&car, "body, my_twin", &game, &stores).unwrap().0[0].path.ends_with("0000000000000001.png"));
+        // a mistyped name is in the error
+        let e = format!("{:#}", for_stores(&car, "bdoy, my_twin", &game, &stores).err().unwrap());
+        assert!(e.starts_with("the list names bdoy: no texture"), "{e}");
         assert!(run(&dir.join("nowhere")).unwrap_err().to_string().contains("no texture store"));
         run(&game).unwrap();
         assert!(run(&game).unwrap_err().to_string().contains("there already"));
