@@ -1146,8 +1146,9 @@ It doesn't read encrypted archives: those stop with an error.
 writes a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder.
 
 Seen in game under larp (2026-12-22), on the banshee: the game has the file's top speed, mass, brake force, traction
-bias, low-speed traction loss, steering lock and handbrake force, and the values it doesn't change stay stock. The
-inertia, drive bias, brake bias and three suspension values are converted too, but were not read back in the game.
+bias, low-speed traction loss, steering lock and handbrake force. Seven values it doesn't change were read too, and
+they stayed stock: speed cap, turn cap, upshift, gears, first gear, grip and wheel mass. The inertia, drive bias,
+brake bias and three suspension values are converted too, but were not read back in the game.
 
 ```
 vicerpf gta5 handling handling.meta --car ADDER --to banshee -o mymod

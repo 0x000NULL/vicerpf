@@ -465,7 +465,8 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
 - Entries are written in the order the game searches: by joaat, those without one first and by their 64-bit name
   (Names and types). The types without a joaat get none. Up to 0.9.9, vicerpf put a new entry after the last one, left
   a renamed one in its old place and gave a new nested archive a joaat. Writing such an archive again with a
-  later version puts it in order. An entry added by its hash alone has no joaat, because its name isn't known.
+  later version puts it in order. The name of an entry added by its hash alone isn't known. `repack` takes the joaat
+  of another entry with the same hash, when there is one. `mod pack` gives it none.
   An archive without the joaat column (audio.rpf, script.rpf, story000_script.rpf and many nested ones) doesn't get
   one, so the game can't find a new file there whose type it looks up by joaat. vicerpf doesn't warn about it yet.
 - Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the

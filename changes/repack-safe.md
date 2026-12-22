@@ -1,5 +1,5 @@
 - `repack` now puts a file named by its hash into the entry with the same extension, also where two types share one (.znmd). It used to take the first entry with that hash, so it could replace the wrong one. When it can't tell which entry you mean, it stops and names them.
-- `repack` now finds the joaat of a new file named by its hash from any entry with that hash. When none has one, it warns you that the game may not find the file.
+- `repack` now finds the joaat of a new file named by its hash from any entry with that hash. When none has one, but other files in the archive do, it warns you that the game may not find the file.
 - `replace`, `add`, `delete`, `rename` and `repack` only touch the `-o` file once the new archive is written and checked. Before, a command that failed could leave an empty or broken file in place of a good one. `map export -o` and `diff --changelog` work the same way now. `-o NUL` and `-o /dev/null` still work.
 - `patch` of `vicerpf mcp` no longer writes a damaged archive when the one it reads was replaced while the server ran. The server now sees the new file.
 - A damaged archive that gives an entry an impossible size is now an error, in `extract` too. Before, it could stop the program or take all the memory.
