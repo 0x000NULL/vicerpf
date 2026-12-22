@@ -868,14 +868,16 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
         return Ok(None);
     }
     let doc = Doc::parse(d, virt)?.context("this PSIN file is not of the kind whose data converts")?;
-    let (own, arrays) = own_arrays(&doc)?;
-    let own = roxmltree::Document::parse(&own).context("the entry's own XML")?;
+    let (own_xml, arrays) = own_arrays(&doc)?;
+    let own = roxmltree::Document::parse(&own_xml).context("the entry's own XML")?;
     let index: HashMap<roxmltree::NodeId, usize> = own.descendants().filter(|n| n.has_attribute("n")).enumerate().map(|(i, n)| (n.id(), i)).collect();
     ensure!(index.len() == arrays.len(), "{} arrays in the XML, {} walked", index.len(), arrays.len());
     // (the array's place in that order, the numbers of its items taken out, where it is in the XML) for each array the
-    // walk comes to, and the XML's edits: each item's text cut, each array's n set to what it keeps
-    let (mut gone, mut cut) = (Vec::new(), Vec::new());
-    fn walk(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, gone: &mut Vec<(usize, Vec<usize>, usize)>, cut: &mut Vec<(std::ops::Range<usize>, String)>) -> Result<()> {
+    // walk comes to, and the XML's edits: each item's text cut, each array's n set to what it keeps; the same edits of
+    // the entry's own XML
+    type Cuts = Vec<(std::ops::Range<usize>, String)>;
+    let (mut gone, mut cut, mut own_cut) = (Vec::new(), Cuts::new(), Cuts::new());
+    fn walk(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, gone: &mut Vec<(usize, Vec<usize>, usize)>, cut: &mut Cuts, own_cut: &mut Cuts) -> Result<()> {
         let (mut gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
         let n_items = gk.len();
         // the items new="1" adds are not in the old array: the rest pair up with its own
@@ -891,6 +893,7 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
                 ensure!(k < ok.len(), "line {}: an item added in this XML cannot also be deleted", line(*c));
                 here.push(k);
                 cut.push((c.range(), String::new()));
+                own_cut.push((ok[k].range(), String::new()));
             }
         }
         if let Some(&i) = index.get(&o.id()) {
@@ -899,10 +902,11 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
         if !here.is_empty() {
             let n = g.attribute_node("n").context("an array without n")?.range_value();
             cut.push((n, (n_items - here.len()).to_string()));
+            own_cut.push((o.attribute_node("n").context("an array without n")?.range_value(), (ok.len() - here.len()).to_string()));
         }
-        gk.into_iter().zip(ok).enumerate().filter(|(k, _)| !here.contains(k)).try_for_each(|(_, (g, o))| walk(x, g, o, index, gone, cut))
+        gk.into_iter().zip(ok).enumerate().filter(|(k, _)| !here.contains(k)).try_for_each(|(_, (g, o))| walk(x, g, o, index, gone, cut, own_cut))
     }
-    walk(&x, x.root_element(), own.root_element(), &index, &mut gone, &mut cut)?;
+    walk(&x, x.root_element(), own.root_element(), &index, &mut gone, &mut cut, &mut own_cut)?;
     let line = |at: usize| x.text_pos_at(at).row;
     // a mark the walk did not come to would still be there the next time round
     for n in x.descendants().filter(marked) {
@@ -950,12 +954,33 @@ fn removed(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, String)>> 
     if out.starts_with(b"PSIN") {
         checksum(&mut out);
     }
-    cut.sort_by_key(|r| std::cmp::Reverse(r.0.start));
-    let mut xml = xml.to_string();
-    for (r, t) in cut {
-        xml.replace_range(r, &t);
+    let without = |xml: &str, mut cut: Cuts| {
+        cut.sort_by_key(|r| std::cmp::Reverse(r.0.start));
+        let mut xml = xml.to_string();
+        for (r, t) in cut {
+            xml.replace_range(r, &t);
+        }
+        xml
+    };
+    // a reference to an item that moved shows another one now: the file has to read as its own XML without the items
+    let want = without(&own_xml, own_cut);
+    let got = own_arrays(&Doc::parse(&out, virt)?.context("the file does not read after the delete")?)?.0;
+    let (want, got) = (roxmltree::Document::parse(&want)?, roxmltree::Document::parse(&got)?);
+    if let Some(n) = differs(want.root_element(), got.root_element()) {
+        bail!("something else in the file points at an item that is deleted here, or at one after it, and would show other values (<{}>): these items cannot be deleted", n.tag_name().name());
     }
-    Ok(Some((out, xml)))
+    Ok(Some((out, without(xml, cut))))
+}
+
+/// The first element of `a` that is not the same in `b`: its name, attributes, text or number of elements.
+fn differs<'a>(a: roxmltree::Node<'a, 'a>, b: roxmltree::Node) -> Option<roxmltree::Node<'a, 'a>> {
+    let elements = |n: roxmltree::Node| n.children().filter(|c| c.is_element()).count();
+    let attributes = |n: roxmltree::Node| n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect::<Vec<_>>();
+    let text = |n: roxmltree::Node| n.text().unwrap_or("").trim().to_string();
+    if a.tag_name() != b.tag_name() || attributes(a) != attributes(b) || text(a) != text(b) || elements(a) != elements(b) {
+        return Some(a);
+    }
+    a.children().filter(|c| c.is_element()).zip(b.children().filter(|c| c.is_element())).find_map(|(a, b)| differs(a, b))
 }
 
 /// `d` (`virt` bytes of virtual block) with copies of items of `a` (array `i` of `own_arrays`) put in
@@ -1606,6 +1631,30 @@ mod tests {
                 assert!(e.contains("shares some of its items"), "{e}");
             }
         }
+    }
+
+    /// A reference of the root to a record of its own array: a delete that would move the record is refused, one after
+    /// it is not.
+    #[test]
+    fn a_delete_that_moves_what_a_reference_points_at_is_refused() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 5, 0, 0xA1), (0x62, 0x10, 7, 0, 0)];
+        let mut root = 1u64.to_le_bytes().to_vec();
+        root.extend([3, 0, 3, 0, 0, 0, 0, 0]);
+        root.extend((1u64 | 4 << 20).to_le_bytes());
+        let d = psin(&[(0xA1, u32s(&[10, 30, 50])), (0xC1, root)], &[(0xA1, 4, rec), (0xC1, 0x18, top)], 2);
+        let x = to_xml(&d, 0, &Dict(&|_: u32| None)).unwrap().unwrap();
+        assert_eq!(x.matches(">30<").count(), 2, "{x}");
+        let del = |v: &str| {
+            let i = x[..x.find(v).unwrap()].rfind("<Item").unwrap();
+            format!("{}<Item delete=\"1\"{}", &x[..i], &x[i + 5..])
+        };
+        for v in [">10<", ">30<"] {
+            let e = format!("{:#}", apply(&d, 0, &del(v)).unwrap_err());
+            assert!(e.contains("points at an item"), "{e}");
+        }
+        let y = to_xml(&apply(&d, 0, &del(">50<")).unwrap(), 0, &Dict(&|_: u32| None)).unwrap().unwrap();
+        assert_eq!((y.matches(">30<").count(), y.contains(">50<")), (2, false), "{y}");
     }
 
     /// `delete` where nothing of the file can go is refused with the line it is on: in an added item, and
