@@ -283,7 +283,7 @@ at a chunk boundary.
 
 The map blocks are not one after the other in memory: a virtual block of 0xF0A20 bytes was given 0xF0000 at
 0x301DD00000 and 0xA20 at 0x301C39F000. So a structure, or an array of them, that lies across the end of the
-whole 64 KiB part is broken. vicerpf up to 0.9.8 could write one when it added items to a PSO resource: the
+whole 64 KiB part is broken. vicerpf up to 0.9.9 could write one when it added items to a PSO resource: the
 archetypes of such a `.ztyp` lay across 0xF0000, and the game, which constructs them one after the other
 (0x144E95360), stopped at a write past the first block's end (0x144E95778, from its crash dump, 2026-12-21).
 Now the block is padded to a whole 64 KiB then, and `verify --deep`, `mod check` and `mod pack` name a region

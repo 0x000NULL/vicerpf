@@ -2201,7 +2201,7 @@ pub(crate) mod tests {
         std::fs::write(src.join("stream/vh_test.ztyp"), &entry).unwrap();
         let err = format!("{:#}", pack_loose(&ctx, &dir, &src, &tmp.join("out2")).unwrap_err());
         assert!(err.contains("stream/vh_test.ztyp: not a loose resource"), "{err}");
-        // the first region moved across the edge at 0x10000, as builds up to 0.9.8 could write it: refused under
+        // the first region moved across the edge at 0x10000, as builds up to 0.9.9 could write it: refused under
         // stream/, at the entry's path, and there as a sized resource file
         let virt = e.virt as usize;
         let mut bad = entry[..virt].to_vec();

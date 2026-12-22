@@ -1139,7 +1139,7 @@ file, as `cat --loose` writes it, or a sized one (`VRES`), since those say where
 A new resource is checked as a replacement is: `mod check` and `mod pack` (with `--loose` too) refuse one that doesn't
 read as what its name says, that holds no model, texture or vertex buffer, or that is of another kind than the archive's
 own ones of its type. An empty texture dictionary with a good header passes, since the game has some. A damaged file is
-an error with the file's name. Two things are not checked: a new clip (`.zcd`) is not read through, since vicerpf does
+an error that names the file, or its entry's hash. Two things are not checked: a new clip (`.zcd`) is not read through, since vicerpf does
 not decode every clip of the game yet, and a file under `stream/` has no archive to compare its kind with. A resource of
 a type vicerpf does not read goes in unread.
 

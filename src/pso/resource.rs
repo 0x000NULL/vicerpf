@@ -71,12 +71,12 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
 }
 
 /// Why the game would not read the PSO resource `d` as it is written: a region across two of its memory blocks,
-/// as vicerpf up to 0.9.8 could leave an array it grew. None when there is none, or `d` is not one that reads.
+/// as vicerpf up to 0.9.9 could leave an array it grew. None when there is none, or `d` is not one that reads.
 pub(crate) fn cut_region(d: &[u8], virt: usize) -> Option<String> {
     let doc = parse(d, virt).ok()?;
     let (i, cut) = vicerpf_core::write::cut_part(virt, d.len().checked_sub(virt)?, doc.blocks.iter().map(|b| (b.1, b.2)))?;
     let (ty, at, len) = doc.blocks[i];
-    Some(format!("region {} (type {ty:08x}, 0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}: the game crashes on it. Builds up to 0.9.8 wrote this when they added items: make the file again from its XML", i + 1))
+    Some(format!("region {} (type {ty:08x}, 0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}: the game crashes on it. Builds up to 0.9.9 wrote this when they added items: make the file again from its XML", i + 1))
 }
 
 #[cfg(test)]

@@ -258,14 +258,14 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
 }
 
 /// Why the game would not read the clip `d` as it is written: a sequence across two of its memory blocks, as
-/// vicerpf 0.6.0 to 0.9.8 could leave one it wrote again. None when there is none, or `d` does not read.
+/// vicerpf 0.6.0 to 0.9.9 could leave one it wrote again. None when there is none, or `d` does not read.
 pub(crate) fn cut_sequence(d: &[u8], virt: usize) -> Option<String> {
     let v = d.get(..virt)?;
     let hs: Vec<usize> = heads(v).ok()?.into_iter().flat_map(|(_, s)| s).collect();
     let parts = hs.iter().map(|&h| u32_at(v, h + 4).map(|n| (h, 0x20 + n as usize))).collect::<Result<Vec<_>>>().ok()?;
     let (i, cut) = vicerpf_core::write::cut_part(virt, d.len() - virt, parts.iter().copied())?;
     let (at, len) = parts[i];
-    Some(format!("a sequence (0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}. Builds 0.6.0 to 0.9.8 could write this from an edited .glb: make the clip again from it"))
+    Some(format!("a sequence (0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}. Builds 0.6.0 to 0.9.9 could write this from an edited .glb: make the clip again from it"))
 }
 
 /// One sequence's frames of slots.
