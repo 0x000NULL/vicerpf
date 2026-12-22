@@ -933,7 +933,7 @@ pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
     let held = cfg!(windows) && e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| matches!(io.raw_os_error(), Some(32 | 33)));
     let one = |t: String| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
     if held {
-        (3, format!("a game file is open in another program, most likely the running game: close the game and run this again ({})", one(format!("{e:#}"))))
+        (3, format!("a game file is open in another program, most likely the running game: close the game and try again ({})", one(format!("{e:#}"))))
     } else {
         (1, one(explain(e)))
     }
@@ -2594,7 +2594,7 @@ mod tests {
         assert_eq!(failure(&many), (1, "checking the mod: a.rpf: one problem; b.rpf: another".to_string()));
         if cfg!(windows) {
             let (code, line) = failure(&anyhow::Error::from(std::io::Error::from_raw_os_error(32)).context("opening packs.rpf"));
-            assert!(code == 3 && line.starts_with("a game file is open in another program") && line.contains("opening packs.rpf") && !line.contains('\n'), "{line}");
+            assert!(code == 3 && line.starts_with("a game file is open in another program") && line.contains("close the game and try again (opening packs.rpf") && !line.contains('\n'), "{line}");
         }
     }
 

@@ -15,7 +15,7 @@
 
 use crate::{modpack, mods, unconvert, Ctx};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,8 +81,19 @@ fn readable(g: &Group) -> Result<()> {
 
 /// Whether `e` can end without another save: the system refused a file (another program holds it, no rights
 /// to it). Not for one that is missing: when it is back, that counts as a save.
-fn may_end(e: &anyhow::Error) -> bool {
+pub(crate) fn may_end(e: &anyhow::Error) -> bool {
     e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| e.raw_os_error().is_some() && e.kind() != std::io::ErrorKind::NotFound)
+}
+
+/// `p` as an argument of a command to paste: absolute, in quotes. A backslash before the closing quote would
+/// take the quote into the argument on Windows (`"G:\"`), so a path that ends in one gets a `.` after it.
+fn quoted(p: &Path) -> String {
+    let p = if p.as_os_str().is_empty() { Path::new(".") } else { p };
+    let mut s = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
+    if cfg!(windows) && s.ends_with('\\') {
+        s.push('.');
+    }
+    format!("\"{s}\"")
 }
 
 /// One line of `watch`.
@@ -372,7 +383,7 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
         // the command that made watch stop may still be at work
         wait_for_lock(root);
         let back = mods::redeploy(ctx, game, root).with_context(|| {
-            let again = format!("`vicerpf mod redeploy \"{}\" --mods \"{}\"`", game.display(), root.display());
+            let again = format!("`vicerpf mod redeploy {} --mods {}`", quoted(game), quoted(root));
             // an install that stopped it may have rebuilt them
             let hold = if r.is_err() { "may still hold" } else { "still hold" };
             format!("the archives in {} {hold} the live folder's edits. Fix the cause, then run {again} (Redeploy all in the window). The cause", out.display())
@@ -395,8 +406,8 @@ fn run(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, stop: &AtomicBool
 fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Installed, mut seen: Seen, stop: &AtomicBool) -> Result<()> {
     let first = groups(ctx, game, src, &mut seen.known)?;
     let packed: BTreeMap<String, (u64, u64)> = first.keys().filter(|t| !t.to_ascii_lowercase().ends_with(".ttpf")).filter_map(|t| Some((t.clone(), place(ctx, out, t).ok()?))).collect();
-    // the saves whose error was printed and that are tried again
-    let mut said: BTreeMap<String, Stamp> = BTreeMap::new();
+    // the saves that are tried again, and the errors printed for each: another reason is printed too, each one once
+    let mut said: BTreeMap<String, (Stamp, BTreeSet<String>)> = BTreeMap::new();
     say(false, &format!("watching {} (Ctrl+C stops); same-size edits go into the running game's archives", src.display()));
     while !stop.load(Ordering::SeqCst) {
         std::thread::sleep(std::time::Duration::from_millis(700));
@@ -427,9 +438,13 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Install
                 Ok(()) => say(false, &format!("updated {t}")),
                 Err(e) if e.is::<Rebuilt>() => return Err(e),
                 Err(e) if may_end(&e) => {
-                    if said.get(t) != Some(&st) {
-                        say(true, &format!("{t}: {e:#}. It is tried again until it works"));
-                        said.insert(t.clone(), st);
+                    let e = format!("{e:#}");
+                    let (of, errors) = said.entry(t.clone()).or_default();
+                    if *of != st {
+                        (*of, *errors) = (st, BTreeSet::new());
+                    }
+                    if errors.insert(e.clone()) {
+                        say(true, &format!("{t}: {e}. It is tried again until it works"));
                     }
                     continue;
                 }
@@ -442,7 +457,7 @@ fn watch(ctx: &Ctx, game: &Path, src: &Path, out: &Path, installed: &mut Install
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::modpack::tests::{archive, ctx};
     use crate::texttable::{self, tests::table};
@@ -492,6 +507,42 @@ mod tests {
     /// Three looks of `watch` and more.
     fn a_while() {
         std::thread::sleep(std::time::Duration::from_millis(2500));
+    }
+
+    /// Keeps every program from opening `p`, its time unchanged, until the returned function is called. None
+    /// when that cannot be done (root opens any file).
+    pub(crate) fn hold(p: &Path) -> Option<Box<dyn FnOnce()>> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // `watch` may have it open just now
+            let f = (0..100).find_map(|_| std::fs::OpenOptions::new().read(true).share_mode(0).open(p).map_err(|_| std::thread::sleep(std::time::Duration::from_millis(20))).ok());
+            let f = f.unwrap();
+            Some(Box::new(move || drop(f)))
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let rights = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+            rights(p, 0);
+            let (root, p) = (std::fs::File::open(p).is_ok(), p.to_path_buf());
+            (!root).then(|| Box::new(move || rights(&p, 0o644)) as Box<dyn FnOnce()>)
+        }
+    }
+
+    /// The paths of a command to paste: absolute, and the closing quote stays one.
+    #[test]
+    fn a_path_in_a_command_is_absolute_and_quoted() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(quoted(Path::new("")), format!("\"{}\"", here.display()));
+        assert_eq!(quoted(Path::new("my mods")), format!("\"{}\"", here.join("my mods").display()));
+        #[cfg(windows)]
+        for (p, want) in [(r"G:\", r#""G:\.""#), (r"C:\my mods\", r#""C:\my mods\.""#), (r"C:\my mods", r#""C:\my mods""#), ("C:/my mods/", r#""C:\my mods\.""#)] {
+            assert_eq!(quoted(Path::new(p)), want);
+        }
+        // a backslash is a part of the name there
+        #[cfg(unix)]
+        assert_eq!(quoted(Path::new("/my mods\\")), "\"/my mods\\\"");
     }
 
     /// A whole file and an edit of one entry make the contents the way `mod pack` does: the edit goes on
@@ -823,6 +874,37 @@ mod tests {
         });
         assert!(during, "the pack had ended before the save: this run shows nothing");
         assert_eq!(got, ["AAAA CCCC", "AAAA DDDD", "AAAA BBBB"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A save that waits for one file and then for another says so, each reason once.
+    #[test]
+    fn another_reason_for_the_same_save_is_said_once_too() {
+        let ctx = ctx();
+        let (dir, game, _) = setup(&ctx, "livereasons");
+        let (src, out) = (dir.join("src"), dir.join("out"));
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        let (t, new) = (src.join("x.rpf/t.txt"), dir.join("new.txt"));
+        std::fs::write(&t, b"AAAA CCCC").unwrap();
+        watching(&game, &src, &out, |count| {
+            let Some(free_archive) = hold(&out.join("x.rpf")) else { return };
+            std::fs::write(&new, b"AAAA DDDD").unwrap();
+            std::fs::rename(&new, &t).unwrap();
+            assert_eq!(count("x.rpf/t.txt: "), 1);
+            a_while();
+            assert_eq!(count("x.rpf/t.txt: "), 1);
+            let free_save = hold(&t).unwrap();
+            a_while();
+            assert_eq!((count("x.rpf/t.txt: "), count(&format!("x.rpf/t.txt: reading {}", src.display()))), (2, 1));
+            // back to the first one, which was said
+            free_save();
+            a_while();
+            assert_eq!(count("x.rpf/t.txt: "), 2);
+            free_archive();
+            assert_eq!(count("updated x.rpf/t.txt"), 1);
+            assert_eq!(texts(&ctx, &out).unwrap()[0], "AAAA DDDD");
+        })
+        .unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
