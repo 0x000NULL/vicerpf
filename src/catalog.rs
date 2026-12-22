@@ -449,13 +449,7 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
     let lookup = |h: u32| names.get(&h).cloned();
     let dict = crate::psin::Dict(&lookup);
     // weapons, clothing and kits: the item database, by group
-    let path = format!("{}/pack/story000/story000.rpf/data/itemdatabase/catalog_sp.rpf/catalog_sp{}", game.display(), ctx.exe.platform.ext("mt"));
-    let (a, e) = ctx.open(&path)?;
-    let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.with_context(|| format!("{path} is not an entry"))?)?, &dict).context("catalog_sp")?;
-    let mut items = catalog_items(&xml);
-    anyhow::ensure!(!items.is_empty(), "catalog_sp has no items this version can read");
-    items.sort();
-    items.dedup();
+    let items = database_items(ctx, game, &dict)?;
     for (g, kind) in GROUPS {
         out.extend(items.iter().filter(|i| i.1 == g).map(|&(k, _)| item(kind, hex8(k), String::new(), hex8(k), text(k))));
     }
@@ -641,9 +635,26 @@ fn ped_drawables(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Vec<Str
     metaped_paths(ctx, game, &want).with_context(|| format!("ped {key:016x}"))
 }
 
+/// The item database's items (`catalog_sp`), sorted, each with its group.
+fn database_items(ctx: &Ctx, game: &Path, dict: &crate::psin::Dict) -> Result<Vec<(u32, u32)>> {
+    let path = format!("{}/pack/story000/story000.rpf/data/itemdatabase/catalog_sp.rpf/catalog_sp{}", game.display(), ctx.exe.platform.ext("mt"));
+    let (a, e) = ctx.open(&path)?;
+    let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.with_context(|| format!("{path} is not an entry"))?)?, dict).context("catalog_sp")?;
+    let mut items = catalog_items(&xml);
+    anyhow::ensure!(!items.is_empty(), "catalog_sp has no items this version can read");
+    items.sort();
+    items.dedup();
+    Ok(items)
+}
+
 /// The drawable of the clothing item `key` (its catalog key), as a path of the metapeds archives: a part of one of the
 /// two playable characters' kits, by `item_drawable`.
 fn clothing_drawable(ctx: &Ctx, exe: &Path, game: &Path, key: u32) -> Result<Vec<String>> {
+    // the kits have parts that are no clothing item too: heads, hair, nails
+    let names = crate::convert::joaat_names(exe)?;
+    let lookup = |h: u32| names.get(&h).cloned();
+    let clothing = GROUPS.iter().find(|g| g.1 == "clothing").map(|g| g.0);
+    anyhow::ensure!(database_items(ctx, game, &crate::psin::Dict(&lookup))?.iter().any(|i| i.0 == key && Some(i.1) == clothing), "no clothing item has the key {key:08x}");
     for kit in ["player_story000_00", "player_story000_01"] {
         let xml = kit_xml(ctx, exe, game, vicerpf_core::hash::name64(kit))?.with_context(|| format!("the game has no kit {kit}"))?;
         if let Some(d) = item_drawable(&xml, key)? {
@@ -1306,6 +1317,11 @@ mod tests {
         // 1.0.2.1 has these many, in the order of KINDS
         let counts = super::KINDS.map(|k| items.iter().filter(|i| i.kind == k).count());
         assert_eq!(counts, [131, 327, 2715, 4859, 1452, 51953, 830, 1396]);
+        // parts of the players' kits that are no clothing item
+        for key in [0xDDE9_3772, 0xBDD6_67CD, 0xFE41_A91E] {
+            let e = super::clothing_drawable(&ctx, &dir.join("game_scarlett_master.exe"), &dir, key).unwrap_err();
+            assert!(e.to_string().contains("no clothing item"), "{key:08x}: {e:#}");
+        }
     }
 
     #[test]

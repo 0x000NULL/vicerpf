@@ -911,8 +911,8 @@ Checked against what ViceHook read in the game (17 entries of weapon, clothing, 
 
 `vicerpf catalog glb <game folder> <kind> <key> -o <file.glb>` writes the model of one entry of the export as one
 glTF binary to make a thumbnail from. The kind is `vehicle`, `weapon`, `ped` or `clothing` and the key is the export's. It exits
-0 with the file written, or non-zero with a one-line reason. The file holds only the highest level of detail (a ped:
-the one its kit names), with no glass, skins or animation, and each material keeps only its base colour texture,
+0 with the file written, or non-zero with a one-line reason. The file holds only the highest level of detail (a ped or
+a clothing item: the one its kit names), with no glass, skins or animation, and each material keeps only its base colour texture,
 embedded as PNG at 512 pixels a side or less (the rest of a material keeps its colour factor). It needs no name list.
 
 - A vehicle is its body, `<folder>_hi.zft` in one of the 45 vehicle archives of levels.rpf, with its rims and tyres
@@ -934,7 +934,7 @@ embedded as PNG at 512 pixels a side or less (the rest of a material keeps its c
   out as one piece of clothing. In 1.0.2.1, of every tenth ped of the export (272), the 22 animals and a shop
   mannequin come out and the 249 people are refused.
 - A clothing item is one piece on its own, with nobody in it: for now, one that is a part of a playable character's
-  kit (`player_story000_00` or `_01`), 269 of the export's 4,859. The item's part names the part it is a style of,
+  kit (`player_story000_00` or `_01`): 269 of the export's 4,859, and one more whose drawable is not in the archives. The item's part names the part it is a style of,
   and that one lists its shapes, each with a drawable. The picture is of the shape named Base, or of the first one
   where there is no Base. Styles of one part share the drawable, so their pictures are the same: the game puts a
   style's own colours on with its material system, which this does not read. Any other item exits non-zero.

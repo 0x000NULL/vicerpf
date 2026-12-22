@@ -479,7 +479,7 @@ enum Cmd {
         /// With export: the folder for <kind>.json and <kind>.csv; with glb: the .glb file
         #[arg(long, short)]
         out: Option<PathBuf>,
-        /// With glb: the kind (vehicle, weapon or ped) and the key, as catalog export gives them
+        /// With glb: the kind (vehicle, weapon, ped or clothing) and the key, as catalog export gives them
         what: Vec<String>,
     },
     /// A new model in a donor prop's place: `convert`'s .glb of the donor with its vertices moved to draw MODEL (a
