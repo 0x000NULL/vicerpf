@@ -349,14 +349,40 @@ impl App<'_> {
         Ok(v)
     }
 
+    /// What an XML edit of `p` is made of and applied to, with its virtual length: the whole file staged for it, as `mod pack`
+    /// takes the two, or the game's own. Only a whole file that is not there counts as none. An entry that does not read as
+    /// XML is the game's own.
+    fn base(&self, p: &str) -> Result<(Arc<Vec<u8>>, u64)> {
+        let own = self.bytes(p)?;
+        let (a, e) = self.file(p)?;
+        let e = self.tree.entry(a, e).1;
+        if !own.starts_with(b"PSIN") && !own.starts_with(crate::rbf::MAGIC) && !convert::pso_resource(&own) {
+            return Ok((own, e.virt));
+        }
+        let f = under(&self.work, p.trim_start_matches('/'))?;
+        // a folder there holds files staged for parts of the entry
+        if f.is_dir() {
+            return Ok((own, e.virt));
+        }
+        match std::fs::read(&f) {
+            Ok(d) => {
+                let virt = if e.virt > 0 { (d.len() as u64).saturating_sub(e.size - e.virt) } else { 0 };
+                Ok((Arc::new(d), virt))
+            }
+            Err(x) if x.kind() == std::io::ErrorKind::NotFound => Ok((own, e.virt)),
+            Err(x) => Err(x).with_context(|| format!("reading {}, the whole file staged for this entry", f.display())),
+        }
+    }
+
+    /// Entry `p` as text. XML is that of the whole file staged for it, if there is one (`base`).
     fn text(&self, p: &str) -> Result<Reply> {
-        let d = self.bytes(p)?;
+        let (d, virt) = self.base(p)?;
         let lookup = |h: u32| self.dict.get(&h).cloned();
         let dict = crate::psin::Dict(&lookup);
         let (body, kind) = if d.starts_with(b"PSIN") {
             (convert::psin_xml(&d, &dict)?.into_bytes(), "application/xml")
         } else if convert::pso_resource(&d) {
-            (crate::pso::to_xml(&d, self.virt(p)?, &dict)?.context("its data does not decode")?.into_bytes(), "application/xml")
+            (crate::pso::to_xml(&d, virt, &dict)?.context("its data does not decode")?.into_bytes(), "application/xml")
         } else if d.starts_with(crate::rbf::MAGIC) {
             (crate::rbf::to_xml(&d)?.into_bytes(), "application/xml")
         } else if texttable::is_table(&d) {
@@ -445,11 +471,10 @@ impl App<'_> {
         Ok(Reply { status: "200 OK", kind: "audio/wav", body, name: Some(format!("{i:03}_{:08x}.wav", s.hash)) })
     }
 
-    /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
-    /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     /// An entity of map file `p` (found by `x`, `y`, `z` and its archetype `a`, hex) moved (`do=move`),
     /// copied (`do=copy`) to `tx`, `ty`, `tz`, or deleted (`do=delete`): the edit goes into the file's
-    /// staged XML (the entry's own when none is staged yet), which is staged again.
+    /// staged XML (that of `text` when none is staged yet), which is staged again. A staged XML that does not
+    /// read stops it: starting afresh would undo what is in there.
     fn entity(&self, p: &str, q: &HashMap<String, String>) -> Result<Value> {
         let f = |k: &str| -> Result<f32> { q.get(k).and_then(|v| v.parse().ok()).with_context(|| format!("{k} is not a number")) };
         let pos = [f("x")?, f("y")?, f("z")?];
@@ -463,12 +488,15 @@ impl App<'_> {
         let staged = under(&self.work, &format!("{}.xml", p.trim_start_matches('/')))?;
         let xml = match std::fs::read(&staged) {
             Ok(b) => String::from_utf8(b)?,
-            Err(_) => String::from_utf8(self.text(p)?.body)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::from_utf8(self.text(p)?.body)?,
+            Err(e) => return Err(e).with_context(|| format!("reading {}, your staged edit of this file", staged.display())),
         };
         let xml = map::edit(&xml, pos, a, what).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
         self.stage(p, ".xml", xml.as_bytes())
     }
 
+    /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
+    /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
         // what is wrong with the request (no such entry, a file of the wrong form or size) is the caller's: 400
         self.check_stage(p, as_, body).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
@@ -506,12 +534,14 @@ impl App<'_> {
         // broken XML or JSON (an added map entity it cannot copy, a value out of range) is refused now, not at Build
         if [".xml", ".json", ".opus", ".wav"].iter().any(|x| as_.ends_with(x)) {
             let (_, ent) = self.tree.entry(a, e);
-            let tmp = std::env::temp_dir().join(format!("vicerpf-gui-check-{}-{}", std::process::id(), as_.rsplit(['/', '.']).next().unwrap_or("x")));
-            std::fs::write(&tmp, body)?;
+            // two files may be checked at once: each gets a folder of its own, gone when this is done, however it ends
+            let tmp = Gone(mods::new_temp("check")?);
+            let file = tmp.0.join(format!("x.{}", as_.rsplit(['/', '.']).next().unwrap_or("x")));
+            std::fs::write(&file, body).with_context(|| format!("writing {}", file.display()))?;
             let m = as_.strip_prefix('/').unwrap_or(as_).to_string();
-            let back = unconvert::entry(&self.ctx.plugins, self.ctx.exe.platform, &self.bytes(p)?, &self.ctx.name(ent), ent.virt, &[(m, tmp.clone())]);
-            let _ = std::fs::remove_file(&tmp);
-            back?;
+            // an XML is of the whole file staged before it, if there is one, and goes back into that
+            let (base, virt) = if as_ == ".xml" { self.base(p)? } else { (self.bytes(p)?, ent.virt) };
+            unconvert::entry(&self.ctx.plugins, self.ctx.exe.platform, &base, &self.ctx.name(ent), virt, &[(m, file)])?;
         }
         // a whole file for an entry is judged as `mod check` judges it
         if as_.is_empty() {
@@ -2123,6 +2153,164 @@ mod tests {
         let l = get(&app, "/api/launcher");
         assert_eq!((&l["chosen"], &l["id"], &l["root"]), (&json!(true), &json!("victory"), &json!(root)));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A window on one archive, `x.rpf` in `d`, with these files: the window and the files' paths.
+    fn window_on<'a>(ctx: &'a Ctx, d: &Path, files: Vec<(&str, Vec<u8>)>) -> (App<'a>, Vec<String>) {
+        use vicerpf_core::rpf::{Archive, COL_LOC, COL_NAME};
+        let names: Vec<u64> = files.iter().map(|f| vicerpf_core::hash::name64(f.0)).collect();
+        modpack::tests::archive(ctx, &d.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], files.into_iter().map(|(n, b)| (n, None, b)).collect());
+        let mut a = Archive::open(&ctx.exe, &d.join("x.rpf")).unwrap();
+        a.label = "x.rpf".into();
+        let paths = names.iter().map(|n| format!("/x.rpf/{}", ctx.name(a.entries.iter().find(|e| e.name == *n).unwrap()))).collect();
+        let mut app = window(ctx, d, false, &|_| None);
+        app.tree = Tree::from_archives(ctx, vec![a]);
+        (app, paths)
+    }
+
+    const POSITION: (u32, &str) = (0x01166164, "position");
+
+    /// A map file with one entity at 1, 2, 3 and a value beside it.
+    fn a_map(value: u32) -> Vec<u8> {
+        let entity: &[_] = &[(POSITION.0, 0, 50, 0, 0), (0xA023A02C, 12, 74, 0, 0), (0xBF74DFA7, 16, 33, 0, 0)];
+        let top: &[_] = &[(0xCCAB9307, 0, 82, 1, 0), (0x100, 0, 7, 0, 0), (0x99, 0x10, 21, 0, 0)];
+        let mut e: Vec<u8> = [1f32, 2.0, 3.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+        e.extend(0x1234u32.to_le_bytes());
+        e.extend(600f32.to_le_bytes());
+        let mut root = 2u64.to_le_bytes().to_vec();
+        root.extend([1, 0, 1, 0, 0, 0, 0, 0]);
+        root.extend(value.to_le_bytes());
+        root.extend([0; 12]);
+        crate::pso::tests::psin(&[(0xCE501483, e), (0xB3, 1u64.to_le_bytes().to_vec()), (0xC1, root)], &[(0xCE501483, 20, entity), (0xC1, 0x20, top)], 3)
+    }
+
+    /// With a changed whole file staged, an edit starts from that file: Build applies the edit to it, so an edit made of the
+    /// game's file would undo the rest. Here an entity moved on the map.
+    #[test]
+    fn a_map_edit_keeps_what_a_staged_whole_file_changes() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("edit-whole").unwrap());
+        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        app.dict.insert(POSITION.0, POSITION.1.into());
+        let m = &paths[0];
+        let text = |p: &str| String::from_utf8(app.route("GET", &format!("/api/text?p={p}"), b"").unwrap().body).unwrap();
+        let staged = |p: &str| std::fs::read_to_string(app.work.join(format!("{}.xml", &p[1..]))).unwrap();
+        let ok = |what: String, body: &[u8]| assert_eq!(post(&app, &what, None, body).0, "200 OK", "{}", post(&app, &what, None, body).1);
+        let game = text(m);
+        assert!(game.contains(">7</_0x00000099>") && game.contains("<position>1, 2, 3</position>"), "{game}");
+
+        ok(format!("/api/stage?p={m}&as="), &a_map(8));
+        ok(format!("/api/entity?p={m}&x=1&y=2&z=3&a=1234&do=move&tx=4&ty=5&tz=6"), b"");
+        let x = staged(m);
+        assert!(x.contains("<position>4, 5, 6</position>") && x.contains(">8</_0x00000099>"), "{x}");
+    }
+
+    /// The same for a value changed in what the text editor shows.
+    #[test]
+    fn a_text_edit_keeps_what_a_staged_whole_file_changes() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("edit-text").unwrap());
+        let rbf = crate::rbf::tests::sample(Some(1));
+        let (app, paths) = window_on(&ctx, &dir.0, vec![("r", rbf.clone())]);
+        let r = &paths[0];
+        let text = |p: &str| String::from_utf8(app.route("GET", &format!("/api/text?p={p}"), b"").unwrap().body).unwrap();
+        let staged = |p: &str| std::fs::read_to_string(app.work.join(format!("{}.xml", &p[1..]))).unwrap();
+        let ok = |what: String, body: &[u8]| assert_eq!(post(&app, &what, None, body).0, "200 OK", "{}", post(&app, &what, None, body).1);
+        let whole = crate::rbf::apply(&text(r).replace("float:-1.5", "float:-3.5")).unwrap();
+        assert_ne!(whole, rbf);
+        ok(format!("/api/stage?p={r}&as="), &whole);
+        let shown = text(r);
+        assert!(shown.contains("float:-3.5"), "{shown}");
+        ok(format!("/api/stage?p={r}&as=.xml"), shown.replace("<Visible value=\"bool:false\"/>", "<Visible value=\"bool:true\"/>").as_bytes());
+        let x = staged(r);
+        assert!(x.contains("float:-3.5") && x.contains("<Visible value=\"bool:true\"/>"), "{x}");
+        // with no whole file staged, the game's again
+        std::fs::remove_file(app.work.join(&r[1..])).unwrap();
+        assert!(text(r).contains("float:-1.5"));
+    }
+
+    /// An edited array of a staged whole file that is longer than the game's is checked against that file.
+    #[test]
+    fn an_edit_is_checked_against_the_staged_whole_file() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("edit-check").unwrap());
+        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        app.dict.insert(POSITION.0, POSITION.1.into());
+        let m = &paths[0];
+        let text = || String::from_utf8(app.route("GET", &format!("/api/text?p={m}"), b"").unwrap().body).unwrap();
+        let two = map::edit(&text(), [1.0, 2.0, 3.0], 0x1234, map::Edit::Copy([4.0, 5.0, 6.0])).unwrap();
+        let longer = crate::pso::apply(&a_map(7), 0, &two).unwrap();
+        let (status, why) = post(&app, &format!("/api/stage?p={m}&as="), None, &longer);
+        assert_eq!(status, "200 OK", "{why}");
+        // both are the file's own now, so the second moves without being an added one
+        let (status, why) = post(&app, &format!("/api/entity?p={m}&x=4&y=5&z=6&a=1234&do=move&tx=7&ty=8&tz=9"), None, b"");
+        assert_eq!(status, "200 OK", "{why}");
+        let xml = std::fs::read_to_string(app.work.join(format!("{}.xml", &m[1..]))).unwrap();
+        let built = crate::pso::apply(&longer, 0, &xml).unwrap();
+        let x = crate::pso::to_xml(&built, 0, &crate::psin::Dict(&|h| app.dict.get(&h).cloned())).unwrap().unwrap();
+        assert!(x.contains("<position>1, 2, 3</position>") && x.contains("<position>7, 8, 9</position>") && !x.contains("4, 5, 6"), "{x}");
+    }
+
+    /// A staged edit that cannot be read is not taken for none: a new edit would replace it.
+    #[test]
+    fn a_staged_edit_that_does_not_read_stays() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("edit-unread").unwrap());
+        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        app.dict.insert(POSITION.0, POSITION.1.into());
+        let go = |to: &str| post(&app, &format!("/api/entity?p={}&x=1&y=2&z=3&a=1234&do=move&{to}", paths[0]), None, b"");
+        let f = app.work.join(format!("{}.xml", &paths[0][1..]));
+        assert_eq!(go("tx=1&ty=2&tz=3").0, "200 OK");
+        let mine = std::fs::read_to_string(&f).unwrap().replace(">7</_0x00000099>", ">9</_0x00000099>");
+        std::fs::write(&f, &mine).unwrap();
+        // another program has it open and lets others only delete it
+        #[cfg(windows)]
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 4).open(&f).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        let unread = std::fs::read(&f).is_err(); // root reads it all the same
+        let (status, why) = go("tx=4&ty=5&tz=6");
+        #[cfg(windows)]
+        drop(held);
+        #[cfg(unix)]
+        std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        if unread {
+            assert!(status != "200 OK" && why.starts_with("reading "), "{status} {why}");
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), mine);
+        }
+    }
+
+    /// Two files dropped at once: each is checked by its own text.
+    #[test]
+    fn two_files_staged_at_once_are_checked_apart() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("two-at-once").unwrap());
+        let rbf = crate::rbf::tests::sample(Some(1));
+        let (app, paths) = window_on(&ctx, &dir.0, vec![("a", rbf.clone()), ("b", rbf.clone())]);
+        let good = crate::rbf::to_xml(&rbf).unwrap();
+        let bad = "<Root".repeat(good.len() / 5);
+        let start = std::sync::Barrier::new(2);
+        let run = |p: &str, body: &str| {
+            let one = || {
+                start.wait();
+                post(&app, &format!("/api/stage?p={p}&as=.xml"), None, body.as_bytes()).0 == "200 OK"
+            };
+            (0..300).filter(|_| one()).count()
+        };
+        let taken = std::thread::scope(|s| {
+            let b = s.spawn(|| run(&paths[1], &bad));
+            (run(&paths[0], &good), b.join().unwrap())
+        });
+        assert_eq!(taken, (300, 0));
+        // nothing stays behind (another test may be at it right now, so what is there gets a moment to go)
+        let own = [format!("vicerpf-gui-check-{}-", std::process::id()), format!("vicerpf-check-{}-", std::process::id())];
+        let mut left: Vec<PathBuf> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|d| own.iter().any(|o| d.file_name().to_string_lossy().starts_with(o))).map(|d| d.path()).collect();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !left.is_empty() && std::time::Instant::now() < until {
+            left.retain(|d| d.exists());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(left.is_empty(), "{left:?}");
     }
 
     /// Building the same mod again replaces it, which is no warning. A conflict is one, each time.

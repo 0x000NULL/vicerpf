@@ -203,7 +203,8 @@ when that button is clicked. On Windows neither the app nor its backend opens a 
 
 - **Browse**: the package as a tree and each entry's preview, as in the window above: texture dictionaries and
   stores as a grid (PNG, Replace…, an Exposure slider for HDR formats), text tables as an editable list (Add a
-  label…, Stage edits), PSIN, PSO and RBF0 entries as XML in an editor (Stage edits, Back to the game's), models in
+  label…, Stage edits), PSIN, PSO and RBF0 entries as XML in an editor (Stage edits, Back to the game's; the XML is
+  the staged whole file's when there is one, as a build puts the edit into that file), models in
   3D (drag to turn, wheel to zoom, Export glTF; the picador in about 0.9 s), Hex, Extract, Extract with RSC8 header (a resource), Extract as XML or JSON,
   Replace… (or drop a file on the window), Used by, and a plugin's output.
 - **Changes**: the staged files, the mod's name, version, author and description, Check, Build and install, Live,

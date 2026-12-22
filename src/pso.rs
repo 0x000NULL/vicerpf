@@ -1256,7 +1256,7 @@ fn checksum(d: &mut [u8]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::{BTreeMap, HashSet};
 
@@ -1333,7 +1333,7 @@ mod tests {
     /// A PSIN file: blocks (type, bytes); structs (name, size, members (name, offset, type, ref, extra));
     /// the root's reference in LRSC; a checksum.
     #[allow(clippy::type_complexity)]
-    fn psin(blocks: &[(u32, Vec<u8>)], structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], root: u64) -> Vec<u8> {
+    pub(crate) fn psin(blocks: &[(u32, Vec<u8>)], structs: &[(u32, u32, &[(u32, u32, u8, u16, u32)])], root: u64) -> Vec<u8> {
         let mut p = b"PSIN\0\0\0\0".to_vec();
         for (t, b) in blocks {
             p.extend(t.to_le_bytes());
