@@ -1877,6 +1877,8 @@ mod install makes of it:
   plugins for a framework, which ViceHook's installer installs. HorizonMods packs write only under
   `<game>\horizon`, never into the game's archives.
 
+A package that gives no name gets its folder's name. In a zip with no top folder it gets the zip's file name.
+
 `mod install` also takes a `.zip`, and so does **Install a mod...** in the window. The mod folder in it is the one
 with `vicerpf-mod.json`: at the zip's top, in `data\` (a ViceHook package, with `vicemod.json` at the top) or in its one top folder. The zip is
 unpacked into a new temporary folder, installed from there, and the copy is removed. A zip entry whose path
