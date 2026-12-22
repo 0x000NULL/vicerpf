@@ -2464,18 +2464,19 @@ dictionary's or a fragment's drawables without their own roots.
   within 26 degrees of it; of 437,072 of format 0x18, 99.9% and 96.5%; of 56,675 of format 6, 100.0%
   and 99.9%. The same side holds in 99.2% to 100.0% of the vertices of each of 18 models (a vehicle's
   parts, a ped's parts, props, flags, map models: three of each of six archives).
-- Meshlets (physical block): `{ u16 count, u16, u32 triangles, u32 vertex references }`, then 16 bytes
+- Meshlets (physical block): `{ u16 count, u16 flags, u32 triangles, u32 vertex references }`, then 16 bytes
   a meshlet `{ u16, u16, u16 first reference, u16 first triangle, u32, u16, u16 }` (the two firsts wrap
-  at 65,536), then the triangles (u32: three 7-bit indices into the meshlet's references, the meshlet's
+  at 65,536; bit 14 of the first u16 is bit 16 of the first reference), then the triangles (u32: three 7-bit indices into the meshlet's references, the meshlet's
   number above them), then the references (u16 vertex numbers; a meshlet has up to 128). vicerpf reads
   the references as u32 when the layout with u16 does not fit the buffer's stated length.
 - What a meshlet record holds (`modeledit::tests::moved_vertices_read_back_at_their_new_positions`, every
   40th model of the package under 8 MB: 6,780 models, 1,216 `.zdd`, 4,167 `.zdr`, 1,397 `.zft`, 606,872
-  meshlets). The first u16 is `(triangles - 1) << 7 | (vertices - 1)` in all 606,872, so a meshlet holds
+  meshlets). Bits 0 to 13 of the first u16 are `(triangles - 1) << 7 | (vertices - 1)` in all 606,872, so a meshlet holds
   up to 128 triangles and up to 128 vertices. The second u16 is a half-float, the radius of a sphere round
   the meshlet's vertices: in 602,661 of the meshlets that have values it is at least 0.49 of the longest side
-  of the box of their vertices, in all but 1. The last 8 bytes (a centre and a cone, as far as the radius
-  suggests) are not decoded. 4,211 records hold `FF F7 7F 00 FF 07 00 00` there and the radius 0x2AED
+  of the box of their vertices, in all but 1. The last 8 bytes start with
+  the sphere's centre, see "Writing a geometry with other counts". The bits after it (a cone, as far as the
+  values suggest) are not decoded. 4,211 records hold `FF F7 7F 00 FF 07 00 00` there and the radius 0x2AED
   (0.0541) whatever their vertices are: no culling values. They fill all the meshlets of 694 of 98,903
   geometries and some of 406 others, so a geometry that culls by meshlet also holds records of that kind.
 - Bounds (`modeledit::tests::the_bounds_follow_the_vertices`, every 40th model, 10,148 models). A model's
@@ -2501,17 +2502,39 @@ dictionary's or a fragment's drawables without their own roots.
   not always: one primitive of that barrel had 241 vertices for the entry's 239, and some normals were 0.006 off.
   The extras of a glTF primitive do not survive Blender, a material's name does.
 - What a change of topology needs, which `modeledit` does not do (a different number of triangles or
-  vertices is refused). (1) The writer keeps the physical block's length: a resource with a physical block
+  vertices is refused). (1) The writer keeps the physical block's length, unless the
+  file is stored with its own sizes in front (`VRES`): a resource with a physical block
   takes new contents of its old length unless `Change::virt` says the virtual block moved (core/src/write.rs
   `new_item`), and nothing sets the physical size word (u32[1] of the location). (2) Every buffer in the
   physical block is a pointer (`0x60000000 +` offset) in the virtual block: the vertex data at +0x18 of its
   buffer, the meshlet data at +0x18 of the meshlet buffer; the lengths in units at +0x08 of both. (3) The
-  vertex data starts with a header, of which only +0x60 to +0x7C are known. Its first words are tagged
-  numbers (`26` 0x0FC4, `21` 0x0A98, `28` 0x14F0 in the geometry of 662 vertices of
-  `cvar_ec_wrhdrugcorpses_blood01.zdr`); how they follow the vertex count is not known. (4) The declaration's stream offsets follow it. (5) New
-  meshlets: up to 128 vertices and 128 triangles, the first word above, the radius, and the 8 bytes of
-  culling values, which may be the records above that hold none (not tried in the game). (6) Streams the
+  vertex data starts with a header, whose first words name the streams by half
+  their offset, so they change with the vertex count (next section). (4) The declaration's stream offsets follow it. (5) New
+  meshlets: up to 128 vertices and 128 triangles, the first word above, the radius and the centre. (6) Streams the
   file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
+- Writing a geometry with other counts (`carwrite`, library code with no command yet, and not seen in the
+  game yet). It takes a rigid geometry on one bone of a `.zft` or a drawable with tilted boxes. The counts
+  below come from 32 car files: 755 geometries, 15,207 meshlets with a bone table, 874 tilted boxes.
+  - The vertex data starts with 128 bytes. Words 0 to 22 each stand for one kind of data and hold
+    `(offset / 2) << 8 | code`, with the stream's offset from the start of the 128 bytes, or 0 for a kind
+    the geometry does not have (7,908 of 7,908 words, and no stream is without one). Word 23 is 0x200. The
+    words and their declaration slots: 0 position, 1 slot 24, 2 normal (4), 3 slot 28, 4 slot 29,
+    6 weights (16), 8 bone numbers (20), 11 tangent (9), 12 slot 25, 13 slot 26, 14 slot 30, 15 slot 31,
+    17 slot 33. The code goes with the stream's size and format, so a writer keeps the donor's.
+  - The streams follow in slot order, each on a multiple of 4.
+  - The flags of the meshlet block: bit 15 is always set, bit 14 says a bone table follows, bit 13 says the
+    whole geometry is on the bone in bits 1 to 12.
+  - The bone table is a u16 a meshlet, right after the references. The buffer's length is the end of the
+    references rounded up to 4, plus the table, rounded up to 16 (755 of 755).
+  - A meshlet's centre is three cells of 12 bits: x and y in the low 24 bits of the u32 at +8, z in the low
+    12 bits of the u16 at +12. A cell `c` stands for `(c - 2048 + 0.5) / 16` metres. In 203 geometries of 8
+    cars, 485,860 of 485,890 references lie in the sphere and the other 30 miss it by 1.6 mm at most.
+  - A drawable's extension (+0xB0) points at +0x30 to two u16 a geometry, the first of its tilted boxes and
+    the one after its last, and at +0x40 to the boxes, 0x50 bytes each: a minimum and a maximum (four floats
+    each), then three rows of four floats. A row times a position gives the coordinate the minimum and the
+    maximum bound. A box has to hold all the geometry's vertices.
+  - The first triangle of a meshlet has 16 bits and no more were seen, and the first reference has 17. So a
+    geometry holds up to 65,535 triangles and 131,071 references here.
 - `.zvert` root: +0x10 a pointer to vertex buffer pointers, +0x18 u16 count. The buffers have the shape
   above and no meshlets; vicerpf writes their positions as points.
 - Skeleton: the pointer at +0x18 of a drawable, null when it has none. +0x18 and +0x1C two u32 (0x400

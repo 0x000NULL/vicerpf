@@ -383,7 +383,7 @@ pub fn encode_normal(ty: u8, w: u32, n: [f32; 3]) -> Option<u32> {
 
 /// How the position fields are laid out: the axis (0 x, 1 y, 2 z) each of the three fields holds, from the
 /// axis order word at +0x6C of the vertex data.
-fn field_axes(mode: u32) -> Result<[usize; 3]> {
+pub(crate) fn field_axes(mode: u32) -> Result<[usize; 3]> {
     Ok(match mode {
         0 => [2, 1, 0],
         1 => [2, 0, 1],
@@ -392,13 +392,13 @@ fn field_axes(mode: u32) -> Result<[usize; 3]> {
     })
 }
 
-const FIELD_MAX: [f64; 3] = [16_777_215.0, 16_777_215.0, 65_535.0];
+pub(crate) const FIELD_MAX: [f64; 3] = [16_777_215.0, 16_777_215.0, 65_535.0];
 
-fn fields(q: u64) -> [u64; 3] {
+pub(crate) fn fields(q: u64) -> [u64; 3] {
     [(q >> 8) & 0xFF_FFFF, ((q >> 32) & 0xFFFF) << 8 | (q & 0xFF), q >> 48]
 }
 
-fn pack(f: [u64; 3]) -> u64 {
+pub(crate) fn pack(f: [u64; 3]) -> u64 {
     f[0] << 8 | (f[1] >> 8) << 32 | (f[1] & 0xFF) | f[2] << 48
 }
 
