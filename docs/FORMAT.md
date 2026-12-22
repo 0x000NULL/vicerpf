@@ -2514,8 +2514,11 @@ dictionary's or a fragment's drawables without their own roots.
   their offset, so they change with the vertex count (next section). (4) The declaration's stream offsets follow it. (5) New
   meshlets: up to 128 vertices and 128 triangles, the first word above, the radius and the centre. (6) Streams the
   file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
-- Writing a geometry with other counts (`carwrite`, library code with no command yet, and not seen in the
-  game yet). It takes a rigid geometry on one bone of a `.zft` with tilted boxes; a drawable alone (`.zdr`) is refused. The counts
+- Writing a geometry with other counts (`carwrite`, library code with no command yet). It takes a rigid geometry
+  of a `.zft` with tilted boxes, on one bone as a whole or with a bone number a vertex. A geometry with weights
+  is refused, and so is a drawable alone (`.zdr`). A box added to a geometry on one bone (the body of
+  `stanier_hi.zft`) was drawn in the game and moved with the car. A mesh on several bones, and one in the other
+  levels, is checked against the files only and not seen in the game yet. The counts
   below come from 26 different files of 8 cars: 742 geometries, 16,695 meshlets, 925 tilted boxes.
   - The vertex data starts with 128 bytes. Words 0 to 22 each stand for one kind of data and hold
     `(offset / 2) << 8 | code`, with the stream's offset from the start of the 128 bytes, or 0 for a kind
@@ -2525,7 +2528,15 @@ dictionary's or a fragment's drawables without their own roots.
     17 slot 33. The code goes with the stream's size and format, so a writer keeps the donor's.
   - The streams follow in slot order, each on a multiple of 4.
   - The flags of the meshlet block: bit 15 is always set, bit 14 says a bone table follows, bit 13 says the
-    whole geometry is on the bone in bits 1 to 12.
+    whole geometry is on the bone in bits 1 to 12. Without bit 13, bit 1 says the bone numbers of the vertices
+    (slot 20) are two bytes (0xC002, format 0x39); else they are one (0xC000, format 0x3E). The numbers are the
+    skeleton's.
+  - The model's bone rows (+0x28) are 144 bytes a geometry, a bit a bone: every bone the geometry's vertices
+    use, and always bone 0.
+  - An entry of the bone table is the bone all the meshlet's vertices are on, or 0xFFFF when they are on
+    several. A few meshlets of the lower levels name one bone and still have vertices on another (`stanier_mid.zft`
+    level 1 and `stanier.zft`), so the game may not need it exact. Three shaders
+    (FA9CC069, 389206D1 and 469EBE36) have 0xFFFF for every meshlet of a geometry with bone numbers. `carwrite` keeps the triangles of one bone in meshlets of their own.
   - The bone table is a u16 a meshlet, right after the references. The buffer's length is the end of the
     references rounded up to 4, plus the table, rounded up to 16 (700 of 700
     geometries with a table, 15,293 meshlets). Without a table it is the end of the references rounded up

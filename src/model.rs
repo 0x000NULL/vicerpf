@@ -265,7 +265,7 @@ pub(crate) fn material_name(d: &Drawable, di: usize, gi: usize) -> Option<String
 
 /// The bones of the skeleton at `s`: 0x50 bytes each at +0x28, their count at +0x6C, and at +0x30 a
 /// 4x4 inverse bind matrix for each.
-fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
+pub(crate) fn skeleton(r: &R, s: usize) -> Result<Vec<Bone>> {
     let (bones, inverse) = (r.v(s + 0x28).context("no bones")?, r.v(s + 0x30).context("no inverse bind matrices")?);
     let floats = |o: usize, n: usize| (0..n).map(|k| r.f32(o + 4 * k)).collect::<Result<Vec<f32>>>();
     let mut out = Vec::new();
