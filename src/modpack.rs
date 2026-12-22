@@ -253,7 +253,7 @@ pub(crate) fn virt_of(e: &vicerpf_core::rpf::Entry, len: usize) -> Result<u64> {
 
 /// Why the game would crash on `d`, which reads here: a part of it across two of the game's memory blocks. The parts
 /// are the regions of PSO data, the sequences of clips, the textures of a dictionary, and the vertices and meshlets
-/// of a model.
+/// of a model. One whose parts cannot be read is told as that.
 pub(crate) fn cut(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Option<String> {
     let (name, v) = (name.to_ascii_lowercase(), virt as usize);
     let is = |k: &str| name.ends_with(&pf.ext(k));
@@ -263,16 +263,21 @@ pub(crate) fn cut(pf: &'static Platform, d: &[u8], name: &str, virt: u64) -> Opt
     if virt == 0 || !["td", "vert", "dr", "dd", "ft"].iter().any(|k| is(k)) {
         return crate::pso::resource::cut_region(d, v);
     }
-    let parts: Vec<(String, usize, usize)> = match is("td") {
-        true => crate::texture::dictionary(pf, d, v).ok()?.into_iter().map(|t| (format!("the texture {}", t.name), t.at, t.data.len())).collect(),
-        false => crate::model::data_parts(d, v, is("vert")).ok()?.into_iter().map(|(k, at, len)| (format!("a piece of its {k}"), at, len)).collect(),
+    let (kind, parts) = match () {
+        _ if is("td") => ("texture dictionary", crate::texture::dictionary(pf, d, v).map(|l| l.into_iter().map(|t| (format!("the texture {}", t.name), t.at, t.data.len())).collect())),
+        _ => (if is("vert") { "vertex buffer dictionary" } else { "model" }, crate::model::data_parts(d, v, is("vert")).map(|l| l.into_iter().map(|(k, at, len)| (format!("a piece of its {k}"), at, len)).collect())),
+    };
+    let parts: Vec<(String, usize, usize)> = match parts {
+        Ok(parts) => parts,
+        Err(err) => return Some(format!("a {kind} that does not read: {err:#}")),
     };
     let (i, cut) = write::cut_part(v, d.len().checked_sub(v)?, parts.iter().map(|p| (p.1, p.2)))?;
     let (what, at, len) = &parts[i];
     Some(format!("{what} (0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}: the game crashes on it"))
 }
 
-/// `cut` for what `add`, `replace`, `repack` and `patch` put into `a`, in place of the entry it has or as a new one.
+/// `unreadable` for the resources that `add`, `replace`, `repack` and `patch` put into `a`, in place of the entry it has
+/// or as a new one.
 pub(crate) fn cut_changes(ctx: &Ctx, a: &Archive, changes: &[write::Change]) -> Result<()> {
     for c in changes {
         let old = a.entries.iter().find(|e| (e.name, e.ty) == (c.name, c.ty));
@@ -282,7 +287,7 @@ pub(crate) fn cut_changes(ctx: &Ctx, a: &Archive, changes: &[write::Change]) -> 
             Some(e) => (ctx.name(e), c.virt.unwrap_or_else(|| len.saturating_sub(e.size - e.virt))),
             None => (format!("{:016x}{}", c.name, c.ty.and_then(|t| ctx.exe.ext(t)).map_or(String::new(), |x| format!(".{x}"))), c.virt.unwrap_or(len)),
         };
-        if let Some(why) = cut(ctx.exe.platform, &c.bytes, &name, virt) {
+        if let Some(why) = unreadable(ctx.exe.platform, &c.bytes, &name, virt) {
             bail!("{}/{name}: {why}", a.label);
         }
     }
@@ -398,6 +403,7 @@ fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: 
     // a text table's header with a body that does not read is told by contents() below
     let other = kind(&old).filter(|&k| kind(bytes) != Some(k) && !(k == "a text table" && texttable::is_table(bytes)));
     let table = !crate::convert::pso_resource(&old);
+    let before = r.errors.len();
     if let Some(k) = other {
         r.errors.push(format!("{path}: the entry is {k}, the file is not"));
     } else if a.is_archive(e) {
@@ -413,7 +419,7 @@ fn check_raw_sized(ctx: &Ctx, a: &Archive, e: &vicerpf_core::rpf::Entry, bytes: 
             _ => r.errors.push(format!("{path}: the entry is {k} ({what}: {n}); the file holds none")),
         }
     }
-    if e.virt > 0 {
+    if e.virt > 0 && r.errors.len() == before {
         // a whole file made by an earlier build: `unreadable` asks this of the converted ones
         let virt = given.unwrap_or_else(|| (bytes.len() as u64).saturating_sub(e.size - e.virt));
         r.errors.extend(cut(ctx.exe.platform, bytes, &name, virt).map(|why| format!("{path}: {why}")));
@@ -1950,6 +1956,55 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// They refuse a texture dictionary, a model and a vertex buffer dictionary that do not read too, by the entry's
+    /// name; whole ones go in.
+    #[test]
+    fn add_and_replace_refuse_a_resource_that_does_not_read() {
+        let (model, virt) = crate::model::tests::textured_model(0xABCD, 0x100, 0);
+        let mut empty = vec![0u8; 96];
+        empty[8..16].copy_from_slice(&0x5000_0040u64.to_le_bytes());
+        // a texture's place outside, a vertex count of 4294967295, a lower level of detail that is no list, no list of buffers
+        let mut no_texture = empty.clone();
+        (no_texture[0x28], no_texture[0x38]) = (1, 1);
+        let mut count = model.clone();
+        count[0x1C8..0x1CC].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut level = model.clone();
+        level[0x58..0x60].copy_from_slice(&0x5FFF_0000u64.to_le_bytes());
+        let mut buffers = vec![0u8; 96];
+        buffers[0x10..0x18].copy_from_slice(&0x5000_0020u64.to_le_bytes());
+        // one buffer of 3 vertices and what fills it up to 16 bytes, and one of 4294967295
+        // (its positions are three floats: size 12, format 6 in the declaration at 0x80)
+        let mut one = vec![0u8; 0x1C0 + 48];
+        for (o, to) in [(0x10, 0x5000_0020u64), (0x20, 0x5000_0030), (0x48, 0x6000_0000), (0x70, 0x5000_0080)] {
+            one[o..o + 8].copy_from_slice(&to.to_le_bytes());
+        }
+        (one[0x18], one[0x38], one[0x3C]) = (1, 3, 12);
+        (one[0x80 + 0xD0], one[0x80 + 0x104]) = (12, 6);
+        let mut many = one.clone();
+        many[0x38..0x3C].copy_from_slice(&u32::MAX.to_le_bytes());
+        let cases = [
+            ("ztd", &empty, 96, &no_texture, "a texture dictionary that does not read: "),
+            ("zdr", &model, virt, &count, "a model that does not read: its vertices (0xbfffffff4 bytes at 0x700) run past the end of the file"),
+            ("zvert", &one, 0x1C0, &many, "a vertex buffer dictionary that does not read: "),
+            ("zdr", &model, virt, &level, "a model that does not read: the model list at 0x58 is not one"),
+            ("zvert", &buffers, 96, &vec![0; 96], "a vertex buffer dictionary that does not read: "),
+        ];
+        for (i, (ext, good, virt, bad, why)) in cases.into_iter().enumerate() {
+            let (ctx, dir) = typed(ext, &format!("addbad{i}"));
+            write::resource_archive(&dir.join("p.rpf"), &RESOURCES, 1, 11, virt as u32, good);
+            for (name, bytes, out) in [(1, bad, "bad1"), (2, bad, "bad2"), (1, good, "good1"), (2, good, "good2")] {
+                let a = Archive::open(&ctx.exe, &dir.join("p.rpf")).unwrap();
+                let c = write::Change { virt: Some(virt as u64), name, hash32: None, ty: Some(11), bytes: bytes.clone(), raw: false };
+                let said = ctx.write(vec![], a, vec![c], &dir.join(out)).err().map_or(String::new(), |e| format!("{e:#}"));
+                match out.starts_with("bad") {
+                    true => assert!(said.contains(&format!("{name:016x}.{ext}: {why}")) && !dir.join(out).exists(), "{i} {name}: {said:?}"),
+                    false => assert!(said.is_empty() && dir.join(out).is_file(), "{i} {name}: {said:?}"),
+                }
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// A model's vertices and a dictionary's texture across two blocks of the physical part are named; ending on the
     /// block's edge is fine.
     #[test]
@@ -2008,7 +2063,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The error about a model's texture list names the model.
+    /// The error about a model's texture list names the model, and so does the one of a write.
     #[test]
     fn a_texture_list_error_names_the_model() {
         let (ctx, dir) = typed("zdr", "listerr");
@@ -2021,7 +2076,7 @@ pub(crate) mod tests {
         let e = texture_lists(&ctx, &a, [&c].into_iter(), &mut write::Edits::default(), &|_| "x.rpf/short.zdr".into()).unwrap_err();
         assert!(format!("{e:#}").starts_with("x.rpf/short.zdr: its texture list: "), "{e:#}");
         let e = ctx.write(vec![], a, vec![c], &dir.join("out.rpf")).unwrap_err();
-        assert!(format!("{e:#}").contains(&format!("m.rpf: entry {name:016x}: its texture list: ")), "{e:#}");
+        assert!(format!("{e:#}").contains(&format!("m.rpf/{name:016x}.zdr: a model that does not read: ")), "{e:#}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

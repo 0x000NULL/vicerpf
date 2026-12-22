@@ -2287,7 +2287,8 @@ virtual block: a model list at +0x50 whose models have geometries of the shape b
 dictionary's or a fragment's drawables without their own roots.
 
 - Drawable: +0x10 shader group, +0x30 and +0x40 bounds, +0x50, +0x58, +0x60 and +0x68 four model lists
-  `{ pointer to model pointers, u16 count at +8 }`; +0x50 is the high-detail one, the one vicerpf reads.
+  `{ pointer to model pointers, u16 count at +8 }`; +0x50 is the high-detail one, the one vicerpf converts.
+  The other three are 0, or a value that is no address, where a drawable has fewer levels.
   A drawable without a shader group (a fragment's child) uses the first one's.
 - Dictionary of drawables (type 4 root): hash array +0x20, pointer array +0x30, count u16 +0x38, as a
   texture dictionary.

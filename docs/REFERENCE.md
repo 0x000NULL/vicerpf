@@ -1140,11 +1140,13 @@ A new resource is checked as a replacement is: `mod check` and `mod pack` (with 
 read as what its name says, that holds no model, texture or vertex buffer, or that is of another kind than the archive's
 own ones of its type. An empty texture dictionary with a good header passes, since the game has some. A damaged file is
 an error with the file's name. Two things are not checked: a new clip (`.zcd`) is not read through, since vicerpf does
-not decode every clip of the game yet, and a file under `stream/` has no archive to compare its kind with.
+not decode every clip of the game yet, and a file under `stream/` has no archive to compare its kind with. A resource of
+a type vicerpf does not read goes in unread.
 
-`add`, `replace`, `repack`, MCP `patch` and mods also refuse a resource with a part across two of the game's memory
-blocks, since the game crashes on it: a region of PSO data, a sequence of a clip, a texture of a dictionary, or the
-vertices or meshlets of a model, at every level of detail. Skeletons, collision data and other parts of a model are not checked.
+`add`, `replace`, `repack` and MCP `patch` refuse a resource that does not read too, but not a model file in which they
+find no model. They and mods also refuse a resource with a part across two of the game's memory blocks, since the game
+crashes on it: a region of PSO data, a sequence of a clip, a texture of a dictionary, or the vertices or meshlets of a
+model, at every level of detail. Skeletons, collision data and other parts of a model are not checked.
 
 A model's archive also lists its textures (column 0x97C27D974803FFEC). The game makes the listed ones ready for the far
 levels, and a model without the list draws blank from about 10 m. Thanks to GTSuya-Studio for finding that (#18, #19).
@@ -1155,8 +1157,8 @@ Collision (`.zbn`) can be added too. It is stored as a resource, also in an arch
 `.zbn` files were all taken out. The game loads it by a box in the archive's own table, which vicerpf writes from the
 file's outer shape, for an added file and for a replaced one. An archive whose table has no such box takes no `.zbn`:
 use one that has some. When the box of a replaced file changes, `mod pack` rebuilds the archive instead of writing
-it in place, and `mod live` asks you to restart the game. A new `.zbn` goes in without its `RSC8` header. An interior
-also has a `.zmt` of the same name, and the game finds the interior's collision by a list on that entry. When you add
+it in place, and `mod live` asks you to restart the game. It goes in with or without its `RSC8` header. An
+interior also has a `.zmt` of the same name, and the game finds the interior's collision by a list on that entry. When you add
 the two, or replace one, vicerpf writes that list if the entry has none, and rebuilds the archive for it.
 It holds the one name: a second, finer `.zbn`
 (`hi@` and the name) is not put on it. An archive whose table has no place for the list takes no such pair: use one that
@@ -1342,7 +1344,8 @@ whole file for it with the edits that come after that file, so no archive is reb
 for it, not even a 76 GB levels.rpf. A
 new model that sits directly in a mounted archive goes to `stream/` too. A loose file has no texture list and no other
 columns of an archive. A
-file the mod already has under `stream/` is copied when it reads as a loose resource. A `.zbn` that covers another
+file the mod already has under `stream/` is copied when it is a loose resource and its contents read. `mod check` does
+not look at `stream/`. A `.zbn` that covers another
 area than the game's own is refused: its box is in the archive's table, so pack it without `--loose`. One already under
 `stream/` is copied with a warning, because `mod pack` does not know which entry it is for. A new `.zbn` directly in a top
 archive with a mount is refused too. Anywhere else its whole archive goes out, with the box. `vicerpf cat --loose <entry>`

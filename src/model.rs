@@ -212,14 +212,23 @@ pub(crate) fn data_parts(d: &[u8], virt: usize, buffers: bool) -> Result<Vec<(&'
         let at = r.p(vb + 0x18).context("vertex data not in the physical block")?;
         Ok(("vertices", at, r.u32(vb + 8)? as usize * (r.u16(vb + 0xC)? & 0xFFF) as usize))
     };
+    let (mut out, mut seen) = (Vec::new(), std::collections::HashSet::new());
     if buffers {
         let a = r.v(0x10).context("not a vertex buffer dictionary")?;
-        return (0..r.u16(0x18)? as usize).map(|i| vertices(r.v(a + 8 * i).context("vertex buffer pointer")?)).collect();
+        for i in 0..r.u16(0x18)? as usize {
+            out.push(vertices(r.v(a + 8 * i).context("vertex buffer pointer")?)?);
+        }
     }
-    let (mut out, mut seen) = (Vec::new(), std::collections::HashSet::new());
-    for (o, _) in locate(d, virt)? {
+    for (o, _) in if buffers { Vec::new() } else { locate(d, virt)? } {
         // the levels of detail, nearest first: a list of models each, which two levels may share
-        for m in [0x50, 0x58, 0x60, 0x68].iter().filter_map(|l| r.v(o + l).and_then(|l| r.models(l))).flatten() {
+        let mut models = Vec::new();
+        for l in [0x50, 0x58, 0x60, 0x68] {
+            // the game leaves 0, or a value that is no address, where a drawable has no such level
+            if (0x5000_0000..0x6000_0000).contains(&r.u64(o + l)?) {
+                models.extend(r.v(o + l).and_then(|l| r.models(l)).with_context(|| format!("the model list at 0x{:x} is not one", o + l))?);
+            }
+        }
+        for m in models {
             let ga = r.v(m + 8).context("model without geometries")?;
             for i in 0..r.u16(m + 0x36)? as usize {
                 let g = r.v(ga + 8 * i).context("geometry pointer")?;
@@ -233,6 +242,9 @@ pub(crate) fn data_parts(d: &[u8], virt: usize, buffers: bool) -> Result<Vec<(&'
                 }
             }
         }
+    }
+    for (what, at, len) in &out {
+        ensure!(at.checked_add(*len).is_some_and(|end| end <= d.len()), "its {what} (0x{len:x} bytes at 0x{at:x}) run past the end of the file");
     }
     Ok(out)
 }
