@@ -1378,12 +1378,18 @@ adder_livery, my_new_livery
 `<mod folder>/<store>.ttpf/<16 hex digits>.png`, in the store the game keeps it in. Run `mod check` next: it reports a
 texture its store can't take. It has not been tried in the game yet.
 
-- The store keeps its own format, mostly BC7. So the picture is compressed again and loses a little quality, and its mip
-  levels are made from the largest one.
+- At the game's own size a texture keeps the store's format, mostly BC7. So the picture is compressed again and loses a
+  little quality, and its mip levels are made from the largest one. BC1 has no half-transparent pixels, and BC5 keeps only
+  red and green.
+- At another size it takes the format of another texture of that size, BC7 sRGB first. That suits a colour texture. A
+  normal or specular map would most likely look wrong, so give those the game's own size. The command says which
+  textures have another size.
+- A few textures are in two stores. The PNG is written for each of them.
 - Many cars share textures. A changed one shows on every car that uses it.
 - A name the game doesn't have becomes a new texture, in `ttdb_vehicles_loose_0_1.ttpf` or `_1_1` by its hash. Nothing
   shows it until a model or a sticker asks for it.
 - The new size may differ from the old one, but the store needs another texture of that size.
+- The limit of 512 MB of pixels counts only the textures the list names.
 - `mod pack` writes the whole store again, and the vehicle stores are 195 to 890 MB. To use
   two mods that change one store, put both in with `mod install`.
 - DXT3 textures are left out. Normal and specular maps go in as they are, but GTA VI may use their channels differently.

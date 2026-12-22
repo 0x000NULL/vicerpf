@@ -818,6 +818,12 @@ impl Stores {
         self.index.get(&hash).map(|&i| self.files[i].as_path())
     }
 
+    /// Every store file that holds a texture, and the texture's entry there. A few are in two or more.
+    pub fn all(&self, hash: u64) -> Vec<(&Path, &bcpack::ttpf::Texture)> {
+        let entry = |i: usize| self.stores.get(&i)?.textures.iter().find(|t| t.hash == hash);
+        self.files.iter().enumerate().filter_map(|(i, f)| Some((f.as_path(), entry(i)?))).collect()
+    }
+
     /// A texture as PNG, when a store has it and it decodes.
     pub fn png(&mut self, hash: u64) -> Option<Vec<u8>> {
         let hash = self.stored(hash); // one image per stored texture, however many names reach it
