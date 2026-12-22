@@ -1103,7 +1103,7 @@ contents is written in the clear: the executable carries only the decrypting hal
 archive's signature is kept but no longer matches its contents, so the game loads such an archive only
 with its signature check off, which the mod loader does (below). A resource without a physical block may
 change size; one with a physical block (pixels, vertices) keeps its length, because the whole file doesn't say
-where its virtual block ends. A sized resource file says it, so both blocks may change length (a model written
+where its virtual block ends. A whole file shorter than the physical block is refused. A sized resource file says it, so both blocks may change length (a model written
 anew): `VRES`, u32 1, u32 virtual block bytes, u32 physical block bytes, then the two blocks, each a multiple of 16
 bytes. `mod pack`, `mod install` and `--loose` take one in place of the whole entry and write both sizes into the
 resource's location. The format is VicePeds' (its importer writes it); thanks to VicePeds for it.
@@ -1195,7 +1195,8 @@ changeset archive ships in a rebuilt top archive: pack it without `--loose` (a r
 rebuilt packs.rpf 4.8 GB). `--loose` warns when it writes an archive under `platform/`. A
 streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through a mount, so it goes to
 `stream/<its file name>` instead: the entry under a 16-byte header, as the game reads a loose resource (FORMAT.md, "Loose
-resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, so no archive is rebuilt
+resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, or from the mod's
+whole file for it with the edits that come after that file, so no archive is rebuilt
 for it, not even a 76 GB levels.rpf. A
 file the mod already has under `stream/` is copied when it reads as a loose resource. `vicerpf cat --loose <entry>`
 writes one from an entry of the game, which is how a mod adds a model under a new name
@@ -1978,7 +1979,7 @@ load order, on top of what the mods before did:
   shows it with names, or with the hash it has without them (`_0x1234ABCD`).
 - `{"offset": 64, "find": "01 00", "replace": "02 00"}` changes bytes of the entry, the same number of them, and
   `{"find": "...", "replace": "..."}` changes text that is in a text entry exactly once (or `count` times).
-  `set` also takes `expect`: the value or text it has to find there first.
+  `set` also takes `expect`: the value or text it has to find there first, in quotes even when it is a number.
 - `sha256` is the entry's, as the patch was made against it. When the entry differs (after a game update, or
   under another mod's whole file), the install is refused and says both hashes. A byte or text patch needs
   it, and the refusal for a missing one gives this game's hash to copy. A path that finds nothing is
@@ -2124,7 +2125,8 @@ Both as of 2026-12-17.
   package's 1,026,833 chunks are zlib); a store written by vicerpf was drawn in the sixth launch.
 - PSIN and PSO resources: values change, references do not; items can be added to an array or a
   map, anywhere in it (a map file's entities: copy the last `<Item>`, edit it, set `n`), but not in a
-  PSIN file of the older form. An item is taken out when its `<Item>` gets `delete="1"`: the later
+  PSIN file of the older form. An item is taken out when its `<Item>` gets `delete="1"` (not the root, nor
+  anything inside an item the same XML adds: both are refused with the line): the later
   items move down in place and the count goes down, so the entry keeps its size (a value that points at
   items by their number is not renumbered; a map file's high-detail entities are pointed at only from
   their low-detail parents in other files). An empty array gets none. A new item copies what the item
