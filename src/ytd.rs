@@ -4,18 +4,22 @@
 //! virtual block and then the physical block. Pointers are 0x50000000 + an offset into the first, or 0x60000000 +
 //! one into the second. The root has a pointer to the texture pointers at +0x30 and their count (u16) at +0x38. A
 //! texture: +0x28 pointer to its name (text ending in 0), +0x50 width u16, +0x52 height u16, +0x54 depth u16, +0x56
-//! bytes a row of level 0 u16, +0x58 format (D3DFORMAT: four letters or a number), +0x5D levels u8, +0x70 pointer
-//! to the pixels: every level row by row, one after another, level 0 first.
+//! bytes a row of level 0's pixels u16 (4 x the width for A8R8G8B8, the width for DXT5, half of it for DXT1), +0x58
+//! format (D3DFORMAT: four letters or a number), +0x5D levels u8, +0x70 pointer to the pixels: every level row by
+//! row, one after another, level 0 first. Each level of a DXT texture has a quarter of the bytes of the one before,
+//! also below 4 pixels, where that is less than a whole block: a 256 x 256 DXT5 of 9 levels takes 87,381 bytes.
 //!
 //! The `.ztd` is laid out as the game's own are (docs/FORMAT.md, Texture dictionaries).
 
 use crate::gta5::{flags_size, u32_at, RSC7};
 use crate::texture::{self, Texture};
 use anyhow::{bail, ensure, Context, Result};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 use vicerpf_core::hash::joaat;
 use vicerpf_core::platform::XBOX_SERIES;
+use vicerpf_core::write::grown;
 
 /// The version of a GTA V `.ytd`. The 2025 Enhanced edition's has another and another layout.
 const YTD: u32 = 13;
@@ -29,8 +33,15 @@ const FORMATS: &[(u32, &str, u8)] = &[
     (21, "A8R8G8B8", 87),
 ];
 
-/// A texture of a `.ytd` in a format GTA VI has, its levels as they are stored: linear, row by row.
-struct Source {
+/// The most bytes a resource's physical block can have.
+const MOST: usize = 0x7FFF_FFF0;
+
+/// The longest texture name that is read. No name of the game's comes near it.
+const LONGEST_NAME: usize = 255;
+
+/// A texture of a `.ytd` in a format GTA VI has, its levels as they are stored: linear, row by row. They are parts
+/// of the `.ytd`'s physical block and not copies: a bad file can have every texture point at the same large run.
+struct Source<'a> {
     name: String,
     width: u16,
     height: u16,
@@ -38,7 +49,7 @@ struct Source {
     dxgi: u8,
     /// the levels the file says it has
     said: usize,
-    levels: Vec<Vec<u8>>,
+    levels: Vec<&'a [u8]>,
 }
 
 /// One texture that was converted.
@@ -81,31 +92,42 @@ fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((all, physical))
 }
 
-/// A `.ytd`'s textures, and the ones not read with why.
-fn read(d: &[u8]) -> Result<(Vec<Source>, Vec<(String, String)>)> {
-    let (v, p) = blocks(d)?;
+/// The textures of a `.ytd` with the virtual block `v` and the physical block `p`, and the ones not read with why.
+#[allow(clippy::type_complexity)]
+fn read<'a>(v: &[u8], p: &'a [u8]) -> Result<(Vec<Source<'a>>, Vec<(String, String)>)> {
     let at = |ptr: u64| -> Result<usize> {
         ensure!((0x5000_0000..0x5000_0000 + v.len() as u64).contains(&ptr), "pointer 0x{ptr:x} is not in the virtual block");
         Ok((ptr - 0x5000_0000) as usize)
     };
-    let count = u16_at(&v, 0x38)? as usize;
+    let count = u16_at(v, 0x38)? as usize;
     ensure!(count > 0, "a dictionary of no textures");
-    let list = at(u64_at(&v, 0x30)?)?;
-    let (mut out, mut left) = (Vec::<Source>::new(), Vec::new());
+    let list = at(u64_at(v, 0x30)?)?;
+    let (mut out, mut left) = (Vec::new(), Vec::new());
+    let mut taken = HashSet::new();
     for i in 0..count {
-        let t = at(u64_at(&v, list + 8 * i)?).with_context(|| format!("texture {i}"))?;
-        let n = &v[at(u64_at(&v, t + 0x28)?).with_context(|| format!("texture {i}'s name"))?..];
-        let name = String::from_utf8_lossy(&n[..n.iter().position(|&b| b == 0).unwrap_or(n.len())]).into_owned();
-        let taken = out.iter().any(|o| joaat(&o.name) == joaat(&name));
+        let t = at(u64_at(v, list + 8 * i)?).with_context(|| format!("texture {i}"))?;
+        let n = &v[at(u64_at(v, t + 0x28)?).with_context(|| format!("texture {i}'s name"))?..];
+        let n = &n[..n.len().min(LONGEST_NAME + 1)];
+        let end = n.iter().position(|&b| b == 0);
+        let raw = &n[..end.unwrap_or(LONGEST_NAME.min(n.len()))];
+        let name = String::from_utf8_lossy(raw).into_owned();
         let read = if name.is_empty() {
             Err(anyhow::anyhow!("it has no name"))
-        } else if taken {
+        } else if end.is_none() {
+            Err(anyhow::anyhow!("its name does not end within {LONGEST_NAME} bytes"))
+        } else if std::str::from_utf8(raw).is_err() {
+            // the game looks a texture up by the hash of its name's bytes, and changed ones have another hash
+            Err(anyhow::anyhow!("its name is not UTF-8 text"))
+        } else if taken.contains(&joaat(&name)) {
             Err(anyhow::anyhow!("another texture has its name"))
         } else {
-            source(&v, &p, t, &name)
+            source(v, p, t, &name)
         };
         match read {
-            Ok(s) => out.push(s),
+            Ok(s) => {
+                taken.insert(joaat(&s.name));
+                out.push(s);
+            }
             Err(e) => left.push((if name.is_empty() { format!("texture {i}") } else { name }, format!("{e:#}"))),
         }
     }
@@ -113,7 +135,7 @@ fn read(d: &[u8]) -> Result<(Vec<Source>, Vec<(String, String)>)> {
 }
 
 /// The texture whose header is at `t` of the virtual block `v`, its pixels from the physical block `p`.
-fn source(v: &[u8], p: &[u8], t: usize, name: &str) -> Result<Source> {
+fn source<'a>(v: &[u8], p: &'a [u8], t: usize, name: &str) -> Result<Source<'a>> {
     let (width, height, depth, row) = (u16_at(v, t + 0x50)?, u16_at(v, t + 0x52)?, u16_at(v, t + 0x54)?, u16_at(v, t + 0x56)?);
     let code = u32_at(v, t + 0x58)?;
     let said = *v.get(t + 0x5D).context("cut short")? as usize;
@@ -135,9 +157,14 @@ fn source(v: &[u8], p: &[u8], t: usize, name: &str) -> Result<Source> {
     let mut levels = Vec::new();
     // no level comes after the 1 x 1 one
     for l in 0..said.clamp(1, 16 - width.max(height).leading_zeros() as usize) {
+        // block formats: a level under 4 pixels is stored as less than a whole block, which GTA VI's layout has no
+        // place for
+        if l > 0 && f.block && (width.min(height) as usize) >> l < 4 {
+            break;
+        }
         let len = wide(width, l) * wide(height, l) * elem;
         let Some(b) = p.get(from..from + len) else { break };
-        levels.push(b.to_vec());
+        levels.push(b);
         from += len;
     }
     ensure!(!levels.is_empty(), "its pixels are cut short");
@@ -150,12 +177,13 @@ fn map_blocks(size: usize) -> usize {
     (size >= 0x1_0000) as usize + (size & 0xFFF0 != 0) as usize
 }
 
-/// A `.ztd`'s virtual and physical block with `textures` in it, laid out as the game's own.
+/// A `.ztd`'s virtual and physical block with `textures` in it, laid out as the game's own. Each block is padded to a
+/// whole 64 KiB when a part of it would else lie across two memory blocks.
 fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
     textures.sort_by_key(|t| joaat(&t.name));
     let mut done = Vec::new();
     // each texture's levels kept, elements stored and place in the physical block
-    let mut laid = Vec::new();
+    let (mut laid, mut pixels) = (Vec::new(), Vec::new());
     let mut phys = 0usize;
     for t in &textures {
         let f = (XBOX_SERIES.format)(t.dxgi);
@@ -166,9 +194,12 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
         let (levels, bytes) = (1..=t.levels.len()).rev().find_map(fits).with_context(|| format!("{}: {} x {} has no layout in GTA VI", t.name, t.width, t.height))?;
         laid.push((levels, bytes / elem, phys));
         done.push(Done { name: t.name.clone(), width: t.width, height: t.height, format: t.format, levels, had: t.said });
+        pixels.push((phys, phys + bytes));
         phys = (phys + bytes).next_multiple_of(0x1000);
+        ensure!(phys <= MOST, "the pixels of its textures add up to more than 2 GB");
     }
-    ensure!(phys <= 0x7FFF_FFF0, "its pixels take more than 2 GB");
+    phys = grown(phys, phys, &pixels);
+    ensure!(phys <= MOST, "the pixels of its textures add up to more than 2 GB");
     let n = textures.len();
     ensure!(n <= u16::MAX as usize, "{n} textures in one dictionary");
     // root, page map, hashes, pointers, headers, names. The page map has room for the most blocks there are, four
@@ -177,6 +208,8 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
     let headers = (pointers + 8 * n).next_multiple_of(16);
     let mut names = headers + 0x70 * n;
     let mut v = vec![0u8; names];
+    // what may not lie across two memory blocks: start and end
+    let mut parts = vec![(0, 0x40), (0x40, hashes), (hashes, pointers), (pointers, headers)];
     let put = |v: &mut Vec<u8>, o: usize, b: &[u8]| v[o..o + b.len()].copy_from_slice(b);
     let ptr = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
     let counts = [(n as u16).to_le_bytes(), (n as u16).to_le_bytes()].concat();
@@ -204,12 +237,15 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
         put(&mut v, h + 0x46, &[1]);
         put(&mut v, h + 0x4B, &[2]);
         put(&mut v, h + 0x60, &[0x41, 0x02, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        parts.push((h, h + 0x70));
+        parts.push((names, names + 8 + t.name.len() + 1));
         names = (names + 8 + t.name.len() + 1).next_multiple_of(8);
         v.extend([0; 8]);
         v.extend(t.name.as_bytes());
         v.resize(names, 0);
     }
     v.resize(v.len().next_multiple_of(16), 0);
+    v.resize(grown(v.len(), v.len(), &parts), 0);
     let maps = [map_blocks(v.len()) as u8, map_blocks(phys) as u8];
     put(&mut v, 0x48, &maps);
     // the pixels go in through the same code that writes a DDS into a game's texture
@@ -217,7 +253,8 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
     v.resize(virt + phys, 0);
     let made: Vec<Texture> = texture::dictionary(&XBOX_SERIES, &v, virt)?;
     for ((t, m), &(levels, _, _)) in textures.iter().zip(&made).zip(&laid) {
-        texture::replace_dds(&mut v, m, &t.levels[..levels]).with_context(|| t.name.clone())?;
+        let linear: Vec<Vec<u8>> = t.levels[..levels].iter().map(|l| l.to_vec()).collect();
+        texture::replace_dds(&mut v, m, &linear).with_context(|| t.name.clone())?;
     }
     let p = v.split_off(virt);
     Ok((v, p, done))
@@ -225,7 +262,8 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, Vec<u8>, Vec<Done>)> {
 
 /// GTA V's `.ytd` `d` as a GTA VI `.ztd`.
 pub fn convert(d: &[u8]) -> Result<Converted> {
-    let (textures, left) = read(d)?;
+    let (v, p) = blocks(d)?;
+    let (textures, left) = read(&v, &p)?;
     if textures.is_empty() {
         bail!("no texture in it can be converted: {}", left.iter().map(|(n, why)| format!("{n}: {why}")).collect::<Vec<_>>().join("; "));
     }
@@ -271,8 +309,10 @@ pub fn print(ytd: &Path, out: &Path, json: bool) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use vicerpf_core::write::cut_part;
 
-    /// A texture for `ytd`: name, width, height, D3DFORMAT, the levels it says it has, its pixel bytes.
+    /// A texture for `ytd`: name, width, height, D3DFORMAT, the levels it says it has, its pixel bytes. With no
+    /// bytes it points at the first texture's.
     type Made<'a> = (&'a str, u16, u16, &'a [u8; 4], u8, Vec<u8>);
 
     /// The bytes of `levels` levels, no two elements of a level alike.
@@ -294,19 +334,19 @@ mod tests {
             v.push(0);
             v[0x40 + 8 * i..0x48 + 8 * i].copy_from_slice(&ptr(t));
             v[t + 0x28..t + 0x30].copy_from_slice(&ptr(name_at));
-            let row = if format[3] == 0 { w * 4 } else { w.div_ceil(4) * if *format == b"DXT1" { 8 } else { 16 } };
+            let row = if format[3] == 0 { w * 4 } else if *format == b"DXT1" { w / 2 } else { *w };
             for (k, x) in [*w, *h, 1, row].iter().enumerate() {
                 v[t + 0x50 + 2 * k..t + 0x52 + 2 * k].copy_from_slice(&x.to_le_bytes());
             }
             v[t + 0x58..t + 0x5C].copy_from_slice(*format);
             v[t + 0x5D] = *levels;
-            v[t + 0x70..t + 0x78].copy_from_slice(&(0x6000_0000 + p.len() as u64).to_le_bytes());
+            v[t + 0x70..t + 0x78].copy_from_slice(&(0x6000_0000 + if pixels.is_empty() { 0 } else { p.len() as u64 }).to_le_bytes());
             p.extend(pixels);
         }
         // shift n: the base page is 0x200 << n, and bit 27 counts one
         let mut flags = Vec::new();
         for b in [&mut v, &mut p] {
-            let n = (0..15).find(|n| 0x200usize << n >= b.len()).unwrap();
+            let n = (0..16).find(|n| 0x200usize << n >= b.len()).unwrap();
             b.resize(0x200 << n, 0);
             flags.extend((n as u32 | 1 << 27).to_le_bytes());
         }
@@ -322,15 +362,15 @@ mod tests {
         texture::dictionary(&XBOX_SERIES, d, virt as usize).unwrap()
     }
 
-    /// One texture of each format, with every level: the `.ztd` gives back the same names, sizes, formats and
+    /// One texture of each format, with every level that can be kept: the `.ztd` gives back the same names, sizes, formats and
     /// level bytes, in the order of their hashes.
     #[test]
     fn a_ytd_of_every_format_becomes_a_ztd() {
         let cases: [(&str, u16, u16, &[u8; 4], usize, bool, usize, u32); 5] = [
-            ("body_d1", 256, 128, b"DXT1", 8, true, 7, 71),
+            ("body_d1", 256, 128, b"DXT1", 8, true, 6, 71),
             ("Body_D3", 64, 64, b"DXT3", 16, true, 5, 74),
             ("body_d5", 512, 512, b"DXT5", 16, true, 8, 77),
-            ("body_bc7", 128, 256, b"BC7 ", 16, true, 7, 98),
+            ("body_bc7", 128, 256, b"BC7 ", 16, true, 6, 98),
             ("sign_argb", 64, 32, &21u32.to_le_bytes(), 4, false, 6, 87),
         ];
         let made: Vec<Made> = cases.iter().map(|&(n, w, h, f, elem, block, levels, _)| (n, w, h, f, levels as u8, chain(w as usize, h as usize, elem, block, levels).concat())).collect();
@@ -344,10 +384,107 @@ mod tests {
             assert_eq!((t.width, t.height, t.format.dxgi, t.levels, t.depth, t.kind, t.tile_mode), (w as u32, h as u32, dxgi, levels as u32, 1, 1, 5), "{name}");
             assert!(texture::levels(t).unwrap() == chain(w as usize, h as usize, elem, block, levels), "{name}: its levels");
         }
-        // the page map counts one block for the virtual part and has room for each physical one
+    }
+
+    /// The bytes no reader of ours looks at, read straight from the file: the stored hashes, the page map and the
+    /// fixed fields of the root and of each header.
+    #[test]
+    fn the_fixed_fields_and_hashes_are_as_the_games_own() {
+        let px = |b| chain(64, 64, b, true, 1).concat();
+        let c = convert(&ytd(&[("Wheel_D", 64, 64, b"DXT5", 1, px(16)), ("body", 64, 64, b"DXT1", 1, px(8)), ("glass", 64, 64, b"BC7 ", 1, px(16))])).unwrap();
         let (virt, d) = crate::modpack::sized(&c.file).unwrap();
-        assert_eq!(d[0x48..0x4A], [1, map_blocks(d.len() - virt as usize) as u8]);
+        let u64s = |o: usize| u64_at(d, o).unwrap();
+        let at = |o: usize| (u64s(o) - 0x5000_0000) as usize;
+        assert_eq!((u64s(0x00), u64s(0x08), u64s(0x10), u64s(0x18)), (0, 0x5000_0040, 0, 1));
+        for count in [0x28, 0x2A, 0x38, 0x3A] {
+            assert_eq!(u16_at(d, count).unwrap(), 3, "the count at 0x{count:x}");
+        }
+        assert_eq!(d[0x48..0x4A], [map_blocks(virt as usize) as u8, map_blocks(d.len() - virt as usize) as u8]);
+        // joaat of the lowercase names, going up, and each header in its hash's place
+        let mut want = ["wheel_d", "body", "glass"].map(|n| (joaat(n), n));
+        want.sort();
+        for (i, (hash, name)) in want.into_iter().enumerate() {
+            assert_eq!(u32_at(d, at(0x20) + 4 * i).unwrap(), hash, "the hash of {name}");
+            let h = at(at(0x30) + 8 * i);
+            let n = at(h + 0x30);
+            assert_eq!(u64s(n), 0, "{name}: 8 zeros before the name");
+            assert_eq!(d[n + 8..n + 9 + name.len()].to_ascii_lowercase(), [name.as_bytes(), &[0]].concat());
+            assert_eq!((u16_at(d, h + 0x0E).unwrap(), u64s(h + 0x10)), (8, 0x980), "{name}");
+            assert_eq!((at(h + 0x28), d[h + 0x50..h + 0x60].to_vec()), (h + 0x50, vec![0; 16]), "{name}");
+            assert_eq!(d[h + 0x43..h + 0x50], [0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0], "{name}");
+            assert_eq!(d[h + 0x60..h + 0x68], [0x41, 2, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], "{name}");
+        }
         assert_eq!([0x41000, 0x40000, 0xC000, 0x14000].map(map_blocks), [2, 1, 1, 2]);
+    }
+
+    /// Every part of a written `.ztd`, found from its root as the game does, (offset, bytes): none may lie across two
+    /// memory blocks, and the page map counts the blocks there are. Gives the two blocks' sizes.
+    fn in_one_block_each(file: &[u8]) -> (usize, usize) {
+        let (virt, d) = crate::modpack::sized(file).unwrap();
+        let (virt, phys) = (virt as usize, d.len() - virt as usize);
+        let at = |o: usize| (u64_at(d, o).unwrap() - 0x5000_0000) as usize;
+        let n = u16_at(d, 0x38).unwrap() as usize;
+        let mut parts = vec![(0, 0x40), (at(0x08), 0x10 + 4 * 8), (at(0x20), 4 * n), (at(0x30), 8 * n)];
+        for i in 0..n {
+            let h = at(at(0x30) + 8 * i);
+            let name = at(h + 0x30);
+            let bytes = u32_at(d, h + 0x08).unwrap() as usize * (u16_at(d, h + 0x0C).unwrap() as usize & 0xFFF);
+            parts.push((h, 0x70));
+            parts.push((name, 8 + d[name + 8..].iter().position(|&b| b == 0).unwrap() + 1));
+            parts.push((virt + (u64_at(d, h + 0x18).unwrap() - 0x6000_0000) as usize, bytes));
+        }
+        assert_eq!(cut_part(virt, phys, parts.iter().copied()).map(|(i, cut)| (parts[i], cut)), None, "0x{virt:x} + 0x{phys:x}");
+        assert_eq!(d[0x48..0x4A], [map_blocks(virt) as u8, map_blocks(phys) as u8]);
+        // no two parts share a byte, and none is past the end
+        parts.sort();
+        assert!(parts.windows(2).all(|p| p[0].0 + p[0].1 <= p[1].0) && parts.last().is_some_and(|p| p.0 + p.1 <= d.len()));
+        (virt, phys)
+    }
+
+    /// Sizes on both sides of a 64 KiB edge, for the pixels and for the headers, names and arrays: a block is padded
+    /// when a part would lie across the edge, and left alone when none does.
+    #[test]
+    fn nothing_lies_across_two_memory_blocks() {
+        // 4 KiB a texture, and one of 12 KiB whose place among them goes by its name's hash
+        let (mut whole, mut two) = (0, 0);
+        for n in 10..=20 {
+            for wide in ["wide_a", "wide_b", "wide_c", "wide_d", "wide_e", "wide_f"] {
+                let names: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
+                let mut made: Vec<Made> = names.iter().map(|n| (n.as_str(), 64, 64, b"DXT5", 1, vec![1; 0x1000])).collect();
+                made.push((wide, 192, 64, b"DXT5", 1, vec![2; 0x3000]));
+                let (_, phys) = in_one_block_each(&convert(&ytd(&made)).unwrap().file);
+                let used = n * 0x1000 + 0x3000;
+                assert!(phys == used || phys == used.next_multiple_of(0x1_0000), "0x{phys:x} for 0x{used:x}");
+                whole += (phys != used) as usize;
+                two += (phys == used && map_blocks(phys) == 2) as usize;
+            }
+        }
+        assert!(whole > 0 && two > 0, "{whole} padded, {two} of two blocks");
+        // one texture of 0x14000 bytes is longer than the whole 64 KiB part
+        let (_, phys) = in_one_block_each(&convert(&ytd(&[("a", 320, 256, b"DXT5", 1, vec![3; 0x14000])])).unwrap().file);
+        assert_eq!(phys, 0x2_0000);
+        // the edge in the names (about 440 textures) and in the headers (about 540)
+        let (mut under, mut whole, mut two) = (0, 0, 0);
+        for n in (425..=455).chain(530..=560) {
+            let names: Vec<String> = (0..n).map(|i| format!("{}{i}", "n".repeat(i % 19))).collect();
+            let made: Vec<Made> = names.iter().enumerate().map(|(i, n)| (n.as_str(), 4, 4, b"DXT1", 1, if i == 0 { vec![4; 8] } else { Vec::new() })).collect();
+            let (virt, _) = in_one_block_each(&convert(&ytd(&made)).unwrap().file);
+            under += (virt < 0x1_0000) as usize;
+            whole += (virt == 0x2_0000) as usize;
+            two += (virt > 0x1_0000 && virt < 0x2_0000) as usize;
+        }
+        assert!(under > 0 && whole > 0 && two > 0, "{under} under the edge, {whole} padded, {two} of two blocks");
+    }
+
+    /// Many textures that point at one large run stop with a plain error before the run is copied for each.
+    #[test]
+    fn textures_that_share_one_run_do_not_fill_the_memory() {
+        let names: Vec<String> = (0..200).map(|i| format!("t{i}")).collect();
+        let made: Vec<Made> = names.iter().enumerate().map(|(i, n)| (n.as_str(), 4096, 4096, b"DXT5", 1, if i == 0 { vec![0; 16 << 20] } else { Vec::new() })).collect();
+        let e = convert(&ytd(&made)).err().unwrap().to_string();
+        assert!(e.contains("add up to more than 2 GB"), "{e}");
+        // two of them are fine
+        assert_eq!(convert(&ytd(&made[..2])).unwrap().done.len(), 2);
     }
 
     /// Colours, not only bytes: a red A8R8G8B8 and a red DXT1 and DXT5 are red as vicerpf decodes them.
@@ -362,17 +499,47 @@ mod tests {
         }
     }
 
-    /// A whole chain carries over down to 1 x 1, and levels past the file's end are dropped and counted.
+    /// A block format's levels go down to the last with both sides at least 4 pixels, the others are dropped and
+    /// counted. So are levels past the file's end. A8R8G8B8 goes down to 1 x 1.
     #[test]
-    fn every_level_is_kept_unless_the_file_is_cut_short() {
-        let deep = chain(512, 512, 16, true, 10);
-        let c = convert(&ytd(&[("deep", 512, 512, b"DXT5", 10, deep.concat())])).unwrap();
-        let t = &back(&c.file)[0];
-        assert_eq!((c.done[0].levels, c.done[0].had, t.levels), (10, 10, 10));
-        assert!(texture::levels(t).unwrap() == deep);
+    fn levels_under_a_block_are_dropped_and_counted() {
+        // GTA V stores the levels under 4 pixels as a quarter each of the one before: 4 bytes, then 1
+        let kept = chain(256, 256, 16, true, 7);
+        let stored = [kept.concat(), vec![0xEE; 5]].concat();
+        assert_eq!(stored.len(), 87_381);
+        // a texture after it, so that a level read too long would be there to read
+        let c = convert(&ytd(&[("deep", 256, 256, b"DXT5", 9, stored), ("next", 64, 64, b"DXT5", 1, vec![0xDD; 0x1000])])).unwrap();
+        let of = |c: &Converted, name: &str| c.done.iter().find(|t| t.name == name).map(|t| (t.levels, t.had)).unwrap();
+        assert_eq!(of(&c, "deep"), (7, 9));
+        assert!(texture::levels(back(&c.file).iter().find(|t| t.name == "deep").unwrap()).unwrap() == kept);
+        // 512 x 64: the 32 x 4 level is the last whole one, and the next, 16 x 2, has 32 bytes and not 64
+        let kept = chain(512, 64, 16, true, 5);
+        let c = convert(&ytd(&[("long", 512, 64, b"DXT5", 10, [kept.concat(), vec![0xEE; 32 + 8 + 2 + 1]].concat())])).unwrap();
+        assert_eq!(of(&c, "long"), (5, 10));
+        assert!(texture::levels(&back(&c.file)[0]).unwrap() == kept);
+        let all = chain(64, 16, 4, false, 7);
+        let c = convert(&ytd(&[("argb", 64, 16, &21u32.to_le_bytes(), 7, all.concat())])).unwrap();
+        assert_eq!(of(&c, "argb"), (7, 7));
+        assert!(texture::levels(&back(&c.file)[0]).unwrap() == all);
+        // a texture smaller than a block still has its level 0
+        let c = convert(&ytd(&[("tiny", 2, 2, b"DXT1", 2, vec![7; 10])])).unwrap();
+        assert_eq!(of(&c, "tiny"), (1, 2));
         // 256 x 256 DXT1 is 0x8000 bytes: with a page of just that, the second level is past the end
         let c = convert(&ytd(&[("short", 256, 256, b"DXT1", 5, chain(256, 256, 8, true, 1).concat())])).unwrap();
-        assert_eq!((c.done[0].levels, c.done[0].had), (1, 5));
+        assert_eq!(of(&c, "short"), (1, 5));
+    }
+
+    /// A size that is no power of two and no multiple of 4: level 0 carries over whole, and so do the levels as the
+    /// test lays them out. No file of GTA V's shows how it stores the smaller ones.
+    #[test]
+    fn an_odd_size_carries_over() {
+        let (dxt, argb) = (chain(50, 30, 16, true, 3), chain(50, 30, 4, false, 6));
+        let c = convert(&ytd(&[("dxt", 50, 30, b"DXT5", 3, dxt.concat()), ("argb", 50, 30, &21u32.to_le_bytes(), 6, argb.concat())])).unwrap();
+        assert!(c.left.is_empty(), "{:?}", c.left);
+        for t in back(&c.file) {
+            assert_eq!((t.width, t.height), (50, 30));
+            assert!(texture::levels(&t).unwrap() == if t.name == "dxt" { dxt.clone() } else { argb.clone() }, "{}", t.name);
+        }
     }
 
     /// What can't be converted is named with why, and the rest still is.
@@ -382,6 +549,22 @@ mod tests {
         let c = convert(&ytd(&[("good", 16, 16, b"DXT5", 1, px()), ("GOOD", 16, 16, b"DXT5", 1, px()), ("odd", 16, 16, b"ATI2", 1, px()), ("grey", 16, 16, &50u32.to_le_bytes(), 1, px())])).unwrap();
         assert_eq!(c.done.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["good"]);
         assert_eq!(c.left, [("GOOD", "another texture has its name"), ("odd", "format ATI2 is not converted yet"), ("grey", "format 50 is not converted yet")].map(|(a, b)| (a.to_string(), b.to_string())));
+        // a name that is no text, in place of the last one, and one that never ends
+        let mut d = ytd(&[("good", 16, 16, b"DXT5", 1, px()), ("bad", 16, 16, b"DXT5", 1, px())]);
+        let (mut v, p) = blocks(&d).unwrap();
+        // room for the long name: a virtual block of 0x200 << 1 bytes
+        v.resize(0x400, 0);
+        d[8..12].copy_from_slice(&(1u32 | 1 << 27).to_le_bytes());
+        let name = v.windows(4).position(|w| w == b"bad\0").unwrap();
+        for (bytes, why) in [(b"b\xFFd\0".to_vec(), "its name is not UTF-8 text"), (vec![b'x'; 300], "its name does not end within 255 bytes")] {
+            let end = name + bytes.len();
+            v[name..end].copy_from_slice(&bytes);
+            let mut z = flate2::write::DeflateEncoder::new(d[..16].to_vec(), flate2::Compression::fast());
+            z.write_all(&[&v[..], &p].concat()).unwrap();
+            d = z.finish().unwrap();
+            let c = convert(&d).unwrap();
+            assert_eq!((c.done.len(), c.left.len(), c.left[0].1.as_str()), (1, 1, why));
+        }
         let none = convert(&ytd(&[("odd", 16, 16, b"ATI2", 1, px())])).err().unwrap().to_string();
         assert!(none.contains("odd: format ATI2"), "{none}");
     }
