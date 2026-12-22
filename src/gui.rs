@@ -584,7 +584,7 @@ impl App<'_> {
         // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building a mod again
         // replaces it every time, so that is not one
         let notes: Vec<&String> = done.notes.iter().filter(|n| Some(*n) != done.replaced.as_ref()).collect();
-        Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes }))
+        Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
     }
 
     /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
@@ -597,7 +597,7 @@ impl App<'_> {
         match mods::install_zip(self.ctx, &self.game, &root, &zip, force) {
             Ok(i) => {
                 let notes: Vec<String> = i.notes.iter().map(|n| without_temp(n)).collect();
-                ok_json(json!({ "installed": i.name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes }))
+                ok_json(json!({ "installed": i.name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
             }
             Err(e) => Ok(not_installed(&e)),
         }
@@ -609,10 +609,11 @@ impl App<'_> {
         let root = self.mods_root();
         let list: Vec<Value> = mods::manifests(&root)?.iter().map(|m| json!({ "name": m["name"], "version": m["version"], "author": m["author"], "description": m["description"], "build": m["build"], "files": m["files"].as_array().map_or(0, Vec::len) })).collect();
         let live = self.jobs.lock().unwrap().iter().any(|j| j.kind == "live" && j.running());
-        Ok(json!({ "root": root, "mods": list, "live": live, "leftover": mods::leftover_note(&root)? }))
+        Ok(json!({ "root": root, "mods": list, "live": live, "leftover": mods::leftover_note(&root)?, "leftovers": mods::leftover_paths(&root)? }))
     }
 
-    /// `mods` after a change, with what the change warned of.
+    /// `mods` after a change, with what the change warned of. A note that begins with one of `leftovers` says what `leftover` does:
+    /// both windows leave it out.
     fn mods_after(&self, notes: Vec<String>) -> Result<Value> {
         let mut v = self.mods()?;
         v["notes"] = json!(notes);
@@ -2379,6 +2380,12 @@ mod tests {
             drop(held);
             let v: Value = serde_json::from_str(&body).unwrap();
             assert!(v["notes"][0].as_str().is_some_and(|n| n.contains("could not be removed")) && v["leftover"].is_string(), "{v}");
+            // the windows go by this to say it once, and only while it is so
+            let at = |v: &Value| v["leftovers"][0].as_str().map(String::from);
+            assert!(at(&v).is_some_and(|p| v["notes"][0].as_str().unwrap().starts_with(&(p + " "))), "{v}");
+            mods::redeploy(&ctx, &app.game, &root).unwrap();
+            let v = get(&app, "/api/mods");
+            assert!(v["leftovers"] == json!([]) && v["leftover"].is_null(), "{v}");
         }
     }
 

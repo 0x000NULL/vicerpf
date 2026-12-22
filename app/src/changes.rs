@@ -25,7 +25,7 @@ struct ModsInfo {
     root: String,
     mods: Vec<ModInfo>,
     live: bool,
-    /// an archive of a removed mod is still there: the server's words for it and how to clear it
+    /// an archive no installed mod uses is still there: the server's words for it and how to clear it
     leftover: Option<String>,
 }
 
@@ -51,9 +51,12 @@ fn parse_mods(v: &Value) -> ModsInfo {
     ModsInfo { root: text(v, "root"), mods, live: v["live"].as_bool().unwrap_or(false), leftover: v["leftover"].as_str().map(String::from) }
 }
 
-/// What a change was told of (`notes` of its reply), each on a line of its own after `said`; whether there was nothing.
+/// What a change was told of (`notes` of its reply), each on a line of its own after `said`; whether there was nothing. A note on
+/// one of the reply's `leftovers` is left out: the list of installed mods names that archive, and only while it is there.
 fn with_notes(said: String, v: &Value) -> (String, bool) {
-    let notes: Vec<&str> = v["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let strings = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let listed = |n: &str| strings("leftovers").any(|p| n.strip_prefix(p).is_some_and(|r| r.starts_with(' ')));
+    let notes: Vec<&str> = strings("notes").filter(|n| !listed(n)).collect();
     (std::iter::once(said.as_str()).chain(notes.iter().copied()).collect::<Vec<_>>().join("\n"), notes.is_empty())
 }
 
@@ -416,6 +419,8 @@ mod tests {
         assert_eq!(parse_mods(&json!({ "mods": [], "leftover": "a.rpf is left" })).leftover.as_deref(), Some("a.rpf is left"));
         assert_eq!(with_notes("Uninstalled a.".into(), &json!({ "notes": [] })), ("Uninstalled a.".into(), true));
         assert_eq!(with_notes("Uninstalled a.".into(), &json!({ "notes": ["one", "two"] })), ("Uninstalled a.\none\ntwo".into(), false));
+        let open = json!({ "notes": ["R/a.rpf could not be removed", "R/c.rpf was left alone"], "leftovers": ["R/a.rpf"] });
+        assert_eq!(with_notes("Uninstalled a.".into(), &open), ("Uninstalled a.\nR/c.rpf was left alone".into(), false));
         assert_eq!(parse_staged(&json!(["x/y.xml", "z"])), ["x/y.xml", "z"]);
         assert!(parse_staged(&json!(null)).is_empty());
         let l = parse_loader(&json!({ "warning": "missing", "beside": false, "root": "R" }));
