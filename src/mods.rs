@@ -805,7 +805,7 @@ fn left_there(st: &State) -> Vec<String> {
 
 /// How a person gets rid of what `left_there` names, when `State::left` has all of it.
 const CLEAR_LEFT: &str = "Close the game, or whatever has the file open, then redeploy (Redeploy all in the window, `vicerpf mod redeploy` in a terminal) or make any other mod change";
-/// The same when it does not: only a redeploy deletes such a file.
+/// The same when it does not: only a redeploy, or `mod live` ending, deletes such a file.
 const CLEAR_UNKNOWN: &str = "Close the game, or whatever has the file open, then redeploy (Redeploy all in the window, `vicerpf mod redeploy` in a terminal). That deletes the file: if it is your own, move it out of the folder first";
 
 /// What to tell the person of `left_there`; none while `mod live` has the archives (its own warning covers them).
