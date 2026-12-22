@@ -322,6 +322,7 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
             e.attrs.iter_mut().find(|a| a.0 == "n").unwrap().1 = n;
         }
     };
+    ensure!(op["expect"].is_null() || op["expect"].is_string(), "{path}: expect is not text: put it in quotes");
     if let Some(a) = attr {
         for p in found {
             let e = doc.at_mut(&p);
@@ -393,7 +394,7 @@ enum Form {
 
 fn hexbytes(s: &str) -> Result<Vec<u8>> {
     let h: String = s.chars().filter(|c| !c.is_whitespace()).collect();
-    ensure!(h.len() % 2 == 0, "{s}: not hex bytes");
+    ensure!(h.is_ascii() && h.len() % 2 == 0, "{s}: not hex bytes");
     (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).with_context(|| format!("{s}: not hex bytes"))).collect()
 }
 
@@ -539,6 +540,32 @@ mod tests {
         for bad in ["root", "/root[", "/root[@k=v]", "/root/@k/x", "/root[contains(a)]", "/root[0]"] {
             assert!(parse_path(bad).is_err(), "{bad}");
         }
+    }
+
+    /// An `expect` written as a number is refused, not passed over: the values in a file are text.
+    #[test]
+    fn an_expect_that_is_not_text_is_refused() {
+        for path in ["//Other", "//Other/@k"] {
+            let mut doc = Doc::parse(LIST).unwrap();
+            let e = change(&mut doc, &serde_json::json!({"xpath": path, "expect": 10, "set": "20"}), false).unwrap_err().to_string();
+            assert!(e.contains(path) && e.contains("put it in quotes"), "{e}");
+            let e = change(&mut doc, &serde_json::json!({"xpath": path, "expect": "10", "set": "20"}), false).unwrap_err().to_string();
+            assert!(e.contains("not the \"10\" the patch expects"), "{e}");
+        }
+    }
+
+    /// A byte patch with a letter outside ASCII among its hex digits is refused.
+    #[test]
+    fn hex_with_another_letter_is_refused() {
+        let d = tmp("hex");
+        let orig = b"ABCD hello";
+        let sum: String = Sha256::digest(orig).iter().map(|b| format!("{b:02x}")).collect();
+        for (n, op) in [("f", serde_json::json!({"offset": 1, "find": "4\u{e9}1", "replace": "62 63"})), ("r", serde_json::json!({"offset": 1, "find": "42 43", "replace": "6\u{e9}2"}))] {
+            let p = patch(&d, n, serde_json::json!({"sha256": sum, "patches": [op]}));
+            let e = format!("{:#}", apply(&p, orig, orig.to_vec(), 0, "x").unwrap_err());
+            assert!(e.contains("not hex bytes"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 
     /// A patch whose original changed is refused with the reason; byte and text patches need the hash.
