@@ -1438,6 +1438,31 @@ pub(crate) mod tests {
         }).collect()
     }
 
+    /// Files that two mods add to an archive go in between its own by their joaat, where the game's search finds them.
+    #[test]
+    fn an_install_keeps_the_table_in_the_order_the_game_searches() {
+        use vicerpf_core::{rpf::{Archive, COL_HASH32, COL_LOC, COL_NAME}, write};
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-installorder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let start = dir.join("start.rpf");
+        write::empty_archive(&start, &[(COL_LOC, 24), (COL_NAME, 8), (COL_HASH32, 4)]);
+        let stock = ["one.txt", "two.txt", "three.txt"].map(|n| {
+            let (name, ty, hash32) = write::naming(&ctx.exe, n);
+            write::Change { virt: None, name, hash32, ty, bytes: n.into(), raw: false }
+        });
+        write::rebuild(&ctx.exe, &Archive::open(&ctx.exe, &start).unwrap(), stock.into(), &mut std::fs::File::create(g.join("c.rpf")).unwrap()).unwrap();
+        let root = dir.join("mods");
+        let files = |names: [&'static str; 4]| names.map(|n| (n, n.as_bytes()));
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &files(["c.rpf/a.txt", "c.rpf/b.txt", "c.rpf/c.txt", "c.rpf/d.txt"])), false).unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "m2", &files(["c.rpf/e.txt", "c.rpf/f.txt", "c.rpf/g.txt", "c.rpf/h.txt"])), false).unwrap();
+        let a = Archive::open(&ctx.exe, &root.join("rpf").join("c.rpf")).unwrap();
+        let joaats: Vec<u32> = a.entries.iter().map(|e| e.hash32.unwrap()).collect();
+        assert!(joaats.len() == 11 && joaats.is_sorted(), "{joaats:08x?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// An install whose second archive fails changes nothing (no archive put in place, the mod not listed,
     /// no package), so the next install works; an uninstall that cannot rebuild the others changes nothing;
     /// what a stopped command left is removed by the next one; a name Windows folds into an installed

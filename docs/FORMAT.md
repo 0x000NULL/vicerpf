@@ -19,7 +19,7 @@ own executable.
 | 0x20 | u16 | column count |
 | 0x22 | u16 | trailer column count (the last ones) |
 | 0x24 | u32 | entry count |
-| 0x28 | u32 | build metadata the game does not use (below): a class of archive by the entry types it holds, one of ten values |
+| 0x28 | u32 | hash of the entry types the archive holds (below): when it is right, the game finds entries with a binary search |
 | 0x2C | u8 | index width: 1, 2 or 4 bytes |
 | 0x2D | u8 | bit 0: sections 16-aligned (always set) |
 | 0x2E | u8 | TOC cipher: `>> 1` = descriptor (4: key 0x10000001, IV @0x1462FD470; 1: key 1, IV @0x1462FD460), bit 0 = A and B as one CBC stream |
@@ -27,24 +27,29 @@ own executable.
 
 ### Header +0x0C and +0x28
 
-Neither is used by the game; both are covered by the signature like the rest of [0, 0x10) and
-[0x18, TOC end).
+The game does not read +0x0C. It reads +0x28 when it opens an archive. Both are covered by the signature like
+the rest of [0, 0x10) and [0x18, TOC end).
 
-- The archive code reads only the other fields. Opening (0x141FB2600) reads the first 16 bytes and uses
+- +0x28 says that the table is sorted. On an archive's first open 0x1428CE230 calls 0x140C63230: it makes a bit
+  mask with one bit per entry type in chunk 9, 1 when the game's table at 0x147A0B000 has another byte than 0xFF
+  for the type, takes the CityHash32 of the mask and compares it with +0x28. When they are equal, entries are
+  found with a binary search (Names and types); when not, the game walks the whole table, which is slower and
+  finds the same entries, whatever their order. Worked out offline, the formula gives +0x28 on 12 of 12 archives.
+  0x140C63230 makes the mask only when bit 3 of +0x2D is set. It is in the game's archives (0x0F), and vicerpf
+  keeps +0x2D when it writes one.
+- Nothing else reads the two fields in the archive code that was followed. Opening (0x141FB2600) reads the first 16 bytes and uses
   +0x04 or +0x08 (by mode: the whole TOC, or up to the trailer, the trailer then read into its own
   buffer); the layout (0x14087AF70 -> 0x14087AFF0) reads +0x1A, +0x1C, +0x20, +0x22, +0x24, +0x2C and
   +0x2D; decryption (0x140A34890) +0x1A, +0x1C, +0x2E and +0x30.
-- None of +0x28's ten values occurs in the executable, as a constant or otherwise (either byte order).
 - vicerpf writes +0x0C as 0 and keeps +0x28 as it was (see Writing).
 
 What they hold, from the 4,373 archives of 1.0.2.1:
 
 - +0x28 is a function of the set of entry types (chunk 9): no type set has two values. One type: c0a92754
-  for types 2-17 (and 73), da72573e for the others (11, 67, 70, 74, 87, 255, ...); two types: c0a92754,
+  for a type without a joaat (0, 2 to 6, 15 to 17, 73, 100, 108), da72573e for the others
+  (11, 67, 70, 74, 87, 255, ...); two types: c0a92754,
   d98004d5 or 5a5b4c6f; three: abe9b070, 1c1945bb or d5c19f6b; four: 1481d21e or 333761b4; five:
-  e7642d58. It is not a hash of the type list, of the column set (the same set appears under three
-  values), or of any string of the executable (joaat, MurmurHash3). It reads as a class the build tool
-  assigns.
+  e7642d58. Several type sets have one value because the mask, not the list itself, is hashed.
 - +0x0C is the length of the block after the last entry (next section): data.rpf 22,640 bytes for 699
   entries, appdata0.rpf 64 for 2, 0x1D2E0 for levels.rpf. It is not a function of the TOC (sizes, entry
   count, chunk or cipher counts: a linear fit over all archives misses by 10 KB at the median).
@@ -131,7 +136,7 @@ archive in the chain was rebuilt.
 | Hash | Stride | Meaning |
 |---|---|---|
 | 0x73BCB72DCE74F11F | 8 | name: low 64 bits of MurmurHash3 x64_128 (seed 0) of the lowercase name |
-| 0xB7076B6245D35FB5 | 4 | joaat of the same name (resources, and entries looked up by 32-bit hash) |
+| 0xB7076B6245D35FB5 | 4 | joaat of the same name, on every entry looked up by it; 15 types have none (Names and types) |
 | 0x33F70DFAF2C50989 | 24 | location: offset = (u64[0] & 2^40-1) << 4, stored = (u64[1] & 2^40-1) << 4, size = u64[2] & 2^44-1, type = byte +5, deflate flag = byte +6 (File data) |
 | 0xBA180AFB232D1B4B | 20 | resource location: offset = u32[3] << 4, stored = u32[2] << 4, size = (u32[1] & ~0xF) + (u32[0] & 0x7FFFFFF0), type = byte +0x10, deflate flag = byte +0x11 (0 on every resource). u32[0] & 0x7FFFFFF0 is the virtual block's size and u32[1] & ~0xF the physical block's, exact (not page-rounded); the low bits are flags: u32[0] bit 31 and its low 4 bits, u32[1] low 4 bits. Each takes exactly one value per resource type (36 types, 1,153,560 resources); u32[1] & 0xF takes eight values over the types, not always 3 |
 | 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE, deflate flag = byte +0xF |
@@ -181,6 +186,19 @@ every element's offset changes by what the value's own offset changes (Writing).
 ## Names and types
 
 An entry is found by its type and either its 64-bit name hash or its joaat (0x14056F130, 0x14056EC70).
+
+**The order of the table matters.** Entries are sorted by joaat (unsigned), and those without one come first,
+sorted by their 64-bit name: so in all 4,373 archives of 1.0.2.1. With +0x28 right (Header) both lookups are binary
+searches over the table as it lies. One entry in the wrong place isn't found, and it can hide others too: with a
+new file put after the last entry of `common.rpf`, the same search misses that file and one of the game's own.
+0x14056EC70 goes to the first entry of the joaat and walks on while the joaat is the same, so the order among
+equal ones is free (518 pairs, each a `.zcg` and a `.zcgc` of one name).
+
+Which entries have a joaat goes by type, with no exception in the 1,255,039 entries. None has one:
+`rpf`, `zascd`, `zbdd`, `zbdr`, `zbft`, `zbn`, `zdd`, `zdr`, `zft`, `zmap`, `znv`, `zsm`, `zsp`, `ztd` and
+`zvert`. Every other type has one, and so does every entry without a type. The lookup by 64-bit name (for types
+whose byte in the table at 0x147A0B000 + 0x100 isn't 0xFF) wants an entry without one.
+
 Names are paths relative to the archive's mount point (`data/ui/loose/map/data/gps`), or bare names in
 most nested archives (`picador`), lowercase. A typed entry's name has no extension: the type supplies it
 from the table of `char*` at 0x1462FCD30 (row 0, Xbox Series: `rpf zmf zdr zft zdd ztd zbn zbd zpd zbs
@@ -442,7 +460,14 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   decrypted. Chunk 4 is copied as it is and an added entry's name is not put in it; what the game uses
   it for beyond 0x97C27D's indices is not known.
 - Header +0x0C is written as 0: the block it sizes is not written (Chunk 5 and the trailing block).
-  +0x28 is kept as it was.
+  +0x28 is kept as it was. It stays right while the archive holds the same types. With a new type it may not match,
+  and the game then walks the table, which finds every entry.
+- Entries are written in the order the game searches: by joaat, those without one first and by their 64-bit name
+  (Names and types). The types without a joaat get none. Up to 0.9.9, vicerpf put a new entry after the last one, left
+  a renamed one in its old place and gave a new nested archive a joaat. Writing such an archive again with a
+  later version puts it in order. An entry added by its hash alone has no joaat, because its name isn't known.
+  An archive without the joaat column (audio.rpf, script.rpf, story000_script.rpf and many nested ones) doesn't get
+  one, so the game can't find a new file there whose type it looks up by joaat. vicerpf doesn't warn about it yet.
 - Columns keep the archive's own set and order (sorted by hash, trailer columns last, flagged 1 in the
   descriptor's u16). A replaced entry keeps every column it had except three: the cipher (the new
   contents are not encrypted), the chunk table (rebuilt) and the digest (an unknown function of the old

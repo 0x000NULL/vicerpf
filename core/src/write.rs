@@ -10,7 +10,8 @@
 //! anew) and the trailer digest (a function of the old contents; its hash is nowhere in the
 //! executable, so the game never reads it). The column set stays the archive's own. Header +0x0C is
 //! written as 0: it gives the length of a block after the last entry, encrypted under key 0x10000003
-//! that the executable does not hold, and that block is not written. Header +0x28 is kept. The old
+//! that the executable does not hold, and that block is not written. Header +0x28 is kept (it stays right while
+//! the entry types are the same), and entries go in the order the game searches (`in_table_order`). The old
 //! signature (chunk 6) is kept but no longer matches: the game loads the archive only with its
 //! signature check off (github.com/0x000NULL/vicerpf-modloader).
 
@@ -376,8 +377,33 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         raw.push(loc);
         items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
     }
+    in_table_order(exe, &mut items);
     let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs)?;
     Ok((toc_bytes, items, offsets))
+}
+
+/// The extensions, without the platform's letter, of the types whose entries never have a joaat: none of the
+/// game's 4,373 archives gives one to an entry of these types, and every other entry has one.
+const NO_JOAAT: [&str; 14] = ["ascd", "bdd", "bdr", "bft", "bn", "dd", "dr", "ft", "map", "nv", "sm", "sp", "td", "vert"];
+
+/// Whether an entry of type `ty` is found by its 64-bit name alone and has no joaat (`NO_JOAAT`, and nested archives).
+fn no_joaat(exe: &Exe, ty: Option<u8>) -> bool {
+    ty == Some(0) || ty.and_then(|t| exe.ext(t)).is_some_and(|x| x.is_char_boundary(1) && NO_JOAAT.contains(&&x[1..]))
+}
+
+/// Puts `items` in the order the game searches: by joaat, those without one first and by their 64-bit name. It looks an
+/// entry up with a binary search (0x14056EC70, 0x14056F130), so one out of its place isn't found.
+fn in_table_order(exe: &Exe, items: &mut [Item]) {
+    for i in items.iter_mut().filter(|i| no_joaat(exe, i.ty)) {
+        i.raw.retain(|v| v.0 != COL_HASH32);
+    }
+    items.sort_by_key(|i| {
+        let of = |c: u64| i.raw.iter().find(|v| v.0 == c).map(|v| &v.1[..]);
+        match of(COL_HASH32).map_or(0, |b| rd32(b, 0)) {
+            0 => (0, of(COL_NAME).map_or(0, |b| rd64(b, 0))),
+            h => (h, 0),
+        }
+    });
 }
 
 /// Header and TOC for `items`, and where each goes: right after the TOC, each at its alignment.
@@ -1356,6 +1382,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The table of `a` in the order the game searches: the joaats never go down, and the entries without one come
+    /// first, by their 64-bit name.
+    fn searchable(a: &Archive) -> bool {
+        a.entries.windows(2).all(|w| {
+            let (x, y) = (w[0].hash32.unwrap_or(0), w[1].hash32.unwrap_or(0));
+            x < y || x == y && (x != 0 || w[0].name <= w[1].name)
+        })
+    }
+
+    /// An add, a rename and a replace leave the table in that order, also when it wasn't before; every value of
+    /// an entry moves along with it, and a nested archive or a drawable gets no joaat.
+    #[test]
+    fn the_table_stays_in_the_order_the_game_searches() {
+        let exe = Exe::with_exts(&["rpf", "zmf", "zdr", "zmt"]);
+        let dir = std::env::temp_dir().join(format!("vicerpf-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        const TAG: u64 = 0x9045_6C0F_BC4D_5746; // a column with a value of its own per entry here
+        let cols = [(COL_LOC, 24), (COL_NAME, 8), (COL_HASH32, 4), (COL_CHUNKS, 8), (TAG, 8)];
+        let mut cols: Vec<(u64, u16)> = cols.to_vec();
+        cols.sort();
+        let file = |name: u64, ty: Option<u8>, h32: Option<u32>| {
+            let mut raw = vec![loc(COL_LOC, ty.unwrap_or(0xFF), 0, 0, false), (TAG, vec![name as u8; 8])];
+            raw.extend(h32.map(|h| (COL_HASH32, h.to_le_bytes().to_vec())));
+            item(name, ty, raw, format!("file {name}").as_bytes(), if ty == Some(0) { Form::Plain } else { Form::Chunks(3) })
+        };
+        let good = || vec![file(4, Some(2), None), file(8, Some(0), None), file(7, Some(3), Some(20)), file(3, Some(3), Some(40)), file(5, Some(3), Some(60))];
+        // as 0.9.8 left it: the added ones last, a nested archive with a joaat among them
+        let bad = || {
+            let mut v = good();
+            v.extend([file(6, Some(3), Some(10)), file(2, Some(0), Some(5))]);
+            v
+        };
+        let add = |name: u64, ty: Option<u8>, h32: u32| Change { name, hash32: Some(h32), ty, bytes: format!("file {name}").into_bytes(), raw: false, virt: None };
+        let rename = |from: u64, ty: u8, to: u64, h32: u32| Edits { rename: vec![((from, Some(ty)), to, Some(h32))], ..Default::default() };
+        // (name, new name) of what is renamed, then the names in their order
+        type Case = (bool, Vec<Change>, Edits, Vec<u64>);
+        let cases: Vec<Case> = vec![
+            (true, vec![add(1, Some(3), 50)], Edits::default(), vec![4, 8, 7, 3, 1, 5]),
+            (true, vec![add(1, Some(3), 1), add(9, None, 99)], Edits::default(), vec![4, 8, 1, 7, 3, 5, 9]),
+            (true, vec![add(1, Some(0), 50), add(6, Some(2), 50)], Edits::default(), vec![1, 4, 6, 8, 7, 3, 5]),
+            (true, vec![], rename(7, 3, 70, 50), vec![4, 8, 3, 70, 5]),
+            (true, vec![], rename(4, 2, 90, 50), vec![8, 90, 7, 3, 5]),
+            (true, vec![add(3, Some(3), 40)], Edits::default(), vec![4, 8, 7, 3, 5]),
+            // a folder packed again, as `repack` reads it: every file, two of them new
+            (true, vec![add(6, Some(3), 30), add(5, Some(3), 60), add(4, Some(2), 0), add(3, Some(3), 40), add(7, Some(3), 20), add(1, None, 70)], Edits::default(), vec![4, 8, 7, 6, 3, 5, 1]),
+            (false, vec![], Edits::default(), vec![2, 4, 8, 6, 7, 3, 5]),
+            (false, vec![add(3, Some(3), 40)], Edits::default(), vec![2, 4, 8, 6, 7, 3, 5]),
+        ];
+        for (i, (sorted, changes, edits, want)) in cases.into_iter().enumerate() {
+            // names of their own: an archive's size is read once per path
+            let (p0, p1) = (dir.join(format!("{i}a.rpf")), dir.join(format!("{i}b.rpf")));
+            synthetic(&p0, &cols, 0, if sorted { good() } else { bad() }, &[], &[]);
+            let a = Archive::open(&exe, &p0).unwrap();
+            assert_eq!(searchable(&a), sorted, "{i}");
+            let (new, renamed): (Vec<u64>, Vec<(u64, u64)>) = (changes.iter().map(|c| c.name).collect(), edits.rename.iter().map(|r| (r.1, r.0 .0)).collect());
+            let mut out = Vec::new();
+            rebuild_edits(&exe, &a, changes, &edits, &mut out).unwrap();
+            std::fs::write(&p1, &out).unwrap();
+            let b = Archive::open(&exe, &p1).unwrap();
+            assert_eq!(b.entries.iter().map(|e| e.name).collect::<Vec<_>>(), want, "{i}");
+            assert!(searchable(&b), "{i}");
+            let (_, raws) = b.raw_toc(&exe).unwrap();
+            for (e, raw) in b.entries.iter().zip(&raws) {
+                let was = renamed.iter().find(|r| r.0 == e.name).map_or(e.name, |r| r.1);
+                assert_eq!(b.read(&exe, e).unwrap(), format!("file {was}").into_bytes(), "{i}: {}", e.name);
+                assert_eq!(e.hash32.is_none(), matches!(e.ty, Some(0 | 2)), "{i}: {}", e.name);
+                let own = raw.iter().find(|v| v.0 == TAG).map(|v| v.1.clone());
+                assert!(own == Some(vec![was as u8; 8]) || own.is_none() && new.contains(&e.name), "{i}: {}: {own:?}", e.name);
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn added_entries_and_resources() {
         let exe = Exe::empty();
@@ -1386,7 +1485,8 @@ mod tests {
         let added = |a: &Archive, ty: u8, raw: bool| -> Result<Option<u8>> {
             let c = Change { virt: None, name: 0x100 + ty as u64, hash32: None, ty: Some(ty), bytes: vec![b'x'; 100], raw };
             let (_, items, _) = plan(&exe, a, vec![c])?;
-            Ok(items.last().unwrap().raw.iter().find(|r| r.0 == COL_CHUNKS).map(|t| t.1[7]))
+            let new = items.iter().find(|i| i.raw.contains(&(COL_NAME, (0x100 + ty as u64).to_le_bytes().to_vec()))).unwrap();
+            Ok(new.raw.iter().find(|r| r.0 == COL_CHUNKS).map(|t| t.1[7]))
         };
         let err = format!("{:#}", added(&a, 5, false).err().unwrap());
         assert!(err.contains("0.rpf") && err.contains("0000000000000105") && err.contains("is a resource"), "{err}");

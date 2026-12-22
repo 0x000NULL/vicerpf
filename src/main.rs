@@ -345,7 +345,7 @@ enum Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// Write a copy of an archive with an entry renamed: it keeps its contents and its place
+    /// Write a copy of an archive with an entry renamed: it keeps its contents
     Rename {
         /// The entry: archive.rpf/inner.rpf/name.ext
         path: String,
