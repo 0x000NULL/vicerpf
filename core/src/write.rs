@@ -860,6 +860,7 @@ pub fn empty_archive(path: &std::path::Path, cols: &[(u64, u16)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
     use crate::rpf::{chunk_desc, parse_toc, ARRAY_COLUMNS, COL_CHUNKS, COL_EA2E, COL_HASH32, COL_HASHES, COL_LOC, COL_NAME};
 
     /// mint_sign_biohazard_01a.zdr's resource location (1.0.2.1, levels.rpf/levels/americas/props/signs/
