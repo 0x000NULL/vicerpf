@@ -177,6 +177,9 @@ fn query(target: &str) -> HashMap<String, String> {
     q.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), pct_decode(&v.replace('+', " ")))).collect()
 }
 
+/// A staged whole file: where it is, its length and its time (`App::whole`).
+type Whole = Option<(PathBuf, u64, std::time::SystemTime)>;
+
 impl App<'_> {
     fn file(&self, p: &str) -> Result<(usize, usize)> {
         match self.tree.find(p).map(|n| &self.tree.nodes[n]) {
@@ -194,7 +197,43 @@ impl App<'_> {
         let (dir, name) = f.trim_start_matches('/').rsplit_once('/')?;
         let archives = &self.tree.archives;
         let a = archives.iter().position(|a| a.label.eq_ignore_ascii_case(dir))?;
-        Some((a, archives[a].entries.iter().position(|e| self.ctx.names_entry(name, e))?))
+        // only the entries with a hash that the name can stand for are looked at closely: an archive can hold very many
+        let lower = name.to_ascii_lowercase();
+        let stems = lower.match_indices('.').map(|(i, _)| &lower[..i]).chain([lower.as_str()]);
+        let hashes: Vec<u64> = stems.flat_map(|s| [Some(vicerpf_core::hash::name64(s)), u64::from_str_radix(s, 16).ok()]).flatten().collect();
+        Some((a, archives[a].entries.iter().position(|e| hashes.contains(&e.name) && self.ctx.names_entry(name, e))?))
+    }
+
+    /// The name of the work folder's file `f` with its entry as the window shows it (`x.rpf/m.xml` for `x.rpf/<hash of m>.xml`).
+    /// None for a file of no entry, or of a texture store.
+    fn shown_name(&self, f: &str) -> Option<String> {
+        let at = |stem: &str| self.shown_at(&format!("/{stem}")).filter(|at| at.0 != STORE);
+        let (at, rest) = at(f).map(|at| (at, "")).or_else(|| {
+            let i = f.rfind('.').filter(|i| [".xml", ".json", ".wav", ".opus"].iter().any(|x| f[*i..].eq_ignore_ascii_case(x)));
+            i.and_then(|i| Some((at(&f[..i])?, &f[i..]))).or_else(|| f.rfind('/').and_then(|i| Some((at(&f[..i])?, &f[i..]))))
+        })?;
+        let shown = format!("{}/{}", self.tree.archives[at.0].label, self.ctx.name(self.tree.entry(at.0, at.1).1));
+        // two entries can be shown alike: the first one has the name
+        (self.file(&format!("/{shown}")).ok()? == at).then(|| shown + rest)
+    }
+
+    /// The staged files: the name shown for each and its name in the work folder. They are the same for a file of no entry, and
+    /// when the shown name is taken by another file.
+    fn staged_names(&self) -> Result<Vec<(String, String)>> {
+        let files = if self.work.is_dir() { modpack::files(&self.work)? } else { Vec::new() };
+        let mut taken: std::collections::HashSet<String> = files.iter().map(|f| f.0.to_ascii_lowercase()).collect();
+        Ok(files.into_iter().map(|f| f.0).filter(|f| f != mods::MANIFEST).map(|f| {
+            let shown = self.shown_name(&f).filter(|s| s.eq_ignore_ascii_case(&f) || taken.insert(s.to_ascii_lowercase()));
+            (shown.unwrap_or_else(|| f.clone()), f)
+        }).collect())
+    }
+
+    /// The name in the work folder of the staged file shown as `f`, or `f` itself when there is none.
+    fn kept_as(&self, f: &str) -> Result<String> {
+        if under(&self.work, f)?.is_file() {
+            return Ok(f.to_string());
+        }
+        Ok(self.staged_names()?.into_iter().find(|(shown, _)| shown.eq_ignore_ascii_case(f)).map_or_else(|| f.to_string(), |n| n.1))
     }
 
     /// The texture store `p` is, if it is one.
@@ -446,12 +485,12 @@ impl App<'_> {
     /// The PNG staged for texture `stem` of `p`, or the level 0 of the DDS staged for it (`t`: the texture).
     fn staged_png(&self, p: &str, stem: &str, t: impl FnOnce() -> Result<texture::Texture>) -> Result<Vec<u8>> {
         ensure!(!stem.contains("..") && !stem.contains(['/', '\\']), "bad name");
-        let dir = under(&self.work, p.trim_start_matches('/'))?;
-        match std::fs::read(dir.join(format!("{stem}.png"))) {
+        let file = |x: &str| under(&self.work, &self.kept_as(&format!("{}/{stem}.{x}", p.trim_start_matches('/')))?);
+        match std::fs::read(file("png")?) {
             Ok(png) => Ok(png),
             Err(_) => {
                 let t = t()?;
-                texture::png(&t, &texture::read_dds(&t, &std::fs::read(dir.join(format!("{stem}.dds")))?)?[0])
+                texture::png(&t, &texture::read_dds(&t, &std::fs::read(file("dds")?)?)?[0])
             }
         }
     }
@@ -505,25 +544,50 @@ impl App<'_> {
             Some("delete") => map::Edit::Delete,
             _ => bail!("do is move, copy or delete"),
         };
-        let staged = under(&self.work, &format!("{}.xml", p.trim_start_matches('/')))?;
+        let seen = self.whole(p)?;
+        let staged = under(&self.work, &self.kept_as(&format!("{}.xml", p.trim_start_matches('/')))?)?;
         let xml = match std::fs::read(&staged) {
             Ok(b) => String::from_utf8(b)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::from_utf8(self.text(p)?.body)?,
             Err(e) => return Err(e).with_context(|| format!("reading {}, your staged edit of this file", staged.display())),
         };
         let xml = map::edit(&xml, pos, a, what).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
-        self.stage(p, ".xml", xml.as_bytes())
+        self.stage_on(p, ".xml", xml.as_bytes(), seen)
     }
 
     /// Where a dropped file goes in the mod folder: the entry's path, plus `.json`/`.opus`/`.wav` for a
     /// converted form of the whole entry, or `/<file>` for a texture or one of several sounds.
     fn stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<Value> {
+        let seen = self.whole(p).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
+        self.stage_on(p, as_, body, seen)
+    }
+
+    /// `stage` for a `body` made while `seen` was the whole file staged for the entry (`whole`).
+    fn stage_on(&self, p: &str, as_: &str, body: &[u8], seen: Whole) -> Result<Value> {
         // what is wrong with the request (no such entry, a file of the wrong form or size) is the caller's: 400
-        self.check_stage(p, as_, body).map_err(|e| anyhow::Error::new(Refused(crate::explain(&e))))?;
+        let refused = |e: anyhow::Error| anyhow::Error::new(Refused(crate::explain(&e)));
+        self.check_stage(p, as_, body).map_err(refused)?;
         let _held = self.staging.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
-        put_staged(&self.work, &format!("{}{as_}", p.trim_start_matches('/')), body)?;
+        // the check is made without the lock, and a staged file can come or go in that time
+        self.not_mixed(p, as_).map_err(refused)?;
+        ensure!(as_.is_empty() || self.whole(p)? == seen, Refused("The whole file staged for this entry changed while this edit was checked. Choose the entry again and repeat the edit.".into()));
+        let rel = format!("{}{as_}", p.trim_start_matches('/'));
+        put_staged(&self.work, &self.kept_as(&rel)?, body)?;
+        // a texture's PNG and DDS replace each other, also where the other one is under the entry's other name. Whole entries
+        // named x.png and x.dds are two entries
+        let twin = rel.strip_suffix(".png").map(|s| format!("{s}.dds")).or_else(|| rel.strip_suffix(".dds").map(|s| format!("{s}.png")));
+        if let Some(twin) = twin.filter(|_| as_.starts_with('/')) {
+            let _ = std::fs::remove_file(under(&self.work, &self.kept_as(&twin)?)?);
+        }
         self.staged()
+    }
+
+    /// The whole file staged for entry `p`: where it is, its length and its time.
+    fn whole(&self, p: &str) -> Result<Whole> {
+        let Some(f) = self.staged_as(self.file(p)?, p, "")? else { return Ok(None) };
+        let m = f.metadata().with_context(|| format!("reading {}", f.display()))?;
+        Ok(Some((f, m.len(), m.modified()?)))
     }
 
     /// Whether a file is staged for entry `p` as `as_` (empty: the whole file, `/`: any part of it).
@@ -554,11 +618,9 @@ impl App<'_> {
         }).map(|(_, at)| at))
     }
 
-    /// Whether `body` may be staged for `p` as `as_`: an entry of the package, in a form it takes.
-    fn check_stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<()> {
-        let (a, e) = self.file(p)?;
-        ensure!(a != STORE || as_.ends_with(".png") || as_.ends_with(".dds"), "a texture store is not replaced whole: give a PNG or a DDS to one of its textures");
-        converted_form(as_, body, || Ok(self.bytes(p)?.starts_with(PNG) || self.bytes(p)?.starts_with(DDS)))?;
+    /// Refuses a file that cannot be beside the ones that are staged for the entry already.
+    fn not_mixed(&self, p: &str, as_: &str) -> Result<()> {
+        let (a, _) = self.file(p)?;
         // a build puts an edit into the whole file, so an edit made before it would undo it. An XML or a sound made now goes into
         // that file, but the page's text edits hold every label of the game's table. The files for parts of an entry are in a
         // folder of its name, where the whole file goes
@@ -568,6 +630,15 @@ impl App<'_> {
         }
         ensure!(as_ != ".json" || !self.is_staged(p, "")?, "This entry has a whole file staged, and this edit would undo it. Remove that file under Changes first.");
         ensure!(a == STORE || !as_.starts_with('/') || !self.is_staged(p, "")?, "This entry has a whole file staged, so a part of it can't be replaced. Remove that file under Changes first.");
+        Ok(())
+    }
+
+    /// Whether `body` may be staged for `p` as `as_`: an entry of the package, in a form it takes.
+    fn check_stage(&self, p: &str, as_: &str, body: &[u8]) -> Result<()> {
+        let (a, e) = self.file(p)?;
+        ensure!(a != STORE || as_.ends_with(".png") || as_.ends_with(".dds"), "a texture store is not replaced whole: give a PNG or a DDS to one of its textures");
+        converted_form(as_, body, || Ok(self.bytes(p)?.starts_with(PNG) || self.bytes(p)?.starts_with(DDS)))?;
+        self.not_mixed(p, as_)?;
         // a texture takes an image of its own size: a DDS also of its own format, as it is (a PNG is encoded)
         if let Some((stem, dds)) = as_.strip_prefix('/').and_then(|s| s.strip_suffix(".dds").map(|s| (s, true)).or_else(|| s.strip_suffix(".png").map(|s| (s, false)))) {
             let t = self.texture(p, stem)?;
@@ -604,16 +675,16 @@ impl App<'_> {
         Ok(())
     }
 
+    /// The staged files, by the names shown for them (`staged_names`).
     fn staged(&self) -> Result<Value> {
-        let files = if self.work.is_dir() { modpack::files(&self.work)? } else { Vec::new() };
-        Ok(json!(files.into_iter().map(|f| f.0).filter(|f| f != mods::MANIFEST).collect::<Vec<_>>()))
+        Ok(json!(self.staged_names()?.into_iter().map(|n| n.0).collect::<Vec<_>>()))
     }
 
     /// Takes the staged file `f` away. Not a whole file while an XML edit is staged for its entry: the edit was made of that
     /// file (`check_stage` refuses the other order), holds every value of it, and a build would put them all in.
     fn unstage(&self, f: &str) -> Result<Value> {
-        let p = under(&self.work, f)?;
         let _held = self.staging.lock().unwrap_or_else(|e| e.into_inner());
+        let p = under(&self.work, &self.kept_as(f)?)?;
         if p.is_file() {
             let entry = format!("/{f}");
             let edit = self.shown_at(&entry).map(|at| self.staged_as(at, &entry, ".xml")).transpose()?.flatten();
@@ -1023,7 +1094,7 @@ impl App<'_> {
             ("GET", "/api/staged") => ok_json(self.staged()?),
             // a staged file's own bytes (the XML editor shows a staged edit again)
             ("GET", "/api/staged-file") => {
-                let f = under(&self.work, q.get("f").map(String::as_str).unwrap_or(""))?;
+                let f = under(&self.work, &self.kept_as(q.get("f").map(String::as_str).unwrap_or(""))?)?;
                 let body = std::fs::read(&f).map_err(|e| {
                     let why = if e.kind() == std::io::ErrorKind::NotFound { format!("{} is not staged", f.display()) } else { format!("reading {}, your staged edit of this file", f.display()) };
                     anyhow::Error::new(e).context(why)
@@ -2924,6 +2995,89 @@ mod tests {
             put("textures", b"x");
             assert_eq!(unstage("textures").0, "200 OK");
         }
+    }
+
+    /// A file staged under the entry's other name is listed, read, edited and removed by the shown name, so that an open editor
+    /// finds it, and a second edit goes into it instead of beside it.
+    #[test]
+    fn a_file_staged_by_the_other_name_is_found_by_the_shown_one() {
+        let mut ctx = no_game();
+        let dir = Gone(mods::new_temp("other-name").unwrap());
+        let hash = |n: &str| format!("x.rpf/{:016x}", vicerpf_core::hash::name64(n));
+        for named in [false, true] {
+            if named {
+                assert!(ctx.names.add("m"));
+            }
+            let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+            app.dict.insert(POSITION.0, POSITION.1.into());
+            let (shown, other) = (&paths[0][1..], if named { hash("m") } else { "x.rpf/m".into() });
+            let on_disk = || crate::modpack::files(&app.work).unwrap().into_iter().map(|f| f.0).collect::<Vec<_>>();
+            let get = |f: &str| app.route("GET", &format!("/api/staged-file?f={f}"), b"").map(|r| String::from_utf8(r.body).unwrap()).map_err(|e| format!("{e:#}"));
+            let put = |f: &str, body: &[u8]| {
+                let _ = std::fs::remove_dir_all(&app.work);
+                let f = app.work.join(f);
+                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                std::fs::write(f, body).unwrap();
+            };
+            let xml = String::from_utf8(app.text(&paths[0]).unwrap().body).unwrap().replace(">7<", ">8<");
+            put(&format!("{other}.xml"), xml.as_bytes());
+            assert_eq!(app.staged().unwrap(), json!([format!("{shown}.xml")]), "named {named}");
+            assert_eq!(get(&format!("{shown}.xml")).unwrap(), xml);
+            // an entity edit goes on with it: the 8 stays, and there is still one file
+            let r = post(&app, &format!("/api/entity?p={}&x=1&y=2&z=3&a=1234&do=move&tx=4&ty=5&tz=6", paths[0]), None, b"");
+            assert_eq!((r.0, r.1), ("200 OK", json!([format!("{shown}.xml")]).to_string()));
+            assert_eq!(on_disk(), [format!("{other}.xml")]);
+            let moved = get(&format!("{shown}.xml")).unwrap();
+            assert!(moved.contains("<position>4, 5, 6</position>") && moved.contains(">8<"), "{moved}");
+            let r = post(&app, &format!("/api/unstage?f={shown}.xml"), None, b"");
+            assert_eq!((r.0, r.1.as_str()), ("200 OK", "[]"));
+            assert!(on_disk().is_empty());
+            // both are there: each keeps a name of its own
+            put(&format!("{other}.xml"), b"a");
+            std::fs::write(app.work.join(format!("{shown}.xml")), b"b").unwrap();
+            let mut both = [format!("{other}.xml"), format!("{shown}.xml")];
+            both.sort();
+            assert_eq!(app.staged().unwrap(), json!(both));
+            // a part of it, and a file for no entry
+            put(&format!("{other}/a.png"), b"x");
+            assert_eq!(app.staged().unwrap(), json!([format!("{shown}/a.png")]));
+            put("x.rpf/none.xml", b"x");
+            assert_eq!(app.staged().unwrap(), json!(["x.rpf/none.xml"]));
+        }
+    }
+
+    /// A staged file that comes or goes while another one is checked: what the check saw is looked at again before it is put in.
+    #[test]
+    fn a_check_does_not_miss_a_change_made_during_it() {
+        let ctx = no_game();
+        let dir = Gone(mods::new_temp("stage-race").unwrap());
+        let (mut app, paths) = window_on(&ctx, &dir.0, vec![("m", a_map(7))]);
+        app.dict.insert(POSITION.0, POSITION.1.into());
+        let (app, p) = (&app, &paths[0]);
+        let file = app.work.join(&p[1..]);
+        // `body` is staged as `as_`, and `change` is made after its check
+        let during = |as_: &str, body: &[u8], change: &dyn Fn()| {
+            std::thread::scope(|s| {
+                let held = app.staging.lock().unwrap();
+                let t = s.spawn(|| post(app, &format!("/api/stage?p={p}&as={as_}"), None, body));
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                change();
+                drop(held);
+                t.join().unwrap()
+            })
+        };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, a_map(8)).unwrap();
+        let xml = app.text(p).unwrap().body;
+        let r = during(".xml", &xml, &|| std::fs::remove_file(&file).unwrap());
+        assert!(r.0.starts_with("400") && r.1.contains("changed"), "{} {}", r.0, r.1);
+        assert_eq!(app.staged().unwrap(), json!([]));
+        // an edit that comes while a whole file is checked
+        let r = during("", &a_map(9), &|| std::fs::write(app.work.join(format!("{}.xml", &p[1..])), &xml).unwrap());
+        assert!(r.0.starts_with("400") && r.1.contains("staged edit"), "{} {}", r.0, r.1);
+        // nothing came between
+        std::fs::remove_dir_all(&app.work).unwrap();
+        assert_eq!(during("", &a_map(9), &|| ()).0, "200 OK");
     }
 
     /// The same for sounds and pictures: a build puts a staged sound into the whole file, and files for parts of an entry are
