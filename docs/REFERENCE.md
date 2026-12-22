@@ -1356,7 +1356,10 @@ we made ourselves.
   file that shows how it stores them.
 - A texture in another format is listed with why it was left out. So is a second texture of the same name, and one whose
   name isn't UTF-8 text.
-- Textures that add up to more than 2 GB of pixels stop with an error.
+- A `.ytd` that holds more than 512 MB once inflated stops with an error, and so does one whose textures would take more
+  than 512 MB of pixels in the `.ztd`. Split the textures over several dictionaries.
+- Two textures of a `.ytd` can use the same pixels, and each gets its own copy. When such copies add up to more than 64 MB
+  it stops with an error. Save the `.ytd` again so that each texture has its own pixels.
 - The game asks for a texture by name. The new dictionary replaces the whole old one, so it needs every texture name
   the old one had.
 - A GTA VI car's body textures are not in a dictionary. They are in the texture stores (`.ttpf`), which this command
