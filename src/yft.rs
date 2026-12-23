@@ -1140,7 +1140,7 @@ mod tests {
         ] {
             let normal = [0.0, 0.0, 1.0];
             let positions = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-            let mut g = Geometry { positions, normals: vec![normal; 3], uvs: None, indices: vec![0, 1, 2], shader: 0, joints: Vec::new(), weights: Vec::new() };
+            let mut g = Geometry { positions, normals: vec![normal; 3], uvs: None, more_uvs: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints: Vec::new(), weights: Vec::new() };
             hang(&mut g, &m, 3).unwrap();
             assert_eq!(g.indices, corners, "{m:?}");
             let p = corners.map(|c| g.positions[c as usize]);
