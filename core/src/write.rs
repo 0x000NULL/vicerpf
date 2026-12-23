@@ -16,7 +16,7 @@
 //! signature check off (github.com/0x000NULL/vicerpf-modloader).
 
 use crate::exe::Exe;
-use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS};
+use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::Write;
@@ -331,6 +331,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     let rsc_of: HashMap<Option<u8>, Vec<u8>> = a.entries.iter().zip(&raws).filter_map(|(e, r)| Some((e.ty, r.iter().find(|x| x.0 == COL_LOC_RSC)?.1.clone()))).collect();
     // how the archive stores each type: its first file form, else Resource when all are resources
     let mut typed: HashMap<Option<u8>, Form> = HashMap::new();
+    let chunk4 = a.entries.iter().any(|e| e.chunk_fmt == 4);
     for ((e, mut raw), c) in a.entries.iter().zip(raws).zip(picked) {
         if edits.delete.iter().any(|k| hit(k, e)) {
             ensure!(c.is_none(), "{}: entry {:016x} is both replaced and taken out", a.label, e.name);
@@ -353,16 +354,20 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         }
         match c {
             None => items.push(Item { raw, src: Ok((e.offset, e.stored)), size: e.size, ty: e.ty, align }),
-            Some(c) => items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?),
+            Some(c) => {
+                let form = collision_row(&mut raw, &c, form, chunk4, &has).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?;
+                items.push(new_item(raw, c, form, &has, align).with_context(|| format!("{}: entry {:016x}", a.label, e.name))?)
+            }
         }
     }
     let mut added: Vec<Change> = by_name.into_values().collect();
     added.sort_by_key(|c| (c.hash32.unwrap_or(0), c.name, c.ty));
-    let chunked = Form::Chunks(if a.entries.iter().any(|e| e.chunk_fmt == 4) { 4 } else { 3 });
+    let chunked = Form::Chunks(if chunk4 { 4 } else { 3 });
     for c in added {
         let name = c.name;
+        let bounds = c.ty == Some(TYPE_BOUNDS); // collision_row gives it its form and location
         let form = match typed.get(&c.ty) {
-            _ if c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
+            _ if bounds || c.ty == Some(0) || !has(COL_CHUNKS) => Form::Plain,
             // a resource with no physical block (text tables) takes the location of one of its type: the
             // sizes are set from its contents; one with a physical block would need its blocks' split
             Some(f @ Form::Resource(_)) if rsc_of.get(&c.ty).is_some_and(|t| rd32(t, 4) & 0xFFFF_FFF0 == 0) => *f,
@@ -379,10 +384,13 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             raw.push((COL_HASH32, h32.to_le_bytes().to_vec()));
         }
         // a location record of the archive's own kind; its fields are filled in at layout
-        let loc = if matches!(form, Form::Resource(_)) {
+        let loc = if bounds {
+            (COL_LOC_RSC, BOUNDS_LOC.to_vec())
+        } else if matches!(form, Form::Resource(_)) {
             (COL_LOC_RSC, rsc_of[&c.ty].clone())
         } else if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: entry {name:016x} cannot be added: the archive has only resource locations", a.label) };
         raw.push(loc);
+        let form = collision_row(&mut raw, &c, form, chunk4, &has).with_context(|| format!("{}: entry {name:016x}", a.label))?;
         items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
     }
     in_table_order(exe, &mut items);
@@ -577,6 +585,58 @@ pub fn patch(a: &Archive, plan: &[(u64, Vec<u8>)], out: &mut dyn Write) -> Resul
 
 fn stored_len(it: &Item) -> u64 {
     match &it.src { Ok((_, n)) => *n, Err(b) => b.len() as u64 }
+}
+
+/// The resource type of collision (`.zbn`).
+const TYPE_BOUNDS: u8 = 6;
+/// Its resource location without sizes and offset: the flag bits, no physical block and the type, as on all of the
+/// game's.
+const BOUNDS_LOC: [u8; 20] = [2, 0, 0, 0, 0xF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TYPE_BOUNDS, 0, 0, 0];
+
+/// The box the table of contents gives a collision resource (`COL_BOX`), from its contents `b`: the root shape's
+/// minimum (+0x30) and maximum (+0x20) rounded to 6 decimals, then `kind`, how far away it is streamed in. Without
+/// one (a new entry) the children's type flags tell it, as in all 92,199 of the game's: 1 when each is 2 (`hi@`
+/// files), 2 when each is 0x800000000000 (low poly area code files), else 0.
+pub fn zbn_box(b: &[u8], kind: Option<u8>) -> Result<[u8; 28]> {
+    ensure!(b.len() >= 0xA0, "not a collision resource: {} bytes", b.len());
+    let mut out = [0u8; 28];
+    // the game's went through text ("%.6f"): so do these, and all 92,199 come out as they are
+    for (o, at) in [0x30, 0x34, 0x38, 0x20, 0x24, 0x28].into_iter().enumerate() {
+        let v: f32 = format!("{:.6}", f32::from_bits(rd32(b, at))).parse()?;
+        out[4 * o..4 * o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let f = |o: usize| f32::from_bits(rd32(&out, o));
+    ensure!((0..3).all(|i| f(4 * i).is_finite() && f(12 + 4 * i).is_finite() && f(4 * i) <= f(12 + 4 * i)), "a collision resource whose root shape has no usable box (+0x20, +0x30)");
+    let every = |ty: u64| {
+        let (p, n) = (rd64(b, 0x88), rd16(b, 0x98) as usize);
+        let at = (p & 0x0FFF_FFFF) as usize;
+        b[0x10] == 6 && p >> 28 == 5 && n > 0 && at + 16 * n <= b.len() && (0..n).all(|i| rd64(b, at + 16 * i) == ty)
+    };
+    out[24] = kind.unwrap_or_else(|| if every(2) { 1 } else if every(0x8000_0000_0000) { 2 } else { 0 });
+    Ok(out)
+}
+
+/// Puts in the row `raw` of a new or replaced collision resource what the game loads it by, and returns the form to
+/// store it in: the box of its new contents (a replaced one keeps its kind), and a resource location also where the
+/// archive has no `.zbn` yet or has this one as a file. An archive without the columns for them is refused. Any other
+/// type keeps its row and `form`.
+fn collision_row(raw: &mut RawValues, c: &Change, form: Form, chunk4: bool, has: &dyn Fn(u64) -> bool) -> Result<Form> {
+    if c.ty != Some(TYPE_BOUNDS) {
+        return Ok(form);
+    }
+    for (col, what) in [(COL_BOX, "box"), (COL_LOC_RSC, "resource location"), (COL_CHUNKS, "chunk")] {
+        ensure!(has(col), "the archive's table has no {what} column (0x{col:016X}), which the game loads collision by: put the .zbn in an archive that has .zbn files");
+    }
+    let old = raw.iter().find(|v| v.0 == COL_BOX).and_then(|v| v.1.get(24).copied());
+    let new = zbn_box(&c.bytes, old)?;
+    raw.retain(|v| v.0 != COL_BOX);
+    raw.push((COL_BOX, new.to_vec()));
+    if matches!(form, Form::Resource(_)) {
+        return Ok(form);
+    }
+    raw.retain(|v| !matches!(v.0, COL_LOC | COL_LOC_ALT | COL_LOC_RSC));
+    raw.push((COL_LOC_RSC, BOUNDS_LOC.to_vec()));
+    Ok(Form::Resource(if chunk4 { 4 } else { 2 }))
 }
 
 /// An entry with new contents, stored in `form` (the form of the entry they replace): its values with
@@ -1828,6 +1888,149 @@ mod tests {
         }
         println!("{} archives, {} refused; {} with an array column: {} arrays the same with no change, and with an entry replaced in {}", n[0], n[1], n[2], n[3], n[4]);
         assert!(n[2] > 0 && n[1] == 0);
+    }
+
+    /// A collision resource with the box `min` to `max` and one child with the type flags `ty`.
+    fn zbn(min: [f32; 3], max: [f32; 3], ty: u64) -> Vec<u8> {
+        let mut b = vec![0u8; 0xC0];
+        b[0x10] = 6;
+        for i in 0..3 {
+            b[0x20 + 4 * i..0x24 + 4 * i].copy_from_slice(&max[i].to_le_bytes());
+            b[0x30 + 4 * i..0x34 + 4 * i].copy_from_slice(&min[i].to_le_bytes());
+        }
+        b[0x88..0x90].copy_from_slice(&0x5000_00B0u64.to_le_bytes());
+        b[0x98] = 1;
+        b[0xB0..0xB8].copy_from_slice(&ty.to_le_bytes());
+        b
+    }
+
+    fn box_row(min: [f32; 3], max: [f32; 3], kind: u8) -> Vec<u8> {
+        let mut v: Vec<u8> = min.iter().chain(&max).flat_map(|f| f.to_le_bytes()).collect();
+        v.extend([kind, 0, 0, 0]);
+        v
+    }
+
+    #[test]
+    fn a_new_or_replaced_zbn_gets_its_own_box() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-box-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p: Vec<_> = (0..5).map(|i| dir.join(format!("{i}.rpf"))).collect();
+        let change = |n: u64, ty, bytes: Vec<u8>| Change { virt: None, name: n, hash32: Some(n as u32), ty: Some(ty), bytes, raw: false };
+        let build = |a: &Archive, c, to: &std::path::Path| {
+            rebuild(&exe, a, c, &mut std::fs::File::create(to).unwrap()).unwrap();
+            Archive::open(&exe, to).unwrap()
+        };
+        let boxes = |a: &Archive| {
+            let raws = a.raw_toc(&exe).unwrap().1;
+            a.entries.iter().zip(raws).map(|(e, r)| (e.name, r.into_iter().find(|v| v.0 == COL_BOX).map(|v| v.1))).collect::<HashMap<_, _>>()
+        };
+        let mut cols = vec![(COL_LOC, 24), (COL_LOC_RSC, 20), (COL_NAME, 8), (COL_HASH32, 4), (COL_CHUNKS, 8), (COL_BOX, 28)];
+        cols.sort();
+        // the location without the stored size and the offset
+        let loc = |a: &Archive, n: u64| {
+            let mut l = a.resource_location(&exe, a.entries.iter().find(|e| e.name == n).unwrap()).unwrap();
+            l[8..16].fill(0);
+            l
+        };
+        empty_archive(&p[0], &cols);
+        let a0 = Archive::open(&exe, &p[0]).unwrap();
+        // added: a normal one, a near one, a far one, and an entry of another type, which gets no box
+        let (lo, hi) = ([-1.5, 2.0, -0.25], [4.0, 8.5, 3.0]);
+        let a1 = build(&a0, vec![change(1, 6, zbn(lo, hi, 0x3E)), change(2, 6, zbn(lo, hi, 2)), change(4, 6, zbn(lo, hi, 1 << 47)), change(3, 11, vec![7; 300])], &p[1]);
+        let want = HashMap::from([(1, Some(box_row(lo, hi, 0))), (2, Some(box_row(lo, hi, 1))), (4, Some(box_row(lo, hi, 2))), (3, None)]);
+        assert_eq!(boxes(&a1), want);
+        // each .zbn is a resource, though the archive had none, with its size in the location; the other one is a file
+        for (n, b) in [(1, zbn(lo, hi, 0x3E)), (2, zbn(lo, hi, 2)), (4, zbn(lo, hi, 1 << 47))] {
+            let e = a1.entries.iter().find(|e| e.name == n).unwrap();
+            let mut l = BOUNDS_LOC;
+            l[..4].copy_from_slice(&(2 | b.len() as u32).to_le_bytes());
+            assert_eq!((loc(&a1, n), e.ty, e.chunk_fmt), (l.to_vec(), Some(6), 2));
+            assert!(a1.read(&exe, e).unwrap() == b);
+        }
+        assert!(a1.resource_location(&exe, a1.entries.iter().find(|e| e.name == 3).unwrap()).is_err());
+        // their own contents back: the same boxes
+        let own = a1.entries.iter().map(|e| change(e.name, e.ty.unwrap(), a1.read(&exe, e).unwrap())).collect();
+        assert_eq!(boxes(&build(&a1, own, &p[2])), want);
+        // a bigger shape in place of the near one: its box changes, its kind and the other rows don't
+        let big = [40.0, 85.0, 30.0];
+        let a3 = build(&a1, vec![change(2, 6, zbn(lo, big, 0x3E))], &p[3]);
+        assert_eq!(boxes(&a3), HashMap::from([(1, want[&1].clone()), (2, Some(box_row(lo, big, 1))), (4, want[&4].clone()), (3, None)]));
+        // three of the game's own: rounded to 6 decimals
+        let b = zbn_box(&zbn([-9042.328, -5864.7866, -7.2579217], [-8838.995, -5778.8613, -3.8697066], 1), None).unwrap();
+        assert_eq!(b[..], box_row([-9042.328, -5864.7866, -7.257922], [-8838.995, -5778.8613, -3.869707], 0)[..]);
+        // contents without a usable box
+        let refused = |a: &Archive, b: Vec<u8>| format!("{:#}", rebuild(&exe, a, vec![change(1, 6, b)], &mut std::io::sink()).unwrap_err());
+        assert!(refused(&a1, vec![0; 0x40]).contains("not a collision resource"));
+        assert!(refused(&a1, zbn(hi, lo, 0x3E)).contains("no usable box"));
+        assert!(refused(&a1, zbn([f32::NAN; 3], hi, 0x3E)).contains("no usable box"));
+        // one that is a file, as vicerpf stored a new one before: replaced, it is a resource
+        let mut raw = vec![(COL_NAME, vec![1; 8]), (COL_LOC, vec![0; 24])];
+        let form = collision_row(&mut raw, &change(1, 6, zbn(lo, hi, 0x3E)), Form::Chunks(4), true, &|_| true).unwrap();
+        assert!(matches!(form, Form::Resource(4)));
+        assert_eq!(raw, [(COL_NAME, vec![1; 8]), (COL_BOX, box_row(lo, hi, 0).to_vec()), (COL_LOC_RSC, BOUNDS_LOC.to_vec())]);
+        // an archive without one of the columns
+        for (col, what) in [(COL_LOC_RSC, "no resource location column"), (COL_BOX, "no box column")] {
+            let cols: Vec<_> = cols.iter().copied().filter(|c| c.0 != col).collect();
+            empty_archive(&p[4], &cols);
+            let a4 = Archive::open(&exe, &p[4]).unwrap();
+            let e = refused(&a4, zbn(lo, hi, 0x3E));
+            assert!(e.contains(what), "{e}");
+            rebuild(&exe, &a4, vec![change(1, 11, vec![7; 300])], &mut std::io::sink()).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Against the game's own archives (VICERPF_GAME_DIR): each one with collision, rebuilt with all its `.zbn` given
+    /// their own contents back, has the boxes it had.
+    #[test]
+    #[ignore]
+    fn the_games_boxes_come_out_of_its_collision() {
+        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
+        let dir = std::path::Path::new(&dir);
+        let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
+        let names = std::env::var("VICERPF_CHECK_ARCHIVES").unwrap_or("pack/shared_minigame000/shared_minigame000.rpf".into());
+        fn walk(exe: &Exe, a: &Archive, n: &mut [usize; 3]) {
+            for e in a.entries.iter().filter(|e| a.is_archive(e)) {
+                walk(exe, &a.nested(exe, e, &format!("{}/{:016x}", a.label, e.name)).unwrap(), n);
+            }
+            let changes: Vec<Change> = a.entries.iter().filter(|e| e.ty == Some(TYPE_BOUNDS))
+                .map(|e| Change { virt: Some(e.virt), name: e.name, hash32: e.hash32, ty: e.ty, bytes: a.read(exe, e).unwrap(), raw: true }).collect();
+            if changes.is_empty() {
+                return;
+            }
+            // the kind a new entry with these contents would get
+            let raws = a.raw_toc(exe).unwrap().1;
+            let chunk4 = a.entries.iter().any(|e| e.chunk_fmt == 4);
+            for c in &changes {
+                let i = a.entries.iter().position(|e| (e.name, e.ty) == (c.name, c.ty)).unwrap();
+                // and the location and the chunk table's format
+                let mut loc = raws[i].iter().find(|v| v.0 == COL_LOC_RSC).unwrap().1.clone();
+                assert_eq!((rd32(&loc, 0) & 0x7FFF_FFF0) as usize, c.bytes.len());
+                let flags = rd32(&loc, 0) & 0x8000_000F;
+                loc[..4].copy_from_slice(&flags.to_le_bytes());
+                loc[8..16].fill(0);
+                assert_eq!((&loc[..], a.entries[i].chunk_fmt), (&BOUNDS_LOC[..], if chunk4 { 4 } else { 2 }), "{}: {:016x}", a.label, c.name);
+                let old = &raws[i].iter().find(|v| v.0 == COL_BOX).unwrap().1;
+                n[1] += 1;
+                n[2] += (zbn_box(&c.bytes, None).unwrap()[..] == old[..]) as usize;
+            }
+            let (_, items, _) = plan_edits(exe, a, changes, &Edits::default()).unwrap();
+            let rows = |r: &RawValues| (r.iter().find(|v| v.0 == COL_NAME).unwrap().1.clone(), r.iter().find(|v| v.0 == COL_BOX).map(|v| v.1.clone()));
+            let mut old: Vec<_> = raws.iter().map(rows).collect();
+            let mut new: Vec<_> = items.iter().map(|i| rows(&i.raw)).collect();
+            old.sort();
+            new.sort();
+            assert!(old == new, "{}: a box changed", a.label);
+            n[0] += 1;
+        }
+        for name in names.split(';') {
+            let mut n = [0; 3];
+            walk(&exe, &Archive::open(&exe, &dir.join(name)).unwrap(), &mut n);
+            println!("{name}: {} archives with collision, {} .zbn", n[0], n[1]);
+            assert!(n[0] > 0);
+            assert_eq!(n[2], n[1], "{name}: a new .zbn with the same contents would get another box");
+        }
     }
 
     #[test]

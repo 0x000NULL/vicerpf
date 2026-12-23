@@ -146,7 +146,8 @@ archive in the chain was rebuilt.
 | 0xEA2E64902A50E4B8 | 12 | (trailer, 338 archives) { u32, u32 offset of an array from this value, u32 count }, the array of u32. The game reads it at 0x1423D1975 (from 0x143E5BEE4) |
 | 0x5A9C2ED48D5E0959 | 8 | (trailer, 316 archives) { u32 offset of an array from this value, u32 count }, the elements 12 bytes { u16 key, u16, u32 offset of a block from THIS VALUE (not from the element), u32 length }. 0x1428CFDB0 gets the value (0x145568B20, which jumps to the value lookup 0x140038300), finds the element of a key (0x1455B27C0: a binary search on the u16), and takes the block at value + [element + 4], [element + 8] bytes (0x1428CFE15 to 0x1428CFE2F); the key is the index of a 24-byte record found by a u64 in TOC chunk 11 (0x145568B10, 0x1428CFC50). Its callers are in 0x143E5BA20 |
 | 0x2B551F38BCA38F34 | 8 | (trailer, 193 archives) { u32 offset of an array of u32 from this value, u32 count }. Its hash is nowhere in the executable, neither as 8 bytes nor as either half, so the game does not read it; in the archive looked at closer, its u32s equal the first u32 of rows of 0x658E1E |
-| 0x354D34A2F99040D1, 0xEACDFB5A68C99445 | 28, 4 | (trailer, 970 and 315 archives) not decoded; nothing in them points into the TOC: no u32 field of their 92,120 and 2,749 rows resolves into the area after the rows |
+| 0x354D34A2F99040D1 | 28 | (trailer, 970 archives) the box of a collision resource (type 6, `.zbn`): { f32 minimum xyz, f32 maximum xyz, u8 kind, 3 zero bytes } (read at 0x143E5CA90; Type 6 below) |
+| 0xEACDFB5A68C99445 | 4 | (trailer, 315 archives) not decoded; no u32 of its 2,749 rows resolves into the area after the rows, so it points at nothing in the TOC |
 | 0x658E1EF6E7B629CA, 0x938FA71DA04CF30D | 80, 96 | (trailer, 316 and 59 archives) not decoded; neither hash is in the executable (as 8 bytes), so the game does not read them |
 | 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0) |
 | 0xB6F5BDB2C66DA2E9 | 8 | (trailer) the digest, on all 1,255,039 entries: the low 64 bits of MurmurHash3_x64_128, seed 0x7FFFFFFF, over the entry's stored bytes as they are in the archive (still encrypted and compressed, with the padding to 16 and any lead bytes), with one change: the finalization XORs in the length's low byte (`len & 0xFF`), not the whole length. The stored bytes `FORCE_EMPTY_RPF\0` (16 bytes) give 0xA0AE9368507B47E3. Checked on all 790,426 entries of the 2,550 archives vicerpf lists (top-level and nested, every storage form, 16 bytes to 14 GB); the entries of the other nested archives were not checked. The name plays no part (2,085 groups of entries with one digest have different names), and the same contents encrypted with another IV give another digest (the eight common.rpf entries that decode to the same 1398 bytes have eight values). The game never looks the column up (its hash is not in the executable, as 8 bytes or as either half); the signature covers it |
@@ -839,6 +840,22 @@ set to 0.04 (0x3D23D70A). The fields all kinds share:
 The kind 5 constructor adds the margin to +0x20 and takes it from +0x30 (0x140834BED to 0x140834C19).
 In the 326 entries of three archives of levels.rpf (a sample of the 92,199) every root is kind 6 and each of its 855 children is kind 5.
 
+The game doesn't open a `.zbn` to learn where it is. It walks the entries of an archive it mounts (0x143E5BA20)
+and takes each one's box from the archive's table (0x354D34A2F99040D1 above). The box there is the root's own, +0x30
+then +0x20, each number rounded to 6 decimals (written as text and read back). That gives all 92,199 boxes bit for bit. The kind after it picks how far away the collision is streamed in (0x145B21F60):
+
+| Kind | Rows | Which | Distance |
+|---|---|---|---|
+| 0 | 70,951 | the rest | 150 |
+| 1 | 20,977 | every `hi@` file, and 63 whose names aren't known | 80 |
+| 2 | 271 | the low poly area code files | 2,000 |
+
+vicerpf writes this box for each `.zbn` it adds or replaces. A replaced one keeps its kind. For an
+added one it goes by the children's type flags (kind 6 below): 1 when each child has 2, 2 when each has
+0x800000000000, else 0. That gives the right kind for all 92,199.
+Every `.zbn` is a resource (0xBA180AFB232D1B4B) with the flags 2 and 0xF and no physical block, and an added one
+is stored the same way. An archive without the columns for the box, the resource location and the chunks is refused.
+
 Kind 6 (0x1447CAAA0) holds other shapes:
 
 - +0x70: the children's pointers, count u16 +0x98 (+0x9A has the same value in 17 of 17 entries). Each
@@ -846,7 +863,7 @@ Kind 6 (0x1447CAAA0) holds other shapes:
   function as the root, so a child can be of any kind.
 - +0x78 and +0x80: 64-byte matrices, one a child. The constructor makes the 3x3 part of each orthonormal
   (the loop at 0x1447CAC2F, stride 0x40). The two pointers are equal in 17 of 17 entries.
-- +0x88: 16 bytes a child in the one entry looked at closer, not decoded; when it is not null the
+- +0x88: 16 bytes a child, u64 type flags then u64 include flags; what each bit means isn't decoded. When it is not null the
   constructor sets bit 0 of the byte +0x9C.
 - +0x90: set up by 0x1447B67F0; null in 17 of 17.
 

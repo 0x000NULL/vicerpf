@@ -342,6 +342,10 @@ fn write_in_place(ctx: &Ctx, out: &Path, target: &str, bytes: &[u8], virt: Optio
     if let Some(v) = virt.filter(|&v| v != e.virt) {
         bail!("{target} now has a virtual block of {v} bytes, {} before: restart the game (mod live packs it again)", e.virt);
     }
+    // the game streams collision by the box in the archive's table, which it has already read
+    if e.ty == Some(6) && vicerpf_core::write::zbn_box(bytes, Some(0))? != vicerpf_core::write::zbn_box(&a.read(&ctx.exe, &e)?, Some(0))? {
+        bail!("{target} now covers another area: restart the game (mod live packs it again)");
+    }
     // The form `mod live` packed it in: the contents as they are (after 16 zero bytes for a resource),
     // in stored chunks if in any.
     let stored = vicerpf_core::write::raw_stored(bytes, e.virt)?;

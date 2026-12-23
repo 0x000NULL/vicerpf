@@ -84,12 +84,15 @@ pub const COL_DIGEST: u64 = 0xB6F5_BDB2_C66D_A2E9; // trailer column: u64 per en
 /// the others, whose top count bits are 0: 8 bytes for 0x14BB5E, 4 for the rest.
 pub const ARRAY_COLUMNS: [u64; 6] =
     [0x14BB_5EE5_D9F2_9CA6, 0x14DC_DA11_3546_FB3E, 0x2455_5172_AC4A_2929, 0x97C2_7D97_4803_FFEC, 0xD07A_10F0_4686_160D, 0xF87F_70B4_5142_A585];
+/// The box of a collision resource (`.zbn`), which the game streams it by: { f32 min xyz, f32 max xyz, u8 kind, 3 zero
+/// bytes } (read at 0x143E5CA90). `write::zbn_box` works it out.
+pub const COL_BOX: u64 = 0x354D_34A2_F990_40D1;
 /// Columns whose values hold nothing that points into the TOC: the tag 0x90456C0FBC4D5746 (read at
 /// 0x141DEF294), and 0x354D34A2F99040D1 and 0xEACDFB5A68C99445, no u32 field of which resolves into
 /// the out-of-line area in any of their 92,120 and 2,749 rows; 0x658E1EF6E7B629CA and
 /// 0x938FA71DA04CF30D (80 and 96 bytes), whose hashes are nowhere in the executable, so the game does
 /// not read them.
-const INLINE_COLUMNS: [u64; 5] = [0x9045_6C0F_BC4D_5746, 0x354D_34A2_F990_40D1, 0xEACD_FB5A_68C9_9445, 0x658E_1EF6_E7B6_29CA, 0x938F_A71D_A04C_F30D];
+const INLINE_COLUMNS: [u64; 5] = [0x9045_6C0F_BC4D_5746, COL_BOX, 0xEACD_FB5A_68C9_9445, 0x658E_1EF6_E7B6_29CA, 0x938F_A71D_A04C_F30D];
 /// The trailer columns of the map metadata archives that point into the TOC as the array columns do.
 /// 0x2B551F38BCA38F34: { u32 offset of an array of u32 from the value's address, u32 count }; its hash
 /// is nowhere in the executable, so the game does not read it. 0xEA2E64902A50E4B8: { u32, u32 offset

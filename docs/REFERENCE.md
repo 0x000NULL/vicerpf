@@ -1132,7 +1132,11 @@ give the whole path. Two entries of one type cannot take the same name.
 An entry the archive doesn't have is added. A resource can be added only where its type has no physical block,
 as text tables don't: a new `.zldbmt` in a language archive takes the location of one of its tables, with its own
 sizes. The game loads a table its language's `textdatabases.zmt` names, so add its name there too (an `<Item>` in
-the list, `n` raised). Other resources (models, texture dictionaries) are replaced, not added.
+the list, `n` raised). Collision (`.zbn`) can be added too. It is stored as a resource, also in an archive that has
+no `.zbn` yet. The game loads it by a box in the archive's own table, which vicerpf writes from the file's outer
+shape, for an added file and for a replaced one. An archive whose table has no such box takes no `.zbn`: use one
+that has some. Added collision has not been tried in the game yet.
+Other resources (models, texture dictionaries) are replaced, not added.
 
 `repack` takes a file named by its hash (`0123456789abcdef.zmap`, as `extract` names an entry without a known
 name) for the entry with that hash and that extension. Two entries may share a hash and differ in extension only.
@@ -1902,7 +1906,8 @@ entry for one dictionary, the pause menu's (it read it again when the menu was o
 filter icons, read just after their edit, did not change, as the game draws them from a texture store
 (above). Textures the game keeps
 loaded were not tried. An edit that changes an entry's size (most text and sound edits) needs a restart, which
-`mod live` says. A store's texture is packed in stored chunks, so a picture of the texture's own size is written in
+`mod live` says. So does collision that covers another area than before.
+A store's texture is packed in stored chunks, so a picture of the texture's own size is written in
 place. A picture of another size goes in when you start `mod live` again, but only if the store has a texture of that size.
 `mod live` finds a save by the file's modified time, so it misses one by a program that puts the old time back. A whole
 file and an edit of the same entry (`LANG` and `lang.json`) are written together, as `mod pack` does.
