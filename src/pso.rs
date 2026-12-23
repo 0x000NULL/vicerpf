@@ -880,16 +880,26 @@ pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
 }
 
 fn apply_as(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
+    let (out, v) = edited(d, virt, xml)?;
+    if out.starts_with(b"PSIN") || v == virt {
+        return Ok(out);
+    }
+    Ok(padded(&out, virt as usize, v as usize)?.0)
+}
+
+/// `d` with the edit `xml` in it, and its new virtual size: the items marked delete out, then the pairs marked new in one
+/// at a time, then the new items, then the values. Nothing is padded yet (`padded`).
+fn edited(d: &[u8], virt: u64, xml: &str) -> Result<(Vec<u8>, u64)> {
     if let Some((d, xml)) = removed(d, virt, xml)? {
-        return apply_as(&d, virt, &xml);
+        return edited(&d, virt, &xml);
     }
     if let Some((d, v, xml)) = paired(d, virt, xml)? {
-        return apply_as(&d, v, &xml);
+        return edited(&d, v, &xml);
     }
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
     match grown(d, virt, &x)? {
-        Some((g, v)) => values(&g, v, &x),
-        None => values(d, virt, &x),
+        Some((g, v)) => Ok((values(&g, v, &x)?, v)),
+        None => Ok((values(d, virt, &x)?, virt)),
     }
 }
 
@@ -1357,7 +1367,8 @@ fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec
 
 /// `d` with region `bi` copied to the end of the virtual block and `extra` after it (at a multiple of
 /// 16 from the region's start): the bytes, the new virtual size, where `extra` starts in the region,
-/// and from where the old bytes moved and by how much. A PSIN file: `append_psin`.
+/// and from where the old bytes moved and by how much. The block is padded for the game's memory once, after the
+/// whole edit (`padded`). A PSIN file: `append_psin`.
 fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
     if d.starts_with(b"PSIN") {
         return append_psin(doc, d, bi, extra);
@@ -1370,9 +1381,7 @@ fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(
     let start = region.len();
     region.extend_from_slice(extra);
     ensure!(region.len() <= u32::MAX as usize, "a region would pass 4 GiB");
-    // the copy whole in one memory block, and no more of those than before (docs/FORMAT.md, Memory map)
-    let end = virt + region.len();
-    let nv = vicerpf_core::write::grown(virt, end, &[(virt, end)]);
+    let nv = (virt + region.len()).next_multiple_of(16);
     ensure!(nv <= 0x7FFF_FFF0, "the virtual block would pass 2 GiB");
     let mut out = Vec::with_capacity(d.len() + nv - virt);
     out.extend_from_slice(&d[..virt]);
@@ -1390,6 +1399,22 @@ fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(
     // the used size: a nonzero one would free what lies past it, the moved region among it (docs/FORMAT.md)
     out[0x4E..0x50].fill(0);
     Ok((out, nv, start, (virt, nv - virt)))
+}
+
+/// The PSO resource `d` after an edit that took its virtual block from `orig` to `virt` bytes, padded so that each
+/// region put in is whole in one memory block, with no more of those than before (docs/FORMAT.md, Memory map): the
+/// bytes and the new virtual size. The regions put in are the ones the table says start after the old end; all that
+/// `append` adds, nested structs and arrays too, is in one. The zeros go after the last of them, so none moves and every
+/// pointer into the block stays right; one into the physical block counts from that block's own start.
+fn padded(d: &[u8], orig: usize, virt: usize) -> Result<(Vec<u8>, usize)> {
+    let doc = Doc::parse(d, virt as u64)?.context("not a PSO resource")?;
+    let pieces: Vec<_> = doc.blocks.iter().filter(|b| (orig..virt).contains(&b.1)).map(|b| (b.1, b.1 + b.2)).collect();
+    let nv = vicerpf_core::write::grown(orig, virt, &pieces);
+    ensure!(nv <= 0x7FFF_FFF0, "the virtual block would pass 2 GiB");
+    let mut out = d[..virt].to_vec();
+    out.resize(nv, 0);
+    out.extend_from_slice(&d[virt..]);
+    Ok((out, nv))
 }
 
 /// `append` for a PSIN file: block `bi` grows in place by `extra` (at `Doc::unit` from its start; its

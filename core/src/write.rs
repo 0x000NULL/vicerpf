@@ -167,14 +167,16 @@ fn split(len: usize) -> Option<usize> {
     (len & !0xFFFF != 0 && len & 0xFFFF != 0).then_some(len & !0xFFFF)
 }
 
-/// The size to give a virtual block of `virt` bytes that grew to `len`, `pieces` (start, end) being what was put
-/// in after its old end: `len` at a multiple of 16, or padded to a whole 64 KiB, which is one memory block, when
-/// it would else take one more than before (the page map has a slot for each of the original) or a piece would lie
-/// across two. What was there before never does: its own split stays, or the new one comes after its end.
-pub fn grown(virt: usize, len: usize, pieces: &[(usize, usize)]) -> usize {
+/// The size to give a virtual block that grew to `len`, `pieces` (start, end) being what was put in after its old
+/// end: `len` at a multiple of 16, or padded to a whole 64 KiB, which is one memory block, when it would else take
+/// one more than the original (the page map has a slot for each of its blocks) or a piece would lie across two. What
+/// was there before never does: its own split stays, or the new one comes after its end. Call it once, at the end
+/// of an edit, with all its pieces: only the end is padded, so none of them moves, and what a call for each piece
+/// would pad adds up. `orig` is the size before the edit.
+pub fn grown(orig: usize, len: usize, pieces: &[(usize, usize)]) -> usize {
     let len = len.next_multiple_of(16);
     let cut = split(len).is_some_and(|s| pieces.iter().any(|p| p.0 < s && s < p.1));
-    if cut || split(len).is_some() && split(virt).is_none() {
+    if cut || split(len).is_some() && split(orig).is_none() {
         return len.next_multiple_of(0x1_0000);
     }
     len
@@ -1240,6 +1242,28 @@ mod tests {
     use super::*;
     use std::io::Read;
     use crate::rpf::{chunk_desc, parse_toc, ARRAY_COLUMNS, COL_CHUNKS, COL_EA2E, COL_HASH32, COL_HASHES, COL_LOC, COL_NAME};
+
+    /// Pieces put in one after the other and the block padded after the last: each is in one memory block, there are
+    /// never more blocks than at the start, and the padding is less than 64 KiB, however many pieces there are.
+    #[test]
+    fn pieces_padded_after_the_last_stay_in_one_block() {
+        let blocks = |n: usize| (n & 0x7FFF_0000 != 0) as usize + (n & 0xFFFF != 0) as usize;
+        // two memory blocks; one of whole 64 KiB; one under 64 KiB
+        for (orig, ten, all) in [(0xE_FF10, 0x10_0000, 0x14_0000), (0xF_0000, 0x10_0000, 0x14_0000), (0xFF10, 0x2_0000, 0x6_0000)] {
+            let old = [(0, orig & !0xFFFF), (orig & !0xFFFF, orig & 0xFFFF)];
+            for n in 1..=200 {
+                let pieces: Vec<_> = (0..n).map(|i| (orig + i * 0x5F0, orig + (i + 1) * 0x5F0)).collect();
+                let end = orig + n * 0x5F0;
+                let virt = grown(orig, end, &pieces);
+                let parts = old.into_iter().chain(pieces.iter().map(|p| (p.0, p.1 - p.0)));
+                assert_eq!(cut_part(virt, 0x10, parts), None, "0x{orig:x}, {n} pieces, 0x{virt:x} bytes");
+                assert!(blocks(virt) <= blocks(orig) && virt >= end && virt - end < 0x1_0000, "0x{orig:x}, {n} pieces, 0x{virt:x} bytes");
+                if n == 10 || n == 200 {
+                    assert_eq!(virt, if n == 10 { ten } else { all }, "0x{orig:x}, {n} pieces: 0x{virt:x}");
+                }
+            }
+        }
+    }
 
     /// mint_sign_biohazard_01a.zdr's resource location (1.0.2.1, levels.rpf/levels/americas/props/signs/
     /// am_signs_general.rpf): a 5,024-byte virtual block and a 2,816-byte physical one.

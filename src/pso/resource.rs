@@ -73,10 +73,13 @@ pub(super) fn parse(d: &[u8], virt: usize) -> Result<Doc<'_>> {
 /// Why the game would not read the PSO resource `d` as it is written: a region across two of its memory blocks,
 /// as vicerpf up to 0.9.9 could leave an array it grew. None when there is none, or `d` is not one that reads.
 pub(crate) fn cut_region(d: &[u8], virt: usize) -> Option<String> {
+    if !crate::texttable::is_table(d) {
+        return None;
+    }
     let doc = parse(d, virt).ok()?;
     let (i, cut) = vicerpf_core::write::cut_part(virt, d.len().checked_sub(virt)?, doc.blocks.iter().map(|b| (b.1, b.2)))?;
     let (ty, at, len) = doc.blocks[i];
-    Some(format!("region {} (type {ty:08x}, 0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}: the game crashes on it. Builds up to 0.9.9 wrote this when they added items: make the file again from its XML", i + 1))
+    Some(format!("region {} (type {ty:08x}, 0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}: the game can crash on it. Builds up to 0.9.9 wrote this when they added items: make the file again from its XML", i + 1))
 }
 
 #[cfg(test)]
@@ -258,6 +261,98 @@ pub(crate) mod tests {
         assert!(why.starts_with("region 1 (type 000000a1, 0x8008 bytes at ") && why.contains("part at 0x20000"), "{why}");
     }
 
+    /// An item added to each of ten arrays in one edit, and the same edit made again on what came out: the block is
+    /// padded at the end of an edit, to the next whole 64 KiB at most, however many regions went in. One that was a
+    /// single memory block stays one, no region lies across two, and every result reads back the same.
+    #[test]
+    fn many_arrays_grown_at_once_are_padded_once() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
+        let top: Vec<_> = (0..10).map(|k| (0x61 + k, 16 * k, 82, 10, 0)).chain([(0x100, 0, 5, 0, 0xA1)]).collect();
+        let none = |_: u32| None;
+        let recs: Vec<u8> = (0..94u32).flat_map(|k| [k.to_le_bytes(), 1.5f32.to_le_bytes()].concat()).collect();
+        let root: Vec<u8> = (1..=10u64).flat_map(|k| [k.to_le_bytes(), [94, 0, 94, 0, 0, 0, 0, 0]].concat()).collect();
+        // the arrays, then two regions, as the game would lay them out
+        let made = |a: usize, b: usize| {
+            let mut regions = vec![(0xA1, recs.clone()); 10];
+            regions.extend([(0xC3, vec![0xC3; a]), (0xC3, vec![0xC3; b]), (0xB2, root.clone())]);
+            resource(&[(0xA1, 8, rec), (0xB2, 0xA0, &top)], (0xE1, &[(1, 0x71)]), &regions, 13)
+        };
+        let base = made(16, 16).0.windows(16).position(|w| w == [0xC3; 16]).unwrap();
+        let parts = |n: usize| (n & 0x7FFF_0000 != 0) as usize + (n & 0xFFFF != 0) as usize;
+        let mut sizes = Vec::new();
+        // two memory blocks; one of whole 64 KiB; one under 64 KiB; and one the first edit leaves under 64 KiB
+        for (a, b) in [(0xE_0000 - base, 0xFF10), (0xE_0000 - base, 0x1_0000), (0x1000, 0xEF10 - base), (0x1000, 0x7F10 - base)] {
+            let (d, virt) = made(a, b);
+            assert_eq!(super::cut_region(&d, virt as usize), None);
+            let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+            // each array's last item again
+            let i = x[..x.find("</Item>\n    </").or(x.find("</Item>\n  </")).unwrap()].rfind("<Item").map(|i| x[..i].rfind('\n').unwrap() + 1).unwrap();
+            let j = i + x[i..].find("</Item>\n").unwrap() + 8;
+            let item = &x[i..j];
+            assert_eq!(x.matches(item).count(), 10, "{item}");
+            let (mut cur, mut v, mut got) = (d, virt as usize, vec![virt as usize]);
+            for round in 1..=2 {
+                let y = x.replace(item, &item.repeat(1 + round)).replace("n=\"94\"", &format!("n=\"{}\"", 94 + round));
+                let e = apply(&cur, v as u64, &y).unwrap();
+                let nv = e.len() - (cur.len() - v);
+                assert_eq!(super::cut_region(&e, nv), None, "0x{virt:x}, edit {round}: 0x{nv:x}");
+                assert!(parts(nv) <= parts(v), "0x{virt:x}, edit {round}: 0x{nv:x}");
+                assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y, "0x{virt:x}, edit {round}");
+                (cur, v) = (e, nv);
+                got.push(nv);
+            }
+            sizes.push(got);
+        }
+        println!("{sizes:x?}");
+        // nothing on record says where the padding starts, so a second edit goes after it: a single block of whole 64 KiB
+        // takes 64 KiB more each time, one still under 64 KiB takes no padding
+        assert_eq!(sizes, [[0xE_FF10, 0x10_0000, 0x11_0000], [0xF_0000, 0x10_0000, 0x11_0000], [0xFF10, 0x2_0000, 0x3_0000], [0x8F10, 0xCA70, 0x2_0000]]);
+    }
+
+    /// Pairs added to a hash map (117), alone and with an item for an array: every pair copies the region its value is in,
+    /// and the block is still padded only once, after the last of them. No region lies across two memory blocks, there
+    /// are no more blocks than before, and the result reads back the same.
+    #[test]
+    fn pairs_added_to_a_hash_map_are_padded_once() {
+        let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
+        let top: &[_] = &[(0x51, 0, 117, 0, 0x30002), (0x61, 0x10, 82, 4, 0), (0x100, 0, 74, 0, 0), (0x100, 0, 7, 0, 0), (0x100, 0, 5, 0, 0xA1)];
+        let none = |_: u32| None;
+        // one group with one pair, the key 5, whose value is the first struct of region 2
+        let mut table = vec![0u8; 0x110];
+        table[..16].fill(0x80);
+        table[0] = 5;
+        table[16..20].copy_from_slice(&5u32.to_le_bytes());
+        table[24..32].copy_from_slice(&2u64.to_le_bytes());
+        let recs: Vec<u8> = (0..94u32).flat_map(|k| [k.to_le_bytes(), 1.5f32.to_le_bytes()].concat()).collect();
+        let mut root = [1u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
+        root.extend(1u64.to_le_bytes());
+        root.extend(3u64.to_le_bytes());
+        root.extend([94, 0, 94, 0, 0, 0, 0, 0]);
+        let made = |a: usize, b: usize| {
+            let regions = [(0x101, table.clone()), (0xA1, recs.clone()), (0xA1, recs.clone()), (0xC3, vec![0xC3; a]), (0xC3, vec![0xC3; b]), (0xB2, root.clone())];
+            resource(&[(0xA1, 8, rec), (0xB2, 0x20, top)], (0xE1, &[(1, 0x71)]), &regions, 6)
+        };
+        let base = made(16, 16).0.windows(16).position(|w| w == [0xC3; 16]).unwrap();
+        // one memory block of whole 64 KiB: what is added would take a second one, so it is padded to the next 64 KiB
+        let (d, virt) = made(0xE_0000 - base, 0x1_0000);
+        assert_eq!((virt, super::cut_region(&d, virt as usize)), (0xF_0000, None));
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        let i = x.find("    <Item key=\"0x00000005\">").unwrap();
+        let j = i + x[i..].find("\n    </Item>\n").unwrap() + 13;
+        let pairs: String = (0..10).map(|k| x[i..j].replace("0x00000005", &format!("0x{:08X}", 0x10 + k)).replace(">0<", &format!(">{}<", 200 + k))).collect();
+        let k = x.rfind("\n    <Item").unwrap() + 1;
+        let l = k + x[k..].find("\n    </Item>\n").unwrap() + 13;
+        assert!(j < k, "{x}");
+        for item in ["", &x[k..l]] {
+            let y = |pairs: &str| format!("{}{pairs}{}{item}{}", &x[..j], &x[j..l], &x[l..]).replace("n=\"94\"", if item.is_empty() { "n=\"94\"" } else { "n=\"95\"" });
+            let e = apply(&d, virt, &y(&pairs.replace("<Item key", "<Item new=\"1\" key"))).unwrap();
+            let nv = e.len() - (d.len() - virt as usize);
+            assert_eq!(super::cut_region(&e, nv), None, "0x{nv:x}");
+            assert_eq!(nv, 0x10_0000);
+            assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y(&pairs));
+        }
+    }
+
     /// With VICERPF_GAME_DIR: no region of the package's PSO resources lies across two memory blocks, and many
     /// resources have two, so the rule `cut_region` checks is the game's own. Then the longest region of each one
     /// up to 4 MiB is grown by a little and past the next 64 KiB: still none does, with no more blocks than before.
@@ -280,6 +375,7 @@ pub(crate) mod tests {
                 if d.len() > 4 << 20 { continue }
                 for extra in [0x10, (virt + len).next_multiple_of(0x1_0000) - (virt + len) + 0x4010] {
                     let (out, nv, _, _) = super::super::append(&doc, &d, virt, i + 1, &vec![0; extra]).unwrap();
+                    let (out, nv) = super::super::padded(&out, virt, nv).unwrap();
                     grown += 1;
                     padded += (nv - virt >= len + extra + 0x1000) as usize;
                     let why = super::cut_region(&out, nv).or((parts(nv) > parts(virt)).then(|| format!("0x{nv:x} bytes take more blocks than 0x{virt:x}")));
