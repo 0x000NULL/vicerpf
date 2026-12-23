@@ -1394,8 +1394,12 @@ It does not write over a file. Only tested offline.
 donor. It writes the donor's three files, `_hi`, `_mid` and the far one, and does not write over a file. `--hi car_hi.yft`
 adds the car's more detailed model. Bodies it made from three real add-on cars have been driven in the game.
 
-- The donor is `banshee`, `zion2` or `stanier`. A car with rear doors goes on the stanier, and the others on the one with
-  the closest wheelbase. `--donor` picks one yourself.
+- The donor is `banshee` or `zion2`. Without `--donor` a car goes on the one with the closer wheelbase. Neither has rear
+  doors, so the rear doors of a four-door car stay shut. The three cars tried in the game were on the banshee. None on
+  the zion2 has been tried yet.
+- `--donor stanier` still works, but a car on it looks wrong for now. On a test car in the game the windows couldn't be
+  seen.
+- The head lamps stay dark on all the cars tried so far, on the banshee and on the stanier.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
 - The car is sized by its wheelbase and put on the donor's wheels. It says how far off each wheel and each hinge is.
@@ -1514,8 +1518,9 @@ vicerpf mod install <game folder> mymod
 - `<car folder>` is the add-on as you downloaded it, unpacked. Its `vehicles.meta`, `handling.meta`, `<model>.yft` and
   `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
   files out with OpenIV first.
-- `--to` is the game's car to build on: `banshee` or `stanier`. Pick the one closest in size, with the same
-  doors. With `--body` it can be any car without a folding roof.
+- `--to` is the game's car to build on: `banshee`. `stanier` works too, but a car on it looks wrong for now (see
+  `gta5 body`). With `--body` it can be any car without a folding roof. Pick the one closest in size then, with the same
+  doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`.
   Without a `<model>_hi.yft` it uses the one there is. The command says what will look wrong. It stops when there is no
   `<model>.yft`, and when two of them have the same name. It also stops at a `.yft` from GTA V Enhanced.

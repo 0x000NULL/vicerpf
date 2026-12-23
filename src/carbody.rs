@@ -856,17 +856,20 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     Ok(Done { files, levels, fit, hinges })
 }
 
+/// A car on this donor looks wrong for now. It still works when it is asked for, but no list offers it.
+const ROUGH: &str = "stanier";
+
 /// The donor called `name`.
 fn named(name: &str) -> Result<&'static Donor> {
-    let names = || DONORS.iter().map(|d| d.name).collect::<Vec<_>>().join(", ");
-    DONORS.iter().find(|d| d.name.eq_ignore_ascii_case(name)).with_context(|| format!("{name} can't be the donor: only {} have been worked out", names()))
+    let names = || DONORS.iter().filter(|d| d.name != ROUGH).map(|d| d.name).collect::<Vec<_>>().join(", ");
+    DONORS.iter().find(|d| d.name.eq_ignore_ascii_case(name)).with_context(|| format!("{name} can't be the donor. These can: {}", names()))
 }
 
 /// Stops when `name` is not a car that can take a body and be the start of a new car, before anything slow is done.
 pub fn check_donor(name: &str) -> Result<()> {
     let fit = || DONORS.iter().filter(|d| !d.folds);
-    let names = || fit().map(|d| d.name).collect::<Vec<_>>().join(" and ");
-    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car: only {} can", names());
+    let names = || fit().filter(|d| d.name != ROUGH).map(|d| d.name).collect::<Vec<_>>().join(", ");
+    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car. These can: {}", names());
     Ok(())
 }
 
@@ -876,11 +879,12 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
         return Ok((named(asked)?, "you asked for it".to_string()));
     }
     let (_, base) = axles(&places(&car.bones), "the car")?;
+    let d = DONORS.iter().filter(|d| d.name != ROUGH).min_by(|a, b| (a.wheelbase - base).abs().total_cmp(&(b.wheelbase - base).abs())).unwrap();
+    let mut why = format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase);
     if car.bones.iter().any(|b| matches!(b.name.as_str(), "door_dside_r" | "door_pside_r")) {
-        return Ok((&DONORS[2], format!("the car has rear doors, and {} is the one that has them", DONORS[2].name)));
+        why += &format!(". The {} has no rear doors, so the car's stay shut", d.name);
     }
-    let d = DONORS[..2].iter().min_by(|a, b| (a.wheelbase - base).abs().total_cmp(&(b.wheelbase - base).abs())).unwrap();
-    Ok((d, format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase)))
+    Ok((d, why))
 }
 
 /// Reads the donor's three files out of the game.
@@ -927,7 +931,11 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         "badges, decals, dials and number plates are missing".to_string(),
         "the wheels are the donor's".to_string(),
         "the collision is the donor's, so you can hit or walk through places where the two cars differ".to_string(),
+        "the head lamps stay dark on all the cars tried so far".to_string(),
     ];
+    if donor.name == ROUGH {
+        out.insert(0, "cars on the stanier are not right yet: on a test car in the game the windows couldn't be seen. The banshee looks better".to_string());
+    }
     if (done.fit.scale - 1.0).abs() > 0.05 {
         out.push(format!("the car is {:.0}% of its own size, so that its wheels sit on the {}'s: a donor with a closer wheelbase keeps more of it", done.fit.scale * 100.0, donor.name));
     }
@@ -1161,16 +1169,24 @@ mod tests {
         let pick = |bones, asked| choose(&car(bones), asked).map(|d| d.0.name);
         assert_eq!(pick(chassis(1.3, -1.3, 0.8), None).unwrap(), "banshee");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), None).unwrap(), "zion2");
-        let mut four = chassis(1.3, -1.3, 0.8);
-        four.push(bone("door_dside_r", Some(0), [0.0; 3]));
-        assert_eq!(pick(four, None).unwrap(), "stanier");
+        // the stanier only when it is asked for, also for a car with its wheelbase, and one with rear doors is told what
+        // happens to them
+        let four = || {
+            let mut bones = chassis(1.44, -1.44, 0.8);
+            bones.push(bone("door_dside_r", Some(0), [0.0; 3]));
+            bones
+        };
+        let (d, why) = choose(&car(four()), None).unwrap();
+        assert!(d.name == "zion2" && why.ends_with("The zion2 has no rear doors, so the car's stay shut"), "{why}");
+        assert_eq!(pick(four(), Some("stanier")).unwrap(), "stanier");
+        assert!(!choose(&car(chassis(1.44, -1.44, 0.8)), None).unwrap().1.contains("shut"));
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), Some("banshee")).unwrap(), "banshee");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("cheetah")).unwrap_err());
-        assert!(e.contains("banshee, zion2, stanier"), "{e}");
+        assert!(e.ends_with("These can: banshee, zion2"), "{e}");
         // a new car takes no donor with a folding roof
         for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
-            assert!(e.contains(name) && e.ends_with("only banshee and stanier can"), "{e}");
+            assert!(e.contains(name) && e.ends_with("These can: banshee"), "{e}");
         }
         assert!(["banshee", "Stanier"].iter().all(|d| check_donor(d).is_ok()));
     }
@@ -1261,6 +1277,13 @@ mod tests {
         both[TRIM] = 0;
         assert!(line(both).unwrap().ends_with(": extra_2"));
         assert!(line([0; 4]).is_none());
+        // a car on the stanier says first that it looks wrong
+        let first = |d| {
+            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new() };
+            looks(d, &done, false).swap_remove(0)
+        };
+        assert!(first(named("stanier").unwrap()).starts_with("cars on the stanier are not right yet"));
+        assert!(!first(&DONORS[0]).contains("stanier"));
         // a car made much smaller or larger says so
         let sized = |scale| {
             let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new() };
