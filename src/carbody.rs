@@ -869,6 +869,8 @@ struct Done {
     fit: Fit,
     /// How far the donor's hinges are from where the car had them, in metres.
     hinges: Vec<(String, [f64; 3])>,
+    /// The car's doors, bonnet and boot that the donor has none of, so they are part of the body.
+    shut: Vec<String>,
     /// The radius and half the width each of the donor's wheels got, None where it keeps its own. Or why the wheels are
     /// still where the donor has them.
     wheels: Result<Sizes, String>,
@@ -900,6 +902,12 @@ fn place_wheels(car: &yft::Body, fit: &Fit, files: Vec<(Vec<u8>, usize)>) -> (Ve
         Ok(cage) => (new, Ok(job.sizes), cage),
         Err(e) => (files, Err(format!("{e:#}")), 0.0),
     }
+}
+
+/// The doors, bonnet and boot of the car that the donor has no bone for.
+fn shut<V, W>(car: &HashMap<&str, V>, donor: &HashMap<&str, W>) -> Vec<String> {
+    let names = ["door_dside_f", "door_pside_f", "door_dside_r", "door_pside_r", "bonnet", "boot"];
+    names.into_iter().filter(|n| car.contains_key(n) && !donor.contains_key(n) && !donor.contains_key(format!("{n}_mesh").as_str())).map(str::to_string).collect()
 }
 
 /// Puts the car on the donor, whose three files are given as their blocks and the size of the virtual one.
@@ -959,6 +967,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         levels.push(level);
     }
     ensure!(levels.iter().any(|l| l.from.is_some()), "nothing of it could be written: {}", levels.iter().flat_map(|l| &l.left).map(|(n, w)| format!("{n}: {w}")).collect::<Vec<_>>().join("; "));
+    let shut = shut(&from, &to);
     let mut hinges = Vec::new();
     for name in &used {
         let plain = name.strip_suffix("_mesh").unwrap_or(name);
@@ -974,7 +983,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         read_back(file, &slots).with_context(|| format!("{}{} does not read back", donor.name, ENDS[f]))?;
     }
     let (files, wheels, cage) = place_wheels(car, &fit, files);
-    Ok(Done { files: sized(&files), levels, fit, hinges, wheels, cage })
+    Ok(Done { files: sized(&files), levels, fit, hinges, shut, wheels, cage })
 }
 
 /// A car on this donor looks wrong for now. It still works when it is asked for, but no list offers it.
@@ -1002,7 +1011,7 @@ pub fn check_donor(name: &str) -> Result<()> {
 fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, String)> {
     let at = places(&car.bones);
     let bike = is_bike(&at);
-    let double = &DONORS[4];
+    let double = named("double")?;
     if let Some(asked) = asked {
         let d = named(asked)?;
         ensure!(!bike || d.bike, "{} can't be the donor: it is a car, and this is a bike with two wheels. {} can take it", d.name, double.name);
@@ -1013,15 +1022,11 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
     if bike {
         return Ok((double, "it is the one bike that can take a body".to_string()));
     }
-    let rear = car.bones.iter().any(|b| matches!(b.name.as_str(), "door_dside_r" | "door_pside_r"));
     // a long car is no van, so the boxville has to be asked for
-    let van = &DONORS[3];
+    let van = named("boxville")?;
     let off = |d: &Donor| (d.wheelbase - base).abs();
     let d = DONORS.iter().filter(|d| !d.bike && d.name != ROUGH && d.name != van.name).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
     let mut why = format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase);
-    if rear {
-        why += &format!(". The {} has no rear doors, so the car's stay shut", d.name);
-    }
     if off(van) < off(d) {
         why += &format!(". If this is a van, use --donor {}", van.name);
     }
@@ -1078,7 +1083,7 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         format!("the collision {}is the donor's, so you can hit or walk through places where the two {} differ", if done.wheels.is_ok() { "of the body " } else { "" }, if donor.bike { "bikes" } else { "cars" }),
     ];
     if donor.name == ROUGH {
-        out.insert(0, "cars on the stanier are not right yet: the trim, the rims and the lamps take the body's colour, and hits move the wheels more than on the stock car. The banshee looks better".to_string());
+        out.insert(0, "cars on the stanier are not right yet: the trim, the rims and the lamps take the body's colour, the lamps stay dark, the windows can't be seen, and hits move the wheels more than on the stock car. The banshee looks better".to_string());
     }
     if (done.fit.scale - 1.0).abs() > 0.05 {
         let (what, better) = if donor.bike { ("bike", "") } else { ("car", ": a donor with a closer wheelbase keeps more of it") };
@@ -1094,6 +1099,9 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     }
     if done.cage > carwheels::LOOSE {
         out.push(format!("after a hit a wheel can jump by up to {:.1} cm, as the donor's crash cage ends before its place", 100.0 * done.cage));
+    }
+    if !done.shut.is_empty() {
+        out.push(format!("these stay shut, as the donor has none: {}", done.shut.join(", ")));
     }
     if !done.hinges.is_empty() {
         out.push(format!("these {} around the donor's hinges, off by: {}", if donor.bike { "turn" } else { "open" }, far(&mut done.hinges.iter().map(|h| (h.0.as_str(), h.1)))));
@@ -1384,18 +1392,15 @@ mod tests {
         let pick = |bones, asked| choose(&car(bones), asked).map(|d| d.0.name);
         assert_eq!(pick(chassis(1.3, -1.3, 0.8), None).unwrap(), "banshee");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), None).unwrap(), "zion2");
-        // the stanier only when it is asked for, also for a car with its wheelbase, and one with rear doors is told what
-        // happens to them
+        // the stanier only when it is asked for, also for a car with rear doors and its wheelbase
         let four = |half: f32| {
             let mut bones = chassis(half, -half, 0.8);
             bones.push(bone("door_dside_r", Some(0), [0.0; 3]));
             bones
         };
-        let (d, why) = choose(&car(four(1.44)), None).unwrap();
-        assert!(d.name == "zion2" && why.ends_with("The zion2 has no rear doors, so the car's stay shut"), "{why}");
+        assert_eq!(pick(four(1.44), None).unwrap(), "zion2");
         assert_eq!(pick(four(1.3), None).unwrap(), "banshee");
         assert_eq!(pick(four(1.44), Some("stanier")).unwrap(), "stanier");
-        assert!(!choose(&car(chassis(1.44, -1.44, 0.8)), None).unwrap().1.contains("shut"));
         // a long car may be a van, and only its owner knows
         let (d, why) = choose(&car(chassis(1.8, -1.8, 0.8)), None).unwrap();
         assert!(d.name == "zion2" && why.ends_with("If this is a van, use --donor boxville"), "{why}");
@@ -1495,7 +1500,7 @@ mod tests {
         // only the jobs that were written are drawn
         let line = |written| {
             let levels = vec![Level { from: Some(0), written, extras: s.extras.clone(), ..Level::default() }];
-            let done = Done { files: Vec::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
+            let done = Done { files: Vec::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
             looks(&DONORS[1], &done, true).into_iter().find(|l| l.contains("extra parts"))
         };
         let mut both = [0; 4];
@@ -1506,14 +1511,18 @@ mod tests {
         assert!(line([0; 4]).is_none());
         // a car on the stanier says first that it looks wrong
         let first = |d| {
-            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
+            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
             looks(d, &done, false).swap_remove(0)
         };
         assert!(first(named("stanier").unwrap()).starts_with("cars on the stanier are not right yet"));
         assert!(!first(&DONORS[0]).contains("stanier"));
+        // doors the donor has none of are named, whoever picked it
+        let shut = shut(&["door_dside_f", "door_dside_r", "bonnet", "boot"].map(|n| (n, 0)).into(), &["door_dside_f", "boot_mesh", "bonnet"].map(|n| (n, 0)).into());
+        let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut, wheels: Ok([None; 4]), cage: 0.0 };
+        assert!(looks(&DONORS[0], &done, false).iter().any(|l| l == "these stay shut, as the donor has none: door_dside_r"));
         // a car made much smaller or larger says so
         let sized = |scale| {
-            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
+            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
             looks(&DONORS[0], &done, false).into_iter().find(|l| l.contains("its own size"))
         };
         assert!(sized(0.774).unwrap().starts_with("the car is 77% of its own size") && sized(1.04).is_none());
@@ -1524,7 +1533,7 @@ mod tests {
     fn a_level_without_glass_is_named() {
         let level = |from, glass, left: &[&str]| Level { from: Some(from), written: [9, 9, glass, 9], left: left.iter().map(|n| (n.to_string(), String::new())).collect(), ..Level::default() };
         let levels = vec![level(4, 5, &[]), level(1, 5, &[]), level(2, 0, &[]), level(2, 0, &["glass (5 triangles)"])];
-        let done = Done { files: Vec::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
+        let done = Done { files: Vec::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
         let gone: Vec<String> = looks(&DONORS[4], &done, true).into_iter().filter(|l| l.starts_with("level ") && l.contains("has no")).collect();
         assert_eq!(gone, ["level 1 of double_mid has no glass: low of the original has none"]);
     }
@@ -1564,7 +1573,7 @@ mod tests {
         let (new, why, _) = place_wheels(&car, &fit, bad.clone());
         assert!(new == bad);
         assert!(why.as_ref().unwrap_err().contains("no bone over wheel_lf that is only that wheel's"));
-        let said = |wheels, cage| looks(&DONORS[1], &Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() }, hinges: Vec::new(), wheels, cage }, true).join("\n");
+        let said = |wheels, cage| looks(&DONORS[1], &Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() }, hinges: Vec::new(), shut: Vec::new(), wheels, cage }, true).join("\n");
         let text = said(why, 0.0);
         assert!(text.contains("wheel_lf 5.0 cm") && text.contains("could not be moved: the donor has no bone over wheel_lf"), "{text}");
         let text = said(got, 0.0);
@@ -1582,7 +1591,7 @@ mod tests {
         let stock = vec![carwheels::tests::car()];
         let (files, wheels, cage) = place_wheels(&bike, &two(), stock.clone());
         assert!(files == stock && wheels.is_err());
-        let text = looks(&DONORS[4], &Done { files: Vec::new(), levels: Vec::new(), fit: two(), hinges: Vec::new(), wheels, cage }, true).join("\n");
+        let text = looks(&DONORS[4], &Done { files: Vec::new(), levels: Vec::new(), fit: two(), hinges: Vec::new(), shut: Vec::new(), wheels, cage }, true).join("\n");
         assert!(text.contains("off from where the bike had them: wheel_lf 2.0 cm, wheel_lr 2.0 cm. They could not be moved") && text.contains("two bikes differ"), "{text}");
     }
 
