@@ -435,7 +435,7 @@ pub fn maps(d: &[u8], virt: usize) -> Result<Vec<(u64, Vec<u32>)>> {
     Ok(out)
 }
 
-fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
+pub(crate) fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
     let vb = r.v(g + 8).context("no vertex buffer")?;
     let vd = r.p(vb + 0x18).context("vertex data not in the physical block")?;
     let decl = r.v(vb + 0x40).context("no vertex declaration")?;

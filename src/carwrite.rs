@@ -19,7 +19,7 @@ const UV: [usize; 4] = [28, 29, 30, 31];
 const FLOATS: (u8, u8) = (8, 0x10);
 const FLOATS_CODE: u32 = 0x42;
 /// The physical block is stored in blocks of this size and a rest; no buffer may lie across the two.
-const BLOCK: usize = 0x10000;
+pub(crate) const BLOCK: usize = 0x10000;
 /// The bone table's entry of a meshlet whose vertices follow different bones.
 const MIXED: u16 = 0xFFFF;
 /// A geometry's row of bone bits, in bytes.
@@ -52,10 +52,10 @@ pub struct Mesh {
     pub triangles: Vec<[u32; 3]>,
 }
 
-struct Meshlet {
-    triangles: Vec<[u32; 3]>,
+pub(crate) struct Meshlet {
+    pub(crate) triangles: Vec<[u32; 3]>,
     /// Vertex numbers, in the order the triangles first name them.
-    references: Vec<u32>,
+    pub(crate) references: Vec<u32>,
     /// Its entry in the bone table.
     bone: u16,
 }
@@ -266,14 +266,14 @@ pub fn to_sized(blocks: &[u8], virt: usize) -> Vec<u8> {
 }
 
 /// The triangles are a u16 of the meshlet object, a meshlet's first reference has 17 bits.
-fn limits(triangles: usize, references: usize) -> Result<()> {
+pub(crate) fn limits(triangles: usize, references: usize) -> Result<()> {
     ensure!(triangles <= 65_535, "{triangles} triangles are more than the 65,535 a geometry can hold");
     ensure!(references <= 131_071, "{references} vertex references are more than the 131,071 a geometry can hold");
     Ok(())
 }
 
 /// A texture coordinate as two signed 16-bit integers, 8192 a tile, when it fits.
-fn short(uv: [f64; 2]) -> Option<[i16; 2]> {
+pub(crate) fn short(uv: [f64; 2]) -> Option<[i16; 2]> {
     let q = uv.map(|c| (c * 8192.0).round_ties_even());
     q.iter().all(|q| (-32768.0..=32767.0).contains(q)).then(|| q.map(|q| q as i16))
 }
@@ -283,7 +283,7 @@ fn floats(short: &[u8]) -> Vec<u8> {
     short.chunks_exact(2).flat_map(|b| (i16::from_le_bytes([b[0], b[1]]) as f32 / 8192.0).to_le_bytes()).collect()
 }
 
-fn check(mesh: &Mesh) -> Result<()> {
+pub(crate) fn check(mesh: &Mesh) -> Result<()> {
     ensure!(!mesh.triangles.is_empty(), "the mesh has no triangles");
     ensure!(mesh.triangles.len() <= 65_535, "{} triangles are more than the 65,535 a geometry can hold", mesh.triangles.len());
     for (i, v) in mesh.vertices.iter().enumerate() {
@@ -331,7 +331,7 @@ fn bone_row(r: &R, model: usize, geometry: usize) -> Result<usize> {
 }
 
 /// The models of a level of the drawable at `d`; none when it has no such level.
-fn model_list(r: &R, d: usize, level: usize) -> Result<Option<Vec<usize>>> {
+pub(crate) fn model_list(r: &R, d: usize, level: usize) -> Result<Option<Vec<usize>>> {
     ensure!(level < 4, "a drawable has levels 0 to 3, no level {level}");
     match r.v(d + 0x50 + 8 * level) {
         Some(l) => Ok(Some(r.models(l).with_context(|| format!("the model list of level {level} does not read"))?)),
@@ -395,7 +395,7 @@ fn read_meshlets(r: &R, md: usize, n: usize) -> Result<Vec<Meshlet>> {
     Ok(out)
 }
 
-fn meshlet(triangles: Vec<[u32; 3]>, bone: u16) -> Meshlet {
+pub(crate) fn meshlet(triangles: Vec<[u32; 3]>, bone: u16) -> Meshlet {
     let mut seen = BTreeSet::new();
     let references = triangles.iter().flatten().copied().filter(|&v| seen.insert(v)).collect();
     Meshlet { triangles, references, bone }
@@ -405,7 +405,7 @@ fn meshlet(triangles: Vec<[u32; 3]>, bone: u16) -> Meshlet {
 /// left and grows by the triangle next to it that adds the fewest vertices, then the closest one; with none next
 /// to it, by the closest one left. Vertices at one position count as neighbours (a hard edge has two of each).
 /// The triangles of a group stay in their order.
-fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
+pub(crate) fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
     let key = |v: u32| positions[v as usize].map(f64::to_bits);
     let mut around: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
     for (t, c) in triangles.iter().enumerate() {
@@ -450,8 +450,8 @@ fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
 }
 
 /// The meshlet buffer of a geometry: the header, a record a meshlet, the
-/// triangles, the references and the bone table.
-fn meshlet_block(meshlets: &[Meshlet], positions: &[[f64; 3]], flags: u16) -> Result<Vec<u8>> {
+/// triangles, the references and, with bit 14 of the flags set (a ped part's have it clear), the bone table.
+pub(crate) fn meshlet_block(meshlets: &[Meshlet], positions: &[[f64; 3]], flags: u16) -> Result<Vec<u8>> {
     ensure!(meshlets.len() <= 65_535, "{} meshlets are more than the 65,535 a geometry can hold", meshlets.len());
     let triangles: usize = meshlets.iter().map(|m| m.triangles.len()).sum();
     let references: usize = meshlets.iter().map(|m| m.references.len()).sum();
@@ -493,8 +493,9 @@ fn meshlet_block(meshlets: &[Meshlet], positions: &[[f64; 3]], flags: u16) -> Re
         out.extend(m.references.iter().flat_map(|&v| (v as u16).to_le_bytes()));
     }
     // the table follows the references at once; the buffer's length counts it from a multiple of 4
-    let length = (out.len().next_multiple_of(4) + 2 * meshlets.len()).next_multiple_of(16);
-    out.extend(meshlets.iter().flat_map(|m| m.bone.to_le_bytes()));
+    let table = if flags & 0x4000 != 0 { meshlets } else { &[] };
+    let length = (out.len().next_multiple_of(4) + 2 * table.len()).next_multiple_of(16);
+    out.extend(table.iter().flat_map(|m| m.bone.to_le_bytes()));
     out.resize(length, 0);
     Ok(out)
 }
@@ -510,7 +511,7 @@ fn half_up(x: f64) -> u16 {
 /// across the last multiple of 64 KiB, where the stored blocks end and the rest begins; the shortest such block.
 /// The entry's page map has a slot for each memory block of the old length, one for its whole 64 KiB blocks and one
 /// for the rest, so the new length has as many: whole blocks alone stay whole blocks alone.
-fn lay_out(old: usize, sizes: [usize; 2]) -> ([usize; 2], usize) {
+pub(crate) fn lay_out(old: usize, sizes: [usize; 2]) -> ([usize; 2], usize) {
     let mut best: Option<([usize; 2], usize)> = None;
     for choice in 0..8 {
         let step = |bit: usize| if choice >> bit & 1 == 1 { BLOCK } else { 16 };
@@ -596,14 +597,14 @@ fn tilted_boxes(r: &R, drawable: usize, at: Place) -> Result<Vec<usize>> {
 }
 
 /// The grid the packed positions lie on; `axes` is the axis each of the three fields holds.
-struct Grid {
-    offset: [f32; 3],
-    scale: [f32; 3],
-    axes: [usize; 3],
+pub(crate) struct Grid {
+    pub(crate) offset: [f32; 3],
+    pub(crate) scale: [f32; 3],
+    pub(crate) axes: [usize; 3],
 }
 
 impl Grid {
-    fn unpack(&self, q: u64) -> [f64; 3] {
+    pub(crate) fn unpack(&self, q: u64) -> [f64; 3] {
         let (f, mut p) = (fields(q), [0.0; 3]);
         for k in 0..3 {
             p[self.axes[k]] = f[k] as f64 * self.scale[k] as f64 + self.offset[k] as f64;
@@ -615,12 +616,12 @@ impl Grid {
         ((p[self.axes[k]] - self.offset[k] as f64) / self.scale[k] as f64).round_ties_even()
     }
 
-    fn pack(&self, p: [f64; 3]) -> u64 {
+    pub(crate) fn pack(&self, p: [f64; 3]) -> u64 {
         pack([0, 1, 2].map(|k| self.cell(k, p).clamp(0.0, FIELD_MAX[k]) as u64))
     }
 
     /// Fits the fields that do not hold every one of `points` to them; whether any changed.
-    fn refit(&mut self, points: &[[f64; 3]]) -> bool {
+    pub(crate) fn refit(&mut self, points: &[[f64; 3]]) -> bool {
         let mut any = false;
         for k in 0..3 {
             if points.iter().all(|&p| (0.0..=FIELD_MAX[k]).contains(&self.cell(k, p))) {
@@ -668,26 +669,26 @@ impl<'a> Nearest<'a> {
     }
 }
 
-fn put(d: &mut [u8], at: usize, bytes: &[u8]) {
+pub(crate) fn put(d: &mut [u8], at: usize, bytes: &[u8]) {
     d[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// The square of the distance.
-fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     dot(d, d)
 }
 
-fn unit(v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn unit(v: [f64; 3]) -> [f64; 3] {
     let l = dot(v, v).sqrt();
     v.map(|c| c / l)
 }
 
-fn bounds(points: impl Iterator<Item = [f64; 3]>) -> ([f64; 3], [f64; 3]) {
+pub(crate) fn bounds(points: impl Iterator<Item = [f64; 3]>) -> ([f64; 3], [f64; 3]) {
     points.fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| ([0, 1, 2].map(|k| lo[k].min(p[k])), [0, 1, 2].map(|k| hi[k].max(p[k]))))
 }
 

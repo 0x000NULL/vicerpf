@@ -42,6 +42,9 @@ mod natives;
 mod navmesh;
 mod package;
 mod patch;
+// no command uses it yet
+#[cfg_attr(not(test), allow(dead_code))]
+mod pedwrite;
 mod psin;
 mod pso;
 mod rbf;

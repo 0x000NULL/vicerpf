@@ -2570,6 +2570,33 @@ dictionary's or a fragment's drawables without their own roots.
     been loaded in the game yet.
   - The first triangle of a meshlet has 16 bits and no more were seen, and the first reference has 17. So a
     geometry holds up to 65,535 triangles and 131,071 references here.
+- Writing a ped's part (`pedwrite`, library code with no command yet). It writes every geometry of a part's `.zdd`
+  anew. It has not written a stock part back yet, and nothing it wrote has been loaded in the game. The counts below
+  come from 296 parts with about 760 geometries.
+  - A part is one drawable without a skeleton, with level 0 or levels 0 and 1, one model a level and 1 to 45 geometries a
+    model. No geometry shares a record or a buffer with another. 5 parts have another pointer into the physical
+    block, and `pedwrite` refuses those.
+  - A model's bones are the joaats of their names, u32 each, at +0x28. They rise and none is there twice. The u16 at
+    +0x14 is their number, the byte at +0x30 is its low 8 bits, and the u32 at +0x2C of each geometry repeats it. A
+    vertex's bone number is a place in that list. A longer list goes behind the virtual block.
+  - The words of the vertex data's header are `(offset - 64) << 8 | code` here, not `(offset / 2) << 8 | code`. The offset is
+    the start of a stream plus a whole number of times the vertices, so some streams have more than one
+    word. Word 0 is always 0x4042 and word 23 follows no rule found, so a writer leaves both.
+  - The first stream is at 128 and the others follow in slot order without a gap (10,165 of 10,165). The vertex
+    buffer's length is the end of the last one. The u32 at +0x138 of the declaration is as in the item above.
+  - The 8 bytes at +0x58 of a geometry repeat the vertex buffer's +0x08 (757 of 758).
+  - A vertex has one set of four weights (slot 16) or two (16 and 17), most of them in falling order. The bone numbers
+    (20 and 21) are four u32 (format 0x03) or four bytes (0x1E) a set. The stock sums are 248 to 255, `pedwrite` makes 255.
+    Slot 33 has 16 bytes with two sets and 8 with one. What it says is not known, so each new vertex gets the value most
+    of the old ones have. Slots 24 and 25 are done the same way.
+  - The meshlet flags are 0x8000: no bone table and no bone for the whole geometry. No part has more than 2,047
+    meshlets in a geometry.
+  - The extension at +0xB0 has the tilted boxes at +0x40 and their number, a u16, at +0x48: one a geometry, over all levels.
+    `pedwrite` writes plain axes and the box of the vertices.
+  - The drawable's box is the box of the vertices 1 m higher (exact in 110 of 296). The boxes of the models are not raised.
+    The sphere at +0x20 is the centre of the drawable's box and half its diagonal.
+  - The page map stays, so the new physical block has the memory blocks of the old one: whole 64 KiB blocks, a rest, or
+    both.
 - `.zvert` root: +0x10 a pointer to vertex buffer pointers, +0x18 u16 count. The buffers have the shape
   above and no meshlets; vicerpf writes their positions as points.
 - Skeleton: the pointer at +0x18 of a drawable, null when it has none. +0x18 and +0x1C two u32 (0x400
