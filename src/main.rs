@@ -309,7 +309,7 @@ enum Gta5Cmd {
         /// The game folder
         #[arg(long)]
         game: PathBuf,
-        /// A folder with files you exported from your own GTA V (.ydr, .ytyp, .ytd, .ybn and gtxd.meta), for the models,
+        /// A folder with files you exported from your own GTA V (.ydr, .ytyp, .ytd, .ybn and gtxd.meta or gtxd.ymt), for the models,
         /// pictures and collision that the mod uses and does not have. Only the ones it needs are taken
         #[arg(long)]
         gta5: Option<PathBuf>,
