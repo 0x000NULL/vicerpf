@@ -8,14 +8,15 @@ use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// All geometries as one mesh, with the texture coordinates in the first set, and how many triangles without an area it
-/// left out. The prop's other sets stay as they are: a stock prop can hold one value for all of its vertices there.
-fn join(geometries: &[Geometry]) -> Result<(Mesh, usize)> {
+/// All geometries as one mesh, with the texture coordinates in the first set, how many triangles without an area it left
+/// out and how many normals it turned. The prop's other sets stay as they are: a stock prop can hold one value for all of
+/// its vertices there.
+fn join(geometries: &[Geometry]) -> Result<(Mesh, usize, usize)> {
     // before anything is made: geometries can share their bytes, so a small file can name very many vertices
     let sum = |of: fn(&Geometry) -> usize| geometries.iter().map(of).sum::<usize>();
     let (vertices, triangles) = (sum(|g| g.positions.len()), sum(|g| g.indices.len() / 3));
     ensure!(vertices <= 65_536 && triangles <= 65_535, "it has {vertices} vertices and {triangles} triangles, and a prop takes 65,536 and 65,535");
-    let (mut out, mut flat_ones) = (Mesh::default(), 0);
+    let (mut out, mut flat_ones, mut turned) = (Mesh::default(), 0, 0);
     for g in geometries {
         let first = out.vertices.len() as u32;
         let uv = |i: usize| g.uvs.as_ref().map(|u| u[i].map(f64::from));
@@ -40,8 +41,13 @@ fn join(geometries: &[Geometry]) -> Result<(Mesh, usize)> {
                 }
             }
         }
+        let backward = backward(g);
         for (i, [face, u, v]) in sums.into_iter().enumerate() {
-            let own = g.normals.get(i).map(|n| n.map(f64::from)).filter(|n| dot(*n, *n) > 1e-6);
+            let mut own = g.normals.get(i).map(|n| n.map(f64::from)).filter(|n| dot(*n, *n) > 1e-6);
+            if let Some(n) = own.as_mut().filter(|n| backward && dot(**n, face) < 0.0) {
+                *n = n.map(|c| -c);
+                turned += 1;
+            }
             let normal = own.or((dot(face, face) > 0.0).then_some(face)).map_or([0.0, 0.0, 1.0], unit);
             // at a right angle to the normal, and any such way where the texture coordinates give none
             let flat = |w: [f64; 3]| [0, 1, 2].map(|k| w[k] - normal[k] * dot(w, normal));
@@ -53,7 +59,23 @@ fn join(geometries: &[Geometry]) -> Result<(Mesh, usize)> {
             out.vertices.push(Vertex { position: at(i as u32), normal, tangent: [x, y, z, side], uv: [uv(i), None, None, None], bone: None });
         }
     }
-    Ok((out, flat_ones))
+    Ok((out, flat_ones, turned))
+}
+
+/// Whether the normals point against the triangles on more than three quarters of the area. The game draws such a part
+/// black from the front. In 38 `.ydr` files of mods it is under 1% (171 geometries) or over 84% (12, all garage doors). A
+/// part with two sides on the same vertices has half, and stays as it is.
+fn backward(g: &Geometry) -> bool {
+    let (mut against, mut all) = (0.0, 0.0);
+    for t in g.indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| g.positions[t[k] as usize].map(f64::from));
+        let face = cross(sub(b, a), sub(c, a));
+        let area = dot(face, face).sqrt();
+        let along = t.iter().filter_map(|&i| g.normals.get(i as usize)).map(|n| dot(n.map(f64::from), face)).sum::<f64>();
+        all += area;
+        against += if along < 0.0 { area } else { 0.0 };
+    }
+    against > 0.75 * all
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -150,18 +172,21 @@ pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, into: &str, out: &Path) -> Resu
     let (archive, entry) = ctx.open(&format!("{}/{into}", game.display()))?;
     let entry = entry.with_context(|| format!("{into} is an archive"))?;
     let (prop, virt) = (archive.read(&ctx.exe, &entry)?, entry.virt as usize);
-    let (mesh, flat_ones) = join(&m.drawable.geometries).with_context(|| ydr.display().to_string())?;
+    let (mesh, flat_ones, turned) = join(&m.drawable.geometries).with_context(|| ydr.display().to_string())?;
     let (blocks, levels) = put(&prop, virt, &mesh).with_context(|| into.clone())?;
     let file = carwrite::to_sized(&blocks, virt);
     debug_assert!(modpack::sized(&file).is_some());
     ydr::write_new(&[(&to, file)])?;
     let (triangles, left) = (mesh.triangles.len(), left_out(&m, flat_ones));
     if ctx.json {
-        println!("{}", serde_json::json!({ "out": out, "into": into, "triangles": triangles, "vertices": mesh.vertices.len(), "levels": levels, "parts": m.drawable.geometries.len(),
+        println!("{}", serde_json::json!({ "out": out, "into": into, "triangles": triangles, "vertices": mesh.vertices.len(), "levels": levels, "parts": m.drawable.geometries.len(), "turned_normals": turned,
             "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() }));
         return Ok(());
     }
     println!("{into}: {triangles} triangles, {} vertices, in {levels} levels, written in {}", mesh.vertices.len(), out.display());
+    if turned > 0 {
+        println!("  turned {turned} normals that pointed against their triangles");
+    }
     for (n, why) in left {
         println!("  left out: {n}: {why}");
     }
@@ -194,13 +219,35 @@ mod tests {
         bare.indices.extend([1, 1, 2, 0, 1, 4]);
         bare.positions.push(bare.positions[1]);
         bare.normals.push([0.0, 0.0, -2.0]);
-        let (mesh, flat_ones) = join(&[square(0.0, false), square(1.0, true), bare]).unwrap();
-        assert_eq!((mesh.vertices.len(), mesh.triangles.len(), flat_ones), (13, 6, 2));
+        let (mesh, flat_ones, turned) = join(&[square(0.0, false), square(1.0, true), bare]).unwrap();
+        assert_eq!((mesh.vertices.len(), mesh.triangles.len(), flat_ones, turned), (13, 6, 2, 4));
         assert_eq!(mesh.triangles[2], [4, 5, 6]);
         assert_eq!((mesh.vertices[0].normal, mesh.vertices[0].tangent), ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0, -1.0]));
         assert_eq!((mesh.vertices[4].tangent, mesh.vertices[5].uv), ([-1.0, 0.0, 0.0, 1.0], [Some([0.0, 0.0]), None, None, None]));
-        assert_eq!((mesh.vertices[8].normal, mesh.vertices[8].tangent), ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0, 1.0]));
+        assert_eq!((mesh.vertices[8].normal, mesh.vertices[8].tangent), ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]));
         assert_eq!(mesh.vertices[8].uv, [None; 4]);
+    }
+
+    /// A part with its normals against its triangles comes out like one with the right normals, tangents too. One with both
+    /// sides on the same vertices, and one with only a few such normals, stay as they are.
+    #[test]
+    fn normals_against_the_triangles_are_turned() {
+        let ways = |g: Geometry| {
+            let (mesh, _, turned) = join(&[g]).unwrap();
+            (mesh.vertices.iter().map(|v| (v.normal, v.tangent)).collect::<Vec<_>>(), turned)
+        };
+        let down = |mirrored| Geometry { normals: vec![[0.0, 0.0, -1.0]; 4], ..square(0.0, mirrored) };
+        for mirrored in [false, true] {
+            assert_eq!(ways(down(mirrored)), (ways(square(0.0, mirrored)).0, 4));
+        }
+        let mut both = down(false);
+        both.indices.extend([0, 2, 1, 0, 3, 2]);
+        let (kept, turned) = ways(both);
+        assert_eq!((kept[0].0, turned), ([0.0, 0.0, -1.0], 0));
+        let mut few = down(false);
+        few.normals[1..].fill([0.0, 0.0, 1.0]);
+        let (kept, turned) = ways(few);
+        assert_eq!((kept[0].0, kept[1].0, turned), ([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], 0));
     }
 
     /// Many parts that share the bytes of one, as a small file can have them.

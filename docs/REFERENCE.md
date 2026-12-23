@@ -1190,14 +1190,18 @@ the collision that is inside it. It does not write over a file. Only tested offl
 - It reads the `.ydr` of GTA V Legacy (resource version 165). One from GTA V Enhanced stops with an error.
 
 `vicerpf gta5 prop bridge.ydr --game <game folder> --into levels.rpf/<path>/<prop>.zdr -o <mod folder>` puts the shape of
-a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Tried
-once in game under larp (2026-12-22), packed with `--loose`: the shape was right, but it was black. The likely reason is
-that the game takes a model's texture list from its row in the archive, and a loose model has no row. The tangents and
-the second set of texture coordinates are also written differently since then, and that is only tested offline. A pack
-without `--loose` has not been tried in game with this command yet.
+a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Tried in
+game under larp (2026-12-23), packed without `--loose`: a footbridge, a garage door and some girders were drawn in the
+right shape, with the textures of the props they replaced. The door was black from the front, because its normals point
+against its triangles. The command turns such normals now, and that is only tested offline. Packed with `--loose`
+(2026-12-22) the shape was right but all black. The likely reason is that the game takes a model's texture list from its
+row in the archive, and a loose model has no row.
 
 - The prop keeps its own textures, collision and draw distance. So the new shape shows the prop's texture, and you walk
-  into the old shape.
+  into the old shape. Pick a prop of about the same size: its file with the box, the radius and the draw distance stays
+  as it is, so a big shape on a small prop can disappear while part of it is still in view.
+- Where the normals of a part point against its triangles on more than three quarters of its area, it turns the ones that
+  do and prints how many.
 - The parts of the `.ydr` become one mesh. The prop needs to have one part too: one with more stops with an error. So
   does a prop without a first set of texture coordinates.
 - All of the prop's levels get the same full shape.
