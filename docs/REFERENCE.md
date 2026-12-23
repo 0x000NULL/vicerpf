@@ -1505,7 +1505,8 @@ These carry over:
 
 These don't:
 
-- its own collision, tuning parts, liveries, sound and textures. The new car has the stock car's.
+- its own collision, tuning parts, sound and textures. The new car has the stock car's.
+- its liveries. The new car has none, and none of the stock car's wraps either.
 - its make. If the stock car has another make, the new car has none.
 - flags that go with the stock car's parts, such as the ones for extras and liveries.
 
@@ -1529,6 +1530,8 @@ vicerpf mod install <game folder> mycar
   text table only, so a game in another language doesn't show it.
 - The new car has the same model, sound and parts as the stock one, and one kit and one layout of it. It gets a car
   record, a kit, a layout, class items, handling and a shown name of its own.
+- It has none of the stock car's wraps. The game drops their pictures with the car they came with, and it crashed when
+  two cars had pictures of the same name.
 - The mod folder has the new car's data files (up to six), its lines in five lists of `vehiclecontent.zmt`, its handling
   records and its label. Its three models go in `stream/`.
 - The command stops when the game or an installed mod already has the name, or when the folder of `-o` holds
