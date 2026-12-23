@@ -2463,12 +2463,14 @@ the game folder and an archive would go there, a new one too. Remove the link an
 
 An install is all or nothing: the mod's files are copied in beside its package, every archive is built
 beside its place (`<name>.<number>.partial`) and read back, and only when all are built are they put in place, each
-archive they replace kept aside (`.old`) until the mod is listed; when any step fails, what was done is
+archive they replace kept aside (`<name>.vicerpf-<number>.old`) until the mod is listed; when any step fails, what was done is
 undone and the mods folder is as it was. `mod uninstall`, `order` and `redeploy` work the same way (an
 uninstall whose rebuild of the other mods fails changes nothing). `mods.json` names a change before it
 starts and is written beside and renamed; a command that was stopped half way is undone by the next `mod`
-command (`mod list` too), which says so and removes what it left (`.partial` and `.old` files, packages
-the list does not name). The names and paths in `mods.json` are checked before a `mod` command uses them. When
+command (`mod list` too), which says so and removes what it left (`.partial` and `.vicerpf-<number>.old` files, packages
+the list does not name). `mod pack --out` uses the same name, and the next `mod pack` into that folder puts back an
+archive that a stopped one moved aside. A file called `<name>.old` is yours: no command writes over it or deletes it.
+When an archive is missing and its `.old` is there, vicerpf says so (an older version may have left it). The names and paths in `mods.json` are checked before a `mod` command uses them. When
 one is not in the mods folder, the command stops with the error `"<path>" is not a path inside the mods folder,
 so nothing was changed` (or `"<name>" is not the name of an installed mod, ...`), which names the file: correct
 it there, then run `vicerpf mod redeploy`. One command at a time changes a mods folder (a lock on `vicerpf\lock`): another

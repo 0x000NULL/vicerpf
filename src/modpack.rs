@@ -1206,9 +1206,16 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 
 /// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
-    let written = commit(ctx, build(ctx, game, files, out, stored, Dest::Given(out))?)?;
+    let built = build(ctx, game, files, out, stored, Dest::Given(out))?;
+    if let Err(e) = bring_back(&built) {
+        for b in &built {
+            let _ = std::fs::remove_file(&b.tmp);
+        }
+        return Err(e);
+    }
+    let written = commit(ctx, built)?;
     for w in &written {
-        let _ = std::fs::remove_file(aside(&out.join(w)));
+        drop_aside(&out.join(w));
     }
     Ok(written)
 }
@@ -1433,21 +1440,80 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     Ok(built)
 }
 
-/// Where `commit` keeps the file `p` it replaces or removes until the change is kept.
+/// Where `commit` keeps the file `p` it replaces or removes until the change is kept: a name only vicerpf gives, with the
+/// process ID in it. A plain `<name>.old` is never vicerpf's (versions before this one left some).
 pub fn aside(p: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.old", p.display()))
+    PathBuf::from(format!("{}.vicerpf-{}.old", p.display(), std::process::id()))
+}
+
+/// The name of the file that `name` was moved aside from, when it is one `aside` gives.
+pub fn aside_of(name: &str) -> Option<&str> {
+    let (of, id) = name.strip_suffix(".old")?.rsplit_once(".vicerpf-")?;
+    (!of.is_empty() && !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit())).then_some(of)
+}
+
+/// Every file `p` was moved aside to (`aside`), by whichever process: this one's first, then the last written.
+fn asides(p: &Path) -> Vec<PathBuf> {
+    let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return Vec::new() };
+    let named = |f: &std::fs::DirEntry| f.file_name().to_str().and_then(aside_of).is_some_and(|of| of == name);
+    let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut all: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(named).map(|f| f.path()).filter(|f| f.is_file()).collect();
+    let own = aside(p);
+    let written = |f: &PathBuf| f.metadata().and_then(|m| m.modified()).ok();
+    all.sort_by_key(|f| std::cmp::Reverse((f.file_name() == own.file_name(), written(f))));
+    all
+}
+
+/// The file `p` was moved aside to, if there is one.
+pub fn aside_there(p: &Path) -> Option<PathBuf> {
+    asides(p).into_iter().next()
+}
+
+/// Removes what `p` was moved aside to: the change is kept.
+pub fn drop_aside(p: &Path) {
+    for a in asides(p) {
+        let _ = std::fs::remove_file(a);
+    }
+}
+
+/// What to say when `p` is missing and `<p>.old` is there, which vicerpf does not touch.
+pub fn plain_old(p: &Path) -> Option<String> {
+    let old = PathBuf::from(format!("{}.old", p.display()));
+    (p.symlink_metadata().is_err() && old.is_file()).then(|| {
+        format!("{} was not there, but {} is. An older vicerpf that was stopped may have left it. It was left as it is: if you need it, copy it to another folder and give it its old name.", p.display(), old.display())
+    })
+}
+
+/// Puts back the archives a command moved aside in the folders `built` goes to, when it was stopped before it put the new
+/// ones there, and says so.
+fn bring_back(built: &[Built]) -> Result<()> {
+    let mut dirs: Vec<&Path> = built.iter().flat_map(|b| b.dest.ancestors().skip(1).take(b.rel.split('/').count())).collect();
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        let names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).collect();
+        for p in names.iter().filter_map(|n| aside_of(n)).map(|of| dir.join(of)) {
+            // (there: the new one is in place)
+            let Some(a) = aside_there(&p).filter(|_| p.symlink_metadata().is_err()) else { continue };
+            crate::mods::patiently(|| std::fs::rename(&a, &p)).with_context(|| format!("putting back {} from {}: a command that was stopped had moved it", p.display(), a.display()))?;
+            crate::mods::note(&mut Vec::new(), format!("put back {}: a command that was stopped had moved it to {}", p.display(), a.display()), "");
+        }
+    }
+    for text in built.iter().filter_map(|b| plain_old(&b.dest)) {
+        crate::mods::note(&mut Vec::new(), text, "warning: ");
+    }
+    Ok(())
 }
 
 /// Undoes `commit` for `dest`: the file kept aside goes back, and a file that was not there before (`had`
 /// false) is removed.
 pub fn put_back(dest: &Path, had: bool) -> std::io::Result<()> {
-    let a = aside(dest);
-    if a.is_file() {
-        crate::mods::patiently(|| std::fs::rename(&a, dest))
-    } else if !had && dest.is_file() {
-        crate::mods::patiently(|| std::fs::remove_file(dest))
-    } else {
-        Ok(())
+    if !had {
+        return if dest.is_file() { crate::mods::patiently(|| std::fs::remove_file(dest)) } else { Ok(()) };
+    }
+    match aside_there(dest) {
+        Some(a) => crate::mods::patiently(|| std::fs::rename(&a, dest)),
+        None => Ok(()),
     }
 }
 
@@ -1456,7 +1522,7 @@ pub fn put_back(dest: &Path, had: bool) -> std::io::Result<()> {
 fn put_all_back<'a>(done: impl Iterator<Item = (&'a Path, bool)>) -> String {
     done.filter_map(|(d, had)| {
         let e = put_back(d, had).err()?;
-        Some(if had { format!("\n{} could not be put back ({e}): the old one is {}", d.display(), aside(d).display()) } else { format!("\n{} is new and could not be removed ({e})", d.display()) })
+        Some(if had { format!("\n{} could not be put back ({e}): the old one is {}", d.display(), aside_there(d).unwrap_or(aside(d)).display()) } else { format!("\n{} is new and could not be removed ({e})", d.display()) })
     })
     .collect()
 }
@@ -1470,15 +1536,17 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
     let mut done: Vec<(&Path, bool)> = Vec::new();
     for b in &built {
         let had = b.dest.is_file();
+        let mut moved = false;
         let r = (|| {
             if had {
                 crate::mods::patiently(|| std::fs::rename(&b.dest, aside(&b.dest)))?;
+                moved = true;
             }
             crate::mods::patiently(|| std::fs::rename(&b.tmp, &b.dest))
         })();
         if let Err(e) = r {
             // this one only when it was moved aside
-            let left = put_all_back(done.iter().copied().chain([(b.dest.as_path(), true)]));
+            let left = put_all_back(done.iter().copied().chain(moved.then_some((b.dest.as_path(), true))));
             for rest in &built {
                 let _ = std::fs::remove_file(&rest.tmp);
             }
@@ -2752,6 +2820,74 @@ pub(crate) mod tests {
         assert_eq!((left, std::fs::read(out.join("a.rpf")).unwrap()), (vec!["a.rpf".to_string(), "sub".to_string(), SIGNED.to_string()], b"old".to_vec()));
         assert_eq!(std::fs::read_dir(out.join("sub")).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(out);
+    }
+
+    /// A file called `<archive>.old` that vicerpf did not make stays as it is, after a pack that works and one that does not.
+    #[test]
+    fn a_file_called_old_is_not_vicerpfs() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-plainold-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        let (g, out, f) = (dir.join("g"), dir.join("out"), dir.join("f"));
+        std::fs::create_dir_all(&out).unwrap();
+        let old = out.join("common.rpf.old");
+        std::fs::write(&old, b"the player's backup").unwrap();
+        let one = |text: &str| {
+            std::fs::write(&f, text).unwrap();
+            pack_files(&ctx, &g, vec![("common.rpf/b.txt".to_string(), f.clone())], &out)
+        };
+        let names = || std::fs::read_dir(&out).unwrap().filter(|n| !n.as_ref().unwrap().file_name().to_str().unwrap().starts_with(SIGNED)).count();
+        for text in ["first", "second"] {
+            one(text).unwrap();
+            assert_eq!(std::fs::read(&old).unwrap(), b"the player's backup", "{text}");
+            assert_eq!(names(), 2, "{text}");
+        }
+        let second = std::fs::read(out.join("common.rpf")).unwrap();
+        let _ = std::fs::remove_file(out.join(SIGNED));
+        std::fs::create_dir_all(out.join(SIGNED)).unwrap(); // a folder where the list goes
+        std::fs::write(&f, b"third").unwrap();
+        let mut built = build(&ctx, &g, vec![("common.rpf/b.txt".to_string(), f.clone())], &out, false, Dest::Given(&out)).unwrap();
+        built[0].signed = true; // one that goes on the list
+        assert!(commit(&ctx, built).is_err());
+        assert_eq!(std::fs::read(&old).unwrap(), b"the player's backup");
+        assert!(std::fs::read(out.join("common.rpf")).unwrap() == second);
+        assert_eq!(names(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A pack stopped after it moved an archive aside, by another process: the next one into that folder puts it back,
+    /// one it does not write itself too. Where the new one is in place, that stays.
+    #[test]
+    fn an_archive_left_aside_goes_back() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-leftaside-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        let (g, out, f) = (dir.join("g"), dir.join("out"), dir.join("f"));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(&f, b"new").unwrap();
+        for (name, bytes) in [("other.rpf.vicerpf-1.old", "other"), ("placed.rpf.vicerpf-1.old", "before"), ("placed.rpf", "after"), ("plain.rpf.old", "plain"), ("x.rpf.vicerpf-.old", "no number")] {
+            std::fs::write(out.join(name), bytes).unwrap();
+        }
+        let pack = || pack_files(&ctx, &g, vec![("common.rpf/b.txt".to_string(), f.clone())], &out).unwrap();
+        pack();
+        let read = |n: &str| std::fs::read_to_string(out.join(n)).unwrap_or_default();
+        assert_eq!((read("other.rpf"), read("placed.rpf"), read("plain.rpf.old"), read("x.rpf.vicerpf-.old")), ("other".to_string(), "after".to_string(), "plain".to_string(), "no number".to_string()));
+        assert!(!out.join("other.rpf.vicerpf-1.old").exists() && !out.join("plain.rpf").exists());
+        // the one it writes
+        let packed = std::fs::read(out.join("common.rpf")).unwrap();
+        std::fs::rename(out.join("common.rpf"), out.join("common.rpf.vicerpf-1.old")).unwrap();
+        let built = build(&ctx, &g, vec![("common.rpf/b.txt".to_string(), f.clone())], &out, false, Dest::Given(&out)).unwrap();
+        bring_back(&built).unwrap();
+        assert!(std::fs::read(out.join("common.rpf")).unwrap() == packed);
+        commit(&ctx, built).unwrap();
+        drop_aside(&out.join("common.rpf"));
+        assert!(asides(&out.join("common.rpf")).is_empty() && out.join("common.rpf").is_file());
+        // missing, with a plain .old beside it
+        std::fs::rename(out.join("common.rpf"), out.join("common.rpf.old")).unwrap();
+        assert!(plain_old(&out.join("common.rpf")).unwrap().contains("common.rpf.old"));
+        pack();
+        assert!(std::fs::read(out.join("common.rpf.old")).unwrap() == packed && plain_old(&out.join("common.rpf")).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// One archive that cannot go back is named, and the ones after it still go back.

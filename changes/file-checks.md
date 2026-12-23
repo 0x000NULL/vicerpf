@@ -11,3 +11,5 @@
 - When undoing a change stops on a file in use, the message says to close the game, and the exit code is 3.
 - `replace`, `add`, `delete`, `rename`, `repack` and the MCP `patch` refuse the archive they read as `-o` under any name of it,
   such as a hard link or a path through a share.
+- An archive that is being replaced is kept as `<name>.vicerpf-<number>.old` until the new one is in place. If a command was
+  stopped there, the next one that writes to that folder puts it back and says so. A file of your own called `<name>.old` stays.

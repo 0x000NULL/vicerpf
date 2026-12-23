@@ -1038,7 +1038,7 @@ impl State {
     fn is_ours(&self, game: &Path, rel: &str) -> Result<()> {
         let rpf = self.root.join("rpf");
         let p = rpf.join(rel);
-        for p in [modpack::aside(&p), p] {
+        for p in [modpack::aside_there(&p).unwrap_or(modpack::aside(&p)), p] {
             modpack::not_the_games(&p, game, rel, Some(&self.root)).with_context(|| {
                 let l = link_in(&rpf, rel).map_or(String::new(), |l| format!(": {} is a link: remove it and run the command again", l.display()));
                 format!("a mod command did not finish, and {} can't be put back as it was{l}", p.display())
@@ -1073,11 +1073,8 @@ impl State {
         };
         for (rel, _, _, own) in packing.iter().flat_map(|p| &p.files) {
             let p = rpf.join(rel);
-            let old = modpack::aside(&p);
             let r = ours(self, rel).and_then(|_| {
-                if !old.is_file() {
-                    return Ok(());
-                }
+                let Some(old) = modpack::aside_there(&p) else { return Ok(()) };
                 if !p.exists() {
                     patiently(|| std::fs::rename(&old, &p)).with_context(|| format!("putting back {} from {}", p.display(), old.display()))?;
                     back.push(rel.clone());
@@ -1172,10 +1169,17 @@ impl State {
         }
         // (listed until all of it is done: what is done already is not done again)
         let was_packing = packing.is_some();
+        let packing_rels: Vec<String> = packing.iter().flat_map(|p| p.files.iter().map(|f| f.0.clone())).collect();
         self.packing = packing.filter(|_| !bad.is_empty());
         if !undo.is_empty() || !moved.is_empty() || was_packing || swap.is_some() {
             if let Err(e) = self.save() {
                 bad.push(e);
+            }
+        }
+        if say {
+            let listed = undo.iter().filter(|u| u.1).map(|u| &u.0).chain(packing_rels.iter());
+            for text in listed.filter_map(|rel| modpack::plain_old(&rpf.join(rel))) {
+                note(&mut self.told, text, "warning: ");
             }
         }
         if say && !undone.is_empty() {
@@ -1186,8 +1190,7 @@ impl State {
             let mut left = still_kept(&rpf, self.moved.iter().map(|(rel, kept)| (rel.as_str(), kept.as_str(), sure(rel))));
             for rel in &failed {
                 let p = rpf.join(rel);
-                let old = modpack::aside(&p);
-                if old.is_file() && !p.exists() && ours(self, rel).is_ok() {
+                if let Some(old) = modpack::aside_there(&p).filter(|_| !p.exists() && ours(self, rel).is_ok()) {
                     left += &format!(" {rel} is still called {}: give it its old name back.", old.display());
                 }
             }
@@ -1196,7 +1199,7 @@ impl State {
         for d in [rpf.clone(), self.dir()] {
             for (rel, p) in modpack::files(&d).unwrap_or_default() {
                 // the packages are the mods' own files, whatever they are called
-                if (rel.ends_with(".partial") || (d == rpf && rel.ends_with(".old"))) && (d == rpf || !rel.starts_with("packages/")) && remove_file_and_folders(&p, &rpf) {
+                if (rel.ends_with(".partial") || (d == rpf && modpack::aside_of(rel.rsplit('/').next().unwrap_or(&rel)).is_some())) && (d == rpf || !rel.starts_with("packages/")) && remove_file_and_folders(&p, &rpf) {
                     gone.push(p);
                 }
             }
@@ -1420,7 +1423,7 @@ fn outcome(mods: &[(String, bool)]) -> String {
 }
 
 /// A warning of an install: said on stderr, and kept for whoever asked for the install (the window shows them).
-fn note(notes: &mut Vec<String>, text: String, shown: &str) {
+pub(crate) fn note(notes: &mut Vec<String>, text: String, shown: &str) {
     #[cfg(test)]
     tests::said(&text);
     eprintln!("{shown}{text}");
@@ -1588,7 +1591,7 @@ fn not_ours(st: &State, rel: &str) -> Option<bool> {
 }
 
 /// A free name to keep the person's own archive `rel` under: neither the loader nor vicerpf reads it as an archive (they
-/// go by `.rpf` at the end), and no change removes it, as it does an `.old`.
+/// go by `.rpf` at the end), and no change removes it, as it does what `modpack::aside` names.
 fn kept_name(rpf: &Path, rel: &str) -> String {
     let names = std::iter::once(format!("{rel}.kept")).chain((2..).map(|n| format!("{rel}.kept-{n}")));
     names.into_iter().find(|n| rpf.join(n).symlink_metadata().is_err()).unwrap()
@@ -2709,7 +2712,7 @@ pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, f
         }
     };
     for w in &written {
-        let _ = std::fs::remove_file(modpack::aside(&out.join(w)));
+        modpack::drop_aside(&out.join(w));
     }
     for (rel, kept, sure) in &own {
         let what = kept_words(out, rel, kept, *sure);
@@ -3444,10 +3447,36 @@ pub(crate) mod tests {
         st.save().unwrap();
         list(false, &root, None, &[]).unwrap();
         assert_eq!(snapshot(&root), before);
-        // kept: what the change kept aside goes
+        // stopped between the two renames, by another process: the archive goes back
+        let mut st = State::load(&root).unwrap();
+        st.undo = vec![("a.rpf".into(), true)];
+        st.save().unwrap();
+        std::fs::rename(rpf.join("a.rpf"), rpf.join("a.rpf.vicerpf-1.old")).unwrap();
+        list(false, &root, None, &[]).unwrap();
+        assert_eq!(snapshot(&root), before);
+        // kept: what the change kept aside goes, and a file of the person's own called .old does not
         std::fs::write(modpack::aside(&rpf.join("a.rpf")), b"old").unwrap();
+        std::fs::write(rpf.join("a.rpf.old"), b"mine").unwrap();
         install(&ctx, &g, &root, &a_mod(&dir, "m2", &both), false).unwrap();
-        assert_eq!(snapshot(&root), after);
+        assert_eq!(std::fs::read(rpf.join("a.rpf.old")).unwrap(), b"mine");
+        // `mod live` leaves it too
+        let live = a_mod(&dir, "l", &[("a.rpf/hello.txt", b"live")]);
+        let files = modpack::mod_files(&live, &mut Vec::new()).unwrap();
+        pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &live, files, &rpf, &[]).unwrap();
+        assert_eq!(std::fs::read(rpf.join("a.rpf.old")).unwrap(), b"mine");
+        redeploy(&ctx, &g, &root).unwrap();
+        // the archive missing and only that one there: said, and left
+        std::fs::remove_file(rpf.join("a.rpf")).unwrap();
+        let mut st = State::load(&root).unwrap();
+        st.undo = vec![("a.rpf".into(), true)];
+        st.save().unwrap();
+        SAID.take();
+        list(false, &root, None, &[]).unwrap();
+        assert_eq!(SAID.take().iter().filter(|s| s.contains("a.rpf.old") && s.contains("was not there")).count(), 1);
+        redeploy(&ctx, &g, &root).unwrap();
+        std::fs::remove_file(rpf.join("a.rpf.old")).unwrap();
+        let archives = |s: Vec<(String, Vec<u8>)>| s.into_iter().filter(|f| f.0.starts_with("rpf/")).collect::<Vec<_>>();
+        assert_eq!(archives(snapshot(&root)), archives(after));
         let _ = std::fs::remove_dir_all(dir);
     }
 
