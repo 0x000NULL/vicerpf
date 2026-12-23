@@ -1484,6 +1484,14 @@ It does not write over a file. Only tested offline.
 on a stock GTA VI car, the donor. It writes the donor's three files, `_hi`, `_mid` and the far one, and does not write over
 a file. `--hi car_hi.yft` adds the car's more detailed model.
 
+- `<archive folder>` is the donor's own archive in `levels.rpf/levels/americas/vehicles`, so that `mod check` and `mod
+  pack` find the files. For the banshee it is `levels.rpf/levels/americas/vehicles/vehicles_cars_sport.rpf`. The zion2's is
+  `vehicles_cars_convertible.rpf`, the boxville's `vehicles_vans.rpf` and the double's `vehicles_motorbikes.rpf`. In another
+  folder, like `stream`, `mod check` gives errors.
+- A body in place of the stock car has not been tried in the game yet. The bodies driven there were on new cars, next
+  to the stock ones.
+- `mod pack` writes the whole 76 GB `levels.rpf` again for it. With `--loose` it writes only the three files, but the car
+  may be black that way. A converted prop was.
 - The donor is `banshee`, `zion2` or `boxville`. Without `--donor` a car goes on the banshee or the zion2, whichever has
   the closer wheelbase. Neither has rear doors, so the rear doors of a four-door car stay shut. The command names the
   doors that stay shut, on any donor. The three cars tried in
@@ -1834,7 +1842,8 @@ bulldozer's wire mesh its colour and its holes both showed.
   GTA VI may use their channels differently.
 
 `vicerpf gta5 addon <folder> --to banshee` turns a GTA V add-on car into a mod that adds it to GTA VI.
-Three add-on cars, with bodies `gta5 body` made from their `.yft` files, have been driven in the game with a test loader.
+Three add-on cars and a van made with `gta5 addon` alone have been driven in the game with a test loader. The cars were on
+the `banshee`, the van on the `boxville`.
 No released mod loader can load an added car yet, so the car doesn't work for players for now.
 
 The new car is a copy of the game's car that `--to` names. It gets the add-on's values, handling and body. The game's
