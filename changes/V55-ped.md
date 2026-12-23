@@ -7,7 +7,7 @@
   `--install` it is in your mods folder too. It does the
   work of `gta5 ped` and `ped copy`. It takes the mod as you downloaded it: a `.zip`, an `.oiv`, a `dlc.rpf`, a folder or a
   `.ydd`. The ped's name comes from the mod. `--pick` names one ped of a mod with more than one,
-  and `--all` takes all of them, up to 1,000. Files a Mac adds to a zip are left out, and a damaged zip is an error.
+  and `--all` takes all of them, up to 1,000. Peds the folder has already are left as they are. Files a Mac adds to a zip are left out, and a damaged zip is an error.
   `--wear` picks the hair and clothes of a ped that has a choice of them.
   `--to` names the ped of the game that gives the bones, the walk and the voice. Without it a ped with a woman's name in
   the mod gets a woman's. The ones seen in game are the two it picks by itself.

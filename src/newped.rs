@@ -11,7 +11,7 @@ use crate::mods::{WithPeds, sha256, with_peds};
 use crate::psin::Dict;
 use crate::{Ctx, modpack, pso};
 use anyhow::{Context, Result, bail, ensure};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::{joaat, name64};
 use vicerpf_core::rpf::{Archive, Entry};
@@ -935,9 +935,10 @@ pub fn has_donor(ctx: &Ctx, game: &Path, donor: &str) -> Result<()> {
 }
 
 /// Whether `out` can take a ped: it is new, or has peds made for this version of the game.
-pub fn ready(game: &Path, out: &Path) -> Result<()> {
+pub fn ready(game: &Path, out: &Path) -> Result<BTreeSet<String>> {
     named_after(out)?;
-    before(out, &crate::mods::game_build(game)?).map(|_| ())
+    let peds = before(out, &crate::mods::game_build(game)?)?;
+    Ok(peds.unwrap_or_default().into_iter().map(|p| p.0).collect())
 }
 
 /// The mod has the name of its folder, so that has to be one a mod can have.

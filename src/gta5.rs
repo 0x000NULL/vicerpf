@@ -107,7 +107,7 @@ impl Walk<'_> {
         ensure!(u32_at(d, 0)? == RPF7, "{at}: not an RPF7 archive");
         let (count, names_len, enc) = (u32_at(d, 4)? as usize, u32_at(d, 8)? as usize, u32_at(d, 12)?);
         // shortcut: AES and NG archives need keys from the player's own GTA5.exe; mods are mostly unencrypted (OPEN)
-        ensure!(enc == OPEN || enc == 0, "{at}: an encrypted RPF7 archive (0x{enc:08X}), not read yet");
+        ensure!(enc == OPEN || enc == 0, "{at}: an encrypted RPF7 archive (0x{enc:08X}), not read yet: take the files out with the tool you use for GTA V mods, and give the folder they are in");
         let names = d.get(16 + count * 16..16 + count * 16 + names_len).with_context(|| format!("{at}: its table is cut short"))?;
         let name = |o: usize| -> Result<String> {
             let s = names.get(o..).with_context(|| format!("{at}: a name past the table"))?;

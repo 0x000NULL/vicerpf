@@ -495,12 +495,15 @@ pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
     }
     // a wrong --to is wrong for every ped
     a.to.map_or(Ok(()), |to| crate::newped::has_donor(ctx, a.game, to))?;
-    let (n, failed) = add_all(a, |s| add_one(ctx, a, s))?;
+    let All { n, kept, failed } = add_all(a, |s| add_one(ctx, a, s))?;
     if ctx.json {
         let failed: Vec<_> = failed.iter().map(|(n, why)| json!({ "name": n, "why": why })).collect();
-        crate::emit(&mut std::io::stdout(), json!({ "made": n - failed.len(), "failed": failed }))?;
+        crate::emit(&mut std::io::stdout(), json!({ "made": n - failed.len() - kept.len(), "kept": kept, "failed": failed }))?;
     } else {
         failed.iter().for_each(|(n, why)| eprintln!("{n} was not made: {why}"));
+        if !kept.is_empty() {
+            eprintln!("already in {} and left as they are: {}. To make them again, give -o a new folder", a.out.display(), kept.join(", "));
+        }
     }
     if failed.len() < n {
         crate::newped::finish(ctx, a.game, a.out, a.install)?;
@@ -509,19 +512,32 @@ pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
     Ok(())
 }
 
-/// Makes every ped of the mod with `make`: how many it has, and the name of each one that was not made with why.
-fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Result<(usize, Vec<(String, String)>)> {
+/// What `--all` did with the `n` peds of a mod.
+#[derive(Debug)]
+struct All {
+    n: usize,
+    /// The ones the folder had already.
+    kept: Vec<String>,
+    /// The ones that were not made, and why.
+    failed: Vec<(String, String)>,
+}
+
+/// Makes every ped of the mod with `make`, but the ones that are in the folder already.
+fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Result<All> {
     let found = pedmod::every(a.ped)?;
     let n = found.len();
     // the mod is read again for each of them
     ensure!(n <= MOST_PEDS, "{} has {n} peds, and --all takes {MOST_PEDS} at most: take the ones you want with --pick", a.ped.display());
     // what is wrong with the folder is wrong for every ped
-    crate::newped::ready(a.game, a.out)?;
-    let (mut names, mut failed) = (BTreeSet::new(), Vec::new());
+    let there = crate::newped::ready(a.game, a.out)?;
+    let (mut names, mut kept, mut failed) = (BTreeSet::new(), Vec::new(), Vec::new());
     for ped in found {
         let (name, at) = (ped.name.clone(), pedmod::at(&ped));
         let made = if names.contains(&name) {
             Err(anyhow::anyhow!("the mod has another ped of this name: take this one with --pick \"{at}\" and give it a --name"))
+        } else if there.contains(&name) {
+            kept.push(name.clone());
+            Ok(())
         } else if let Err(e) = crate::newped::check_name(&name) {
             Err(e.context(format!("take this one with --pick \"{at}\" and give it a --name")))
         } else {
@@ -532,7 +548,7 @@ fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Re
             Err(e) => failed.push((name, format!("{e:#}"))),
         }
     }
-    Ok((n, failed))
+    Ok(All { n, kept, failed })
 }
 
 /// The ped of the game a ped of this name in the mod is built on. GTA V says man or woman in the second part of the names of
@@ -875,13 +891,13 @@ mod tests {
         }
 
         let mut tried = Vec::new();
-        let (n, failed) = add_all(&ask(&peds, &game, &out), |s| {
+        let All { n, kept, failed } = add_all(&ask(&peds, &game, &out), |s| {
             tried.push(s.ped.name.clone());
             assert_eq!(s.load(&s.ped.ydds)?, [body.clone()]);
             Ok(())
         }).unwrap();
         tried.sort();
-        assert_eq!((n, tried), (4, ["anna", "carl"].map(str::to_string).to_vec()), "without the hats");
+        assert_eq!((n, kept.len(), tried), (4, 0, ["anna", "carl"].map(str::to_string).to_vec()), "without the hats");
         let why = |name: &str| failed.iter().filter(|f| f.0 == name).map(|f| f.1.as_str()).collect::<Vec<_>>();
         assert_eq!((failed.len(), why("bad-name").len(), why("carl").len()), (2, 1, 0));
         assert!(matches!(why("anna")[..], [w] if w.contains("another ped of this name") && w.contains("--pick ")), "{failed:?}");
@@ -907,12 +923,26 @@ mod tests {
                 tried += 1;
                 Ok(())
             });
-            (r.map(|r| (r.0, r.1.len())).map_err(|e| e.to_string()), tried)
+            (r.map(|r| (r.n, r.failed.len())).map_err(|e| e.to_string()), tried)
         };
         assert_eq!(count(&zip("most.zip", &many)), (Ok((MOST_PEDS, 0)), MOST_PEDS));
         many.push(("b.ydd".into(), Vec::new()));
         let (error, tried) = count(&zip("more.zip", &many));
         assert!(error.unwrap_err().contains("has 1001 peds, and --all takes 1000 at most") && tried == 0);
+
+        // a ped that is in the folder already is left as it is, and the other one of its name still fails
+        std::fs::create_dir_all(out.join("package")).unwrap();
+        let build = crate::mods::game_build(&game).unwrap();
+        let list = json!({ "build": build, "peds": [{ "name": "anna", "from": "a", "own": true }] });
+        std::fs::write(out.join("package/vicerpf-mod.json"), list.to_string()).unwrap();
+        let mut tried = Vec::new();
+        let all = add_all(&ask(&peds, &game, &out), |s| {
+            tried.push(s.ped.name.clone());
+            Ok(())
+        }).unwrap();
+        assert_eq!((all.n, all.kept, tried), (4, vec!["anna".to_string()], vec!["carl".to_string()]));
+        assert_eq!(all.failed.iter().filter(|f| f.0 == "anna").count(), 1);
+        std::fs::remove_dir_all(&out).unwrap();
 
         // a folder of something else is refused before the first ped
         std::fs::create_dir_all(&out).unwrap();

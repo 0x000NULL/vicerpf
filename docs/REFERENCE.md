@@ -1360,7 +1360,8 @@ kind. A resource (`.ydr`, `.yft`, `.ytd`, `.ybn`, `.ytyp`) shows its version and
 inflated. An `.oiv` file also shows where its `assembly.xml` puts it. Edits the package makes to the game's own XML or
 text files are not listed. `--json` prints one object a line.
 
-It doesn't read encrypted archives: those stop with an error.
+It doesn't read encrypted archives: those stop with an error. Take the files out with the tool you use for GTA V mods,
+and give the folder they are in.
 
 `vicerpf gta5 handling handling.meta --game <game folder> -o <mod folder>` converts every car of a GTA V handling.meta
 that GTA VI has too. With `--to banshee` in place of `--game` it puts one car's handling on the GTA VI car you name.
@@ -1564,7 +1565,7 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
    The ped keeps its name from the mod, or give another one with `--name`.
 2. For a second ped, run it again with the same `-o`. If a mod has more than one ped, the command lists them.
    `--pick <name>` takes one, and `--all` takes every ped of the mod, up to 1,000. The ones it can't make are listed with the reason,
-   and the exit code is 1 then. The others are in the folder.
+   and the exit code is 1 then. The others are in the folder. A ped that was in the folder before is left as it is.
 3. Close the game and run `vicerpf ped install "C:\Games\GTA6" my_peds`, as for `ped copy` above. `--install` on
    `addon-ped` does it in one go.
 4. Spawn the ped by its name, with a trainer or a script.
