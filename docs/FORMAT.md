@@ -2346,9 +2346,9 @@ dictionary's or a fragment's drawables without their own roots.
   their offset, so they change with the vertex count (next section). (4) The declaration's stream offsets follow it. (5) New
   meshlets: up to 128 vertices and 128 triangles, the first word above, the radius and the centre. (6) Streams the
   file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
-- Writing a geometry with other counts (`carwrite`, library code with no command yet). It takes a rigid geometry
-  of a `.zft` with tilted boxes, on one bone as a whole or with bone numbers a vertex. Each new vertex is on
-  one bone, also in a geometry with weights. A drawable alone (`.zdr`) is refused. A box added to a geometry on one bone (the body of
+- Writing a geometry with other counts (`carwrite`, used by `gta5 prop`). It takes a rigid geometry with tilted
+  boxes: of a `.zft`, on one bone as a whole or with bone numbers a vertex, or of a `.zdr` that has no bones. Each new
+  vertex is on one bone, also in a geometry with weights. A box added to a geometry on one bone (the body of
   `stanier_hi.zft`) was drawn in the game and moved with the car. A mesh on several bones, and one in the other
   levels, is checked against the files only and not seen in the game yet. The counts
   below come from 26 different files of 8 cars: 742 geometries, 16,695 meshlets, 925 tilted boxes.
@@ -2363,7 +2363,8 @@ dictionary's or a fragment's drawables without their own roots.
     a set into floats when a new vertex needs it. That is checked against the files only and not seen in the game yet.
   - The tangent of car paint (slot 9) runs along rising U of the second texture set (slot 29), not the first. The
     top two bits of its word are 3, or 0 where that set is mirrored (about 99.8% of the vertices checked in 6 paint
-    geometries of 3 cars).
+    geometries of 3 cars). 3 is the side where V runs against normal x tangent. Four stock props that have slot 9
+    follow the same rule (all 8,660 vertices).
   - The u32 at +0x138 of the declaration is `vertices << 10 | 4 * bytes a vertex + 1` (734 of 734).
   - The streams follow in slot order, each on a multiple of 4.
   - The flags of the meshlet block: bit 15 is always set, bit 14 says a bone table follows, bit 13 says the
