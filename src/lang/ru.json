@@ -185,6 +185,26 @@
   "New place": "Новое место",
   "Move here": "Переместить сюда",
   "Copy here": "Скопировать сюда",
-  "Delete": "Удалить"
+  "Delete": "Удалить",
+  "World": "Мир",
+  "Jump to map file": "Перейти к файлу карты",
+  "Path or part of a file name": "Путь или часть имени файла",
+  "Find": "Найти",
+  "Focused: {file}": "Выбран: {file}",
+  "Show all": "Показать всё",
+  "Jump to coordinates": "Перейти к координатам",
+  "Game X, Y or X, Y, Z": "X, Y или X, Y, Z в игре",
+  "Go": "Перейти",
+  "Showing the whole map": "Показана вся карта",
+  "No map files matched": "Подходящих файлов карты нет",
+  "{n} files match, the first {shown} are below. Type more of the name to see the others.": "Подходящих файлов: {n}, ниже первые {shown}. Введите больше символов имени, чтобы увидеть остальные.",
+  "{n} files match. Pick one below.": "Подходящих файлов: {n}. Выберите один ниже.",
+  "Matching map files": "Подходящие файлы карты",
+  "Showing only this map file ({n} entities)": "Показан только этот файл карты (объектов: {n})",
+  "This map file has no entities in the index": "В индексе нет объектов этого файла карты",
+  "Centered on {place}": "По центру: {place}",
+  "Center on entity": "Центрировать на объекте",
+  "Enter X, Y or X, Y, Z": "Введите X, Y или X, Y, Z",
+  "X, Y and Z must be numbers": "X, Y и Z должны быть числами"
  }
 }

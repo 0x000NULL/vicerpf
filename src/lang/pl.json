@@ -185,6 +185,26 @@
   "New place": "Nowe miejsce",
   "Move here": "Przenieś tutaj",
   "Copy here": "Skopiuj tutaj",
-  "Delete": "Usuń"
+  "Delete": "Usuń",
+  "World": "Świat",
+  "Jump to map file": "Przejdź do pliku mapy",
+  "Path or part of a file name": "Ścieżka lub część nazwy pliku",
+  "Find": "Znajdź",
+  "Focused: {file}": "Wybrany: {file}",
+  "Show all": "Pokaż wszystko",
+  "Jump to coordinates": "Przejdź do współrzędnych",
+  "Game X, Y or X, Y, Z": "X, Y lub X, Y, Z z gry",
+  "Go": "Przejdź",
+  "Showing the whole map": "Widoczna jest cała mapa",
+  "No map files matched": "Brak pasujących plików mapy",
+  "{n} files match, the first {shown} are below. Type more of the name to see the others.": "Pasujące pliki: {n}, poniżej pierwsze {shown}. Wpisz więcej znaków nazwy, aby zobaczyć pozostałe.",
+  "{n} files match. Pick one below.": "Pasujące pliki: {n}. Wybierz jeden poniżej.",
+  "Matching map files": "Pasujące pliki mapy",
+  "Showing only this map file ({n} entities)": "Widoczny jest tylko ten plik mapy (obiekty: {n})",
+  "This map file has no entities in the index": "Ten plik mapy nie ma obiektów w indeksie",
+  "Centered on {place}": "Wyśrodkowano na {place}",
+  "Center on entity": "Wyśrodkuj na obiekcie",
+  "Enter X, Y or X, Y, Z": "Wpisz X, Y lub X, Y, Z",
+  "X, Y and Z must be numbers": "X, Y i Z muszą być liczbami"
  }
 }

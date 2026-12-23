@@ -185,6 +185,26 @@
   "New place": "新位置",
   "Move here": "移到这里",
   "Copy here": "复制到这里",
-  "Delete": "删除"
+  "Delete": "删除",
+  "World": "世界",
+  "Jump to map file": "跳转到地图文件",
+  "Path or part of a file name": "路径或文件名的一部分",
+  "Find": "查找",
+  "Focused: {file}": "当前文件：{file}",
+  "Show all": "显示全部",
+  "Jump to coordinates": "跳转到坐标",
+  "Game X, Y or X, Y, Z": "游戏中的 X, Y 或 X, Y, Z",
+  "Go": "前往",
+  "Showing the whole map": "正在显示整张地图",
+  "No map files matched": "没有匹配的地图文件",
+  "{n} files match, the first {shown} are below. Type more of the name to see the others.": "有 {n} 个文件匹配，下面是前 {shown} 个。输入更多名称可查看其他文件。",
+  "{n} files match. Pick one below.": "有 {n} 个文件匹配。请在下面选择一个。",
+  "Matching map files": "匹配的地图文件",
+  "Showing only this map file ({n} entities)": "仅显示此地图文件（{n} 个实体）",
+  "This map file has no entities in the index": "索引中没有此地图文件的实体",
+  "Centered on {place}": "已居中到 {place}",
+  "Center on entity": "居中到实体",
+  "Enter X, Y or X, Y, Z": "请输入 X, Y 或 X, Y, Z",
+  "X, Y and Z must be numbers": "X、Y 和 Z 必须是数字"
  }
 }

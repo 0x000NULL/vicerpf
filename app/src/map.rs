@@ -70,9 +70,9 @@ fn parse_coordinates(input: &str) -> Result<[f32; 3], &'static str> {
     for (i, part) in parts.iter().enumerate() {
         let value = part
             .parse::<f32>()
-            .map_err(|_| "Coordinates must be finite numbers")?;
+            .map_err(|_| "X, Y and Z must be numbers")?;
         if !value.is_finite() {
-            return Err("Coordinates must be finite numbers");
+            return Err("X, Y and Z must be numbers");
         }
         point[i] = value;
     }
@@ -308,7 +308,7 @@ impl MapView {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.file_query)
                     .desired_width(360.0)
-                    .hint_text(t.t("Full path or filename fragment")),
+                    .hint_text(t.t("Path or part of a file name")),
             );
             if response.changed() {
                 self.file_matches.clear();
@@ -318,7 +318,7 @@ impl MapView {
             find = ui.button(t.t("Find")).clicked()
                 || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if let Some(path) = self.focus_file.and_then(|i| m.files.get(i)) {
-                ui.label(format!("{} {}", t.t("Focused:"), path));
+                ui.label(t.t("Focused: {file}").replace("{file}", path));
                 show_all = ui.button(t.t("Show all")).clicked();
             }
         });
@@ -354,15 +354,13 @@ impl MapView {
             } else if count == 1 {
                 None
             } else if count > self.file_matches.len() {
-                Some(format!(
-                    "{} {} ({}; {})",
-                    count,
-                    t.t("matches"),
-                    format!("{} {}", t.t("showing the first"), self.file_matches.len()),
-                    t.t("refine the search to see other matches"),
-                ))
+                Some(
+                    t.t("{n} files match, the first {shown} are below. Type more of the name to see the others.")
+                        .replace("{n}", &count.to_string())
+                        .replace("{shown}", &self.file_matches.len().to_string()),
+                )
             } else {
-                Some(format!("{} {}", count, t.t("matches; choose a file below")))
+                Some(t.t("{n} files match. Pick one below.").replace("{n}", &count.to_string()))
             };
             if count == 1 {
                 focus_request = self.file_matches.first().copied();
@@ -399,9 +397,9 @@ impl MapView {
                 self.xml = None;
                 self.file_matches.clear();
                 self.file_match_count = 0;
-                self.file_search_message = Some(format!("{} ({} entities; {})", t.t("Focused map file"), bounds.count, t.t("only this file is shown")));
+                self.file_search_message = Some(t.t("Showing only this map file ({n} entities)").replace("{n}", &bounds.count.to_string()));
             } else {
-                self.file_search_message = Some(t.t("Map file has no indexed entities").to_string());
+                self.file_search_message = Some(t.t("This map file has no entities in the index").to_string());
             }
         }
         if jump_coordinates {
@@ -417,10 +415,9 @@ impl MapView {
                     self.xml = None;
                     self.file_matches.clear();
                     self.file_match_count = 0;
-                    self.file_search_message = Some(format!(
-                        "{} ({:.3}, {:.3}, {:.3})",
-                        t.t("Centered on"), point[0], point[1], point[2],
-                    ));
+                    self.file_search_message = Some(
+                        t.t("Centered on {place}").replace("{place}", &format!("{:.3}, {:.3}, {:.3}", point[0], point[1], point[2])),
+                    );
                 }
                 Err(message) => {
                     self.file_search_message = Some(t.t(message).to_string());

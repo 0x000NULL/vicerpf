@@ -185,6 +185,26 @@
   "New place": "새 위치",
   "Move here": "여기로 이동",
   "Copy here": "여기로 복사",
-  "Delete": "삭제"
+  "Delete": "삭제",
+  "World": "월드",
+  "Jump to map file": "맵 파일로 이동",
+  "Path or part of a file name": "경로 또는 파일 이름의 일부",
+  "Find": "찾기",
+  "Focused: {file}": "표시 중: {file}",
+  "Show all": "모두 표시",
+  "Jump to coordinates": "좌표로 이동",
+  "Game X, Y or X, Y, Z": "게임의 X, Y 또는 X, Y, Z",
+  "Go": "이동",
+  "Showing the whole map": "전체 맵을 표시합니다",
+  "No map files matched": "일치하는 맵 파일이 없습니다",
+  "{n} files match, the first {shown} are below. Type more of the name to see the others.": "파일 {n}개가 일치하며 처음 {shown}개가 아래에 있습니다. 나머지를 보려면 이름을 더 입력하세요.",
+  "{n} files match. Pick one below.": "파일 {n}개가 일치합니다. 아래에서 하나를 고르세요.",
+  "Matching map files": "일치하는 맵 파일",
+  "Showing only this map file ({n} entities)": "이 맵 파일만 표시합니다(엔티티 {n}개)",
+  "This map file has no entities in the index": "이 맵 파일의 엔티티가 색인에 없습니다",
+  "Centered on {place}": "{place} 중심으로 표시합니다",
+  "Center on entity": "엔티티를 가운데로",
+  "Enter X, Y or X, Y, Z": "X, Y 또는 X, Y, Z를 입력하세요",
+  "X, Y and Z must be numbers": "X, Y, Z는 숫자여야 합니다"
  }
 }

@@ -185,6 +185,26 @@
   "New place": "New place",
   "Move here": "Move here",
   "Copy here": "Copy here",
-  "Delete": "Delete"
+  "Delete": "Delete",
+  "World": "World",
+  "Jump to map file": "Jump to map file",
+  "Path or part of a file name": "Path or part of a file name",
+  "Find": "Find",
+  "Focused: {file}": "Focused: {file}",
+  "Show all": "Show all",
+  "Jump to coordinates": "Jump to coordinates",
+  "Game X, Y or X, Y, Z": "Game X, Y or X, Y, Z",
+  "Go": "Go",
+  "Showing the whole map": "Showing the whole map",
+  "No map files matched": "No map files matched",
+  "{n} files match, the first {shown} are below. Type more of the name to see the others.": "{n} files match, the first {shown} are below. Type more of the name to see the others.",
+  "{n} files match. Pick one below.": "{n} files match. Pick one below.",
+  "Matching map files": "Matching map files",
+  "Showing only this map file ({n} entities)": "Showing only this map file ({n} entities)",
+  "This map file has no entities in the index": "This map file has no entities in the index",
+  "Centered on {place}": "Centered on {place}",
+  "Center on entity": "Center on entity",
+  "Enter X, Y or X, Y, Z": "Enter X, Y or X, Y, Z",
+  "X, Y and Z must be numbers": "X, Y and Z must be numbers"
  }
 }

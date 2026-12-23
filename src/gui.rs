@@ -1969,6 +1969,13 @@ mod tests {
             let forms = [k.clone(), k.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"), k.replace('\'', "\\'"), k.replace('"', "\\\"")];
             assert!(forms.iter().any(|f| page.contains(f.as_str())), "the page does not show {k:?}");
         }
+        // and every text the native app looks up is there to be translated
+        for (i, _) in page.match_indices(".t(\"") {
+            let rest = &page[i + 4..];
+            let end = rest.char_indices().find(|&(j, c)| c == '"' && !rest[..j].ends_with('\\')).unwrap().0;
+            let k = rest[..end].replace("\\\"", "\"");
+            assert!(en.contains_key(&k), "the native app shows {k:?}, which en.json does not have");
+        }
         assert!(langs.len() >= 11, "{} languages", langs.len());
         for (code, v) in &langs {
             let t = v["texts"].as_object().unwrap();

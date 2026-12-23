@@ -185,6 +185,26 @@
   "New place": "新位置",
   "Move here": "移到這裡",
   "Copy here": "複製到這裡",
-  "Delete": "刪除"
+  "Delete": "刪除",
+  "World": "世界",
+  "Jump to map file": "跳至地圖檔案",
+  "Path or part of a file name": "路徑或檔案名稱的一部分",
+  "Find": "尋找",
+  "Focused: {file}": "目前檔案：{file}",
+  "Show all": "顯示全部",
+  "Jump to coordinates": "跳至座標",
+  "Game X, Y or X, Y, Z": "遊戲中的 X, Y 或 X, Y, Z",
+  "Go": "前往",
+  "Showing the whole map": "正在顯示整張地圖",
+  "No map files matched": "沒有符合的地圖檔案",
+  "{n} files match, the first {shown} are below. Type more of the name to see the others.": "有 {n} 個檔案符合，下面是前 {shown} 個。輸入更多名稱可查看其他檔案。",
+  "{n} files match. Pick one below.": "有 {n} 個檔案符合。請在下面選擇一個。",
+  "Matching map files": "符合的地圖檔案",
+  "Showing only this map file ({n} entities)": "僅顯示此地圖檔案（{n} 個實體）",
+  "This map file has no entities in the index": "索引中沒有此地圖檔案的實體",
+  "Centered on {place}": "已置中於 {place}",
+  "Center on entity": "置中於實體",
+  "Enter X, Y or X, Y, Z": "請輸入 X, Y 或 X, Y, Z",
+  "X, Y and Z must be numbers": "X、Y 和 Z 必須是數字"
  }
 }

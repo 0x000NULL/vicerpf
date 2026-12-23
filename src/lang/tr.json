@@ -185,6 +185,26 @@
   "New place": "Yeni yer",
   "Move here": "Buraya taşı",
   "Copy here": "Buraya kopyala",
-  "Delete": "Sil"
+  "Delete": "Sil",
+  "World": "Dünya",
+  "Jump to map file": "Harita dosyasına git",
+  "Path or part of a file name": "Yol veya dosya adının bir kısmı",
+  "Find": "Bul",
+  "Focused: {file}": "Odaklanan: {file}",
+  "Show all": "Tümünü göster",
+  "Jump to coordinates": "Koordinatlara git",
+  "Game X, Y or X, Y, Z": "Oyundaki X, Y veya X, Y, Z",
+  "Go": "Git",
+  "Showing the whole map": "Haritanın tamamı gösteriliyor",
+  "No map files matched": "Eşleşen harita dosyası yok",
+  "{n} files match, the first {shown} are below. Type more of the name to see the others.": "{n} dosya eşleşiyor, ilk {shown} tanesi aşağıda. Diğerlerini görmek için adın daha fazlasını yazın.",
+  "{n} files match. Pick one below.": "{n} dosya eşleşiyor. Aşağıdan birini seçin.",
+  "Matching map files": "Eşleşen harita dosyaları",
+  "Showing only this map file ({n} entities)": "Yalnızca bu harita dosyası gösteriliyor ({n} varlık)",
+  "This map file has no entities in the index": "Bu harita dosyasının dizinde varlığı yok",
+  "Centered on {place}": "Ortalanan yer: {place}",
+  "Center on entity": "Varlığı ortala",
+  "Enter X, Y or X, Y, Z": "X, Y veya X, Y, Z girin",
+  "X, Y and Z must be numbers": "X, Y ve Z sayı olmalı"
  }
 }

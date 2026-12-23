@@ -185,6 +185,26 @@
   "New place": "新しい位置",
   "Move here": "ここへ移動",
   "Copy here": "ここへコピー",
-  "Delete": "削除"
+  "Delete": "削除",
+  "World": "ワールド",
+  "Jump to map file": "マップファイルへ移動",
+  "Path or part of a file name": "パスまたはファイル名の一部",
+  "Find": "検索",
+  "Focused: {file}": "表示中: {file}",
+  "Show all": "すべて表示",
+  "Jump to coordinates": "座標へ移動",
+  "Game X, Y or X, Y, Z": "ゲーム内の X, Y または X, Y, Z",
+  "Go": "移動",
+  "Showing the whole map": "マップ全体を表示しています",
+  "No map files matched": "一致するマップファイルはありません",
+  "{n} files match, the first {shown} are below. Type more of the name to see the others.": "{n} 個のファイルが一致し、最初の {shown} 個を下に表示しています。ほかを見るには名前をさらに入力してください。",
+  "{n} files match. Pick one below.": "{n} 個のファイルが一致しました。下から選んでください。",
+  "Matching map files": "一致するマップファイル",
+  "Showing only this map file ({n} entities)": "このマップファイルだけを表示しています (エンティティ {n} 個)",
+  "This map file has no entities in the index": "このマップファイルのエンティティは索引にありません",
+  "Centered on {place}": "{place} を中心に表示しています",
+  "Center on entity": "エンティティを中央に表示",
+  "Enter X, Y or X, Y, Z": "X, Y または X, Y, Z を入力してください",
+  "X, Y and Z must be numbers": "X、Y、Z は数値で入力してください"
  }
 }
