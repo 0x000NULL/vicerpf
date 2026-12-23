@@ -32,6 +32,8 @@ const NUMBERS: &[(&str, &str)] = &[
     ("frequency", "_0x31FF1BC8"),
     ("buoyancySphereSizeScale", "_0xE1B419E9"),
 ];
+/// The ones of `NUMBERS` that are whole numbers in GTA VI.
+const WHOLE: [&str; 2] = ["identicalModelSpawnDistance", "maxNumOfSameColor"];
 const SWITCHES: &[(&str, &str)] = &[
     ("AllowJoyriding", "_0x5B49FF24"),
     ("AllowSundayDriving", "_0xC73779D1"),
@@ -163,7 +165,9 @@ fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
     };
     for (field, to) in NUMBERS {
         if car.field(field).is_some() {
-            set(&mut v, field, to, number(field, car.text(field))?.to_string());
+            let n = number(field, car.text(field))?;
+            ensure!(!WHOLE.contains(field) || n >= 0.0 && n.fract() == 0.0, "{field}: {n} is not a whole number");
+            set(&mut v, field, to, n.to_string());
         }
     }
     for (field, to) in SWITCHES {
@@ -351,6 +355,13 @@ fn body(dir: &Path, stems: &[&str], models: &[(String, Vec<u8>)]) -> Result<(Vec
     Ok((out, from))
 }
 
+/// That the loose file `d` reads as a model with a mesh.
+fn is_model(d: &[u8]) -> Result<()> {
+    let (virt, d) = write::read_loose(d)?;
+    ensure!(crate::model::drawables(d, virt as usize)?.iter().any(|d| !d.geometries.is_empty()), "it has no mesh");
+    Ok(())
+}
+
 /// `RRGGBB` as the ARGB number a layout has.
 pub fn colour(s: &str) -> Result<u32, String> {
     let hex = s.trim_start_matches('#');
@@ -402,6 +413,9 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     let (mut looks, mut unmade, mut from) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(dir) = ask.body {
         (donor.models, from) = body(dir, &[new, &s.model, &donor.name], &donor.models)?;
+        for ((_, d), p) in donor.models.iter().zip(&from) {
+            is_model(d).with_context(|| format!("{} is not a car's model", p.display()))?;
+        }
     }
     game.check_new(new)?;
     let (own, v, h) = own(&s, &donor, new, ask.colour)?;
@@ -452,8 +466,6 @@ mod tests {
     use crate::newcar::tests::{fields_of, has, why, with_body};
 
     const FLAG_FIELD: &str = "flags";
-    /// Numbers that are whole ones in the donor's record.
-    const WHOLE: [&str; 2] = ["identicalModelSpawnDistance", "maxNumOfSameColor"];
     /// The donor's flags: every bit of the 28 bytes is set.
     const ALL: [u8; 28] = [0xFF; 28];
 
@@ -548,6 +560,9 @@ mod tests {
         let no = |more: &str| why(given(more, &donor));
         for t in ["fast", "", "1,5", "NaN", "inf", "1e99"] {
             has(no(&format!("<steerWheelMult value=\"{t}\" />")), &["steerWheelMult", &format!("{t:?} is not a number")]);
+        }
+        for n in ["1.5", "-1"] {
+            has(no(&format!("<maxNumOfSameColor value=\"{n}\" />")), &["maxNumOfSameColor", "is not a whole number"]);
         }
         has(no("<buoyancySphereOffset x=\"0\" y=\"a\" z=\"0\" />"), &["buoyancySphereOffset", "\"a\" is not a number"]);
         has(no("<AllowJoyriding value=\"yes\" />"), &["AllowJoyriding", "\"yes\" is neither true nor false"]);
@@ -744,6 +759,12 @@ mod tests {
     /// A loose model of 32 bytes, 16 of them virtual.
     fn a_model(b: u8) -> Vec<u8> {
         write::loose_resource(&[5, 0, 0, 0, 0, 0, 0, 0], &[b; 32], Some(16)).unwrap()
+    }
+
+    #[test]
+    fn a_file_without_a_mesh_is_not_a_model() {
+        assert!(is_model(&a_model(1)).is_err());
+        assert!(is_model(&write::loose_resource(&[5, 0, 0, 0, 0, 0, 0, 0], &[0; 4096], Some(4096)).unwrap()).is_err());
     }
 
     #[test]

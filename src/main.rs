@@ -594,7 +594,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CarCmd,
     },
-    /// Reads GTA V mods, with no game folder: `ls` lists what is in one, `handling` and `textures` convert
+    /// Turns GTA V mods into GTA VI ones: `ls` lists what is in a mod, the others convert one kind of file
     Gta5 {
         #[command(subcommand)]
         cmd: Gta5Cmd,

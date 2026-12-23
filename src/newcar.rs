@@ -99,6 +99,8 @@ pub fn check_name(new: &str) -> Result<()> {
     let fits = (1..=15).contains(&new.len()) && new.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     ensure!(fits, "{new:?} can't be a car's name: use 1 to 15 of a-z, 0-9 and _");
     ensure!(crate::safe(new) == new, "{new:?} can't be a car's name: Windows keeps it for a device");
+    let hash = new.strip_prefix("0x").is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    ensure!(!hash, "{new:?} can't be a car's name: it reads as a number, not a name");
     Ok(())
 }
 
@@ -1197,6 +1199,9 @@ pub(crate) mod tests {
         }
         for n in ["con", "aux", "nul", "com1"] {
             has(why(check_name(n)), &["Windows keeps it for a device"]);
+        }
+        for n in ["0x1", "0x12ab34cd"] {
+            has(why(check_name(n)), &["it reads as a number"]);
         }
         for shown in ["", "  ", "two\nlines"] {
             has(why(package(&donor(), "vrcar1", shown, None)), &["--shown"]);
