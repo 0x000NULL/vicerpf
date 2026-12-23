@@ -555,6 +555,11 @@ pub fn export_items(ctx: &Ctx, exe: &Path, game: &Path) -> Result<Vec<Item>> {
 /// The archives of levels.rpf that hold the vehicles' models, found by their names' hashes (src/catalog_vehicle_archives.txt).
 const VEHICLE_ARCHIVES: &str = include_str!("catalog_vehicle_archives.txt");
 
+/// The names of the archives in levels.rpf/levels/americas/vehicles, without `.rpf`.
+pub(crate) fn vehicle_archives() -> impl Iterator<Item = &'static str> {
+    VEHICLE_ARCHIVES.lines().filter(|l| !l.starts_with('#') && !l.is_empty())
+}
+
 /// The prop archives of levels.rpf (levels/americas/props/<x>.rpf) whose props are weapons' models, from vicerpf's own
 /// name list.
 const WEAPON_PROPS: [&str; 7] = ["tools/am_tools", "furniture/am_kitchen_utensils", "recreational/am_sport", "level_design/am_ld_mission", "level_design/am_ld_pickups", "level_design/am_ld_ped", "electronics/am_electronics"];
@@ -579,9 +584,7 @@ fn texts<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
 fn vehicle_model(ctx: &Ctx, game: &Path, key: u64) -> Result<(String, Vec<String>)> {
     let (meta, _) = open_top(ctx, game, "packs", "packs/base/data/vehicles/vehicle_metadata.rpf")?;
     let folder = vehicle_folders(ctx, &meta).into_iter().map(|f| f.0).find(|f| vicerpf_core::hash::name64(f) == key).with_context(|| format!("no vehicle has the key {key:016x}"))?;
-    VEHICLE_ARCHIVES
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    vehicle_archives()
         .map(|a| (format!("{}/levels.rpf/levels/americas/vehicles/{a}.rpf/{folder}_hi{}", game.display(), ctx.exe.platform.ext("ft")), a))
         .find(|(p, _)| matches!(ctx.open(p), Ok((_, Some(_)))))
         // the names `convert` finds the vehicle's wheels and paint by

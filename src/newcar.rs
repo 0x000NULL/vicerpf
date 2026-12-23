@@ -2,12 +2,12 @@
 //! and models under a name of its own. The functions on bytes take one file each, so another source of cars can use them.
 
 use crate::modpack::resource_file;
-use crate::{lang, mods, pso, Ctx};
+use crate::{catalog, lang, mods, pso, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use rayon::prelude::*;
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use vicerpf_core::hash::{joaat, name64};
@@ -644,6 +644,12 @@ impl Package {
     }
 }
 
+/// The label the nested archive `label` has when no name list knows it.
+fn hashed(label: &str) -> Option<String> {
+    let (top, path) = label.split_once('/')?;
+    Some(format!("{top}/{:016x}.rpf", name64(path.strip_suffix(".rpf")?)))
+}
+
 /// The game's archives a car is read from.
 pub struct Game<'a> {
     ctx: &'a Ctx,
@@ -653,7 +659,16 @@ pub struct Game<'a> {
 
 impl<'a> Game<'a> {
     pub fn open(ctx: &'a Ctx, root: &'a Path) -> Result<Self> {
-        Ok(Self { ctx, root, archives: ctx.archives(root)? })
+        let mut archives = ctx.archives(root)?;
+        // without a name list a nested archive is labelled by its hash
+        let known = catalog::vehicle_archives().map(|a| format!("{CLASSES}{a}.rpf")).chain([METADATA.to_string()]);
+        let known: HashMap<String, String> = known.filter_map(|l| Some((hashed(&l)?, l))).collect();
+        for a in &mut archives {
+            if let Some(l) = known.get(&a.label.replace('\\', "/").to_ascii_lowercase()) {
+                a.label = l.clone();
+            }
+        }
+        Ok(Self { ctx, root, archives })
     }
 
     fn archive(&self, label: &str) -> Result<&Archive> {
@@ -1521,6 +1536,36 @@ pub(crate) mod tests {
             println!("{} cars: {why}\n  {}", of.len(), of.join(" "));
         }
         assert!(good > 0);
+    }
+
+    /// With no name list the archives are found by their names' hashes, and the car installs in the same places.
+    #[test]
+    fn a_car_needs_no_name_list() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-nonames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = game(&dir);
+        let cols = [(COL_LOC, 24), (COL_NAME, 8)];
+        let p = dir.join("c.rpf");
+        archive(&ctx, &p, &cols, vec![("vehicles_cars_sport", ZMT, handling())]);
+        archive(&ctx, &g.join("levels.rpf"), &cols, vec![("levels/americas/vehicles/vehicles_cars_sport", RPF, std::fs::read(&p).unwrap())]);
+        let bare = Ctx { names: crate::Names::default(), ..game(&dir.join("other")).0 };
+        assert!(!bare.archives(&g).unwrap().iter().any(|a| a.label == METADATA), "the list is empty");
+        let small = Game::open(&bare, &g).unwrap();
+        for label in [METADATA, "levels.rpf/levels/americas/vehicles/vehicles_cars_sport.rpf"] {
+            assert_eq!(small.archive(label).unwrap().label, label);
+        }
+        assert_eq!(small.cars().unwrap(), ["fast", "other"]);
+        small.check_new("vrcar1").unwrap();
+        has(why(small.check_new("taken")), &["taken_kit", "use another name"]);
+        let (src, root) = (dir.join("src"), dir.join("mods"));
+        let p = package(&donor(), "vrcar1", "x", None).unwrap();
+        p.write(&src, "1.0.2.1").unwrap();
+        mods::install(&bare, &g, &root, &src, false).unwrap();
+        let all = ctx.archives(&root.join("rpf")).unwrap();
+        let a = all.iter().find(|a| a.label == METADATA).unwrap();
+        let e = a.entries.iter().find(|e| e.name == name64("vrcar1/vehicleinfo")).unwrap();
+        assert_eq!(a.read(&ctx.exe, e).unwrap(), p.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
