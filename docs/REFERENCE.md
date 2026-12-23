@@ -1842,7 +1842,7 @@ vicerpf mod install <game folder> mymod
   works too, but a car on it looks wrong for now (see `gta5 body`). With `--body` it can be any car without a folding
   roof. Pick the one closest in size then, with the same doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock car's
-  wheels go to the add-on's places and sizes too. That has only been tried in the game on the banshee. The double's
+  wheels go to the add-on's places and sizes too. That has not been tried in the game on the boxville yet. The double's
   wheels stay where they are. Without a `<model>_hi.yft` it uses the one there is. The command says what will look
   wrong. It stops when there is no `<model>.yft`, and when two of them have the same name. It also stops at a `.yft`
   from GTA V Enhanced.
