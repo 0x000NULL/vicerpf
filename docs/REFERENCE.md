@@ -1494,8 +1494,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   may be black that way. A converted prop was.
 - The donor is `banshee`, `zion2` or `boxville`. Without `--donor` a car goes on the banshee or the zion2, whichever has
   the closer wheelbase. Neither has rear doors, so the rear doors of a four-door car stay shut. The command names the
-  doors that stay shut, on any donor. The three cars tried in
-  the game were on the banshee. None on the zion2 has been tried yet.
+  doors that stay shut, on any donor. The three cars tried in the game were on the banshee. None on the zion2 has been
+  tried yet.
 - The boxville is for vans, and you have to ask for it with `--donor boxville`. One van made this way has been driven in
   the game with a test loader. When a car's wheelbase is closer to the boxville's, the command says so.
 - `--donor stanier` still works, but a car on it looks wrong for now. On a test car in the game the windows couldn't be
@@ -1506,8 +1506,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
   other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
   handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges and decals are
-  missing. One bike made this way has been driven in the game. It stood on
-  its nose the first time it was spawned, and that is not fixed yet.
+  missing. One bike made this way has been driven in the game. It stood on its nose the first time it was spawned, and
+  that is not fixed yet.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
 - The car is sized by its wheelbase. The donor's wheels then go where the car has its own, with the radius and width of the
@@ -1531,12 +1531,11 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   the size and the lean it has on the donor. It hangs on the same part as on the donor, so a rear plate on a car's boot
   stays behind when the boot opens. A bike has a rear one only. When the plates can't be moved, it says why. This has not
   been tried in the game yet.
-- All paint counts as one plain panel, so the car has one colour and the shop's main paint covers it. The donor's zones
-  for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
+- All paint counts as one plain panel, so the car has one colour. It was even on the three cars driven in the game. The
+  donor's zones for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
 - The trim, the glass and the lamps each take one spot of the donor's textures, so they have no pictures of their own.
   For glass and lamps it is the spot that covers the most of the donor's. Badges, decals and dials are left out.
-- Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass, so the windows stay
-  clear at a distance.
+- Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass too.
 - Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
 - GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
 - A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left
@@ -1791,8 +1790,9 @@ one yet.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
-of the whole entry. Seen in game under larp (2026-12-22) with an earlier build: DXT1, DXT5 and A8R8G8B8 textures, on a car's
-instrument cluster. DXT3 and BC7 are only tested offline. We only tried it on `.ytd` files we made ourselves, not on one from GTA V.
+of the whole entry. Seen in game under larp (2026-12-22) with an earlier build: DXT1, DXT5 and A8R8G8B8 textures, on a
+car's instrument cluster. DXT3 and BC7 are only tested offline. We only tried it on `.ytd` files we made ourselves, not
+on one from GTA V.
 
 - DXT1, DXT3, DXT5, BC7 and A8R8G8B8 textures carry over with their names, sizes and pixels. Nothing is compressed
   again.
@@ -1826,8 +1826,8 @@ adder_livery, my_new_livery
 
 `vicerpf refs <game folder> <path of the model>` lists the textures a GTA VI car uses. Each texture is written as
 `<mod folder>/<store>.ttpf/<16 hex digits>.png`, in the store the game keeps it in. Run `mod check` next: it reports a
-texture its store can't take. Tried in game under larp (2026-12-22) with an earlier build and one picture on two vehicles: on the
-bulldozer's wire mesh its colour and its holes both showed.
+texture its store can't take. Tried in game under larp (2026-12-22) with an earlier build and one picture on two
+vehicles: on the bulldozer's wire mesh its colour and its holes both showed.
 
 - On a part with layers of paint and dirt, only some of your picture may show. On the wastelander's bed the holes showed,
   but the colour did not.
@@ -1908,9 +1908,9 @@ motorbike. It also stops when a motorbike is given a car to build on, or a car t
 ## New cars
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
-The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike
-and a truck have been in the game with a test loader, without a crash. A copy of the banshee came out black there and
-didn't take paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
+No released mod loader can load an added car yet, so the car doesn't work for players for now. Copies of a car, a bike
+and a truck have been driven in the game with a test loader. A copy of the banshee came out black there and didn't take
+paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
@@ -1923,8 +1923,8 @@ vicerpf mod install <game folder> mycar
 - The new car has the same model, sound and parts as the stock one, but for the parts that go with a wrap. It has one
   kit and one layout of it. It gets a car record, a kit, a layout, class items, handling and a shown name of its own.
 - It has none of the stock car's wraps. 86 of the 327 cars wear one as they spawn, so their copy can have a different
-  colour. The game drops their pictures with the car they came with, and it crashed when
-  two cars had pictures of the same name.
+  colour. The game drops their pictures with the car they came with, and it crashed when two cars had pictures of the
+  same name.
 - The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling
   records and its label. If the stock car is on the list of light files or the priority list, the new car goes on it
   too. Its three models go in `stream/`.
