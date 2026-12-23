@@ -1582,8 +1582,8 @@ and walked with no stretched limbs.
   three get the same mesh.
 - `--empty other.zdd` writes another part of the donor with nothing in it, next to `-o` under its own name. Use it for a
   donor that wears more than one part. This is only tested offline.
-- The bones come from the `.yft` next to the `.ydd`, or the one given with `--yft`. They are matched by name. It
-  says how many of them were used and how tall the ped is.
+- The bones come from the `.yft` next to the `.ydd`, or the one given with `--yft`. They are matched by name. A `.ydd`
+  with bones of its own only uses those when there is no `.yft`. It says how many of them were used and how tall the ped is.
 - It takes the lowest number of each part, for example `uppr_000_u`, and lists the others as left out. A part of one or
   two triangles is a placeholder in GTA V, for a ped that wears nothing there, so all of that kind is left out.
 - The body gets one picture, because the donor's part has one. It lists the textures the body needs, and says so when

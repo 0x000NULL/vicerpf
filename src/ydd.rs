@@ -82,7 +82,8 @@ fn bones_of(d: &[u8]) -> Result<yft::Skeleton> {
     yft::skeleton(&r, r.ptr(0x30)?.context("it has no model")?)
 }
 
-/// Reads a `.ydd`. The skeleton of a drawable that has none of its own is the one of the ped's `.yft`.
+/// Reads a `.ydd`. The bones are the ones of the ped's `.yft`, as the vertices count in those. A drawable can have a skeleton of
+/// its own in another order, which is only used when there is no `.yft`.
 pub(crate) fn read(d: &[u8], yft: Option<&[u8]>) -> Result<Ped> {
     read_counted(d, yft, &mut yft::Read::default())
 }
@@ -108,7 +109,7 @@ fn read_counted(d: &[u8], yft: Option<&[u8]>, counts: &mut yft::Read) -> Result<
         let mut one = || -> Result<Part> {
             let drawable = r.ptr(list + 8 * i)?.context("it is missing")?;
             // 0 is the .ydd itself, so it can stand for the .yft's
-            let own = r.ptr(drawable + 0x18)?.unwrap_or(0);
+            let own = if yft.is_some() { 0 } else { r.ptr(drawable + 0x18)?.unwrap_or(0) };
             let skeleton = match skeletons.iter().position(|s| s.0 == own) {
                 Some(s) => s,
                 None => {
@@ -652,7 +653,10 @@ mod tests {
 
     /// Gives `drawable` the bones of the person of `pedfit`, each straight at its place.
     fn skeleton(v: &mut Vec<u8>, drawable: usize) {
-        let person = person(false, 1.0, 0.3, 0.0);
+        skeleton_of(v, drawable, &person(false, 1.0, 0.3, 0.0));
+    }
+
+    fn skeleton_of(v: &mut Vec<u8>, drawable: usize, person: &[(String, [f64; 3])]) {
         let mut all = Vec::new();
         for (i, (name, at)) in person.iter().enumerate() {
             let name = add(v, format!("{name}\0").as_bytes());
@@ -970,14 +974,26 @@ mod tests {
     }
 
     #[test]
-    fn the_bones_come_from_the_yft_when_the_ydd_has_none() {
-        let mut v = vec![0u8; 0x130];
-        let d = add(&mut v, &[0; 0xB0]);
-        put(&mut v, 0x30, &ptr(d));
-        skeleton(&mut v, d);
-        let yft = ytd::resource(yft::YFT, v, Vec::new());
+    fn the_bones_come_from_the_yft_when_there_is_one() {
+        let yft_of = |extra: bool| {
+            let mut v = vec![0u8; 0x130];
+            let d = add(&mut v, &[0; 0xB0]);
+            put(&mut v, 0x30, &ptr(d));
+            let mut person = person(false, 1.0, 0.3, 0.0);
+            if extra {
+                person.insert(0, ("SKEL_Extra".to_string(), [0.0; 3]));
+            }
+            skeleton_of(&mut v, d, &person);
+            ytd::resource(yft::YFT, v, Vec::new())
+        };
+        let yft = yft_of(false);
         let ped = read(&file(&["head_000_r", "uppr_000_u"]), Some(&yft)).unwrap();
         assert_eq!((ped.skeletons.len(), ped.parts[0].skeleton, ped.parts[1].skeleton), (1, 0, 0));
+        // a skeleton in the .ydd is not what its vertices count in
+        let own = file(&["head_000_r*", "uppr_000_u"]);
+        let ped = read(&own, Some(&yft_of(true))).unwrap();
+        assert_eq!((ped.skeletons.len(), ped.parts[0].skeleton, ped.parts[1].skeleton), (1, 0, 0));
+        assert_eq!(ped.skeletons[0][0].name, "SKEL_Extra");
         let error = |r: Result<Ped>| format!("{:#}", r.err().unwrap());
         assert!(error(read(&file(&["head_000_r"]), None)).starts_with("model 0 (head_000_r): it has no bones, and no .yft was given"));
         assert!(error(read(&yft, None)).starts_with("not a .ydd of GTA V Legacy"));
