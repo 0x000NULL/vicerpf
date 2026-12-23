@@ -33,7 +33,7 @@ In a list, the parent has `n="7"` for its number of items.
 - **Remove one:** add `delete="1"` to its `<Item>`.
 - **In a list with keys:** use `<Item new="1" key="...">`. It's refused when the game's table for that list is almost full.
 
-Copy an item whole, with everything inside it. Don't change `type` or tag names. An item with a hash map in it can't be copied yet, and `mod check` says so.
+Copy an item whole, with everything inside it. Don't change `type` or tag names. Since 0.10.0, an item with a hash map in it can be copied too. 0.9.9 can't do that, and `mod check` says so.
 
 ## Three kinds of file
 

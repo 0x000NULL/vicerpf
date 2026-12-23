@@ -67,7 +67,7 @@ vicerpf catalog glb "D:\Games\GTA6" vehicle 4892be1f9e76de37 -o banshee.glb
 
 It works for vehicles, weapons and animals. A `.glb` file opens in Blender. [Models](models.md) has more about it.
 
-Since next, it also works for people, and for clothing from the two playable characters' kits. Other clothing gives an error.
+Since 0.10.0, it also works for people, and for clothing from the two playable characters' kits. Other clothing gives an error.
 
 To write the models of a whole list, use `--glb` with `weapons`, `peds`, `props` or `interiors`:
 

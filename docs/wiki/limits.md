@@ -28,7 +28,7 @@ vicerpf doesn't come with any game files. You need your own copy.
 | Any resource with graphics data in it | The new contents need the same length, unless you give it a whole resource file with its header |
 | Text tables | Under 32 MiB |
 | [Textures in a store](textures.md) | Flat pictures only, in their own size or a size the store already has. A store stays under 4 GiB and 65,535 textures. |
-| [Data files](data-files.md) | You can change values, and add or take out items. You can't change what an item points at. |
+| [Data files](data-files.md) | You can change values, and add or take out items. You can't change what an item points at. Since 0.10.0, you can change a text it points at, to any length. |
 | [Models](models.md) | They come back from glTF into the model you exported |
 
 - In an older kind of data file you can change values, but not add items.

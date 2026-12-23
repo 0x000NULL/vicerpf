@@ -6,7 +6,7 @@ You need vicerpf, the game folder and a launcher that already runs the game. [In
 
 ## Make it
 
-Do you play with VIctory? Then start with step 1. In 0.9.9 and older the window uses VIctory's mods folder, so for another launcher [start it with that launcher's name](launchers.md#in-the-window). Since next, the window asks which launcher you play with when you click **Changes**.
+Do you play with VIctory? Then start with step 1. In 0.9.9 and older the window uses VIctory's mods folder, so for another launcher [start it with that launcher's name](launchers.md#in-the-window). Since 0.10.0, the window asks which launcher you play with when you click **Changes**.
 
 1. Start `vicerpf.exe`. If it asks, pick your game folder.
 2. Click **Changes**.

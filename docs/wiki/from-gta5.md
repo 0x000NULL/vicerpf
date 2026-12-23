@@ -20,7 +20,7 @@ vicerpf gta5 ls my-car-mod.oiv
 
 You get every file with its kind and size, also the ones inside archives. An encrypted archive stops with an error.
 
-In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <add> without a source`. Unzip it and list the folder instead. Since next, the `.oiv` works too.
+In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <add> without a source`. Unzip it and list the folder instead. Since 0.10.0, the `.oiv` works too.
 
 ## Bring over a car's handling
 
@@ -49,13 +49,13 @@ It writes a [patch](patches.md), so it works together with other mods that chang
 There are 13 of them:
 
 - mass and inertia
-- top speed and drive bias
+- `fInitialDriveMaxFlatVel` and drive bias
 - brake force, brake bias and handbrake force
 - steering lock
 - traction bias and the loss of grip at low speed
 - the suspension's upper limit, lower limit and height
 
-It converts the units where the two games differ. Top speed becomes metres per second, and the steering lock becomes radians.
+It converts the units where the two games differ. `fInitialDriveMaxFlatVel` becomes metres per second, and the steering lock becomes radians.
 
 The grip curve stays GTA VI's, because the two games don't store it the same way. So the car won't feel exactly like it did in GTA V.
 
@@ -63,7 +63,8 @@ The grip curve stays GTA VI's, because the two games don't store it the same way
 
 - Some GTA VI cars take their values from another car. If you change that other car, they all change.
 - A car without its own values can't be changed this way. `mod check` says the path finds nothing.
-- This was tried in the game with the banshee, under larp. The top speed, mass, brake force, traction bias, low-speed grip, steering lock and handbrake were right. The other values are converted the same way but weren't read back in the game.
+- `fInitialDriveMaxFlatVel` is the speed the game's own drivers aim for. It doesn't cap the car.
+- This was tried in the game with the banshee, under larp. `fInitialDriveMaxFlatVel`, mass, brake force, traction bias, low-speed grip, steering lock and handbrake were right. The other values are converted the same way but weren't read back in the game.
 - Tuning parts, liveries, light tables and GTA V sound names don't come over.
 
 ## The commands

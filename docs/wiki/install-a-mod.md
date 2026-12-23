@@ -4,7 +4,7 @@ How to put a mod somebody else made into your game with vicerpf's window, and ho
 
 You need [vicerpf](install.md), and the game already has to run in your launcher.
 
-Since next. The window of 0.9.9 and older can't install a mod's zip. There you use [the command line](install-from-a-command-line.md).
+Since 0.10.0. The window of 0.9.9 and older can't install a mod's zip. There you use [the command line](install-from-a-command-line.md).
 
 ## Install it
 
