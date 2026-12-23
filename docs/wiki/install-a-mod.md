@@ -11,7 +11,7 @@ Since 0.10.0. The window of 0.9.9 and older can't install a mod's zip. There you
 1. Download the mod. Leave the `.zip` zipped.
 2. Close the game.
 3. Double-click `vicerpf.exe` and click **Changes**.
-4. The first time, it asks **Which launcher do you play with?** Click yours. For VODKA, type the folder with `vodka.exe` in it and click **Use this folder**.
+4. The first time, it asks **Which launcher do you play with?** Click yours. For VODKA, a folder window opens. Pick the folder with `vodka.exe` in it.
 5. If it warns that the mod loader is missing, click **Download the mod loader**. The game needs it to open mods. You do this once for each launcher.
 6. Click **Install a mod...** and pick the zip. You can also drop the zip anywhere in the window.
 7. Wait until it says **Installed** and the mod's name. A big archive takes a while.

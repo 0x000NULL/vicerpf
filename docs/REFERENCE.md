@@ -1373,7 +1373,7 @@ and give the folder they are in.
 that GTA VI has too. With `--to banshee` in place of `--game` it puts one car's handling on the GTA VI car you name.
 Both write a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder.
 
-Seen in game under larp (2026-12-22), on the banshee: the game has the file's top speed, mass, brake force, traction
+Seen in game under larp (2026-12-22), on the banshee: the game has the file's `fInitialDriveMaxFlatVel`, mass, brake force, traction
 bias, low-speed traction loss, steering lock and handbrake force. Seven values it doesn't change were read too, and
 they stayed stock: speed cap, turn cap, upshift, gears, first gear, grip and wheel mass. The inertia, drive bias,
 brake bias and three suspension values are converted too, but were not read back in the game. The banshee is the only
@@ -1979,7 +1979,7 @@ for it, not even a 76 GB levels.rpf. A
 new model that sits directly in a mounted archive goes to `stream/` too. A loose file has no texture list and no other
 columns of an archive. A
 file the mod already has under `stream/` is copied when it is a loose resource and its contents read. `mod check`
-reads the files under `stream/` too, and names one that is broken. A `.zbn` that covers another
+looks at the files under `stream/` too, and names one whose header or length is wrong. A `.zbn` that covers another
 area than the game's own is refused: its box is in the archive's table, so pack it without `--loose`. One already under
 `stream/` is copied with a warning, because `mod pack` does not know which entry it is for. A new `.zbn` directly in a top
 archive with a mount is refused too. Anywhere else its whole archive goes out, with the box. `vicerpf cat --loose <entry>`

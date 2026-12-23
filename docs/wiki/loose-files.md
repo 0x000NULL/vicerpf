@@ -50,6 +50,6 @@ If an installed mod and a loose mod both have the same archive, in `rpf\` and in
 ## Limits
 
 - Some archives crash the game when their files are loose. `weapon_metadata.rpf` and the language archives such as `american_final.rpf` are two of them. `--loose` warns you. [Install the mod](how-a-mod-is-laid-out.md#build-and-install-it) the normal way then.
-- Since 0.10.0, collision (`.zbn`) that covers another area than before is refused. 0.9.9 packs it without a warning, but the change doesn't work.
-- Since 0.10.0, `vicerpf mod check` reads the files in `stream\` too, and says so when one is broken. 0.9.9 doesn't look there, so check your mod folder before you pack it.
+- Since 0.10.0, collision (`.zbn`) that covers another area than before is refused. If the `.zbn` is already in `stream\`, you only get a warning. 0.9.9 packs it without a warning, but the change doesn't work.
+- Since 0.10.0, `vicerpf mod check` looks at the files in `stream\` too. It names one that has a wrong header or is cut short. It doesn't read what's inside, `mod pack --loose` does that. 0.9.9 doesn't look there.
 - A path can be 255 bytes long at most.

@@ -17,7 +17,7 @@ You don't have to put mods there yourself. vicerpf does it.
 
 ## In the window
 
-Since 0.10.0, the window asks **Which launcher do you play with?** when you open **Changes** the first time. It says **(found)** next to the ones it sees on your PC. For VODKA, type the folder with `vodka.exe` in it and click **Use this folder**. It remembers your pick, and **Change** lets you pick another one.
+Since 0.10.0, the window asks **Which launcher do you play with?** when you open **Changes** the first time. It says **(found)** next to the ones it sees on your PC. For VODKA, a folder window opens. Pick the folder with `vodka.exe` in it. It remembers your pick, and **Change** lets you pick another one.
 
 In 0.9.9 and older the window uses VIctory's folder. For another launcher you start it from [a command line](install-from-a-command-line.md#open-a-command-line):
 
