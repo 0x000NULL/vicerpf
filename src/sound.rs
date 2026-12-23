@@ -130,8 +130,9 @@ pub fn ogg_opus(p: &Pcm) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; 4000];
     for f in 0..frames {
         let mut pcm = vec![0f32; FRAME * p.channels];
-        let from = f * FRAME * p.channels;
-        let have = p.samples.len().saturating_sub(from).min(pcm.len());
+        // the last frame can start past the last sample, when it holds only the pre-skip
+        let from = (f * FRAME * p.channels).min(p.samples.len());
+        let have = (p.samples.len() - from).min(pcm.len());
         pcm[..have].copy_from_slice(&p.samples[from..from + have]);
         let n = enc.encode_float(&pcm, &mut buf).map_err(|e| anyhow::anyhow!("encoding Opus: {e:?}"))?;
         let last = f + 1 == frames;
@@ -224,6 +225,19 @@ mod tests {
         let peak = back.iter().map(|s| s.unsigned_abs()).max().unwrap() as f32 / 32768.0;
         assert!((0.45..0.56).contains(&peak), "peak {peak}");
         assert!(decode(b"not sound").is_err());
+    }
+
+    /// A sound of any length is encoded whole, also when its last frame holds only the pre-skip (a length
+    /// of 649 to 959 samples past a whole frame).
+    #[test]
+    fn a_sound_of_any_length_becomes_opus() {
+        for channels in [1, 2] {
+            for total in [0, 1, 648, 649, 959, 960, 961, 960 + 648, 960 + 649, 48_649] {
+                let p = Pcm { samples: vec![0.25; total * channels], channels, rate: 48_000 };
+                let (packets, samples, ch) = crate::awc::read_ogg(&ogg_opus(&p).unwrap()).unwrap();
+                assert_eq!((packets.len(), samples, ch as usize), ((total + 312).div_ceil(960), total as u64, channels), "{total} samples, {channels} channels");
+            }
+        }
     }
 
     /// With VICERPF_GAME_DIR: two sounds added to a bank of a prop's sounds from a WAV tone (`new_<name>.wav`
