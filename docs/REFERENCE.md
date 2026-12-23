@@ -1414,11 +1414,13 @@ adds the car's more detailed model. Bodies it made from three real add-on cars h
 a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Tried
 once in game under larp (2026-12-22), packed with `--loose`: the shape was right, but it was black. The likely reason is
 that the game takes a model's texture list from its row in the archive, and a loose model has no row. The tangents and
-the second set of texture coordinates are also written differently since then, and that is only tested offline.
+the second set of texture coordinates are also written differently since then, and that is only tested offline. A pack
+without `--loose` has not been tried in game with this command yet.
 
 - The prop keeps its own textures, collision and draw distance. So the new shape shows the prop's texture, and you walk
   into the old shape.
-- The parts of the `.ydr` become one mesh. The prop needs to have one part too: one with more stops with an error.
+- The parts of the `.ydr` become one mesh. The prop needs to have one part too: one with more stops with an error. So
+  does a prop without a first set of texture coordinates.
 - All of the prop's levels get the same full shape.
 - The most it takes is 65,536 vertices and 65,535 triangles, within 127 m of the model's origin on each axis.
 - The first set of texture coordinates goes into the prop's first set. The other sets and the vertex colours are the

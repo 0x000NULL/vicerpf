@@ -270,6 +270,7 @@ mod tests {
         let slot = carwrite::tests::without_tangents(&d, decl);
         let [first, second] = sets(&slot);
         assert_ne!(first, second);
+        assert!(second.iter().all(|&b| b == 0), "the prop's own second set is all zero");
         d[decl + 0xD0 + 28] = 0;
         assert!(format!("{:#}", put(&d, virt, &mesh).unwrap_err()).contains("no texture coordinates in its first set"));
     }
