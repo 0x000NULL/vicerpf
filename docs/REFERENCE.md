@@ -1167,7 +1167,8 @@ vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
 - These fields carry over: `fMass`, `vecInertiaMultiplier`, `fDriveBiasFront`, `fBrakeForce`, `fBrakeBiasFront`,
   `fHandBrakeForce`, `fTractionBiasFront`, `fLowSpeedTractionLossMult`, `fSuspensionUpperLimit`,
   `fSuspensionLowerLimit` and `fSuspensionRaise`.
-- `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to m/s.
+- `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to m/s. The game's AI drivers aim for that
+  speed. It does not cap the car.
 - Every other field is listed with why it was left out, except `SubHandlingData`, which is skipped. The grip curve is one of them: GTA VI keeps it by tyre.
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
