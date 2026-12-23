@@ -61,66 +61,183 @@ fn resource(d: &[u8]) -> Option<Kind> {
     Some(Kind::Resource { version: u32_at(d, 4).ok()?, virt: flags_size(sys), phys: flags_size(gfx) })
 }
 
-/// The files of an RPF7 archive `d`, under `at`, the archives inside it read too.
-pub fn rpf7(d: &[u8], at: &str, out: &mut Vec<Item>) -> Result<()> {
-    ensure!(u32_at(d, 0)? == RPF7, "{at}: not an RPF7 archive");
-    let (count, names_len, enc) = (u32_at(d, 4)? as usize, u32_at(d, 8)? as usize, u32_at(d, 12)?);
-    // shortcut: AES and NG archives need keys from the player's own GTA5.exe; mods are mostly unencrypted (OPEN)
-    ensure!(enc == OPEN || enc == 0, "{at}: an encrypted RPF7 archive (0x{enc:08X}), not read yet");
-    let names = d.get(16 + count * 16..16 + count * 16 + names_len).with_context(|| format!("{at}: its table is cut short"))?;
-    let name = |o: usize| -> Result<String> {
-        let s = names.get(o..).with_context(|| format!("{at}: a name past the table"))?;
-        Ok(String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]).into_owned())
-    };
-    let entry = |i: usize| d.get(16 + i * 16..32 + i * 16).with_context(|| format!("{at}: entry {i} past the table"));
-    // the folders still to walk: (entry, its path); a folder's entries are given by first and count
-    let mut todo = vec![(0usize, String::new())];
-    let mut seen = 0usize;
-    while let Some((i, dir)) = todo.pop() {
-        let e = entry(i)?;
-        ensure!(u32_at(e, 4)? == 0x7FFF_FF00, "{at}: entry {i} is not a folder");
-        let (first, n) = (u32_at(e, 8)? as usize, u32_at(e, 12)? as usize);
-        ensure!(first + n <= count, "{at}: folder entry {i} runs past the table");
-        seen += n;
-        ensure!(seen <= count, "{at}: its folders list more entries than it has");
-        for k in first..first + n {
-            let e = entry(k)?;
-            let w = u64::from_le_bytes(e[..8].try_into().unwrap());
-            let path = format!("{dir}{}", name(if u32_at(e, 4)? == 0x7FFF_FF00 { u32_at(e, 0)? as usize } else { (w & 0xFFFF) as usize })?);
-            if u32_at(e, 4)? == 0x7FFF_FF00 {
-                todo.push((k, format!("{path}/")));
-                continue;
-            }
-            let (stored, off) = ((w >> 16 & 0xFF_FFFF) as usize, (w >> 40 & 0x7F_FFFF) as usize * 512);
-            let full = format!("{at}/{path}");
-            if w >> 63 == 1 {
-                let (sys, gfx) = (u32_at(e, 8)?, u32_at(e, 12)?);
-                out.push(Item { path: full, kind: Kind::Resource { version: flags_version(sys, gfx), virt: flags_size(sys), phys: flags_size(gfx) } });
-                continue;
-            }
-            let size = u32_at(e, 8)? as usize;
-            let encrypted = u32_at(e, 12)? != 0;
-            if path.to_ascii_lowercase().ends_with(".rpf") && stored == 0 && !encrypted {
-                out.push(Item { path: full.clone(), kind: Kind::Archive });
-                ensure!(off > 0, "{full}: starts inside its own table");
-                let inner = d.get(off..off + size).with_context(|| format!("{full}: past the archive's end"))?;
-                rpf7(inner, &full, out)?;
-            } else {
-                out.push(Item { path: full, kind: Kind::File(size as u64) });
-            }
-        }
-    }
-    Ok(())
+/// A walk through a mod: every file it has, and the bytes of the ones in `want`, by their paths.
+#[derive(Default)]
+struct Walk<'a> {
+    items: Vec<Item>,
+    want: &'a [String],
+    got: Vec<Option<Vec<u8>>>,
 }
 
-/// The files of one file of a mod (`bytes`, named `at`): an archive's, a resource's kind, else its size.
-fn file(bytes: &[u8], at: &str, out: &mut Vec<Item>) -> Result<()> {
-    if bytes.len() >= 4 && u32_at(bytes, 0)? == RPF7 {
-        out.push(Item { path: at.into(), kind: Kind::Archive });
-        return rpf7(bytes, at, out);
+impl Walk<'_> {
+    fn add(&mut self, path: String, kind: Kind, bytes: impl FnOnce() -> Result<Vec<u8>>) -> Result<()> {
+        if let Some(i) = self.want.iter().position(|w| *w == path) {
+            if self.got[i].is_none() {
+                self.got[i] = Some(bytes().with_context(|| path.clone())?);
+            }
+        }
+        self.items.push(Item { path, kind });
+        Ok(())
     }
-    out.push(Item { path: at.into(), kind: resource(bytes).unwrap_or(Kind::File(bytes.len() as u64)) });
-    Ok(())
+
+    /// The files of an RPF7 archive `d`, under `at`, the archives inside it read too.
+    fn rpf7(&mut self, d: &[u8], at: &str) -> Result<()> {
+        ensure!(u32_at(d, 0)? == RPF7, "{at}: not an RPF7 archive");
+        let (count, names_len, enc) = (u32_at(d, 4)? as usize, u32_at(d, 8)? as usize, u32_at(d, 12)?);
+        // shortcut: AES and NG archives need keys from the player's own GTA5.exe; mods are mostly unencrypted (OPEN)
+        ensure!(enc == OPEN || enc == 0, "{at}: an encrypted RPF7 archive (0x{enc:08X}), not read yet");
+        let names = d.get(16 + count * 16..16 + count * 16 + names_len).with_context(|| format!("{at}: its table is cut short"))?;
+        let name = |o: usize| -> Result<String> {
+            let s = names.get(o..).with_context(|| format!("{at}: a name past the table"))?;
+            Ok(String::from_utf8_lossy(&s[..s.iter().position(|&b| b == 0).unwrap_or(s.len())]).into_owned())
+        };
+        let entry = |i: usize| d.get(16 + i * 16..32 + i * 16).with_context(|| format!("{at}: entry {i} past the table"));
+        // the folders still to walk: (entry, its path); a folder's entries are given by first and count
+        let mut todo = vec![(0usize, String::new())];
+        let mut seen = 0usize;
+        while let Some((i, dir)) = todo.pop() {
+            let e = entry(i)?;
+            ensure!(u32_at(e, 4)? == 0x7FFF_FF00, "{at}: entry {i} is not a folder");
+            let (first, n) = (u32_at(e, 8)? as usize, u32_at(e, 12)? as usize);
+            ensure!(first + n <= count, "{at}: folder entry {i} runs past the table");
+            seen += n;
+            ensure!(seen <= count, "{at}: its folders list more entries than it has");
+            for k in first..first + n {
+                let e = entry(k)?;
+                let w = u64::from_le_bytes(e[..8].try_into().unwrap());
+                let path = format!("{dir}{}", name(if u32_at(e, 4)? == 0x7FFF_FF00 { u32_at(e, 0)? as usize } else { (w & 0xFFFF) as usize })?);
+                if u32_at(e, 4)? == 0x7FFF_FF00 {
+                    todo.push((k, format!("{path}/")));
+                    continue;
+                }
+                let (stored, off) = ((w >> 16 & 0xFF_FFFF) as usize, (w >> 40 & 0x7F_FFFF) as usize * 512);
+                let full = format!("{at}/{path}");
+                let past = "it runs past the archive's end";
+                if w >> 63 == 1 {
+                    let (sys, gfx) = (u32_at(e, 8)?, u32_at(e, 12)?);
+                    let version = flags_version(sys, gfx);
+                    self.add(full, Kind::Resource { version, virt: flags_size(sys), phys: flags_size(gfx) }, || {
+                        // its first 16 bytes are not data. They hold the size of one that is too large for the entry
+                        let h = d.get(off..off + 16).context(past)?;
+                        let size = if stored == 0xFF_FFFF { h[7] as usize | (h[14] as usize) << 8 | (h[5] as usize) << 16 | (h[2] as usize) << 24 } else { stored };
+                        let data = d.get(off + 16..off + size.max(16)).context(past)?;
+                        Ok([&[RSC7, version, sys, gfx].map(u32::to_le_bytes).concat(), data].concat())
+                    })?;
+                    continue;
+                }
+                let size = u32_at(e, 8)? as usize;
+                let encrypted = u32_at(e, 12)? != 0;
+                if path.to_ascii_lowercase().ends_with(".rpf") && stored == 0 && !encrypted {
+                    self.items.push(Item { path: full.clone(), kind: Kind::Archive });
+                    ensure!(off > 0, "{full}: starts inside its own table");
+                    let inner = d.get(off..off + size).with_context(|| format!("{full}: past the archive's end"))?;
+                    self.rpf7(inner, &full)?;
+                } else {
+                    self.add(full, Kind::File(size as u64), || {
+                        ensure!(!encrypted, "it is encrypted, which is not read yet");
+                        let data = d.get(off..off + if stored == 0 { size } else { stored }).context(past)?;
+                        if stored == 0 {
+                            return Ok(data.to_vec());
+                        }
+                        let mut b = Vec::new();
+                        flate2::read::DeflateDecoder::new(data).take(size as u64).read_to_end(&mut b).context("it does not inflate")?;
+                        ensure!(b.len() == size, "it is cut short");
+                        Ok(b)
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One file of a mod: an archive's or a package's files, a resource's kind, else its size. `head` is its first 16
+    /// bytes, and `whole` reads all of it.
+    fn file(&mut self, at: String, len: u64, head: &[u8], depth: usize, whole: impl FnOnce() -> Result<Vec<u8>>) -> Result<()> {
+        if head.len() >= 4 && u32_at(head, 0)? == RPF7 {
+            self.items.push(Item { path: at.clone(), kind: Kind::Archive });
+            return self.rpf7(&whole()?, &at);
+        }
+        let lower = at.to_ascii_lowercase();
+        if head.starts_with(b"PK") && [".oiv", ".zip", ".oiv)", ".zip)"].iter().any(|e| lower.ends_with(e)) && depth < DEEPEST {
+            self.items.push(Item { path: at.clone(), kind: Kind::Archive });
+            return self.package(whole()?, &format!("{at}/"), depth + 1).with_context(|| at);
+        }
+        self.add(at, resource(head).unwrap_or(Kind::File(len)), whole)
+    }
+
+    /// The files of a zip: those an OpenIV package's `assembly.xml` names, or all of them when it has none.
+    fn package(&mut self, bytes: Vec<u8>, under: &str, depth: usize) -> Result<()> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("reading the package as a zip")?;
+        let mut files: Vec<(usize, String)> = Vec::new();
+        match zip.index_for_name("assembly.xml") {
+            Some(i) => {
+                let xml = String::from_utf8(unpacked(&mut zip, i, MOST_UNPACKED)?).context("assembly.xml is not text")?;
+                for (source, target) in oiv_targets(&xml)? {
+                    let i = zip.index_for_name(&format!("content/{source}")).with_context(|| format!("assembly.xml names content/{source}, which the package does not have"))?;
+                    files.push((i, format!("{under}{target} (content/{source})")));
+                }
+            }
+            None => {
+                for i in 0..zip.len() {
+                    let f = zip.by_index_raw(i)?;
+                    if !f.is_dir() {
+                        files.push((i, format!("{under}{}", f.name()?.replace('\\', "/"))));
+                    }
+                }
+            }
+        }
+        for (i, at) in files {
+            let len = zip.by_index_raw(i)?.size();
+            let head = unpacked(&mut zip, i, 16).with_context(|| at.clone())?;
+            self.file(at, len, &head, depth, || {
+                ensure!(len <= MOST_UNPACKED, "it is larger than {} GB", MOST_UNPACKED >> 30);
+                unpacked(&mut zip, i, len)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Everything in a mod: an `.oiv` package, a zip, an archive or resource file, or a folder of them.
+    fn all(&mut self, path: &Path) -> Result<()> {
+        if !path.is_dir() {
+            let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+            if bytes.starts_with(b"PK") {
+                return self.package(bytes, "", 1);
+            }
+            let head = bytes[..bytes.len().min(16)].to_vec();
+            return self.file(path.file_name().unwrap_or_default().to_string_lossy().into(), bytes.len() as u64, &head, 0, || Ok(bytes));
+        }
+        let mut stack = vec![path.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            let mut entries: Vec<_> = std::fs::read_dir(&d).with_context(|| d.display().to_string())?.collect::<std::io::Result<_>>()?;
+            entries.sort_by_key(|e| e.path());
+            for e in entries {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let rel = p.strip_prefix(path).unwrap().to_string_lossy().replace('\\', "/");
+                let mut head = Vec::new();
+                let f = std::fs::File::open(&p).with_context(|| p.display().to_string())?;
+                let len = f.metadata()?.len();
+                f.take(16).read_to_end(&mut head).with_context(|| p.display().to_string())?;
+                self.file(rel, len, &head, 0, || std::fs::read(&p).with_context(|| p.display().to_string()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How many packages can be in one another, and the most a file of one unpacks to.
+const DEEPEST: usize = 4;
+const MOST_UNPACKED: u64 = 2 << 30;
+
+/// The first `most` bytes of file `i` of a zip.
+fn unpacked(zip: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>, i: usize, most: u64) -> Result<Vec<u8>> {
+    let mut b = Vec::new();
+    zip.by_index(i)?.take(most).read_to_end(&mut b)?;
+    Ok(b)
 }
 
 /// Where an OpenIV package's `assembly.xml` puts each of its content files: (source in content/, target).
@@ -143,41 +260,18 @@ pub fn oiv_targets(xml: &str) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-/// Everything in a mod: an `.oiv` package, an archive or resource file, or a folder of them.
+/// Everything in a mod: an `.oiv` package, a zip, an archive or resource file, or a folder of them.
 pub fn ls(path: &Path) -> Result<Vec<Item>> {
-    let mut out = Vec::new();
-    if path.is_dir() {
-        let mut stack = vec![path.to_path_buf()];
-        while let Some(d) = stack.pop() {
-            let mut entries: Vec<_> = std::fs::read_dir(&d).with_context(|| d.display().to_string())?.collect::<std::io::Result<_>>()?;
-            entries.sort_by_key(|e| e.path());
-            for e in entries {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else {
-                    let rel = p.strip_prefix(path).unwrap().to_string_lossy().replace('\\', "/");
-                    file(&std::fs::read(&p).with_context(|| p.display().to_string())?, &rel, &mut out)?;
-                }
-            }
-        }
-        return Ok(out);
-    }
-    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
-    if !bytes.starts_with(b"PK") {
-        file(&bytes, &path.file_name().unwrap_or_default().to_string_lossy(), &mut out)?;
-        return Ok(out);
-    }
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("reading the package as a zip")?;
-    let mut xml = String::new();
-    zip.by_name("assembly.xml").context("an .oiv package without assembly.xml")?.read_to_string(&mut xml)?;
-    for (source, target) in oiv_targets(&xml)? {
-        let mut f = zip.by_name(&format!("content/{source}")).with_context(|| format!("assembly.xml names content/{source}, which the package does not have"))?;
-        let mut b = Vec::new();
-        f.read_to_end(&mut b)?;
-        file(&b, &format!("{target} (content/{source})"), &mut out)?;
-    }
-    Ok(out)
+    let mut walk = Walk::default();
+    walk.all(path)?;
+    Ok(walk.items)
+}
+
+/// The bytes of the files `want` of a mod, by the paths `ls` gives them. A resource comes with its `RSC7` header.
+pub fn take(path: &Path, want: &[String]) -> Result<Vec<Vec<u8>>> {
+    let mut walk = Walk { items: Vec::new(), want, got: vec![None; want.len()] };
+    walk.all(path)?;
+    walk.got.into_iter().zip(want).map(|(b, w)| b.with_context(|| format!("{} has no {w}", path.display()))).collect()
 }
 
 /// `vicerpf gta5 ls`: one line (or JSON object) per file.
@@ -420,10 +514,29 @@ mod tests {
             Item { path: format!("{at}/x64.rpf/handling.meta"), kind: Kind::File(19) },
             Item { path: "mods/car_lod.ydr (content/lods/car_lod.ydr)".into(), kind: Kind::Resource { version: 162, virt: 0x2_0000, phys: 0x4_0000 } },
         ]);
+        // the files themselves, by those paths. A resource of an archive gets the header it has as a loose file
+        let car = [RSC7, 0x12, 0x1000_0004 | 1 << 17, 0x2000_0004 | 2 << 17].map(u32::to_le_bytes).concat();
+        let want = [items[4].path.clone(), items[2].path.clone(), items[5].path.clone()];
+        let files = vec![b"<CHandlingDataMgr/>".to_vec(), [&car[..], &[0x55; 16]].concat(), rsc.clone()];
+        assert_eq!(take(&p, &want).unwrap(), files);
+        assert!(format!("{:#}", take(&p, &["nothing.yft".into()]).unwrap_err()).ends_with("mycar.oiv has no nothing.yft"));
+        // the same package inside a downloaded zip, beside a file of its own
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("read me.txt", opts).unwrap();
+        zip.write_all(b"hello").unwrap();
+        zip.start_file("for OpenIV/mycar.oiv", opts).unwrap();
+        zip.write_all(&std::fs::read(&p).unwrap()).unwrap();
+        let p = dir.join("download.zip");
+        std::fs::write(&p, zip.finish().unwrap().into_inner()).unwrap();
+        let inside = |path: &str| format!("for OpenIV/mycar.oiv/{path}");
+        let mut all = vec![Item { path: "read me.txt".into(), kind: Kind::File(5) }, Item { path: "for OpenIV/mycar.oiv".into(), kind: Kind::Archive }];
+        all.extend(items.into_iter().map(|i| Item { path: inside(&i.path), kind: i.kind }));
+        assert_eq!(ls(&p).unwrap(), all);
+        assert_eq!(take(&p, &want.map(|w| inside(&w))).unwrap(), files);
         // an encrypted archive is named, not misread
         let mut enc = dlc.clone();
         enc[12..16].copy_from_slice(&0x0FFF_FFF9u32.to_le_bytes());
-        assert!(format!("{:#}", rpf7(&enc, "dlc.rpf", &mut Vec::new()).unwrap_err()).contains("encrypted RPF7"));
+        assert!(format!("{:#}", Walk::default().rpf7(&enc, "dlc.rpf").unwrap_err()).contains("encrypted RPF7"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

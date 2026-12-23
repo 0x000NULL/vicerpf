@@ -1344,8 +1344,9 @@ has to wear one piece for its whole body, or the command says so and writes noth
 
 ## GTA V mods
 
-`vicerpf gta5 ls <mod>` lists what is in a GTA V mod, with no game folder. It takes an `.oiv` package, an `.rpf`
-archive, a folder or a single file, and reads the archives inside archives too. Each line has the file's path and its
+`vicerpf gta5 ls <mod>` lists what is in a GTA V mod, with no game folder. It takes an `.oiv` package, a `.zip`,
+an `.rpf` archive, a folder or a single file, and reads the archives and packages inside them too.
+Each line has the file's path and its
 kind. A resource (`.ydr`, `.yft`, `.ytd`, `.ybn`, `.ytyp`) shows its version and its virtual and physical bytes once
 inflated. An `.oiv` file also shows where its `assembly.xml` puts it. Edits the package makes to the game's own XML or
 text files are not listed. `--json` prints one object a line.
@@ -1529,18 +1530,20 @@ list from its row in the archive, and a loose model has no row.
   archive again. With `--loose` it writes only `stream/<prop>.zdr`, which the mod loader reads, but expect the prop to be
   black that way.
 
-`vicerpf gta5 addon-ped <ped folder> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of
+`vicerpf gta5 addon-ped <ped mod> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of
 GTA VI. It gets its own name, body and picture, and it walks with the game's own animations. No ped of the game changes.
 Two ped mods made this way in two steps, with `gta5 ped` and `ped copy`, have been seen in the game under larp
 (2026-12-23). The one command that does both has not been tried in the game yet.
 
 ```
-vicerpf gta5 addon-ped "C:\Mods\my ped" --game "C:\Games\GTA6" -o my_peds
+vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_peds
 ```
 
-1. Put the ped's `.ydd`, `.ytd` and `.yft` in one folder, all with the same name. That name becomes the ped's name in
-   GTA VI, or give another one with `--name`. Files ending in `_p` have the ped's hats and glasses, which are left out.
-2. Run the command. For a second ped, run it again with the same `-o`.
+1. Run the command on the mod as you downloaded it: a `.zip`, an `.oiv`, a `dlc.rpf`, or a folder with any of them in it.
+   It also takes the ped's `.ydd` with the `.ytd` and `.yft` of the same name next to it. Unpack a `.rar` or a `.7z` first.
+   The ped keeps its name from the mod, or give another one with `--name`.
+2. For a second ped, run it again with the same `-o`. If a mod has more than one ped, the command lists them, and
+   `--pick <name>` takes one.
 3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder. If that has a `pack\q` from other peds,
    stop: the new one would take its place. Make all your peds in one folder.
 4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
@@ -1554,8 +1557,14 @@ vicerpf gta5 addon-ped "C:\Mods\my ped" --game "C:\Games\GTA6" -o my_peds
   `--name` for a second look of the same ped.
 - The command lists what will look wrong and what it left out. The limits are those of `gta5 ped`, below, and the
   folder it writes and its limits are those of `ped copy`, in "A new ped" above.
-- It takes a ped that is one `.ydd` with its textures in one `.ytd`. A ped that comes as a folder of many `.ydd` files,
-  one for each piece of clothing, is refused.
+- A ped is one `.ydd` with its textures in one `.ytd`, or a folder with a `.ydd` for each piece of clothing and a `.ytd`
+  for each texture. The second kind was tested with files made for it, not with a real mod yet.
+- Files ending in `_p` have the ped's hats and glasses, which are left out. A mod with only those changes a ped of
+  GTA V, and there is no body in it to take. A mod with only hair for a ped is the same.
+- A model can name a texture the mod has under another ending, `hair_diff_000_a_uni` for `hair_diff_000_a_whi`. It takes
+  the first one it finds for that piece and number. If a piece of clothing or hair has no texture in the mod, it takes
+  the next one of its kind that has one, unless you asked for it with `--wear`.
+- It reads the files of GTA V Legacy. If the mod has a version for Enhanced and one for Legacy, it takes the Legacy one.
 
 `vicerpf gta5 ped ped.ydd --donor part.zdd --skeleton body.zft -o <mod folder>/stream/part.zdd` puts a GTA V ped's body in
 a part of a stock GTA VI ped, the donor. It moves the body onto the donor's bones, so it walks with the game's own

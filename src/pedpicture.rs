@@ -41,10 +41,41 @@ fn tiles(n: usize) -> Result<Vec<Tile>> {
     Ok((0..large).map(|q| Tile { at: quarter(q), size: [half; 2] }).chain(small).take(n).collect())
 }
 
+fn is_bad(uv: &[f32; 2]) -> bool {
+    uv.iter().any(|c| !c.is_finite() || c.abs() >= 1e6)
+}
+
+/// How many texture coordinates of `g` are not a number, or far too large. Some mods have a few.
+pub(crate) fn bad(g: &Geometry) -> usize {
+    g.uvs.iter().flatten().filter(|uv| is_bad(uv)).count()
+}
+
+/// The texture coordinates of `g`, a bad one in the place of a corner next to it that has a good one.
+fn mended(g: &Geometry) -> Result<Option<Vec<[f32; 2]>>> {
+    let (n, all) = (bad(g), g.uvs.as_ref().map_or(0, Vec::len));
+    ensure!(n * 10 <= all, "{n} of {all} texture coordinates are not a number, or far too large");
+    let mut uvs = g.uvs.clone();
+    if let Some(uvs) = uvs.as_mut().filter(|_| n > 0) {
+        // from corner to corner, so a triangle with three bad ones gets them from the one beside it
+        for _ in 0..n {
+            for t in g.indices.chunks_exact(3) {
+                if let Some(good) = t.iter().map(|&v| uvs[v as usize]).find(|uv| !is_bad(uv)) {
+                    t.iter().filter(|&&v| is_bad(&uvs[v as usize])).copied().collect::<Vec<_>>().into_iter().for_each(|v| uvs[v as usize] = good);
+                }
+            }
+            if !g.indices.iter().any(|&v| is_bad(&uvs[v as usize])) {
+                break;
+            }
+        }
+        uvs.iter_mut().filter(|uv| is_bad(uv)).for_each(|uv| *uv = [0.0; 2]);
+    }
+    Ok(uvs)
+}
+
 /// The texture coordinates of `g` with each connected piece moved by whole pictures, so that its middle
 /// is between 0 and 1. By where it begins, one that begins just below 0 would move a whole picture away from the rest.
-fn unrolled(g: &Geometry) -> Vec<[f64; 2]> {
-    let Some(uvs) = &g.uvs else { return vec![[0.0; 2]; g.positions.len()] };
+fn unrolled(g: &Geometry) -> Result<Vec<[f64; 2]>> {
+    let Some(uvs) = mended(g)? else { return Ok(vec![[0.0; 2]; g.positions.len()]) };
     let mut of: Vec<usize> = (0..uvs.len()).collect();
     fn first(of: &mut [usize], mut v: usize) -> usize {
         while of[v] != v {
@@ -64,7 +95,7 @@ fn unrolled(g: &Geometry) -> Vec<[f64; 2]> {
     for (uv, &p) in uvs.iter().zip(&pieces) {
         (0..2).for_each(|k| (low[p][k], high[p][k]) = (low[p][k].min(uv[k] as f64), high[p][k].max(uv[k] as f64)));
     }
-    uvs.iter().zip(&pieces).map(|(uv, &p)| std::array::from_fn(|k| uv[k] as f64 - ((low[p][k] + high[p][k]) / 2.0).floor())).collect()
+    Ok(uvs.iter().zip(&pieces).map(|(uv, &p)| std::array::from_fn(|k| uv[k] as f64 - ((low[p][k] + high[p][k]) / 2.0).floor())).collect())
 }
 
 /// The colour of `image` at `uv`, between its pixels, with the picture repeated.
@@ -91,8 +122,7 @@ pub(crate) fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]
     }
     let mut uvs = Vec::with_capacity(geometries.len());
     for (g, _) in geometries {
-        ensure!(g.uvs.as_ref().is_none_or(|u| u.iter().flatten().all(|c| c.is_finite() && c.abs() < 1e6)), "a texture coordinate is not a number, or far too large");
-        uvs.push(unrolled(g));
+        uvs.push(unrolled(g)?);
     }
     let mut px = GREY.repeat(SIDE * SIDE);
     // of each picture, where its piece begins and how many pictures a pixel is
@@ -228,6 +258,14 @@ mod tests {
         let back = read_png(&png(&image).unwrap()).unwrap();
         assert!(back == image);
         assert!(join(&[None], &[(&geometry(&[[f32::NAN, 0.0]; 3]), 0)]).is_err());
+        // a few bad ones get the place of a corner next to them, also over a triangle with no good corner
+        let mut uvs = vec![[0.25, 0.75]; 60];
+        (uvs[0], uvs[1], uvs[2], uvs[3], uvs[59]) = ([f32::NAN, 0.0], [0.0, 1e9], [f32::INFINITY, 0.0], [0.5, 0.5], [f32::NAN; 2]);
+        let mut g = geometry(&uvs);
+        g.indices = vec![0, 1, 2, 2, 3, 4];
+        assert_eq!(bad(&g), 4);
+        let uvs = mended(&g).unwrap().unwrap();
+        assert_eq!((&uvs[..5], uvs[59]), (&[[0.5, 0.5], [0.5, 0.5], [0.5, 0.5], [0.5, 0.5], [0.25, 0.75]][..], [0.0; 2]));
         assert!(join(&[Some(Image { px: Vec::new(), ..squares(8) })], &[]).is_err());
     }
 }

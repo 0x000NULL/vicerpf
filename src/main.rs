@@ -49,6 +49,7 @@ mod newped;
 mod package;
 mod patch;
 mod pedfit;
+mod pedmod;
 mod pedpicture;
 mod pedwrite;
 mod place;
@@ -258,12 +259,16 @@ enum Gta5Cmd {
     /// A GTA V ped as one more ped of GTA VI, under its own name: its body goes on the bones of one of the game's peds, so
     /// it walks with the game's animations, and no ped of the game changes
     AddonPed {
-        /// The ped's .ydd, or the folder it is in. The ped is one .ydd with its .ytd and .yft beside it
+        /// The ped mod as you downloaded it: a .zip, an .oiv, a dlc.rpf, a folder with any of them in it, or the ped's .ydd
+        /// with its .ytd and .yft beside it
         ped: PathBuf,
+        /// Which ped of the mod, when it has more than one: the name the error lists
+        #[arg(long)]
+        pick: Option<String>,
         /// The game's ped to build it on: its bones, walk and voice. Any ped with the right build, man or woman
         #[arg(long, default_value = "cs_ricardo_diaz")]
         to: String,
-        /// The new ped's name: 1 to 24 of a to z, 0 to 9 and _ (default: the name of the .ydd)
+        /// The new ped's name: 1 to 24 of a to z, 0 to 9 and _ (default: its name in the mod)
         #[arg(long)]
         name: Option<String>,
         /// A part for the ped to wear, like uppr_003_u, for a ped with a choice of them; can be given more than once.
@@ -1641,7 +1646,7 @@ fn run(cli: Cli) -> Result<()> {
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, exports them with export, and writes one's model with glb"),
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
-        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, to: &to, name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, pick: pick.as_deref(), to: &to, name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {

@@ -238,7 +238,7 @@ pub struct Image {
 /// others: R8 and A8 as grey (A8's alpha in the grey), R8G8 and R16G16 with blue 0, all opaque. R16G16_FLOAT
 /// keeps its bits as R16_FLOAT does in the grey; R10G10B10A2's samples are widened by repeating their
 /// top bits, so that their top 10 (and 2) bits are the stored ones.
-fn decode(dxgi: u32, w: u32, h: u32, lv: &[u8]) -> Result<Image> {
+pub(crate) fn decode(dxgi: u32, w: u32, h: u32, lv: &[u8]) -> Result<Image> {
     let (kind, px) = match dxgi {
         53..=57 => (Px::Grey16, lv.to_vec()),
         27..=32 => (Px::Rgba8, lv.to_vec()),

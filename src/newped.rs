@@ -606,6 +606,23 @@ fn clothes(ctx: &Ctx, kits: &Archive, kitped: &[u8], of: &str, record: Vec<u8>) 
     Ok(Donor { record, rows, names: Kits::of(&xml)?, kits, xml })
 }
 
+/// Whether a ped wears one piece for its whole body, the only clothes a new body can go in. None: it has no clothes.
+fn one_piece(names: Option<&Kits>) -> bool {
+    names.is_some_and(|n| n.pieces.len() == 1)
+}
+
+/// Refuses the clothes of `dress` for a new body when they name no bump or no mask picture to put a flat one in for.
+fn has_pictures(names: &Kits, dress: &str) -> Result<()> {
+    ensure!(!names.normals.is_empty() && !names.masks.is_empty(), "{dress}'s clothes name no bump or no mask picture, so a new body in them would be black: use another donor");
+    Ok(())
+}
+
+/// The outfits `rows` of `dress` with the new keys of its kits.
+fn own_rows(rows: &[u8], keys: &[(Vec<u8>, Vec<u8>)], dress: &str) -> Result<Vec<u8>> {
+    ensure!(rows.chunks_exact(ROW).all(|r| keys.iter().any(|k| r[4..8] == k.0[..])), "an outfit of {dress} is made of a kit that is not in its kits: use another donor");
+    Ok(swapped(rows, keys).0)
+}
+
 /// The files below `dir`, by their paths with `/`.
 fn files_of(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let (mut out, mut todo) = (BTreeMap::new(), vec![dir.to_path_buf()]);
@@ -700,7 +717,7 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     let (kits, _) = catalog::open_top(ctx, c.game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
     let mut d = clothes(ctx, &kits, &kitped, &donor, found.clone());
     let mut dress = donor.clone();
-    if matches!(c.body, Some(Body::Made(_))) && !matches!(&d, Ok(d) if d.names.pieces.len() == 1) {
+    if matches!(c.body, Some(Body::Made(_))) && !one_piece(d.as_ref().ok().map(|d| &d.names)) {
         // the bones, the walk and the voice are in the record, the clothes are not: a ped of any build can wear these
         dress = ONE_PIECE.into();
         d = clothes(ctx, &kits, &kitped, &dress, found);
@@ -729,12 +746,13 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
         let names = Names::of(name);
         let paint = name64(&names.picture);
         let [piece] = d.names.pieces[..] else { bail!("{dress} wears {} pieces: a body or picture of your own needs a donor with one piece for the whole body, like {ONE_PIECE}", d.names.pieces.len()) };
-        ensure!(c.body.is_none() || !(d.names.normals.is_empty() || d.names.masks.is_empty()), "{dress}'s clothes name no bump or no mask picture, so a new body in them would be black: use another donor");
+        if c.body.is_some() {
+            has_pictures(&d.names, &dress)?;
+        }
         let (new, keys) = own_kits(&kit.bytes, &d.names, name, &names, c.body.is_some())?;
         ensure!(kits_xml(&d.xml, &kit.bytes, &new, &d.names, name, &names, c.body.is_some())?, "the kits of {dress} did not come out as they should: use another donor");
         kit.bytes = new;
-        ensure!(rows.chunks_exact(ROW).all(|r| keys.iter().any(|k| r[4..8] == k.0[..])), "an outfit of {dress} is made of a kit that is not in its kits: use another donor");
-        rows = swapped(&rows, &keys).0;
+        rows = own_rows(&rows, &keys, &dress)?;
 
         // the piece, from the game or from --body, at each level of detail
         let path = catalog::metaped_paths(ctx, c.game, &[piece])?.pop().context("the donor's piece")?;
@@ -1089,6 +1107,41 @@ mod tests {
         assert!(at(2, "q_models.rpf") < at(2, "q_kits.rpf"));
         assert!(at(3, "mine_pieces") < at(3, "mine_pictures") && at(3, "mine_pictures") < at(3, "kitped_definitions") && at(3, "kitped_definitions") < at(3, "q_peds"));
         assert!(!texts(&[]).iter().any(|t| t.1.contains("q_models") || t.1.contains("METAPED_ASSETS")));
+    }
+
+    #[test]
+    fn a_new_body_gets_clothes_it_can_wear() {
+        let mut k = Kits { pieces: vec![1], normals: vec![2], masks: vec![3], ..Kits::default() };
+        assert!(one_piece(Some(&k)));
+        has_pictures(&k, "one").unwrap();
+        k.masks.clear();
+        assert!(has_pictures(&k, "one").unwrap_err().to_string().contains("no mask picture"));
+        (k.masks, k.normals) = (vec![3], vec![]);
+        assert!(has_pictures(&k, "one").is_err());
+        // a ped of many pieces, of none, or with no clothes at all wears those of another one
+        for n in [vec![], vec![1, 2]] {
+            assert!(!one_piece(Some(&Kits { pieces: n, ..Kits::default() })));
+        }
+        assert!(!one_piece(None));
+
+        let keys = [(vec![1, 1, 1, 1], vec![9, 9, 9, 9]), (vec![2, 2, 2, 2], vec![8, 8, 8, 8])];
+        let mut rows = vec![0; 2 * ROW];
+        rows[4..8].fill(1);
+        rows[ROW + 4..ROW + 8].fill(2);
+        let new = own_rows(&rows, &keys, "one").unwrap();
+        assert_eq!((&new[4..8], &new[ROW + 4..ROW + 8]), (&[9; 4][..], &[8; 4][..]));
+        rows[ROW + 4..ROW + 8].fill(3);
+        assert!(own_rows(&rows, &keys, "one").unwrap_err().to_string().contains("a kit that is not in its kits"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_folder_is_refused() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-newped-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("..", dir.join("up")).unwrap();
+        assert!(files_of(&dir).unwrap_err().to_string().contains("is a link"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
