@@ -1,8 +1,8 @@
 //! Writes every geometry of a ped's part (a `.zdd` entry of one drawable) anew. A part has no skeleton: each model
 //! lists the bones its vertices follow by the hash of their names, and each vertex has four or eight of them with
 //! weights. The new buffers take the place of the old ones, so the whole physical block is new. What the mesh does
-//! not say (colours and the like) becomes the value most of the geometry's own vertices have (docs/FORMAT.md,
-//! "Writing a ped's part").
+//! not say (colours and the like) becomes the value most of the geometry's own vertices have, but for slots 24 and 25,
+//! which get fixed ones (docs/FORMAT.md, "Writing a ped's part").
 
 use crate::carwrite::{self, bounds, check, group, lay_out, limits, meshlet, meshlet_block, model_list, put, short, unit, Grid, Place, BLOCK};
 use crate::model::{locate, R};
@@ -413,8 +413,8 @@ fn encode(r: &R, g: &Geometry, mesh: &carwrite::Mesh, weights: &[Vec<(u32, u8)>]
     Ok(Written { vertex_data, meshlet_data, offsets, vertices: total, triangles: mesh.triangles.len(), references, meshlets: meshlets.len(), lo: lo.map(|c| c as f32), hi: hi.map(|c| c as f32) })
 }
 
-/// Slot 24 of clothes without wear, as most of the game's have it. With the 0xFFFFFFFF some bodies hold there, dark
-/// clothes get light patches.
+/// Slot 24, a value some of the game's clothes have and half of them are close to. With the 0xFFFFFFFF some bodies hold
+/// there, dark clothes get light patches.
 const CLEAN: [u8; 4] = [0x1A, 0x02, 0x18, 0xFF];
 
 /// The value most of `values` have; of several as common, the lowest.

@@ -116,9 +116,10 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
     for (at, name, worn) in hats {
         let keys = [(Some(at.clone()), Some(name.clone())), (None, Some(name)), (Some(at), None)];
         // two peds can have the same name, one for each version of GTA V. With more it is not clear whose they are
-        if let Some(peds) = keys.iter().filter_map(|k| whose.get(k)).find(|p| p.len() <= 2) {
+        if let Some(peds) = keys.iter().find_map(|k| whose.get(k)).filter(|p| p.len() <= 2) {
             for &i in peds {
-                out[i].hats.extend(worn.iter().cloned());
+                let new: Vec<_> = worn.iter().filter(|w| !out[i].hats.contains(w)).cloned().collect();
+                out[i].hats.extend(new);
             }
         }
     }
@@ -289,6 +290,9 @@ mod tests {
         assert_eq!(hats(&["a/man.ydd", "b/man_p.ydd", "b/other.ydd"]), ["man: man_p", "other: "]);
         assert_eq!(hats(&["a/man.ydd", "a/man_p.ydd", "b/man.ydd", "b/man_p/p_head_001.ydd"]), ["man: man_p", "man: p_head_001"], "each its own");
         assert_eq!(hats(&["a/man.ydd", "b/man.ydd", "c/man.ydd", "d/man_p.ydd"]), ["man: ", "man: ", "man: "], "it is not clear whose they are");
+        let beside = hats(&["a/man.ydd", "b/man.ydd", "c/man.ydd", "d/man_p.ydd", "d/uppr_000_u.ydd"]);
+        assert!(beside.len() == 4 && beside.iter().all(|h| h.ends_with(": ")), "nor are they those of the ped they lie next to: {beside:?}");
+        assert_eq!(hats(&["a/man.ydd", "b/man.ydd", "c/man_p/p_head_000.ydd", "d/man_p/p_head_000.ydd"]), ["man: p_head_000", "man: p_head_000"], "each name once");
         // what a Mac adds to a zip is no ped, and the textures for Legacy are taken before the ones for Enhanced
         assert!(peds(&items(&["__MACOSX/z/._man.ydd", "z/._man.ydd", "__MACOSX/z/man.ydd"]), "mod").is_empty());
         let mut two = items(&["z/man.ydd", "z/man.ytd", "z/MAN.ytd"]);

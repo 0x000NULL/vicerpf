@@ -2682,9 +2682,10 @@ dictionary's or a fragment's drawables without their own roots.
     In some `+lo` parts four weights are left of more, and they add up to only about 170.
     Slot 33 has 16 bytes with two sets and 8 with one. What it says is not known, so each new vertex gets the value most
     of the old ones have.
-  - Slot 24 has something to do with wear. Most of the game's clothes have 1A 02 18 FF there or close to it, and 0 in
-    slot 25. The body of `cs_ricardo_diaz` has FF FF FF FF in both, and dark clothes written with that get light patches
-    in the game. With 1A 02 18 FF nearly all of them are gone, and with 0 in slot 25 too the rest is. Slot 25 alone does
+  - Slot 24 has something to do with wear. That is a guess from how it looks. Of 77 geometries of the game's
+    clothes 5 have 1A 02 18 FF there and 38 are within 16 of it in each byte. 72 have 0 in slot 25. The body of
+    `cs_ricardo_diaz` has FF FF FF FF in both, and dark clothes written with that get light patches in the game. With
+    1A 02 18 FF nearly all of them are gone, and 0 in slot 25 too leaves a faint trace at most. Slot 25 alone does
     nothing. `pedwrite` writes both. Which byte does what is not known.
   - The meshlet flags are 0x8000: no bone table and no bone for the whole geometry. No part has more than 2,047
     meshlets in a geometry.
