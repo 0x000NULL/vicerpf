@@ -742,7 +742,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::model;
 
-    const VIRT: usize = 0x1000;
+    pub(crate) const VIRT: usize = 0x1000;
     pub(crate) const DRAWABLE: usize = 0x320;
     const SECOND: Place = Place { level: 0, model: 0, geometry: 1 };
     /// slot, bytes, format, header word, header code
@@ -1255,7 +1255,7 @@ pub(crate) mod tests {
     }
 
     /// `fixture` as a .zdr: the root is the drawable, and its geometries have no bones and no bone table.
-    fn prop() -> Vec<u8> {
+    pub(crate) fn prop() -> Vec<u8> {
         let mut d = fixture();
         d.copy_within(DRAWABLE + 0x10..DRAWABLE + 0x60, 0x10);
         let extension = d[DRAWABLE + 0xB0..DRAWABLE + 0xB8].to_vec();

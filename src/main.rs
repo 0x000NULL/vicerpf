@@ -19,6 +19,7 @@ mod foreign;
 mod fxdb;
 mod gta5;
 mod handling;
+mod gta5prop;
 mod gui;
 mod hashtool;
 mod heightmap;
@@ -197,6 +198,21 @@ enum Gta5Cmd {
         #[arg(long)]
         name: Option<String>,
         /// The folder to write the three files in
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Puts the shape of a static GTA V model (.ydr) in the place of a stock GTA VI prop, as a mod folder for `mod pack`.
+    /// The prop keeps its own textures, collision and draw distance
+    Prop {
+        /// The .ydr
+        ydr: PathBuf,
+        /// The game folder
+        #[arg(long)]
+        game: PathBuf,
+        /// The prop that gets the shape, by its path in the game folder (levels.rpf/.../<prop>.zdr); it has to have one part
+        #[arg(long)]
+        into: String,
+        /// The mod folder to write
         #[arg(short, long)]
         out: PathBuf,
     },
@@ -594,7 +610,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CarCmd,
     },
-    /// Turns GTA V mods into GTA VI ones: `ls` lists what is in a mod, the others convert one kind of file
+    /// Turns GTA V mods into GTA VI ones: `ls` lists what is in a mod, `model` and `car` write a .glb, and the others convert it
     Gta5 {
         #[command(subcommand)]
         cmd: Gta5Cmd,
@@ -1320,6 +1336,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { path } | Cmd::Toc { path } | Cmd::Script { path, .. } | Cmd::Convert { path, .. } | Cmd::Ls { path, .. } | Cmd::Cat { path, .. } | Cmd::Extract { path, .. } => split(path)?.0,
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Textures { dir } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
+        Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
@@ -1336,6 +1353,7 @@ fn run(cli: Cli) -> Result<()> {
     let names = Names::load(names_path.clone())?;
     let mut ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
     match cli.cmd {
+        Cmd::Gta5 { cmd: Gta5Cmd::Prop { ydr, game, into, out } } => gta5prop::print(&ctx, &ydr, &game, &into, &out),
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Lang { cmd: LangCmd::Export { game, language, out, source } } => lang::export(&ctx, &game, &language, source.as_deref(), &out),
         Cmd::Lang { cmd: LangCmd::Import { game, po, out } } => lang::import(&ctx, &game, &po, &out),
