@@ -125,8 +125,9 @@ fn map_block(map: Node, name64: &dyn Fn(u32) -> Option<u64>) -> Result<Vec<u8>> 
 }
 
 /// The block of the interior `inst` that `map` places (`rpf::BLOCK_INTERIOR`), 0x68 bytes and the IDs of the map's
-/// other things, whatever the interior's 0x4578D050 lists. In the game's own tables the order is mostly the file's, and a
-/// zero of the turn that the file has as -0 is mostly 0.
+/// other things. In the game's own tables the order is mostly the file's, and a zero of the turn that the file has as -0
+/// is mostly 0. An interior alone in its file gets no list, also when its 0x4578D050 has places of things: those aren't
+/// in the file, and nothing in it says which map has them.
 fn interior_block(map: Node, inst: Node) -> Result<Vec<u8>> {
     let (lo, hi) = contents(map)?;
     let p: [f32; 3] = floats(inst, joaat("position"))?;
@@ -409,6 +410,19 @@ mod tests {
         ]
         .concat();
         assert_eq!(u32s(&interior_block(root, inst).unwrap()), want);
+        // the interior alone in its file, with places of things that aren't in it: the same block without a list
+        {
+            let things = x.find("<_0xCCAB9307").unwrap()..x.find(r#"<Item type="_0x09CC28BE">"#).unwrap();
+            let alone = [&x[..things.start], r#"<_0xCCAB9307 n="1">"#, &x[things.end..]].concat();
+            let alone = alone.replace("<Item>1</Item>", "<Item>41</Item><Item>42</Item>");
+            let doc = roxmltree::Document::parse(&alone).unwrap();
+            let map = doc.root_element();
+            let inst = placed(map, true).unwrap().unwrap();
+            assert_eq!(items(map, THINGS).unwrap().len(), 1);
+            let mut want = want[..want.len() - 4].to_vec();
+            want[0x11..0x13].fill(0);
+            assert_eq!(u32s(&interior_block(map, inst).unwrap()), want);
+        }
         // a map named that nothing knows
         let e = format!("{:#}", map_block(root, &|_| None).unwrap_err());
         assert!(e.contains("0x000000AB") && e.contains("full name"), "{e}");
@@ -474,7 +488,7 @@ mod tests {
         let mut paths = Vec::new();
         walk(&ctx, &ctx.open(&top).unwrap().0, &top, &mut paths);
         assert!(!paths.is_empty());
-        // the same but for the sign of a zero in the turn, and the order of the list
+        // the same but for the sign of a zero in the turn, and the order of the list, which the game doesn't keep to either
         let alike = |b: &[u8]| {
             let mut head = b[..0x68].to_vec();
             for o in [0x14, 0x38, 0x3C, 0x4C] {
@@ -486,8 +500,8 @@ mod tests {
             ids.sort_unstable();
             (head, ids)
         };
-        // maps, their blocks that differ, interiors, theirs that differ, parents that differ
-        let one = |path: &str, ctx: &Ctx, n: &mut [usize; 5]| {
+        // maps, their blocks that differ, interiors, theirs that differ, parents that differ, interiors whose list isn't in their file
+        let one = |path: &str, ctx: &Ctx, n: &mut [usize; 6]| {
             let (a, _) = ctx.open(path).unwrap();
             let (toc, raws) = a.raw_toc(&ctx.exe).unwrap();
             let kinds = rpf::block_kinds(&a.header, &toc).unwrap();
@@ -525,8 +539,21 @@ mod tests {
                 assert_eq!(placed.len(), stock.is_some() as usize, "{path}/{}", ctx.name(e));
                 let Some(stock) = stock else { continue };
                 n[2] += 1;
-                let ours = interior_block(map, placed[0]).unwrap();
-                n[3] += (alike(&ours) != alike(&stock)) as usize;
+                let mut ours = interior_block(map, placed[0]).unwrap();
+                // alone in its file, and the table has an ID for each place it lists: those things aren't in the file
+                let listed = field(placed[0], 0x4578_D050).and_then(|l| items(l, 0x9150_1139)).map_or(0, |l| l.len());
+                if items(map, THINGS).unwrap().len() == 1 && listed > 0 && stock.len() == 0x68 + 8 * listed && ours[0x44..0x4C] == [0; 8] {
+                    n[5] += 1;
+                    ours[0x44..0x48].copy_from_slice(&0x68u32.to_le_bytes());
+                    ours[0x48..0x4C].copy_from_slice(&(listed as u32).to_le_bytes());
+                    ours.extend_from_slice(&stock[0x68..]);
+                }
+                if alike(&ours) != alike(&stock) {
+                    n[3] += 1;
+                    if n[3] < 4 {
+                        eprintln!("{path}/{}: another interior block\n{ours:02x?}\n{stock:02x?}", ctx.name(e));
+                    }
+                }
             }
         };
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -535,7 +562,7 @@ mod tests {
                 .map(|_| {
                     s.spawn(|| {
                         let (_, ctx) = crate::tests::game().unwrap();
-                        let mut n = [0; 5];
+                        let mut n = [0; 6];
                         while let Some(p) = paths.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                             one(p, &ctx, &mut n);
                         }
@@ -543,9 +570,10 @@ mod tests {
                     })
                 })
                 .collect();
-            workers.into_iter().map(|w| w.join().unwrap()).fold([0; 5], |a, b| std::array::from_fn(|i| a[i] + b[i]))
+            workers.into_iter().map(|w| w.join().unwrap()).fold([0; 6], |a, b| std::array::from_fn(|i| a[i] + b[i]))
         });
-        println!("{} archives: {} maps, {} with another block; {} interiors, {} with another block; {} with another parent", paths.len(), total[0], total[1], total[2], total[3], total[4]);
+        println!("{} archives: {} maps, {} with another block; {} interiors, {} with another block, {} whose list isn't in their file; {} with another parent", paths.len(), total[0], total[1], total[2], total[3], total[5], total[4]);
         assert_eq!((total[1], total[3], total[4]), (0, 0, 0));
+        assert!(total[5] <= 7, "1.0.2.1 has 7 interiors whose list isn't in their file, not {}", total[5]);
     }
 }
