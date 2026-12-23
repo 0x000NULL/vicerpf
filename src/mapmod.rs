@@ -66,6 +66,10 @@ const MOST_PIXELS: u64 = 8192 * 8192;
 /// The most things a mod may place, and the most props they may become.
 const MOST_PLACED: usize = 100_000;
 
+/// The most collision files a map gets, and the most bytes of the mod's `.ybn` files that go into them. An interior that
+/// is placed many times has its own copy at each place.
+const MOST_GROUND: (usize, u64) = (4096, 512 << 20);
+
 /// Shaders whose picture is see-through or lies on another surface, for a file that does not say so itself (see
 /// `shows_through`). A prop's picture is solid, so these would be black or flat panes.
 const SEE_THROUGH: [&str; 35] = [
@@ -254,8 +258,9 @@ fn stands(m: &Mod, left: &mut Left) -> Result<(Vec<Stand>, Vec<Room>)> {
         };
         // an interior stores its own turn as it is, and what is in it the other way round
         let q = place::unit(e.rotation.map(f64::from));
-        let on = |set: u32| e.interior.as_ref().is_some_and(|s| s.contains(&set));
-        more(i.entities.len() + i.sets.iter().map(|s| s.1.len()).sum::<usize>())?;
+        let on: HashSet<u32> = e.interior.iter().flatten().copied().collect();
+        let on = |set: u32| on.contains(&set);
+        more(i.entities.len() + i.sets.len() + i.sets.iter().map(|s| s.1.len()).sum::<usize>())?;
         for c in i.entities.iter().chain(i.sets.iter().filter(|s| on(s.0)).flat_map(|s| s.1.iter().map(|x| &x.1))) {
             let v = place::turned(back(q), c.position);
             let p = std::array::from_fn(|k| e.position[k] + v[k]);
@@ -382,6 +387,55 @@ struct Piece {
     bounds: Box3,
     centre: [f32; 3],
     radius: f32,
+    /// the model's collision is in this one
+    solid: bool,
+}
+
+/// Where the collision that goes into a model comes from.
+#[derive(Debug, PartialEq)]
+enum Solid<'a> {
+    /// the model file itself
+    Model,
+    /// the `.ybn` that an archetype names: its name and path
+    File(&'a str, &'a Path),
+    /// the model file has some, but no archetype names it
+    Unused,
+    None,
+}
+
+/// The collision of a model that `types` show, None for a thing placed without an archetype. One model can have more
+/// than one archetype, and the props of it are the same for all, so any of them is enough. `inside` says that the model
+/// file has some.
+fn solid_of<'a>(m: &'a Mod, types: &[Option<&Archetype>], inside: bool) -> Solid<'a> {
+    if inside && types.iter().any(|a| a.is_none_or(|a| a.physics == a.name)) {
+        return Solid::Model;
+    }
+    let named: HashSet<u32> = types.iter().flatten().map(|a| a.physics).collect();
+    match m.collision.iter().find(|(s, _)| named.contains(&joaat(s))) {
+        Some((stem, path)) => Solid::File(stem, path),
+        None if inside => Solid::Unused,
+        None => Solid::None,
+    }
+}
+
+/// The box of the collision in `made`, a file of GTA VI.
+fn ground_box(made: &[u8]) -> Result<Box3> {
+    let (virt, blocks) = modpack::resource_file(made.to_vec());
+    let ground = bound::meshes(&blocks, virt.unwrap_or(blocks.len() as u64) as usize)?;
+    Ok(ground.iter().flat_map(|x| &x.positions).fold(place::NOTHING, |b, p| place::join(b, (*p, *p))))
+}
+
+/// How far two boxes are from each other along the axis where that is most, 0 when they touch.
+fn apart(a: Box3, b: Box3) -> f32 {
+    (0..3).map(|k| (a.0[k] - b.1[k]).max(b.0[k] - a.1[k])).fold(0.0, f32::max)
+}
+
+/// Stops before more collision is made than fits in memory. `sizes` has the bytes of each file, once for each place.
+fn not_too_much(sizes: impl Iterator<Item = u64>) -> Result<()> {
+    let (n, bytes) = sizes.fold((0, 0u64), |(n, b), s| (n + 1, b.saturating_add(s)));
+    let (most, room) = MOST_GROUND;
+    ensure!(n <= most && bytes <= room, "the map would get {n} collision files, made from {} MB of .ybn, and {most} and {} MB are the most: leave some out with --skip", bytes >> 20, room >> 20);
+    Ok(())
 }
 
 /// Points the prop's three texture parameters at its own pictures.
@@ -422,9 +476,9 @@ fn stem(set: &str, model: &str) -> String {
 }
 
 /// The props of a model, and the collision file that went into them, by the joaat of its name. As in GTA V, a collision
-/// file that the archetype names goes with the model wherever that stands.
+/// file that an archetype names goes with the model wherever that stands.
 #[allow(clippy::too_many_arguments)]
-fn pieces(set: &str, m: &Mod, model: u32, archetype: Option<&Archetype>, donor: &(Vec<u8>, u64), pictures: &mut Pictures, left: &mut Left, notes: &mut Vec<String>) -> Result<(Vec<Piece>, Option<u32>)> {
+fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], donor: &(Vec<u8>, u64), pictures: &mut Pictures, left: &mut Left, notes: &mut Vec<String>) -> Result<(Vec<Piece>, Option<u32>)> {
     let (name, path) = &m.models[&model];
     let d = std::fs::read(path)?;
     let read = ydr::read(&d, name)?;
@@ -434,12 +488,19 @@ fn pieces(set: &str, m: &Mod, model: u32, archetype: Option<&Archetype>, donor: 
     let virt = data.len();
     data.extend(p);
     let shaders = ydr::shaders_of(&R { d: &data, virt }, 0, |_| false, &mut 0)?;
-    let mut solid = None;
-    if (!read.collision.triangles.is_empty() || !read.collision.left.is_empty()) && archetype.is_none_or(|a| a.physics == a.name) {
-        solid = Some((d.clone(), None));
-    } else if let Some((stem, path)) = archetype.and_then(|a| m.collision.iter().find(|(s, _)| joaat(s) == a.physics)) {
-        solid = Some((std::fs::read(path)?, Some(joaat(stem))));
+    let inside = !read.collision.triangles.is_empty() || !read.collision.left.is_empty();
+    let (mut solid, mut lies) = (None, None);
+    match solid_of(m, archetypes, inside) {
+        Solid::Model => solid = Some((d.clone(), None)),
+        Solid::File(stem, path) => {
+            let d = std::fs::read(path)?;
+            lies = zbn::convert(&d, &bound::IDENTITY).and_then(|x| ground_box(&x.0)).ok().map(|b| (stem, b));
+            solid = Some((d, Some(joaat(stem))));
+        }
+        Solid::Unused => notes.push(format!("{name}: it has collision inside, but its .ytyp does not name it, so you walk through it")),
+        Solid::None => {}
     }
+    let textures = archetypes.iter().flatten().map(|a| a.textures).find(|t| *t != 0).unwrap_or(0);
     let mut from = None;
     let stem = stem(set, name);
     let mut out = Vec::new();
@@ -454,7 +515,7 @@ fn pieces(set: &str, m: &Mod, model: u32, archetype: Option<&Archetype>, donor: 
             no("without a picture");
             continue;
         };
-        let Some((picture, holes)) = pictures.get(set, m, model, &own, archetype.map_or(0, |a| a.textures), texture) else {
+        let Some((picture, holes)) = pictures.get(set, m, model, &own, textures, texture) else {
             no("whose picture is not in the mod, or does not decode");
             continue;
         };
@@ -488,16 +549,24 @@ fn pieces(set: &str, m: &Mod, model: u32, archetype: Option<&Archetype>, donor: 
             blocks[o..o + 4 * n].copy_from_slice(&f[..n].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
         }
         blocks[INSIDE..INSIDE + 8].fill(0);
+        let mut has = false;
         if let Some((d, file)) = solid.take() {
             match zbn::inside(&blocks, virt, &d, &bound::IDENTITY) {
-                Ok((b, v, _)) => (blocks, virt, from) = (b, v, file),
+                Ok((b, v, _)) => (blocks, virt, from, has) = (b, v, file, true),
                 Err(e) => notes.push(format!("{name}: its own collision is left out, so you fall through it: {e:#}")),
             }
         }
-        out.push(Piece { name: format!("{stem}_{}", out.len() + 1), picture, blocks, virt, bounds, centre, radius });
+        out.push(Piece { name: format!("{stem}_{}", out.len() + 1), picture, blocks, virt, bounds, centre, radius, solid: has });
     }
     if solid.is_some() {
         notes.push(format!("{name}: none of its parts could be converted, so its collision is left out too"));
+    }
+    if let (Some((stem, ground)), true) = (lies, out.iter().any(|p| p.solid)) {
+        let shape = out.iter().fold(place::NOTHING, |b, p| place::join(b, p.bounds));
+        let far = apart(ground, shape);
+        if far > FAR {
+            notes.push(format!("{stem}.ybn is {far:.0} m away from its model {name}, so you may fall through that: it can be made for a fixed spot of the GTA V map"));
+        }
     }
     Ok((out, from))
 }
@@ -525,7 +594,7 @@ fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, left: &mut L
             }
         } else if used.contains(&hash) {
         } else if models.contains(&hash) {
-            *left.entry("collision files of models that are not in the map or could not be converted".into()).or_default() += 1;
+            *left.entry("collision files of models that are not in the map, could not be converted or have other collision already".into()).or_default() += 1;
         } else {
             out.push((stem.clone(), path.clone(), spot));
         }
@@ -576,7 +645,14 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     ensure!(!stands.is_empty(), "nothing of the mod is placed by its maps, so there is no place to build. {}", listed(&left));
 
     // the pictures the models name, then the props
-    let models: BTreeMap<u32, u32> = stands.iter().rev().map(|s| (s.model, s.archetype)).collect();
+    let mut models: BTreeMap<u32, (usize, Vec<u32>)> = BTreeMap::new();
+    for s in &stands {
+        let (n, l) = models.entry(s.model).or_default();
+        *n += 1;
+        if !l.contains(&s.archetype) {
+            l.push(s.archetype);
+        }
+    }
     let mut wanted = BTreeSet::new();
     for h in models.keys() {
         // one that does not read is reported below
@@ -602,9 +678,13 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     let [donor] = place::starts(ctx, game, [(PROPS, &format!("{PROP}.zdr"))])?;
     let mut props: BTreeMap<u32, Vec<Piece>> = BTreeMap::new();
     let mut used = HashSet::new();
-    for (&model, archetype) in &models {
-        match pieces(set, &m, model, m.types.get(archetype), &donor, &mut pictures, &mut left, &mut notes) {
+    let mut all = 0;
+    for (&model, (times, archetypes)) in &models {
+        let archetypes: Vec<_> = archetypes.iter().map(|a| m.types.get(a)).collect();
+        match pieces(set, &m, model, &archetypes, &donor, &mut pictures, &mut left, &mut notes) {
             Ok((l, file)) => {
+                all += times * l.len();
+                ensure!(all <= MOST_PLACED, "the map would place more than {MOST_PLACED} props: leave some out with --skip");
                 props.insert(model, l);
                 used.extend(file);
             }
@@ -613,9 +693,6 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     }
     let count: usize = props.values().map(Vec::len).sum();
     ensure!(count > 0, "no model of the mod could be converted. {} {}", listed(&left), notes.join(". "));
-
-    let all: usize = stands.iter().map(|s| props.get(&s.model).map_or(0, Vec::len)).sum();
-    ensure!(all <= MOST_PLACED, "the map would place {all} props, and {MOST_PLACED} is the most: leave some out with --skip");
 
     // where they stand
     let mut known = HashMap::new();
@@ -654,12 +731,13 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         })
     });
     let mut solid = Vec::new();
-    for (stem, path, spot) in solids(&m, &rooms, &used, spot, &mut left) {
+    let grounds = solids(&m, &rooms, &used, spot, &mut left);
+    // one that is gone is reported below
+    not_too_much(grounds.iter().map(|g| std::fs::metadata(&g.1).map_or(0, |f| f.len())))?;
+    for (stem, path, spot) in grounds {
         match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|d| zbn::convert(&d, &spot.matrix())) {
             Ok((made, _)) => {
-                let (virt, blocks) = modpack::resource_file(made.clone());
-                let ground = bound::meshes(&blocks, virt.unwrap_or(blocks.len() as u64) as usize)?;
-                let g = ground.iter().flat_map(|x| &x.positions).fold(place::NOTHING, |b, p| place::join(b, (*p, *p)));
+                let g = ground_box(&made)?;
                 let past = (0..2).map(|k| (b.0[k] - g.0[k]).max(g.1[k] - b.1[k])).fold(0.0, f32::max);
                 if past > FAR {
                     notes.push(format!("{stem}.ybn reaches {past:.0} m past the models. If it is GTA V's own ground, leave it out with --skip {stem}.ybn"));
@@ -730,6 +808,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         "files": in_package,
     });
     files.insert(MANIFEST.into(), format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes());
+    let with = props.values().flatten().filter(|p| p.solid).count();
     write_folder(out, &files, |tmp| {
         for (n, want) in &sizes {
             let (a, _) = ctx.open_unmapped(&format!("{}/data/{n}.rpf", tmp.join(PACK_FILE).display())).with_context(|| format!("reading back {n}"))?;
@@ -742,12 +821,15 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     } else if ctx.json {
         crate::emit(&mut std::io::stdout(), serde_json::json!({
             "written": out, "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
-            "pictures": used, "collision": solid.len(), "lamps": ask.lamps.len(), "left_out": left, "notes": notes,
+            "pictures": used, "collision": solid.len(), "solid_props": with, "lamps": ask.lamps.len(), "left_out": left, "notes": notes,
         }))?;
     } else {
         let [models, ground, maps, types, textures] = m.counts;
         println!("read {}, {}, {}, {}, {}", many(models, ".ydr"), many(ground, ".ybn"), many(maps, ".ymap"), many(types, ".ytyp"), many(textures, ".ytd"));
         println!("{set} is in {}: {}, placed {} times, {}, {}", out.display(), many(count, "new prop"), placed.notes.placed, many(used, "picture"), many(solid.len(), "collision file"));
+        if with > 0 {
+            println!("  {} with collision inside", many(with, "prop"));
+        }
         println!("  in GTA VI it goes from {} to {}", b.0.map(|v| format!("{v:.1}")).join(","), b.1.map(|v| format!("{v:.1}")).join(","));
         println!("  the point {} of the GTA V map is now at {}, turned {} degrees", at(spot.from), at(spot.at), spot.turn);
         if !ask.lamps.is_empty() {
@@ -755,8 +837,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         }
         left.iter().for_each(|(why, n)| println!("  left out: {n} {why}"));
         notes.iter().for_each(|n| println!("  {n}"));
-        if solid.is_empty() {
-            println!("  WARNING: the mod has no collision file that fits, so you may fall through its floors");
+        if solid.is_empty() && with == 0 {
+            println!("  WARNING: the mod has no collision that fits, so you may fall through its floors");
         }
         println!("Put it in the game in two steps, with the game closed:");
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
@@ -885,6 +967,34 @@ mod tests {
         let of = |n: usize| a_mod(&["chair"], vec![archetype("bar", "bar", Some(inside.clone()))], vec![entity("bar", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0); n]);
         assert_eq!(stands(&of(99), &mut Left::new()).unwrap().0.len(), 99_000);
         assert!(stands(&of(60_000), &mut Left::new()).is_err());
+
+        // empty rooms are cheap, but the collision of each is a file of its own
+        let empty = Interior { entities: Vec::new(), ..inside };
+        let mut m = a_mod(&[], vec![archetype("bar", "bar", Some(empty))], vec![entity("bar", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0); 5000]);
+        m.collision.insert("bar".into(), PathBuf::from("bar"));
+        let rooms = stands(&m, &mut Left::new()).unwrap().1;
+        let l = solids(&m, &rooms, &HashSet::new(), Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 }, &mut Left::new());
+        assert_eq!(l.len(), 5000);
+        assert!(not_too_much(l.iter().map(|_| 100)).is_err());
+        assert!(not_too_much([1 << 20; 512].into_iter()).is_ok() && not_too_much([1 << 20; 513].into_iter()).is_err());
+        assert!(not_too_much([u64::MAX; 2].into_iter()).is_err());
+    }
+
+    #[test]
+    fn any_archetype_of_a_model_can_give_its_collision() {
+        let mut m = a_mod(&["wall"], Vec::new(), Vec::new());
+        m.collision.insert("floor".into(), PathBuf::from("floor.ybn"));
+        let of = |name: &str, physics: u32| Archetype { physics, ..archetype(name, "wall", None) };
+        let (bare, own, named) = (of("a", 0), of("wall", joaat("wall")), of("b", joaat("floor")));
+        let file = Solid::File("floor", Path::new("floor.ybn"));
+        assert_eq!(solid_of(&m, &[Some(&bare), Some(&named)], false), file);
+        assert_eq!(solid_of(&m, &[Some(&named), Some(&bare)], true), file);
+        assert_eq!(solid_of(&m, &[Some(&bare), Some(&own)], true), Solid::Model);
+        assert_eq!(solid_of(&m, &[None], true), Solid::Model);
+        assert_eq!(solid_of(&m, &[Some(&bare)], true), Solid::Unused);
+        assert_eq!(solid_of(&m, &[Some(&own), None], false), Solid::None);
+        let a = ([0.0; 3], [2.0; 3]);
+        assert_eq!([apart(a, ([1.0; 3], [9.0; 3])), apart(a, ([1.0, 1.0, 62.0], [2.0, 2.0, 63.0])), apart(([1.0, 1.0, 62.0], [2.0, 2.0, 63.0]), a)], [0.0, 60.0, 60.0]);
     }
 
     #[test]
