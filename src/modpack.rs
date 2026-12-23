@@ -1315,7 +1315,7 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
         } else if ctx.json {
             println!("{}", serde_json::json!({ (if is_store(&b.rel) { "store" } else { "archive" }): b.rel, "written": b.dest, "files": b.files, "signed": b.signed }));
         } else {
-            println!("{}: {} files -> {}{}", b.rel, b.files, b.dest.display(), if b.signed { " (in place: its signature still holds)" } else { "" });
+            println!("{}: {} files -> {}{}", b.rel, b.files, b.dest.components().collect::<PathBuf>().display(), if b.signed { " (in place: its signature still holds)" } else { "" });
         }
         written.push(b.rel.clone());
     }
