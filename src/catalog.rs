@@ -593,10 +593,10 @@ fn vehicle_model(ctx: &Ctx, game: &Path, key: u64) -> Result<(String, Vec<String
 }
 
 /// The metapeds archives of packs.rpf's `packs/base/models/`, which hold the drawables (`.zdd`) peds are dressed with.
-const METAPEDS: [&str; 33] = ["a", "animals", "b", "c", "cutscene_a_f", "cutscene_g_l", "cutscene_m_r", "cutscene_s_z", "d", "e", "f", "g", "h", "hair", "hand", "head_fb", "head_fo", "head_fr", "head_mb", "head_mo", "head_mr", "j", "l", "m", "n", "p", "player", "r", "s", "t", "u", "v", "w"];
+pub(crate) const METAPEDS: [&str; 33] = ["a", "animals", "b", "c", "cutscene_a_f", "cutscene_g_l", "cutscene_m_r", "cutscene_s_z", "d", "e", "f", "g", "h", "hair", "hand", "head_fb", "head_fo", "head_fr", "head_mb", "head_mo", "head_mr", "j", "l", "m", "n", "p", "player", "r", "s", "t", "u", "v", "w"];
 
 /// The joaat hash in the child `tag` of a kit's record, written as 0x and hex digits or as the name itself.
-fn kit_hash(n: roxmltree::Node, tag: &str) -> Option<u32> {
+pub(crate) fn kit_hash(n: roxmltree::Node, tag: &str) -> Option<u32> {
     kit_text_hash(n.children().find(|c| c.has_tag_name(tag))?.text()?)
 }
 
@@ -783,7 +783,7 @@ fn kit_xml(ctx: &Ctx, exe: &Path, game: &Path, key: u64) -> Result<Option<String
 
 /// The drawables `want` (by name64) as paths of the metapeds archives, in that order, each once. An error when one is
 /// in none of them.
-fn metaped_paths(ctx: &Ctx, game: &Path, want: &[u64]) -> Result<Vec<String>> {
+pub(crate) fn metaped_paths(ctx: &Ctx, game: &Path, want: &[u64]) -> Result<Vec<String>> {
     let mut found = Vec::new();
     for m in METAPEDS {
         let rest = format!("packs/base/models/metapeds_{m}.rpf");

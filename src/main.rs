@@ -42,6 +42,7 @@ mod mods;
 mod natives;
 mod navmesh;
 mod newcar;
+mod newped;
 mod package;
 mod patch;
 mod pedfit;
@@ -743,6 +744,33 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModCmd,
     },
+    /// Add peds to the game under names of their own
+    Ped {
+        #[command(subcommand)]
+        cmd: PedCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum PedCmd {
+    /// Copy a ped of the game under a new name, with a body and picture of your own if you give them
+    Copy {
+        /// The game's folder
+        game: PathBuf,
+        /// The ped to copy, like cs_ricardo_diaz
+        donor: String,
+        /// The new ped's name: a to z, 0 to 9 and _
+        name: String,
+        /// The folder to write; one this command wrote gets the ped added to it
+        #[arg(short, long)]
+        out: PathBuf,
+        /// A folder with the donor's piece at its three levels of detail, with a body of your own in them
+        #[arg(long, value_name = "DIR", requires = "picture")]
+        body: Option<PathBuf>,
+        /// The new ped's picture: a PNG of 1024x1024, opaque
+        #[arg(long, value_name = "PNG")]
+        picture: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1370,6 +1398,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } } => game.clone(),
+        Cmd::Ped { cmd: PedCmd::Copy { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: Some(game), .. } } => game.clone(),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Gta5 { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
@@ -1537,6 +1566,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
+        Cmd::Ped { cmd: PedCmd::Copy { game, donor, name, out, body, picture } } => newped::copy(&ctx, &newped::Copy { game: &game, donor: &donor, name: &name, out: &out, body: body.as_deref(), picture: picture.as_deref() }),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: false } } => modpack::pack(&ctx, &game, &src, &out),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: true } } => {
             for w in modpack::pack_loose(&ctx, &game, &src, &out)? {

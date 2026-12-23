@@ -1268,6 +1268,37 @@ Start with the first one, it's how the game's own prop packs do it. A `.ztyp` wi
 work: the game loads it and lets it go again before you can see the prop. A `PERMANENT_ITYP_FILE` line in a pack of
 your own does nothing. Both packs were in the game at the same time, so neither has been tried alone.
 
+### A new ped
+
+`vicerpf ped copy "C:\Games\GTA6" cs_ricardo_diaz my_ped -o my_peds` copies a ped of the game under a name of its own.
+The game then has one more ped, `my_ped`, and no ped of its own changes. The new one has the donor's skeleton, so it
+moves with the same animations, and the donor's outfits.
+
+1. Pick a donor: a ped of the game with the right build and voice. One without outfits or kits of its own is refused.
+2. Run the command. To add a second ped, run it again with the same `-o`. All the peds go in one pack, because the game
+   keeps only the last table of outfits it reads.
+3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder. `mod install` can't carry a whole new
+   pack yet, so do this before the next step.
+4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
+5. Spawn the ped by its name, with a trainer or a script.
+
+Without more options the ped looks like its donor. `--picture my_ped.png` gives it a picture of its own on the donor's
+body: a PNG of 1024x1024, opaque. `--body DIR` with `--picture` gives it a body of its own too. DIR has the donor's
+piece at its three levels of detail under the donor's file names, for cs_ricardo_diaz:
+`cs_ricky_diaz_legacypedcs_mr1_000_fullbody_ws00_full.zdd`, `...+hi.zdd` and `...+lo.zdd`. For both options the donor
+has to wear one piece for its whole body, or the command says so and writes nothing.
+
+| In the folder | What it is |
+|---|---|
+| `own/rpf/pack/q/q.rpf` | the pack: a ped list, the game's table of outfits with yours added, the kits, and the pieces with their lists of assets |
+| `package/` | a mod for `mod install`: the pictures, and three pairs in `appdata0.rpf/install.dat` that mount the pack |
+
+- The names are 1 to 24 of `a` to `z`, `0` to `9` and `_`, and can't be those of a ped the game has.
+- A mod loader newer than v0.2.5 is needed. With an older one the game stops at start.
+- The table of outfits is the whole one of your game's build. After a game update, make the peds again.
+- Two mods that each bring a table of outfits don't add up: the game uses one of them. Put the peds in one folder.
+- With `--body` the donor's bump and mask pictures are left out, they are painted for its own body.
+
 ## GTA V mods
 
 `vicerpf gta5 ls <mod>` lists what is in a GTA V mod, with no game folder. It takes an `.oiv` package, an `.rpf`
