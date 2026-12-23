@@ -453,7 +453,9 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     converted.entry(i).or_default().push((format!(".{ext}"), file));
                     continue;
                 }
-                r.warnings.push(format!("{path}: no such entry, so it is added; the game reads it only where something names it"));
+                // collision is read by its box in the archive's table, not by name
+                let by_name = if path.to_ascii_lowercase().ends_with(".zbn") { "" } else { "; the game reads it only where something names it" };
+                r.warnings.push(format!("{path}: no such entry, so it is added{by_name}"));
                 let rel = parts.join("/");
                 // RBF0 XML (as `convert` writes it) is added as the file it describes, named without `.xml`;
                 // an XML file is read as a replacement's is (UTF-16 is refused)
@@ -877,6 +879,7 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                     (bytes, Some(virt))
                 }
             };
+            ensure!(write::same_box(&ctx.exe, &a, &e, &bytes)?, "it covers another area than the game's own, and the game goes by the box in the archive's table, which a loose file cannot change: pack it without --loose");
             write::loose_resource(&rsc, &bytes, virt)
         })();
         match made {

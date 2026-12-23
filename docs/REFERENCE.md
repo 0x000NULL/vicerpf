@@ -1132,10 +1132,12 @@ give the whole path. Two entries of one type cannot take the same name.
 An entry the archive doesn't have is added. A resource can be added only where its type has no physical block,
 as text tables don't: a new `.zldbmt` in a language archive takes the location of one of its tables, with its own
 sizes. The game loads a table its language's `textdatabases.zmt` names, so add its name there too (an `<Item>` in
-the list, `n` raised). Collision (`.zbn`) can be added too. It is stored as a resource, also in an archive that has
-no `.zbn` yet. The game loads it by a box in the archive's own table, which vicerpf writes from the file's outer
-shape, for an added file and for a replaced one. An archive whose table has no such box takes no `.zbn`: use one
-that has some. Added collision has not been tried in the game yet.
+the list, `n` raised). Collision (`.zbn`) can be added too. It is stored as a resource, also in an archive whose
+`.zbn` files were all taken out. The game loads it by a box in the archive's own table, which vicerpf writes from the
+file's outer shape, for an added file and for a replaced one. An archive whose table has no such box takes no `.zbn`:
+use one that has some. When the box of a replaced file changes, `mod pack` rebuilds the archive instead of writing
+it in place, and `mod live` asks you to restart the game. A new `.zbn` goes in without its `RSC8`
+header. Added collision has not been tried in the game yet.
 Other resources (models, texture dictionaries) are replaced, not added.
 
 `repack` takes a file named by its hash (`0123456789abcdef.zmap`, as `extract` names an entry without a known
@@ -1270,7 +1272,8 @@ streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through 
 resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, or from the mod's
 whole file for it with the edits that come after that file, so no archive is rebuilt
 for it, not even a 76 GB levels.rpf. A
-file the mod already has under `stream/` is copied when it reads as a loose resource. `vicerpf cat --loose <entry>`
+file the mod already has under `stream/` is copied when it reads as a loose resource. A `.zbn` that covers another
+area than the game's own is refused: its box is in the archive's table, so pack it without `--loose`. `vicerpf cat --loose <entry>`
 writes one from an entry of the game, which is how a mod adds a model under a new name
 (`cat --loose ...\mint_sign_biohazard_01a.zdr > stream\vh_sign.zdr`, plus its archetype in a `.ztyp`). The folder is
 the `data/` of a ViceHook mod package with loose files, and goes into `mods\loose\<mod>\` as it is.

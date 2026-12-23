@@ -306,6 +306,9 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     let runs = array_runs(&a.header, &toc).with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
     let has = |c: u64| a.columns.iter().any(|x| x.0 == c);
     ensure!(has(COL_NAME), "{}: no name column", a.label);
+    if let Some(c) = a.columns.iter().find(|c| c.0 == COL_BOX && c.2 != 28) {
+        ensure!(changes.iter().all(|c| c.ty != Some(TYPE_BOUNDS)), "{}: its box column has {} bytes an entry, not the game's 28, so no .zbn goes in", a.label, c.2);
+    }
 
     // A change replaces the entry of its name and type: two entries of an archive may share a name hash
     // (6,705 entries share one with an earlier entry, none also its type). A change without a type (a
@@ -486,15 +489,24 @@ fn copy(a: &Archive, from: u64, to: u64, out: &mut dyn Write) -> Result<()> {
 /// Where `changes` go when written in place: each replaces an entry of `a` with contents of the entry's own
 /// size (and virtual size), stored in the entry's own bytes: the same chunks, each compressed into no more than
 /// its stored length and padded with zeros, encrypted again under the entry's own cipher. Nothing in the table
-/// of contents changes, so the archive's signature still holds. An error says why a change does not fit.
+/// of contents changes, so the archive's signature still holds. An error says why a change does not fit: so does
+/// a `.zbn` whose box is not the one in the table (`same_box`).
 pub fn patch_plan(exe: &Exe, a: &Archive, changes: &[Change]) -> Result<Vec<(u64, Vec<u8>)>> {
     let mut out = Vec::new();
+    let mut raws = None;
     for c in changes {
-        let mut hits = a.entries.iter().filter(|e| e.name == c.name && (c.ty.is_none() || e.ty == c.ty));
-        let e = hits.next().with_context(|| format!("entry {:016x} is not in {}: an added entry changes the table of contents", c.name, a.label))?;
+        let mut hits = a.entries.iter().enumerate().filter(|(_, e)| e.name == c.name && (c.ty.is_none() || e.ty == c.ty));
+        let (i, e) = hits.next().with_context(|| format!("entry {:016x} is not in {}: an added entry changes the table of contents", c.name, a.label))?;
         ensure!(hits.next().is_none(), "{}: two entries are named {:016x}", a.label, c.name);
         ensure!(c.bytes.len() as u64 == e.size, "{}: entry {:016x} is {} bytes, the new contents {}", a.label, c.name, e.size, c.bytes.len());
         ensure!(c.virt.is_none_or(|v| v == e.virt), "{}: entry {:016x}: its virtual block would change size", a.label, c.name);
+        if e.ty == Some(TYPE_BOUNDS) {
+            if raws.is_none() {
+                raws = Some(a.raw_toc(exe)?.1);
+            }
+            let same = row_has_box(&raws.as_ref().unwrap()[i], &c.bytes).with_context(|| format!("{}: entry {:016x}", a.label, c.name))?;
+            ensure!(same, "{}: entry {:016x} covers another area than its box in the table of contents", a.label, c.name);
+        }
         out.push((e.offset, in_place(exe, a, e, &c.bytes).with_context(|| format!("{}: entry {:016x}", a.label, c.name))?));
     }
     Ok(out)
@@ -598,7 +610,9 @@ const BOUNDS_LOC: [u8; 20] = [2, 0, 0, 0, 0xF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 /// one (a new entry) the children's type flags tell it, as in all 92,199 of the game's: 1 when each is 2 (`hi@`
 /// files), 2 when each is 0x800000000000 (low poly area code files), else 0.
 pub fn zbn_box(b: &[u8], kind: Option<u8>) -> Result<[u8; 28]> {
+    ensure!(!b.starts_with(b"RSC8"), "it still has its 16-byte RSC8 header: take that off first");
     ensure!(b.len() >= 0xA0, "not a collision resource: {} bytes", b.len());
+    ensure!(b[0x10] == 6, "not a collision resource: its root shape is of kind {}, not 6 as in all of the game's", b[0x10]);
     let mut out = [0u8; 28];
     // the game's went through text ("%.6f"): so do these, and all 92,199 come out as they are
     for (o, at) in [0x30, 0x34, 0x38, 0x20, 0x24, 0x28].into_iter().enumerate() {
@@ -610,10 +624,27 @@ pub fn zbn_box(b: &[u8], kind: Option<u8>) -> Result<[u8; 28]> {
     let every = |ty: u64| {
         let (p, n) = (rd64(b, 0x88), rd16(b, 0x98) as usize);
         let at = (p & 0x0FFF_FFFF) as usize;
-        b[0x10] == 6 && p >> 28 == 5 && n > 0 && at + 16 * n <= b.len() && (0..n).all(|i| rd64(b, at + 16 * i) == ty)
+        p >> 28 == 5 && n > 0 && at + 16 * n <= b.len() && (0..n).all(|i| rd64(b, at + 16 * i) == ty)
     };
     out[24] = kind.unwrap_or_else(|| if every(2) { 1 } else if every(0x8000_0000_0000) { 2 } else { 0 });
     Ok(out)
+}
+
+/// Whether the box in the row `raw` is the one of the collision resource `b`. A row without a box is not.
+fn row_has_box(raw: &RawValues, b: &[u8]) -> Result<bool> {
+    let old = raw.iter().find(|v| v.0 == COL_BOX).map(|v| &v.1[..]);
+    let new = zbn_box(b, old.and_then(|o| o.get(24).copied()))?;
+    Ok(old == Some(&new[..]))
+}
+
+/// Whether `a`'s table of contents already gives its entry `e` the box of the contents `b`: true for any type but
+/// collision (`.zbn`). Where it doesn't, the game loads the new contents only once the archive is rebuilt.
+pub fn same_box(exe: &Exe, a: &Archive, e: &crate::rpf::Entry, b: &[u8]) -> Result<bool> {
+    if e.ty != Some(TYPE_BOUNDS) {
+        return Ok(true);
+    }
+    let i = a.entries.iter().position(|x| (x.name, x.ty) == (e.name, e.ty)).with_context(|| format!("entry {:016x} is not in {}", e.name, a.label))?;
+    row_has_box(&a.raw_toc(exe)?.1[i], b)
 }
 
 /// Puts in the row `raw` of a new or replaced collision resource what the game loads it by, and returns the form to
@@ -1956,12 +1987,23 @@ mod tests {
         let big = [40.0, 85.0, 30.0];
         let a3 = build(&a1, vec![change(2, 6, zbn(lo, big, 0x3E))], &p[3]);
         assert_eq!(boxes(&a3), HashMap::from([(1, want[&1].clone()), (2, Some(box_row(lo, big, 1))), (4, want[&4].clone()), (3, None)]));
+        // in place only with the box the table has: a bigger shape, as long as the old one, is refused with the reason
+        let plan = |a: &Archive, b: Vec<u8>| patch_plan(&exe, a, &[change(2, 6, b)]);
+        assert_eq!(plan(&a1, zbn(lo, hi, 0x3E)).unwrap().len(), 1);
+        let why = format!("{:#}", plan(&a1, zbn(lo, big, 2)).unwrap_err());
+        assert!(why.contains("covers another area than its box in the table of contents"), "{why}");
+        assert_eq!(plan(&a3, zbn(lo, big, 2)).unwrap().len(), 1);
+        let same = |n: u64, b: Vec<u8>| same_box(&exe, &a1, a1.entries.iter().find(|e| e.name == n).unwrap(), &b).unwrap();
+        assert_eq!([same(2, zbn(lo, hi, 0x3E)), same(2, zbn(lo, big, 2)), same(3, vec![7; 300])], [true, false, true]);
+        assert!(!row_has_box(&vec![(COL_NAME, vec![1; 8])], &zbn(lo, hi, 2)).unwrap());
         // three of the game's own: rounded to 6 decimals
         let b = zbn_box(&zbn([-9042.328, -5864.7866, -7.2579217], [-8838.995, -5778.8613, -3.8697066], 1), None).unwrap();
         assert_eq!(b[..], box_row([-9042.328, -5864.7866, -7.257922], [-8838.995, -5778.8613, -3.869707], 0)[..]);
         // contents without a usable box
         let refused = |a: &Archive, b: Vec<u8>| format!("{:#}", rebuild(&exe, a, vec![change(1, 6, b)], &mut std::io::sink()).unwrap_err());
         assert!(refused(&a1, vec![0; 0x40]).contains("not a collision resource"));
+        assert!(refused(&a1, vec![0; 0x100]).contains("its root shape is of kind 0, not 6"));
+        assert!(refused(&a1, [&b"RSC8"[..], &[0; 12], &zbn(lo, hi, 0x3E)].concat()).contains("RSC8 header"));
         assert!(refused(&a1, zbn(hi, lo, 0x3E)).contains("no usable box"));
         assert!(refused(&a1, zbn([f32::NAN; 3], hi, 0x3E)).contains("no usable box"));
         // one that is a file, as vicerpf stored a new one before: replaced, it is a resource
@@ -1978,6 +2020,11 @@ mod tests {
             assert!(e.contains(what), "{e}");
             rebuild(&exe, &a4, vec![change(1, 11, vec![7; 300])], &mut std::io::sink()).unwrap();
         }
+        // a box column of another width
+        let wide: Vec<_> = cols.iter().map(|&(c, w)| (c, if c == COL_BOX { 32 } else { w })).collect();
+        empty_archive(&p[4], &wide);
+        let e = refused(&Archive::open(&exe, &p[4]).unwrap(), zbn(lo, hi, 0x3E));
+        assert!(e.contains("32 bytes an entry, not the game's 28"), "{e}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

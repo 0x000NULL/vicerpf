@@ -343,7 +343,7 @@ fn write_in_place(ctx: &Ctx, out: &Path, target: &str, bytes: &[u8], virt: Optio
         bail!("{target} now has a virtual block of {v} bytes, {} before: restart the game (mod live packs it again)", e.virt);
     }
     // the game streams collision by the box in the archive's table, which it has already read
-    if e.ty == Some(6) && vicerpf_core::write::zbn_box(bytes, Some(0))? != vicerpf_core::write::zbn_box(&a.read(&ctx.exe, &e)?, Some(0))? {
+    if !vicerpf_core::write::same_box(&ctx.exe, &a, &e, bytes)? {
         bail!("{target} now covers another area: restart the game (mod live packs it again)");
     }
     // The form `mod live` packed it in: the contents as they are (after 16 zero bytes for a resource),
@@ -1003,6 +1003,51 @@ pub(crate) mod tests {
         // written where the file says it is now: the other entry is untouched
         write_in_place(&ctx, &out, "x.rpf/a.xml", &[b'3'; 3000], None, Some(now)).unwrap();
         assert_eq!((read("a.xml"), read("b.txt")), (vec![b'3'; 3000], vec![b'c'; 9000]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Collision whose box changes, as long as it was: `mod pack` rebuilds the archive rather than write it in place,
+    /// so the table gets the new box; `mod pack --loose` and `mod live` cannot change the table and say so.
+    #[test]
+    fn collision_with_another_box_is_not_written_past_the_table() {
+        use vicerpf_core::rpf::{COL_BOX, COL_CHUNKS, COL_HASH32, COL_LOC_RSC};
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-livebox-{}", std::process::id()));
+        let (game, out, src) = (dir.join("game"), dir.join("out"), dir.join("src"));
+        std::fs::create_dir_all(src.join("x.rpf")).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        // a root shape from 0 to `max`, and a last byte the box does not depend on
+        let zbn = |max: f32, last: u8| {
+            let mut b = vec![0u8; 0xC0];
+            b[0x10] = 6;
+            for i in 0..3 {
+                b[0x20 + 4 * i..0x24 + 4 * i].copy_from_slice(&max.to_le_bytes());
+            }
+            b[0xBF] = last;
+            b
+        };
+        let mut cols = vec![(COL_LOC, 24), (COL_LOC_RSC, 20), (COL_NAME, 8), (COL_HASH32, 4), (COL_CHUNKS, 8), (COL_BOX, 28)];
+        cols.sort();
+        archive(&ctx, &game.join("x.rpf"), &cols, vec![("c.zbn", Some(6), zbn(1.0, 0))]);
+        let file = src.join("x.rpf").join("c.zbn");
+        let pack = |b: Vec<u8>, stored: bool| {
+            std::fs::write(&file, b).unwrap();
+            let _ = std::fs::remove_dir_all(&out);
+            modpack::pack_files_with(&ctx, &game, vec![("x.rpf/c.zbn".into(), file.clone())], &out, stored).unwrap();
+            let a = modpack::open_unmapped(&ctx, &out.join("x.rpf")).unwrap();
+            let row = a.raw_toc(&ctx.exe).unwrap().1.remove(0);
+            f32::from_le_bytes(row.iter().find(|v| v.0 == COL_BOX).unwrap().1[12..16].try_into().unwrap())
+        };
+        assert_eq!([pack(zbn(1.0, 7), false), pack(zbn(5.0, 7), false)], [1.0, 5.0]);
+        let e = format!("{:#}", modpack::pack_loose(&ctx, &game, &src, &dir.join("loose")).unwrap_err());
+        assert!(e.contains("x.rpf/c.zbn: it covers another area") && e.contains("without --loose"), "{e}");
+        std::fs::write(&file, zbn(1.0, 7)).unwrap();
+        assert_eq!(modpack::pack_loose(&ctx, &game, &src, &dir.join("loose")).unwrap(), ["stream/c.zbn"]);
+        // live: against the box in the packed archive's table
+        assert_eq!(pack(zbn(5.0, 7), true), 5.0);
+        let e = format!("{:#}", write_in_place(&ctx, &out, "x.rpf/c.zbn", &zbn(1.0, 7), None, None).unwrap_err());
+        assert!(e.contains("covers another area: restart the game"), "{e}");
+        write_in_place(&ctx, &out, "x.rpf/c.zbn", &zbn(5.0, 8), None, None).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 
