@@ -373,9 +373,9 @@ fn one_picture(parts: &[&Part], ytds: &[Vec<u8>]) -> Result<(Vec<Vec<Geometry>>,
     }
     ensure!(pictures.iter().any(Option::is_some), "none of the ped's textures is there: {}", grey.join(", "));
     let of: Vec<(&Geometry, usize)> = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| (g, names.iter().position(|n| *n == name(part, g)).unwrap_or(0)))).collect();
-    // a badge or a tattoo is a part of its own that lies on the others
-    let badge = |part: &Part| part.component.is_some_and(|c| COMPONENTS[c.0] == "decl");
-    let laid: Vec<bool> = names.iter().map(|n| parts.iter().all(|part| badge(part) || part.geometries.iter().all(|g| g.indices.is_empty() || name(part, g) != *n))).collect();
+    // a badge or a tattoo lies on the rest: its shader is drawn after it, in bucket 2
+    let badge = |part: &Part, g: &Geometry| part.shaders[g.shader].bucket == 2;
+    let laid: Vec<bool> = names.iter().map(|n| parts.iter().all(|part| part.geometries.iter().all(|g| g.indices.is_empty() || badge(part, g) || name(part, g) != *n))).collect();
     pedpicture::lay(&mut pictures, &of, &laid);
     let (image, uvs) = pedpicture::join(&pictures, &of)?;
     let mut wrong: Vec<String> = grey.into_iter().map(|why| format!("grey in the picture: {why}")).collect();
@@ -502,7 +502,7 @@ pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
     } else {
         failed.iter().for_each(|(n, why)| eprintln!("{n} was not made: {why}"));
         if !kept.is_empty() {
-            eprintln!("already in {} and left as they are: {}. To make them again, give -o a new folder", a.out.display(), kept.join(", "));
+            eprintln!("already in {} and left as they are: {}. To make them again, make all your peds in a new folder. If one of these names is a ped of another mod, take this one with --pick and give it a --name", a.out.display(), kept.join(", "));
         }
     }
     if failed.len() < n {
@@ -775,13 +775,17 @@ mod tests {
         assert!(one_picture(&parts, &[other]).err().unwrap().to_string().contains("none of the ped's textures is there"));
     }
 
-    /// The see-through picture of a badge gets the colour of the clothes it lies on. Hair keeps the colours it has.
+    /// The see-through picture of a badge gets the colour of the clothes it lies on, in any part. Hair keeps the colours it
+    /// has.
     #[test]
     fn a_badge_has_the_clothes_around_it() {
-        let ped = read(&file(&["uppr_000_u*", "decl_000_u*", "hair_000_u*"]), None).unwrap();
+        let mut ped = read(&file(&["uppr_000_u*", "decl_000_u*", "jbib_000_u*", "hair_000_u*"]), None).unwrap();
+        for part in ped.parts.iter_mut().filter(|p| p.name.starts_with("decl") || p.name.starts_with("jbib")) {
+            part.shaders[0].bucket = 2;
+        }
         let parts: Vec<&Part> = ped.parts.iter().collect();
         let argb = |n: &'static str, bgra: [u8; 4]| -> ytd::tests::Made<'static> { (n, 4, 4, &[21, 0, 0, 0], 1, bgra.repeat(16)) };
-        let image = ytd::tests::ytd(&[argb("uppr_000_u_skin", [0, 0, 200, 255]), argb("decl_000_u_skin", [255, 255, 255, 0]), argb("hair_000_u_skin", [0, 0, 200, 0])]);
+        let image = ytd::tests::ytd(&[argb("uppr_000_u_skin", [0, 0, 200, 255]), argb("decl_000_u_skin", [255, 255, 255, 0]), argb("jbib_000_u_skin", [255, 255, 255, 0]), argb("hair_000_u_skin", [0, 0, 200, 0])]);
         let (geometries, picture, wrong) = one_picture(&parts, &[image]).unwrap();
         assert!(wrong.is_empty(), "{wrong:?}");
         for (part, g) in parts.iter().zip(&geometries) {
