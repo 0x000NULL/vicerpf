@@ -21,6 +21,7 @@ mod foreign;
 mod fxdb;
 mod gta5;
 mod handling;
+mod gta5files;
 mod gta5prop;
 mod gui;
 mod hashtool;
@@ -308,6 +309,10 @@ enum Gta5Cmd {
         /// The game folder
         #[arg(long)]
         game: PathBuf,
+        /// A folder with files you exported from your own GTA V (.ydr, .ytyp, .ytd, .ybn and gtxd.meta), for the models,
+        /// pictures and collision that the mod uses and does not have. Only the ones it needs are taken
+        #[arg(long)]
+        gta5: Option<PathBuf>,
         /// The new map's name, which every new file starts with: 1 to 24 of a to z, 0 to 9 and _
         #[arg(long)]
         name: String,
@@ -1710,7 +1715,7 @@ fn run(cli: Cli) -> Result<()> {
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
         Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, all, to, name, wear, yft, ytd, game, out, install, mods } } => ydd::addon(&ctx, &ydd::Addon { install: install.then(|| mods_root(&mods)).transpose()?.as_deref(), ped: &ped, pick: pick.as_deref(), all, to: to.as_deref(), name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
-        Cmd::Gta5 { cmd: Gta5Cmd::AddonMap { folder, game, name, at, from, turn, skip, lamp, no_lamps, out } } => mapmod::addon(&ctx, &mapmod::Ask { folder: &folder, game: &game, name: &name, at, from, turn, skip: &skip, lamps: &lamp, no_lamps, out: &out }),
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonMap { folder, game, gta5, name, at, from, turn, skip, lamp, no_lamps, out } } => mapmod::addon(&ctx, &mapmod::Ask { folder: &folder, game: &game, gta5: gta5.as_deref(), name: &name, at, from, turn, skip: &skip, lamps: &lamp, no_lamps, out: &out }),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {

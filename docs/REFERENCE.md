@@ -1647,10 +1647,18 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   picture isn't in the mod is plain grey, and the command names those pictures.
 - Models that are GTA V's own are left out. Many maps are built from those, so a mod can lose most of itself. Models in a
   `.ydd` or a `.yft` are not converted yet.
-- To have those too, export them from your own GTA V into the mod's folder, with a tool such as OpenIV, and run the
-  command again. It lists the ones it misses by the joaat of their names, and `--json` has the whole list. If the maps
-  place nothing else, it stops with an error that names them all. CodeWalker shows the names when you open the `.ymap`.
-  Take each one's `.ytd` along, because it has the pictures.
+- To have those too, export them from your own GTA V with a tool such as OpenIV, and give the folder with `--gta5`. It
+  reads plain `.ydr`, `.ytyp`, `.ytd` and `.ybn` files and gtxd.meta, in folders inside it too, and never GTA V's own
+  archives. The `.ytyp` files say which pictures and collision a model has, and gtxd.meta says where the rest of its
+  pictures are, so take those along. The folder can hold more than the mod needs, because only what the maps use is
+  taken.
+- What the mod has itself always comes first. When the folder has two files of one name that differ, and the maps need
+  that one, the command stops and names both. Keep the one from the newest update.
+- What is still missing is listed by the joaat of its name, and `--json` has the whole list, and the files it took. If
+  the maps place nothing else, it stops with an error that names them all. CodeWalker shows the names when you open the
+  `.ymap`.
+- A map made with `--gta5` has GTA V's own models and pictures in it. That is for your own game, so don't share it.
+  `--gta5` is only tested offline.
 - A mod that changes a building of GTA V often has the model but not the map, because GTA V's own map places it. The
   command names the models that no map of the mod places. Export the `.ymap` that has them into the folder as well.
 - An interior comes as its models and its collision, not as rooms. GTA VI's own light does not reach into it, so it is
