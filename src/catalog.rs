@@ -315,6 +315,11 @@ pub(crate) fn idb_name(hash: u64) -> Option<String> {
 /// The vehicle folders of vehicle_metadata.rpf, so they are found with no name list (src/catalog_vehicles.txt).
 const VEHICLES: &str = include_str!("catalog_vehicles.txt");
 
+/// The names of VEHICLES.
+pub(crate) fn vehicle_names() -> impl Iterator<Item = &'static str> {
+    VEHICLES.lines().filter(|l| !l.starts_with('#') && !l.is_empty())
+}
+
 /// The `idb_*` text tables of american_final.rpf (data.rpf, or the PS5 build's data_concat.rpf) as (table, key -> text):
 /// those of IDB and any other the name list names.
 fn idbs(ctx: &Ctx, game: &Path) -> Result<Vec<(String, HashMap<u32, String>)>> {
@@ -336,7 +341,7 @@ fn idbs(ctx: &Ctx, game: &Path) -> Result<Vec<(String, HashMap<u32, String>)>> {
 /// folder named by the name list or by VEHICLES.
 pub(crate) fn vehicle_folders<'a>(ctx: &Ctx, meta: &'a vicerpf_core::rpf::Archive) -> Vec<(String, &'a vicerpf_core::rpf::Entry)> {
     let info = format!("/vehicleinfo{}", ctx.exe.platform.ext("mt"));
-    let built_in: HashMap<u64, &str> = VEHICLES.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|v| (vicerpf_core::hash::name64(&format!("{v}/vehicleinfo")), v)).collect();
+    let built_in: HashMap<u64, &str> = vehicle_names().map(|v| (vicerpf_core::hash::name64(&format!("{v}/vehicleinfo")), v)).collect();
     let mut vs: Vec<(String, &vicerpf_core::rpf::Entry)> = meta
         .entries
         .iter()
@@ -1694,7 +1699,7 @@ mod tests {
         use vicerpf_core::hash::name64;
         assert_eq!(super::idb_name(name64("idb_weapon")).as_deref(), Some("idb_weapon"));
         assert_eq!(super::idb_name(name64("global")), None);
-        let vehicles: Vec<&str> = super::VEHICLES.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).collect();
+        let vehicles: Vec<&str> = super::vehicle_names().collect();
         assert_eq!(vehicles.len(), 327);
         assert!(vehicles.contains(&"banshee") && vehicles.contains(&"deviant"));
     }

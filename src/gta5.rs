@@ -259,12 +259,29 @@ pub fn handling(meta: &str, car: Option<&str>, to: &str) -> Result<Handling> {
         None if cars.len() == 1 => &cars[0],
         None => bail!("it has {} cars: name one with --car ({})", cars.len(), names()),
     };
-    let (mut ops, mut done, mut left) = (Vec::new(), Vec::new(), Vec::new());
+    let (set, left) = values(item)?;
+    ensure!(!set.is_empty(), "{} has no field GTA VI has too", name(item));
+    let ops: Vec<_> = set.iter().map(|v| serde_json::json!({ "xpath": format!("//Item[_0x93DB5464='{to}']/_0x41C8DEC7/Item[@type='{}']/{}", v.record, v.path), "set": v.value })).collect();
+    let done = set.into_iter().map(|v| (v.field.to_string(), v.value)).collect();
+    Ok(Handling { car: name(item), patch: serde_json::json!({ "patches": ops }), done, left })
+}
+
+/// One field of a GTA V car in GTA VI's unit, and where GTA VI keeps it.
+pub(crate) struct Value {
+    pub field: &'static str,
+    pub record: &'static str,
+    pub path: &'static str,
+    pub value: String,
+}
+
+/// What a `CHandlingData` item gives a GTA VI car, and the fields left out with why.
+pub(crate) fn values(item: &roxmltree::Node) -> Result<(Vec<Value>, Vec<(String, &'static str)>)> {
+    let (mut set, mut left) = (Vec::new(), Vec::new());
     for f in item.children().filter(|n| n.is_element()) {
-        let field = f.tag_name().name();
-        let Some(&(_, record, path, scale)) = HANDLING.iter().find(|h| h.0 == field) else {
-            if !matches!(field, "handlingName" | "SubHandlingData") {
-                left.push((field.to_string(), HANDLING_NOT_YET.iter().find(|h| h.0 == field).map_or("no GTA VI field known for it", |h| h.1)));
+        let name = f.tag_name().name();
+        let Some(&(field, record, path, scale)) = HANDLING.iter().find(|h| h.0 == name) else {
+            if !matches!(name, "handlingName" | "SubHandlingData") {
+                left.push((name.to_string(), HANDLING_NOT_YET.iter().find(|h| h.0 == name).map_or("no GTA VI field known for it", |h| h.1)));
             }
             continue;
         };
@@ -281,14 +298,12 @@ pub fn handling(meta: &str, car: Option<&str>, to: &str) -> Result<Handling> {
         } else {
             show(num("value")?)
         };
-        ops.push(serde_json::json!({ "xpath": format!("//Item[_0x93DB5464='{to}']/_0x41C8DEC7/Item[@type='{record}']/{path}"), "set": value }));
-        done.push((field.to_string(), value));
+        set.push(Value { field, record, path, value });
     }
-    ensure!(!ops.is_empty(), "{} has no field GTA VI has too", name(item));
-    Ok(Handling { car: name(item), patch: serde_json::json!({ "patches": ops }), done, left })
+    Ok((set, left))
 }
 
-/// `vicerpf gta5 handling`: writes the patch into the mod folder `out`, and says what was left out.
+/// `vicerpf gta5 handling` with `--to`: writes one car's patch into the mod folder `out`, and says what was left out.
 pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json: bool) -> Result<()> {
     let bytes = std::fs::read(meta).with_context(|| meta.display().to_string())?;
     let h = handling(&String::from_utf8_lossy(&bytes), car, to).with_context(|| meta.display().to_string())?;

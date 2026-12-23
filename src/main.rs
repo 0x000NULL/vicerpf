@@ -15,6 +15,7 @@ mod decompile;
 mod foreign;
 mod fxdb;
 mod gta5;
+mod handling;
 mod gui;
 mod hashtool;
 mod heightmap;
@@ -96,16 +97,25 @@ enum Gta5Cmd {
         /// An .oiv package, an .rpf archive that isn't encrypted, a folder, or a single file
         path: PathBuf,
     },
-    /// A car's values from a GTA V handling.meta as a mod for one GTA VI car; fields GTA VI has no match for are listed
+    /// The cars of a GTA V handling.meta as a mod for the GTA VI cars of the same name, or one car's for the car --to names
     Handling {
         /// The handling.meta
         meta: PathBuf,
-        /// The GTA VI car that gets the values, by its handling name (banshee)
-        #[arg(long)]
-        to: String,
-        /// The car in the handling.meta, when it has more than one
-        #[arg(long)]
+        /// The GTA VI car that gets one car's values, by its handling name (banshee)
+        #[arg(long, conflicts_with = "game")]
+        to: Option<String>,
+        /// With --to: the car in the handling.meta, when it has more than one
+        #[arg(long, requires = "to")]
         car: Option<String>,
+        /// The game folder: converts every car that GTA VI has too. It is only read
+        #[arg(long)]
+        game: Option<PathBuf>,
+        /// With --game: only cars with the same name in both games, no guesses from names that are alike
+        #[arg(long, conflicts_with = "to")]
+        exact: bool,
+        /// With --game: this GTA V car goes on this GTA VI car (dominator2=dominator7); give it once for each pair
+        #[arg(long, value_name = "NAME=GTA6NAME", conflicts_with = "to")]
+        pair: Vec<String>,
         /// The mod folder to write, for `mod init` and `mod pack`
         #[arg(short, long)]
         out: PathBuf,
@@ -1133,11 +1143,11 @@ fn run(cli: Cli) -> Result<()> {
         }
         return Ok(());
     }
-    if let Cmd::Gta5 { cmd } = &cli.cmd {
-        return match cmd {
-            Gta5Cmd::Ls { path } => gta5::print_ls(path, cli.json),
-            Gta5Cmd::Handling { meta, to, car, out } => gta5::print_handling(meta, car.as_deref(), to, out, cli.json),
-        };
+    match &cli.cmd {
+        Cmd::Gta5 { cmd: Gta5Cmd::Ls { path } } => return gta5::print_ls(path, cli.json),
+        Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, to: Some(to), car, out, .. } } => return gta5::print_handling(meta, car.as_deref(), to, out, cli.json),
+        Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: None, .. } } => bail!("give --game <game folder> to convert every car, or --to <GTA VI car> for one"),
+        _ => {}
     }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {
         let tris = modeledit::model_triangles(&std::fs::read(model).with_context(|| model.display().to_string())?)?;
@@ -1156,6 +1166,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
+        Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: Some(game), .. } } => game.clone(),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Gta5 { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
@@ -1284,6 +1295,7 @@ fn run(cli: Cli) -> Result<()> {
             "interiors" => catalog::interiors(&ctx, &exe_path, &dir, glb.as_deref()),
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, exports them with export, and writes one's model with glb"),
         },
+        Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Gta5 { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {
             "build" => map::build(&ctx, &exe_path, &dir, out.as_deref()),

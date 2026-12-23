@@ -1213,21 +1213,52 @@ text files are not listed. `--json` prints one object a line.
 
 It doesn't read encrypted archives: those stop with an error.
 
-`vicerpf gta5 handling handling.meta --to banshee -o <mod folder>` puts a GTA V car's handling on one GTA VI car. It
-writes a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder.
+`vicerpf gta5 handling handling.meta --game <game folder> -o <mod folder>` converts every car of a GTA V handling.meta
+that GTA VI has too. With `--to banshee` in place of `--game` it puts one car's handling on the GTA VI car you name.
+Both write a patch of `data.rpf/data/vehiclehandling.zmt` into the mod folder.
 
 Seen in game under larp (2026-12-22), on the banshee: the game has the file's top speed, mass, brake force, traction
 bias, low-speed traction loss, steering lock and handbrake force. Seven values it doesn't change were read too, and
 they stayed stock: speed cap, turn cap, upshift, gears, first gear, grip and wheel mass. The inertia, drive bias,
-brake bias and three suspension values are converted too, but were not read back in the game.
+brake bias and three suspension values are converted too, but were not read back in the game. The banshee is the only
+car that was looked at in the game. A whole file, and a guess, were only checked in the packed file.
 
 ```
-vicerpf gta5 handling handling.meta --car ADDER --to banshee -o mymod
+vicerpf gta5 handling handling.meta --game <game folder> -o mymod
 vicerpf mod check <game folder> mymod
 vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
 ```
 
+A whole file, with `--game`:
+
+- A car goes on the GTA VI car with the same name, in any case: `ADDER -> adder, 13 fields`.
+- A car with no such match can go on one with a name that is alike: GTA VI's begins with the whole GTA V name of 7
+  letters or more (`BUCCANEE -> buccaneer`), or only the number at the end differs (`COMET -> comet7`). The list calls it
+  a guess. Only one GTA VI car may fit, counting the ones that are taken, and the masses must be within a factor of 2.
+- GTA VI's file has its names as hashes. vicerpf knows the names of 1.0.2.1's vehicles, so you need no name list. A car
+  it has no name for can't be a guess, but a same name still finds it, and `--pair` takes a hash too.
+- If several cars could go on one, the one with no number gets it, else the lowest number.
+- `--exact` leaves the guesses out.
+- `--pair dominator2=dominator7` puts a GTA V car on the GTA VI car you name. Give it once for each pair. It goes before a
+  same name and before a guess.
+- Both cars have to be the same kind. A bike's values never go on a car, even with `--pair`.
+- A GTA VI car can lack one of the records that hold the values. The list says which fields it goes without. If it has
+  none of them, it takes its values from another car and is left out: police uses stanierg2's.
+- The list ends with the cars that were left out and why. A bad number leaves out its own car only.
+- If a name is in the handling.meta twice, the last one counts. With `--to` it is the first one.
+- `--json` has `matched` (`from`, `to`, `guess`, `fields`, `left_out_records`) and `skipped` (`from`, `why`, `reason`,
+  `candidates`). `why` is one of `no_match`, `several`, `taken`, `kind`, `mass`, `no_records`, `no_fields` and
+  `bad_number`.
+- The game folder is only read. The patch is tried on the game's file in memory before it is written.
+
+One car, with `--to`:
+
 - `--car NAME` picks the car when the file has more than one. Without it the command stops and lists the cars.
+- The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
+  nothing.
+
+Both:
+
 - `--loose` writes one file, `platform/data/vehiclehandling.zmt`. It rebuilds `data.rpf` in a work folder first and
   deletes it after, so keep about 500 MB free.
 - The mod loader picks up loose files when the game starts, so restart the game after a change.
@@ -1237,8 +1268,6 @@ vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
   `fSuspensionLowerLimit` and `fSuspensionRaise`.
 - `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to the top speed in m/s.
 - Every other field is listed with why it was left out, except `SubHandlingData`, which is skipped. The grip curve is one of them: GTA VI keeps it by tyre.
-- The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
-  nothing.
 
 ## Mods
 

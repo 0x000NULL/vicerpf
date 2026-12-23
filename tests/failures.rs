@@ -50,6 +50,8 @@ fn every_command_fails_with_one_error_line_and_exit_code_1() {
         vec!["map", "export", &missing],
         vec!["lang", "export", "--out", &out, &missing, "american"],
         vec!["texture", "encode", "--header", &file, "--stored", &file, "--out", &out, &file],
+        vec!["gta5", "handling", &file, "--out", &out],
+        vec!["gta5", "handling", &file, "--game", &missing, "--out", &out],
         vec!["mod", "check", &missing, &missing],
         vec!["mod", "pack", &missing, &missing, "--out", &missing],
         vec!["mod", "install", "--mods", &missing, &missing, &file],

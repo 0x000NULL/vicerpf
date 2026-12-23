@@ -1407,6 +1407,57 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// A whole GTA V handling.meta (`gta5 handling --game`) checks and packs loose (VICERPF_GAME_DIR): a same name, a
+    /// guess, two for one car, a bike, a car GTA VI doesn't have, one with no records and a pair, each value read back.
+    #[test]
+    #[ignore]
+    fn a_whole_gta5_handling_packs_loose() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let tmp = std::env::temp_dir().join(format!("vicerpf-handling-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let car = |name: &str, mass: u32, sub: &str| format!("<Item type=\"CHandlingData\"><handlingName>{name}</handlingName><fMass value=\"{mass}\" /><fBrakeForce value=\"0.4321\" /><SubHandlingData>{sub}</SubHandlingData></Item>");
+        let bike = "<Item type=\"CBikeHandlingData\" />";
+        let cars = [car("BANSHEE", 1501, ""), car("COMET3", 1502, ""), car("COMET", 1503, ""), car("NIGHTBLADE", 304, bike), car("NOSUCHCAR", 1505, ""), car("POLICE", 1506, ""), car("MYCAR", 1507, "")];
+        std::fs::create_dir_all(&tmp).unwrap();
+        let meta = tmp.join("handling.meta");
+        std::fs::write(&meta, format!("<CHandlingDataMgr><HandlingData>{}</HandlingData></CHandlingDataMgr>", cars.concat())).unwrap();
+        let mods = tmp.join("mod");
+        let pairs = ["MYCAR=baller8".to_string()];
+        crate::handling::print(&ctx, &dir, &meta, &mods, false, &pairs).unwrap();
+        assert_eq!(std::fs::read_dir(mods.join("data.rpf/data")).unwrap().count(), 1, "only the patch is left there");
+        check(&ctx, &dir, &mods, None).unwrap();
+        assert_eq!(pack_loose(&ctx, &dir, &mods, &tmp.join("out")).unwrap(), ["platform/data/vehiclehandling.zmt"]);
+        let (a, e) = ctx.open(&format!("{}/data.rpf/data/vehiclehandling.zmt", dir.to_string_lossy().replace('\\', "/"))).unwrap();
+        let xml = |b: &[u8]| crate::pso::to_xml(b, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+        let old = xml(&a.read(&ctx.exe, &e.unwrap()).unwrap());
+        let new = xml(&std::fs::read(tmp.join("out/platform/data/vehiclehandling.zmt")).unwrap());
+        let c = crate::handling::convert(&std::fs::read_to_string(&meta).unwrap(), &old, false, &pairs).unwrap();
+        let went: Vec<_> = c.matched.iter().map(|m| (m.from.as_str(), m.to.to_lowercase(), m.guess)).collect();
+        assert_eq!(went, [("BANSHEE", "banshee".into(), false), ("COMET", "comet7".into(), true), ("NIGHTBLADE", "nightblade2".into(), true), ("MYCAR", "baller8".into(), false)]);
+        assert_eq!(c.skipped.iter().map(|s| (s.from.as_str(), s.why)).collect::<Vec<_>>(), [("COMET3", "taken"), ("NOSUCHCAR", "no_match"), ("POLICE", "no_records")]);
+        // (name, mass) of every car with a mass of its own
+        let masses = |xml: &str| -> Vec<(String, String)> {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let text = |n: roxmltree::Node, t: &str| n.children().find(|c| c.has_tag_name(t)).and_then(|c| c.text()).unwrap_or("").to_lowercase();
+            doc.descendants()
+                .filter(|n| n.attribute("type") == Some("_0x90779A14"))
+                .flat_map(|n| n.descendants().filter(|r| r.attribute("type") == Some("_0xB4E0F8B0")).map(|r| (text(n, "_0x93DB5464"), text(r, "_0x23762435"))).collect::<Vec<_>>())
+                .collect()
+        };
+        let (was, is) = (masses(&old), masses(&new));
+        assert_eq!(was.len(), is.len());
+        // the file has the names as hashes
+        let want: std::collections::HashMap<String, &str> = [("banshee", "1501"), ("comet7", "1503"), ("nightblade2", "304"), ("baller8", "1507")].iter().map(|(n, m)| (format!("0x{:08x}", vicerpf_core::hash::joaat(n)), *m)).collect();
+        assert_eq!(was.iter().filter(|w| want.contains_key(&w.0)).count(), 4);
+        for (w, i) in was.iter().zip(&is) {
+            assert_eq!((i.0.as_str(), i.1.as_str()), (w.0.as_str(), want.get(&w.0).copied().unwrap_or(&w.1)));
+        }
+        // nothing but the four cars' values changed: a mass and a brake force each
+        assert_eq!(old.lines().count(), new.lines().count());
+        assert!(old.lines().zip(new.lines()).filter(|(o, n)| o != n).count() <= 8);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// `pack --loose` with streamed resources (VICERPF_GAME_DIR): a .ztyp's XML, inside an archive nested in levels.rpf,
     /// comes out as stream/<name> with the header the game's archive would give it and the entry read back from it;
     /// a file the mod has under stream/ is copied when it reads as a loose resource and refused when it doesn't.
