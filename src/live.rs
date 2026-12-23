@@ -318,7 +318,7 @@ fn take_out(game: &Path, root: &Path, out: &Path, a: &str) -> Result<()> {
 }
 
 /// Takes away the archives `only` under `out` (`only_the_copys`): they would keep the copy's edits. The deploy at the stop
-/// builds them again.
+/// builds them again. (The person's own among them have another name by now, `mods::pack_live`.)
 fn without_copys_archives(game: &Path, root: &Path, out: &Path, only: &[String]) -> Result<()> {
     let mut gone: Vec<String> = Vec::new();
     for a in only.iter().filter(|a| out.join(a).is_file()) {
@@ -508,7 +508,7 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
         let only = only_the_copys(game, copy.as_ref().map_or(&[], |c| &c.1), &files);
         // (before anything is changed; `take_out` asks again)
         only.iter().filter(|a| out.join(a).is_file()).try_for_each(|a| modpack::not_the_games(&out.join(a), game, a, Some(r))).map_err(|e| way_out(e, game, &out))?;
-        (_, own) = mods::pack_live(l, ctx, game, r, src, files, &out).map_err(|e| way_out(e, game, &out))?;
+        (_, own) = mods::pack_live(l, ctx, game, r, src, files, &out, &only).map_err(|e| way_out(e, game, &out))?;
         // (from here on an error stops it below, where the installed mods get their archives back)
         taken = without_copys_archives(game, r, &out, &only);
         let list = r.join("vicerpf").join("mods.json");
@@ -1724,6 +1724,34 @@ pub(crate) mod tests {
         assert!(!list.contains("y.rpf"), "{list}");
         assert_eq!(texts(&ctx, &root.join("rpf")).unwrap()[0], "AAAA bbbb");
         assert!(std::fs::read(&y).unwrap() == before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file of the player's in place of an archive that `mod live` takes out is kept under another name. The list has
+    /// the size `mod live` gave the archive, the file there now has another one.
+    #[test]
+    fn mod_live_keeps_the_players_archive_it_would_take_out() {
+        const OWN: &[u8] = b"an archive of the player's own";
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livetakesown");
+        std::fs::create_dir_all(game.join("pack")).unwrap();
+        std::fs::copy(game.join("x.rpf"), game.join("pack/y.rpf")).unwrap();
+        let p = |to| patch(b"AAAA BBBB", "BBBB", to);
+        let v1 = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", p("1111")), ("pack/y.rpf/t.txt.patch.json", p("1111"))]);
+        mods::install(&ctx, &game, &root, &v1, false).unwrap();
+        let rpf = root.join("rpf");
+        // a mod live of it that was killed after its pack: packed and listed, never stopped
+        let (lock, _) = mods::installed(&game, &root).unwrap();
+        mods::pack_live(&lock, &ctx, &game, &root, &v1, modpack::mod_files(&v1, &mut Vec::new()).unwrap(), &rpf, &[]).unwrap();
+        drop(lock);
+        std::fs::write(rpf.join("pack/y.rpf"), OWN).unwrap();
+        let v2 = a_mod(&dir.join("v2"), "mine", &[("x.rpf/t.txt.patch.json", p("2222"))]);
+        let e = live_stopped(&game, &v2, &rpf);
+        assert_eq!(e, "");
+        assert_eq!(std::fs::read(rpf.join("pack/y.rpf.kept")).ok().as_deref(), Some(OWN));
+        // the installed copy's archives are back
+        assert_eq!(texts(&ctx, &rpf).unwrap()[0], "AAAA 1111");
+        assert!(std::fs::read(rpf.join("pack/y.rpf")).unwrap() != OWN);
         let _ = std::fs::remove_dir_all(dir);
     }
 

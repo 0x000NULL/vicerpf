@@ -2541,12 +2541,14 @@ pub fn installed(game: &Path, root: &Path) -> Result<(Lock, Vec<(String, PathBuf
 /// surely theirs (`not_ours`).
 pub type Own = (String, String, bool);
 
-/// Lists what `mod live` of `src` is about to put in place, and which of the files there now are the person's own. Returns
-/// those: each with the name it is to be kept under (`State::moved`) and whether it is surely theirs.
-fn packing(_held: &Lock, root: &Path, game: &Path, src: &Path, built: &[modpack::Built]) -> Result<Vec<Own>> {
+/// Lists what `mod live` of `src` is about to put in place, and which of the files there now, or at `out_too` (archives it
+/// takes out), are the person's own. Returns those: each with the name it is to be kept under (`State::moved`) and whether
+/// it is surely theirs.
+fn packing(_held: &Lock, root: &Path, game: &Path, src: &Path, built: &[modpack::Built], out_too: &[String]) -> Result<Vec<Own>> {
     let mut st = State::load(root)?;
     let files: Vec<_> = built.iter().map(|b| stamp(&b.tmp).map(|(size, time)| (b.rel.clone(), size, time, not_ours(&st, &b.rel))).with_context(|| format!("reading {}", b.tmp.display()))).collect::<Result<_>>()?;
-    let own: Vec<_> = files.iter().filter_map(|(rel, _, _, own)| Some((rel.clone(), kept_name(&root.join("rpf"), rel), (*own)?))).collect();
+    let theirs = files.iter().map(|f| (&f.0, f.3)).chain(out_too.iter().map(|a| (a, not_ours(&st, a))));
+    let own: Vec<Own> = theirs.filter_map(|(rel, own)| Some((rel.clone(), kept_name(&root.join("rpf"), rel), own?))).collect();
     own_names(game, root, &own)?;
     st.moved = own.iter().map(|(rel, kept, _)| (rel.clone(), kept.clone())).collect();
     st.packing = Some(Packing { src: src.display().to_string(), build: game_build(game)?, files });
@@ -2613,17 +2615,22 @@ pub fn give_back(game: &Path, root: &Path, own: &[Own]) -> Result<()> {
 
 /// For `mod live` of `src`: `files` packed into the archives under `out`, `root`'s rpf, and listed (`track`). What it is
 /// about to put in place is saved first, so that one stopped in between is not taken for the person's own. A file of the
-/// person's own where one goes is moved to a name of its own, as `deploy` does. Returns the archives it wrote and those files,
-/// for `give_back`.
-pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<(Vec<String>, Vec<Own>)> {
+/// person's own where one goes is moved to a name of its own, as `deploy` does, and so is one at `out_too`, the archives the
+/// caller takes out after this. Returns the archives it wrote and those files, for `give_back`.
+#[allow(clippy::too_many_arguments)]
+pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, files: Vec<(String, PathBuf)>, out: &Path, out_too: &[String]) -> Result<(Vec<String>, Vec<Own>)> {
     // (no mods folder given: in the game folder, `mod live` replaces files in a folder called `mods` only)
     let built = modpack::build(ctx, game, files, out, true, modpack::Dest::Live(root)).map_err(in_use)?;
     let tmps: Vec<PathBuf> = built.iter().map(|b| b.tmp.clone()).collect();
     let mut own = Vec::new();
-    let r = packing(held, root, game, src, &built).and_then(|o| {
+    let r = packing(held, root, game, src, &built, out_too).and_then(|o| {
         own = o;
         step("saved");
         move_own(out, &own)?;
+        let gone: Vec<String> = own.iter().map(|o| o.0.clone()).filter(|rel| !built.iter().any(|b| b.rel == *rel)).collect();
+        if !gone.is_empty() {
+            modpack::signed_list(out, &gone, &[])?;
+        }
         let written = modpack::commit(ctx, built)?;
         step("written");
         Ok(written)
@@ -2646,6 +2653,10 @@ pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, f
     }
     for (rel, kept, sure) in &own {
         let what = kept_words(out, rel, kept, *sure);
+        if !written.contains(rel) {
+            note(&mut Vec::new(), format!("{what} Only the installed copy of this mod goes into that archive, so none is there until `mod live` stops. Then the installed copy's is built again. To use yours, uninstall the mods that go into it, then give it its old name back."), "warning: ");
+            continue;
+        }
         note(&mut Vec::new(), format!("{what} The game now reads the one built for `mod live`. Yours gets its name back when `mod live` stops, if no installed mod goes into it. If it still has the other name after that, run `vicerpf mod redeploy` and uninstall the mods that go into it, then give it its old name back."), "warning: ");
     }
     track(held, root, game, src, &written)?;
@@ -2869,7 +2880,7 @@ pub(crate) mod tests {
                 panic!("killed at {stop}, as the test wants");
             }
         })));
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pack_live(&lock(root).unwrap(), ctx, g, root, m, files, &root.join("rpf")).is_ok()));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pack_live(&lock(root).unwrap(), ctx, g, root, m, files, &root.join("rpf"), &[]).is_ok()));
         AT.set(None);
         assert!(r.is_err(), "never at {stop}");
     }
@@ -3776,7 +3787,7 @@ pub(crate) mod tests {
             let files = vec![("a.rpf/hello.txt".to_string(), into_a.join("a.rpf").join("hello.txt"))];
             let built = crate::modpack::build(&ctx, &g, files, &rpf, true, crate::modpack::Dest::Mods(&root)).unwrap();
             assert_eq!(built.len(), 1);
-            packing(&lock(&root).unwrap(), &root, &g, &dir, &built).unwrap();
+            packing(&lock(&root).unwrap(), &root, &g, &dir, &built, &[]).unwrap();
             if placed {
                 crate::modpack::commit(&ctx, built).unwrap();
             }
@@ -3888,7 +3899,7 @@ pub(crate) mod tests {
             let before = std::fs::read(&a).unwrap();
             let files = vec![("a.rpf/hello.txt".to_string(), m1.join("a.rpf").join("hello.txt"))];
             let built = crate::modpack::build(&ctx, &g, files, &rpf, true, crate::modpack::Dest::Mods(&root)).unwrap();
-            packing(&lock(&root).unwrap(), &root, &g, &dir, &built).unwrap();
+            packing(&lock(&root).unwrap(), &root, &g, &dir, &built, &[]).unwrap();
             if placed {
                 crate::modpack::commit(&ctx, built).unwrap();
             } else {
@@ -3954,7 +3965,7 @@ pub(crate) mod tests {
             let kept = rpf.join(if what == "a kept one there" { "a.rpf.kept-2" } else { "a.rpf.kept" });
             SAID.take();
             let files = vec![("a.rpf/hello.txt".to_string(), m1.join("a.rpf").join("hello.txt"))];
-            let (written, own) = pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf).unwrap();
+            let (written, own) = pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf, &[]).unwrap();
             let said = SAID.take();
             let word = if sure { format!("Your own a.rpf was kept as {}.", kept.display()) } else { format!("may be your own, so it was kept as {}.", kept.display()) };
             if written != ["a.rpf"] || said.iter().filter(|n| n.contains(&word)).count() != 1 {
@@ -3991,7 +4002,7 @@ pub(crate) mod tests {
         std::fs::write(g.join("sub").join("a.rpf.kept"), b"the game's").unwrap();
         let before = (snapshot(&g), snapshot(&rpf));
         let files = modpack::mod_files(&m1, &mut Vec::new()).unwrap();
-        let e = format!("{:#}", pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf).unwrap_err());
+        let e = format!("{:#}", pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf, &[]).unwrap_err());
         assert!(e.contains("the output folder is the game's") && !e.contains("undoing"), "{e}");
         assert!((snapshot(&g), snapshot(&rpf)) == before);
         let st = State::load(&root).unwrap();
@@ -4028,7 +4039,7 @@ pub(crate) mod tests {
             let there = ["a.rpf", "a.rpf.kept"].map(|n| std::fs::read(r.join("rpf").join(n)).is_ok_and(|b| b == OWN));
             to.borrow_mut().push((s.to_string(), there, State::load(&r).unwrap().moved));
         })));
-        let e = pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf).unwrap_err();
+        let e = pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf, &[]).unwrap_err();
         AT.set(None);
         let moved = vec![("a.rpf".to_string(), "a.rpf.kept".to_string())];
         assert_eq!(*seen.borrow(), [("saved".to_string(), [true, false], moved.clone()), ("moved a.rpf".to_string(), [false, true], moved)]);
@@ -4155,7 +4166,7 @@ pub(crate) mod tests {
                 _ => std::fs::create_dir(&p).unwrap(),
             })));
             let files = modpack::mod_files(&m1, &mut Vec::new()).unwrap();
-            let e = format!("{:#}", pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf).unwrap_err());
+            let e = format!("{:#}", pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf, &[]).unwrap_err());
             AT.set(None);
             let kept = rpf.join("a.rpf.kept");
             assert!(e.contains("undoing that failed too") && e.contains("replacing"), "{e}");
@@ -5901,7 +5912,7 @@ pub(crate) mod tests {
                 _ => {}
             })));
             let files = modpack::mod_files(&m, &mut Vec::new()).unwrap();
-            let r = pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &m, files, &rpf);
+            let r = pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &m, files, &rpf, &[]);
             AT.set(None);
             let e = format!("{:#}", r.unwrap_err());
             assert_eq!(std::fs::read(rpf.join("a.rpf")).unwrap(), OWN, "{what}: {e}");
