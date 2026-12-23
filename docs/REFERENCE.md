@@ -1358,6 +1358,35 @@ the collision that is inside it. It does not write over a file. Only tested offl
   Boxes, spheres, capsules and cylinders are counted, not converted.
 - It reads the `.ydr` of GTA V Legacy (resource version 165). One from GTA V Enhanced stops with an error.
 
+`vicerpf gta5 car car.yft -o car.glb` turns a GTA V car into a `.glb`, with no game folder: the body on its bones, each
+wheel at its place, and every level of detail. `--hi car_hi.yft` adds the car's more detailed model as one more level.
+It does not write over a file. Only tested offline.
+
+- Each level is a mesh of its own: `body_high_skinned`, `body_med_skinned`, `body_low_skinned`, `body_vlow_skinned` and
+  `body_hi_skinned`, and `wheel_lf_high_skinned` and so on for the wheels. A part with no bones has no `_skinned` at the
+  end. They all sit on top of each other, so hide the ones you don't need.
+- Only the high level of the `_hi.yft` is taken, and its other levels are listed. If it has no high level, nothing of it is
+  taken, and a line says so. A wheel or bone of it that the car doesn't have is listed too.
+- The bones keep their names, parents and places. Each vertex follows the bones it follows in the `.yft`.
+- Most cars only have the left front wheel's model. A right wheel with no model gets a copy of the left one on its own
+  axle, turned half around. If that one has no model either, it gets the left rear one, then the left front one. The left
+  wheels get those two in the same order.
+- It lists the doors in the order of their GTA V numbers, and the extras. What a `.glb` has no place for is in its
+  `extras`, under `vicerpf`: a bone's tag, a mesh's level, and a material's shader and all of its texture names.
+- Diffuse textures and normal maps inside the `.yft` come with it as PNGs. Every other texture inside is listed with why it
+  was left out, up to 1000 of them. If a wheel has another picture with the same name as one of the body's, both are kept.
+- Most cars have their textures in a `.ytd`, so those are listed by name.
+- The PNGs take up to 1 GB. The textures after that are listed.
+- `vicerpf gta5 textures` takes the `.yft` too, and converts the textures of the body and the wheels. A `.ztd` has one
+  texture of each name, so a second one with other pixels is listed and left out. If the textures of a wheel are damaged,
+  they are listed and left out, and the others are written. The same goes for a wheel's textures over the limits below.
+  For the body both stop it with an error.
+- Vertex colours, the other sets of texture coordinates, tangents, damaged parts, collision, lights and how the windows
+  break are left out, and listed when the car has them. If the file has data in a place that is empty in every car we
+  looked at, one line says that it isn't read.
+- A car of more than 3,145,728 vertices or 3,495,253 triangles, with all its levels and wheels, stops with an error.
+- It reads the `.yft` of GTA V Legacy (resource version 162). One from GTA V Enhanced stops with an error.
+
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
 of the whole entry. Seen in game under larp (2026-12-22): DXT1, DXT5 and A8R8G8B8 textures, on a car's instrument

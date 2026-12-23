@@ -41,6 +41,10 @@ const MOST_SHARED: usize = 64 << 20;
 /// The most geometries of a model. Each one is a draw call of its own, so no real model comes near it.
 const MOST_GEOMETRIES: usize = 4096;
 
+/// The most the names of a file's textures may take, each shader's counted. Shaders can share their parameters, so a
+/// small file could name the same ones millions of times. A real file has some 100 KB of them.
+const MOST_NAMES: usize = 2 << 20;
+
 /// The collision of a `.ydr`, its children's matrices applied.
 #[derive(Default)]
 pub struct Collision {
@@ -62,6 +66,29 @@ pub(crate) struct Seen {
     parts: u32,
 }
 
+impl Seen {
+    /// Counts `n` more bytes read.
+    pub(crate) fn spend(&mut self, r: &R, n: usize) -> Result<()> {
+        self.used += n;
+        ensure!(self.used <= r.d.len() + MOST_SHARED, "the geometries use the same vertices over and over");
+        Ok(())
+    }
+
+    /// The parts of a vertex the files have that are not converted, with why.
+    pub(crate) fn left(&self) -> Vec<(String, String)> {
+        [(0x30, "vertex colours"), (0x3F80, "the other sets of texture coordinates"), (0x4000, "tangents")].iter()
+            .filter(|(bits, _)| self.parts & bits != 0).map(|(_, what)| (what.to_string(), "not converted yet".to_string())).collect()
+    }
+}
+
+/// A shader of a model.
+pub(crate) struct Shader {
+    /// joaat of its name
+    pub name: u32,
+    /// joaat of each texture parameter's name, and the texture it names
+    pub textures: Vec<(u32, String)>,
+}
+
 pub struct Model {
     pub drawable: Drawable,
     /// Per shader, the names of its diffuse texture and its normal map.
@@ -73,8 +100,12 @@ pub struct Model {
 
 /// The offset of the texture dictionary inside a `.ydr`, None when it has none.
 pub fn dictionary(v: &[u8]) -> Result<Option<usize>> {
-    let r = R { d: v, virt: v.len() };
-    Ok(match r.ptr(0x10)? {
+    dictionary_of(&R { d: v, virt: v.len() }, 0)
+}
+
+/// The offset of the texture dictionary of the drawable at `drawable`, None when it has none.
+pub(crate) fn dictionary_of(r: &R, drawable: usize) -> Result<Option<usize>> {
+    Ok(match r.ptr(drawable + 0x10)? {
         Some(group) => r.ptr(group + 8)?,
         None => None,
     })
@@ -118,12 +149,7 @@ fn read_blocks(r: &R, name: &str) -> Result<Model> {
     }
     let key = |n: &Option<String>| n.as_ref().map(|n| joaat(n) as u64);
     let drawable = Drawable { geometries, diffuse: maps.iter().map(|m| key(&m.0)).collect(), bump: maps.iter().map(|m| key(&m.1)).collect(), bones: Vec::new(), name: name.to_string() };
-    let mut left = Vec::new();
-    for (bits, what) in [(0x30, "vertex colours"), (0x3F80, "the other sets of texture coordinates"), (0x4000, "tangents")] {
-        if seen.parts & bits != 0 {
-            left.push((what.to_string(), "not converted yet".to_string()));
-        }
-    }
+    let mut left = seen.left();
     match r.u16(0xB8)? {
         0 => {}
         n => left.push((format!("lights ({n})"), "not converted yet".to_string())),
@@ -134,23 +160,36 @@ fn read_blocks(r: &R, name: &str) -> Result<Model> {
 /// Each shader's diffuse texture and normal map, by name.
 #[allow(clippy::type_complexity)]
 pub(crate) fn shaders(r: &R) -> Result<Vec<(Option<String>, Option<String>)>> {
-    let Some(group) = r.ptr(0x10)? else { return Ok(Vec::new()) };
-    let Some(list) = r.ptr(group + 0x10)? else { return Ok(Vec::new()) };
     let (diffuse, bump) = (joaat("DiffuseSampler"), joaat("BumpSampler"));
-    let one = |i: usize| -> Result<_> {
+    let named = |s: &Shader, map: u32| s.textures.iter().rev().find(|t| t.0 == map).map(|t| t.1.clone());
+    Ok(shaders_of(r, 0, |map| map == diffuse || map == bump, &mut 0)?.iter().map(|s| (named(s, diffuse), named(s, bump))).collect())
+}
+
+/// The shaders of the drawable at `drawable`, with the textures of the parameters whose names' joaat `want` takes.
+/// `used` counts what the names take, over all the drawables of a file.
+pub(crate) fn shaders_of(r: &R, drawable: usize, want: impl Fn(u32) -> bool, used: &mut usize) -> Result<Vec<Shader>> {
+    let Some(group) = r.ptr(drawable + 0x10)? else { return Ok(Vec::new()) };
+    let Some(list) = r.ptr(group + 0x10)? else { return Ok(Vec::new()) };
+    let mut one = |i: usize| -> Result<_> {
         let s = r.ptr(list + 8 * i)?.context("it is missing")?;
         let n = r.u8(s + 0x10)? as usize;
-        let mut maps = (None, None);
-        let Some(at) = r.ptr(s)? else { return Ok(maps) };
+        let mut out = Shader { name: r.u32(s + 8)?, textures: Vec::new() };
+        let Some(at) = r.ptr(s)? else { return Ok(out) };
         let vectors: usize = (0..n).map(|k| r.u8(at + 16 * k).map(usize::from)).sum::<Result<_>>()?;
         for k in (0..n).filter(|k| r.u8(at + 16 * k).is_ok_and(|t| t == 0)) {
             let named = r.u32(at + 16 * n + 16 * vectors + 4 * k)?;
-            let slot = if named == diffuse { &mut maps.0 } else if named == bump { &mut maps.1 } else { continue };
+            if !want(named) {
+                continue;
+            }
             if let Some(t) = r.ptr(at + 16 * k + 8)? {
-                *slot = r.ptr(t + 0x28)?.map(|o| text(r, o));
+                let Some(name) = r.ptr(t + 0x28)?.map(|o| text(r, o)) else { continue };
+                // the text and what keeping it takes
+                *used += name.len() + 64;
+                ensure!(*used <= MOST_NAMES, "the shaders name the same textures over and over");
+                out.textures.push((named, name));
             }
         }
-        Ok(maps)
+        Ok(out)
     };
     (0..r.u16(group + 0x18)? as usize).map(|i| one(i).with_context(|| format!("shader {i}"))).collect()
 }
@@ -195,8 +234,7 @@ pub(crate) fn geometry(r: &R, o: usize, shader: usize, seen: &mut Seen) -> Resul
     ensure!(count % 3 == 0, "{count} corners are not whole triangles");
     let (vertices, indices) = (r.bytes(data, n * stride)?, r.bytes(numbers, 2 * count)?);
     seen.parts |= flags;
-    seen.used += vertices.len() + indices.len();
-    ensure!(seen.used <= r.d.len() + MOST_SHARED, "the geometries use the same vertices over and over");
+    seen.spend(r, vertices.len() + indices.len())?;
     let floats = |k: usize, want: u8, what: &str| -> Result<Option<usize>> {
         let Some((at, t)) = parts[k] else { return Ok(None) };
         ensure!(t == want, "its {what} are of type {t}, and vicerpf reads type {want}");
@@ -432,25 +470,50 @@ pub fn print(ydr: &Path, out: &Path, collision: Option<&Path>, json: bool) -> Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn put(v: &mut [u8], o: usize, b: &[u8]) {
+    pub(crate) fn put(v: &mut [u8], o: usize, b: &[u8]) {
         v[o..o + b.len()].copy_from_slice(b);
     }
 
-    fn add(v: &mut Vec<u8>, b: &[u8]) -> usize {
+    pub(crate) fn add(v: &mut Vec<u8>, b: &[u8]) -> usize {
         v.resize(v.len().next_multiple_of(16), 0);
         v.extend(b);
         v.len() - b.len()
     }
 
-    fn ptr(o: usize) -> [u8; 8] {
+    pub(crate) fn ptr(o: usize) -> [u8; 8] {
         (0x5000_0000 + o as u64).to_le_bytes()
     }
 
-    fn floats(f: &[f32]) -> Vec<u8> {
+    pub(crate) fn floats(f: &[f32]) -> Vec<u8> {
         f.iter().flat_map(|f| f.to_le_bytes()).collect()
+    }
+
+    /// Shaders that are all the same one, its 255 parameters all the same texture.
+    #[test]
+    fn shared_texture_names_are_refused() {
+        let mut v = vec![0; 0x20];
+        let name = add(&mut v, &[&[b'a'; 255][..], &[0]].concat());
+        let t = add(&mut v, &[0; 0x90]);
+        put(&mut v, t + 0x28, &ptr(name));
+        let parameters: Vec<u8> = (0..255).flat_map(|_| [[0; 8], ptr(t)].concat()).chain((0..255).flat_map(|_| joaat("DiffuseSampler").to_le_bytes())).collect();
+        let at = add(&mut v, &parameters);
+        let s = add(&mut v, &[0; 0x20]);
+        put(&mut v, s, &ptr(at));
+        v[s + 0x10] = 255;
+        let list = add(&mut v, &ptr(s).repeat(0xFFFF));
+        let group = add(&mut v, &[0; 0x20]);
+        put(&mut v, group + 0x10, &ptr(list));
+        put(&mut v, 0x10, &ptr(group));
+        for (n, good) in [(20u16, true), (0xFFFF, false)] {
+            put(&mut v, group + 0x18, &n.to_le_bytes());
+            match shaders(&R { d: &v, virt: v.len() }) {
+                Ok(all) => assert!(good && all.len() == 20 && all[19] == (Some("a".repeat(255)), None)),
+                Err(e) => assert!(!good && format!("{e:#}").contains("name the same textures over and over")),
+            }
+        }
     }
 
     /// A shape that holds `children`, each with its matrix.

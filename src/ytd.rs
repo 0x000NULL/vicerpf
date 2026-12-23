@@ -9,7 +9,8 @@
 //! row, one after another, level 0 first. Each level of a DXT texture has a quarter of the bytes of the one before,
 //! also below 4 pixels, where that is less than a whole block: a 256 x 256 DXT5 of 9 levels takes 87,381 bytes.
 //!
-//! A model (`.ydr`, src/ydr.rs) can have the same dictionary inside it, and `gta5 textures` takes that file too.
+//! A model (`.ydr`, src/ydr.rs) can have the same dictionary inside it, and a car (`.yft`, src/yft.rs) one for its body
+//! and one for each wheel. `gta5 textures` takes those files too.
 //!
 //! The `.ztd` is laid out as the game's own are (docs/FORMAT.md, Texture dictionaries).
 //!
@@ -20,8 +21,9 @@ use crate::gta5::{flags_size, u32_at, RSC7};
 use crate::model::Stores;
 use crate::texture::{self, Texture};
 use crate::ydr::{write_new, YDR};
+use crate::yft::YFT;
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::joaat;
@@ -68,6 +70,14 @@ struct Source<'a> {
     levels: Vec<&'a [u8]>,
 }
 
+impl Source<'_> {
+    /// Whether `other` has the same size and format, and as many levels.
+    fn alike(&self, other: &Source) -> bool {
+        let shape = |s: &Source| (s.width, s.height, s.format, s.dxgi, s.said, s.levels.len());
+        shape(self) == shape(other)
+    }
+}
+
 /// One texture that was converted.
 #[derive(Debug, PartialEq)]
 pub struct Done {
@@ -95,11 +105,11 @@ fn u64_at(d: &[u8], o: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(d.get(o..o + 8).context("cut short")?.try_into().unwrap()))
 }
 
-/// The virtual and the physical block of a `.ytd` or a `.ydr`.
+/// The virtual and the physical block of a `.ytd`, a `.ydr` or a `.yft`.
 pub fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     ensure!(d.len() >= 16 && u32_at(d, 0)? == RSC7, "not a GTA V resource (no RSC7 header)");
     let version = u32_at(d, 4)?;
-    ensure!([YTD, YDR].contains(&version), "a resource of version {version}: vicerpf reads .ytd files of version {YTD} and .ydr files of version {YDR}, not those of GTA V Enhanced or other kinds of file");
+    ensure!([YTD, YDR, YFT].contains(&version), "a resource of version {version}: vicerpf reads .ytd files of version {YTD}, .ydr files of version {YDR} and .yft files of version {YFT}, not those of GTA V Enhanced or other kinds of file");
     let (virt, phys) = (flags_size(u32_at(d, 8)?), flags_size(u32_at(d, 12)?));
     ensure!(virt + phys <= MOST as u64, "its header says it holds {} MB, and vicerpf reads .ytd files of up to {} MB: the file is damaged, or its textures are too large for one dictionary and have to be split over several", (virt + phys) >> 20, MOST >> 20);
     let mut inflated = flate2::read::DeflateDecoder::new(&d[16..]);
@@ -115,9 +125,8 @@ pub fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((v, p))
 }
 
-/// The textures of the dictionary at `root` of the virtual block `v`, their pixels in the physical block `p`, and the ones not read with why.
-#[allow(clippy::type_complexity)]
-fn read<'a>(v: &[u8], p: &'a [u8], root: usize) -> Result<(Vec<Source<'a>>, Vec<(String, String)>)> {
+/// Where the headers of the textures of the dictionary at `root` of `v` are, each with where its name is.
+fn headers(v: &[u8], root: usize) -> Result<Vec<(usize, usize)>> {
     let at = |ptr: u64| -> Result<usize> {
         ensure!((0x5000_0000..0x5000_0000 + v.len() as u64).contains(&ptr), "pointer 0x{ptr:x} is not in the virtual block");
         Ok((ptr - 0x5000_0000) as usize)
@@ -125,12 +134,40 @@ fn read<'a>(v: &[u8], p: &'a [u8], root: usize) -> Result<(Vec<Source<'a>>, Vec<
     let count = u16_at(v, root + 0x38)? as usize;
     ensure!(count > 0, "a dictionary of no textures");
     let list = at(u64_at(v, root + 0x30)?)?;
-    let (mut out, mut left) = (Vec::new(), Vec::new());
-    let mut taken = HashSet::new();
-    let mut used = 0;
-    for i in 0..count {
+    (0..count).map(|i| {
         let t = at(u64_at(v, list + 8 * i)?).with_context(|| format!("texture {i}"))?;
-        let n = &v[at(u64_at(v, t + 0x28)?).with_context(|| format!("texture {i}'s name"))?..];
+        Ok((t, at(u64_at(v, t + 0x28)?).with_context(|| format!("texture {i}'s name"))?))
+    }).collect()
+}
+
+/// The textures of the dictionaries at `roots` of the virtual block `v`, their pixels in the physical block `p`, and the ones
+/// not read with why. A picture that is in more than one of them is read once. A dictionary with a name is listed when it is
+/// broken or goes over a limit, and the others are read; for one without a name that is an error.
+#[allow(clippy::type_complexity)]
+fn read<'a>(v: &[u8], p: &'a [u8], roots: &[(usize, Option<String>)]) -> Result<(Vec<Source<'a>>, Vec<(String, String)>)> {
+    let (mut out, mut left) = (Vec::<Source>::new(), Vec::new());
+    // by name: the dictionary it was in, and its place in `out`
+    let mut taken = HashMap::new();
+    let mut used = 0;
+    let mut textures = Vec::new();
+    for (root, part) in roots {
+        let found = headers(v, *root).and_then(|found| {
+            // the most one dictionary can have
+            ensure!(textures.len() + found.len() <= u16::MAX as usize, "its dictionaries have more than {} textures", u16::MAX);
+            Ok(found)
+        });
+        match (found, part) {
+            (Ok(found), _) => textures.extend(found.into_iter().enumerate().map(|(i, (t, name))| (*root, part, i, t, name))),
+            (Err(e), Some(part)) => left.push((part.clone(), format!("{e:#}"))),
+            (Err(e), None) => return Err(e),
+        }
+    }
+    let mut full = None;
+    for (root, part, i, t, name) in textures {
+        if full == Some(root) {
+            continue;
+        }
+        let n = &v[name..];
         let n = &n[..n.len().min(LONGEST_NAME + 1)];
         let end = n.iter().position(|&b| b == 0);
         let raw = &n[..end.unwrap_or(LONGEST_NAME.min(n.len()))];
@@ -144,17 +181,34 @@ fn read<'a>(v: &[u8], p: &'a [u8], root: usize) -> Result<(Vec<Source<'a>>, Vec<
             Err(anyhow::anyhow!("its name is not UTF-8 text"))
         } else if name.contains(char::is_control) {
             Err(anyhow::anyhow!("its name has a control character"))
-        } else if taken.contains(&joaat(&name)) {
+        } else if taken.get(&joaat(&name)).is_some_and(|&(other, _)| other == root) {
             Err(anyhow::anyhow!("another texture has its name"))
         } else {
             source(v, p, t, &name)
         };
+        // the same name in another dictionary
+        let other = taken.get(&joaat(&name)).map(|&(_, o): &(usize, usize)| &out[o]);
+        let shares = |s: &Source, o: &Source| s.levels.len() == o.levels.len() && s.levels.iter().zip(&o.levels).all(|(a, b)| std::ptr::eq(*a, *b));
         match read {
+            Ok(s) if other.is_some_and(|o| s.alike(o) && shares(&s, o)) => {}
             Ok(s) => {
-                taken.insert(joaat(&s.name));
-                used += s.levels.iter().map(|l| l.len()).sum::<usize>();
-                ensure!(used <= p.len() + MOST_SHARED, "its textures use the same pixels over and over: the first {} need {} MB, and the file holds {} MB. Save the .ytd again so that each texture has its own pixels", i + 1, used >> 20, p.len() >> 20);
-                out.push(s);
+                let need = used + s.levels.iter().map(|l| l.len()).sum::<usize>();
+                if need > p.len() + MOST_SHARED {
+                    let why = format!("its textures use the same pixels over and over: with its texture {} the file needs {} MB, and it holds {} MB. Save the file again so that each texture has its own pixels", i + 1, need >> 20, p.len() >> 20);
+                    let Some(part) = part else { bail!(why) };
+                    left.push((part.clone(), format!("{why}. The ones before that are used")));
+                    full = Some(root);
+                    continue;
+                }
+                used = need;
+                match other {
+                    Some(o) if s.alike(o) && s.levels == o.levels => {}
+                    Some(_) => left.push((name, "another texture inside has its name and other pixels, and a .ztd has one of each name".to_string())),
+                    None => {
+                        taken.insert(joaat(&s.name), (root, out.len()));
+                        out.push(s);
+                    }
+                }
             }
             Err(e) => left.push((if name.is_empty() { format!("texture {i}") } else { name.replace(char::is_control, "?") }, format!("{e:#}"))),
         }
@@ -288,7 +342,7 @@ fn write(mut textures: Vec<Source>) -> Result<(Vec<u8>, usize, Vec<Done>)> {
     Ok((v, virt, done))
 }
 
-/// GTA V's `.ytd` `d`, or the textures inside a `.ydr`, as a GTA VI `.ztd`.
+/// GTA V's `.ytd` `d`, or the textures inside a `.ydr` or a `.yft`, as a GTA VI `.ztd`.
 pub fn convert(d: &[u8]) -> Result<Converted> {
     convert_some(d, |_| true)
 }
@@ -296,8 +350,25 @@ pub fn convert(d: &[u8]) -> Result<Converted> {
 /// `convert` with only the textures whose name `want` takes.
 fn convert_some(d: &[u8], want: impl Fn(&str) -> bool) -> Result<Converted> {
     let (v, p) = blocks(d)?;
-    let root = if u32_at(d, 4)? == YDR { crate::ydr::dictionary(&v)?.context("the .ydr has no textures inside: a .ytd has them")? } else { 0 };
-    let (all, mut left) = read(&v, &p, root)?;
+    // the dictionaries of the wheels that are not read, with why
+    let mut broken = Vec::new();
+    let roots = match u32_at(d, 4)? {
+        YDR => vec![(crate::ydr::dictionary(&v)?.context("the .ydr has no textures inside: a .ytd has them")?, None)],
+        YFT => {
+            let inside = crate::yft::dictionaries(&v)?;
+            let some = |root: usize| u16_at(&v, root + 0x38).map_or(true, |n| n > 0);
+            let mut roots: Vec<_> = inside.body.into_iter().filter(|&root| some(root)).map(|root| (root, None)).collect();
+            broken = inside.left;
+            // a car with a broken wheel still has the textures of its body
+            roots.extend(inside.parts.into_iter().filter(|p| some(p.1)).map(|(name, root)| (root, Some(name))));
+            ensure!(!roots.is_empty() || !broken.is_empty(), "the .yft has no textures inside: a .ytd has them");
+            roots
+        }
+        _ => vec![(0, None)],
+    };
+    let (all, unread) = read(&v, &p, &roots)?;
+    let mut left = broken;
+    left.extend(unread);
     let (textures, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| want(&t.name));
     left.extend(others.into_iter().map(|t| (t.name, "the list does not name it".to_string())));
     if textures.is_empty() {
@@ -317,11 +388,16 @@ fn convert_some(d: &[u8], want: impl Fn(&str) -> bool) -> Result<Converted> {
 /// The textures inside a `.ydr` of the blocks `v` and `p`, and the ones not read with why.
 #[allow(clippy::type_complexity)]
 pub fn inside(v: &[u8], p: &[u8]) -> Result<(Vec<Texture>, Vec<(String, String)>)> {
-    let Some(root) = crate::ydr::dictionary(v)? else { return Ok(Default::default()) };
+    crate::ydr::dictionary(v)?.map_or(Ok(Default::default()), |root| dictionary(v, p, root))
+}
+
+/// `inside` of the dictionary at `root` of `v`.
+#[allow(clippy::type_complexity)]
+pub fn dictionary(v: &[u8], p: &[u8], root: usize) -> Result<(Vec<Texture>, Vec<(String, String)>)> {
     if u16_at(v, root + 0x38)? == 0 {
         return Ok(Default::default());
     }
-    let (found, left) = read(v, p, root)?;
+    let (found, left) = read(v, p, &[(root, None)])?;
     if found.is_empty() {
         return Ok((Vec::new(), left));
     }
@@ -747,7 +823,7 @@ mod tests {
         let names: Vec<String> = (0..32).map(|i| format!("t{i}")).collect();
         let made: Vec<Made> = names.iter().enumerate().map(|(i, n)| (n.as_str(), 4096, 4096, b"DXT5", 1, if i == 0 { vec![0; 16 << 20] } else { Vec::new() })).collect();
         let e = convert(&ytd(&made)).err().unwrap().to_string();
-        assert!(e.contains("the first 6 need 96 MB, and the file holds 16 MB"), "{e}");
+        assert!(e.contains("with its texture 6 the file needs 96 MB, and it holds 16 MB"), "{e}");
         // two of them are fine
         assert_eq!(convert(&ytd(&made[..2])).unwrap().done.len(), 2);
     }
