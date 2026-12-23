@@ -500,7 +500,7 @@ pub(crate) fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
 }
 
 /// How many UV sets a vertex declaration has room for: streams 28 to 35.
-const UV_SETS: usize = 8;
+pub const UV_SETS: usize = 8;
 
 /// The first `n` pairs of UV set `set` of the vertex data at `vd`, `None` when the declaration at
 /// `decl` has no such stream or has it in a format that isn't known.

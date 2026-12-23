@@ -39,6 +39,8 @@ struct Prim {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
+    /// `TEXCOORD_1` and on, each empty where the file has none.
+    more_uvs: Vec<Vec<[f32; 2]>>,
     indices: Vec<u32>,
 }
 
@@ -146,10 +148,14 @@ impl Gltf {
                     Some(a) => self.accessor(a)?.0.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect(),
                     None => Vec::new(),
                 };
-                let uvs = match at("TEXCOORD_0") {
-                    Some(a) => self.accessor(a)?.0.chunks_exact(2).map(|c| [c[0] as f32, c[1] as f32]).collect(),
-                    None => Vec::new(),
+                let uv_set = |set: usize| -> Result<Vec<[f32; 2]>> {
+                    Ok(match at(&format!("TEXCOORD_{set}")) {
+                        Some(a) => self.accessor(a)?.0.chunks_exact(2).map(|c| [c[0] as f32, c[1] as f32]).collect(),
+                        None => Vec::new(),
+                    })
                 };
+                let uvs = uv_set(0)?;
+                let more_uvs = (1..model::UV_SETS).map(uv_set).collect::<Result<_>>()?;
                 // the node's matrix on the positions, its inverse transpose on the normals; then glTF's axes
                 // (Y up) back to the game's (Z up): the inverse of what `convert` wrote
                 let normal_m = inverse_transpose3(&world);
@@ -180,6 +186,7 @@ impl Gltf {
                     positions,
                     normals,
                     uvs,
+                    more_uvs,
                     indices: indices.into_iter().map(|i| i as u32).collect(),
                 });
             }
@@ -543,17 +550,30 @@ fn write_normals(out: &mut [u8], r: &R, vd: usize, decl: usize, old: &[[f32; 3]]
     Ok(any)
 }
 
-/// Writes the texture coordinates `uv` of the first vertices into slot 28 (16-bit integers at 8192 a texture, or floats).
-fn write_uvs(out: &mut [u8], r: &R, vd: usize, decl: usize, old: &[[f32; 2]], uv: &[[f32; 2]]) -> Result<bool> {
-    let (size, ty) = (r.d[decl + 0xD0 + 28], r.d[decl + 0x104 + 28]);
+/// True for a float no texture coordinate has: packed bits read as one. Every geometry of the two cars checked has
+/// some in set 5 (65 geometries), and none in another set.
+fn packed(v: f32) -> bool {
+    v != 0.0 && !(1e-20..=1e6).contains(&v.abs())
+}
+
+/// Writes the texture coordinates `uv` of the first vertices into UV set `set`, slot 28 and on (16-bit integers at
+/// 8192 a texture, or floats). A set of packed bits stays the entry's own: Blender hands a pair with a NaN back as
+/// (0, 1), so what comes back is not an edit.
+fn write_uvs(out: &mut [u8], r: &R, vd: usize, decl: usize, set: usize, old: &[[f32; 2]], uv: &[[f32; 2]]) -> Result<bool> {
+    let s = 28 + set;
+    let (size, ty) = (r.d[decl + 0xD0 + s], r.d[decl + 0x104 + s]);
     if old.len() != uv.len() {
         return Ok(false);
     }
-    let at = vd + r.u32(decl + 4 * 28)? as usize;
+    if size == 8 && old.iter().flatten().any(|&v| packed(v)) {
+        return Ok(false);
+    }
+    let at = vd + r.u32(decl + 4 * s)? as usize;
     let mut any = false;
     for (i, (t, was)) in uv.iter().zip(old).enumerate() {
-        let tol = if size == 4 { 0.5 / 8192.0 + 1e-6 } else { 1e-6 };
-        if t.iter().zip(was).all(|(a, b)| (a - b).abs() <= tol) {
+        // a float is let off by its own size, since Blender turns v over (1 - v) on the way in and out
+        let tol = |b: f32| if size == 4 { 0.5 / 8192.0 + 1e-6 } else { 1e-6 * b.abs().max(1.0) };
+        if t.iter().zip(was).all(|(a, b)| (a - b).abs() <= tol(*b)) {
             continue;
         }
         match (size, ty) {
@@ -564,7 +584,10 @@ fn write_uvs(out: &mut [u8], r: &R, vd: usize, decl: usize, old: &[[f32; 2]], uv
                     out[at + 4 * i + 2 * k..at + 4 * i + 2 * k + 2].copy_from_slice(&(q as i16).to_le_bytes());
                 }
             }
-            (8, 0x10) => (0..2).for_each(|k| out[at + 8 * i + 4 * k..at + 8 * i + 4 * k + 4].copy_from_slice(&t[k].to_le_bytes())),
+            (8, 0x10) => {
+                ensure!(t.iter().all(|v| v.is_finite()), "a texture coordinate is not a number");
+                (0..2).for_each(|k| out[at + 8 * i + 4 * k..at + 8 * i + 4 * k + 4].copy_from_slice(&t[k].to_le_bytes()));
+            }
             (s, t) => bail!("texture coordinates of {s} bytes, format 0x{t:x}, are not handled"),
         }
         any = true;
@@ -684,18 +707,26 @@ pub fn apply(data: &[u8], virt: usize, glb: &[u8]) -> Result<Vec<u8>> {
         let pick = |new: &[[f32; 3]], keep: &[[f32; 3]]| -> Vec<[f32; 3]> { (0..n).map(|i| from_old[i].map_or(keep[i], |j| new[j])).collect() };
         let pos = pick(&p.positions, &geo.positions);
         let nor = if p.normals.len() == p.positions.len() && geo.normals.len() == n { pick(&p.normals, &geo.normals) } else { Vec::new() };
-        let uvs: Vec<[f32; 2]> = match &geo.uvs {
-            Some(old) if p.uvs.len() == p.positions.len() => (0..n).map(|i| from_old[i].map_or(old[i], |j| p.uvs[j])).collect(),
-            _ => Vec::new(),
-        };
         // one vertex buffer under two geometries would be written twice
         ensure!(written.insert(vd), "{}: its vertex data is shared with another geometry: not handled", p.mesh);
         let moved = write_positions(&mut out, &r, vb, vd, decl, &geo.positions, &pos).with_context(|| p.mesh.clone())?;
         if !nor.is_empty() {
             write_normals(&mut out, &r, vd, decl, &geo.normals, &nor).with_context(|| p.mesh.clone())?;
         }
-        if let (false, Some(old)) = (uvs.is_empty(), &geo.uvs) {
-            write_uvs(&mut out, &r, vd, decl, old, &uvs).with_context(|| p.mesh.clone())?;
+        // a program numbers the sets it has from 0, so with one gone nothing says which the others are
+        let (has, had) = (1 + p.more_uvs.iter().filter(|s| !s.is_empty()).count(), 1 + geo.more_uvs.len());
+        ensure!(has == 1 || has >= had, "{}: it has {has} UV sets and the entry has {had}, and the file does not say which is gone: put it back in its place, or keep only the first", p.mesh);
+        for (set, new) in std::iter::once(&p.uvs).chain(&p.more_uvs).enumerate().filter(|(_, new)| new.len() == p.positions.len()) {
+            let old = if set == 0 { geo.uvs.as_ref() } else { geo.more_uvs.get(set - 1).and_then(Option::as_ref) };
+            let Some(old) = old else {
+                // `convert` writes a set the entry skips as zeros: only one that was filled in is worth a line
+                if new.iter().flatten().any(|&c| c != 0.0) {
+                    eprintln!("{}: the entry has no UV set {set} here, so the file's TEXCOORD_{set} is not written", p.mesh);
+                }
+                continue;
+            };
+            let uvs: Vec<[f32; 2]> = (0..n).map(|i| from_old[i].map_or(old[i], |j| new[j])).collect();
+            write_uvs(&mut out, &r, vd, decl, set, old, &uvs).with_context(|| format!("{}, TEXCOORD_{set}", p.mesh))?;
         }
         if moved {
             // what the entry now holds: the box and the meshlets' radii follow it
@@ -1040,6 +1071,33 @@ impl Gltf {
 mod tests {
     use super::*;
 
+    /// A float set can hold packed bits, and Blender does not hand all of them back: such a set stays the entry's
+    /// own, and one of plain numbers is written.
+    #[test]
+    fn a_float_uv_set_of_packed_bits_stays() {
+        let (set, vd) = (5, 0x140);
+        // the bits of a NaN, a tiny number, a huge one and a plain 0.5
+        for (word, stays) in [(0x7F87_8040u32, true), (0x0C87_000A, true), (0xE62F_0004, true), (0x3F00_0000, false)] {
+            let mut d = vec![0u8; vd];
+            (d[0xD0 + 28 + set], d[0x104 + 28 + set]) = (8, 0x10);
+            let words = [0x3E80_0000u32, word, 0, 0x3F80_0000];
+            words.iter().for_each(|w| d.extend(w.to_le_bytes()));
+            let r = R { d: &d, virt: d.len() };
+            let old = [[f32::from_bits(words[0]), f32::from_bits(words[1])], [f32::from_bits(words[2]), f32::from_bits(words[3])]];
+            let blender = old.map(|[u, v]| [u, 1.0 - (1.0 - v)]);
+            let mut out = d.clone();
+            assert!(!write_uvs(&mut out, &r, vd, 0, set, &old, &blender).unwrap());
+            assert_eq!(out, d);
+            let mut uv = blender;
+            uv[1][1] = 0.25;
+            assert_eq!(write_uvs(&mut out, &r, vd, 0, set, &old, &uv).unwrap(), !stays, "{word:x}");
+            assert_eq!(out[..vd + 12], d[..vd + 12]);
+            assert_eq!(out[vd + 12..], if stays { 1.0f32 } else { 0.25 }.to_le_bytes());
+            uv[1][1] = f32::NAN;
+            assert_eq!(write_uvs(&mut out, &r, vd, 0, set, &old, &uv).is_err(), !stays, "{word:x}");
+        }
+    }
+
     /// A unit vector goes through the octahedral map and its fields and back to within the step of the
     /// field: 10 bits (bit 31 set) and 8 bits, on the axes, the diagonals and the lower hemisphere.
     #[test]
@@ -1370,6 +1428,59 @@ mod tests {
         assert!(diff.iter().all(|&i| (0x20..0x50).contains(&i) || (0x400..0x440).contains(&i) || (virt..virt + 0x100).contains(&i) || (md..md + 2).contains(&i)), "{diff:x?}");
     }
 
+    /// The other UV sets go back into their own streams: one changed point changes its own bytes and no others, a set
+    /// the entry skips stays out, and a file without the sets keeps the entry's.
+    #[test]
+    fn the_other_uv_sets_are_written_back() {
+        let (mut d, virt) = fixture();
+        // set 1 as 16-bit integers and set 5 as floats, sets 2 to 4 skipped, as in a car's body
+        for (slot, at, form) in [(29, 0xC0u32, (4, 0x26)), (33, 0xD0, (8, 0x10))] {
+            put(&mut d, 0x240 + 4 * slot, &at.to_le_bytes());
+            (d[0x240 + 0xD0 + slot], d[0x240 + 0x104 + slot]) = form;
+        }
+        for i in 0..4 {
+            put(&mut d, virt + 0xC0 + 4 * i, &(4096i16 * i as i16).to_le_bytes());
+            put(&mut d, virt + 0xD0 + 8 * i, &(i as f32 * 7.5).to_le_bytes());
+        }
+        let changed = |glb: &[u8]| {
+            let out = apply(&d, virt, glb).unwrap();
+            assert_eq!(out.len(), d.len());
+            ((0..d.len()).filter(|&i| d[i] != out[i]).collect::<Vec<_>>(), out)
+        };
+        assert!(changed(&glb_of(&d, virt, |_| {})).0.is_empty());
+        // one point of set 1
+        let (diff, out) = changed(&glb_of(&d, virt, |ds| ds[0].geometries[0].more_uvs[0].as_mut().unwrap()[2] = [0.25, -0.75]));
+        assert!(!diff.is_empty() && diff.iter().all(|i| (virt + 0xC8..virt + 0xCC).contains(i)), "{diff:x?}");
+        let g = &model::drawables(&out, virt).unwrap()[0].geometries[0];
+        assert_eq!(g.more_uvs[0].as_ref().unwrap()[..], [[0.0, 0.0], [0.5, 0.0], [0.25, -0.75], [1.5, 0.0]]);
+        // one point of set 5
+        let (diff, out) = changed(&glb_of(&d, virt, |ds| ds[0].geometries[0].more_uvs[4].as_mut().unwrap()[1] = [100.5, 2.0]));
+        assert!(!diff.is_empty() && diff.iter().all(|i| (virt + 0xD8..virt + 0xE0).contains(i)), "{diff:x?}");
+        assert_eq!(model::drawables(&out, virt).unwrap()[0].geometries[0].more_uvs[4].as_ref().unwrap()[1], [100.5, 2.0]);
+        // a set the entry skips, filled in: not written
+        assert!(changed(&glb_of(&d, virt, |ds| ds[0].geometries[0].more_uvs[1] = Some(vec![[0.5, 0.5]; 4]))).0.is_empty());
+        // the sets gone from the file
+        let bare = rewrite(&glb_of(&d, virt, |_| {}), |doc| {
+            let a = doc["meshes"][0]["primitives"][0]["attributes"].as_object_mut().unwrap();
+            assert!((1..6).all(|s| a.remove(&format!("TEXCOORD_{s}")).is_some()) && a.contains_key("TEXCOORD_0"));
+        });
+        assert!(changed(&bare).0.is_empty());
+        // one set gone and the ones after it moved up, as Blender writes it: refused
+        let short = rewrite(&glb_of(&d, virt, |_| {}), |doc| {
+            let a = doc["meshes"][0]["primitives"][0]["attributes"].as_object_mut().unwrap();
+            for s in 1..5 {
+                let next = a[&format!("TEXCOORD_{}", s + 1)].clone();
+                a.insert(format!("TEXCOORD_{s}"), next);
+            }
+            a.remove("TEXCOORD_5");
+        });
+        let e = format!("{:#}", apply(&d, virt, &short).unwrap_err());
+        assert!(e.contains("it has 5 UV sets and the entry has 6"), "{e}");
+        // out of the 16-bit form's range: refused, with the set's name
+        let e = format!("{:#}", apply(&d, virt, &glb_of(&d, virt, |ds| ds[0].geometries[0].more_uvs[0].as_mut().unwrap()[0] = [5.0, 0.0])).unwrap_err());
+        assert!(e.contains("TEXCOORD_1") && e.contains("-4 to 4"), "{e}");
+    }
+
     /// A file as another program writes it: the node scaled (not the vertices), the extras gone, the material
     /// name as the only mark. Vertices that are the entry's own within a step are not written again.
     #[test]
@@ -1438,6 +1549,7 @@ mod tests {
             positions: perm.iter().map(|&o| old.positions[o]).collect(),
             normals: Vec::new(),
             uvs: Vec::new(),
+            more_uvs: Vec::new(),
             indices: old.indices.iter().map(|&i| inv(i)).collect(),
         };
         assert_eq!(order(&p, old, "t").unwrap(), [Some(1), Some(3), Some(0), Some(2)]);

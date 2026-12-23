@@ -2597,7 +2597,7 @@ dictionary's or a fragment's drawables without their own roots.
   vertex data starts with a header, whose first words name the streams by half
   their offset, so they change with the vertex count (next section). (4) The declaration's stream offsets follow it. (5) New
   meshlets: up to 128 vertices and 128 triangles, the first word above, the radius and the centre. (6) Streams the
-  file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
+  file does not hold (tangents, colours, bone weights) would have to be made.
 - Writing a geometry with other counts (`carwrite`, used by `gta5 body` and `gta5 prop`). It takes a rigid
   geometry with tilted boxes: of a `.zft`, on one bone as a whole or with bone numbers a vertex, or of a `.zdr` that
   has no bones. Each new vertex is on one bone, also in a geometry with weights. A box added to a geometry on one bone (the body of
