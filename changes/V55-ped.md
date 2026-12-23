@@ -17,3 +17,5 @@
   than the ped.
 - Dark clothes on a ped from GTA V had light patches in the game. The new body took the wear of the old one. It is written
   without wear now.
+- One archive in a mod that can't be read, like an encrypted one, stopped `vicerpf gta5 ls` and `addon-ped`. It is left
+  out with a warning now, and the rest of the mod is read.

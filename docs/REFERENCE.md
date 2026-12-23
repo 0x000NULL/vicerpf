@@ -1366,8 +1366,9 @@ kind. A resource (`.ydr`, `.yft`, `.ytd`, `.ybn`, `.ytyp`) shows its version and
 inflated. An `.oiv` file also shows where its `assembly.xml` puts it. Edits the package makes to the game's own XML or
 text files are not listed. `--json` prints one object a line.
 
-It doesn't read encrypted archives: those stop with an error. Take the files out with the tool you use for GTA V mods,
-and give the folder they are in.
+It doesn't read encrypted archives. Take the files out with the tool you use for GTA V mods, and give the folder they
+are in. An archive inside a mod that can't be read is left out with a warning, and the rest of the mod is read. If the
+rest has no model or texture, the command stops with that error.
 
 `vicerpf gta5 handling handling.meta --game <game folder> -o <mod folder>` converts every car of a GTA V handling.meta
 that GTA VI has too. With `--to banshee` in place of `--game` it puts one car's handling on the GTA VI car you name.

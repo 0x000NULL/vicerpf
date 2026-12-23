@@ -72,15 +72,39 @@ struct Walk<'a> {
     paths: usize,
     unpacked: u64,
     kept: u64,
+    /// the archives inside the mod that can't be read, and why
+    left_out: Vec<(String, anyhow::Error)>,
+    /// whether the mod is too large, which ends the walk
+    too_large: bool,
 }
 
 impl Walk<'_> {
+    /// An error that ends the walk when the mod is not within a limit.
+    fn within(&mut self, ok: bool, what: impl FnOnce() -> String) -> Result<()> {
+        self.too_large |= !ok;
+        ensure!(ok, "{}", what());
+        Ok(())
+    }
+
+    /// Reads the archive `at`, the last item so far. One that can't be read is left out with all it has: the mod can have others.
+    fn archive(&mut self, at: &str, read: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let items = self.items.len();
+        match read(self) {
+            Err(e) if !self.too_large => {
+                self.items.truncate(items);
+                self.left_out.push((at.into(), e));
+                Ok(())
+            }
+            done => done,
+        }
+    }
+
     fn add(&mut self, path: String, kind: Kind, bytes: impl FnOnce() -> Result<Vec<u8>>) -> Result<()> {
         if let Some(i) = self.want.iter().position(|w| *w == path) {
             if self.got[i].is_none() {
                 let b = bytes().with_context(|| path.clone())?;
                 self.kept += b.len() as u64;
-                ensure!(self.kept <= MOST_UNPACKED, "{path}: with it the files asked for are larger than {} GB", MOST_UNPACKED >> 30);
+                self.within(self.kept <= MOST_UNPACKED, || format!("{path}: with it the files asked for are larger than {} GB", MOST_UNPACKED >> 30))?;
                 self.got[i] = Some(b);
             }
         }
@@ -97,13 +121,13 @@ impl Walk<'_> {
     fn count_len(&mut self, len: usize) -> Result<()> {
         self.seen += 1;
         self.paths = self.paths.saturating_add(len);
-        ensure!(self.seen <= MOST_FILES && self.paths <= MOST_PATHS, "the mod has more than {MOST_FILES} files and folders, or their paths are longer than {} MB", MOST_PATHS >> 20);
-        Ok(())
+        self.within(self.seen <= MOST_FILES && self.paths <= MOST_PATHS, || format!("the mod has more than {MOST_FILES} files and folders, or their paths are longer than {} MB", MOST_PATHS >> 20))
     }
 
     /// The files of an RPF7 archive `d`, under `at`, the archives inside it read too. It is in `depth` other archives.
     fn rpf7(&mut self, d: &[u8], at: &str, depth: usize) -> Result<()> {
-        ensure!(depth < DEEPEST_RPF, "{at}: more than {DEEPEST_RPF} archives in one another");
+        self.within(depth < DEEPEST_RPF, || format!("{at}: more than {DEEPEST_RPF} archives in one another"))?;
+        ensure!(d.len() >= 16, "{at}: cut short");
         ensure!(u32_at(d, 0)? == RPF7, "{at}: not an RPF7 archive");
         let (count, names_len, enc) = (u32_at(d, 4)? as usize, u32_at(d, 8)? as usize, u32_at(d, 12)?);
         // shortcut: AES and NG archives need keys from the player's own GTA5.exe; mods are mostly unencrypted (OPEN)
@@ -152,9 +176,11 @@ impl Walk<'_> {
                 let encrypted = u32_at(e, 12)? != 0;
                 if path.to_ascii_lowercase().ends_with(".rpf") && stored == 0 && !encrypted {
                     self.items.push(Item { path: full.clone(), kind: Kind::Archive });
-                    ensure!(off > 0, "{full}: starts inside its own table");
-                    let inner = d.get(off..off + size).with_context(|| format!("{full}: past the archive's end"))?;
-                    self.rpf7(inner, &full, depth + 1)?;
+                    self.archive(&full, |walk| {
+                        ensure!(off > 0, "{full}: starts inside its own table");
+                        let inner = d.get(off..off + size).with_context(|| format!("{full}: past the archive's end"))?;
+                        walk.rpf7(inner, &full, depth + 1)
+                    })?;
                 } else {
                     self.add(full, Kind::File(size as u64), || {
                         ensure!(!encrypted, "it is encrypted, which is not read yet");
@@ -182,13 +208,15 @@ impl Walk<'_> {
             self.items.push(Item { path: at.clone(), kind: Kind::Archive });
             if depth > 0 {
                 self.unpacked = self.unpacked.saturating_add(len);
-                ensure!(self.unpacked <= MOST_IN_ALL, "{at}: the archives in the mod unpack to more than {} GB", MOST_IN_ALL >> 30);
+                self.within(self.unpacked <= MOST_IN_ALL, || format!("{at}: the archives in the mod unpack to more than {} GB", MOST_IN_ALL >> 30))?;
             }
-            let bytes = whole().with_context(|| at.clone())?;
-            if rpf {
-                return self.rpf7(&bytes, &at, 0);
-            }
-            return self.package(bytes, &format!("{at}/"), depth + 1).with_context(|| at);
+            return self.archive(&at, |walk| {
+                let bytes = whole().with_context(|| at.clone())?;
+                if rpf {
+                    return walk.rpf7(&bytes, &at, 0);
+                }
+                walk.package(bytes, &format!("{at}/"), depth + 1).with_context(|| at.clone())
+            });
         }
         self.add(at, resource(head).unwrap_or(Kind::File(len)), whole)
     }
@@ -271,6 +299,8 @@ const MOST_XML: u64 = 16 << 20;
 /// The most files and folders of a mod, and bytes of their paths.
 const MOST_FILES: usize = 1_000_000;
 const MOST_PATHS: usize = 256 << 20;
+/// The most archives left out that get a warning of their own.
+const MOST_SAID: usize = 5;
 
 /// How large a file is once inflated, by its header when it is a resource.
 pub(crate) fn inflated(d: &[u8]) -> u64 {
@@ -323,16 +353,46 @@ fn oiv_targets(xml: &str, mut count: impl FnMut(usize) -> Result<()>) -> Result<
 
 /// Everything in a mod: an `.oiv` package, a zip, an archive or resource file, or a folder of them.
 pub fn ls(path: &Path) -> Result<Vec<Item>> {
+    let (items, left_out) = parts(path)?;
+    for e in left_out.iter().take(MOST_SAID) {
+        eprintln!("warning: an archive in the mod can't be read and is left out: {e:#}");
+    }
+    if left_out.len() > MOST_SAID {
+        eprintln!("warning: {} more archives are left out", left_out.len() - MOST_SAID);
+    }
+    Ok(items)
+}
+
+/// Everything in a mod, and why each archive that is left out can't be read. When the rest of the mod has no
+/// resource, the first of those is the error.
+fn parts(path: &Path) -> Result<(Vec<Item>, Vec<anyhow::Error>)> {
     let mut walk = Walk::default();
     walk.all(path)?;
-    Ok(walk.items)
+    let mut left_out: Vec<_> = walk.left_out.into_iter().map(|l| l.1).collect();
+    if !left_out.is_empty() && !walk.items.iter().any(|i| matches!(i.kind, Kind::Resource { .. })) {
+        return Err(left_out.swap_remove(0));
+    }
+    Ok((walk.items, left_out))
 }
 
 /// The bytes of the files `want` of a mod, by the paths `ls` gives them. A resource comes with its `RSC7` header.
 pub fn take(path: &Path, want: &[String]) -> Result<Vec<Vec<u8>>> {
     let mut walk = Walk { want, got: vec![None; want.len()], ..Walk::default() };
     walk.all(path)?;
-    walk.got.into_iter().zip(want).map(|(b, w)| b.with_context(|| format!("{} has no {w}", path.display()))).collect()
+    let mut left_out = walk.left_out;
+    let mut out = Vec::new();
+    for (b, w) in walk.got.into_iter().zip(want) {
+        // a file of an archive that was left out: say why it was
+        let archive = || left_out.iter().position(|(at, _)| w.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with('/')));
+        out.push(match b {
+            Some(b) => b,
+            None => match archive() {
+                Some(i) => return Err(left_out.swap_remove(i).1),
+                None => bail!("{} has no {w}", path.display()),
+            },
+        });
+    }
+    Ok(out)
 }
 
 /// `vicerpf gta5 ls`: one line (or JSON object) per file.
@@ -654,6 +714,35 @@ mod tests {
         assert_eq!(read(&good).unwrap(), [vec![b'x'; 100]]);
         assert!(format!("{:#}", read(&bad).unwrap_err()).starts_with("a.txt: "));
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// An archive that can't be read is left out, and the rest of the mod is read.
+    #[test]
+    fn one_bad_archive_does_not_stop_a_mod() {
+        let car = archive(&[("car.yft", &[0x55; 16], Some((0x1000_0004 | 1 << 17, 0x2000_0004 | 2 << 17)))]);
+        let mut locked = car.clone();
+        locked[12..16].copy_from_slice(&0x0FFF_FFF9u32.to_le_bytes());
+        let short = &car[..20];
+        let dlc = archive(&[("a.rpf", &locked, None), ("b.rpf", &car, None), ("c.txt", b"hello", None)]);
+        let dir = std::env::temp_dir().join(format!("vicerpf-onebad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes) in [("1.rpf", &locked[..]), ("2.rpf", short), ("3.oiv", b"PK, but no zip"), ("4.rpf", &dlc)] {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        let (items, left_out) = parts(&dir).unwrap();
+        let paths: Vec<_> = items.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, ["1.rpf", "2.rpf", "3.oiv", "4.rpf", "4.rpf/a.rpf", "4.rpf/b.rpf", "4.rpf/b.rpf/car.yft", "4.rpf/c.txt"]);
+        let said: Vec<_> = left_out.iter().map(|e| format!("{e:#}")).collect();
+        assert_eq!(said.len(), 4, "{said:?}");
+        for (s, start) in said.iter().zip(["1.rpf: an encrypted RPF7", "2.rpf: its table is cut short", "3.oiv: reading the package", "4.rpf/a.rpf: an encrypted RPF7"]) {
+            assert!(s.starts_with(start), "{s}");
+        }
+        assert_eq!(take(&dir, &["4.rpf/c.txt".into()]).unwrap(), [b"hello"]);
+        assert!(take(&dir, &["1.rpf/car.yft".into()]).unwrap_err().to_string().starts_with("1.rpf: an encrypted RPF7"));
+        assert!(take(&dir, &["1.rpf.txt".into()]).unwrap_err().to_string().ends_with("has no 1.rpf.txt"));
+        // with nothing else to convert, why it can't be read is the error
+        assert!(parts(&dir.join("1.rpf")).unwrap_err().to_string().contains("encrypted RPF7"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
