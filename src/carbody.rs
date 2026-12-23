@@ -931,7 +931,7 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         "badges, decals, dials and number plates are missing".to_string(),
         "the wheels are the donor's".to_string(),
         "the collision is the donor's, so you can hit or walk through places where the two cars differ".to_string(),
-        "the head lamps stay dark on all the cars tried so far".to_string(),
+        "the lights of a converted car haven't been tested".to_string(),
     ];
     if donor.name == ROUGH {
         out.insert(0, "cars on the stanier are not right yet: on a test car in the game the windows couldn't be seen. The banshee looks better".to_string());
