@@ -1480,6 +1480,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   car's own. The size comes from the wheels' collision in the `.yft`. A wheel without one gets the size of the other wheel
   on its axle, or keeps the donor's. This is the size of the tyre. The size of the rim comes from the donor's metadata
   and wheel parts, and a wheel part can set the tyre's size too.
+- The wheels move in the donor's crash cage too. Without that they jump to the donor's places at the first hit. When the
+  cage ends before a wheel's new place, it says how far the wheel can jump at most.
 - A bike's wheels are not moved. When a car's can't be moved they stay where the donor has them too. It says why, and how far off each one is. It always
   says how far off each hinge is.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries

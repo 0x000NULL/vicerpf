@@ -1,6 +1,6 @@
 //! Puts the wheels of a stock car of the game at other places, in other sizes. Each of a car's three files holds the
 //! place of a wheel in its bone, in the inverse binds, in the collision and in a point on the ground. The far file
-//! holds it once more in a table and in its low wheels. All of them change together.
+//! holds it once more in a table, in its crash cage and in its low wheels. All of them change together.
 
 use crate::carbody::WHEELS;
 use crate::carwrite::{half_up, put_bounds, tilted_boxes, Grid, Place};
@@ -22,6 +22,8 @@ const LIST: u8 = 6;
 const DISC: u8 = 8;
 /// How far out of a box a point may be, in metres.
 const SLACK: f64 = 1e-5;
+/// How far a bone's place in the crash cage may be from its own place, in metres.
+pub(crate) const LOOSE: f64 = 3e-3;
 
 /// What to do with the four wheels, in the order of `WHEELS`.
 pub(crate) struct Job {
@@ -32,18 +34,18 @@ pub(crate) struct Job {
 }
 
 /// Moves the wheels of a car, whose files are given as their blocks and the size of the virtual one. After an error the
-/// files are no good any more.
-pub(crate) fn place(files: &mut [(Vec<u8>, usize)], job: &Job) -> Result<()> {
+/// files are no good any more. Says how far the crash cage is from the new place of a bone at most, in metres.
+pub(crate) fn place(files: &mut [(Vec<u8>, usize)], job: &Job) -> Result<f64> {
     ensure!(job.moves.iter().flatten().all(|c| c.is_finite()), "a wheel's new place is not a number");
     ensure!(job.sizes.iter().flatten().flatten().all(|c| c.is_finite() && *c > 0.0), "a wheel's new size is not a number over 0");
-    let mut first = None;
+    let (mut first, mut off) = (None, 0.0f64);
     for (d, virt) in files {
         let mut file = File::new(d, *virt)?;
         let wheels = WHEELS.iter().map(|w| Ok(place_of(&file.bones[file.bone(w)?].world))).collect::<Result<Vec<_>>>()?;
         ensure!(first.get_or_insert_with(|| wheels.clone()).iter().zip(&wheels).all(|(a, b)| far(*a, *b) < 1e-5), "the donor's files do not have their wheels at the same places");
-        file.place(job)?;
+        off = off.max(file.place(job)?);
     }
-    Ok(())
+    Ok(off)
 }
 
 struct Bone {
@@ -127,12 +129,14 @@ impl<'a> File<'a> {
         self.put_floats(at, &add(old, by))
     }
 
-    fn place(&mut self, job: &Job) -> Result<()> {
+    /// Says how far the crash cage is from the new place of a bone at most.
+    fn place(&mut self, job: &Job) -> Result<f64> {
         let before = self.gap()?;
         let (mut changed, mut moved) = (BTreeSet::new(), Vec::new());
         for (name, &by) in WHEELS.iter().zip(&job.moves) {
             self.shift_wheel(name, by, &mut changed)?;
         }
+        let off = self.recage(job)?;
         for (i, name) in WHEELS.iter().enumerate() {
             let bone = self.bone(name)?;
             let (by, from) = (job.moves[i], place_of(&self.bones[bone].world));
@@ -152,7 +156,7 @@ impl<'a> File<'a> {
             ensure!(off < 1e-5, "{} is {off:.6} m from its new place", self.bones[m.bone].name);
         }
         ensure!(self.gap()? < before + 1e-5, "the bones and their inverse binds do not agree any more");
-        Ok(())
+        Ok(off)
     }
 
     fn bone(&self, name: &str) -> Result<usize> {
@@ -234,6 +238,31 @@ impl<'a> File<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Gives the bones that moved their new places in the crash cage. After a hit a car's wheels are where the cage has
+    /// them. A bone stays in the cells of its group. When these end before its place, it gets the closest one found in them.
+    fn recage(&mut self, job: &Job) -> Result<f64> {
+        let Some(cage) = Cage::read(&self.r(), self.bones.len())? else { return Ok(0.0) };
+        let list = self.at(self.at(0xA0)? + 0x20)?;
+        let mut worst = 0.0f64;
+        for (wheel, &by) in WHEELS.iter().zip(&job.moves) {
+            if by == [0.0; 3] {
+                continue;
+            }
+            for i in self.under(self.carrier(wheel)?) {
+                let at = list + 0x30 * i;
+                let Some((cell, was)) = spot(&self.r(), at)? else { continue };
+                let new: [f64; 3] = self.floats(at + 0x10)?;
+                let old = cage.place(cell, was)?;
+                ensure!(far(add(old, by), new) < LOOSE, "the donor's crash cage has {} at another place than its bones", self.bones[i].name);
+                let (cell, to) = cage.find(cell, new)?.unwrap_or((cell, was));
+                let steps = to.map(|c| (c * u16::MAX as f64).round_ties_even() as u16);
+                self.put(at + 8, &[cell as u16, steps[2], steps[1], steps[0]].map(u16::to_le_bytes).concat())?;
+                worst = worst.max(far(cage.place(cell, to)?, new));
+            }
+        }
+        Ok(worst)
     }
 
     /// The point on the ground under a wheel at `wheel`.
@@ -496,6 +525,116 @@ impl<'a> File<'a> {
     }
 }
 
+/// The crash cage of the far file: cells of eight points each. A bone in it has a cell, and says how far it is along the
+/// cell's three axes, from 0 to 1.
+struct Cage {
+    points: Vec<[f64; 3]>,
+    /// Bit 0 of a corner's number says which end of the first axis it is on, bit 1 of the second one, bit 2 of the third.
+    cells: Vec<[usize; 8]>,
+    /// The first cell of each group, and the one after its last.
+    groups: Vec<(usize, usize)>,
+}
+
+impl Cage {
+    /// None for a file without one.
+    fn read(r: &R, bones: usize) -> Result<Option<Cage>> {
+        if r.u64(0xE8)? == 0 {
+            return Ok(None);
+        }
+        let head = r.v(0xE8).context("the donor's crash cage is not whole")?;
+        let (at, list) = r.v(head + 0x10).zip(r.v(head + 0x30)).context("the donor's crash cage is not whole")?;
+        let count = |k: usize| -> Result<usize> { Ok(r.u32(at + 4 * k)? as usize) };
+        let (groups, points, cells) = (count(1)?, count(2)?, count(3)?);
+        let own = [r.u16(head + 0x18)?, r.u16(head + 0x28)?, r.u16(head + 0x38)?].map(usize::from);
+        ensure!(count(0)? == bones && own == [2 + points + cells, bones, groups], "the donor's crash cage is not laid out as expected");
+        let first = at + 0x20 + 16 * points;
+        let cage = Cage {
+            points: (0..points).map(|k| floats(r, at + 0x20 + 16 * k)).collect::<Result<_>>()?,
+            cells: (0..cells)
+                .map(|c| {
+                    let mut corners = [0; 8];
+                    for (k, corner) in corners.iter_mut().enumerate() {
+                        *corner = r.u16(first + 16 * c + 2 * k)? as usize;
+                        ensure!(*corner < points, "a cell of the donor's crash cage has a point that is not there");
+                    }
+                    Ok(corners)
+                })
+                .collect::<Result<_>>()?,
+            groups: (0..groups)
+                .map(|g| {
+                    let (size, first) = (r.u16(list + 8 * g + 4)? as usize, r.u16(list + 8 * g + 6)? as usize);
+                    ensure!(first + size <= cells, "a group of the donor's crash cage has cells that are not there");
+                    Ok((first, first + size))
+                })
+                .collect::<Result<_>>()?,
+        };
+        Ok(Some(cage))
+    }
+
+    /// The place `on` its axes in a cell.
+    fn place(&self, cell: usize, on: [f64; 3]) -> Result<[f64; 3]> {
+        let cell = self.cells.get(cell).context("a bone is in a cell of the crash cage that is not there")?;
+        let mut out = [0.0; 3];
+        for (k, &corner) in cell.iter().enumerate() {
+            let share: f64 = (0..3).map(|i| if k >> i & 1 == 1 { on[i] } else { 1.0 - on[i] }).product();
+            out = add(out, self.points[corner].map(|c| share * c));
+        }
+        Ok(out)
+    }
+
+    /// Where a place is on the axes of a cell. Past 0 and 1 it is out of it.
+    fn solve(&self, cell: usize, place: [f64; 3]) -> Result<Option<[f64; 3]>> {
+        let mut on = [0.5; 3];
+        for _ in 0..50 {
+            let mut m = [[0.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, 1.0]];
+            for (i, row) in m.iter_mut().take(3).enumerate() {
+                let end = |c: f64| self.place(cell, std::array::from_fn(|k| if k == i { c } else { on[k] }));
+                row[..3].copy_from_slice(&sub(end(1.0)?, end(0.0)?));
+            }
+            let (back, off) = (inverse(&m), sub(self.place(cell, on)?, place));
+            let next: [f64; 3] = std::array::from_fn(|j| on[j] - (0..3).map(|k| off[k] * back[k][j]).sum::<f64>());
+            let step = far(next, on);
+            on = next;
+            // a cell that is flat there, or a place far out of it
+            if !on.iter().all(|c| c.abs() <= 50.0) {
+                return Ok(None);
+            }
+            if step < 1e-13 {
+                break;
+            }
+        }
+        Ok((far(self.place(cell, on)?, place) < 1e-4).then_some(on))
+    }
+
+    /// The cell that has a place, out of the group of `cell`, and where it is on that one's axes. `cell` itself comes
+    /// first when more than one has it. When none has it, the one that gets the closest to it.
+    fn find(&self, cell: usize, place: [f64; 3]) -> Result<Option<(usize, [f64; 3])>> {
+        let &(first, end) = self.groups.iter().find(|(first, end)| (*first..*end).contains(&cell)).context("a bone's cell is in no group of the crash cage")?;
+        let mut best: Option<(f64, usize, [f64; 3])> = None;
+        for c in std::iter::once(cell).chain((first..end).filter(|&c| c != cell)) {
+            let Some(on) = self.solve(c, place)? else { continue };
+            let on = on.map(|a| a.clamp(0.0, 1.0));
+            let off = far(self.place(c, on)?, place);
+            if best.is_none_or(|b| off < b.0) {
+                best = Some((off, c, on));
+            }
+            // it is in this one
+            if off < 1e-9 {
+                break;
+            }
+        }
+        Ok(best.map(|(_, c, on)| (c, on)))
+    }
+}
+
+/// The cell of the crash cage a bone is in, and where it is on the cell's axes. `at` is its record in the far file's
+/// table, which has the axes from the last to the first. None for a bone that is not in the cage.
+fn spot(r: &R, at: usize) -> Result<Option<(usize, [f64; 3])>> {
+    let cell = r.u16(at + 8)?;
+    let on = [r.u16(at + 14)?, r.u16(at + 12)?, r.u16(at + 10)?].map(|c| c as f64 / u16::MAX as f64);
+    Ok((cell != u16::MAX).then_some((cell as usize, on)))
+}
+
 /// A box of the collision's tree.
 struct Node {
     /// The low sides and the high ones.
@@ -654,6 +793,9 @@ pub(crate) mod tests {
     const NODES: usize = 0x4100;
     const GROUND: usize = 0x4240;
     const TABLE: usize = 0x4500;
+    const CAGE: usize = 0x4800;
+    /// The sides of the cells of the crash cage.
+    const ENDS: [f64; 4] = [0.0, 2.98, 5.98, 9.0];
     /// The vertices of the two geometries: the first one is on the right front wheel as a whole, and of the second one
     /// the first three are on the left front wheel and the last one is on the chassis.
     const DATA: [usize; 2] = [JOINTED, JOINTED + 0x200];
@@ -671,13 +813,13 @@ pub(crate) mod tests {
     }
 
     /// A car with four wheels, as its blocks: what `carwrite` makes for its tests, with bones, collision, the points on
-    /// the ground and the far file's table.
+    /// the ground, the far file's table and its crash cage.
     pub(crate) fn car() -> (Vec<u8>, usize) {
         assert_eq!(fixture().len(), 0x1400);
         let mut d = jointed(1, 3);
         let turned = std::f64::consts::FRAC_1_SQRT_2;
         d[0x1000..JOINTED].fill(0);
-        for (at, to) in [(0xB30, INVERSE), (0xB38, OWN), (0x10, 0x3000), (0x3020, PARTS), (0x20, 0x3200), (0x28, CHILDREN), (0x38, 0x4200), (0x4200, GROUND), (0xA0, 0x4480), (0x44A0, TABLE)] {
+        for (at, to) in [(0xB30, INVERSE), (0xB38, OWN), (0x10, 0x3000), (0x3020, PARTS), (0x20, 0x3200), (0x28, CHILDREN), (0x38, 0x4200), (0x4200, GROUND), (0xA0, 0x4480), (0x44A0, TABLE), (0xE8, CAGE), (CAGE + 0x10, CAGE + 0x80), (CAGE + 0x30, CAGE + 0x60)] {
             pointer(&mut d, at, to);
         }
         put(&mut d, 0xB6C, &9u16.to_le_bytes());
@@ -699,6 +841,27 @@ pub(crate) mod tests {
             words(&mut d, at + 0x20, &[1.0; 3]);
             words(&mut d, OWN + 64 * i + 48, &place);
             words(&mut d, TABLE + 0x30 * i + 0x10, &[i as f64, 0.0, 0.0]);
+        }
+        // Cell 0 has all the places of the table, but it is in a group with no bone. The three others are in a row and
+        // share their sides. The last side is three times as wide as the others.
+        for (at, n) in [(0x18, 22u16), (0x28, 9), (0x38, 2)] {
+            put(&mut d, CAGE + at, &n.to_le_bytes());
+        }
+        put(&mut d, CAGE + 0x60, &[0u16, 0, 1, 0, 0, 0, 3, 1].map(u16::to_le_bytes).concat());
+        put(&mut d, CAGE + 0x80, &[9u32, 2, 16, 4].map(u32::to_le_bytes).concat());
+        for (p, (x, wide)) in ENDS.into_iter().zip([1.0, 1.0, 1.0, 3.0]).enumerate() {
+            for (k, (y, z)) in [(-2.0, -1.0), (2.0, -1.0), (-2.0, 3.0), (2.0, 3.0)].into_iter().enumerate() {
+                words(&mut d, CAGE + 0xA0 + 16 * (4 * p + k), &[x, y * wide, z]);
+            }
+        }
+        for (c, [a, b]) in [[0u16, 12], [0, 4], [4, 8], [8, 12]].into_iter().enumerate() {
+            put(&mut d, CAGE + 0x1A0 + 16 * c, &[a, b, a + 1, b + 1, a + 2, b + 2, a + 3, b + 3].map(u16::to_le_bytes).concat());
+        }
+        for i in 0..9 {
+            // the chassis is not in the cage
+            let cell = [u16::MAX, 1, 1, 2, 2, 2, 3, 3, 3][i];
+            let along = if i > 0 { (i as f64 - ENDS[cell as usize - 1]) / (ENDS[cell as usize] - ENDS[cell as usize - 1]) } else { 0.0 };
+            put(&mut d, TABLE + 0x30 * i + 8, &[cell, 16384, 32768, (along * 65535.0).round() as u16].map(u16::to_le_bytes).concat());
         }
         let all = bones(&R { d: &d, virt: JOINTED }, 0xB00).unwrap();
         for (i, b) in all.iter().enumerate() {
@@ -794,6 +957,14 @@ pub(crate) mod tests {
             let volume = std::f64::consts::PI * radius * radius * 2.0 * half;
             assert!((file.floats::<1>(part + 0x6C).unwrap()[0] - volume).abs() < 1e-5);
         }
+        // every bone in the crash cage is at the place the table says, and in its own group
+        let cage = Cage::read(&file.r(), 9).unwrap().unwrap();
+        assert!(spot(&file.r(), TABLE).unwrap().is_none());
+        for i in 1..9 {
+            let (cell, on) = spot(&file.r(), TABLE + 0x30 * i).unwrap().unwrap();
+            assert!((1..4).contains(&cell), "bone {i} is in cell {cell}");
+            close(cage.place(cell, on).unwrap(), three(TABLE + 0x30 * i + 0x10));
+        }
         // the chassis and its point stay
         close(place_of(&file.bones[0].world), [0.0; 3]);
         close(three(GROUND + 0x10), [0.0, 0.0, -RADIUS]);
@@ -871,6 +1042,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_bone_gets_its_new_place_in_the_crash_cage() {
+        let cell = |d: &[u8], i: usize| -> [u16; 4] { std::array::from_fn(|k| R { d, virt: JOINTED }.u16(TABLE + 0x30 * i + 8 + 2 * k).unwrap()) };
+        // the right front wheel's first bone goes from x 3 to x 2.95, over the side of its cell
+        let mut files = [car()];
+        let off = place(&mut files, &Job { moves: [[0.0; 3], [-0.05, 0.5, 0.9], [0.0; 3], [0.0; 3]], ..STAY }).unwrap();
+        assert!(off < 1e-4, "{off}");
+        let (old, new) = (car().0, &files[0].0);
+        assert_eq!((cell(&old, 3)[0], cell(new, 3)[0]), (2, 1));
+        // the third axis, the second one and the first one
+        assert_eq!(cell(new, 3)[1..], [1.9 / 4.0, 2.5 / 4.0, 2.95 / 2.98].map(|c| (c * 65535.0f64).round_ties_even() as u16));
+        for i in [0, 1, 2, 5, 6, 7, 8] {
+            assert_eq!(cell(new, i), cell(&old, i));
+        }
+        // the right rear one leaves the cage at x 9, and gets the closest place that is in it
+        let mut files = [car()];
+        let off = place(&mut files, &Job { moves: [[0.0; 3], [0.0; 3], [0.0; 3], [1.5, 0.0, 0.0]], ..STAY }).unwrap();
+        assert!((off - 0.5).abs() < 1e-3, "{off}");
+        assert_eq!((cell(&files[0].0, 8)[0], cell(&files[0].0, 8)[3]), (3, u16::MAX));
+        // a file without a cage
+        let mut files = [car()];
+        put(&mut files[0].0, 0xE8, &[0; 8]);
+        assert_eq!(place(&mut files, &Job { moves: [[0.05; 3]; 4], ..STAY }).unwrap(), 0.0);
+        assert_eq!(cell(&files[0].0, 3), cell(&old, 3));
+    }
+
+    #[test]
+    fn a_place_outside_the_crash_cage_gets_the_closest_one_in_it() {
+        // two boxes side by side with a gap of 1 m: one is 10 m long, the other one 0.5 m
+        let cell = |from: f64, to: f64| (0..8).map(move |k| [if k & 1 == 1 { to } else { from }, (k >> 1 & 1) as f64, (k >> 2) as f64]);
+        let corners = |n: usize| std::array::from_fn(|k| 8 * n + k);
+        let mut cage = Cage { points: cell(0.0, 10.0).chain(cell(11.0, 11.5)).collect(), cells: vec![corners(0), corners(1)], groups: vec![(0, 2)] };
+        // the short one is closer in metres, the long one in parts of its length
+        let (c, on) = cage.find(0, [10.6, 0.5, 0.25]).unwrap().unwrap();
+        assert_eq!(c, 1);
+        close(on, [0.0, 0.5, 0.25]);
+        close(cage.place(c, on).unwrap(), [11.0, 0.5, 0.25]);
+        // a flat cell has no place in it, and the next one is asked
+        cage.points[..8].fill([0.0; 3]);
+        assert!(cage.solve(0, [1.0, 0.0, 0.0]).unwrap().is_none());
+        assert_eq!(cage.find(0, [11.25, 0.5, 0.25]).unwrap().unwrap().0, 1);
+        cage.groups = vec![(0, 1)];
+        assert!(cage.find(0, [11.25, 0.5, 0.25]).unwrap().is_none());
+    }
+
+    #[test]
     fn a_wheel_gets_another_size_around_its_middle() {
         let sizes = [[0.3, 0.1], [0.2, 0.0625], [RADIUS, HALF], [0.35, 0.15]];
         let job = Job { moves: [[0.0; 3]; 4], sizes: [Some(sizes[0]), Some(sizes[1]), None, Some(sizes[3])] };
@@ -923,6 +1139,19 @@ pub(crate) mod tests {
         assert!(e.contains("not laid out as expected"), "{e}");
         let e = refused(&|d| put(d, CHILDREN + 0x4A, &[5]), &STAY);
         assert!(e.contains("parts that are not there"), "{e}");
+        let step = Job { moves: [[0.05; 3]; 4], ..STAY };
+        let e = refused(&|d| put(d, 0xE8, &[1; 8]), &step);
+        assert!(e.contains("crash cage is not whole"), "{e}");
+        let e = refused(&|d| d[CAGE + 0x80] = 8, &step);
+        assert!(e.contains("crash cage is not laid out as expected"), "{e}");
+        let e = refused(&|d| d[CAGE + 0x1A0] = 16, &step);
+        assert!(e.contains("a point that is not there"), "{e}");
+        let e = refused(&|d| d[CAGE + 0x6E] = 2, &step);
+        assert!(e.contains("cells that are not there"), "{e}");
+        let e = refused(&|d| d[TABLE + 0x38] = 9, &step);
+        assert!(e.contains("in a cell of the crash cage that is not there"), "{e}");
+        let e = refused(&|d| put(d, TABLE + 0x3C, &[0; 2]), &step);
+        assert!(e.contains("crash cage has sus_dw_lf at another place"), "{e}");
         // both geometries get the vertices of the first one
         let shared = |d: &mut Vec<u8>| {
             let r = R { d, virt: JOINTED };
@@ -941,12 +1170,13 @@ pub(crate) mod tests {
         // a file that is cut short stops with an error too
         let whole = car().0;
         for n in (0..whole.len()).step_by(61) {
-            let _ = place(&mut [(whole[..n].to_vec(), n.min(JOINTED))], &large);
+            let _ = place(&mut [(whole[..n].to_vec(), n.min(JOINTED))], &Job { moves: step.moves, ..large });
         }
     }
 
     /// Checks the wheels against files made by the script this came from. `VICERPF_WHEELS` is a folder with `before` and
-    /// `after`, and `wheels.txt`: a line for each wheel, with how far it goes, its radius and half its width.
+    /// `after`, and `wheels.txt`: a line for each wheel, with how far it goes, its radius and half its width. The far file in
+    /// `after` has to have the bones' new places in the crash cage too.
     #[test]
     #[ignore]
     fn wheels_are_where_the_script_puts_them() {
@@ -960,7 +1190,8 @@ pub(crate) mod tests {
             let (d, want) = (std::fs::read(&from).unwrap(), std::fs::read(folder.join("after").join(from.file_name().unwrap())).unwrap());
             let virt = u32::from_le_bytes(d[8..12].try_into().unwrap()) as usize & 0x7FFF_FFF0;
             let mut files = [(d[16..].to_vec(), virt)];
-            place(&mut files, &job).unwrap();
+            let cage = place(&mut files, &job).unwrap();
+            println!("the crash cage is off by {cage:.6} m at most");
             let off: Vec<usize> = (0..files[0].0.len()).filter(|&i| files[0].0[i] != want[16 + i]).collect();
             println!("{}: {} bytes, {} differ, first at {:X?}", from.display(), files[0].0.len(), off.len(), &off[..off.len().min(12)]);
             assert_eq!(files[0].0.len() + 16, want.len());
