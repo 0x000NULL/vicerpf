@@ -124,8 +124,8 @@ impl Shader {
     }
 
     /// Everything the shader at `at` is made of, as (start, length), also when [`Shader::read`] can't read it. The values
-    /// don't say how long they are. Without texture pointers after them they count as 0x20 bytes when the shader has no
-    /// parameters (stock cars leave at least that much room), else as the most a shader may have.
+    /// don't say how long they are. In a shader without parameters they count as 0x20 bytes (stock cars leave at least that
+    /// much room), in another one that doesn't read as [`MOST_VALUES`], or up to the texture pointers when that is more.
     fn parts(r: &R, at: usize) -> Vec<(usize, usize)> {
         let mut out = vec![(at, 0x40)];
         let table = r.v(at + 0x20);
@@ -136,8 +136,8 @@ impl Shader {
         if let Some(v) = r.v(at + 8) {
             let len = match (Shader::read(r, at), head) {
                 (Some(s), _) => s.textures - s.values,
-                (None, Some((_, 0))) => 0x20,
-                _ => MOST_VALUES,
+                (None, Some((0, 0))) => 0x20,
+                _ => r.v(at + 0x10).map_or(0, |t| t.saturating_sub(v)).max(MOST_VALUES),
             };
             out.push((v, len));
         }
@@ -324,8 +324,11 @@ pub(crate) fn give(d: &mut [u8], virt: usize, at: &[Place], free: &[Place], temp
     }
 
     let mut parts = vec![(dr, 0x90, Owner::Drawable), (sg, 0x20, Owner::Drawable), (array, 8 * shaders.len(), Owner::Drawable)];
-    for l in levels.iter().filter(|l| !l.models.is_empty()) {
-        parts.extend([(l.at, 0x10, Owner::Drawable), (l.pointers, 8 * l.models.len(), Owner::Drawable)]);
+    for (i, l) in levels.iter().enumerate() {
+        // a level can have a list with no models in it
+        if r.u64(dr + 0x50 + 8 * i)? != 0 {
+            parts.extend([(l.at, 0x10, Owner::Drawable), (l.pointers, 8 * l.models.len(), Owner::Drawable)]);
+        }
     }
     for m in levels.iter().flat_map(|l| &l.models) {
         parts.extend([(m.at, 0x40, Owner::Model(m.at)), (m.list.unwrap_or(0), m.list.map_or(0, |_| 2 * m.count), Owner::Model(m.at))]);
@@ -622,7 +625,8 @@ mod tests {
     /// A second drawable with the group, or with none, uses the shaders its models name.
     #[test]
     fn a_fragments_parts_count_as_users() {
-        for group in [Some(0x100), None] {
+        // the second place is the last one a drawable fits in
+        for (at, group) in [(0x2A00, Some(0x100)), (0x2A00, None), (VIRT - 0x70, Some(0x100)), (VIRT - 0x70, None)] {
             let mut d = file([0, 1, 2, 1]);
             // it has the second model alone, with its own numbers
             let (model, list) = (0x2C00, 0x2C80);
@@ -631,14 +635,15 @@ mod tests {
             point(&mut d, model + 0x20, list);
             put(&mut d, list, &0u16.to_le_bytes());
             if let Some(g) = group {
-                point(&mut d, 0x2A10, g);
+                point(&mut d, at + 0x10, g);
             }
-            point(&mut d, 0x2A50, 0x2B00);
+            point(&mut d, at + 0x50, 0x2B00);
             point(&mut d, 0x2B00, 0x2B10);
             d[0x2B08] = 1;
             point(&mut d, 0x2B10, model);
             let template = Template::of(&d, VIRT, false).unwrap();
-            assert!(give(&mut d, VIRT, &[(0, 0, 0)], &[], &template, &[]).is_err(), "{group:x?}");
+            let e = give(&mut d, VIRT, &[(0, 0, 0)], &[], &template, &[]).unwrap_err().to_string();
+            assert!(e.starts_with("no shader to write over"), "0x{at:x} {group:x?}: {e}");
         }
     }
 
@@ -647,7 +652,8 @@ mod tests {
     fn a_drawable_that_does_not_read_is_refused() {
         let mut d = file([0, 1, 2, 1]);
         let template = Template::of(&d, VIRT, false).unwrap();
-        // its second model has no geometries
+        // its first model is a good one, its second has no geometries
+        d.copy_within(0x1C0..0x200, 0x2C00);
         point(&mut d, 0x2A50, 0x2B00);
         point(&mut d, 0x2B00, 0x2B10);
         d[0x2B08] = 2;
@@ -749,6 +755,35 @@ mod tests {
             point(&mut d, o, 0x7F0);
             assert!(run(&d, &[(0, 0, 0)], &[]).unwrap_err().starts_with("no shader"), "0x{o:x}");
         }
+        // shader 1's first texture object, that one's name record and, without parameters, the values: they may end where
+        // shader 0's record starts, but not in it
+        for (o, touches, into) in [(0x10A0, 0x7C0, 0x7C8), (0x1168, 0x7F0, 0x7F8), (0x1008, 0x7E0, 0x7E8)] {
+            let mut d = good.clone();
+            if o == 0x1008 {
+                put(&mut d, 0x1010, &[0; 8]);
+                put(&mut d, 0x10D0, &[1, 0, 0, 0, 0, 0, 0, 8]);
+            }
+            point(&mut d, o, touches);
+            assert_eq!(run(&d, &[(0, 0, 0)], &[]), Ok(0), "0x{o:x}");
+            point(&mut d, o, into);
+            assert!(run(&d, &[(0, 0, 0)], &[]).unwrap_err().starts_with("no shader"), "0x{o:x}");
+        }
+        // values longer than a shader may have, up to the texture pointers, with shader 0 in them
+        let mut d = good.clone();
+        put(&mut d, 0x800, &[0; 0x800]);
+        shader(&mut d, 0x2A00, LAYERED, 0x60, 6, 12, 0x100);
+        point(&mut d, 0x120, 0x2A00);
+        assert_eq!(run(&d, &[(0, 0, 0)], &[]), Ok(0));
+        point(&mut d, 0x1008, 0x2100);
+        point(&mut d, 0x1010, 0x2F00);
+        assert!(run(&d, &[(0, 0, 0)], &[]).unwrap_err().starts_with("no shader"));
+        // the list of a level without models, with its count in shader 0's record
+        let mut d = good.clone();
+        put(&mut d, 0x800, &0x4AA3_0000u32.to_le_bytes());
+        assert_eq!(run(&d, &[(0, 0, 0)], &[]), Ok(0));
+        point(&mut d, 0x58, 0x7F8);
+        point(&mut d, 0x7F8, 0x2F00);
+        assert!(run(&d, &[(0, 0, 0)], &[]).unwrap_err().contains("into the drawable"));
         // a name record so near the start that its joaat would be outside the file
         for to in [0, 4] {
             let mut d = good.clone();
