@@ -13,7 +13,8 @@
 //!   numbers at +0x10. The vertex buffer: u16 +0x08 bytes a vertex, data +0x10 (or +0x20 when that is null), u32 +0x18
 //!   vertices, declaration +0x30: u32 of which parts a vertex has, in the order of the bits, and at +0x08 a u64 with 4
 //!   bits a part for its type. Part 0 is the position, 3 the normal, 6 texture coordinate set 0.
-//! - lights: +0xB0, their count u16 +0xB8. Each is 0xA8 bytes, with its place +0x08.
+//! - lights: +0xB0, their count u16 +0xB8. Each is 0xA8 bytes: its place +0x08, and u16 +0x24 the tag of
+//!   the bone it hangs on. Its place counts from that bone. The skeleton is the one of a `.yft` (src/yft.rs).
 //! - collision +0xC8 (null when it has none). A shape's kind is u8 +0x10. 10 holds children: pointers +0x70, a 64-byte
 //!   matrix each +0x78, count u16 +0xA0. 4 and 8 are meshes laid out as GTA VI's (src/bound.rs), but a primitive's type
 //!   is the low 3 bits of its first byte. A material is a u64 (+0xF0), and its number is the low byte.
@@ -25,7 +26,7 @@ use crate::bound::{place, then, IDENTITY};
 use crate::gta5::u32_at;
 use crate::model::{self, Drawable, Geometry};
 use crate::world::R;
-use crate::ytd;
+use crate::{yft, ytd};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
@@ -163,7 +164,15 @@ fn read_blocks(r: &R, name: &str) -> Result<Model> {
     }
     // a light that does not read is no reason to lose the model
     let list = r.ptr(0xB0).ok().flatten().filter(|_| count > 0);
-    let lights = list.into_iter().flat_map(|o| (0..count).map_while(move |i| r.f3(o + LIGHT * i + 8).ok())).filter(|p| p.iter().all(|v| v.is_finite())).collect();
+    let bones = if list.is_some() { yft::skeleton(r, 0).unwrap_or_default() } else { Default::default() };
+    let mut lights = Vec::new();
+    for at in list.into_iter().flat_map(|o| (0..count).map(move |i| o + LIGHT * i)) {
+        let (Ok(p), Ok(tag)) = (r.f3(at + 8), r.u16(at + 0x24)) else { break };
+        let p = bones.tags.iter().position(|&t| t == tag).map_or(p, |b| place(&bones.world[b], p));
+        if p.iter().all(|v| v.is_finite()) {
+            lights.push(p);
+        }
+    }
     Ok(Model { drawable, maps, collision, lights, left })
 }
 
@@ -655,9 +664,18 @@ pub(crate) mod tests {
         let moved = [1.0, 0.0, 0.0, f32::NAN, 0.0, 1.0, 0.0, f32::NAN, 0.0, 0.0, 1.0, f32::NAN, 100.0, 0.0, 0.0, f32::NAN];
         let root = composite(&mut v, &[mesh, cube], &[moved; 2]);
         put(&mut v, 0xC8, &ptr(root));
-        // four lights, one of them nowhere
+        // four lights, one of them nowhere, and one on a bone that is turned half round and 10 m up
         let lights: Vec<u8> = [1.0, 2.0, f32::NAN, 4.0].iter().flat_map(|x| [&[0; 8][..], &floats(&[*x, 5.0, 6.0]), &[0; LIGHT - 20]].concat()).collect();
         let lights = add(&mut v, &lights);
+        put(&mut v, lights + LIGHT + 0x24, &77u16.to_le_bytes());
+        let bones = add(&mut v, &[0; 0x50 * 2]);
+        put(&mut v, bones + 0x32, &(-1i16).to_le_bytes());
+        put(&mut v, bones + 0x50, &floats(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 10.0]));
+        put(&mut v, bones + 0x50 + 0x44, &77u16.to_le_bytes());
+        let skeleton = add(&mut v, &[0; 0x60]);
+        put(&mut v, skeleton + 0x20, &ptr(bones));
+        put(&mut v, skeleton + 0x5E, &2u16.to_le_bytes());
+        put(&mut v, 0x18, &ptr(skeleton));
         put(&mut v, 0xB0, &ptr(lights));
         put(&mut v, 0xB8, &4u16.to_le_bytes());
         (v, p)
@@ -673,7 +691,7 @@ pub(crate) mod tests {
         assert_eq!((g[1].positions[2], g[1].normals[2], g[1].uvs.as_ref().unwrap()[2]), ([2.0, 3.0, 32.0], [0.0, 0.0, 1.0], [1.0, 1.0]));
         assert_eq!(m.maps, [("Planks", "odd"), ("far_away", "far_?bump")].map(|(a, b)| (Some(a.to_string()), Some(b.to_string()))));
         assert_eq!(m.left.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["vertex colours", "lights (4)"]);
-        assert_eq!(m.lights, [[1.0, 5.0, 6.0], [2.0, 5.0, 6.0], [4.0, 5.0, 6.0]]);
+        assert_eq!(m.lights, [[1.0, 5.0, 6.0], [-2.0, -5.0, 16.0], [4.0, 5.0, 6.0]]);
         let c = &m.collision;
         assert_eq!(c.positions, [[101.0, 2.0, 3.0], [103.0, 2.0, 3.0], [101.0, -1.0, 3.0]]);
         assert_eq!(c.triangles, [([0, 1, 2], 0x38)]);
