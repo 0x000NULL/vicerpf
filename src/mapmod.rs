@@ -294,6 +294,8 @@ fn idle(m: &Mod) -> Vec<&str> {
     m.models.iter().filter(|(h, (stem, _))| !shown.contains(*h) && !again(stem)).map(|(_, x)| x.0.as_str()).collect()
 }
 
+const STOCK: &str = "GTA V's own models that it places, by the joaat of their names";
+
 /// The first eight of `l`, and how many more there are.
 fn some(l: &[String]) -> String {
     let more = l.len().saturating_sub(8);
@@ -701,10 +703,10 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     let idle_note = (!idle.is_empty()).then(|| {
         format!("no map of the mod places {}, so that is left out. If it takes the place of a model of GTA V, export the .ymap of GTA V that has it into the folder and run this again", some(&idle))
     });
-    ensure!(!stands.is_empty(), "nothing of the mod is placed by its maps, so there is no place to build. {}{}", listed(&left), idle_note.map_or(String::new(), |n| format!(" Also, {n}.")));
+    ensure!(!stands.is_empty(), "{}", nothing(&left, idle_note, &missing));
     notes.extend(idle_note);
     if !missing.is_empty() {
-        notes.push(format!("GTA V's own models that it places, by the joaat of their names: {}. Export them into the folder to have them too", some(&missing)));
+        notes.push(format!("{STOCK}: {}. Export them into the folder to have them too", some(&missing)));
     }
 
     // the pictures the models name, then the props
@@ -929,6 +931,13 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     Ok(())
 }
 
+/// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.
+fn nothing(left: &Left, idle: Option<String>, missing: &[String]) -> String {
+    let stock = (!missing.is_empty()).then(|| format!("{STOCK}: {}. Export them into the folder and run this again", missing.join(", ")));
+    let more: String = idle.into_iter().chain(stock).map(|n| format!(" {n}.")).collect();
+    format!("the maps place no model that is in the folder, so there is nothing to build. {}{more}", listed(left))
+}
+
 /// What was left out, in one line.
 fn listed(left: &Left) -> String {
     if left.is_empty() { String::new() } else { format!("Left out: {}.", left.iter().map(|(why, n)| format!("{n} {why}")).collect::<Vec<_>>().join(", ")) }
@@ -1042,6 +1051,9 @@ mod tests {
         assert!(l.iter().any(|s| s.model == joaat("shell") && s.position == [7.0, 8.0, 9.0]));
         let l: Vec<String> = (0..10).map(|i| i.to_string()).collect();
         assert_eq!([some(&l), some(&l[..2])], ["0, 1, 2, 3, 4, 5, 6, 7 and 2 more", "0, 1"]);
+        let end = nothing(&Left::new(), Some("no map".into()), &l);
+        assert!(end.contains(" no map. GTA V's own models") && end.contains(": 0, 1, 2, 3, 4, 5, 6, 7, 8, 9. Export"), "{end}");
+        assert!(!nothing(&Left::new(), None, &[]).contains("GTA V"));
     }
 
     #[test]
