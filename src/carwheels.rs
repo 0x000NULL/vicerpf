@@ -1,8 +1,10 @@
 //! Puts the wheels of a stock car of the game at other places, in other sizes. Each of a car's three files holds the
 //! place of a wheel in its bone, in the inverse binds, in the collision and in a point on the ground. The far file
-//! holds it once more in a table, in its crash cage and in its low wheels. All of them change together.
+//! holds it once more in a table, in its crash cage and in its low wheels. All of them change together. The bones the game
+//! hangs its number plates on move the same way.
 
 use crate::carbody::WHEELS;
+use crate::carplates::Hook;
 use crate::carwrite::{half_up, put_bounds, tilted_boxes, Grid, Place};
 use crate::model::{self, R};
 use crate::modeledit::{field_axes, fields, pack, FIELD_MAX};
@@ -24,6 +26,11 @@ const DISC: u8 = 8;
 const SLACK: f64 = 1e-5;
 /// How far a bone's place in the crash cage may be from its own place, in metres.
 pub(crate) const LOOSE: f64 = 3e-3;
+/// The bones the game hangs its number plates on, in the order of `carplates::ENDS`. After each one come the bones of the
+/// lamps that light it.
+const PLATES: [&[&str]; 2] = [&["plate_r", "platelight", "platelight1"], &["plate_f"]];
+/// How far a lamp may be from the plate it lights, in metres.
+const LIT: f64 = 0.6;
 
 /// What to do with the four wheels, in the order of `WHEELS`.
 pub(crate) struct Job {
@@ -44,6 +51,35 @@ pub(crate) fn place(files: &mut [(Vec<u8>, usize)], job: &Job) -> Result<f64> {
         let wheels = WHEELS.iter().map(|w| Ok(place_of(&file.bones[file.bone(w)?].world))).collect::<Result<Vec<_>>>()?;
         ensure!(first.get_or_insert_with(|| wheels.clone()).iter().zip(&wheels).all(|(a, b)| far(*a, *b) < 1e-5), "the donor's files do not have their wheels at the same places");
         off = off.max(file.place(job)?);
+    }
+    Ok(off)
+}
+
+/// The bones of a file that the game hangs its number plates on, in the order of `carplates::ENDS`.
+pub(crate) fn hooks(d: &[u8], virt: usize) -> Result<[Option<Hook>; 2]> {
+    let r = R { d, virt };
+    let skeleton = r.v(0x18).and_then(|drawable| r.v(drawable + 0x18)).context("the donor's file has no bones")?;
+    let bones = bones(&r, skeleton)?;
+    Ok(PLATES.map(|names| {
+        let b = bones.iter().find(|b| b.name == names[0])?;
+        Some(Hook { at: place_of(&b.world), axes: std::array::from_fn(|k| [b.world[k][0], b.world[k][1], b.world[k][2]]) })
+    }))
+}
+
+/// Moves the bones the game hangs its number plates on, and the lamps next to them, in every file of a car. `by` says how
+/// far, in the order of `carplates::ENDS`, and None leaves that end alone. After an error the files are no good any more.
+/// Says how far the crash cage is from the new place of a bone at most, in metres.
+pub(crate) fn plates(files: &mut [(Vec<u8>, usize)], by: [Option<[f64; 3]>; 2]) -> Result<f64> {
+    ensure!(by.iter().flatten().flatten().all(|c| c.is_finite()), "a number plate's new place is not a number");
+    let (mut first, mut off) = (None, 0.0f64);
+    for (d, virt) in files {
+        let own = hooks(d, *virt)?.map(|h| h.map(|h| h.at));
+        let same = first.get_or_insert(own).iter().zip(&own).zip(&by).all(|((a, b), by)| match (a, b) {
+            (Some(a), Some(b)) => far(*a, *b) < 1e-5,
+            _ => by.is_none(),
+        });
+        ensure!(same, "the donor's files do not have their number plates at the same places");
+        off = off.max(File::new(d, *virt)?.plates(by)?);
     }
     Ok(off)
 }
@@ -131,12 +167,14 @@ impl<'a> File<'a> {
 
     /// Says how far the crash cage is from the new place of a bone at most.
     fn place(&mut self, job: &Job) -> Result<f64> {
-        let before = self.gap()?;
+        let wheels = self.carried()?;
+        let all = wheels.concat();
+        let before = self.gap(&all)?;
         let (mut changed, mut moved) = (BTreeSet::new(), Vec::new());
         for (name, &by) in WHEELS.iter().zip(&job.moves) {
             self.shift_wheel(name, by, &mut changed)?;
         }
-        let off = self.recage(job)?;
+        let off = self.recage(&wheels.into_iter().zip(job.moves).collect::<Vec<_>>())?;
         for (i, name) in WHEELS.iter().enumerate() {
             let bone = self.bone(name)?;
             let (by, from) = (job.moves[i], place_of(&self.bones[bone].world));
@@ -148,14 +186,56 @@ impl<'a> File<'a> {
         }
         self.refit(&changed)?;
         self.meshes(&moved)?;
-        // the bones again, from what is written now
-        let skeleton = self.at(self.at(0x18)? + 0x18)?;
-        self.bones = bones(&self.r(), skeleton)?;
+        self.reread()?;
         for m in &moved {
             let off = far(place_of(&self.bones[m.bone].world), add(m.from, m.by));
             ensure!(off < 1e-5, "{} is {off:.6} m from its new place", self.bones[m.bone].name);
         }
-        ensure!(self.gap()? < before + 1e-5, "the bones and their inverse binds do not agree any more");
+        ensure!(self.gap(&all)? < before + 1e-5, "the bones and their inverse binds do not agree any more");
+        Ok(off)
+    }
+
+    /// Reads the bones again, from what is written now.
+    fn reread(&mut self) -> Result<()> {
+        let skeleton = self.at(self.at(0x18)? + 0x18)?;
+        self.bones = bones(&self.r(), skeleton)?;
+        Ok(())
+    }
+
+    /// Moves the bones of the number plates. A vertex on one of them stays where it is drawn, as the bone's inverse bind
+    /// changes with it. Says how far the crash cage is from the new place of a bone at most.
+    fn plates(&mut self, by: [Option<[f64; 3]>; 2]) -> Result<f64> {
+        let mut moved = Vec::<(Vec<usize>, [f64; 3])>::new();
+        let mut tops = Vec::new();
+        for (names, by) in PLATES.iter().zip(by) {
+            let Some(by) = by else { continue };
+            let plate = place_of(&self.bones[self.bone(names[0])?].world);
+            for name in *names {
+                let Some(top) = self.bones.iter().position(|b| b.name == *name) else { continue };
+                let from = place_of(&self.bones[top].world);
+                // some lamps hang on their plate, and go with it
+                if far(from, plate) > LIT || moved.iter().any(|(on, _)| on.contains(&top)) {
+                    continue;
+                }
+                let under = self.under(top);
+                ensure!(self.bones[top].parent.is_some() && !tops.iter().any(|(t, _)| under.contains(t)), "{name} holds more than a number plate");
+                ensure!(!self.on.iter().flatten().any(|b| under.contains(b)), "{name} has collision of its own");
+                tops.push((top, add(from, by)));
+                moved.push((under, by));
+            }
+        }
+        let all: Vec<usize> = moved.iter().flat_map(|(on, _)| on.clone()).collect();
+        let before = self.gap(&all)?;
+        for (&(top, _), (under, by)) in tops.iter().zip(&moved) {
+            self.shift_bone(top, under, *by)?;
+        }
+        let off = self.recage(&moved)?;
+        self.reread()?;
+        for (top, to) in tops {
+            let off = far(place_of(&self.bones[top].world), to);
+            ensure!(off < 1e-5, "{} is {off:.6} m from its new place", self.bones[top].name);
+        }
+        ensure!(self.gap(&all)? < before + 1e-5, "the bones and their inverse binds do not agree any more");
         Ok(off)
     }
 
@@ -190,40 +270,57 @@ impl<'a> File<'a> {
         (top..on.len()).filter(|&i| on[i]).collect()
     }
 
-    /// The largest distance between a bone's place and what its inverse bind says, over the bones that move.
-    fn gap(&self) -> Result<f64> {
+    /// The bones that move with each wheel, in the order of `WHEELS`.
+    fn carried(&self) -> Result<Vec<Vec<usize>>> {
+        WHEELS.iter().map(|w| Ok(self.under(self.carrier(w)?))).collect()
+    }
+
+    /// The largest distance between the place of one of `bones` and what its inverse bind says.
+    fn gap(&self, bones: &[usize]) -> Result<f64> {
         let mut worst = 0.0f64;
-        for wheel in WHEELS {
-            for i in self.under(self.carrier(wheel)?) {
-                let bind = inverse(&matrix(&self.r(), self.inverse + 64 * i)?);
-                worst = worst.max(far(place_of(&bind), place_of(&self.bones[i].world)));
-            }
+        for &i in bones {
+            let bind = inverse(&matrix(&self.r(), self.inverse + 64 * i)?);
+            worst = worst.max(far(place_of(&bind), place_of(&self.bones[i].world)));
         }
         Ok(worst)
     }
 
-    /// Moves the bone that carries `wheel`, and all that is on it.
-    fn shift_wheel(&mut self, wheel: &str, by: [f64; 3], changed: &mut BTreeSet<usize>) -> Result<()> {
-        let (carrier, from) = (self.carrier(wheel)?, place_of(&self.bones[self.bone(wheel)?].world));
-        let under = self.under(carrier);
-        let c = &self.bones[carrier];
+    /// Moves the bone `top`, with `under`, which is that bone and all that are under it.
+    fn shift_bone(&mut self, top: usize, under: &[usize], by: [f64; 3]) -> Result<()> {
+        let b = &self.bones[top];
         // the move on the axes of the bone it hangs on
-        let own: [f64; 3] = match c.parent {
+        let own: [f64; 3] = match b.parent {
             Some(p) => {
                 let up = inverse(&self.bones[p].world);
                 std::array::from_fn(|j| (0..3).map(|k| by[k] * up[k][j]).sum())
             }
             None => by,
         };
-        let (record, translation) = (c.at + 0x10, add(c.translation, own));
+        let (record, translation) = (b.at + 0x10, add(b.translation, own));
         self.put_floats(record, &translation)?;
-        self.shift(self.own + 64 * carrier + 48, own)?;
-        for &i in &under {
+        self.shift(self.own + 64 * top + 48, own)?;
+        for &i in under {
             let at = self.inverse + 64 * i;
             let m = matrix(&self.r(), at)?;
             let place: [f64; 3] = std::array::from_fn(|j| m[3][j] - (0..3).map(|k| by[k] * m[k][j]).sum::<f64>());
             self.put_floats(at + 48, &place)?;
         }
+        // only the far file has this table
+        if let Some(table) = self.r().v(0xA0) {
+            ensure!(self.r().u16(table + 0x28)? as usize == self.bones.len(), "the far file's table is not one of the bones");
+            let list = self.at(table + 0x20)?;
+            for &i in under {
+                self.shift(list + 0x30 * i + 0x10, by)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves the bone that carries `wheel`, and all that is on it.
+    fn shift_wheel(&mut self, wheel: &str, by: [f64; 3], changed: &mut BTreeSet<usize>) -> Result<()> {
+        let (carrier, from) = (self.carrier(wheel)?, place_of(&self.bones[self.bone(wheel)?].world));
+        let under = self.under(carrier);
+        self.shift_bone(carrier, &under, by)?;
         // the parts have two lists of matrices, which can be one and the same
         let lists = BTreeSet::from([self.at(self.parts + 0x78)?, self.at(self.parts + 0x80)?]);
         for k in 0..self.on.len() {
@@ -238,34 +335,26 @@ impl<'a> File<'a> {
             }
         }
         let ground = self.ground(from)?;
-        self.shift(ground, by)?;
-        // only the far file has this table
-        if let Some(table) = self.r().v(0xA0) {
-            ensure!(self.r().u16(table + 0x28)? as usize == self.bones.len(), "the far file's table is not one of the bones");
-            let list = self.at(table + 0x20)?;
-            for &i in &under {
-                self.shift(list + 0x30 * i + 0x10, by)?;
-            }
-        }
-        Ok(())
+        self.shift(ground, by)
     }
 
-    /// Gives the bones that moved their new places in the crash cage. After a hit a car's wheels are where the cage has
-    /// them. A bone stays in the cells of its group. When these end before its place, it gets the closest one found in them.
-    fn recage(&mut self, job: &Job) -> Result<f64> {
+    /// Gives the bones that moved, each list with how far it went, their new places in the crash cage. After a hit a car's
+    /// wheels are where the cage has them. A bone stays in the cells of its group. When these end before its place, it gets
+    /// the closest one found in them.
+    fn recage(&mut self, moved: &[(Vec<usize>, [f64; 3])]) -> Result<f64> {
         let Some(cage) = Cage::read(&self.r(), self.bones.len())? else { return Ok(0.0) };
         let list = self.at(self.at(0xA0)? + 0x20)?;
         let mut worst = 0.0f64;
-        for (wheel, &by) in WHEELS.iter().zip(&job.moves) {
-            if by == [0.0; 3] {
+        for (bones, by) in moved {
+            if *by == [0.0; 3] {
                 continue;
             }
-            for i in self.under(self.carrier(wheel)?) {
+            for &i in bones {
                 let at = list + 0x30 * i;
                 let Some((cell, was)) = spot(&self.r(), at)? else { continue };
                 let new: [f64; 3] = self.floats(at + 0x10)?;
                 let old = cage.place(cell, was)?;
-                ensure!(far(add(old, by), new) < LOOSE, "the donor's crash cage has {} at another place than its bones", self.bones[i].name);
+                ensure!(far(add(old, *by), new) < LOOSE, "the donor's crash cage has {} at another place than its bones", self.bones[i].name);
                 let (cell, to) = cage.find(cell, new)?.unwrap_or((cell, was));
                 let steps = to.map(|c| (c * u16::MAX as f64).round_ties_even() as u16);
                 self.put(at + 8, &[cell as u16, steps[2], steps[1], steps[0]].map(u16::to_le_bytes).concat())?;
@@ -979,7 +1068,7 @@ pub(crate) mod tests {
     /// Checks all that holds a wheel's place or its size.
     fn checked(d: &mut Vec<u8>, places: [[f64; 3]; 4], sizes: [[f64; 2]; 4]) {
         let file = File::new(d, JOINTED).unwrap();
-        assert!(file.gap().unwrap() < 1e-5);
+        assert!(file.gap(&file.carried().unwrap().concat()).unwrap() < 1e-5);
         let axle = file.bones.len() - BONES.len();
         let three = |at: usize| file.floats::<3>(at).unwrap();
         for (w, (place, [radius, half])) in places.into_iter().zip(sizes).enumerate() {
@@ -1272,6 +1361,94 @@ pub(crate) mod tests {
         let whole = car().0;
         for n in (0..whole.len()).step_by(61) {
             let _ = place(&mut [(whole[..n].to_vec(), n.min(JOINTED))], &Job { moves: step.moves, ..large });
+        }
+    }
+
+    /// A car with plates in place of some of its wheels. One lamp hangs on the rear plate. The other one hangs on the chassis
+    /// half a metre from it, or a whole one with `apart`.
+    pub(crate) fn plated(apart: bool) -> (Vec<u8>, usize) {
+        let (near, off) = if apart { ("plate_f", "platelight1") } else { ("platelight1", "plate_f") };
+        let mut car = made(&["chassis", "plate_r", "platelight", near, "glass", off, "x", "y", "z"]);
+        // its collision is all on the chassis
+        for k in 1..5 {
+            put(&mut car.0, 0x3200 + 0x70 * k + 8, &joaat("chassis").to_le_bytes());
+        }
+        car
+    }
+
+    /// Turns the chassis of such a car back, with the rear plate half a metre behind its middle and the front one in front.
+    pub(crate) fn straight(d: &mut [u8]) {
+        for (i, turn, place) in [(0, [0.0, 0.0, 0.0, 1.0], [0.0; 3]), (1, [0.0, 0.0, 1.0, 0.0], [0.0, -0.5, 0.0]), (5, [0.0, 0.0, 0.0, 1.0], [0.0, 0.5, 0.0])] {
+            words(d, 0x1000 + 0x50 * i, &turn);
+            words(d, 0x1000 + 0x50 * i + 0x10, &place);
+        }
+    }
+
+    #[test]
+    fn plates_move_with_their_lamps() {
+        let [rear, front] = hooks(&plated(false).0, JOINTED).unwrap().map(Option::unwrap);
+        close(rear.at, [0.25, 0.5, -0.25]);
+        close(front.at, [0.25, -0.5, -0.25]);
+        // the chassis is turned a quarter round
+        for (axis, to) in rear.axes.into_iter().zip([[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]) {
+            close(axis, to);
+        }
+        assert!(hooks(&car().0, JOINTED).unwrap().iter().all(Option::is_none));
+        let (a, b, stay) = ([0.05, -0.1, 0.2], [-0.05, 0.3, 0.1], [0.0; 3]);
+        for (apart, by, went) in [
+            (false, [Some(a), Some(b)], [stay, a, a, a, a, b, b, stay, stay]),
+            (false, [Some(a), None], [stay, a, a, a, a, stay, stay, stay, stay]),
+            (true, [Some(a), Some(b)], [stay, a, a, b, b, stay, stay, stay, stay]),
+            (true, [None, None], [stay; 9]),
+        ] {
+            let (mut old, mut files) = (plated(apart).0, [plated(apart), plated(apart)]);
+            assert!(plates(&mut files, by).unwrap() < 1e-4);
+            assert!(files[0].0 == files[1].0);
+            let new = &mut files[0].0;
+            // what is drawn stays, whatever bone it is on
+            assert!((0..2).all(|g| vertices(&old, g) == vertices(new, g)));
+            let (old, new) = (File::new(&mut old, JOINTED).unwrap(), File::new(new, JOINTED).unwrap());
+            assert!(new.gap(&(0..9).collect::<Vec<_>>()).unwrap() < 1e-5);
+            let cage = Cage::read(&new.r(), 9).unwrap().unwrap();
+            for (i, went) in went.into_iter().enumerate() {
+                close(place_of(&new.bones[i].world), add(place_of(&old.bones[i].world), went));
+                close(new.floats(OWN + 64 * i + 48).unwrap(), new.bones[i].translation);
+                let place = new.floats(TABLE + 0x30 * i + 0x10).unwrap();
+                close(place, add(old.floats(TABLE + 0x30 * i + 0x10).unwrap(), went));
+                if let Some((cell, on)) = spot(&new.r(), TABLE + 0x30 * i).unwrap() {
+                    close(cage.place(cell, on).unwrap(), place);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plates_that_hold_more_stay() {
+        let refused = |change: &dyn Fn(&mut Vec<u8>), by: [Option<[f64; 3]>; 2]| {
+            let mut files = [plated(false), plated(false)];
+            change(&mut files[1].0);
+            format!("{:#}", plates(&mut files, by).unwrap_err())
+        };
+        let by = [Some([0.1; 3]), None];
+        let e = refused(&|d| put(d, 0x3208, &joaat("platelight").to_le_bytes()), by);
+        assert!(e.contains("plate_r has collision of its own"), "{e}");
+        // the plate is at another place in the second file, or it is not there
+        let e = refused(&|d| words(d, 0x1000 + 0x50 + 0x10, &[0.6]), by);
+        assert!(e.contains("do not have their number plates at the same places"), "{e}");
+        let e = refused(&|d| put(d, 0x2800 + 0x20, b"plate_x"), by);
+        assert!(e.contains("do not have their number plates at the same places"), "{e}");
+        let e = format!("{:#}", plates(&mut [car()], by).unwrap_err());
+        assert!(e.contains("number plates"), "{e}");
+        assert!(refused(&|_| (), [Some([f64::NAN; 3]), None]).contains("not a number"));
+        // one plate hangs on the other one
+        let mut files = [made(&["chassis", "plate_f", "plate_r", "a", "b", "c", "d", "e", "f"])];
+        put(&mut files[0].0, 0x3278, &joaat("chassis").to_le_bytes());
+        let e = format!("{:#}", plates(&mut files, [by[0]; 2]).unwrap_err());
+        assert!(e.contains("plate_f holds more than a number plate"), "{e}");
+        // a file that is cut short stops with an error
+        let whole = plated(false).0;
+        for n in (0..whole.len()).step_by(61) {
+            let _ = plates(&mut [(whole[..n].to_vec(), n.min(JOINTED))], [by[0]; 2]);
         }
     }
 

@@ -1504,8 +1504,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
   other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
-  handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges, decals and plates
-  are missing. One bike made this way has been driven in the game. It stood on
+  handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges and decals are
+  missing. One bike made this way has been driven in the game. It stood on
   its nose the first time it was spawned, and that is not fixed yet.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
@@ -1523,12 +1523,18 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   how far off each one is. It always says how far off each hinge is.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
   are folded away. Its materials and the look of its wheels stay. So do its bones and collision, except those that move
-  with the wheels.
+  with the wheels and the number plates.
+- The number plates are the game's own. The game hangs them on two of the donor's bones, `plate_r` and `plate_f`, so these
+  go where the car has its own plates. The lamps of the rear plate go with it. At an end where the car has no plate, it
+  goes straight in or out until it is on the body. A plate keeps the size and the lean it has on the donor. It hangs on
+  the same part as on the donor, so a rear plate on a car's boot stays behind when the boot opens. A bike has a rear one
+  only. When the plates can't be moved, it says why. This has not been tried in the game yet.
 - All paint counts as one plain panel, so the car has one colour and the shop's main paint covers it. The donor's zones
   for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
-  has pictures of its own. Badges, decals, dials and number plates are left out.
-- Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass too.
+  has pictures of its own. Badges, decals and dials are left out.
+- Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass, so the windows stay
+  clear at a distance.
 - Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
 - GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
 - A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left

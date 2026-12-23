@@ -8,6 +8,7 @@ mod addon;
 mod awc;
 mod bound;
 mod carbody;
+mod carplates;
 mod carwheels;
 mod carwrite;
 mod catalog;
