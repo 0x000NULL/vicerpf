@@ -304,7 +304,7 @@ fn floats(short: &[u8]) -> Vec<u8> {
 
 pub(crate) fn check(mesh: &Mesh) -> Result<()> {
     ensure!(!mesh.triangles.is_empty(), "the mesh has no triangles");
-    ensure!(mesh.triangles.len() <= 65_535, "{} triangles are more than the 65,535 a geometry can hold", mesh.triangles.len());
+    limits(mesh.triangles.len(), 0)?;
     for (i, v) in mesh.vertices.iter().enumerate() {
         let numbers = v.position.iter().chain(&v.normal).chain(&v.tangent).chain(v.uv.iter().flatten().flatten());
         ensure!(numbers.clone().all(|c| c.is_finite()), "vertex {i} has a value that is not a number");

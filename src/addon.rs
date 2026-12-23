@@ -395,6 +395,11 @@ fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>) -> Result<(Own
     Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], handling: ops }, v, h))
 }
 
+/// What no field stands for: the parts the new car has from its donor, and the ones it has none of.
+fn rest(donor: &str) -> [String; 2] {
+    [format!("collision, textures, tuning parts, colours and sound: {donor}'s are used"), "liveries and wraps: the new car has none".into()]
+}
+
 pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     let s = source(ask.dir, ask.car)?;
     let new = ask.name.unwrap_or(&s.model);
@@ -455,7 +460,9 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     for (f, w) in left() {
         println!("  {f}: {w}");
     }
-    println!("  collision, textures, tuning parts, colours, liveries and sound: {}'s are used", donor.name);
+    for l in rest(&donor.name) {
+        println!("  {l}");
+    }
     p.next(root, ask.out);
     Ok(())
 }
@@ -805,6 +812,13 @@ mod tests {
         for bad in ["", "red", "C81E1", "C81E1E00", "+81E1E", "C81E1\u{e9}"] {
             assert!(colour(bad).unwrap_err().contains("six hex digits"), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_new_car_is_not_said_to_have_the_donors_liveries() {
+        let l = rest("banshee");
+        assert!(l[0].ends_with("sound: banshee's are used") && !l[0].contains("liveries"), "{}", l[0]);
+        assert_eq!(l[1], "liveries and wraps: the new car has none");
     }
 
     /// The car's handling is on the new record, its roof part goes, and what is left out is known.

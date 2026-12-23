@@ -1400,6 +1400,7 @@ adds the car's more detailed model. Bodies it made from three real add-on cars h
   are folded away. Its bones, materials, wheels and collision stay.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
   has pictures of its own. Badges, decals, dials and number plates are left out.
+- Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
 - GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
 - A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left
   out, and the next one is used. It says which.
@@ -1529,8 +1530,8 @@ vicerpf mod install <game folder> mycar
 - The first name is a stock car's model name. The second is the new car's: 1 to 15 of `a-z`, `0-9` and `_`.
 - `--shown` is the name players see. Without it they see the new car's name. It goes into the English
   text table only, so a game in another language doesn't show it.
-- The new car has the same model, sound and parts as the stock one, and one kit and one layout of it. It gets a car
-  record, a kit, a layout, class items, handling and a shown name of its own.
+- The new car has the same model, sound and parts as the stock one, but for the parts that go with a wrap. It has one
+  kit and one layout of it. It gets a car record, a kit, a layout, class items, handling and a shown name of its own.
 - It has none of the stock car's wraps. The game drops their pictures with the car they came with, and it crashed when
   two cars had pictures of the same name.
 - The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling
@@ -1538,7 +1539,8 @@ vicerpf mod install <game folder> mycar
   too. Its three models go in `stream/`.
 - The command stops when the game or an installed mod already has the name, or when the folder of `-o` holds
   something. `--mods <folder>` says which mods folder to look in.
-- It also stops for a stock car it can't copy, such as one with no kit. The message says why. Pick another one then.
+- It also stops for a stock car it can't copy, such as one with no kit, or one whose record or body names a wrap. The
+  message says why. Pick another one then.
 - Game version 1.0.2.1 has room for 350 cars, which is 23 more than it has. `mod install` counts them in the list it would write,
   whichever way the mods change it, and refuses the mod that goes past 350.
 - `mod install` rebuilds `packs.rpf` (4.8 GB) and `data.rpf` (481 MB). It doesn't rebuild `levels.rpf`.

@@ -58,6 +58,9 @@ const LAYOUT_COLOUR: &str = "_0x5BDC13E3";
 const KIT_PARTS: &str = "_0x381BAF1B";
 const ELEMENT_MODEL: &str = "_0x8605BF0E";
 
+/// The hash of an item without a name, and of a field that names nothing.
+const NO_NAME: &str = "0x00000000";
+
 /// A field by its plain name, as the XML shows it without a name list.
 fn tag(name: &str) -> String {
     format!("_0x{:08X}", joaat(name))
@@ -228,14 +231,16 @@ fn entries<'a, 'i>(n: Node<'a, 'i>, l: &str) -> impl Iterator<Item = Node<'a, 'i
 
 /// The names of the wraps in a car's file, and of every item that names one of them, straight or through another item.
 /// The game loads and drops their pictures with the car. A copy that shares a picture's name with its donor can be left
-/// with the picture of a car that is gone, and the game crashes on it. So a new car has no wraps.
+/// with the picture of a car that is gone, and the game crashes on it. So a new car has no wraps. A name of 0 is no name:
+/// every empty field reads the same.
 fn wraps<'a>(list: &[Node<'a, '_>]) -> HashSet<&'a str> {
     let name = tag("name");
-    let mut out: HashSet<&str> = list.iter().filter(|i| is(i, WRAP)).map(|i| text(*i, &name)).collect();
+    let real = |n: &&str| !n.is_empty() && *n != NO_NAME;
+    let mut out: HashSet<&str> = list.iter().filter(|i| is(i, WRAP)).map(|i| text(*i, &name)).filter(real).collect();
     loop {
         let named = |i: &Node| i.descendants().any(|f| f.is_element() && (f.parent() != Some(*i) || !f.has_tag_name(name.as_str())) && f.text().is_some_and(|t| out.contains(t.trim())));
         let own = |i: &Node| [CAR, KIT, LAYOUT].iter().any(|t| is(i, t));
-        let more: Vec<&str> = list.iter().filter(|i| !own(i) && named(i)).map(|i| text(*i, &name)).filter(|n| !n.is_empty() && !out.contains(n)).collect();
+        let more: Vec<&str> = list.iter().filter(|i| !own(i) && named(i)).map(|i| text(*i, &name)).filter(|n| real(n) && !out.contains(n)).collect();
         if more.is_empty() {
             return out;
         }
@@ -285,6 +290,14 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
     if let Some(own) = own {
         let [body, part] = own_body(&mut e, &list, layout, donor, new, own)?;
         keep.extend([list[body], list[part]]);
+        // the part stays, so a wrap in it goes on its own. A wrap in the body element stops the copy below.
+        let body = text(list[body], &name);
+        for i in entries(list[part], &tag("elements")) {
+            let t = i.text().unwrap_or("").trim();
+            if t != body && wraps.contains(t) {
+                e.delete(i);
+            }
+        }
         chassis = Some(text(list[part], &name));
         let slot = tag("slot");
         without.extend(list.iter().filter(|i| is(i, PART) && own.without.iter().any(|s| text(**i, &slot) == format!("0x{s:08X}"))).map(|i| text(*i, &name)));
@@ -322,6 +335,12 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
     let class = own.and_then(|o| o.record.iter().find(|r| r.0 == CLASS)).map_or(text(car, CLASS), |r| &r.1);
     let class = class.parse().context("the car's class is not a number")?;
     let cut = put(d, &e.apply(&x))?;
+    let made = xml(&cut)?;
+    for i in items(&Document::parse(&made)?, ITEMS)? {
+        if let Some(f) = i.descendants().find(|f| f.is_element() && f.text().is_some_and(|t| wraps.contains(t.trim()))) {
+            bail!("the {} of {donor} names a wrap in {}, and a new car has none: pick another car to copy", i.attribute("type").unwrap_or("item"), f.tag_name().name());
+        }
+    }
     // the handling and model names below the layout, and what the cut leaves in the file
     let mut bytes = cut.clone();
     rename(&mut bytes, donor, new);
@@ -384,15 +403,18 @@ fn own_items(d: &[u8], donor: &str) -> Result<Vec<u8>> {
 }
 
 /// Gives the items of a light file names of the new car, where they have a plain name. The new car's parts go on naming
-/// the donor's lights: the game always has those loaded.
+/// the donor's lights: the game always has those loaded. A light without a name stays without one.
 fn own_lights(d: &mut [u8], new: &str) -> Result<()> {
     let x = xml(d)?;
     let doc = Document::parse(&x)?;
     let name = tag("name");
     for i in items(&doc, ITEMS)? {
         let Some(old) = text(i, &name).strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { continue };
-        swap(d, old.to_le_bytes(), joaat(&format!("{new}_{old:08x}")).to_le_bytes());
+        if old != 0 {
+            swap(d, old.to_le_bytes(), joaat(&format!("{new}_{old:08x}")).to_le_bytes());
+        }
     }
+    xml(d).context("it can't be read once its lights have names of the new car: pick another car to copy")?;
     Ok(())
 }
 
@@ -821,6 +843,9 @@ pub(crate) mod tests {
 
     const HANDLED: &str = "_0x90779A14";
 
+    /// The names of two lights. They are hashes, so nothing else in a file has the same bytes.
+    const LIGHTS: [u32; 2] = [0x5A11_0C01, 0x5A11_0C02];
+
     /// An item with a plain name that names another one.
     const NAMED: &str = "_0xB07176AB";
 
@@ -879,16 +904,21 @@ pub(crate) mod tests {
 
     /// The car file of `with_body`, with a wrap in place of the element of the roof.
     fn with_wrap() -> Vec<u8> {
-        body_file(&[], false, "fast", &["p_seat", "p_chassis", "p_roof"], WRAP)
+        wrapped(&[], &["e_seat", "e_body"])
+    }
+
+    /// `with_wrap`, with what the car records get and the elements of the chassis part.
+    fn wrapped(more: &[(u32, u8, Vec<u8>)], chassis: &[&str]) -> Vec<u8> {
+        body_file(more, false, "fast", &["p_seat", "p_chassis", "p_roof"], WRAP, chassis)
     }
 
     /// `with_body`, with the model the body element names and the parts of the layout.
     fn with_parts(more: &[(u32, u8, Vec<u8>)], loose: bool, model: &str, worn: &[&str]) -> Donor {
-        Donor { info: body_file(more, loose, model, worn, ELEMENT), ..donor() }
+        Donor { info: body_file(more, loose, model, worn, ELEMENT, &["e_seat", "e_body"]), ..donor() }
     }
 
-    /// The car file of `with_parts`, where the item the roof names is a `roof`.
-    fn body_file(more: &[(u32, u8, Vec<u8>)], loose: bool, model: &str, worn: &[&str], roof: &'static str) -> Vec<u8> {
+    /// The car file of `with_parts`, where the item the roof names is a `roof` and the chassis part names `chassis`.
+    fn body_file(more: &[(u32, u8, Vec<u8>)], loose: bool, model: &str, worn: &[&str], roof: &'static str, chassis: &[&str]) -> Vec<u8> {
         let name = joaat("name");
         let mut car = vec![(num(MODEL_NAME), 0, 66, 0, 0), (num(TEXTURE_NAME), 8, 66, 0, 0), (num(CAR_HANDLING), 16, 74, 0, 0), (num(GAME_NAME), 20, 74, 0, 0), (num(CLASS), 24, 21, 0, 0), (0x71, 28, 21, 0, 0)];
         let mut tail = Vec::new();
@@ -911,7 +941,7 @@ pub(crate) mod tests {
         items.push((KIT, [a_kit("fast", "kit1").1, hashes(&["p_chassis", "p_roof", "p_seat"])].concat()));
         items.push((LAYOUT, [a_layout("l1", "kit1").1, hashes(worn), words(&[0xFF11_2233, 0])].concat()));
         // a part with the body that the layout doesn't have comes first
-        for (n, slot, e) in [(kinds[0], "chassis", &["e_body"][..]), (kinds[1], "chassis", &["e_seat", "e_body"]), (kinds[2], "roof", &["e_roof"]), (kinds[3], "seat", &["e_seat"])] {
+        for (n, slot, e) in [(kinds[0], "chassis", &["e_body"][..]), (kinds[1], "chassis", chassis), (kinds[2], "roof", &["e_roof"]), (kinds[3], "seat", &["e_seat"])] {
             items.push((PART, [words(&[joaat(n), joaat(slot)]), hashes(e), words(&[5, 0])].concat()));
         }
         for (n, m, ty) in [("e_seat", "seat", ELEMENT), ("e_body", model, ELEMENT), ("e_roof", "fast_roof", roof)] {
@@ -1048,8 +1078,9 @@ pub(crate) mod tests {
     fn the_other_files_of_the_car_get_its_name() {
         let paths = |car: &str| words(&OTHER_FILES[..3].iter().map(|f| joaat(&format!("{car}/{f}"))).collect::<Vec<_>>());
         let more: Vec<_> = paths("fast").chunks(4).enumerate().map(|(i, h)| (0x200 + i as u32, 74, h.to_vec())).collect();
-        let file = |car: &str| listed(ITEMS, &[a_class_item(0, car)]);
-        let lights = |of: &dyn Fn(u32) -> u32| listed(ITEMS, &[a_named(of(0x11), of(0x22)), a_named(of(0x22), 0x33)]);
+        // resources, as the game has them: those have no checksum
+        let file = |car: &str| made(ITEMS, &[a_class_item(1, car)], true);
+        let lights = |of: &dyn Fn(u32) -> u32| made(ITEMS, &[a_named(of(LIGHTS[0]), of(LIGHTS[1])), a_named(of(LIGHTS[1]), 0x33)], true);
         let with = |bytes: &[u8], lights: Vec<u8>| OTHER_FILES.iter().map(|f| (f.to_string(), if *f == "lights" { lights.clone() } else { bytes.to_vec() })).collect::<Vec<_>>();
         let other = |bytes: &[u8]| with(bytes, lights(&|n| n));
         let d = Donor { other: other(&file("fast")), ..with_body(&more, false) };
@@ -1130,7 +1161,7 @@ pub(crate) mod tests {
         let x = |parts: &str| {
             let list = |l: &str| format!("<{l}>{}</{l}>", parts.split(' ').map(|p| format!("<Item>{p}</Item>")).collect::<String>());
             let named = |ty: &str, name: &str, of: &str| format!("<Item type=\"{ty}\"><{n}>{name}</{n}><a>7</a><b><Item>{of}</Item></b></Item>", n = tag("name"));
-            [named(PART, "0x3", "0x2"), named("_0x57C88A9C", "0x2", "0x1"), named(WRAP, "0x1", "0x9"), named(PART, "0x4", "0x1"), named(PART, "0x5", "0x9"), named(PART, "", "0x1"), format!("<Item type=\"{KIT}\"><{n}>0x6</{n}>{}</Item>", list(KIT_PARTS), n = tag("name"))].concat()
+            [named(PART, "0x3", "0x2"), named("_0x57C88A9C", "0x2", "0x1"), named(WRAP, "0x1", "0x9"), named(PART, "0x4", "0x1"), named(PART, "0x5", "0x9"), named(PART, "", "0x1"), named(PART, NO_NAME, "0x1"), named(WRAP, NO_NAME, "0x9"), named(PART, "0x7", NO_NAME), format!("<Item type=\"{KIT}\"><{n}>0x6</{n}>{}</Item>", list(KIT_PARTS), n = tag("name"))].concat()
         };
         let x = format!("<r><{ITEMS}>{}</{ITEMS}></r>", x("0x3 0x4 0x5"));
         let doc = Document::parse(&x).unwrap();
@@ -1147,6 +1178,32 @@ pub(crate) mod tests {
             assert_eq!(of(LAYOUT), hashes(&[want[1], want[0]]));
             assert!(!all.iter().any(|i| i.0 == WRAP));
         }
+    }
+
+    /// The chassis part stays in the new car, so a wrap it names itself goes from its list.
+    #[test]
+    fn a_wrap_on_the_chassis_goes_and_the_body_stays() {
+        let i = info(&wrapped(&[], &["e_seat", "e_roof", "e_body"]), "fast", "vrcar1", Some(&Own::default())).unwrap();
+        let all = shown(&i.bytes, ITEMS);
+        let of = |ty: &str, f: usize| all.iter().find(|i| i.0 == ty).unwrap().1[f].clone();
+        let hashes = |n: &[&str]| n.iter().map(|n| hash(n)).collect::<Vec<_>>().join(" ");
+        assert_eq!(of(PART, 2), hashes(&["e_seat", "vrcar1_body"]));
+        assert_eq!((of(KIT, 4), of(LAYOUT, 4)), (hashes(&["vrcar1_chassis", "p_seat"]), hashes(&["p_seat", "vrcar1_chassis"])));
+        // one that can't be taken out: here the car's record names it
+        let d = wrapped(&[(0x300, 74, words(&[joaat("e_roof")]))], &["e_seat", "e_body"]);
+        for own in [None, Some(Own::default())] {
+            has(why(info(&d, "fast", "vrcar1", own.as_ref())), &[CAR, "names a wrap in _0x00000300", "pick another car"]);
+        }
+    }
+
+    /// The bytes of an empty name are all over a file, so they never get another name.
+    #[test]
+    fn a_light_without_a_name_stays_as_it_is() {
+        let [a, b] = LIGHTS;
+        let mut d = made(ITEMS, &[a_named(a, 0), a_named(0, a), a_named(b, 0x33)], true);
+        let new = |n: u32| joaat(&format!("vrcar1_{n:08x}"));
+        own_lights(&mut d, "vrcar1").unwrap();
+        assert_eq!(d, made(ITEMS, &[a_named(new(a), 0), a_named(0, new(a)), a_named(new(b), 0x33)], true));
     }
 
     #[test]
