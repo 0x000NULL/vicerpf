@@ -1259,12 +1259,15 @@ write over a file. Only tested offline.
 - Each GTA V material number gets the GTA VI material we picked for it, and the command lists them. A number it doesn't
   know gets `DEFAULT` and is marked.
 - What a part is (ground, stairs, a river) goes by its GTA V flags, and what it meets goes by what it is. Flags with no
-  match are listed with what was written. So is a part that meets something else than its kind does in GTA V.
+  match are listed with what was written. So is a part that meets something else than its kind does in GTA V. One that
+  meets everything is not listed.
 - A GTA V material can say more than its number and room, for example that you can shoot through it. That is not carried
   over yet. The command counts the shapes it was on.
-- A triangle with no area is left out and counted.
+- A triangle with no area is left out and counted. So is a sloping box or cylinder that is too thin for its own
+  length, for example 1 cm over 4 km.
 - A mesh of more than 16,000 shapes is split.
-- It reads its own file back before it writes it, and stops if a shape isn't where it was.
+- It reads its own file back before it writes it, and stops if a corner moved by more than half a step. A step is the
+  size of the mesh over 65,534: 1.5 mm for one of 100 m.
 - It reads files of GTA V Legacy: a `.ybn` of resource version 43, a `.ydr` of 165. A `.ybn` can hold up to 64 MB once
   inflated.
 
@@ -1272,10 +1275,10 @@ write over a file. Only tested offline.
 command that writes GTA VI placement files from it isn't there yet.
 
 - For a `.ymap` it lists each model placed and how many times. Things a map file can hold besides models (parked cars,
-  grass, occluders, lights) are counted by kind.
+  grass, occluders, lights) are counted by kind. Counting grass and lights is not tested yet.
 - For a `.ytyp` it lists each model with its kind of file, its texture dictionary and the distance you see it from. An
   interior also shows how many things, rooms, portals and entity sets it has.
-- `--json` prints everything it read: positions, rotations, scales, flags, LOD parents, boxes, rooms with their boxes
+- `--json` prints one object per file, with everything it read: positions, rotations, scales, flags, LOD parents, boxes, rooms with their boxes
   and portals with their corners.
 - GTA V stores names as numbers. The command knows a name when a file next to the one you give it has that name, and
   shows the number when not.

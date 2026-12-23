@@ -14,6 +14,10 @@
 use crate::world::R;
 use anyhow::{ensure, Result};
 
+/// How far what the shapes read may go past the file's size. Shapes can point at the same children and vertices, so a
+/// small file could ask for any amount.
+const MOST_SHARED: usize = 64 << 20;
+
 /// A primitive of a mesh. Of `at`, a triangle uses three, a sphere one, a capsule and a cylinder two, a box four.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prim {
@@ -41,7 +45,7 @@ pub struct Mesh {
 pub fn meshes(d: &[u8], virt: usize) -> Result<Vec<Mesh>> {
     let r = R { d, virt };
     let mut out = Vec::new();
-    shape(&r, 0, &IDENTITY, 0, &mut out)?;
+    shape(&r, 0, &IDENTITY, 0, &mut 0, &mut out)?;
     Ok(out)
 }
 
@@ -58,26 +62,36 @@ pub fn then(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     std::array::from_fn(|n| (0..4).map(|k| col(a, n / 4, k) * col(b, k, n % 4)).sum())
 }
 
-fn shape(r: &R, o: usize, m: &[f32; 16], depth: usize, out: &mut Vec<Mesh>) -> Result<()> {
+fn shape(r: &R, o: usize, m: &[f32; 16], depth: usize, used: &mut usize, out: &mut Vec<Mesh>) -> Result<()> {
     ensure!(depth < 16, "shapes nested deeper than 16");
+    let mut spend = |n: usize| {
+        *used += n;
+        ensure!(*used <= r.d.len() + MOST_SHARED, "its shapes use the same data over and over: it is damaged");
+        Ok(())
+    };
+    spend(0x70)?;
     match r.u8(o + 0x10)? {
         6 => {
             let n = r.u16(o + 0x98)? as usize;
             let Some(children) = r.ptr(o + 0x70)? else { return Ok(()) };
             let mats = r.ptr(o + 0x78)?;
             for i in 0..n {
+                *used += 8;
                 let Some(c) = r.ptr(children + 8 * i)? else { continue };
                 let own: [f32; 16] = match mats {
                     Some(at) => std::array::from_fn(|k| r.f32(at + 64 * i + 4 * k).unwrap_or(0.0)),
                     None => IDENTITY,
                 };
-                shape(r, c, &then(&own, m), depth + 1, out)?;
+                shape(r, c, &then(&own, m), depth + 1, used, out)?;
             }
         }
         5 => {
             let (nv, np) = (r.u32(o + 0xD0)? as usize, r.u32(o + 0xD4)? as usize);
             let (scale, offset) = (r.f3(o + 0x90)?, r.f3(o + 0xA0)?);
             let (Some(vb), Some(pb)) = (r.ptr(o + 0xB0)?, r.ptr(o + 0x88)?) else { return Ok(()) };
+            // the counts are the file's: what they ask for has to be there before room is made for it
+            (r.bytes(vb, 6 * nv)?, r.bytes(pb, 16 * np)?);
+            spend(6 * nv + 16 * np)?;
             let mut positions = Vec::with_capacity(nv);
             for i in 0..nv {
                 let q: [f32; 3] = [r.i16(vb + 6 * i)?, r.i16(vb + 6 * i + 2)?, r.i16(vb + 6 * i + 4)?].map(f32::from);
@@ -155,6 +169,29 @@ mod tests {
         assert_eq!(ms[0].positions, [[98.0, 202.0, 303.0], [100.0, 200.0, 300.0], [99.0, 201.0, 300.0]]);
         assert_eq!(ms[0].triangles, [[0, 1, 2]]);
         assert_eq!(ms[0].prims[1], Prim { kind: 1, at: [1; 4], radius: 1.0, material: 0 });
+    }
+
+    #[test]
+    fn a_vertex_count_past_the_file_is_refused() {
+        let mut d = sample();
+        d[0x200 + 0xD0..][..4].copy_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+        assert!(meshes(&d, 0x400).is_err());
+    }
+
+    #[test]
+    fn shapes_that_share_their_children_do_not_run_on() {
+        // four groups in a row, each with the next one 200 times: 1.6 billion shapes in 8 KB
+        let mut d = vec![0u8; 0x2000];
+        for i in 0..4 {
+            let o = i * 0x800;
+            d[o + 0x10] = 6;
+            d[o + 0x70..o + 0x78].copy_from_slice(&(0x5000_0000u64 + o as u64 + 0x100).to_le_bytes());
+            d[o + 0x98..o + 0x9A].copy_from_slice(&200u16.to_le_bytes());
+            let next = if i < 3 { 0x5000_0000u64 + o as u64 + 0x800 } else { 0 };
+            (0..200).for_each(|k| d[o + 0x100 + 8 * k..][..8].copy_from_slice(&next.to_le_bytes()));
+        }
+        let e = format!("{:#}", meshes(&d, 0x2000).err().unwrap());
+        assert!(e.contains("over and over"), "{e}");
     }
 
     /// Every collision shape of a terrain tile (VICERPF_GAME_DIR): the vertices inside their shape's box, every
