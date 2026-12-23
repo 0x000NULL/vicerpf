@@ -1942,6 +1942,11 @@ vicerpf mod install <game folder> mycar
 - Game version 1.0.2.1 has room for 350 cars, which is 23 more than it has. `mod install` counts them in the list it would write,
   whichever way the mods change it, and refuses the mod that goes past 350.
 - `mod install` rebuilds `packs.rpf` (4.8 GB) and `data.rpf` (481 MB). It doesn't rebuild `levels.rpf`.
+- The handling is a copy of the record the stock car uses. That record can have another name: `blazer4` and 19 other
+  stock cars don't use one with their own name.
+- A handling record only has the values that differ from its parent's, the record named in `_0x49A01A86`. The game takes
+  the rest from the parent. The one of `blazer4` has none of its own. To change a value the copy doesn't have, first copy
+  the `Item` it is in from the parent's record.
 - To change how the car drives, edit the values in the mod's `vehiclehandling.zmt.patch.json` and install it again.
 
 ## Mods

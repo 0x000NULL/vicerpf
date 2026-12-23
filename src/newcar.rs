@@ -449,21 +449,22 @@ fn own_models(d: Vec<u8>, donor: &str, new: &str) -> Result<Vec<u8>> {
     }
 }
 
-/// A patch that adds every handling record of `donor` again under `new`.
-pub fn handling_patch(d: &[u8], donor: &str, new: &str) -> Result<Value> {
+/// A patch that adds the handling records named `record` again under `new`. `record` is what the car record of `donor`
+/// has in `CAR_HANDLING`: for some stock cars it is not the car's own name.
+pub fn handling_patch(d: &[u8], donor: &str, record: &str, new: &str) -> Result<Value> {
     let x = xml(d)?;
     let doc = Document::parse(&x)?;
     let list = items(&doc, HANDLINGS)?;
     ensure!(!list.iter().any(|i| text(*i, HANDLING_NAME) == hash(new)), "it already has a handling record named {new}: use another name");
     let mut patches = Vec::new();
-    for i in list.iter().filter(|i| text(**i, HANDLING_NAME) == hash(donor)) {
+    for i in list.iter().filter(|i| text(**i, HANDLING_NAME) == record) {
         let f = child(*i, HANDLING_NAME).unwrap().range();
         let own = &x[i.range()];
         let at = i.range().start;
         let item = format!("{}<{HANDLING_NAME}>{}</{HANDLING_NAME}>{}", &own[..f.start - at], hash(new), &own[f.end - at..]);
         patches.push(json!({ "xpath": format!("/*/{HANDLINGS}"), "add": item }));
     }
-    ensure!(!patches.is_empty(), "it has no handling record of {donor}: pick another car to copy");
+    ensure!(!patches.is_empty(), "it has no handling record {record}, the one {donor} uses: pick another car to copy");
     Ok(json!({ "patches": patches }))
 }
 
@@ -584,7 +585,8 @@ pub fn package(donor: &Donor, new: &str, shown: &str, own: Option<&Own>) -> Resu
         files.insert(format!("{METADATA}/{new}/{file}.zmt"), bytes);
         files.insert(format!("{METADATA}/{new}/{file}.zmt.like"), (like + "\n").into_bytes());
     }
-    let mut handling = handling_patch(&donor.handling, from, new).context(HANDLING)?;
+    let used = record(&donor.info, from, &[CAR_HANDLING])?;
+    let mut handling = handling_patch(&donor.handling, from, &used[0], new).context(HANDLING)?;
     if let (Some(own), Some(p)) = (own, handling["patches"].as_array_mut()) {
         p.extend(own.handling.iter().cloned());
     }
@@ -1285,14 +1287,33 @@ pub(crate) mod tests {
     #[test]
     fn every_handling_record_of_the_car_is_added_under_the_new_name() {
         let d = handling();
-        let p = handling_patch(&d, "fast", "vrcar1").unwrap();
+        let p = handling_patch(&d, "fast", &hash("fast"), "vrcar1").unwrap();
         let items: Vec<&str> = p["patches"].as_array().unwrap().iter().map(|p| p["add"].as_str().unwrap()).collect();
         assert_eq!(items.len(), 2);
         for (i, v) in items.iter().zip(["11", "13"]) {
             assert!(i.contains(&hash("vrcar1")) && i.contains(&format!(">{v}<")) && !i.contains(&hash("fast")), "{i}");
         }
-        has(why(handling_patch(&d, "slow", "vrcar1")), &["no handling record of slow", "pick another"]);
-        has(why(handling_patch(&d, "fast", "other")), &["already has", "use another name"]);
+        has(why(handling_patch(&d, "slow", &hash("slow"), "vrcar1")), &["no handling record 0x", "the one slow uses", "pick another"]);
+        has(why(handling_patch(&d, "fast", &hash("fast"), "other")), &["already has", "use another name"]);
+    }
+
+    /// A stock car can use a handling record that does not have its name, also when there is one that does.
+    #[test]
+    fn a_copy_gets_the_handling_record_the_car_uses() {
+        let with = |record: &str| {
+            let (car, mut b) = a_car("fast", 6);
+            b[16..20].copy_from_slice(&joaat(record).to_le_bytes());
+            Donor { info: listed(ITEMS, &[(car, b), a_kit("fast", "kit1"), a_layout("l1", "kit1")]), ..donor() }
+        };
+        let p = package(&with("other"), "vrcar1", "x", None).unwrap();
+        let patch: Value = serde_json::from_slice(&p.files[&format!("{HANDLING}{}", crate::patch::SUFFIX)]).unwrap();
+        let items = patch["patches"].as_array().unwrap();
+        let item = items[0]["add"].as_str().unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(item.contains(&hash("vrcar1")) && item.contains(">12<") && !item.contains(&hash("other")), "{item}");
+        let info = &p.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")];
+        assert_eq!(record(info, "vrcar1", &[CAR_HANDLING]).unwrap(), [hash("vrcar1")]);
+        has(why(package(&with("none"), "vrcar1", "x", None)), &[&hash("none"), "the one fast uses", "pick another"]);
     }
 
     #[test]
@@ -1573,6 +1594,34 @@ pub(crate) mod tests {
             println!("{} cars: {why}\n  {}", of.len(), of.join(" "));
         }
         assert!(good > 0);
+    }
+
+    /// Every car of the game finds the handling record it uses. Prints the cars whose record has another name.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn every_stock_car_finds_its_handling_record() {
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        // the archives inside others are found by their names
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+        let game = Game::open(&ctx, &dir).unwrap();
+        let metadata = game.archive(METADATA).unwrap();
+        let handling = game.read(game.archive("data.rpf").unwrap(), "data/vehiclehandling").unwrap();
+        let cars = game.cars().unwrap();
+        let mut bad = Vec::new();
+        for car in &cars {
+            let found = game.read(metadata, &format!("{car}/vehicleinfo")).and_then(|d| {
+                let used = record(&d, car, &[CAR_HANDLING])?.remove(0);
+                let n = handling_patch(&handling, car, &used, "vrcar1")?["patches"].as_array().map_or(0, Vec::len);
+                Ok((used, n))
+            });
+            match found {
+                Ok((used, n)) if used != hash(car) || n != 1 => println!("{car} uses {used}, records: {n}"),
+                Ok(_) => {}
+                Err(e) => bad.push(format!("{car}: {e:#}")),
+            }
+        }
+        println!("{} of {} cars find their record", cars.len() - bad.len(), cars.len());
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     /// With no name list the archives are found by their names' hashes, and the car installs in the same places.
