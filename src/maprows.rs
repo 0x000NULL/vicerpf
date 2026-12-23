@@ -125,11 +125,12 @@ fn map_block(map: Node, name64: &dyn Fn(u32) -> Option<u64>) -> Result<Vec<u8>> 
 }
 
 /// The block of the interior `inst` that `map` places (`rpf::BLOCK_INTERIOR`), 0x68 bytes and the IDs of the map's
-/// other things, in the file's order (so in the game's own maps, whatever the interior's 0x4578D050 lists).
+/// other things, whatever the interior's 0x4578D050 lists. In the game's own tables the order is mostly the file's, and a
+/// zero of the turn that the file has as -0 is mostly 0.
 fn interior_block(map: Node, inst: Node) -> Result<Vec<u8>> {
     let (lo, hi) = contents(map)?;
     let p: [f32; 3] = floats(inst, joaat("position"))?;
-    let q: [f32; 4] = floats(inst, joaat("rotation"))?;
+    let q: [f32; 4] = floats(inst, joaat("rotation"))?.map(|v: f32| v + 0.0);
     let shows = long(inst, SHOWS)?;
     let ids: Vec<u64> = items(map, THINGS)?.into_iter().filter(|t| *t != inst).map(|t| long(t, joaat("ID"))).collect::<Result<_>>()?;
     let mut b = Block::default();
@@ -375,7 +376,7 @@ mod tests {
               <Item type="_0x00000001"><ID hex="1">1100000000000000</ID><_0xC8A7B90A hex="1">2100000000000000</_0xC8A7B90A></Item>
               <Item type="_0x00000001"><ID hex="1">1200000000000000</ID><_0xC8A7B90A hex="1">2200000000000000</_0xC8A7B90A></Item>
               <Item type="_0x09CC28BE"><ID hex="1">1300000000000000</ID><_0xC8A7B90A hex="1">2300000000000000</_0xC8A7B90A>
-                <position>13, 14, 15</position><rotation>0, 0, 0.6, 0.8</rotation><_0xA023A02C>room</_0xA023A02C>
+                <position>13, 14, 15</position><rotation>-0, 0, 0.6, 0.8</rotation><_0xA023A02C>room</_0xA023A02C>
                 <_0xD89231BD>-1</_0xD89231BD><_0x951BDD14>4023899537</_0x951BDD14><_0x8264E631>16</_0x8264E631><_0x1F837FB7>2</_0x1F837FB7>
                 <_0x4578D050><_0x91501139 n="1"><Item>1</Item></_0x91501139></_0x4578D050></Item>
             </_0xCCAB9307></_0xD3593FA6>"#
@@ -473,6 +474,18 @@ mod tests {
         let mut paths = Vec::new();
         walk(&ctx, &ctx.open(&top).unwrap().0, &top, &mut paths);
         assert!(!paths.is_empty());
+        // the same but for the sign of a zero in the turn, and the order of the list
+        let alike = |b: &[u8]| {
+            let mut head = b[..0x68].to_vec();
+            for o in [0x14, 0x38, 0x3C, 0x4C] {
+                if rd32(&head, o) == 1 << 31 {
+                    head[o + 3] = 0;
+                }
+            }
+            let mut ids: Vec<u64> = b[0x68..].chunks_exact(8).map(|i| rpf::rd64(i, 0)).collect();
+            ids.sort_unstable();
+            (head, ids)
+        };
         // maps, their blocks that differ, interiors, theirs that differ, parents that differ
         let one = |path: &str, ctx: &Ctx, n: &mut [usize; 5]| {
             let (a, _) = ctx.open(path).unwrap();
@@ -513,7 +526,7 @@ mod tests {
                 let Some(stock) = stock else { continue };
                 n[2] += 1;
                 let ours = interior_block(map, placed[0]).unwrap();
-                n[3] += (ours != stock) as usize;
+                n[3] += (alike(&ours) != alike(&stock)) as usize;
             }
         };
         let next = std::sync::atomic::AtomicUsize::new(0);

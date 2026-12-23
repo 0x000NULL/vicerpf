@@ -223,7 +223,7 @@ gives the interior no collision:
 | 0x2C | f32 position x, y |
 | 0x34 | u32 0x1F837FB7 |
 | 0x38 | f32 rotation z, w, lo y |
-| 0x44 | u32 offset of the list from the block, u32 count (both 0 for none): the `ID` of every other thing of the map, in the file's order. It isn't what the interior's own 0x4578D050 lists |
+| 0x44 | u32 offset of the list from the block, u32 count (both 0 for none): the `ID` of every other thing of the map. Mostly in the file's order: 22 of 395 interiors of the game have another one. It isn't what the interior's own 0x4578D050 lists |
 | 0x4C | f32 rotation y |
 | 0x50 | u64 the interior's name, u64 its `ID`, u64 its name again |
 
