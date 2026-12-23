@@ -142,11 +142,12 @@ archive in the chain was rebuilt.
 | 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE, deflate flag = byte +0xF |
 | 0x286030A358A789FB | 64 | file cipher, optional per entry (the reader asks has-column at 0x1428CD428): { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8 8 (in every 1.0.2.1 archive; new chunk values are written so), u8 format } |
-| 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are indices into chunk 4; 0xD07A10's are floats; the other four are not decoded |
+| 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are indices into chunk 4; 0xD07A10's are floats; 0x14BB5E's are u64 name hashes (the name column's), on an interior's `.zmt` entry: the names of that interior's collision files; the other three are not decoded |
 | 0xEA2E64902A50E4B8 | 12 | (trailer, 338 archives) { u32, u32 offset of an array from this value, u32 count }, the array of u32. The game reads it at 0x1423D1975 (from 0x143E5BEE4) |
 | 0x5A9C2ED48D5E0959 | 8 | (trailer, 316 archives) { u32 offset of an array from this value, u32 count }, the elements 12 bytes { u16 key, u16, u32 offset of a block from THIS VALUE (not from the element), u32 length }. 0x1428CFDB0 gets the value (0x145568B20, which jumps to the value lookup 0x140038300), finds the element of a key (0x1455B27C0: a binary search on the u16), and takes the block at value + [element + 4], [element + 8] bytes (0x1428CFE15 to 0x1428CFE2F); the key is the index of a 24-byte record found by a u64 in TOC chunk 11 (0x145568B10, 0x1428CFC50). Its callers are in 0x143E5BA20 |
 | 0x2B551F38BCA38F34 | 8 | (trailer, 193 archives) { u32 offset of an array of u32 from this value, u32 count }. Its hash is nowhere in the executable, neither as 8 bytes nor as either half, so the game does not read it; in the archive looked at closer, its u32s equal the first u32 of rows of 0x658E1E |
-| 0x354D34A2F99040D1, 0xEACDFB5A68C99445 | 28, 4 | (trailer, 970 and 315 archives) not decoded; nothing in them points into the TOC: no u32 field of their 92,120 and 2,749 rows resolves into the area after the rows |
+| 0x354D34A2F99040D1 | 28 | (trailer, 970 archives) the box of a collision file (type 6): 3 floats lowest, 3 floats highest, u8 kind, 3 bytes of 0. The floats are the root shape's box (+0x30 and +0x20) after a trip through text with six decimals. The kind is 1 when every child's type flags are 2 (the `hi@` files), 2 when every child has flag 0x800000000000, else 0 |
+| 0xEACDFB5A68C99445 | 4 | (trailer, 315 archives) not decoded; no u32 of its 2,749 rows resolves into the area after the rows |
 | 0x658E1EF6E7B629CA, 0x938FA71DA04CF30D | 80, 96 | (trailer, 316 and 59 archives) not decoded; neither hash is in the executable (as 8 bytes), so the game does not read them |
 | 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0) |
 | 0xB6F5BDB2C66DA2E9 | 8 | (trailer) u64 per entry, on all 1,255,039 entries, not identified. Not of the decoded contents alone: in common.rpf eight entries decode to the same 1398 bytes and have eight different values (each is encrypted with its own IV, so the stored bytes differ). Not xxh64, XXH3-64/128, MurmurHash3, FNV-1a, CRC32/Adler or a truncated MD5/SHA-1/2/3/BLAKE2 of the stored or decoded bytes, unseeded or seeded with the name hash. The game never looks the column up (its hash is not in the executable); the signature covers it |
@@ -791,10 +792,11 @@ set to 0.04 (0x3D23D70A). The fields all kinds share:
 |---|---|---|
 | 0x10 | u8 | the kind |
 | 0x11 | u8 | flags; the kind 4 constructor sets bit 0 after it has passed the +0xF0 values through slot +0x78 (below) |
-| 0x14 | float | not decoded |
+| 0x14 | float | the radius of a sphere around +0x40 that holds the shape |
 | 0x20 | 3 floats | the box's maximum; +0x2C is a margin, 0.005 in 44 of 44 shapes looked at |
 | 0x30 | 3 floats | the box's minimum (no larger than the maximum on any axis in 44 of 44) |
-| 0x4C, 0x5C | u32 | passed through `[0x14A9B33C0]` as above; not decoded |
+| 0x40 | 3 floats | the middle of the box |
+| 0x4C, 0x5C | u32 | the low and high half of the shape's own material, passed through `[0x14A9B33C0]` as above; 0 in the roots and meshes looked at |
 
 The kind 5 constructor adds the margin to +0x20 and takes it from +0x30 (0x140834BED to 0x140834C19).
 In the 326 entries of three archives of levels.rpf (a sample of the 92,199) every root is kind 6 and each of its 855 children is kind 5.
@@ -806,8 +808,9 @@ Kind 6 (0x1447CAAA0) holds other shapes:
   function as the root, so a child can be of any kind.
 - +0x78 and +0x80: 64-byte matrices, one a child. The constructor makes the 3x3 part of each orthonormal
   (the loop at 0x1447CAC2F, stride 0x40). The two pointers are equal in 17 of 17 entries.
-- +0x88: 16 bytes a child in the one entry looked at closer, not decoded; when it is not null the
+- +0x88: 16 bytes a child: u64 what the child is, u64 what it meets, as flags. When it is not null the
   constructor sets bit 0 of the byte +0x9C.
+- +0xA0: a tree over the children (below), only in a root of more than 5.
 - +0x90: set up by 0x1447B67F0; null in 17 of 17.
 
 Kind 5 (0x140834BA0, which first runs the kind 4 constructor 0x140834C60, which first runs 0x14559F990)
@@ -817,22 +820,29 @@ is a mesh of polygons:
   and the eight pointers +0xC8 points at.
 - 0x140834C60: +0xF0 points at u64 values, count u8 +0x120. Unless bit 0 of the byte +0x100 is set, it
   passes the array and the count to slot +0x28 of `[0x14A9B33C0]` (0x140834CE0); then, unless bit 0 of
-  +0x11 is set, it replaces each value by what slot +0x78 of the same object returns for it. What the
-  values are is not known. +0xF8 is placed by 0x1447CAEB0 when the byte +0xDA is not 0, else set to
-  null. +0x118 points at a byte a polygon (count u32 +0xD4); a byte that is not below what the object's
+  +0x11 is set, it replaces each value by what slot +0x78 of the same object returns for it. The values
+  are materials (below). +0xF8 is placed by 0x1447CAEB0 when the byte +0xDA is not 0, else set to
+  null. +0x118 points at a byte a polygon (count u32 +0xD4), which of the materials it has; a byte that is not below what the object's
   slot +0x58 returns is set to 0 (0x140834D70).
 - 0x140834BA0: +0x138 a pointer, +0x148 fixed by 0x144EC5700, +0x130 set up by 0x1453F5CD0.
 - From the data: u32 +0xD0 is the number of vertices and u32 +0xD4 the number of polygons. +0xB0 points
   at the vertices, three i16 each; `i16 * scale + offset`, with three floats of scale at +0x90 and of
   offset at +0xA0, lies inside the shape's box for every vertex of 27 of 27 children (17 entries of
-  levels.rpf and story000.rpf). +0x88 points at what is 16 bytes a polygon in the 9 of those children
-  where the next array follows it directly; it is not decoded.
+  levels.rpf and story000.rpf). +0x88 points at the primitives, 16 bytes each: World data on a tile,
+  Collision, below.
 
-Decoded: the fields all kinds share, which kind a byte builds, kind 6's children and matrices, and kind
-5's vertices (the placement 0x14017DF60, the table 0x14676D700, the constructors 0x1447CAAA0, 0x140834C60
+A material is a u64. Its low 16 bits are `elf(name) % 0x7FED + 0x12`, with the ELF hash of the name in upper case
+(`ROAD_TARMAC`). Bits 16 to 20 are the room, in an interior:
+they are 0 in the 352 outdoor files looked at, and in the interiors they run from 1 up.
+
+The tree of a mesh (+0x130) and of a root (+0xA0) has a header of 0x70 bytes and nodes of 16: three i16 lowest, three i16
+highest, u16 a, u16 b. With b 0 the node holds others, and a is how many nodes it and everything under it take. Else it
+is a leaf: b primitives (1 to 4) from number a on, or one child in a root's.
+
+Decoded: the fields all kinds share, which kind a byte builds, kind 6's children, matrices, flags and tree, and kind
+5's vertices, primitives, materials and tree (the placement 0x14017DF60, the table 0x14676D700, the constructors 0x1447CAAA0, 0x140834C60
 and 0x140834BA0, and the data). Not decoded: the kinds other than 5 and 6 beyond their constructors'
-addresses, the float +0x14, the u32s +0x4C and +0x5C, the u64 values at +0xF0 and the byte a polygon at
-+0x118. Kind 5's 16 bytes a polygon (+0x88) are primitives: World data on a tile, Collision, below.
+addresses, what most of the flags mean, and a material's bits above the room's.
 
 #### Type 14 (zdatb): a file kept as it is
 
@@ -2982,17 +2992,17 @@ byte +3 gives the primitive's type:
 
 | +3 | Primitive | Fields |
 |---|---|---|
-| 0 | triangle | u16 +0x04, +0x06 and +0x08 vertex numbers (the top bit is a flag); i16 +0x0A, +0x0C and +0x0E the neighbouring primitives, -1 for none; bytes +0x00 to +0x02 not decoded |
+| 0 | triangle | u16 +0x04, +0x06 and +0x08 vertex numbers; u16 +0x0A, +0x0C and +0x0E the primitives across the edges first to second, second to third and third to first, 0xFFFF for none; bytes +0x00 to +0x02 the angle at the same edges: 0 for a flat or hollow one, `floor(angle * 255 / pi)` and at least 1 for one that sticks out, 0xFF with no neighbour |
 | 1 | sphere | u16 +0x00 the centre vertex, f32 +0x04 the radius |
 | 2 | capsule | u16 +0x00 and +0x08 the two end vertices, f32 +0x04 the radius |
-| 3 | box | u16 +0x04, +0x06, +0x08 and +0x0A four corner vertices |
+| 3 | box | u16 +0x04, +0x06, +0x08 and +0x0A four corner vertices, no two of them on one edge |
 | 4 | cylinder | u16 +0x00 and +0x08 the two end vertices, f32 +0x04 the radius |
 
 A child's 64-byte matrix (kind 6, +0x78) is four rows of four floats: three axes, then the translation.
 
 Checked against the data:
 - The 83 entries of `n05_w12.rpf`: 131 meshes, 345,377 vertices, 627,441 primitives, all triangles. Every
-  vertex lies inside its shape's box, and every triangle's numbers (top bit cleared) are below the vertex count
+  vertex lies inside its shape's box, and every triangle's numbers are below the vertex count
   (the ignored test `bound::tests::a_tiles_collision_reads`).
 - The 38 of `n05_w09_n08_w12_instance_placement.rpf` and the 387 of `tr_abi_merged.rpf`: by the byte +3,
   1,890,984 triangles, 84,410 boxes, 57,910 capsules, 8,838 cylinders and 271 spheres. Every triangle's and
@@ -3004,8 +3014,7 @@ Checked against the data:
 - Every child matrix of those 1,133 meshes is the identity, so the order of the matrix's rows is GTA V's and
   was not checked against a turned child.
 
-Not decoded: the bytes +0x00 to +0x02 of a triangle and the top bit of its numbers. The view draws triangles
-only; the other primitives are counted (`bound::Mesh::other`).
+The view draws triangles only; the other primitives are counted.
 
 #### Navmesh (type 79)
 
