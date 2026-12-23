@@ -1355,6 +1355,8 @@ has to wear one piece for its whole body, or the command says so and writes noth
 - Two mods that each bring a table of outfits don't add up: the game uses one of them. Put the peds in one folder.
 - With `--body` the donor's bump and mask pictures make way for flat ones of the game, they are painted for its own body.
 - All your peds are one pack. Mods with other packs fit next to it.
+- The game has places for 3,500 peds and uses 2,714 of them, so there is room for 786 more. That comes from the game's
+  files. The most that were made in one pack so far is 33.
 - To take the peds out, run `vicerpf mod uninstall` first, then delete `pack\q` from the mods folder.
 
 ## GTA V mods
