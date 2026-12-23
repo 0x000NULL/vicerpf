@@ -248,8 +248,8 @@ fn rest() -> String {
         record("_0x2AF2E200", "_0xFB36133A", &(record("_0x8AA47699", "_0x3F4F4469", &field("_0xF3C49301", list(&[0.0; 4]))) + &hexed(FLAGS, &wide))),
         field("_0xA916F55B", false),
         record("_0x62C583E1", "_0x2E08E196", &[
-            hexed("_0xACEC22BE", &wide),
-            hexed("_0x9890F84D", &wide),
+            field("_0xACEC22BE", ""),
+            field("_0x9890F84D", ""),
             record("_0xC0DCE705", "_0x75F165DF", &none(&["_0xCCAB9307", ROOM_LIST, "_0x89F7E992"])),
             none(&["_0xE5D6D4D4", "_0x425EF9AD", "_0xD5DBD10A", "_0xAE97C3BE"]),
             record("_0xDB325E24", "_0xB9A1C59E", &none(&["_0xE3820EE1"])),

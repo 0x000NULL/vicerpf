@@ -121,6 +121,7 @@ impl<'a> Made<'a> {
             80 | 82 | 92 | 113 if n.has_attribute("n") => self.array(m, mems, n, at, depth, refer),
             // no reference can be told from other bytes in what is shown as hex, and one would point into the donor
             80 | 82 | 92 | 113 | 117 => self.zeros(m, n, at, if matches!(m.ty, 82 | 92) { 16 } else { room }),
+            66 | 68 => self.string(m, n, at),
             t if self.doc.decoded(t) => {
                 let len = super::size(t).unwrap();
                 let mut b = self.doc.parse_value(&self.text(n)?, &Leaf { at: 0, ty: t, len, extra: m.extra }).with_context(|| self.line(n))?;
@@ -136,6 +137,38 @@ impl<'a> Made<'a> {
             }
             _ => self.zeros(m, n, at, room),
         }
+    }
+
+    /// A text: type 68 with up to 14 bytes in place, a longer one and type 66 in a region of characters (docs/FORMAT.md).
+    /// Hex, which null and characters that XML can not hold are shown as, is taken only when it is all zero.
+    fn string(&mut self, m: &Member, n: Node<'a, 'a>, at: (usize, usize)) -> Result<()> {
+        let t = self.text(n)?;
+        // text laid out over lines by an editor; else spaces are the text's own
+        let t = if t.contains('\n') { t.trim() } else { &t[..] };
+        let len = if m.ty == 66 { 8 } else { 16 };
+        // earlier builds showed every text as hex, without saying so
+        if n.attribute("hex") == Some("1") || t.len() == 2 * len && t.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return self.zeros(m, n, at, len);
+        }
+        if let Some(c) = t.chars().find(|&c| super::unshowable(c)) {
+            bail!("{}: a text can not hold the character U+{:04X}", self.line(n), c as u32);
+        }
+        ensure!(t.len() < 0xFFFF, "{}: a text of {} bytes: at most 65,534 fit", self.line(n), t.len());
+        if m.ty == 68 && t.is_empty() {
+            return Ok(());
+        }
+        if m.ty == 68 && t.len() <= 14 {
+            self.put(at, t.as_bytes())?;
+            return self.put((at.0, at.1 + 15), &[0x80 | t.len() as u8]);
+        }
+        let to = self.room(0x10, t.len() + 1)?;
+        self.put(to, t.as_bytes())?;
+        self.put(at, &(to.0 as u64 + 1 | (to.1 as u64) << 20).to_le_bytes())?;
+        if m.ty == 68 {
+            let n = t.len() as u16;
+            self.put((at.0, at.1 + 8), &[n.to_le_bytes(), (n + 1).to_le_bytes(), [1, 0], [0, 0]].concat())?;
+        }
+        Ok(())
     }
 
     /// A value shown as hex that may hold references: taken only when it has none, which is all zero but a map's first byte.
@@ -380,6 +413,39 @@ mod tests {
         assert!(xml(&b, v).contains("<_0x00000061>12<"));
     }
 
+    /// Texts of both types, in place and in a region of characters, alone and in a list.
+    #[test]
+    fn a_new_file_holds_texts() {
+        let top: &[_] = &[(0x61, 0, 68, 0, 0), (0x62, 16, 68, 0, 0), (0x63, 32, 66, 0, 0), (0x64, 40, 66, 0, 0), (0x65, 48, 82, 5, 0), (0x100, 0, 68, 0, 0)];
+        let (d, virt) = resource(&[(0xB2, 64, top)], (0xE1, &[]), &[(0xB2, vec![0; 64])], 1);
+        let x = xml(&d, virt);
+        // a file without any text is built again
+        let (b, v) = build(&d, virt, &x).unwrap();
+        assert_eq!(values(&xml(&b, v)), values(&x));
+
+        let null = format!("<_0x00000063 hex=\"1\">{}</_0x00000063>", "0".repeat(16));
+        let (one, list) = ("<_0x00000061></_0x00000061>", "<_0x00000065 n=\"0\" />");
+        assert!([&null[..], one, list].iter().all(|t| x.contains(t)), "{x}");
+        let edge = ["a", "fourteen bytes", "fifteen bytes !", " spaces, \u{e9} & more than that ", ""];
+        let items = edge.iter().map(|t| format!("<Item>{}</Item>", t.replace('&', "&amp;"))).collect::<String>();
+        let new = x.replace(one, "<_0x00000061>a text that is longer</_0x00000061>").replace(&null, "<_0x00000063>pointed</_0x00000063>").replace(list, &format!("<_0x00000065 n=\"5\">{items}</_0x00000065>"));
+        let (b, v) = build(&d, virt, &new).unwrap();
+        let y = xml(&b, v);
+        assert!(y.contains(">a text that is longer<") && y.contains(">pointed<"), "{y}");
+        for t in edge {
+            assert!(y.contains(&format!("<Item>{}</Item>", t.replace('&', "&amp;"))), "{t:?}: {y}");
+        }
+        // and from what came out
+        let (c, w) = build(&b, v, &y).unwrap();
+        assert_eq!((values(&xml(&c, w)), c), (values(&y), b));
+
+        // hex may be a reference into another file, also as an earlier build wrote it
+        for to in [format!("<_0x00000061>{}1</_0x00000061>", "0".repeat(31)), format!("<_0x00000061 hex=\"1\">{}1</_0x00000061>", "0".repeat(31))] {
+            assert!(format!("{:#}", build(&d, virt, &x.replace(one, &to)).unwrap_err()).contains("not known well enough"));
+        }
+        assert!(build(&d, virt, &x.replace(one, &format!("<_0x00000061>{}</_0x00000061>", "a".repeat(0xFFFF)))).is_err());
+    }
+
     /// A hash that is mistyped is refused, not taken for a name.
     #[test]
     fn a_hash_with_a_typo_is_refused() {
@@ -477,6 +543,9 @@ mod tests {
                         assert_eq!(values(&xml(&b, virt)), values(&x), "{}/{}", a.label, ctx.name(e));
                         assert_eq!(super::super::resource::cut_region(&b, virt as usize), None);
                         let doc = super::super::resource::parse(&b, virt as usize).unwrap();
+                        // no kind of block that the game's own file does not have
+                        let was = super::super::resource::parse(&d, e.virt as usize).unwrap();
+                        assert!(doc.blocks.iter().all(|b| was.blocks.iter().any(|w| w.0 == b.0)), "{}/{}", a.label, ctx.name(e));
                         assert!(doc.blocks.iter().all(|b| doc.structs.get(&b.0).is_none_or(|s| s.0 == 0 || b.2 % s.0 as usize == 0)));
                         *same.entry(e.ty.unwrap()).or_default() += 1;
                         sizes[0] += d.len();

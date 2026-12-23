@@ -2039,6 +2039,8 @@ of 16-byte IDs (+0x50), and lays the regions out anew. These rules are from the 
 - A structure is aligned to 1 << the high byte of the u16 at +28 of its schema.
 - The fourth number of a type 51 value is its x again. Bytes no member covers are 0.
 - The head of a type 113 map starts with the bytes 01 00.
+- A text of type 68 is in place up to 14 bytes. A longer one, and every text of type 66, goes in a region of type 0x10
+  with a zero after it.
 - No region lies across two memory blocks. The page map has 8 bytes for each block after its first 0x10, with the
   number of virtual blocks at +8 and of physical ones at +9.
 

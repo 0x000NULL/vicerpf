@@ -1131,7 +1131,8 @@ mod tests {
 
     /// What holds the value of `n`, as its text looks.
     fn looks(n: roxmltree::Node) -> Of {
-        let t = n.text().unwrap();
+        // an empty element is an empty text
+        let Some(t) = n.text() else { return (68, 0) };
         let ty = match t.split(", ").count() {
             _ if n.has_attribute("hex") => if t.len() == 16 { 100 } else { 200 },
             _ if t.starts_with("0x") => 74,
