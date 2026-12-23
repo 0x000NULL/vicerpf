@@ -1233,14 +1233,18 @@ vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
 
-`vicerpf gta5 model bridge.ydr -o bridge.glb` turns a GTA V model into a `.glb`, with no game folder. The textures that
-are inside the `.ydr` come with it as PNGs. `--collision bridge-collision.glb` also writes the collision that is inside
-it. It does not write over a file. Only tested offline.
+`vicerpf gta5 model bridge.ydr -o bridge.glb` turns a GTA V model into a `.glb`, with no game folder. The diffuse
+textures and normal maps that are inside the `.ydr` come with it as PNGs. `--collision bridge-collision.glb` also writes
+the collision that is inside it. It does not write over a file. Only tested offline.
 
 - Static models only: a prop or a piece of a building. One that moves with bones stops with an error.
 - Only the most detailed level is read. Each geometry keeps its shader's diffuse texture and normal map, the first set of
-  texture coordinates and its normals. Vertex colours and the other sets are left out.
-- A diffuse texture that is not in the `.ydr` is listed by name. A `.ytd` of the mod or of GTA V has it.
+  texture coordinates and its normals. Vertex colours, tangents, the other sets and lights are left out, and listed when
+  the model has them.
+- Every other texture inside is listed with why it was left out: a specular map, one in a format that isn't converted, or
+  one of more pixels than 8192 x 8192. `vicerpf gta5 textures` takes the same `.ydr` and converts the specular maps too.
+- A diffuse texture or normal map that is not in the `.ydr` is listed by name. A `.ytd` of the mod or of GTA V has it.
+- It counts the geometries whose shader names no diffuse texture. They have no picture in the `.glb`.
 - The collision's triangles are split by material, and the command lists how many each material number of GTA V has.
   Boxes, spheres, capsules and cylinders are counted, not converted.
 - It reads the `.ydr` of GTA V Legacy (resource version 165). One from GTA V Enhanced stops with an error.
