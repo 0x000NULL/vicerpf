@@ -1552,8 +1552,8 @@ list from its row in the archive, and a loose model has no row.
 
 `vicerpf gta5 addon-ped <ped mod> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of
 GTA VI. It gets its own name, body and picture, and it walks with the game's own animations. No ped of the game changes.
-Seen in game under larp (2026-12-23): two ped mods, one of them made with this command. They stood and walked under
-their own names.
+Seen in game under larp (2026-12-23): two ped mods stood and walked under their own names. After that, 28 peds of one
+mod with many peds were spawned by name in one game, and all 28 were drawn whole. Dark clothes had light blotches on some.
 
 ```
 vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_peds
