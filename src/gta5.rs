@@ -88,10 +88,12 @@ impl Walk<'_> {
 
     /// Reads the archive `at`, the last item so far. One that can't be read is left out with all it has: the mod can have others.
     fn archive(&mut self, at: &str, read: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
-        let items = self.items.len();
+        let (items, had) = (self.items.len(), self.got.iter().map(Option::is_some).collect::<Vec<_>>());
         match read(self) {
             Err(e) if !self.too_large => {
                 self.items.truncate(items);
+                // a file it gave is let go too: a good archive with the same path can come after it
+                self.got.iter_mut().zip(had).filter(|(_, had)| !had).for_each(|(got, _)| *got = None);
                 self.left_out.push((at.into(), e));
                 Ok(())
             }
@@ -738,6 +740,12 @@ mod tests {
             assert!(s.starts_with(start), "{s}");
         }
         assert_eq!(take(&dir, &["4.rpf/c.txt".into()]).unwrap(), [b"hello"]);
+        // of two archives with one path, the good one gives the file: the first breaks after its c.txt, at a name past its table
+        let mut broken = archive(&[("c.txt", b"wrong", None), ("d.txt", b"gone", None)]);
+        broken[16 + 2 * 16..][..2].copy_from_slice(&[0xFF; 2]);
+        let twice = archive(&[("a.rpf", &broken, None), ("a.rpf", &dlc, None)]);
+        std::fs::write(dir.join("5.rpf"), twice).unwrap();
+        assert_eq!(take(&dir, &["5.rpf/a.rpf/c.txt".into()]).unwrap(), [b"hello"]);
         assert!(take(&dir, &["1.rpf/car.yft".into()]).unwrap_err().to_string().starts_with("1.rpf: an encrypted RPF7"));
         assert!(take(&dir, &["1.rpf.txt".into()]).unwrap_err().to_string().ends_with("has no 1.rpf.txt"));
         // with nothing else to convert, why it can't be read is the error
