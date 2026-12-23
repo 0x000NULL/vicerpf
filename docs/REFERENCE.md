@@ -698,7 +698,8 @@ UTF-8. A refusal names the file and says what to give instead.
   since a misspelt name adds a texture nothing reads. They also warn when a picture with half see-through
   pixels (more than 1 in 20) ends up as BC1, which has none, and name the next larger size at which the store
   has a BC7 or BC3 texture. `ttdb_props.ttpf` has only BC1 at 256 x 128, for example, and BC7 at 256 x 256.
-  Seen in game: three added to `ttdb_ui.ttpf`,
+  Stretch the picture to that size. A model still looks right, because its UVs stay the same. A phone or menu
+  picture may come out in the wrong shape, that is not tested. Seen in game: three added to `ttdb_ui.ttpf`,
   drawn by name in a phone screen (each declared in its flow as a tiled texture resource).
 - `<entry>.glb`, a model (`.zdr`, `.zdd`, `.zft`) as `convert` wrote it, edited. The moved vertices, normals
   and texture coordinates (every UV set the entry has) go back into the entry's own vertex data, the bounds and the meshlet radii
