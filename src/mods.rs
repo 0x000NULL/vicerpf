@@ -133,6 +133,48 @@ pub fn loader_missing(root: &Path) -> Option<String> {
     })
 }
 
+/// A warning when one of `files` changes the game's mount table and the loader in `root` (or, with none there, the
+/// release `mod loader` downloads) does not tell the game about an archive it does not have: a mod that brings a pack
+/// of its own then stops the game at start.
+pub fn loader_too_old<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let table = |f: &str| f.replace('\\', "/").to_ascii_lowercase().starts_with("appdata0.rpf/install.dat");
+    if !files.into_iter().any(table) {
+        return None;
+    }
+    let which = match std::fs::read(root.join(LOADER)) {
+        Ok(b) if takes_new_packs(&b) => return None,
+        Ok(_) => format!("the mod loader in {}", root.display()),
+        Err(_) if RELEASE_TAKES_NEW_PACKS => return None,
+        Err(_) => "the mod loader that vicerpf downloads".into(),
+    };
+    let fix = if RELEASE_TAKES_NEW_PACKS {
+        format!("`vicerpf mod loader --mods \"{}\"` gets a newer one (it asks first).", root.display())
+    } else {
+        "No released loader can do it yet: until one can, leave such a mod out (`vicerpf mod uninstall <name>`).".into()
+    };
+    Some(format!("{which} is too old for a mod that adds a pack of its own: the game stops at start. The mount table (appdata0.rpf/install.dat) is changed here, so check whether a pack is added. {fix}"))
+}
+
+/// `loader_missing` and `loader_too_old`, those that apply.
+pub fn loader_warnings<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    loader_missing(root).into_iter().chain(loader_too_old(root, files)).collect()
+}
+
+/// The files of all these mods (their manifests).
+pub fn files_of(mods: &[Value]) -> impl Iterator<Item = &str> {
+    mods.iter().filter_map(|m| m["files"].as_array()).flatten().filter_map(Value::as_str)
+}
+
+/// Whether the loader `dll` also answers the game's question whether an archive is there. It hooks that call by its
+/// name in wide characters, which no loader up to v0.2.5 holds.
+fn takes_new_packs(dll: &[u8]) -> bool {
+    let name: Vec<u8> = "GetFileAttributesExW".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    dll.windows(name.len()).any(|w| w == name)
+}
+
+/// Whether the release at LOADER_URL does (`takes_new_packs`). To set again whenever LOADER_URL moves.
+const RELEASE_TAKES_NEW_PACKS: bool = false;
+
 const LOADER: &str = "vicerpf_mods.dll";
 
 /// The loader lying beside the running program, where release zips up to 0.3.4 put it.
@@ -144,11 +186,15 @@ pub fn loader_beside() -> Option<PathBuf> {
 pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.5/vicerpf_mods.dll";
 const LOADER_SHA256: &str = "345c13d16087f68435574a35525fad9b110b6db51bbcfe0513bc300c277df789";
 
-/// `bytes`, when their SHA-256 is the pinned release's.
-fn pinned(bytes: Vec<u8>, sha256: &str) -> Result<Vec<u8>> {
+fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
-    let got: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    ensure!(got.eq_ignore_ascii_case(sha256), "the downloaded loader's SHA-256 is {got}, not {sha256}: it was not written");
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `bytes`, when their SHA-256 is the pinned release's.
+fn pinned(bytes: Vec<u8>, want: &str) -> Result<Vec<u8>> {
+    let got = sha256(&bytes);
+    ensure!(got.eq_ignore_ascii_case(want), "the downloaded loader's SHA-256 is {got}, not {want}: it was not written");
     Ok(bytes)
 }
 
@@ -192,6 +238,10 @@ pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
     let to = write_loader(root, &bytes)?;
     let note = match old { Some(o) if o != bytes => " (replacing a different loader)", _ => "" };
     println!("wrote {}{note}", to.display());
+    // the loader is written: a mods.json that can't be read is not this command's error
+    if let Some(w) = manifests(root).ok().and_then(|m| loader_too_old(root, files_of(&m))) {
+        eprintln!("warning: {w}");
+    }
     Ok(())
 }
 
@@ -1283,7 +1333,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         for s in said {
             note(&mut notes, s, "");
         }
-        if let Some(w) = loader_missing(root) {
+        for w in loader_warnings(root, files_of(&st.mods)) {
             eprintln!("warning: {w}");
         }
         println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
@@ -1458,7 +1508,11 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
         }
         let mut notes = Vec::new();
         let moved = deploy(ctx, game, st, None, None, &mut notes)?;
-        keep(st, moved, &mut notes)
+        keep(st, moved, &mut notes)?;
+        for w in loader_warnings(root, files_of(&st.mods)) {
+            eprintln!("warning: {w}");
+        }
+        Ok(())
     })
 }
 
@@ -2228,6 +2282,38 @@ pub(crate) mod tests {
         assert_eq!(pinned(b"abc".to_vec(), &abc.to_uppercase()).unwrap(), b"abc");
         assert!(format!("{:#}", pinned(b"abd".to_vec(), abc).unwrap_err()).contains("not written"));
         assert!(LOADER_URL.starts_with("https://github.com/0x000NULL/vicerpf-modloader/releases/download/"));
+        // v0.2.5 is the last release that stops the game on a new pack: with a later one the texts have to change too
+        assert!(RELEASE_TAKES_NEW_PACKS != LOADER_URL.contains("/v0.2.5/"), "set RELEASE_TAKES_NEW_PACKS for {LOADER_URL}");
+    }
+
+    /// A loader without the attribute hook is told of when a mod changes the mount table, under each name a mod can give
+    /// it, and `mod check --mods` gives the same warning. A loader with the hook says nothing.
+    #[test]
+    fn an_old_loader_is_told_of_with_the_mount_table() {
+        let d = std::env::temp_dir().join(format!("vicerpf-old-loader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let table = ["common.rpf/a.txt", "appdata0.rpf/install.dat"];
+        // none there: the release it would get is looked at instead
+        assert_eq!(loader_warnings(&d, ["common.rpf/a.txt"]).len(), 1);
+        assert_eq!(loader_warnings(&d, table).len(), if RELEASE_TAKES_NEW_PACKS { 1 } else { 2 });
+        // an older loader has the name in narrow characters at most, as a function it imports
+        std::fs::write(d.join(LOADER), b"MZ GetFileAttributesExW").unwrap();
+        for f in ["appdata0.rpf/install.dat", "appdata0.rpf/install.dat.xml", "AppData0.rpf\\Install.dat.patch"] {
+            assert!(loader_too_old(&d, ["common.rpf/a.txt", f]).unwrap().contains("too old"), "{f}");
+        }
+        assert!(loader_too_old(&d, ["common.rpf/a.txt", "common.rpf/install.dat"]).is_none());
+        let ctx = crate::modpack::tests::ctx();
+        let g = game(&ctx, &d);
+        let said = |m: &Path| crate::modpack::check_report(&ctx, &g, m, Some(&d)).unwrap().1.warnings.iter().any(|w| w.contains("too old"));
+        let (plain, pack) = (a_mod(&d, "plain", &[("a.rpf/hello.txt", b"x")]), a_mod(&d, "pack", &[("a.rpf/hello.txt", b"x"), ("appdata0.rpf/install.dat", b"x")]));
+        assert!(!said(&plain) && said(&pack));
+        // an earlier mod's table counts too
+        let mods = [json!({ "name": "pack", "files": table }), json!({ "name": "plain", "files": ["common.rpf/b.txt"] })];
+        assert!(loader_too_old(&d, files_of(&mods)).is_some() && loader_too_old(&d, files_of(&mods[1..])).is_none());
+        std::fs::write(d.join(LOADER), "MZ GetFileAttributesExW".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).unwrap();
+        assert!(loader_warnings(&d, table).is_empty() && !said(&pack));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -1462,8 +1462,8 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
             r.warnings.push(format!("the manifest says game version {want:?}, the game is {have}"));
         }
     }
-    if let Some(w) = mods.and_then(crate::mods::loader_missing) {
-        r.warnings.push(w);
+    if let Some(m) = mods {
+        r.warnings.extend(crate::mods::loader_warnings(m, list.iter().map(|(rel, _)| rel.as_str())));
     }
     let n = list.len();
     r.folders = folders(&list);

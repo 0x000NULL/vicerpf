@@ -718,7 +718,7 @@ impl App<'_> {
         // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building their own mod
         // again replaces it every time, so that is not one
         let notes: Vec<&String> = done.notes.iter().filter(|n| !done.same_author || Some(*n) != done.replaced.as_ref()).collect();
-        Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
+        Ok(json!({ "installed": name, "mods": root, "warning": mods::loader_missing(&root), "old": old_loader(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
     }
 
     /// `mod install` of the zip that is `len` bytes of `r`, called `name` in the person's own folder: written to a temporary
@@ -732,7 +732,7 @@ impl App<'_> {
         match mods::install_zip(self.ctx, &self.game, &root, &zip, force) {
             Ok(i) => {
                 let notes: Vec<String> = i.notes.into_iter().map(crate::no_temp).collect();
-                ok_json(json!({ "installed": i.name, "mods": root, "warning": mods::loader_missing(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
+                ok_json(json!({ "installed": i.name, "mods": root, "warning": mods::loader_missing(&root), "old": old_loader(&root), "notes": notes, "leftovers": mods::leftover_paths(&root)? }))
             }
             Err(e) => Ok(not_installed(&e)),
         }
@@ -1053,10 +1053,10 @@ impl App<'_> {
         self.mods_after(notes)
     }
 
-    /// Why the loader is missing (or null), whether the page may offer to copy it from beside the program, and the mods folder.
+    /// Why the loader is missing (or null), what to say when it is too old, whether the page may offer to copy it from beside the program, and the mods folder.
     fn loader(&self) -> Value {
         let root = self.mods_root();
-        json!({ "warning": mods::loader_missing(&root), "beside": mods::loader_beside().is_some(), "root": root })
+        json!({ "warning": mods::loader_missing(&root), "old": old_loader(&root), "beside": mods::loader_beside().is_some(), "root": root })
     }
 
     /// Put the mod loader into the mods folder: the file in the body; with none, the one beside the program (a release zip
@@ -1299,6 +1299,11 @@ fn aliased(c: &str) -> bool {
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const DDS: &[u8] = b"DDS ";
+
+/// What to say when the loader in the mods folder `root` is too old for the mods installed there (or null).
+fn old_loader(root: &Path) -> Option<String> {
+    mods::loader_too_old(root, mods::files_of(&mods::manifests(root).ok()?))
+}
 
 /// Put the file a person chose (the body of the request) into the mods folder `root` as the mod loader, if it is one.
 fn loader_from(root: &Path, body: &[u8]) -> Result<()> {

@@ -595,7 +595,7 @@ enum ModCmd {
         game: PathBuf,
         /// The mod folder
         src: PathBuf,
-        /// The mods folder it is for: also say when the mod loader is not there
+        /// The mods folder it is for: also say when the mod loader is not there, or too old for a mod with its own pack
         #[arg(long)]
         mods: Option<PathBuf>,
     },

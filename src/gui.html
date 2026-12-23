@@ -308,8 +308,8 @@ function renderStaged() {
 // the mods folder without the mod loader is said in the panel, before a build, not only after one
 const loader = () => api('/api/loader').then(r => r.json()).then(l => {
   // with no launcher picked it would name a folder the person may not play from
-  if (launcher && !launcher.chosen) l.warning = null;
-  const el = $('#loader'); el.hidden = !l.warning;
+  if (launcher && !launcher.chosen) l.warning = l.old = null;
+  const el = $('#loader'); el.hidden = !l.warning && !l.old;
   // not beside the program: the person chooses the file (the server takes it only if it is the loader)
   el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game stops on a rebuilt archive. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.`);
   if (l.warning) {
@@ -335,6 +335,7 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
     }
     el.append(' ', b);
   }
+  if (l.old) el.append(' Warning: ' + l.old);
 });
 // asked before anything is put into the mods folder: whether the launcher it belongs to is known
 let launcher = null, launcherPick = false, launcherWait = null, launcherPicking = false, launcherPath = null;
@@ -489,7 +490,7 @@ async function installZip(f, el, root) {
     }
     if (!r.ok) throw new Error(await r.text());
     const m = await r.json();
-    el.say([`Installed ${m.installed}. ` + (m.warning ? 'The game still needs the mod loader before it opens it: see the top of this panel.' : 'Start the game as usual.'), ...notesOf(m)].join('\n'), m.warning || notesOf(m).length);
+    el.say([`Installed ${m.installed}. ` + (m.warning ? 'The game still needs the mod loader before it opens it: see the top of this panel.' : m.old ? '' : 'Start the game as usual.'), ...(m.old ? ['Warning: ' + m.old] : []), ...notesOf(m)].join('\n'), m.warning || m.old || notesOf(m).length);
   } catch (e) {
     // fetch says only "Failed to fetch" when the file is gone or vicerpf is closed
     el.say(`${f.name} was not installed: ` + (e instanceof TypeError ? 'the file could not be sent. Check that it is still there and that vicerpf is still running, then try again.' : e.message), true);
@@ -541,7 +542,7 @@ $('#build').onclick = async () => {
   try {
     const f = id => enc($(id).value.trim());
     const r = await (await api(`/api/build?name=${f('#modname')}&version=${f('#modver')}&author=${f('#modauthor')}&description=${f('#moddesc')}&root=${enc(ready === true ? modsShown ?? '' : ready)}`, { method: 'POST' })).json();
-    toast(`Installed ${r.installed} in ${r.mods}. ` + (r.warning ? 'The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: the Changes panel copies it there; then start the game as usual.' : 'The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.'), r.warning ? 20000 : 8000);
+    toast(`Installed ${r.installed} in ${r.mods}. ` + (r.warning ? 'The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: the Changes panel copies it there' + (r.old ? '.' : '; then start the game as usual.') : r.old ? '' : 'The mod loader (vicerpf_mods.dll) in that folder makes the game open it: start the game as usual.') + (r.old ? ' Warning: ' + r.old : ''), r.warning || r.old ? 20000 : 8000);
     if (notesOf(r).length) { if (!waiting) $('#modmsgs').innerHTML = ''; openChanges(); modMsg(['Installed ' + r.installed + '.', ...notesOf(r)].join('\n'), true); }
     loader(); installed();
   } catch (e) { toast('Build failed: ' + e.message, 9000); refused(e); }

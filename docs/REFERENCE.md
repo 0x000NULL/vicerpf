@@ -200,7 +200,8 @@ it closes the app). In the window a texture is replaced only by a PNG or a DDS (
 texture's own size and format; the message says what the texture is) and a sound only by an Ogg Opus
 file (a PCM sound by a WAV file), checked when the file is given; a PNG and a DDS given for one texture
 replace each other. A replaced texture shows its new picture (a DDS's level 0, where its format has a PNG
-form), and its PNG button still saves the game's own. The Changes panel says so whenever the mod loader is not in the mods folder, and
+form), and its PNG button still saves the game's own. The Changes panel says so whenever the mod loader is not in the mods folder,
+or is too old for an installed mod that adds a pack of its own (the game then stops at start), and
 **Build and install** says it again: the game stops on a rebuilt archive without `vicerpf_mods.dll`.
 When that file lies beside the running program (release zips up to 0.3.4), the warning's button **Copy the
 mod loader here** copies it into the mods folder (making the folder) and the warning goes away. Otherwise the
