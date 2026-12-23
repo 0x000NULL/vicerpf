@@ -946,7 +946,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_kind_of_the_game_gets_a_second_name() {
-        let p = run(vec![], vec![kind("shed"), kind("fence")], None, [0.0; 3], 0.0).unwrap();
+        let p = run(vec![thing("shed", [0.0; 3], [0.0, 0.0, 0.0, 1.0])], vec![kind("shed"), kind("fence")], None, [0.0; 3], 0.0).unwrap();
         let (virt, d) = sized(&p.files[0].1).unwrap();
         let (_, old) = back(&p.files[0].1, ARCHETYPES);
         let old = old.iter().find(|i| i[text(i, NAME64).unwrap()] == hex64("Fence")).unwrap();
@@ -965,7 +965,7 @@ pub(crate) mod tests {
         }
         let lines = |s: &str| s.lines().map(|l| l.trim().to_string()).collect::<Vec<_>>();
         assert_eq!(lines(&same), lines(old));
-        assert!(why(renamed((d, virt), "tree", "spot_tree")).contains("has no tree"));
+        assert!(format!("{:#}", renamed((d, virt), "tree", "spot_tree").unwrap_err()).contains("has no tree"));
     }
 
     /// A thing that leans: its rotation as a file stores it.
