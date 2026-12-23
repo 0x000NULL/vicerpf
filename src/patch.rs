@@ -402,9 +402,28 @@ fn for_older(doc: &Doc, op: &Value) -> bool {
     })
 }
 
-/// Whether the XML takes an item out or puts one in at its place.
-fn moves_items(xml: &str) -> bool {
-    roxmltree::Document::parse(xml).is_ok_and(|d| d.descendants().any(|n| ["delete", "new"].iter().any(|a| matches!(n.attribute(*a), Some("1" | "true")))))
+/// The lists that the XML takes an item out of or puts one in at its place, each as the names from the root down to it.
+fn moved(xml: &str) -> Vec<Vec<String>> {
+    let Ok(d) = roxmltree::Document::parse(xml) else { return Vec::new() };
+    let mut lists: Vec<Vec<String>> = Vec::new();
+    for n in d.descendants().filter(|n| ["delete", "new"].iter().any(|a| matches!(n.attribute(*a), Some("1" | "true")))) {
+        let mut names: Vec<String> = n.ancestors().skip(1).filter(|a| a.is_element()).map(|a| a.tag_name().name().to_string()).collect();
+        names.reverse();
+        if !lists.contains(&names) {
+            lists.push(names);
+        }
+    }
+    lists
+}
+
+/// Whether the path of `op` certainly does not go through `list` (of `moved`): they part at a name. Not certain, so
+/// false: a `//`, a test that is no number, and a path to the list itself or to what holds it.
+fn apart(op: &Value, list: &[String]) -> bool {
+    // a name and its hash are one name, whichever of the two has which
+    let hash = |n: &str| n.strip_prefix("_0x").or_else(|| n.strip_prefix("0x")).filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(n));
+    op["xpath"].as_str().and_then(|p| parse_path(p).ok()).is_some_and(|(steps, _)| {
+        steps.iter().all(|s| !s.deep && s.preds.iter().all(|p| matches!(p, Pred::Pos(_)))) && steps.iter().zip(list).any(|(s, n)| s.name != "*" && hash(&s.name) != hash(n))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -488,19 +507,21 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
                         for part in old.chunk_by(|a, b| a == b) {
                             let r = from..from + part.len();
                             let xml = shown(&d, v)?;
-                            let step = |x: &str| Ok((put(&d, v, x, r.clone())?, r.end < run.len() && moves_items(&changed(x, r.clone())?)));
-                            let (new, moves) = step(&xml).or_else(|e: anyhow::Error| {
+                            let step = |x: &str| Ok((put(&d, v, x, r.clone())?, moved(&changed(x, r.clone())?)));
+                            let (new, lists) = step(&xml).or_else(|e: anyhow::Error| {
                                 let forms = if part[0] { before(&d, v, &xml) } else { Vec::new() };
                                 forms.iter().filter(|(_, doc)| run[r.clone()].iter().all(|op| for_older(doc, op))).find_map(|(x, _)| step(x).ok()).ok_or(e)
                             })?;
                             // the entry is read again for the next part, where an item taken out is gone and a new pair of a
-                            // map is at its key's place: `Item[2]` would be another item than the patch means
-                            if moves {
+                            // map is at its key's place: `Item[2]` would be another item than the patch means.
+                            // A later path that stays out of that list finds what it means
+                            if let Some(k) = run[r.end..].iter().position(|op| lists.iter().any(|l| !apart(op, l))) {
                                 let hex = i + old.iter().position(|&o| o).unwrap() + 1;
                                 return Err(e.context(format!(
-                                    "{}: the patches up to {} take an item out (delete=\"1\") or put one in (new=\"1\"), and patch {hex} gives a value as the hex an earlier build showed. Both in one file would change the wrong items. Write patch {hex} for the entry as `vicerpf convert` shows it now, as text and not hex",
+                                    "{}: the patches up to {} take an item out (delete=\"1\") or put one in (new=\"1\") of a list that patch {} goes through, or may go through, and patch {hex} gives a value as the hex an earlier build showed. Both in one file could change the wrong items. Write patch {hex} for the entry as `vicerpf convert` shows it now, as text and not hex",
                                     file.display(),
-                                    i + r.end
+                                    i + r.end,
+                                    i + r.end + k + 1
                                 )));
                             }
                             if v > 0 {
@@ -638,6 +659,15 @@ mod tests {
             let e = run(serde_json::json!([{ "xpath": "/*/_0x00000061", "set": "0200800000000000", "expect": expect }])).unwrap();
             assert_eq!(e, x.replacen(">banshee<", ">car_b<", 1), "{expect}");
         }
+        // without `expect`: null and the middle of a text are references too, and what points elsewhere is refused
+        for t in ["0000000000000000", "0200100000000000"] {
+            let e = run(serde_json::json!([{ "xpath": "/*/_0x00000061", "set": t }])).unwrap();
+            assert_eq!(e, x.replacen(">banshee<", &format!(" hex=\"1\">{t}<"), 1));
+        }
+        for t in ["0100000000000000", "0900000000000000"] {
+            let e = format!("{:#}", run(serde_json::json!([{ "xpath": "/*/_0x00000061", "set": t }])).unwrap_err());
+            assert!(e.contains("_0x00000061") && e.contains("16 hex digits mean a reference"), "{e}");
+        }
         let e = run(serde_json::json!([{ "xpath": "/*/_0x00000063/Item[3]", "replace": "<Item>r32</Item>" }, { "xpath": "/*/_0x00000063", "add": "<Item>car_c</Item>" }])).unwrap();
         assert_eq!(e, x.replace(" hex=\"1\">0200700000000000</Item>", ">r32</Item>\n    <Item>car_c</Item>").replace("n=\"3\"", "n=\"4\""));
         let _ = std::fs::remove_dir_all(d);
@@ -709,6 +739,21 @@ mod tests {
         ] {
             let e = format!("{:#}", run(v).unwrap_err());
             assert!(e.contains(n) && e.contains("as text and not hex"), "{e}");
+        }
+        // the later changes are in another list
+        let less = was.replace(&item(10), "").replace("n=\"3\"", "n=\"2\"");
+        assert_eq!(run(serde_json::json!([delete, hex])).unwrap(), less);
+        let b = serde_json::json!({ "xpath": "/*/_0xBDA5F9F5/Item[1]", "set": "b" });
+        assert_eq!(run(serde_json::json!([delete, hex, b])).unwrap(), less.replace("<Item>a<", "<Item>b<"));
+        // or it is not certain that they are: any depth, a test, what holds the list, the list itself
+        for later in [
+            serde_json::json!({ "xpath": "//_0x00000062", "set": "5" }),
+            serde_json::json!({ "xpath": "/*/_0xBDA5F9F5[Item='a']/Item", "set": "b" }),
+            serde_json::json!({ "xpath": "/*", "add": "<a/>" }),
+            serde_json::json!({ "xpath": "/*/_0x0000004C", "add": "<Item type=\"_0x000000A1\"><_0x00000062>40</_0x00000062></Item>" }),
+        ] {
+            let e = format!("{:#}", run(serde_json::json!([delete, hex, later])).unwrap_err());
+            assert!(e.contains("patches up to 1 ") && e.contains("that patch 3 goes through"), "{later}: {e}");
         }
         // an added item goes last, and moves none
         let add = serde_json::json!({ "xpath": "/*/_0x0000004C", "add": "<Item type=\"_0x000000A1\"><_0x00000062>40</_0x00000062></Item>" });

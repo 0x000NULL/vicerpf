@@ -2085,7 +2085,12 @@ zero. The text has to be UTF-8 that XML can hold, with a zero after it in the bl
 end of the block its old text is in, or of the first block of type 0x10, with a zero after it. Only the changed
 value points at it, so values that shared the old text keep it. The old text stays in the file. A new text is refused
 when the file has no block of type 0x10. XML from 0.9.9 shows every one as hex. It still applies, and so does a patch
-that sets or expects that hex.
+that sets or expects that hex. 16 hex digits always mean the reference, also without `hex="1"`, unless the value has that
+text already. A changed reference has to be null or point into a block of type 0x10, or it is refused. An unchanged one
+goes through as it is.
+
+Many values can point at one text. When the texts shown add up to more than eight times the file's size, vicerpf shows
+the values that go over it with `hex="1"`. They can still be changed to text.
 
 Other types are not decoded; vicerpf shows their bytes as hex. What the game does with them, from the
 structure-walking functions named below (values: the members of these types in the XML of every PSIN

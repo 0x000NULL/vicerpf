@@ -2240,8 +2240,11 @@ load order, on top of what the mods before did:
   refused too.
 
 - A patch may still give the hex an earlier build showed for a value that is text now. A patch file that does that and
-  also takes an item out (`delete="1"`) or puts one in at its place (`new="1"`) before other changes is refused, as the later
-  changes would hit the wrong items. Write that value as text.
+  also takes an item out of a list (`delete="1"`) or puts one in at its place (`new="1"`) is refused when a later path goes
+  through that list, as it could hit the wrong item. It is also refused when that can't be ruled out: a later path with
+  `//`, with a test in `[ ]` that is not a number, or to an element that holds the list. Write that value as text.
+- In a value that points at text, `set` with 16 hex digits sets the reference and not a text. A null one is shown with
+  `hex="1"`, which `set` keeps, so use `replace` with the whole element to give it a text.
 
 Example: a car mod adds its own line to the list of car files in `vehiclecontent.zmt`. Name the patch after that
 entry, with `.patch.json` on the end. In the list, write the path to the car file without its `.zmt`:

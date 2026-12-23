@@ -159,6 +159,11 @@ struct Out<'a> {
     keys: Vec<Leaf>,
     /// non-empty arrays and maps, and non-null references, walked
     links: usize,
+    /// the bytes of the texts of type 66 shown, each counted for every value that has it
+    texts: usize,
+    /// for each reference of type 66: how many bytes its text takes to read, and `usize::MAX` for one shown as hex.
+    /// So each text is read once to find out, however many values point at it
+    reads: HashMap<u64, usize>,
 }
 
 /// An array (82 or 92) or a map (113) as `apply` grows it: where its count and reference are, its type, count,
@@ -493,7 +498,7 @@ impl<'a> Doc<'a> {
     #[cfg(test)]
     fn walk(&self, old: bool) -> Result<Out<'static>> {
         let (t, at) = if old { self.first() } else { self.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
-        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0 };
+        let mut out = Out { xml: None, leaves: Vec::new(), cost: 0, old, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new() };
         self.walk_struct(t, at, 0, &mut out)?;
         Ok(out)
     }
@@ -649,6 +654,14 @@ impl<'a> Doc<'a> {
         (std::str::from_utf8(&chars[..n]).ok().filter(|t| !t.chars().any(unshowable)).map(str::to_string), n + 1)
     }
 
+    /// That a value of type 66 may become `b` (its first 8 bytes): null, or a reference into a block of characters. The
+    /// place there may be no start of a text.
+    fn may_point(&self, b: &[u8]) -> Result<()> {
+        let r = u64::from_le_bytes(b[..8].try_into().unwrap());
+        ensure!(matches!(self.reference(r), Ok(None | Some((0x10, ..)))), "{}: 16 hex digits mean a reference here, and this one is not to a block of characters of the file", b[..8].iter().map(|x| format!("{x:02x}")).collect::<String>());
+        Ok(())
+    }
+
     fn walk_struct(&self, name: u32, at: usize, depth: usize, out: &mut Out) -> Result<()> {
         ensure!(depth < 64, "PSIN nested too deep");
         let (sz, mems) = self.structs.get(&name).context("struct not in the schema")?;
@@ -702,13 +715,21 @@ impl<'a> Doc<'a> {
             hex = self.string(b)?.is_none();
         }
         if ty == 66 && !hex {
-            let (text, read) = self.pointed(&self.d[at..at + len]);
-            out.cost += read;
-            self.fits(out)?;
-            hex = text.is_none();
+            // many values may share a long text: what goes over the limit stays hex, as no value may make a file that
+            // earlier builds read unreadable. The limit is the texts' own, so the values after them still fit
+            let b = &self.d[at..at + len];
+            let read = *out.reads.entry(self.ref_at(at)? << 8).or_insert_with(|| match self.pointed(b) {
+                (Some(_), n) => n,
+                (None, _) => usize::MAX,
+            });
+            hex = out.texts.saturating_add(read) > 8 * self.d.len() + 1024;
+            if !hex {
+                out.texts += read;
+            }
         }
         if let Some((x, dict)) = &mut out.xml {
-            let text = self.show(at, ty, len, extra, Some(dict));
+            // `show` has the text, also where it is over the limit
+            let text = if ty == 66 && hex { self.d[at..at + len].iter().map(|b| format!("{b:02x}")).collect() } else { self.show(at, ty, len, extra, Some(dict)) };
             let hex = if hex { " hex=\"1\"" } else { "" };
             let _ = writeln!(x, "{}<{tag}{hex}>{}</{tag}>", "  ".repeat(depth), esc(&text));
         }
@@ -979,7 +1000,12 @@ impl<'a> Doc<'a> {
         // earlier builds showed the bytes up to the next member: those after the reference stay as they are
         let set = |b: &[u8]| {
             ensure!(self.d.get(at..at + b.len()).is_some_and(|c| c[8..] == b[8..]), "{t:?}: 16 hex digits expected, the bytes after them are not the value's");
-            Ok(if &b[..8] == cur { NewText::Same } else { NewText::Bytes(b[..8].to_vec()) })
+            // unedited: it goes through whatever it points at
+            if &b[..8] == cur {
+                return Ok(NewText::Same);
+            }
+            self.may_point(b)?;
+            Ok(NewText::Bytes(b[..8].to_vec()))
         };
         if hex {
             let b = unhex(t.trim()).filter(|b| b.len() >= 8).with_context(|| format!("{t:?}: 16 hex digits expected (to write text, take hex=\"1\" away)"))?;
@@ -988,8 +1014,10 @@ impl<'a> Doc<'a> {
         if self.pointed(cur).0.as_deref() == Some(t) {
             return Ok(NewText::Same);
         }
-        // the reference as hex, as a patch made for an earlier build sets it
-        if let Some(b) = unhex(t).filter(|b| b.len() >= 8 && self.pointed(b).0.is_some()) {
+        // the reference as hex, as a patch made for an earlier build sets it, also with the bytes after it. The game's names
+        // have at most 15 characters, so 16 hex digits are never taken as a name
+        let after = |b: &[u8]| self.d.get(at..at + b.len()).is_some_and(|c| c[8..] == b[8..]);
+        if let Some(b) = unhex(t).filter(|b| b.len() >= 8 && (after(b) || self.pointed(b).0.is_some())) {
             return set(&b);
         }
         if let Some(c) = t.chars().find(|&c| unshowable(c)) {
@@ -1036,7 +1064,7 @@ pub fn to_xml_before(d: &[u8], virt: u64, level: u8) -> Result<Option<String>> {
 pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
     let Some(doc) = Doc::parse(d, virt)? else { return Ok(None) };
     let Some((root, at, block)) = doc.root else { return Ok(None) };
-    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0 };
+    let mut out = Out { xml: Some((String::new(), dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new() };
     let t = xml_name(dict, root);
     if let Some((x, _)) = &mut out.xml {
         let kind = if d.starts_with(b"PSIN") { "PSIN" } else { "PSO resource" };
@@ -1102,7 +1130,7 @@ fn own_all(doc: &Doc) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
     let dict = Dict(&none);
     let (t, at, _) = doc.root.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0 };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: false, #[cfg(test)] seen: Vec::new(), arrays: Some(Vec::new()), maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new() };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -1633,7 +1661,7 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let dict = Dict(&none);
     let (t, at) = if block.is_none() { doc.first() } else { doc.root.map(|r| (r.0, r.1)) }.context("this PSIN file is not of the kind whose data converts")?;
     let tn = xml_name(&dict, t);
-    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0 };
+    let mut out = Out { xml: Some((format!("<{tn} type=\"{tn}\">\n"), &dict)), leaves: Vec::new(), cost: 0, old: block.is_none(), #[cfg(test)] seen: Vec::new(), arrays: None, maps: Vec::new(), keys: Vec::new(), links: 0, texts: 0, reads: HashMap::new() };
     doc.walk_struct(t, at, 0, &mut out)?;
     let (mut own, _) = out.xml.unwrap();
     own.push_str(&format!("</{tn}>\n"));
@@ -1675,8 +1703,13 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
         if doc.show(l.at, l.ty, l.len, l.extra, None) == text.trim() || doc.shown_before(l).is_some_and(|s| s == text.trim()) {
             continue;
         }
-        let bytes = doc.parse_value(text, l).with_context(|| format!("<{}> (line {})", node.tag_name().name(), x.text_pos_at(node.range().start).row))?;
+        let at = || format!("<{}> (line {})", node.tag_name().name(), x.text_pos_at(node.range().start).row);
+        let bytes = doc.parse_value(text, l).with_context(at)?;
         if bytes != d[l.at..l.at + l.len] {
+            // a reference to text in the form of an earlier build (`BEFORE`), which `new_pointed` has not seen
+            if l.ty == 66 && !doc.be && l.len >= 8 && bytes[..8] != d[l.at..l.at + 8] {
+                doc.may_point(&bytes).with_context(at)?;
+            }
             res[l.at..l.at + l.len].copy_from_slice(&bytes);
         }
     }
@@ -2803,7 +2836,7 @@ pub(crate) mod tests {
         d[at + 7] = 0xA5;
         checksum(&mut d);
         assert_eq!(plain_xml(&d), x);
-        for t in ["r32", "averylongcar15x", "", " a  b ", "h\u{e9} &lt;&amp;", "0200000000000000x", "00112233445566ff"] {
+        for t in ["r32", "averylongcar15x", "", " a  b ", "h\u{e9} &lt;&amp;", "0200000000000000x", "00112233445566f"] {
             let y = x.replacen(">banshee<", &format!(">{t}<"), 1);
             let e = apply(&d, 0, &y).unwrap();
             assert_eq!(plain_xml(&e), y, "{t}");
@@ -2827,6 +2860,41 @@ pub(crate) mod tests {
         }
     }
 
+    /// 16 hex digits are the reference, as earlier builds showed it, and not a name; a text that is that already stays.
+    #[test]
+    fn sixteen_hex_digits_are_a_reference() {
+        let d = named();
+        let x = plain_xml(&d);
+        for t in ["00112233445566ff", "0900000000000000", "0100000000000000", "0200f00000000000"] {
+            for hex in ["", " hex=\"1\""] {
+                let e = format!("{:#}", apply(&d, 0, &x.replacen(">banshee<", &format!("{hex}>{t}<"), 1)).unwrap_err());
+                assert!(e.contains("_0x00000061") && e.contains("16 hex digits mean a reference"), "{e}");
+            }
+        }
+        for t in ["0000000000000000", "0200100000000000"] {
+            let e = apply(&d, 0, &x.replacen(">banshee<", &format!(">{t}<"), 1)).unwrap();
+            assert_eq!(plain_xml(&e), x.replacen(">banshee<", &format!(" hex=\"1\">{t}<"), 1));
+        }
+        let one: &[_] = &[(0x61, 0, 66, 0, 0), (0x62, 8, 21, 0, 0)];
+        let file = |r: &[u8]| psin(&[(0x10, b"00112233445566ff\0r32\0".to_vec()), (0xC3, [r, &u32s(&[7, 0])].concat())], &[(0xC3, 0x10, one)], 2);
+        let d = file(&to_text(1, 0));
+        let x = plain_xml(&d);
+        assert!(x.contains("<_0x00000061>00112233445566ff<"), "{x}");
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        let y = x.replace(">7<", ">8<");
+        assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), y);
+        // all hex, so this is also XML of an earlier build, where the reference is checked too
+        let d = file(&[0; 8]);
+        let x = plain_xml(&d);
+        assert!(x.contains("<_0x00000061 hex=\"1\">0000000000000000<"), "{x}");
+        for t in ["0900000000000000", "0200000000000000"] {
+            let e = format!("{:#}", apply(&d, 0, &x.replace("0000000000000000", t)).unwrap_err());
+            assert!(e.contains("_0x00000061") && e.contains("16 hex digits mean a reference"), "{e}");
+        }
+        let e = apply(&d, 0, &x.replace("0000000000000000", "0100100100000000")).unwrap();
+        assert_eq!(plain_xml(&e), x.replace(" hex=\"1\">0000000000000000<", ">r32<"));
+    }
+
     #[test]
     fn a_reference_to_no_text_stays_hex() {
         // no closing zero in its last text
@@ -2845,21 +2913,52 @@ pub(crate) mod tests {
             assert_eq!(block(&e, 0, 2), [&chars[..], b"\0r32\0"].concat(), "a zero ends the last text first");
             let e = format!("{:#}", apply(&d, 0, &x.replacen(&hex, "r32", 1)).unwrap_err());
             assert!(e.contains("take hex=\"1\" away"), "{e}");
+            // hex that is changed to a reference to no characters: no such block, another block, past the block
+            for bad in [to_text(9, 0), to_text(1, 0), to_text(2, 15)].iter().filter(|&b| *b != one) {
+                let bad: String = bad.iter().map(|b| format!("{b:02x}")).collect();
+                let e = format!("{:#}", apply(&d, 0, &x.replacen(&hex, &bad, 1)).unwrap_err());
+                assert!(e.contains("_0x00000061") && e.contains("16 hex digits mean a reference"), "{e}");
+            }
         }
         // a file with no characters
         let d = psin(&[(0x42, vec![0; 8]), (0x4A, u32s(&[1])), (0xC2, named_root(&[0; 8], 1))], &[(0xC2, 0x20, NAMED)], 3);
         let e = format!("{:#}", apply(&d, 0, &plain_xml(&d).replacen(" hex=\"1\">0000000000000000", ">r32", 1)).unwrap_err());
         assert!(e.contains("no block of characters"), "{e}");
-        // many values of one large text, clean or not
-        for end in [&[0][..], &[1, 0], &[]] {
-            let many = |n: u32| {
-                let rows = (0..n).flat_map(|_| to_text(2, 0)).collect::<Vec<_>>();
-                psin(&[(0x42, rows), (0x10, [&[b'x'; 60_000][..], end].concat()), (0xC2, named_root(&to_text(2, 0), n))], &[(0xC2, 0x20, NAMED)], 3)
-            };
-            let d = many(5);
-            assert_eq!(apply(&d, 0, &plain_xml(&d)).unwrap(), d);
-            let e = format!("{:#}", to_xml(&many(5000), 0, &Dict(&|_| None)).unwrap_err());
-            assert!(e.contains("more values than the file holds bytes"), "{e}");
+    }
+
+    /// Many values that point at one text: those whose text goes over the limit are hex, and the file still reads.
+    #[test]
+    fn a_text_that_many_values_share() {
+        // `n` values of the list (and two before it) with the text of `len` bytes that `end` follows, and one at `last`
+        let many = |n: u32, len: usize, end: &[u8], last: u64| {
+            let rows = [(0..n).flat_map(|_| to_text(2, 0)).collect::<Vec<_>>(), to_text(2, last)].concat();
+            psin(&[(0x42, rows), (0x10, [&vec![b'x'; len][..], end].concat()), (0xC2, named_root(&to_text(2, 0), n + 1))], &[(0xC2, 0x20, NAMED)], 3)
+        };
+        const HEX: &str = " hex=\"1\">0200000000000000<";
+        // these fit, though not with what the values themselves cost
+        let d = many(2000, 60, b"\0r32\0", 61);
+        let x = plain_xml(&d);
+        assert_eq!((x.matches(&format!(">{}<", "x".repeat(60))).count(), x.matches("<Item>r32<").count()), (2002, 1));
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        for n in [5, 5000] {
+            // a clean text, one XML can't hold, and one without a zero
+            for (end, last) in [(&b"\0r32\0"[..], 60_001), (&b"\x01\0r32\0"[..], 60_002), (&b""[..], 0)] {
+                let d = many(n, 60_000, end, last);
+                let x = plain_xml(&d);
+                assert_eq!(apply(&d, 0, &x).unwrap(), d);
+                let (all, hex) = (n as usize + 2, x.matches(HEX).count());
+                match end {
+                    // a short text after those over the limit is still shown
+                    b"\0r32\0" => assert!(hex < all && (hex > 0) == (n == 5000) && x.contains("<Item>r32<"), "{hex} of {all}"),
+                    b"" => assert_eq!(hex, all + 1),
+                    _ => assert!(hex == all && x.contains("<Item>r32<"), "{hex} of {all}"),
+                }
+                if hex > 0 && !end.is_empty() {
+                    let y = x.replacen(HEX, ">car_b<", 1);
+                    let e = apply(&d, 0, &y).unwrap();
+                    assert!(plain_xml(&e) == y, "the one value changes");
+                }
+            }
         }
     }
 
@@ -2921,6 +3020,8 @@ pub(crate) mod tests {
         assert_eq!(to_xml_before(&d, 0, 2).unwrap().unwrap(), old);
         assert_eq!(apply(&d, 0, &old).unwrap(), d);
         assert_eq!(plain_xml(&apply(&d, 0, &old.replace(">0100000", ">0100800")).unwrap()), x.replace("banshee", "car_b"));
+        let e = format!("{:#}", apply(&d, 0, &old.replace(">0100000", ">0900000")).unwrap_err());
+        assert!(e.contains("16 hex digits mean a reference"), "{e}");
         // the padding too, as it could be changed there
         let e = apply(&d, 0, &old.replace("0708<", "07ff<")).unwrap();
         assert_eq!((plain_xml(&e), block(&e, 0, 2)[15]), (x, 0xFF));
