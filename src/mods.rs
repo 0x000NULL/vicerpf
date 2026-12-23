@@ -1107,7 +1107,7 @@ impl State {
             let r = ours(self, rel).and_then(|_| ours(self, kept)).and_then(|_| {
                 // not there: the change stopped before it moved the file. Over the mods' archive, if that is in place.
                 let (p, k) = (rpf.join(rel), rpf.join(kept));
-                if !k.is_file() {
+                if !still_there(&k)? {
                     return Ok(());
                 }
                 if let Some(live) = packing.as_ref().filter(|_| p.exists()) {
@@ -1130,8 +1130,12 @@ impl State {
         // an archive put back is not the one the list of archives written in place may name: the loader
         // then turns the signature check off, which every archive loads with
         undone.extend(back);
+        let mut again = false;
         if !undone.is_empty() {
-            modpack::signed_list(&rpf, &undone, &[]).with_context(|| format!("writing {}", rpf.join(modpack::SIGNED).display()))?;
+            if let Err(e) = modpack::signed_list(&rpf, &undone, &[]).with_context(|| format!("writing {}", rpf.join(modpack::SIGNED).display())) {
+                bad.push(e);
+                again = true;
+            }
         }
         let mut gone = Vec::new();
         for d in std::fs::read_dir(self.dir().join("packages")).into_iter().flatten().flatten() {
@@ -1139,21 +1143,30 @@ impl State {
             // an upgrade undone: its old copy goes back
             if let Some(m) = n.strip_suffix("~old").filter(|m| (!undo.is_empty() || swap.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(m))) && self.position(m).is_some()) {
                 let pkg = self.package(m);
-                if pkg.exists() {
-                    patiently(|| std::fs::remove_dir_all(&pkg)).with_context(|| format!("removing {}", pkg.display()))?;
+                let r = if pkg.exists() { patiently(|| std::fs::remove_dir_all(&pkg)).with_context(|| format!("removing {}", pkg.display())) } else { Ok(()) };
+                if let Err(e) = r.and_then(|_| patiently(|| std::fs::rename(d.path(), &pkg)).with_context(|| format!("putting back {}", pkg.display()))) {
+                    bad.push(e);
+                    again = true;
                 }
-                patiently(|| std::fs::rename(d.path(), &pkg)).with_context(|| format!("putting back {}", pkg.display()))?;
                 continue;
             }
             if self.position(&n).is_none() && patiently(|| std::fs::remove_dir_all(d.path())).is_ok() {
                 gone.push(d.path());
             }
         }
+        // the list of archives written in place or a package is still to do. What is back already is listed as one that was
+        // there before (`true`), so the next command leaves it.
+        if again {
+            self.undo.extend(undone.iter().map(|rel| (rel.clone(), true)));
+            self.swap = swap.clone();
+        }
         // (listed until all of it is done: what is done already is not done again)
         let was_packing = packing.is_some();
         self.packing = packing.filter(|_| !bad.is_empty());
         if !undo.is_empty() || !moved.is_empty() || was_packing || swap.is_some() {
-            self.save()?;
+            if let Err(e) = self.save() {
+                bad.push(e);
+            }
         }
         if say && !undone.is_empty() {
             eprintln!("put back the archives of a mod command that did not finish: {}", undone.join(", "));
@@ -1231,7 +1244,7 @@ fn change_it(game: &Path, root: &Path, f: impl FnOnce(&mut State) -> Result<()>)
     let r = f(&mut st);
     let t = State::load(root).and_then(|mut s| s.tidy(Some(game), false).map(|_| s.told));
     match (r, t) {
-        (Err(e), Err(t)) => Err(e.context(format!("the change failed, and undoing it failed too ({t:#}). The next mod command tries again"))),
+        (Err(e), Err(t)) => Err(both_failed(e, t, "the change failed, and undoing it failed too", "")),
         (r, t) => r.and(t),
     }
 }
@@ -1243,6 +1256,17 @@ fn add_notes(notes: &mut Vec<String>, more: Vec<String>) {
             notes.push(n);
         }
     }
+}
+
+/// The error of a change that failed with `e`, and undoing it with `t`: `what`, and `more` after it. The cause is the one
+/// that says a file is in use, for `in_use` and the exit code.
+fn both_failed(e: anyhow::Error, t: anyhow::Error, what: &str, more: &str) -> anyhow::Error {
+    if crate::held(&t) && !crate::held(&e) {
+        let text = format!("{what}. The change: {e:#}. The next mod command tries again.{more} The undoing");
+        return t.context(text);
+    }
+    let text = format!("{what} ({t:#}). The next mod command tries again.{more}");
+    e.context(text)
 }
 
 /// On an error: another program has a file open, so the same command works later.
@@ -1278,9 +1302,30 @@ fn all_of<C: std::fmt::Display + Send + Sync + 'static>(mut bad: Vec<anyhow::Err
     cause.context(what(others))
 }
 
-/// What to say of those of the person's own files that still have the name they are kept under.
+/// What to say of those of the person's own files that still have the name they are kept under, or whose folder is away.
 pub(crate) fn still_kept<'a>(rpf: &Path, own: impl Iterator<Item = (&'a str, &'a str, bool)>) -> String {
-    own.filter(|o| rpf.join(o.1).is_file()).map(|(rel, kept, sure)| format!(" {} Give it its old name back.", kept_words(rpf, rel, kept, sure))).collect()
+    own.filter_map(|(rel, kept, sure)| {
+        let what = kept_words(rpf, rel, kept, sure);
+        match still_there(&rpf.join(kept)) {
+            Ok(true) => Some(format!(" {what} Give it its old name back.")),
+            Ok(false) => None,
+            Err(_) => Some(format!(" {what} Give it its old name back when its folder is there again.")),
+        }
+    })
+    .collect()
+}
+
+/// Whether the file `kept` is there. An error when that can't be told: its folder is away (a link to a drive that is not
+/// connected).
+fn still_there(kept: &Path) -> Result<bool> {
+    match kept.metadata() {
+        Ok(m) => return Ok(m.is_file()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("reading {}", kept.display())),
+        Err(_) => {}
+    }
+    let dir = kept.parent().unwrap_or(kept);
+    ensure!(dir.is_dir(), "{} can't be looked for, because the folder {} is not there: connect the drive it is on, or make the folder again if you deleted it", kept.display(), dir.display());
+    Ok(false)
 }
 
 /// Whether `list` holds `rel` (archive paths: without case, as the game and the loader take them).
@@ -2592,8 +2637,13 @@ pub fn give_back(game: &Path, root: &Path, own: &[Own]) -> Result<()> {
     for o in own {
         let (rel, kept, sure) = o;
         let (p, k) = (rpf.join(rel), rpf.join(kept));
-        if !k.is_file() {
-            continue;
+        match still_there(&k) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                bad.push(e);
+                continue;
+            }
         }
         if p.symlink_metadata().is_ok() {
             note(&mut Vec::new(), format!("{} Another file has its name now. To use yours again, uninstall the mods that go into it, then give it its old name back.", kept_words(&rpf, rel, kept, *sure)), "warning: ");
@@ -2645,7 +2695,7 @@ pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, f
             let Err(t) = State::load(root).and_then(|mut s| s.tidy(Some(game), false)) else { return Err(in_use(e)) };
             // (`tidy` names them itself, if it came that far)
             let kept = if t.is::<Unfinished>() { String::new() } else { still_kept(out, own.iter().map(|(rel, kept, sure)| (rel.as_str(), kept.as_str(), *sure))) };
-            return Err(e.context(format!("`mod live` could not put its archives in place, and undoing that failed too ({t:#}). The next mod command tries again.{kept}")));
+            return Err(in_use(both_failed(e, t, "`mod live` could not put its archives in place, and undoing that failed too", &kept)));
         }
     };
     for w in &written {
@@ -4133,6 +4183,17 @@ pub(crate) mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A change fails for a reason of its own, and undoing it on a file in use: the error is one of a file in use.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_while_undoing_is_the_cause() {
+        let t = anyhow::Error::from(std::io::Error::from_raw_os_error(32)).context("putting back x.rpf");
+        let e = in_use(both_failed(anyhow::anyhow!("no such entry"), t, "the change failed, and undoing it failed too", ""));
+        let text = format!("{e:#}");
+        assert!(e.is::<InUse>() && crate::failure(&e).0 == 3, "{text}");
+        assert!(text.contains("no such entry") && text.contains("putting back x.rpf"), "{text}");
     }
 
     /// `mod live` that fails and cannot undo it either: the error says where the player's archive is, and the next command

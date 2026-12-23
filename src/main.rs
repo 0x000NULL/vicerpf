@@ -1386,9 +1386,9 @@ pub(crate) fn no_temp(text: String) -> String {
 pub(crate) fn explain(e: &anyhow::Error) -> String {
     let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>());
     let hint = match io.map(|io| (io.kind(), io.raw_os_error())) {
-        // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
         // (said already)
         _ if e.is::<mods::InUse>() => "",
+        // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
         Some((_, Some(32 | 33))) if cfg!(windows) => " (a program has the file open: close the game, or the program showing the file, and try again)",
         Some((std::io::ErrorKind::PermissionDenied, _)) => " (access refused: the file may be open in the game or another program, or read-only)",
         Some((std::io::ErrorKind::StorageFull, _)) => " (the disk is full: a rebuilt archive needs as much free space as the original, 28.5 GB for audio.rpf)",

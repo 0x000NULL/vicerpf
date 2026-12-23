@@ -339,13 +339,16 @@ fn way_out(e: anyhow::Error, game: &Path, out: &Path) -> anyhow::Error {
     let Some(rel) = e.downcast_ref::<modpack::InGame>().map(|g| g.0.clone()) else { return mods::in_use(e) };
     let inside = out.ancestors().find(|p| p.exists()).is_some_and(|p| mods::under(p, game).unwrap_or(false));
     let link = mods::link_in(out, &rel);
-    if inside && link.is_none() && e.chain().count() == 1 {
+    let same = |a: &Path, b: &Path| matches!((mods::folder_id(a), mods::folder_id(b)), (Ok(a), Ok(b)) if a == b);
+    // the game's own file under a second name (a hard link), in a folder that is not the game's own
+    let second = link.is_none() && !same(out, game) && same(&out.join(&rel), &game.join(&rel));
+    if inside && !second && link.is_none() && e.chain().count() == 1 {
         // (in place of the error: what that one says to use is what was given)
         return anyhow::anyhow!("{}: the output folder is the game's: mod live does not replace {rel} in the game folder, also not in a mods folder there: pass --out a folder outside the game folder", out.display());
     }
     e.context(match link {
         Some(l) => format!("{} is a link into the game folder: remove the link and run mod live again", l.display()),
-        None if inside => format!("{}: mod live does not replace archives in the game folder: pass --out a folder outside the game folder", out.display()),
+        None if inside && !second => format!("{}: mod live does not replace archives in the game folder: pass --out a folder outside the game folder", out.display()),
         None => format!("{} is a link to the game's own file: remove the link and run mod live again", out.join(&rel).display()),
     })
 }
@@ -1649,11 +1652,85 @@ pub(crate) mod tests {
             if held == "rpf" || r.is_err() {
                 let e = r.expect_err(what);
                 assert!(format!("{e:#}").contains("close the game") && format!("{e:#}").contains("run this again") && e.is::<mods::InUse>(), "{what} {held}: {e:#}");
+            } else {
+                assert!(!root.join("rpf/x.rpf").exists() && root.join("rpf/y.rpf").is_file(), "{what} {held}: only the archive of the other mod is left");
             }
             free();
             mods::redeploy(&ctx, &game, &root).unwrap();
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A mods folder whose list is `json`, as a mod command that did not finish left it.
+    fn left_by(root: &Path, json: serde_json::Value) {
+        std::fs::create_dir_all(root.join("vicerpf")).unwrap();
+        std::fs::create_dir_all(root.join("rpf")).unwrap();
+        std::fs::write(root.join("vicerpf/mods.json"), json.to_string()).unwrap();
+    }
+
+    /// A kept file whose folder is away stays listed and is named, and goes back when the folder is there again.
+    #[test]
+    fn a_kept_file_whose_folder_is_away_stays_listed() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "liveaway");
+        std::fs::create_dir_all(game.join("pack")).unwrap();
+        std::fs::copy(game.join("x.rpf"), game.join("pack/y.rpf")).unwrap();
+        left_by(&root, serde_json::json!({ "mods": [], "moved": [["pack/y.rpf", "pack/y.rpf.kept"]] }));
+        let e = format!("{:#}", mods::redeploy(&ctx, &game, &root).unwrap_err());
+        assert!(e.contains("y.rpf.kept") && e.contains("connect the drive"), "{e}");
+        assert!(std::fs::read_to_string(root.join("vicerpf/mods.json")).unwrap().contains("y.rpf.kept"));
+        std::fs::create_dir_all(root.join("rpf/pack")).unwrap();
+        std::fs::write(root.join("rpf/pack/y.rpf.kept"), b"the player's own").unwrap();
+        mods::redeploy(&ctx, &game, &root).unwrap();
+        assert_eq!(std::fs::read(root.join("rpf/pack/y.rpf")).unwrap(), b"the player's own");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// When the list of archives written in place can't be written, the kept files that are not back are named all the
+    /// same, and the next command leaves those that are.
+    #[test]
+    fn an_undo_that_stops_late_names_the_kept_files() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livelate");
+        std::fs::create_dir_all(game.join("pack")).unwrap();
+        std::fs::copy(game.join("x.rpf"), game.join("pack/y.rpf")).unwrap();
+        left_by(&root, serde_json::json!({ "mods": [], "undo": [["x.rpf", false]], "moved": [["x.rpf", "x.rpf.kept"], ["pack/y.rpf", "pack/y.rpf.kept"]] }));
+        let rpf = root.join("rpf");
+        std::fs::write(rpf.join("x.rpf"), b"a mod's").unwrap();
+        std::fs::write(rpf.join("x.rpf.kept"), b"the player's own x").unwrap();
+        // a folder where the file has to go, and one where the list is written first
+        std::fs::create_dir_all(rpf.join("pack/y.rpf/full")).unwrap();
+        std::fs::write(rpf.join("pack/y.rpf.kept"), b"the player's own y").unwrap();
+        std::fs::write(rpf.join(modpack::SIGNED), "other.rpf\t1\t1\nx.rpf\t1\t1\n").unwrap();
+        let tmp = rpf.join(format!("{}.{}.partial", modpack::SIGNED, std::process::id()));
+        std::fs::create_dir_all(tmp.join("full")).unwrap();
+        let e = format!("{:#}", mods::redeploy(&ctx, &game, &root).unwrap_err());
+        assert!(e.contains("y.rpf.kept") && e.contains(modpack::SIGNED), "{e}");
+        assert_eq!(std::fs::read(rpf.join("x.rpf")).unwrap(), b"the player's own x");
+        std::fs::remove_dir_all(tmp).unwrap();
+        std::fs::remove_dir_all(rpf.join("pack/y.rpf")).unwrap();
+        mods::redeploy(&ctx, &game, &root).unwrap();
+        assert_eq!(std::fs::read(rpf.join("x.rpf")).unwrap(), b"the player's own x");
+        assert_eq!(std::fs::read(rpf.join("pack/y.rpf")).unwrap(), b"the player's own y");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The game's own file under a second name in the mods folder: the message says to remove that link.
+    #[test]
+    fn a_second_name_of_the_games_file_is_called_a_link() {
+        let ctx = ctx();
+        let (dir, game, _) = setup(&ctx, "livesecond");
+        let rpf = game.join("mods/rpf");
+        std::fs::create_dir_all(&rpf).unwrap();
+        std::fs::hard_link(game.join("x.rpf"), rpf.join("x.rpf")).unwrap();
+        let before = std::fs::read(game.join("x.rpf")).unwrap();
+        let m = a_mod(&dir, "new", &[("x.rpf/t.txt.patch.json", patch(b"AAAA BBBB", "BBBB", "1111"))]);
+        let e = live_stopped(&game, &m, &rpf);
+        assert!(e.contains("remove the link") && !e.contains("pass --out"), "{e}");
+        assert_eq!(std::fs::read(game.join("x.rpf")).unwrap(), before);
+        std::fs::remove_file(rpf.join("x.rpf")).unwrap();
+        assert_eq!(live_stopped(&game, &m, &rpf), "");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The mods folders a player may have: install, again, live, uninstall and live, and the game's own files stay.

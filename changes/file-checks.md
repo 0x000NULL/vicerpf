@@ -5,3 +5,7 @@
 - `mod pack --loose` puts new files into a mods folder in the game folder, whatever that folder is called.
 - `mod live` keeps a file of your own in place of an archive that only the installed copy of the mod changes. It is called
   `<archive>.kept`.
+- A file that vicerpf kept for you stays on its list while its folder is away, for example on a drive that is not connected.
+  The message names it.
+- `mod live` calls the game's own archive under a second name in the mods folder a link, and says to remove it.
+- When undoing a change stops on a file in use, the message says to close the game, and the exit code is 3.
