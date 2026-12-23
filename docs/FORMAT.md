@@ -2051,6 +2051,28 @@ maps with hash or u32 keys, 16 have two equal keys next to each other; of 56 wit
 have a 1-byte enum key and a type-77 key, in strict order). Whether the game needs the
 order (a binary search, say) is not known; vicerpf writes an edited key as given, unchecked.
 
+Type 68 is a text of UTF-8 bytes, in 16 bytes (42,110 values in the package). The byte at +0xF says which form it is in:
+
+- **Top bit set:** the text is in place from +0, zeros follow it, and the low 7 bits of +0xF are its length.
+- **Top bit clear:** +0 is a u64 reference to the characters, +8 a u16 length and +0xA a u16 capacity, the length
+  plus 1. +0xC is a u32, 1 in all but 2 of 12,589 such values. The characters are in a block of type 0x10,
+  one text after another with a zero after each and no padding.
+
+An empty text is 16 zero bytes, or a length of 0 in place. In 14,919 different PSIN files, 401 have a type 68 and
+62,219 values in all. The longest text in place has 14 bytes there. A text of 15 bytes would fit but is always a
+reference. 0x145B4C5B0 swaps the u32 at +0 and the two u16 at +8 only when the top bit is clear, and 0x140C0F8E0
+lists the reference (kind 0xA).
+
+vicerpf shows a text as text, one on its own and in a list. A new text of up to 14 bytes goes in place. A longer
+one goes at the end of the block its old text is in, or of the first block of type 0x10. Only the changed value
+points at it, so values that shared the old text keep it. Two values that get the same new text get one each. The old characters stay in the file. A file with no block
+of type 0x10 takes texts of up to 14 bytes, and a longer one is refused. A text that XML can't hold or that isn't
+UTF-8 is shown with `hex="1"`, and so is every text of the older form (type 200), whose layout is not known. XML
+from 0.9.9 shows every text, and a list of them, as hex, with the digits of all the bytes up to the next member. It
+still applies, and so does a patch that sets or expects that hex. The changed file has to read back. Hex with a bad
+length, or with a reference that is outside the file's blocks, is refused. Hex of characters that aren't UTF-8 or that
+XML can't hold goes in as it is, and stays hex.
+
 Other types are not decoded; vicerpf shows their bytes as hex. What the game does with them, from the
 structure-walking functions named below (values: the members of these types in the XML of every PSIN
 file of the package, from the survey `psin_survey` in src/pso.rs):
@@ -2062,7 +2084,6 @@ file of the package, from the survey `psin_survey` in src/pso.rs):
 | 13, 34 | four u32 | no | 14,156; 1,346 |
 | 64, 99 | none | no | 7,296; 121,896 |
 | 66, 90 | one u32, as type 7 | yes, at +0 (kind 2, as type 7) | 371,686; 81 |
-| 68 | a u32 at +0, two u16 at +8 (when the byte at +0xF has its top bit clear) | yes (kind 0xA) | 42,110 |
 | 77 | one u32 | no | 0, shown as a hash (above) |
 | 83 | its elements, then a u32 count after them | an array in place (kind 0xC, with `extra` and the element size), as type 80 | 9,654 |
 | 84 | a u32 count at +4, its elements from +8 | the same, as type 80 | 1,540 |

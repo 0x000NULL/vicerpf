@@ -67,8 +67,13 @@ impl El {
         El { name: n.tag_name().name().to_string(), attrs: n.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect(), kids }
     }
 
+    /// The text as it is, the spaces around it too.
+    fn whole(&self) -> String {
+        self.kids.iter().filter_map(|k| if let Node::Text(t) = k { Some(t.as_str()) } else { None }).collect()
+    }
+
     fn text(&self) -> String {
-        self.kids.iter().filter_map(|k| if let Node::Text(t) = k { Some(t.as_str()) } else { None }).collect::<String>().trim().to_string()
+        self.whole().trim().to_string()
     }
 
     fn elements(&self) -> impl Iterator<Item = &El> {
@@ -377,12 +382,24 @@ fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
             _ => {
                 let e = doc.at_mut(&p);
                 ensure!(e.elements().next().is_none(), "{path}: <{}> holds elements, so set cannot change its text; use replace", e.name);
-                ensure!(op["expect"].as_str().is_none_or(|w| w == e.text()), "{path}: the text is {:?}, not the {:?} the patch expects", e.text(), op["expect"].as_str().unwrap_or_default());
+                ensure!(op["expect"].as_str().is_none_or(|w| w == e.text() || w == e.whole()), "{path}: the text is {:?}, not the {:?} the patch expects", e.whole(), op["expect"].as_str().unwrap_or_default());
                 e.kids = vec![Node::Text(text("set")?.to_string())];
             }
         }
     }
     Ok(())
+}
+
+/// Whether `op` was made for `doc`, an entry as an earlier build showed it: it puts in or expects the hex of a value
+/// that has `hex="1"` there.
+fn for_older(doc: &Doc, op: &Value) -> bool {
+    let is = |k: &str, f: fn(&str) -> bool| op[k].as_str().is_some_and(f);
+    let marked = |s: &str| s.contains("hex=\"1\"") || s.contains("hex='1'");
+    let digits = |s: &str| s.trim().len() >= 8 && s.trim().len() % 2 == 0 && s.trim().bytes().all(|b| b.is_ascii_hexdigit());
+    is("add", marked) || is("replace", marked) || (is("set", digits) || is("expect", digits)) && op["xpath"].as_str().and_then(|p| parse_path(p).ok()).is_some_and(|(steps, _)| {
+        let found = select(doc, &steps);
+        !found.is_empty() && found.iter().all(|p| doc.at(p).attr("hex") == Some("1"))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -432,22 +449,56 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
                 bail!("{}: {name} is not XML, nor a PSIN, PSO or RBF0 file that converts to it: only byte patches apply to it", at(i))
             };
             let bom = form == Form::Text && bytes.starts_with(b"\xEF\xBB\xBF");
+            let run = &ops[i..i + ops[i..].iter().take_while(|o| !o["xpath"].is_null()).count()];
+            // the changes `part` of the run made in `xml`
+            let changed = |xml: &str, part: std::ops::Range<usize>| -> Result<String> {
+                let mut doc = Doc::parse(xml).with_context(|| at(i))?;
+                for (k, op) in run.iter().enumerate().take(part.end).skip(part.start) {
+                    change(&mut doc, op, form == Form::Pso).with_context(|| at(i + k))?;
+                }
+                Ok(doc.write())
+            };
+            let shown = |d: &[u8], virt: u64| crate::pso::to_xml(d, virt, &crate::psin::Dict(&|_: u32| None))?.with_context(|| format!("{}: {name}'s data does not convert to XML", at(i)));
             let xml = match form {
-                Form::Pso => crate::pso::to_xml(&bytes, virt, &crate::psin::Dict(&|_: u32| None))?.with_context(|| format!("{}: {name}'s data does not convert to XML", at(i)))?,
+                Form::Pso => shown(&bytes, virt)?,
                 Form::Rbf => crate::rbf::to_xml(&bytes).with_context(|| at(i))?,
                 Form::Text => String::from_utf8_lossy(&bytes[if bom { 3 } else { 0 }..]).into_owned(),
             };
-            let mut doc = Doc::parse(&xml).with_context(|| at(i))?;
-            while i < ops.len() && !ops[i]["xpath"].is_null() {
-                change(&mut doc, &ops[i], form == Form::Pso).with_context(|| at(i))?;
-                i += 1;
-            }
-            let xml = doc.write();
             let new = match form {
-                Form::Pso => crate::pso::apply(&bytes, virt, &xml).with_context(|| format!("{}: the changed XML", file.display()))?,
-                Form::Rbf => crate::rbf::apply(&xml).with_context(|| format!("{}: the changed XML", file.display()))?,
-                Form::Text => [if bom { &b"\xEF\xBB\xBF"[..] } else { b"" }, xml.as_bytes()].concat(),
+                Form::Pso => {
+                    let put = |d: &[u8], virt: u64, xml: &str, part| crate::pso::apply(d, virt, &changed(xml, part)?).with_context(|| format!("{}: the changed XML", file.display()));
+                    // the entry as earlier builds showed it, where that is not as `xml`
+                    let before = |d: &[u8], virt: u64, xml: &str| -> Vec<(String, Doc)> {
+                        (1..=3).filter_map(|b| crate::pso::to_xml_before(d, virt, b).ok().flatten()).filter(|x| x != xml).filter_map(|x| Doc::parse(&x).ok().map(|doc| (x, doc))).collect()
+                    };
+                    put(&bytes, virt, &xml, 0..run.len()).or_else(|e| {
+                        // a change made with an earlier build may name what that build showed as hex. Only those changes are
+                        // made in that form, as another one's path can find something else there
+                        let forms = before(&bytes, virt, &xml);
+                        let old: Vec<bool> = run.iter().map(|op| forms.iter().any(|(_, doc)| for_older(doc, op))).collect();
+                        if !old.contains(&true) {
+                            return Err(e);
+                        }
+                        let (mut d, mut v, mut from) = (bytes.clone(), virt, 0);
+                        for part in old.chunk_by(|a, b| a == b) {
+                            let r = from..from + part.len();
+                            let xml = shown(&d, v)?;
+                            let new = put(&d, v, &xml, r.clone()).or_else(|e| {
+                                let forms = if part[0] { before(&d, v, &xml) } else { Vec::new() };
+                                forms.iter().filter(|(_, doc)| run[r.clone()].iter().all(|op| for_older(doc, op))).find_map(|(x, _)| put(&d, v, x, r.clone()).ok()).ok_or(e)
+                            })?;
+                            if v > 0 {
+                                v = (v + new.len() as u64).saturating_sub(d.len() as u64);
+                            }
+                            (d, from) = (new, r.end);
+                        }
+                        Ok(d)
+                    })?
+                }
+                Form::Rbf => crate::rbf::apply(&changed(&xml, 0..run.len())?).with_context(|| format!("{}: the changed XML", file.display()))?,
+                Form::Text => [if bom { &b"\xEF\xBB\xBF"[..] } else { b"" }, changed(&xml, 0..run.len())?.as_bytes()].concat(),
             };
+            i += run.len();
             // a PSO resource keeps its physical block: what it grows by is virtual
             if virt > 0 {
                 virt = (virt + new.len() as u64).saturating_sub(bytes.len() as u64);
@@ -516,6 +567,90 @@ mod tests {
         assert!(doc.write().contains("<List n=\"3\">"));
         change(&mut doc, &serde_json::json!({"xpath": "/root/List/Item[1]", "remove": true}), true).unwrap();
         assert!(doc.write().contains("<List n=\"2\">\n    <Item/>\n    <Item/>\n  </List>"), "{}", doc.write());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Patches made for the XML that showed a text, and a list of it, as hex still set them.
+    #[test]
+    fn a_patch_of_text_as_hex() {
+        let d = tmp("texthex");
+        let data = crate::pso::tests::texts();
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let shown = |d: &[u8]| crate::pso::to_xml(d, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+        let mut i = 0;
+        let mut run = |patches: Value| {
+            i += 1;
+            let p = patch(&d, &format!("p{i}"), serde_json::json!({ "patches": patches }));
+            apply(&p, &data, data.clone(), 0, "cars.zmt").map(|r| r.0)
+        };
+        let (one, three) = (hex(&crate::pso::tests::short("vrcar1")), "03000000030000000100000000000000");
+        let e = run(serde_json::json!([{ "xpath": "/*/_0x00000061", "set": one }])).unwrap();
+        assert_eq!(shown(&e), shown(&data).replacen(">base_game/vehicleinfo<", ">vrcar1<", 1));
+        let e = run(serde_json::json!([{ "xpath": "/*/_0xBDA5F9F5", "set": three, "expect": "04000000040000000100000000000000" }])).unwrap();
+        assert_eq!(shown(&e), shown(&data).replace("n=\"4\"", "n=\"3\"").replace("    <Item></Item>\n", ""));
+        // as text now, and an error that is the one of the XML this build shows
+        let e = run(serde_json::json!([{ "xpath": "/*/_0x00000061", "set": "vrcar1", "expect": "base_game/vehicleinfo" }])).unwrap();
+        assert_eq!(shown(&e), shown(&data).replacen(">base_game/vehicleinfo<", ">vrcar1<", 1));
+        assert!(format!("{:#}", run(serde_json::json!([{ "xpath": "/*/Nope", "remove": true }])).unwrap_err()).contains("finds nothing"));
+        // hex of the 24 bytes that 0.9.9 showed
+        let data = crate::pso::tests::wide();
+        let old = format!("{}{}", hex(&crate::pso::tests::far(2, 0, 21)), "0".repeat(16));
+        assert!(crate::pso::tests::WIDE_099.contains(&old));
+        let p = patch(&d, "wide", serde_json::json!({ "patches": [{ "xpath": "/*/_0x00000061", "set": format!("{one}{}", "0".repeat(16)), "expect": old }] }));
+        assert_eq!(shown(&apply(&p, &data, data.clone(), 0, "cars.zmt").unwrap().0), shown(&data).replacen(">base_game/vehicleinfo<", ">vrcar1<", 1));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A patch that fails is not tried on the older form, where its path finds another list.
+    #[test]
+    fn a_failed_text_does_not_change_a_hash() {
+        let d = tmp("nohash");
+        let data = crate::pso::tests::text_and_hashes();
+        let e = |v: Value| format!("{:#}", apply(&patch(&d, "p", serde_json::json!({ "patches": [v] })), &data, data.clone(), 0, "cars.zmt").unwrap_err());
+        for t in ["vrcar1/vehicleinfo", "00112233445566778899"] {
+            let e = e(serde_json::json!({ "xpath": "//Item[1]", "set": t }));
+            assert!(e.contains("no block of characters"), "{e}");
+        }
+        // hex that is no text, in one value
+        let e = e(serde_json::json!({ "xpath": "/*/_0xBDA5F9F5/Item", "replace": "<Item hex=\"1\">000102030405060708090a0b0c0d0ee8</Item>" }));
+        assert!(e.contains("a text of 104 bytes"), "{e}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// One change made for the older form does not take the others there.
+    #[test]
+    fn only_old_changes_use_the_older_form() {
+        let d = tmp("mixed");
+        let data = crate::pso::tests::text_and_hashes();
+        let run = |v: Value| apply(&patch(&d, "p", serde_json::json!({ "patches": v })), &data, data.clone(), 0, "cars.zmt").map(|r| crate::pso::to_xml(&r.0, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap());
+        let list = "01000000010000000100000000000000";
+        let hex = serde_json::json!({ "xpath": "/*/_0xBDA5F9F5", "set": list, "expect": list });
+        let first = |t: &str| serde_json::json!({ "xpath": "//Item[1]", "set": t });
+        for (v, n) in [(serde_json::json!([hex, first("vrcar1/vehicleinfo")]), 2), (serde_json::json!([first("vrcar1/vehicleinfo"), hex]), 1)] {
+            let e = format!("{:#}", run(v).unwrap_err());
+            assert!(e.contains("no block of characters"), "{n}: {e}");
+        }
+        let e = format!("{:#}", run(serde_json::json!([hex, first("vrcar1"), { "xpath": "/*/Nope", "remove": true }])).unwrap_err());
+        assert!(e.contains("patch 3") && e.contains("finds nothing"), "{e}");
+        let was = crate::pso::to_xml(&data, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+        let hash = serde_json::json!({ "xpath": "/*/_0x00000062/Item", "set": "0x9ABCDEF0" });
+        for v in [serde_json::json!([hex, first("vrcar1"), hash]), serde_json::json!([first("vrcar1"), hex, hash, hex])] {
+            assert_eq!(run(v).unwrap(), was.replace("<Item>a<", "<Item>vrcar1<").replace("0x12345678", "0x9ABCDEF0"));
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// `expect` takes a text with the spaces around it, as it is shown, or without them.
+    #[test]
+    fn expect_with_outer_spaces() {
+        let d = tmp("spaces");
+        let data = crate::pso::tests::texts();
+        let run = |data: &[u8], v: Value| apply(&patch(&d, "p", serde_json::json!({ "patches": [v] })), data, data.to_vec(), 0, "cars.zmt").map(|r| r.0);
+        let spaced = run(&data, serde_json::json!({ "xpath": "/*/_0x00000061", "set": " two  cars " })).unwrap();
+        for (expect, ok) in [(" two  cars ", true), ("two  cars", true), ("two cars", false), ("  two  cars ", false)] {
+            let r = run(&spaced, serde_json::json!({ "xpath": "/*/_0x00000061", "set": "vrcar1", "expect": expect }));
+            assert_eq!(r.is_ok(), ok, "{expect:?}");
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 

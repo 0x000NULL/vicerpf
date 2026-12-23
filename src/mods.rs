@@ -2476,6 +2476,50 @@ pub(crate) mod tests {
         }).collect()
     }
 
+    /// Two car mods each add a name to the game's list of car files with a patch, a short one and a long one. The
+    /// list has both after its own lines. Without one mod the other's is still there, without both the original is.
+    #[test]
+    fn two_car_mods_add_to_one_list() {
+        use vicerpf_core::{hash::name64, rpf::{Archive, COL_LOC, COL_NAME}};
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-cars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        let stock = crate::pso::tests::texts();
+        crate::modpack::tests::archive(&ctx, &g.join("a.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("cars.zmt", None, stock.clone()), ("hello.txt", None, b"hello".to_vec())]);
+        let car = |name: &str, line: &str| {
+            let p = serde_json::to_vec(&json!({ "patches": [{ "xpath": "/*/_0xBDA5F9F5", "add": format!("<Item>{line}</Item>") }] })).unwrap();
+            a_mod(&dir, name, &[("a.rpf/cars.zmt.patch.json", &p)])
+        };
+        let (short, long) = (car("car1", "vrcar1/veh"), car("car2", "vrcar2/vehicleinfo"));
+        let read = || {
+            let a = Archive::open(&ctx.exe, &root.join("rpf").join("a.rpf")).unwrap();
+            let e = a.entries.iter().find(|e| e.name == name64("cars.zmt")).unwrap();
+            a.read(&ctx.exe, e).unwrap()
+        };
+        let lines = |d: &[u8]| -> Vec<String> {
+            let x = crate::pso::to_xml(d, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+            let list = &x[x.find("<_0xBDA5F9F5 ").unwrap()..x.find("</_0xBDA5F9F5>").unwrap()];
+            list.lines().filter_map(|l| Some(l.trim().strip_prefix("<Item>")?.strip_suffix("</Item>")?.to_string())).collect()
+        };
+        let own = ["base_game/vehicleinfo", "base/a", "other_pack/vehicleinfo", ""];
+        assert_eq!(lines(&stock), own);
+        let with = |more: &[&str]| own.iter().chain(more).map(|s| s.to_string()).collect::<Vec<_>>();
+        for (first, last) in [("car1", "car2"), ("car2", "car1")] {
+            let line = |m: &str| if m == "car1" { "vrcar1/veh" } else { "vrcar2/vehicleinfo" };
+            for m in [first, last] {
+                install(&ctx, &g, &root, if m == "car1" { &short } else { &long }, false).unwrap();
+            }
+            assert_eq!(lines(&read()), with(&[line(first), line(last)]));
+            uninstall(&ctx, &g, &root, first).unwrap();
+            assert_eq!(lines(&read()), with(&[line(last)]));
+            uninstall(&ctx, &g, &root, last).unwrap();
+            // the rebuilt archive is gone, so the game reads its own
+            assert!(!root.join("rpf").join("a.rpf").exists());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Files that two mods add to an archive go in between its own by their joaat, where the game's search finds them.
     #[test]
     fn an_install_keeps_the_table_in_the_order_the_game_searches() {

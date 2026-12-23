@@ -2239,6 +2239,20 @@ load order, on top of what the mods before did:
   it, and the refusal for a missing one gives this game's hash to copy. A path that finds nothing is
   refused too.
 
+Example: a car mod adds its own line to the list of car files in `vehiclecontent.zmt`. Name the patch after that
+entry, with `.patch.json` on the end. In the list, write the path to the car file without its `.zmt`:
+
+```json
+{
+  "patches": [
+    { "xpath": "/*/_0xBDA5F9F5", "add": "<Item>vrcar1/vehicleinfo</Item>" }
+  ]
+}
+```
+
+A second car mod does the same with its own path. `mod install` puts both lines in the list, after the game's own.
+Remove one mod and the other's line stays. A list changed like this has not been tried in the game yet.
+
 **What the game read.** `vicerpf mod reads <game folder>` reads the mod loader's log in the mods folder
 after the game ran. It lists, for each rebuilt archive, how many entries the game read and which of them
 mods changed. `--dstorage <file>` adds VIctory's DirectStorage request log (`--set

@@ -279,7 +279,7 @@ pub(crate) mod tests {
                 let Some((i, len)) = doc.blocks.iter().enumerate().filter(|(_, b)| b.1 < virt && b.2 > 0).map(|(i, b)| (i, b.2)).max_by_key(|x| x.1) else { continue };
                 if d.len() > 4 << 20 { continue }
                 for extra in [0x10, (virt + len).next_multiple_of(0x1_0000) - (virt + len) + 0x4010] {
-                    let (out, nv, _, _) = super::super::append(&doc, &d, virt, i + 1, &vec![0; extra]).unwrap();
+                    let (out, nv, _, _) = super::super::append(&doc, &d, virt, i + 1, &vec![0; extra], doc.unit(i + 1)).unwrap();
                     grown += 1;
                     padded += (nv - virt >= len + extra + 0x1000) as usize;
                     let why = super::cut_region(&out, nv).or((parts(nv) > parts(virt)).then(|| format!("0x{nv:x} bytes take more blocks than 0x{virt:x}")));

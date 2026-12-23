@@ -16,6 +16,7 @@
 //! | 16, 17, 18, 19, 20, 21, 22, 23 | s8, u8, s16, u16, s32, u32, s64, u64 |
 //! | 32, 33 | f16, f32 |
 //! | 48, 49, 50, 51, 52, 53, 54 | 2, 3, 3, 4, 4 floats (8, 16, 12, 16, 16 bytes), 3x4 and 4x4 floats |
+//! | 68 | text, 16 bytes: up to 14 bytes in place, longer in the block of characters (`Doc::string`) |
 //! | 74, 75 | 32-bit name hash (joaat) |
 //! | 77 | 32-bit hash of a name in a namespace, the low 6 bits of sub (29: a text label in the item catalogs) |
 //! | 96, 97, 98 | enum of 1, 2, 4 bytes; extra = the enum's hash (LENM) |
@@ -27,7 +28,7 @@
 //! | 113 | map { u8 1, 7 bytes, u64 ref, u16 count, u16 capacity }: count structs of the type of the block ref points into |
 //! | 117 | hash map { u32 groups, u32 count, u64 ref } (`Doc::hash_map`); each pair an `<Item key="...">` with its `<value>`, an empty one `n="0"` |
 //!
-//! Other types (8, 12, 66, 68, 79, 83, 99, 101, ...) are shown as hex. The XML holds
+//! Other types (8, 12, 66, 79, 83, 99, 101, ...) are shown as hex. The XML holds
 //! one element per value, in order; converting back walks the same order and writes only the values
 //! whose text changed, in place, so an unedited file gives the same bytes. References can not change;
 //! items may be added to an array or a map, anywhere in it (`grown`). XML whose root element has no `block` attribute was written before the
@@ -214,8 +215,9 @@ fn key_hash(ty: u8, k: u64) -> u64 {
 }
 
 thread_local! {
-    /// What is shown as earlier builds showed it, while XML they wrote is applied (`apply`): 0 nothing; 1 as builds up to
-    /// 0.9.9, hash maps of a hash to a reference only, and an empty one as hex; 2 as builds up to 0.9.4, type 77 as hex too.
+    /// What is shown as earlier builds showed it, while XML they wrote is applied (`apply`): 0 nothing; 1 text (type 68), and
+    /// a list of it, as hex; 2 as builds up to 0.9.9, hash maps of a hash to a reference only, and an empty one as hex too;
+    /// 3 as builds up to 0.9.4, type 77 as hex too.
     static BEFORE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
@@ -224,7 +226,8 @@ fn size(ty: u8) -> Option<usize> {
         1 | 16 | 17 | 96 => 1,
         18 | 19 | 32 | 97 => 2,
         20 | 21 | 33 | 74 | 75 | 98 => 4,
-        77 if BEFORE.get() < 2 => 4,
+        77 if BEFORE.get() < 3 => 4,
+        68 if BEFORE.get() < 1 => 16,
         22 | 23 | 48 | 7 => 8,
         50 => 12,
         49 | 51 | 52 | 82 | 92 => 16,
@@ -232,6 +235,22 @@ fn size(ty: u8) -> Option<usize> {
         54 => 64,
         _ => return None,
     })
+}
+
+/// A character that XML can not hold, or would not give back as it was.
+fn unshowable(c: char) -> bool {
+    c < ' ' || matches!(c, '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// Whether a value of type 68 points at its characters.
+fn is_long(b: &[u8]) -> bool {
+    b[15] & 0x80 == 0 && b[..7].iter().any(|&x| x != 0)
+}
+
+/// The 16 bytes that 32 hex digits stand for.
+fn hex16(t: &str) -> Option<Vec<u8>> {
+    let t = Some(t).filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    (0..16).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()
 }
 
 fn f16_to_f32(h: u16) -> f32 {
@@ -489,7 +508,7 @@ impl<'a> Doc<'a> {
     /// Its pairs are in the groups' order. None for an empty map (shown as `n="0"`), and for one of the older form and one
     /// where a key is not where the game looks for it, which stay hex: a key is in its group, or in a later one when all from its own on are full.
     fn hash_map(&self, m: &Member, mems: &[Member], at: usize) -> Result<Option<Pairs>> {
-        let before = BEFORE.get() > 0;
+        let before = BEFORE.get() > 1;
         let el = |i: u32| mems.get(i as usize).filter(|e| e.name == 0x100).copied();
         let (Some(key), Some(value)) = (el(m.extra & 0xFFFF), el(m.extra >> 16)) else { return Ok(None) };
         let Some(klen) = key_len(key.ty) else { return Ok(None) };
@@ -571,7 +590,41 @@ impl<'a> Doc<'a> {
     }
 
     fn stride(&self, m: &Member) -> Option<usize> {
-        if m.ty == 5 { self.structs.get(&m.extra).map(|s| s.0 as usize) } else { size(m.ty) }
+        if m.ty == 5 { self.structs.get(&m.extra).map(|s| s.0 as usize) } else { self.sized(m.ty) }
+    }
+
+    /// `size`, but for text of the older form, whose layout is not known: it stays hex, and so does a list of it.
+    fn sized(&self, ty: u8) -> Option<usize> {
+        size(ty).filter(|_| ty != 68 || !self.be)
+    }
+
+    /// The text of a value of type 68, its 16 bytes given. In place when the last byte has its top bit set: its low 7 bits
+    /// are the length, and zeros fill what is left. Else { u64 reference into the characters' block, u16 length, u16
+    /// capacity (the closing zero too), u32 1 }. All zeros are an empty text. None for bytes that no text in XML would give
+    /// back, which stay hex; a length or a reference that is outside is an error.
+    fn string(&self, b: &[u8]) -> Result<Option<String>> {
+        if b.iter().all(|&x| x == 0) {
+            return Ok(Some(String::new()));
+        }
+        let chars = if b[15] & 0x80 != 0 {
+            let n = (b[15] & 0x7F) as usize;
+            ensure!(n <= 15, "a text of {n} bytes in the place of 15");
+            if b[n..15].iter().any(|&x| x != 0) {
+                return Ok(None);
+            }
+            &b[..n]
+        } else {
+            let n = u16::from_le_bytes([b[8], b[9]]) as usize;
+            match self.reference(u64::from_le_bytes(b[..8].try_into().unwrap())).context("a text")? {
+                None if n == 0 => return Ok(None),
+                None => bail!("a text of {n} bytes with no reference to them"),
+                Some((_, p, end)) => {
+                    ensure!(n <= end - p, "a text of {n} bytes past the end of its block");
+                    &self.d[p..p + n]
+                }
+            }
+        };
+        Ok(std::str::from_utf8(chars).ok().filter(|t| !t.chars().any(unshowable)).map(str::to_string))
     }
 
     fn walk_struct(&self, name: u32, at: usize, depth: usize, out: &mut Out) -> Result<()> {
@@ -604,14 +657,31 @@ impl<'a> Doc<'a> {
         }
     }
 
+    /// A file's values each have bytes of their own, so 8 walks and value bytes per byte of the file means repeats;
+    /// every PSIN file and PSO resource of the package stays under it (the surveys).
+    fn fits(&self, out: &Out) -> Result<()> {
+        ensure!(out.cost <= 8 * self.d.len() + 1024, "PSIN: more values than the file holds bytes (arrays, references or texts that repeat one another, or elements of no size)");
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn leaf(&self, out: &mut Out, depth: usize, tag: &str, at: usize, ty: u8, len: usize, extra: u32) -> Result<()> {
         // a member's offset is not checked against its struct's size
         ensure!(at + len <= self.d.len(), "PSIN: a value past the end");
         out.cost += len;
+        let mut hex = !self.decoded(ty);
+        if ty == 68 && !hex {
+            let b = &self.d[at..at + len];
+            // the characters count before they are read, also those that stay hex: many values may share them
+            if is_long(b) {
+                out.cost += u16::from_le_bytes([b[8], b[9]]) as usize;
+                self.fits(out)?;
+            }
+            hex = self.string(b)?.is_none();
+        }
         if let Some((x, dict)) = &mut out.xml {
             let text = self.show(at, ty, len, extra, Some(dict));
-            let hex = if !self.decoded(ty) { " hex=\"1\"" } else { "" };
+            let hex = if hex { " hex=\"1\"" } else { "" };
             let _ = writeln!(x, "{}<{tag}{hex}>{}</{tag}>", "  ".repeat(depth), esc(&text));
         }
         out.leaves.push(Leaf { at, ty, len, extra });
@@ -623,10 +693,8 @@ impl<'a> Doc<'a> {
         // an array or map can name itself as its own element, and never gets to `walk_struct`
         ensure!(depth < 96, "PSIN nested too deep");
         let d = depth + 1;
-        // a file's values each have bytes of their own, so 8 walks and value bytes per byte of the file
-        // means repeats; every PSIN file and PSO resource of the package stays under it (the surveys)
         out.cost += 1;
-        ensure!(out.cost <= 8 * self.d.len() + 1024, "PSIN: more values than the file holds bytes (arrays or references that repeat one another, or elements of no size)");
+        self.fits(out)?;
         #[cfg(test)]
         out.seen.push(at);
         let name_of = |out: &Out, h: u32| match &out.xml { Some((_, dict)) => xml_name(dict, h), None => String::new() };
@@ -712,7 +780,7 @@ impl<'a> Doc<'a> {
                     }
                     self.close(out, d, tag);
                 }
-                None if BEFORE.get() == 0 && self.d.get(at..at + 16).is_some_and(|b| b.iter().all(|&x| x == 0)) => {
+                None if BEFORE.get() < 2 && self.d.get(at..at + 16).is_some_and(|b| b.iter().all(|&x| x == 0)) => {
                     // it has no item to copy, like a fixed array
                     if let Some(a) = &mut out.arrays {
                         a.push(None);
@@ -721,7 +789,7 @@ impl<'a> Doc<'a> {
                 }
                 None => self.leaf(out, d, tag, at, 117, room.min(self.d.len().saturating_sub(at)), 0)?,
             },
-            t if size(t).is_some() => self.leaf(out, d, tag, at, t, size(t).unwrap(), m.extra)?,
+            t if self.sized(t).is_some() => self.leaf(out, d, tag, at, t, self.sized(t).unwrap(), m.extra)?,
             // hex; the member type is kept for the survey (show and parse_value treat it as hex)
             t => self.leaf(out, d, tag, at, t, room.min(self.d.len().saturating_sub(at)), 0)?,
         }
@@ -763,7 +831,10 @@ impl<'a> Doc<'a> {
                 let name = self.enums.get(&extra).and_then(|vals| vals.iter().find(|x| x.0 == v)).and_then(|x| dict.and_then(|dict| (dict.0)(x.1)));
                 name.unwrap_or_else(|| v.to_string())
             }
-            _ => b.iter().map(|x| format!("{x:02x}")).collect(),
+            _ => {
+                let text = if ty == 68 { self.string(b).ok().flatten() } else { None };
+                text.unwrap_or_else(|| b.iter().map(|x| format!("{x:02x}")).collect())
+            }
         }
     }
 
@@ -825,9 +896,48 @@ impl<'a> Doc<'a> {
                     v.to_le_bytes()[..l.len].to_vec()
                 }
             },
+            68 => bail!("text is put in by `values`"),
             t => unreachable!("type {t} has no size"),
         };
         Ok(self.le(l.ty, &v))
+    }
+
+    /// What `text` makes of a value of type 68 whose bytes are `cur`; `hex`: marked as hex. Up to 14 bytes go in place
+    /// and longer ones to the block of characters, as in the game's files, where 15 bytes are never in place.
+    fn new_text(&self, text: &str, hex: bool, cur: &[u8]) -> Result<NewText> {
+        // text laid out over lines by an editor; else spaces are the text's own, as many of the game's have them
+        let t = if text.contains('\n') { text.trim() } else { text };
+        let set = |b: Vec<u8>| if b == cur { NewText::Same } else { NewText::Bytes(b) };
+        if hex {
+            let b = hex16(t.trim()).with_context(|| format!("{t:?}: 32 hex digits expected (to write text, take hex=\"1\" away)"))?;
+            // unedited: `leaf` has checked it
+            if b != cur {
+                self.string(&b)?;
+            }
+            return Ok(set(b));
+        }
+        if self.string(cur)?.as_deref() == Some(t) {
+            return Ok(NewText::Same);
+        }
+        // the 16 bytes as hex, as a patch made for an earlier build sets them
+        if let Some(b) = hex16(t).filter(|b| matches!(self.string(b), Ok(Some(_)))) {
+            return Ok(set(b));
+        }
+        if let Some(c) = t.chars().find(|&c| unshowable(c)) {
+            bail!("{t:?}: a text can not hold the character U+{:04X}", c as u32);
+        }
+        if t.len() <= 14 {
+            let mut b = vec![0; 16];
+            b[..t.len()].copy_from_slice(t.as_bytes());
+            b[15] = 0x80 | t.len() as u8;
+            return Ok(set(b));
+        }
+        ensure!(t.len() < 0xFFFF, "a text of {} bytes: at most 65,534 fit", t.len());
+        // the block its characters are in now, else the first block of characters
+        let own = if is_long(cur) { Some((cur[0] as usize) | (cur[1] as usize) << 8 | (cur[2] as usize & 0xF) << 16) } else { None };
+        let bi = own.or_else(|| self.blocks.iter().position(|b| b.0 == 0x10).map(|i| i + 1));
+        let bi = bi.with_context(|| format!("{t:?} is {} bytes: this file has no block of characters, so a text in it holds at most 14 bytes", t.len()))?;
+        Ok(NewText::Long(bi, t.to_string()))
     }
 
     /// The text builds before this one gave a value of type 48 (one f64) or 50 (two floats), which in
@@ -841,6 +951,22 @@ impl<'a> Doc<'a> {
             _ => None,
         }
     }
+}
+
+/// What a value of type 68 becomes (`Doc::new_text`).
+enum NewText {
+    Same,
+    Bytes(Vec<u8>),
+    /// text for the block of this number
+    Long(usize, String),
+}
+
+/// `to_xml` without names, as earlier builds showed the entry: `level` as in `BEFORE`, 1 to 3.
+pub fn to_xml_before(d: &[u8], virt: u64, level: u8) -> Result<Option<String>> {
+    BEFORE.set(level);
+    let xml = to_xml(d, virt, &Dict(&|_: u32| None));
+    BEFORE.set(0);
+    xml
 }
 
 /// The data of a PSIN entry or a PSO resource as XML; None when it is not of the kind decoded here.
@@ -864,15 +990,24 @@ pub fn to_xml(d: &[u8], virt: u64, dict: &Dict) -> Result<Option<String>> {
 /// `d` with the values of `xml` (as `to_xml` wrote it, edited) put in, in place; also the items it adds
 /// to arrays and maps (`grown`), which make a PSO resource's virtual block or a PSIN file longer.
 pub fn apply(d: &[u8], virt: u64, xml: &str) -> Result<Vec<u8>> {
-    let now = apply_as(d, virt, xml);
-    // XML of builds up to 0.9.9, and up to 0.9.4, which showed more as hex
+    // what is written has to read back: a text's hex may point many values at one long text, and earlier builds'
+    // forms (below) put it in unchecked
+    let back = |e: Vec<u8>| {
+        if e != d {
+            let virt = if virt > 0 { (virt + e.len() as u64).saturating_sub(d.len() as u64) } else { 0 };
+            to_xml(&e, virt, &Dict(&|_| None)).context("the changed file would not read back")?;
+        }
+        Ok(e)
+    };
+    let now = apply_as(d, virt, xml).and_then(back);
+    // XML of earlier builds, which showed more as hex (`BEFORE`)
     if now.is_err() && xml.contains("hex=\"1\"") {
-        for b in [1, 2] {
+        for b in [1, 2, 3] {
             BEFORE.set(b);
             let before = apply_as(d, virt, xml);
             BEFORE.set(0);
-            if before.is_ok() {
-                return before;
+            if let Ok(e) = before.and_then(back) {
+                return Ok(e);
             }
         }
     }
@@ -1241,7 +1376,7 @@ impl Copies<'_> {
         for (bi, b) in self.regions {
             let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
             let want = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?.2.next_multiple_of(doc.unit(bi));
-            let (c, nv, start, _) = append(&doc, &cur, v, bi, &b)?;
+            let (c, nv, start, _) = append(&doc, &cur, v, bi, &b, doc.unit(bi))?;
             ensure!(start == want, "the copies went in at 0x{start:x} of region {bi}, not 0x{want:x}");
             (cur, v) = (c, nv);
         }
@@ -1333,7 +1468,7 @@ fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec
     let count = items.len() / a.stride;
     ensure!(a.ty == 92 || count <= 0xFFFF, "an array of this kind holds at most 65,535 items");
     let bi = (a.refr & 0xF_FFFF) as usize;
-    let (mut out, nv, moved_to, (from, by)) = append(doc, d, virt, bi, items)?;
+    let (mut out, nv, moved_to, (from, by)) = append(doc, d, virt, bi, items, doc.unit(bi))?;
     let h = if a.at >= from { a.at + by } else { a.at };
     let r = (a.refr & 0xFF00_0000_0000_0000) | (moved_to as u64) << 20 | bi as u64;
     // the walk reads the count, not the capacity after it: a damaged file may end before it
@@ -1356,17 +1491,17 @@ fn place(doc: &Doc, d: &[u8], virt: usize, a: &Arr, items: &[u8]) -> Result<(Vec
 }
 
 /// `d` with region `bi` copied to the end of the virtual block and `extra` after it (at a multiple of
-/// 16 from the region's start): the bytes, the new virtual size, where `extra` starts in the region,
+/// `unit` from the region's start): the bytes, the new virtual size, where `extra` starts in the region,
 /// and from where the old bytes moved and by how much. A PSIN file: `append_psin`.
-fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
+fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8], unit: usize) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
     if d.starts_with(b"PSIN") {
-        return append_psin(doc, d, bi, extra);
+        return append_psin(doc, d, bi, extra, unit);
     }
     let &(_, at, len) = doc.blocks.get(bi.wrapping_sub(1)).context("a region not in the resource")?;
     let mut region = d[at..at + len].to_vec();
     // whole structures: the game steps through a region one structure at a time (0x144E95360), so a copy
     // put 16 bytes on, as before 0.9.7, was never constructed (V49: an added archetype's vtable stayed null)
-    region.resize(len.next_multiple_of(doc.unit(bi)), 0);
+    region.resize(len.next_multiple_of(unit), 0);
     let start = region.len();
     region.extend_from_slice(extra);
     ensure!(region.len() <= u32::MAX as usize, "a region would pass 4 GiB");
@@ -1392,17 +1527,17 @@ fn append(doc: &Doc, d: &[u8], virt: usize, bi: usize, extra: &[u8]) -> Result<(
     Ok((out, nv, start, (virt, nv - virt)))
 }
 
-/// `append` for a PSIN file: block `bi` grows in place by `extra` (at `Doc::unit` from its start; its
+/// `append` for a PSIN file: block `bi` grows in place by `extra` (at a multiple of `unit` from its start; its
 /// size counts no padding after it), and every byte after it (later blocks, then the other sections) moves on by the same amount. A
 /// reference is a block number and an offset in its block, so none changes; the block's size in the
 /// table and the PSIN section's length do. The checksum is the caller's (`grown`).
-fn append_psin(doc: &Doc, d: &[u8], bi: usize, extra: &[u8]) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
+fn append_psin(doc: &Doc, d: &[u8], bi: usize, extra: &[u8], unit: usize) -> Result<(Vec<u8>, usize, usize, (usize, usize))> {
     ensure!(!doc.be, "a PSIN file of the older form (PMAP, PSCH) cannot get items");
     let &(_, at, len) = doc.blocks.get(bi.wrapping_sub(1)).context("a block not in the file")?;
     let sec = u32::from_be_bytes(rd(d, 4)?) as usize;
     ensure!(at + len <= sec && sec <= d.len(), "PSIN: the block is past its section");
     let mut block = d[at..at + len].to_vec();
-    block.resize(len.next_multiple_of(doc.unit(bi)), 0);
+    block.resize(len.next_multiple_of(unit), 0);
     let start = block.len();
     block.extend_from_slice(extra);
     let size = block.len();
@@ -1420,7 +1555,7 @@ fn append_psin(doc: &Doc, d: &[u8], bi: usize, extra: &[u8]) -> Result<(Vec<u8>,
     Ok((out, 0, start, (from, by)))
 }
 
-/// `d` with the values of `x` put in, in place.
+/// `d` with the values of `x` put in, in place, but for new text too long for that (`lengthen`).
 fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let doc = Doc::parse(d, virt)?.context("this PSIN file is not of the kind whose data converts")?;
     let block = x.root_element().attribute("block");
@@ -1452,11 +1587,26 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let texts: Vec<(String, roxmltree::Node)> = x
         .descendants()
         .filter(|n| n.is_element() && !n.children().any(|c| c.is_element()) && !["n", "type", "null"].iter().any(|a| n.has_attribute(*a)))
-        .map(|n| (n.text().unwrap_or("").to_string(), n))
+        // all of it: a comment in it cuts it in parts
+        .map(|n| (n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect(), n))
         .collect();
     ensure!(texts.len() == leaves.len(), "the XML has {} values, the entry {}: only values can change, not array sizes or references{old}", texts.len(), leaves.len());
     let mut res = d.to_vec();
+    let mut long = Vec::new();
     for ((text, node), l) in texts.iter().zip(&leaves) {
+        if l.ty == 68 && doc.decoded(68) {
+            let to = &mut res[l.at..l.at + 16];
+            let at = || format!("<{}> (line {})", node.tag_name().name(), x.text_pos_at(node.range().start).row);
+            let spaced = !text.contains('\n') && text.trim() != text && node.children().any(|c| c.is_comment());
+            ensure!(!spaced, "{}: {text:?} has a comment, and a space at its start or end that may not be the text's: take the comment out", at());
+            let new = doc.new_text(text, node.attribute("hex") == Some("1"), &d[l.at..l.at + 16]);
+            match new.with_context(at)? {
+                NewText::Same => {}
+                NewText::Bytes(b) => to.copy_from_slice(&b),
+                NewText::Long(bi, t) => long.push((l.at, bi, t)),
+            }
+            continue;
+        }
         // unchanged: the same text as written (names aside, or as builds before wrote it), or the same bytes
         if doc.show(l.at, l.ty, l.len, l.extra, None) == text.trim() || doc.shown_before(l).is_some_and(|s| s == text.trim()) {
             continue;
@@ -1466,11 +1616,45 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
             res[l.at..l.at + l.len].copy_from_slice(&bytes);
         }
     }
+    let mut res = lengthen(res, virt as usize, long)?;
     // a resource has no CHKS
     if res != d && psin {
         checksum(&mut res);
     }
     Ok(res)
+}
+
+/// `d` with each text of `long` (where its 16 bytes are, its block, the text) in its block: at the block's end,
+/// one right after the other as in the game's own files, each with a closing zero, and the 16 bytes pointed at it. Characters
+/// that are there already never change, as other values may point at them. Two values with the same text get one each: the
+/// reader counts a text for every value that has it (`fits`), so the file grows by as much.
+fn lengthen(mut d: Vec<u8>, virt: usize, mut long: Vec<(usize, usize, String)>) -> Result<Vec<u8>> {
+    let blocks: std::collections::BTreeSet<usize> = long.iter().map(|x| x.1).collect();
+    let mut virt = virt;
+    for bi in blocks {
+        let mut chars = Vec::new();
+        for (_, _, t) in long.iter().filter(|x| x.1 == bi) {
+            chars.extend_from_slice(t.as_bytes());
+            chars.push(0);
+        }
+        let doc = Doc::parse(&d, virt as u64)?.context("this PSIN file is not of the kind whose data converts")?;
+        let (mut out, nv, mut start, (from, by)) = append(&doc, &d, virt, bi, &chars, 1)?;
+        for (at, b, t) in &mut long {
+            if *at >= from {
+                *at += by;
+            }
+            if *b == bi {
+                let (r, n) = ((start as u64) << 20 | bi as u64, t.len() as u16);
+                start += t.len() + 1;
+                out[*at..*at + 8].copy_from_slice(&r.to_le_bytes());
+                out[*at + 8..*at + 10].copy_from_slice(&n.to_le_bytes());
+                out[*at + 10..*at + 12].copy_from_slice(&(n + 1).to_le_bytes());
+                out[*at + 12..*at + 16].copy_from_slice(&1u32.to_le_bytes());
+            }
+        }
+        (d, virt) = (out, nv);
+    }
+    Ok(d)
 }
 
 /// That `given` (an element of `x`, as a modder edited it) has the names, array sizes, types and
@@ -1894,7 +2078,7 @@ pub(crate) mod tests {
         let x = plain_xml(&d);
         assert!(x.contains("<_0x00000051 n=\"0\" />"), "{x}");
         assert_eq!(apply(&d, 0, &x).unwrap(), d);
-        BEFORE.set(1);
+        BEFORE.set(2);
         let old = plain_xml(&d);
         BEFORE.set(0);
         assert!(old.contains("<_0x00000051 hex=\"1\">"), "{old}");
@@ -2213,6 +2397,310 @@ pub(crate) mod tests {
         assert!(format!("{:#}", apply(&d, 0, &z).unwrap_err()).contains("no item of the array has the shape of this one"));
     }
 
+    /// A value of type 68: in place, or at `at` of block `bi`.
+    pub(crate) fn short(t: &str) -> Vec<u8> {
+        let mut b = t.as_bytes().to_vec();
+        b.resize(15, 0);
+        b.push(0x80 | t.len() as u8);
+        b
+    }
+
+    pub(crate) fn far(bi: u64, at: u64, n: u16) -> Vec<u8> {
+        [&(at << 20 | bi).to_le_bytes()[..], &n.to_le_bytes(), &(n + 1).to_le_bytes(), &[1, 0, 0, 0]].concat()
+    }
+
+    /// The schema of a struct with a text (0x61) and a list of texts (`_0xBDA5F9F5`), as the game's list of cars.
+    const TEXTS: &[(u32, u32, u8, u16, u32)] = &[(0x61, 0, 68, 0, 0), (0xBDA5_F9F5, 16, 92, 2, 0), (0x100, 0, 68, 0, 0)];
+    const CHARS: &[u8] = b"base_game/vehicleinfo\0other_pack/vehicleinfo\0";
+
+    fn texts_root(one: &[u8], n: u32) -> Vec<u8> {
+        [one, &n.to_le_bytes(), &n.to_le_bytes(), &1u64.to_le_bytes()].concat()
+    }
+
+    /// Blocks: 1 the list, 2 the characters, 3 the root, 4 what comes after. Two values share one text.
+    pub(crate) fn texts() -> Vec<u8> {
+        let list = [far(2, 0, 21), short("base/a"), far(2, 22, 22), vec![0; 16]].concat();
+        psin(&[(0x44, list), (0x10, CHARS.to_vec()), (0xC1, texts_root(&far(2, 0, 21), 4)), (0x4A, u32s(&[1, 2, 3]))], &[(0xC1, 0x20, TEXTS)], 3)
+    }
+
+    const LIST: &str = "  <_0xBDA5F9F5 n=\"4\">\n    <Item>base_game/vehicleinfo</Item>\n    <Item>base/a</Item>\n    <Item>other_pack/vehicleinfo</Item>\n    <Item></Item>\n  </_0xBDA5F9F5>\n";
+
+    fn block(d: &[u8], virt: u64, bi: usize) -> Vec<u8> {
+        let doc = Doc::parse(d, virt).unwrap().unwrap();
+        let (_, at, n) = doc.blocks[bi - 1];
+        d[at..at + n].to_vec()
+    }
+
+    #[test]
+    fn text_is_shown_and_changed() {
+        let d = texts();
+        let x = plain_xml(&d);
+        assert!(x.contains("  <_0x00000061>base_game/vehicleinfo</_0x00000061>\n") && x.contains(LIST), "{x}");
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        let one = |t: &str| x.replacen("<_0x00000061>base_game/vehicleinfo<", &format!("<_0x00000061>{t}<"), 1);
+        // 14 bytes in place, 15 with the characters; other values that point at the old text keep it
+        for (t, long) in [("", false), ("a", false), ("  two  spaces ", false), ("abcdefghijklmn", false), ("abcdefghijklmno", true), (" h\u{e9} &lt;&amp;&gt; \u{4e16}\u{754c}", true)] {
+            let y = one(t);
+            let e = apply(&d, 0, &y).unwrap();
+            assert_eq!(plain_xml(&e), y, "{t}");
+            let raw = t.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+            let want = if long { [CHARS, raw.as_bytes(), &[0]].concat() } else { CHARS.to_vec() };
+            assert_eq!(block(&e, 0, 2), want, "{t}");
+            let value = if long { far(2, CHARS.len() as u64, raw.len() as u16) } else { short(&raw) };
+            assert!(block(&e, 0, 3)[..16] == value || raw.is_empty() && block(&e, 0, 3)[..16] == [0; 16], "{t}");
+            assert_eq!((block(&e, 0, 1), block(&e, 0, 4)), (block(&d, 0, 1), block(&d, 0, 4)));
+            let mut again = e.clone();
+            checksum(&mut again);
+            assert_eq!(again, e, "the checksum is right");
+            assert_eq!(apply(&e, 0, &y).unwrap(), e);
+        }
+        // the longest, one more, and what no text can hold
+        let most = "x".repeat(0xFFFE);
+        assert_eq!(plain_xml(&apply(&d, 0, &one(&most)).unwrap()), one(&most));
+        for t in ["x".repeat(0xFFFF), "a\tb".into(), "a\nb".into()] {
+            let e = format!("{:#}", apply(&d, 0, &one(&t)).unwrap_err());
+            assert!(e.contains("_0x00000061") && e.len() < 400, "{}", &e[..200.min(e.len())]);
+        }
+    }
+
+    #[test]
+    fn a_list_of_text_gets_items() {
+        let d = texts();
+        let x = plain_xml(&d);
+        // the last item, which new ones are copies of, is a long one that others share, or empty
+        for last in ["base_game/vehicleinfo", ""] {
+            let new = "    <Item>vrcar1</Item>\n    <Item>vrcar1/vehicleinfo</Item>\n    <Item>vrcar1/vehicleinfo</Item>\n    <Item>base_game/vehicleinfo</Item>\n    <Item></Item>\n";
+            let d = apply(&d, 0, &x.replace("    <Item></Item>\n", &format!("    <Item>{last}</Item>\n"))).unwrap();
+            let y = plain_xml(&d).replace("  </_0xBDA5F9F5>", &format!("{new}  </_0xBDA5F9F5>")).replace("n=\"4\"", "n=\"9\"");
+            let e = apply(&d, 0, &y).unwrap();
+            assert_eq!(plain_xml(&e), y);
+            let has = |b: Vec<u8>, t: &[u8]| b.windows(t.len()).filter(|w| *w == t).count();
+            assert_eq!(has(block(&e, 0, 2), b"vrcar1/vehicleinfo\0"), 2, "a text for each");
+        }
+        // in the place it is marked for; one can't be taken out, as in any other array
+        let y = x.replace("    <Item>base/a</Item>\n", "    <Item new=\"1\">vrcar2/vehicleinfo</Item>\n    <Item>base/a</Item>\n").replace("n=\"4\"", "n=\"5\"");
+        let e = apply(&d, 0, &y).unwrap();
+        assert_eq!(plain_xml(&e), y.replace("<Item new=\"1\">vrcar2", "<Item>vrcar2"));
+        let z = plain_xml(&e).replace("    <Item>vrcar2/vehicleinfo</Item>\n", "").replace("n=\"5\"", "n=\"4\"");
+        let refused = format!("{:#}", apply(&e, 0, &z).unwrap_err());
+        assert!(refused.contains("items cannot be removed"), "{refused}");
+    }
+
+    /// What is written reads back: the reader counts a text for every value that has it.
+    #[test]
+    fn many_items_of_one_text_read_back() {
+        let d = texts();
+        let t = "x".repeat(200);
+        let with = |x: &str, item: &str, n: usize| x.replace("  </_0xBDA5F9F5>", &format!("{}  </_0xBDA5F9F5>", format!("    {item}\n").repeat(n))).replace("n=\"4\"", &format!("n=\"{}\"", 4 + n));
+        let y = with(&plain_xml(&d), &format!("<Item>{t}</Item>"), 300);
+        assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), y);
+        // many that point at one text there is: refused as it is written, not when it is read
+        let one = apply(&d, 0, &plain_xml(&d).replacen(">base_game/vehicleinfo<", &format!(">{t}<"), 1)).unwrap();
+        let far: String = far(2, CHARS.len() as u64, 200).iter().map(|b| format!("{b:02x}")).collect();
+        let some = |n| apply(&one, 0, &with(&plain_xml(&one), &format!("<Item hex=\"1\">{far}</Item>"), n));
+        assert_eq!(plain_xml(&some(3).unwrap()).matches(&t).count(), 4);
+        let e = format!("{:#}", some(300).unwrap_err());
+        assert!(e.contains("would not read back") && e.contains("more values than the file holds bytes"), "{e}");
+    }
+
+    /// An item of structs with a long text and a list of them: its copy's texts change, the item's do not.
+    #[test]
+    fn a_copied_item_with_text_leaves_the_others() {
+        let item: &[_] = &[(0x51, 0, 68, 0, 0), (0x52, 16, 82, 2, 0), (0x100, 0, 68, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 5, 0, 0xA1)];
+        let array = |bi: u64| [&bi.to_le_bytes()[..], &[1, 0, 1, 0, 0, 0, 0, 0]].concat();
+        let d = psin(&[(0xA1, [far(3, 0, 21), array(2)].concat()), (0x44, far(3, 0, 21)), (0x10, CHARS.to_vec()), (0xC1, array(1))], &[(0xA1, 0x20, item), (0xC1, 0x10, top)], 4);
+        let x = plain_xml(&d);
+        let i = x.find("    <Item").unwrap();
+        let j = i + x[i..].find("\n    </Item>\n").unwrap() + 13;
+        assert_eq!(x[i..j].matches("base_game/vehicleinfo").count(), 2, "{x}");
+        for (a, b) in [("base_game/vehicleinfo", "base_game/vehicleinfo"), ("vrcar1/vehicleinfo", "vrcar1/v"), ("vrcar1/vehicleinfo", "vrcar2/vehicleinfo")] {
+            let k = x[i..j].rfind("base_game/vehicleinfo").unwrap();
+            let copy = format!("{}{b}{}", x[i..i + k].replacen("base_game/vehicleinfo", a, 1), &x[i + k + 21..j]);
+            let y = format!("{}{copy}{}", &x[..j], &x[j..]).replace("<_0x00000061 n=\"1\">", "<_0x00000061 n=\"2\">");
+            assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), y);
+        }
+    }
+
+    #[test]
+    fn a_resource_gets_text() {
+        let list = [far(2, 0, 21), short("base/a")].concat();
+        let root = texts_root(&far(2, 22, 22), 2);
+        let (d, virt) = resource::tests::resource(&[(0xC1, 0x20, TEXTS)], (0xE1, &[]), &[(0x44, list), (0x10, CHARS.to_vec()), (0xC1, root)], 3);
+        let none = |_: u32| None;
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains("<_0x00000061>other_pack/vehicleinfo<") && x.contains("<Item>base/a</Item>"), "{x}");
+        assert_eq!(apply(&d, virt, &x).unwrap(), d);
+        let y = x.replace("    <Item>base/a</Item>\n", "    <Item>base/a</Item>\n    <Item>vrcar1/vehicleinfo</Item>\n    <Item>vrcar2</Item>\n").replace("n=\"2\"", "n=\"4\"").replace("other_pack", "one_more_pack");
+        let e = apply(&d, virt, &y).unwrap();
+        let nv = (e.len() - (d.len() - virt as usize)) as u64;
+        assert!(nv > virt && nv % 16 == 0);
+        assert_eq!(to_xml(&e, nv, &Dict(&none)).unwrap().unwrap(), y);
+    }
+
+    /// XML that earlier builds wrote, with text and a list of it as hex, is taken as it was.
+    #[test]
+    fn old_xml_with_text_as_hex_applies() {
+        let d = texts();
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let one = hex(&far(2, 0, 21));
+        let list = format!("0400000004000000{}", hex(&1u64.to_le_bytes()));
+        for level in 1..=3 {
+            let old = to_xml_before(&d, 0, level).unwrap().unwrap();
+            assert!(old.contains(&format!("<_0x00000061 hex=\"1\">{one}</_0x00000061>")) && old.contains(&format!("<_0xBDA5F9F5 hex=\"1\">{list}</_0xBDA5F9F5>")), "{old}");
+            assert_eq!(apply(&d, 0, &old).unwrap(), d);
+            let e = apply(&d, 0, &old.replace(&one, &hex(&short("vrcar1"))).replace(&list, &list.replacen("04", "03", 1))).unwrap();
+            assert_eq!(plain_xml(&e), plain_xml(&d).replacen(">base_game/vehicleinfo<", ">vrcar1<", 1).replace("n=\"4\"", "n=\"3\"").replace("    <Item></Item>\n", ""));
+        }
+        // a single value's hex in XML of this build
+        let x = plain_xml(&d);
+        let y = x.replacen("<_0x00000061>base_game/vehicleinfo", &format!("<_0x00000061 hex=\"1\">{}", hex(&short("vrcar1"))), 1);
+        assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), x.replacen(">base_game/vehicleinfo<", ">vrcar1<", 1));
+    }
+
+    #[test]
+    fn odd_and_damaged_text() {
+        let file = |one: &[u8], chars: &[u8]| psin(&[(0x44, short("a")), (0x10, chars.to_vec()), (0xC1, texts_root(one, 1))], &[(0xC1, 0x20, TEXTS)], 3);
+        // 15 bytes in place, which the game's files do not have, both empty forms, and no closing zero
+        let xs = "x".repeat(47);
+        for (one, text) in [([b"abcdefghijklmno".to_vec(), vec![0x8F]].concat(), "abcdefghijklmno"), (vec![0; 16], ""), (short(""), ""), (far(2, 0, 47), &xs)] {
+            let d = file(&one, &[b'x'; 47]);
+            let x = plain_xml(&d);
+            assert!(x.contains(&format!("<_0x00000061>{text}</_0x00000061>")), "{x}");
+            assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        }
+        // no text in XML gives these back: hex, and they may still be changed
+        let mut tail = short("ab");
+        tail[9] = 7;
+        let latin = [&b"caf\xE9"[..], &[0; 11], &[0x84]].concat();
+        for one in [tail, short("a\tb"), latin, far(2, 0, 46)] {
+            let d = file(&one, &[&[0xE9; 46][..], &[0]].concat());
+            let x = plain_xml(&d);
+            let hex: String = one.iter().map(|b| format!("{b:02x}")).collect();
+            assert!(x.contains(&format!("<_0x00000061 hex=\"1\">{hex}</_0x00000061>")), "{x}");
+            assert_eq!(apply(&d, 0, &x).unwrap(), d);
+            let y = x.replace(&format!(" hex=\"1\">{hex}"), ">vrcar1/vehicleinfo");
+            assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), y);
+        }
+        // a length past the block, a reference outside it or to no block
+        for one in [far(2, 0, 48), far(2, 40, 8), far(2, 48, 1), far(9, 0, 1), far(2, 0, 0xFFFE)] {
+            assert!(to_xml(&file(&one, &[b'x'; 47]), 0, &Dict(&|_| None)).is_err(), "{one:02x?}");
+        }
+        // many values of one large text would make far more XML than the file has bytes
+        let many = (0..5000).flat_map(|_| far(2, 0, 60_000)).collect::<Vec<_>>();
+        let d = psin(&[(0x44, many), (0x10, [vec![b'x'; 60_000], vec![0]].concat()), (0xC1, texts_root(&short("a"), 5000))], &[(0xC1, 0x20, TEXTS)], 3);
+        assert!(to_xml(&d, 0, &Dict(&|_| None)).is_err());
+        // nor are they read for each value when they are no text, and stay hex
+        let many = |n: u32| {
+            let rows = (0..n).flat_map(|_| far(2, 0, 60_000)).collect::<Vec<_>>();
+            psin(&[(0x44, rows), (0x10, [vec![b'x'; 59_999], vec![1, 0]].concat()), (0xC1, texts_root(&short("a"), n))], &[(0xC1, 0x20, TEXTS)], 3)
+        };
+        assert_eq!(plain_xml(&many(5)).matches("<Item hex=\"1\">").count(), 5);
+        let e = format!("{:#}", to_xml(&many(5000), 0, &Dict(&|_| None)).unwrap_err());
+        assert!(e.contains("more values than the file holds bytes"), "{e}");
+        // a count past the file
+        let d = psin(&[(0x44, short("a")), (0xC1, texts_root(&short("a"), u32::MAX))], &[(0xC1, 0x20, TEXTS)], 2);
+        assert!(to_xml(&d, 0, &Dict(&|_| None)).is_err());
+        // no block of characters: short text goes in, long is refused
+        let d = psin(&[(0x44, short("a")), (0xC1, texts_root(&short("a"), 1))], &[(0xC1, 0x20, TEXTS)], 2);
+        let y = |t: &str| plain_xml(&d).replace("<Item>a<", &format!("<Item>{t}<"));
+        assert_eq!(plain_xml(&apply(&d, 0, &y("vrcar1")).unwrap()), y("vrcar1"));
+        let e = format!("{:#}", apply(&d, 0, &y("vrcar1/vehicleinfo")).unwrap_err());
+        assert!(e.contains("block"), "{e}");
+    }
+
+    /// Bytes that are no text are refused in the older forms too, where nothing but the bytes tells it is one.
+    #[test]
+    fn bad_hex_for_a_text_is_refused() {
+        // one text and no list of them, so the XML of this build has the shape of the older one's
+        let d = psin(&[(0x10, CHARS.to_vec()), (0xC1, short("a"))], &[(0xC1, 0x10, &TEXTS[..1])], 2);
+        let x = plain_xml(&d);
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let with = |t: &str| x.replace("<_0x00000061>a<", &format!("<_0x00000061 hex=\"1\">{t}<"));
+        for (t, why) in [("000102030405060708090a0b0c0d0ee8".to_string(), "a text of 104 bytes"), (hex(&far(9, 0, 1)), "a text"), (hex(&far(1, 40, 9)), "past the end")] {
+            let e = format!("{:#}", apply(&d, 0, &with(&t)).unwrap_err());
+            assert!(e.contains("_0x00000061") && e.contains(why), "{e}");
+        }
+        assert_eq!(plain_xml(&apply(&d, 0, &with(&hex(&far(1, 22, 22)))).unwrap()), x.replace(">a<", ">other_pack/vehicleinfo<"));
+        // a list whose count or reference is bad, in the older form's hex
+        let d = texts();
+        let old = to_xml_before(&d, 0, 1).unwrap().unwrap();
+        for bad in ["ff000000ff0000000100000000000000", "04000000040000000900000000000000"] {
+            let y = old.replace("04000000040000000100000000000000", bad);
+            assert!(y != old && apply(&d, 0, &y).is_err(), "{bad}");
+        }
+    }
+
+    /// A long text whose place in the struct has 24 bytes, and a list.
+    pub(crate) fn wide() -> Vec<u8> {
+        let at: &[_] = &[(0x61, 0, 68, 0, 0), (0xBDA5_F9F5, 24, 92, 2, 0), (0x100, 0, 68, 0, 0)];
+        let root = [&far(2, 0, 21)[..], &[0; 8], &[2, 0, 0, 0, 2, 0, 0, 0], &1u64.to_le_bytes()].concat();
+        psin(&[(0x44, [far(2, 22, 22), short("base/a")].concat()), (0x10, CHARS.to_vec()), (0xC1, root)], &[(0xC1, 0x28, at)], 3)
+    }
+
+    /// What vicerpf 0.9.9 wrote for `wide`.
+    pub(crate) const WIDE_099: &str = r#"<?xml version="1.0"?>
+<!-- PSIN data (vicerpf): values may be edited, items added to an array or a map (copy an <Item>, set n; mark it new="1" to put it in where it is, not at the end) or taken out (<Item delete="1">); references may not change -->
+<_0x000000C1 type="_0x000000C1" block="3">
+  <_0x00000061 hex="1">020000000000000015001600010000000000000000000000</_0x00000061>
+  <_0xBDA5F9F5 hex="1">02000000020000000100000000000000</_0xBDA5F9F5>
+</_0x000000C1>
+"#;
+
+    #[test]
+    fn xml_of_0_9_9_applies() {
+        let d = wide();
+        assert_eq!(apply(&d, 0, WIDE_099).unwrap(), d);
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let one = hex(&far(2, 0, 21));
+        let e = apply(&d, 0, &WIDE_099.replace(&one, &hex(&short("vrcar1"))).replace("0200000002000000", "0100000001000000")).unwrap();
+        assert_eq!(plain_xml(&e), plain_xml(&d).replace(">base_game/vehicleinfo<", ">vrcar1<").replace("n=\"2\"", "n=\"1\"").replace("    <Item>base/a</Item>\n", ""));
+        assert!(apply(&d, 0, &WIDE_099.replace(&one, "000102030405060708090a0b0c0d0ee8")).is_err());
+    }
+
+    #[test]
+    fn a_comment_does_not_cut_a_text() {
+        let d = texts();
+        let x = plain_xml(&d);
+        let one = |t: &str| x.replace("<Item>base/a</Item>", &format!("<Item>{t}</Item>"));
+        for t in ["<!-- mine -->vrcar1/vehicleinfo", "vrcar1/<!-- mine -->vehicleinfo", "vrcar1/vehicleinfo<!-- mine -->", "\n      <!-- mine -->\n      vrcar1/vehicleinfo\n    "] {
+            assert_eq!(plain_xml(&apply(&d, 0, &one(t)).unwrap()), one("vrcar1/vehicleinfo"), "{t}");
+        }
+        assert_eq!(apply(&d, 0, &one("base/<!-- mine -->a")).unwrap(), d);
+        let e = format!("{:#}", apply(&d, 0, &one("vrcar1 <!-- mine -->")).unwrap_err());
+        assert!(e.contains("take the comment out"), "{e}");
+    }
+
+    /// Two blocks of characters: a long text's new one goes to the block it is in, a short one's to the first.
+    #[test]
+    fn two_blocks_of_characters() {
+        let other = b"more/vehicleinfo\0";
+        let d = psin(&[(0x44, short("a")), (0x10, CHARS.to_vec()), (0xC1, texts_root(&far(4, 0, 16), 1)), (0x10, other.to_vec())], &[(0xC1, 0x20, TEXTS)], 3);
+        let x = plain_xml(&d);
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        let y = x.replace(">more/vehicleinfo<", ">vrcar1/vehicleinfo<").replace("<Item>a<", "<Item>vrcar2/vehicleinfo<");
+        let e = apply(&d, 0, &y).unwrap();
+        assert_eq!(plain_xml(&e), y);
+        assert_eq!(block(&e, 0, 2), [CHARS, b"vrcar2/vehicleinfo\0"].concat());
+        assert_eq!(block(&e, 0, 4), [&other[..], b"vrcar1/vehicleinfo\0"].concat());
+    }
+
+    /// A list of texts and one of hashes, and no block of characters.
+    pub(crate) fn text_and_hashes() -> Vec<u8> {
+        let two: &[_] = &[(0xBDA5_F9F5, 0, 92, 1, 0), (0x100, 0, 68, 0, 0), (0x62, 16, 92, 3, 0), (0x100, 0, 74, 0, 0)];
+        let list = |bi: u64| [&[1, 0, 0, 0, 1, 0, 0, 0][..], &bi.to_le_bytes()].concat();
+        psin(&[(0x44, short("a")), (0x4A, u32s(&[0x1234_5678])), (0xC1, [list(1), list(2)].concat())], &[(0xC1, 0x20, two)], 3)
+    }
+
+    /// The older form's layout of text is not known: it stays hex.
+    #[test]
+    fn older_text_stays_hex() {
+        let d = older(&[(0xC1C1, vec![7; 32])], 1, &[(0xC1C1, 32, &[(0x61, 200, 0, 0, 0)])], &[]);
+        let x = plain_xml(&d);
+        assert!(x.contains(&format!("<_0x00000061 hex=\"1\">{}</_0x00000061>", "07".repeat(32))), "{x}");
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+    }
+
     /// The item catalogs' form: an item's labels are an array of type 77 (a text label's hash) in a block
     /// of their own. A copy of the item gets labels of its own, so its label changes apart from the
     /// item it copies; XML of builds that showed type 77 as hex still applies.
@@ -2240,7 +2728,7 @@ pub(crate) mod tests {
         let pool = &g[doc.blocks[1].1..doc.blocks[1].1 + 8];
         assert_eq!(pool, &u32s(&[0x1111_1111, 0xB77A_8708])[..], "the item's label stays");
         // as builds up to 0.9.4 wrote it: hex, a label edited in place
-        BEFORE.set(2);
+        BEFORE.set(3);
         let old = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
         BEFORE.set(0);
         assert!(old.contains("<_0x00000051 hex=\"1\">3268187300000000</_0x00000051>"), "{old}");
