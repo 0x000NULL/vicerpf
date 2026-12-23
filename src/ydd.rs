@@ -271,8 +271,11 @@ const MIDDLE: [usize; 2] = [20_000, 8_000];
 const FAR: usize = 4_000;
 
 /// The body for each of a ped's three files, in the order of `newped`'s levels: the middle one, close by and far away. Each
-/// has a mesh for each of its levels.
+/// has a mesh for each of its levels. A body that no part can hold stays as it is, and writing it says what is too much.
 fn by_distance(mesh: Mesh) -> [Vec<Mesh>; 3] {
+    if !pedwrite::fits(&mesh.shape) {
+        return [vec![mesh.clone()], vec![mesh.clone()], vec![mesh]];
+    }
     let less = |mesh: &Mesh, most: usize| if mesh.shape.triangles.len() > most { thin(mesh, most, 65_000) } else { mesh.clone() };
     let one = less(&mesh, MIDDLE[0]);
     let two = less(&one, MIDDLE[1]);
@@ -1207,6 +1210,9 @@ mod tests {
         assert!((19_000..=20_000).contains(&middle[0]) && (7_500..=8_000).contains(&middle[1]) && (3_500..=4_000).contains(&far[0]), "{middle:?} {far:?}");
         // a light body stays as it is everywhere
         assert_eq!(counts(&by_distance(sheet(40))), [vec![3200, 3200], vec![3200], vec![3200]]);
+
+        // and so does one that is too large to write
+        assert_eq!(counts(&by_distance(sheet(190))), [[72_200]; 3]);
 
         // the levels of the written part: the first has two geometries, and the second of those is left empty
         let donor = carwrite::to_sized(&part(), VIRT);

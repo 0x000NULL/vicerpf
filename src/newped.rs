@@ -705,15 +705,21 @@ fn left_beside(out: &Path) -> Option<PathBuf> {
     std::fs::read_dir(parent).ok()?.flatten().find(|e| theirs(&e.file_name().to_string_lossy())).map(|e| e.path())
 }
 
+/// Stops when `out` is gone and the folder it was is still beside it, so it is not made anew without what it had.
+fn none_left(out: &Path) -> Result<()> {
+    if let (false, Some(was)) = (out.exists(), left_beside(out)) {
+        bail!("a command was stopped while it wrote {}, and {} is that folder as it was before: rename it back, or move it away if you don't need it", out.display(), was.display());
+    }
+    Ok(())
+}
+
 /// Writes `files` as the folder `out`: beside it first, so a folder that is there stays as it was until all is written.
 pub(crate) fn write_folder(out: &Path, files: &BTreeMap<String, Vec<u8>>, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
     let beside = |what: &str| -> Result<PathBuf> {
         let name = out.file_name().with_context(|| format!("{} is not a folder to write", out.display()))?.to_string_lossy();
         Ok(out.with_file_name(format!("{name}.{what}-{}", std::process::id())))
     };
-    if let (false, Some(was)) = (out.exists(), left_beside(out)) {
-        bail!("a command was stopped while it wrote {}, and {} is that folder as it was before: rename it back, or move it away if you don't need it", out.display(), was.display());
-    }
+    none_left(out)?;
     let (tmp, old) = (beside("partial")?, beside("old")?);
     let write = || -> Result<()> {
         for (f, b) in files {
@@ -750,6 +756,7 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     crate::mcp::out_allowed(c.game, c.out)?;
     ensure!(c.body.is_none() || c.picture.is_some(), "--body needs --picture: the donor's picture is painted for its own body");
     let build = crate::mods::game_build(c.game)?;
+    none_left(c.out)?;
     let there = before(c.out, &build)?;
     named_after(c.out)?;
     let mut peds = there.clone().unwrap_or_default();
