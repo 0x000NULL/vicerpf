@@ -1154,7 +1154,8 @@ model, at every level of detail. Skeletons, collision data and other parts of a 
 A model's archive also lists its textures (column 0x97C27D974803FFEC). The game makes the listed ones ready for the far
 levels, and a model without the list draws blank from about 10 m. Thanks to GTSuya-Studio for finding that (#18, #19).
 vicerpf writes the list for you, from the textures the model names, when you add a model or replace one with a model
-that names other textures. `add --textures a,b` gives a list by hand. Added models have not been tried in the game yet.
+that names other textures. `add --textures a,b` gives a list by hand. An added model from a pack of your own
+draws in the game (below). One added to an archive of the game has not been seen to draw yet.
 
 Collision (`.zbn`) can be added too. It is stored as a resource, also in an archive whose
 `.zbn` files were all taken out. The game loads it by a box in the archive's own table, which vicerpf writes from the
@@ -1236,6 +1237,32 @@ the same fields, so a tool can answer the game's read of a chunk from memory. BC
 ViceHook logged of `ttdb_vehicles_loose_1_1.ttpf` under larp: each offset found, with the same compressed and inflated
 sizes, and with the texture's own image every chunk equal to the game's chunk inflated
 (`ttpf::tests::a_stores_chunks_are_the_reads_the_game_makes`, VICERPF_GAME_DIR).
+
+### A pack of your own
+
+New props can go in a pack of your own, so no big archive of the game has to be built again. Two such packs drew their
+prop in the game (LARP, with a mod loader newer than v0.2.5). With v0.2.5 or older the game stops at start. The two
+ways below differ in when the pack is mounted and in how the game is told to load the `.ztyp`.
+
+1. Make the two inner archives with `repack --only --like`: one from a stock archive of props with your `.zdr`, one from
+   a stock `_metadata.rpf` with your `.ztyp`. `--only` leaves the stock entries out. Give each file its real name.
+2. Write `setup2.xml`, `content.xml` and `changesets/<name>.meta` after those of a stock pack. The change set names the
+   two archives as `$(target)/data/<file>.rpf`, type `RPF_FILE`, and `setup2.xml` puts it in `GROUP_DEFAULT`.
+3. Build the pack from a folder with those files in it: `repack <stock pack .rpf> <folder> --only -o <name>.rpf`.
+4. Copy it to `rpf/pack/<name>/<name>.rpf` in the mods folder. `mod install` can't carry a whole new pack yet.
+5. Add three pairs to the mount table (`appdata0.rpf/install.dat`), as FORMAT.md says under "Which archives the game
+   mounts", and their keys to one install set.
+
+| | At session start | At game start |
+|---|---|---|
+| Install set | `0xAEE74B7D`, where `core_restofworld` is | `0xC1FA30C2` |
+| Group in the pack's pair | 0 | `GROUP_DEFAULT` |
+| The `.ztyp` | made with `--like` from an entry that has the `DLC_ITYP_REQUEST` tag, such as `am_cvar.ztyp` in `am_cvar_metadata.rpf`. No line for it in a change set | a second change set in the group `INIT_LEVEL_WITH_MAP_UNLOADED_PRE`, with one line for the file: `$(target)/data/<name>.ityp`, type `DLC_ITYP_REQUEST` |
+| A pack that can't be mounted | nothing happens, and the prop is missing | the game stops |
+
+Start with the first one, it's how the game's own prop packs do it. A `.ztyp` with neither the tag nor the line doesn't
+work: the game loads it and lets it go again before you can see the prop. A `PERMANENT_ITYP_FILE` line in a pack of
+your own does nothing. Both packs were in the game at the same time, so neither has been tried alone.
 
 ## GTA V mods
 

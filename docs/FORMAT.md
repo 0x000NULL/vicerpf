@@ -149,7 +149,7 @@ archive in the chain was rebuilt.
 | 0x354D34A2F99040D1 | 28 | (trailer, 970 archives) the box of a collision resource (type 6, `.zbn`): { f32 minimum xyz, f32 maximum xyz, u8 kind, 3 zero bytes } (read at 0x143E5CA90; Type 6 below) |
 | 0xEACDFB5A68C99445 | 4 | (trailer, 315 archives) not decoded; no u32 of its 2,749 rows resolves into the area after the rows, so it points at nothing in the TOC |
 | 0x658E1EF6E7B629CA, 0x938FA71DA04CF30D | 80, 96 | (trailer, 316 and 59 archives) not decoded; neither hash is in the executable (as 8 bytes), so the game does not read them |
-| 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0) |
+| 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0). On a `.ztyp` entry the tag `DLC_ITYP_REQUEST` (0x671EA456BA67AFB2) has the game load the file and keep it: added at 0x14274B660, taken out at 0x14274B730 |
 | 0xB6F5BDB2C66DA2E9 | 8 | (trailer) the digest, on all 1,255,039 entries: the low 64 bits of MurmurHash3_x64_128, seed 0x7FFFFFFF, over the entry's stored bytes as they are in the archive (still encrypted and compressed, with the padding to 16 and any lead bytes), with one change: the finalization XORs in the length's low byte (`len & 0xFF`), not the whole length. The stored bytes `FORCE_EMPTY_RPF\0` (16 bytes) give 0xA0AE9368507B47E3. Checked on all 790,426 entries of the 2,550 archives vicerpf lists (top-level and nested, every storage form, 16 bytes to 14 GB); the entries of the other nested archives were not checked. The name plays no part (2,085 groups of entries with one digest have different names), and the same contents encrypted with another IV give another digest (the eight common.rpf entries that decode to the same 1398 bytes have eight values). The game never looks the column up (its hash is not in the executable, as 8 bytes or as either half); the signature covers it |
 
 Location readers: 0x1400C6950 (offset), 0x141330AD0 (stored), 0x141331670 (size), 0x14056ED70 (type).
@@ -460,7 +460,7 @@ What the executable shows of other platforms:
 - The PS5 build's textures: tile modes 5 and 9 in dictionaries, 0 to 3 in stores (above, PS5).
   vicerpf reads them with `PS5_64K` and the 4 KiB tiling (core/src/platform.rs).
 
-## Which archives the game mounts (found in the game's files, not yet tried in the game)
+## Which archives the game mounts
 
 The archives at the package's top (common.rpf, data.rpf, packs.rpf and the rest) share one root, which the data
 files call `$(target)`: `$(target)/models/weapons.rpf` is `data.rpf/models/weapons.rpf`, and
@@ -476,14 +476,25 @@ change set names them:
 - The folders under `pack\` (core_restofworld, story000, story000_restofworld, shared_minigame000 and the rest)
   each hold `<name>.rpf` and sometimes a `data\` folder of texture stores. A pack's archive has a `setup2.xml`
   (`SSetupData`: `deviceName`, `datFile` content.xml, `contentChangeSetGroups` by group such as GROUP_DEFAULT
-  and GROUP_AUDIO, `type` EXTRACONTENT_LEVEL_PACK, `order`) and change sets of its own. No file in the game
-  names the packs, so the game finds them by their folders. The executable builds archive names at run time
+  and GROUP_AUDIO, `type` EXTRACONTENT_LEVEL_PACK, `order`) and change sets of its own. The mount table names the
+  packs (below). The executable builds archive names at run time
   (`%s.rpf`, and `%s%s/config/chunklist.txt`); its other strings are stored encoded and decoded where used.
 - Not every nested archive is in a change set: `textures.rpf/textures/ui/ui_pausemenu.rpf` is in none of them.
 
-So an extra archive can most likely be mounted by adding it inside a top archive and naming it in a change set's
-`fileList` (with a `.patch.json` that adds an `<Item>`). A new pack would need the game to find a new folder
-under `pack\`, which the mod loader does not show it today. Neither has been run in the game yet.
+The mount table is `appdata0.rpf/install.dat`, PSO data. A pack has three pairs in its map, each under a key of its own.
+The texts are 16 bytes: the text, zeros, and 0x80 plus the length in the last byte.
+
+- Type `_0x6D94E06E`, the folder: `_0xDC79CE51` is the device (`v_GC:/`), `_0x5B183DDC` the path (`%ROOT%/pack/v/`).
+- Type `_0x80AA47E6`, the archive: device `v:/`, path `v_GC:/v.rpf`.
+- Type `_0x82E51B81`, the pack: `_0xC3A2F469` is the joaat of its name, `_0xDDE5F5FB` its device, `_0x2E556633` the joaat
+  of the change set group to run, or 0.
+
+An install set (type `_0x720F3999`) lists such keys in `_0xB0A4DA95`, and the game mounts a set at a time: 0xC1FA30C2 when it
+starts (0x141DAC680), 0xAEE74B7D when a session starts (0x1421B7716). A failed mount in the first one stops the game
+(`int3` at 0x141DAC734), one in the second is silent. In the second set the group is 0, as in `core_restofworld`, and
+the GROUP_DEFAULT change set runs all the same. Seen in the game: a pack of our own in each of the two sets, each with an
+archive of its own named in its change set, and a prop from it. Adding an archive inside one of the game's top archives and
+naming it in a change set there (a `.patch.json` that adds an `<Item>`) has not been seen to draw.
 
 ## Weapons (found in the game's files)
 
