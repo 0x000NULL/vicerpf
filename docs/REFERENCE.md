@@ -1615,15 +1615,16 @@ write over a file. Only tested offline.
 - It reads GTA V's compiled files (resource version 2), up to 64 MB once inflated. It does not read XML ones.
 
 `vicerpf gta5 place place.ymap place.ytyp --game <game> --name <name> --at x,y,z -o <folder>` writes GTA VI placement
-files: `<name>.ztyp` with the kinds of model, and `<name>.zmap` with where each one stands. Give it all the `.ymap` and
-`.ytyp` files of the map at once. Only tested offline.
+files: `<name>.ztyp` with the kinds of model, and `<name>.zmap` with where each one stands. An interior also gets a room
+file (`.zmt`) and a `.zmap` of its own. Give it all the `.ymap` and `.ytyp` files of the map at once. Only tested
+offline.
 
 - `--at` is where the map goes in GTA VI. `--from` is the point of the GTA V map that lands there. Without it that's the
   middle of the map, at its lowest height. `--turn` turns the map about that point, in degrees, anticlockwise seen from
   above.
 - It prints the spot it used as `--from`, `--at` and `--turn`. Give `gta5 collision` the same three for the map's `.ybn`
   files. The collision inside a `.ydr` goes in the model's `.zdr` with `--into`, without a spot.
-- It needs the game folder because the new files start from two small ones of the game. It writes nothing there, and
+- It needs the game folder because the new files start from small ones of the game. It writes nothing there, and
   stops if `-o` is in it.
 - Pick a `--name` the game doesn't have. The command doesn't check that.
 - Positions, rotations, scales and LOD distances carry over. The boxes that say when the map loads are worked out anew.
@@ -1632,11 +1633,27 @@ files: `<name>.ztyp` with the kinds of model, and `<name>.zmap` with where each 
 - Each `.ymap` gets its own `.zmap`, and one with more than 1,500 models is split. With more than one they are
   `<name>_1.zmap`, `<name>_2.zmap` and so on.
 - A model or a placed thing with a number past 1,000,000 is left out and counted.
-- Not done yet, and counted in the output: interiors, models that aren't in one of the `.ytyp` files (GTA V's own
+- Not done yet, and counted in the output: models that aren't in one of the `.ytyp` files (GTA V's own
   props), `.yft` models, far LOD models, models that only show at some hours, parked cars, occluders, grass, far lights,
   and extras on models such as lights and ladders.
 - GTA V's flags on models and placed things don't carry over. It counts how many had some.
 - It doesn't convert the models, textures or collision. `gta5 model`, `gta5 textures` and `gta5 collision` do that.
+
+An interior in the `.ytyp` comes along with its rooms, portals, entity sets and the things in it. No game run has tried
+one yet.
+
+- The files are `<interior>.zmt`, which says where each room is, and `<name>_interior_<interior>_milo_.zmap` for each
+  place it stands. From the second place on the number comes first: `<name>_2_interior_<interior>_milo_.zmap`. The
+  interior itself is in `<name>.ztyp`.
+- Its collision is a file of its own. Make it with `gta5 collision` without `--from` and `--at`, name it
+  `<interior>.zbn` and put it in the same archive as the `.zmt`.
+- A room is the box GTA V gives it. A room that isn't a box, such as an L, reaches further than its walls. A room with no
+  box gets the whole interior's, and the output says so.
+- Every room gets the same light, one of the game's own settings. GTA V's names for them mean nothing in GTA VI.
+- Of a portal's flags only 2, 8 and 64 carry over, and it counts the portals that had others.
+- It has no sound settings and no far model yet. The game's own interiors nearly all have both.
+- Left out, with the reason: an interior with no room besides the outside, with more than 31 rooms, with a portal that
+  doesn't have four corners or leads to a room that isn't there, and with a number past 1,000,000.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place

@@ -23,6 +23,7 @@ mod gta5prop;
 mod gui;
 mod hashtool;
 mod heightmap;
+mod interior;
 mod lang;
 mod launcher;
 mod lights;
@@ -307,13 +308,13 @@ enum Gta5Cmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// GTA V map files (.ymap and .ytyp) as GTA VI's (.zmap and .ztyp), at a new spot: models on the outside only. What is
-    /// left out is listed
+    /// GTA V map files (.ymap and .ytyp) as GTA VI's (.zmap, .ztyp and .zmt), at a new spot: models, and interiors with
+    /// their rooms and portals. What is left out is listed
     Place {
         /// The .ymap and .ytyp files, in the folder with the models: the names come from the files there
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        /// The game folder: the new files start from two small ones of the game
+        /// The game folder: the new files start from small ones of the game
         #[arg(long)]
         game: PathBuf,
         /// The name of the new files: a to z, 0 to 9 and _. Pick one the game doesn't have: that isn't checked
