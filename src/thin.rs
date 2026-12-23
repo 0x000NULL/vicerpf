@@ -40,6 +40,9 @@ impl Planes {
     }
 }
 
+/// The vertices of a place with the ones they become in another, and the places the two have between them.
+type Moved = (Vec<(u32, u32)>, BTreeSet<u32>);
+
 /// The mesh while it is worked on. A place is a position, and all vertices there belong to it.
 struct Work<'a> {
     mesh: &'a Mesh,
@@ -131,7 +134,7 @@ impl<'a> Work<'a> {
 
     /// The vertex at `b` that takes the place of each vertex at `a`, when each has one that is on the same piece of the
     /// surface and of the picture, and the places the two have between them.
-    fn onto(&self, a: u32, b: u32) -> Option<(Vec<(u32, u32)>, BTreeSet<u32>)> {
+    fn onto(&self, a: u32, b: u32) -> Option<Moved> {
         let (mut to, mut between): (Vec<(u32, u32)>, _) = (Vec::new(), BTreeSet::new());
         for (_, c, i) in self.at_place(a) {
             let Some(j) = c.iter().position(|v| self.place[*v as usize] == b) else { continue };

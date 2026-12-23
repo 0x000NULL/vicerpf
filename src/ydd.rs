@@ -1189,7 +1189,7 @@ mod tests {
         assert_eq!(large.shape.triangles.len(), 72_200);
         assert!(format!("{:#}", fill(&donor, std::slice::from_ref(&large)).err().unwrap()).contains("72200 triangles are more than the 65,535"));
         let (mesh, said) = fitted(large);
-        assert!(said.unwrap().contains("its 72200 triangles are more than"));
+        assert!(said.unwrap().contains("triangles and not its 72200"));
         let done = fill(&donor, &[mesh]).unwrap();
         assert!((60_000..=65_000).contains(&done.triangles), "{}", done.triangles);
         assert!((done.high[0] - 1.0).abs() < 1e-9 && done.low[0].abs() < 1e-9);
