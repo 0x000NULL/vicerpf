@@ -2,7 +2,8 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # merge/ branches: the checks main asks for have to pass on a commit before main moves to it
+    branches: [main, 'merge/**']
   pull_request:
 
 jobs:
