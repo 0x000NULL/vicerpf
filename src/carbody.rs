@@ -1508,13 +1508,13 @@ mod tests {
         assert!((cage - 0.5).abs() < 1e-3, "{cage}");
         let mut bad = stock();
         // the second file has no bone that carries the left front wheel
-        bad[1].0[0x2820] = b'x';
+        carwheels::tests::loose(&mut bad[1].0);
         let (new, why, _) = place_wheels(&car, &fit, bad.clone());
         assert!(new == bad);
-        assert!(why.as_ref().unwrap_err().contains("no bone sus_dw_* over wheel_lf"));
+        assert!(why.as_ref().unwrap_err().contains("no bone over wheel_lf that is only that wheel's"));
         let said = |wheels, cage| looks(&DONORS[1], &Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: WHEELS.map(|w| (w, [0.05, 0.0, 0.0])).to_vec() }, hinges: Vec::new(), wheels, cage }, true).join("\n");
         let text = said(why, 0.0);
-        assert!(text.contains("wheel_lf 5.0 cm") && text.contains("could not be moved: the donor has no bone sus_dw_*"), "{text}");
+        assert!(text.contains("wheel_lf 5.0 cm") && text.contains("could not be moved: the donor has no bone over wheel_lf"), "{text}");
         let text = said(got, 0.0);
         assert!(!text.contains("off from the wheel arches") && text.contains("these keep the donor's"), "{text}");
         let text = said(Ok([Some([0.3, 0.1]); 4]), 0.002);
@@ -1680,7 +1680,7 @@ mod tests {
         assert!(e.contains("banshee") && e.contains("00000005"), "{e}");
     }
 
-    /// Needs the game (GTA6_DIR): every donor is laid out the way the table says.
+    /// Needs the game (GTA6_DIR): every donor is laid out the way the table says, and the wheels of every car move.
     #[test]
     #[ignore]
     fn the_donors_are_in_the_game() {
@@ -1691,6 +1691,27 @@ mod tests {
             let bones = bones(&R { d: &files[0].0, virt: files[0].1 }).unwrap();
             let (_, base) = axles(&places(&bones), d.name).unwrap();
             assert!((base - d.wheelbase).abs() < 0.002, "{} {base}", d.name);
+            let carriers = match d.name {
+                "banshee" => ["sus_dw_modern_car_lf", "sus_dw_modern_car_rf", "sus_dw_modern_car_lr", "sus_dw_modern_car_rr"],
+                "zion2" => ["sus_mp_car_lf", "sus_mp_car_rf", "sus_mp_car_lr", "sus_mp_car_rr"],
+                "stanier" => ["sus_dw_classic_compact_lf", "sus_dw_classic_compact_rf", "spacer_sus_lr", "spacer_sus_rr"],
+                "boxville" => ["wheel_turn_lf", "wheel_turn_rf", "camber_lr", "camber_rr"],
+                bike => {
+                    let car = yft::Body { bones: Vec::new(), shaders: Vec::new(), levels: Default::default(), wheels: Vec::new() };
+                    let fit = Fit { scale: 1.0, shift: [0.0; 3], wheels: vec![(WHEELS[0], [0.05; 3]), (WHEELS[2], [0.05; 3])] };
+                    let (new, why, _) = place_wheels(&car, &fit, files.clone());
+                    assert!(new == files && why.unwrap_err().contains("only a car with four wheels"), "{bike}");
+                    continue;
+                }
+            };
+            for times in [1.0, 5.0] {
+                println!("{}, {times} times the move:", d.name);
+                let moves = [[0.03, 0.05, 0.01], [-0.03, 0.04, 0.01], [0.04, -0.06, -0.02], [-0.02, -0.05, 0.015]].map(|m| m.map(|c| c * times));
+                for ((w, (bone, off)), carrier) in WHEELS.iter().zip(carwheels::tests::on_a_stock_car(&files, moves)).zip(carriers) {
+                    println!("  {w} moved with {bone} and is {off:.7} m off");
+                    assert!(bone == carrier && off < 1e-5, "{}: {w} is on {bone}", d.name);
+                }
+            }
         }
     }
 }

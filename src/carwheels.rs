@@ -15,8 +15,8 @@ type Matrix = [[f64; 4]; 4];
 /// The low corner and the high one.
 type Span = ([f64; 3], [f64; 3]);
 
-/// The bone that carries a wheel, and moves with it, has a name that starts like this.
-const CARRIER: &str = "sus_dw_";
+/// How far the middle of a collision part that moves with a wheel may be from the wheel, in metres.
+const REACH: f64 = 0.5;
 /// The kinds of collision: a list of parts, and a wheel.
 const LIST: u8 = 6;
 const DISC: u8 = 8;
@@ -163,13 +163,20 @@ impl<'a> File<'a> {
         self.bones.iter().position(|b| b.name == name).with_context(|| format!("the donor has no bone {name}"))
     }
 
-    /// The closest bone over a wheel that carries it.
+    /// The bone that carries a wheel, and moves with it: the highest one over it that has none of the other wheels under
+    /// it. It is never the first bone, which is the whole car. An axle that two wheels share stays where it is.
     fn carrier(&self, wheel: &str) -> Result<usize> {
-        let mut at = self.bones[self.bone(wheel)?].parent;
-        while let Some(i) = at.filter(|&i| !self.bones[i].name.starts_with(CARRIER)) {
+        let own = self.bone(wheel)?;
+        let wheels = WHEELS.iter().map(|w| self.bone(w)).collect::<Result<Vec<_>>>()?;
+        let (mut top, mut at) = (None, self.bones[own].parent);
+        while let Some(i) = at.filter(|&i| self.bones[i].parent.is_some()) {
+            if self.under(i).iter().any(|b| *b != own && wheels.contains(b)) {
+                break;
+            }
+            top = Some(i);
             at = self.bones[i].parent;
         }
-        at.with_context(|| format!("the donor has no bone {CARRIER}* over {wheel}"))
+        top.with_context(|| format!("the donor has no bone over {wheel} that is only that wheel's"))
     }
 
     /// The bone `top` and every bone under it.
@@ -220,7 +227,10 @@ impl<'a> File<'a> {
         // the parts have two lists of matrices, which can be one and the same
         let lists = BTreeSet::from([self.at(self.parts + 0x78)?, self.at(self.parts + 0x80)?]);
         for k in 0..self.on.len() {
-            if self.on[k].is_some_and(|b| under.contains(&b)) {
+            if let Some(b) = self.on[k].filter(|b| under.contains(b)) {
+                let (low, high) = self.part_box(k)?;
+                let off = far(std::array::from_fn(|a| (low[a] + high[a]) / 2.0), from);
+                ensure!(off < REACH, "the collision of {} is {off:.2} m from {wheel}, so it is not that wheel's own", self.bones[b].name);
                 for list in &lists {
                     self.shift(list + 64 * k + 48, by)?;
                 }
@@ -673,7 +683,8 @@ fn on_wheels(r: &R, decl: usize, vd: usize, n: usize, row: Option<usize>, moved:
         }
         1 => (0..n).map(|v| Ok(wheel(byte(at + v)?))).collect(),
         2 => (0..n).map(|v| Ok(wheel(r.u16(at + 2 * v)? as usize))).collect(),
-        8 | 16 => {
+        4 | 8 | 16 => {
+            ensure!(size != 4 || byte(decl + 0x104 + 20)? == 0x1E, "bone numbers of 4 bytes that are not four of 1 byte are not known");
             let (weights, four) = stream(16)?;
             ensure!(four == 4, "its vertices are on four bones each, without weights");
             (0..n)
@@ -681,7 +692,11 @@ fn on_wheels(r: &R, decl: usize, vd: usize, n: usize, row: Option<usize>, moved:
                     let mut on = Vec::new();
                     for k in 0..4 {
                         if byte(weights + 4 * v + k)? > 0 {
-                            on.push(wheel(if size == 8 { r.u16(at + 8 * v + 2 * k)? as usize } else { r.u32(at + 16 * v + 4 * k)? as usize }));
+                            on.push(wheel(match size {
+                                4 => byte(at + 4 * v + k)?,
+                                8 => r.u16(at + 8 * v + 2 * k)? as usize,
+                                _ => r.u32(at + 16 * v + 4 * k)? as usize,
+                            }));
                         }
                     }
                     on.dedup();
@@ -779,6 +794,8 @@ pub(crate) mod tests {
 
     /// The bones of a made car: the chassis, and each wheel under the bone that carries it.
     const BONES: [&str; 9] = ["chassis", "sus_dw_lf", "wheel_lf", "sus_dw_rf", "wheel_rf", "sus_dw_lr", "wheel_lr", "sus_dw_rr", "wheel_rr"];
+    /// The same car with one bone over both rear wheels, and another name on the bones that carry them.
+    const AXLE: [&str; 10] = ["chassis", "axle", "sus_dw_lf", "wheel_lf", "sus_dw_rf", "wheel_rf", "camber_lr", "wheel_lr", "camber_rr", "wheel_rr"];
     const PLACES: [[f64; 3]; 4] = [[0.25, 0.5, 0.0], [0.75, 0.5, 0.0], [0.25, -0.5, 0.0], [0.75, -0.5, 0.0]];
     /// As a file holds it.
     const RADIUS: f64 = 0.4f32 as f64;
@@ -815,6 +832,13 @@ pub(crate) mod tests {
     /// A car with four wheels, as its blocks: what `carwrite` makes for its tests, with bones, collision, the points on
     /// the ground, the far file's table and its crash cage.
     pub(crate) fn car() -> (Vec<u8>, usize) {
+        made(&BONES)
+    }
+
+    fn made(names: &[&str]) -> (Vec<u8>, usize) {
+        // the axle comes before all the other bones on the chassis
+        let axle = names.len() - BONES.len();
+        let count = (names.len() as u16).to_le_bytes();
         assert_eq!(fixture().len(), 0x1400);
         let mut d = jointed(1, 3);
         let turned = std::f64::consts::FRAC_1_SQRT_2;
@@ -822,17 +846,21 @@ pub(crate) mod tests {
         for (at, to) in [(0xB30, INVERSE), (0xB38, OWN), (0x10, 0x3000), (0x3020, PARTS), (0x20, 0x3200), (0x28, CHILDREN), (0x38, 0x4200), (0x4200, GROUND), (0xA0, 0x4480), (0x44A0, TABLE), (0xE8, CAGE), (CAGE + 0x10, CAGE + 0x80), (CAGE + 0x30, CAGE + 0x60)] {
             pointer(&mut d, at, to);
         }
-        put(&mut d, 0xB6C, &9u16.to_le_bytes());
-        put(&mut d, 0x44A8, &9u16.to_le_bytes());
-        for (i, name) in BONES.iter().enumerate() {
+        put(&mut d, 0xB6C, &count);
+        put(&mut d, 0x44A8, &count);
+        for (i, name) in names.iter().enumerate() {
             let (at, text) = (0x1000 + 0x50 * i, 0x2800 + 0x20 * i);
             put(&mut d, text, name.as_bytes());
             pointer(&mut d, at + 0x30, text);
             put(&mut d, at + 0x1C, &joaat(name).to_le_bytes());
             // the chassis is turned a quarter round, so a move on the car is another one on its bones
+            // and the axle another quarter
+            let on = i.saturating_sub(axle);
             let (parent, turn, place) = match i {
                 0 => (-1, [0.0, 0.0, turned, turned], [0.0; 3]),
-                _ if i % 2 == 1 => (0, [0.0, 0.0, 0.0, 1.0], [PLACES[i / 2][1], -PLACES[i / 2][0], -0.25]),
+                _ if on == 0 => (0, [0.0, 0.0, turned, turned], [-0.5, -0.5, -0.25]),
+                _ if on % 2 == 1 && axle == 1 && on > 4 => (1, [0.0, 0.0, 0.0, 1.0], [0.5 - PLACES[on / 2][0], 0.0, 0.0]),
+                _ if on % 2 == 1 => (0, [0.0, 0.0, 0.0, 1.0], [PLACES[on / 2][1], -PLACES[on / 2][0], -0.25]),
                 _ => (i as i16 - 1, [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.25]),
             };
             put(&mut d, at + 0x46, &(parent as i16).to_le_bytes());
@@ -840,15 +868,15 @@ pub(crate) mod tests {
             words(&mut d, at + 0x10, &place);
             words(&mut d, at + 0x20, &[1.0; 3]);
             words(&mut d, OWN + 64 * i + 48, &place);
-            words(&mut d, TABLE + 0x30 * i + 0x10, &[i as f64, 0.0, 0.0]);
+            words(&mut d, TABLE + 0x30 * i + 0x10, &[along(i, axle), 0.0, 0.0]);
         }
         // Cell 0 has all the places of the table, but it is in a group with no bone. The three others are in a row and
         // share their sides. The last side is three times as wide as the others.
-        for (at, n) in [(0x18, 22u16), (0x28, 9), (0x38, 2)] {
+        for (at, n) in [(0x18, 22u16), (0x28, names.len() as u16), (0x38, 2)] {
             put(&mut d, CAGE + at, &n.to_le_bytes());
         }
         put(&mut d, CAGE + 0x60, &[0u16, 0, 1, 0, 0, 0, 3, 1].map(u16::to_le_bytes).concat());
-        put(&mut d, CAGE + 0x80, &[9u32, 2, 16, 4].map(u32::to_le_bytes).concat());
+        put(&mut d, CAGE + 0x80, &[names.len() as u32, 2, 16, 4].map(u32::to_le_bytes).concat());
         for (p, (x, wide)) in ENDS.into_iter().zip([1.0, 1.0, 1.0, 3.0]).enumerate() {
             for (k, (y, z)) in [(-2.0, -1.0), (2.0, -1.0), (-2.0, 3.0), (2.0, 3.0)].into_iter().enumerate() {
                 words(&mut d, CAGE + 0xA0 + 16 * (4 * p + k), &[x, y * wide, z]);
@@ -857,10 +885,10 @@ pub(crate) mod tests {
         for (c, [a, b]) in [[0u16, 12], [0, 4], [4, 8], [8, 12]].into_iter().enumerate() {
             put(&mut d, CAGE + 0x1A0 + 16 * c, &[a, b, a + 1, b + 1, a + 2, b + 2, a + 3, b + 3].map(u16::to_le_bytes).concat());
         }
-        for i in 0..9 {
+        for i in 0..names.len() {
             // the chassis is not in the cage
-            let cell = [u16::MAX, 1, 1, 2, 2, 2, 3, 3, 3][i];
-            let along = if i > 0 { (i as f64 - ENDS[cell as usize - 1]) / (ENDS[cell as usize] - ENDS[cell as usize - 1]) } else { 0.0 };
+            let (cell, x) = (if i == 0 { u16::MAX } else { [1, 1, 1, 2, 2, 2, 3, 3, 3][i - axle] }, along(i, axle));
+            let along = if i > 0 { (x - ENDS[cell as usize - 1]) / (ENDS[cell as usize] - ENDS[cell as usize - 1]) } else { 0.0 };
             put(&mut d, TABLE + 0x30 * i + 8, &[cell, 16384, 32768, (along * 65535.0).round() as u16].map(u16::to_le_bytes).concat());
         }
         let all = bones(&R { d: &d, virt: JOINTED }, 0xB00).unwrap();
@@ -881,7 +909,7 @@ pub(crate) mod tests {
             let (part, group, matrix, ground) = (BOUNDS + 0x80 * k, 0x3200 + 0x70 * k, MATRICES + 64 * k, GROUND + 0x40 * k);
             let place = if k == 0 { [0.0; 3] } else { PLACES[k - 1] };
             pointer(&mut d, 0x3500 + 8 * k, part);
-            put(&mut d, group + 8, &joaat(BONES[2 * k]).to_le_bytes());
+            put(&mut d, group + 8, &joaat(names[if k == 0 { 0 } else { 2 * k + axle }]).to_le_bytes());
             // the children are in another order than the parts
             let child = 4 - k;
             put(&mut d, group + 0x1A, &(child as u16).to_le_bytes());
@@ -913,15 +941,28 @@ pub(crate) mod tests {
         }
         words(&mut d, PARTS + 0x14, &[far(low, high) / 2.0]);
         File::new(&mut d, JOINTED).unwrap().refit(&(0..5).collect()).unwrap();
-        // the first geometry is on bone 4 as a whole, the second one says it for each vertex
+        // the first geometry is on one bone as a whole, the second one says it for each vertex
         d[0xC00..0xC00 + 144].fill(0);
-        d[0xC00] = 0b1_0001;
-        d[0xC00 + 144] = 0b101;
-        put(&mut d, DATA[1] + 0xE8, &[2, 2, 2, 0]);
+        d[0xC00] = 1 | 1 << (4 + axle);
+        d[0xC00 + 144] = 1 | 1 << (2 + axle);
+        put(&mut d, DATA[1] + 0xE8, &[2 + axle as u8, 2 + axle as u8, 2 + axle as u8, 0]);
         for i in 0..2 {
             words(&mut d, 0x280 + 0x50 * i, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
         }
         (d, JOINTED)
+    }
+
+    /// How far along the table has a bone.
+    fn along(bone: usize, axle: usize) -> f64 {
+        if bone == 1 && axle == 1 { 0.5 } else { bone.saturating_sub(axle) as f64 }
+    }
+
+    /// Puts the left front wheel right on the chassis, at the same place.
+    pub(crate) fn loose(d: &mut [u8]) {
+        put(d, 0x1000 + 0x50 * 2 + 0x46, &[0; 2]);
+        for at in [0x1000 + 0x50 * 2 + 0x10, OWN + 64 * 2 + 48] {
+            words(d, at, &[PLACES[0][1], -PLACES[0][0], 0.0]);
+        }
     }
 
     fn vertices(d: &[u8], geometry: usize) -> Vec<[f64; 3]> {
@@ -939,16 +980,18 @@ pub(crate) mod tests {
     fn checked(d: &mut Vec<u8>, places: [[f64; 3]; 4], sizes: [[f64; 2]; 4]) {
         let file = File::new(d, JOINTED).unwrap();
         assert!(file.gap().unwrap() < 1e-5);
+        let axle = file.bones.len() - BONES.len();
         let three = |at: usize| file.floats::<3>(at).unwrap();
         for (w, (place, [radius, half])) in places.into_iter().zip(sizes).enumerate() {
             let k = w + 1;
-            close(place_of(&file.bones[2 * k].world), place);
-            close(three(OWN + 64 * (2 * k - 1) + 48), file.bones[2 * k - 1].translation);
-            close(three(OWN + 64 * 2 * k + 48), [0.0, 0.0, 0.25]);
+            let wheel = 2 * k + axle;
+            close(place_of(&file.bones[wheel].world), place);
+            close(three(OWN + 64 * (wheel - 1) + 48), file.bones[wheel - 1].translation);
+            close(three(OWN + 64 * wheel + 48), [0.0, 0.0, 0.25]);
             close(three(MATRICES + 64 * k + 48), place);
             close(three(GROUND + 0x40 * k + 0x10), add(place, [0.0, 0.0, -radius]));
-            for i in [2 * k - 1, 2 * k] {
-                close(three(TABLE + 0x30 * i + 0x10), add([i as f64, 0.0, 0.0], sub(place, PLACES[w])));
+            for i in [wheel - 1, wheel] {
+                close(three(TABLE + 0x30 * i + 0x10), add([along(i, axle), 0.0, 0.0], sub(place, PLACES[w])));
             }
             let part = BOUNDS + 0x80 * k;
             close(three(part + 0x20), [half, radius, radius]);
@@ -958,15 +1001,21 @@ pub(crate) mod tests {
             assert!((file.floats::<1>(part + 0x6C).unwrap()[0] - volume).abs() < 1e-5);
         }
         // every bone in the crash cage is at the place the table says, and in its own group
-        let cage = Cage::read(&file.r(), 9).unwrap().unwrap();
+        let cage = Cage::read(&file.r(), file.bones.len()).unwrap().unwrap();
         assert!(spot(&file.r(), TABLE).unwrap().is_none());
-        for i in 1..9 {
+        for i in 1..file.bones.len() {
             let (cell, on) = spot(&file.r(), TABLE + 0x30 * i).unwrap().unwrap();
             assert!((1..4).contains(&cell), "bone {i} is in cell {cell}");
             close(cage.place(cell, on).unwrap(), three(TABLE + 0x30 * i + 0x10));
         }
-        // the chassis and its point stay
+        // the chassis and its point stay, and so does an axle
         close(place_of(&file.bones[0].world), [0.0; 3]);
+        if axle == 1 {
+            close(place_of(&file.bones[1].world), [0.5, -0.5, -0.25]);
+            close(place_of(&inverse(&matrix(&file.r(), INVERSE + 64).unwrap())), [0.5, -0.5, -0.25]);
+            close(three(OWN + 64 + 48), [-0.5, -0.5, -0.25]);
+            close(three(TABLE + 0x30 + 0x10), [0.5, 0.0, 0.0]);
+        }
         close(three(GROUND + 0x10), [0.0, 0.0, -RADIUS]);
         // each box of the tree holds its part and is no more than a step larger, and the first one holds all
         let (middle, step, low, high) = (three(TREE + 0x20), three(TREE + 0x40), three(TREE), three(TREE + 0x10));
@@ -1039,6 +1088,58 @@ pub(crate) mod tests {
             close(own[v], if v < 3 { add(vertices(&old, 1)[v], moves[0]) } else { vertices(&old, 1)[v] });
         }
         assert_eq!(d.len(), old.len());
+    }
+
+    /// Both rear wheels hang on one bone. Each one goes its own way and that bone stays.
+    #[test]
+    fn wheels_on_one_axle_move_one_by_one() {
+        let moves = [[0.05, -0.1, 0.02], [-0.05, 0.1, 0.0], [0.03, 0.04, -0.03], [-0.02, 0.06, 0.05]];
+        let sizes = [[0.3, 0.1], [0.2, 0.0625], [0.45, 0.15], [0.35, 0.15]];
+        let mut files = [made(&AXLE)];
+        checked(&mut files[0].0, PLACES, SAME);
+        assert!(place(&mut files, &Job { moves, sizes: sizes.map(Some) }).unwrap() < 1e-4);
+        checked(&mut files[0].0, std::array::from_fn(|i| add(PLACES[i], moves[i])), sizes);
+        let file = File::new(&mut files[0].0, JOINTED).unwrap();
+        assert_eq!(WHEELS.map(|w| file.bones[file.carrier(w).unwrap()].name.clone()), ["sus_dw_lf", "sus_dw_rf", "camber_lr", "camber_rr"]);
+        // the vertices are where they go on the other car
+        let other = placed(&Job { moves, sizes: sizes.map(Some) });
+        for g in 0..2 {
+            assert_eq!(vertices(&files[0].0, g), vertices(&other, g));
+        }
+        // the box in the middle of the car is on the bone of one wheel, and must not go with it
+        let mut files = [made(&AXLE)];
+        put(&mut files[0].0, 0x3208, &joaat("camber_lr").to_le_bytes());
+        let e = format!("{:#}", place(&mut files, &STAY).unwrap_err());
+        assert!(e.contains("the collision of camber_lr is 0.57 m from wheel_lr"), "{e}");
+    }
+
+    /// The made car with four bone numbers and four weights of a byte each for a vertex of its second geometry.
+    fn weighted(numbers: [[u8; 4]; 4], weights: [[u8; 4]; 4], format: u8) -> [(Vec<u8>, usize); 1] {
+        let (mut d, virt) = car();
+        let decl = 0x900;
+        for (slot, format, bytes) in [(20, format, numbers), (16, 0x1C, weights)] {
+            let at = (d.len() - DATA[1]) as u32;
+            put(&mut d, decl + 4 * slot, &at.to_le_bytes());
+            (d[decl + 0xD0 + slot], d[decl + 0x104 + slot]) = (4, format);
+            d.extend(bytes.concat());
+        }
+        [(d, virt)]
+    }
+
+    #[test]
+    fn bone_numbers_of_a_byte_with_weights_are_read() {
+        let job = Job { moves: [[0.05, -0.1, 0.02]; 4], sizes: [Some([0.3, 0.1]); 4] };
+        let (numbers, weights) = ([[2, 0, 0, 0], [7, 2, 7, 7], [2, 2, 0, 0], [0, 2, 0, 0]], [[255, 0, 0, 0], [0, 255, 0, 0], [128, 127, 0, 0], [255, 0, 0, 0]]);
+        let mut files = weighted(numbers, weights, 0x1E);
+        place(&mut files, &job).unwrap();
+        assert_eq!(vertices(&files[0].0, 1), vertices(&placed(&job), 1));
+        // half of the third vertex is on the chassis
+        let mut half = numbers;
+        half[2][1] = 0;
+        for (numbers, format, says) in [(half, 0x1E, "a vertex is on a wheel and on another bone"), (numbers, 0x1C, "bone numbers of 4 bytes")] {
+            let e = format!("{:#}", place(&mut weighted(numbers, weights, format), &job).unwrap_err());
+            assert!(e.contains(says), "{e}");
+        }
     }
 
     #[test]
@@ -1127,8 +1228,8 @@ pub(crate) mod tests {
         };
         let size = Job { sizes: [Some([0.3, 0.1]); 4], ..STAY };
         let large = Job { sizes: [Some([1.5, 0.1]); 4], ..STAY };
-        let e = refused(&|d| d[0x2820] = b'x', &STAY);
-        assert!(e.contains("no bone sus_dw_* over wheel_lf"), "{e}");
+        let e = refused(&|d| loose(d), &STAY);
+        assert!(e.contains("no bone over wheel_lf that is only that wheel's"), "{e}");
         let e = refused(&|d| put(d, GROUND + 0x78, &[0; 4]), &STAY);
         assert!(e.contains("0 points on the ground"), "{e}");
         let e = refused(&|d| d[BOUNDS + 0x90] = 3, &size);
@@ -1172,6 +1273,135 @@ pub(crate) mod tests {
         for n in (0..whole.len()).step_by(61) {
             let _ = place(&mut [(whole[..n].to_vec(), n.min(JOINTED))], &Job { moves: step.moves, ..large });
         }
+    }
+
+    /// Moves the wheels of a stock car of the game, each one its own way and to a size of its own, and checks every bone,
+    /// matrix, collision part and vertex of its files. Says for each wheel which bone moved and how far off it is at most.
+    pub(crate) fn on_a_stock_car(stock: &[(Vec<u8>, usize)], moves: [[f64; 3]; 4]) -> [(String, f64); 4] {
+        let (mut stock, mut out) = (stock.to_vec(), std::array::from_fn(|_| (String::new(), 0.0f64)));
+        let sizes: [[f64; 2]; 4] = {
+            let (d, virt) = &mut stock[0];
+            let file = File::new(d, *virt).unwrap();
+            WHEELS.map(|w| {
+                let part = disc(&file, w);
+                [file.floats::<1>(part + 0x14).unwrap()[0], file.floats::<1>(part + 0x20).unwrap()[0]]
+            })
+        };
+        // how much wider and higher each wheel gets
+        let ratio = |i: usize| [0.9, 1.0 + 0.02 * (i + 1) as f64];
+        let job = Job { moves, sizes: std::array::from_fn(|i| Some([sizes[i][0] * ratio(i)[1], sizes[i][1] * ratio(i)[0]])) };
+        let mut new = stock.clone();
+        let cage = place(&mut new, &job).unwrap();
+        let (mut on_wheel, mut in_cage, mut spots, mut worst) = ([0; 4], [0; 4], 0.0f64, 0.0f64);
+        for (f, ((old, virt), (new, _))) in stock.iter_mut().zip(&mut new).enumerate() {
+            assert_eq!(old.len(), new.len());
+            let (a, b) = (File::new(old, *virt).unwrap(), File::new(new, *virt).unwrap());
+            let mut by = vec![[0.0; 3]; a.bones.len()];
+            for (i, name) in WHEELS.iter().enumerate() {
+                let (wheel, top) = (a.bone(name).unwrap(), a.carrier(name).unwrap());
+                for k in a.under(top) {
+                    assert_eq!(by[k], [0.0; 3], "{} is under two wheels' bones", a.bones[k].name);
+                    by[k] = moves[i];
+                }
+                assert!(f == 0 || out[i].0 == a.bones[top].name);
+                let off = far(place_of(&b.bones[wheel].world), add(place_of(&a.bones[wheel].world), moves[i]));
+                out[i] = (a.bones[top].name.clone(), out[i].1.max(off));
+                // the size, and the ground under the wheel
+                let [radius]: [f64; 1] = b.floats(disc(&b, name) + 0x14).unwrap();
+                assert!((radius - sizes[i][0] * ratio(i)[1]).abs() < 1e-6);
+                let ground = |f: &File, bone: usize| f.floats::<3>(f.ground(place_of(&f.bones[bone].world)).unwrap()).unwrap();
+                assert!(far(ground(&b, wheel), add(ground(&a, wheel), add(moves[i], [0.0, 0.0, sizes[i][0] - radius]))) < 1e-5);
+            }
+            let same = |at: usize, by: [f64; 3]| far(b.floats(at).unwrap(), add(a.floats(at).unwrap(), by)) < 1e-5;
+            for (k, by) in by.iter().enumerate() {
+                let bind = |f: &File| place_of(&inverse(&matrix(&f.r(), f.inverse + 64 * k).unwrap()));
+                let name = &a.bones[k].name;
+                assert!(far(place_of(&b.bones[k].world), add(place_of(&a.bones[k].world), *by)) < 1e-5, "{name}");
+                assert!(far(bind(&b), add(bind(&a), *by)) < 1e-5, "{name}");
+                assert!(same(a.own + 64 * k + 48, sub(b.bones[k].translation, a.bones[k].translation)), "{name}");
+            }
+            for list in [0x78, 0x80].map(|p| a.at(a.parts + p).unwrap()) {
+                for (k, bone) in a.on.iter().enumerate() {
+                    assert!(same(list + 64 * k + 48, bone.map_or([0.0; 3], |i| by[i])), "part {k}");
+                }
+            }
+            for (k, i) in a.on.iter().enumerate().filter_map(|(k, i)| Some((k, (*i)?))) {
+                if let Some(w) = moves.iter().position(|m| *m == by[i]) {
+                    let (low, high) = a.part_box(k).unwrap();
+                    let wheel = place_of(&a.bones[a.bone(WHEELS[w]).unwrap()].world);
+                    println!("  file {f}: the collision of {} is {:.3} m from {}", a.bones[i].name, far(std::array::from_fn(|c| (low[c] + high[c]) / 2.0), wheel), WHEELS[w]);
+                }
+            }
+            if let Some(table) = a.r().v(0xA0) {
+                let list = a.at(table + 0x20).unwrap();
+                let cells = Cage::read(&b.r(), by.len()).unwrap().unwrap();
+                for (k, by) in by.iter().enumerate() {
+                    let at = list + 0x30 * k;
+                    assert!(same(at + 0x10, *by), "{}", a.bones[k].name);
+                    if *by == [0.0; 3] {
+                        assert_eq!(spot(&a.r(), at).unwrap(), spot(&b.r(), at).unwrap());
+                        continue;
+                    }
+                    let (was, is) = (spot(&a.r(), at).unwrap(), spot(&b.r(), at).unwrap());
+                    assert_eq!(was.is_some(), is.is_some(), "{}", a.bones[k].name);
+                    if let Some((cell, on)) = is {
+                        in_cage[moves.iter().position(|m| m == by).unwrap()] += 1;
+                        // a spot has 16 bits an axis
+                        let off = far(cells.place(cell, on).unwrap(), b.floats(at + 0x10).unwrap());
+                        spots = spots.max(off);
+                        assert!(off < cage + 1e-4, "{}: {off}", a.bones[k].name);
+                    }
+                }
+            }
+            // a wheel's vertices go with it and get its size, and all the others stay
+            let wheels: [Moved; 4] = std::array::from_fn(|i| {
+                let bone = a.bone(WHEELS[i]).unwrap();
+                let [wide, high] = ratio(i);
+                Moved { bone, by: moves[i], from: place_of(&a.bones[bone].world), size: [wide, high, high] }
+            });
+            let drawable = a.at(0x18).unwrap();
+            for list in (0..4).filter_map(|l| a.r().v(drawable + 0x50 + 8 * l)) {
+                for model in (0..a.r().u16(list + 8).unwrap() as usize).map(|m| a.at(a.at(list).unwrap() + 8 * m).unwrap()) {
+                    for g in 0..a.r().u16(model + 0x36).unwrap() as usize {
+                        let vb = a.at(a.at(a.at(model + 8).unwrap() + 8 * g).unwrap() + 8).unwrap();
+                        let (decl, vd) = (a.at(vb + 0x40).unwrap(), a.r().p(vb + 0x18).unwrap());
+                        let n = (a.r().u32(decl + 0x138).unwrap() >> 10) as usize;
+                        let on = on_wheels(&a.r(), decl, vd, n, a.r().v(model + 0x28).map(|rows| rows + 144 * g), &wheels).unwrap();
+                        let (was, is) = (points(&a.r(), decl, vd, n), points(&b.r(), decl, vd, n));
+                        for (v, w) in on.iter().enumerate() {
+                            let Some(i) = *w else {
+                                worst = worst.max(far(was[v], is[v]));
+                                continue;
+                            };
+                            let (m, from) = (&wheels[i], sub(was[v], wheels[i].from));
+                            on_wheel[i] += 1;
+                            worst = worst.max(far(is[v], add(add(m.from, m.by), std::array::from_fn(|k| from[k] * m.size[k]))));
+                        }
+                    }
+                }
+            }
+        }
+        println!("  {on_wheel:?} vertices on the wheels, off by {worst:.6} m at most; {in_cage:?} bones in the crash cage, off by {spots:.6} m at most");
+        assert!(on_wheel.iter().all(|&n| n > 0) && in_cage.iter().all(|&n| n > 0) && worst < 1e-3);
+        out
+    }
+
+    /// Where the collision of a wheel is.
+    fn disc(file: &File, wheel: &str) -> usize {
+        let bone = file.bone(wheel).unwrap();
+        let k = file.on.iter().position(|b| *b == Some(bone)).unwrap();
+        file.at(file.at(file.parts + 0x70).unwrap() + 8 * k).unwrap()
+    }
+
+    /// The places of a geometry's vertices, when they are 8 bytes each.
+    fn points(r: &R, decl: usize, vd: usize, n: usize) -> Vec<[f64; 3]> {
+        if r.d[decl + 0xD0] != 8 {
+            return vec![[0.0; 3]; n];
+        }
+        let three = |at: usize| [0, 4, 8].map(|k| r.f32(at + k).unwrap());
+        let grid = Grid { offset: three(vd + 0x60), scale: three(vd + 0x70), axes: field_axes(r.u32(vd + 0x6C).unwrap()).unwrap() };
+        let data = vd + r.u32(decl).unwrap() as usize;
+        (0..n).map(|v| grid.unpack(r.u64(data + 8 * v).unwrap())).collect()
     }
 
     /// Checks the wheels against files made by the script this came from. `VICERPF_WHEELS` is a folder with `before` and
