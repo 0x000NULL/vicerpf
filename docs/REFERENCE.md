@@ -1532,11 +1532,12 @@ vicerpf mod install <game folder> mycar
   record, a kit, a layout, class items, handling and a shown name of its own.
 - It has none of the stock car's wraps. The game drops their pictures with the car they came with, and it crashed when
   two cars had pictures of the same name.
-- The mod folder has the new car's data files (up to six), its lines in five lists of `vehiclecontent.zmt`, its handling
-  records and its label. Its three models go in `stream/`.
+- The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling
+  records and its label. If the stock car is on the list of light files or the priority list, the new car goes on it
+  too. Its three models go in `stream/`.
 - The command stops when the game or an installed mod already has the name, or when the folder of `-o` holds
   something. `--mods <folder>` says which mods folder to look in.
-- It also stops for a stock car it can't copy, such as one with no kit. Pick another one then.
+- It also stops for a stock car it can't copy, such as one with no kit. The message says why. Pick another one then.
 - The game has room for 350 cars, which is 23 more than it has. `mod install` counts them in the list it would write,
   whichever way the mods change it, and refuses the mod that goes past 350.
 - Don't put files of your own in `loose\<mod>\stream` of an installed mod. The next `vicerpf mod` command deletes them.

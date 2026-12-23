@@ -38,6 +38,9 @@ const CAR_FILES: &str = "_0xBDA5F9F5";
 const CLASS_FILES: &str = "_0x7DF6A53C";
 /// Two more lists of car names in vehiclecontent, by their paths under the root: the light files, and a priority list.
 const NAMED_IN: [&str; 2] = ["_0x413E2BC6/Item/_0x478ACA9A", "_0x38C23167/Item/_0x2FD9EC14"];
+/// Fields that name data the stock car shares, such as another car's or a sound: the new car keeps the stock car's name
+/// in them, because nothing with its own name is there.
+const KEPT: [&str; 3] = ["_0x907E59CD", "_0x1D2A64A8", "_0x30EEAC0E"];
 /// The other files a car can have in its folder. Its record holds the hash of the path of each but the last.
 const OTHER_FILES: [&str; 4] = ["vehicleinfostr", "hullinfo", "handlinginfo", "lights"];
 // fields
@@ -316,10 +319,29 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
     e.set(layout, &tag("handling"), &hash(new))?;
     let class = own.and_then(|o| o.record.iter().find(|r| r.0 == CLASS)).map_or(text(car, CLASS), |r| &r.1);
     let class = class.parse().context("the car's class is not a number")?;
-    let mut bytes = put(d, &e.apply(&x))?;
+    let cut = put(d, &e.apply(&x))?;
     // the handling and model names below the layout, and what the cut leaves in the file
+    let mut bytes = cut.clone();
     rename(&mut bytes, donor, new);
-    Ok(Info { bytes, class })
+    Ok(Info { bytes: put_back(&cut, bytes, &KEPT)?, class })
+}
+
+/// Gives `fields` of `d`, and everything in them, the text they have in `before`, the same file before `rename`.
+fn put_back(before: &[u8], d: Vec<u8>, fields: &[&str]) -> Result<Vec<u8>> {
+    let (old, x) = (xml(before)?, xml(&d)?);
+    let texts = |x: &str| -> Result<Vec<Range<usize>>> {
+        let doc = Document::parse(x)?;
+        let own = doc.descendants().filter(|n| n.is_text() && n.ancestors().any(|a| fields.contains(&a.tag_name().name())));
+        Ok(own.map(|n| n.range()).collect())
+    };
+    let (was, now) = (texts(&old)?, texts(&x)?);
+    ensure!(was.len() == now.len(), "the new names change how the file reads: use another name");
+    let mut e = Edits::default();
+    e.0.extend(now.into_iter().zip(was).filter(|(n, w)| x[n.clone()] != old[w.clone()]).map(|(n, w)| (n, old[w].to_string())));
+    if e.0.is_empty() {
+        return Ok(d);
+    }
+    put(&d, &e.apply(&x))
 }
 
 /// A class file cut to the items of `donor`, under `new`'s name.
@@ -384,7 +406,7 @@ fn own_models(d: Vec<u8>, donor: &str, new: &str) -> Result<Vec<u8>> {
     let (virt, mut body) = resource_file(d);
     let old = model_list(donor);
     let at: Vec<usize> = (0..body.len()).step_by(8).filter(|o| body[*o..].starts_with(&old)).collect();
-    ensure!(at.len() == 1, "it lists the near, middle and far model of {donor} {} times, not once: pick another car to copy", at.len());
+    ensure!(at.len() == 1, "it lists the near, middle and far model of {donor} {} times, not once", at.len());
     body[at[0]..at[0] + old.len()].copy_from_slice(&model_list(new));
     match virt {
         Some(v) => write::loose_resource(&kind, &body, Some(v)),
@@ -410,12 +432,42 @@ pub fn handling_patch(d: &[u8], donor: &str, new: &str) -> Result<Value> {
     Ok(json!({ "patches": patches }))
 }
 
-/// A patch that puts `new` and its files on the game's lists. The game draws only the far model of a car that is not on
-/// them by name.
-pub fn content_patch(new: &str) -> Value {
+/// The first of the class files that has the items of `name` with its model. Each of `files` comes with its path.
+fn first_class<T>(name: &str, files: impl Iterator<Item = (T, String, Result<Vec<u8>>)>) -> Result<(T, Vec<u8>)> {
+    let mut why = Vec::new();
+    for (of, path, d) in files {
+        let d = d?;
+        match class(&d, name, name) {
+            Ok(_) => return Ok((of, d)),
+            Err(e) => why.push(format!("{path}: {e:#}")),
+        }
+    }
+    let why = if why.is_empty() { String::new() } else { format!(" ({})", why.join("; ")) };
+    bail!("no class file under {CLASSES} has {name} with its model{why}: pick another car to copy")
+}
+
+/// The lists in `NAMED_IN` that have `car`, each by its path in the content list `d`. The path finds the list by the
+/// car's name in it, so it still fits after another mod adds or removes a list.
+fn named_in(d: &[u8], car: &str) -> Result<Vec<String>> {
+    let x = xml(d)?;
+    let doc = Document::parse(&x)?;
+    let mut on = Vec::new();
+    for (outer, inner) in NAMED_IN.iter().filter_map(|l| l.split_once("/Item/")) {
+        let lists = child(doc.root_element(), outer).into_iter().flat_map(|l| l.children()).filter_map(|i| child(i, inner));
+        let mut names = lists.flat_map(|l| l.children()).filter(Node::is_element).filter_map(|i| i.text()).map(str::trim);
+        if let Some(n) = names.find(|n| n.eq_ignore_ascii_case(car) || *n == hash(car)) {
+            on.push(format!("{outer}/Item/{inner}[Item='{n}']"));
+        }
+    }
+    Ok(on)
+}
+
+/// A patch that puts `new` and its files on the game's lists of cars, car files and class files, and on `lists`, the
+/// ones in `NAMED_IN` that have the donor.
+pub fn content_patch(new: &str, lists: &[String]) -> Value {
     let add = |list: &str, item: &str| json!({ "xpath": format!("/*/{list}"), "add": format!("<Item>{item}</Item>") });
     let mut patches = vec![add(CAR_FILES, &format!("{new}/vehicleinfo")), add(CLASS_FILES, &format!("{new}/vehicleclass")), add(STOCK_CARS, new)];
-    patches.extend(NAMED_IN.map(|l| add(l, new)));
+    patches.extend(lists.iter().map(|l| add(l, new)));
     json!({ "patches": patches })
 }
 
@@ -449,6 +501,8 @@ pub struct Donor {
     pub class: Vec<u8>,
     /// the other files of its folder it has, by their name in `OTHER_FILES`
     pub other: Vec<(String, Vec<u8>)>,
+    /// the lists in `NAMED_IN` that have it, by their paths
+    pub lists: Vec<String>,
     pub handling: Vec<u8>,
     /// each model as a loose file, by what its name has after the car's (`.zft`, `_mid.zft`, `_hi.zft`)
     pub models: Vec<(String, Vec<u8>)>,
@@ -472,7 +526,7 @@ pub fn package(donor: &Donor, new: &str, shown: &str, own: Option<&Own>) -> Resu
     let class = class(&donor.class, from, new).with_context(|| format!("the class file of {from}"))?;
     let mut files = BTreeMap::new();
     let pretty = |v: &Value| -> Result<Vec<u8>> { Ok((serde_json::to_string_pretty(v)? + "\n").into_bytes()) };
-    files.insert(content_file(), pretty(&content_patch(new))?);
+    files.insert(content_file(), pretty(&content_patch(new, &donor.lists))?);
     // each is stored as a file of its own kind: a car's own file is a resource, a class file an ordinary file like the
     // content list
     let mut own_files = Vec::new();
@@ -619,22 +673,14 @@ impl<'a> Game<'a> {
         ensure!(cars.contains(&name), "{name} is not one of the game's {} cars: give a car's model name, like banshee", cars.len());
         let metadata = self.archive(METADATA)?;
         let info = self.read(metadata, &format!("{name}/vehicleinfo")).with_context(|| format!("{name} has no file of its own to copy: pick another car"))?;
-        let mut found = None;
-        for a in &self.archives {
+        let files = self.archives.iter().filter_map(|a| {
             let label = a.label.replace('\\', "/").to_ascii_lowercase();
-            let Some(stem) = label.strip_prefix(CLASSES).and_then(|l| l.strip_suffix(".rpf")).filter(|s| !s.contains('/')) else { continue };
-            if self.find(a, &name, "ft").is_none() {
-                continue;
-            }
-            if let Some(e) = self.find(a, stem, "mt") {
-                let d = self.load(a, e)?;
-                if class(&d, &name, &name).is_ok() {
-                    found = Some((a, d));
-                    break;
-                }
-            }
-        }
-        let (a, class) = found.with_context(|| format!("no class file under {CLASSES} has {name} with its model: pick another car to copy"))?;
+            let stem = label.strip_prefix(CLASSES).and_then(|l| l.strip_suffix(".rpf")).filter(|s| !s.contains('/'))?;
+            self.find(a, &name, "ft")?;
+            let e = self.find(a, stem, "mt")?;
+            Some((a, format!("{}/{stem}.zmt", a.label), self.load(a, e)))
+        });
+        let (a, class) = first_class(&name, files)?;
         let ext = self.ctx.exe.platform.ext("ft");
         let mut models = Vec::new();
         for part in ["", "_mid", "_hi"] {
@@ -649,7 +695,8 @@ impl<'a> Game<'a> {
                 other.push((f.to_string(), self.load(metadata, e)?));
             }
         }
-        Ok(Donor { name, info, class, other, handling, models })
+        let lists = named_in(&self.read(metadata, "vehiclecontent")?, &name)?;
+        Ok(Donor { name, info, class, other, lists, handling, models })
     }
 
     /// Refuses a new name the game already uses for a car, a model, an item of its file or a text.
@@ -811,6 +858,7 @@ pub(crate) mod tests {
             info: listed(ITEMS, &info),
             class: listed(ITEMS, &class),
             other: Vec::new(),
+            lists: named_in(&content(), "fast").unwrap(),
             handling: handling(),
             models: vec![(".zft".into(), model(1)), ("_mid.zft".into(), model(2)), ("_hi.zft".into(), model(3))],
         }
@@ -1019,10 +1067,44 @@ pub(crate) mod tests {
         let of = |d: Donor| why(package(&d, "vrcar1", "x", Some(&Own::default())));
         has(of(Donor { other: other(&file("other")), ..with_body(&more, false) }), &["vehicleinfostr", "no item of fast", "pick another"]);
         has(of(Donor { other: other(&file("fast")), ..with_body(&[], false) }), &["vehicleinfostr", "pick another"]);
-        // the lists it is put on
+        // the lists it is put on: those the donor is on
+        let [lights, first] = NAMED_IN;
+        assert_eq!(named_in(&content(), "other").unwrap(), [format!("{lights}[Item='other']")]);
+        assert_eq!(named_in(&content(), "slow").unwrap(), [""; 0]);
+        assert_eq!(named_in(&donor().class, "fast").unwrap(), [""; 0], "a file without the lists");
         let c: Value = serde_json::from_slice(&p.files[&content_file()]).unwrap();
         let on: Vec<_> = c["patches"].as_array().unwrap().iter().filter(|p| p["add"] == "<Item>vrcar1</Item>").map(|p| p["xpath"].as_str().unwrap()).collect();
-        assert_eq!(on, ["/*/_0x8FAF0800", "/*/_0x413E2BC6/Item/_0x478ACA9A", "/*/_0x38C23167/Item/_0x2FD9EC14"]);
+        assert_eq!(on, [format!("/*/{STOCK_CARS}"), format!("/*/{lights}[Item='fast']"), format!("/*/{first}[Item='{}']", hash("fast"))]);
+    }
+
+    /// The fields in `KEPT` still have the donor's name in a copy. A field next to them with the same hash has the new one.
+    #[test]
+    fn a_field_that_names_shared_data_keeps_the_donors_name() {
+        let h = |n: &str| joaat(n).to_le_bytes().to_vec();
+        let more = [(num(KEPT[1]), 74, h("fast")), (0x300, 74, h("fast")), (num(KEPT[2]), 74, h("other"))];
+        for loose in [false, true] {
+            let i = info(&with_body(&more, loose).info, "fast", "vrcar1", Some(&Own::default())).unwrap();
+            let f = fields_of(&i.bytes, "vrcar1");
+            assert_eq!([&f[KEPT[1]], &f["_0x00000300"], &f[KEPT[2]]], [&hash("fast"), &hash("vrcar1"), &hash("other")], "{loose}");
+            assert_eq!([&f[CAR_HANDLING], &f[GAME_NAME]], [&hash("vrcar1"); 2]);
+            // a new car named like the shared data leaves it as it is
+            let i = info(&with_body(&more, loose).info, "fast", "other", Some(&Own::default()));
+            assert_eq!(fields_of(&i.unwrap().bytes, "other")[KEPT[2]], hash("other"));
+            // the same for a list of names
+            let d = with_parts(&[], loose, "fast", &["p_chassis", "fast"]).info;
+            let mut new = d.clone();
+            rename(&mut new, "fast", "vrcar1");
+            let names = |d: &[u8]| {
+                let x = xml(d).unwrap();
+                let doc = Document::parse(&x).unwrap();
+                let l = doc.descendants().find(|n| n.has_tag_name(LAYOUT_PARTS)).unwrap();
+                l.children().filter(Node::is_element).map(|i| i.text().unwrap().to_string()).collect::<Vec<_>>()
+            };
+            assert_eq!(names(&new), [hash("p_chassis"), hash("vrcar1")]);
+            let back = put_back(&d, new, &[LAYOUT_PARTS]).unwrap();
+            assert_eq!(names(&back), [hash("p_chassis"), hash("fast")]);
+            assert!(shown(&back, ITEMS) != shown(&d, ITEMS), "the other fields keep the new name");
+        }
     }
 
     /// Two loaded files with an item of the same name can leave the game with the one it drops first.
@@ -1073,9 +1155,22 @@ pub(crate) mod tests {
         // the three models it lists are the new car's
         let there = |car: &str| c.windows(24).filter(|w| *w == model_list(car)).count();
         assert_eq!((there("vrcar1"), there("fast")), (1, 0));
+        // a class file that is a resource stays one
+        let items = [a_class_item(0, "other"), a_class_item(0, "fast"), a_class_item(1, "fast")];
+        let d = made(ITEMS, &items, true);
+        let c = class(&d, "fast", "vrcar1").unwrap();
+        assert_eq!((&c[..8], write::read_loose(&c).unwrap().1.len()), (&d[..8], write::read_loose(&d).unwrap().1.len()));
+        assert_eq!(shown(&c, ITEMS), CLASS_ITEMS.map(|t| (t.to_string(), vec![model_hex("vrcar1"), joaat("fast").to_string()])));
+        assert_eq!(c.windows(24).filter(|w| *w == model_list("vrcar1")).count(), 1);
         let mut none = a_class_item(0, "fast");
         none.1[16..].fill(0);
-        has(why(class(&listed(ITEMS, &[none, a_class_item(1, "fast")]), "fast", "x")), &["model of fast 0 times", "pick another"]);
+        let bad = listed(ITEMS, &[none, a_class_item(1, "fast")]);
+        has(why(class(&bad, "fast", "x")), &["model of fast 0 times"]);
+        // the first file that fits is taken; without one the message has the reason for each
+        let files = |l: &[&Vec<u8>]| l.iter().enumerate().map(|(n, d)| (n, format!("f{n}.zmt"), Ok(d.to_vec()))).collect::<Vec<_>>().into_iter();
+        let other = listed(ITEMS, &[a_class_item(0, "other")]);
+        assert_eq!(first_class("fast", files(&[&bad, &donor().class])).unwrap(), (1, donor().class));
+        has(why(first_class("fast", files(&[&bad, &other]))), &["no class file", "f0.zmt: it lists", "model of fast 0 times", "f1.zmt: it has no", "pick another car"]);
     }
 
     #[test]
@@ -1182,9 +1277,10 @@ pub(crate) mod tests {
         let mut blocks: Vec<(u32, Vec<u8>)> = lists.iter().map(|l| (0x44, l.iter().flat_map(|t| value(t)).collect())).collect();
         blocks.push((0x4A, joaat("fast").to_le_bytes().to_vec()));
         let array = |n: u32, b: u64| [&n.to_le_bytes()[..], &n.to_le_bytes(), &b.to_le_bytes()].concat();
-        blocks.extend([(0xD1, array(1, 4)), (0xD2, array(1, 5))]);
-        blocks.push((0xF2, [array(2, 1), array(2, 2), array(2, 3), array(1, 6), array(1, 7)].concat()));
-        blocks.push((0x10, chars));
+        blocks.extend([(0xD1, [array(1, 10), array(1, 4)].concat()), (0xD2, array(1, 5))]);
+        blocks.push((0xF2, [array(2, 1), array(2, 2), array(2, 3), array(2, 6), array(1, 7)].concat()));
+        // the first list of light files has another car
+        blocks.extend([(0x10, chars), (0x44, short("other"))]);
         psin(&blocks, &[(0xD1, 16, light), (0xD2, 16, prio), (0xF2, 80, text)], 8)
     }
 
@@ -1192,8 +1288,8 @@ pub(crate) mod tests {
         let x = xml(d).unwrap();
         let doc = Document::parse(&x).unwrap();
         if let Some((_, names)) = list.split_once("/Item/") {
-            let l = doc.descendants().find(|n| n.has_tag_name(names)).unwrap();
-            return l.children().filter_map(|i| i.first_child()?.text()).map(String::from).collect();
+            let lists = doc.descendants().filter(|n| n.has_tag_name(names));
+            return lists.flat_map(|l| l.children()).filter_map(|i| i.first_child()?.text()).map(String::from).collect();
         }
         items(&doc, list).unwrap().iter().map(|i| i.text().unwrap_or("").to_string()).collect()
     }
@@ -1222,7 +1318,7 @@ pub(crate) mod tests {
             let c = read(METADATA, "vehiclecontent").unwrap();
             let named = |own: &[&str]| own.iter().chain(on).map(|n| n.to_string()).collect::<Vec<_>>();
             assert_eq!(lines(&c, STOCK_CARS), named(&["fast", "other"]));
-            assert_eq!(lines(&c, NAMED_IN[0]), named(&["fast"]));
+            assert_eq!(lines(&c, NAMED_IN[0]), named(&["other", "fast"]));
             assert_eq!(lines(&c, NAMED_IN[1]), named(&["fast"]).iter().map(|n| hash(n)).collect::<Vec<_>>());
             assert_eq!(lines(&c, CAR_FILES), with(&["fast/vehicleinfo", "x/y"], "vehicleinfo"));
             assert_eq!(lines(&c, CLASS_FILES), with(&["one/one", "two/two"], "vehicleclass"));
@@ -1315,7 +1411,7 @@ pub(crate) mod tests {
         install(&one).unwrap();
         let before = mods::tests::snapshot(&root);
         let model = &donor().models[0].1;
-        let same = mods::tests::a_mod(&dir, "samecar", &[(&content_file(), &serde_json::to_vec(&content_patch("vrcar1")).unwrap())]);
+        let same = mods::tests::a_mod(&dir, "samecar", &[(&content_file(), &serde_json::to_vec(&content_patch("vrcar1", &[])).unwrap())]);
         has(why(install(&same)), &["vrcar1 already adds a car named vrcar1", "uninstall that mod first"]);
         let file = mods::tests::a_mod(&dir, "samefile", &[("stream/VRCAR1.zft", model)]);
         has(why(install(&file)), &["vrcar1 already has the streamed file", "uninstall that mod first"]);
@@ -1341,6 +1437,28 @@ pub(crate) mod tests {
         has(e, &["the installed mod vrcar1", "use another name"]);
         assert!(!dir.join("out").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every car of the game is copied in memory. Prints how many can be, and each reason with the cars it stops.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn every_stock_car_copies_or_says_why() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let game = Game::open(&ctx, &dir).unwrap();
+        game.check_new("vrcar1").unwrap();
+        let cars = game.cars().unwrap();
+        let (mut good, mut bad) = (0, BTreeMap::<String, Vec<&str>>::new());
+        for car in &cars {
+            match game.donor(car).and_then(|d| package(&d, "vrcar1", "x", Some(&Own::default()))) {
+                Ok(_) => good += 1,
+                Err(e) => bad.entry(format!("{e:#}").replace(car.as_str(), "<car>")).or_default().push(car),
+            }
+        }
+        println!("{good} of {} cars can be copied", cars.len());
+        for (why, of) in &bad {
+            println!("{} cars: {why}\n  {}", of.len(), of.join(" "));
+        }
+        assert!(good > 0);
     }
 
     #[test]
