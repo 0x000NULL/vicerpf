@@ -2559,7 +2559,7 @@ Both as of 2026-12-17.
   items move down in place and the count goes down, so the entry keeps its size (a value that points at
   items by their number is not renumbered; a map file's high-detail entities are pointed at only from
   their low-detail parents in other files). An empty array gets none. A new item copies what the item
-  it copies points at (its structs, arrays and maps), but not a hash map (type 117; new pairs for one go in as `<Item new="1" key="...">`), and an array
+  it copies points at (its structs, arrays, maps and hash maps). New pairs for a hash map go in as `<Item new="1" key="...">`, but not in an item that is itself new. An array
   shown as hex stays shared. An item put in before the end moves the later ones, so a value that
   points at them by index (a parent index) must be renumbered by hand; an item marked `new="1"` goes
   in at its place, others at the end. An

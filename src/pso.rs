@@ -1524,8 +1524,23 @@ impl Copies<'_> {
                 let at = self.put(r, b)?.to_le_bytes();
                 out.get_mut(ro..ro + 8).context(PAST)?.copy_from_slice(&at);
             }
-            // shortcut: a hash map is not copied, the data has none in an item that would be (catalog_sp's tables); copy its groups when one is needed
-            117 => ensure!(doc.ref_at(at + 8)? << 8 == 0, "an item that holds a hash map (type 117) cannot be copied yet"),
+            117 => {
+                let r = doc.ref_at(at + 8)?;
+                if r << 8 == 0 {
+                    return Ok(());
+                }
+                // the whole table as it is, so every key keeps its slot; only what the values point at moves
+                let h = doc.hash_map(m, mems, at)?.context("an item that holds a hash map (type 117) that does not decode cannot be copied")?;
+                let (_, p, _) = doc.reference(r)?.context("a map without its groups")?;
+                // `hash_map` checked that the groups are in the block
+                let mut b = doc.d[p..p + doc.num(at, 4)? as usize * (16 + 16 * h.pair)].to_vec();
+                for s in h.slots {
+                    let v = s + h.voff;
+                    self.value(&h.value, mems, v, &mut b[v - p..s + h.pair - p], depth + 1)?;
+                }
+                let at = self.put(r, b)?.to_le_bytes();
+                out.get_mut(8..16).context(PAST)?.copy_from_slice(&at);
+            }
             _ => {}
         }
         Ok(())
@@ -2079,6 +2094,59 @@ pub(crate) mod tests {
         let many = |n: u32| (0..n).map(|k| item(&format!("0x{:08X}", 0x200 + k), k + 40)).collect::<String>();
         assert_eq!(to_xml(&apply(&d, 0, &at(end, &many(12))).unwrap(), 0, &Dict(&none)).unwrap().unwrap().matches("<Item key=").count(), 28);
         assert!(e(at(end, &many(13))).contains("no room for another"));
+    }
+
+    /// A copied item gets a hash map of its own: the same keys in the same slots, and values that change apart, both where
+    /// they are in the pairs and where the pairs point at them. A map that stays hex is refused.
+    #[test]
+    fn a_copied_item_gets_its_own_hash_map() {
+        let step = 16 + 16 * 16;
+        // a map of values pointed at, two groups: 0x05 in the first and 0x81 in the second
+        let mut table = vec![0u8; 2 * step];
+        for (g, key, at) in [(0, 5u32, 0u64), (1, 0x81, 8)] {
+            table[g * step..g * step + 16].fill(0x80);
+            table[g * step + 3] = (key & 0x7F) as u8;
+            let s = g * step + 16 + 3 * 16;
+            table[s..s + 4].copy_from_slice(&key.to_le_bytes());
+            table[s + 8..s + 16].copy_from_slice(&(3u64 | at << 20).to_le_bytes());
+        }
+        // a map with its values in the pairs, one group: 0x07
+        let mut flat = vec![0u8; 16 + 16 * 8];
+        flat[..16].fill(0x80);
+        flat[0] = 7;
+        flat[16..24].copy_from_slice(&u32s(&[7, 70]));
+        let map = |groups: u32, count: u32, bi: u64| [u32s(&[groups, count]), bi.to_le_bytes().to_vec()].concat();
+        let item = [map(2, 2, 1), map(1, 1, 2)].concat();
+        let root = [u32s(&[1, 1]), 4u64.to_le_bytes().to_vec()].concat();
+        let top: &[_] = &[(0x50, 0, 92, 1, 0), (0x100, 0, 5, 0, 0xD0)];
+        let it: &[_] = &[(0x51, 0, 117, 0, 0x30002), (0x52, 16, 117, 0, 0x40002), (0x100, 0, 74, 0, 0), (0x100, 0, 7, 0, 0), (0x100, 0, 5, 0, 0xB2)];
+        let value: &[_] = &[(0x53, 0, 21, 0, 0), (0x54, 4, 21, 0, 0)];
+        let group: &[_] = &[(0x93C4_95AF, 16, 80, 1, 16), (0x100, 0, 5, 0, 0xB1)];
+        let one: &[_] = &[(0x6098_A50E, 0, 74, 0, 0), (0x063F_A3F2, 4, 5, 0, 0xB2)];
+        let build = |table: Vec<u8>| {
+            let structs: &[_] = &[(0xC2, 0x10, top), (0xD0, 32, it), (0xA, 8, value), (0xB0, 16 + 16 * 8, group), (0xB1, 8, one), (0xB2, 4, &[(0x55, 0, 21, 0, 0)])];
+            psin(&[(0x101, table), (0xB0, flat.clone()), (0xA, u32s(&[11, 12, 21, 22])), (0xD0, item.clone()), (0xC2, root.clone())], structs, 5)
+        };
+        let d = build(table.clone());
+        let none = |_: u32| None;
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        assert!(!x.contains("hex=") && x.contains(">70<") && x.contains(">22<"), "{x}");
+        let (i, j) = (x.find("    <Item type=").unwrap(), x.rfind("  </_0x00000050>").unwrap());
+        let own = x[i..j].replace(">70<", ">71<").replace(">22<", ">23<");
+        let add = |t: &str| format!("{}{}{}", x[..j].replacen("n=\"1\"", "n=\"2\"", 1), t.replacen("<Item ", "<Item new=\"1\" ", 1), &x[j..]);
+        let g = apply(&d, 0, &add(&own)).unwrap();
+        let y = to_xml(&g, 0, &Dict(&none)).unwrap().unwrap();
+        assert_eq!(y, format!("{}{own}{}", &x[..j], &x[j..]).replace("n=\"1\"", "n=\"2\""));
+        // and the first one's values change without the copy's
+        let z = y.replacen(">11<", ">99<", 1).replacen(">70<", ">98<", 1);
+        assert_eq!(to_xml(&apply(&g, 0, &z).unwrap(), 0, &Dict(&none)).unwrap().unwrap(), z);
+        // a control byte that is not its key's
+        table[3] = 6;
+        let d = build(table);
+        let x = to_xml(&d, 0, &Dict(&none)).unwrap().unwrap();
+        let (i, j) = (x.find("    <Item type=").unwrap(), x.rfind("  </_0x00000050>").unwrap());
+        let e = format!("{:#}", apply(&d, 0, &format!("{}{}{}", x[..j].replacen("n=\"1\"", "n=\"2\"", 1), x[i..j].replacen("<Item ", "<Item new=\"1\" ", 1), &x[j..])).unwrap_err());
+        assert!(e.contains("does not decode cannot be copied"), "{e}");
     }
 
     /// A file whose root is one hash map with keys of the type `kt` and values that are a struct of one number, in the pairs

@@ -1905,7 +1905,7 @@ reference points at (a map file's entities are an array of references to the ent
 items of its arrays and maps, and what those point at in turn. Each copy goes at the end of its own
 region, so the new item shares nothing with the one it copies, with one exception: an array whose
 items have no known size is hex in the XML, reference and all, so the copy keeps pointing at the
-same items. A copied item that holds a hash map (type 117) is refused. The virtual block is padded to a whole 64 KiB when it would otherwise take one
+same items. A hash map (type 117) is copied with its whole table, so each key keeps its slot; one that does not decode is refused. The virtual block is padded to a whole 64 KiB when it would otherwise take one
 memory block more than before (the page map has a slot for each) or when the moved region would lie across
 two memory blocks (Memory map of a resource), and the used size (+0x4E) is
 written as 0, since a nonzero one would free the moved regions (Text tables, the used size). An
