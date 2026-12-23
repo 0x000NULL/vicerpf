@@ -47,6 +47,8 @@ const SHINE: u32 = 0xC6F4_6E79;
 const NO_SHINE: (u64, u32) = (0xC519_947B_DA59_7C29, 0xF160_81FC);
 /// The flat normal map, a new picture.
 const FLAT: &str = "vr_flat_n";
+/// The colour of a part whose picture the mod does not have.
+const GREY: [u8; 3] = [150, 150, 145];
 /// Where a model's root points to its collision.
 const INSIDE: usize = 0xC8;
 
@@ -315,6 +317,8 @@ struct Pictures {
     /// the name of the PNG made of each, None for one that does not decode
     made: HashMap<(Source, String), Option<(String, bool)>>,
     files: BTreeMap<String, Vec<u8>>,
+    /// the names of those that solid parts of the models need and the mod does not have
+    lacking: BTreeSet<String>,
 }
 
 impl Pictures {
@@ -341,6 +345,24 @@ impl Pictures {
         });
         self.made.insert(key, name.clone());
         name
+    }
+
+    /// The picture a part gets, or why the part is left out. `got` is what `get` found for `texture`, and `through` what the part's shader says.
+    /// A solid part without its picture is plain grey: a wall of GTA V's own pictures is better grey than a hole.
+    fn choose(&mut self, set: &str, got: Option<(String, bool)>, through: Option<bool>, texture: &str) -> Result<std::result::Result<String, &'static str>> {
+        Ok(match (got, through) {
+            (_, Some(true)) | (Some((_, true)), None) => Err("of glass, decals and other see-through parts"),
+            (Some((name, _)), _) => Ok(name),
+            (None, None) => Err("whose picture is not in the mod, or does not decode"),
+            (None, Some(false)) => {
+                self.lacking.insert(texture.to_lowercase());
+                let name = format!("{set}_plain_d");
+                if !self.files.contains_key(&name) {
+                    self.files.insert(name.clone(), rgb_png(128, 128, &GREY.repeat(128 * 128))?);
+                }
+                Ok(name)
+            }
+        })
     }
 }
 
@@ -554,14 +576,14 @@ fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], don
             no("without a picture");
             continue;
         };
-        let Some((picture, holes)) = pictures.get(set, m, model, &own, textures, texture) else {
-            no("whose picture is not in the mod, or does not decode");
-            continue;
+        let got = pictures.get(set, m, model, &own, textures, texture);
+        let picture = match pictures.choose(set, got, through, texture)? {
+            Ok(name) => name,
+            Err(why) => {
+                no(why);
+                continue;
+            }
         };
-        if through.is_none() && holes {
-            no("of glass, decals and other see-through parts");
-            continue;
-        }
         let (mesh, ..) = match gta5prop::join(std::slice::from_ref(g)) {
             Ok(x) => x,
             Err(e) => {
@@ -709,7 +731,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
             wanted.extend(x.maps.into_iter().filter_map(|t| t.0).map(|t| t.to_lowercase()));
         }
     }
-    let mut pictures = Pictures { stored: HashMap::new(), made: HashMap::new(), files: BTreeMap::new() };
+    let mut pictures = Pictures { stored: HashMap::new(), made: HashMap::new(), files: BTreeMap::new(), lacking: BTreeSet::new() };
     for (i, (_, path)) in m.textures.iter().enumerate() {
         let read = std::fs::read(path).map_err(anyhow::Error::from).and_then(|d| ytd::blocks(&d)).and_then(|(v, p)| ytd::dictionary(&v, &p, 0));
         match read {
@@ -854,6 +876,10 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.context("install.dat is not an entry")?)?, &Dict(&|_| None))?;
     let taken = "the game's install.dat already has a pack of maps made with vicerpf: uninstall that mod first";
     files.insert(INSTALL.into(), pack_installed(&xml, PACK, "map", taken)?.into_bytes());
+    let lacking: Vec<String> = std::mem::take(&mut pictures.lacking).into_iter().collect();
+    if !lacking.is_empty() {
+        notes.push(format!("these pictures are not in the mod, or do not decode, so what they are on is plain grey: {}. If they are GTA V's own, export the .ytd that has them into the folder", some(&lacking)));
+    }
     let shown: HashSet<&str> = props.values().flatten().map(|p| p.picture.as_str()).collect();
     pictures.files.retain(|n, _| shown.contains(n.as_str()));
     let used = pictures.files.len();
@@ -883,7 +909,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     } else if ctx.json {
         crate::emit(&mut std::io::stdout(), serde_json::json!({
             "written": out, "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
-            "pictures": used, "collision": solid.len(), "solid_props": with, "lamps": ask.lamps.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "notes": notes,
+            "pictures": used, "collision": solid.len(), "solid_props": with, "lamps": ask.lamps.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "notes": notes,
         }))?;
     } else {
         let [models, ground, maps, types, textures] = m.counts;
@@ -984,6 +1010,22 @@ mod tests {
         assert!(rooms.is_empty());
         assert_eq!(left.values().collect::<Vec<_>>(), [&1, &1, &2], "{left:?}");
         assert!(left.contains_key("things of 1 models that are GTA V's own and not in the mod"));
+    }
+
+    #[test]
+    fn a_solid_part_without_its_picture_is_plain() {
+        let mut p = Pictures { stored: HashMap::new(), made: HashMap::new(), files: BTreeMap::new(), lacking: BTreeSet::new() };
+        let own = |holes| Some(("t".to_string(), holes));
+        assert_eq!(p.choose("my", own(false), None, "a").unwrap(), Ok("t".into()));
+        assert_eq!(p.choose("my", own(true), Some(false), "a").unwrap(), Ok("t".into()));
+        assert!(p.choose("my", own(true), None, "a").unwrap().is_err());
+        assert!(p.choose("my", None, Some(true), "a").unwrap().is_err());
+        assert!(p.choose("my", None, None, "a").unwrap().is_err(), "it could have holes");
+        assert!(p.files.is_empty() && p.lacking.is_empty());
+        for _ in 0..2 {
+            assert_eq!(p.choose("my", None, Some(false), "Brick").unwrap(), Ok("my_plain_d".into()));
+        }
+        assert_eq!((p.files.len(), p.lacking), (1, BTreeSet::from(["brick".to_string()])));
     }
 
     #[test]
