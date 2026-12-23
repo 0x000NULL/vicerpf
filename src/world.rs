@@ -85,7 +85,7 @@ pub fn glb(name: &str, parts: Vec<Part>) -> Result<Vec<u8>> {
         .into_iter()
         .filter(|p| !p.indices.is_empty())
         .map(|p| Drawable {
-            geometries: vec![Geometry { positions: p.positions, uvs: None, normals: Vec::new(), indices: p.indices, shader: 0, joints: Vec::new(), weights: Vec::new() }],
+            geometries: vec![Geometry { positions: p.positions, uvs: None, more_uvs: Vec::new(), normals: Vec::new(), indices: p.indices, shader: 0, joints: Vec::new(), weights: Vec::new() }],
             // the colour stands where a texture's hash would: `tex` below makes it into a pixel
             diffuse: vec![Some(u32::from_le_bytes(p.colour) as u64)],
             bump: Vec::new(),

@@ -11,8 +11,8 @@
 //!   formats) and meshlets (+0x40: buffer with a header, 16-byte meshlets, 32-bit triangles of three
 //!   7-bit local indices, and u16 vertex references).
 //! - positions: 64 bits a vertex (fields of 24, 24 and 16 bits, offset and scale in the stream
-//!   header, axis order by header +0x6C) or three floats; UV set 0 (stream 28): 16-bit integers,
-//!   8192 a texture.
+//!   header, axis order by header +0x6C) or three floats; UV sets 0 to 7 (streams 28 to 35):
+//!   16-bit integers, 8192 a texture, or two floats.
 //! - normals (stream 4): in 32 bits, an octahedral map of two 10-bit fields (bit 31 set) or of two
 //!   8-bit fields (bit 31 clear; the bits above the fields are not decoded), or three 10-bit
 //!   fields, or three floats.
@@ -43,6 +43,9 @@ pub const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
 pub struct Geometry {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Option<Vec<[f32; 2]>>,
+    /// The UV sets after the first, streams 29 to 35, one pair a vertex; `None` where a geometry
+    /// skips a set, so that a set keeps its number.
+    pub more_uvs: Vec<Option<Vec<[f32; 2]>>>,
     /// Unit vectors in the model's own space, one a vertex; empty when the geometry has none.
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
@@ -471,13 +474,19 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
     }
     let n = indices.iter().max().map_or(0, |&m| m as usize + 1);
     let positions = positions(r, vd, decl, n)?;
-    let (usize_, uty) = (r.d[decl + 0xD0 + 28], r.d[decl + 0x104 + 28]);
-    let uv0 = vd + r.u32(decl + 4 * 28)? as usize;
-    let uvs = match (usize_, uty) {
-        (4, 0x26) => Some((0..n).map(|i| Ok([r.u16(uv0 + 4 * i)? as i16 as f32 / 8192.0, r.u16(uv0 + 4 * i + 2)? as i16 as f32 / 8192.0])).collect::<Result<Vec<_>>>()?),
-        (8, 0x10) => Some((0..n).map(|i| Ok([r.f32(uv0 + 8 * i)?, r.f32(uv0 + 8 * i + 4)?])).collect::<Result<Vec<_>>>()?),
-        _ => None,
-    };
+    let uvs = uv_set(r, vd, decl, n, 0)?;
+    // a set that can't be read is no reason to lose the model
+    let mut more_uvs: Vec<_> = (1..UV_SETS)
+        .map(|set| {
+            uv_set(r, vd, decl, n, set).unwrap_or_else(|e| {
+                eprintln!("geometry at 0x{g:x}: UV set {set}: {e:#}");
+                None
+            })
+        })
+        .collect();
+    while more_uvs.last().is_some_and(Option::is_none) {
+        more_uvs.pop();
+    }
     let normals = normals(r, vd, decl, n).unwrap_or_else(|e| {
         eprintln!("geometry at 0x{g:x}: {e:#}");
         Default::default()
@@ -486,7 +495,22 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
         eprintln!("geometry at 0x{g:x}: {e:#}");
         Default::default()
     });
-    Ok(Geometry { positions, uvs, normals, indices, shader, joints, weights })
+    Ok(Geometry { positions, uvs, more_uvs, normals, indices, shader, joints, weights })
+}
+
+/// How many UV sets a vertex declaration has room for: streams 28 to 35.
+const UV_SETS: usize = 8;
+
+/// The first `n` pairs of UV set `set` of the vertex data at `vd`, `None` when the declaration at
+/// `decl` has no such stream or has it in a format that isn't known.
+fn uv_set(r: &R, vd: usize, decl: usize, n: usize, set: usize) -> Result<Option<Vec<[f32; 2]>>> {
+    let s = 28 + set;
+    let at = vd + r.u32(decl + 4 * s)? as usize;
+    Ok(match (r.d[decl + 0xD0 + s], r.d[decl + 0x104 + s]) {
+        (4, 0x26) => Some((0..n).map(|i| Ok([r.u16(at + 4 * i)? as i16 as f32 / 8192.0, r.u16(at + 4 * i + 2)? as i16 as f32 / 8192.0])).collect::<Result<_>>()?),
+        (8, 0x10) => Some((0..n).map(|i| Ok([r.f32(at + 8 * i)?, r.f32(at + 8 * i + 4)?])).collect::<Result<_>>()?),
+        _ => None,
+    })
 }
 
 /// The first `n` normals of the vertex data at `vd` (stream 4 of the declaration at `decl`), as unit
@@ -618,7 +642,7 @@ pub fn vertex_sets(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
         let end = (1..52).filter(|&s| r.d[decl + 0xD0 + s] != 0).filter_map(|s| r.u32(decl + 4 * s).ok()).map(|o| o as usize).filter(|&o| o > start).min().unwrap_or(bytes);
         let size = r.d[decl + 0xD0].max(1) as usize;
         let positions = positions(&r, vd, decl, end.saturating_sub(start) / size).with_context(|| format!("vertex buffer {i}"))?;
-        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, normals: Vec::new(), indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bump: Vec::new(), bones: Vec::new(), name: String::new() });
+        out.push(Drawable { geometries: vec![Geometry { positions, uvs: None, more_uvs: Vec::new(), normals: Vec::new(), indices: Vec::new(), shader: usize::MAX, joints: Vec::new(), weights: Vec::new() }], diffuse: Vec::new(), bump: Vec::new(), bones: Vec::new(), name: String::new() });
     }
     Ok(out)
 }
@@ -946,10 +970,13 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
                 accessors.push(json!({ "bufferView": nv, "componentType": 5126, "count": pos.len(), "type": "VEC3" }));
                 attrs["NORMAL"] = (accessors.len() - 1).into();
             }
-            if let Some(uv) = &g.uvs {
+            // glTF wants the sets numbered without a gap, so a skipped one goes out as zeros
+            let none = vec![[0.0f32; 2]; pos.len()];
+            let first = if g.more_uvs.is_empty() { g.uvs.as_ref() } else { Some(g.uvs.as_ref().unwrap_or(&none)) };
+            for (set, uv) in first.into_iter().chain(g.more_uvs.iter().map(|s| s.as_ref().unwrap_or(&none))).enumerate() {
                 let uvv = view(&mut bin, &uv.iter().flatten().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>(), Some(34962));
                 accessors.push(json!({ "bufferView": uvv, "componentType": 5126, "count": uv.len(), "type": "VEC2" }));
-                attrs["TEXCOORD_0"] = (accessors.len() - 1).into();
+                attrs[format!("TEXCOORD_{set}")] = (accessors.len() - 1).into();
             }
             let follows = !g.joints.is_empty() && !(d.bones.is_empty() && skins.is_empty());
             for set in 0..if follows { sets } else { 0 } {
@@ -1332,7 +1359,7 @@ pub(crate) mod tests {
             inverse_bind: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -x, 0.0, 0.0, 1.0],
         };
         let part = |name: &str, bones: Vec<Bone>, joints: [u16; 8]| Drawable {
-            geometries: vec![Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints: vec![joints; 3], weights: vec![[128, 127, 0, 0, 0, 0, 0, 0]; 3] }],
+            geometries: vec![Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, more_uvs: Vec::new(), normals: Vec::new(), indices: vec![0, 1, 2], shader: 0, joints: vec![joints; 3], weights: vec![[128, 127, 0, 0, 0, 0, 0, 0]; 3] }],
             diffuse: vec![None],
             bump: Vec::new(),
             bones,
@@ -1388,7 +1415,7 @@ pub(crate) mod tests {
     /// each primitive names its own; the shaders of the group that no primitive uses get none.
     #[test]
     fn only_the_materials_a_primitive_uses_are_written() {
-        let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, more_uvs: Vec::new(), normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
         let d = Drawable { geometries: vec![tri(2), tri(0)], diffuse: vec![None, Some(NO_TEXTURE), None], bump: Vec::new(), bones: Vec::new(), name: "d".into() };
         let glb = glb("t", &[d], &mut |_| None).unwrap();
         let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
@@ -1403,7 +1430,7 @@ pub(crate) mod tests {
     /// geometry on one shader gets a material of its own, named for it, so Blender keeps the meshes apart.
     #[test]
     fn primitives_name_their_geometry_and_share_no_material() {
-        let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
+        let tri = |shader| Geometry { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], uvs: None, more_uvs: Vec::new(), normals: Vec::new(), indices: vec![0, 1, 2], shader, joints: Vec::new(), weights: Vec::new() };
         let d = Drawable { geometries: vec![tri(1), tri(1), tri(0), tri(1)], diffuse: vec![None, None], bump: Vec::new(), bones: Vec::new(), name: "d".into() };
         assert_eq!((0..4).map(|g| material_name(&d, 7, g).unwrap()).collect::<Vec<_>>(), ["drawable7_shader1", "drawable7_shader1_1", "drawable7_shader0", "drawable7_shader1_3"]);
         assert_eq!(material_name(&Drawable { diffuse: Vec::new(), ..d }, 0, 0), None);
@@ -1425,6 +1452,7 @@ pub(crate) mod tests {
             geometries: vec![Geometry {
                 positions: (0..24).map(|i| [if i & 1 == 0 { -h } else { h }, if i & 2 == 0 { -h } else { h }, if i & 4 == 0 { -h } else { h }]).collect(),
                 uvs: None,
+                more_uvs: Vec::new(),
                 normals: Vec::new(),
                 indices: (0..36).map(|i| i % 24).collect(),
                 shader: 0,
@@ -1549,6 +1577,28 @@ pub(crate) mod tests {
         assert_eq!(g.positions[0], [2.0, 0x1234 as f32 * 0.25 + 2.0, 17.0]);
         assert_eq!(g.positions[2], [0xFF_FFFF as f32 * 0.5 + 1.0, 0xFF_FFFF as f32 * 0.25 + 2.0, 65535.0 * 2.0 + 3.0]);
         assert_eq!(g.uvs.as_ref().unwrap()[1], [0.5, -1.0]);
+        assert!(g.more_uvs.is_empty());
+        assert!(!String::from_utf8_lossy(&glb("d", &ds, &mut |_| None).unwrap()).contains("TEXCOORD_1"));
+        // a second set as floats, no third, and a fourth in the first one's bytes
+        let mut four = d.clone();
+        put(&mut four, 0x240 + 4 * 29, &0x80u32.to_le_bytes());
+        put(&mut four, 0x240 + 4 * 31, &0x98u32.to_le_bytes());
+        (four[0x240 + 0xD0 + 29], four[0x240 + 0x104 + 29]) = (8, 0x10);
+        (four[0x240 + 0xD0 + 31], four[0x240 + 0x104 + 31]) = (4, 0x26);
+        put(&mut four, vd + 0x80 + 8, &0.5f32.to_le_bytes());
+        put(&mut four, vd + 0x80 + 12, &3.0f32.to_le_bytes());
+        let more = drawables(&four, VIRT).unwrap();
+        let h = &more[0].geometries[0];
+        assert_eq!(h.uvs, g.uvs);
+        assert_eq!(h.more_uvs.len(), 3);
+        assert_eq!(h.more_uvs[0].as_ref().unwrap()[1], [0.5, 3.0]);
+        assert!(h.more_uvs[1].is_none());
+        assert_eq!(h.more_uvs[2], g.uvs);
+        let text = String::from_utf8_lossy(&glb("d", &more, &mut |_| None).unwrap()).into_owned();
+        assert!((0..4).all(|s| text.contains(&format!("TEXCOORD_{s}"))) && !text.contains("TEXCOORD_4"));
+        // a set past the end of the file is left out, the rest stays
+        put(&mut four, 0x240 + 4 * 31, &0xFFFF_0000u32.to_le_bytes());
+        assert_eq!(drawables(&four, VIRT).unwrap()[0].geometries[0].more_uvs.len(), 1);
         let want = [[0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
         for (n, w) in g.normals.iter().zip(want) {
             assert!(n.iter().zip(w).all(|(a, b)| (a - b).abs() < 0.01) && (n.iter().map(|a| a * a).sum::<f32>() - 1.0).abs() < 1e-5, "{n:?} is not {w:?}");
