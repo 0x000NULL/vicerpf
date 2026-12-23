@@ -1483,7 +1483,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   stanier, whichever has the closest wheelbase. `--donor` picks one yourself.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
-  other files, and this command does not change them. One bike made this way has been driven in the game. It stood on
+  other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
+  handlebars and swingarm can sit a few cm off. All of the bike's extras show at once, and its badges, decals and plates
+  are missing. One bike made this way has been driven in the game. It stood on
   its nose the first time it was spawned, and that is not fixed yet.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
