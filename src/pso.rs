@@ -1235,6 +1235,12 @@ fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String
     let from = o.children().filter(|c| c.is_element()).collect::<Vec<_>>().into_iter().rposition(|p| like(item, p)).with_context(|| format!("line {line}: no pair of the map has the shape of this one (its types and array sizes): copy one whole"))?;
     let text = item.attribute("key").unwrap();
     ensure!(!doc.be, "line {line}: a map of the older form cannot get pairs");
+    // another map on the same table would lose its pairs, or have more than it counts
+    let table = |m: &Pairs| Ok::<_, anyhow::Error>(doc.ref_at(m.at + 8)? << 8);
+    let mine = table(m)?;
+    for o in maps.iter().filter(|o| o.at != m.at) {
+        ensure!(table(o)? != mine, "line {line}: another map of the entry has the same table, so this one cannot get pairs");
+    }
     if (m.slots.len() + 1) * 8 > doc.num(m.at, 4)? as usize * 16 * 7 {
         return rehashed(&doc, d, virt as usize, m, xml, &kids(map).into_iter().map(|n| x.get_node(n).unwrap().range()).collect::<Vec<_>>()).with_context(|| format!("line {line}: making the map larger")).map(Some);
     }
@@ -2180,6 +2186,37 @@ pub(crate) mod tests {
             }
             assert_eq!(apply(&g, 0, &y).unwrap(), g);
         }
+    }
+
+    /// Two maps on one table: a pair in one would leave the other's count wrong, or its table empty.
+    #[test]
+    fn a_map_that_shares_its_table_gets_no_pair() {
+        let mut table = vec![0u8; 0x110];
+        table[..16].fill(0x80);
+        table[0] = 5;
+        table[16] = 5;
+        table[24..32].copy_from_slice(&2u64.to_le_bytes());
+        let made = |second: u64| {
+            let mut root = u32s(&[1, 1]);
+            root.extend(1u64.to_le_bytes());
+            root.extend(u32s(&[1, 1]));
+            root.extend(second.to_le_bytes());
+            let top: &[_] = &[(0x51, 0, 117, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 7, 0, 0), (0x54, 0x10, 117, 0, 0x50004), (0x100, 0, 74, 0, 0), (0x100, 0, 7, 0, 0)];
+            let value: &[_] = &[(0x52, 0, 21, 0, 0)];
+            psin(&[(0x101, table.clone()), (0xA, u32s(&[70, 71])), (0xC2, root), (0x101, table.clone())], &[(0xC2, 0x20, top), (0xA, 4, value)], 3)
+        };
+        let none = |_: u32| None;
+        let add = |d: &[u8]| {
+            let x = to_xml(d, 0, &Dict(&none)).unwrap().unwrap();
+            assert_eq!(x.matches("key=\"0x00000005\"").count(), 2, "{x}");
+            let i = x.find("    <Item key=").unwrap();
+            let item = x[i..i + x[i..].find("    </Item>\n").unwrap() + 12].replace("key=\"0x00000005\"", "new=\"1\" key=\"0x00000006\"");
+            apply(d, 0, &format!("{}{item}{}", &x[..i], &x[i..]))
+        };
+        let e = format!("{:#}", add(&made(1)).unwrap_err());
+        assert!(e.contains("another map of the entry has the same table"), "{e}");
+        let y = to_xml(&add(&made(4)).unwrap(), 0, &Dict(&none)).unwrap().unwrap();
+        assert_eq!(y.matches("key=\"0x00000005\"").count() + y.matches("key=\"0x00000006\"").count(), 3);
     }
 
     /// A copied item gets a hash map of its own: the same keys in the same slots, and values that change apart, both where
