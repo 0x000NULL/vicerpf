@@ -2250,8 +2250,9 @@ whole file for it with the edits that come after that file, so no archive is reb
 for it, not even a 76 GB levels.rpf. A
 new model that sits directly in a mounted archive goes to `stream/` too. A loose file has no texture list and no other
 columns of an archive. A
-file the mod already has under `stream/` is copied when it is a loose resource and its contents read. `mod check`
-looks at the files under `stream/` too, and names one whose header or length is wrong or whose contents don't read. A `.zbn` that covers another
+file the mod already has under `stream/` is copied when it is a loose resource, its contents read and
+no part of it lies across two of the game's memory blocks; else it is refused. `mod check`
+looks at the files under `stream/` too, and names one whose header or length is wrong, whose contents don't read or with such a part. A `.zbn` that covers another
 area than the game's own is refused: its box is in the archive's table, so pack it without `--loose`. One already under
 `stream/` is copied with a warning, because `mod pack` does not know which entry it is for. A new `.zbn` directly in a top
 archive with a mount is refused too. Anywhere else its whole archive goes out, with the box. `vicerpf cat --loose <entry>`
@@ -2487,7 +2488,7 @@ labels, channels), raw files of another kind than the entry (PSIN, AWC, archive,
 that do not read as the entry's format (a file for a nested archive has to open as an archive whose table
 of contents passes `verify`'s checks, in the archives nested in it too; a file for a PSIN file, a text
 table, a texture dictionary, a model or a sound has to read as one), PSO resources, clips, texture dictionaries and models with a part that lies across
-two of the game's memory blocks (docs/FORMAT.md, "Memory map of a resource"; the game stops at one), resources
+two of the game's memory blocks (docs/FORMAT.md, "Memory map of a resource"; the game can crash on one), resources
 whose physical block would change, every refusal of the writer (it runs the writer's checks on each
 archive the mod touches, nested ones included, without copying them; a file cut short is one line), a
 converted form of another kind than the entry's (it names the form the entry takes) and, with `--mods`,
