@@ -2405,8 +2405,8 @@ dictionary's or a fragment's drawables without their own roots.
 - Declaration: 52 slots: u32 offsets into the vertex data at +0x00, u8 sizes at +0xD0, u8 formats (DXGI
   numbers) at +0x104; 0x138 bytes. The vertex data is a header, then one stream a slot (structure of
   arrays). Slots seen: 0 position, 4 normal (Normals below), 9 or 11 tangent, 16, 17, 20
-  and 21 skinning, 24 to 26 colours (R8G8B8A8), 28 to 31 texture coordinates (size 4, format 0x26: two
-  signed 16-bit integers, 8192 a texture; size 8, format 0x10: two floats), 33.
+  and 21 skinning, 24 to 26 colours (R8G8B8A8), 28 to 35 texture coordinates (size 4, format 0x26: two
+  signed 16-bit integers, 8192 a texture; size 8, format 0x10: two floats).
 - Position, size 8, format 0x10: one 64-bit word, fields A = bits 8 to 31, B = bits 32 to 47 above bits
   0 to 7, C = bits 48 to 63; a value is `field * scale + offset`, with three float offsets at +0x60 of
   the vertex data and three scales at +0x70. The u32 at +0x6C says which axis the 16-bit field C is:
