@@ -435,8 +435,8 @@ fn geometry(r: &R, g: usize, shader: usize) -> Result<Geometry> {
 /// vectors; none when the declaration has no such stream. The 32-bit form (format 0x29) is an
 /// octahedral map: two fields, each `v / max * 2 - 1`, are x and y; z is `1 - |x| - |y|`, and where
 /// that is negative x and y are folded over the diagonals. The fields are 10 bits wide, at bits 0
-/// and 10, when bit 31 is set, and 8 bits wide, at bits 0 and 8, when it is clear; the other bits
-/// are not decoded. With format 0x18 the three 10-bit fields are x, y and z.
+/// and 10, when bit 31 is set, and 8 bits wide, at bits 0 and 8, when it is clear; the bits above are
+/// not read (`modeledit::encode_tangent` writes them). With format 0x18 the three 10-bit fields are x, y and z.
 fn normals(r: &R, vd: usize, decl: usize, n: usize) -> Result<Vec<[f32; 3]>> {
     let (size, ty) = (r.d[decl + 0xD0 + 4], r.d[decl + 0x104 + 4]);
     let at = vd + r.u32(decl + 4 * 4)? as usize;

@@ -1190,21 +1190,24 @@ the collision that is inside it. It does not write over a file. Only tested offl
 - It reads the `.ydr` of GTA V Legacy (resource version 165). One from GTA V Enhanced stops with an error.
 
 `vicerpf gta5 prop bridge.ydr --game <game folder> --into levels.rpf/<path>/<prop>.zdr -o <mod folder>` puts the shape of
-a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Only tested
-offline.
+a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Tried
+once in game under larp (2026-12-22), packed with `--loose`: the shape was right, but it was black. The likely reason is
+that the game takes a model's texture list from its row in the archive, and a loose model has no row. The tangents and
+the second set of texture coordinates are also written differently since then, and that is only tested offline.
 
 - The prop keeps its own textures, collision and draw distance. So the new shape shows the prop's texture, and you walk
   into the old shape.
 - The parts of the `.ydr` become one mesh. The prop needs to have one part too: one with more stops with an error.
 - All of the prop's levels get the same full shape.
 - The most it takes is 65,536 vertices and 65,535 triangles, within 127 m of the model's origin on each axis.
-- The first set of texture coordinates goes into every set the prop has. The vertex colours are the prop's, from its
-  closest vertex.
+- The first set of texture coordinates goes into the prop's first set. The other sets and the vertex colours are the
+  prop's, from its closest vertex. Where the prop has a tangent stream, its second set gets the coordinates too.
 - Triangles without an area are left out. The command lists them, and also the diffuse textures, normal maps, collision,
   lights, vertex colours and other texture coordinates it left out. It does not list other textures (such as specular
   maps), bones or the lower levels of the `.ydr`. Those are left out too.
-- Pack it with `vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose`. That writes only
-  `stream/<prop>.zdr`, which the mod loader reads. Without `--loose` it writes the whole 76 GB `levels.rpf` again.
+- Pack it with `vicerpf mod pack <game folder> mymod -o <folder>`. For a prop in `levels.rpf` that writes the whole 76 GB
+  archive again. With `--loose` it writes only `stream/<prop>.zdr`, which the mod loader reads, but expect the prop to be
+  black that way.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
