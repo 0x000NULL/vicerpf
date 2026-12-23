@@ -421,8 +421,9 @@ struct Shape {
 
 /// The file that places the interior `s` as `e` says, the `k`th of them, seen from `far`: its name, and the fields of
 /// its one item and of the file itself. `area` is what the things outside have in that field.
+/// `parent` is the map outside that the interior belongs to; without one the interior's own map is its own.
 #[allow(clippy::type_complexity)]
-fn milo(set_name: &str, k: usize, s: &Shape, e: &Entity, far: f32, area: Option<&str>, spot: &Spot) -> (String, Vec<(&'static str, String)>, [(&'static str, String); 7]) {
+fn milo(set_name: &str, parent: Option<&str>, k: usize, s: &Shape, e: &Entity, far: f32, area: Option<&str>, spot: &Spot) -> (String, Vec<(&'static str, String)>, [(&'static str, String); 7]) {
     // the names the game's own have: the area, the interior, and `_milo_`
     let first = if k == 0 { set_name.to_string() } else { format!("{set_name}_{}", k + 1) };
     let file = format!("{first}_interior_{}_milo_", s.name);
@@ -451,7 +452,7 @@ fn milo(set_name: &str, k: usize, s: &Shape, e: &Entity, far: f32, area: Option<
     let head = [
         (NAME, hex32(&file)),
         (NAME64, hex64(&file)),
-        (PARENT, hex32(set_name)),
+        (PARENT, hex32(parent.unwrap_or(&file))),
         ("_0xDD22821F", four(seen.0)),
         ("_0xA22EA335", four(seen.1)),
         ("_0x1C75BCF1", four(b.0)),
@@ -608,8 +609,8 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
     let middle = if some { [(all.0[0] + all.1[0]) / 2.0, (all.0[1] + all.1[1]) / 2.0, all.0[2]] } else { [0.0; 3] };
     let spot = Spot { from: from.unwrap_or(middle), at, turn };
 
-    for (k, here) in kept.iter().enumerate() {
-        let file = if kept.len() == 1 { set_name.to_string() } else { format!("{set_name}_{}", k + 1) };
+    let outside: Vec<String> = (0..kept.len()).map(|k| if kept.len() == 1 { set_name.to_string() } else { format!("{set_name}_{}", k + 1) }).collect();
+    for (here, file) in kept.iter().zip(&outside) {
         let start = Start::new(zmap, ENTITIES).with_context(|| format!("{ZMAP} of the game"))?;
         let (mut things, mut seen, mut items) = (NOTHING, NOTHING, Vec::new());
         for (i, e, a) in here {
@@ -648,9 +649,9 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
             items.push(item);
         }
         let head = [
-            (NAME, hex32(&file)),
-            (NAME64, hex64(&file)),
-            (PARENT, hex32(&file)),
+            (NAME, hex32(file)),
+            (NAME64, hex64(file)),
+            (PARENT, hex32(file)),
             ("_0xDD22821F", four(seen.0)),
             ("_0xA22EA335", four(seen.1)),
             ("_0x1C75BCF1", four(things.0)),
@@ -673,7 +674,7 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
             *notes.out.entry("sets that are on from the start but not in the interior").or_default() += not.len();
         }
         let far = kind.map_or(SEEN, |a| reach(e, a)).max(NEAREST);
-        let (file, fields, head) = milo(set_name, k, shape, e, far, area.as_deref(), &spot);
+        let (file, fields, head) = milo(set_name, outside.first().map(|s| s.as_str()), k, shape, e, far, area.as_deref(), &spot);
         let mut item = Start::new(donor(1)?, ENTITIES).with_context(|| format!("{} of the game", INSIDE[1].1))?.item;
         let none = "<_0x53DF8649 n=\"0\" />\n";
         ensure!(item.matches(none).count() == 1, "{} of the game has sets of its own", INSIDE[1].1);
@@ -1093,7 +1094,7 @@ mod tests {
         let shape = Shape { name: "flat".into(), exits: 3, bounds: ([-1.0, -2.0, 0.0], [3.0, 2.0, 5.0]), note: 0 };
         // an interior's rotation is stored as it is, so the other way round from a model's
         let e = thing("flat", [110.0, 195.0, 31.0], super::back(LEANS));
-        let (file, item, head) = milo("spot", 0, &shape, &e, 150.0, Some("77"), &spot);
+        let (file, item, head) = milo("spot", Some("spot"), 0, &shape, &e, 150.0, Some("77"), &spot);
         let get = |l: &[(&str, String)], tag: &str| l.iter().find(|f| f.0 == tag).unwrap().1.clone();
         let v = |l: &[(&str, String)], tag: &str| get(l, tag).split(", ").map(|v| v.parse().unwrap()).collect::<Vec<f32>>();
         assert_eq!((file.as_str(), get(&item, ID), get(&item, AREA), get(&item, "_0x1F837FB7")), ("spot_interior_flat_milo_", hex64(&file), "77".into(), "3".into()));
@@ -1116,7 +1117,7 @@ mod tests {
         assert!(close(&low[..3], &p.map(|v| v - 150.0)) && close(&high[..3], &p.map(|v| v + 150.0)), "{low:?} {high:?}");
 
         // the second one has another name, and no field the game's file did not have
-        let (file, item, _) = milo("spot", 1, &shape, &e, 150.0, None, &spot);
+        let (file, item, _) = milo("spot", None, 1, &shape, &e, 150.0, None, &spot);
         assert_eq!((file.as_str(), item.iter().any(|f| f.0 == AREA)), ("spot_2_interior_flat_milo_", false));
     }
 
@@ -1226,7 +1227,7 @@ mod tests {
 
         let shape = Shape { name: "flat".into(), exits: 1, bounds: made.bounds, note: 0 };
         let spot = Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 };
-        let (_, item, head) = milo("spot", 0, &shape, &thing("flat", [0.0; 3], [0.0, 0.0, 0.0, 1.0]), 150.0, Some("5"), &spot);
+        let (_, item, head) = milo("spot", Some("spot"), 0, &shape, &thing("flat", [0.0; 3], [0.0, 0.0, 0.0, 1.0]), 150.0, Some("5"), &spot);
         let lines = |l: &[(&str, String)]| l.iter().map(|(t, v)| format!("<{t}{}>{v}</{t}>\n", if v.len() == 16 && !v.contains(',') { " hex=\"1\"" } else { "" })).collect::<String>();
         let map = |sets: &str| format!("<_0x000000A3 type=\"_0x000000A3\">{}<{ENTITIES} n=\"1\"><Item type=\"_0x000000B3\">{}<{EXTENSIONS} n=\"0\" />{sets}</Item></{ENTITIES}></_0x000000A3>", lines(&head), lines(&item));
         [
@@ -1276,11 +1277,21 @@ mod tests {
             assert!(close(&numbers::<3>(&one[0], "_0x01166164"), &at), "{one:?}");
             assert!(close(&numbers::<4>(&one[0], "_0x77DD4010"), &[0.0, 0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2]), "{one:?}");
             // what the game's outdoor file has there, not the 5 of the interior's
-            assert_eq!((&one[0][text(&one[0], AREA).unwrap()], &head[text(&head, PARENT).unwrap()]), ("0", &hex32("spot")[..]));
+            assert_eq!((&one[0][text(&one[0], AREA).unwrap()], &head[text(&head, PARENT).unwrap()]), ("0", &hex32(p.files[k].0.trim_end_matches(".zmap"))[..]));
             assert_eq!(one[1..].iter().filter(|s| s.contains("0x00001234")).count(), sets);
             assert_eq!(one.len(), 1 + sets);
             // -1 to 3 and -2 to 2 before the turn
             assert!(close(&numbers::<4>(&head, "_0x1C75BCF1")[..3], &[at[0] - 2.0, at[1] - 1.0, 3.0]), "{head}");
+        }
+
+        // it belongs to the map outside, and to the first of them when they are split
+        for (sheds, outside) in [(1, "spot"), (MOST + 1, "spot_1")] {
+            let mut all = vec![thing("shed", [10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0]); sheds];
+            all.push(Entity { interior: Some(vec![]), ..thing("flat", [10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0]) });
+            let files = run(all, vec![kind("shed"), house.clone()]).files;
+            let head = back(&files.iter().find(|f| f.0.contains("_milo_")).unwrap().1, ENTITIES).0;
+            assert_eq!(head[text(&head, PARENT).unwrap()], hex32(outside)[..]);
+            assert!(files.iter().any(|f| f.0 == format!("{outside}.zmap")));
         }
 
         // the number of one without a known name counts only those
