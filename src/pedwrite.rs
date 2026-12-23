@@ -818,6 +818,7 @@ pub(crate) mod tests {
         assert_eq!(broken(&|d| put(d, VIRT + ROOM + MESHLET_AT + 2, &0xC000u16.to_le_bytes())), "meshlet flags 0xc000 are not a ped's part's");
         let past = |d: &mut Vec<u8>| {
             let at = (0..VIRT - 8).step_by(8).find(|&o| d[o..o + 8] == virtual_pointer(MODELS[0])).unwrap();
+            d.copy_within(MODELS[0]..MODELS[0] + 0x38, VIRT - 0x30);
             put(d, at, &virtual_pointer(VIRT - 0x30));
         };
         assert_eq!(broken(&past), "a record of the part runs past the end");
