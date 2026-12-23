@@ -492,7 +492,8 @@ fn copy(a: &Archive, from: u64, to: u64, out: &mut dyn Write) -> Result<()> {
 /// size (and virtual size), stored in the entry's own bytes: the same chunks, each compressed into no more than
 /// its stored length and padded with zeros, encrypted again under the entry's own cipher. Nothing in the table
 /// of contents changes, so the archive's signature still holds. An error says why a change does not fit: so does
-/// a `.zbn` whose box is not the one in the table (`same_box`).
+/// a `.zbn` whose box is not the one in the table (`same_box`), and either file of a room's pair whose mesh has no list
+/// yet (`name_lists`).
 pub fn patch_plan(exe: &Exe, a: &Archive, changes: &[Change]) -> Result<Vec<(u64, Vec<u8>)>> {
     let mut out = Vec::new();
     let mut raws = None;
@@ -508,6 +509,15 @@ pub fn patch_plan(exe: &Exe, a: &Archive, changes: &[Change]) -> Result<Vec<(u64
             }
             let same = row_has_box(&raws.as_ref().unwrap()[i], &c.bytes).with_context(|| format!("{}: entry {:016x}", a.label, c.name))?;
             ensure!(same, "{}: entry {:016x} covers another area than its box in the table of contents", a.label, c.name);
+        }
+        if matches!(e.ty, Some(TYPE_BOUNDS | TYPE_DATA)) && a.columns.iter().any(|x| x.0 == COL_NAMES) {
+            let has = |ty| a.entries.iter().position(|x| x.name == e.name && x.ty == Some(ty));
+            if let (Some(mesh), Some(_)) = (has(TYPE_DATA), has(TYPE_BOUNDS)) {
+                if raws.is_none() {
+                    raws = Some(a.raw_toc(exe)?.1);
+                }
+                ensure!(raws.as_ref().unwrap()[mesh].iter().any(|v| v.0 == COL_NAMES), "{}: entry {:016x} has no list of its collision in the table of contents yet", a.label, c.name);
+            }
         }
         out.push((e.offset, in_place(exe, a, e, &c.bytes).with_context(|| format!("{}: entry {:016x}", a.label, c.name))?));
     }
@@ -2073,6 +2083,21 @@ mod tests {
         for e in &a3.entries {
             a3.read(&exe, e).unwrap();
         }
+        // a pair that came together by renaming has no list, and an in-place write could not give it one: refused, so the
+        // archive is rebuilt and has it
+        let edits = Edits { rename: vec![((2, Some(11)), 5, Some(5)), ((3, Some(6)), 5, Some(5))], ..Default::default() };
+        rebuild_edits(&exe, &a1, vec![], &edits, &mut std::fs::File::create(&p[6]).unwrap()).unwrap();
+        let a6 = Archive::open(&exe, &p[6]).unwrap();
+        assert_eq!(lists(&exe, &a6), want);
+        for c in [(5, 11, vec![8; 90]), (5, 6, bounds())] {
+            let e = format!("{:#}", patch_plan(&exe, &a6, &[change(c.0, c.1, c.2.clone())]).unwrap_err());
+            assert!(e.contains("has no list of its collision"), "{e}");
+            let a7 = build(&a6, vec![change(c.0, c.1, c.2)], &p[7]);
+            assert_eq!(lists(&exe, &a7)[&(5, Some(11))], [5]);
+        }
+        // with a list, and for a mesh without collision, it goes in place as before
+        assert_eq!(patch_plan(&exe, &a6, &[change(1, 11, vec![7; 300]), change(1, 6, bounds())]).unwrap().len(), 2);
+        assert_eq!(patch_plan(&exe, &a1, &[change(2, 11, vec![8; 90]), change(3, 6, bounds())]).unwrap().len(), 2);
         // a list that is there stays, whatever it holds, when the mesh and the .zbn are both new
         let item = |raw, ty| Item { raw, src: Ok((0, 0)), size: 0, ty: Some(ty), align: 16 };
         let name = |n: u64| (COL_NAME, n.to_le_bytes().to_vec());
