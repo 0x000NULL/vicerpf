@@ -38,6 +38,7 @@ mod natives;
 mod navmesh;
 mod package;
 mod patch;
+mod place;
 mod psin;
 mod pso;
 mod rbf;
@@ -130,16 +131,50 @@ enum Gta5Cmd {
     /// cylinders, with their materials
     Collision {
         /// The .ybn, or a .ydr with collision inside
-        from: PathBuf,
+        file: PathBuf,
         /// The .zbn to write
         #[arg(short, long)]
         out: PathBuf,
+        /// Moves it: the point of the GTA V map that lands on --at, x,y,z. `gta5 place` prints the one it used
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true, requires = "at")]
+        from: Option<[f32; 3]>,
+        /// Where that point goes: x,y,z
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true, requires = "from")]
+        at: Option<[f32; 3]>,
+        /// Degrees to turn it about that point, anticlockwise seen from above
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true, requires = "at")]
+        turn: f32,
     },
     /// What a GTA V map file places (.ymap), or what a .ytyp describes: models and interiors
     Map {
         /// The .ymap and .ytyp files
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+    /// GTA V map files (.ymap and .ytyp) as GTA VI's (.zmap and .ztyp), at a new spot: models on the outside only. What is
+    /// left out is listed
+    Place {
+        /// The .ymap and .ytyp files, in the folder with the models: the names come from the files there
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// The game folder: the new files start from two small ones of the game
+        #[arg(long)]
+        game: PathBuf,
+        /// The name of the new files: a to z, 0 to 9 and _, and not one the game has
+        #[arg(long)]
+        name: String,
+        /// Where it goes: x,y,z
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
+        at: [f32; 3],
+        /// The point of the GTA V map that lands on --at, x,y,z; without it the middle of the map, at its lowest height
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
+        from: Option<[f32; 3]>,
+        /// Degrees to turn it, anticlockwise seen from above
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        turn: f32,
+        /// The folder to write the files to
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd), or with --map its textures for GTA VI's texture stores,
     /// where a car's body textures are; textures GTA VI has no match for are listed
@@ -1185,7 +1220,13 @@ fn run(cli: Cli) -> Result<()> {
             Gta5Cmd::Handling { meta, to, car, out } => gta5::print_handling(meta, car.as_deref(), to, out, cli.json),
             Gta5Cmd::Model { ydr, out, collision } => ydr::print(ydr, out, collision.as_deref(), cli.json),
             Gta5Cmd::Map { files } => ymap::print(files, cli.json),
-            Gta5Cmd::Collision { from, out } => zbn::print(from, out, cli.json),
+            Gta5Cmd::Collision { file, out, from, at, turn } => zbn::print(file, out, from.zip(*at).map(|(from, at)| place::Spot { from, at, turn: *turn }), cli.json),
+            Gta5Cmd::Place { files, game, name, at, from, turn, out } => {
+                let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
+                let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
+                let ctx = Ctx { exe, names, failed: AtomicUsize::new(0), json: cli.json, plugins: Vec::new() };
+                place::print(&ctx, &place::Ask { files, game, name, from: *from, at: *at, turn: *turn, out })
+            }
             Gta5Cmd::Textures { ytd, out, map: Some(map), game: Some(game) } => {
                 let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
                 ytd::print_stores(ytd, map, game, &convert::open_stores(&exe, game), out, cli.json)

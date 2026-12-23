@@ -17,6 +17,7 @@
 //! together into one for each set of flags.
 
 use crate::bound::{self, place, then, Prim, IDENTITY};
+use crate::place::Spot;
 use crate::world::R;
 use crate::{ydr, ytd};
 use anyhow::{bail, ensure, Context, Result};
@@ -122,11 +123,13 @@ const LOST: u64 = 0xFF_FFFF_FFFF & !KEPT;
 /// ones: a step of a mesh is its size over 65,534.
 const NEAR: f32 = 256.0;
 
-/// Which cubes a shape of these sides goes by: how often `NEAR` is halved so that a step is at most a quarter of its
-/// thinnest side, and how often it is doubled to hold the longest. Shapes that differ in either don't share a mesh.
-fn size_class(sides: [f32; 3]) -> [i32; 2] {
-    let (thin, long) = (sides.into_iter().fold(f32::MAX, f32::min), sides.into_iter().fold(0.0, f32::max));
-    [(NEAR / (thin * 8192.0)).log2().ceil().clamp(0.0, 16.0) as i32, (long / NEAR).log2().ceil().clamp(0.0, 16.0) as i32]
+/// Which cubes a shape goes by: how often `NEAR` is halved so that a step is at most a quarter of its thinnest side
+/// `thin`, and how often that is doubled to hold it along each axis of the file, `long`. Shapes that differ in any of it
+/// don't share a mesh: a mesh has a step for each axis, and a wall along x would make it too coarse for one along y.
+fn size_class(thin: f32, long: [f32; 3]) -> [i32; 4] {
+    let halved = (NEAR / (thin * 8192.0)).log2().ceil().clamp(0.0, 16.0);
+    let [x, y, z] = long.map(|c| (c / NEAR * halved.exp2()).log2().ceil().clamp(0.0, 32.0) as i32);
+    [halved as i32, x, y, z]
 }
 
 /// The GTA VI material for GTA V's.
@@ -161,7 +164,7 @@ struct Walk<'a> {
     used: usize,
     out: Vec<Mesh>,
     /// what isn't a mesh, by flags, `size_class` and cube
-    simple: BTreeMap<(Flags, [i32; 2], [i32; 3]), Mesh>,
+    simple: BTreeMap<(Flags, [i32; 4], [i32; 3]), Mesh>,
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -276,10 +279,12 @@ impl Walk<'_> {
         let material = r.u32(o + 0x4C)? as u64 | (r.u32(o + 0x5C)? as u64) << 32;
         let placed: Vec<_> = corners.iter().map(|&c| place(m, c)).collect();
         ensure!(placed.iter().flatten().all(|c| c.is_finite()), "a collision position is not a number");
-        let class = size_class(std::array::from_fn(|k| {
+        let sides: [f32; 3] = std::array::from_fn(|k| {
             let row = [m[4 * k], m[4 * k + 1], m[4 * k + 2]];
             2.0 * half[k] * dot(row, row).sqrt()
-        }));
+        });
+        let long = std::array::from_fn(|k| placed.iter().map(|c| c[k]).fold(f32::MIN, f32::max) - placed.iter().map(|c| c[k]).fold(f32::MAX, f32::min));
+        let class = size_class(sides.into_iter().fold(f32::MAX, f32::min), long);
         let near = NEAR / (1 << class[0]) as f32;
         let cube = place(m, centre).map(|c| (c / near).round() as i32);
         let to = self.simple.entry((flags, class, cube)).or_insert_with(|| Mesh { flags, ..Default::default() });
@@ -311,8 +316,8 @@ fn solid(m: &[f32; 16], mut p: Prim, positions: &[[f32; 3]]) -> Result<Prim> {
     Ok(p)
 }
 
-/// The meshes of the collision in a `.ybn` or a `.ydr`, every matrix applied.
-fn read(d: &[u8]) -> Result<Vec<Mesh>> {
+/// The meshes of the collision in a `.ybn` or a `.ydr`, every matrix applied and `to` last.
+fn read(d: &[u8], to: &[f32; 16]) -> Result<Vec<Mesh>> {
     let (v, p) = ytd::blocks(d)?;
     let virt = v.len();
     let all = [v, p].concat();
@@ -323,7 +328,7 @@ fn read(d: &[u8]) -> Result<Vec<Mesh>> {
         v => bail!("a resource of version {v}: give a .ybn or a .ydr"),
     };
     let mut w = Walk { r, used: 0, out: Vec::new(), simple: BTreeMap::new() };
-    w.shape(root, &IDENTITY, MEETS[0], 0)?;
+    w.shape(root, to, MEETS[0], 0)?;
     w.out.extend(w.simple.into_values());
     Ok(w.out)
 }
@@ -467,7 +472,7 @@ pub struct Notes {
     pub materials: BTreeMap<u8, usize>,
     /// triangles too thin to have a side: left out
     pub thin: usize,
-    /// boxes and cylinders too thin for a step of their mesh: left out
+    /// boxes and cylinders too thin for a step of their mesh, by how long they are and how they slope: left out
     pub flat: usize,
     /// GTA V's flags `pair` has no match for: how many meshes have them
     pub flags: BTreeMap<Flags, usize>,
@@ -709,20 +714,20 @@ fn check(z: &[u8], all: &[Wrote]) -> Result<()> {
     Ok(())
 }
 
-/// GTA V's `.ybn` `d`, or the collision inside a `.ydr`, as a sized resource file (`VRES`) of a GTA VI `.zbn`.
-pub fn convert(d: &[u8]) -> Result<(Vec<u8>, Notes)> {
-    let meshes = read(d)?;
+/// GTA V's `.ybn` `d`, or the collision inside a `.ydr`, as a sized resource file (`VRES`) of a GTA VI `.zbn`, moved by `to`.
+pub fn convert(d: &[u8], to: &[f32; 16]) -> Result<(Vec<u8>, Notes)> {
+    let meshes = read(d, to)?;
     let (z, notes, all) = write(&meshes)?;
     check(&z, &all).context("the .zbn made is wrong, so nothing was written")?;
     Ok(([&b"VRES"[..], &[1, z.len() as u32, 0].map(u32::to_le_bytes).concat(), &z].concat(), notes))
 }
 
-/// `vicerpf gta5 collision`: writes the `.zbn` to `out`, and says what was left out or changed.
-pub fn print(from: &Path, out: &Path, json: bool) -> Result<()> {
+/// `vicerpf gta5 collision`: writes the `.zbn` to `out`, moved to `spot`, and says what was left out or changed.
+pub fn print(from: &Path, out: &Path, spot: Option<Spot>, json: bool) -> Result<()> {
     let shown = || from.display().to_string();
     ensure!(out.extension().is_some_and(|e| e.eq_ignore_ascii_case("zbn")), "{}: give the .zbn file to write", out.display());
     ensure!(!out.exists(), "{} is there already: give another name", out.display());
-    let (file, n) = convert(&std::fs::read(from).with_context(shown)?).with_context(shown)?;
+    let (file, n) = convert(&std::fs::read(from).with_context(shown)?, &spot.map_or(IDENTITY, |s| s.matrix())).with_context(shown)?;
     let bytes = file.len();
     ydr::write_new(&[(out, file)])?;
     let kinds: Vec<(&str, usize)> = NAMES.into_iter().zip(n.kinds).filter(|k| k.1 > 0).collect();
@@ -743,7 +748,7 @@ pub fn print(from: &Path, out: &Path, json: bool) -> Result<()> {
         println!("  left out: {} too thin to have a side", plural("triangle", n.thin));
     }
     if n.flat > 0 {
-        println!("  left out: {} too thin for the size of the mesh", if n.flat == 1 { "1 box or cylinder".to_string() } else { format!("{} boxes or cylinders", n.flat) });
+        println!("  left out: {} too thin for how long and sloping it is", if n.flat == 1 { "1 box or cylinder".to_string() } else { format!("{} boxes or cylinders", n.flat) });
     }
     for (&f, c) in &n.flags {
         let ((is, meets), _) = pair(f);
@@ -827,7 +832,7 @@ mod tests {
 
     /// The `.zbn` made of `d` without the 16 bytes before it, its meshes, and the notes.
     fn made_of(d: &[u8]) -> (Vec<u8>, Vec<bound::Mesh>, Notes) {
-        let (f, notes) = convert(d).unwrap();
+        let (f, notes) = convert(d, &IDENTITY).unwrap();
         assert_eq!(f[..8], *b"VRES\x01\0\0\0");
         assert_eq!(f[8..16], [(f.len() as u32 - 16).to_le_bytes(), [0; 4]].concat());
         let z = f[16..].to_vec();
@@ -900,6 +905,19 @@ mod tests {
         let (of_b, of_c) = (sides(b), sides(c));
         assert_eq!((of_b.0[0], of_b.1), (127, [a as u16, c as u16, 0xFFFF]));
         assert_eq!((of_c.0[0], of_c.1), (of_b.0[1], [b as u16, 0xFFFF, 0xFFFF]));
+    }
+
+    #[test]
+    fn a_moved_file_stands_at_its_spot() {
+        let at = [[0, 0, 0], [0, 100, 0], [100, 0, -100]];
+        let d = ybn(|o| vec![(mesh(o, &at, &[tri(1, 0, 2)], &[1], &[0]), IDENTITY, 0x3E)]);
+        let spot = Spot { from: [1.0, 0.0, -1.0], at: [1000.0, -200.0, 5.0], turn: 90.0 };
+        let z = convert(&d, &spot.matrix()).unwrap().0.split_off(16);
+        let m = bound::meshes(&z, z.len()).unwrap();
+        // the corner at `from` lands on `at`; what was west of it is now south
+        for (c, want) in corners(&m[0], &m[0].prims[0]).into_iter().zip([[999.0, -201.0, 6.0], [1000.0, -201.0, 6.0], [1000.0, -200.0, 5.0]]) {
+            assert!(close(c, want), "{c:?}, not {want:?}");
+        }
     }
 
     #[test]
@@ -980,7 +998,7 @@ mod tests {
         let of = |rows: &[[u8; 16]]| ybn(|o| vec![(mesh(o, &at, rows, &[1], &vec![0; rows.len()]), IDENTITY, 0x3E)]);
         let (_, m, notes) = made_of(&of(&[tri(0, 1, 1), tri(0, 1, 2), tri(0, 1, 3)]));
         assert_eq!((m[0].prims.len(), notes.kinds[0], notes.thin), (1, 1, 2));
-        assert_eq!(convert(&of(&[tri(0, 1, 1)])).unwrap_err().to_string(), "no collision in it");
+        assert_eq!(convert(&of(&[tri(0, 1, 1)]), &IDENTITY).unwrap_err().to_string(), "no collision in it");
     }
 
     /// 20,000 triangles: over what one mesh may have, and over 64 KiB.
@@ -1058,6 +1076,17 @@ mod tests {
     }
 
     #[test]
+    fn long_thin_walls_that_cross_are_both_kept() {
+        let (_, m, n) = made_of(&ybn(|o| [[100.0, 0.001, 2.0], [0.001, 100.0, 2.0]].map(|h: [f32; 3]| (simple(o, 3, h.map(|c| -c), h, [200.0, 0.0], 1), IDENTITY, 0x3E)).to_vec()));
+        assert_eq!((m.len(), n.kinds[3], n.flat), (2, 2, 0));
+        for m in &m {
+            let b = around(&m.prims, &m.positions);
+            let thin = (0..3).map(|k| b.1[k] - b.0[k]).fold(f32::MAX, f32::min);
+            assert!((thin - 0.002).abs() < 0.0006, "{thin}");
+        }
+    }
+
+    #[test]
     fn more_meshes_than_a_tree_can_number_are_refused() {
         let prim = Prim { kind: 1, at: [0; 4], radius: 1.0, material: 0 };
         let of = |n: usize| write(&(0..n).map(|i| Mesh { flags: MEETS[0], positions: vec![[i as f32, 0.0, 0.0]], prims: vec![prim], lost: (0, 0) }).collect::<Vec<_>>()).map(|w| w.1.meshes);
@@ -1085,13 +1114,13 @@ mod tests {
         let none = ytd::resource(ydr::YDR, o.d.clone(), Vec::new());
         o.ptr(0xC8, b);
         assert_eq!(made_of(&ytd::resource(ydr::YDR, o.d, Vec::new())).2.kinds, [0, 0, 0, 1, 0]);
-        assert!(convert(&none).unwrap_err().to_string().contains("no collision inside"));
+        assert!(convert(&none, &IDENTITY).unwrap_err().to_string().contains("no collision inside"));
     }
 
     #[test]
     fn a_damaged_file_is_refused() {
         let at = [[0, 0, 0], [100, 0, 0], [0, 100, 0]];
-        let why = |d: Vec<u8>| format!("{:#}", convert(&d).unwrap_err());
+        let why = |d: Vec<u8>| format!("{:#}", convert(&d, &IDENTITY).unwrap_err());
         let one = |r: [u8; 16], m: [f32; 16]| ybn(move |o| vec![(mesh(o, &at, &[r], &[1], &[0]), m, 0x3E)]);
         assert!(why(one(tri(0, 1, 3), IDENTITY)).contains("names a vertex past the 3"));
         assert!(why(one(row(5, &[], None), IDENTITY)).contains("is of type 5"));
@@ -1147,10 +1176,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (from, out) = (dir.join("a.ybn"), dir.join("new").join("a.zbn"));
         std::fs::write(&from, ybn(|o| vec![(simple(o, 3, [-1.0; 3], [1.0; 3], [1.7, 0.04], 1), IDENTITY, 0x3E)])).unwrap();
-        assert!(print(&from, &dir.join("a.ydr"), false).unwrap_err().to_string().contains("give the .zbn file to write"));
-        print(&from, &out, false).unwrap();
+        assert!(print(&from, &dir.join("a.ydr"), None, false).unwrap_err().to_string().contains("give the .zbn file to write"));
+        print(&from, &out, None, false).unwrap();
         let first = std::fs::read(&out).unwrap();
-        assert!(print(&from, &out, true).unwrap_err().to_string().contains("is there already"));
+        assert!(print(&from, &out, None, true).unwrap_err().to_string().contains("is there already"));
         assert_eq!(std::fs::read(&out).unwrap(), first);
         std::fs::remove_dir_all(&dir).unwrap();
     }
