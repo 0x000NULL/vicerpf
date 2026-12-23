@@ -698,13 +698,14 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     let found = record(&metapeds, &donor)?.with_context(|| format!("the game has no ped {donor}"))?.to_vec();
     let kitped = stock(ctx, c.game, "packs", &format!("packs/base/data/kitped_definitions{mt}")).context("the table of outfits")?;
     let (kits, _) = catalog::open_top(ctx, c.game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
-    let mut d = clothes(ctx, &kits, &kitped, &donor, found.clone())?;
+    let mut d = clothes(ctx, &kits, &kitped, &donor, found.clone());
     let mut dress = donor.clone();
-    if matches!(c.body, Some(Body::Made(_))) && d.names.pieces.len() != 1 {
+    if matches!(c.body, Some(Body::Made(_))) && !matches!(&d, Ok(d) if d.names.pieces.len() == 1) {
         // the bones, the walk and the voice are in the record, the clothes are not: a ped of any build can wear these
         dress = ONE_PIECE.into();
-        d = clothes(ctx, &kits, &kitped, &dress, found)?;
+        d = clothes(ctx, &kits, &kitped, &dress, found);
     }
+    let d = d?;
 
     // what is there already
     let mut files = if there.is_some() { files_of(c.out)? } else { BTreeMap::new() };

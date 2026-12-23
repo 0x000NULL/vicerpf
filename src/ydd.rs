@@ -567,7 +567,7 @@ mod tests {
         assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["head_000_r"]);
         assert_eq!(left.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect::<Vec<_>>(), [("uppr_000_u", "it is a placeholder of 1 triangle"), ("uppr_001_u", "uppr_000_u is the first of its kind, and is empty")]);
         // asking for it by name is an error, not a ped with nothing there
-        assert_eq!(pick(&ped, &["uppr_000_u".into()]).unwrap_err().to_string(), "uppr_000_u has nothing to wear in it, it is empty or a placeholder: leave it out of --wear, or name another one");
+        assert_eq!(pick(&ped, &["uppr_000_u".into()]).err().unwrap().to_string(), "uppr_000_u has nothing to wear in it, it is empty or a placeholder: leave it out of --wear, or name another one");
         // and so is one with no triangles
         ped.parts[0].geometries[0].indices.clear();
         let (parts, left) = pick(&ped, &[]).unwrap();
