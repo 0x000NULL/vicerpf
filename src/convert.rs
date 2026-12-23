@@ -110,6 +110,8 @@ struct Count {
     /// of the skipped: why, for what vicerpf does not read
     not_read: std::collections::BTreeMap<&'static str, usize>,
     failed: usize,
+    /// what the first of the failed said
+    first: Option<String>,
 }
 
 impl Count {
@@ -121,14 +123,17 @@ impl Count {
                 self.skipped += 1;
                 *self.not_read.entry(r.0).or_default() += 1;
             }
-            None => self.failed += 1,
+            None => {
+                self.failed += 1;
+                self.first.get_or_insert_with(|| format!("{err:#}"));
+            }
         }
     }
 }
 
-fn write(p: &Path, bytes: &[u8]) -> Result<()> {
-    std::fs::create_dir_all(p.parent().unwrap())?;
-    std::fs::write(p, bytes).with_context(|| format!("writing {}", p.display()))
+/// A file of the output folder; one that is there with other contents stays, unless `--overwrite` (`crate::put_new`).
+fn write(ctx: &Ctx, p: &Path, bytes: &[u8]) -> Result<()> {
+    crate::put_new(p, bytes, ctx.overwrite.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// `base` with `ext` added to its file name.
@@ -156,7 +161,9 @@ pub fn glb_file(dir: &Path, name: &str) -> Result<PathBuf> {
 pub fn entry_to(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict) -> Result<String> {
     let mut n = Count::default();
     entry(ctx, data, name, virt, base, dict, false, false, None, &mut n)?;
-    Ok(format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} XMA, {} glTF, {} SWF, {} script listings, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.xma, n.glb, n.swf, n.asm, n.plugin, base.display()))
+    let written = format!("{} XML, {} JSON, {} PNG, {} DDS, {} Opus, {} WAV, {} XMA, {} glTF, {} SWF, {} script listings, {} by plugins written under {}", n.xml, n.json, n.png, n.dds, n.opus, n.wav, n.xma, n.glb, n.swf, n.asm, n.plugin, base.display());
+    ensure!(n.failed == 0, "{written}; {} failed, the first: {}", n.failed, n.first.unwrap_or_default());
+    Ok(written)
 }
 
 /// One entry: what it converts to, written under `base` (its own path in the output folder); of a
@@ -166,33 +173,33 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
     use vicerpf_core::plugin::Converter;
     let pf = ctx.exe.platform;
     if let Some(p) = ctx.plugins.iter().find(|p| p.handles(name, data)) {
-        write(&with_ext(base, p.ext()), &p.convert(name, data)?)?;
+        write(ctx, &with_ext(base, p.ext()), &p.convert(name, data)?)?;
         n.plugin += 1;
     } else if data.starts_with(b"PSIN") {
-        write(&with_ext(base, "xml"), psin_xml(data, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "xml"), psin_xml(data, dict)?.as_bytes())?;
         n.xml += 1;
     } else if crate::script::is_program(data) {
-        write(&with_ext(base, "asm"), crate::script::disassemble(data, crate::script::named())?.as_bytes())?;
+        write(ctx, &with_ext(base, "asm"), crate::script::disassemble(data, crate::script::named())?.as_bytes())?;
         n.asm += 1;
     } else if crate::fxdb::is_fxdb(data) {
-        write(&with_ext(base, "json"), serde_json::to_string_pretty(&crate::fxdb::to_json(&crate::fxdb::parse(data)?, dict))?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), serde_json::to_string_pretty(&crate::fxdb::to_json(&crate::fxdb::parse(data)?, dict))?.as_bytes())?;
         n.json += 1;
     } else if data.starts_with(crate::rbf::MAGIC) {
-        write(&with_ext(base, "xml"), crate::rbf::to_xml(data)?.as_bytes())?;
+        write(ctx, &with_ext(base, "xml"), crate::rbf::to_xml(data)?.as_bytes())?;
         n.xml += 1;
     } else if texttable::is_table(data) {
         match texttable::entries(data) {
             Ok(Some(list)) if !list.is_empty() => {
                 let map: serde_json::Map<String, serde_json::Value> =
                     list.into_iter().map(|(k, v)| ((dict.0)(k).unwrap_or_else(|| format!("0x{k:08X}")), v.into())).collect();
-                write(&with_ext(base, "json"), serde_json::to_string_pretty(&map)?.as_bytes())?;
+                write(ctx, &with_ext(base, "json"), serde_json::to_string_pretty(&map)?.as_bytes())?;
                 n.json += 1;
             }
             Ok(Some(_)) => n.skipped += 1,
             // a PSO resource of another kind: its data as XML, as a PSIN file's
             _ => match crate::pso::to_xml(data, virt, dict)? {
                 Some(x) => {
-                    write(&with_ext(base, "xml"), x.as_bytes())?;
+                    write(ctx, &with_ext(base, "xml"), x.as_bytes())?;
                     n.xml += 1;
                 }
                 None => n.skipped += 1,
@@ -214,21 +221,19 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             };
             let file = base.join(crate::safe(&t.name));
             if let Err(err) = crate::claim(&file, &format!("{name}/{}", t.name)) {
-                eprintln!("{name}/{}: {err:#}", t.name);
-                n.failed += 1;
+                n.miss(&format!("{name}/{}", t.name), err);
                 continue;
             }
             // one file a texture: `mod pack` refuses a PNG and a DDS of one texture in one folder
             // an array or cube maps: one DDS of every slice, a PNG would show one
-            match (dds_too || slices.len() > 1, texture::png(&t, &slices[0][0])) {
-                (false, Ok(png)) => {
-                    write(&with_ext(&file, "png"), &png)?;
-                    n.png += 1;
-                }
-                _ => {
-                    write(&with_ext(&file, "dds"), &texture::dds_slices(&t, &slices))?;
-                    n.dds += 1;
-                }
+            let (ext, bytes) = match (dds_too || slices.len() > 1, texture::png(&t, &slices[0][0])) {
+                (false, Ok(png)) => ("png", png),
+                _ => ("dds", texture::dds_slices(&t, &slices)),
+            };
+            match write(ctx, &with_ext(&file, ext), &bytes) {
+                Ok(()) if ext == "png" => n.png += 1,
+                Ok(()) => n.dds += 1,
+                Err(err) => n.miss(&format!("{name}/{}", t.name), err),
             }
         }
     } else if ["dr", "dd", "ft", "vert"].iter().any(|x| name.ends_with(&pf.ext(x))) && virt > 0 {
@@ -237,7 +242,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             match crate::fragment::read(data, virt as usize) {
                 Ok(f) if f.groups.is_empty() && f.shapes.is_empty() => {}
                 Ok(f) => {
-                    write(&with_ext(base, "json"), crate::fragment::to_json(&f).as_bytes())?;
+                    write(ctx, &with_ext(base, "json"), crate::fragment::to_json(&f).as_bytes())?;
                     n.json += 1;
                 }
                 Err(err) => eprintln!("{name}: its pieces do not read: {err:#}"),
@@ -263,7 +268,7 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             crate::world::collision(stem, crate::bound::meshes(data, virt as usize)?, 0)
         } else {
             let mesh = crate::navmesh::read(data, virt as usize)?;
-            write(&with_ext(base, "json"), crate::navmesh::to_json(&mesh).as_bytes())?;
+            write(ctx, &with_ext(base, "json"), crate::navmesh::to_json(&mesh).as_bytes())?;
             n.json += 1;
             let parts = crate::world::navmesh_kinds(stem, &mesh);
             if parts.is_empty() {
@@ -271,135 +276,134 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
             }
             parts
         };
-        write(&with_ext(base, "glb"), &crate::world::glb(stem, parts)?)?;
+        write(ctx, &with_ext(base, "glb"), &crate::world::glb(stem, parts)?)?;
         n.glb += 1;
     } else if crate::heightmap::is(data) {
         // a tile of the height map or a map of the whole world: its highest heights as grey (src/heightmap.rs)
-        write(&with_ext(base, "png"), &crate::heightmap::png(&crate::heightmap::read(data)?)?)?;
+        write(ctx, &with_ext(base, "png"), &crate::heightmap::png(&crate::heightmap::read(data)?)?)?;
         n.png += 1;
     } else if crate::tables::contents(data).is_some() {
         // a small table, known by what is in it (src/tables.rs)
-        write(&with_ext(base, "json"), crate::tables::to_json(data, &|h| ctx.names.get(h).map(str::to_string))?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::tables::to_json(data, &|h| ctx.names.get(h).map(str::to_string))?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("asd")) {
-        write(&with_ext(base, "json"), crate::zasd::to_json(data, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::zasd::to_json(data, dict)?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("rd")) && virt > 0 {
         // animation rigs: what goes in, what comes out and the program between them (src/rig.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
-        write(&with_ext(base, "json"), crate::rig::to_json(d, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::rig::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
     } else if crate::audiosettings::is(data) {
-        write(&with_ext(base, "json"), crate::audiosettings::to_json(data, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::audiosettings::to_json(data, dict)?.as_bytes())?;
         n.json += 1;
     } else if crate::audiosettings::is_name_table(data) {
-        write(&with_ext(base, "json"), serde_json::to_string_pretty(&crate::audiosettings::name_table(data)?)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), serde_json::to_string_pretty(&crate::audiosettings::name_table(data)?)?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("datb")) {
-        write(&with_ext(base, "json"), crate::tables::datb_json(data, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::tables::datb_json(data, dict)?.as_bytes())?;
         n.json += 1;
     } else if (name.ends_with(&pf.ext("ad")) || name.ends_with(&pf.ext("cd"))) && virt > 0 {
         // animations: every track's values, frame by frame (src/animdict.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
         let dicts = if name.ends_with(&pf.ext("ad")) { vec![crate::animdict::read(d, 0)?] } else { crate::animdict::of_clip(d)? };
-        write(&with_ext(base, "json"), crate::animdict::to_json(d, &dicts, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::animdict::to_json(d, &dicts, dict)?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("pm")) && virt > 0 {
         // named motions: the clips each one blends and how (src/motion.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
-        write(&with_ext(base, "json"), crate::motion::to_json(d, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::motion::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("fd")) && virt > 0 {
         // frame filters: how much each bone counts in a blend (src/framefilter.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
-        write(&with_ext(base, "json"), crate::framefilter::to_json(d, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::framefilter::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("cg")) && virt > 0 {
         // the commands of a compute graph (src/graph.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
-        write(&with_ext(base, "json"), crate::graph::to_json(d)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::graph::to_json(d)?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("cps")) && virt > 0 {
         // which track, joint or parameter goes into which value of a compute graph (src/graph.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
-        write(&with_ext(base, "json"), crate::graph::scheme_json(d, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::graph::scheme_json(d, dict)?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("jd")) && virt > 0 {
         // joint limits: how far each joint may turn and swing (src/jointlimit.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
-        write(&with_ext(base, "json"), crate::jointlimit::to_json(d, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::jointlimit::to_json(d, dict)?.as_bytes())?;
         n.json += 1;
     } else if (name.ends_with(&pf.ext("mmd")) || name.ends_with(&pf.ext("pmd"))) && virt > 0 {
         // motion matchers and pose sets: the clips a movement is picked from and what is compared (src/matcher.rs)
         let d = data.get(..virt as usize).context("shorter than its virtual block")?;
         let read = if name.ends_with(&pf.ext("mmd")) { crate::matcher::to_json } else { crate::matcher::poses_json };
-        write(&with_ext(base, "json"), read(d, dict, ctx.names.all())?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), read(d, dict, ctx.names.all())?.as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("sp")) && virt > 0 {
         // where there is free space over a square of the navmesh (src/freespace.rs)
-        write(&with_ext(base, "json"), crate::freespace::to_json(&crate::freespace::read(data)?).as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::freespace::to_json(&crate::freespace::read(data)?).as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("msk")) {
         // the kinds of deep surface on a tile of the map (src/surfacemask.rs)
         let m = crate::surfacemask::read(data)?;
-        write(&with_ext(base, "png"), &crate::surfacemask::png(&m)?)?;
-        write(&with_ext(base, "json"), crate::surfacemask::to_json(&m, name).as_bytes())?;
+        write(ctx, &with_ext(base, "png"), &crate::surfacemask::png(&m)?)?;
+        write(ctx, &with_ext(base, "json"), crate::surfacemask::to_json(&m, name).as_bytes())?;
         n.png += 1;
         n.json += 1;
     } else if name.ends_with(&pf.ext("fid")) && virt > 0 {
         // the offsets that make the shared head one person's (src/faceshape.rs)
-        write(&with_ext(base, "json"), crate::faceshape::to_json(&crate::faceshape::read(data, virt as usize)?).as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::faceshape::to_json(&crate::faceshape::read(data, virt as usize)?).as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("tsl")) && virt > 0 {
         // how the normals of a face follow from its vertices
-        write(&with_ext(base, "json"), crate::faceshape::normals_json(&crate::faceshape::read_normals(data, virt as usize)?).as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::faceshape::normals_json(&crate::faceshape::read_normals(data, virt as usize)?).as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("pt")) && virt > 0 {
         // particle effects: what they throw out, for how long and how it looks (src/particles.rs)
-        write(&with_ext(base, "json"), crate::particles::to_json(data, virt as usize, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::particles::to_json(data, virt as usize, dict)?.as_bytes())?;
         n.json += 1;
     } else if (name.ends_with(&pf.ext("bdr")) || name.ends_with(&pf.ext("bft"))) && virt > 0 {
         // the ray tracing trees of a model: what they cover, not the boxes themselves (src/raytrace.rs)
-        write(&with_ext(base, "json"), crate::raytrace::to_json(&crate::raytrace::read(data, virt as usize)?).as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::raytrace::to_json(&crate::raytrace::read(data, virt as usize)?).as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("bdd")) && virt > 0 {
         // which trees the drawables of a dictionary have
-        write(&with_ext(base, "json"), crate::raytrace::dictionary_json(&crate::raytrace::dictionary(data)?, dict).as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::raytrace::dictionary_json(&crate::raytrace::dictionary(data)?, dict).as_bytes())?;
         n.json += 1;
     } else if name.ends_with(&pf.ext("sm")) && virt > 0 {
         // cloth, hair, the shapes they bump into and small rigs: what is in it, and a glTF of what there is to see (src/cloth.rs)
         let asset = crate::cloth::read(data, virt as usize)?;
-        write(&with_ext(base, "json"), crate::cloth::to_json(&asset, dict).as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::cloth::to_json(&asset, dict).as_bytes())?;
         n.json += 1;
         if let Some(glb) = crate::cloth::glb(&asset)? {
-            write(&with_ext(base, "glb"), &glb)?;
+            write(ctx, &with_ext(base, "glb"), &glb)?;
             n.glb += 1;
         }
     } else if name.ends_with(&pf.ext("smam")) && virt > 0 {
         // which of them a model has
-        write(&with_ext(base, "json"), crate::cloth::models_json(&crate::cloth::read_models(data)?).as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::cloth::models_json(&crate::cloth::read_models(data)?).as_bytes())?;
         n.json += 1;
     } else if crate::movenet::is_network(data) {
         // an animation network: its state machines, clips and blends (src/movenet.rs)
-        write(&with_ext(base, "json"), crate::movenet::to_json(data, dict)?.as_bytes())?;
+        write(ctx, &with_ext(base, "json"), crate::movenet::to_json(data, dict)?.as_bytes())?;
         n.json += 1;
     } else if crate::menu::is_menu(data) {
         // a Flash movie under another first word (src/menu.rs)
-        write(&with_ext(base, "swf"), &crate::menu::to_swf(data)?)?;
+        write(ctx, &with_ext(base, "swf"), &crate::menu::to_swf(data)?)?;
         n.swf += 1;
     } else if data.starts_with(b"ADAT") {
         let streams = awc::streams(data)?;
         let mut undecoded = None;
         for (i, s) in streams.iter().enumerate() {
             let pcm = s.codec == 0x00;
-            let name = |ext: &str| if streams.len() == 1 { with_ext(base, ext) } else { base.join(format!("{i:03}_{:08x}.{ext}", s.hash)) };
+            let file_of = |ext: &str| if streams.len() == 1 { with_ext(base, ext) } else { base.join(format!("{i:03}_{:08x}.{ext}", s.hash)) };
             if matches!(s.codec, 0x02 | 0x05) {
                 let (ext, bytes) = awc::kept(s)?;
-                write(&name(ext), &bytes)?;
-                if ext == "xma" {
-                    n.xma += 1;
-                } else {
-                    n.wav += 1;
+                match write(ctx, &file_of(ext), &bytes) {
+                    Ok(()) if ext == "xma" => n.xma += 1,
+                    Ok(()) => n.wav += 1,
+                    Err(err) => n.miss(name, err),
                 }
                 continue;
             }
@@ -409,10 +413,10 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 }
                 continue;
             }
-            let file = name(if pcm || wav { "wav" } else { "opus" });
-            if pcm {
-                write(&file, &awc::wav(s)?)?;
-                n.wav += 1;
+            let ext = if pcm || wav { "wav" } else { "opus" };
+            let file = file_of(ext);
+            let bytes = if pcm {
+                awc::wav(s)?
             } else if wav {
                 // Opus decoded at 48 kHz, its pre-skip left out, to the samples the header gives
                 let ch = if s.packets.first().is_some_and(|p| p[0] & 4 != 0) { 2 } else { 1 };
@@ -420,11 +424,14 @@ fn entry(ctx: &Ctx, data: &[u8], name: &str, virt: u64, base: &Path, dict: &Dict
                 let skip = (awc::PRE_SKIP as usize * ch).min(pcm.len());
                 let end = s.samples.map_or(pcm.len(), |k| (skip + k as usize * ch).min(pcm.len()));
                 let samples = pcm[skip..end].iter().map(|&v| v as f32 / 32768.0).collect();
-                write(&file, &crate::sound::wav16(&crate::sound::Pcm { samples, channels: ch, rate: 48_000 }))?;
-                n.wav += 1;
+                crate::sound::wav16(&crate::sound::Pcm { samples, channels: ch, rate: 48_000 })
             } else {
-                write(&file, &awc::ogg_opus(s)?)?;
-                n.opus += 1;
+                awc::ogg_opus(s)?
+            };
+            match write(ctx, &file, &bytes) {
+                Ok(()) if ext == "wav" => n.wav += 1,
+                Ok(()) => n.opus += 1,
+                Err(err) => n.miss(name, err),
             }
         }
         // the rest of the pack is written; the entry is said as not converted, so the codec is not missed
@@ -456,7 +463,7 @@ fn glb(ctx: &Ctx, mut ds: Vec<model::Drawable>, name: &str, base: &Path, dict: &
     if let (Some(g), Some(())) = (&game, face::ON.get()) {
         glb = face::add(&ctx.exe, g, glb, heads);
     }
-    write(&with_ext(base, "glb"), &glb)
+    write(ctx, &with_ext(base, "glb"), &glb)
 }
 
 /// Every drawable (`.zdr`) of the archive `a` in one glTF, `<out>/<name>.glb`: an interior's models, laid out as the
@@ -628,7 +635,7 @@ pub(crate) fn open_stores(exe: &vicerpf_core::exe::Exe, game: &Path) -> model::S
 
 /// The textures of a loose RDS5 store (`.ttpf`), or the one `only` names (a name or 16 hex digits), as
 /// a dictionary's: PNG, or DDS with `dds_too` or when there is no PNG form.
-fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::names::Names, dds_too: bool, n: &mut Count) -> Result<()> {
+fn store(ctx: &Ctx, path: &Path, only: Option<&str>, out: &Path, dds_too: bool, n: &mut Count) -> Result<()> {
     let st = crate::ttpf::Store::open(path).with_context(|| format!("reading {}", path.display()))?;
     let dir = out.join(crate::safe(&path.file_name().unwrap_or_default().to_string_lossy()));
     let textures: Vec<_> = match only {
@@ -637,12 +644,11 @@ fn store(path: &Path, only: Option<&str>, out: &Path, names: &vicerpf_core::name
     };
     let up = std::cell::OnceCell::new();
     for t in textures {
-        let name = only.map(crate::safe).unwrap_or_else(|| crate::texlabels::stem(t.hash, names.get(t.hash)));
-        match store_texture(&st, t, &up, dds_too) {
-            Ok((ext, bytes)) => {
-                write(&with_ext(&dir.join(&name), ext), &bytes)?;
-                if ext == "png" { n.png += 1 } else { n.dds += 1 }
-            }
+        let name = only.map(crate::safe).unwrap_or_else(|| crate::texlabels::stem(t.hash, ctx.names.get(t.hash)));
+        let written = store_texture(&st, t, &up, dds_too).and_then(|(ext, bytes)| write(ctx, &with_ext(&dir.join(&name), ext), &bytes).map(|()| ext));
+        match written {
+            Ok("png") => n.png += 1,
+            Ok(_) => n.dds += 1,
             Err(err) => n.miss(&format!("{}/{name}", path.display()), err),
         }
     }
@@ -684,7 +690,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
     let mut n = Count::default();
     if path.to_ascii_lowercase().ends_with(".ttpf") && Path::new(path).is_file() {
         ensure!(join.is_none(), "--join takes an archive: {path} is a texture store");
-        store(Path::new(path), None, &crate::placed(exe, Path::new(path), out), &ctx.names, dds_too, &mut n)?;
+        store(ctx, Path::new(path), None, &crate::placed(exe, Path::new(path), out), dds_too, &mut n)?;
         return report(ctx, &n);
     }
     if let Some((file, stem)) = path.rsplit_once(['/', '\\']).filter(|(f, _)| f.to_ascii_lowercase().ends_with(".ttpf") && Path::new(f).is_file()) {
@@ -692,7 +698,7 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
         // `<hash>.dds` asks for the DDS, as --dds does
         let dds = dds_too || stem.to_ascii_lowercase().ends_with(".dds");
         let stem = stem.rsplit_once('.').filter(|x| ["png", "dds"].contains(&x.1.to_ascii_lowercase().as_str())).map_or(stem, |x| x.0);
-        store(Path::new(file), Some(stem), &crate::placed(exe, Path::new(file), out), &ctx.names, dds, &mut n)?;
+        store(ctx, Path::new(file), Some(stem), &crate::placed(exe, Path::new(file), out), dds, &mut n)?;
         return report(ctx, &n);
     }
     let names = dictionary(ctx, exe);
@@ -754,11 +760,8 @@ pub fn run(ctx: &Ctx, exe: &Path, path: &str, out: &Path, recursive: bool, dds_t
                     if crate::claim(&base, &format!("{}/{name}", a.label)).is_err() {
                         continue; // another entry has this file: the loop below says so
                     }
-                    match pk.program(&name, None) {
-                        Ok(text) => {
-                            write(&with_ext(&base, "c"), text.as_bytes())?;
-                            n.c += 1;
-                        }
+                    match pk.program(&name, None).and_then(|text| write(ctx, &with_ext(&base, "c"), text.as_bytes())) {
+                        Ok(()) => n.c += 1,
                         Err(err) => n.miss(&format!("{}/{name}", a.label), err),
                     }
                 }

@@ -581,6 +581,10 @@ enum Cmd {
         /// anyway). `mod pack` takes a WAV, Ogg Vorbis, FLAC or MP3 back and encodes it as the sound is held
         #[arg(long)]
         wav: bool,
+        /// Write over files that are there with other contents (without it they stay as they are, each
+        /// is named, and the command ends with an error)
+        #[arg(long)]
+        overwrite: bool,
         /// Write the models of the archive whose name matches (* and ?) into one glTF, named after
         /// the pattern, on the bones of --skeleton: a ped's parts ("cs_name_*+hi.zdd") as one model
         /// with one armature. Give it several times to pick the parts (head, shirt, trousers, ...);
@@ -640,6 +644,10 @@ enum Cmd {
         /// Extract the contents of nested archives instead of the archives themselves
         #[arg(short, long)]
         recursive: bool,
+        /// Write over files that are there with other contents (without it they stay as they are, each
+        /// is named, and the command ends with an error)
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Search every archive under a folder (nested ones included) for entries matching a pattern;
     /// instant once `index` has been run
@@ -652,6 +660,10 @@ enum Cmd {
         /// Where x extracts to
         #[arg(short, long, default_value = "out")]
         out: PathBuf,
+        /// x writes over files that are there with other contents (without it they stay as they are and
+        /// count as failed)
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Serve the package as a read-only WebDAV share: archives are folders, entries files decoded when
     /// read. Map it as a drive (Windows: net use V: http://127.0.0.1:8090/) or open it in a file manager
@@ -1202,6 +1214,8 @@ struct Ctx {
     /// the converters added without changing vicerpf (vicerpf_core::plugin): the command plugins of
     /// VICERPF_PLUGINS, else of plugins/ in the data folder
     plugins: Vec<Box<dyn vicerpf_core::plugin::Converter>>,
+    /// `--overwrite`: what `extract` and `convert` write goes over files that are there with other contents (`put_new`)
+    overwrite: AtomicBool,
 }
 
 /// The plugins: they are programs, so they come only from `VICERPF_PLUGINS` or the data folder, never from
@@ -1596,7 +1610,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Place { files, game, name, at, from, turn, out } } => {
             let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
             let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
-            let ctx = Ctx { exe, names, failed: AtomicUsize::new(0), json: cli.json, plugins: Vec::new() };
+            let ctx = Ctx { exe, names, failed: AtomicUsize::new(0), json: cli.json, plugins: Vec::new(), overwrite: Default::default() };
             return place::print(&ctx, &place::Ask { files, game, name, from: *from, at: *at, turn: *turn, out });
         }
         Cmd::Gta5 { cmd: Gta5Cmd::Car { yft, hi, out } } => return yft::print(yft, hi.as_deref(), out, cli.json),
@@ -1639,7 +1653,13 @@ fn run(cli: Cli) -> Result<()> {
     let exe_path = match &cli.exe { Some(p) => p.clone(), None => Exe::find(&start).or_else(|err| if store { Ok(PathBuf::new()) } else { Err(err) })? };
     let names_path = cli.names.clone().or_else(Names::default_path);
     let names = Names::load(names_path.clone())?;
-    let mut ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json };
+    let overwrite = match &cli.cmd {
+        Cmd::Convert { overwrite, .. } | Cmd::Extract { overwrite, .. } | Cmd::Tui { overwrite, .. } => *overwrite,
+        // it makes its own pictures and models again
+        Cmd::Catalog { .. } => true,
+        _ => false,
+    };
+    let mut ctx = Ctx { exe: if exe_path.as_os_str().is_empty() { Exe::empty() } else { Exe::load(&exe_path)? }, plugins: plugins()?, names, failed: AtomicUsize::new(0), json: cli.json, overwrite: AtomicBool::new(overwrite) };
     match cli.cmd {
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { ydr, game, into, out } } => gta5prop::print(&ctx, &ydr, &game, &into, &out),
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
@@ -1671,16 +1691,18 @@ fn run(cli: Cli) -> Result<()> {
             print!("{}", pk.program(&ctx.name(&e), only)?);
             Ok(())
         }
-        Cmd::Convert { path, out, recursive, dds, wav, join, skeleton, clip, face } => {
+        Cmd::Convert { path, out, recursive, dds, wav, join, skeleton, clip, face, overwrite: _ } => {
             if face {
                 let _ = face::ON.set(());
             }
             let started = std::time::SystemTime::now();
-            convert::run(&ctx, &exe_path, &path, &out, recursive, dds, wav, skeleton.as_deref().map(|s| (&join[..], s)))?;
-            match clip {
+            let done = convert::run(&ctx, &exe_path, &path, &out, recursive, dds, wav, skeleton.as_deref().map(|s| (&join[..], s)));
+            // the models that were written get the clip, also when another entry failed
+            let added = match clip {
                 Some(c) => clip::add_to_written(&ctx, &c, &out, started),
                 None => Ok(()),
-            }
+            };
+            done.and(added)
         }
         Cmd::Toc { path } => {
             let (a, e) = ctx.open(&path)?;
@@ -1702,7 +1724,7 @@ fn run(cli: Cli) -> Result<()> {
             std::io::stdout().lock().write_all(&bytes)?;
             Ok(())
         }
-        Cmd::Extract { path, out, pattern, recursive } => {
+        Cmd::Extract { path, out, pattern, recursive, overwrite: _ } => {
             let (a, e) = ctx.open(&path)?;
             let n = Stats::default();
             match e {
@@ -1825,7 +1847,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Gui { dir, work, mods, browser, serve, stop_on_stdin_close } => gui::run(&ctx, &dir, &exe_path, names_path, work, mods, if serve { gui::Open::No { until_stdin_closes: stop_on_stdin_close } } else if browser { gui::Open::Browser } else { gui::Open::Window }),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
-        Cmd::Tui { path, out } => tui::run(&ctx, &exe_path, &path, &out),
+        Cmd::Tui { path, out, overwrite: _ } => tui::run(&ctx, &exe_path, &path, &out),
         Cmd::Grep { path, pattern, ignore_case, max_mb } => {
             let n = package::grep(&ctx, &path, &pattern, ignore_case, max_mb)?;
             if !ctx.json { eprintln!("{n} entries") }
@@ -1835,7 +1857,7 @@ fn run(cli: Cli) -> Result<()> {
             let json = ctx.json;
             // each side's keys come from its own executable
             let new_exe = Exe::find(&new).unwrap_or(exe_path.clone());
-            let other = Ctx { exe: Exe::load(&new_exe)?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, plugins: Vec::new() };
+            let other = Ctx { exe: Exe::load(&new_exe)?, names: Names::load(cli.names.clone().or_else(Names::default_path))?, failed: AtomicUsize::new(0), json, plugins: Vec::new(), overwrite: Default::default() };
             if things {
                 return things::run(&ctx, &exe_path, &old, &other, &new_exe, &new);
             }
@@ -2398,9 +2420,7 @@ impl Ctx {
             }
             let p = dir.join(safe(&name));
             claim(&p, &format!("{}/{name}", a.label))?;
-            std::fs::create_dir_all(p.parent().unwrap())?;
-            std::fs::write(&p, &data)?;
-            Ok(())
+            put_new(&p, &data, self.overwrite.load(Ordering::Relaxed))
         })();
         match r {
             Ok(()) => { n.ok.fetch_add(1, Ordering::Relaxed); }
@@ -2491,6 +2511,38 @@ fn not_the_source(chain: &[(Archive, Entry)], a: &Archive, out: &Path) -> Result
 
 #[derive(Default)]
 struct Stats { ok: AtomicUsize, failed: AtomicUsize }
+
+/// Writes `bytes` as the file `p`, its folders made. A file that is there with the same contents is left alone; one with
+/// other contents stays as it is and is an error, unless `overwrite`.
+pub(crate) fn put_new(p: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
+    let writing = || format!("writing {}", p.display());
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).with_context(writing)?;
+    }
+    if overwrite {
+        return std::fs::write(p, bytes).with_context(writing);
+    }
+    // the file is made only if there is none, so one that comes up meanwhile stays too
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
+        Ok(mut f) => {
+            let done = f.write_all(bytes);
+            drop(f);
+            if done.is_err() {
+                let _ = std::fs::remove_file(p);
+            }
+            done.with_context(writing)
+        }
+        Err(err) => match std::fs::metadata(p) {
+            Ok(m) if m.is_file() => {
+                // the size first: a file is read only when it can be the same
+                let same = m.len() == bytes.len() as u64 && std::fs::read(p).with_context(|| format!("reading {}", p.display()))? == bytes;
+                ensure!(same, "{} is there with other contents and stays as it is: --overwrite writes over it", p.display());
+                Ok(())
+            }
+            _ => Err(err).with_context(writing),
+        },
+    }
+}
 
 /// Writes `out` whole or not at all: `fill` writes a new file beside it, which takes its name once `check` passed.
 /// When either fails, the new file goes and what `out` was stays.
@@ -3571,6 +3623,9 @@ mod tests {
         assert_eq!(written(&dir.join("top")), ["common.rpf/inner.rpf/lang.json", "common.rpf/lang.json"]);
         assert_eq!(written(&dir.join("etop")), ["common.rpf/inner.rpf/lang", "common.rpf/lang"]);
         checked("top", 2);
+        // again, over the same files
+        convert("game/common.rpf", "top");
+        extract("game/common.rpf", "etop");
         convert("other/x.rpf", "far");
         extract("other/x.rpf", "efar");
         assert_eq!(written(&dir.join("far")), ["x.rpf/inner.rpf/lang.json", "x.rpf/lang.json"]);
@@ -3583,6 +3638,70 @@ mod tests {
         assert_eq!(placed(&dir.join("game/pack/../g.exe"), &x, &out), want);
         if cfg!(windows) {
             assert_eq!(placed(&exe, &dir.join("GAME/PACK/X/X.RPF"), &out), want);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `convert` and `extract` leave a file that is there with other contents as it is, write the others and end with an
+    /// error; `--overwrite` writes over it.
+    #[test]
+    fn convert_and_extract_leave_other_files() {
+        let mut ctx = modpack::tests::ctx();
+        for n in ["a", "b"] {
+            ctx.names.add(n);
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-put-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("game")).unwrap();
+        let (x, s, exe) = (dir.join("game/x.rpf"), dir.join("game/s.ttpf"), dir.join("game/g.exe"));
+        let table = texttable::tests::table();
+        modpack::tests::archive(&ctx, &x, &[(rpf::COL_LOC, 24), (rpf::COL_NAME, 8)], vec![("a", None, table.clone()), ("b", None, table)]);
+        ttpf::tests::store(&s);
+        let extract = |ctx: &Ctx| {
+            let n = Stats::default();
+            ctx.extract_all(&exe, &Archive::open(&ctx.exe, &x).unwrap(), &dir.join("e"), "*", false, &n);
+            (n.ok.into_inner(), n.failed.into_inner())
+        };
+        let convert = |ctx: &Ctx, from: &Path, out: &str| convert::run(ctx, &exe, &from.to_string_lossy(), &dir.join(out), false, false, false, None).map_err(|e| e.to_string());
+        let failed = || Err("1 entries failed".to_string());
+
+        assert_eq!(extract(&ctx), (2, 0));
+        convert(&ctx, &x, "c").unwrap();
+        convert(&ctx, &s, "s").unwrap();
+        let textures = written(&dir.join("s"));
+        assert_eq!(textures.len(), 2, "{textures:?}");
+        // the first file of each is someone's work, the second is gone
+        let mine = [dir.join("e/x.rpf/a"), dir.join("c/x.rpf/a.json"), dir.join("s").join(&textures[0])];
+        let gone = [dir.join("e/x.rpf/b"), dir.join("c/x.rpf/b.json"), dir.join("s").join(&textures[1])];
+        let was: Vec<Vec<u8>> = mine.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        for p in &mine {
+            std::fs::write(p, "my work").unwrap();
+        }
+        for p in &gone {
+            std::fs::remove_file(p).unwrap();
+        }
+        assert_eq!(extract(&ctx), (1, 1));
+        assert_eq!(convert(&ctx, &x, "c"), failed());
+        assert_eq!(convert(&ctx, &s, "s"), failed());
+        for (m, g) in mine.iter().zip(&gone) {
+            assert_eq!(std::fs::read(m).unwrap(), b"my work", "{}", m.display());
+            assert!(g.is_file(), "{}", g.display());
+        }
+        // as long as the entry, but another file
+        let long = vec![b'x'; was[0].len()];
+        std::fs::write(&mine[0], &long).unwrap();
+        let e = put_new(&mine[0], &was[0], false).unwrap_err().to_string();
+        assert!(e.contains("other contents") && e.contains("--overwrite"), "{e}");
+        assert_eq!(std::fs::read(&mine[0]).unwrap(), long);
+        // a folder is no file to compare with
+        assert!(put_new(&dir.join("e"), b"x", false).is_err());
+
+        let ctx = Ctx { overwrite: AtomicBool::new(true), ..ctx };
+        assert_eq!(extract(&ctx), (2, 0));
+        convert(&ctx, &x, "c").unwrap();
+        convert(&ctx, &s, "s").unwrap();
+        for (p, was) in mine.iter().zip(&was) {
+            assert!(std::fs::read(p).unwrap() == *was, "{}", p.display());
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3743,7 +3862,7 @@ mod tests {
     pub(crate) fn game() -> Option<(PathBuf, Ctx)> {
         let dir = PathBuf::from(std::env::var("VICERPF_GAME_DIR").ok()?);
         let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
-        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }))
+        Some((dir, Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new(), overwrite: Default::default() }))
     }
 
     /// With VICERPF_GAME_DIR: every entry of the package whose kind is one of `kinds` ("pm" for `.zpm`, ".gfx" as it is) goes through
@@ -3788,7 +3907,7 @@ mod tests {
         let Some(dir) = std::env::var_os("VICERPF_PS5_DIR").map(PathBuf::from) else { return };
         let exe = Exe::load(&dir.join("eboot.bin")).unwrap();
         assert_eq!(exe.platform.name, "PS5");
-        let ctx = Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() };
+        let ctx = Ctx { exe, names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new(), overwrite: Default::default() };
         let archives = ctx.archives(&dir).unwrap();
         let entries: usize = archives.iter().map(|a| a.entries.len()).sum();
         assert!(archives.iter().all(|a| !a.entries.is_empty() || a.label.contains("appdata")), "an archive with no entries");

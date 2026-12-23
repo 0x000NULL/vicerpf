@@ -82,7 +82,8 @@ impl App<'_> {
     /// Extracts the marked entries (or the selected one) under `out`, at their paths in the tree.
     fn extract(&mut self) {
         let targets: Vec<usize> = if self.marked.is_empty() { self.selected().map(|s| s.1).into_iter().collect() } else { self.marked.iter().copied().collect() };
-        let (mut ok, mut failed) = (0, 0);
+        let overwrite = self.ctx.overwrite.load(std::sync::atomic::Ordering::Relaxed);
+        let (mut ok, mut failed, mut first) = (0, 0, None);
         for n in targets {
             let Node::File { archive, entry, .. } = self.tree.nodes[n] else { continue };
             let (a, e) = self.tree.entry(archive, entry);
@@ -90,15 +91,16 @@ impl App<'_> {
             for part in a.label.split('/').chain(self.ctx.name(e).split('/')) {
                 p.push(crate::safe(part));
             }
-            let r = a.read(&self.ctx.exe, e).and_then(|d| {
-                std::fs::create_dir_all(p.parent().unwrap())?;
-                std::fs::write(&p, d)?;
-                Ok(())
-            });
-            if r.is_ok() { ok += 1 } else { failed += 1 }
+            match a.read(&self.ctx.exe, e).and_then(|d| crate::put_new(&p, &d, overwrite)) {
+                Ok(()) => ok += 1,
+                Err(err) => {
+                    failed += 1;
+                    first.get_or_insert_with(|| format!(": {err:#}"));
+                }
+            }
         }
         self.marked.clear();
-        self.status = format!("{ok} extracted to {}, {failed} failed", self.out.display());
+        self.status = format!("{ok} extracted to {}, {failed} failed{}", self.out.display(), first.unwrap_or_default());
     }
 
     fn draw(&mut self, f: &mut ratatui::Frame) {
@@ -253,7 +255,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (p0, p1) = (dir.join("empty.rpf"), dir.join("t.rpf"));
         write::empty_archive(&p0, &[(COL_LOC, 24), (COL_NAME, 8)]);
-        let mut ctx = Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() };
+        let mut ctx = Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new(), overwrite: Default::default() };
         let change = |n: &str, b: &[u8]| write::Change { virt: None, name: hash::name64(n), hash32: None, ty: None, bytes: b.to_vec(), raw: false };
         let a0 = Archive::open(&ctx.exe, &p0).unwrap();
         write::rebuild(&ctx.exe, &a0, vec![change("data/hello.txt", b"hi there"), change("readme", b"\x00\x01binary")], &mut std::fs::File::create(&p1).unwrap()).unwrap();
@@ -278,6 +280,11 @@ mod tests {
         assert!(screen(&mut term, &mut app).contains("hi there"));
         app.key(KeyCode::Char('x'));
         assert_eq!(std::fs::read(dir.join("out/t.rpf/data/hello.txt")).unwrap(), b"hi there");
+        // a file with other contents stays, and the status says so
+        std::fs::write(dir.join("out/t.rpf/data/hello.txt"), "my work").unwrap();
+        app.key(KeyCode::Char('x'));
+        assert_eq!(std::fs::read(dir.join("out/t.rpf/data/hello.txt")).unwrap(), b"my work");
+        assert!(app.status.contains("0 extracted") && app.status.contains("other contents"), "{}", app.status);
         app.key(KeyCode::Left);
         app.key(KeyCode::Char('/'));
         app.key(KeyCode::Char('z'));

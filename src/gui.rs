@@ -2785,7 +2785,7 @@ mod tests {
     const NOT_PICKED: &str = "no launcher is picked yet";
 
     fn no_game() -> Ctx {
-        Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new() }
+        Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new(), overwrite: Default::default() }
     }
 
     /// A zip that `mod install` refuses is refused by the window's install too, also when the person says to install it anyway:

@@ -14,6 +14,10 @@ mods for players is in [LAUNCHERS.md](LAUNCHERS.md); this page is what every com
 
 `mod check` and `verify` exit 1 when they find a problem, after listing every one.
 
+`extract` and `convert` leave a file that is there with other contents as it is: they name it on stderr, write the
+rest, count it as failed and exit 1. If your tool runs them again into the same folder and wants the new contents,
+pass `--overwrite`. The same contents again is exit 0.
+
 ## Errors
 
 An error is one line, the last one on stderr: `error: ` and then the whole reason, its causes joined by `: ` and

@@ -93,7 +93,8 @@ chunks: 16 for a resource).
 
 `vicerpf tui <game folder or archive>` is a terminal browser: folders and archives on the left (nested
 archives open like folders), the selected entry on the right (text, or a hex dump), `/` to filter the
-folder, Space to mark entries and `x` to extract them (to `out`, or `-o`), arrows or h/j/k/l to move,
+folder, Space to mark entries and `x` to extract them (to `out`, or `-o`; a file that is there with other
+contents stays, unless you started it with `--overwrite`), arrows or h/j/k/l to move,
 `q` to quit. An archive or a folder below the game folder is extracted with its folder in front
 (`out/pack/story000/...`), so `mod check` and `mod pack` take what it wrote.
 
@@ -305,6 +306,9 @@ take it as it is: the entries of `pack/story000/story000.rpf` go to `out/pack/st
 the textures of `data/ttdb/ui/platform.ttpf` to `out/data/ttdb/ui/platform.ttpf/...`. If the output folder
 already ends with that folder (`-o mymod/pack/story000`), it isn't added again. An archive outside the game
 folder goes straight under the output folder. `extract` of a whole archive writes to the same places.
+
+`convert` and `extract` leave a file that is there with other contents as it is. They name it, write the rest and
+exit 1. `--overwrite` writes over such files. A file that is there with the same contents is no error.
 
 What it writes depends on what the entry holds:
 
@@ -659,7 +663,8 @@ What it writes depends on what the entry holds:
   game's z-up turned to glTF's y-up as the bones are. The root's and the mover's tracks are left out (they hold
   the clip's facing and root motion and would turn the skeleton away from its parts), so the ped animates in
   place. A clip can hold two animations that move the same bone (about a third of the `.zcd` do). The second one
-  becomes a glTF animation of its own, `2#<clip>`. The format is in FORMAT.md, "Clips".
+  becomes a glTF animation of its own, `2#<clip>`. The format is in FORMAT.md, "Clips". The clip goes into the
+  models that this run writes. To add one to a model you converted before, run it again with `--overwrite`.
 
   ```
   vicerpf convert ... --skeleton $m/metaped_fragments.rpf/ambient_femalebody.zft \

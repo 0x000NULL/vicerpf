@@ -17,3 +17,6 @@
 - `mod init` in a folder that has a manifest changes only the files and the game version in it, and keeps every other field.
   `--name`, `--version` and the like no longer change a field that is there: it warns, and you edit the file. The window writes
   what you typed and keeps the rest. A manifest that cannot be read is refused.
+- **Changed for scripts:** `extract` and `convert` leave a file that is there with other contents as it is, name it, write the
+  rest and exit 1. `--overwrite` writes over it. The same contents again is no error. `tui` has the flag too, and the MCP
+  `extract` and `convert` have `overwrite`.

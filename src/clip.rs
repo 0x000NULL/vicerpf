@@ -770,7 +770,7 @@ pub fn add_to_written(ctx: &crate::Ctx, entry: &str, out: &std::path::Path, sinc
         println!("{}: animation {name}, {channels} channels ({} parts, {:.2} s)", p.display(), anims.len(), anims.iter().map(|a| a.duration).fold(0.0, f32::max));
         n += 1;
     }
-    ensure!(n > 0, "no model was written to add {name} to");
+    ensure!(n > 0, "no model was written to add {name} to (one that is there is written again with --overwrite)");
     Ok(())
 }
 

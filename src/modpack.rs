@@ -2618,7 +2618,7 @@ pub(crate) mod tests {
     use vicerpf_core::{exe::Exe, hash, names::Names, rpf::{COL_HASH32, COL_LOC, COL_LOC_RSC, COL_NAME}};
 
     pub(crate) fn ctx() -> Ctx {
-        Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }
+        Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new(), overwrite: Default::default() }
     }
 
     /// What stands beside `p` under the name it has until it is whole.

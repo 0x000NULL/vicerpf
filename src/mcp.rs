@@ -25,18 +25,20 @@ fn tools(writes: bool) -> Value {
         { "name": "find", "description": "Entries anywhere in the package whose name matches a pattern with * and ?.",
           "inputSchema": { "type": "object", "required": ["pattern"], "properties": {
             "pattern": { "type": "string" }, "limit": { "type": "integer", "description": "default 500" } } } },
-        { "name": "convert", "description": "An entry in a form other tools read: PSIN data and other PSO resources as XML, text tables as JSON and script programs as C-like text are returned; with out, every form (textures as PNG, sounds as Ogg Opus, WAV or XMA) is written under that folder.",
+        { "name": "convert", "description": "An entry in a form other tools read: PSIN data and other PSO resources as XML, text tables as JSON and script programs as C-like text are returned; with out, every form (textures as PNG, sounds as Ogg Opus, WAV or XMA) is written under that folder. A file that is there with other contents stays as it is and is an error, unless overwrite.",
           "inputSchema": { "type": "object", "required": ["path"], "properties": { "path": path,
             "out": { "type": "string", "description": "a folder to write the converted files to, below the folder the server was given with --out" },
+            "overwrite": { "type": "boolean", "description": "write over files that are there with other contents (default false)" },
             "max_bytes": { "type": "integer", "description": "at most this many bytes returned (default 65536)" } } } },
         { "name": "refs", "description": "Entries that mention a name (as text, joaat or name64), and for an entry path the entries it mentions. Needs `vicerpf refs <game> build` once.",
           "inputSchema": { "type": "object", "required": ["what"], "properties": {
             "what": { "type": "string", "description": "a name (picador), an entry path, or a name64 (0x...)" } } } },
         { "name": "hash", "description": "The game's hashes of a text: joaat (32-bit) and name64 (64-bit, entry names).",
           "inputSchema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } },
-        { "name": "extract", "description": "Write an entry's decoded contents to a file.",
+        { "name": "extract", "description": "Write an entry's decoded contents to a file. A file that is there with other contents stays as it is and is an error, unless overwrite.",
           "inputSchema": { "type": "object", "required": ["path", "out"], "properties": { "path": path,
-            "out": { "type": "string", "description": "the file to write, below the folder the server was given with --out" } } } },
+            "out": { "type": "string", "description": "the file to write, below the folder the server was given with --out" },
+            "overwrite": { "type": "boolean", "description": "write over a file that is there with other contents (default false)" } } } },
         { "name": "check", "description": "Check a mod folder (or a mod's zip) as `vicerpf mod check` does, writing nothing: its files, errors and warnings.",
           "inputSchema": { "type": "object", "required": ["mod"], "properties": {
             "mod": { "type": "string", "description": "the mod folder or zip, below the folder the server was given with --out" } } } },
@@ -55,7 +57,9 @@ fn tools(writes: bool) -> Value {
     let tools = list.as_array_mut().unwrap();
     if !writes {
         tools.retain(|t| !["extract", "check", "pack", "patch"].contains(&t["name"].as_str().unwrap_or("")));
-        tools.iter_mut().find(|t| t["name"] == "convert").unwrap()["inputSchema"]["properties"].as_object_mut().unwrap().remove("out");
+        let convert = tools.iter_mut().find(|t| t["name"] == "convert").unwrap()["inputSchema"]["properties"].as_object_mut().unwrap();
+        convert.remove("out");
+        convert.remove("overwrite");
     }
     for t in tools {
         let writing = writes && ["extract", "convert", "pack", "patch"].contains(&t["name"].as_str().unwrap_or(""));
@@ -163,6 +167,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
     let arg = |k: &str| args.get(k).and_then(Value::as_str).with_context(|| format!("{k} is required"));
     let full = |p: &str| inside(p).map(|p| format!("{}/{p}", dir.display()));
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(500) as usize;
+    let overwrite = args.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
     match name {
         "list" => {
             let (a, e) = ctx.open(&full(arg("path")?)?)?;
@@ -243,8 +248,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let e = e.context("that is an archive")?;
             let d = a.read(&ctx.exe, &e)?;
             let to = target(dir, out_dir, arg("out")?)?;
-            std::fs::create_dir_all(to.parent().unwrap())?;
-            std::fs::write(&to, &d).with_context(|| format!("writing {}", to.display()))?;
+            crate::put_new(&to, &d, overwrite)?;
             Ok(format!("{} bytes written to {}", d.len(), to.display()))
         }
         "convert" => {
@@ -260,6 +264,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let lookup = |h: u32| names.get(&h).cloned();
             let dict = crate::psin::Dict(&lookup);
             if let Some(to) = to {
+                ctx.overwrite.store(overwrite, std::sync::atomic::Ordering::Relaxed);
                 return crate::convert::entry_to(ctx, &d, &name, e.virt, &to, &dict);
             }
             let text = if d.starts_with(b"PSIN") {
@@ -393,6 +398,7 @@ mod tests {
         assert!(!names(&none).contains(&"extract".to_string()));
         let convert = none.as_array().unwrap().iter().find(|t| t["name"] == "convert").unwrap();
         assert!(convert["inputSchema"]["properties"].get("out").is_none());
+        assert!(convert["inputSchema"]["properties"].get("overwrite").is_none());
         assert!(none.as_array().unwrap().iter().all(|t| t["annotations"]["readOnlyHint"] == true && t["annotations"]["destructiveHint"] == false));
         for t in ["check", "pack", "patch"] {
             assert!(!names(&none).contains(&t.to_string()), "{t}");
@@ -545,6 +551,38 @@ mod tests {
         }
         assert!(out_allowed(&sub, &real.join("out")).is_err() && out_allowed(&sub, &t).is_ok());
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// `extract` and `convert` leave a file that is there with other contents as it is; `overwrite` writes over it, for
+    /// that call only.
+    #[test]
+    fn an_agent_leaves_other_files() {
+        let mut ctx = crate::modpack::tests::ctx();
+        ctx.names.add("lang");
+        let base = std::env::temp_dir().join(format!("vicerpf-mcp-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["g", "o"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::write(base.join("g/game_scarlett_master.exe"), "").unwrap();
+        let cols = [(vicerpf_core::rpf::COL_LOC, 24), (vicerpf_core::rpf::COL_NAME, 8)];
+        crate::modpack::tests::archive(&ctx, &base.join("g/x.rpf"), &cols, vec![("lang", None, crate::texttable::tests::table())]);
+        let (g, o) = (base.join("g"), base.join("o"));
+        for (tool, out, file) in [("extract", "t.bin", "t.bin"), ("convert", "c", "c/lang.json")] {
+            let run = |over: bool| call(&ctx, &g, Some(&o), tool, &json!({ "path": "x.rpf/lang", "out": out, "overwrite": over }));
+            run(false).unwrap();
+            let was = std::fs::read(o.join(file)).unwrap();
+            run(false).unwrap();
+            std::fs::write(o.join(file), "my work").unwrap();
+            let e = run(false).unwrap_err().to_string();
+            assert!(e.contains("other contents"), "{tool}: {e}");
+            assert_eq!(std::fs::read(o.join(file)).unwrap(), b"my work", "{tool}");
+            run(true).unwrap();
+            assert!(std::fs::read(o.join(file)).unwrap() == was, "{tool}");
+            std::fs::write(o.join(file), "my work").unwrap();
+            run(false).unwrap_err();
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// F4's flow on the real package (VICERPF_GAME_DIR): a mod adding a line to common.rpf's version.txt is checked,
