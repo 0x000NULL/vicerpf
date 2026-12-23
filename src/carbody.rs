@@ -20,6 +20,7 @@ use vicerpf_core::rpf::Archive;
 const JOBS: [&str; 4] = ["paint", "trim", "glass", "lamps"];
 const PAINT: usize = 0;
 const TRIM: usize = 1;
+const GLASS: usize = 2;
 
 /// The shaders each job takes, by how their names start.
 const TAKES: [&[&str]; 4] = [
@@ -32,6 +33,9 @@ const TAKES: [&[&str]; 4] = [
 /// The most one geometry gets. The writer takes 65,536 vertices and 65,535 triangles.
 const MOST_VERTICES: usize = 65_000;
 const MOST_TRIANGLES: usize = 65_000;
+
+/// The bones of the panes. Some cars draw these with a trim shader in their lower levels.
+const PANES: [&str; 6] = ["windscreen", "windscreen_r", "window_lf", "window_rf", "window_lr", "window_rr"];
 
 const WHEELS: [&str; 4] = ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"];
 
@@ -265,6 +269,7 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
     let mut out = Sorted::default();
     let homes: Vec<String> = (0..car.bones.len()).map(|i| home(&car.bones, i, donor)).collect();
     let wheel: Vec<bool> = car.bones.iter().map(|b| b.name.starts_with("wheel_")).collect();
+    let pane: Vec<bool> = car.bones.iter().map(|b| PANES.contains(&b.name.as_str())).collect();
     let number = |c: f32| if c.is_finite() { c as f64 } else { 0.0 };
     // for each job the place of each bone of the car in its `names`; the last one is for a bone the car does not have
     let mut known: [Vec<Option<u16>>; 4] = std::array::from_fn(|_| vec![None; car.bones.len() + 1]);
@@ -281,37 +286,47 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
             }
             continue;
         };
-        let soup = &mut out.jobs[j];
-        let first = soup.positions.len() as u32;
-        // the paint's first set of coordinates repeats, and its second one covers the whole car once
-        let own = if j == PAINT { part.second.as_ref() } else { g.uvs.as_ref() };
-        for v in 0..g.positions.len() {
-            soup.positions.push(fit.put(g.positions[v].map(f64::from)));
-            soup.normals.push(g.normals.get(v).and_then(|n| unit(n.map(f64::from))).unwrap_or([0.0, 0.0, 1.0]));
-            soup.uvs.push(own.and_then(|u| u.get(v)).map_or([0.0; 2], |u| u.map(number)));
-            let place = &mut known[j][bones[v].min(homes.len())];
-            soup.bones.push(*place.get_or_insert_with(|| {
-                let name = homes.get(bones[v]).map_or("bodyshell", String::as_str).to_string();
-                let name = if JOBS[j] == "lamps" { lens(name, donor) } else { name };
-                let at = soup.names.iter().position(|n| *n == name).unwrap_or_else(|| {
-                    soup.names.push(name);
-                    soup.names.len() - 1
-                });
-                at as u16
-            }));
-        }
-        for t in g.indices.chunks_exact(3) {
-            if on_wheel(t) {
-                out.wheels += 1;
+        let clear = |t: &[u32]| j == TRIM && t.iter().all(|&v| pane.get(bones[v as usize]).is_some_and(|&p| p));
+        // the trim's panes go to the glass, and the rest of the part to its own job
+        for (j, panes) in [(j, false), (GLASS, true)] {
+            if panes && !g.indices.chunks_exact(3).any(clear) {
                 continue;
             }
-            let t = [first + t[0], first + t[1], first + t[2]];
-            let p = t.map(|v| soup.positions[v as usize]);
-            // thousands of these in one place would keep the writer busy for hours
-            if long(cross(sub(p[1], p[0]), sub(p[2], p[0]))) > 0.0 {
-                soup.triangles.push(t);
-            } else {
-                out.flat += 1;
+            let soup = &mut out.jobs[j];
+            let first = soup.positions.len() as u32;
+            // the paint's first set of coordinates repeats, and its second one covers the whole car once
+            let own = if j == PAINT { part.second.as_ref() } else { g.uvs.as_ref() };
+            for v in 0..g.positions.len() {
+                soup.positions.push(fit.put(g.positions[v].map(f64::from)));
+                soup.normals.push(g.normals.get(v).and_then(|n| unit(n.map(f64::from))).unwrap_or([0.0, 0.0, 1.0]));
+                soup.uvs.push(own.and_then(|u| u.get(v)).map_or([0.0; 2], |u| u.map(number)));
+                let place = &mut known[j][bones[v].min(homes.len())];
+                soup.bones.push(*place.get_or_insert_with(|| {
+                    let name = homes.get(bones[v]).map_or("bodyshell", String::as_str).to_string();
+                    let name = if JOBS[j] == "lamps" { lens(name, donor) } else { name };
+                    let at = soup.names.iter().position(|n| *n == name).unwrap_or_else(|| {
+                        soup.names.push(name);
+                        soup.names.len() - 1
+                    });
+                    at as u16
+                }));
+            }
+            for t in g.indices.chunks_exact(3) {
+                if clear(t) != panes {
+                    continue;
+                }
+                if on_wheel(t) {
+                    out.wheels += 1;
+                    continue;
+                }
+                let t = [first + t[0], first + t[1], first + t[2]];
+                let p = t.map(|v| soup.positions[v as usize]);
+                // thousands of these in one place would keep the writer busy for hours
+                if long(cross(sub(p[1], p[0]), sub(p[2], p[0]))) > 0.0 {
+                    soup.triangles.push(t);
+                } else {
+                    out.flat += 1;
+                }
             }
         }
     }
@@ -1161,6 +1176,25 @@ mod tests {
         assert_eq!(s.others.into_iter().collect::<Vec<_>>(), [("no shader".to_string(), 1), ("vehicle_badges".to_string(), 2)]);
         assert_eq!(s.jobs[PAINT].names, ["door_dside_f"]);
         assert_eq!(s.jobs[PAINT].positions[2], [3.0, 2.0, 0.0]);
+    }
+
+    /// Some cars draw their panes with vehicle_mesh from the second level on.
+    #[test]
+    fn panes_in_a_trim_shader_go_to_the_glass() {
+        let mut bones = chassis(1.3, -1.3, 0.8);
+        let at = bones.len() as u16;
+        bones.push(bone("windscreen", Some(0), [0.0; 3]));
+        let shaders = ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec();
+        // the first four corners are on the pane, the others on the chassis
+        let mut mixed = part(1, at, [SQUARE, SQUARE].concat(), vec![0, 1, 2, 0, 2, 3, 4, 5, 6], None);
+        mixed.geometry.joints[4..].fill([0; 8]);
+        let level = vec![mixed, part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
+        let car = yft::Body { bones, shaders, levels: Default::default() };
+        let donor: HashMap<&str, usize> = [("bodyshell", 0), ("windscreen", 1)].into();
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor);
+        assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [1, 1, 2, 0]);
+        let on = |j: usize| s.jobs[j].triangles.iter().flatten().map(|&v| s.jobs[j].names[s.jobs[j].bones[v as usize] as usize].as_str()).collect::<Vec<_>>();
+        assert!(on(GLASS).iter().all(|n| *n == "windscreen") && on(TRIM).iter().all(|n| *n == "bodyshell"));
     }
 
     fn soup(uvs: Vec<[f64; 2]>) -> Soup {
