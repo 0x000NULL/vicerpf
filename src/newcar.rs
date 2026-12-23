@@ -811,6 +811,7 @@ pub fn copy(ctx: &Ctx, root: &Path, donor: &str, new: &str, shown: Option<&str>,
 /// The game a new car `new` is made from, after the checks that need no archive.
 pub fn start<'a>(ctx: &'a Ctx, root: &'a Path, new: &str, installed: Option<&Path>, out: &Path) -> Result<Game<'a>> {
     check_name(new)?;
+    crate::mcp::out_allowed(root, out)?;
     check_out(out)?;
     for m in installed.map(mods::manifests).transpose()?.into_iter().flatten() {
         let name = m["name"].as_str().unwrap_or("");

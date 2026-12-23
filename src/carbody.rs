@@ -1321,6 +1321,7 @@ pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: &str, game: &Path) 
 /// `vicerpf gta5 body`: writes the three files, and says how well the car fits and what was left out.
 #[allow(clippy::too_many_arguments)]
 pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game: &Path, name: Option<&str>, out: &Path, json: bool) -> Result<()> {
+    crate::mcp::out_allowed(game, out)?;
     let (car, more) = (load(yft)?, hi.map(load).transpose()?);
     let (donor, why) = choose(&car, donor).with_context(|| yft.display().to_string())?;
     let name = name.unwrap_or(donor.name);

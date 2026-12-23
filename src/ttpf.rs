@@ -1305,6 +1305,28 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The pictures are made side by side, but the errors come in the order of the files, whatever stopped each one.
+    #[test]
+    fn the_errors_come_in_the_order_of_the_files() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ttpforder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, good, bad) = (dir.join("s.ttpf"), dir.join("good.png"), dir.join("bad.png"));
+        store(&src);
+        std::fs::write(&good, flat_png(64, [255, 0, 0, 255])).unwrap();
+        std::fs::write(&bad, b"not a picture").unwrap();
+        let st = Store::open(&src).unwrap();
+        // the first and the last fail while they are made, the one between them before that
+        let names = ["0000000000000002.png", "00000000000000ff.dds", "0000000000000001.png"];
+        let files = [(names[0].to_string(), bad.clone()), (names[1].to_string(), bad.clone()), (names[2].to_string(), bad)];
+        let (e, errors) = edits(&st, &files, false);
+        assert!(e.is_empty() && errors.len() == 3, "{errors:?}");
+        assert!(errors.iter().zip(names).all(|(e, n)| e.starts_with(&format!("{n}: "))), "{errors:?}");
+        // a good one next to a wrong one is still made
+        let (e, errors) = edits(&st, &[files[0].clone(), (names[2].to_string(), good)], false);
+        assert!(e.len() == 1 && e[0].hash == 1 && errors.len() == 1, "{errors:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A picture that another program holds, of a texture the store has or of a new one, gives an error `mod
     /// live` tries again after, also next to one that stays wrong.
     #[test]

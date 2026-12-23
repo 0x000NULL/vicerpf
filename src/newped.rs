@@ -724,6 +724,7 @@ pub(crate) fn write_folder(out: &Path, files: &BTreeMap<String, Vec<u8>>, check:
 pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     let (name, donor) = (c.name, c.donor.to_ascii_lowercase());
     check_name(name)?;
+    crate::mcp::out_allowed(c.game, c.out)?;
     ensure!(c.body.is_none() || c.picture.is_some(), "--body needs --picture: the donor's picture is painted for its own body");
     let build = crate::mods::game_build(c.game)?;
     let there = before(c.out, &build)?;
@@ -936,6 +937,7 @@ pub fn has_donor(ctx: &Ctx, game: &Path, donor: &str) -> Result<()> {
 
 /// Whether `out` can take a ped: it is new, or has peds made for this version of the game.
 pub fn ready(game: &Path, out: &Path) -> Result<BTreeSet<String>> {
+    crate::mcp::out_allowed(game, out)?;
     named_after(out)?;
     let peds = before(out, &crate::mods::game_build(game)?)?;
     Ok(peds.unwrap_or_default().into_iter().map(|p| p.0).collect())

@@ -447,6 +447,7 @@ fn write_patch(file: &Path, patch: &serde_json::Value, entry: &[u8]) -> Result<(
 /// `vicerpf gta5 handling --game`: writes the patch into the mod folder `out` and lists what went where. The patch is put
 /// on the game's entry in memory first, so one that `mod check` would refuse is never left there.
 pub fn print(ctx: &crate::Ctx, game: &Path, meta: &Path, out: &Path, exact: bool, pairs: &[String]) -> Result<()> {
+    crate::mcp::out_allowed(game, out)?;
     let file = out.join("data.rpf").join("data").join("vehiclehandling.zmt.patch.json");
     ensure!(!file.exists(), "{} is there already: give another folder", file.display());
     let text = crate::gta5::meta_text(meta)?;
