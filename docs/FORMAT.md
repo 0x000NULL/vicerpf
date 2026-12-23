@@ -2982,6 +2982,88 @@ Checked against:
 - codecs 0x00, 0x02 and 0x05: vgmstream's table (0x00 16-bit PCM, 0x05 XMA2) and the data (0x00, 0x02),
   as said above; not checked against the executable.
 
+### Interiors (src/interior.rs)
+
+An interior is a definition in a `.ztyp`, a room file (`.zmt`), collision (`.zbn`) and one `.zmap` for each place it
+stands. All of this was read from the game's files: 1,381 definitions, 518 placed ones and 69 room files. The meanings are
+by comparing with GTA V's interiors, whose design it is. Nothing here is proven in game.
+
+The definition is an item of type `_0x10506455` in the `.ztyp`'s list of models:
+
+| Field | Meaning |
+|---|---|
+| `_0x8BFB6095` | its name, 64-bit |
+| `name`, `_0x66D9CB52`, `_0xD3C717FC` | its name, 32-bit, three times |
+| `_0xBF74DFA7` | the distance it is seen from |
+| `_0xD9EF8236`, `_0xE78AA618` | its box |
+| `_0xAD5D5B4C`, `_0x07D164A8` | always 5 |
+| `_0xCCAB9307` | the things in it, items as in a map file |
+| `_0xCD20D7A8` | the rooms. The first is always `limbo`, the outside |
+| `_0x89F7E992` | the portals |
+| `_0x45BCB930` | the entity sets |
+
+A room, `_0x0B1811F1`:
+
+| Field | Meaning |
+|---|---|
+| `_0xD9EF8236`, `_0xE78AA618` | its box, in the interior's own space. Limbo has the box around the others (1,356 of 1,381) |
+| `_0xEA73A60B` | 0 for limbo, 1 for the others |
+| `_0xA261E0A9`, `_0xC208509C` | the names of its light settings, from the `tc_mods_*.xml` files. 0 for limbo |
+| `flags` | 256 for limbo, mostly 32 for the others |
+| `_0x41E225B3` | how many portals touch it |
+| `_0x20F3D23E` | always -1 |
+| `_0x8E05312C` | the things in it, by number |
+
+A portal, `_0x995072CA`:
+
+| Field | Meaning |
+|---|---|
+| `_0xF470D2FD`, `_0x9B649621` | the rooms it goes from and to |
+| `flags` | mostly 64, 72, 8, 0 or 66 |
+| `_0x4F42AEB3` | four corners. The normal (c1 - c0) x (c2 - c0) points from the first room into the second (11,797 of 12,376) |
+| `_0x8E05312C` | the things in it, such as a door, by number |
+| `_0x7C096C2E`, `_0x91171666`, `_0x96816DDF`, `_0x0854FDEE` | always 1 |
+| `_0xEFA8EF56` | 0.75 in all but 17. Not known |
+
+- Each thing is in the list of exactly one room or one portal (401,155 of 401,155).
+- An entity set, `_0xD6A799F9`, has a name, its things, and in `_0xDDFC2211` the place of each: the number of a room, or
+  0x80000000 plus the number of a portal.
+- The rotation of a thing in an interior is stored inverted, as in a map file.
+
+The placed one is an item of type `_0x09CC28BE` in a `.zmap`, one to a file:
+
+| Field | Meaning |
+|---|---|
+| `_0xC8A7B90A`, `_0xA023A02C` | the definition's name, 64-bit and 32-bit |
+| `position`, `rotation` | where it stands. This rotation is not inverted |
+| `_0x1F837FB7` | how many portals touch limbo |
+| `_0x53DF8649` | the entity sets that are on from the start |
+| `flags` | mostly 1572992 |
+| `_0xE03B0CAA` | always 2 |
+
+The room file has the interior's name and a root of type `_0xEC238D86`. For each room but limbo it holds a mesh, and a tree over
+its triangles that tells whether a point is inside (a winding number tree, from its numbers; the code that reads it was
+not looked at):
+
+| Field | Meaning |
+|---|---|
+| root `_0xDE231D21` | the box around all rooms |
+| root `_0xCD20D7A8` | the rooms in order: `_0x138E7D5A` the number from 1, `_0x415DD96E` the mesh |
+| `_0xC2515038` | the corners |
+| `_0xE4C293EF`, `_0x8B726E20` in it | the triangles, three corner numbers each. They face into the room |
+| `_0x1180F0B8` | the box of the mesh |
+| `_0x3494302F`, `_0x8BBDC98F` in it | for each node its centre, weighted by area, and 4 x the square of the distance to its farthest corner |
+| `_0x4F3FA9F0`, `_0x64F4A49F` in it | for each node the sum of its triangles' normals, each as long as the area |
+| `_0x4F3FA9F0`, `_0xBA944FDD` in it | for each node the sum of (triangle centre - node centre) x that normal, 3 x 3, a row for each axis of the centre |
+| `_0xC618B2B7` | for each node two numbers, `_0xE492EE45` and `_0xDF8F5D27`. A leaf has its first triangle and how many, 1 to 4. Any other has the number of nodes under it with itself, and 0 |
+
+The nodes are stored depth first, and the triangles in the order of the leaves. Worked out again from the triangles, all
+four numbers of each of 15,976 nodes match. The mesh doesn't have to be closed.
+
+The collision is in the interior's own space too, and bits 16 to 20 of a material are the room's number. Neither the
+definition nor the placed one names it: a list of names on the `.zmt`'s entry in the archive does (1,358 of 1,381
+interiors have one).
+
 ### World data on a tile (src/world.rs, src/bound.rs, src/navmesh.rs, src/lights.rs, src/water.rs, src/heightmap.rs)
 
 The native app's World tab draws five kinds of world data over one terrain tile. `/api/glb?p=/world/<tile>/<kind>`
