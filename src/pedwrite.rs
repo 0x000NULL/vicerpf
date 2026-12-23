@@ -374,6 +374,8 @@ fn encode(r: &R, g: &Geometry, mesh: &carwrite::Mesh, weights: &[Vec<(u32, u8)>]
                     }
                 }
             }
+            // a set the mesh does not have: the stock bodies hold one value in the sets they don't use
+            29..=31 if mesh.vertices.iter().all(|v| v.uv[s - 28].is_none()) => vertex_data.extend(commonest((0..n).map(own)).repeat(total)),
             28..=31 => {
                 for (i, v) in mesh.vertices.iter().enumerate() {
                     let uv = v.uv[s - 28].or(v.uv[0]).unwrap_or_default();
