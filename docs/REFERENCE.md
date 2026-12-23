@@ -1580,8 +1580,9 @@ list from its row in the archive, and a loose model has no row.
 GTA VI. It gets its own name, body and picture, and it walks with the game's own animations. No ped of the game changes.
 Seen in game under larp (2026-12-23): two ped mods stood and walked under their own names. After that, 28 peds of one
 mod with many peds were spawned by name in one game, and all 28 were drawn whole. Dark clothes had light patches on some,
-and some had white patches where a badge or a name tag lies on the clothes. Both are fixed since. The fix for dark clothes
-was seen in game on two bodies changed by hand. What the command writes now has not been in the game yet.
+and some had white patches where a badge or a name tag lies on the clothes. Both were fixed. On the same day 30 peds from
+three mods were spawned in one game and drawn whole. The patches were gone on the others, but one dark vest
+still has light spots over its front. We don't know why yet.
 
 ```
 vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_peds
@@ -1688,8 +1689,10 @@ and walked with no stretched limbs.
   for example the ends of hair, come out in the colour their texture has there.
 - Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs
   are the same, so you need one of them.
-- The donor's pictures for bumps and shine stay. In the game the clothes had spots and one dark patch, and we think that
-  is why.
+- The donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
+- Seen in game and not fixed yet: hair is solid, so a fringe can cover the eyes. The logo on a cap can have a black or
+  white panel around it, or not show. A shirt can poke through the jacket over it. The hands can have another skin colour
+  than the head. With `addon-ped`, `--wear` picks other hair or clothes.
 - Cloth, props, expressions and the ped's own voice and behaviour are left out.
 - A body of more than 65,535 triangles or 2,047 meshlets stops with an error.
 - It reads the files of GTA V Legacy: a `.ydd` of resource version 165 and a `.yft` of 162.
