@@ -23,9 +23,12 @@ The project page, a mirror of the releases and the RPF9 format write-up are at
 
 ## Where to download
 
-vicerpf only comes from two places: the [releases on GitHub](https://github.com/0x000NULL/vicerpf/releases) and the
+The program only comes from two places: the [releases on GitHub](https://github.com/0x000NULL/vicerpf/releases) and the
 mirror at [projects.ethanaldrich.net/vicerpf/releases](https://projects.ethanaldrich.net/vicerpf/releases/). Both list
 each file's SHA-256 in `SHA256SUMS`. A copy from anywhere else isn't from me.
+
+For code of your own there are also the Rust crate `vicerpf-core` on crates.io and the Python module `vicerpf` on
+PyPI.
 
 Some GitHub repos that show up next to the real GTA VI tools look like malware. Two are named OpenIV and one says it's
 a PC port. They link to installers. Don't run them.
@@ -104,7 +107,7 @@ larp and their forks.
    It takes several minutes.
 3. In the window, click Changes and pick the launcher you play with: VIctory, larp, darner or VODKA. For VODKA it asks for
    the folder with `vodka.exe` in it. It remembers your pick. If it then warns that the mod loader is missing, click "Download the mod loader". It downloads the loader and checks it.
-   Without `vicerpf_mods.dll` in the mods folder, the game stops on a rebuilt archive.
+   Without `vicerpf_mods.dll` in the mods folder, the game doesn't use your mods.
 4. Type `pausemenu_textures` in the search box and open the texture dictionary. Click a texture's PNG button to save
    it.
 5. Paint the PNG and keep it the same size. Drop it on the texture's picture. Changes now shows 1.
@@ -121,9 +124,9 @@ each one takes.
 ## Use
 
 ```
-vicerpf names build H:\GTA6\GTA6.Xbox.v1.0.2.1     # once: collect names from your copy (about 16 min)
-vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1     # how many entries of each archive have a name
-vicerpf names stats H:\GTA6\GTA6.Xbox.v1.0.2.1 --unnamed   # archives and entry types by unnamed entries
+vicerpf names build D:\Games\GTA6     # once: collect names from your copy (about 8 min)
+vicerpf names stats D:\Games\GTA6     # how many entries of each archive have a name
+vicerpf names stats D:\Games\GTA6 --unnamed   # archives and entry types by unnamed entries
 
 vicerpf info  common.rpf
 vicerpf ls    levels.rpf -r -l              # -r: inside nested archives, -l: sizes and storage
@@ -131,8 +134,8 @@ vicerpf cat   common.rpf/data/version.txt
 vicerpf cat   --raw appdata0.rpf/092df78629f7833a   # stored bytes, undecoded; unnamed entries by hash
 vicerpf extract data.rpf -o out -r          # -r: nested archives' contents instead of the .rpf files
 vicerpf extract common.rpf -p "*.meta"
-vicerpf find  H:\GTA6\GTA6.Xbox.v1.0.2.1 "*picador*"
-vicerpf verify H:\GTA6\GTA6.Xbox.v1.0.2.1        # signatures, layout, names; --data decodes everything, --deep reads it
+vicerpf find  D:\Games\GTA6 "*picador*"
+vicerpf verify D:\Games\GTA6        # signatures, layout, names; --data decodes everything, --deep reads it
 ```
 
 A path names an archive on disk and then the entries inside it, through nested archives:
@@ -167,12 +170,12 @@ let a = Archive::open(&exe, "common.rpf".as_ref())?;
 let bytes = a.read(&exe, &a.entries[0])?;
 ```
 
-`py/` is a Python module on top of it. Build it with `maturin build --release -m py/Cargo.toml`, or take the wheel
-from a release:
+`py/` is a Python module on top of it. `pip install vicerpf` gets it. To build it yourself, run
+`maturin build --release -m py/Cargo.toml`:
 
 ```python
 import vicerpf
-a = vicerpf.Archive(r"H:\GTA6\GTA6.Xbox.v1.0.2.1\common.rpf")
+a = vicerpf.Archive(r"D:\Games\GTA6\common.rpf")
 for e in a.entries():                      # name, hash, type, size, stored, encrypted, archive
     print(e["name"], e["size"])
 text = a.read("data/version.txt")          # bytes

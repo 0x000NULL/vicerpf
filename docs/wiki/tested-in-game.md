@@ -1,0 +1,57 @@
+# Tested in the game
+
+What was tried in GTA VI itself, on Xbox build 1.0.2.1. If something isn't listed here, don't count on it having been seen in the game.
+
+## Every release
+
+Before a release goes out, the finished program does this twice under larp:
+
+1. `mod loader` puts the newest mod loader in an empty mods folder.
+2. `mod install` installs a mod with three changed billboard models from a `.zip`.
+3. The game starts, and has to read all three without an error. The changed sign has to be drawn bigger.
+
+This has passed for every release since 0.5.0:
+
+| Version | Date | Mod loader |
+|---|---|---|
+| 0.9.9 | Dec 22 | v0.2.5 |
+| 0.9.7, 0.9.8 | Dec 21 | v0.2.5 |
+| 0.9.5, 0.9.6 | Dec 21 | v0.2.4 |
+| 0.8.5 to 0.9.4 | Dec 20 | v0.2.4 |
+| 0.8.1 to 0.8.4 | Dec 20 | v0.2.2 |
+| 0.7.0, 0.8.0 | Dec 19 | v0.2.2 |
+| 0.6.0 | Dec 18 | v0.2.1 |
+| 0.5.0 | Dec 18 | v0.2.0 |
+
+## Each kind of change
+
+| What | Seen in the game | Launcher | Date |
+|---|---|---|---|
+| [Handling from GTA V](from-gta5.md) | Seven of the converted values were right on the Banshee | larp | Dec 22 |
+| [Items in a data file](data-files.md) | A copied item was given to the player and showed in the weapon wheel | larp | Dec 20 |
+| [A model](models.md) with more data than before | Drawn | larp | Dec 20 |
+| [A copied map object](map-edits.md) | Drawn | larp | Dec 19 |
+| [A text table](text-and-languages.md) with 2.67 MiB of Arabic | Read, and the menus used it. The game's font has no Arabic letters, so they showed as boxes. | larp | Dec 19 |
+| [Speech](sounds.md) | A replaced line plays at its own loudness | larp | Dec 19 |
+| [An animation](animations.md) from glTF | Played on the player and on a person next to them | larp | Dec 18 |
+| [A model](models.md) from glTF | Drawn 1.5 times as big | larp, VIctory | Dec 17 and 18 |
+| [A map object](map-edits.md) taken out | Gone, with its far-away versions | larp, VIctory | Dec 18 |
+| [A map object](map-edits.md) moved | Drawn 8 m higher | VIctory | Dec 18 |
+| [Loose files](loose-files.md) | A bigger sign and a new prop | larp | Dec 18 |
+| [Text tables](text-and-languages.md) added and taken out | The game used the added one. With one of its own taken out, those labels were empty. | VIctory, larp | Dec 17 |
+| [Changes that keep every size](loader-inside.md) | The game read them with its signature check left on | VIctory, larp | Dec 17 |
+| `or_loader.dll` [next to vicerpf's loader](loader-inside.md) | Files from both were read | VIctory | Dec 17 |
+| [Mods for LML and openrage-mod](install-a-mod.md) | Installed with vicerpf, and the game showed their changes | VIctory, larp | Dec 17 |
+| [Two patches](patches.md) on one file | Both changes were there | VIctory, larp | Dec 16 and 17 |
+| [Textures in a store](textures.md) | Changed, resized and added pictures showed | VIctory, larp | Dec 11 to 17 |
+| [A sound](sounds.md) from a WAV | Played at the right loudness | VIctory | Dec 16 |
+| [Translated labels](text-and-languages.md) | The pause menu and the map showed them | VIctory, larp | Dec 2 to 16 |
+| [Live edits](live-edits.md) | Painted menu icons showed without a restart | VIctory | Dec 2 |
+
+## Not tried yet
+
+- Any mod under foxhound, GIMZZY's, Nerr or Kelvaroq.
+- A mod under darner, by us. One person told us their replaced speech plays there.
+- Mods on a PS5.
+- Whether a sound you add plays. Replaced ones do.
+- The handling values that weren't read back. [From GTA V](from-gta5.md) lists the ones that were.
