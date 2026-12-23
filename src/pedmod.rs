@@ -30,6 +30,8 @@ pub(crate) struct Found {
     body: bool,
     pub yft: Option<String>,
     pub ytds: Vec<String>,
+    /// The names of its models of hats and glasses, which are not used.
+    pub hats: Vec<String>,
 }
 
 /// The folder a file of a mod is in, and its name. A package's file has its source after its path.
@@ -70,10 +72,15 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
         }
     }
     let mut out = Vec::new();
+    let mut hats: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (folder, ydds) in folders {
         // the hats and glasses of a ped of many pieces: `man_p/p_head_000.ydd`
-        let ydds = ydds.into_iter().filter(|(s, _)| !(s.starts_with("p_") && split(folder).1.to_ascii_lowercase().ends_with("_p")));
-        let (pieces, single): (Vec<_>, Vec<_>) = ydds.partition(|(s, _)| crate::ydd::component(s).is_some());
+        let whose = folder.to_ascii_lowercase().strip_suffix("_p").map(str::to_string);
+        let (worn, ydds): (Vec<_>, Vec<_>) = ydds.into_iter().partition(|(s, _)| whose.is_some() && s.starts_with("p_"));
+        if let (Some(whose), false) = (whose, worn.is_empty()) {
+            hats.insert(whose, worn.into_iter().map(|h| h.0).collect());
+        }
+        let (pieces, single): (Vec<_>, Vec<_>) = ydds.into_iter().partition(|(s, _)| crate::ydd::component(s).is_some());
         if !pieces.is_empty() {
             let (above, own) = split(folder);
             let name = if own.is_empty() { mod_name.to_ascii_lowercase() } else { own.to_ascii_lowercase() };
@@ -82,15 +89,23 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
             let yft = named(folder).or_else(|| if own.is_empty() { None } else { named(above) }).or_else(|| if let [one] = inside { Some(one.1.clone()) } else { None });
             // the chest or the legs: a mod can have only new hair for a ped of GTA V
             let body = pieces.iter().any(|(s, _)| crate::ydd::component(s).is_some_and(|c| c.0 == 3 || c.0 == 4));
-            out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ytds: with(folder, ".ytd").iter().map(|t| t.1.clone()).collect() });
+            out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ytds: with(folder, ".ytd").iter().map(|t| t.1.clone()).collect(), hats: Vec::new() });
         }
         for (name, path) in single {
             let file = |end| with(folder, end).iter().find(|f| f.0 == name).map(|f| f.1.clone());
-            out.push(Found { folder: folder.into(), ydds: vec![path.into()], pieces: false, body: !name.ends_with("_p"), yft: file(".yft"), ytds: file(".ytd").into_iter().collect(), name });
+            out.push(Found { folder: folder.into(), ydds: vec![path.into()], pieces: false, body: !name.ends_with("_p"), yft: file(".yft"), ytds: file(".ytd").into_iter().collect(), hats: Vec::new(), name });
         }
     }
     let names: BTreeSet<String> = out.iter().map(|f| f.name.clone()).collect();
-    out.retain(|f| f.pieces || !f.name.strip_suffix("_p").is_some_and(|n| names.contains(n)));
+    let (own, mut out): (Vec<_>, Vec<_>) = out.into_iter().partition(|f| !f.pieces && f.name.strip_suffix("_p").is_some_and(|n| names.contains(n)));
+    for f in &mut out {
+        if f.pieces {
+            f.hats = hats.remove(&f.folder.to_ascii_lowercase()).unwrap_or_default();
+        }
+        if own.iter().any(|h| h.folder == f.folder && h.name.strip_suffix("_p") == Some(f.name.as_str())) {
+            f.hats.push(format!("{}_p", f.name));
+        }
+    }
     out
 }
 
@@ -190,7 +205,8 @@ impl Source {
         ensure!(pick.is_none(), "--pick names a ped of a mod with more than one, and {} is one ped", path.display());
         let near = |end| Some(path.with_extension(end)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned());
         let name = path.file_stem().context("the .ydd has no name")?.to_string_lossy().to_ascii_lowercase();
-        let ped = Found { name, folder: String::new(), ydds: vec![path.to_string_lossy().into()], pieces: false, body: true, yft: near("yft"), ytds: near("ytd").into_iter().collect() };
+        let hats = Some(format!("{name}_p")).filter(|h| path.with_file_name(format!("{h}.ydd")).exists()).into_iter().collect();
+        let ped = Found { name, folder: String::new(), ydds: vec![path.to_string_lossy().into()], pieces: false, body: true, yft: near("yft"), ytds: near("ytd").into_iter().collect(), hats };
         Ok(Self { ped, from: None })
     }
 
@@ -246,6 +262,9 @@ mod tests {
         let guy = of("guy");
         assert_eq!((guy.pieces, guy.yft.as_deref(), guy.ydds.len(), guy.ytds.len()), (true, Some("s.rpf/guy.yft"), 2, 1));
         assert_eq!((at(guy), at(of("cop"))), ("s.rpf/guy/".into(), "x/cop.ydd".into()));
+        // the hats and glasses are named, each with the ped they are for
+        assert_eq!((of("man").hats.join(" "), guy.hats.join(" ")), ("man_p".into(), "p_head_000".into()));
+        assert!(of("cop").hats.is_empty() && of("star").hats.is_empty());
         // what a Mac adds to a zip is no ped, and the textures for Legacy are taken before the ones for Enhanced
         assert!(peds(&items(&["__MACOSX/z/._man.ydd", "z/._man.ydd", "__MACOSX/z/man.ydd"]), "mod").is_empty());
         let mut two = items(&["z/man.ydd", "z/man.ytd", "z/MAN.ytd"]);

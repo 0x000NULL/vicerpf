@@ -132,6 +132,7 @@ fn read_counted(d: &[u8], yft: Option<&[u8]>, counts: &mut yft::Read) -> Result<
 }
 
 const EMPTY: &str = "it has nothing in its most detailed level";
+const HATS: &str = "hats and glasses are not converted";
 
 /// The parts that make up one ped: of each component the one in `wear`, else the lowest number, and what else was in the
 /// file. A ped that wears nothing of a component has a square inside its body there, which is left out too.
@@ -586,6 +587,7 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     if wear.len() > a.wear.len() {
         (parts, left) = pick(&ped, &wear)?;
     }
+    left.extend(of.hats.iter().map(|h| (h.clone(), HATS.to_string())));
     let (whose, ytds) = match one {
         Some(o) => o,
         None => {
@@ -972,6 +974,7 @@ mod tests {
         std::fs::write(dir.join("man.ytd"), b"a").unwrap();
         let s = of(&dir, None).unwrap();
         assert_eq!((s.ped.name.as_str(), &s.ped.ydds[..], &s.ped.ytds[..]), ("man", &["Man.YDD".to_string()][..], &["man.ytd".to_string()][..]), "its hats and glasses are not a second ped");
+        assert_eq!((s.ped.hats.clone(), of(&dir.join("Man.YDD"), None).unwrap().ped.hats), (vec!["man_p".to_string()], vec!["man_p".to_string()]), "but they are named");
         assert_eq!(s.load(&["man.ytd".into(), "Man.YDD".into()]).unwrap(), [b"a".to_vec(), body.clone()]);
         std::fs::write(dir.join("other.ydd"), &body).unwrap();
         assert!(error(&dir, None).ends_with("has 2 peds, name one of them with --pick, or take all of them with --all: man, other"));

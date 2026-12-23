@@ -12,3 +12,4 @@
   `--to` names the ped of the game that gives the bones, the walk and the voice. Without it a ped with a woman's name in
   the mod gets a woman's. The ones seen in game are the two it picks by itself.
   A `.rar` or a `.7z` stops with what to do, and a ped without its `.yft` gets a note that it can look wrong.
+  Hats and glasses are left out, and the command names the ones it left out.
