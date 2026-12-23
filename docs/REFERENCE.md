@@ -1587,7 +1587,8 @@ Seen in game under larp (2026-12-23): two ped mods stood and walked under their 
 mod with many peds were spawned by name in one game, and all 28 were drawn whole. Dark clothes had light patches on some,
 and some had white patches where a badge or a name tag lies on the clothes. Both were fixed. On the same day 30 peds from
 three mods were spawned in one game and drawn whole. The patches were gone on the others, but one dark vest
-still has light spots over its front. We don't know why yet.
+still has light spots over its front. We don't know why yet. That run had the full body at every distance. The lighter
+bodies further away have not been in the game yet.
 
 ```
 vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_peds
@@ -1722,7 +1723,7 @@ and walked with no stretched limbs.
 - The donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
 - Seen in game and not fixed yet: hair is solid, so a fringe can cover the eyes. The logo on a cap can have a black or
   white panel around it, or not show. A shirt can poke through the jacket over it. The hands can have another skin colour
-  than the head. With `addon-ped`, `--wear` picks other hair or clothes.
+  than the head, because each part gets its first texture. With `addon-ped`, `--wear` picks other hair or clothes.
 - Cloth, props, expressions and the ped's own voice and behaviour are left out.
 - A part of the game holds 65,535 triangles, 65,536 vertices and 2,047 meshlets. Most bodies with more are made
   with fewer triangles, 65,000 or less, and the command says from how many to how many. The flat places lose theirs
