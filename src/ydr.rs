@@ -85,6 +85,8 @@ impl Seen {
 pub(crate) struct Shader {
     /// joaat of its name
     pub name: u32,
+    /// when it is drawn: 0 with the solid things, 1 see-through, 2 on another surface, 3 with holes, 6 water
+    pub bucket: u8,
     /// joaat of each texture parameter's name, and the texture it names
     pub textures: Vec<(u32, String)>,
 }
@@ -173,7 +175,7 @@ pub(crate) fn shaders_of(r: &R, drawable: usize, want: impl Fn(u32) -> bool, use
     let mut one = |i: usize| -> Result<_> {
         let s = r.ptr(list + 8 * i)?.context("it is missing")?;
         let n = r.u8(s + 0x10)? as usize;
-        let mut out = Shader { name: r.u32(s + 8)?, textures: Vec::new() };
+        let mut out = Shader { name: r.u32(s + 8)?, bucket: r.u8(s + 0x11)?, textures: Vec::new() };
         let Some(at) = r.ptr(s)? else { return Ok(out) };
         let vectors: usize = (0..n).map(|k| r.u8(at + 16 * k).map(usize::from)).sum::<Result<_>>()?;
         for k in (0..n).filter(|k| r.u8(at + 16 * k).is_ok_and(|t| t == 0)) {

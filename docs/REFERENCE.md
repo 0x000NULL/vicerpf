@@ -1590,8 +1590,9 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 4. Run `vicerpf mod install "C:\Games\GTA6" my_place\package`.
 
 - The command prints the box the map fills in GTA VI, and all that it left out.
-- Every part of a model with a picture of its own becomes one prop. Glass, decals and other see-through parts are left
-  out, because a prop's picture is solid. So are parts whose picture isn't in the mod.
+- Every part of a model with a picture of its own becomes one prop. Glass, decals, leaves, railings and other parts
+  that are see-through or have holes are left out, because a prop's picture is solid. So are parts whose picture isn't in
+  the mod.
 - Models that are GTA V's own are left out. Many maps are built from those, so a mod can lose most of itself. Models in a
   `.ydd` or a `.yft` are not converted yet.
 - An interior comes as its models and its collision, not as rooms. It has no lights of its own, so it is dark at night.
