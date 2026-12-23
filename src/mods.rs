@@ -645,6 +645,11 @@ fn same_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Whether something is at `p` that is not an empty folder.
+fn taken(p: &Path) -> bool {
+    p.exists() && !std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none())
+}
+
 /// Removes the folder `p` when it is empty. A link or junction stays: Windows removes one to a full folder too.
 pub(crate) fn remove_folder(p: &Path) -> bool {
     !p.is_symlink() && std::fs::remove_dir(p).is_ok()
@@ -773,7 +778,7 @@ impl State {
         }
         remove_folder(&d);
         remove_folder(d.parent().unwrap());
-        Ok(d.exists())
+        Ok(taken(&d))
     }
 
     /// The files vicerpf put in each mod's loose folder: any other file or folder there is the person's own. A name no
@@ -798,13 +803,17 @@ impl State {
     fn sync_loose(&mut self) -> Result<()> {
         let mut told = Vec::new();
         let mut warn = |text: String| note(&mut told, text, "warning: ");
+        let list = self.dir().join("loose.json");
+        if list.exists() && !std::fs::read(&list).is_ok_and(|b| serde_json::from_slice::<Value>(&b).is_ok_and(|v| v.is_object())) {
+            warn(format!("{} can't be read, so vicerpf doesn't know which files in {} it put there, and leaves them all. Delete it, move your mods' folders out of there and run `vicerpf mod list`: that puts the installed mods' files back", list.display(), self.root.join("loose").display()));
+        }
         let before = self.loose_ours();
         let mut ours = before.clone();
         let mut making = Vec::new();
         for m in self.mods.iter().filter(|m| streams(m).next().is_some()) {
             let name = State::name(m).to_string();
             let d = self.loose(&name);
-            if self.loose_linked(&name) || (!ours.contains_key(&name) && d.exists()) {
+            if self.loose_linked(&name) || (!ours.contains_key(&name) && taken(&d)) {
                 warn(format!("{} is not from vicerpf, so {name}'s streamed files are not put there: move that folder away and run `vicerpf mod list`", d.display()));
                 continue;
             }
@@ -1587,7 +1596,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         }
         let loose = st.loose(&name);
         let ours = st.loose_ours().remove(&name);
-        ensure!(ours.is_some() || streams(&m).next().is_none() || !loose.exists(), "{name} is not installed: {} is there and not from vicerpf. Move that folder away first", loose.display());
+        ensure!(ours.is_some() || streams(&m).next().is_none() || !taken(&loose), "{name} is not installed: {} is there and not from vicerpf. Move that folder away first", loose.display());
         if let Some(f) = ours.as_ref().and_then(|had| streams(&m).find(|f| !has_file(had, f) && loose.join(f).exists())) {
             bail!("{name} is not installed: {} is there and not from vicerpf. Move that file away first", loose.join(f).display());
         }
@@ -5320,7 +5329,12 @@ pub(crate) mod tests {
         assert!(own.is_file() && !stream.exists());
         install(&ctx, &g, &root, &new("v3", "stream/x.zft"), false).unwrap();
         assert!(own.is_file() && stream.join("x.zft").is_file());
-        // a stream folder vicerpf did not make is not touched
+        // an empty stream folder is in nobody's way
+        uninstall(&ctx, &g, &root, "models").unwrap();
+        std::fs::create_dir_all(&stream).unwrap();
+        install(&ctx, &g, &root, &new("v3b", "stream/x.zft"), false).unwrap();
+        assert!(stream.join("x.zft").is_file());
+        // one with files vicerpf did not put there is not touched
         uninstall(&ctx, &g, &root, "models").unwrap();
         std::fs::create_dir_all(&stream).unwrap();
         std::fs::write(stream.join("mine.zft"), &data).unwrap();
@@ -5378,6 +5392,30 @@ pub(crate) mod tests {
         let notes = uninstall(&ctx, &g, &root, "models").unwrap();
         assert!(notes.iter().any(|n| n.contains("it is a link")), "{notes:?}");
         assert_eq!(std::fs::read(other.join("stream/x.zft")).unwrap(), b"mine");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A list of streamed files that can't be read is said, and no file goes. With the folders moved away as the message
+    /// says, the next command puts the mod's files back.
+    #[test]
+    fn a_broken_list_of_streamed_files_is_said() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-loosebroken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root, data) = (game(&ctx, &dir), dir.join("mods"), a_stream(1, 16));
+        install(&ctx, &g, &root, &a_mod(&dir, "models", &[("stream/x.zft", &data)]), false).unwrap();
+        let (list_file, file) = (root.join("vicerpf/loose.json"), root.join("loose/models/stream/x.zft"));
+        std::fs::write(&list_file, "{").unwrap();
+        let said = |name: &str| {
+            let i = install(&ctx, &g, &root, &a_mod(&dir, name, &[("a.rpf/hello.txt", b"mod")]), false).unwrap();
+            i.notes.iter().filter(|n| n.contains("loose.json can't be read")).count()
+        };
+        assert_eq!(said("other"), 1);
+        assert!(file.is_file());
+        std::fs::remove_file(&list_file).unwrap();
+        std::fs::rename(root.join("loose/models"), dir.join("away")).unwrap();
+        list(false, &root, None, &[]).unwrap();
+        assert_eq!((std::fs::read(&file).unwrap(), said("third")), (data, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

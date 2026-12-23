@@ -1470,8 +1470,8 @@ wire mesh its colour and its holes both showed.
   GTA VI may use their channels differently.
 
 `vicerpf gta5 addon <folder> --to banshee` turns a GTA V add-on car into a mod that adds it to GTA VI.
-One add-on car, with its models given by `--body`, has been driven in the game with a test loader. A body made from the
-`.yft` has not been tried in the game yet. No released mod loader can load an added car yet, so the car doesn't work for
+One add-on car, with its models given by `--body`, has been driven in the game with a test loader. `gta5 addon` making the
+body from the `.yft` files itself has not been tried in the game yet. No released mod loader can load an added car yet, so the car doesn't work for
 players for now.
 
 The new car is a copy of the game's car that `--to` names. It gets the add-on's values, handling and body. The game's
@@ -1594,7 +1594,9 @@ the `data/` of a ViceHook mod package with loose files, and goes into `mods\loos
 `mod install` puts a mod's `stream/` files in `<mods>\loose\<mod>\stream\`, and `mod uninstall` takes them out again.
 It refuses a file name another installed mod already has, and a `loose\<mod>\stream` folder it did not make itself.
 It keeps a list of the files it put there and never deletes or replaces any other, in `stream` or next to it. If a new version of
-the mod has a file with the name of one of yours, it isn't installed until you move yours away. After an uninstall the
+the mod has a file with the name of one of yours, it isn't installed until you move yours away. A file under a name on
+that list is the mod's: if you change it, the next `mod` command puts the mod's own back. To change it, change it in the
+mod's folder and install the mod again. After an uninstall the
 game still reads the files you left in `stream`. `mod pack`
 without `--loose` leaves them out and says so.
 
