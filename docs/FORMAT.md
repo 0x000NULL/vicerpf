@@ -3286,6 +3286,7 @@ A room, `_0x0B1811F1`:
 | `_0xA261E0A9`, `_0xC208509C` | the names of its light settings, from the `tc_mods_*.xml` files. 0 for limbo |
 | `flags` | 256 for limbo, mostly 32 for the others |
 | `_0x41E225B3` | how many portals touch it |
+| `_0x8264E631` | its floor, `floorId` in GTA V |
 | `_0x20F3D23E` | always -1 |
 | `_0x8E05312C` | the things in it, by number |
 

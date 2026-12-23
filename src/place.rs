@@ -163,6 +163,8 @@ pub struct Notes {
     pub interiors: Vec<Room>,
     /// how many times an interior is placed
     pub instances: usize,
+    /// how many of those had a scale of their own: the new one stands at its usual size
+    pub scaled: usize,
 }
 
 /// An interior that was written.
@@ -546,10 +548,17 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
     notes.kinds = items.len();
     let mut files = Vec::new();
     let mut insides: BTreeMap<u32, Shape> = BTreeMap::new();
+    let mut unnamed = 0;
     let donor = |i: usize| inside.map(|d| (&d[i].0[..], d[i].1)).context("the game's files for an interior are missing");
     for a in kinds.values().flatten() {
         let Some(i) = &a.interior else { continue };
-        let n = name(a.name).cloned().unwrap_or_else(|| format!("{set_name}_interior_{}", insides.len() + 1));
+        let n = name(a.name).cloned().unwrap_or_else(|| loop {
+            unnamed += 1;
+            let n = format!("{set_name}_interior_{unnamed}");
+            if !kinds.contains_key(&hash::joaat(&n)) {
+                break n;
+            }
+        });
         let mut fit = |e: &Entity| match kind_of(&kinds, e, true) {
             Ok(a) => {
                 notes.extras += e.extensions;
@@ -676,6 +685,7 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
         files.push((format!("{file}.zmap"), refilled(donor(1)?, ENTITIES, &head, &[item]).with_context(|| format!("{file}.zmap"))?));
         notes.extras += e.extensions;
         notes.flags[1] += usize::from(e.flags != 0);
+        notes.scaled += usize::from(e.scale != [1.0; 2]);
         notes.interiors[shape.note].placed += 1;
     }
     Ok(Placed { files, spot, notes })
@@ -771,7 +781,7 @@ pub fn print(ctx: &Ctx, ask: &Ask) -> Result<()> {
     if ctx.json {
         println!("{}", serde_json::json!({ "files": paths.iter().zip(&sizes).map(|(p, n)| serde_json::json!({ "file": p, "bytes": n })).collect::<Vec<_>>(),
             "from": from, "at": p.spot.at, "turn": p.spot.turn, "archetypes": n.kinds, "entities": n.placed, "interiors": rooms, "interiors_placed": n.instances,
-            "left_out": { "archetypes": n.kinds_out, "entities": n.out, "extensions": n.extras, "flags": { "archetypes": n.flags[0], "entities": n.flags[1] } }, "no_box": n.no_box, "from_ydd": n.shared, "textures_not_known": n.textures }));
+            "left_out": { "archetypes": n.kinds_out, "entities": n.out, "extensions": n.extras, "flags": { "archetypes": n.flags[0], "entities": n.flags[1] }, "interior_scales": n.scaled }, "no_box": n.no_box, "from_ydd": n.shared, "textures_not_known": n.textures }));
         return Ok(());
     }
     for (p, n) in paths.iter().zip(&sizes) {
@@ -802,6 +812,9 @@ pub fn print(ctx: &Ctx, ask: &Ask) -> Result<()> {
     }
     if n.instances > 0 {
         println!("  interiors placed: {}", n.instances);
+    }
+    if n.scaled > 0 {
+        println!("  not carried over: the scale of {}, each stands at its usual size", many(n.scaled, "placed interior"));
     }
     if let Some(from) = from {
         println!("  the map's .ybn files go with it when they get the same spot: --from={} --at={} --turn={}", list(&from).replace(' ', ""), list(&p.spot.at).replace(' ', ""), p.spot.turn);
@@ -1245,11 +1258,11 @@ mod tests {
 
         // the first has a set of its own on, twice, and one it does not have; its rotation is twice as long as one is
         let first = Entity { interior: Some(vec![0x1234, 0x9999, 0x1234]), flags: 1, ..thing("flat", [10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 2.0]) };
-        let second = Entity { interior: Some(vec![]), ..thing("flat", [15.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0]) };
+        let second = Entity { interior: Some(vec![]), scale: [2.0, 1.0], ..thing("flat", [15.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0]) };
         let p = run(vec![first, second], vec![kind("shed"), house.clone(), long]);
         assert_eq!(p.files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["spot.ztyp", "flat.zmt", "spot_interior_flat_milo_.zmap", "spot_2_interior_flat_milo_.zmap"]);
         let n = &p.notes;
-        assert_eq!((n.kinds, n.placed, n.instances, n.flags), (1, 0, 2, [1, 2]));
+        assert_eq!((n.kinds, n.placed, n.instances, n.scaled, n.flags), (1, 0, 2, 1, [1, 2]));
         assert_eq!(n.out, BTreeMap::from([("things the .ytyp files do not describe (GTA V's own, or of another mod)", 1), ("sets that are on from the start but not in the interior", 1)]));
         assert_eq!(n.kinds_out, BTreeMap::from([("interiors with more than 4000 things in one list", vec!["0x00000001".to_string()])]));
         assert_eq!((n.interiors.len(), n.interiors[0].placed, n.interiors[0].entities, n.interiors[0].exits), (1, 2, 7, 1));
@@ -1268,6 +1281,13 @@ mod tests {
             // -1 to 3 and -2 to 2 before the turn
             assert!(close(&numbers::<4>(&head, "_0x1C75BCF1")[..3], &[at[0] - 2.0, at[1] - 1.0, 3.0]), "{head}");
         }
+
+        // the number of one without a known name counts only those
+        let n = run(vec![], vec![kind("shed"), house.clone(), Archetype { name: u32::MAX, ..house.clone() }]).notes;
+        assert_eq!(n.interiors.iter().map(|i| (i.name.as_str(), i.known)).collect::<Vec<_>>(), [("flat", true), ("spot_interior_1", false)]);
+        // and a name the map has already is not given again
+        let n = run(vec![], vec![kind("shed"), kind("spot_interior_1"), Archetype { name: 2, ..house.clone() }]).notes;
+        assert_eq!(n.interiors[0].name, "spot_interior_2");
 
         // one past the most that are described
         let mut bare = house;

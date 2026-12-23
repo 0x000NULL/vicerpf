@@ -228,6 +228,8 @@ pub fn convert(name: &str, a: &Archetype, i: &Interior, id: &dyn Fn(&str) -> Str
     let dropped = [
         ("rooms' flags", i.rooms.iter().filter(|r| r.flags != 0).count()),
         ("portals' other flags, mirrors or sound settings", i.portals.iter().filter(|p| p.flags & !PORTAL_FLAGS != 0 || p.mirror != 0 || p.sound != 0).count()),
+        ("portals' opacity", i.portals.iter().filter(|p| p.opacity != 0).count()),
+        ("rooms' exterior visibility depth", i.rooms.iter().filter(|r| r.outside_depth != -1).count()),
         ("places with their own light and colour", i.zones),
     ];
     Inside { definition, volumes: volumes(&rooms), exits: touching(0), bounds, entities, no_box, loose, dropped: dropped.into_iter().filter(|d| d.1 > 0).collect() }
@@ -397,11 +399,11 @@ pub mod tests {
     }
 
     fn room(name: &str, low: [f32; 3], high: [f32; 3], entities: Vec<u32>) -> Room {
-        Room { name: name.into(), low, high, flags: 0, timecycle: 0, floor: 0, entities }
+        Room { name: name.into(), low, high, flags: 0, timecycle: 0, floor: 0, outside_depth: -1, entities }
     }
 
     fn portal(rooms: [u32; 2], flags: u32, entities: Vec<u32>) -> Portal {
-        Portal { rooms, flags, mirror: 0, sound: 0, corners: vec![[0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 2.0], [0.0, -1.0, 2.0]], entities }
+        Portal { rooms, flags, mirror: 0, sound: 0, opacity: 0, corners: vec![[0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 2.0], [0.0, -1.0, 2.0]], entities }
     }
 
     /// Two rooms side by side with a door outside and one between them, five things and a set of three.
@@ -494,6 +496,10 @@ pub mod tests {
         (i.rooms[1].flags, i.rooms[2].flags, i.zones) = (96, 1, 4);
         (i.portals[0].mirror, i.portals[1].sound) = (1, 1);
         assert_eq!(made(&i).iter().map(|d| d.1).collect::<Vec<_>>(), [2, 2, 4]);
+        let mut i = flat();
+        i.portals[1].flags = 8;
+        (i.portals[0].opacity, i.rooms[0].outside_depth, i.rooms[1].outside_depth, i.rooms[2].outside_depth) = (100, -1, 0, 2);
+        assert_eq!(made(&i), [("portals' opacity", 1), ("rooms' exterior visibility depth", 2)]);
     }
 
     #[test]

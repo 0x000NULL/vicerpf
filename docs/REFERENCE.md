@@ -1652,15 +1652,19 @@ one yet.
 - A room is the box GTA V gives it. A room that isn't a box, such as an L, reaches further than its walls. A room with no
   box gets the whole interior's, and the output says so.
 - Every room gets the same light, one of the game's own settings. GTA V's names for them mean nothing in GTA VI.
-- Of a portal's flags only 2, 8 and 64 carry over, and mirrors and a portal's own sound setting don't. Neither do a room's
-  flags, and places with their own light and colour. It counts these.
-- A placed interior's group and floor are always 0. A room keeps its floor.
+- Of a portal's flags only 2, 8 and 64 carry over, and mirrors and a portal's own sound setting don't. Neither do a
+  portal's opacity (`opacity`), a room's flags and exterior visibility depth (`exteriorVisibiltyDepth`), and places with
+  their own light and colour. It counts these.
+- A placed interior's group and floor are always 0, and its scale is always 1. It counts the ones with another scale. A
+  room keeps its floor.
+- A placed interior's `MLOInstflags` is not read. The new one has the value of the game's file it starts from.
 - A thing in no room and no portal goes with the outside, and it counts them.
 - It has no sound settings and no far model yet. The game's own interiors nearly all have both.
 - Left out, with the reason: an interior with no room besides the outside, with more than 31 rooms, with a portal that
-  doesn't have four corners or leads to a room that isn't there, and with a number past 1,000,000. Also one with more
-  than 10,000 things, rooms, portals and sets, or more than 4,000 in one list, such as the things of one set. In all
-  interiors together it takes 50,000 of those. It takes 1,000 interiors, and places 1,000.
+  doesn't have four corners, and with a number past 1,000,000. Also one with more than 10,000 things, rooms, portals and
+  sets, or more than 4,000 in one list, such as the things of one set. In all interiors together it takes 50,000 of
+  those. It takes 1,000 interiors, and places 1,000.
+- A portal that leads to a room that isn't there stops the command, and nothing is written. `gta5 map` stops on it too.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place

@@ -301,6 +301,8 @@ pub struct Room {
     /// joaat of the name of its light and colour settings
     pub timecycle: u32,
     pub floor: u32,
+    /// `exteriorVisibiltyDepth`, -1 when it has none
+    pub outside_depth: i32,
     /// the entities in it, by their place in the interior's list
     pub entities: Vec<u32>,
 }
@@ -314,6 +316,7 @@ pub struct Portal {
     pub mirror: u32,
     /// how much of a sound it keeps back
     pub sound: u32,
+    pub opacity: u32,
     pub corners: Vec<[f32; 3]>,
     pub entities: Vec<u32>,
 }
@@ -424,6 +427,8 @@ fn interior(m: &Meta, s: At) -> Result<Interior> {
             flags: m.u32(r, "flags")?,
             timecycle: m.u32(r, "timecycleName")?,
             floor: m.u32(r, "floorId")?,
+            // spelled like that in the files
+            outside_depth: if m.field(r, "exteriorVisibiltyDepth").is_some() { m.u32(r, "exteriorVisibiltyDepth")? as i32 } else { -1 },
             entities: known(&format!("room {i}"), m.numbers(r, "attachedObjects")?)?,
         });
     }
@@ -436,6 +441,7 @@ fn interior(m: &Meta, s: At) -> Result<Interior> {
             flags: m.u32(p, "flags")?,
             mirror: m.u32(p, "mirrorPriority")?,
             sound: m.u32(p, "audioOcclusion")?,
+            opacity: m.u32(p, "opacity")?,
             corners: m.points(p, "corners")?,
             entities: known(&format!("portal {i}"), m.numbers(p, "attachedObjects")?)?,
         });
@@ -549,9 +555,9 @@ fn json<W: Write>(w: &mut W, f: &Path, file: &File, name: &dyn Fn(u32) -> String
                     return Ok(write!(w, "{head}")?);
                 };
                 object(w, head, &mut [("interior", &mut |w| {
-                    object(w, serde_json::json!({ "flags": i.flags, "zones": i.zones, "portals": i.portals.iter().map(|p| serde_json::json!({ "rooms": p.rooms, "flags": p.flags, "mirror": p.mirror, "sound": p.sound, "corners": p.corners, "entities": p.entities })).collect::<Vec<_>>() }), &mut [
+                    object(w, serde_json::json!({ "flags": i.flags, "zones": i.zones, "portals": i.portals.iter().map(|p| serde_json::json!({ "rooms": p.rooms, "flags": p.flags, "mirror": p.mirror, "sound": p.sound, "opacity": p.opacity, "corners": p.corners, "entities": p.entities })).collect::<Vec<_>>() }), &mut [
                         ("entities", &mut |w| array(w, &i.entities, |w, e| Ok(write!(w, "{}", entity(e))?))),
-                        ("rooms", &mut |w| array(w, &i.rooms, |w, r| Ok(write!(w, "{}", serde_json::json!({ "name": r.name, "low": r.low, "high": r.high, "flags": r.flags, "timecycle": name(r.timecycle), "floor": r.floor as i32, "entities": r.entities }))?))),
+                        ("rooms", &mut |w| array(w, &i.rooms, |w, r| Ok(write!(w, "{}", serde_json::json!({ "name": r.name, "low": r.low, "high": r.high, "flags": r.flags, "timecycle": name(r.timecycle), "floor": r.floor as i32, "outside_depth": r.outside_depth, "entities": r.entities }))?))),
                         ("sets", &mut |w| array(w, &i.sets, |w, (n, l)| object(w, serde_json::json!({ "name": name(*n) }), &mut [("entities", &mut |w| array(w, l, |w, (r, e)| Ok(write!(w, "{}", serde_json::json!({ "room": r, "entity": entity(e) }))?)))]))),
                     ])
                 })])
@@ -740,9 +746,9 @@ pub mod tests {
         let mut m = Made::default();
         let a = m.put("CEntityDef", thing(0x11, [0.0; 3], u32::MAX));
         let b = m.put("CEntityDef", thing(0x22, [1.0; 3], u32::MAX));
-        let out = m.put("CMloRoomDef", vec![("name", V::T("limbo")), ("bbMin", V::F(vec![0.0; 3])), ("bbMax", V::F(vec![0.0; 3])), ("attachedObjects", V::L(vec![]))]);
-        let hall = m.put("CMloRoomDef", vec![("name", V::T("hall")), ("bbMin", V::F(vec![-1.0, -2.0, -3.0])), ("bbMax", V::F(vec![1.0, 2.0, 3.0])), ("attachedObjects", V::L(vec![0, room_entity]))]);
-        let door = m.put("CMloPortalDef", vec![("roomFrom", V::N(1)), ("roomTo", V::N(portal_to)), ("corners", V::C(vec![[0.0; 3], [0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [1.0, 0.0, 0.0]])), ("attachedObjects", V::L(vec![0]))]);
+        let out = m.put("CMloRoomDef", vec![("name", V::T("limbo")), ("bbMin", V::F(vec![0.0; 3])), ("bbMax", V::F(vec![0.0; 3])), ("floorId", V::N(0)), ("exteriorVisibiltyDepth", V::N(u32::MAX)), ("attachedObjects", V::L(vec![]))]);
+        let hall = m.put("CMloRoomDef", vec![("name", V::T("hall")), ("bbMin", V::F(vec![-1.0, -2.0, -3.0])), ("bbMax", V::F(vec![1.0, 2.0, 3.0])), ("floorId", V::N(2)), ("exteriorVisibiltyDepth", V::N(3)), ("attachedObjects", V::L(vec![0, room_entity]))]);
+        let door = m.put("CMloPortalDef", vec![("roomFrom", V::N(1)), ("roomTo", V::N(portal_to)), ("mirrorPriority", V::N(4)), ("opacity", V::N(100)), ("audioOcclusion", V::N(6)), ("corners", V::C(vec![[0.0; 3], [0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [1.0, 0.0, 0.0]])), ("attachedObjects", V::L(vec![0]))]);
         let set = m.put("CMloEntitySet", vec![("name", V::N(0x33)), ("locations", V::L(vec![1])), ("entities", V::P(vec![b]))]);
         let of = |name: u32, asset: u32| vec![("name", V::N(name)), ("assetName", V::N(name)), ("assetType", V::N(asset)), ("lodDist", V::F(vec![150.0])), ("textureDictionary", V::N(0x77))];
         let plain = m.put("CBaseArchetypeDef", of(0x11, 2));
@@ -760,6 +766,8 @@ pub mod tests {
     fn names_are_hashed_with_their_capitals() {
         // the hashes GTA V's own files have
         assert_eq!((key("CMapData"), key("CMapTypes"), key("CEntityDef")), (0xD3593FA6, 0xD98BB561, 0xCE501483));
+        // two fields that GTA VI's files have under the same hash
+        assert_eq!((key("opacity"), key("exteriorVisibiltyDepth")), (0xD9394F28, 0x20F3D23E));
     }
 
     #[test]
@@ -782,7 +790,21 @@ pub mod tests {
         assert_eq!(i.entities.iter().map(|e| e.archetype).collect::<Vec<_>>(), [0x11, 0x22]);
         assert_eq!(i.rooms.iter().map(|r| (r.name.as_str(), r.high, r.entities.clone())).collect::<Vec<_>>(), [("limbo", [0.0; 3], vec![]), ("hall", [1.0, 2.0, 3.0], vec![0, 1])]);
         assert_eq!((i.portals[0].rooms, i.portals[0].corners[2], i.portals[0].entities.clone()), ([1, 0], [1.0, 0.0, 2.0], vec![0]));
+        assert_eq!(i.rooms.iter().map(|r| (r.floor, r.outside_depth)).collect::<Vec<_>>(), [(0, -1), (2, 3)]);
+        assert_eq!((i.portals[0].mirror, i.portals[0].opacity, i.portals[0].sound), (4, 100, 6));
         assert_eq!((i.sets[0].0, i.sets[0].1[0].0, i.sets[0].1[0].1.archetype), (0x33, 1, 0x22));
+    }
+
+    /// 0 is a depth of its own, so a file without the field must not read as 0.
+    #[test]
+    fn a_room_without_a_depth_has_none() {
+        let mut m = Made::default();
+        let room = m.put("CMloRoomDef", vec![("name", V::T("limbo")), ("floorId", V::N(1))]);
+        let house = m.put("CMloArchetypeDef", vec![("name", V::N(0x99)), ("assetType", V::N(4)), ("rooms", V::P(vec![room]))]);
+        let root = m.put("CMapTypes", vec![("name", V::N(5)), ("archetypes", V::P(vec![house]))]);
+        let File::Types(t) = read(&m.file(root)).unwrap() else { panic!("not types") };
+        let i = t.archetypes[0].interior.as_ref().unwrap();
+        assert_eq!(i.rooms.iter().map(|r| (r.floor, r.outside_depth)).collect::<Vec<_>>(), [(1, -1)]);
     }
 
     #[test]
@@ -849,6 +871,7 @@ pub mod tests {
         assert_eq!((a.len(), &a[0]["interior"], &a[1]["hours"], &a[2]["name"]), (3, &serde_json::Value::Null, &255.into(), &"99".into()));
         let i = &a[2]["interior"];
         assert_eq!((&i["entities"][1]["archetype"], &i["rooms"][1]["name"], &i["rooms"][1]["entities"], &i["portals"][0]["rooms"]), (&"22".into(), &"hall".into(), &serde_json::json!([0, 1]), &serde_json::json!([1, 0])));
+        assert_eq!((&i["rooms"][0]["outside_depth"], &i["portals"][0]["opacity"]), (&(-1).into(), &100.into()));
         assert_eq!((&i["sets"][0]["name"], &i["sets"][0]["entities"][0]["room"], &i["sets"][0]["entities"][0]["entity"]["archetype"]), (&"33".into(), &1.into(), &"22".into()));
     }
 
