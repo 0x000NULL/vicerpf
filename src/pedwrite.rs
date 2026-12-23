@@ -141,7 +141,7 @@ pub fn write(data: &[u8], virt: usize, parts: &[(Place, Mesh)]) -> Result<(Vec<u
             })
             .collect::<Result<_>>()?;
         let hashes: BTreeSet<u32> = weights.iter().flatten().flatten().map(|&(b, _)| b).collect();
-        let count = u16::try_from(hashes.len()).context("a model of the part follows more than 65,535 bones")?;
+        let count = u16::try_from(hashes.len()).ok().context("a model of the part follows more than 65,535 bones")?;
         let number: HashMap<u32, u32> = hashes.iter().zip(0..).map(|(&h, i)| (h, i)).collect();
         for (i, w) in m.geometries.clone().zip(&weights) {
             let g = &geometries[i];
@@ -367,7 +367,7 @@ fn encode(r: &R, g: &Geometry, mesh: &carwrite::Mesh, weights: &[Vec<(u32, u8)>]
                         if size == 16 {
                             vertex_data.extend(b.to_le_bytes());
                         } else {
-                            vertex_data.push(u8::try_from(b).context("the geometry has 1 byte a bone number, its model follows more than 256 bones")?);
+                            vertex_data.push(u8::try_from(b).ok().context("the geometry has 1 byte a bone number, its model follows more than 256 bones")?);
                         }
                     }
                 }
