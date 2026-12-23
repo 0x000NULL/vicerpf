@@ -139,14 +139,15 @@ enum Gta5Cmd {
         /// The .zbn to write
         #[arg(short, long)]
         out: PathBuf,
-        /// Moves it: the point of the GTA V map that lands on --at, x,y,z. `gta5 place` prints the one it used
+        /// Moves it: the point of the GTA V map that lands on --at, x,y,z. `gta5 place` prints the one it used. For the
+        /// collision in a .ydr it's 0,0,0, the model's own zero point
         #[arg(long, value_parser = place::spot, allow_hyphen_values = true, requires = "at")]
         from: Option<[f32; 3]>,
         /// Where that point goes: x,y,z
         #[arg(long, value_parser = place::spot, allow_hyphen_values = true, requires = "from")]
         at: Option<[f32; 3]>,
         /// Degrees to turn it about that point, anticlockwise seen from above
-        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true, requires = "at")]
+        #[arg(long, default_value_t = 0.0, value_parser = place::degrees, allow_hyphen_values = true, requires = "at")]
         turn: f32,
     },
     /// What a GTA V map file places (.ymap), or what a .ytyp describes: models and interiors
@@ -164,7 +165,7 @@ enum Gta5Cmd {
         /// The game folder: the new files start from two small ones of the game
         #[arg(long)]
         game: PathBuf,
-        /// The name of the new files: a to z, 0 to 9 and _, and not one the game has
+        /// The name of the new files: a to z, 0 to 9 and _. Pick one the game doesn't have: that isn't checked
         #[arg(long)]
         name: String,
         /// Where it goes: x,y,z
@@ -174,9 +175,9 @@ enum Gta5Cmd {
         #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
         from: Option<[f32; 3]>,
         /// Degrees to turn it, anticlockwise seen from above
-        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        #[arg(long, default_value_t = 0.0, value_parser = place::degrees, allow_hyphen_values = true)]
         turn: f32,
-        /// The folder to write the files to
+        /// The folder to write the files to, not in the game folder
         #[arg(short, long)]
         out: PathBuf,
     },

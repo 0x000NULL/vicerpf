@@ -25,6 +25,9 @@ const ZTYP: &str = "nb_13_long_0.ztyp";
 /// The most entities in one `.zmap`: the game's largest has 1,686.
 const MOST: usize = 1500;
 
+/// The largest number a file or the command line can give, in metres or degrees: more overflows further on.
+const LARGEST: f32 = 1e6;
+
 /// How far a thing is seen from when the file does not say (0), in metres.
 const SEEN: f32 = 100.0;
 
@@ -101,6 +104,11 @@ fn around(a: &Archetype, scale: [f32; 2], p: [f32; 3], q: [f32; 4]) -> Box3 {
     })
 }
 
+/// Whether each is a number, and none too large.
+fn sane<'a>(v: impl IntoIterator<Item = &'a f32>) -> bool {
+    v.into_iter().all(|v| v.abs() <= LARGEST)
+}
+
 /// What was not carried over, and why; each with how many.
 #[derive(Default, Debug, PartialEq)]
 pub struct Notes {
@@ -120,6 +128,8 @@ pub struct Notes {
     pub textures: Vec<String>,
     /// lights, ladders and other extras on models and entities
     pub extras: usize,
+    /// archetypes and entities that had flags: what each does in GTA V is not looked at
+    pub flags: [usize; 2],
 }
 
 /// A map at its new spot: the files, each a name and its bytes, as `mod pack` takes them.
@@ -218,6 +228,8 @@ fn why_not(a: &Archetype, name: Option<&String>, asset: Option<&String>) -> Opti
         Some("things without a model")
     } else if a.hours.is_some() {
         Some("models only there at some hours")
+    } else if !sane(a.low.iter().chain(&a.high).chain(&a.centre).chain([&a.radius, &a.lod])) {
+        Some("models with a box or a distance that is not a number or too large")
     } else if name.is_none() || asset.is_none() {
         Some("models whose name is not known: put their .ydr beside the .ytyp")
     } else {
@@ -236,7 +248,7 @@ fn reach(e: &Entity, a: &Archetype) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), maps: &[Map], types: &[Types], known: &HashMap<u32, String>, set_name: &str, from: Option<[f32; 3]>, at: [f32; 3], turn: f32) -> Result<Placed> {
     ensure!(!set_name.is_empty() && set_name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "--name {set_name}: use a to z, 0 to 9 and _");
-    ensure!(from.iter().flatten().chain(&at).chain([&turn]).all(|v| v.is_finite()), "the spot has a number that is not one");
+    ensure!(sane(from.iter().flatten().chain(&at).chain([&turn])), "the spot has a number that is not one, or one past {LARGEST}");
     let name = |h: u32| known.get(&h);
     let shown = |h: u32| name(h).cloned().unwrap_or_else(|| format!("0x{h:08X}"));
     let mut notes = Notes::default();
@@ -271,6 +283,7 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), maps: &[Map], types: &[Type
             }
         };
         notes.extras += a.extensions;
+        notes.flags[0] += usize::from(a.flags != 0);
         let id = format!("{set_name}/{n}");
         let lod = if a.lod > 0.0 { a.lod } else { SEEN };
         let mut i = start.item.clone();
@@ -319,7 +332,7 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), maps: &[Map], types: &[Type
                 Some(Err(why)) => Some(*why),
                 // 0 is the near model and 5 one without a far version; the rest are the far versions
                 Some(Ok(_)) if e.level != 0 && e.level != 5 => Some("models for far away"),
-                Some(Ok(_)) if e.position.iter().chain(&e.rotation).chain(&e.scale).any(|v| !v.is_finite()) => Some("things with a position that is not a number"),
+                Some(Ok(_)) if !sane(e.position.iter().chain(&e.rotation).chain(&e.scale).chain([&e.lod])) => Some("things with a position, a size or a distance that is not a number or too large"),
                 Some(Ok(a)) => {
                     here.push((i, e, *a));
                     None
@@ -352,6 +365,7 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), maps: &[Map], types: &[Type
             things = join(things, b);
             seen = join(join(seen, b), (p.map(|v| v - far), p.map(|v| v + far)));
             notes.extras += e.extensions;
+            notes.flags[1] += usize::from(e.flags != 0);
             let n = &known[&a.name];
             let mut item = start.item.clone();
             for (tag, v) in [
@@ -402,10 +416,19 @@ fn why(out: &BTreeMap<&'static str, usize>) -> String {
     out.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
 }
 
+fn number(s: &str) -> Option<f32> {
+    s.trim().parse().ok().filter(|v| sane([v]))
+}
+
 /// `x,y,z` from the command line.
 pub fn spot(s: &str) -> std::result::Result<[f32; 3], String> {
-    let v = s.split(',').map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite())).collect::<Option<Vec<_>>>();
-    v.and_then(|v| v.try_into().ok()).ok_or_else(|| "give three numbers with commas: 1013.2,147.5,0.8".into())
+    let v = s.split(',').map(number).collect::<Option<Vec<_>>>();
+    v.and_then(|v| v.try_into().ok()).ok_or_else(|| format!("give three numbers with commas, none past {LARGEST}: 1013.2,147.5,0.8"))
+}
+
+/// A turn from the command line.
+pub fn degrees(s: &str) -> std::result::Result<f32, String> {
+    number(s).ok_or_else(|| "give the degrees as one number: 90".into())
 }
 
 /// What `vicerpf gta5 place` was given.
@@ -439,6 +462,7 @@ fn starts(ctx: &Ctx, game: &Path) -> Result<[(Vec<u8>, u64); 2]> {
 
 /// `vicerpf gta5 place`: writes the `.ztyp` and the `.zmap` files to a folder, and says what was left out.
 pub fn print(ctx: &Ctx, ask: &Ask) -> Result<()> {
+    crate::mcp::out_allowed(ask.game, ask.out)?;
     let known = ymap::names(ask.files);
     let (mut maps, mut types) = (Vec::new(), Vec::new());
     for f in ask.files {
@@ -457,17 +481,22 @@ pub fn print(ctx: &Ctx, ask: &Ask) -> Result<()> {
     let sizes: Vec<usize> = p.files.iter().map(|f| f.1.len()).collect();
     ydr::write_new(&paths.iter().map(PathBuf::as_path).zip(p.files.into_iter().map(|f| f.1)).collect::<Vec<_>>())?;
     let n = &p.notes;
+    // with nothing placed there is no middle to go by
+    let from = (n.placed > 0).then_some(p.spot.from).or(ask.from);
     if ctx.json {
         println!("{}", serde_json::json!({ "files": paths.iter().zip(&sizes).map(|(p, n)| serde_json::json!({ "file": p, "bytes": n })).collect::<Vec<_>>(),
-            "from": p.spot.from, "at": p.spot.at, "turn": p.spot.turn, "archetypes": n.kinds, "entities": n.placed,
-            "left_out": { "archetypes": n.kinds_out, "entities": n.out, "extensions": n.extras }, "no_box": n.no_box, "from_ydd": n.shared, "textures_not_known": n.textures }));
+            "from": from, "at": p.spot.at, "turn": p.spot.turn, "archetypes": n.kinds, "entities": n.placed,
+            "left_out": { "archetypes": n.kinds_out, "entities": n.out, "extensions": n.extras, "flags": { "archetypes": n.flags[0], "entities": n.flags[1] } }, "no_box": n.no_box, "from_ydd": n.shared, "textures_not_known": n.textures }));
         return Ok(());
     }
     for (p, n) in paths.iter().zip(&sizes) {
         println!("{}: {n} bytes", p.display());
     }
     println!("  {} archetypes, {} entities", n.kinds, n.placed);
-    println!("  its collision goes with it when it gets the same spot: --from={} --at={} --turn={}", list(&p.spot.from).replace(' ', ""), list(&p.spot.at).replace(' ', ""), p.spot.turn);
+    if let Some(from) = from {
+        println!("  the map's .ybn files go with it when they get the same spot: --from={} --at={} --turn={}", list(&from).replace(' ', ""), list(&p.spot.at).replace(' ', ""), p.spot.turn);
+        println!("  collision inside a .ydr goes in the model's .zdr instead, without a spot: gta5 collision --into");
+    }
     for (why, l) in &n.kinds_out {
         println!("  not in the .ztyp: {} {why} ({})", l.len(), l.join(", "));
     }
@@ -476,6 +505,9 @@ pub fn print(ctx: &Ctx, ask: &Ask) -> Result<()> {
     }
     if n.extras > 0 {
         println!("  not carried over: {} extras on models (lights, ladders, effects)", n.extras);
+    }
+    if n.flags != [0; 2] {
+        println!("  not carried over: GTA V's flags on {} archetypes and {} entities", n.flags[0], n.flags[1]);
     }
     for (l, what) in [(&n.no_box, "have no box in the .ytyp, so the game may not draw them"), (&n.shared, "came from a .ydd: each needs a .zdr of its own"), (&n.textures, "are texture dictionaries without a file here: the models look for their textures under their own names")] {
         if !l.is_empty() {
@@ -705,8 +737,41 @@ mod tests {
     #[test]
     fn a_spot_is_three_numbers() {
         assert_eq!(spot("1013.2, -147.5,0"), Ok([1013.2, -147.5, 0.0]));
-        for bad in ["", "1,2", "1,2,3,4", "1,2,x", "1,2,inf"] {
+        for bad in ["", "1,2", "1,2,3,4", "1,2,x", "1,2,inf", "3e38,0,0", "0,-1000001,0"] {
             assert!(spot(bad).is_err(), "{bad}");
         }
+        assert_eq!(degrees("-90.5"), Ok(-90.5));
+        for bad in ["", "x", "nan", "inf", "3e38"] {
+            assert!(degrees(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn numbers_too_large_are_left_out() {
+        let flat = [0.0, 0.0, 0.0, 1.0];
+        let one = |f: &dyn Fn(&mut Entity)| { let mut e = thing("shed", [0.0; 3], flat); f(&mut e); e };
+        let all = vec![one(&|_| ()), one(&|e| e.position[1] = 3e38), one(&|e| e.rotation[0] = f32::INFINITY), one(&|e| e.scale[1] = -2e6), one(&|e| e.lod = f32::MAX), one(&|e| e.position[2] = 1e6)];
+        let p = run(all, vec![kind("shed")], None, [0.0; 3], 0.0).unwrap();
+        assert_eq!((p.notes.placed, p.notes.out.values().copied().collect::<Vec<_>>()), (2, vec![4]));
+        assert!(p.spot.from.iter().all(|v| v.is_finite()));
+        let bad: [&dyn Fn(&mut Archetype); 5] = [&|a| a.low[0] = -3e38, &|a| a.high[1] = f32::NAN, &|a| a.centre[2] = f32::INFINITY, &|a| a.radius = 2e6, &|a| a.lod = f32::MAX];
+        for f in bad {
+            let mut a = kind("shed");
+            f(&mut a);
+            let e = format!("{:#}", run(vec![], vec![a], None, [0.0; 3], 0.0).err().expect("it was placed"));
+            assert!(e.ends_with("1 models with a box or a distance that is not a number or too large"), "{e}");
+        }
+        for (from, at, turn) in [(Some([3e38, 0.0, 0.0]), [0.0; 3], 0.0), (None, [0.0, 0.0, -2e6], 0.0), (None, [0.0; 3], f32::NAN)] {
+            assert!(run(vec![], vec![kind("shed")], from, at, turn).is_err());
+        }
+    }
+
+    #[test]
+    fn flags_of_gta5_are_counted() {
+        let (mut shed, mut a, mut far) = (kind("shed"), thing("shed", [0.0; 3], [0.0, 0.0, 0.0, 1.0]), thing("shed", [0.0; 3], [0.0, 0.0, 0.0, 1.0]));
+        (shed.flags, a.flags, far.flags, far.level) = (32, 1572864, 1, 2);
+        let all = vec![a, thing("shed", [0.0; 3], [0.0, 0.0, 0.0, 1.0]), far];
+        // what is left out as a whole is not counted twice
+        assert_eq!(run(all, vec![shed, kind("Fence")], None, [0.0; 3], 0.0).unwrap().notes.flags, [1, 1]);
     }
 }

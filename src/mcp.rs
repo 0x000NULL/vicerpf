@@ -79,9 +79,19 @@ fn writable(out: Option<&Path>, rel: &str) -> Result<PathBuf> {
     crate::gui::under(base, rel)
 }
 
-/// `--out` may not be the game folder or in it: nothing the agent writes lands among the game's files.
-fn out_allowed(dir: &Path, out: &Path) -> Result<()> {
-    ensure!(!std::path::absolute(out)?.starts_with(std::path::absolute(dir)?), "{} is in the game folder: give --out a folder outside it", out.display());
+/// `p` as the disk has it, whatever its case and the links on the way: what is not there yet stays as it was given.
+fn on_disk(p: &Path) -> Result<PathBuf> {
+    let p = std::path::absolute(p)?;
+    let there = p.ancestors().find_map(|a| Some((a.canonicalize().ok()?, p.strip_prefix(a).ok()?)));
+    let Some((there, rest)) = there else { return Ok(p) };
+    ensure!(!rest.components().any(|c| c == std::path::Component::ParentDir), "{}: a folder before a .. is not there", p.display());
+    // joining nothing would add a slash
+    Ok(if rest.as_os_str().is_empty() { there } else { there.join(rest) })
+}
+
+/// `--out` may not be the game folder or in it: nothing written there lands among the game's files.
+pub(crate) fn out_allowed(dir: &Path, out: &Path) -> Result<()> {
+    ensure!(!on_disk(out)?.starts_with(on_disk(dir)?), "{} is in the game folder: give --out a folder outside it", out.display());
     Ok(())
 }
 
@@ -392,6 +402,24 @@ mod tests {
             assert!(out_allowed(game, Path::new(bad)).is_err(), "{bad}");
         }
         assert!(out_allowed(game, Path::new("games/GTA6-out")).is_ok());
+
+        // a real folder is the same one in another case (Windows) and through a link
+        let t = std::env::temp_dir().join(format!("vicerpf-out-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("Game/x64")).unwrap();
+        let real = t.join("Game");
+        #[cfg(windows)]
+        for bad in ["GAME", "game/new/deep", "gAmE/X64"] {
+            assert!(out_allowed(&real, &t.join(bad)).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real, t.join("link")).unwrap();
+            assert!(out_allowed(&real, &t.join("link/new")).is_err());
+            assert!(out_allowed(&t.join("link"), &real.join("new")).is_err());
+            assert!(out_allowed(&real, &t.join("nowhere/../Game")).is_err());
+        }
+        assert!(out_allowed(&real, &t.join("Game2/new")).is_ok());
+        std::fs::remove_dir_all(&t).unwrap();
     }
 
     /// F4's flow on the real package (VICERPF_GAME_DIR): a mod adding a line to common.rpf's version.txt is checked,

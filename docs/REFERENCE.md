@@ -1266,7 +1266,9 @@ write over a file. Only tested offline.
 - A triangle with no area is left out and counted. So is a sloping box or cylinder that is too thin for its own
   length, for example 1 cm over 4 km. One that lies along an axis keeps its sides.
 - `--from x,y,z --at x,y,z` moves the whole file: the first point lands on the second. `--turn` turns it about that
-  point, in degrees, anticlockwise seen from above. Give it the spot `gta5 place` prints, so both land in one place.
+  point, in degrees, anticlockwise seen from above. Give a `.ybn` of the map the spot `gta5 place` prints, so both land
+  in one place. The collision inside a `.ydr` is around the model's own zero point, so there `--from` has to be 0,0,0,
+  and with `--into` it takes no spot at all.
 - `--into prop.zdr -o new.zdr` puts the collision inside a GTA VI model instead, which is where a placed prop has it.
   Get the `.zdr` with `vicerpf cat --loose`, or give a sized resource file. The same kind of file comes out. The model
   itself doesn't change, and collision it already had isn't used anymore. The prop's `.ztyp` also has to say it has
@@ -1298,15 +1300,21 @@ files: `<name>.ztyp` with the kinds of model, and `<name>.zmap` with where each 
 - `--at` is where the map goes in GTA VI. `--from` is the point of the GTA V map that lands there. Without it that's the
   middle of the map, at its lowest height. `--turn` turns the map about that point, in degrees, anticlockwise seen from
   above.
-- It prints the spot it used as `--from`, `--at` and `--turn`. Give `gta5 collision` the same three.
-- It needs the game folder because the new files start from two small ones of the game. It writes nothing there.
+- It prints the spot it used as `--from`, `--at` and `--turn`. Give `gta5 collision` the same three for the map's `.ybn`
+  files. The collision inside a `.ydr` goes in the model's `.zdr` with `--into`, without a spot.
+- It needs the game folder because the new files start from two small ones of the game. It writes nothing there, and
+  stops if `-o` is in it.
+- Pick a `--name` the game doesn't have. The command doesn't check that.
 - Positions, rotations, scales and LOD distances carry over. The boxes that say when the map loads are worked out anew.
 - A model needs its name, not only its number. So keep the `.ydr` files next to the `.ymap`: names come from the files
   there.
-- A map of more than 1,500 models is split over more `.zmap` files.
+- Each `.ymap` gets its own `.zmap`, and one with more than 1,500 models is split. With more than one they are
+  `<name>_1.zmap`, `<name>_2.zmap` and so on.
+- A model or a placed thing with a number past 1,000,000 is left out and counted.
 - Not done yet, and counted in the output: interiors, models that aren't in one of the `.ytyp` files (GTA V's own
-  props), `.yft` models, far LOD models, models that only show at some hours, and extras on models such as lights and
-  ladders.
+  props), `.yft` models, far LOD models, models that only show at some hours, parked cars, occluders, grass, far lights,
+  and extras on models such as lights and ladders.
+- GTA V's flags on models and placed things don't carry over. It counts how many had some.
 - It doesn't convert the models, textures or collision. `gta5 model`, `gta5 textures` and `gta5 collision` do that.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
