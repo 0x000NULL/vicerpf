@@ -990,11 +990,11 @@ fn named(name: &str) -> Result<&'static Donor> {
 pub fn check_donor(name: &str) -> Result<()> {
     let fit = || DONORS.iter().filter(|d| !d.folds);
     let names = |bike| {
-        let all: Vec<_> = fit().filter(|d| d.bike == bike).map(|d| d.name).collect();
+        let all: Vec<_> = fit().filter(|d| d.bike == bike && d.name != ROUGH).map(|d| d.name).collect();
         let (last, rest) = all.split_last().unwrap();
         if rest.is_empty() { last.to_string() } else { format!("{} and {last}", rest.join(", ")) }
     };
-    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car: only {} can, and {} for a motorbike", names(false), names(true));
+    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car. These can: {}, and {} for a motorbike", names(false), names(true));
     Ok(())
 }
 
@@ -1014,11 +1014,18 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
         return Ok((double, "it is the one bike that can take a body".to_string()));
     }
     let rear = car.bones.iter().any(|b| matches!(b.name.as_str(), "door_dside_r" | "door_pside_r"));
-    // the stanier and the boxville have rear doors; a van without them still goes on the boxville
-    let fit = DONORS.iter().filter(|d| !d.bike && (d.name == "boxville" || rear == (d.name == "stanier")));
-    let d = fit.min_by(|a, b| (a.wheelbase - base).abs().total_cmp(&(b.wheelbase - base).abs())).unwrap();
-    let of = if rear { "the car has rear doors, and of the donors with them " } else { "" };
-    Ok((d, format!("{of}its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase)))
+    // a long car is no van, so the boxville has to be asked for
+    let van = &DONORS[3];
+    let off = |d: &Donor| (d.wheelbase - base).abs();
+    let d = DONORS.iter().filter(|d| !d.bike && d.name != ROUGH && d.name != van.name).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
+    let mut why = format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase);
+    if rear {
+        why += &format!(". The {} has no rear doors, so the car's stay shut", d.name);
+    }
+    if off(van) < off(d) {
+        why += &format!(". If this is a van, use --donor {}", van.name);
+    }
+    Ok((d, why))
 }
 
 /// Reads the donor's three files out of the game.
@@ -1071,7 +1078,7 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         format!("the collision {}is the donor's, so you can hit or walk through places where the two {} differ", if done.wheels.is_ok() { "of the body " } else { "" }, if donor.bike { "bikes" } else { "cars" }),
     ];
     if donor.name == ROUGH {
-        out.insert(0, "cars on the stanier are not right yet: on a test car in the game the windows couldn't be seen. The banshee looks better".to_string());
+        out.insert(0, "cars on the stanier are not right yet: the trim, the rims and the lamps take the body's colour, and hits move the wheels more than on the stock car. The banshee looks better".to_string());
     }
     if (done.fit.scale - 1.0).abs() > 0.05 {
         let (what, better) = if donor.bike { ("bike", "") } else { ("car", ": a donor with a closer wheelbase keeps more of it") };
@@ -1377,17 +1384,25 @@ mod tests {
         let pick = |bones, asked| choose(&car(bones), asked).map(|d| d.0.name);
         assert_eq!(pick(chassis(1.3, -1.3, 0.8), None).unwrap(), "banshee");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), None).unwrap(), "zion2");
-        let mut four = chassis(1.3, -1.3, 0.8);
-        four.push(bone("door_dside_r", Some(0), [0.0; 3]));
-        assert_eq!(pick(four, None).unwrap(), "stanier");
-        // a van, with and without rear doors
-        assert_eq!(pick(chassis(1.8, -1.8, 0.8), None).unwrap(), "boxville");
-        let mut van = chassis(1.8, -1.8, 0.8);
-        van.push(bone("door_dside_r", Some(0), [0.0; 3]));
-        assert_eq!(pick(van, None).unwrap(), "boxville");
+        // the stanier only when it is asked for, also for a car with its wheelbase, and one with rear doors is told what
+        // happens to them
+        let four = |half: f32| {
+            let mut bones = chassis(half, -half, 0.8);
+            bones.push(bone("door_dside_r", Some(0), [0.0; 3]));
+            bones
+        };
+        let (d, why) = choose(&car(four(1.44)), None).unwrap();
+        assert!(d.name == "zion2" && why.ends_with("The zion2 has no rear doors, so the car's stay shut"), "{why}");
+        assert_eq!(pick(four(1.3), None).unwrap(), "banshee");
+        assert_eq!(pick(four(1.44), Some("stanier")).unwrap(), "stanier");
+        assert!(!choose(&car(chassis(1.44, -1.44, 0.8)), None).unwrap().1.contains("shut"));
+        // a long car may be a van, and only its owner knows
+        let (d, why) = choose(&car(chassis(1.8, -1.8, 0.8)), None).unwrap();
+        assert!(d.name == "zion2" && why.ends_with("If this is a van, use --donor boxville"), "{why}");
+        assert_eq!(pick(four(1.8), Some("boxville")).unwrap(), "boxville");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), Some("banshee")).unwrap(), "banshee");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("cheetah")).unwrap_err());
-        assert!(e.contains("banshee, zion2, stanier, boxville"), "{e}");
+        assert!(e.ends_with("These can: banshee, zion2, boxville, double"), "{e}");
         // two wheels go on the bike, and nothing else does
         assert_eq!(pick(frame(0.75, -0.5), None).unwrap(), "double");
         assert_eq!(pick(frame(0.75, -0.5), Some("Double")).unwrap(), "double");
@@ -1398,7 +1413,7 @@ mod tests {
         // a new car takes no donor with a folding roof
         for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
-            assert!(e.contains(name) && e.ends_with("only banshee, stanier and boxville can, and double for a motorbike"), "{e}");
+            assert!(e.contains(name) && e.ends_with("These can: banshee and boxville, and double for a motorbike"), "{e}");
         }
         assert!(["banshee", "Stanier", "boxville", "double"].iter().all(|d| check_donor(d).is_ok()));
     }
@@ -1491,7 +1506,7 @@ mod tests {
         assert!(line([0; 4]).is_none());
         // a car on the stanier says first that it looks wrong
         let first = |d| {
-            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new() };
+            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), wheels: Ok([None; 4]), cage: 0.0 };
             looks(d, &done, false).swap_remove(0)
         };
         assert!(first(named("stanier").unwrap()).starts_with("cars on the stanier are not right yet"));

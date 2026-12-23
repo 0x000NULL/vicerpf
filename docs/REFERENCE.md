@@ -1478,9 +1478,13 @@ It does not write over a file. Only tested offline.
 on a stock GTA VI car, the donor. It writes the donor's three files, `_hi`, `_mid` and the far one, and does not write over
 a file. `--hi car_hi.yft` adds the car's more detailed model.
 
-- The donor is `banshee`, `zion2`, `stanier` or `boxville`. The boxville is for vans, and no converted van has been tried
-  in the game yet. A car with rear doors goes on the stanier or the boxville, and one without them on any but the
-  stanier, whichever has the closest wheelbase. `--donor` picks one yourself.
+- The donor is `banshee`, `zion2` or `boxville`. Without `--donor` a car goes on the banshee or the zion2, whichever has
+  the closer wheelbase. Neither has rear doors, so the rear doors of a four-door car stay shut. The three cars tried in
+  the game were on the banshee. None on the zion2 has been tried yet.
+- The boxville is for vans, and you have to ask for it with `--donor boxville`. One van made this way has been driven in
+  the game with a test loader. When a car's wheelbase is closer to the boxville's, the command says so.
+- `--donor stanier` still works, but a car on it looks wrong for now. The trim, the rims and the lamps take the body's
+  colour, and the wheels move more in a crash than the stock car's.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
   other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
@@ -1830,8 +1834,9 @@ vicerpf mod install <game folder> mymod
 - `<car folder>` is the add-on as you downloaded it, unpacked. Its `vehicles.meta`, `handling.meta`, `<model>.yft` and
   `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
   files out with OpenIV first.
-- `--to` is the game's car to build on: `banshee`, `stanier` or `boxville`. Pick the one closest in size, with the
-  same doors. With `--body` it can be any car without a folding roof. A motorbike goes on `double`.
+- `--to` is the game's car to build on: `banshee` for a car, `boxville` for a van or `double` for a motorbike. `stanier`
+  works too, but a car on it looks wrong for now (see `gta5 body`). With `--body` it can be any car without a folding
+  roof. Pick the one closest in size then, with the same doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock car's
   wheels go to the add-on's places and sizes too. That has only been tried in the game on the banshee. The double's
   wheels stay where they are. Without a `<model>_hi.yft` it uses the one there is. The command says what will look

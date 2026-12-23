@@ -199,8 +199,8 @@ enum Gta5Cmd {
         /// The car's _hi.yft, which has the most detailed level
         #[arg(long)]
         hi: Option<PathBuf>,
-        /// banshee, zion2, stanier or boxville, or double for a motorbike. Without it vicerpf picks one by the wheels, the
-        /// rear doors and the wheelbase
+        /// banshee, zion2 or boxville (for a van), or double for a motorbike. Without it vicerpf picks the double for a bike
+        /// and the banshee or zion2 for a car, whichever has the closer wheelbase
         #[arg(long)]
         donor: Option<String>,
         /// The game folder, where the donor's files are read
@@ -408,7 +408,7 @@ enum Gta5Cmd {
         #[arg(long)]
         to: String,
         /// A folder with three models you converted yourself (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`). Without it the
-        /// car's own .yft files are converted, and --to is banshee, stanier or boxville, or double for a motorbike
+        /// car's own .yft files are converted, and --to is banshee, boxville for a van, or double for a motorbike
         #[arg(long)]
         body: Option<PathBuf>,
         /// The car in the folder, by its model name, when it has more than one
