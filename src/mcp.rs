@@ -316,7 +316,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let label = a.label.clone();
             crate::not_an_input(&dest, &[&file])?;
             crate::new_archive(&chain, &a, &dest, overwrite)?;
-            ctx.write(chain, a, vec![c], &dest)?;
+            ctx.write(chain, a, vec![c], &dest, overwrite)?;
             Ok(format!("{} written: {entry} {} in {label}, read back the same", dest.display(), if args.get("add").and_then(Value::as_bool).unwrap_or(false) { "added" } else { "replaced" }))
         }
         "refs" => {

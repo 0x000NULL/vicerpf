@@ -703,6 +703,9 @@ enum Cmd {
         /// Also write the changes as a Markdown changelog (per archive and type, then every entry)
         #[arg(long)]
         changelog: Option<PathBuf>,
+        /// Write over a --changelog file that is there already (without it that is an error)
+        #[arg(long)]
+        overwrite: bool,
         /// Also name the installed mods (in this mods folder, or the default one with an empty value)
         /// that change entries the new build changed or removed: they need checking and `mod redeploy`
         #[arg(long, num_args = 0..=1, default_missing_value = "")]
@@ -907,6 +910,9 @@ enum Cmd {
         /// Where the fitted .glb goes (name it <entry>.glb in the mod folder)
         #[arg(short, long)]
         out: PathBuf,
+        /// Write over a file that is there already (without it that is an error)
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Whether a newer vicerpf is out; with your yes (or --yes) its archive for this computer, checked against the
     /// release's SHA256SUMS, saved into --out. Nothing is checked unless you run this, and nothing is replaced
@@ -1636,10 +1642,12 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Ped { ydd, yft, donor, skeleton, empty, picture, ytd, out } } => return ydd::print(ydd, yft.as_deref(), donor, skeleton, empty, picture.as_deref().map(|p| (p, ytd.as_deref())), out, cli.json),
         _ => {}
     }
-    if let Cmd::Fit { donor, model, out } = &cli.cmd {
+    if let Cmd::Fit { donor, model, out, overwrite } = &cli.cmd {
+        not_an_input(out, &[donor, model])?;
+        free_name(out, *overwrite)?;
         let tris = modeledit::model_triangles(&std::fs::read(model).with_context(|| model.display().to_string())?)?;
         let (glb, used, could) = modeledit::fit(&std::fs::read(donor).with_context(|| donor.display().to_string())?, &tris)?;
-        std::fs::write(out, glb).with_context(|| out.display().to_string())?;
+        write_whole(out, |f| Ok(f.write_all(&glb)?), |_| free_name(out, *overwrite))?;
         if cli.json {
             println!("{}", serde_json::json!({ "out": out, "triangles": used, "donor_free": could }));
         } else {
@@ -1868,9 +1876,10 @@ fn run(cli: Cli) -> Result<()> {
             if !ctx.json { eprintln!("{n} entries") }
             Ok(())
         }
-        Cmd::Diff { old, new, changelog, mods, things } => {
+        Cmd::Diff { old, new, changelog, overwrite, mods, things } => {
             if let Some(p) = &changelog {
                 not_an_input(p, &[&old, &new])?;
+                free_name(p, overwrite)?;
             }
             let json = ctx.json;
             // each side's keys come from its own executable
@@ -1904,7 +1913,7 @@ fn run(cli: Cli) -> Result<()> {
                         }
                     }
                     Ok(())
-                }, |_| Ok(()))?;
+                }, |_| free_name(&p, overwrite))?;
             }
             package::print_diff(&d, json)
         }
@@ -1915,13 +1924,13 @@ fn run(cli: Cli) -> Result<()> {
             let e = e.context("name an entry, not an archive")?;
             let (virt, bytes) = modpack::resource_file(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
             let c = write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) };
-            ctx.write(chain, a, vec![c], &out)
+            ctx.write(chain, a, vec![c], &out, overwrite)
         }
         Cmd::Delete { path, out, overwrite } => {
             let (chain, a, e) = ctx.chain(&path)?;
             new_archive(&chain, &a, &out, overwrite)?;
             let e = e.context("name an entry, not an archive")?;
-            ctx.write_edits(chain, a, Vec::new(), &write::Edits { delete: vec![(e.name, e.ty)], ..Default::default() }, &out)
+            ctx.write_edits(chain, a, Vec::new(), &write::Edits { delete: vec![(e.name, e.ty)], ..Default::default() }, &out, overwrite)
         }
         Cmd::Rename { path, name, out, overwrite } => {
             let (chain, a, e) = ctx.chain(&path)?;
@@ -1929,7 +1938,7 @@ fn run(cli: Cli) -> Result<()> {
             let e = e.context("name an entry, not an archive")?;
             let name = ctx.new_name(&e, &path, &name)?.context("give the entry's new name")?;
             let (new, _, hash32) = write::naming(&ctx.exe, &name);
-            ctx.write_edits(chain, a, Vec::new(), &write::Edits { rename: vec![((e.name, e.ty), new, hash32)], ..Default::default() }, &out)
+            ctx.write_edits(chain, a, Vec::new(), &write::Edits { rename: vec![((e.name, e.ty), new, hash32)], ..Default::default() }, &out, overwrite)
         }
         Cmd::Add { archive, name, file, out, overwrite, like, textures } => {
             let (chain, a, e) = ctx.chain(&archive)?;
@@ -1947,12 +1956,13 @@ fn run(cli: Cli) -> Result<()> {
                 let hash = |t: &String| u64::from_str_radix(t, 16).ok().filter(|_| t.len() == 16).unwrap_or_else(|| vicerpf_core::hash::name64(&t.to_ascii_lowercase()));
                 edits.textures.push(((name, ty), textures.iter().map(hash).collect()));
             }
-            ctx.write_edits(chain, a, vec![write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) }], &edits, &out)
+            ctx.write_edits(chain, a, vec![write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) }], &edits, &out, overwrite)
         }
         Cmd::Repack { archive, dir, out, overwrite, only, like } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
             new_archive(&chain, &a, &out, overwrite)?;
+            ensure!(!out.is_file() || !mods::under(&out, &dir)?, "{} is in the folder being read: write to another file", out.display());
             let (changes, delete) = ctx.repack_changes(&a, &dir, only)?;
             let mut edits = write::Edits { delete, ..Default::default() };
             if let Some(l) = like {
@@ -1961,7 +1971,7 @@ fn run(cli: Cli) -> Result<()> {
                 ensure!(!edits.like.is_empty(), "--like {l}: no added file is of its type, so there is nothing for it to do");
             }
             let alone = chain.is_empty();
-            ctx.write_edits(chain, a, changes, &edits, &out)?;
+            ctx.write_edits(chain, a, changes, &edits, &out, overwrite)?;
             if only && alone {
                 // an id of its own (header +0x10), from its file name: two mounted archives with one id may clash
                 use std::io::{Seek, SeekFrom};
@@ -2318,13 +2328,14 @@ impl Ctx {
     }
 
     /// Rebuilds `a` with `changes`, then each enclosing archive with the one inside replaced, and writes
-    /// the outermost to `out`; reads it back to check the changed entries.
-    fn write(&self, chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, out: &Path) -> Result<()> {
-        self.write_edits(chain, a, changes, &write::Edits::default(), out)
+    /// the outermost to `out`; reads it back to check the changed entries. A file that came up at `out` meanwhile stays,
+    /// unless `overwrite`.
+    fn write(&self, chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, out: &Path, overwrite: bool) -> Result<()> {
+        self.write_edits(chain, a, changes, &write::Edits::default(), out, overwrite)
     }
 
     /// `write` with entries of the innermost archive taken out or renamed (`edits`).
-    fn write_edits(&self, mut chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, edits: &write::Edits, out: &Path) -> Result<()> {
+    fn write_edits(&self, mut chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, edits: &write::Edits, out: &Path, overwrite: bool) -> Result<()> {
         not_the_source(&chain, &a, out)?;
         modpack::cut_changes(self, &a, &changes)?;
         let mut edits = edits.clone();
@@ -2358,7 +2369,10 @@ impl Ctx {
             std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
         }
         let edits = edits.take().unwrap_or(&none);
-        write_whole(out, |f| write::rebuild_edits(&self.exe, &current, changes, edits, f).map(|_| ()), |tmp| self.reads_back(tmp, &path, &expect))?;
+        write_whole(out, |f| write::rebuild_edits(&self.exe, &current, changes, edits, f).map(|_| ()), |tmp| {
+            self.reads_back(tmp, &path, &expect)?;
+            free_name(out, overwrite)
+        })?;
         if quiet() {
         } else if self.json {
             emit(&mut std::io::stdout(), serde_json::json!({ "written": out, "changed": n, "archive": label }))?;
@@ -2545,6 +2559,12 @@ pub(crate) fn not_an_input(out: &Path, files: &[&Path]) -> Result<()> {
 /// there and `overwrite` isn't given. A device or a pipe is no such file.
 pub(crate) fn new_archive(chain: &[(Archive, Entry)], a: &Archive, out: &Path, overwrite: bool) -> Result<()> {
     not_the_source(chain, a, out)?;
+    free_name(out, overwrite)
+}
+
+/// An error when a file is at `out` and `overwrite` isn't given. Asked before the work, and again just before the new
+/// file takes the name.
+fn free_name(out: &Path, overwrite: bool) -> Result<()> {
     ensure!(overwrite || !out.is_file(), "{} is there and stays as it is: --overwrite writes over it", out.display());
     Ok(())
 }
@@ -2553,14 +2573,27 @@ pub(crate) fn new_archive(chain: &[(Archive, Entry)], a: &Archive, out: &Path, o
 struct Stats { ok: AtomicUsize, failed: AtomicUsize }
 
 /// Writes `bytes` as the file `p`, its folders made. A file that is there with the same contents is left alone; one with
-/// other contents stays as it is and is an error, unless `overwrite`.
+/// other contents stays as it is and is an error, unless `overwrite`: then the new one is written beside it and takes its
+/// name, so the old one is there until the new one is whole, and what is in it stays under any other name it has.
 pub(crate) fn put_new(p: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
     let writing = || format!("writing {}", p.display());
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).with_context(writing)?;
     }
     if overwrite {
-        return std::fs::write(p, bytes).with_context(writing);
+        match std::fs::metadata(p) {
+            // a device is written to, never replaced (a folder is an error here)
+            Ok(m) if !m.is_file() => return std::fs::write(p, bytes).with_context(writing),
+            Ok(m) => ensure!(!m.permissions().readonly(), "{} is read-only: it stays as it is", p.display()),
+            Err(_) if device(p) => return std::fs::write(p, bytes).with_context(writing),
+            Err(_) => {}
+        }
+        let tmp = mods::partial(p);
+        let done = mods::new_file(&tmp).and_then(|mut f| f.write_all(bytes)).and_then(|()| mods::patiently(|| std::fs::rename(&tmp, p)));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return done.with_context(writing);
     }
     // the file is made only if there is none, so one that comes up meanwhile stays too
     match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
@@ -2584,14 +2617,17 @@ pub(crate) fn put_new(p: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
     }
 }
 
+/// Whether `p` is a device such as NUL: Windows gives no metadata for it, but its full path is \\.\NUL.
+fn device(p: &Path) -> bool {
+    cfg!(windows) && std::path::absolute(p).is_ok_and(|p| p.as_os_str().to_string_lossy().starts_with(r"\\.\"))
+}
+
 /// Writes `out` whole or not at all: `fill` writes a new file beside it, which takes its name once `check` passed.
 /// When either fails, the new file goes and what `out` was stays. An `out` that is read-only is an error on every system.
 pub(crate) fn write_whole(out: &Path, fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<()>, check: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let creating = || format!("creating {}", out.display());
     let there = std::fs::metadata(out).ok();
-    // Windows gives no metadata for NUL, but its full path is \\.\NUL
-    let device = cfg!(windows) && there.is_none() && std::path::absolute(out).is_ok_and(|p| p.as_os_str().to_string_lossy().starts_with(r"\\.\"));
-    if device || there.as_ref().is_some_and(|m| !m.is_file()) {
+    if there.is_none() && device(out) || there.as_ref().is_some_and(|m| !m.is_file()) {
         // a device or a pipe is written to, never replaced (a folder is an error here)
         let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(creating)?);
         fill(&mut f)?;
@@ -2606,11 +2642,10 @@ pub(crate) fn write_whole(out: &Path, fill: impl FnOnce(&mut std::io::BufWriter<
     }
     // a link stays one: the file it names is replaced
     let out = if there.is_some() { std::fs::canonicalize(out).with_context(creating)? } else { out.to_path_buf() };
-    let mut name = out.file_name().with_context(creating)?.to_os_string();
-    name.push(format!(".{}.partial", std::process::id()));
-    let tmp = out.with_file_name(name);
+    out.file_name().with_context(creating)?;
+    let tmp = mods::partial(&out);
     let done = (|| {
-        let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(creating)?);
+        let mut f = std::io::BufWriter::new(mods::new_file(&tmp).with_context(creating)?);
         fill(&mut f)?;
         f.into_inner().map_err(|e| e.into_error()).with_context(|| format!("writing {}", out.display()))?.sync_all()?;
         check(&tmp)?;
@@ -3408,7 +3443,7 @@ mod tests {
             let a = Archive::open(&self.ctx.exe, &self.dir.join("a.rpf"))?;
             let (changes, delete) = self.ctx.repack_changes(&a, &self.dir.join("in"), only)?;
             let out = self.dir.join("out.rpf");
-            self.ctx.write_edits(Vec::new(), a, changes, &write::Edits { delete, ..Default::default() }, &out)?;
+            self.ctx.write_edits(Vec::new(), a, changes, &write::Edits { delete, ..Default::default() }, &out, true)?;
             let b = modpack::open_unmapped(&self.ctx, &out)?;
             let mut all: Vec<_> = b.entries.iter().map(|e| (e.name, e.ty, String::from_utf8(b.read(&self.ctx.exe, e).unwrap()).unwrap())).collect();
             all.sort();
@@ -3630,7 +3665,7 @@ mod tests {
         let before = files();
         let a = Archive::open(&r.ctx.exe, &r.dir.join("a.rpf")).unwrap();
         let gone = write::Edits { delete: vec![(5, None)], ..Default::default() };
-        assert!(r.ctx.write_edits(Vec::new(), a, Vec::new(), &gone, &out).is_err());
+        assert!(r.ctx.write_edits(Vec::new(), a, Vec::new(), &gone, &out, true).is_err());
         assert_eq!(std::fs::read(&out).unwrap(), b"a good archive");
         assert_eq!(files(), before);
     }
@@ -3653,7 +3688,7 @@ mod tests {
             }
             let a = Archive::open(&r.ctx.exe, &source).unwrap();
             let (changes, _) = r.ctx.repack_changes(&a, &r.dir.join("in"), false).unwrap();
-            let e = r.ctx.write(Vec::new(), a, changes, &out).expect_err(&out.display().to_string());
+            let e = r.ctx.write(Vec::new(), a, changes, &out, true).expect_err(&out.display().to_string());
             assert!(e.to_string().contains("is the archive being read"), "{e:#}");
             assert_eq!(std::fs::read(&source).unwrap(), had, "{}", out.display());
         }
@@ -3748,6 +3783,33 @@ mod tests {
             assert_eq!(placed(&exe, &dir.join("GAME/PACK/X/X.RPF"), &out), want);
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `--overwrite` puts a new file in the old one's place. It does not write into the old one, which can have another name
+    /// too; one that is read-only stays, and a device is written to.
+    #[test]
+    fn a_file_written_over_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-put-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (p, other) = (dir.join("a.txt"), dir.join("other.txt"));
+        std::fs::write(&p, b"mine").unwrap();
+        std::fs::hard_link(&p, &other).unwrap();
+        assert!(put_new(&p, b"new", false).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"mine");
+        put_new(&p, b"new", true).unwrap();
+        assert_eq!((std::fs::read(&p).unwrap(), std::fs::read(&other).unwrap()), (b"new".to_vec(), b"mine".to_vec()));
+        let was = std::fs::metadata(&p).unwrap().permissions();
+        let mut locked = was.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&p, locked).unwrap();
+        let e = put_new(&p, b"newer", true).unwrap_err().to_string();
+        std::fs::set_permissions(&p, was).unwrap();
+        assert!(e.contains("is read-only"), "{e}");
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        put_new(Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" }), b"x", true).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `convert` and `extract` leave a file that is there with other contents as it is, write the others and end with an

@@ -142,6 +142,23 @@ fn mod_list_names_the_or_loader_mods_it_cannot_read() {
 
 /// With VICERPF_GAME_DIR: `--like` and `--textures` on add, and `repack --only` with `--like`: the new archive's id is
 /// name64 of its file's name, and --like with no added file of that type is an error.
+/// `fit` leaves a file that is there as it is: it needs `--overwrite`, and that gets as far as reading the donor.
+#[test]
+fn fit_needs_overwrite_for_a_file_that_is_there() {
+    let d = scratch("fit");
+    let s = |n: &str| d.join(n).to_string_lossy().into_owned();
+    let (donor, model, out) = (s("donor.glb"), s("model.obj"), s("out.glb"));
+    for f in [&donor, &model, &out] {
+        std::fs::write(f, b"mine").unwrap();
+    }
+    let (code, err) = run(&["fit", &donor, &model, "-o", &out]);
+    assert!(code == 1 && last_line(&err).contains("is there and stays as it is: --overwrite"), "{code} {err}");
+    let (code, err) = run(&["fit", "--overwrite", &donor, &model, "-o", &out]);
+    assert!(code == 1 && !last_line(&err).contains("--overwrite"), "{code} {err}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"mine");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
 fn new_models_on_the_command_line() {
@@ -197,6 +214,29 @@ fn new_models_on_the_command_line() {
     let (code, err) = run(&["--exe", &exe, "add", "--out", &s(&there), &rpf, new, &s(&model), "--like", stock]);
     assert!(code == 1 && last_line(&err).contains("--overwrite"), "{code} {err}");
     assert_eq!(std::fs::read(&there).unwrap(), b"another archive");
+    // the other commands that write one, and the changelog
+    let (to, entry, folder) = (s(&there), format!("{rpf}/{stock}"), s(&d.join("new")));
+    let cases: [&[&str]; 5] = [
+        &["replace", "--out", &to, &entry, &s(&model)],
+        &["delete", "--out", &to, &entry],
+        &["rename", "--out", &to, &entry, new],
+        &["repack", "--out", &to, &rpf, &folder, "--like", stock],
+        &["diff", &rpf, &s(&added), "--changelog", &to],
+    ];
+    for c in cases {
+        let mut args = vec!["--exe", exe.as_str()];
+        args.extend(c);
+        let (code, err) = run(&args);
+        assert!(code == 1 && last_line(&err).contains("is there and stays as it is: --overwrite"), "{c:?}: {code} {err}");
+        assert_eq!(std::fs::read(&there).unwrap(), b"another archive", "{c:?}");
+    }
+    // a file in the folder that `repack` reads is no output either
+    let inside = d.join("inside/vh_test_billboard.zdr");
+    std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    std::fs::copy(&model, &inside).unwrap();
+    let (code, err) = run(&["--exe", &exe, "repack", "--overwrite", "--out", &s(&inside), &rpf, &s(&d.join("inside")), "--like", stock]);
+    assert!(code == 1 && last_line(&err).contains("is in the folder being read"), "{code} {err}");
+    assert!(std::fs::read(&inside).unwrap() == cat.stdout);
     ok(&["--exe", &exe, "add", "--overwrite", "--out", &s(&there), &rpf, new, &s(&model), "--like", stock]);
     assert!(std::fs::read(&there).unwrap().starts_with(b"9FPR"));
 
