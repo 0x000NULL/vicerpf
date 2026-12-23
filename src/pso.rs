@@ -1140,8 +1140,8 @@ fn own_all(doc: &Doc) -> Result<(String, Vec<Option<Arr>>, Vec<Pairs>)> {
     Ok((own, out.arrays.unwrap(), out.maps))
 }
 
-/// `d` with the items `x` adds to its arrays and maps, each a copy of the array's last item of its shape
-/// (their values are put in after, as any value), and its new virtual size; None when it adds none. A
+/// `d` with the items `x` adds, each a copy of the array's last item of its shape (one with its map keys
+/// first, or records of several items; values go in after), and its new virtual size; None for none. A
 /// reference is a region and an offset in it, so the array moves, with its new items, to the end of a
 /// copy of its region. In a PSO resource that copy is put at the end of the virtual block; the region's
 /// record and the array's count and reference change, nothing else moves, and the physical block keeps
@@ -1159,9 +1159,11 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
     ensure!(index.len() == arrays.len(), "{} arrays in the XML, {} walked", index.len(), arrays.len());
     // a fixed array's count is checked with the rest of the shape (`same_shape`)
     let index: HashMap<_, _> = index.into_iter().filter(|&(_, i)| arrays[i].is_some()).collect();
-    // (the array's place in that order, each added item's place and the item it copies, the line of the XML)
-    type Adds = Vec<(usize, Vec<(usize, usize)>, u32)>;
-    fn adds(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, out: &mut Adds) -> Result<()> {
+    // the arrays whose elements an added item can take from several items: of references (`mixed`)
+    let refs: HashMap<_, _> = index.iter().map(|(&n, &i)| (n, i)).filter(|&(_, i)| arrays[i].as_ref().is_some_and(|a| matches!((a.ty, a.el.ty), (82 | 92, 7)))).collect();
+    // (the array's place in that order, the items added, the line of the XML, the place after the last array in its items)
+    type Adds = Vec<(usize, Vec<Added>, u32, usize)>;
+    fn adds(x: &roxmltree::Document, g: roxmltree::Node, o: roxmltree::Node, index: &HashMap<roxmltree::NodeId, usize>, refs: &HashMap<roxmltree::NodeId, usize>, out: &mut Adds) -> Result<()> {
         let (mut gk, ok): (Vec<_>, Vec<_>) = (g.children().filter(|n| n.is_element()).collect(), o.children().filter(|n| n.is_element()).collect());
         if let Some(&i) = index.get(&o.id()) {
             // text_pos_at reads the text from its start: only for an array that is reported, not for each one
@@ -1174,30 +1176,42 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
                 let new = if marked.is_empty() { (ok.len()..gk.len()).collect() } else { marked };
                 let mut list = Vec::new();
                 for &k in &new {
-                    let src = (0..ok.len()).rev().find(|&j| like(gk[k], ok[j])).with_context(|| format!("line {}: no item of the array has the shape of this one (its types and array sizes): copy one whole", line(gk[k])))?;
-                    list.push((k, src));
+                    // one with the same keys in its hash maps first: a copied pair keeps its key
+                    let copy = |keys: bool| {
+                        let whole = (0..ok.len()).rev().find(|&j| like(gk[k], ok[j]) && (!keys || same_keys(gk[k], ok[j])));
+                        whole.map(|j| (j, Vec::new())).or_else(|| mixed(gk[k], &ok, refs, keys))
+                    };
+                    let (src, mixed) = copy(true).or_else(|| copy(false)).with_context(|| format!("line {}: no item of the array has the shape of this one (its types and array sizes): copy one whole", line(gk[k])))?;
+                    list.push(Added { place: k, src, mixed });
                 }
-                out.push((i, list, line(g)));
+                out.push((i, list, line(g), i + o.descendants().filter(|n| n.has_attribute("n")).count()));
                 let mut k = 0;
                 gk.retain(|_| (!new.contains(&k), k += 1).0);
             }
         }
-        gk.into_iter().zip(ok).try_for_each(|(g, o)| adds(x, g, o, index, out))
+        gk.into_iter().zip(ok).try_for_each(|(g, o)| adds(x, g, o, index, refs, out))
     }
     let mut added = Vec::new();
-    adds(x, x.root_element(), own.root_element(), &index, &mut added)?;
+    adds(x, x.root_element(), own.root_element(), &index, &refs, &mut added)?;
     if added.is_empty() {
         return Ok(None);
+    }
+    // `Mixed` has places in the entry as it is, which an item added inside one of the array's items would move
+    for (i, list, line, end) in &added {
+        let inside = added.iter().find(|o| (i + 1..*end).contains(&o.0));
+        if let Some(o) = inside.filter(|_| list.iter().any(|a| !a.mixed.is_empty())) {
+            bail!("line {line}: an item added here has records of several items, and line {} adds one inside an item of the same array: add them one after the other, in two steps", o.2);
+        }
     }
     // the last first: items added to an array come after the arrays before it in the XML's order
     added.sort_by(|a, b| b.0.cmp(&a.0));
     let (mut cur, mut v) = (d.to_vec(), virt as usize);
-    for (i, list, line) in added {
+    for (i, list, line, _) in added {
         let doc = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
         let arrays = own_arrays(&doc)?.1;
         let a = arrays.get(i).and_then(Option::as_ref).with_context(|| format!("line {line}: a fixed array cannot get items"))?;
         ensure!(a.count > 0, "line {line}: an empty array cannot get items yet (it has no item to copy)");
-        (cur, v) = grow(&doc, &cur, v, a, i, &list).with_context(|| format!("line {line}"))?;
+        (cur, v) = grow(&doc, &cur, v, a, &arrays, i, &list).with_context(|| format!("line {line}"))?;
     }
     if cur.starts_with(b"PSIN") {
         checksum(&mut cur);
@@ -1256,7 +1270,7 @@ fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String
     let mut new = d[src..src + pair].to_vec();
     new[..klen].copy_from_slice(&key);
     new[klen..voff].fill(0);
-    let mut copies = Copies { doc: &doc, regions: std::collections::BTreeMap::new() };
+    let mut copies = Copies { doc: &doc, regions: std::collections::BTreeMap::new(), mixed: HashMap::new() };
     copies.value(&m.value, &m.mems, src + voff, &mut new[voff..], 0)?;
     let (mut cur, v) = copies.put_in(d, virt as usize)?;
     let after = Doc::parse(&cur, v as u64)?.context("this PSIN file is not of the kind whose data converts")?;
@@ -1479,18 +1493,92 @@ fn differs<'a>(a: roxmltree::Node<'a, 'a>, b: roxmltree::Node) -> Option<roxmltr
     a.children().filter(|c| c.is_element()).zip(b.children().filter(|c| c.is_element())).find_map(|(a, b)| differs(a, b))
 }
 
+/// An item `grown` adds to an array: its place among the items after, and the item it copies. `mixed` has the arrays of that
+/// item, by their place in `own_arrays`, whose elements are copied from other ones: from which array, and which of its.
+struct Added {
+    place: usize,
+    src: usize,
+    mixed: Mixed,
+}
+
+type Mixed = Vec<(usize, Vec<(usize, usize)>)>;
+
+/// The item of `own` that `given` can be a copy of when each of its lists of references (`refs`: their places in `own_arrays`)
+/// may take its elements from any of `own`'s items, as no item has just this set of types. None when an element is like none
+/// of theirs, or the rest differs. With `keys` the pairs of its hash maps must have the same keys too.
+fn mixed(given: roxmltree::Node, own: &[roxmltree::Node], refs: &HashMap<roxmltree::NodeId, usize>, keys: bool) -> Option<(usize, Mixed)> {
+    let elements = |n: roxmltree::Node| n.children().filter(|c| c.is_element()).count();
+    // each list that is not like `o`'s own: where it is in the item, and its place in `own_arrays`
+    fn lists<'a, 'i>(g: roxmltree::Node<'a, 'i>, o: roxmltree::Node, refs: &HashMap<roxmltree::NodeId, usize>, keys: bool, path: &mut Vec<usize>, out: &mut Vec<(roxmltree::Node<'a, 'i>, Vec<usize>, usize)>) -> bool {
+        if like(g, o) && (!keys || same_keys(g, o)) {
+            return true;
+        }
+        let kids = |n: roxmltree::Node| n.children().filter(|c| c.is_element()).count();
+        if !alike(g, o) || g.attribute("null") != o.attribute("null") || keys && !same_key(g, o) {
+            return false;
+        }
+        if let Some(&i) = refs.get(&o.id()) {
+            out.push((g, path.clone(), i));
+            return kids(g) > 0 && kids(o) > 0 && g.children().filter(|c| c.is_element()).all(|c| c.has_attribute("type"));
+        }
+        g.attribute("n") == o.attribute("n")
+            && kids(g) == kids(o)
+            && g.children().filter(|c| c.is_element()).zip(o.children().filter(|c| c.is_element())).enumerate().all(|(k, (g, o))| {
+                path.push(k);
+                let ok = lists(g, o, refs, keys, path, out);
+                path.pop();
+                ok
+            })
+    }
+    let (src, found) = (0..own.len()).rev().find_map(|j| {
+        let mut out = Vec::new();
+        lists(given, own[j], refs, keys, &mut Vec::new(), &mut out).then_some((j, out))
+    })?;
+    let mut all = Mixed::new();
+    for (g, path, i) in found {
+        // the same list of every item
+        let peers: Vec<(roxmltree::Node, usize)> = own
+            .iter()
+            .filter_map(|&o| {
+                let (mut a, mut b) = (own[src], o);
+                for &k in &path {
+                    (elements(a) == elements(b) && alike(a, b)).then_some(())?;
+                    a = a.children().filter(|c| c.is_element()).nth(k)?;
+                    b = b.children().filter(|c| c.is_element()).nth(k)?;
+                }
+                Some((b, *refs.get(&b.id()).filter(|_| alike(a, b))?))
+            })
+            .collect();
+        let from = |c: roxmltree::Node| peers.iter().rev().find_map(|&(p, at)| p.children().filter(|k| k.is_element()).position(|k| like(c, k) && (!keys || same_keys(c, k))).map(|k| (at, k)));
+        all.push((i, g.children().filter(|c| c.is_element()).map(from).collect::<Option<_>>()?));
+    }
+    Some((src, all))
+}
+
 /// `d` (`virt` bytes of virtual block) with copies of items of `a` (array `i` of `own_arrays`) put in
-/// where `adds` says: (its place among the items after, the item copied). What a copy points at is copied
-/// too (`Copies`), so a new item shares nothing with the one it copies and its values can change apart.
-fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, i: usize, adds: &[(usize, usize)]) -> Result<(Vec<u8>, usize)> {
+/// where `adds` says. What a copy points at is copied too (`Copies`), so a new item shares nothing with
+/// the one it copies and its values can change apart.
+fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, arrays: &[Option<Arr>], i: usize, adds: &[Added]) -> Result<(Vec<u8>, usize)> {
     let refd = |r: u64| ((r & 0xF_FFFF) as usize, (r >> 20 & 0xF_FFFF_FFFF) as usize);
     let (bi, off) = refd(a.refr);
     let &(_, at, _) = doc.blocks.get(bi.wrapping_sub(1)).context("an array's region is not in the resource")?;
     let base = at + off;
     ensure!(base + a.count * a.stride <= d.len(), "array past the end");
-    let mut copies = Copies { doc, regions: std::collections::BTreeMap::new() };
+    let mut copies = Copies { doc, regions: std::collections::BTreeMap::new(), mixed: HashMap::new() };
     let mut new = Vec::new();
-    for &(_, k) in adds {
+    for &Added { src: k, ref mixed, .. } in adds {
+        copies.mixed.clear();
+        for (to, from) in mixed {
+            let list = |i: usize| arrays.get(i).and_then(Option::as_ref).filter(|a| matches!((a.ty, a.el.ty), (82 | 92, 7))).context("only a list of references can have elements of other items");
+            let mut places = Vec::new();
+            for &(i, k) in from {
+                let l = list(i)?;
+                let (_, p, _) = doc.reference(l.refr)?.context("an array's region is not in the resource")?;
+                ensure!(k < l.count && p + l.count * l.stride <= d.len(), "array past the end");
+                places.push(p + k * l.stride);
+            }
+            copies.mixed.insert(list(*to)?.at, places);
+        }
         let mut item = d[base + k * a.stride..base + (k + 1) * a.stride].to_vec();
         copies.value(&a.el, &[], base + k * a.stride, &mut item, 0)?;
         new.push(item);
@@ -1504,7 +1592,7 @@ fn grow(doc: &Doc, d: &[u8], virt: usize, a: &Arr, i: usize, adds: &[(usize, usi
     let old = &cur[at + off..at + off + a2.count * a2.stride];
     let (mut items, mut o, mut n) = (Vec::with_capacity(old.len() + new.len() * a.stride), 0, 0);
     for p in 0..a2.count + new.len() {
-        if adds.get(n).is_some_and(|x| x.0 == p) {
+        if adds.get(n).is_some_and(|x| x.place == p) {
             items.extend_from_slice(&new[n]);
             n += 1;
         } else {
@@ -1523,6 +1611,8 @@ const PAST: &str = "a member past the end of its struct";
 struct Copies<'a> {
     doc: &'a Doc<'a>,
     regions: std::collections::BTreeMap<usize, Vec<u8>>,
+    /// for an array of the item, by where its count and reference are: where each element of its copy is, in place of its own
+    mixed: HashMap<usize, Vec<usize>>,
 }
 
 impl Copies<'_> {
@@ -1582,9 +1672,23 @@ impl Copies<'_> {
                 // shortcut: an array of items of no known size is hex in the XML (convert shows the reference), so the copy shares it; copy it once its items decode
                 let Some((e, stride)) = e.and_then(|e| doc.stride(&e).map(|s| (e, s))) else { return Ok(()) };
                 ensure!(p + count * stride <= doc.d.len(), "array past the end");
-                let mut b = doc.d[p..p + count * stride].to_vec();
-                for k in 0..count {
-                    self.value(&e, mems, p + k * stride, &mut b[k * stride..(k + 1) * stride], depth + 1)?;
+                let other = self.mixed.get(&at).cloned();
+                if let Some(n) = other.as_ref().map(Vec::len) {
+                    // the count, and the room after it (`place`)
+                    if m.ty == 82 {
+                        let n = u16::try_from(n).context("an array of this kind holds at most 65,535 items")?.to_le_bytes();
+                        out.get_mut(8..12).context(PAST)?.copy_from_slice(&[n, n].concat());
+                    } else {
+                        let n = (n as u32).to_le_bytes();
+                        out.get_mut(..8).context(PAST)?.copy_from_slice(&[n, n].concat());
+                    }
+                }
+                let places = other.unwrap_or_else(|| (0..count).map(|k| p + k * stride).collect());
+                let mut b = Vec::with_capacity(places.len() * stride);
+                for p in places {
+                    let mut item = doc.d.get(p..p + stride).context("array past the end")?.to_vec();
+                    self.value(&e, mems, p, &mut item, depth + 1)?;
+                    b.extend_from_slice(&item);
                 }
                 let at = self.put(r, b)?.to_le_bytes();
                 out.get_mut(ro..ro + 8).context(PAST)?.copy_from_slice(&at);
@@ -1879,13 +1983,30 @@ fn same_shape(x: &roxmltree::Document, given: roxmltree::Node, own: roxmltree::N
 
 /// Whether `given` has the shape `same_shape` checks of `own`, without its report (it is tried on many items).
 fn like(given: roxmltree::Node, own: roxmltree::Node) -> bool {
-    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || b.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|h| joaat(a) == h);
     let (gk, ok): (Vec<_>, Vec<_>) = (given.children().filter(|n| n.is_element()).collect(), own.children().filter(|n| n.is_element()).collect());
-    same(given.tag_name().name(), own.tag_name().name())
-        && match (given.attribute("type"), own.attribute("type")) { (Some(a), Some(b)) => same(a, b), (a, b) => a == b }
+    alike(given, own)
         && ["n", "null"].iter().all(|a| given.attribute(*a) == own.attribute(*a))
         && gk.len() == ok.len()
         && gk.into_iter().zip(ok).all(|(g, o)| like(g, o))
+}
+
+/// Whether two elements that are `like` each other have the same keys in their hash maps, in the same order.
+fn same_keys(given: roxmltree::Node, own: roxmltree::Node) -> bool {
+    given.descendants().filter(|n| n.has_attribute("key")).zip(own.descendants().filter(|n| n.has_attribute("key"))).all(|(g, o)| same_key(g, o))
+}
+
+/// Whether both are a pair of one key, which the XML may give by its name, or neither is a pair.
+fn same_key(given: roxmltree::Node, own: roxmltree::Node) -> bool {
+    match (given.attribute("key"), own.attribute("key")) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b) || b.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|h| joaat(a) == h),
+        (a, b) => a == b,
+    }
+}
+
+/// Whether an element of the XML and one of the entry's own have the same name and type.
+fn alike(given: roxmltree::Node, own: roxmltree::Node) -> bool {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || b.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|h| joaat(a) == h);
+    same(given.tag_name().name(), own.tag_name().name()) && match (given.attribute("type"), own.attribute("type")) { (Some(a), Some(b)) => same(a, b), (a, b) => a == b }
 }
 
 /// Rewrites the CHKS section: { u32 BE file length, u32 BE checksum, 0x7A707070 }, the checksum being
@@ -2582,6 +2703,124 @@ pub(crate) mod tests {
     fn first_record(x: &str) -> &str {
         let i = x[..x.find(">10<").unwrap()].rfind("    <Item").unwrap();
         &x[i..i + x[i..].find("\n    </Item>\n").unwrap() + 13]
+    }
+
+    /// Two items with a list of records each: the first has one of the first type, the second one of the second. An added
+    /// item with both is put together from the two, wherever it goes, and its records are its own. One with a record no
+    /// item has is refused.
+    #[test]
+    fn an_added_item_can_have_records_of_several_items() {
+        let item: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 8, 82, 2, 0), (0x100, 0, 7, 0, 0)];
+        let one: &[_] = &[(0x71, 0, 21, 0, 0)];
+        let two: &[_] = &[(0x71, 0, 21, 0, 0), (0x72, 4, 33, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 5, 0, 0xA1)];
+        let list = |off: u64| [(4u64 | off << 20).to_le_bytes(), [1, 0, 1, 0, 0, 0, 0, 0]].concat();
+        let items = [u32s(&[10, 0]), list(0), u32s(&[30, 0]), list(8)].concat();
+        let refs = [2u64.to_le_bytes(), 3u64.to_le_bytes()].concat();
+        let root = [1u64.to_le_bytes(), [2, 0, 2, 0, 0, 0, 0, 0]].concat();
+        let blocks = [(0xA1, items), (0xA2, u32s(&[7, 0])), (0xA3, [8u32.to_le_bytes(), 1.5f32.to_le_bytes()].concat()), (0xB3, refs), (0xC1, root)];
+        let d = psin(&blocks, &[(0xA1, 0x18, item), (0xA2, 8, one), (0xA3, 8, two), (0xC1, 0x10, top)], 5);
+        let xml = |d: &[u8]| to_xml(d, 0, &Dict(&|_: u32| None)).unwrap().unwrap();
+        let x = xml(&d);
+        let part = |from: &str, to: &str| {
+            let i = x[..x.find(from).unwrap()].rfind("        <Item type=").unwrap();
+            x[i..i + x[i..].find(to).unwrap() + to.len()].to_string()
+        };
+        let (r1, r2) = (part(">7<", "\n        </Item>\n"), part(">8<", "\n        </Item>\n"));
+        let first = first_record(&x);
+        let both = first.replace(">10<", ">20<").replace("n=\"1\"", "n=\"2\"").replace(&r1, &(r1.replace(">7<", ">9<") + &r2.replace(">1.5<", ">-3<")));
+        let grown = |s: String| s.replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
+        // at the end, and before the game's own
+        let last = grown(x.replace("\n  </_0x00000061>", &format!("\n{}\n  </_0x00000061>", both.trim_end_matches('\n'))));
+        let start = grown(x.replace(first, &(both.replacen("<Item", "<Item new=\"1\"", 1) + first)));
+        for y in [last, start] {
+            assert!(y.contains(">9<") && y.contains(">-3<"), "{y}");
+            let g = apply(&d, 0, &y).unwrap();
+            assert_eq!(xml(&g), y.replace("<Item new=\"1\" ", "<Item "));
+            let mut c = g.clone();
+            checksum(&mut c);
+            assert_eq!(c, g, "the checksum holds");
+        }
+        // an item added inside one of the array's items at the same time would move what the new one is put together from
+        let two = |s: &str| s.replacen("n=\"1\"", "n=\"2\"", 1).replace(&r1, &r1.repeat(2));
+        let z = grown(x.replace(first, &(both.replacen("<Item", "<Item new=\"1\"", 1) + &two(first))));
+        assert!(format!("{:#}", apply(&d, 0, &z).unwrap_err()).contains("in two steps"));
+        // a type of record that no item has
+        let z = grown(x.replace(first, &(both.replacen("<Item", "<Item new=\"1\"", 1).replace("0x000000A3", "0x000000A4") + first)));
+        assert!(z.contains("0x000000A4"), "{z}");
+        assert!(format!("{:#}", apply(&d, 0, &z).unwrap_err()).contains("no item of the array has the shape of this one"));
+    }
+
+    /// Records that hold a hash map of one pair, all of one shape but each with its own key. An added item takes the record
+    /// with its key, not the last one, as a whole item and put together from two. A key no item has is refused.
+    #[test]
+    fn an_added_item_takes_the_records_with_its_keys() {
+        let item: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 8, 82, 2, 0), (0x100, 0, 7, 0, 0)];
+        let plain: &[_] = &[(0x71, 0, 21, 0, 0)];
+        let map: &[_] = &[(0x71, 0, 21, 0, 0), (0x72, 8, 117, 0, 0x30002), (0x100, 0, 21, 0, 0), (0x100, 0, 5, 0, 0xA)];
+        let group: &[_] = &[(0x93C4_95AF, 16, 80, 1, 16), (0x100, 0, 5, 0, 0xB1)];
+        let pair: &[_] = &[(0x6098_A50E, 0, 21, 0, 0), (0x063F_A3F2, 4, 5, 0, 0xA)];
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 5, 0, 0xA1)];
+        let list = |v: u32, off: u64| [u32s(&[v, 0]), (4u64 | off << 20).to_le_bytes().to_vec(), vec![1, 0, 1, 0, 0, 0, 0, 0]].concat();
+        let rec = |v: u32, off: u64| [u32s(&[v, 0, 1, 1]), (5u64 | off << 20).to_le_bytes().to_vec()].concat();
+        let table = |key: u32, v: u32| {
+            let mut t = vec![0u8; 16 + 16 * 8];
+            t[..16].fill(0x80);
+            t[0] = (key_hash(21, key as u64) & 0x7F) as u8;
+            t[16..24].copy_from_slice(&u32s(&[key, v]));
+            t
+        };
+        let refs = [2u64.to_le_bytes(), 3u64.to_le_bytes(), (3u64 | 0x18 << 20).to_le_bytes()].concat();
+        let root = [1u64.to_le_bytes(), [3, 0, 3, 0, 0, 0, 0, 0]].concat();
+        let blocks = [(0xA1, [list(10, 0), list(20, 8), list(30, 16)].concat()), (0xA2, u32s(&[7, 0])), (0xA3, [rec(8, 0), rec(9, 144)].concat()), (0xB3, refs), (0xB0, [table(101, 1), table(102, 2)].concat()), (0xC1, root)];
+        let structs: [(u32, u32, &[_]); 7] = [(0xA1, 0x18, item), (0xA2, 8, plain), (0xA3, 0x18, map), (0xB0, 144, group), (0xB1, 8, pair), (0xA, 4, &[(0x53, 0, 21, 0, 0)]), (0xC1, 0x10, top)];
+        let d = psin(&blocks, &structs, 6);
+        let x = plain_xml(&d);
+        assert!(x.contains("key=\"101\"") && x.contains("key=\"102\""), "{x}");
+        let items: Vec<&str> = x.match_indices("\n    <Item type=").map(|(i, _)| &x[i..i + x[i..].find("\n    </Item>").unwrap() + 12]).collect();
+        assert_eq!(items.len(), 3, "{x}");
+        let part = |s: &str| s[s.find("\n        <Item type=").unwrap()..s.rfind("\n        </Item>").unwrap() + 16].to_string();
+        let whole = items[1].replace(">20<", ">40<");
+        let both = whole.replace("n=\"1\"", "n=\"2\"").replace(&part(items[1]), &(part(items[0]) + &part(items[1])));
+        assert!(both.contains(">7<") && both.contains(">8<") && both.contains("key=\"101\""), "{both}");
+        let with = |s: &str| x.replacen("n=\"3\"", "n=\"4\"", 1).replace("\n  </_0x00000061>", &format!("{s}\n  </_0x00000061>"));
+        for s in [&whole, &both] {
+            let y = with(s);
+            assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), y);
+            let e = format!("{:#}", apply(&d, 0, &with(&s.replace("key=\"101\"", "key=\"103\""))).unwrap_err());
+            assert!(e.contains("a pair's key cannot change"), "{e}");
+        }
+        // the entry's own keys are hashes, the XML may have the name
+        let same = |g: &str, o: &str| same_key(roxmltree::Document::parse(&format!("<a key='{g}'/>")).unwrap().root_element(), roxmltree::Document::parse(&format!("<a key='{o}'/>")).unwrap().root_element());
+        assert!(same("Banshee", "0xC1E908D2") && same("0xc1e908d2", "0xC1E908D2") && !same("banshee2", "0xC1E908D2"));
+    }
+
+    /// The items also have a list of structs in place, of one in the first item and two in the last. An added item gets the
+    /// size of the item it can be a copy of, not the last one's, and one of a size no item has is refused as before.
+    #[test]
+    fn an_added_item_with_records_of_several_items_keeps_its_other_lists() {
+        let item: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 8, 82, 3, 0), (0x53, 0x18, 92, 4, 0), (0x100, 0, 7, 0, 0), (0x100, 0, 5, 0, 0xA2)];
+        let one: &[_] = &[(0x71, 0, 21, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 5, 0, 0xA1)];
+        let rec = |v: u32, off: u64, n: u32, at: u64| [u32s(&[v, 0]), (4u64 | off << 20).to_le_bytes().to_vec(), vec![1, 0, 1, 0, 0, 0, 0, 0], u32s(&[n, n]), (2u64 | at << 20).to_le_bytes().to_vec()].concat();
+        let items = [rec(10, 0, 1, 8), rec(30, 8, 2, 8)].concat();
+        let refs = [2u64.to_le_bytes(), 3u64.to_le_bytes()].concat();
+        let root = [1u64.to_le_bytes(), [2, 0, 2, 0, 0, 0, 0, 0]].concat();
+        let blocks = [(0xA1, items), (0xA2, u32s(&[7, 0, 5, 0, 6, 0])), (0xA3, u32s(&[8, 0])), (0xB3, refs), (0xC1, root)];
+        let d = psin(&blocks, &[(0xA1, 0x28, item), (0xA2, 8, one), (0xA3, 8, one), (0xC1, 0x10, top)], 5);
+        let xml = |d: &[u8]| to_xml(d, 0, &Dict(&|_: u32| None)).unwrap().unwrap();
+        let x = xml(&d);
+        let first = first_record(&x);
+        let i = first.find("        <Item type=").unwrap();
+        let r1 = &first[i..i + first[i..].find("\n        </Item>\n").unwrap() + 17];
+        let new = first.replacen("n=\"1\"", "n=\"2\"", 1).replacen(r1, &(r1.to_string() + &r1.replace("0x000000A2", "0x000000A3").replace(">7<", ">9<")), 1);
+        let put = |new: &str| x.replace(first, &(new.replacen("<Item", "<Item new=\"1\"", 1) + first)).replace("<_0x00000061 n=\"2\">", "<_0x00000061 n=\"3\">");
+        let y = put(&new);
+        assert_eq!(xml(&apply(&d, 0, &y).unwrap()), y.replace("<Item new=\"1\" ", "<Item "));
+        let five = &r1.replace(">7<", ">5<");
+        assert!(new.contains(five.as_str()), "{new}");
+        let z = put(&new.replace("<_0x00000053 n=\"1\">", "<_0x00000053 n=\"3\">").replace(five.as_str(), &five.repeat(3)));
+        assert!(format!("{:#}", apply(&d, 0, &z).unwrap_err()).contains("copy one whole"));
     }
 
     /// An item is added before the game's own (new="1") and an item of the last one's array is taken out.

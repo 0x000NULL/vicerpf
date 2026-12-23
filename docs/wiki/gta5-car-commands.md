@@ -622,7 +622,7 @@ With `--body`, `--to` can be other cars too, because you bring your own models. 
 | is a motorbike other than the double | `a motorbike can't go on ... yet, only on the double: give --to double` |
 | is a boat, a plane or something else | `... is not a car but another kind of vehicle: give --to a car` |
 
-A donor that doesn't have all of its own handling is not refused. `trailersmall` is one. The command says it worked, but then `mod check` gives an error that ends with `finds nothing in the entry`. Pick another donor then.
+Some stock cars take part of their handling from a parent. `trailersmall` is one. The new car gets its own copy of those values, so you can pick such a donor too.
 
 ### What car copy refuses
 

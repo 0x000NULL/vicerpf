@@ -729,7 +729,11 @@ UTF-8. A refusal names the file and says what to give instead.
   Items may be added to an array or a map (copy an `<Item>`, raise `n`), anywhere in it (a sorted
   map's new key at its place); the old items stay in the file, unused. A new item is a copy of an
   item of the same shape (types and array sizes), with everything it points at copied too, so copy
-  an existing `<Item>` whole. Mark it `<Item new="1">` when it goes anywhere but the end: then it
+  an existing `<Item>` whole. Items with the same map keys come first, as the keys in a copy can't
+  change. A list of typed records in it may differ: each record can be one of any item of the array,
+  so an item can have a set of records that no other item has. For that the rest of the item must be
+  like an item whose own list is not empty, and nothing else can be added inside an item of that array
+  in the same step. Mark it `<Item new="1">` when it goes anywhere but the end: then it
   goes in at that place, even when the items hold arrays of their own. An item put in before the
   end moves every item after it one place on, and nothing else is renumbered: a value elsewhere that
   points at those items by their index (a parent index, for example) must be changed by hand. A hash map takes a new
@@ -2150,8 +2154,9 @@ These carry over:
 - from `vehicles.meta`: the class, plate, wheel type, swankness, buoyancy, most flags, and the numbers and switches the
   game has a known field for. The command lists every field it leaves out.
 - from `handling.meta`: the same fields as `gta5 handling` above. Without a `handling.meta` the car drives like the
-  stock one, and the command says so. The car that `--to` names needs all its own handling records. Some lack one, such
-  as `trailersmall`. `mod check` and `mod install` then say a patch finds nothing in the entry, and nothing is installed.
+  stock one, and the command says so. If the stock car takes the record a value is in from its parent, the new car gets a
+  whole copy of the nearest parent's record with your value in it. The stock car and its parents stay as they are. If no
+  parent has the record, the value is in the list of what is left out.
 
 These don't:
 

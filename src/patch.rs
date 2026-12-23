@@ -312,6 +312,11 @@ fn select(doc: &Doc, steps: &[Step]) -> Vec<Vec<usize>> {
     ctx
 }
 
+/// Whether `path` finds something in `xml`.
+pub fn finds(xml: &str, path: &str) -> Result<bool> {
+    Ok(!select(&Doc::parse(xml)?, &parse_path(path)?.0).is_empty())
+}
+
 /// One XPath change to `doc`; `count`: a PSO array's `n` follows the items it holds.
 fn change(doc: &mut Doc, op: &Value, count: bool) -> Result<()> {
     let path = op["xpath"].as_str().context("xpath is not text")?;

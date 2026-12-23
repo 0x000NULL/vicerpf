@@ -477,6 +477,27 @@ pub struct Ask<'a> {
     pub out: &'a Path,
 }
 
+/// Keeps the values of `h` that have a place in the new car's handling record, a copy of the one `donor` uses with the
+/// records it lacks from its parents. The others are left out, so the patch never has a path that finds nothing.
+fn fit(h: &mut gta5::Handling, donor: &Donor, new: &str) -> Result<()> {
+    let copy = newcar::handling_patch(&donor.handling, &donor.name, &newcar::handling_name(donor)?, &h.records, new)?;
+    let items: String = copy["patches"].as_array().into_iter().flatten().filter_map(|p| p["add"].as_str()).collect();
+    let items = format!("<all>{items}</all>");
+    let ops = h.patch["patches"].as_array().cloned().unwrap_or_default();
+    let (mut patches, mut done, mut records) = (Vec::new(), Vec::new(), Vec::new());
+    for ((op, d), r) in ops.into_iter().zip(std::mem::take(&mut h.done)).zip(std::mem::take(&mut h.records)) {
+        if crate::patch::finds(&items, op["xpath"].as_str().unwrap_or_default())? {
+            patches.push(op);
+            done.push(d);
+            records.push(r);
+        } else {
+            h.left.push((d.0, "what the new car gets from the stock car's handling and its parents has no place for it"));
+        }
+    }
+    (h.patch, h.done, h.records) = (json!({ "patches": patches }), done, records);
+    Ok(())
+}
+
 /// The car's record and handling for `new`, a copy of `donor`.
 fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>) -> Result<(Own, Values, Option<gta5::Handling>)> {
     let v = match &s.vehicles {
@@ -487,10 +508,14 @@ fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>) -> Result<(Own
         }
         None => body_values(s, &donor.info, &donor.name).with_context(|| s.model.clone())?,
     };
-    let h = s.handling.as_ref().map(|(p, t)| gta5::handling(t, Some(&s.handling_id), new).with_context(|| p.display().to_string())).transpose()?;
+    let mut h = s.handling.as_ref().map(|(p, t)| gta5::handling(t, Some(&s.handling_id), new).with_context(|| p.display().to_string())).transpose()?;
+    if let Some(h) = &mut h {
+        fit(h, donor, new)?;
+    }
+    let records = h.as_ref().map_or(Vec::new(), |h| h.records.clone());
     let ops = h.iter().flat_map(|h| h.patch["patches"].as_array().cloned().unwrap_or_default()).collect();
     // a body has its roof on it: the donor's would sit on top. A bike's shop has mudguards and exhausts for its own frame
-    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.bike, wraps: false, handling: ops }, v, h))
+    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.bike, wraps: false, records, handling: ops }, v, h))
 }
 
 /// What no field stands for: the parts the new car has from its donor, and the ones it has none of.
@@ -584,7 +609,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::newcar::tests::{fields_of, has, why, with_body};
+    use crate::newcar::tests::{fields_of, handled, has, why, with_body, Handled, MASS, SPEED, STEERING};
 
     const FLAG_FIELD: &str = "flags";
     /// The donor's flags: every bit of the 28 bytes is set.
@@ -1031,6 +1056,139 @@ mod tests {
         put(&d.join("vehicles.meta"), meta(&[&(a_car("vrCar") + "<steerWheelMult value=\"x\" />")]));
         has(why(super::own(&source(&d, None).unwrap(), &donor, "vrnew", None)), &["vrcar in ", "vehicles.meta", "steerWheelMult"]);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    const HANDLING_FILE: &str = "data.rpf/data/vehiclehandling.zmt.patch.json";
+
+    /// The handling file `d` as XML, with `patch` put in as `mod pack` does.
+    fn installed(d: &[u8], patch: &[u8], dir: &Path) -> String {
+        let p = dir.join("vehiclehandling.zmt.patch.json");
+        put(&p, String::from_utf8(patch.to_vec()).unwrap());
+        let (virt, body) = resource_file(d.to_vec());
+        let (new, virt) = crate::patch::apply(&p, d, body, virt.unwrap_or(0), "vehiclehandling.zmt").unwrap();
+        crate::pso::to_xml(&new, virt, &crate::psin::Dict(&|_: u32| None)).unwrap().unwrap()
+    }
+
+    /// The handling items of `xml` under `name`, each as its records' types with their first field.
+    fn records(xml: &str, name: &str) -> Vec<Vec<(String, String)>> {
+        let doc = Document::parse(xml).unwrap();
+        let name = format!("0x{:08X}", joaat(name));
+        let get = |n: &Node, f: &str| n.children().find(|c| c.has_tag_name(f)).and_then(|c| c.text()).unwrap_or("").to_string();
+        let first = |k: Node| k.children().find(Node::is_element).and_then(|f| f.text()).unwrap_or("").to_string();
+        doc.descendants()
+            .filter(|n| n.attribute("type") == Some("_0x90779A14") && get(n, "_0x93DB5464") == name)
+            .map(|i| i.children().filter(|c| c.has_tag_name("_0x41C8DEC7")).flat_map(|l| l.children()).filter(Node::is_element).map(|k| (k.attribute("type").unwrap().to_string(), first(k))).collect())
+            .collect()
+    }
+
+    /// A value whose record the stock car takes from a parent is set in the new car's own copy of it. One that no parent has
+    /// a record for is left out by name. The stock car and its parents stay as they are.
+    #[test]
+    fn a_value_goes_into_a_record_the_stock_car_only_has_from_a_parent() {
+        let d = folder("parents");
+        put(&d.join("vehicles.meta"), meta(&[&a_car("vrCar")]));
+        put(&d.join("handling.meta"), a_handling("VRHAND", "1500").replace("<fMystery", "<fInitialDriveMaxFlatVel value=\"150\" /><fSteeringLock value=\"180\" /><fMystery"));
+        let s = source(&d, None).unwrap();
+        let of = |own: &[_], parent: &[_], next: &[_]| {
+            let items: [Handled; 3] = [("fast", 1, "p1", own), ("p1", 2, "p2", parent), ("p2", 3, "", next)];
+            let donor = Donor { handling: handled(&items), ..lent(&[]) };
+            let (own, _, h) = own_of(&s, &donor);
+            let p = newcar::package(&donor, "vrnew", "New", Some(&own)).unwrap();
+            let x = installed(&donor.handling, &p.files[HANDLING_FILE], &d);
+            let was = crate::pso::to_xml(&donor.handling, 0, &crate::psin::Dict(&|_: u32| None)).unwrap().unwrap();
+            for old in ["fast", "p1", "p2"] {
+                assert_eq!(records(&x, old), records(&was, old));
+            }
+            let h = h.unwrap();
+            let l = |l: Vec<String>| l.join(" ");
+            (records(&x, "vrnew"), l(h.done.iter().map(|d| d.0.clone()).collect()), l(h.left.iter().map(|d| d.0.clone()).collect()))
+        };
+        let got = |l: &[([&str; 2], &str)]| vec![l.iter().map(|(t, v)| (t[0].to_string(), v.to_string())).collect::<Vec<_>>()];
+        let turn = (180f64 * (std::f64::consts::PI / 180.0)) as f32;
+        let speed = (150f64 * (1.32 / 3.6 / 0.9)) as f32;
+        let (turn, speed) = (turn.to_string(), speed.to_string());
+        let (all, left) = ("fMass fInitialDriveMaxFlatVel fSteeringLock".to_string(), "fMystery".to_string());
+        let whole = got(&[(MASS, "1500"), (SPEED, &speed), (STEERING, &turn)]);
+        assert_eq!(of(&[(MASS, 1.0), (SPEED, 1.0), (STEERING, 1.0)], &[], &[]), (whole.clone(), all.clone(), left.clone()));
+        assert_eq!(of(&[(MASS, 1.0), (SPEED, 1.0)], &[(STEERING, 2.0)], &[]), (whole.clone(), all.clone(), left.clone()));
+        assert_eq!(of(&[(MASS, 1.0)], &[(SPEED, 2.0)], &[(STEERING, 3.0)]), (whole, all, left));
+        // nowhere: the value is named, not lost
+        assert_eq!(of(&[(MASS, 1.0)], &[(SPEED, 2.0)], &[]), (got(&[(MASS, "1500"), (SPEED, &speed)]), "fMass fInitialDriveMaxFlatVel".into(), "fMystery fSteeringLock".into()));
+        assert_eq!(of(&[], &[], &[]), (got(&[]), String::new(), "fMystery fMass fInitialDriveMaxFlatVel fSteeringLock".into()));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn own_of(s: &Source, donor: &Donor) -> (Own, Values, Option<gta5::Handling>) {
+        own(s, donor, "vrnew", None).unwrap()
+    }
+
+    /// Every field `gta5 handling` writes, on a copy of every car of the game: each is in the changed file or named as left out.
+    /// Nothing is written into the game's folder.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn every_stock_car_takes_the_handling_values() {
+        let fields = ["fMass", "fDriveBiasFront", "fSteeringLock", "fBrakeForce", "fBrakeBiasFront", "fHandBrakeForce", "fTractionBiasFront", "fLowSpeedTractionLossMult", "fInitialDriveMaxFlatVel", "fSuspensionUpperLimit", "fSuspensionLowerLimit", "fSuspensionRaise"];
+        let values: String = fields.iter().map(|f| format!("<{f} value=\"0.5\" />")).collect();
+        let meta = format!("<M><Item type=\"CHandlingData\"><handlingName>x</handlingName>{values}</Item></M>");
+        let types = [MASS[0], STEERING[0], SPEED[0], "_0xC746F5ED"];
+        let of = |game: &newcar::Game, car: &str, d: &Path| {
+            let donor = game.donor(car).unwrap();
+            let bare = newcar::handling_patch(&donor.handling, car, &newcar::handling_name(&donor).unwrap(), &[], "vrnew").unwrap();
+            let own: Vec<_> = types.iter().filter(|t| bare["patches"][0]["add"].as_str().unwrap().contains(&format!("type=\"{t}\""))).collect();
+            let mut h = gta5::handling(&meta, None, "vrnew").unwrap();
+            fit(&mut h, &donor, "vrnew").unwrap();
+            let mut p = newcar::handling_patch(&donor.handling, car, &newcar::handling_name(&donor).unwrap(), &h.records, "vrnew").unwrap();
+            p["patches"].as_array_mut().unwrap().extend(h.patch["patches"].as_array().unwrap().iter().cloned());
+            let x = installed(&donor.handling, &serde_json::to_vec(&p).unwrap(), d);
+            let ops = h.patch["patches"].as_array().unwrap();
+            assert!(ops.iter().all(|o| crate::patch::finds(&x, o["xpath"].as_str().unwrap()).unwrap()), "{car}");
+            assert_eq!(h.done.len() + h.left.len(), fields.len(), "{car}");
+            let new = &records(&x, "vrnew")[0];
+            assert!(h.records.iter().all(|r| new.iter().any(|n| n.0 == *r)), "{car}");
+            if own.len() < types.len() || ["banshee", "zion2", "stanier", "boxville", "double"].contains(&car) {
+                println!("{car}: own {own:?}, now {} records", new.len());
+            }
+            (own.len() < types.len(), h.left.into_iter().map(|l| l.0).collect::<Vec<_>>())
+        };
+        // each half of the cars on its own thread, with a game folder of its own
+        let half = |k: usize| {
+            let (root, mut ctx) = crate::tests::game()?;
+            // the archives inside others are found by their names
+            ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
+            let game = newcar::Game::open(&ctx, &root).unwrap();
+            let d = folder(&format!("every{k}"));
+            let cars = game.cars().unwrap().into_iter().skip(k).step_by(2);
+            let all: Vec<_> = cars.map(|car| (std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| of(&game, &car, &d))), car)).map(|(r, car)| {
+                if r.is_err() {
+                    println!("{car}: FAILS");
+                }
+                (car, r.ok())
+            }).collect();
+            let _ = std::fs::remove_dir_all(d);
+            Some(all)
+        };
+        let all = std::thread::scope(|s| {
+            let other = s.spawn(|| half(1));
+            let mut all = half(0)?;
+            all.extend(other.join().unwrap()?);
+            Some(all)
+        });
+        let Some(all) = all else { return };
+        let (mut left, mut filled, mut bad) = (std::collections::BTreeMap::<String, Vec<String>>::new(), 0, Vec::new());
+        let n = all.len();
+        for (car, r) in all {
+            let Some((lacks, l)) = r else {
+                bad.push(car);
+                continue;
+            };
+            filled += lacks as usize;
+            l.into_iter().for_each(|f| left.entry(f).or_default().push(car.clone()));
+        }
+        println!("{} of {n} cars take the values, {filled} of them lack one of the four records", n - bad.len());
+        for (f, cars) in left {
+            println!("{f} left out on {}: {}", cars.len(), cars.join(" "));
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     /// The car's `.yft` files are found wherever they are, in small or capital letters, and nothing is guessed.

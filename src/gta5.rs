@@ -474,8 +474,11 @@ const HANDLING_NOT_YET: &[(&str, &str)] = &[
 /// What `handling` made: the patch, the fields in it, and the fields left out with why.
 pub struct Handling {
     pub car: String,
+    /// one change for each of `done`, in its order
     pub patch: serde_json::Value,
     pub done: Vec<(String, String)>,
+    /// the record each of `done` goes in
+    pub records: Vec<&'static str>,
     pub left: Vec<(String, &'static str)>,
 }
 
@@ -496,8 +499,9 @@ pub fn handling(meta: &str, car: Option<&str>, to: &str) -> Result<Handling> {
     let (set, left) = values(item).with_context(|| name(item))?;
     ensure!(!set.is_empty(), "{} has no field GTA VI has too", name(item));
     let ops: Vec<_> = set.iter().map(|v| serde_json::json!({ "xpath": format!("//Item[_0x93DB5464='{to}']/_0x41C8DEC7/Item[@type='{}']/{}", v.record, v.path), "set": v.value })).collect();
+    let records = set.iter().map(|v| v.record).collect();
     let done = set.into_iter().map(|v| (v.field.to_string(), v.value)).collect();
-    Ok(Handling { car: name(item), patch: serde_json::json!({ "patches": ops }), done, left })
+    Ok(Handling { car: name(item), patch: serde_json::json!({ "patches": ops }), done, records, left })
 }
 
 /// One field of a GTA V car in GTA VI's unit, and where GTA VI keeps it.

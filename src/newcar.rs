@@ -7,7 +7,7 @@ use anyhow::{bail, ensure, Context, Result};
 use rayon::prelude::*;
 use roxmltree::{Document, Node};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::Path;
 use vicerpf_core::hash::{joaat, name64};
@@ -53,6 +53,8 @@ const KIT_CAR: &str = "_0x9629979A";
 const LABEL: &str = "_0x73B59518";
 const LAYOUT_KIT: &str = "_0x7204A391";
 const HANDLING_NAME: &str = "_0x93DB5464";
+const HANDLING_PARENT: &str = "_0x49A01A86";
+const HANDLING_RECORDS: &str = "_0x41C8DEC7";
 const LAYOUT_PARTS: &str = "_0xE89B8540";
 const LAYOUT_COLOUR: &str = "_0x5BDC13E3";
 const KIT_PARTS: &str = "_0x381BAF1B";
@@ -244,6 +246,8 @@ pub struct Own {
     /// the car keeps the donor's wraps, under names of its own. They are made for the donor's body, so only a car with
     /// that body can have them
     pub wraps: bool,
+    /// the types of record the changes in `handling` need: one the donor's handling lacks comes from its nearest parent
+    pub records: Vec<&'static str>,
     /// changes to the new handling record
     pub handling: Vec<Value>,
 }
@@ -535,19 +539,74 @@ fn own_models(d: Vec<u8>, donor: &str, new: &str) -> Result<Vec<u8>> {
     }
 }
 
+/// The name of the handling record `donor` uses, as its car record has it.
+pub fn handling_name(donor: &Donor) -> Result<String> {
+    Ok(record(&donor.info, &donor.name, &[CAR_HANDLING])?.remove(0))
+}
+
+/// The typed records of the handling item `i`.
+fn kids<'a, 'i>(i: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    child(i, HANDLING_RECORDS).into_iter().flat_map(|l| l.children()).filter(Node::is_element)
+}
+
+/// The record of type `ty` that the handling item `of` takes from its nearest parent that has one.
+fn inherited<'a, 'i>(list: &[Node<'a, 'i>], of: Node<'a, 'i>, ty: &str) -> Option<Node<'a, 'i>> {
+    // one name can be there twice, and parents in a ring end
+    let (mut seen, mut todo) = (HashSet::from([text(of, HANDLING_NAME)]), VecDeque::from([text(of, HANDLING_PARENT)]));
+    while let Some(name) = todo.pop_front() {
+        if name.is_empty() || name == NO_NAME || !seen.insert(name) {
+            continue;
+        }
+        for i in list.iter().filter(|i| text(**i, HANDLING_NAME) == name) {
+            if let Some(k) = kids(*i).find(|k| is(k, ty)) {
+                return Some(k);
+            }
+            todo.push_back(text(*i, HANDLING_PARENT));
+        }
+    }
+    None
+}
+
 /// A patch that adds the handling records named `record` again under `new`. `record` is what the car record of `donor`
-/// has in `CAR_HANDLING`: for some stock cars it is not the car's own name.
-pub fn handling_patch(d: &[u8], donor: &str, record: &str, new: &str) -> Result<Value> {
+/// has in `CAR_HANDLING`: for some stock cars it is not the car's own name. A record only holds what differs from its
+/// parent. Of each type in `need` it doesn't have, the copy gets the whole one of the nearest parent that has it. A type no
+/// parent has stays away.
+pub fn handling_patch(d: &[u8], donor: &str, record: &str, need: &[&str], new: &str) -> Result<Value> {
     let x = xml(d)?;
     let doc = Document::parse(&x)?;
     let list = items(&doc, HANDLINGS)?;
+    let types = |i: Node| kids(i).filter_map(|k| k.attribute("type")).map(str::to_string).collect::<Vec<_>>();
+    // the game's file has the types in one order in every item
+    let before = |a: &str, b: &str| {
+        list.iter().any(|i| {
+            let t = types(*i);
+            t.iter().position(|t| t == a).is_some_and(|p| t[p..].iter().any(|t| t == b))
+        })
+    };
     ensure!(!list.iter().any(|i| text(*i, HANDLING_NAME) == hash(new)), "it already has a handling record named {new}: use another name");
     let mut patches = Vec::new();
     for i in list.iter().filter(|i| text(**i, HANDLING_NAME) == record) {
-        let f = child(*i, HANDLING_NAME).unwrap().range();
-        let own = &x[i.range()];
+        let mut e = Edits::default();
+        e.set(*i, HANDLING_NAME, &hash(new))?;
+        let mut all: Vec<Node> = kids(*i).collect();
+        let had = all.len();
+        for t in need {
+            if !all.iter().any(|k| is(k, t)) {
+                if let Some(k) = inherited(&list, *i, t) {
+                    let at = all.iter().position(|o| before(t, o.attribute("type").unwrap_or_default())).unwrap_or(all.len());
+                    all.insert(at, k);
+                }
+            }
+        }
+        if let Some(l) = child(*i, HANDLING_RECORDS).filter(|_| all.len() > had) {
+            let whole: String = all.iter().map(|k| &x[k.range()]).collect();
+            e.0.push((l.range(), format!("<{HANDLING_RECORDS} n=\"{}\">{whole}</{HANDLING_RECORDS}>", all.len())));
+        }
         let at = i.range().start;
-        let item = format!("{}<{HANDLING_NAME}>{}</{HANDLING_NAME}>{}", &own[..f.start - at], hash(new), &own[f.end - at..]);
+        for (r, _) in &mut e.0 {
+            *r = r.start - at..r.end - at;
+        }
+        let item = e.apply(&x[i.range()]);
         patches.push(json!({ "xpath": format!("/*/{HANDLINGS}"), "add": item }));
     }
     ensure!(!patches.is_empty(), "it has no handling record {record}, the one {donor} uses: pick another car to copy");
@@ -677,8 +736,8 @@ pub fn package(donor: &Donor, new: &str, shown: &str, own: Option<&Own>) -> Resu
         files.insert(format!("{METADATA}/{new}/{file}.zmt"), bytes);
         files.insert(format!("{METADATA}/{new}/{file}.zmt.like"), (like + "\n").into_bytes());
     }
-    let used = record(&donor.info, from, &[CAR_HANDLING])?;
-    let mut handling = handling_patch(&donor.handling, from, &used[0], new).context(HANDLING)?;
+    let need = own.map_or(&[][..], |o| &o.records[..]);
+    let mut handling = handling_patch(&donor.handling, from, &handling_name(donor)?, need, new).context(HANDLING)?;
     if let (Some(own), Some(p)) = (own, handling["patches"].as_array_mut()) {
         p.extend(own.handling.iter().cloned());
     }
@@ -935,21 +994,53 @@ pub(crate) mod tests {
         made(list, items, false)
     }
 
+    /// Three types of handling record, in the game's order, each with a field `gta5::handling` writes.
+    pub(crate) const MASS: [&str; 2] = ["_0xB4E0F8B0", "_0x23762435"];
+    pub(crate) const SPEED: [&str; 2] = ["_0x6FDD2F18", "_0xB52D7A76"];
+    pub(crate) const STEERING: [&str; 2] = ["_0xEDF48412", "_0xD9CD734B"];
+
+    /// A handling item: name, number, parent, and its records, each a type and the value of its field.
+    pub(crate) type Handled<'a> = (&'a str, u32, &'a str, &'a [([&'a str; 2], f32)]);
+
+    /// A handling file with these items.
+    pub(crate) fn handled(of: &[Handled]) -> Vec<u8> {
+        let (mut items, mut more, first) = (Vec::new(), Vec::new(), of.len() + 4);
+        for (name, v, parent, records) in of {
+            let n = records.len() as u32;
+            let list = if n == 0 { 0 } else { (first + more.len()) as u64 };
+            let parent = if parent.is_empty() { 0 } else { joaat(parent) };
+            items.push((HANDLED, [words(&[joaat(name), *v, parent, 0, n, n]), list.to_le_bytes().to_vec()].concat()));
+            if n > 0 {
+                let at = first + more.len() + 1;
+                more.push((0x47, (0..n as usize).flat_map(|k| ((at + k) as u64).to_le_bytes()).collect()));
+                more.extend(records.iter().map(|([t, _], f)| (num(t), [f.to_le_bytes(), 5u32.to_le_bytes()].concat())));
+            }
+        }
+        with_more(HANDLINGS, &items, more, false)
+    }
+
     /// `listed`, as a loose resource when `loose` is set.
     fn made(list: &str, items: &[(&str, Vec<u8>)], loose: bool) -> Vec<u8> {
+        with_more(list, items, Vec::new(), loose)
+    }
+
+    /// `made`, with the blocks `more` after the items.
+    fn with_more(list: &str, items: &[(&str, Vec<u8>)], more: Vec<(u32, Vec<u8>)>, loose: bool) -> Vec<u8> {
         let (name, n) = (joaat("name"), items.len() as u32);
         let car: &[_] = &[(num(MODEL_NAME), 0, 66, 0, 0), (num(TEXTURE_NAME), 8, 66, 0, 0), (num(CAR_HANDLING), 16, 74, 0, 0), (num(GAME_NAME), 20, 74, 0, 0), (num(CLASS), 24, 21, 0, 0), (0x71, 28, 21, 0, 0)];
         let kit: &[_] = &[(num(KIT_CAR), 0, 34, 0, 0), (name, 8, 74, 0, 0), (num(LABEL), 12, 74, 0, 0), (0x71, 16, 21, 0, 0)];
         let layout: &[_] = &[(name, 0, 74, 0, 0), (num(LAYOUT_KIT), 4, 74, 0, 0), (joaat("handling"), 8, 74, 0, 0), (0x71, 12, 21, 0, 0)];
         let class: &[_] = &[(name, 0, 34, 0, 0), (0x71, 8, 21, 0, 0)];
-        let handling: &[_] = &[(num(HANDLING_NAME), 0, 74, 0, 0), (0x71, 4, 21, 0, 0)];
+        let handling: &[_] = &[(num(HANDLING_NAME), 0, 74, 0, 0), (0x71, 4, 21, 0, 0), (num(HANDLING_PARENT), 8, 74, 0, 0), (num(HANDLING_RECORDS), 16, 92, 4, 0), (0x100, 0, 7, 0, 0)];
+        let [mass, steering, speed]: [&[_]; 3] = [&[(num(MASS[1]), 0, 33, 0, 0), (0x71, 4, 21, 0, 0)], &[(num(STEERING[1]), 0, 33, 0, 0), (0x71, 4, 21, 0, 0)], &[(num(SPEED[1]), 0, 33, 0, 0), (0x71, 4, 21, 0, 0)]];
         let top: &[_] = &[(num(list), 0, 92, 1, 0), (0x100, 0, 7, 0, 0)];
         let refs = (0..n as u64).flat_map(|i| (i + 4).to_le_bytes()).collect();
         let root = [&n.to_le_bytes()[..], &n.to_le_bytes(), &1u64.to_le_bytes()].concat();
         let mut blocks = vec![(0x47, refs), (0xF1, root), (0x10, CHARS.to_vec())];
         blocks.extend(items.iter().map(|(t, b)| (num(t), b.clone())));
+        blocks.extend(more);
         let named: &[_] = &[(name, 0, 74, 0, 0), (0x71, 4, 21, 0, 0), (0x72, 8, 74, 0, 0), (0x73, 12, 21, 0, 0)];
-        let sorts = [(0xF1, 16, top), (num(NAMED), 16, named), (num(CAR), 32, car), (num(KIT), 24, kit), (num(LAYOUT), 16, layout), (num(CLASS_ITEMS[0]), 40, class), (num(CLASS_ITEMS[1]), 16, class), (num(HANDLED), 8, handling)];
+        let sorts = [(0xF1, 16, top), (num(NAMED), 16, named), (num(CAR), 32, car), (num(KIT), 24, kit), (num(LAYOUT), 16, layout), (num(CLASS_ITEMS[0]), 40, class), (num(CLASS_ITEMS[1]), 16, class), (num(HANDLED), 32, handling), (num(MASS[0]), 8, mass), (num(STEERING[0]), 8, steering), (num(SPEED[0]), 8, speed)];
         if loose {
             // the last region is the physical block
             blocks.push((0x10, vec![0; 16]));
@@ -1013,8 +1104,8 @@ pub(crate) mod tests {
     }
 
     fn handling() -> Vec<u8> {
-        let h = |n: &str, v: u32| (HANDLED, words(&[joaat(n), v]));
-        listed(HANDLINGS, &[h("fast", 11), h("other", 12), h("fast", 13)])
+        let own: &[_] = &[(MASS, 1000.0)];
+        handled(&[("fast", 11, "", own), ("other", 12, "", own), ("fast", 13, "", own)])
     }
 
     /// The donor `fast` with a body: `donor()`'s, but its kit and layout list parts, and the file has the parts and their
@@ -1141,7 +1232,7 @@ pub(crate) mod tests {
 
     fn an_own() -> Own {
         let handling = json!({ "xpath": "//Item[_0x93DB5464='vrcar1']/_0x00000071", "set": "99" });
-        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], bare: false, wraps: false, handling: vec![handling] }
+        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], bare: false, wraps: false, records: Vec::new(), handling: vec![handling] }
     }
 
     /// The new car's chassis part and body element have names of their own and its model, the kit and the layout name
@@ -1442,14 +1533,42 @@ pub(crate) mod tests {
     #[test]
     fn every_handling_record_of_the_car_is_added_under_the_new_name() {
         let d = handling();
-        let p = handling_patch(&d, "fast", &hash("fast"), "vrcar1").unwrap();
+        let p = handling_patch(&d, "fast", &hash("fast"), &[], "vrcar1").unwrap();
         let items: Vec<&str> = p["patches"].as_array().unwrap().iter().map(|p| p["add"].as_str().unwrap()).collect();
         assert_eq!(items.len(), 2);
         for (i, v) in items.iter().zip(["11", "13"]) {
             assert!(i.contains(&hash("vrcar1")) && i.contains(&format!(">{v}<")) && !i.contains(&hash("fast")), "{i}");
         }
-        has(why(handling_patch(&d, "slow", &hash("slow"), "vrcar1")), &["no handling record 0x", "the one slow uses", "pick another"]);
-        has(why(handling_patch(&d, "fast", &hash("fast"), "other")), &["already has", "use another name"]);
+        has(why(handling_patch(&d, "slow", &hash("slow"), &[], "vrcar1")), &["no handling record 0x", "the one slow uses", "pick another"]);
+        has(why(handling_patch(&d, "fast", &hash("fast"), &[], "other")), &["already has", "use another name"]);
+    }
+
+    /// A copy gets the whole records its handling needs and lacks from the nearest parent that has them, in the game's
+    /// order. One that no parent has stays away, and so does one that is not asked for.
+    #[test]
+    fn a_missing_handling_record_comes_from_the_nearest_parent() {
+        let need = [STEERING[0], SPEED[0], MASS[0]];
+        let types = |own: &[_], parent: &[_], next: &[_], need: &[&str]| {
+            // the last item only says in which order the types are
+            let d = handled(&[("fast", 1, "p1", own), ("p1", 2, "p2", parent), ("p2", 3, "p1", next), ("order", 4, "", &[(MASS, 0.0), (SPEED, 0.0), (STEERING, 0.0)])]);
+            let p = handling_patch(&d, "fast", &hash("fast"), need, "vrcar1").unwrap();
+            assert_eq!(p["patches"].as_array().unwrap().len(), 1);
+            let item = p["patches"][0]["add"].as_str().unwrap();
+            let doc = Document::parse(item).unwrap();
+            let r = doc.root_element();
+            assert_eq!((text(r, HANDLING_NAME), text(r, HANDLING_PARENT)), (&*hash("vrcar1"), &*hash("p1")));
+            let l: Vec<_> = kids(r).map(|k| (k.attribute("type").unwrap().to_string(), k.children().filter(Node::is_element).map(|f| f.text().unwrap().to_string()).collect::<Vec<_>>().join(" "))).collect();
+            assert_eq!(child(r, HANDLING_RECORDS).unwrap().attribute("n").unwrap(), l.len().to_string());
+            l
+        };
+        let is = |l: Vec<(String, String)>, want: &[([&str; 2], &str)]| assert_eq!(l, want.iter().map(|(t, v)| (t[0].to_string(), v.to_string())).collect::<Vec<_>>());
+        // its own one stays, one comes from the parent, one from the parent's parent, and the nearest one counts
+        is(types(&[(MASS, 1.0)], &[(MASS, 2.0), (STEERING, 2.0)], &[(SPEED, 3.0), (STEERING, 3.0)], &need), &[(MASS, "1 5"), (SPEED, "3 5"), (STEERING, "2 5")]);
+        // no parent has the speed, and the two parents name each other
+        is(types(&[(STEERING, 1.0)], &[], &[(MASS, 3.0)], &need), &[(MASS, "3 5"), (STEERING, "1 5")]);
+        // an item with no records at all
+        is(types(&[], &[(MASS, 2.0)], &[], &need), &[(MASS, "2 5")]);
+        is(types(&[], &[(MASS, 2.0)], &[], &[]), &[]);
     }
 
     /// A stock car can use a handling record that does not have its name, also when there is one that does.
@@ -1671,7 +1790,7 @@ pub(crate) mod tests {
         assert_eq!(read(&rpf, METADATA, "vrcar1/vehicleinfo"), p.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")]);
         let h = shown(&read(&rpf, "data.rpf", "data/vehiclehandling"), HANDLINGS);
         assert_eq!(h[..3], shown(&handling(), HANDLINGS));
-        assert_eq!(h[3..].iter().map(|i| i.1.clone()).collect::<Vec<_>>(), [[hash("vrcar1"), "99".into()], [hash("vrcar1"), "99".into()]]);
+        assert_eq!(h[3..].iter().map(|i| i.1.iter().map(|t| t.trim().to_string()).collect::<Vec<_>>()).collect::<Vec<_>>(), vec![vec![hash("vrcar1"), "99".into(), hash(""), String::new()]; 2]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1799,7 +1918,7 @@ pub(crate) mod tests {
         for car in &cars {
             let found = game.read(metadata, &format!("{car}/vehicleinfo")).and_then(|d| {
                 let used = record(&d, car, &[CAR_HANDLING])?.remove(0);
-                let n = handling_patch(&handling, car, &used, "vrcar1")?["patches"].as_array().map_or(0, Vec::len);
+                let n = handling_patch(&handling, car, &used, &[], "vrcar1")?["patches"].as_array().map_or(0, Vec::len);
                 Ok((used, n))
             });
             match found {
