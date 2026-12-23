@@ -53,7 +53,7 @@ struct Slot {
     shaders: [u32; 4],
 }
 
-/// A stock car whose files can take a body. We looked at the geometries of these three by hand.
+/// A stock car whose files can take a body. We looked at the geometries of these four by hand.
 struct Donor {
     name: &'static str,
     archive: &'static str,
@@ -68,11 +68,11 @@ const LOW: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, 0x476A_C73A];
 const FAR: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, 0x3892_06D1];
 
 /// The far file has its paint, trim and wheels in one geometry.
-const fn far() -> Slot {
-    Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 3)], &[(0, 2)]], shaders: FAR }
+const fn far(glass: &'static [At], lamps: &'static [At]) -> Slot {
+    Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], glass, lamps], shaders: FAR }
 }
 
-static DONORS: [Donor; 3] = [
+static DONORS: [Donor; 4] = [
     Donor {
         name: "banshee",
         archive: "vehicles_cars_sport",
@@ -82,7 +82,7 @@ static DONORS: [Donor; 3] = [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (1, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], shaders: NEAR },
             Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0), (0, 2)], &[(0, 12)], &[(0, 5)]], shaders: LOW },
-            far(),
+            far(&[(0, 3)], &[(0, 2)]),
         ],
     },
     Donor {
@@ -94,7 +94,7 @@ static DONORS: [Donor; 3] = [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 4), (0, 2), (2, 6)], &[(0, 11)], &[(0, 3)]], shaders: NEAR },
             Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 3), (0, 2)], &[(0, 10)], &[(0, 3)]], shaders: LOW },
-            far(),
+            far(&[(0, 3)], &[(0, 2)]),
         ],
     },
     Donor {
@@ -106,7 +106,19 @@ static DONORS: [Donor; 3] = [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 10)], &[(0, 2)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 9)], &[(0, 2)]], shaders: NEAR },
             Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 8)], &[(0, 2)]], shaders: LOW },
-            far(),
+            far(&[(0, 3)], &[(0, 2)]),
+        ],
+    },
+    Donor {
+        name: "boxville",
+        archive: "vehicles_vans",
+        folds: false,
+        wheelbase: 3.571,
+        slots: [
+            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 12)], &[(0, 3)]], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (2, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (1, 1)], &[(0, 11)], &[(0, 2)]], shaders: LOW },
+            far(&[(0, 6)], &[(0, 4)]),
         ],
     },
 ];
@@ -224,10 +236,11 @@ fn home(bones: &[Bone], i: usize, donor: &HashMap<&str, usize>) -> String {
     "bodyshell".to_string()
 }
 
-/// The lamp lenses follow the donor's `_glass` bone of the lamp where it has one.
+/// The lamp lenses follow the donor's `_glass` bone of the lamp where it has one. Some of the game's cars have the side
+/// last: `headlight_l_glass`, but `taillight_glass_l`.
 fn lens(name: String, donor: &HashMap<&str, usize>) -> String {
-    let glass = format!("{name}_glass");
-    if donor.contains_key(glass.as_str()) { glass } else { name }
+    let side_last = name.rsplit_once('_').map(|(lamp, side)| format!("{lamp}_glass_{side}"));
+    [Some(format!("{name}_glass")), side_last].into_iter().flatten().find(|n| donor.contains_key(n.as_str())).unwrap_or(name)
 }
 
 /// The triangles of one job, in the donor's place and on its bones.
@@ -868,8 +881,12 @@ fn named(name: &str) -> Result<&'static Donor> {
 /// Stops when `name` is not a car that can take a body and be the start of a new car, before anything slow is done.
 pub fn check_donor(name: &str) -> Result<()> {
     let fit = || DONORS.iter().filter(|d| !d.folds);
-    let names = || fit().filter(|d| d.name != ROUGH).map(|d| d.name).collect::<Vec<_>>().join(", ");
-    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car. These can: {}", names());
+    let names = || {
+        let all: Vec<_> = fit().map(|d| d.name).collect();
+        let (last, rest) = all.split_last().unwrap();
+        format!("{} and {last}", rest.join(", "))
+    };
+    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car: only {} can", names());
     Ok(())
 }
 
@@ -879,12 +896,12 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
         return Ok((named(asked)?, "you asked for it".to_string()));
     }
     let (_, base) = axles(&places(&car.bones), "the car")?;
-    let d = DONORS.iter().filter(|d| d.name != ROUGH).min_by(|a, b| (a.wheelbase - base).abs().total_cmp(&(b.wheelbase - base).abs())).unwrap();
-    let mut why = format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase);
-    if car.bones.iter().any(|b| matches!(b.name.as_str(), "door_dside_r" | "door_pside_r")) {
-        why += &format!(". The {} has no rear doors, so the car's stay shut", d.name);
-    }
-    Ok((d, why))
+    let rear = car.bones.iter().any(|b| matches!(b.name.as_str(), "door_dside_r" | "door_pside_r"));
+    // the stanier and the boxville have rear doors; a van without them still goes on the boxville
+    let fit = DONORS.iter().filter(|d| d.name == "boxville" || rear == (d.name == "stanier"));
+    let d = fit.min_by(|a, b| (a.wheelbase - base).abs().total_cmp(&(b.wheelbase - base).abs())).unwrap();
+    let of = if rear { "the car has rear doors, and of the donors with them " } else { "" };
+    Ok((d, format!("{of}its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase)))
 }
 
 /// Reads the donor's three files out of the game.
@@ -1161,6 +1178,10 @@ mod tests {
         assert_eq!(homes, ["bodyshell", "bonnet_mesh", "bonnet_mesh", "boot", "bodyshell"]);
         assert_eq!(lens("headlight_l".to_string(), &donor), "headlight_l_glass");
         assert_eq!(lens("boot".to_string(), &donor), "boot");
+        let donor = HashMap::from([("taillight_l", 0), ("taillight_glass_l", 1), ("taillight_r", 2), ("glass", 3)]);
+        for (name, bone) in [("taillight_l", "taillight_glass_l"), ("taillight_r", "taillight_r"), ("bodyshell", "bodyshell")] {
+            assert_eq!(lens(name.to_string(), &donor), bone);
+        }
     }
 
     #[test]
@@ -1169,26 +1190,23 @@ mod tests {
         let pick = |bones, asked| choose(&car(bones), asked).map(|d| d.0.name);
         assert_eq!(pick(chassis(1.3, -1.3, 0.8), None).unwrap(), "banshee");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), None).unwrap(), "zion2");
-        // the stanier only when it is asked for, also for a car with its wheelbase, and one with rear doors is told what
-        // happens to them
-        let four = || {
-            let mut bones = chassis(1.44, -1.44, 0.8);
-            bones.push(bone("door_dside_r", Some(0), [0.0; 3]));
-            bones
-        };
-        let (d, why) = choose(&car(four()), None).unwrap();
-        assert!(d.name == "zion2" && why.ends_with("The zion2 has no rear doors, so the car's stay shut"), "{why}");
-        assert_eq!(pick(four(), Some("stanier")).unwrap(), "stanier");
-        assert!(!choose(&car(chassis(1.44, -1.44, 0.8)), None).unwrap().1.contains("shut"));
+        let mut four = chassis(1.3, -1.3, 0.8);
+        four.push(bone("door_dside_r", Some(0), [0.0; 3]));
+        assert_eq!(pick(four, None).unwrap(), "stanier");
+        // a van, with and without rear doors
+        assert_eq!(pick(chassis(1.8, -1.8, 0.8), None).unwrap(), "boxville");
+        let mut van = chassis(1.8, -1.8, 0.8);
+        van.push(bone("door_dside_r", Some(0), [0.0; 3]));
+        assert_eq!(pick(van, None).unwrap(), "boxville");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), Some("banshee")).unwrap(), "banshee");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("cheetah")).unwrap_err());
-        assert!(e.ends_with("These can: banshee, zion2"), "{e}");
+        assert!(e.contains("banshee, zion2, stanier, boxville"), "{e}");
         // a new car takes no donor with a folding roof
         for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
-            assert!(e.contains(name) && e.ends_with("These can: banshee"), "{e}");
+            assert!(e.contains(name) && e.ends_with("only banshee, stanier and boxville can"), "{e}");
         }
-        assert!(["banshee", "Stanier"].iter().all(|d| check_donor(d).is_ok()));
+        assert!(["banshee", "Stanier", "boxville"].iter().all(|d| check_donor(d).is_ok()));
     }
 
     /// The size is looked at first: the whole file would go into memory.
