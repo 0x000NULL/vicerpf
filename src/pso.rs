@@ -704,8 +704,10 @@ impl<'a> Doc<'a> {
             51 | 52 => floats(4, 16)?,
             53 => floats(12, 48)?,
             54 => floats(16, 64)?,
-            74 | 75 | 77 => match t.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
-                Some(h) => h.to_le_bytes().to_vec(),
+            // a hash with a typo in it is not a name
+            74 | 75 | 77 => match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                Some(h) if (1..=8).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()) => u32::from_str_radix(h, 16)?.to_le_bytes().to_vec(),
+                Some(_) => bail!("{t:?}: a hash is 0x and up to 8 hex digits"),
                 None => joaat(t).to_le_bytes().to_vec(),
             },
             96..=98 => match t.parse::<i128>() {

@@ -1868,6 +1868,22 @@ table of structures, the code that reads them) was not found: the executable hol
 the two structure records above and no rip-relative instruction addresses them. Converting does not need
 it: each resource carries its schemas.
 
+A new resource (src/pso/build.rs). `build` makes a resource from XML with nothing in it but what the XML says, on the
+schemas of a file of the game (the donor). It keeps the donor's header, schemas, name tables (+0x40) and the list
+of 16-byte IDs (+0x50), and lays the regions out anew. These rules are from the game's own files:
+
+- One region for each type of thing, and a second one of a type only when the first would pass 1 MiB. The kind of a region is the
+  structure's name, or the type code of the member for plain values (7 for references).
+- The capacity of an array is its count. An empty array is a null reference.
+- A structure is aligned to 1 << the high byte of the u16 at +28 of its schema.
+- The fourth number of a type 51 value is its x again. Bytes no member covers are 0.
+- The head of a type 113 map starts with the bytes 01 00.
+- No region lies across two memory blocks. The page map has 8 bytes for each block after its first 0x10, with the
+  number of virtual blocks at +8 and of physical ones at +9.
+
+Checked by building files of the game again from their own XML, with themselves as the donor: 1,370 hold the same
+values after it, and 574 were refused with a reason, such as a member type it can't write.
+
 ### PSIN (`.zmt` stored as a file, type 11; src/psin.rs, src/pso.rs)
 
 Not every `.zmt` file is PSIN. Of data.rpf's 5,321 `.zmt` entries, 2,573 are PSIN files (they start
