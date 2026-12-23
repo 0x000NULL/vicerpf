@@ -107,6 +107,11 @@ fn both(path: &Path) -> Result<(Vec<Found>, Vec<Found>)> {
         ensure!(!of(true), "{shown} has only hats or glasses of a ped and not its body. A mod like that changes a ped of GTA V, and can't be made into one of its own");
         let enhanced = of(false);
         ensure!(!enhanced, "{shown} has .ydd files, but none of GTA V Legacy (resource version {YDR}): give the mod's version for Legacy, not the one for Enhanced");
+        let closed = |p: &str| [".rar", ".7z"].iter().any(|e| stem(p, e).is_some());
+        if let Some(i) = items.iter().find(|i| !of_a_mac(&i.path) && closed(&i.path)) {
+            let what = if path.is_file() && closed(&path.to_string_lossy()) { "is".into() } else { format!("has no .ydd, but it has {},", i.path) };
+            bail!("{shown} {what} a file vicerpf can't open: unpack it with 7-Zip first, and give the folder with what was in it");
+        }
         bail!("{shown} has no .ydd, so there is no ped in it");
     }
     Ok((all, hats))

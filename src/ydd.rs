@@ -505,9 +505,9 @@ fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Re
     for ped in found {
         let (name, at) = (ped.name.clone(), pedmod::at(&ped));
         let made = if names.contains(&name) {
-            Err(anyhow::anyhow!("the mod has another ped of this name: take this one with --pick {at} and give it a --name"))
+            Err(anyhow::anyhow!("the mod has another ped of this name: take this one with --pick \"{at}\" and give it a --name"))
         } else if let Err(e) = crate::newped::check_name(&name) {
-            Err(e.context(format!("take this one with --pick {at} and give it a --name")))
+            Err(e.context(format!("take this one with --pick \"{at}\" and give it a --name")))
         } else {
             pedmod::Source::of(a.ped, ped).and_then(|s| make(&s))
         };
@@ -564,8 +564,9 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     };
     let (geometries, image, wrong) = one_picture(&parts, &ytds).context(whose)?;
     let to = a.to.unwrap_or_else(|| base(&of.name));
+    let wrong = wrong.into_iter().chain(no_yft(yft.as_deref()));
     let mut notes = vec![format!("made from {}, with the bones, walk and voice of {to}{}", of.ydds[0], if a.to.is_none() { ": --to takes another ped" } else { "" })];
-    notes.extend(wrong.iter().map(|why| format!("will look wrong: {why}")));
+    notes.extend(wrong.map(|why| format!("will look wrong: {why}")));
     notes.extend(left_out(&left));
     let make = |skeleton: &[u8], pieces: &[Vec<u8>]| -> Result<Vec<Vec<u8>>> {
         let (mesh, _) = worn(&ped, &parts, Some(&geometries), &theirs(skeleton)?)?;
@@ -573,6 +574,11 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     };
     let made = crate::newped::Body::Made(&make);
     crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: to, name, out: a.out, body: Some(made), picture: Some(pedpicture::png(&image)?), notes })
+}
+
+/// What to say of a ped without a `.yft`: its vertices count in the bones of that, and the `.ydd` can have them in another order.
+fn no_yft(yft: Option<&[u8]>) -> Option<String> {
+    yft.is_none().then(|| "maybe all of it: no .yft was found, so it is on the bones in its .ydd, and those can be in another order. Give the ped's .yft with --yft".into())
 }
 
 /// The parts of a ped that are left out, a line for each reason.
@@ -601,10 +607,11 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     let (mesh, textures) = worn(&ped, &parts, joined.as_ref().map(|j| &j.1[..]), &to)?;
     let done = fill(&load(donor)?, &mesh).with_context(|| donor.display().to_string())?;
     let pictures: BTreeSet<&str> = textures.iter().map(|t| t.1.as_str()).collect();
-    let wrong: Vec<String> = match &joined {
+    let mut wrong: Vec<String> = match &joined {
         Some(j) => j.3.clone(),
         None => (pictures.len() > 1).then(|| format!("its parts have {} different textures, and all of it goes in one place that takes one: --picture puts them in one", pictures.len())).into_iter().collect(),
     };
+    wrong.extend(no_yft(yft.as_deref()));
     let bone = mesh.bones[0][0].0;
     let others: Vec<(PathBuf, Vec<u8>)> = emptied
         .iter()
@@ -776,6 +783,7 @@ mod tests {
         let parts: Vec<&Part> = ped.parts.iter().collect();
         let ytds = ["guy/head_000_r_SKIN.ytd", "guy/head_000_r.ytd", "guy/other.ytd"].map(str::to_string);
         assert_eq!(textures_of(&parts, &ytds), ytds[..1]);
+        assert!(no_yft(None).unwrap().contains("--yft") && no_yft(Some(&[])).is_none());
         let error = pieces(&[("guy/head_000_r.ydd".into(), file(&["head_000_r"]))], None).err().unwrap();
         assert!(format!("{error:#}").starts_with("guy/head_000_r.ydd: model 0 (head_000_r): it has no bones"));
     }
@@ -838,7 +846,7 @@ mod tests {
         let why = |name: &str| failed.iter().filter(|f| f.0 == name).map(|f| f.1.as_str()).collect::<Vec<_>>();
         assert_eq!((failed.len(), why("bad-name").len(), why("carl").len()), (2, 1, 0));
         assert!(matches!(why("anna")[..], [w] if w.contains("another ped of this name") && w.contains("--pick ")), "{failed:?}");
-        assert!(why("bad-name")[0].contains("--pick ") && why("bad-name")[0].contains("is not a name for a ped"), "{failed:?}");
+        assert!(why("bad-name")[0].contains("--pick \"") && why("bad-name")[0].contains("is not a name for a ped"), "{failed:?}");
         // what it says after --pick names one ped, also when another has the same name
         for f in pedmod::every(&peds).unwrap() {
             assert_eq!(pedmod::find(&peds, Some(&pedmod::at(&f))).unwrap().ydds, f.ydds);
@@ -881,6 +889,9 @@ mod tests {
         let of = |p: &Path, pick| pedmod::Source::new(p, pick);
         let error = |p: &Path, pick| format!("{:#}", of(p, pick).err().unwrap());
         assert!(error(&dir, None).ends_with("has no .ydd, so there is no ped in it"));
+        std::fs::write(dir.join("ped.rar"), b"Rar!").unwrap();
+        assert!(error(&dir, None).contains("has no .ydd, but it has ped.rar, a file vicerpf can't open: unpack it with 7-Zip first"));
+        assert!(error(&dir.join("ped.rar"), None).contains("ped.rar is a file vicerpf can't open: unpack it with 7-Zip first"));
         let body = file(&["head_000_r*"]);
         std::fs::write(dir.join("man_p.ydd"), &body).unwrap();
         assert!(error(&dir, None).contains("has only hair, hats or glasses of a ped (man_p) and not its body"));
