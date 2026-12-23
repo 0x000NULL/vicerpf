@@ -998,14 +998,15 @@ mod tests {
         });
         assert!(why(d).contains("over and over"));
         // counts and pointers that lead out of the file
-        for (o, v) in [(0xD0, u32::MAX), (0xD4, u32::MAX), (0xB0, 0x5FFF_FFF0), (0x118, 0x5FFF_FFF0)] {
+        let (short, past) = ("the data ends before", "points past the data");
+        for (o, v, what) in [(0xD0, u32::MAX, short), (0xD4, u32::MAX, short), (0xB0, 0x5FFF_FFF0, past), (0x118, 0x5FFF_FFF0, past)] {
             let d = ybn(|b| {
                 let m = mesh(b, &at, &[tri(0, 1, 2)], &[1], &[0]);
                 b.put(m + o, &v.to_le_bytes());
                 vec![(m, IDENTITY, 0x3E)]
             });
             let why = why(d);
-            assert!(why.contains("the data ends before"), "{o:X}: {why}");
+            assert!(why.contains(what), "{o:X}: {why}");
         }
         // a count without its list
         for (o, what) in [(0xB0, "a mesh has 3 vertices and no list"), (0x88, "a mesh has 1 primitives and no list"), (0x70, "a shape has 1 children and no list")] {
