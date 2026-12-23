@@ -1258,12 +1258,15 @@ write over a file. Only tested offline.
 - The rooms of an interior carry over.
 - Each GTA V material number gets the GTA VI material we picked for it, and the command lists them. A number it doesn't
   know gets `DEFAULT` and is marked.
-- What a part is and what it meets (ground, stairs, a river) goes by its GTA V flags. Flags with no match are listed with
-  what was written.
+- What a part is (ground, stairs, a river) goes by its GTA V flags, and what it meets goes by what it is. Flags with no
+  match are listed with what was written. So is a part that meets something else than its kind does in GTA V.
+- A GTA V material can say more than its number and room, for example that you can shoot through it. That is not carried
+  over yet. The command counts the shapes it was on.
 - A triangle with no area is left out and counted.
 - A mesh of more than 16,000 shapes is split.
 - It reads its own file back before it writes it, and stops if a shape isn't where it was.
-- It reads files of GTA V Legacy: a `.ybn` of resource version 43, a `.ydr` of 165.
+- It reads files of GTA V Legacy: a `.ybn` of resource version 43, a `.ydr` of 165. A `.ybn` can hold up to 64 MB once
+  inflated.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place

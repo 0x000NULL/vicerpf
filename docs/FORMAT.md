@@ -795,7 +795,7 @@ set to 0.04 (0x3D23D70A). The fields all kinds share:
 | 0x14 | float | the radius of a sphere around +0x40 that holds the shape |
 | 0x20 | 3 floats | the box's maximum; +0x2C is a margin, 0.005 in 44 of 44 shapes looked at |
 | 0x30 | 3 floats | the box's minimum (no larger than the maximum on any axis in 44 of 44) |
-| 0x40 | 3 floats | the middle of the box |
+| 0x40 | 3 floats | the middle of that sphere; often not the middle of the box |
 | 0x4C, 0x5C | u32 | the low and high half of the shape's own material, passed through `[0x14A9B33C0]` as above; 0 in the roots and meshes looked at |
 
 The kind 5 constructor adds the margin to +0x20 and takes it from +0x30 (0x140834BED to 0x140834C19).
@@ -2992,7 +2992,7 @@ byte +3 gives the primitive's type:
 
 | +3 | Primitive | Fields |
 |---|---|---|
-| 0 | triangle | u16 +0x04, +0x06 and +0x08 vertex numbers; u16 +0x0A, +0x0C and +0x0E the primitives across the edges first to second, second to third and third to first, 0xFFFF for none; bytes +0x00 to +0x02 the angle at the same edges: 0 for a flat or hollow one, `floor(angle * 255 / pi)` and at least 1 for one that sticks out, 0xFF with no neighbour |
+| 0 | triangle | u16 +0x04, +0x06 and +0x08 vertex numbers; u16 +0x0A, +0x0C and +0x0E the primitives across the edges first to second, second to third and third to first, 0xFFFF for none; bytes +0x00 to +0x02 the angle at the same edges: 0 for a flat or hollow one, `floor(angle * 255 / pi)` and at least 1 for one that sticks out. 0xFF never has a neighbour, but an edge can have an angle and no neighbour |
 | 1 | sphere | u16 +0x00 the centre vertex, f32 +0x04 the radius |
 | 2 | capsule | u16 +0x00 and +0x08 the two end vertices, f32 +0x04 the radius |
 | 3 | box | u16 +0x04, +0x06, +0x08 and +0x0A four corner vertices, no two of them on one edge |

@@ -13,8 +13,8 @@
 //! - A material is a u64: the low byte its number, bits 16 to 20 the room of an interior.
 //!
 //! What is written is what every `.zbn` of the game has (docs/FORMAT.md, "Type 6 (zbn): shapes"): one kind 6 root, its
-//! children kind 5 meshes. A GTA V mesh becomes a mesh, and shapes that aren't meshes go together into one for each
-//! set of flags.
+//! children kind 5 meshes. A GTA V mesh becomes a mesh, and shapes that aren't meshes and are near each other go
+//! together into one for each set of flags.
 
 use crate::bound::{self, place, then, Prim, IDENTITY};
 use crate::world::R;
@@ -32,6 +32,9 @@ const MOST_SHARED: usize = 64 << 20;
 
 /// The most primitives put in one mesh: the largest of the game has 19,596. Four corners each still fit a u16.
 const MOST: usize = 16_000;
+
+/// The most meshes of a file.
+const MOST_MESHES: usize = 0x8000;
 
 /// How far a shape reaches past its surface, and how far the game's boxes and spheres do past the vertices.
 const MARGIN: f32 = 0.005;
@@ -76,10 +79,22 @@ const FLAGS: &[(u64, u64)] = &[
     (0x4000_0000, 0x3E0_0A00), (0x8000_0002, 0x61_0000), (0x8000_003C, 0x20_07D3_3E40),
 ];
 
-/// The pair for GTA V's flags, and whether it is theirs: else the one for their first bits, else a solid piece.
-fn pair(gta5: u32) -> ((u64, u64), bool) {
+/// What a piece of GTA V's meets as a rule, by what it is. A file that says something else is told that it's lost: what
+/// a piece meets in GTA VI comes from `FLAGS`.
+const MEETS: &[(u32, u32)] = &[
+    (0x3E, 0x07F3_BEC0), (0x3C, 0x07F3_BEC0), (0x1C, 0x07F3_BEC0), (0x02, 0x61_0000), (0x8_0000, 0x05F3_3EC4),
+    (0x4000_0000, 0x03E0_0200),
+];
+
+/// GTA V's flags of a child: what it is and what it meets.
+type Flags = (u32, u32);
+
+/// The pair for GTA V's flags, and whether it is theirs: else the one for their first bits, else a solid piece. One that
+/// meets everything is as good as the rule.
+fn pair((is, meets): Flags) -> ((u64, u64), bool) {
     let find = |f: u32| FLAGS.iter().find(|p| p.0 == f as u64);
-    find(gta5).map_or((*find(gta5 & 0x3E).unwrap_or(&FLAGS[0]), false), |p| (*p, true))
+    let rule = meets == u32::MAX || MEETS.contains(&(is, meets));
+    find(is).map_or((*find(is & 0x3E).unwrap_or(&FLAGS[0]), false), |p| (*p, rule))
 }
 
 /// The GTA VI material for a GTA V number, and whether we know the number.
@@ -99,6 +114,14 @@ fn material_id(name: &str) -> u16 {
 /// GTA V's bits of a material that are kept: its number and the room of an interior.
 const KEPT: u64 = 0x1F_00FF;
 
+/// Those that say something else about it, and have no place in GTA VI that we know. From bit 40 on is a colour for the
+/// editor.
+const LOST: u64 = 0xFF_FFFF_FFFF & !KEPT;
+
+/// Shapes that aren't meshes share one when their middles are in the same cube of this many metres: a step of a mesh is
+/// its size over 65,534.
+const NEAR: f32 = 256.0;
+
 /// The GTA VI material for GTA V's.
 fn made(gta5: u64) -> u64 {
     material_id(material(gta5 as u8).0) as u64 | gta5 & 0x1F_0000
@@ -109,9 +132,20 @@ const NAMES: [&str; 5] = ["triangle", "sphere", "capsule", "box", "cylinder"];
 /// Primitives over one vertex list, with the same flags.
 #[derive(Default)]
 struct Mesh {
-    flags: u32,
+    flags: Flags,
     positions: Vec<[f32; 3]>,
     prims: Vec<Prim>,
+    /// how many of them have `LOST` bits, and which bits
+    lost: (usize, u64),
+}
+
+impl Mesh {
+    /// `KEPT` of a material, and the rest counted.
+    fn keep(&mut self, material: u64) -> u64 {
+        self.lost.0 += (material & LOST != 0) as usize;
+        self.lost.1 |= material & LOST;
+        material & KEPT
+    }
 }
 
 struct Walk<'a> {
@@ -119,8 +153,8 @@ struct Walk<'a> {
     /// bytes read so far, a shape read twice counted twice
     used: usize,
     out: Vec<Mesh>,
-    /// what isn't a mesh, by flags
-    simple: BTreeMap<u32, Mesh>,
+    /// what isn't a mesh, by flags and cube of `NEAR`
+    simple: BTreeMap<(Flags, [i32; 3]), Mesh>,
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -142,7 +176,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn shape(&mut self, o: usize, m: &[f32; 16], flags: u32, depth: usize) -> Result<()> {
+    fn shape(&mut self, o: usize, m: &[f32; 16], flags: Flags, depth: usize) -> Result<()> {
         ensure!(depth < 16, "shapes nested deeper than 16");
         self.spend(0x70)?;
         match self.r.u8(o + 0x10)? {
@@ -163,7 +197,7 @@ impl Walk<'_> {
                             *f = self.r.f32(at + 64 * i + 4 * k)?;
                         }
                     }
-                    let flags = each.map_or(Ok(flags), |at| self.r.u32(at + 8 * i))?;
+                    let flags = each.map_or(anyhow::Ok(flags), |at| Ok((self.r.u32(at + 8 * i)?, self.r.u32(at + 8 * i + 4)?)))?;
                     self.shape(c, &then(&own, m), flags, depth + 1)?;
                 }
             }
@@ -173,7 +207,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn mesh(&mut self, o: usize, m: &[f32; 16], flags: u32) -> Result<()> {
+    fn mesh(&mut self, o: usize, m: &[f32; 16], flags: Flags) -> Result<()> {
         let (nv, np) = (self.r.u32(o + 0xD0)? as usize, self.r.u32(o + 0xD4)? as usize);
         let (scale, offset) = (self.r.f3(o + 0x90)?, self.r.f3(o + 0xA0)?);
         if np == 0 {
@@ -184,12 +218,12 @@ impl Walk<'_> {
         (self.r.bytes(vertices, 6 * nv)?, self.r.bytes(prims, 16 * np)?);
         self.spend(6 * nv + 16 * np)?;
         let r = &self.r;
-        let (materials, index) = (r.ptr(o + 0xF0)?, r.ptr(o + 0x118)?);
+        let (materials, index, count) = (r.ptr(o + 0xF0)?, r.ptr(o + 0x118)?, r.u8(o + 0x120)?);
         let (vertices, prims) = (r.bytes(vertices, 6 * nv)?, r.bytes(prims, 16 * np)?);
         let u16_at = |b: &[u8], k: usize| u16::from_le_bytes([b[k], b[k + 1]]);
         let positions: Vec<[f32; 3]> = vertices.chunks_exact(6).map(|v| place(m, std::array::from_fn(|k| u16_at(v, 2 * k) as i16 as f32 * scale[k] + offset[k]))).collect();
         ensure!(positions.iter().flatten().all(|c| c.is_finite()), "a collision position is not a number");
-        let mut out = Mesh { flags, positions, prims: Vec::with_capacity(np) };
+        let mut out = Mesh { flags, positions, prims: Vec::with_capacity(np), lost: (0, 0) };
         for (i, p) in prims.chunks_exact(16).enumerate() {
             let kind = p[0] & 7;
             let at = match kind {
@@ -202,9 +236,14 @@ impl Walk<'_> {
             ensure!(at.iter().all(|&v| (v as usize) < nv), "primitive {i} names a vertex past the {nv}");
             let radius = if matches!(kind, 1 | 2 | 4) { f32::from_le_bytes(p[4..8].try_into()?) } else { 0.0 };
             let material = match (materials, index) {
-                (Some(list), Some(index)) => r.u32(list + 8 * r.u8(index + i)? as usize)? as u64 & KEPT,
+                (Some(list), Some(index)) => {
+                    let n = r.u8(index + i)?;
+                    ensure!(n < count, "primitive {i} names material {n} of {count}");
+                    r.u32(list + 8 * n as usize)? as u64 | (r.u32(list + 8 * n as usize + 4)? as u64) << 32
+                }
                 _ => 0,
             };
+            let material = out.keep(material);
             out.prims.push(solid(m, Prim { kind, at: at.map(u32::from), radius, material }, &out.positions)?);
         }
         self.out.push(out);
@@ -212,7 +251,7 @@ impl Walk<'_> {
     }
 
     /// A shape that isn't a mesh, as a primitive.
-    fn simple(&mut self, o: usize, kind: u8, m: &[f32; 16], flags: u32) -> Result<()> {
+    fn simple(&mut self, o: usize, kind: u8, m: &[f32; 16], flags: Flags) -> Result<()> {
         let r = &self.r;
         let (radius, margin, centre) = (r.f32(o + 0x14)?, r.f32(o + 0x2C)?, r.f3(o + 0x40)?);
         let (high, low) = (r.f3(o + 0x20)?, r.f3(o + 0x30)?);
@@ -227,11 +266,14 @@ impl Walk<'_> {
             13 => (4, ends(1, half[1]), half[0]),
             k => bail!("a shape of kind {k}, which vicerpf does not convert"),
         };
-        let material = r.u32(o + 0x4C)? as u64 & KEPT;
-        let to = self.simple.entry(flags).or_insert_with(|| Mesh { flags, ..Default::default() });
+        let material = r.u32(o + 0x4C)? as u64 | (r.u32(o + 0x5C)? as u64) << 32;
+        let placed: Vec<_> = corners.iter().map(|&c| place(m, c)).collect();
+        ensure!(placed.iter().flatten().all(|c| c.is_finite()), "a collision position is not a number");
+        let cube = place(m, centre).map(|c| (c / NEAR).round() as i32);
+        let to = self.simple.entry((flags, cube)).or_insert_with(|| Mesh { flags, ..Default::default() });
         let first = to.positions.len() as u32;
-        to.positions.extend(corners.iter().map(|&c| place(m, c)));
-        ensure!(to.positions[first as usize..].iter().flatten().all(|c| c.is_finite()), "a collision position is not a number");
+        to.positions.extend(placed);
+        let material = to.keep(material);
         let at = std::array::from_fn(|k| first + k.min(corners.len() - 1) as u32);
         to.prims.push(solid(m, Prim { kind, at, radius, material }, &to.positions)?);
         Ok(())
@@ -269,7 +311,7 @@ fn read(d: &[u8]) -> Result<Vec<Mesh>> {
         v => bail!("a resource of version {v}: give a .ybn or a .ydr"),
     };
     let mut w = Walk { r, used: 0, out: Vec::new(), simple: BTreeMap::new() };
-    w.shape(root, &IDENTITY, FLAGS[0].0 as u32, 0)?;
+    w.shape(root, &IDENTITY, MEETS[0], 0)?;
     w.out.extend(w.simple.into_values());
     Ok(w.out)
 }
@@ -414,7 +456,9 @@ pub struct Notes {
     /// triangles too thin to have a side: left out
     pub thin: usize,
     /// GTA V's flags `pair` has no match for: how many meshes have them
-    pub flags: BTreeMap<u32, usize>,
+    pub flags: BTreeMap<Flags, usize>,
+    /// primitives read whose material says more than a GTA VI one, and in which bits
+    pub lost: (usize, u64),
 }
 
 /// Triangles' neighbours over each side and how the two meet there, as the file has them: a byte a side (0 flat or
@@ -575,10 +619,12 @@ fn write(meshes: &[Mesh]) -> Result<(Vec<u8>, Notes, Vec<Wrote<'_>>)> {
                 children.push((c, flags));
             }
         }
+        notes.lost = (notes.lost.0 + m.lost.0, notes.lost.1 | m.lost.1);
         all.push((m, wrote));
     }
     ensure!(!children.is_empty(), "no collision in it");
-    ensure!(children.len() <= u16::MAX as usize, "{} meshes in one file", children.len());
+    // a tree over them has a node less than twice as many, and a node's number is a u16
+    ensure!(children.len() <= MOST_MESHES, "{} meshes in one file, and the most is {MOST_MESHES}: split it", children.len());
     notes.meshes = children.len();
     let n = children.len();
     let boxes: Vec<_> = children.iter().map(|c| c.0 .1).collect();
@@ -652,15 +698,14 @@ pub fn print(from: &Path, out: &Path, json: bool) -> Result<()> {
     ensure!(out.extension().is_some_and(|e| e.eq_ignore_ascii_case("zbn")), "{}: give the .zbn file to write", out.display());
     ensure!(!out.exists(), "{} is there already: give another name", out.display());
     let (file, n) = convert(&std::fs::read(from).with_context(shown)?).with_context(shown)?;
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
-    }
-    std::fs::write(out, &file).with_context(|| out.display().to_string())?;
+    let bytes = file.len();
+    ydr::write_new(&[(out, file)])?;
     let kinds: Vec<(&str, usize)> = NAMES.into_iter().zip(n.kinds).filter(|k| k.1 > 0).collect();
     if json {
-        println!("{}", serde_json::json!({ "file": out, "bytes": file.len(), "meshes": n.meshes, "shapes": kinds.iter().copied().collect::<BTreeMap<_, _>>(),
+        println!("{}", serde_json::json!({ "file": out, "bytes": bytes, "meshes": n.meshes, "shapes": kinds.iter().copied().collect::<BTreeMap<_, _>>(),
             "materials": n.materials.iter().map(|(&k, c)| serde_json::json!({ "gta5": k, "gta6": material(k).0, "known": material(k).1, "shapes": c })).collect::<Vec<_>>(),
-            "left_out": { "thin_triangles": n.thin }, "flags_not_known": n.flags.iter().map(|(&f, c)| serde_json::json!({ "gta5": f, "gta6": pair(f).0 .0, "meshes": c })).collect::<Vec<_>>() }));
+            "left_out": { "thin_triangles": n.thin }, "flags_not_known": n.flags.iter().map(|(&f, c)| serde_json::json!({ "gta5": f.0, "gta5_meets": f.1, "gta6": pair(f).0 .0, "gta6_meets": pair(f).0 .1, "meshes": c })).collect::<Vec<_>>(),
+            "material_bits_lost": { "shapes": n.lost.0, "bits": n.lost.1 } }));
         return Ok(());
     }
     let plural = |k: &str, c: usize| match (c, k) { (1, _) => format!("1 {k}"), (_, "box") => format!("{c} boxes"), _ => format!("{c} {k}s") };
@@ -673,7 +718,11 @@ pub fn print(from: &Path, out: &Path, json: bool) -> Result<()> {
         println!("  left out: {} too thin to have a side", plural("triangle", n.thin));
     }
     for (&f, c) in &n.flags {
-        println!("  flags 0x{f:X} have no match: {} written with 0x{:X}", if *c == 1 { "1 mesh".to_string() } else { format!("{c} meshes") }, pair(f).0 .0);
+        let ((is, meets), _) = pair(f);
+        println!("  flags 0x{:X} that meet 0x{:X} have no match: {} written with 0x{is:X} that meet 0x{meets:X}", f.0, f.1, if *c == 1 { "1 mesh".to_string() } else { format!("{c} meshes") });
+    }
+    if n.lost.0 > 0 {
+        println!("  {} with more on the material than its number and room (bits 0x{:X}): not carried over", plural("shape", n.lost.0), n.lost.1);
     }
     Ok(())
 }
@@ -709,6 +758,7 @@ mod tests {
         o.put(at + 0x10, &[8]);
         o.floats(at + 0x90, &[0.01; 3]);
         o.put(at + 0xD0, &[(positions.len() as u32).to_le_bytes(), (rows.len() as u32).to_le_bytes()].concat());
+        o.put(at + 0x120, &[materials.len() as u8]);
         let positions: Vec<u8> = positions.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
         let materials: Vec<u8> = materials.iter().flat_map(|&m| (m as u64).to_le_bytes()).collect();
         for (to, b) in [(0xB0, positions), (0x88, rows.concat()), (0xF0, materials), (0x118, index.to_vec())] {
@@ -804,6 +854,7 @@ mod tests {
         let (z, m, notes) = made_of(&d);
         assert_eq!((m.len(), notes.meshes, notes.kinds, notes.thin), (1, 1, [3, 0, 0, 0, 0], 0));
         assert_eq!(notes.materials, BTreeMap::from([(1, 1), (4, 2)]));
+        assert_eq!(notes.lost, (2, 0xAB00_0100), "of 0xAB030104, which two triangles have");
         let find = |t: [usize; 3]| {
             let t = t.map(|v| place(&TURNED, at[v].map(|c: i16| c as f32 / 100.0)));
             m[0].prims.iter().position(|p| corners(&m[0], p).iter().zip(t).all(|(&a, b)| close(a, b))).unwrap()
@@ -951,12 +1002,31 @@ mod tests {
     }
 
     #[test]
+    fn shapes_far_apart_are_not_in_one_mesh() {
+        let d = ybn(|o| {
+            let b = simple(o, 3, [-1.0; 3], [1.0; 3], [1.7, 0.04], 1);
+            [0.0, -20.0, 8000.0].map(|x| (b, std::array::from_fn(|k| if k == 12 { x } else { IDENTITY[k] }), 0x3E)).to_vec()
+        });
+        let (_, m, _) = made_of(&d);
+        assert_eq!(m.iter().map(|m| m.prims.len()).collect::<Vec<_>>(), [2, 1]);
+    }
+
+    #[test]
+    fn more_meshes_than_a_tree_can_number_are_refused() {
+        let prim = Prim { kind: 1, at: [0; 4], radius: 1.0, material: 0 };
+        let of = |n: usize| write(&(0..n).map(|i| Mesh { flags: MEETS[0], positions: vec![[i as f32, 0.0, 0.0]], prims: vec![prim], lost: (0, 0) }).collect::<Vec<_>>()).map(|w| w.1.meshes);
+        assert_eq!(of(MOST_MESHES).unwrap(), MOST_MESHES);
+        assert!(of(MOST_MESHES + 1).unwrap_err().to_string().contains("32769 meshes in one file"));
+    }
+
+    #[test]
     fn flags_and_materials_without_a_match_are_told() {
         let of = |f: u32| made_of(&ybn(|o| vec![(mesh(o, &[[0, 0, 0], [100, 0, 0], [0, 100, 0]], &[tri(0, 1, 2)], &[250], &[0]), IDENTITY, f)])).2;
         assert_eq!(of(0x4000_0000).flags, BTreeMap::new());
         let n = of(0x4000_003C);
-        assert_eq!((n.flags, n.materials), (BTreeMap::from([(0x4000_003C, 1)]), BTreeMap::from([(250, 1)])));
-        assert_eq!((pair(0x4000_003C).0 .0, pair(0x100).0 .0), (0x3C, 0x3E));
+        assert_eq!((n.flags, n.materials, n.lost), (BTreeMap::from([((0x4000_003C, u32::MAX), 1)]), BTreeMap::from([(250, 1)]), (0, 0)));
+        assert_eq!([(0x4000_003C, 0), (0x100, 0), (0x3E, 0)].map(|f| (pair(f).0 .0, pair(f).1)), [(0x3C, false), (0x3E, false), (0x3E, false)]);
+        assert!(MEETS.iter().all(|&f| pair(f).1 && pair((f.0, u32::MAX)).1), "each rule has its pair");
         assert_eq!((material(250), material(4)), (("DEFAULT", false), ("ROAD_TARMAC", true)));
         assert!(MATERIALS.windows(2).all(|m| m[0].0 < m[1].0));
     }
@@ -979,6 +1049,7 @@ mod tests {
         let one = |r: [u8; 16], m: [f32; 16]| ybn(move |o| vec![(mesh(o, &at, &[r], &[1], &[0]), m, 0x3E)]);
         assert!(why(one(tri(0, 1, 3), IDENTITY)).contains("names a vertex past the 3"));
         assert!(why(one(row(5, &[], None), IDENTITY)).contains("is of type 5"));
+        assert!(why(ybn(|o| vec![(mesh(o, &at, &[tri(0, 1, 2)], &[1, 2], &[2]), IDENTITY, 0x3E)])).contains("names material 2 of 2"));
         assert!(why(one(tri(0, 1, 2), [f32::NAN; 16])).contains("not a number"));
         assert!(why(one(row(1, &[], Some(f32::INFINITY)), IDENTITY)).contains("a sphere of radius inf"));
         assert!(why(one(row(1, &[], Some(-1.0)), IDENTITY)).contains("a sphere of radius -1"));

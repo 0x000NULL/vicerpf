@@ -348,7 +348,7 @@ fn with_textures(m: &Model, name: &str, v: &[u8], p: &[u8]) -> Result<(Vec<u8>, 
 }
 
 /// Writes the files, none of which may be there. When one fails, those before it are taken away again.
-fn write_new(files: &[(&Path, Vec<u8>)]) -> Result<()> {
+pub(crate) fn write_new(files: &[(&Path, Vec<u8>)]) -> Result<()> {
     let mut made = Vec::new();
     let all = files.iter().try_for_each(|(to, bytes)| {
         if let Some(dir) = to.parent() {
