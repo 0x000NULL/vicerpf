@@ -695,7 +695,10 @@ UTF-8. A refusal names the file and says what to give instead.
   gives a 128 x 128 texture of `ttdb_ui.ttpf` 256 x 256 and reads the store back). A size the store has no readable texture of is refused,
   and in a store named `_<i>_<n>` (`ttdb_maps_3_7`) a texture whose hash & n is not i: the error names
   the store it belongs in. `mod pack` and `mod check` warn for each one added, naming the file and the hash,
-  since a misspelt name adds a texture nothing reads. Seen in game: three added to `ttdb_ui.ttpf`,
+  since a misspelt name adds a texture nothing reads. They also warn when a picture with half see-through
+  pixels (more than 1 in 20) ends up as BC1, which has none, and name the next larger size at which the store
+  has a BC7 or BC3 texture. `ttdb_props.ttpf` has only BC1 at 256 x 128, for example, and BC7 at 256 x 256.
+  Seen in game: three added to `ttdb_ui.ttpf`,
   drawn by name in a phone screen (each declared in its flow as a tiled texture resource).
 - `<entry>.glb`, a model (`.zdr`, `.zdd`, `.zft`) as `convert` wrote it, edited. The moved vertices, normals
   and texture coordinates (every UV set the entry has) go back into the entry's own vertex data, the bounds and the meshlet radii

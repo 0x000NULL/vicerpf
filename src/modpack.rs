@@ -800,7 +800,7 @@ fn store(src: &Path, rel: &str, files: Vec<(Vec<String>, PathBuf)>, dest: Option
     }
     let (edits, errors) = ttpf::edits(&st, &members, r.stored);
     r.errors.extend(errors.into_iter().map(|e| format!("{rel}/{e}")));
-    r.warnings.extend(ttpf::added(&edits).into_iter().map(|w| format!("{rel}/{w}")));
+    r.warnings.extend(ttpf::added(&edits).into_iter().chain(ttpf::hardened(&edits)).map(|w| format!("{rel}/{w}")));
     let Some(dest) = dest else {
         if let Err(e) = ttpf::check(&st, &edits) {
             r.errors.push(format!("{rel}: {e:#}"));

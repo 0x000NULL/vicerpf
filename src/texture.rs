@@ -234,6 +234,19 @@ pub struct Image {
     pub px: Vec<u8>,
 }
 
+impl Image {
+    /// Whether more than 1 in 20 of its pixels are half see-through (alpha 16 to 239): glass or smoke, not the soft
+    /// edge of a cutout. BC1 cannot hold them.
+    pub fn half_clear(&self) -> bool {
+        let (step, at) = match self.kind {
+            Px::Rgba8 => (4, 3),
+            Px::Rgba16 => (8, 7),
+            Px::Grey16 => return false,
+        };
+        self.px.chunks_exact(step).filter(|p| (16..240).contains(&p[at])).count() * 20 > self.px.len() / step
+    }
+}
+
 /// The `w` x `h` elements `lv` of DXGI format `dxgi` as pixels. A format of fewer channels fills the
 /// others: R8 and A8 as grey (A8's alpha in the grey), R8G8 and R16G16 with blue 0, all opaque. R16G16_FLOAT
 /// keeps its bits as R16_FLOAT does in the grey; R10G10B10A2's samples are widened by repeating their

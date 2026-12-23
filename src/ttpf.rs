@@ -258,6 +258,12 @@ impl Store {
         same.iter().copied().min_by_key(|t| (rank(&t), std::cmp::Reverse(count(&t)), t.index))
     }
 
+    /// The smallest other size that holds `w` x `h` and at which `donor` gives BC7 or BC3.
+    fn soft_size(&self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let fits = |t: &&bcpack::ttpf::Texture| t.width >= w && t.height >= h && (t.width, t.height) != (w, h) && [99, 98, 78, 77].contains(&t.dxgi) && readable(self.platform, t);
+        self.textures.iter().filter(fits).map(|t| (t.width, t.height)).min_by_key(|&(a, b)| (a as u64 * b as u64, a))
+    }
+
     /// `t` for texture.rs (without its bytes), and the chunk words its levels fill.
     fn layout(&self, t: &bcpack::ttpf::Texture) -> Result<(texture::Texture, Range<usize>)> {
         let (tex, total) = self.form(t)?;
@@ -520,6 +526,8 @@ pub struct Edit {
     file: String,
     /// a texture the store has, given at another size: written as an added one, its old entry replaced
     replaces: bool,
+    /// its picture has half see-through pixels and its format, BC1, none: the smallest larger size with a form that keeps them
+    hard: Option<Option<(u32, u32)>>,
 }
 
 impl Edit {
@@ -617,14 +625,17 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
         }
         let one = || -> Result<Option<Edit>> {
             let (mut tex, k) = st.texture(t)?;
-            let mut changed = false;
+            let (mut changed, mut soft) = (false, false);
             for (m, p) in &fs {
                 let file = std::fs::read(p)?;
                 let mut bytes = tex.data.clone();
                 changed |= if m.to_ascii_lowercase().ends_with(".dds") {
+                    soft = false;
                     texture::replace_dds(&mut bytes, &tex, &texture::read_dds(&tex, &file).with_context(|| format!("reading {}", p.display()))?)?
                 } else {
-                    texture::replace(&mut bytes, &tex, &texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?)?
+                    let img = texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?;
+                    soft = img.half_clear();
+                    texture::replace(&mut bytes, &tex, &img)?
                 };
                 tex.data = bytes;
             }
@@ -650,7 +661,7 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
                 (st.index[i..i + 16].try_into().unwrap(), k.clone().map(|k| vstart(st.words[k + 1]) - vstart(st.words[k])).collect())
             });
             let k = if new.is_some() { 0..0 } else { k };
-            Ok(Some(Edit { hash, k, new, codec: if stored { 0 } else { ZLIB }, chunks, level0, file: fs.last().unwrap().0.clone(), replaces }))
+            Ok(Some(Edit { hash, k, new, codec: if stored { 0 } else { ZLIB }, chunks, level0, file: fs.last().unwrap().0.clone(), replaces, hard: (soft && (70..=72).contains(&t.dxgi)).then(|| st.soft_size(t.width, t.height)) }))
         };
         match one() {
             Ok(e) => out.extend(e),
@@ -664,6 +675,12 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
 /// A warning for each of `edits` that adds a texture: a misspelt name adds one too, and nothing reads it.
 pub fn added(edits: &[Edit]) -> Vec<String> {
     edits.iter().filter(|e| !e.replaces).filter_map(|e| Some(format!("{}: no such texture, so it is added as {:016x}; the game reads it only where something names it", e.added()?, e.hash))).collect()
+}
+
+/// A warning for each of `edits` whose picture is half see-through in a format that is not (BC1).
+pub fn hardened(edits: &[Edit]) -> Vec<String> {
+    let size = |s: Option<(u32, u32)>| s.map_or(String::new(), |(w, h)| format!("; saved at {w} x {h} it keeps them"));
+    edits.iter().filter_map(|e| Some(format!("{}: it has half see-through pixels, but at its size it is stored as BC1, where each pixel is solid or clear{}", e.file, size(e.hard?)))).collect()
 }
 
 /// `st` with `edits` (from `edits`) into `out`: the header, table and index as they were but for the
@@ -1168,6 +1185,18 @@ pub(crate) mod tests {
         let bytes = std::fs::read(&out).unwrap();
         let end = vstart(*new.words.last().unwrap());
         assert_eq!((u64::from_le_bytes(bytes[8..16].try_into().unwrap()) & 0xFF_FFFF_FFFF, end), (0x14000, 0x14000));
+
+        // half see-through in BC1: a warning, with a size that keeps it where the store has one
+        let glass = dir.join("glass.png");
+        std::fs::write(&glass, flat_png(64, [255, 0, 255, 71])).unwrap();
+        let glass = [("0000000000000003.png".to_string(), glass)];
+        let mut st2 = Store::open(&src).unwrap();
+        assert!(hardened(&edits(&st2, &files, false).0).is_empty());
+        let w = hardened(&edits(&st2, &glass, false).0);
+        assert!(w.len() == 1 && w[0].starts_with("0000000000000003.png: ") && w[0].ends_with("solid or clear"), "{w:?}");
+        st2.textures[1].dxgi = 99;
+        let w = hardened(&edits(&st2, &glass, false).0);
+        assert!(w.len() == 1 && w[0].ends_with("; saved at 256 x 256 it keeps them"), "{w:?}");
 
         // stored, as `mod live` packs first; then edited in place
         let (e, errors) = edits(&st, &files[..1], true);
