@@ -12,6 +12,10 @@ The whole path below the game folder has to match, because two texture stores ca
 
 The list of rebuilt files is made once, when the loader starts. If one of them can't be opened later, the game gets its own file and the log says so.
 
+A mod can also bring an archive the game folder doesn't have (since v0.2.6). The game asks for an archive's attributes before it opens it, so the loader answers that too.
+
+An `.rpf` that is empty or starts with zeros isn't used. A copy that stopped halfway can look like that.
+
 ## Loose files
 
 For files in `mods\loose`, the loader hooks the game's `fiDevice::GetDevice`. The game asks it who holds a path like `common:/data/version.txt`. If a mod has that file, the loader answers with the game's own class for a folder on disk, pointed at the mod's folder. Every other path, and every write, goes on as before.
@@ -20,9 +24,13 @@ For files in `mods\loose`, the loader hooks the game's `fiDevice::GetDevice`. Th
 
 1. The loader puts each file from a `stream` folder into the game's streamer first.
 2. When a game archive registers a file of the same type with the same hash, it gets the loose one instead. Models are matched by their 64-bit hash, because archives give them no 32-bit one.
-3. A file no archive has is added once the game has registered none of its type for 2 seconds.
+3. A file no archive has is added when the game has registered its start-up packs, before it reads the cars (since v0.2.6). If those packs have no file of its type, it waits until the game has registered one, and then none for 2 seconds. Older loaders always waited like that, which was too late for a new car.
 
 These files are read once, at the start. They're the 16-byte `RSC8` header and then the contents, not compressed. A file whose length doesn't match its header is left out. A compressed `.ztyp` crashed the game, so don't compress them.
+
+If the game refuses a loose file, it keeps its own and the log says so (since v0.2.6). That happens with a file made for another version of the game.
+
+The game can drop loose files when you load a save. The loader puts them back then (since v0.2.6). We've only seen that in our test program. In the game they stayed in the one load we checked.
 
 ## How it finds the game's functions
 

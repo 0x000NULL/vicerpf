@@ -34,7 +34,7 @@ To get a newer one, run the same command again with the newest vicerpf.
 |---|---|
 | `vicerpf_mods.dll` | The mod loader |
 | `vicerpf_mods.log` | What the loader did the last time the game ran |
-| `rpf` | The changed copies of the game's archives |
+| `rpf` | The changed copies of the game's archives, and archives a mod adds |
 | `loose` | Changed files that aren't in an archive |
 | `vicerpf` | vicerpf's own list of your mods and their load order. Don't change it by hand. |
 

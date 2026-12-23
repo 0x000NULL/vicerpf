@@ -365,7 +365,7 @@
   },
   "rename": {
    "since": "0.5.0",
-   "about": "Write a copy of an archive with an entry renamed: it keeps its contents and its place",
+   "about": "Write a copy of an archive with an entry renamed: it keeps its contents",
    "usage": "vicerpf rename [OPTIONS] --out <OUT> <PATH> <NAME>",
    "arguments": [
     {
@@ -374,7 +374,7 @@
     },
     {
      "name": "<NAME>",
-     "text": "Its new name, with its extension (`setup2.xml`, `foo.zmt`)"
+     "text": "Its new name, with its extension (`setup2.xml`, `foo.zmt`): it stays in its folder. With a folder (`data/foo.zmt`) it is the whole path in the archive, and `/foo.zmt` puts it in no folder"
     }
    ],
    "options": [
@@ -408,6 +408,16 @@
      "name": "-o, --out <OUT>",
      "text": "",
      "since": "0.2.0"
+    },
+    {
+     "name": "--like <LIKE>",
+     "text": "Take the other columns of this entry of the archive, of the same type (a stock prop's, for a new prop)",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--textures <TEXTURES>",
+     "text": "The model's texture list, by name or 16-digit hash (default: the textures the model names)",
+     "since": "0.10.0"
     }
    ]
   },
@@ -435,6 +445,11 @@
      "name": "--only",
      "text": "The folder's files are the only entries: a new archive, laid out (columns, encryption) as `archive` is",
      "since": "0.5.0"
+    },
+    {
+     "name": "--like <LIKE>",
+     "text": "Added entries take the other columns of this entry of `archive`, of the same type (a stock prop's, for new props)",
+     "since": "0.10.0"
     }
    ]
   },
@@ -451,7 +466,7 @@
    "options": [
     {
      "name": "--data",
-     "text": "Also decode every entry",
+     "text": "Also decode every entry (every texture of a store)",
      "since": "0.2.0"
     },
     {
@@ -679,9 +694,50 @@
     }
    ]
   },
+  "car": {
+   "since": "0.10.0",
+   "about": "Makes a car mod: `copy` adds one of the game's cars again under a new name"
+  },
+  "car copy": {
+   "since": "0.10.0",
+   "about": "Write a mod that adds one of the game's cars again under a new name, with its own handling, class and shown name and the same models, sound and parts; every car of the game stays as it is",
+   "usage": "vicerpf car copy [OPTIONS] --game <GAME> --out <OUT> <CAR> <NAME>",
+   "arguments": [
+    {
+     "name": "<CAR>",
+     "text": "The car to copy, by its model name (banshee)"
+    },
+    {
+     "name": "<NAME>",
+     "text": "The new car's name: 1 to 15 of a-z, 0-9 and _"
+    }
+   ],
+   "options": [
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder",
+     "since": "0.10.0"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The mod folder to write, for `mod install`: a new one, or an empty one",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--shown <SHOWN>",
+     "text": "The name players see (default: the new car's name)",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--mods <MODS>",
+     "text": "The mods folder whose mods may not have the new name (default: the --layer's, as for `mod install`)",
+     "since": "0.10.0"
+    }
+   ]
+  },
   "gta5": {
    "since": "0.9.7",
-   "about": "Reads GTA V mods, with no game folder: `ls` lists what is in one"
+   "about": "Turns GTA V mods into GTA VI ones: `ls` lists what is in a mod, `model` and `car` write a .glb, and the others convert it"
   },
   "gta5 ls": {
    "since": "0.9.7",
@@ -697,8 +753,8 @@
   },
   "gta5 handling": {
    "since": "0.9.7",
-   "about": "A car's values from a GTA V handling.meta as a mod for one GTA VI car; fields GTA VI has no match for are listed",
-   "usage": "vicerpf gta5 handling [OPTIONS] --to <TO> --out <OUT> <META>",
+   "about": "The cars of a GTA V handling.meta as a mod for the GTA VI cars of the same name, or one car's for the car --to names",
+   "usage": "vicerpf gta5 handling [OPTIONS] --out <OUT> <META>",
    "arguments": [
     {
      "name": "<META>",
@@ -708,18 +764,231 @@
    "options": [
     {
      "name": "--to <TO>",
-     "text": "The GTA VI car that gets the values, by its handling name (banshee)",
+     "text": "The GTA VI car that gets one car's values, by its handling name (banshee)",
      "since": "0.9.7"
     },
     {
      "name": "--car <CAR>",
-     "text": "The car in the handling.meta, when it has more than one",
+     "text": "With --to: the car in the handling.meta, when it has more than one",
      "since": "0.9.7"
+    },
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder: converts every car that GTA VI has too. It is only read",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--exact",
+     "text": "With --game: only cars with the same name in both games, no guesses from names that are alike",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--pair <NAME=GTA6NAME>",
+     "text": "With --game: this GTA V car goes on this GTA VI car (dominator2=dominator7); give it once for each pair",
+     "since": "0.10.0"
     },
     {
      "name": "-o, --out <OUT>",
      "text": "The mod folder to write, for `mod init` and `mod pack`",
      "since": "0.9.7"
+    }
+   ]
+  },
+  "gta5 model": {
+   "since": "0.10.0",
+   "about": "A GTA V model (.ydr) as a .glb, with the diffuse textures and normal maps that are inside it. Static models only: a prop or a piece of a building, not a ped or a car. What is not converted is listed",
+   "usage": "vicerpf gta5 model [OPTIONS] --out <OUT> <YDR>",
+   "arguments": [
+    {
+     "name": "<YDR>",
+     "text": "The .ydr"
+    }
+   ],
+   "options": [
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The .glb to write",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--collision <COLLISION>",
+     "text": "Also write the collision inside it to this .glb, its triangles only",
+     "since": "0.10.0"
+    }
+   ]
+  },
+  "gta5 car": {
+   "since": "0.10.0",
+   "about": "A GTA V car (.yft) as a .glb: its body on its bones, each wheel in its place, every level, and the doors and extras by name. Most cars have their textures in a .ytd, and the ones inside the .yft come with it. What is not converted is listed",
+   "usage": "vicerpf gta5 car [OPTIONS] --out <OUT> <YFT>",
+   "arguments": [
+    {
+     "name": "<YFT>",
+     "text": "The .yft"
+    }
+   ],
+   "options": [
+    {
+     "name": "--hi <HI>",
+     "text": "The car's _hi.yft, which has the most detailed level",
+     "since": "0.10.0"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The .glb to write",
+     "since": "0.10.0"
+    }
+   ]
+  },
+  "gta5 body": {
+   "since": "0.10.0",
+   "about": "A GTA V car's body on a stock GTA VI car, the donor: its _hi, _mid and far files, for a mod's stream folder. The donor keeps its materials, wheels and collision. What is left out and what will look wrong is listed",
+   "usage": "vicerpf gta5 body [OPTIONS] --game <GAME> --out <OUT> <YFT>",
+   "arguments": [
+    {
+     "name": "<YFT>",
+     "text": "The .yft"
+    }
+   ],
+   "options": [
+    {
+     "name": "--hi <HI>",
+     "text": "The car's _hi.yft, which has the most detailed level",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--donor <DONOR>",
+     "text": "banshee or zion2. Without it vicerpf picks the one with the closer wheelbase",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder, where the donor's files are read",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--name <NAME>",
+     "text": "The name of the files, for a car added next to the donor. Without it they replace the donor",
+     "since": "0.10.0"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The folder to write the three files in",
+     "since": "0.10.0"
+    }
+   ]
+  },
+  "gta5 prop": {
+   "since": "0.10.0",
+   "about": "Puts the shape of a static GTA V model (.ydr) in the place of a stock GTA VI prop, as a mod folder for `mod pack`. The prop keeps its own textures, collision and draw distance",
+   "usage": "vicerpf gta5 prop [OPTIONS] --game <GAME> --into <INTO> --out <OUT> <YDR>",
+   "arguments": [
+    {
+     "name": "<YDR>",
+     "text": "The .ydr"
+    }
+   ],
+   "options": [
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--into <INTO>",
+     "text": "The prop that gets the shape, by its path in the game folder (levels.rpf/.../<prop>.zdr); it has to have one part",
+     "since": "0.10.0"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The mod folder to write",
+     "since": "0.10.0"
+    }
+   ]
+  },
+  "gta5 textures": {
+   "since": "0.10.0",
+   "about": "A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd), or with --map its textures for GTA VI's texture stores, where a car's body textures are; textures GTA VI has no match for are listed",
+   "usage": "vicerpf gta5 textures [OPTIONS] --out <OUT> <YTD>",
+   "arguments": [
+    {
+     "name": "<YTD>",
+     "text": "The .ytd, or a .ydr or .yft with textures inside"
+    }
+   ],
+   "options": [
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The .ztd to write: at its place in a mod folder, `mod pack` puts it in the archive. With --map: the mod folder",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--map <MAP>",
+     "text": "A text file that says which texture replaces which, one a line: GTA V name, GTA VI name (or its 16 hex digits)",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--game <GAME>",
+     "text": "With --map: the game folder, where the store of each texture is looked up",
+     "since": "0.10.0"
+    }
+   ]
+  },
+  "gta5 addon": {
+   "since": "0.10.0",
+   "about": "Write a mod that adds a GTA V add-on car as a new car: its converted body, its own handling and the values of its vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound",
+   "usage": "vicerpf gta5 addon [OPTIONS] --to <TO> --game <GAME> --out <OUT> <DIR>",
+   "arguments": [
+    {
+     "name": "<DIR>",
+     "text": "The add-on car's folder, with its .meta files anywhere in it"
+    }
+   ],
+   "options": [
+    {
+     "name": "--to <TO>",
+     "text": "The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee)",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--body <BODY>",
+     "text": "A folder with three models you converted yourself (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`). Without it the car's own .yft files are converted, and --to is banshee",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--car <CAR>",
+     "text": "The car in the folder, by its model name, when it has more than one",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--name <NAME>",
+     "text": "The new car's name: 1 to 15 of a-z, 0-9 and _ (default: its model name)",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--shown <SHOWN>",
+     "text": "The name players see (default: the new car's name)",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--colour <COLOUR>",
+     "text": "The body colour, as RRGGBB (default: the game car's)",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder",
+     "since": "0.10.0"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The mod folder to write, for `mod install`: a new one, or an empty one",
+     "since": "0.10.0"
+    },
+    {
+     "name": "--mods <MODS>",
+     "text": "The mods folder whose mods may not have the new name (default: the --layer's, as for `mod install`)",
+     "since": "0.10.0"
     }
    ]
   },
@@ -818,7 +1087,7 @@
    "arguments": [
     {
      "name": "<KIND>",
-     "text": "What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing, kits, parts, paints and shop items with stable keys (JSON and CSV) into --out; glb writes one vehicle's, weapon's or animal's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)"
+     "text": "What to list: weapons, items, peds, props or interiors; export writes weapons, vehicles, peds, clothing, kits, parts, paints and shop items with stable keys (JSON and CSV) into --out; glb writes one vehicle's, weapon's, ped's or clothing item's model by its key as a .glb to make a thumbnail from (catalog glb <game> vehicle <key> -o car.glb)"
     },
     {
      "name": "<DIR>",
@@ -826,7 +1095,7 @@
     },
     {
      "name": "[WHAT]...",
-     "text": "With glb: the kind (vehicle, weapon or ped) and the key, as catalog export gives them"
+     "text": "With glb: the kind (vehicle, weapon, ped or clothing) and the key, as catalog export gives them"
     }
    ],
    "options": [
@@ -922,7 +1191,7 @@
     },
     {
      "name": "--mods <MODS>",
-     "text": "The mods folder mods are installed into (default: the --layer's; VIctory's, VICTORY_HOME\\mods or %LOCALAPPDATA%\\victory\\mods, without one)",
+     "text": "The mods folder mods are installed into (default: the --layer's; without one, the launcher picked in the window, else VIctory's)",
      "since": "0.3.0"
     },
     {
@@ -934,6 +1203,11 @@
      "name": "--serve",
      "text": "Only serve it (print the address; open it in any browser)",
      "since": "0.3.0"
+    },
+    {
+     "name": "--stop-on-stdin-close",
+     "text": "With --serve: end when standard input closes, after a change to the mods that is under way is through",
+     "since": "0.10.0"
     }
    ]
   },
@@ -985,7 +1259,7 @@
    "options": [
     {
      "name": "--mods <MODS>",
-     "text": "The mods folder it is for: also say when the mod loader is not there",
+     "text": "The mods folder it is for: also say when the mod loader is not there, or too old for a mod with its own pack",
      "since": "0.3.0"
     }
    ]
@@ -1049,7 +1323,7 @@
     },
     {
      "name": "<SRC>",
-     "text": "The mod folder, or a .zip with vicerpf-mod.json at its top, in data\\ or in its one top folder"
+     "text": "The mod folder, or the .zip the mod came in"
     }
    ],
    "options": [

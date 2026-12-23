@@ -35,6 +35,10 @@ A model or texture in `stream\` needs the header the game expects. `vicerpf mod 
 vicerpf cat --loose "D:\Games\GTA6\textures.rpf\textures\ui\ui_pausemenu.rpf\pausemenu_textures.ztd" > pausemenu_textures.ztd
 ```
 
+## Add something new
+
+A file in `stream\` with a name the game doesn't have is added under that name. A new car needs mod loader 0.2.6 or newer. With an older one the game leaves the car out.
+
 ## While the game runs
 
 The loader watches the `loose` folder. If you change a file, it reads it again about a second later. The game sees the change the next time it opens that file. For this, the `loose` folder has to be there when the game starts, even if it's empty.
@@ -52,4 +56,5 @@ If an installed mod and a loose mod both have the same archive, in `rpf\` and in
 - Some archives crash the game when their files are loose. `weapon_metadata.rpf` and the language archives such as `american_final.rpf` are two of them. `--loose` warns you. [Install the mod](how-a-mod-is-laid-out.md#build-and-install-it) the normal way then.
 - Since 0.10.0, collision (`.zbn`) that covers another area than before is refused. If the `.zbn` is already in `stream\`, you only get a warning. 0.9.9 packs it without a warning, but the change doesn't work.
 - Since 0.10.0, `vicerpf mod check` looks at the files in `stream\` too. It names one that has a wrong header or is cut short. It doesn't read what's inside, `mod pack --loose` does that. 0.9.9 doesn't look there.
-- A path can be 255 bytes long at most.
+- A file whose full path is over 255 bytes is left out, and the log says so.
+- Under VODKA, loose files don't work from a real drive G:, except the ones in `g\`. Keep the mods folder on another drive.

@@ -68,6 +68,8 @@ Open `vicerpf_mods.log` in the mods folder with Notepad. [Is it working?](mod-lo
 | `archive signature switch not found` | This loader doesn't know your game version, and the game stops on a changed archive. Get the newest loader. |
 | `did not open (error ...)` | A changed archive was gone or locked, so the game used its own. Close the game and redeploy your mods. |
 | `not used:` | A loose file has a problem. The line says which file and why. |
+| `not added:` | The game refused a new loose file. It was most likely made for another version of the game. |
+| `a new model comes too late for a new car` | This loader doesn't know your game version, so new cars from loose files don't show up. Get the newest loader. |
 | `the first mod's is used` | Two mods have a loose file with the same name. Only the first one works. |
 | `or_loader.dll is here too` | Not an error. See [Mods for ragetools' loader](load-order.md#mods-for-ragetools-loader). |
 

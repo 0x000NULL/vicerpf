@@ -40,6 +40,8 @@ share-a-mod.md | Share a mod
 
 ## From GTA V
 from-gta5.md | From GTA V
+gta5-cars.md | Cars from GTA V
+gta5-props.md | Props from GTA V
 
 ## Look things up
 browse-and-extract.md | Look inside archives

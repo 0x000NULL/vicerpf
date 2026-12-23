@@ -27,6 +27,8 @@ This has passed for every release since 0.5.0:
 
 | What | Seen in the game | Launcher | Date |
 |---|---|---|---|
+| [Cars from GTA V](gta5-cars.md) | The bodies of three add-on cars, on the Banshee, were driven. | larp | Dec 22 and 23 |
+| [A prop from GTA V](gta5-props.md) | A footbridge, a garage door and some girders had the right shape, with the old props' textures | larp | Dec 23 |
 | [Handling from GTA V](from-gta5.md) | Seven of the converted values were right on the Banshee | larp | Dec 22 |
 | [Items in a data file](data-files.md) | A copied item was given to the player and showed in the weapon wheel | larp | Dec 20 |
 | [A model](models.md) with more data than before | Drawn | larp | Dec 20 |

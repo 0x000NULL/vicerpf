@@ -33,6 +33,8 @@ loose-files.md | loose folder stream no rebuild disk space
 live-edits.md | reload restart hot reload while running
 share-a-mod.md | upload zip publish release nexus
 from-gta5.md | gta v gta 5 convert port oiv handling.meta porting
+gta5-cars.md | gta v gta 5 add-on addon car vehicle yft ytd vehicles.meta banshee replace copy blender glb
+gta5-props.md | gta v gta 5 ydr model object map bridge replace blender glb
 browse-and-extract.md | list open unpack read extract mount drive webdav hex toc rpf openiv
 names.md | hash joaat murmur jenkins name64 unnamed numbers names.txt
 search.md | find grep index full text references who uses native calls
