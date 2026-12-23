@@ -1466,9 +1466,17 @@ and walked with no stretched limbs.
   donor that wears more than one part. This is only tested offline.
 - The bones come from the `.yft` next to the `.ydd`, or the one given with `--yft`. They are matched by name. It
   says how many of them were used and how tall the ped is.
-- It takes the lowest number of each part, for example `uppr_000_u`, and lists the others as left out.
+- It takes the lowest number of each part, for example `uppr_000_u`, and lists the others as left out. A part of one or
+  two triangles is a placeholder in GTA V, for a ped that wears nothing there, so that is left out too.
 - The body gets one picture, because the donor's part has one. It lists the textures the body needs, and says so when
-  there is more than one, because the others will look wrong. The picture isn't converted by this command.
+  there is more than one, because the others will look wrong without `--picture`.
+- `--picture face.png` puts up to 16 of the ped's textures next to each other in one PNG of 1024 x 1024, and moves the
+  body onto it. Put the PNG in your mod in the place of the donor's colour picture. The textures come from the `.ytd` of
+  the same name next to the `.ydd`, or the one given with `--ytd`. This is only tested offline.
+- A texture that isn't in the `.ytd` or can't be read is grey in the picture, and the command says which. Textures
+  inside the `.ydd` aren't read. See-through places, for example the ends of hair, come out solid.
+- Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs
+  are the same, so you need one of them.
 - The donor's pictures for bumps and shine stay. In the game the clothes had spots and one dark patch, and we think that
   is why.
 - Cloth, props, expressions and the ped's own voice and behaviour are left out.

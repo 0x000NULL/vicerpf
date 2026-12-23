@@ -45,6 +45,7 @@ mod newcar;
 mod package;
 mod patch;
 mod pedfit;
+mod pedpicture;
 mod pedwrite;
 mod psin;
 mod pso;
@@ -234,6 +235,13 @@ enum Gta5Cmd {
         /// more than once
         #[arg(long)]
         empty: Vec<PathBuf>,
+        /// Writes the ped's textures as one PNG of 1024 x 1024 for the donor's colour picture, and puts the body's texture
+        /// coordinates on it
+        #[arg(long)]
+        picture: Option<PathBuf>,
+        /// The ped's textures, for --picture. Without it vicerpf takes the .ytd of the same name next to the .ydd
+        #[arg(long, requires = "picture")]
+        ytd: Option<PathBuf>,
         /// The .zdd to write
         #[arg(short, long)]
         out: PathBuf,
@@ -1341,7 +1349,7 @@ fn run(cli: Cli) -> Result<()> {
             let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
             return carbody::print(&exe, yft, hi.as_deref(), donor.as_deref(), game, name.as_deref(), out, cli.json);
         }
-        Cmd::Gta5 { cmd: Gta5Cmd::Ped { ydd, yft, donor, skeleton, empty, out } } => return ydd::print(ydd, yft.as_deref(), donor, skeleton, empty, out, cli.json),
+        Cmd::Gta5 { cmd: Gta5Cmd::Ped { ydd, yft, donor, skeleton, empty, picture, ytd, out } } => return ydd::print(ydd, yft.as_deref(), donor, skeleton, empty, picture.as_deref().map(|p| (p, ytd.as_deref())), out, cli.json),
         _ => {}
     }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {

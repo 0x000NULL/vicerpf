@@ -7,7 +7,9 @@ use crate::gta5::u32_at;
 use crate::model::{self, Bone, Geometry};
 use crate::modpack;
 use crate::pedfit::Fit;
+use crate::pedpicture;
 use crate::pedwrite::{self, Mesh};
+use crate::texture::{self, Image, Px};
 use crate::world::R;
 use crate::ydr::{self, Shader};
 use crate::yft;
@@ -110,25 +112,31 @@ pub(crate) fn read(d: &[u8], yft: Option<&[u8]>) -> Result<Ped> {
     Ok(out)
 }
 
-/// The parts that make up one ped: of each component the lowest number, and what else was in the file.
+/// The parts that make up one ped: of each component the lowest number, and what else was in the file. A ped that wears
+/// nothing of a component has a square inside its body there, which is left out too.
 fn pick(ped: &Ped) -> (Vec<&Part>, Vec<(String, String)>) {
+    let triangles = |p: &Part| p.geometries.iter().map(|g| g.indices.len() / 3).sum::<usize>();
     let mut left = Vec::new();
     let mut best: [Option<&Part>; COMPONENTS.len()] = Default::default();
     let mut others = Vec::new();
     for part in &ped.parts {
-        let empty = part.geometries.iter().all(|g| g.indices.is_empty());
         match part.component {
-            _ if empty => left.push((part.name.clone(), "it has nothing in its most detailed level".to_string())),
-            Some((c, n)) => match best[c] {
-                Some(b) if b.component.is_some_and(|b| b.1 <= n) => left.push((part.name.clone(), format!("{} is used", b.name))),
-                other => {
-                    if let Some(b) = other {
-                        left.push((b.name.clone(), format!("{} is used", part.name)));
-                    }
+            _ if triangles(part) == 0 => left.push((part.name.clone(), "it has nothing in its most detailed level".to_string())),
+            Some((c, n)) => {
+                if best[c].and_then(|b| b.component).is_none_or(|b| n < b.1) {
                     best[c] = Some(part);
                 }
-            },
+            }
             None => others.push(part),
+        }
+    }
+    let worn = |p: &Part| p.component.and_then(|c| best[c.0]);
+    left.extend(ped.parts.iter().filter(|p| triangles(p) > 0).filter_map(|p| worn(p).filter(|b| b.name != p.name).map(|b| (p.name.clone(), format!("{} is used", b.name)))));
+    if best.iter().flatten().any(|p| triangles(p) > 2) {
+        for b in best.iter_mut() {
+            if let Some(p) = b.take_if(|p| triangles(p) <= 2) {
+                left.push((p.name.clone(), format!("it is a placeholder of {} triangles", triangles(p))));
+            }
         }
     }
     let mut out: Vec<&Part> = best.into_iter().flatten().collect();
@@ -218,8 +226,53 @@ fn theirs(file: &[u8]) -> Result<Vec<Bone>> {
     bones.context("it has no bones")
 }
 
-/// `vicerpf gta5 ped`: writes the part, and says which textures it needs and what was left out.
-pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, emptied: &[PathBuf], out: &Path, json: bool) -> Result<()> {
+/// The parts of a ped by how much of a picture they are worth, as in `COMPONENTS`: the head, the clothes, the rest.
+const ROOM: [usize; 12] = [0, 3, 4, 11, 2, 6, 1, 5, 8, 9, 10, 7];
+
+/// The geometries of the `parts` with their textures in one picture, that picture, and what is grey in it with why. The
+/// textures are those of `ytd`.
+fn one_picture(parts: &[&Part], ytd: &[u8]) -> Result<(Vec<Vec<Geometry>>, Image, Vec<String>)> {
+    let (v, p) = ytd::blocks(ytd)?;
+    ensure!(u32_at(ytd, 4)? == ytd::YTD, "not a .ytd of GTA V Legacy (resource version {})", ytd::YTD);
+    let (there, bad) = ytd::dictionary(&v, &p, 0)?;
+    let mut order: Vec<&&Part> = parts.iter().collect();
+    order.sort_by_key(|p| p.component.map_or(ROOM.len(), |c| ROOM.iter().position(|&r| r == c.0).unwrap_or(ROOM.len())));
+    let name = |part: &Part, g: &Geometry| colours(&part.shaders[g.shader]).map(str::to_ascii_lowercase);
+    let mut names: Vec<Option<String>> = Vec::new();
+    for part in order {
+        for g in part.geometries.iter().filter(|g| !g.indices.is_empty()) {
+            let n = name(part, g);
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+    }
+    let (mut pictures, mut grey) = (Vec::new(), Vec::new());
+    for n in &names {
+        let found = (|| -> std::result::Result<Image, String> {
+            let n = n.as_ref().ok_or("a geometry names no texture")?;
+            let Some(t) = there.iter().find(|t| joaat(&t.name) == joaat(n)) else {
+                return Err(bad.iter().find(|b| joaat(&b.0) == joaat(n)).map_or_else(|| format!("{n} is not in the .ytd"), |b| format!("{n}: {}", b.1)));
+            };
+            if t.width.saturating_mul(t.height) > ytd::MOST_PIXELS {
+                return Err(format!("{n} is {} x {}, which is too large", t.width, t.height));
+            }
+            texture::level0(t).and_then(|l| texture::pixels(t, &l)).ok().filter(|i| i.kind == Px::Rgba8).ok_or(format!("{n} has a format (DXGI {}) that is not read as colours", t.format.dxgi))
+        })();
+        pictures.push(found.map_err(|why| grey.push(why)).ok());
+    }
+    ensure!(pictures.iter().any(Option::is_some), "none of the ped's textures is there: {}", grey.join(", "));
+    let of: Vec<(&Geometry, usize)> = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| (g, names.iter().position(|n| *n == name(part, g)).unwrap_or(0)))).collect();
+    let (image, uvs) = pedpicture::join(&pictures, &of)?;
+    let mut uvs = uvs.into_iter();
+    let geometries = parts.iter().map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| Geometry { uvs: uvs.next(), ..g.clone() }).collect()).collect();
+    Ok((geometries, image, grey))
+}
+
+/// `vicerpf gta5 ped`: writes the part, and says which textures it needs and what was left out. `picture` is the PNG to
+/// write its textures to, and the `.ytd` they come from when it is not the one next to the `.ydd`.
+#[allow(clippy::too_many_arguments)]
+pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, emptied: &[PathBuf], picture: Option<(&Path, Option<&Path>)>, out: &Path, json: bool) -> Result<()> {
     let load = |p: &Path| std::fs::read(p).with_context(|| p.display().to_string());
     ensure!(!out.exists(), "{} is there already: give another file", out.display());
     let near = ydd.with_extension("yft");
@@ -227,27 +280,37 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     let ped = read(&load(ydd)?, yft.as_deref()).with_context(|| ydd.display().to_string())?;
     let to = theirs(&load(skeleton)?).with_context(|| skeleton.display().to_string())?;
     let (parts, left) = pick(&ped);
+    let joined = picture.map(|(to, ytd)| {
+        let ytd = ytd.map_or_else(|| ydd.with_extension("ytd"), Path::to_path_buf);
+        let (geometries, image, grey) = one_picture(&parts, &load(&ytd)?).with_context(|| ytd.display().to_string())?;
+        anyhow::Ok((to, geometries, pedpicture::png(&image)?, grey))
+    });
+    let joined = joined.transpose()?;
     let mut mesh = Mesh::default();
     let mut textures = Vec::new();
     let mut fits: HashMap<usize, Fit> = HashMap::new();
-    for part in &parts {
+    for (i, part) in parts.iter().enumerate() {
         if let std::collections::hash_map::Entry::Vacant(e) = fits.entry(part.skeleton) {
             e.insert(Fit::new(&ped.skeletons[part.skeleton], &to).with_context(|| part.name.clone())?);
         }
-        let geometries: Vec<&Geometry> = part.geometries.iter().collect();
+        let geometries: Vec<&Geometry> = joined.as_ref().map_or(&part.geometries, |j| &j.1[i]).iter().collect();
         join(&mut mesh, fits[&part.skeleton].mesh(&geometries).with_context(|| part.name.clone())?);
         let used: BTreeSet<usize> = geometries.iter().map(|g| g.shader).collect();
         textures.extend(used.into_iter().filter_map(|s| colours(&part.shaders[s])).map(|t| (part.name.clone(), t.to_string())));
     }
     let done = fill(&load(donor)?, &mesh).with_context(|| donor.display().to_string())?;
     let pictures: BTreeSet<&str> = textures.iter().map(|t| t.1.as_str()).collect();
-    let mixed = (pictures.len() > 1).then(|| format!("its parts have {} different textures, and all of it goes in one place that takes one", pictures.len()));
+    let wrong: Vec<String> = match &joined {
+        Some(j) => j.3.iter().map(|why| format!("grey in the picture: {why}")).collect(),
+        None => (pictures.len() > 1).then(|| format!("its parts have {} different textures, and all of it goes in one place that takes one: --picture puts them in one", pictures.len())).into_iter().collect(),
+    };
     let others: Vec<(PathBuf, Vec<u8>)> = emptied
         .iter()
         .map(|p| Ok((out.with_file_name(p.file_name().context("a part to empty needs a file name")?), empty(&load(p)?).with_context(|| p.display().to_string())?)))
         .collect::<Result<_>>()?;
     let mut files = vec![(out, done.file.clone())];
     files.extend(others.iter().map(|(p, d)| (p.as_path(), d.clone())));
+    files.extend(joined.iter().map(|j| (j.0, j.2.clone())));
     ydr::write_new(&files)?;
     if json {
         let value = json!({
@@ -263,7 +326,8 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
             "low": done.low,
             "high": done.high,
             "textures": textures.iter().map(|(p, t)| json!({"part": p, "texture": t})).collect::<Vec<_>>(),
-            "will_look_wrong": mixed,
+            "picture": joined.as_ref().map(|j| j.0.display().to_string()),
+            "will_look_wrong": wrong,
             "left_out": left.iter().map(|(n, w)| json!({"name": n, "why": w})).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
@@ -273,8 +337,12 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     println!("  {}: {} vertices, {} triangles, {} bones, {:.2} m tall", parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "), done.vertices, done.triangles, done.bones, done.high[2] - done.low[2]);
     textures.iter().for_each(|(p, t)| println!("  texture of {p}: {t}"));
     others.iter().for_each(|(p, _)| println!("  emptied: {}", p.display()));
-    mixed.iter().for_each(|l| println!("will look wrong: {l}"));
-    left.iter().for_each(|(n, w)| println!("left out: {n}: {w}"));
+    joined.iter().for_each(|j| println!("  picture: {}", j.0.display()));
+    wrong.iter().for_each(|l| println!("will look wrong: {l}"));
+    let whys: BTreeSet<&str> = left.iter().map(|l| l.1.as_str()).collect();
+    for w in whys {
+        println!("left out, {w}: {}", left.iter().filter(|l| l.1 == w).map(|l| l.0.as_str()).collect::<Vec<_>>().join(", "));
+    }
     Ok(())
 }
 
@@ -339,6 +407,33 @@ mod tests {
         ytd::resource(YDD, made(names), Vec::new())
     }
 
+    /// The head gets the first and largest place, a texture that isn't in the `.ytd` is grey and said, each geometry keeps its
+    /// triangles, and a ped with none of its textures is refused.
+    #[test]
+    fn the_textures_of_the_parts_become_one_picture() {
+        let ped = read(&file(&["uppr_000_r*", "head_000_r*", "feet_000_u*"]), None).unwrap();
+        let parts: Vec<&Part> = ped.parts.iter().collect();
+        let argb = |n: &'static str, bgra: [u8; 4]| -> ytd::tests::Made<'static> { (n, 4, 4, &[21, 0, 0, 0], 1, bgra.repeat(16)) };
+        let image = ytd::tests::ytd(&[argb("UPPR_000_R_skin", [0, 0, 200, 255]), argb("head_000_r_skin", [0, 180, 0, 255])]);
+        let (geometries, picture, grey) = one_picture(&parts, &image).unwrap();
+        assert_eq!(grey, ["feet_000_u_skin is not in the .ytd"]);
+        let color = |i: usize| {
+            let part = parts.iter().position(|p| p.name.starts_with(["uppr", "head", "feet"][i])).unwrap();
+            let g = &geometries[part][0];
+            assert_eq!(g.indices, parts[part].geometries[0].indices);
+            let [u, v] = g.uvs.as_ref().unwrap()[0];
+            let at = (v * picture.height as f32) as usize * picture.width as usize + (u * picture.width as f32) as usize;
+            picture.px[4 * at..4 * at + 3].to_vec()
+        };
+        assert_eq!((color(0), color(1)), (vec![200, 0, 0], vec![0, 180, 0]));
+        let c = color(2);
+        assert!(c[0] == c[1] && c[1] == c[2], "{c:?}");
+        assert_eq!(&picture.px[..4], [0, 180, 0, 255]);
+
+        let other = ytd::tests::ytd(&[argb("other", [1, 2, 3, 255])]);
+        assert!(one_picture(&parts, &other).err().unwrap().to_string().contains("none of the ped's textures is there"));
+    }
+
     #[test]
     fn the_first_of_each_part_is_taken() {
         let ped = read(&file(&["uppr_001_u*", "head_000_r*", "uppr_000_u*", "a hat*"]), None).unwrap();
@@ -347,6 +442,12 @@ mod tests {
         assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["head_000_r", "uppr_000_u"]);
         assert_eq!(left.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["uppr_000_u is used", "its name is not one of a ped's parts"]);
         assert_eq!(colours(&parts[1].shaders[0]), Some("uppr_000_u_skin"));
+        // what is worn next to a square inside the body is all that is left of it
+        let mut ped = read(&file(&["uppr_000_u*", "head_000_r*", "uppr_001_u*"]), None).unwrap();
+        ped.parts[1].geometries[0].indices = [0, 1, 2].repeat(3);
+        let (parts, left) = pick(&ped);
+        assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["head_000_r"]);
+        assert_eq!(left.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect::<Vec<_>>(), [("uppr_001_u", "uppr_000_u is used"), ("uppr_000_u", "it is a placeholder of 1 triangles")]);
         // with no name that says what is what, all of it is the ped
         let ped = read(&file(&["body*", "a hat*"]), None).unwrap();
         assert_eq!((pick(&ped).0.len(), pick(&ped).1.len()), (2, 0));

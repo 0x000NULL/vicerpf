@@ -31,7 +31,7 @@ use vicerpf_core::platform::XBOX_SERIES;
 use vicerpf_core::write::grown;
 
 /// The version of a GTA V `.ytd`. The 2025 Enhanced edition's has another and another layout.
-const YTD: u32 = 13;
+pub(crate) const YTD: u32 = 13;
 
 /// GTA V's formats GTA VI has too: D3DFORMAT, the name it goes by, the DXGI number.
 const FORMATS: &[(u32, &str, u8)] = &[
@@ -52,7 +52,7 @@ const MOST_SHARED: usize = 64 << 20;
 
 /// The most pixels of a texture that is written as a PNG: 8192 x 8192. As RGBA that is 256 MB, and the format allows 16
 /// GB.
-const MOST_PIXELS: u32 = 1 << 26;
+pub(crate) const MOST_PIXELS: u32 = 1 << 26;
 
 /// The longest texture name that is read. No name of the game's comes near it.
 const LONGEST_NAME: usize = 255;
@@ -568,14 +568,14 @@ pub fn resource(version: u32, mut v: Vec<u8>, mut p: Vec<u8>) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
     use vicerpf_core::write::cut_part;
 
     /// A texture for `ytd`: name, width, height, D3DFORMAT, the levels it says it has, its pixel bytes. With no
     /// bytes it points at the first texture's.
-    type Made<'a> = (&'a str, u16, u16, &'a [u8; 4], u8, Vec<u8>);
+    pub(crate) type Made<'a> = (&'a str, u16, u16, &'a [u8; 4], u8, Vec<u8>);
 
     /// The bytes of `levels` levels, no two elements of a level alike.
     fn chain(w: usize, h: usize, elem: usize, block: bool, levels: usize) -> Vec<Vec<u8>> {
@@ -584,7 +584,7 @@ mod tests {
     }
 
     /// A `.ytd` made here, as GTA V lays one out: one page of 0x2000 << n bytes for each block.
-    fn ytd(textures: &[Made]) -> Vec<u8> {
+    pub(crate) fn ytd(textures: &[Made]) -> Vec<u8> {
         let (mut v, mut p) = (vec![0u8; 0x40 + 8 * textures.len() + 0x90 * textures.len()], Vec::new());
         let ptr = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
         v[0x30..0x38].copy_from_slice(&ptr(0x40));

@@ -1,0 +1,215 @@
+//! One picture for a ped whose parts have a picture each. A part of a GTA VI ped takes one of 1024 x 1024 pixels, so
+//! the pictures of a GTA V ped go next to each other in it, and the texture coordinates go with them.
+//!
+//! Each picture gets a tile, and in it only the piece its geometries use. A coordinate can lie outside 0 to 1, where the
+//! picture repeats, so each connected piece of a mesh is first moved back by whole pictures.
+//!
+//! shortcut: the see-through places of a picture come out in the colour that is stored there.
+
+use crate::model::Geometry;
+use crate::texture::{Image, Px};
+use anyhow::{ensure, Result};
+
+/// The sides of the picture. A stock ped's is as large.
+pub(crate) const SIDE: usize = 1024;
+/// The pixels around a tile's piece that go on with the picture, for when it is seen from far away.
+const EDGE: f64 = 4.0;
+/// The most pictures that fit.
+pub(crate) const MOST: usize = 16;
+/// The smallest piece of a picture, in pictures, so that a mesh on one spot of it has a size.
+const LEAST: f64 = 1.0 / 256.0;
+/// What a geometry without a picture gets.
+const GREY: [u8; 4] = [128, 128, 128, 255];
+
+/// Where a picture goes, in pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Tile {
+    at: [usize; 2],
+    size: [usize; 2],
+}
+
+/// The tiles for `n` pictures, the large ones first: as many quarters as leave room for the rest in quarters of a quarter.
+fn tiles(n: usize) -> Result<Vec<Tile>> {
+    ensure!(n <= MOST, "the ped has {n} pictures, and up to {MOST} fit in one");
+    let half = SIDE / 2;
+    if n <= 2 {
+        return Ok((0..n).map(|i| Tile { at: [i * half, 0], size: [if n == 1 { SIDE } else { half }, SIDE] }).collect());
+    }
+    let large = (0..=4).rev().find(|k| k + 4 * (4 - k) >= n).unwrap_or(0);
+    let quarter = |q: usize| [q % 2 * half, q / 2 * half];
+    let small = (large..4).flat_map(|q| (0..4).map(move |s| (q, s))).map(|(q, s)| Tile { at: [quarter(q)[0] + s % 2 * half / 2, quarter(q)[1] + s / 2 * half / 2], size: [half / 2; 2] });
+    Ok((0..large).map(|q| Tile { at: quarter(q), size: [half; 2] }).chain(small).take(n).collect())
+}
+
+/// The texture coordinates of `g` with each connected piece moved by whole pictures, so that it begins between 0 and 1.
+fn unrolled(g: &Geometry) -> Vec<[f64; 2]> {
+    let Some(uvs) = &g.uvs else { return vec![[0.0; 2]; g.positions.len()] };
+    let mut of: Vec<usize> = (0..uvs.len()).collect();
+    fn first(of: &mut [usize], mut v: usize) -> usize {
+        while of[v] != v {
+            of[v] = of[of[v]];
+            v = of[v];
+        }
+        v
+    }
+    for t in g.indices.chunks_exact(3) {
+        for v in &t[1..] {
+            let (a, b) = (first(&mut of, t[0] as usize), first(&mut of, *v as usize));
+            of[a] = b;
+        }
+    }
+    let mut low = vec![[f64::MAX; 2]; uvs.len()];
+    let pieces: Vec<usize> = (0..uvs.len()).map(|v| first(&mut of, v)).collect();
+    for (uv, &p) in uvs.iter().zip(&pieces) {
+        low[p] = std::array::from_fn(|k| low[p][k].min(uv[k] as f64));
+    }
+    uvs.iter().zip(&pieces).map(|(uv, &p)| std::array::from_fn(|k| uv[k] as f64 - low[p][k].floor())).collect()
+}
+
+/// The colour of `image` at `uv`, between its pixels, with the picture repeated.
+fn sample(image: &Image, uv: [f64; 2]) -> [f64; 3] {
+    let size = [image.width as usize, image.height as usize];
+    let at: [f64; 2] = std::array::from_fn(|k| uv[k].rem_euclid(1.0) * size[k] as f64 - 0.5);
+    let (low, part) = (at.map(f64::floor), at.map(|c| c - c.floor()));
+    let mut out = [0.0; 3];
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let [x, y]: [usize; 2] = std::array::from_fn(|k| (low[k] as i64 + [dx, dy][k]).rem_euclid(size[k] as i64) as usize);
+        let share = [1.0 - part[0], part[0]][dx as usize] * [1.0 - part[1], part[1]][dy as usize];
+        let p = 4 * (y * size[0] + x);
+        (0..3).for_each(|c| out[c] += share * image.px[p + c] as f64);
+    }
+    out
+}
+
+/// Puts the pictures into one, and gives it and the texture coordinates of each of the `geometries`. Each of those has the
+/// number of its picture. `None` is a picture that is not there, and its place is grey. The first pictures get the most room.
+pub(crate) fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]) -> Result<(Image, Vec<Vec<[f32; 2]>>)> {
+    let tiles = tiles(pictures.len())?;
+    for i in pictures.iter().flatten() {
+        ensure!(i.kind == Px::Rgba8 && i.width > 0 && i.height > 0 && i.px.len() == 4 * i.width as usize * i.height as usize, "a picture is not one of 8 bits a colour");
+    }
+    let mut uvs = Vec::with_capacity(geometries.len());
+    for (g, _) in geometries {
+        ensure!(g.uvs.as_ref().is_none_or(|u| u.iter().flatten().all(|c| c.is_finite() && c.abs() < 1e6)), "a texture coordinate is not a number, or far too large");
+        uvs.push(unrolled(g));
+    }
+    let mut px = GREY.repeat(SIDE * SIDE);
+    // of each picture, where its piece begins and how many pictures a pixel is
+    let mut pieces = Vec::with_capacity(pictures.len());
+    for (i, (picture, tile)) in pictures.iter().zip(&tiles).enumerate() {
+        let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for uv in uvs.iter().zip(geometries).filter(|(_, g)| g.1 == i).flat_map(|(u, _)| u) {
+            (0..2).for_each(|k| (low[k], high[k]) = (low[k].min(uv[k]), high[k].max(uv[k])));
+        }
+        if low[0] > high[0] {
+            (low, high) = ([0.0; 2], [1.0; 2]);
+        }
+        let step: [f64; 2] = std::array::from_fn(|k| (high[k] - low[k]).max(LEAST) / (tile.size[k] as f64 - 2.0 * EDGE));
+        pieces.push((low, step));
+        let Some(image) = picture else { continue };
+        // as many samples a side as pixels of the picture go into one of the tile
+        let n: [usize; 2] = std::array::from_fn(|k| ((step[k] * [image.width, image.height][k] as f64).ceil() as usize).clamp(1, 16));
+        for y in 0..tile.size[1] {
+            for x in 0..tile.size[0] {
+                let mut sum = [0.0; 3];
+                for s in 0..n[0] * n[1] {
+                    let inside = [(s % n[0]) as f64 + 0.5, (s / n[0]) as f64 + 0.5];
+                    let one = sample(image, std::array::from_fn(|k| low[k] + ([x, y][k] as f64 + inside[k] / n[k] as f64 - EDGE) * step[k]));
+                    (0..3).for_each(|c| sum[c] += one[c]);
+                }
+                let to = 4 * ((tile.at[1] + y) * SIDE + tile.at[0] + x);
+                (0..3).for_each(|c| px[to + c] = (sum[c] / (n[0] * n[1]) as f64).round() as u8);
+            }
+        }
+    }
+    let placed = uvs.iter().zip(geometries).map(|(uv, (_, i))| {
+        let (tile, (low, step)) = (&tiles[*i], &pieces[*i]);
+        uv.iter().map(|uv| std::array::from_fn(|k| ((tile.at[k] as f64 + EDGE + (uv[k] - low[k]) / step[k]) / SIDE as f64) as f32)).collect()
+    });
+    let placed = placed.collect();
+    Ok((Image { width: SIDE as u32, height: SIDE as u32, kind: Px::Rgba8, px }, placed))
+}
+
+/// `image`, one of 8 bits a colour, as a PNG.
+pub(crate) fn png(image: &Image) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, image.width, image.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(&image.px)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::texture::read_png;
+
+    fn geometry(uvs: &[[f32; 2]]) -> Geometry {
+        let n = uvs.len();
+        Geometry { positions: vec![[0.0; 3]; n], uvs: Some(uvs.to_vec()), more_uvs: Vec::new(), normals: Vec::new(), indices: (0..n as u32).collect(), shader: 0, joints: Vec::new(), weights: Vec::new() }
+    }
+
+    /// Four squares, each of one colour: red, green, blue and white.
+    fn squares(side: usize) -> Image {
+        let colour = |x: usize, y: usize| [[255, 0, 0, 0], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]][x * 2 / side + 2 * (y * 2 / side)];
+        Image { width: side as u32, height: side as u32, kind: Px::Rgba8, px: (0..side * side).flat_map(|i| colour(i % side, i / side)).collect() }
+    }
+
+    fn at(image: &Image, uv: [f32; 2]) -> [u8; 4] {
+        let [x, y] = uv.map(|c| (c * SIDE as f32) as usize);
+        image.px[4 * (y * SIDE + x)..][..4].try_into().unwrap()
+    }
+
+    #[test]
+    fn the_tiles_fill_the_picture_and_do_not_overlap() {
+        for n in 1..=MOST {
+            let tiles = tiles(n).unwrap();
+            assert_eq!(tiles.len(), n);
+            assert!(tiles.windows(2).all(|t| t[0].size >= t[1].size), "{n}");
+            let mut taken = vec![false; 64];
+            for t in &tiles {
+                for (x, y) in (0..t.size[0] / 128).flat_map(|x| (0..t.size[1] / 128).map(move |y| (x, y))) {
+                    let p = &mut taken[(t.at[1] / 128 + y) * 8 + t.at[0] / 128 + x];
+                    assert!(!std::mem::replace(p, true), "{n}: {t:?}");
+                }
+            }
+        }
+        assert_eq!([4, 5, 7, 8, 13, 16].map(|n| tiles(n).unwrap().iter().filter(|t| t.size[0] == 512).count()), [4, 3, 3, 2, 1, 0]);
+        assert!(format!("{:#}", tiles(17).unwrap_err()).contains("up to 16 fit"));
+    }
+
+    #[test]
+    fn a_vertex_keeps_its_colour() {
+        // the same three places, one of them in a picture four to the right and two up
+        let places = [[0.2, 0.2], [0.8, 0.3], [0.3, 0.7]];
+        let (a, b) = (geometry(&places), geometry(&places.map(|[u, v]| [u + 4.0, v - 2.0])));
+        for n in [1, 2, 3, 9, 16] {
+            let pictures: Vec<Option<Image>> = (0..n).map(|i| Some(squares(if i % 2 == 0 { 64 } else { 2048 }))).collect();
+            let (image, uvs) = join(&pictures, &[(&a, 0), (&b, n - 1)]).unwrap();
+            for uvs in &uvs {
+                assert_eq!(uvs.iter().map(|&uv| at(&image, uv)).collect::<Vec<_>>(), [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]], "{n}");
+            }
+            let same = uvs[0].iter().flatten().zip(uvs[1].iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-4);
+            assert_eq!(same, n == 1);
+            assert!(uvs.iter().flatten().flatten().all(|c| (0.0..1.0).contains(c)));
+        }
+    }
+
+    #[test]
+    fn a_piece_across_the_edge_stays_whole() {
+        let (image, uvs) = join(&[Some(squares(64))], &[(&geometry(&[[0.9, 0.1], [1.1, 0.1], [0.9, 0.4]]), 0)]).unwrap();
+        assert_eq!((at(&image, uvs[0][0]), at(&image, uvs[0][1])), ([0, 255, 0, 255], [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn what_is_missing_is_grey_and_what_is_wrong_is_refused() {
+        let g = geometry(&[[0.5, 0.5]; 3]);
+        let (image, uvs) = join(&[Some(squares(8)), None, None], &[(&g, 1)]).unwrap();
+        assert_eq!(at(&image, uvs[0][0]), GREY);
+        let back = read_png(&png(&image).unwrap()).unwrap();
+        assert!(back == image);
+        assert!(join(&[None], &[(&geometry(&[[f32::NAN, 0.0]; 3]), 0)]).is_err());
+        assert!(join(&[Some(Image { px: Vec::new(), ..squares(8) })], &[]).is_err());
+    }
+}

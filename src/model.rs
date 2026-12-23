@@ -40,6 +40,7 @@ const BUMP: u32 = 0x1E77_BF4C;
 /// The texture hash a shader names for "no texture" (docs/FORMAT.md, "Models").
 pub const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
 
+#[derive(Clone)]
 pub struct Geometry {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Option<Vec<[f32; 2]>>,
