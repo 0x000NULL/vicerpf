@@ -686,12 +686,34 @@ fn before(out: &Path, build: &str) -> Result<Option<Vec<(String, String, bool)>>
     peds.iter().map(|p| Some((p["name"].as_str()?.to_string(), p["from"].as_str()?.to_string(), p["own"].as_bool()?))).collect::<Option<Vec<_>>>().with_context(not).map(Some)
 }
 
+/// The version, the author and the description of the mod with the peds `names`. What someone wrote in `old`, the folder's
+/// manifest, stays: only a description that this command made is made again.
+fn about(old: Option<&Vec<u8>>, names: &[&str]) -> [String; 3] {
+    let adds = |names: &[&str]| format!("Adds {} under {} own name{}", names.join(", "), if names.len() == 1 { "its" } else { "their" }, if names.len() == 1 { "" } else { "s" });
+    let old: serde_json::Value = old.and_then(|o| serde_json::from_slice(o).ok()).unwrap_or_default();
+    let was: Vec<&str> = old["peds"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
+    let said = |key: &str| old[key].as_str().filter(|s| !s.trim().is_empty()).map(String::from);
+    let description = said("description").filter(|d| *d != adds(&was)).unwrap_or_else(|| adds(names));
+    [said("version").unwrap_or_else(|| "1.0.0".into()), said("author").unwrap_or_default(), description]
+}
+
+/// The folder `out` as it was, when a command was stopped between the two renames of `write_folder`.
+fn left_beside(out: &Path) -> Option<PathBuf> {
+    let start = format!("{}.old-", out.file_name()?.to_string_lossy());
+    let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let theirs = |n: &str| n.strip_prefix(&start).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    std::fs::read_dir(parent).ok()?.flatten().find(|e| theirs(&e.file_name().to_string_lossy())).map(|e| e.path())
+}
+
 /// Writes `files` as the folder `out`: beside it first, so a folder that is there stays as it was until all is written.
 pub(crate) fn write_folder(out: &Path, files: &BTreeMap<String, Vec<u8>>, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
     let beside = |what: &str| -> Result<PathBuf> {
         let name = out.file_name().with_context(|| format!("{} is not a folder to write", out.display()))?.to_string_lossy();
         Ok(out.with_file_name(format!("{name}.{what}-{}", std::process::id())))
     };
+    if let (false, Some(was)) = (out.exists(), left_beside(out)) {
+        bail!("a command was stopped while it wrote {}, and {} is that folder as it was before: rename it back, or move it away if you don't need it", out.display(), was.display());
+    }
     let (tmp, old) = (beside("partial")?, beside("old")?);
     let write = || -> Result<()> {
         for (f, b) in files {
@@ -890,11 +912,12 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     let mut in_package: Vec<&str> = files.keys().filter(|f| *f != MANIFEST).filter_map(|f| f.strip_prefix("package/")).collect();
     in_package.sort_unstable();
     let shown = c.out.file_name().map_or(name.into(), |n| n.to_string_lossy().to_string());
+    let [version, author, description] = about(files.get(MANIFEST), &peds.iter().map(|p| p.0.as_str()).collect::<Vec<_>>());
     let manifest = serde_json::json!({
         "name": shown,
-        "version": "1.0.0",
-        "author": "",
-        "description": format!("Adds {} under {} own name{}", peds.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "), if peds.len() == 1 { "its" } else { "their" }, if peds.len() == 1 { "" } else { "s" }),
+        "version": version,
+        "author": author,
+        "description": description,
         "build": build,
         "files": in_package,
         "peds": peds.iter().map(|p| serde_json::json!({ "name": p.0, "from": p.1, "own": p.2 })).collect::<Vec<_>>(),
@@ -1393,6 +1416,17 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Adding a ped to a folder keeps what someone wrote about the mod.
+    #[test]
+    fn the_mods_author_stays() {
+        let new = ["1.0.0", "", "Adds one under its own name"];
+        assert_eq!(about(None, &["one"]), new);
+        let old = |description: &str| serde_json::to_vec(&serde_json::json!({ "version": "2.1", "author": "Sam", "description": description, "peds": [{ "name": "one" }] })).unwrap();
+        assert_eq!(about(Some(&old(new[2])), &["one", "two"]), ["2.1", "Sam", "Adds one, two under their own names"]);
+        assert_eq!(about(Some(&old("My peds")), &["one", "two"]), ["2.1", "Sam", "My peds"]);
+        assert_eq!(about(Some(&b"{".to_vec()), &["one"]), new);
+    }
+
     #[test]
     fn names_and_folders_are_checked() {
         for n in ["", "Mine", "my ped", "a/b", "ä", &"a".repeat(25)] {
@@ -1418,6 +1452,14 @@ mod tests {
         write_folder(&out, &files, |_| Ok(())).unwrap();
         assert_eq!(files_of(&out).unwrap(), files);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // a stop between the two renames: the folder is not made anew without what it had
+        let was = dir.join("out.old-12");
+        std::fs::rename(&out, &was).unwrap();
+        let error = write_folder(&out, &files, |_| Ok(())).unwrap_err().to_string();
+        assert!(error.contains("out.old-12") && !out.exists(), "{error}");
+        std::fs::rename(&was, &out).unwrap();
+        std::fs::create_dir(dir.join("out.old-mine")).unwrap();
+        assert_eq!(left_beside(&out), None);
         // a folder of something else is not touched
         std::fs::remove_file(out.join(MANIFEST)).unwrap();
         assert!(before(&out, "1.0").unwrap_err().to_string().contains("give -o a new folder"));

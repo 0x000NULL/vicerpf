@@ -1345,7 +1345,8 @@ has to wear one piece for its whole body, or the command says so and writes noth
 | `own/rpf/pack/q/q.rpf` | the pack: a ped list, the game's table of outfits with yours added, the kits, and the pieces with their lists of assets |
 | `package/` | a mod for `mod install`: the pictures, and a patch of `appdata0.rpf/install.dat` that mounts the pack |
 
-- The mod gets the name of the `-o` folder: letters, digits, `-`, `_`, `.` and spaces.
+- The mod gets the name of the `-o` folder: letters, digits, `-`, `_`, `.` and spaces. You can write the version, the author
+  and a description in `package/vicerpf-mod.json`. They stay when you add another ped.
 - The names are 1 to 24 of `a` to `z`, `0` to `9` and `_`, and can't be those of a ped the game has.
 - It needs mod loader v0.2.6 or newer. With an older one the game stops at start.
 - The table of outfits is the whole one of your game's build. After a game update, make the peds again
