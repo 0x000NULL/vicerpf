@@ -1,6 +1,7 @@
 //! A new car made from one the game has: the mod folder with its record, kit, layout, class items, handling, shown name
 //! and models under a name of its own. The functions on bytes take one file each, so another source of cars can use them.
 
+use crate::modpack::resource_file;
 use crate::{lang, mods, pso, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use rayon::prelude::*;
@@ -79,8 +80,21 @@ pub fn check_name(new: &str) -> Result<()> {
 }
 
 /// A data file as XML with every name and hash as a number, so the same file reads the same with any name list.
+/// `d` is an ordinary file, or a resource as a loose file (RSC8), as `Game::load` gives it.
 fn xml(d: &[u8]) -> Result<String> {
-    pso::to_xml(d, 0, &crate::psin::Dict(&|_: u32| None))?.context("not a data file vicerpf reads")
+    let (virt, body) = resource_file(d.to_vec());
+    pso::to_xml(&body, virt.unwrap_or(0), &crate::psin::Dict(&|_: u32| None))?.context("not a data file vicerpf reads")
+}
+
+/// `d` with the edited `x` put in: a resource comes back as a loose one (RSC8), any other file as it is.
+fn put(d: &[u8], x: &str) -> Result<Vec<u8>> {
+    let (virt, body) = resource_file(d.to_vec());
+    let Some(virt) = virt else { return pso::apply(d, 0, x) };
+    ensure!(d.starts_with(b"RSC8"), "a sized resource file (VRES): give a loose one, as `cat --loose` writes it");
+    let new = pso::apply(&body, virt, x)?;
+    // the physical block keeps its length
+    let virt = (virt + new.len() as u64).checked_sub(body.len() as u64).context("the changed resource is too short")?;
+    write::loose_resource(&d[8..16], &new, Some(virt))
 }
 
 fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
@@ -174,7 +188,7 @@ pub fn info(d: &[u8], donor: &str, new: &str) -> Result<Info> {
     e.set(layout, LAYOUT_KIT, &hash(&kit_name(new)))?;
     e.set(layout, &tag("handling"), &hash(new))?;
     let class = text(car, CLASS).parse().context("the car's class is not a number")?;
-    Ok(Info { bytes: pso::apply(d, 0, &e.apply(&x))?, class })
+    Ok(Info { bytes: put(d, &e.apply(&x))?, class })
 }
 
 /// A class file cut to the items of `donor`, under `new`'s name.
@@ -194,7 +208,7 @@ pub fn class(d: &[u8], donor: &str, new: &str) -> Result<Vec<u8>> {
     for t in CLASS_ITEMS {
         ensure!(kept.contains(&t), "it has no {t} of {donor}");
     }
-    pso::apply(d, 0, &e.apply(&x))
+    put(d, &e.apply(&x))
 }
 
 /// A patch that adds every handling record of `donor` again under `new`.
@@ -246,6 +260,7 @@ pub fn content_file() -> String {
 /// What a car in the game is made of.
 pub struct Donor {
     pub name: String,
+    /// its vehicleinfo, a loose resource (RSC8) in the game
     pub info: Vec<u8>,
     pub class: Vec<u8>,
     pub handling: Vec<u8>,
@@ -272,9 +287,11 @@ pub fn package(donor: &Donor, new: &str, shown: &str) -> Result<Package> {
     let mut files = BTreeMap::new();
     let pretty = |v: &Value| -> Result<Vec<u8>> { Ok((serde_json::to_string_pretty(v)? + "\n").into_bytes()) };
     files.insert(content_file(), pretty(&content_patch(new))?);
-    for (file, bytes) in [("vehicleinfo", info.bytes), ("vehicleclass", class)] {
+    // each is stored as a file of its own kind: a car's own file is a resource, a class file an ordinary file like the
+    // content list
+    for (file, bytes, like) in [("vehicleinfo", info.bytes, format!("{from}/vehicleinfo.zmt")), ("vehicleclass", class, "vehiclecontent.zmt".into())] {
         files.insert(format!("{METADATA}/{new}/{file}.zmt"), bytes);
-        files.insert(format!("{METADATA}/{new}/{file}.zmt.like"), format!("{from}/vehicleinfo.zmt\n").into_bytes());
+        files.insert(format!("{METADATA}/{new}/{file}.zmt.like"), (like + "\n").into_bytes());
     }
     files.insert(format!("{HANDLING}{}", crate::patch::SUFFIX), pretty(&handling_patch(&donor.handling, from, new).context(HANDLING)?)?);
     files.insert(format!("{TEXTS}/global.json"), pretty(&json!({ label(new): shown }))?);
@@ -359,9 +376,18 @@ impl<'a> Game<'a> {
         a.entries.iter().find(|e| self.is(e, stem, rest))
     }
 
+    /// An entry's contents, a resource as a loose one, which says where its virtual block ends.
+    fn load(&self, a: &Archive, e: &Entry) -> Result<Vec<u8>> {
+        let d = a.read(&self.ctx.exe, e)?;
+        if e.virt == 0 {
+            return Ok(d);
+        }
+        write::loose_resource(&a.resource_location(&self.ctx.exe, e)?, &d, Some(e.virt))
+    }
+
     fn read(&self, a: &Archive, stem: &str) -> Result<Vec<u8>> {
         let e = self.find(a, stem, "mt").with_context(|| format!("{} has no {stem}.zmt", a.label))?;
-        a.read(&self.ctx.exe, e)
+        self.load(a, e)
     }
 
     /// The names of the game's own cars.
@@ -386,7 +412,7 @@ impl<'a> Game<'a> {
                 continue;
             }
             if let Some(e) = self.find(a, stem, "mt") {
-                let d = a.read(&self.ctx.exe, e)?;
+                let d = self.load(a, e)?;
                 if class(&d, &name, &name).is_ok() {
                     found = Some((a, d));
                     break;
@@ -399,8 +425,7 @@ impl<'a> Game<'a> {
         for part in ["", "_mid", "_hi"] {
             let e = self.find(a, &format!("{name}{part}"), "ft").with_context(|| format!("{} has no {name}{part}{ext}: a car to copy needs all three models, so pick another", a.label))?;
             ensure!(e.virt > 0, "{name}{part}{ext} is not a resource");
-            let d = write::loose_resource(&a.resource_location(&self.ctx.exe, e)?, &a.read(&self.ctx.exe, e)?, Some(e.virt))?;
-            models.push((format!("{part}{ext}"), d));
+            models.push((format!("{part}{ext}"), self.load(a, e)?));
         }
         let handling = self.read(self.archive("data.rpf")?, "data/vehiclehandling")?;
         Ok(Donor { name, info, class, handling, models })
@@ -425,7 +450,7 @@ impl<'a> Game<'a> {
             if hit.is_empty() {
                 return Ok(None);
             }
-            let x = xml(&d)?;
+            let x = xml(&self.load(metadata, e)?)?;
             let doc = Document::parse(&x)?;
             let name = tag("name");
             let has = |i: &&&(&str, String)| doc.descendants().any(|n| is(&n, i.0) && text(n, &name) == hash(&i.1));
@@ -489,6 +514,11 @@ mod tests {
 
     /// A data file whose root has the list `list` of `items` (type, bytes), each a block of its own.
     fn listed(list: &str, items: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        made(list, items, false)
+    }
+
+    /// `listed`, as a loose resource when `loose` is set.
+    fn made(list: &str, items: &[(&str, Vec<u8>)], loose: bool) -> Vec<u8> {
         let (name, n) = (joaat("name"), items.len() as u32);
         let car: &[_] = &[(num(MODEL_NAME), 0, 66, 0, 0), (num(TEXTURE_NAME), 8, 66, 0, 0), (num(CAR_HANDLING), 16, 74, 0, 0), (num(GAME_NAME), 20, 74, 0, 0), (num(CLASS), 24, 21, 0, 0), (0x71, 28, 21, 0, 0)];
         let kit: &[_] = &[(num(KIT_CAR), 0, 34, 0, 0), (name, 8, 74, 0, 0), (num(LABEL), 12, 74, 0, 0), (0x71, 16, 21, 0, 0)];
@@ -501,6 +531,12 @@ mod tests {
         let mut blocks = vec![(0x47, refs), (0xF1, root), (0x10, CHARS.to_vec())];
         blocks.extend(items.iter().map(|(t, b)| (num(t), b.clone())));
         let sorts = [(0xF1, 16, top), (num(CAR), 32, car), (num(KIT), 24, kit), (num(LAYOUT), 16, layout), (num(CLASS_ITEMS[0]), 16, class), (num(CLASS_ITEMS[1]), 16, class), (num(HANDLED), 8, handling)];
+        if loose {
+            // the last region is the physical block
+            blocks.push((0x10, vec![0; 16]));
+            let (d, virt) = crate::pso::resource::tests::resource(&sorts, (0xE1, &[]), &blocks, 2);
+            return write::loose_resource(&[5, 0, 0, 0, 0, 0, 0, 0], &d, Some(virt)).unwrap();
+        }
         psin(&blocks, &sorts, 2)
     }
 
@@ -583,6 +619,21 @@ mod tests {
         has(of(&[a_car("fast", 1), a_kit("other", "k")]), &["no kit of fast", "pick another"]);
         has(of(&[a_car("fast", 1), a_kit("fast", "k"), a_layout("l", "k2")]), &["no layout", "pick another"]);
         has(why(info(b"not a data file, but long enough to look at", "fast", "x")), &["not a PSIN file"]);
+    }
+
+    /// The game's own cars have their file as a resource: it stays one, and says where its virtual block ends.
+    #[test]
+    fn a_resource_is_cut_and_stays_a_resource() {
+        let of = [a_kit("fast", "k"), a_car("other", 1), a_layout("l", "k"), a_car("fast", 6)];
+        let d = made(ITEMS, &of, true);
+        let i = info(&d, "fast", "vrcar1").unwrap();
+        let (was, now) = (write::read_loose(&d).unwrap(), write::read_loose(&i.bytes).unwrap());
+        assert_eq!((i.class, now.1.len() as u64 - now.0), (6, was.1.len() as u64 - was.0));
+        assert_eq!(i.bytes[4], d[4], "the version");
+        assert_eq!(shown(&i.bytes, ITEMS), shown(&info(&listed(ITEMS, &of), "fast", "vrcar1").unwrap().bytes, ITEMS));
+        let p = package(&Donor { info: d, ..donor() }, "vrcar1", "x").unwrap();
+        let like = |f: &str| String::from_utf8(p.files[&format!("{METADATA}/vrcar1/{f}.zmt.like")].clone()).unwrap();
+        assert_eq!((like("vehicleinfo").as_str(), like("vehicleclass").as_str()), ("fast/vehicleinfo.zmt\n", "vehiclecontent.zmt\n"));
     }
 
     #[test]
