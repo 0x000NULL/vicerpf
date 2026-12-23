@@ -1322,9 +1322,11 @@ moves with the same animations, and the donor's outfits.
    folder. `--mods <folder>` names another one.
 4. Spawn the ped by its name, with a trainer or a script.
 
-`--install` on `ped copy` does steps 2 and 3 in one go. The install stops, and changes nothing, when the mods folder has peds that the new
-folder lacks: the new pack would take their place. Make all your peds in one folder. By hand it's two steps: copy the
-folder `my_peds\own\rpf` into your mods folder, then run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
+`--install` on `ped copy` does steps 2 and 3 in one go. The install stops, and changes nothing, when the mods folder has
+peds that the new folder lacks: the new pack would take their place. Make all your peds in one folder. It also stops when
+`pack\q\q.rpf` in the mods folder is not the pack that came with the installed mod. Move that file away if you don't need
+its peds. By hand it's two steps: copy the folder `my_peds\own\rpf` into your mods folder, then run
+`vicerpf mod install "C:\Games\GTA6" my_peds\package`.
 
 Without more options the ped looks like its donor. `--picture my_ped.png` gives it a picture of its own on the donor's
 body: a PNG of 1024x1024, opaque. `--body DIR` with `--picture` gives it a body of its own too. DIR has the donor's
@@ -1337,6 +1339,7 @@ has to wear one piece for its whole body, or the command says so and writes noth
 | `own/rpf/pack/q/q.rpf` | the pack: a ped list, the game's table of outfits with yours added, the kits, and the pieces with their lists of assets |
 | `package/` | a mod for `mod install`: the pictures, and a patch of `appdata0.rpf/install.dat` that mounts the pack |
 
+- The mod gets the name of the `-o` folder: letters, digits, `-`, `_`, `.` and spaces.
 - The names are 1 to 24 of `a` to `z`, `0` to `9` and `_`, and can't be those of a ped the game has.
 - A mod loader newer than v0.2.5 is needed. With an older one the game stops at start.
 - The table of outfits is the whole one of your game's build. After a game update, make the peds again
@@ -1569,6 +1572,8 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
   folder it writes and its limits are those of `ped copy`, in "A new ped" above.
 - A ped is one `.ydd` with its textures in one `.ytd`, or a folder with a `.ydd` for each piece of clothing and a `.ytd`
   for each texture. The second kind was tested with files made for it, not with a real mod yet.
+- The bones come from the ped's `.yft`. Without one the command uses those in the `.ydd`, which can be in another order,
+  and says so: the ped can look wrong then. `--yft` names the file.
 - Files ending in `_p` have the ped's hats and glasses, which are left out. A mod with only those changes a ped of
   GTA V, and there is no body in it to take. A mod with only hair for a ped is the same.
 - A model can name a texture the mod has under another ending, `hair_diff_000_a_uni` for `hair_diff_000_a_whi`. It takes

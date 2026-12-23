@@ -3493,6 +3493,23 @@ mod tests {
         assert!(Cli::try_parse_from(["vicerpf", "gui", "G", "--stop-on-stdin-close"]).is_err());
     }
 
+    /// Both commands that make a ped can put it in the mods folder too, and `--mods` says which one, so it needs `--install`.
+    #[test]
+    fn a_new_ped_can_be_installed_at_once() {
+        let addon = ["vicerpf", "gta5", "addon-ped", "a.zip", "--game", "G", "-o", "peds"];
+        let copy = ["vicerpf", "ped", "copy", "G", "cs_ricardo_diaz", "mine", "-o", "peds"];
+        for args in [addon, copy] {
+            let with = |more: &[&'static str]| Cli::try_parse_from(args.iter().chain(more)).map(|c| match c.cmd {
+                Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { install, mods, .. } } | Cmd::Ped { cmd: PedCmd::Copy { install, mods, .. } } => (install, mods),
+                _ => unreachable!(),
+            });
+            assert_eq!(with(&[]).ok(), Some((false, None)));
+            assert_eq!(with(&["--install"]).ok(), Some((true, None)));
+            assert_eq!(with(&["--install", "--mods", "M"]).ok(), Some((true, Some("M".into()))));
+            assert!(with(&["--mods", "M"]).is_err());
+        }
+    }
+
     #[test]
     fn glob_matches_wildcards() {
         assert!(glob("*", "a/b"));
