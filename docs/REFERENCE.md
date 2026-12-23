@@ -1655,7 +1655,9 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   command names the models that no map of the mod places. Export the `.ymap` that has them into the folder as well.
 - An interior comes as its models and its collision, not as rooms. GTA VI's own light does not reach into it, so it is
   dark without lamps, also by day. The command hangs one of the game's ceiling lamps at each light of the mod that has a
-  ceiling at most 1 m above it, up to 128. They are all the same white lamp, and each lights about 5 m around it.
+  ceiling at most 1 m above it in the same model, up to 128. They are all the same white lamp, and each lights about 5 m
+  around it. The housing of a street or wall lamp counts as a ceiling too, so such a lamp outdoors can get one. A light
+  in another model than the ceiling gets none.
   `--no-lamps` hangs none. `--lamp x,y,z` hangs one where you say, in place of those, and you can give it more than once.
   The point is one of GTA VI, at the ceiling. In a game run with such lamps, put in by hand, some rooms stayed dark until
   the player had gone 400 m away and come back.

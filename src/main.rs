@@ -327,7 +327,8 @@ enum Gta5Cmd {
         /// Hang one of the game's ceiling lamps here, x,y,z in GTA VI, for a room that is dark. Can be given more than once
         #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
         lamp: Vec<[f32; 3]>,
-        /// Hang no lamps. Without this and --lamp, one hangs at each light of the mod that is right under a ceiling
+        /// Hang no lamps. Without this and --lamp, one hangs at each light of the mod that is right under a
+        /// ceiling of its own model
         #[arg(long, conflicts_with = "lamp")]
         no_lamps: bool,
         /// The new folder to write, not in the game folder

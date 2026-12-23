@@ -40,8 +40,8 @@ const LAMP_BOX: Box3 = ([-0.25, -0.25, -0.15], [0.25, 0.25, 0.0]);
 const LAMP_SEEN: f32 = 60.0;
 const LAMP_TYPES: (&str, &str) = ("levels.rpf/levels/americas/props/lighting/am_lights_int_ceiling_metadata.rpf", "am_lights_int_ceiling.ztyp");
 
-/// How far above a light of the mod its lamp's ceiling can be. In two real mods it is 0.03 to 0.45 m. A lamp on a pole or
-/// under a roof has none so near, and gets no ceiling lamp.
+/// How far above a light of the mod its lamp's ceiling can be. In two real mods it is 0.03 to 0.45 m. The ceiling is any
+/// part of the light's own model, so the housing of a street or wall lamp counts as one too.
 const CEILING: f32 = 1.0;
 /// The most lamps that are hung without being asked for.
 const MOST_LAMPS: usize = 128;
@@ -759,7 +759,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     for h in models.keys() {
         // one that does not read is reported below
         if let Ok(x) = std::fs::read(&m.models[h].1).map_err(anyhow::Error::from).and_then(|d| ydr::read(&d, "")) {
-            lights.insert(*h, x.lights.iter().take(MOST_LAMPS).filter_map(|&p| ceiling(&x.drawable.geometries, p)).collect::<Vec<_>>());
+            lights.insert(*h, x.lights.iter().filter_map(|&p| ceiling(&x.drawable.geometries, p)).take(MOST_LAMPS + 1).collect::<Vec<_>>());
             wanted.extend(x.maps.into_iter().filter_map(|t| t.0).map(|t| t.to_lowercase()));
         }
     }
