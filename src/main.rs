@@ -4,6 +4,7 @@
 //! `levels.rpf/vehicles.rpf/picador.zft`. Archives hold only hashes of names; names come from a local
 //! list built from the user's own copy (`vicerpf names build`), and unnamed entries show as 16 hex digits.
 
+mod addon;
 mod awc;
 mod bound;
 mod carbody;
@@ -213,6 +214,39 @@ enum Gta5Cmd {
         /// With --map: the game folder, where the store of each texture is looked up
         #[arg(long, requires = "map")]
         game: Option<PathBuf>,
+    },
+    /// Write a mod that adds a GTA V add-on car as a new car: its converted body, its own handling and the values of its
+    /// vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound
+    Addon {
+        /// The add-on car's folder, with its .meta files anywhere in it
+        dir: PathBuf,
+        /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee)
+        #[arg(long)]
+        to: String,
+        /// The folder with the car's three converted models (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`)
+        #[arg(long)]
+        body: PathBuf,
+        /// The car in the folder, by its model name, when it has more than one
+        #[arg(long)]
+        car: Option<String>,
+        /// The new car's name: 1 to 15 of a-z, 0-9 and _ (default: its model name)
+        #[arg(long)]
+        name: Option<String>,
+        /// The name players see (default: the new car's name)
+        #[arg(long)]
+        shown: Option<String>,
+        /// The body colour, as RRGGBB (default: the game car's)
+        #[arg(long, value_parser = addon::colour)]
+        colour: Option<u32>,
+        /// The game folder
+        #[arg(long)]
+        game: PathBuf,
+        /// The mod folder to write, for `mod install`: a new one, or an empty one
+        #[arg(short, long)]
+        out: PathBuf,
+        /// The mods folder whose mods may not have the new name (default: the --layer's, as for `mod install`)
+        #[arg(long)]
+        mods: Option<PathBuf>,
     },
 }
 
@@ -1144,6 +1178,8 @@ fn run(cli: Cli) -> Result<()> {
     }
     // mod commands that need no game executable
     let mods_root = |m: &Option<PathBuf>| m.clone().map_or_else(mods::default_root, Ok);
+    // a default mods folder that can't be told or isn't there has no names to keep clear of
+    let installed = |m: &Option<PathBuf>| -> Result<Option<PathBuf>> { Ok(if m.is_some() { Some(mods_root(m)?) } else { mods_root(m).ok().filter(|r| r.is_dir()) }) };
     match &cli.cmd {
         Cmd::Mod { cmd: ModCmd::Init { dir, name, version, author, description, build, game, order } } => {
             let build = match (build, game) {
@@ -1284,7 +1320,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Textures { dir } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
-        Cmd::Car { cmd: CarCmd::Copy { game, .. } } => game.clone(),
+        Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: Some(game), .. } } => game.clone(),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Gta5 { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
@@ -1303,9 +1339,13 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Lang { cmd: LangCmd::Export { game, language, out, source } } => lang::export(&ctx, &game, &language, source.as_deref(), &out),
         Cmd::Lang { cmd: LangCmd::Import { game, po, out } } => lang::import(&ctx, &game, &po, &out),
         Cmd::Car { cmd: CarCmd::Copy { car, name, game, out, shown, mods } } => {
-            // a default mods folder that can't be told or isn't there has no names to keep clear of
-            let root = if mods.is_some() { Some(mods_root(&mods)?) } else { mods_root(&None).ok().filter(|r| r.is_dir()) };
+            let root = installed(&mods)?;
             newcar::copy(&ctx, &game, &car, &name, shown.as_deref(), root.as_deref(), &out)
+        }
+        Cmd::Gta5 { cmd: Gta5Cmd::Addon { dir, to, body, car, name, shown, colour, game, out, mods } } => {
+            let root = installed(&mods)?;
+            let ask = addon::Ask { dir: &dir, to: &to, body: &body, car: car.as_deref(), name: name.as_deref(), shown: shown.as_deref(), colour, installed: root.as_deref(), out: &out };
+            addon::run(&ctx, &game, &ask)
         }
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
