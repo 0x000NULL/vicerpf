@@ -1302,7 +1302,8 @@ const DDS: &[u8] = b"DDS ";
 
 /// What to say when the loader in the mods folder `root` is too old for the mods installed there (or null).
 fn old_loader(root: &Path) -> Option<String> {
-    mods::loader_too_old(root, mods::files_of(&mods::manifests(root).ok()?))
+    let m = mods::manifests(root).ok()?;
+    mods::loader_too_old(root, mods::files_of(&m), mods::any_adds_car(root, &m))
 }
 
 /// Put the file a person chose (the body of the request) into the mods folder `root` as the mod loader, if it is one.

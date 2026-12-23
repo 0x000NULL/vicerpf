@@ -1465,7 +1465,8 @@ texture its store can't take. It has not been tried in the game yet.
 ## New cars
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
-It has not been tried in the game yet.
+No released mod loader can load an added car yet, so the car doesn't work in the game for now. It has not been tried in
+the game either. `mod install` rebuilds `packs.rpf` for it, which needs about 5 GB of free disk.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
@@ -1473,7 +1474,8 @@ vicerpf mod install <game folder> mycar
 ```
 
 - The first name is a stock car's model name. The second is the new car's: 1 to 15 of `a-z`, `0-9` and `_`.
-- `--shown` is the name players see. Without it they see the new car's name.
+- `--shown` is the name players see. Without it they see the new car's name. It goes into the English
+  text table only, so a game in another language doesn't show it.
 - The new car has the same model, sound and parts as the stock one, and one kit and one layout of it. It gets a car
   record, a kit, a layout, class items, handling and a shown name of its own.
 - The mod folder has the new car's two data files, a line for each of them in `vehiclecontent.zmt`, its handling records
@@ -1481,7 +1483,9 @@ vicerpf mod install <game folder> mycar
 - The command stops when the game or an installed mod already has the name, or when the folder of `-o` holds
   something. `--mods <folder>` says which mods folder to look in.
 - It also stops for a stock car it can't copy, such as one with no kit. Pick another one then.
-- The game has room for 23 new cars. `mod install` refuses the mod that goes past that.
+- The game has room for 350 cars, which is 23 more than it has. `mod install` counts them in the list it would write,
+  whichever way the mods change it, and refuses the mod that goes past 350.
+- Don't put files of your own in `loose\<mod>\stream` of an installed mod. The next `vicerpf mod` command deletes them.
 - `mod install` rebuilds `packs.rpf` (4.8 GB) and `data.rpf` (481 MB). It doesn't rebuild `levels.rpf`.
 - To change how the car drives, edit the values in the mod's `vehiclehandling.zmt.patch.json` and install it again.
 

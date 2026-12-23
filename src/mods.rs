@@ -134,13 +134,12 @@ pub fn loader_missing(root: &Path) -> Option<String> {
     })
 }
 
-/// A warning when one of `files` changes the game's mount table, or its list of car files, and the loader in `root` (or, with none there, the
+/// A warning when one of `files` changes the game's mount table, or a mod adds a car (`car`), and the loader in `root` (or, with none there, the
 /// release `mod loader` downloads) does not tell the game about an archive it does not have: a mod that brings a pack
 /// of its own then stops the game at start.
-pub fn loader_too_old<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Option<String> {
+pub fn loader_too_old<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>, car: bool) -> Option<String> {
     let files: Vec<String> = files.into_iter().map(|f| f.replace('\\', "/").to_ascii_lowercase()).collect();
     let table = files.iter().any(|f| f.starts_with("appdata0.rpf/install.dat"));
-    let car = files.contains(&newcar::content_file());
     if !table && !car {
         return None;
     }
@@ -162,8 +161,19 @@ pub fn loader_too_old<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>)
 }
 
 /// `loader_missing` and `loader_too_old`, those that apply.
-pub fn loader_warnings<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    loader_missing(root).into_iter().chain(loader_too_old(root, files)).collect()
+pub fn loader_warnings<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>, car: bool) -> Vec<String> {
+    loader_missing(root).into_iter().chain(loader_too_old(root, files, car)).collect()
+}
+
+/// Whether the mod file `rel`, which is at `file`, is a patch that adds a car to the game's list.
+pub(crate) fn adds_car(rel: &str, file: &Path) -> bool {
+    rel.replace('\\', "/").eq_ignore_ascii_case(&newcar::content_file()) && std::fs::read(file).is_ok_and(|d| !newcar::cars_added(&d).is_empty())
+}
+
+/// Whether one of `mods`, installed in `root`, adds a car: its manifest says so, or a patch of it does.
+pub fn any_adds_car(root: &Path, mods: &[Value]) -> bool {
+    let packages = root.join("vicerpf").join("packages");
+    mods.iter().any(|m| newcar::cars_of(m).next().is_some() || files_of(std::slice::from_ref(m)).any(|f| adds_car(f, &packages.join(State::name(m)).join(f))))
 }
 
 /// The files of all these mods (their manifests).
@@ -245,7 +255,7 @@ pub fn loader(root: &Path, from: Option<&Path>, yes: bool) -> Result<()> {
     let note = match old { Some(o) if o != bytes => " (replacing a different loader)", _ => "" };
     println!("wrote {}{note}", to.display());
     // the loader is written: a mods.json that can't be read is not this command's error
-    if let Some(w) = manifests(root).ok().and_then(|m| loader_too_old(root, files_of(&m))) {
+    if let Some(w) = manifests(root).ok().and_then(|m| loader_too_old(root, files_of(&m), any_adds_car(root, &m))) {
         eprintln!("warning: {w}");
     }
     Ok(())
@@ -352,13 +362,18 @@ pub(crate) fn streamed(f: &str) -> Option<&str> {
     f.split_once('/').filter(|(d, n)| d.eq_ignore_ascii_case("stream") && !n.is_empty() && !n.contains('/')).map(|p| p.1)
 }
 
-/// `m`'s loose streamed files, by file name.
-fn streams(m: &Value) -> impl Iterator<Item = &str> {
-    m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(streamed)
+/// `m`'s loose streamed files, as its manifest lists them (`Stream/x.zdr` is one too).
+fn stream_paths(m: &Value) -> impl Iterator<Item = &str> {
+    m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| streamed(f).is_some())
 }
 
-/// Why the mod `name` can't be installed with the others: a car or a streamed file another mod has too, or more new
-/// cars than the game has room for. `src` is the folder `name` comes from.
+/// `m`'s loose streamed files, by file name.
+fn streams(m: &Value) -> impl Iterator<Item = &str> {
+    stream_paths(m).filter_map(streamed)
+}
+
+/// Why the mod `name` can't be installed with the others: a car or a streamed file another mod has too. `src` is the
+/// folder `name` comes from.
 fn clash(st: &State, name: &str, src: &Path) -> Option<String> {
     let content = newcar::content_file();
     let cars = |m: &Value| -> BTreeSet<String> {
@@ -369,7 +384,6 @@ fn clash(st: &State, name: &str, src: &Path) -> Option<String> {
     };
     let new = st.mods.iter().find(|m| State::name(m) == name)?;
     let (own, files): (_, BTreeSet<String>) = (cars(new), streams(new).map(str::to_ascii_lowercase).collect());
-    let mut all = own.clone();
     for m in st.mods.iter().filter(|m| State::name(m) != name) {
         let theirs = cars(m);
         if let Some(c) = own.intersection(&theirs).next() {
@@ -378,9 +392,45 @@ fn clash(st: &State, name: &str, src: &Path) -> Option<String> {
         if let Some(f) = streams(m).find(|f| files.contains(&f.to_ascii_lowercase())) {
             return Some(format!("{} already has the streamed file {f}: uninstall that mod first", State::name(m)));
         }
-        all.extend(theirs);
     }
-    (!own.is_empty() && all.len() > newcar::ROOM).then(|| format!("the game has room for {} new cars, and the installed mods with this one add {}: uninstall a mod that adds a car first", newcar::ROOM, all.len()))
+    None
+}
+
+/// How many cars the game has room for, its own and the added ones: one more stops it.
+const CAR_PLACES: usize = 350;
+
+/// How many cars the game has with the rebuilt archive `built` (the one of `newcar::METADATA`): the models its content
+/// file lists, and each car file there that the game's own does not have and that is not of one of those models. None
+/// when the game's own can't be read, as on a build that keeps it another way.
+fn cars_in_all(ctx: &Ctx, game: &Path, built: &Path) -> Result<Option<usize>> {
+    let archive = newcar::METADATA.split_once('/').unwrap().0;
+    let Ok(Some((_, stock))) = car_lists(ctx, &game.join(archive)) else { return Ok(None) };
+    let (models, files) = car_lists(ctx, built)?.context("vehiclecontent.zmt has no list of cars with these mods")?;
+    let folder = |f: &str| f.split('/').next().unwrap_or_default().to_string();
+    let added: BTreeSet<String> = files.iter().filter(|f| !stock.contains(f)).map(|f| folder(f)).filter(|c| !models.contains(c)).collect();
+    Ok(Some(models.len() + added.len()))
+}
+
+/// The car models and the car files that vehiclecontent.zmt in the archive at `path` lists, in lower case.
+fn car_lists(ctx: &Ctx, path: &Path) -> Result<Option<(Vec<String>, Vec<String>)>> {
+    use vicerpf_core::hash::name64;
+    let a = modpack::open_unmapped(ctx, path)?;
+    let folder = name64(newcar::METADATA.split_once('/').unwrap().1.trim_end_matches(".rpf"));
+    let Some(e) = a.entries.iter().find(|e| e.name == folder && a.is_archive(e)) else { return Ok(None) };
+    let inner = a.nested(&ctx.exe, e, "vehicle_metadata")?;
+    for e in inner.entries.iter().filter(|e| e.name == name64("vehiclecontent") && !inner.is_archive(e)) {
+        let d = inner.read(&ctx.exe, e)?;
+        let Some(xml) = crate::pso::to_xml(&d, e.virt, &crate::psin::Dict(&|_: u32| None))? else { continue };
+        let doc = roxmltree::Document::parse(&xml)?;
+        let list = |name: &str| -> Option<Vec<String>> {
+            let l = doc.root_element().children().find(|c| c.has_tag_name(name))?;
+            Some(l.children().filter(|i| i.is_element()).map(|i| i.text().unwrap_or_default().trim().to_ascii_lowercase()).collect())
+        };
+        if let (Some(models), Some(files)) = (list("_0x8FAF0800"), list("_0xBDA5F9F5")) {
+            return Ok(Some((models, files)));
+        }
+    }
+    Ok(None)
 }
 
 fn checked(dir: &Path, m: Value) -> Result<Value> {
@@ -395,10 +445,6 @@ fn checked(dir: &Path, m: Value) -> Result<Value> {
         ensure!(dir.join(f).is_file(), "{f} is listed in {MANIFEST} but is not in the mod");
     }
     ensure!(m.get("order").is_none_or(|o| o.as_u64().is_some_and(|o| o >= 1)), "order: the place in the load order the mod asks for, a number from 1 (first, lowest priority)");
-    if let Some(cars) = m.get("cars") {
-        let named = |c: &Value| c["name"].as_str().is_some_and(|n| newcar::check_name(n).is_ok());
-        ensure!(cars.as_array().is_some_and(|a| a.iter().all(named)), "cars: a list of the cars the mod adds, each {{\"name\": a name of 1 to 15 of a-z, 0-9 and _, \"shown\": ..., \"class\": ...}}");
-    }
     for k in RELATIONS {
         ensure!(m.get(k).is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|n| n.as_str().is_some_and(|n| !n.is_empty())))), "{k}: a list of mod names");
     }
@@ -517,6 +563,9 @@ struct State {
     /// Saved and dropped with `undo`, or with `packing` for a `mod live`: when mods.json still holds it, `tidy` gives them
     /// their names back.
     moved: Vec<(String, String)>,
+    /// The installed mod whose package a change under way replaces. Saved and dropped with `undo`: when mods.json still
+    /// holds it, `tidy` gives the mod its old package back. A mod with only streamed files has no archive in `undo`.
+    swap: Option<String>,
 }
 
 /// The mods folder `root` taken by one mod command at a time (a file lock on `vicerpf\lock`), so that one
@@ -631,6 +680,7 @@ impl State {
             told: Vec::new(),
             undo: v["undo"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_bool()?))).collect(),
             moved: v["moved"].as_array().into_iter().flatten().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_str()?.to_string()))).collect(),
+            swap: v["swap"].as_str().map(String::from),
         };
         // a `mod live` that was stopped before `track`: the ones it did put in place. A name it did not get to is
         // dropped, and so is one that has another file now.
@@ -677,7 +727,7 @@ impl State {
             return Ok(());
         }
         let packing = self.packing.as_ref().map(|p| json!({ "src": p.src, "build": p.build, "files": p.files }));
-        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "left": self.left, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "live_wrote": self.live_wrote, "packing": packing, "undo": self.undo, "moved": self.moved }))
+        write_json(&p, &json!({ "mods": self.mods, "deployed": self.deployed, "left": self.left, "built_for": self.built_for, "entries": self.entries, "types": self.types, "live": self.live, "live_wrote": self.live_wrote, "packing": packing, "undo": self.undo, "moved": self.moved, "swap": self.swap }))
     }
     fn name(m: &Value) -> &str {
         m["name"].as_str().unwrap_or_default()
@@ -720,7 +770,7 @@ impl State {
                 }
                 ours.push(name.clone());
             }
-            making.push((name, streams(m).collect::<Vec<_>>()));
+            making.push((name, stream_paths(m).collect::<Vec<_>>()));
         }
         if ours.is_empty() {
             return Ok(());
@@ -730,14 +780,15 @@ impl State {
             self.save_loose(&ours)?;
         }
         for (name, files) in &making {
-            let (from, to) = (self.package(name).join("stream"), self.loose(name).join("stream"));
+            let (from, to) = (self.package(name), self.loose(name).join("stream"));
             for f in files {
-                if let Err(e) = same_file(&from.join(f), &to.join(f)) {
-                    eprintln!("warning: {}: {e:#}. Close the game and run `vicerpf mod list`", to.join(f).display());
+                let file = to.join(streamed(f).unwrap());
+                if let Err(e) = same_file(&from.join(f), &file) {
+                    eprintln!("warning: {}: {e:#}. Close the game and run `vicerpf mod list`", file.display());
                 }
             }
             for d in std::fs::read_dir(&to).into_iter().flatten().flatten() {
-                if !files.iter().any(|f| d.file_name().to_string_lossy() == **f) {
+                if !files.iter().any(|f| streamed(f) == Some(&*d.file_name().to_string_lossy())) {
                     let _ = std::fs::remove_file(d.path());
                 }
             }
@@ -760,7 +811,7 @@ impl State {
 
     /// Puts right what a mod command that did not finish left (under the lock): a change mods.json still
     /// lists in `undo` is undone (the archives it replaced or removed go back, the ones it added go, an
-    /// upgraded package's old copy goes back), then `.partial` files and archives kept aside are removed,
+    /// upgraded package's old copy goes back, also when it changed no archive: `swap`), then `.partial` files and archives kept aside are removed,
     /// and packages the list does not name. After a `mod live` that was stopped while it put its archives in place
     /// (`packing`), one it moved aside and did not replace goes back, and the person's own that it did replace stays
     /// under another name (`kept_name`), which is always said. `say`: each is said (not when a command undoes its own change).
@@ -791,6 +842,7 @@ impl State {
         }
         let undo = std::mem::take(&mut self.undo);
         let moved = std::mem::take(&mut self.moved);
+        let swap = self.swap.take();
         for (rel, had) in &undo {
             let p = rpf.join(rel);
             modpack::put_back(&p, *had).with_context(|| format!("putting back {} as it was before a mod command that did not finish", p.display()))?;
@@ -822,7 +874,7 @@ impl State {
         for d in std::fs::read_dir(self.dir().join("packages")).into_iter().flatten().flatten() {
             let n = d.file_name().to_string_lossy().into_owned();
             // an upgrade undone: its old copy goes back
-            if let Some(m) = n.strip_suffix("~old").filter(|m| !undo.is_empty() && self.position(m).is_some()) {
+            if let Some(m) = n.strip_suffix("~old").filter(|m| (!undo.is_empty() || swap.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(m))) && self.position(m).is_some()) {
                 let pkg = self.package(m);
                 if pkg.exists() {
                     patiently(|| std::fs::remove_dir_all(&pkg)).with_context(|| format!("removing {}", pkg.display()))?;
@@ -834,7 +886,7 @@ impl State {
                 gone.push(d.path());
             }
         }
-        if !undo.is_empty() || packing.is_some() {
+        if !undo.is_empty() || packing.is_some() || swap.is_some() {
             self.save()?;
         }
         if say && !undone.is_empty() {
@@ -1201,6 +1253,19 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
     let mut files = mod_files(st, from);
     files.retain(|(f, _)| archive_of(game, f).is_none_or(|a| rebuilt(&a)));
     let built = if files.is_empty() { Vec::new() } else { modpack::build(ctx, game, files, &rpf, false)? };
+    if let Some(b) = built.iter().find(|b| newcar::METADATA.split('/').next().is_some_and(|a| b.rel.eq_ignore_ascii_case(a))) {
+        // an install is refused; any other change goes on, so that a mod can still be taken out
+        match cars_in_all(ctx, game, &b.tmp).context("counting the cars") {
+            Ok(Some(n)) if n > CAR_PLACES => {
+                let text = format!("the game has room for {CAR_PLACES} cars, its own and the added ones, and there would be {n}: uninstall a mod that adds a car first");
+                ensure!(from.is_none(), "{text}");
+                note(notes, text, "warning: ");
+            }
+            Err(e) if from.is_some() => return Err(e),
+            Err(e) => note(notes, format!("{e:#}"), "warning: "),
+            Ok(_) => {}
+        }
+    }
     let exts = plugin_exts(ctx);
     let mut entries: Vec<String> = Vec::new();
     for f in st.mods.iter().flat_map(|m| m["files"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
@@ -1214,6 +1279,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
     was.undo = built.iter().map(|b| b.rel.clone()).chain(gone.iter().cloned()).map(|r| (r.clone(), rpf.join(&r).is_file())).collect();
     let own: Vec<(String, bool)> = built.iter().filter_map(|b| Some((b.rel.clone(), not_ours(&was, &b.rel)?))).collect();
     was.moved = own.iter().map(|(r, _)| (r.clone(), kept_name(&rpf, r))).collect();
+    was.swap = from.map(|f| f.0).filter(|n| was.position(n).is_some()).map(String::from);
     was.save()?;
     for (rel, kept) in &was.moved {
         let p = rpf.join(rel);
@@ -1471,20 +1537,28 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         write_json(&staging.join(MANIFEST), &m)?;
         // built from the mod's own folder: a message names its files, not the copy's
         let moved = deploy(ctx, game, st, Some((&name, src)), Some(touched), &mut notes).context(NotBuilt)?;
+        #[cfg(test)]
+        tests::step(root, 1)?;
         // `tidy` makes it again from the package that is there then
         if ours && loose.exists() {
             patiently(|| std::fs::remove_dir_all(&loose)).with_context(|| format!("removing {}: close the game first", loose.display()))?;
         }
+        #[cfg(test)]
+        tests::step(root, 2)?;
         if pkg.exists() {
             patiently(|| std::fs::rename(&pkg, &old)).with_context(|| format!("moving {} aside", pkg.display()))?;
         }
+        #[cfg(test)]
+        tests::step(root, 3)?;
         patiently(|| std::fs::rename(&staging, &pkg)).with_context(|| format!("moving the mod's files to {}", pkg.display()))?;
+        #[cfg(test)]
+        tests::step(root, 4)?;
         // the change is kept from here
         keep(st, moved, &mut notes)?;
         for s in said {
             note(&mut notes, s, "");
         }
-        for w in loader_warnings(root, files_of(&st.mods)) {
+        for w in loader_warnings(root, files_of(&st.mods), any_adds_car(root, &st.mods)) {
             eprintln!("warning: {w}");
         }
         println!("installed {name} ({} of {} in load order)", st.position(&name).unwrap() + 1, st.mods.len());
@@ -1660,7 +1734,7 @@ pub fn redeploy(ctx: &Ctx, game: &Path, root: &Path) -> Result<()> {
         let mut notes = Vec::new();
         let moved = deploy(ctx, game, st, None, None, &mut notes)?;
         keep(st, moved, &mut notes)?;
-        for w in loader_warnings(root, files_of(&st.mods)) {
+        for w in loader_warnings(root, files_of(&st.mods), any_adds_car(root, &st.mods)) {
             eprintln!("warning: {w}");
         }
         Ok(())
@@ -2352,6 +2426,21 @@ pub(crate) mod tests {
         assert!(r.is_err(), "never at {stop}");
     }
 
+    thread_local! {
+        /// Where the next install of this thread fails, and the folder that gets the mods folder as a stop there leaves it.
+        static STOP: std::cell::RefCell<Option<(usize, PathBuf)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Step `n` of an install into `root`.
+    pub(super) fn step(root: &Path, n: usize) -> Result<()> {
+        let Some((_, copy)) = STOP.with_borrow_mut(|s| s.take_if(|s| s.0 == n)) else { return Ok(()) };
+        for (rel, p) in crate::modpack::files(root)?.into_iter().filter(|f| f.0 != "vicerpf/lock") {
+            std::fs::create_dir_all(copy.join(&rel).parent().unwrap())?;
+            std::fs::copy(p, copy.join(&rel))?;
+        }
+        bail!("stopped at step {n}")
+    }
+
     /// How many files `mod check` counts in the mod, or what it says against it.
     fn mod_check(ctx: &Ctx, g: &Path, p: &Path) -> Result<usize> {
         let (n, r) = crate::modpack::check_report(ctx, g, p, None)?;
@@ -2446,14 +2535,14 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let table = ["common.rpf/a.txt", "appdata0.rpf/install.dat"];
         // none there: the release it would get is looked at instead
-        assert_eq!(loader_warnings(&d, ["common.rpf/a.txt"]).len(), 1);
-        assert_eq!(loader_warnings(&d, table).len(), if RELEASE_TAKES_NEW_PACKS { 1 } else { 2 });
+        assert_eq!(loader_warnings(&d, ["common.rpf/a.txt"], false).len(), 1);
+        assert_eq!(loader_warnings(&d, table, false).len(), if RELEASE_TAKES_NEW_PACKS { 1 } else { 2 });
         // an older loader has the name in narrow characters at most, as a function it imports
         std::fs::write(d.join(LOADER), b"MZ GetFileAttributesExW").unwrap();
         for f in ["appdata0.rpf/install.dat", "appdata0.rpf/install.dat.xml", "AppData0.rpf\\Install.dat.patch"] {
-            assert!(loader_too_old(&d, ["common.rpf/a.txt", f]).unwrap().contains("too old"), "{f}");
+            assert!(loader_too_old(&d, ["common.rpf/a.txt", f], false).unwrap().contains("too old"), "{f}");
         }
-        assert!(loader_too_old(&d, ["common.rpf/a.txt", "common.rpf/install.dat"]).is_none());
+        assert!(loader_too_old(&d, ["common.rpf/a.txt", "common.rpf/install.dat"], false).is_none());
         let ctx = crate::modpack::tests::ctx();
         let g = game(&ctx, &d);
         let said = |m: &Path| crate::modpack::check_report(&ctx, &g, m, Some(&d)).unwrap().1.warnings.iter().any(|w| w.contains("too old"));
@@ -2461,9 +2550,9 @@ pub(crate) mod tests {
         assert!(!said(&plain) && said(&pack));
         // an earlier mod's table counts too
         let mods = [json!({ "name": "pack", "files": table }), json!({ "name": "plain", "files": ["common.rpf/b.txt"] })];
-        assert!(loader_too_old(&d, files_of(&mods)).is_some() && loader_too_old(&d, files_of(&mods[1..])).is_none());
+        assert!(loader_too_old(&d, files_of(&mods), false).is_some() && loader_too_old(&d, files_of(&mods[1..]), false).is_none());
         std::fs::write(d.join(LOADER), "MZ GetFileAttributesExW".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).unwrap();
-        assert!(loader_warnings(&d, table).is_empty() && !said(&pack));
+        assert!(loader_warnings(&d, table, false).is_empty() && !said(&pack));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -5079,4 +5168,184 @@ pub(crate) mod tests {
         }
     }
 
+    /// A streamed file with `len` (a multiple of 16) bytes `b`, with the header the loader reads.
+    fn a_stream(b: u8, len: usize) -> Vec<u8> {
+        write::loose_resource(&[5, 0, 0, 0, 0, 0, 0, 0], &vec![b; len], Some(len as u64)).unwrap()
+    }
+
+    /// The mods folder without the lock's file, which a command may leave.
+    fn unlocked(root: &Path) -> Vec<(String, Vec<u8>)> {
+        snapshot(root).into_iter().filter(|f| f.0 != "vicerpf/lock").collect()
+    }
+
+    /// Fails the install of `src` at each step. The folder is as it was after the failure, and so is one where the
+    /// command stopped there, once the next command has run.
+    fn fails_at_each_step(ctx: &Ctx, g: &Path, root: &Path, src: &Path, dir: &Path) {
+        let before = unlocked(root);
+        for n in 1..=4 {
+            let copy = dir.join(format!("stopped-{n}"));
+            let _ = std::fs::remove_dir_all(&copy);
+            STOP.set(Some((n, copy.clone())));
+            let e = format!("{:#}", install(ctx, g, root, src, false).err().expect("the install fails"));
+            assert!(e.contains(&format!("stopped at step {n}")), "{e}");
+            assert!(unlocked(root) == before, "failed at step {n}");
+            assert!(unlocked(&copy) != before, "step {n} is in the middle of the install");
+            list(false, &copy, None, &[]).unwrap();
+            assert!(unlocked(&copy) == before, "stopped at step {n}");
+        }
+    }
+
+    /// An upgrade of a mod with only streamed files, which changes no archive, that fails or stops leaves the old one:
+    /// its package, its loose folder and the list.
+    #[test]
+    fn a_stream_only_upgrade_that_fails_or_stops_leaves_the_old_mod() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-streamupgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        let (one, two) = (a_stream(1, 16), a_stream(2, 32));
+        install(&ctx, &g, &root, &a_mod(&dir, "models", &[("stream/x.zft", &one), ("stream/y.zft", &one)]), false).unwrap();
+        let loose = |n: &str| std::fs::read(root.join("loose/models/stream").join(n)).ok();
+        assert_eq!((loose("x.zft"), loose("y.zft")), (Some(one.clone()), Some(one.clone())));
+        let new = a_mod(&dir.join("v2"), "models", &[("stream/x.zft", &two), ("stream/z.zft", &two)]);
+        fails_at_each_step(&ctx, &g, &root, &new, &dir);
+        assert_eq!((loose("x.zft"), loose("y.zft"), loose("z.zft")), (Some(one.clone()), Some(one), None));
+        install(&ctx, &g, &root, &new, false).unwrap();
+        assert_eq!((loose("x.zft"), loose("y.zft"), loose("z.zft")), (Some(two.clone()), None, Some(two)));
+        assert!(!root.join("vicerpf/packages/models~old").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The same for a new mod: into an empty folder, and beside another one.
+    #[test]
+    fn a_new_stream_only_mod_that_fails_or_stops_leaves_nothing() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-streamnew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        let data = a_stream(1, 16);
+        let new = a_mod(&dir, "models", &[("stream/x.zft", &data)]);
+        fails_at_each_step(&ctx, &g, &root, &new, &dir);
+        assert!(unlocked(&root).is_empty());
+        install(&ctx, &g, &root, &a_mod(&dir, "other", &[("stream/y.zft", &data), ("a.rpf/hello.txt", b"mod")]), false).unwrap();
+        fails_at_each_step(&ctx, &g, &root, &new, &dir);
+        assert!(!root.join("loose/models").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder spelled `Stream` is read as `stream` is.
+    #[test]
+    fn a_stream_folder_in_any_case_is_put_in_place() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-streamcase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root, data) = (game(&ctx, &dir), dir.join("mods"), a_stream(1, 16));
+        install(&ctx, &g, &root, &a_mod(&dir, "models", &[("Stream/x.zft", &data)]), false).unwrap();
+        assert_eq!(std::fs::read(root.join("loose/models/stream/x.zft")).unwrap(), data);
+        uninstall(&ctx, &g, &root, "models").unwrap();
+        assert!(!root.join("loose").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `cars` in a manifest may be another tool's: only a list of names is read.
+    #[test]
+    fn another_shape_of_cars_is_ignored() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-carshape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        for (i, cars) in [json!(3), json!({ "a": 1 }), json!(["x"]), json!([{ "name": 5 }]), Value::Null].into_iter().enumerate() {
+            let src = a_mod(&dir, &format!("m{i}"), &[("a.rpf/hello.txt", b"x")]);
+            let mut m = read_json(&src.join(MANIFEST)).unwrap();
+            m["cars"] = cars.clone();
+            write_json(&src.join(MANIFEST), &m).unwrap();
+            install(&ctx, &g, &root, &src, false).unwrap_or_else(|e| panic!("{cars}: {e:#}"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A content file as the game's: 2 car models, their 2 car files and `more` ones, and 2 class files.
+    fn car_content(more: usize) -> Vec<u8> {
+        use crate::pso::tests::{far, psin, short};
+        let mut files = vec!["fast/vehicleinfo".to_string(), "x/y".into()];
+        files.extend((0..more).map(|i| format!("c{i}/x")));
+        let lists = [vec!["fast".to_string(), "other".into()], files, vec!["one/one".into(), "two/two".into()]];
+        let members: &[_] = &[(0x8FAF_0800, 0, 92, 3, 0), (0xBDA5_F9F5, 16, 92, 3, 0), (0x7DF6_A53C, 32, 92, 3, 0), (0x100, 0, 68, 0, 0)];
+        let value = |t: &String| if t.len() < 15 { short(t) } else { far(5, 0, t.len() as u16) };
+        let mut blocks: Vec<(u32, Vec<u8>)> = lists.iter().map(|l| (0x44, l.iter().flat_map(value).collect())).collect();
+        let head = |(l, b): (&Vec<String>, u64)| [&(l.len() as u32).to_le_bytes()[..], &(l.len() as u32).to_le_bytes(), &b.to_le_bytes()].concat();
+        blocks.push((0xF2, lists.iter().zip(1..).flat_map(head).collect()));
+        blocks.push((0x10, b"fast/vehicleinfo\0".to_vec()));
+        psin(&blocks, &[(0xF2, 48, members)], 4)
+    }
+
+    /// A game with that content file in `packs.rpf`.
+    fn car_game(dir: &Path) -> (Ctx, PathBuf) {
+        use crate::modpack::tests::archive;
+        use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+        let mut exts = vec![""; 12];
+        (exts[0], exts[11]) = ("rpf", "zmt");
+        let mut ctx = Ctx { exe: vicerpf_core::exe::Exe::with_exts(&exts), ..crate::modpack::tests::ctx() };
+        ctx.names.add("packs/base/data/vehicles/vehicle_metadata");
+        let g = game(&ctx, dir);
+        let (cols, inner) = ([(COL_LOC, 24), (COL_NAME, 8)], dir.join("m.rpf"));
+        archive(&ctx, &inner, &cols, vec![("vehiclecontent", Some(11), car_content(0))]);
+        archive(&ctx, &g.join("packs.rpf"), &cols, vec![("packs/base/data/vehicles/vehicle_metadata", Some(0), std::fs::read(&inner).unwrap())]);
+        (ctx, g)
+    }
+
+    /// The cars are counted in the content file an install would write, however a mod adds them: the game has 2 here, so
+    /// 348 more fit.
+    #[test]
+    fn more_cars_than_the_game_has_room_for_are_refused() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-carroom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = car_game(&dir);
+        let root = dir.join("mods");
+        let whole = format!("{}/vehiclecontent.zmt", newcar::METADATA);
+        let items = |n: usize| (0..n).map(|i| format!("<Item>c{i}/x</Item>")).collect::<String>();
+        let patch = |name: &str, p: Value| a_mod(&dir, name, &[(&newcar::content_file(), &serde_json::to_vec(&json!({ "patches": [p] })).unwrap())]);
+        let list = |n: usize| format!("<_0xBDA5F9F5 n=\"{}\"><Item>fast/vehicleinfo</Item><Item>x/y</Item>{}</_0xBDA5F9F5>", n + 2, items(n));
+        let ways = |n: usize| [
+            patch(&format!("add{n}"), json!({ "xpath": "/*/_0xBDA5F9F5", "add": items(n) })),
+            patch(&format!("any{n}"), json!({ "xpath": "/*/*[2]", "add": items(n) })),
+            patch(&format!("list{n}"), json!({ "xpath": "/*/_0xBDA5F9F5", "replace": list(n) })),
+            a_mod(&dir, &format!("file{n}"), &[(&whole, &car_content(n))]),
+        ];
+        install(&ctx, &g, &root, &a_mod(&dir, "first", &[("a.rpf/hello.txt", b"x")]), false).unwrap();
+        let before = unlocked(&root);
+        for src in ways(349) {
+            let e = format!("{:#}", install(&ctx, &g, &root, &src, false).err().unwrap_or_else(|| panic!("{} went in", src.display())));
+            assert!(e.contains("room for 350 cars") && e.contains("there would be 351"), "{}: {e}", src.display());
+            assert!(unlocked(&root) == before, "{}", src.display());
+        }
+        for (src, name) in ways(348).iter().zip(["add348", "any348", "list348", "file348"]) {
+            install(&ctx, &g, &root, src, false).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            // one more, in a mod of its own
+            let e = format!("{:#}", install(&ctx, &g, &root, &patch("more", json!({ "xpath": "/*/_0xBDA5F9F5", "add": "<Item>more/x</Item>" })), false).err().unwrap());
+            assert!(e.contains("there would be 351"), "{name}: {e}");
+            uninstall(&ctx, &g, &root, name).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A patch of the content file that adds no car needs no newer loader.
+    #[test]
+    fn an_old_loader_is_told_of_only_for_a_mod_that_adds_a_car() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-carloader-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("mods");
+        let mods = ["class", "car"].map(|n| json!({ "name": n, "files": [newcar::content_file()] }));
+        for (m, (list, line)) in mods.iter().zip([("_0x7DF6A53C", "new/new"), ("_0xBDA5F9F5", "vrcar1/vehicleinfo")]) {
+            let p = root.join("vicerpf/packages").join(State::name(m)).join(newcar::content_file());
+            write_json(&p, &json!({ "patches": [{ "xpath": format!("/*/{list}"), "add": format!("<Item>{line}</Item>") }] })).unwrap();
+        }
+        std::fs::write(root.join(LOADER), b"MZ GetFileAttributesExW").unwrap();
+        let told = |mods: &[Value]| loader_too_old(&root, files_of(mods), any_adds_car(&root, mods));
+        assert_eq!(told(&mods[..1]), None);
+        assert!(told(&mods).unwrap().contains("too old for a mod that adds a car"));
+        // the manifest's own word is enough
+        assert!(told(&[json!({ "name": "said", "files": ["a.rpf/x"], "cars": [{ "name": "vrcar2" }] })]).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

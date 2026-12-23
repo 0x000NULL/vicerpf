@@ -1467,7 +1467,7 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
         }
     }
     if let Some(m) = mods {
-        r.warnings.extend(crate::mods::loader_warnings(m, list.iter().map(|(rel, _)| rel.as_str())));
+        r.warnings.extend(crate::mods::loader_warnings(m, list.iter().map(|(rel, _)| rel.as_str()), list.iter().any(|(rel, f)| crate::mods::adds_car(rel, f))));
     }
     let n = list.len();
     let (stream, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|(rel, _)| crate::mods::streamed(rel).is_some());
