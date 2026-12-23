@@ -1416,7 +1416,7 @@ the collision that is inside it. It does not write over a file. Only tested offl
 - A diffuse texture or normal map that is not in the `.ydr` is listed by name. A `.ytd` of the mod or of GTA V has it.
 - It counts the geometries whose shader names no diffuse texture. They have no picture in the `.glb`.
 - The collision's triangles are split by material, and the command lists how many each material number of GTA V has.
-  Boxes, spheres, capsules and cylinders are counted, not converted.
+  Boxes, spheres, capsules and cylinders are counted, not converted. `vicerpf gta5 collision` (below) converts them all.
 - It reads the `.ydr` of GTA V Legacy (resource version 165). One from GTA V Enhanced stops with an error.
 
 `vicerpf gta5 car car.yft -o car.glb` turns a GTA V car into a `.glb`, with no game folder: the body on its bones, each
@@ -1569,6 +1569,22 @@ and walked with no stretched limbs.
 - A body of more than 65,535 triangles or 2,047 meshlets stops with an error.
 - It reads the files of GTA V Legacy: a `.ydd` of resource version 165 and a `.yft` of 162.
 - It does not write over a file. `--json` gives the same as the text.
+
+`vicerpf gta5 collision garage.ybn -o <name>.zbn` turns GTA V collision into a GTA VI collision file, with no game
+folder. It also takes a `.ydr` with collision inside. The file it writes is a sized resource file (above). It does not
+write over a file. Only tested offline.
+
+- Triangles, boxes, spheres, capsules, cylinders and discs carry over in place, with each part's own position and
+  rotation. A disc becomes a flat cylinder.
+- The rooms of an interior carry over.
+- Each GTA V material number gets the GTA VI material we picked for it, and the command lists them. A number it doesn't
+  know gets `DEFAULT` and is marked.
+- What a part is and what it meets (ground, stairs, a river) goes by its GTA V flags. Flags with no match are listed with
+  what was written.
+- A triangle with no area is left out and counted.
+- A mesh of more than 16,000 shapes is split.
+- It reads its own file back before it writes it, and stops if a shape isn't where it was.
+- It reads files of GTA V Legacy: a `.ybn` of resource version 43, a `.ydr` of 165.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
