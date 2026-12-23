@@ -102,12 +102,13 @@ fn in_a_game(at: &Path) -> bool {
     at.ancestors().any(|a| a.join("common.rpf").is_file() && vicerpf_core::exe::Exe::find(a).is_ok_and(|e| e.parent() == Some(a)))
 }
 
-/// `to` is neither in the game folder nor a folder that holds it, and not the executable the keys come from.
+/// `to` is neither in the game folder nor a folder that holds it, and not a game's executable: the keys may come from one
+/// that is somewhere else (`--exe`).
 fn apart(dir: &Path, to: &Path) -> Result<()> {
     let (game, at) = (on_disk(dir)?, on_disk(to)?);
     ensure!(!at.starts_with(&game) && !game.starts_with(&at) && !in_a_game(&at), "{} is in the game folder or holds it: write to another folder", to.display());
-    let exe = exe_path(dir).ok();
-    ensure!(!at.is_file() || exe.is_none_or(|e| e.file_name() != at.file_name()), "{} is the game's executable: write to another name", to.display());
+    let exe = vicerpf_core::platform::PLATFORMS.iter().any(|p| at.file_name().is_some_and(|n| n.eq_ignore_ascii_case(p.exe)));
+    ensure!(!exe || !at.is_file(), "{} is the game's executable: write to another name", to.display());
     Ok(())
 }
 
@@ -459,6 +460,8 @@ mod tests {
         std::fs::write(real.join(exe), b"x").unwrap();
         let sub = real.join("x64");
         assert!(target(&sub, Some(&t), &format!("Game/{exe}")).unwrap_err().to_string().contains("executable"));
+        std::fs::write(t.join(exe.to_uppercase()), b"x").unwrap();
+        assert!(target(&sub, Some(&t), &exe.to_uppercase()).unwrap_err().to_string().contains("executable"));
         assert!(target(&sub, Some(&t), "Game/out/x.txt").is_ok(), "an executable alone, above the folder that has the archives");
         std::fs::write(real.join("common.rpf"), b"x").unwrap();
         for bad in ["Game/common.rpf", "Game/out/x.txt", "Game"] {
