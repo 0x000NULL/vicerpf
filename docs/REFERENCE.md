@@ -846,6 +846,7 @@ UTF-8. A refusal names the file and says what to give instead.
   your model has (it says how many it can give). Copy the packed entry under a new name and give it an
   archetype to make a new prop (see `mod pack --loose` under Mods). Limits: the collision stays the donor's, far away
   the donor's lower levels of detail still show, and a model with hollows can show a folded triangle.
+  If a file is at `-o` already, `fit` leaves it as it is and exits 1. `--overwrite` writes over it.
 - `<entry>.glb`, an animation clip (`.zcd`) or dictionary (`.zad`, not tried in the game yet): the glTF
   animation named after the clip (as `convert --clip` adds it to a ped's glb), and `2#<clip>` and so on if it
   has them, edited. Each bone's rotation and translation channel sets that bone's track, sampled at the
@@ -1155,6 +1156,7 @@ vicerpf find  D:\Games\GTA6 "*picador*"  # 0.7 s instead of 1.7 s
 vicerpf grep  common.rpf VERSION_NUMBER -i           # entries whose decoded contents hold a string (not those over 64 MB: --max-mb)
 vicerpf diff  old\common.rpf new\common.rpf          # or two game folders; --json for one object
 vicerpf diff  old new --changelog changes.md --mods   # a Markdown changelog; installed mods it breaks
+                                                    # (when changes.md is there already: --overwrite)
 vicerpf diff  old new --things                      # vehicles, weapons, items, labels, natives added or removed
 vicerpf refs-native D:\Games\GTA6 SET_PED_CONFIG_FLAG   # every script call of a native, with its arguments
 vicerpf refs  D:\Games\GTA6 build        # once: what every entry mentions
@@ -1284,15 +1286,19 @@ claude mcp add vicerpf -- vicerpf mcp D:\Games\GTA6
 
 ```
 vicerpf replace common.rpf/data/version.txt version.txt -o mods/common.rpf
-vicerpf add     common.rpf data/hello.txt hello.txt -o mods/common.rpf
-vicerpf repack  common.rpf out/common.rpf -o mods/common.rpf      # every file under the folder
+vicerpf add     common.rpf data/hello.txt hello.txt -o added/common.rpf
+vicerpf repack  common.rpf out/common.rpf -o repacked/common.rpf      # every file under the folder
 vicerpf replace data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt writing.zmt -o mods/data.rpf
 vicerpf delete  textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_map.ztd -o mods/textures.rpf
-vicerpf rename  common.rpf/data/hello.txt hi.txt -o mods/common.rpf
+vicerpf rename  added/common.rpf/data/hello.txt hi.txt -o renamed/common.rpf
 ```
 
 Each line reads the archive you name first and writes a new one to `-o`. If a file is there already, the command stops, leaves
 it as it is and exits 1. `--overwrite` writes over it. `-o` can't be the archive being read, with or without the flag.
+For `repack` it can't be a file that is there in the folder it reads either.
+
+`--overwrite` puts a new file in the place of the old one when the new one is whole. If the old file has a second name (a
+hard link), that name keeps the old contents.
 
 `delete` takes an entry out. `rename` gives one another name: it keeps its contents, its type and its other
 columns. In a mod, a file named `<entry>.delete` (empty) takes the entry out, and `<entry>.rename`, holding the
@@ -1383,7 +1389,7 @@ Each writes a new copy of the archive on disk (never the original; the folder of
 does not exist), rebuilding nested archives on the way out, then reads the changed entries back to check them. The copy is written under a temporary name beside `-o` and
 takes its name only when that check passed, so a command that stops leaves the file that was there as it was.
 If another program holds the `-o` file open, the command can fail and the old file stays. A command that is killed can leave
-the `<name>.<number>.partial` file, which is safe to delete.
+the `<name>.<number>-<number>.partial` file, which is safe to delete.
 Entries left alone keep their bytes as
 stored, encryption included. New contents are stored unencrypted, in the storage form of the entry they
 replace (docs/FORMAT.md, "Storage forms"): a resource as 16 zero bytes and chunks cut at its memory
@@ -2237,6 +2243,11 @@ forks, darner, larp and its forks) that makes the game open those rebuilt archiv
 install is never changed; see its README. Which layers it was run under, and when: ViceHook's
 [docs/COMPAT.md](https://github.com/0x000NULL/vicehook/blob/main/docs/COMPAT.md).
 
+One `mod pack` at a time puts files into an output folder. Each builds its own archives first, so two can build at the same
+time. With `--loose` the whole run has the folder to itself. Another `mod pack` waits about a second, then stops with an
+error: run it again when the first is done, or give it another `-o`. The lock is the file `.vicerpf-pack.lock` in that
+folder. If a command was killed, the file can stay there, but it does not stop the next one.
+
 `vicerpf mod pack <game folder> <mod folder> -o <folder> --loose` writes the mod as loose files instead, which the mod
 loader 0.2.0 and newer reads in place of the game's with no archive rebuilt in place: `common/data/version.txt` for a
 file of common.rpf (`platform/` for data.rpf, `audio/` for audio.rpf, and a pack's own mount, such as `story000/` for
@@ -2472,14 +2483,16 @@ the game folder and an archive would go there, a new one too. Remove the link an
 `rpf` as it is, and names the ones to look at.
 
 An install is all or nothing: the mod's files are copied in beside its package, every archive is built
-beside its place (`<name>.<number>.partial`) and read back, and only when all are built are they put in place, each
+beside its place (`<name>.<number>-<number>.partial`) and read back, and only when all are built are they put in place, each
 archive they replace kept aside (`<name>.vicerpf-<number>.old`) until the mod is listed; when any step fails, what was done is
 undone and the mods folder is as it was. `mod uninstall`, `order` and `redeploy` work the same way (an
 uninstall whose rebuild of the other mods fails changes nothing). `mods.json` names a change before it
 starts and is written beside and renamed; a command that was stopped half way is undone by the next `mod`
-command (`mod list` too), which says so and removes what it left (`.partial` and `.vicerpf-<number>.old` files, packages
-the list does not name). `mod pack --out` uses the same name, and the next `mod pack` into that folder puts back an
-archive that a stopped one moved aside. A file called `<name>.old` is yours: no command writes over it or deletes it.
+command (`mod list` too), which says so and removes what it left (`.<number>-<number>.partial` and `.vicerpf-<number>.old` files,
+packages the list does not name). `mod pack --out` keeps the archive it replaces as `<name>.vicerpf-pack-<number>.old`. If
+it was stopped there, the next `mod pack` into that folder puts the archive back. The other `mod` commands leave that file
+alone, and name it when its archive is missing. A file called `<name>.old` or `<name>.partial` is yours: no command writes
+over it or deletes it.
 When an archive is missing and its `.old` is there, vicerpf says so (an older version may have left it). The names and paths in `mods.json` are checked before a `mod` command uses them. When
 one is not in the mods folder, the command stops with the error `"<path>" is not a path inside the mods folder,
 so nothing was changed` (or `"<name>" is not the name of an installed mod, ...`), which names the file: correct

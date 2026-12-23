@@ -20,6 +20,7 @@ pass `--overwrite`. The same contents again is exit 0.
 
 `replace`, `delete`, `rename`, `add` and `repack` stop with exit 1 when a file is there at `-o`, whatever is in it, and
 leave it as it is. `--overwrite` writes over it. If your tool writes the same archive on every run, pass it.
+`fit` does the same for its `-o`, and `diff` for its `--changelog` file.
 
 ## Errors
 
