@@ -117,6 +117,43 @@ fn sample(image: &Image, uv: [f64; 2]) -> [f64; 3] {
     out
 }
 
+/// How many corners of a badge are asked what is under them.
+const ASKED: usize = 256;
+
+/// Fills in the see-through pictures of what lies on the clothes or the skin, such as badges and tattoos: `laid` says which
+/// pictures those are. The one picture of a ped is solid, so what is see-through gets the colour under it: the middle one of
+/// the colours that the other `geometries` have next to its corners.
+pub(crate) fn lay(pictures: &mut [Option<Image>], geometries: &[(&Geometry, usize)], laid: &[bool]) {
+    let corners = |g: &Geometry| -> Vec<usize> {
+        let used: std::collections::BTreeSet<u32> = g.indices.iter().copied().collect();
+        used.into_iter().map(|v| v as usize).filter(|&v| v < g.positions.len()).collect()
+    };
+    let mut under: Vec<([f32; 3], [f32; 2], usize)> = Vec::new();
+    for &(g, i) in geometries.iter().filter(|g| !laid[g.1] && pictures[g.1].is_some()) {
+        let Some(uvs) = &g.uvs else { continue };
+        under.extend(corners(g).into_iter().filter_map(|v| uvs.get(v).filter(|uv| !is_bad(uv)).map(|uv| (g.positions[v], *uv, i))));
+    }
+    for i in (0..pictures.len()).filter(|&i| laid[i]) {
+        if !pictures[i].as_ref().is_some_and(|p| p.px.chunks_exact(4).any(|p| p[3] < 255)) {
+            continue;
+        }
+        let on: Vec<[f32; 3]> = geometries.iter().filter(|g| g.1 == i).flat_map(|(g, _)| corners(g).into_iter().map(|v| g.positions[v])).collect();
+        let far = |a: &[f32; 3], b: &[f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>();
+        let near = on.iter().step_by(on.len().div_ceil(ASKED).max(1)).filter_map(|p| under.iter().min_by(|a, b| far(p, &a.0).total_cmp(&far(p, &b.0))));
+        let colours: Vec<[f64; 3]> = near.filter_map(|(_, uv, i)| pictures[*i].as_ref().map(|p| sample(p, uv.map(f64::from)))).collect();
+        let ground: [f64; 3] = std::array::from_fn(|c| {
+            let mut all: Vec<f64> = colours.iter().map(|p| p[c]).collect();
+            all.sort_by(f64::total_cmp);
+            all.get(all.len() / 2).copied().unwrap_or(GREY[c] as f64)
+        });
+        for p in pictures[i].iter_mut().flat_map(|p| p.px.chunks_exact_mut(4)) {
+            let solid = p[3] as f64 / 255.0;
+            (0..3).for_each(|c| p[c] = (p[c] as f64 * solid + ground[c] * (1.0 - solid)).round() as u8);
+            p[3] = 255;
+        }
+    }
+}
+
 /// Puts the pictures into one, and gives it and the texture coordinates of each of the `geometries`. Each of those has the
 /// number of its picture. `None` is a picture that is not there, and its place is grey. The first pictures get the most room.
 pub(crate) fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]) -> Result<(Image, Vec<Vec<[f32; 2]>>)> {
@@ -252,6 +289,27 @@ mod tests {
         let mut loose = geometry(&[[0.0, 0.0], [0.5, 0.0], [0.0, 0.5], [0.99, 3.0]]);
         loose.indices.truncate(3);
         assert!(wide(&loose) > 1015.0);
+    }
+
+    /// A badge on a red sleeve, with one corner next to something green. What is see-through gets the red.
+    #[test]
+    fn a_badge_gets_the_colour_under_it() {
+        let solid = |p: [u8; 4]| Some(Image { width: 1, height: 1, kind: Px::Rgba8, px: p.to_vec() });
+        let badge = Some(Image { width: 3, height: 1, kind: Px::Rgba8, px: [[255, 255, 255, 0], [10, 20, 30, 255], [0, 0, 250, 51]].concat() });
+        let at = |x: [f32; 3]| Geometry { positions: x.map(|x| [x, 0.0, 0.0]).to_vec(), ..geometry(&[[0.5; 2]; 3]) };
+        let (sleeve, glove, on) = (at([0.0, 1.0, 2.0]), at([9.0, 9.0, 9.0]), at([0.1, 1.1, 8.0]));
+        let all = [(&sleeve, 0), (&glove, 1), (&on, 2)];
+        let mut pictures = [solid([200, 0, 0, 7]), solid([0, 90, 0, 255]), badge.clone()];
+        lay(&mut pictures, &all, &[false, false, true]);
+        assert_eq!(pictures[2].as_ref().unwrap().px, [[200, 0, 0, 255], [10, 20, 30, 255], [160, 0, 50, 255]].concat());
+        assert_eq!(pictures[0].as_ref().unwrap().px, [200, 0, 0, 7]);
+        // with nothing under it the ground is grey, and a solid picture stays as it is
+        let mut alone = [None, None, badge];
+        lay(&mut alone, &all, &[false, false, true]);
+        assert_eq!(alone[2].as_ref().unwrap().px[..4], GREY);
+        let mut whole = [None, None, solid([1, 2, 3, 255])];
+        lay(&mut whole, &all, &[false, false, true]);
+        assert_eq!(whole[2].as_ref().unwrap().px, [1, 2, 3, 255]);
     }
 
     #[test]

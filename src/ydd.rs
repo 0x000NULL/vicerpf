@@ -307,6 +307,18 @@ fn bc2_colours(blocks: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The picture of a texture of DXT3: its colours, and for each pixel how solid it is, from the first half of each block.
+fn bc2(blocks: &[u8], w: u32, h: u32) -> Result<Image> {
+    let mut image = texture::decode(71, w, h, &bc2_colours(blocks))?;
+    let wide = w.div_ceil(4) as usize;
+    for (i, p) in image.px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % w as usize, i / w as usize);
+        let at = 16 * (y / 4 * wide + x / 4) + y % 4 * 2 + x % 4 / 2;
+        p[3] = blocks.get(at).map_or(255, |b| (b >> (x % 2 * 4) & 15) * 17);
+    }
+    Ok(image)
+}
+
 /// Which of the textures `names` is the one a model calls `wanted`. The game puts a ped's own choice in the place of the
 /// last two parts of `hair_diff_000_a_uni`, its letter and who it is for, so a mod may have only `hair_diff_000_a_whi`.
 fn texture_like<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str) -> Option<usize> {
@@ -355,12 +367,16 @@ fn one_picture(parts: &[&Part], ytds: &[Vec<u8>]) -> Result<(Vec<Vec<Geometry>>,
             if t.width.saturating_mul(t.height) > ytd::MOST_PIXELS {
                 return Err(format!("{n} is {} x {}, which is too large", t.width, t.height));
             }
-            texture::level0(t).and_then(|l| if t.format.dxgi == BC2 { texture::decode(71, t.width, t.height, &bc2_colours(&l)) } else { texture::pixels(t, &l) }).ok().filter(|i| i.kind == Px::Rgba8).ok_or(format!("{n} has a format (DXGI {}) that is not read as colours", t.format.dxgi))
+            texture::level0(t).and_then(|l| if t.format.dxgi == BC2 { bc2(&l, t.width, t.height) } else { texture::pixels(t, &l) }).ok().filter(|i| i.kind == Px::Rgba8).ok_or(format!("{n} has a format (DXGI {}) that is not read as colours", t.format.dxgi))
         })();
         pictures.push(found.map_err(|why| grey.push(why)).ok());
     }
     ensure!(pictures.iter().any(Option::is_some), "none of the ped's textures is there: {}", grey.join(", "));
     let of: Vec<(&Geometry, usize)> = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| (g, names.iter().position(|n| *n == name(part, g)).unwrap_or(0)))).collect();
+    // a badge or a tattoo is a part of its own that lies on the others
+    let badge = |part: &Part| part.component.is_some_and(|c| COMPONENTS[c.0] == "decl");
+    let laid: Vec<bool> = names.iter().map(|n| parts.iter().all(|part| badge(part) || part.geometries.iter().all(|g| g.indices.is_empty() || name(part, g) != *n))).collect();
+    pedpicture::lay(&mut pictures, &of, &laid);
     let (image, uvs) = pedpicture::join(&pictures, &of)?;
     let mut wrong: Vec<String> = grey.into_iter().map(|why| format!("grey in the picture: {why}")).collect();
     wrong.extend(parts.iter().map(|part| (part, part.geometries.iter().map(pedpicture::bad).sum::<usize>())).filter(|b| b.1 > 0).map(|(part, n)| format!("{n} corners of {} have no place in the picture, and got the one of a corner next to them", part.name)));
@@ -743,6 +759,22 @@ mod tests {
         assert!(one_picture(&parts, &[other]).err().unwrap().to_string().contains("none of the ped's textures is there"));
     }
 
+    /// The see-through picture of a badge gets the colour of the clothes it lies on. Hair keeps the colours it has.
+    #[test]
+    fn a_badge_has_the_clothes_around_it() {
+        let ped = read(&file(&["uppr_000_u*", "decl_000_u*", "hair_000_u*"]), None).unwrap();
+        let parts: Vec<&Part> = ped.parts.iter().collect();
+        let argb = |n: &'static str, bgra: [u8; 4]| -> ytd::tests::Made<'static> { (n, 4, 4, &[21, 0, 0, 0], 1, bgra.repeat(16)) };
+        let image = ytd::tests::ytd(&[argb("uppr_000_u_skin", [0, 0, 200, 255]), argb("decl_000_u_skin", [255, 255, 255, 0]), argb("hair_000_u_skin", [0, 0, 200, 0])]);
+        let (geometries, picture, wrong) = one_picture(&parts, &[image]).unwrap();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        for (part, g) in parts.iter().zip(&geometries) {
+            let [u, v] = g[0].uvs.as_ref().unwrap()[0];
+            let at = (v * picture.height as f32) as usize * picture.width as usize + (u * picture.width as f32) as usize;
+            assert_eq!(picture.px[4 * at..4 * at + 4], [200, 0, 0, 255], "{}", part.name);
+        }
+    }
+
     #[test]
     fn a_texture_has_its_peds_own_ending() {
         let names = ["uppr_diff_000_b_uni", "Hair_Diff_000_b_uni", "hair_diff_000_a_whi", "hair_diff_001_a_uni", "hair_normal_000", "teeth"];
@@ -764,6 +796,13 @@ mod tests {
         assert_eq!(rows(colours(red, blue)), [(255, 0), (0, 255), (170, 85), (85, 170)]);
         assert_eq!(rows(colours(blue, red)), [(0, 255), (255, 0), (85, 170), (170, 85)]);
         assert_eq!(rows(colours(red, red)), [(255, 0); 4]);
+
+        // two blocks side by side, 7 pixels wide: the first pixel of a row has the low half of its byte
+        let mut two = vec![0xFFu8; 32];
+        (two[2], two[16]) = (0x30, 0x0F);
+        let solid: Vec<u8> = bc2(&two, 7, 4).unwrap().px.chunks(4).map(|p| p[3]).collect();
+        assert_eq!((&solid[..7], &solid[7..14]), (&[255, 255, 255, 255, 255, 0, 255][..], &[0, 51, 255, 255, 255, 255, 255][..]));
+        assert!(solid[14..].iter().all(|&s| s == 255));
     }
 
     #[test]

@@ -1652,7 +1652,9 @@ and walked with no stretched limbs.
   body onto it. Put the PNG in your mod in the place of the donor's colour picture. The textures come from the `.ytd` of
   the same name next to the `.ydd`, or the one given with `--ytd`. Seen in game under larp (2026-12-23) on two peds.
 - A texture that isn't in the `.ytd` or can't be read is grey in the picture, and the command says which. Textures
-  inside the `.ydd` aren't read. See-through places, for example the ends of hair, come out solid.
+  inside the `.ydd` aren't read. The picture is solid. A badge or a tattoo that is a part of its own (`decl`) gets the
+  colour of the clothes or skin under it where it is see-through, one colour for each picture. Other see-through places,
+  for example the ends of hair, come out in the colour their texture has there.
 - Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs
   are the same, so you need one of them.
 - The donor's pictures for bumps and shine stay. In the game the clothes had spots and one dark patch, and we think that
