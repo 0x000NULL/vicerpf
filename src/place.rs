@@ -422,7 +422,7 @@ struct Shape {
 /// The file that places the interior `s` as `e` says, the `k`th of them, seen from `far`: its name, and the fields of
 /// its one item and of the file itself. `area` is what the things outside have in that field.
 /// `parent` is the map outside that the interior belongs to; without one the interior's own map is its own.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn milo(set_name: &str, parent: Option<&str>, k: usize, s: &Shape, e: &Entity, far: f32, area: Option<&str>, spot: &Spot) -> (String, Vec<(&'static str, String)>, [(&'static str, String); 7]) {
     // the names the game's own have: the area, the interior, and `_milo_`
     let first = if k == 0 { set_name.to_string() } else { format!("{set_name}_{}", k + 1) };

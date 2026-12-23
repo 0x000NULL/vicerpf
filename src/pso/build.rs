@@ -163,7 +163,7 @@ impl<'a> Made<'a> {
         }
         let to = self.room(0x10, t.len() + 1)?;
         self.put(to, t.as_bytes())?;
-        self.put(at, &(to.0 as u64 + 1 | (to.1 as u64) << 20).to_le_bytes())?;
+        self.put(at, &((to.0 as u64 + 1) | (to.1 as u64) << 20).to_le_bytes())?;
         if m.ty == 68 {
             let n = t.len() as u16;
             self.put((at.0, at.1 + 8), &[n.to_le_bytes(), (n + 1).to_le_bytes(), [1, 0], [0, 0]].concat())?;
