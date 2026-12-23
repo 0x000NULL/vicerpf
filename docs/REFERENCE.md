@@ -1584,7 +1584,8 @@ writes one from an entry of the game, which is how a mod adds a model under a ne
 the `data/` of a ViceHook mod package with loose files, and goes into `mods\loose\<mod>\` as it is.
 
 `mod install` puts a mod's `stream/` files in `<mods>\loose\<mod>\stream\`, and `mod uninstall` takes them out again.
-It refuses a file name another installed mod already has, and a `loose\<mod>` folder it did not make itself. `mod pack`
+It refuses a file name another installed mod already has, and a `loose\<mod>\stream` folder it did not make itself.
+Your own files next to that `stream` folder stay when you upgrade or uninstall the mod. `mod pack`
 without `--loose` leaves them out and says so.
 
 In the game so far (Xbox Series 1.0.2.1 under VIctory): on 2026-12-01 a rebuilt archive with one changed

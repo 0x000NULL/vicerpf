@@ -736,15 +736,26 @@ impl State {
         self.mods.iter().position(|m| Self::name(m).eq_ignore_ascii_case(name))
     }
 
-    /// The folder the loader reads the mod `name`'s loose files from.
+    /// The folder the loader reads the mod `name`'s streamed files from. What else is in `loose/<name>` is the person's own.
     fn loose(&self, name: &str) -> PathBuf {
-        self.root.join("loose").join(name)
+        self.root.join("loose").join(name).join("stream")
     }
 
-    /// The mods whose loose folder vicerpf made: a folder there that isn't one of them is the person's own.
+    /// Removes the folder `loose` gives, and the mod's folder it is in when that is then empty.
+    fn remove_loose(&self, name: &str) -> std::io::Result<()> {
+        let d = self.loose(name);
+        if d.exists() {
+            patiently(|| std::fs::remove_dir_all(&d))?;
+        }
+        remove_folder(d.parent().unwrap());
+        Ok(())
+    }
+
+    /// The mods whose loose folder vicerpf made: a folder there that isn't one of them is the person's own. A name no
+    /// mod can have is left out, because these folders are removed.
     fn loose_ours(&self) -> Vec<String> {
         let v = std::fs::read(self.dir().join("loose.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        v.iter().flat_map(|v| v.as_array().into_iter().flatten()).filter_map(|n| n.as_str().map(String::from)).collect()
+        v.iter().flat_map(|v| v.as_array().into_iter().flatten()).filter_map(Value::as_str).filter(|n| check_name(n).is_ok()).map(String::from).collect()
     }
 
     fn save_loose(&self, ours: &[String]) -> Result<()> {
@@ -780,7 +791,7 @@ impl State {
             self.save_loose(&ours)?;
         }
         for (name, files) in &making {
-            let (from, to) = (self.package(name), self.loose(name).join("stream"));
+            let (from, to) = (self.package(name), self.loose(name));
             for f in files {
                 let file = to.join(streamed(f).unwrap());
                 if let Err(e) = same_file(&from.join(f), &file) {
@@ -797,10 +808,9 @@ impl State {
             if making.iter().any(|m| m.0 == *name) {
                 return true;
             }
-            let d = self.loose(name);
-            let gone = !d.exists() || patiently(|| std::fs::remove_dir_all(&d)).is_ok();
+            let gone = self.remove_loose(name).is_ok();
             if !gone {
-                eprintln!("warning: {} could not be removed, and the game still reads it: close the game and run `vicerpf mod list`", d.display());
+                eprintln!("warning: {} could not be removed, and the game still reads it: close the game and run `vicerpf mod list`", self.loose(name).display());
             }
             !gone
         });
@@ -1540,8 +1550,8 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         #[cfg(test)]
         tests::step(root, 1)?;
         // `tidy` makes it again from the package that is there then
-        if ours && loose.exists() {
-            patiently(|| std::fs::remove_dir_all(&loose)).with_context(|| format!("removing {}: close the game first", loose.display()))?;
+        if ours {
+            st.remove_loose(&name).with_context(|| format!("removing {}: close the game first", loose.display()))?;
         }
         #[cfg(test)]
         tests::step(root, 2)?;
@@ -5230,6 +5240,40 @@ pub(crate) mod tests {
         install(&ctx, &g, &root, &a_mod(&dir, "other", &[("stream/y.zft", &data), ("a.rpf/hello.txt", b"mod")]), false).unwrap();
         fails_at_each_step(&ctx, &g, &root, &new, &dir);
         assert!(!root.join("loose/models").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only `stream` in a mod's loose folder is vicerpf's: a file the person put next to it stays, and the mod can go
+    /// in again. A name in loose.json that leads out of `loose` removes nothing.
+    #[test]
+    fn a_file_of_your_own_next_to_stream_stays() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-looseown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root, data) = (game(&ctx, &dir), dir.join("mods"), a_stream(1, 16));
+        let (own, stream) = (root.join("loose/models/common/a.txt"), root.join("loose/models/stream"));
+        let new = |v: &str, f: &str| a_mod(&dir.join(v), "models", &[(f, &data)]);
+        install(&ctx, &g, &root, &new("v1", "stream/x.zft"), false).unwrap();
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "mine").unwrap();
+        install(&ctx, &g, &root, &new("v2", "stream/y.zft"), false).unwrap();
+        assert!(own.is_file() && !stream.join("x.zft").exists() && stream.join("y.zft").is_file());
+        uninstall(&ctx, &g, &root, "models").unwrap();
+        assert!(own.is_file() && !stream.exists());
+        install(&ctx, &g, &root, &new("v3", "stream/x.zft"), false).unwrap();
+        assert!(own.is_file() && stream.join("x.zft").is_file());
+        // a stream folder vicerpf did not make is not touched
+        uninstall(&ctx, &g, &root, "models").unwrap();
+        std::fs::create_dir_all(&stream).unwrap();
+        std::fs::write(stream.join("mine.zft"), &data).unwrap();
+        let e = format!("{:#}", install(&ctx, &g, &root, &new("v4", "stream/x.zft"), false).err().unwrap());
+        assert!(e.contains("not from vicerpf") && stream.join("mine.zft").is_file(), "{e}");
+        let out = dir.join("out/stream/keep.txt");
+        std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+        std::fs::write(&out, "keep").unwrap();
+        write_json(&root.join("vicerpf/loose.json"), &json!(["../../out"])).unwrap();
+        list(false, &root, None, &[]).unwrap();
+        assert!(out.is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
