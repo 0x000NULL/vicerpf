@@ -268,9 +268,10 @@ enum Gta5Cmd {
         /// Every ped of the mod, each under its own name; the ones that can't be made are listed
         #[arg(long, conflicts_with_all = ["pick", "name", "wear", "yft", "ytd"])]
         all: bool,
-        /// The game's ped to build it on: its bones, walk and voice. Any ped with the right build, man or woman
-        #[arg(long, default_value = "cs_ricardo_diaz")]
-        to: String,
+        /// The game's ped to build it on: its bones, walk and voice. Any ped with the right build, man or woman (default: a
+        /// woman of the game when the mod's name for the ped says so, like a_f_y_beach_01, else cs_ricardo_diaz)
+        #[arg(long)]
+        to: Option<String>,
         /// The new ped's name: 1 to 24 of a to z, 0 to 9 and _ (default: its name in the mod)
         #[arg(long)]
         name: Option<String>,
@@ -1649,7 +1650,7 @@ fn run(cli: Cli) -> Result<()> {
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, exports them with export, and writes one's model with glb"),
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
-        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, all, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, pick: pick.as_deref(), all, to: &to, name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, all, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, pick: pick.as_deref(), all, to: to.as_deref(), name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {

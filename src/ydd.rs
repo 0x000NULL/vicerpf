@@ -393,7 +393,8 @@ pub struct Addon<'a> {
     pub pick: Option<&'a str>,
     /// Every ped of the mod.
     pub all: bool,
-    pub to: &'a str,
+    /// The ped of the game it is built on. Without it the ped's name in the mod says which.
+    pub to: Option<&'a str>,
     pub name: Option<&'a str>,
     pub wear: &'a [String],
     pub yft: Option<&'a Path>,
@@ -511,6 +512,16 @@ fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Re
     Ok((n, failed))
 }
 
+/// The ped of the game a ped of this name in the mod is built on. GTA V says man or woman in the second part of the names of
+/// its street peds, gangs, staff and online peds: `a_f_y_beach_01` is a woman. Any other name doesn't tell.
+fn base(name: &str) -> &'static str {
+    let mut parts = name.split('_');
+    match (parts.next(), parts.next()) {
+        (Some("a" | "g" | "s" | "u" | "mp"), Some("f")) => "a_f_y_aa_genpop_casual_mixed_mid_00",
+        _ => "cs_ricardo_diaz",
+    }
+}
+
 /// A GTA V ped as one more ped of the game: its body on the bones and in the pieces of the ped `to`, under its own name.
 fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     let load = |p: &Path| std::fs::read(p).with_context(|| p.display().to_string());
@@ -545,14 +556,16 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
         }
     };
     let (geometries, image, wrong) = one_picture(&parts, &ytds).context(whose)?;
-    let mut notes: Vec<String> = wrong.iter().map(|why| format!("will look wrong: {why}")).collect();
+    let to = a.to.unwrap_or_else(|| base(&of.name));
+    let mut notes = vec![format!("made from {}, with the bones, walk and voice of {to}{}", of.ydds[0], if a.to.is_none() { ": --to takes another ped" } else { "" })];
+    notes.extend(wrong.iter().map(|why| format!("will look wrong: {why}")));
     notes.extend(left_out(&left));
     let make = |skeleton: &[u8], pieces: &[Vec<u8>]| -> Result<Vec<Vec<u8>>> {
         let (mesh, _) = worn(&ped, &parts, Some(&geometries), &theirs(skeleton)?)?;
         pieces.iter().map(|p| Ok(fill(p, &mesh)?.file)).collect()
     };
     let made = crate::newped::Body::Made(&make);
-    crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: a.to, name, out: a.out, body: Some(made), picture: Some(pedpicture::png(&image)?), notes })
+    crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: to, name, out: a.out, body: Some(made), picture: Some(pedpicture::png(&image)?), notes })
 }
 
 /// The parts of a ped that are left out, a line for each reason.
@@ -737,6 +750,13 @@ mod tests {
     }
 
     /// A ped of many pieces: each has a file, its own bones or the .yft's, and the texture with the name it asks for.
+    #[test]
+    fn a_womans_name_gets_a_womans_bones() {
+        let woman = "a_f_y_aa_genpop_casual_mixed_mid_00";
+        assert_eq!(["a_f_y_beach_01", "g_f_y_vagos_01", "s_f_y_cop_01", "u_f_y_mistress", "mp_f_freemode_01"].map(base), [woman; 5]);
+        assert_eq!(["a_m_m_farmer_01", "ig_f_x", "a_c_husky", "f", "visitor", ""].map(base), ["cs_ricardo_diaz"; 6]);
+    }
+
     #[test]
     fn a_ped_of_many_pieces_is_put_together() {
         let files = [("guy/head_000_r.ydd".to_string(), file(&["head_000_r*"])), ("guy/uppr_001_u.ydd".to_string(), file(&["something else*"]))];

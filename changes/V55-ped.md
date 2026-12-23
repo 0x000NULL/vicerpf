@@ -8,4 +8,5 @@
   `.ydd`. The ped's name comes from the mod. `--pick` names one ped of a mod with more than one,
   and `--all` takes all of them, up to 1,000. Files a Mac adds to a zip are left out, and a damaged zip is an error.
   `--wear` picks the hair and clothes of a ped that has a choice of them.
-  `--to` takes any ped of the game for the bones, the walk and the voice.
+  `--to` takes any ped of the game for the bones, the walk and the voice. Without it a ped with a woman's name in the
+  mod gets a woman's.

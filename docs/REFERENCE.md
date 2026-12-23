@@ -1551,8 +1551,9 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
 5. Spawn the ped by its name, with a trainer or a script.
 
-- `--to` names the game's ped it is built on, `cs_ricardo_diaz` if you don't say. It gives the skeleton, the walk and
-  the voice, so pick a woman for a woman. The body itself always goes in the clothes of `cs_ricardo_diaz`, because no
+- `--to` names the game's ped it is built on. It gives the skeleton, the walk and the voice, so pick a woman for a woman.
+  If you don't say, a ped with a woman's name in the mod (`a_f_`, `g_f_`, `s_f_`, `u_f_` or `mp_f_`) is built on
+  `a_f_y_aa_genpop_casual_mixed_mid_00`, and any other on `cs_ricardo_diaz`. The command prints which one. The body itself always goes in the clothes of `cs_ricardo_diaz`, because no
   other ped of the game wears a single piece. Seen in game under larp (2026-12-23) on one
   other ped too, a woman of the game.
 - Many peds have a choice of hair and clothes. The ped wears the lowest number of each, or the ones you name:
