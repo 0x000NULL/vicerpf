@@ -98,8 +98,12 @@ fn read_blocks(r: &R, name: &str) -> Result<Model> {
         let at = r.ptr(models + 8 * m)?.with_context(|| format!("model {m} is missing"))?;
         let bind = r.u32(at + 0x28)?;
         ensure!(bind >> 8 & 0xFF == 0 && bind >> 24 == 0, "model {m} moves with bones, and vicerpf converts only static models so far");
-        let (Some(list), Some(of)) = (r.ptr(at + 8)?, r.ptr(at + 0x20)?) else { continue };
         let count = r.u16(at + 0x10)? as usize;
+        if count == 0 {
+            continue;
+        }
+        let list = r.ptr(at + 8)?.with_context(|| format!("model {m} says it has {count} geometries and has no list of them"))?;
+        let of = r.ptr(at + 0x20)?.with_context(|| format!("model {m} does not say which shaders its {count} geometries have"))?;
         ensure!(geometries.len() + count <= MOST_GEOMETRIES, "it has more than {MOST_GEOMETRIES} geometries");
         for g in 0..count {
             let read = r.ptr(list + 8 * g)?.context("it is missing").and_then(|o| geometry(r, o, r.u16(of + 2 * g)? as usize, &mut seen));
@@ -225,9 +229,12 @@ fn shape(r: &R, o: usize, m: &[f32; 16], depth: usize, out: &mut Collision) -> R
     let kind = r.u8(o + 0x10)?;
     match kind {
         10 => {
-            let Some(children) = r.ptr(o + 0x70)? else { return Ok(()) };
-            let matrices = r.ptr(o + 0x78)?;
             let count = r.u16(o + 0xA0)? as usize;
+            if count == 0 {
+                return Ok(());
+            }
+            let children = r.ptr(o + 0x70)?.with_context(|| format!("a shape says it holds {count} others and has no list of them"))?;
+            let matrices = r.ptr(o + 0x78)?;
             out.spend(r, (8 + 64) * count)?;
             for i in 0..count {
                 let Some(c) = r.ptr(children + 8 * i)? else { continue };
@@ -252,7 +259,12 @@ fn shape(r: &R, o: usize, m: &[f32; 16], depth: usize, out: &mut Collision) -> R
 fn mesh(r: &R, o: usize, m: &[f32; 16], out: &mut Collision) -> Result<()> {
     let (nv, np) = (r.u32(o + 0xD0)? as usize, r.u32(o + 0xD4)? as usize);
     let (scale, offset) = (r.f3(o + 0x90)?, r.f3(o + 0xA0)?);
-    let (Some(vertices), Some(primitives)) = (r.ptr(o + 0xB0)?, r.ptr(o + 0x88)?) else { return Ok(()) };
+    let list = |at: usize, n: usize, what: &str| -> Result<usize> {
+        let p = r.ptr(o + at)?;
+        ensure!(n == 0 || p.is_some(), "a mesh says it has {n} {what} and has no list of them");
+        Ok(p.unwrap_or(0))
+    };
+    let (vertices, primitives) = (list(0xB0, nv, "vertices")?, list(0x88, np, "primitives")?);
     let (materials, index) = (r.ptr(o + 0xF0)?, r.ptr(o + 0x118)?);
     let first = out.positions.len();
     let (vertices, primitives) = (r.bytes(vertices, 6 * nv)?, r.bytes(primitives, 16 * np)?);
@@ -678,6 +690,10 @@ mod tests {
         assert_eq!(t.len(), 4);
         assert_eq!((t[2][1].pos, t[2][1].normal), ([2.0, 0.0, 32.0], [0.0, 0.0, 1.0]));
         assert_eq!(glb.windows(8).filter(|w| w == b"\x89PNG\r\n\x1a\n").count(), 1);
+        // the texture is on the second geometry's material, and the first one has none
+        let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + u32_at(&glb, 12).unwrap() as usize]).unwrap();
+        let has = |k: usize| !doc["materials"][doc["meshes"][0]["primitives"][k]["material"].as_u64().unwrap() as usize]["pbrMetallicRoughness"]["baseColorTexture"].is_null();
+        assert_eq!((has(0), has(1)), (false, true));
         let t = crate::modeledit::model_triangles(&std::fs::read(&solid).unwrap()).unwrap();
         assert_eq!((t.len(), t[0][2].pos), (1, [101.0, -1.0, 3.0]));
         assert!(print(&from, &to, None, false).unwrap_err().to_string().contains("there already"));
@@ -710,6 +726,21 @@ mod tests {
         let mut past = v.clone();
         past[at(&r, &[0x50, 0, 0, 8, 0, 0x38, 0x10])] = 9;
         says(&past, "past the 4");
+        // a list that is not there, with a count that says it is
+        let root = at(&r, &[0xC8]);
+        let mesh = at(&r, &[0xC8, 0x70, 0]);
+        for (o, what) in [(model + 8, "2 geometries and has no list"), (model + 0x20, "which shaders its 2"), (root + 0x70, "holds 2 others"), (mesh + 0xB0, "3 vertices and"), (mesh + 0x88, "2 primitives and")] {
+            let mut gone = v.clone();
+            put(&mut gone, o, &[0; 8]);
+            says(&gone, what);
+        }
+        // the same with a count of 0 is an empty part
+        let mut empty = v.clone();
+        for (o, n) in [(model + 8, 8), (model + 0x10, 2), (root + 0x70, 8), (root + 0xA0, 2)] {
+            put(&mut empty, o, &vec![0; n]);
+        }
+        let m = read(&ytd::resource(YDR, empty, p.clone()), "x").unwrap();
+        assert!(m.drawable.geometries.is_empty() && m.collision.triangles.is_empty());
         for i in 0..v.len() {
             let mut v = v.clone();
             v[i] ^= 0xFF;
