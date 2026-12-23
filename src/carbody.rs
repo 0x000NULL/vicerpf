@@ -71,9 +71,11 @@ struct Donor {
     slots: [Slot; 4],
 }
 
+/// The shader of the clear covers over the lamps. The far files have no other one for lamps.
+const COVERS: u32 = 0x3892_06D1;
 const NEAR: [u32; 4] = [0x4AA3_8282, 0x4AA3_8282, 0xFA9C_C069, 0x03B2_7476];
 const LOW: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, 0x476A_C73A];
-const FAR: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, 0x3892_06D1];
+const FAR: [u32; 4] = [0x476A_C73A, 0x476A_C73A, 0xFA9C_C069, COVERS];
 
 /// The far file has its paint, trim and wheels in one geometry.
 const fn far(glass: &'static [At], lamps: &'static [At]) -> Slot {
@@ -275,8 +277,8 @@ fn home(bones: &[Bone], i: usize, donor: &HashMap<&str, usize>) -> String {
     "bodyshell".to_string()
 }
 
-/// The lamp lenses follow the donor's `_glass` bone of the lamp where it has one. Some of the game's cars have the side
-/// last: `headlight_l_glass`, but `taillight_glass_l`.
+/// The donor's `_glass` bone of a lamp where it has one, which its clear covers are on. Some of the game's cars have the
+/// side last: `headlight_l_glass`, but `taillight_glass_l`.
 fn lens(name: String, donor: &HashMap<&str, usize>) -> String {
     let side_last = name.rsplit_once('_').map(|(lamp, side)| format!("{lamp}_glass_{side}"));
     [Some(format!("{name}_glass")), side_last].into_iter().flatten().find(|n| donor.contains_key(n.as_str())).unwrap_or(name)
@@ -331,7 +333,8 @@ fn heaviest(g: &Geometry, v: usize) -> usize {
     joints[most] as usize
 }
 
-fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&str, usize>) -> Sorted {
+/// With `covers` the lamps take the place of the donor's clear covers, and not that of the bulbs and reflectors.
+fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&str, usize>, covers: bool) -> Sorted {
     let mut out = Sorted::default();
     let homes: Vec<String> = (0..car.bones.len()).map(|i| home(&car.bones, i, donor)).collect();
     // a part under a wheel's bone, like wheelmesh_lf or a bike's wheelmeshbk_lf, would go on the donor's wheel
@@ -371,7 +374,7 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
                 let place = &mut known[j][bones[v].min(homes.len())];
                 soup.bones.push(*place.get_or_insert_with(|| {
                     let name = homes.get(bones[v]).map_or("bodyshell", String::as_str).to_string();
-                    let name = if JOBS[j] == "lamps" { lens(name, donor) } else { name };
+                    let name = if j == LAMPS && covers { lens(name, donor) } else { name };
                     let at = soup.names.iter().position(|n| *n == name).unwrap_or_else(|| {
                         soup.names.push(name);
                         soup.names.len() - 1
@@ -604,11 +607,58 @@ const PLAIN: [f64; 2] = [0.842, 0.83];
 /// a place in the donor's own sheet of markings, and 63 is no zone, only the paint.
 const PLAIN_COLOURS: [[u8; 4]; 2] = [[0, 0, 0, 0], [64, 128, 128, 63]];
 
-/// Gives a mesh the donor's coordinates in the sets that are not the car's own. Where the donor's vertices don't agree
-/// on one, each new vertex keeps that of the donor's nearest. Paint and trim always take one for all: on paint the
-/// donor's own coordinates are those of its stickers, and would lay pieces of them over the car. The one for paint is
-/// that of the donor's plain paint, where most of that agrees: a far file has its wheels and trim in the same geometry.
+/// The second vertex colour of clear glass. The last byte is the side of the pane, 0 or 1, or its edge, 2 and 3.
+const CLEAR: [u8; 4] = [255, 255, 0, 0];
+
+/// The vertex with the most area around it, among those at the spot of the first texture set that covers the most of a
+/// geometry. By number of vertices the spot could be the edge of the panes, which has many small triangles.
+fn widest(g: &Geometry) -> Option<usize> {
+    let uvs = g.uvs.as_ref()?;
+    let mut cells = BTreeMap::<(i32, i32), (f64, BTreeMap<u32, f64>)>::new();
+    for t in g.indices.chunks_exact(3) {
+        let p: [[f64; 3]; 3] = std::array::from_fn(|c| g.positions[t[c] as usize].map(f64::from));
+        let area = long(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        for &v in t {
+            let uv = uvs[v as usize];
+            if area > 0.0 && uv.iter().all(|c| c.is_finite()) {
+                let cell = cells.entry(((uv[0] * 32.0).floor() as i32, (uv[1] * 32.0).floor() as i32)).or_default();
+                cell.0 += area;
+                *cell.1.entry(v).or_default() += area;
+            }
+        }
+    }
+    // the first of two that are equal, so that the same car gives the same file
+    let (_, on) = cells.into_values().reduce(|a, b| if b.0 > a.0 { b } else { a })?;
+    on.into_iter().reduce(|a, b| if b.1 > a.1 { b } else { a }).map(|v| v.0 as usize)
+}
+
+/// Gives glass or lamps one vertex of the donor's for all, or None when the donor's geometry can't be read. Its sheet for
+/// glass has clear and black places, and with the closest vertices a lamp's cover got those of the windscreen's black
+/// edge. The first colour stays the closest one's: it has the number of the pane.
+fn one_spot(r: &R, g: usize, job: usize, mesh: &Mesh) -> Option<Mesh> {
+    let donor = model::geometry(r, g, 0).ok()?;
+    let v = widest(&donor)?;
+    let set = |k: usize| Some(donor.more_uvs.get(k - 1)?.as_ref()?[v].map(f64::from));
+    let first = donor.uvs.as_ref()?[v].map(f64::from);
+    let decl = r.v(r.v(g + 8)? + 0x40)?;
+    let coloured = job == GLASS && r.d.get(decl + 0xD0 + 25) == Some(&4) && r.d.get(decl + 0x104 + 25) == Some(&0x1C);
+    let mut out = mesh.clone();
+    for v in &mut out.vertices {
+        (v.uv[0], v.uv[2], v.uv[3]) = (Some(first), set(2), set(3));
+        v.colours[1] = coloured.then_some(CLEAR);
+    }
+    Some(out)
+}
+
+/// Gives a mesh the donor's coordinates in the sets that are not the car's own. Glass and lamps take those of one vertex.
+/// Paint and trim always take one for all: on paint the donor's own coordinates are those of its stickers, and would lay
+/// pieces of them over the car. The one for paint is that of the donor's plain paint, where most of that agrees: a far
+/// file has its wheels and trim in the same geometry. In a set the donor's vertices don't agree on, each new vertex of
+/// the rest keeps that of the donor's nearest.
 fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
+    if let Some(out) = [GLASS, LAMPS].contains(&job).then(|| one_spot(r, g, job, mesh)).flatten() {
+        return out;
+    }
     let plain = plain(r, g).filter(|p| job == PAINT && !p.is_empty());
     let pick = |set: usize, always: bool| {
         let agreed = plain.as_deref().and_then(|p| spot(r, g, set, Some(p))).filter(|s| s.1 > 0.5);
@@ -977,7 +1027,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         // a level whose paint can't be written makes way for the next one
         for &k in SOURCES[s] {
             let Some((body, parts)) = source(k).filter(|s| !s.1.is_empty()) else { continue };
-            let sorted = sort(body, parts, &fit, &names);
+            let sorted = sort(body, parts, &fit, &names, slot.shaders[LAMPS] == COVERS);
             let paint = cut(&sorted.jobs[PAINT], &small, most(PAINT));
             let why = if sorted.jobs[PAINT].positions.is_empty() {
                 Some("it has no paint".to_string())
@@ -1032,7 +1082,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     let own = drawn.iter().chain(SOURCES[0]).filter_map(|&k| source(k)).map(|(c, l)| own_plates(c, l, &fit)).find(|p| !p.is_empty()).unwrap_or_default();
     let mut body = Vec::new();
     if let Some((c, l)) = drawn.and_then(source) {
-        for soup in &sort(c, l, &fit, &numbers(&all[0])).jobs {
+        for soup in &sort(c, l, &fit, &numbers(&all[0]), false).jobs {
             body.extend(soup.triangles.iter().map(|t| t.map(|v| soup.positions[v as usize])));
         }
     }
@@ -1127,7 +1177,7 @@ fn cm(v: [f64; 3]) -> f64 {
 /// What will look wrong in the game, in plain words. `roof`: the car can have the donor's own roof on.
 fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     let mut out = vec![
-        "the trim takes one spot of the donor's textures, and the lamps take theirs from the closest places on the donor, so they have no pictures of their own".to_string(),
+        "the trim and the lamps each take one spot of the donor's textures, so they have no pictures of their own".to_string(),
         "badges, decals and dials are missing, and all paint has one colour".to_string(),
         match &done.wheels {
             Ok(sizes) if sizes.iter().all(Option::is_some) => "the wheels are the donor's, at the places and in the sizes of the car's own".to_string(),
@@ -1533,7 +1583,7 @@ mod tests {
         let car = yft::Body { bones, shaders, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("door_dside_f", 1)].into();
         let still = Fit { scale: 2.0, shift: [1.0, 0.0, 0.0], wheels: Vec::new() };
-        let s = sort(&car, &level, &still, &donor);
+        let s = sort(&car, &level, &still, &donor, false);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [2, 1, 0, 0]);
         assert_eq!((s.wheels, s.flat), (1, 2));
         assert_eq!(s.others.into_iter().collect::<Vec<_>>(), [("no shader".to_string(), 1), ("vehicle_badges".to_string(), 2)]);
@@ -1555,7 +1605,7 @@ mod tests {
         let level = vec![mixed, part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
         let car = yft::Body { bones, shaders, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("windscreen", 1)].into();
-        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor);
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, false);
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [1, 1, 2, 0]);
         let on = |j: usize| s.jobs[j].triangles.iter().flatten().map(|&v| s.jobs[j].names[s.jobs[j].bones[v as usize] as usize].as_str()).collect::<Vec<_>>();
         assert!(on(GLASS).iter().all(|n| *n == "windscreen") && on(TRIM).iter().all(|n| *n == "bodyshell"));
@@ -1571,7 +1621,7 @@ mod tests {
         let level = [one(0, 5), one(0, 6), one(0, 0), one(0, 8), one(1, 9), one(1, 10)];
         let car = yft::Body { bones, shaders, levels: Default::default(), wheels: Vec::new() };
         let donor: HashMap<&str, usize> = [("bodyshell", 0), ("wheel_lf", 1)].into();
-        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor);
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, false);
         assert_eq!((s.wheels, s.jobs[PAINT].triangles.len(), s.jobs[TRIM].triangles.len()), (2, 2, 2));
         assert!(s.extras[PAINT].iter().eq(["extra_2"]) && s.extras[TRIM].iter().eq(["extra_10"]));
         // only the jobs that were written are drawn
@@ -1958,6 +2008,65 @@ mod tests {
         assert_eq!(sets(&none, PAINT), first(0.125));
         // plain paint that doesn't agree on a point doesn't choose one
         assert_eq!(sets(&file(2, Some(&[2, 3])), PAINT), first(0.125));
+    }
+
+    /// The spot is the one with the most area, also when more vertices are at another.
+    #[test]
+    fn glass_takes_the_widest_spot() {
+        let pane = |at: f32, size: f32, uv: [f32; 2]| ([[at, 0.0, 0.0], [at + size, 0.0, 0.0], [at, size, 0.0]], uv);
+        // one large triangle, and an edge of many small ones on the black
+        let mut parts = vec![pane(0.0, 1.0, [0.536, 0.135])];
+        parts.extend((0..9).map(|i| pane(2.0 + i as f32, 0.1, [0.492, 0.362])));
+        let mut g = part(0, 0, parts.iter().flat_map(|p| p.0).collect(), (0..30).collect(), None).geometry;
+        g.uvs = Some(parts.iter().flat_map(|p| [p.1; 3]).collect());
+        assert_eq!(widest(&g), Some(0));
+        // the one of the spot with the most area around it, and the first when they are equal
+        g.indices.extend([0, 2, 1]);
+        g.indices.extend([1, 5, 2]);
+        assert_eq!(widest(&g), Some(1));
+        // folded triangles and geometries without coordinates choose nothing
+        g.indices = vec![0, 0, 0, 3, 3, 4];
+        assert_eq!(widest(&g), None);
+        g.uvs = None;
+        assert_eq!(widest(&g), None);
+    }
+
+    /// Glass and lamps get one place in every set the donor has, and only glass gets the colour of clear glass.
+    #[test]
+    fn glass_and_lamps_take_one_vertex_of_the_donors() {
+        let d = donor();
+        let r = R { d: &d, virt: JOINTED };
+        let g = geometry(&r, 0, (0, 1)).unwrap();
+        let read = model::geometry(&r, g, 0).unwrap();
+        let v = widest(&read).unwrap();
+        let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
+        let set = |k: usize| read.more_uvs.get(k - 1).and_then(|s| s.as_ref()).map(|s| s[v].map(f64::from));
+        for job in [GLASS, LAMPS] {
+            let out = colour(&r, g, job, &mesh);
+            let colour = (job == GLASS).then_some(CLEAR);
+            assert_eq!(out.vertices.len(), mesh.vertices.len());
+            for (new, old) in out.vertices.iter().zip(&mesh.vertices) {
+                assert_eq!(new.uv, [Some(read.uvs.as_ref().unwrap()[v].map(f64::from)), old.uv[1], set(2), set(3)], "{job}");
+                assert_eq!((new.colours, &new.bone), ([None, colour], &old.bone), "{job}");
+            }
+            carwrite::write(&d, JOINTED, Place { level: 0, model: 0, geometry: 1 }, &out, false).unwrap();
+        }
+    }
+
+    /// The insides of the lamps follow the lamps, and where the donor only has covers they follow those.
+    #[test]
+    fn lamps_follow_the_covers_only_in_the_far_file() {
+        let mut bones = chassis(1.3, -1.3, 0.8);
+        let at = bones.len() as u16;
+        bones.push(bone("headlight_l", Some(0), [0.0; 3]));
+        let car = yft::Body { bones, shaders: vec!["vehicle_lightsemissive".to_string()], levels: Default::default(), wheels: Vec::new() };
+        let level = [part(0, at, SQUARE.to_vec(), vec![0, 1, 2], None)];
+        let donor: HashMap<&str, usize> = [("bodyshell", 0), ("headlight_l", 1), ("headlight_l_glass", 2)].into();
+        for (covers, name) in [(false, "headlight_l"), (true, "headlight_l_glass")] {
+            let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, covers);
+            assert_eq!((s.jobs[LAMPS].triangles.len(), &s.jobs[LAMPS].names[..]), (1, &[name.to_string()][..]));
+        }
+        assert!(DONORS.iter().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
     }
 
     /// Needs the game (GTA6_DIR): every donor is laid out the way the table says, and the wheels of every car move.

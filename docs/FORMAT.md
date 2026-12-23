@@ -3064,7 +3064,12 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   the game gives rims and tyres was not found.
 - Glass: the panes of six vehicles of five archives use the shader with the name hash 0xFA9CC069 (18
   textures), whose diffuse texture is dark with an alpha of about a half where the glass is clear (127 of 255
-  in the picador's) and 255 at its edge. vicerpf marks the materials of that shader in a fragment `"alphaMode": "BLEND"`, so that
+  in the picador's) and 255 at its edge. The first UV set (stream 28) picks the place on it. On the `_hi` files of the
+  banshee, zion2, stanier, boxville and double the spot with the most area is always a clear one. The edge of the
+  banshee's windscreen is on the opaque part. The last byte of the second colour (stream 25) is 0 on one half of the banshee's
+  glass and 1 on the other half, with the same area, so it looks like the side of the pane. It is 2 and 3 only on small
+  triangles at the edge. The last byte of the third colour (stream 26) is 0 on the windscreen and 1 on the side windows.
+  vicerpf marks the materials of that shader in a fragment `"alphaMode": "BLEND"`, so that
   the texture's alpha shows. The same windscreens carry a second mesh (184 to 351 vertices, the shape
   of the wipers' sweep) with the shader 0xBD71BDBF, which has no parameter at all: it stays opaque.
 - Not decoded: what the other parts do, the 20 files without recipes, a text file of common.rpf's

@@ -1500,7 +1500,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   the game with a test loader. When a car's wheelbase is closer to the boxville's, the command says so.
 - `--donor stanier` still works, but a car on it looks wrong for now. On a test car in the game the windows couldn't be
   seen. The wheels move more in a crash than the stock car's. How its trim and rims look has not been checked yet.
-- The head lamps stay dark on all the cars tried so far, on the banshee and on the stanier.
+- The head lamps stay dark on all the cars tried so far, on the banshee and on the stanier. Their covers were black too.
+  That should be fixed now, but it has not been tried in the game yet.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
   other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
@@ -1531,8 +1532,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   only. When the plates can't be moved, it says why. This has not been tried in the game yet.
 - All paint counts as one plain panel, so the car has one colour and the shop's main paint covers it. The donor's zones
   for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
-- The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
-  has pictures of its own. Badges, decals and dials are left out.
+- The trim, the glass and the lamps each take one spot of the donor's textures, so they have no pictures of their own.
+  For glass and lamps it is the spot that covers the most of the donor's. Badges, decals and dials are left out.
 - Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass, so the windows stay
   clear at a distance.
 - Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
