@@ -628,7 +628,7 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
         }
         jobs.push(Ok((hash, fs, t, new, replaces)));
     }
-    // packing one takes seconds, so they are made side by side
+    // packing one takes seconds, so they are made side by side, at most 8 at once: a 4096 x 4096 one can take 350 MB
     let one = |hash: u64, fs: &[&(String, PathBuf)], t: &bcpack::ttpf::Texture, new: bool, replaces: bool| -> Result<Option<Edit>> {
         let (mut tex, k) = st.texture(t)?;
         let (mut changed, mut soft) = (false, false);
@@ -669,13 +669,18 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
         let k = if new.is_some() { 0..0 } else { k };
         Ok(Some(Edit { hash, k, new, codec: if stored { 0 } else { ZLIB }, chunks, level0, file: fs.last().unwrap().0.clone(), replaces, hard: (soft && (70..=72).contains(&t.dxgi)).then(|| st.soft_size(t.width, t.height)) }))
     };
-    let made: Vec<_> = jobs
-        .into_par_iter()
-        .map(|job| {
-            let (hash, fs, t, new, replaces) = job?;
-            one(hash, &fs, t, new, replaces).map_err(|e| (fs.last().unwrap().0.clone(), e))
-        })
-        .collect();
+    let all = || -> Vec<_> {
+        jobs.into_par_iter()
+            .map(|job| {
+                let (hash, fs, t, new, replaces) = job?;
+                one(hash, &fs, t, new, replaces).map_err(|e| (fs.last().unwrap().0.clone(), e))
+            })
+            .collect()
+    };
+    let made = match rayon::ThreadPoolBuilder::new().num_threads(rayon::current_num_threads().min(8)).build() {
+        Ok(pool) => pool.install(all),
+        Err(_) => all(),
+    };
     for m in made {
         match m {
             Ok(e) => out.extend(e),
