@@ -1233,6 +1233,74 @@ vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
 
+`vicerpf gta5 model bridge.ydr -o bridge.glb` turns a GTA V model into a `.glb`, with no game folder. The textures that
+are inside the `.ydr` come with it as PNGs. `--collision bridge-collision.glb` also writes the collision that is inside
+it. It does not write over a file. Only tested offline.
+
+- Static models only: a prop or a piece of a building. One that moves with bones stops with an error.
+- Only the most detailed level is read. Each geometry keeps its shader's diffuse texture and normal map, the first set of
+  texture coordinates and its normals. Vertex colours and the other sets are left out.
+- A diffuse texture that is not in the `.ydr` is listed by name. A `.ytd` of the mod or of GTA V has it.
+- The collision's triangles are split by material, and the command lists how many each material number of GTA V has.
+  Boxes, spheres, capsules and cylinders are counted, not converted.
+- It reads the `.ydr` of GTA V Legacy (resource version 165). One from GTA V Enhanced stops with an error.
+
+`vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
+GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
+of the whole entry. Seen in game under larp (2026-12-22): DXT1, DXT5 and A8R8G8B8 textures, on a car's instrument
+cluster. DXT3 and BC7 are only tested offline. We only tried it on `.ytd` files we made ourselves, not on one from GTA V.
+
+- DXT1, DXT3, DXT5, BC7 and A8R8G8B8 textures carry over with their names, sizes and pixels. Nothing is compressed
+  again.
+- A8R8G8B8 mip levels carry over down to 1 x 1. DXT and BC7 ones stop at the last level with both sides at least 4
+  pixels, because GTA V stores the smaller ones as less than a whole block. The rest are dropped and counted, and so are
+  levels past the end of the file.
+- The mip levels of a texture whose size isn't a power of two aren't proven, uncompressed ones included. We have no GTA V
+  file that shows how it stores them.
+- A texture in another format is listed with why it was left out. So is a second texture of the same name, and one whose
+  name isn't UTF-8 text.
+- A `.ytd` that holds more than 512 MB once inflated stops with an error, and so does one whose textures would take more
+  than 512 MB of pixels in the `.ztd`. Split the textures over several dictionaries.
+- Two textures of a `.ytd` can use the same pixels, and each gets its own copy. When such copies add up to more than 64 MB
+  it stops with an error. Save the `.ytd` again so that each texture has its own pixels.
+- The game asks for a texture by name. The new dictionary replaces the whole old one, so it needs every texture name
+  the old one had.
+- A GTA VI car's body textures are not in a dictionary. They are in the texture stores (`.ttpf`): use `--map`, below.
+- It also takes a `.ydr`, for the textures inside that model.
+- It reads the `.ytd` of GTA V Legacy (resource version 13). One from GTA V Enhanced stops with an error.
+- The dictionary is laid out for the Xbox build only.
+
+`vicerpf gta5 textures car.ytd --map names.txt --game <game folder> -o <mod folder>` puts the textures into GTA VI's
+texture stores instead. You say which texture replaces which in `names.txt`, one a line: the GTA V name, a comma, then
+the GTA VI name or its 16 hex digits. Lines that start with `#` are skipped.
+
+```
+# GTA V name, GTA VI texture
+adder_body, e2a94fec5fcbceb5
+adder_livery, my_new_livery
+```
+
+`vicerpf refs <game folder> <path of the model>` lists the textures a GTA VI car uses. Each texture is written as
+`<mod folder>/<store>.ttpf/<16 hex digits>.png`, in the store the game keeps it in. Run `mod check` next: it reports a
+texture its store can't take. It has not been tried in the game yet.
+
+- At the game's own size a texture keeps the store's format, mostly BC7. So the picture is compressed again and loses a
+  little quality, and its mip levels are made from the largest one. BC1 has no half-transparent pixels, and BC5 keeps only
+  red and green.
+- At another size it takes the format of another texture of that size, BC7 sRGB first. That suits a colour texture. A
+  normal or specular map would most likely look wrong, so give those the game's own size. The command says which
+  textures have another size.
+- A few textures are in two stores. The PNG is written for each of them. If `mod check` says one of the two stores can't
+  take the size, delete that PNG.
+- Many cars share textures. A changed one shows on every car that uses it.
+- A name the game doesn't have becomes a new texture, in `ttdb_vehicles_loose_0_1.ttpf` or `_1_1` by its hash. Nothing
+  shows it until a model or a sticker asks for it.
+- The new size may differ from the old one, but the store needs another texture of that size.
+- The `.ytd` can hold up to 512 MB, listed or not. Split a larger one first.
+- `mod pack` writes the whole store again, and the vehicle stores are 195 to 890 MB. To use
+  two mods that change one store, put both in with `mod install`.
+- DXT3 textures are left out. Normal and specular maps go in as they are, but GTA VI may use their channels differently.
+
 ## Mods
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's
@@ -1265,7 +1333,8 @@ streamed resource (a model, a texture dictionary, a `.ztyp`) isn't read through 
 resources"); the mod loader reads these from 0.2.1 on. It is made from the game's own entry, or from the mod's
 whole file for it with the edits that come after that file, so no archive is rebuilt
 for it, not even a 76 GB levels.rpf. A
-file the mod already has under `stream/` is copied when it reads as a loose resource. `vicerpf cat --loose <entry>`
+file the mod already has under `stream/` is copied when it reads as a loose resource and no part
+of it lies across two of the game's memory blocks; else it is refused. `vicerpf cat --loose <entry>`
 writes one from an entry of the game, which is how a mod adds a model under a new name
 (`cat --loose ...\mint_sign_biohazard_01a.zdr > stream\vh_sign.zdr`, plus its archetype in a `.ztyp`). The folder is
 the `data/` of a ViceHook mod package with loose files, and goes into `mods\loose\<mod>\` as it is.
@@ -2077,7 +2146,8 @@ deletes that one, so move the file out first if it is your own. The same goes if
 labels, channels), raw files of another kind than the entry (PSIN, AWC, archive, text table), raw files
 that do not read as the entry's format (a file for a nested archive has to open as an archive whose table
 of contents passes `verify`'s checks, in the archives nested in it too; a file for a PSIN file, a text
-table, a texture dictionary, a model or a sound has to read as one), resources
+table, a texture dictionary, a model or a sound has to read as one), PSO resources and clips with a part that lies across
+two of the game's memory blocks (docs/FORMAT.md, "Memory map of a resource"; the game can crash on one), resources
 whose physical block would change, every refusal of the writer (it runs the writer's checks on each
 archive the mod touches, nested ones included, without copying them; a file cut short is one line), a
 converted form of another kind than the entry's (it names the form the entry takes) and, with `--mods`,
@@ -2145,7 +2215,7 @@ entries whose joaat column disagrees, with `--data` entries that do not decode t
 Adler-32 covers compressed contents), and with `--deep` also entries of a kind vicerpf reads that do not
 read as it (text tables, PSIN files and PSO resources, RBF0 files, a texture dictionary's header and
 texture table, an AWC file's header and pages, a model's header), each with the reason `convert` would
-give. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
+give, and PSO resources and clips with a part that lies across two of the game's memory blocks. `--deep` takes about three and a half times as long as `--data` (table below), so it is not part
 of `--data`; `mod check` and `mod pack` read every entry they write that way. It exits with 1 if there is a problem; notes alone leave it at 0,
 so the exit status tells a rebuilt archive that is in order from one that is not. The whole 1.0.2.1 package (1,255,039
 entries) checks in 1.7 s without `--data` and has no problem; an archive written by vicerpf 0.2.1

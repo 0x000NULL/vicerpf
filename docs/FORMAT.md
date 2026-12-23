@@ -276,6 +276,14 @@ what is left, then the remainder (for example 262,144 + 4,096). The virtual bloc
 physical. In all 1,153,560 resources nothing lies across two blocks, and a texture's pixels start exactly
 at a chunk boundary.
 
+The map blocks are not one after the other in memory: a virtual block of 0xF0A20 bytes was given 0xF0000 at
+0x301DD00000 and 0xA20 at 0x301C39F000. So a structure, or an array of them, that lies across the end of the
+whole 64 KiB part is broken. vicerpf up to 0.9.8 could write one when it added items to a PSO resource: the
+archetypes of such a `.ztyp` lay across 0xF0000, and the game, which constructs them one after the other
+(0x144E95360), stopped at a write past the first block's end (0x144E95778, from its crash dump, 2026-12-21).
+Now the block is padded to a whole 64 KiB then, and `verify --deep`, `mod check` and `mod pack` name a region
+that lies across two blocks (src/pso/resource.rs `cut_region`).
+
 The two crashes of 2026-12-02 were in the texture dictionary's place function 0x1423C5540 (handler
 vtable 0x1461CF7C0, object vtable 0x146623780; root: +0x08 page map, +0x20 hash array, +0x30 pointer
 array, count u16 +0x38). The value 1 that the pointer fix-up 0x144DA62D0 stopped on is the dictionary's
@@ -1418,6 +1426,26 @@ textures of DXGI 10, 24, 34, 41, 49, 61 and 65 (9 dictionaries) were left out by
 them read now, the other 118 are volumes, which vicerpf does not read in any format (177 arrays and
 volumes in all). A texture without a name is named by its hash.
 
+What a dictionary written from nothing needs (src/ytd.rs), read from 13 dictionaries of the Xbox build with 321
+textures:
+
+- Root, 0x40 bytes: +0x08 a pointer to the page map, +0x18 a u64 of 1, and after each count its capacity (u16, the same
+  number, at +0x2A and +0x3A). A hash is the joaat of the lowercase name. The hashes go up, and the texture pointers
+  are in the same order.
+- The page map's +8 and +9 are the number of virtual and physical memory blocks (Memory map of a resource): one for
+  the size's whole 64 KiB part and one for the rest. This held in 1,439 of 1,440 dictionaries; `water.ztd` is the
+  exception.
+- Nothing may lie across two memory blocks, so vicerpf pads a block to a whole 64 KiB when a header, name, array or
+  texture would.
+- A texture header is 0x70 bytes: +0x0E a u16 of 8, +0x10 a u64 of 0x980 in most (0x982 in 34 of 6,738, those of
+  `rope_light_anim`, `water` and `graphics` among them), and +0x28 points at the header's own +0x50, 16 bytes of zeros.
+  The 13 bytes from +0x43 are `00 00 00 01 00 00 00 00 00 02 00 00 00`. Only two of them ever differ: +0x43 in 62 of the
+  6,738 textures, and +0x45, which is 0x20 in 85. The 8 bytes from +0x60 are `41 02 FF FF FF FF FF FF`, and only the
+  first ever differs, in 177. What they mean isn't known.
+- A name record starts with 8 bytes of zeros.
+- Each texture's pixels start at a multiple of 4 KiB.
+- The mip levels often stop when the smaller side is 4, but those in `graphics.ztd` go down to 1 x 1.
+
 Tile mode 5 is Gfx10 with 4 KiB tiles. Inside a tile the element number's bits, lowest first, go to x
 or y by a pattern: 16-byte blocks `yyxxyxyx`, 8-byte blocks and pixels `xyyxxyxyx`, 4-byte pixels
 `xxyyyxyxyx`, 2-byte pixels `xxxyyyxyxyx`, 1-byte pixels `xxxxyyyyyxyx` (so a tile is 16 x 16, 32 x 16,
@@ -1763,8 +1791,10 @@ reference points at (a map file's entities are an array of references to the ent
 items of its arrays and maps, and what those point at in turn. Each copy goes at the end of its own
 region, so the new item shares nothing with the one it copies, with one exception: an array whose
 items have no known size is hex in the XML, reference and all, so the copy keeps pointing at the
-same items. A copied item that holds a hash map (type 117) is refused. The virtual block is padded to a whole 64 KiB when it would otherwise take one
-memory block more than before (the page map has a slot for each), and the used size (+0x4E) is
+same items. A copied item that holds a hash map (type 117) is refused. After the last item of the edit the virtual block is padded, once, to a whole 64 KiB when it
+would otherwise take one memory block more than before (the page map has a slot for each) or when one of the moved
+regions would lie across two memory blocks (Memory map of a resource). A block that was whole 64 KiB is padded again
+by the next edit, which adds after the padding. Then the used size (+0x4E) is
 written as 0, since a nonzero one would free the moved regions (Text tables, the used size). An
 item marked `<Item delete="1">` is taken out: the items after it move down in place, the freed end is
 zeroed and the count goes down. Not taken: items for an empty array. An item put in before the end, or
@@ -2769,7 +2799,7 @@ Writing back (src/clip.rs `replace`): a sequence's u32 at +0x04 is its length af
 0x30 bytes more after its lists (+0x04 covers them, +0x10 does not); vicerpf keeps those bytes. An animation's
 u32 at +0x34 is its longest sequence's +0x04 plus 0x20. The byte at +0x1E is 11, the number of channel types.
 The u32 at +0x00 is not known: it is not crc32, adler32, joaat or FNV-1a of the sequence's bytes, and vicerpf
-keeps it. Sequences sit 16-byte aligned. A clip that grows past its memory block is padded to a whole 64 KiB: one
+keeps it. Sequences sit 16-byte aligned. A clip that grows past its memory block, or whose new sequence would lie across two, is padded to a whole 64 KiB: one
 block more than its page map has slots for stops the game at an assert when it loads the clip.
 
 ### AWC sounds (untyped entries `.awc`, by the magic `ADAT`; src/awc.rs)

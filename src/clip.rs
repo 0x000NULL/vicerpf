@@ -209,6 +209,7 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
     let old = animations(&d[..virt])?;
     ensure!(old.len() == new.len(), "the clip has {} animations, the new values {}", old.len(), new.len());
     let mut v = d[..virt].to_vec();
+    let mut put = Vec::new();
     for (((x, seqs), o), n) in heads.iter().zip(&old).zip(new) {
         ensure!(o.tracks == n.tracks && o.frames == n.frames && n.slots.len() == n.frames, "an animation's new values do not have its tracks and frames");
         let per = u16_at(d, x + 0x16)? as usize;
@@ -234,6 +235,7 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
             v.resize(v.len().div_ceil(16) * 16, 0);
             let at = v.len();
             v.extend(&s);
+            put.push((at, v.len()));
             let ps = ptr(d, x + 0x40).context("clip: no sequences")?;
             v[ps + 8 * k..ps + 8 * k + 8].copy_from_slice(&(BASE + at as u64).to_le_bytes());
         }
@@ -246,16 +248,24 @@ pub fn replace(d: &[u8], virt: usize, new: &[Animation]) -> Result<Vec<u8>> {
             v[x + 0x34..x + 0x38].copy_from_slice(&(longest as u32).to_le_bytes());
         }
     }
-    v.resize(v.len().div_ceil(16) * 16, 0);
     // the page map has a slot for each memory block of the original (docs/FORMAT.md, Resources): a virtual block
     // that would take one more is padded to a whole 64 KiB, which is one. Without it the game stops at an
     // assert when it loads the clip (0x50046500 in a clip grown from 0x20000 to 0x46540, 2026-12-18)
-    let blocks = |v: usize| (v & 0x7FFF_0000 != 0) as usize + (v & 0xFFF0 != 0) as usize;
-    if blocks(v.len()) > blocks(virt) {
-        v.resize(v.len().next_multiple_of(0x1_0000), 0);
-    }
+    // it is also when a sequence would lie across two blocks, which the game gives memory apart
+    v.resize(vicerpf_core::write::grown(virt, v.len(), &put), 0);
     v.extend(&d[virt..]);
     Ok(v)
+}
+
+/// Why the game would not read the clip `d` as it is written: a sequence across two of its memory blocks, as
+/// vicerpf 0.6.0 to 0.9.8 could leave one it wrote again. None when there is none, or `d` does not read.
+pub(crate) fn cut_sequence(d: &[u8], virt: usize) -> Option<String> {
+    let v = d.get(..virt)?;
+    let hs: Vec<usize> = heads(v).ok()?.into_iter().flat_map(|(_, s)| s).collect();
+    let parts = hs.iter().map(|&h| u32_at(v, h + 4).map(|n| (h, 0x20 + n as usize))).collect::<Result<Vec<_>>>().ok()?;
+    let (i, cut) = vicerpf_core::write::cut_part(virt, d.len() - virt, parts.iter().copied())?;
+    let (at, len) = parts[i];
+    Some(format!("a sequence (0x{len:x} bytes at 0x{at:x}) lies across two of the game's memory blocks, which part at 0x{cut:x}. Builds 0.6.0 to 0.9.8 could write this from an edited .glb: make the clip again from it"))
 }
 
 /// One sequence's frames of slots.
@@ -751,6 +761,16 @@ mod tests {
         let virt = e.virt as usize;
         let mut anims = animations(&d[..virt]).unwrap();
         assert_eq!(replace(&d, virt, &anims).unwrap(), d, "unchanged values give the clip's own bytes");
+        // the rule `cut_sequence` checks is the game's own: no clip of this archive breaks it
+        let (mut clips, mut two) = (0, 0);
+        for e in a.entries.iter().filter(|e| e.virt > 0 && ctx.name(e).ends_with(".zcd")) {
+            let d = a.read(&ctx.exe, e).unwrap();
+            clips += 1;
+            two += (e.virt > 0x1_0000 && e.virt % 0x1_0000 != 0) as usize;
+            assert_eq!(cut_sequence(&d, e.virt as usize), None, "{}", ctx.name(e));
+        }
+        println!("{clips} clips read, {two} with a virtual block in two parts");
+        assert!(two > 0, "no clip here has two blocks, so the rule was not tried");
         let arm = vicerpf_core::hash::joaat("skel_l_upperarm");
         let i = anims[0].tracks.iter().position(|&(b, k, f)| b == arm && k == ROTATION && f == 0).unwrap();
         let (s, c) = (0.3f32.sin(), 0.3f32.cos());
@@ -763,6 +783,7 @@ mod tests {
         let nv = out.len() - (e.size - e.virt) as usize;
         // one memory block as before (a whole 64 KiB): the page map has no slot for a second
         assert!(out.len() > d.len() && nv % 0x1_0000 == 0, "a virtual block of 0x{nv:x}");
+        assert_eq!(cut_sequence(&out, nv), None);
         let back = animations(&out[..out.len() - (e.size - e.virt) as usize]).unwrap();
         for (n, b) in anims.iter().zip(&back) {
             for (f, (r, q)) in n.slots.iter().zip(&b.slots).enumerate() {
@@ -778,6 +799,51 @@ mod tests {
             }
         }
         println!("{} bytes, then {} with the arm turned", d.len(), out.len());
+    }
+
+    /// With VICERPF_GAME_DIR: a stock clip of two memory blocks whose new sequence would lie across them is padded to
+    /// a whole 64 KiB, so the sequence is in one block and the clip has no more of them than before.
+    #[test]
+    #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
+    fn a_clip_of_two_memory_blocks_keeps_a_new_sequence_in_one() {
+        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let (a, e) = ctx.open(&format!("{}/anim.rpf/anim/ingame/scripted/clip_businesses.rpf/scripted@businesses@strip_club@joh@club_joh_pole_dancer_pose_b.zcd", dir.display())).unwrap();
+        let e = e.unwrap();
+        let d = a.read(&ctx.exe, &e).unwrap();
+        let virt = e.virt as usize;
+        assert!(virt > 0x1_0000 && virt % 0x1_0000 != 0 && cut_sequence(&d, virt).is_none(), "0x{virt:x}");
+        let mut anims = animations(&d[..virt]).unwrap();
+        let v = anims[0].slots.iter_mut().flatten().find(|v| v.is_finite()).unwrap();
+        *v += 0.01;
+        let out = replace(&d, virt, &anims).unwrap();
+        let nv = out.len() - (e.size - e.virt) as usize;
+        let h = heads(&out[..nv]).unwrap()[0].1[0];
+        let end = h + 0x20 + u32_at(&out, h + 4).unwrap() as usize;
+        println!("0x{virt:x} bytes, then 0x{nv:x} with the sequence at 0x{h:x} to 0x{end:x}");
+        assert!(h >= virt && h < end & !0xFFFF && end % 0x1_0000 != 0, "without padding it would not cross: 0x{h:x} to 0x{end:x}");
+        assert_eq!(cut_sequence(&out, nv), None);
+        assert_eq!(nv, end.next_multiple_of(0x1_0000), "one block");
+    }
+
+    /// A sequence is found where it lies across the end of the virtual block's whole 64 KiB part, and not before it,
+    /// after it, or in a block that is a whole 64 KiB.
+    #[test]
+    fn a_sequence_across_two_memory_blocks_is_found() {
+        let clip = |at: usize, virt: usize| {
+            let mut d = vec![0u8; virt];
+            d[0x40..0x48].copy_from_slice(&(BASE + 0x60).to_le_bytes());
+            d[0x48..0x4C].copy_from_slice(&[1, 0, 1, 0]);
+            d[0x50..0x58].copy_from_slice(&(BASE + 0x70).to_le_bytes());
+            d[0x58..0x5C].copy_from_slice(&[1, 0, 1, 0]);
+            d[0x60..0x68].copy_from_slice(&(BASE + at as u64).to_le_bytes());
+            d[at + 4..at + 8].copy_from_slice(&0x100u32.to_le_bytes());
+            d
+        };
+        for (at, virt) in [(0xFEE0, 0x1_0200), (0x1_0000, 0x1_0200), (0xFF00, 0x2_0000)] {
+            assert_eq!(cut_sequence(&clip(at, virt), virt), None, "0x{at:x} of 0x{virt:x}");
+        }
+        let why = cut_sequence(&clip(0xFF00, 0x1_0200), 0x1_0200).unwrap();
+        assert!(why.starts_with("a sequence (0x120 bytes at 0xff00)") && why.contains("part at 0x10000"), "{why}");
     }
 
     /// A linear float channel of 3 frames: start 5, then second differences +2 and -1 (zigzag 4 and 1) in lanes 0
