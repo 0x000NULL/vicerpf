@@ -223,6 +223,8 @@ fn walk(r: &R, drawable: usize) -> Result<(Vec<Model>, Vec<Geometry>)> {
     for level in 0..4 {
         for (model, m) in model_list(r, drawable, level)?.unwrap_or_default().into_iter().enumerate() {
             let list = r.v(m + 8).context("model without geometries")?;
+            // written without another look, as the geometries' records are
+            ensure!(m + 0x38 <= r.virt, "a record of the part runs past the end");
             let first = out.len();
             for geometry in 0..r.u16(m + 0x36)? as usize {
                 let at = r.v(list + 8 * geometry).context("geometry pointer")?;
@@ -814,6 +816,11 @@ pub(crate) mod tests {
         assert_eq!(broken(&|d| put(d, 0x2C8, &4u16.to_le_bytes())), "the part has 4 tilted boxes for 3 geometries");
         assert_eq!(broken(&|d| put(d, MODELS[1] + 0x28, &virtual_pointer(LISTS[0].0))), "two models of the part share a list of bones");
         assert_eq!(broken(&|d| put(d, VIRT + ROOM + MESHLET_AT + 2, &0xC000u16.to_le_bytes())), "meshlet flags 0xc000 are not a ped's part's");
+        let past = |d: &mut Vec<u8>| {
+            let at = (0..VIRT - 8).step_by(8).find(|&o| d[o..o + 8] == virtual_pointer(MODELS[0])).unwrap();
+            put(d, at, &virtual_pointer(VIRT - 0x30));
+        };
+        assert_eq!(broken(&past), "a record of the part runs past the end");
         assert_eq!(broken(&|d| d[mb + 0xC] = 2), "the part's buffers are not counted in units of 4 bytes");
         assert!(broken(&|d| d[decl + 0x104 + 24] = 0x10).ends_with("vertex stream 24 of 4 bytes, format 0x10, is not handled"));
         assert!(broken(&|d| put(d, VIRT + ROOM + 4 * 11, &0xFF_FF00u32.to_le_bytes())).ends_with("word 11 of the vertex data names no stream"));

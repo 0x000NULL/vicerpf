@@ -112,6 +112,8 @@ pub(crate) fn read(d: &[u8], yft: Option<&[u8]>) -> Result<Ped> {
     Ok(out)
 }
 
+const EMPTY: &str = "it has nothing in its most detailed level";
+
 /// The parts that make up one ped: of each component the lowest number, and what else was in the file. A ped that wears
 /// nothing of a component has a square inside its body there, which is left out too.
 fn pick(ped: &Ped) -> (Vec<&Part>, Vec<(String, String)>) {
@@ -121,23 +123,29 @@ fn pick(ped: &Ped) -> (Vec<&Part>, Vec<(String, String)>) {
     let mut others = Vec::new();
     for part in &ped.parts {
         match part.component {
-            _ if triangles(part) == 0 => left.push((part.name.clone(), "it has nothing in its most detailed level".to_string())),
             Some((c, n)) => {
                 if best[c].and_then(|b| b.component).is_none_or(|b| n < b.1) {
                     best[c] = Some(part);
                 }
             }
+            None if triangles(part) == 0 => left.push((part.name.clone(), EMPTY.to_string())),
             None => others.push(part),
         }
     }
     let worn = |p: &Part| p.component.and_then(|c| best[c.0]);
-    left.extend(ped.parts.iter().filter(|p| triangles(p) > 0).filter_map(|p| worn(p).filter(|b| b.name != p.name).map(|b| (p.name.clone(), format!("{} is used", b.name)))));
-    if best.iter().flatten().any(|p| triangles(p) > 2) {
-        for b in best.iter_mut() {
-            if let Some(p) = b.take_if(|p| triangles(p) <= 2) {
-                left.push((p.name.clone(), format!("it is a placeholder of {} triangles", triangles(p))));
-            }
-        }
+    // the most triangles of a part that is there for nothing to be worn
+    let nothing = if best.iter().flatten().any(|p| triangles(p) > 2) { 2 } else { 0 };
+    left.extend(ped.parts.iter().filter_map(|p| {
+        let b = worn(p)?;
+        Some((p.name.clone(), match triangles(b) {
+            n if b.name != p.name => format!("{} is {}", b.name, if n > nothing { "used" } else { "the first of its kind, and is empty" }),
+            0 => EMPTY.to_string(),
+            n if n <= nothing => format!("it is a placeholder of {n} triangle{}", if n == 1 { "" } else { "s" }),
+            _ => return None,
+        }))
+    }));
+    for b in best.iter_mut() {
+        b.take_if(|p| triangles(p) <= nothing);
     }
     let mut out: Vec<&Part> = best.into_iter().flatten().collect();
     if out.is_empty() {
@@ -248,6 +256,7 @@ fn one_picture(parts: &[&Part], ytd: &[u8]) -> Result<(Vec<Vec<Geometry>>, Image
             }
         }
     }
+    ensure!(names.len() <= pedpicture::MOST, "the ped has {} pictures, and up to {} fit in one", names.len(), pedpicture::MOST);
     let (mut pictures, mut grey) = (Vec::new(), Vec::new());
     for n in &names {
         let found = (|| -> std::result::Result<Image, String> {
@@ -449,7 +458,11 @@ mod tests {
         ped.parts[1].geometries[0].indices = [0, 1, 2].repeat(3);
         let (parts, left) = pick(&ped);
         assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["head_000_r"]);
-        assert_eq!(left.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect::<Vec<_>>(), [("uppr_001_u", "uppr_000_u is used"), ("uppr_000_u", "it is a placeholder of 1 triangles")]);
+        assert_eq!(left.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect::<Vec<_>>(), [("uppr_000_u", "it is a placeholder of 1 triangle"), ("uppr_001_u", "uppr_000_u is the first of its kind, and is empty")]);
+        // and so is one with no triangles
+        ped.parts[0].geometries[0].indices.clear();
+        let (parts, left) = pick(&ped);
+        assert_eq!((parts.len(), left.iter().map(|l| l.1.as_str()).collect::<Vec<_>>()), (1, vec![EMPTY, "uppr_000_u is the first of its kind, and is empty"]));
         // with no name that says what is what, all of it is the ped
         let ped = read(&file(&["body*", "a hat*"]), None).unwrap();
         assert_eq!((pick(&ped).0.len(), pick(&ped).1.len()), (2, 0));

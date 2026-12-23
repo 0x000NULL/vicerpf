@@ -41,7 +41,8 @@ fn tiles(n: usize) -> Result<Vec<Tile>> {
     Ok((0..large).map(|q| Tile { at: quarter(q), size: [half; 2] }).chain(small).take(n).collect())
 }
 
-/// The texture coordinates of `g` with each connected piece moved by whole pictures, so that it begins between 0 and 1.
+/// The texture coordinates of `g` with each connected piece moved by whole pictures, so that its middle
+/// is between 0 and 1. By where it begins, one that begins just below 0 would move a whole picture away from the rest.
 fn unrolled(g: &Geometry) -> Vec<[f64; 2]> {
     let Some(uvs) = &g.uvs else { return vec![[0.0; 2]; g.positions.len()] };
     let mut of: Vec<usize> = (0..uvs.len()).collect();
@@ -58,12 +59,12 @@ fn unrolled(g: &Geometry) -> Vec<[f64; 2]> {
             of[a] = b;
         }
     }
-    let mut low = vec![[f64::MAX; 2]; uvs.len()];
+    let (mut low, mut high) = (vec![[f64::MAX; 2]; uvs.len()], vec![[f64::MIN; 2]; uvs.len()]);
     let pieces: Vec<usize> = (0..uvs.len()).map(|v| first(&mut of, v)).collect();
     for (uv, &p) in uvs.iter().zip(&pieces) {
-        low[p] = std::array::from_fn(|k| low[p][k].min(uv[k] as f64));
+        (0..2).for_each(|k| (low[p][k], high[p][k]) = (low[p][k].min(uv[k] as f64), high[p][k].max(uv[k] as f64)));
     }
-    uvs.iter().zip(&pieces).map(|(uv, &p)| std::array::from_fn(|k| uv[k] as f64 - low[p][k].floor())).collect()
+    uvs.iter().zip(&pieces).map(|(uv, &p)| std::array::from_fn(|k| uv[k] as f64 - ((low[p][k] + high[p][k]) / 2.0).floor())).collect()
 }
 
 /// The colour of `image` at `uv`, between its pixels, with the picture repeated.
@@ -98,14 +99,15 @@ pub(crate) fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]
     let mut pieces = Vec::with_capacity(pictures.len());
     for (i, (picture, tile)) in pictures.iter().zip(&tiles).enumerate() {
         let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
-        for uv in uvs.iter().zip(geometries).filter(|(_, g)| g.1 == i).flat_map(|(u, _)| u) {
+        // a vertex that no triangle uses takes no room
+        for uv in uvs.iter().zip(geometries).filter(|(_, g)| g.1 == i).flat_map(|(u, (g, _))| g.indices.iter().map(|&v| &u[v as usize])) {
             (0..2).for_each(|k| (low[k], high[k]) = (low[k].min(uv[k]), high[k].max(uv[k])));
         }
         if low[0] > high[0] {
             (low, high) = ([0.0; 2], [1.0; 2]);
         }
         let step: [f64; 2] = std::array::from_fn(|k| (high[k] - low[k]).max(LEAST) / (tile.size[k] as f64 - 2.0 * EDGE));
-        pieces.push((low, step));
+        pieces.push((low, high, step));
         let Some(image) = picture else { continue };
         // as many samples a side as pixels of the picture go into one of the tile
         let n: [usize; 2] = std::array::from_fn(|k| ((step[k] * [image.width, image.height][k] as f64).ceil() as usize).clamp(1, 16));
@@ -123,8 +125,8 @@ pub(crate) fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]
         }
     }
     let placed = uvs.iter().zip(geometries).map(|(uv, (_, i))| {
-        let (tile, (low, step)) = (&tiles[*i], &pieces[*i]);
-        uv.iter().map(|uv| std::array::from_fn(|k| ((tile.at[k] as f64 + EDGE + (uv[k] - low[k]) / step[k]) / SIDE as f64) as f32)).collect()
+        let (tile, (low, high, step)) = (&tiles[*i], &pieces[*i]);
+        uv.iter().map(|uv| std::array::from_fn(|k| ((tile.at[k] as f64 + EDGE + (uv[k].clamp(low[k], high[k]) - low[k]) / step[k]) / SIDE as f64) as f32)).collect()
     });
     let placed = placed.collect();
     Ok((Image { width: SIDE as u32, height: SIDE as u32, kind: Px::Rgba8, px }, placed))
@@ -200,6 +202,22 @@ mod tests {
     fn a_piece_across_the_edge_stays_whole() {
         let (image, uvs) = join(&[Some(squares(64))], &[(&geometry(&[[0.9, 0.1], [1.1, 0.1], [0.9, 0.4]]), 0)]).unwrap();
         assert_eq!((at(&image, uvs[0][0]), at(&image, uvs[0][1])), ([0, 255, 0, 255], [255, 0, 0, 255]));
+    }
+
+    /// The room a piece gets does not get smaller by one next to it that begins just below 0, or by a vertex of no triangle.
+    #[test]
+    fn a_piece_gets_all_of_its_tile() {
+        let wide = |g: &Geometry| {
+            let (_, uvs) = join(&[Some(squares(64))], &[(g, 0)]).unwrap();
+            assert!(uvs[0].iter().flatten().all(|c| (0.0..1.0).contains(c)));
+            (uvs[0][1][0] - uvs[0][0][0]) * SIDE as f32
+        };
+        let piece = [[0.0, 0.0], [0.99, 0.0], [0.0, 0.99]];
+        assert!(wide(&geometry(&piece)) > 1015.0);
+        assert!(wide(&geometry(&[piece, [[-0.001, 0.0], [0.99, 0.0], [0.0, 0.99]]].concat())) > 1014.0);
+        let mut loose = geometry(&[[0.0, 0.0], [0.5, 0.0], [0.0, 0.5], [0.99, 3.0]]);
+        loose.indices.truncate(3);
+        assert!(wide(&loose) > 1015.0);
     }
 
     #[test]

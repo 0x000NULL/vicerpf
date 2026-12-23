@@ -1467,7 +1467,7 @@ and walked with no stretched limbs.
 - The bones come from the `.yft` next to the `.ydd`, or the one given with `--yft`. They are matched by name. It
   says how many of them were used and how tall the ped is.
 - It takes the lowest number of each part, for example `uppr_000_u`, and lists the others as left out. A part of one or
-  two triangles is a placeholder in GTA V, for a ped that wears nothing there, so that is left out too.
+  two triangles is a placeholder in GTA V, for a ped that wears nothing there, so all of that kind is left out.
 - The body gets one picture, because the donor's part has one. It lists the textures the body needs, and says so when
   there is more than one, because the others will look wrong without `--picture`.
 - `--picture face.png` puts up to 16 of the ped's textures next to each other in one PNG of 1024 x 1024, and moves the
