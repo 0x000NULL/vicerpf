@@ -712,7 +712,8 @@ UTF-8. A refusal names the file and says what to give instead.
   Not written: bone numbers and weights, tangents, colours, a UV set the entry does not have, a set that
   holds packed bits and no coordinates (`TEXCOORD_5` of the cars checked), the lower
   levels of detail and a fragment's collision, so a part with a normal map may light wrongly where you
-  changed its UVs. A skinned mesh (one that follows bones) takes its vertices, not its object's matrix, as glTF says. A meshlet's radius grows by what its vertices moved; its centre and cone are not known,
+  changed its UVs. A changed normal turns the tangent with it in a model that keeps both in one word (most props).
+  A skinned mesh (one that follows bones) takes its vertices, not its object's matrix, as glTF says. A meshlet's radius grows by what its vertices moved; its centre and cone are not known,
   so a part pulled far out may be culled early at the screen's edge. Textures stay: use `<entry>.ztd/<texture>.png`.
   A vehicle's wheels in the same glb are other entries and are skipped.
   For a model with other faces (a cube, your own prop), `vicerpf fit <donor>.glb <model> -o <entry>.glb` makes

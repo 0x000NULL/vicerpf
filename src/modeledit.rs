@@ -13,7 +13,8 @@
 //!
 //! What is refused, with what to do: a changed number of vertices or triangles (the topology), a missing
 //! or an added mesh, another material, another skeleton. Bone numbers and weights, tangents, colours and
-//! the lower levels of detail are left as the entry has them.
+//! the lower levels of detail are left as the entry has them. Only a tangent in the normal's own word turns
+//! with the normal.
 //!
 //! shortcut: a meshlet's other culling values (its centre and its cone) are not known (docs/FORMAT.md,
 //! "Meshlets"), so they stay; a vertex moved far from its meshlet's old sphere may be culled early.
@@ -391,15 +392,41 @@ pub fn encode_normal(ty: u8, w: u32, n: [f32; 3]) -> Option<u32> {
 /// in bit 30 whether V runs along normal x tangent. The angle goes around the normal the word holds, 1024 steps a turn.
 /// `tangent` is a direction, then a side below 0 where V runs along normal x tangent.
 pub fn encode_tangent(w: u32, tangent: [f64; 4]) -> u32 {
+    let [_, zero, quarter] = frame(w);
+    let turn = dot(quarter, tangent).atan2(dot(zero, tangent)) / std::f64::consts::TAU;
+    w & !(0x7FF << 20) | ((-turn * 1024.0).round() as i32 as u32 & 0x3FF) << 20 | ((tangent[3] < 0.0) as u32) << 30
+}
+
+/// The normal the word `w` of format 0x29 holds (bit 31 set), and the ways of the angle 0 and of a quarter turn around it.
+fn frame(w: u32) -> [[f64; 3]; 3] {
     let part = |k: u32| (w >> (10 * k) & 0x3FF) as f32 / 1023.0 * 2.0 - 1.0;
     let [x, y, z] = unoct([part(0), part(1)]).map(f64::from);
     // two ways at right angles to the normal, without a square root (Duff and others, 2017)
     let s = if z >= 0.0 { 1.0 } else { -1.0 };
     let a = -1.0 / (s + z);
     let b = x * y * a;
-    let along = |v: [f64; 3]| v[0] * tangent[0] + v[1] * tangent[1] + v[2] * tangent[2];
-    let turn = along([b, s + y * y * a, -y]).atan2(s * along([s + x * x * a, b, -x])) / std::f64::consts::TAU;
-    w & !(0x7FF << 20) | ((-turn * 1024.0).round() as i32 as u32 & 0x3FF) << 20 | ((tangent[3] < 0.0) as u32) << 30
+    [[x, y, z], [1.0 + s * x * x * a, s * b, -s * x], [b, s + y * y * a, -y]]
+}
+
+/// The first three numbers of `a` and `b`.
+fn dot<const N: usize>(a: [f64; 3], b: [f64; N]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The word `w`, which holds a new normal, with the tangent of the word `was` turned the same way as the normal. The
+/// angle alone would not do: it counts from a way that itself depends on the normal. A normal that now points to the
+/// other side is a surface turned over: U and V keep their ways along it, so V changes its side of normal x tangent.
+fn carry_tangent(was: u32, w: u32) -> u32 {
+    let [n, zero, quarter] = frame(was);
+    let (sin, cos) = ((was >> 20 & 0x3FF) as f64 / -1024.0 * std::f64::consts::TAU).sin_cos();
+    let t: [f64; 3] = std::array::from_fn(|k| zero[k] * cos + quarter[k] * sin);
+    let new = frame(w)[0];
+    let over = dot(n, new) < 0.0;
+    let to = if over { new.map(|v| -v) } else { new };
+    // the shortest turn from n to `to`, of a way at right angles to n
+    let f = dot(t, to) / (1.0 + dot(n, to));
+    let [x, y, z] = std::array::from_fn(|k| t[k] - f * (n[k] + to[k]));
+    encode_tangent(w, [x, y, z, if (was >> 30 & 1 == 1) != over { -1.0 } else { 1.0 }])
 }
 
 /// How the position fields are laid out: the axis (0 x, 1 y, 2 z) each of the three fields holds, from the
@@ -523,7 +550,7 @@ fn write_positions(out: &mut [u8], r: &R, vb: usize, vd: usize, decl: usize, old
 }
 
 /// Writes the normals `nor` (unit vectors, or zeros for none) of the first vertices into slot 4. A normal within a degree of
-/// the entry's is left as it is.
+/// the entry's is left as it is. Where the normal's word holds the tangent too (no slot 9), that turns with the normal.
 fn write_normals(out: &mut [u8], r: &R, vd: usize, decl: usize, old: &[[f32; 3]], nor: &[[f32; 3]]) -> Result<bool> {
     let (size, ty) = (r.d[decl + 0xD0 + 4], r.d[decl + 0x104 + 4]);
     if size == 0 || old.len() != nor.len() {
@@ -539,8 +566,12 @@ fn write_normals(out: &mut [u8], r: &R, vd: usize, decl: usize, old: &[[f32; 3]]
         }
         match (size, ty) {
             (4, 0x29 | 0x18) => {
-                let w = r.u32(at + 4 * i)?;
-                out[at + 4 * i..at + 4 * i + 4].copy_from_slice(&encode_normal(ty, w, *n).unwrap().to_le_bytes());
+                let was = r.u32(at + 4 * i)?;
+                let mut w = encode_normal(ty, was, *n).unwrap();
+                if ty == 0x29 && was >> 31 == 1 && r.d[decl + 0xD0 + 9] == 0 {
+                    w = carry_tangent(was, w);
+                }
+                out[at + 4 * i..at + 4 * i + 4].copy_from_slice(&w.to_le_bytes());
             }
             (12, 6) => (0..3).for_each(|k| out[at + 12 * i + 4 * k..at + 12 * i + 4 * k + 4].copy_from_slice(&n[k].to_le_bytes())),
             (s, t) => bail!("normals of {s} bytes, format 0x{t:x}, are not handled"),
@@ -1480,6 +1511,48 @@ mod tests {
         // out of the 16-bit form's range: refused, with the set's name
         let e = format!("{:#}", apply(&d, virt, &glb_of(&d, virt, |ds| ds[0].geometries[0].more_uvs[0].as_mut().unwrap()[0] = [5.0, 0.0])).unwrap_err());
         assert!(e.contains("TEXCOORD_1") && e.contains("-4 to 4"), "{e}");
+    }
+
+    /// Where a declaration has no tangent stream, the tangent in the normal's word turns with an edited normal.
+    #[test]
+    fn a_tangent_turns_with_its_normal() {
+        let up = encode_normal(0x29, 1 << 31, [0.0, 0.0, 1.0]).unwrap();
+        let near = |w: u32, t: [f64; 4]| {
+            let [_, zero, quarter] = frame(w);
+            let (sin, cos) = ((w >> 20 & 0x3FF) as f64 / -1024.0 * std::f64::consts::TAU).sin_cos();
+            let got = std::array::from_fn(|k| zero[k] * cos + quarter[k] * sin);
+            assert!(dot(got, t) > 0.9999 && (w >> 30 & 1 == 1) == (t[3] < 0.0), "{w:08x}: {got:?} for {t:?}");
+        };
+        let s = 0.5f64.sqrt();
+        // U along x and along y on a surface that looks up, and the same after it is tipped over x or turned over
+        for (t, n, want) in [
+            ([1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 1.0]),
+            ([1.0, 0.0, 0.0, -1.0], [s, 0.0, s], [s, 0.0, -s, -1.0]),
+            ([0.0, 1.0, 0.0, -1.0], [s, 0.0, s], [0.0, 1.0, 0.0, -1.0]),
+            ([0.0, 1.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0, -1.0]),
+            ([1.0, 0.0, 0.0, -1.0], [s, 0.0, -s], [s, 0.0, s, 1.0]),
+        ] {
+            let (d, virt) = fixture();
+            let mut d = d;
+            let was = encode_tangent(up, t);
+            near(was, t);
+            put(&mut d, virt + 0xA0 + 4 * 2, &was.to_le_bytes());
+            let glb = glb_of(&d, virt, |ds| ds[0].geometries[0].normals[2] = n.map(|v| v as f32));
+            let word = |d: &[u8]| R { d, virt }.u32(virt + 0xA0 + 4 * 2).unwrap();
+            near(word(&apply(&d, virt, &glb).unwrap()), want);
+            // with a tangent stream the bits are not the tangent, and stay
+            d[0x240 + 0xD0 + 9] = 4;
+            assert_eq!(word(&apply(&d, virt, &glb).unwrap()) >> 20, was >> 20);
+        }
+        // tipped a little at a time, all the way round: one step moves the tangent by one step
+        let mut w = encode_tangent(up, [0.0, 1.0, 0.0, 1.0]);
+        for k in 1..=64 {
+            let (sin, cos) = (k as f32 / 64.0 * std::f32::consts::TAU).sin_cos();
+            w = carry_tangent(w, encode_normal(0x29, w, [sin, 0.0, cos]).unwrap());
+            let [_, zero, quarter] = frame(w);
+            let (sin, cos) = ((w >> 20 & 0x3FF) as f64 / -1024.0 * std::f64::consts::TAU).sin_cos();
+            assert!(zero[1] * cos + quarter[1] * sin > 0.99 && w >> 30 & 1 == 0, "step {k}: {w:08x}");
+        }
     }
 
     /// A file as another program writes it: the node scaled (not the vertices), the extras gone, the material
