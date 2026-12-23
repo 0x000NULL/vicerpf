@@ -1815,7 +1815,7 @@ pub(crate) mod tests {
         let save = {
             let (src, out, saved) = (src.clone(), out.clone(), saved.clone());
             move || {
-                assert!(out.join("x.rpf.partial").exists() && !out.join("x.rpf").exists());
+                assert!(modpack::tests::partials(&out.join("x.rpf")).len() == 1 && !out.join("x.rpf").exists());
                 // past the step of the disk's clock, so that the save has another time
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 std::fs::write(src.join("save.txt"), b"AAAA CCCC").unwrap();

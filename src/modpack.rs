@@ -1212,7 +1212,7 @@ pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, ou
     Ok(written)
 }
 
-/// An archive or texture store written beside its place, `<dest>.partial`, and read back.
+/// An archive or texture store written beside its place (`mods::partial`) and read back.
 pub struct Built {
     /// its path in the package (and under the output folder)
     pub rel: String,
@@ -1396,7 +1396,7 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
             make_folder(&dest, game, &rel, goes, &mut made)?;
             let mut r = Report { stored, folders: folders.clone(), ..Report::default() };
             let n = files.len();
-            let tmp = PathBuf::from(format!("{}.partial", dest.display()));
+            let tmp = crate::mods::partial(&dest);
             built.push(Built { rel: rel.clone(), tmp: tmp.clone(), dest, files: n, signed: false });
             if is_store(&rel) {
                 store(&archive, &rel, files, Some(&tmp), &mut r)?;
@@ -1534,7 +1534,7 @@ pub fn signed_list(root: &Path, gone: &[String], built: &[Built]) -> Result<()> 
         let _ = std::fs::remove_file(&p);
         return Ok(());
     }
-    crate::mods::write_whole(&p, "partial", (lines.join("\n") + "\n").as_bytes())
+    crate::mods::write_whole(&p, &format!("{}.partial", std::process::id()), (lines.join("\n") + "\n").as_bytes())
 }
 
 /// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
@@ -2550,6 +2550,41 @@ pub(crate) mod tests {
 
     pub(crate) fn ctx() -> Ctx {
         Ctx { exe: Exe::empty(), names: Names::default(), failed: AtomicUsize::new(0), json: false, plugins: Vec::new() }
+    }
+
+    /// What stands beside `p` under the name it has until it is whole.
+    pub(crate) fn partials(p: &Path) -> Vec<PathBuf> {
+        let start = format!("{}.", p.file_name().unwrap().to_str().unwrap());
+        let named = |f: &PathBuf| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&start) && n.ends_with(".partial"));
+        std::fs::read_dir(p.parent().unwrap()).into_iter().flatten().flatten().map(|f| f.path()).filter(named).collect()
+    }
+
+    /// Two commands that build the same archive in one folder at the same time: each one's file is whole with its own
+    /// change in it, and stays so while the other finishes.
+    #[test]
+    fn two_packs_into_one_folder_each_write_their_own_file() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-twopacks-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        let (g, out) = (dir.join("g"), dir.join("out"));
+        let one = |n: &str| {
+            let f = dir.join(n);
+            std::fs::write(&f, n).unwrap();
+            build(&ctx, &g, vec![("common.rpf/b.txt".to_string(), f)], &out, false, Dest::Given(&out)).unwrap()
+        };
+        let read = |p: &Path| {
+            let a = open_unmapped(&ctx, p).unwrap_or_else(|e| panic!("{}: {e:#}", p.display()));
+            String::from_utf8(a.read(&ctx.exe, &a.entries[0]).unwrap()).unwrap()
+        };
+        let (first, second) = (one("first"), one("second"));
+        let (at1, at2) = (first[0].tmp.clone(), second[0].tmp.clone());
+        assert_eq!((read(&at1), read(&at2)), ("first".to_string(), "second".to_string()));
+        commit(&ctx, first).unwrap();
+        assert_eq!((read(&out.join("common.rpf")), read(&at2)), ("first".to_string(), "second".to_string()));
+        commit(&ctx, second).unwrap();
+        assert_eq!(read(&out.join("common.rpf")), "second");
+        assert!(partials(&out.join("common.rpf")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `path` an archive holding `entries` (name, type, contents), as the writer makes one.

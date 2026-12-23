@@ -351,6 +351,15 @@ pub(crate) fn under(p: &Path, dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// The name `p` has until it is whole: beside it, ending in `.partial`, and used by no other command or thread that
+/// writes the same file. `State::tidy` finds it by its end.
+pub(crate) fn partial(p: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut s = p.as_os_str().to_owned();
+    s.push(format!(".{}-{}.partial", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    s.into()
+}
+
 /// A new file at `p`. One that is there is deleted first, not emptied: it may be another file's second name.
 pub(crate) fn new_file(p: &Path) -> std::io::Result<std::fs::File> {
     match std::fs::remove_file(p) {
@@ -4093,7 +4102,8 @@ pub(crate) mod tests {
             killed_live(&ctx, &g, &root, &m1, stop, move || {
                 if stop == "moved b.rpf" {
                     // `commit` got as far as the first one
-                    std::fs::rename(to.join("a.rpf.partial"), to.join("a.rpf")).unwrap();
+                    let written = modpack::tests::partials(&to.join("a.rpf"));
+                    std::fs::rename(&written[0], to.join("a.rpf")).unwrap();
                 }
             });
             SAID.take();
@@ -4101,7 +4111,7 @@ pub(crate) mod tests {
             let said: Vec<String> = SAID.take().into_iter().filter(|n| n.contains("kept as")).collect();
             let read = |n: &str| std::fs::read(rpf.join(n)).ok();
             assert_eq!(read("b.rpf"), Some(own("b.rpf")), "{what}");
-            assert!(read("b.rpf.kept").is_none() && !rpf.join("b.rpf.partial").exists(), "{what}");
+            assert!(read("b.rpf.kept").is_none() && modpack::tests::partials(&rpf.join("b.rpf")).is_empty(), "{what}");
             let st = State::load(&root).unwrap();
             assert!(st.packing.is_none() && st.moved.is_empty(), "{what}");
             if what == "moving" {

@@ -2462,7 +2462,7 @@ the game folder and an archive would go there, a new one too. Remove the link an
 `rpf` as it is, and names the ones to look at.
 
 An install is all or nothing: the mod's files are copied in beside its package, every archive is built
-beside its place (`.partial`) and read back, and only when all are built are they put in place, each
+beside its place (`<name>.<number>.partial`) and read back, and only when all are built are they put in place, each
 archive they replace kept aside (`.old`) until the mod is listed; when any step fails, what was done is
 undone and the mods folder is as it was. `mod uninstall`, `order` and `redeploy` work the same way (an
 uninstall whose rebuild of the other mods fails changes nothing). `mods.json` names a change before it
