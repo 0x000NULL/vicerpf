@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// All geometries as one mesh, with the texture coordinates in the first set, how many triangles without an area it left
 /// out and how many normals it turned. The prop's other sets stay as they are: a stock prop can hold one value for all of
 /// its vertices there.
-fn join(geometries: &[Geometry]) -> Result<(Mesh, usize, usize)> {
+pub(crate) fn join(geometries: &[Geometry]) -> Result<(Mesh, usize, usize)> {
     // before anything is made: geometries can share their bytes, so a small file can name very many vertices
     let sum = |of: fn(&Geometry) -> usize| geometries.iter().map(of).sum::<usize>();
     let (vertices, triangles) = (sum(|g| g.positions.len()), sum(|g| g.indices.len() / 3));
@@ -96,7 +96,7 @@ fn unit(a: [f64; 3]) -> [f64; 3] {
 }
 
 /// The prop's decoded entry with `mesh` in each of its levels, and how many levels that is.
-fn put(prop: &[u8], virt: usize, mesh: &Mesh) -> Result<(Vec<u8>, usize)> {
+pub(crate) fn put(prop: &[u8], virt: usize, mesh: &Mesh) -> Result<(Vec<u8>, usize)> {
     let r = R { d: prop, virt };
     let mut levels = Vec::new();
     for level in 0..4 {

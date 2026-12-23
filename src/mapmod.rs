@@ -1,0 +1,826 @@
+//! A GTA V map mod as one pack of GTA VI: `gta5 addon-map`. Every model of the mod becomes new props under names of their
+//! own, each of its parts one prop with one picture, and the pack places them, with the mod's collision, at a new spot. No
+//! model of the game changes. An interior comes as its models and its collision, not as rooms.
+
+use crate::carwrite::Mesh;
+use crate::newped::{archive, archive_with, item, named, pack_installed, pack_texts, write_folder};
+use crate::place::{self, Box3, Spot};
+use crate::psin::Dict;
+use crate::texture::{self, Image, Px, Texture};
+use crate::world::R;
+use crate::ymap::{self, Archetype, Entity, Map, Types};
+use crate::{Ctx, bound, gta5prop, modpack, ydr, ytd, zbn};
+use anyhow::{Context, Result, bail, ensure};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use vicerpf_core::hash::{joaat, name64};
+use vicerpf_core::rpf::Archive;
+use vicerpf_core::write;
+
+/// The pack's name: a folder of one letter, as the game's own.
+const PACK: &str = "v";
+const PACK_FILE: &str = "own/rpf/pack/v/v.rpf";
+const INSTALL: &str = "package/appdata0.rpf/install.dat.patch.json";
+const MANIFEST: &str = "package/vicerpf-mod.json";
+/// Where the pictures of props go.
+const STORE: &str = "package/pack/core_restofworld/data/ttdb/props/ttdb_props.ttpf";
+
+/// The prop every new one is built on: one part, one picture, no moving parts.
+const PROPS: &str = "levels.rpf/levels/americas/props/building/am_fixtures.rpf";
+const PROP: &str = "prop_am_aircon_int_02a";
+/// Archives of the game the new ones are made after: one with maps and type files, one with collision.
+const MAPS: &str = "levels.rpf/levels/americas/map/environment/island_01/tr_tropics/tr_kyl/ky_metadata.rpf";
+const COLLISION: &str = "levels.rpf/levels/americas/map/environment/island_01/city/venetian_islands/vi_merged.rpf";
+
+/// The prop's texture parameters: colour, normal map, and the one for shine. All three are changed.
+const DIFFUSE: u32 = 0xC8E8_C282;
+const BUMP: u32 = 0x1E77_BF4C;
+const SHINE: u32 = 0xC6F4_6E79;
+/// A picture of the game with no shine: its two hashes.
+const NO_SHINE: (u64, u32) = (0xC519_947B_DA59_7C29, 0xF160_81FC);
+/// The flat normal map, a new picture.
+const FLAT: &str = "vr_flat_n";
+/// Where a model's root points to its collision.
+const INSIDE: usize = 0xC8;
+
+/// The least distance a model is seen from, in metres.
+const SEEN: f32 = 60.0;
+
+/// How far past the models a mod's ground may reach before the command says so, in metres.
+const FAR: f32 = 50.0;
+
+/// The sizes the game's own pictures of props have.
+const SIZES: [(u32, u32); 12] = [
+    (1024, 1024), (512, 512), (1024, 512), (256, 256), (128, 128), (2048, 1024), (2048, 2048), (256, 128), (256, 512), (128, 256), (1024, 256), (128, 512),
+];
+/// The most pixels of a picture that is read.
+const MOST_PIXELS: u64 = 8192 * 8192;
+
+/// Shaders whose picture is see-through or lies on another surface. A prop's picture is solid, so these would be black or
+/// flat panes.
+const SEE_THROUGH: [&str; 35] = [
+    "decal", "normal_decal", "spec_decal", "normal_spec_decal", "decal_dirt", "decal_normal_only", "normal_decal_pxm", "decal_glue", "decal_emissive_only",
+    "decal_emissivenight_only", "decal_shadow_only", "mirror_decal", "mirror_default", "glass", "glass_env", "glass_pv", "glass_pv_env", "glass_spec",
+    "glass_normal_spec_reflect", "glass_reflect", "glass_emissive", "glass_breakable", "alpha", "normal_alpha", "spec_alpha", "normal_spec_alpha", "reflect_alpha",
+    "normal_reflect_alpha", "spec_reflect_alpha", "normal_spec_reflect_alpha", "emissive_alpha", "emissive_additive_alpha", "emissivenight_alpha", "cutout_fence", "water_fountain",
+];
+
+/// What `gta5 addon-map` is asked.
+pub struct Ask<'a> {
+    pub folder: &'a Path,
+    pub game: &'a Path,
+    pub name: &'a str,
+    pub at: [f32; 3],
+    pub from: Option<[f32; 3]>,
+    pub turn: f32,
+    /// folders and files of the mod to leave out, by name
+    pub skip: &'a [String],
+    pub out: &'a Path,
+}
+
+/// What was left out, by why, and how many.
+type Left = BTreeMap<String, usize>;
+
+/// The files of a mod by their names' joaat. The first of a name counts.
+#[derive(Default)]
+struct Mod {
+    models: BTreeMap<u32, (String, PathBuf)>,
+    collision: BTreeMap<String, PathBuf>,
+    textures: Vec<(u32, PathBuf)>,
+    /// models of kinds that are not converted yet: `.ydd` and `.yft`
+    others: HashSet<u32>,
+    maps: Vec<Map>,
+    types: HashMap<u32, Archetype>,
+    /// files that do not read, with why
+    broken: Vec<(String, String)>,
+    counts: [usize; 5],
+}
+
+impl Mod {
+    fn read(folder: &Path, skip: &[String]) -> Result<Mod> {
+        let mut files = modpack::files(folder).with_context(|| folder.display().to_string())?;
+        files.sort();
+        for s in skip.iter().map(|s| s.to_lowercase()) {
+            let n = files.len();
+            files.retain(|(rel, _)| !rel.to_lowercase().split('/').any(|p| p == s));
+            ensure!(files.len() < n, "--skip {s}: {} has no folder or file of that name", folder.display());
+        }
+        let mut m = Mod::default();
+        let mut packed = 0;
+        for (rel, path) in files {
+            let low = rel.to_lowercase();
+            let Some((stem, ext)) = low.rsplit('/').next().and_then(|n| n.rsplit_once('.')) else { continue };
+            let hash = joaat(stem);
+            let kind = match ext {
+                "ydr" => {
+                    m.models.entry(hash).or_insert((stem.to_string(), path));
+                    0
+                }
+                "ybn" => {
+                    m.collision.entry(stem.to_string()).or_insert(path);
+                    1
+                }
+                "ytd" => {
+                    if !m.textures.iter().any(|t| t.0 == hash) {
+                        m.textures.push((hash, path));
+                    }
+                    4
+                }
+                "ydd" | "yft" => {
+                    m.others.insert(hash);
+                    continue;
+                }
+                "ymap" | "ytyp" => {
+                    match std::fs::read(&path).map_err(Into::into).and_then(|b| ymap::read(&b)) {
+                        Ok(ymap::File::Map(x)) => m.maps.push(x),
+                        Ok(ymap::File::Types(t)) => t.archetypes.into_iter().for_each(|a| {
+                            m.types.entry(a.name).or_insert(a);
+                        }),
+                        Err(e) => m.broken.push((rel.clone(), format!("{e:#}"))),
+                    }
+                    if ext == "ymap" { 2 } else { 3 }
+                }
+                "rpf" | "oiv" => {
+                    packed += 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            m.counts[kind] += 1;
+        }
+        if m.maps.is_empty() {
+            let why = match (m.broken.first(), packed) {
+                (Some((f, e)), _) => format!("no map file of it reads: {f}: {e}"),
+                (None, 0) => "it has no .ymap file, which says where the models stand".to_string(),
+                (None, _) => "it has no .ymap file. Take the files out of its .rpf or .oiv first, and give that folder".to_string(),
+            };
+            bail!("{}: {why}", folder.display());
+        }
+        Ok(m)
+    }
+
+    /// The model file an archetype shows.
+    fn shows(&self, archetype: u32) -> u32 {
+        self.types.get(&archetype).map_or(archetype, |a| if a.asset != 0 { a.asset } else { archetype })
+    }
+}
+
+/// A model of the mod at its place in GTA V, its rotation the way a map stores it.
+struct Stand {
+    model: u32,
+    archetype: u32,
+    position: [f32; 3],
+    rotation: [f32; 4],
+    scale: [f32; 2],
+    lod: f32,
+}
+
+/// An interior at its place: its archetype, where it is, and how far it is turned, in degrees.
+struct Room {
+    archetype: u32,
+    position: [f32; 3],
+    yaw: f32,
+}
+
+fn back(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+/// The turn `b`, then `a`.
+fn after(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let ([x, y, z, w], [p, q, r, s]) = (a.map(f64::from), b.map(f64::from));
+    place::unit([w * p + x * s + y * r - z * q, w * q - x * r + y * s + z * p, w * r + x * q - y * p + z * s, w * s - x * p - y * q - z * r])
+}
+
+/// All that the mod's maps place, the things in its interiors too, and the interiors.
+fn stands(m: &Mod, left: &mut Left) -> (Vec<Stand>, Vec<Room>) {
+    let (mut out, mut rooms) = (Vec::new(), Vec::new());
+    let mut foreign = BTreeMap::<u32, usize>::new();
+    let mut add = |e: &Entity, position: [f32; 3], rotation: [f32; 4], least: f32, left: &mut Left| {
+        let mut no = |why: &str| *left.entry(why.to_string()).or_default() += 1;
+        if e.level != 0 && e.level != 5 {
+            return no("stand-ins for models that are far away");
+        }
+        let archetype = m.types.get(&e.archetype);
+        if archetype.is_some_and(|a| a.hours.is_some()) {
+            return no("models only there at some hours");
+        }
+        let model = m.shows(e.archetype);
+        if !m.models.contains_key(&model) {
+            if m.others.contains(&model) || archetype.is_some_and(|a| m.others.contains(&a.drawables)) {
+                return no("models in a .ydd or a .yft, which this command does not convert yet");
+            }
+            return *foreign.entry(e.archetype).or_default() += 1;
+        }
+        if !position.iter().chain(&rotation).chain(&e.scale).all(|v| v.is_finite() && v.abs() < 1e6) {
+            return no("things whose place is not a number");
+        }
+        out.push(Stand { model, archetype: e.archetype, position, rotation, scale: e.scale, lod: [e.lod, least, SEEN].into_iter().fold(0.0, f32::max) });
+    };
+    for e in m.maps.iter().flat_map(|x| &x.entities) {
+        let Some((a, i)) = m.types.get(&e.archetype).and_then(|a| Some((a, a.interior.as_ref()?))) else {
+            add(e, e.position, place::unit(e.rotation.map(f64::from)), 0.0, left);
+            continue;
+        };
+        // an interior stores its own turn as it is, and what is in it the other way round
+        let q = place::unit(e.rotation.map(f64::from));
+        let on = |set: u32| e.interior.as_ref().is_some_and(|s| s.contains(&set));
+        for c in i.entities.iter().chain(i.sets.iter().filter(|s| on(s.0)).flat_map(|s| s.1.iter().map(|x| &x.1))) {
+            let v = place::turned(back(q), c.position);
+            let p = std::array::from_fn(|k| e.position[k] + v[k]);
+            add(c, p, after(place::unit(c.rotation.map(f64::from)), back(q)), a.lod, left);
+        }
+        if let n @ 1.. = i.sets.iter().filter(|s| !on(s.0)).map(|s| s.1.len()).sum::<usize>() {
+            *left.entry("things in parts of an interior that are off at the start".into()).or_default() += n;
+        }
+        let [x, y, z, w] = q.map(f64::from);
+        let yaw = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)).to_degrees() as f32;
+        rooms.push(Room { archetype: a.name, position: e.position, yaw });
+    }
+    if !foreign.is_empty() {
+        *left.entry(format!("things of {} models that are GTA V's own and not in the mod", foreign.len())).or_default() += foreign.values().sum::<usize>();
+    }
+    (out, rooms)
+}
+
+/// Where a picture comes from: the model's own dictionary, or the number of a `.ytd`.
+type Source = std::result::Result<usize, u32>;
+
+/// The pictures of the mod that its models name.
+struct Pictures {
+    /// by the lower-case name: each `.ytd` that has it, and the texture
+    stored: HashMap<String, Vec<(usize, Texture)>>,
+    /// the name of the PNG made of each, None for one that does not decode
+    made: HashMap<(Source, String), Option<String>>,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl Pictures {
+    /// The name of the picture `texture` of the model `model`, whose own dictionary is `own`. `prefer` is the joaat of
+    /// the `.ytd` its archetype names, which is looked at first.
+    fn get(&mut self, set: &str, m: &Mod, model: u32, own: &[Texture], prefer: u32, texture: &str) -> Option<String> {
+        let low = texture.to_lowercase();
+        let (source, t) = match own.iter().find(|t| t.name.to_lowercase() == low) {
+            Some(t) => (Err(model), t),
+            None => {
+                let l = self.stored.get(&low)?;
+                let (i, t) = l.iter().find(|(i, _)| m.textures[*i].0 == prefer).or(l.first())?;
+                (Ok(*i), t)
+            }
+        };
+        let key = (source, low);
+        if let Some(n) = self.made.get(&key) {
+            return n.clone();
+        }
+        let name = format!("{set}_t{}_d", self.files.len() + 1);
+        let name = picture(t).ok().map(|png| {
+            self.files.insert(name.clone(), png);
+            name
+        });
+        self.made.insert(key, name.clone());
+        name
+    }
+}
+
+/// The smallest size of the game's own that holds `w` x `h`; both are at most 2048.
+fn fit(w: u32, h: u32) -> (u32, u32) {
+    SIZES.into_iter().filter(|s| s.0 >= w && s.1 >= h).min_by_key(|s| s.0 * s.1).unwrap_or((2048, 2048))
+}
+
+/// `img` as RGB of 8 bits each, at `w` x `h`, going over its edges as a repeated picture does.
+fn resized(img: &Image, w: u32, h: u32) -> Vec<u8> {
+    let (iw, ih) = (img.width as usize, img.height as usize);
+    let at = |x: usize, y: usize| -> [f32; 3] {
+        let i = y * iw + x;
+        match img.kind {
+            Px::Rgba8 => [0, 1, 2].map(|c| img.px[4 * i + c] as f32),
+            Px::Grey16 => [img.px[2 * i + 1] as f32; 3],
+            Px::Rgba16 => [0, 1, 2].map(|c| img.px[8 * i + 2 * c + 1] as f32),
+        }
+    };
+    // the two pixels a point lies between, and how far it is from the first
+    let step = |n: u32, of: usize, to: u32| {
+        let p = (n as f32 + 0.5) * of as f32 / to as f32 - 0.5;
+        let a = p.floor();
+        ((a as i64).rem_euclid(of as i64) as usize, (a as i64 + 1).rem_euclid(of as i64) as usize, p - a)
+    };
+    let across: Vec<_> = (0..w).map(|x| step(x, iw, w)).collect();
+    let mut out = Vec::with_capacity(3 * w as usize * h as usize);
+    for y in 0..h {
+        let (y0, y1, fy) = step(y, ih, h);
+        for &(x0, x1, fx) in &across {
+            let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+            out.extend((0..3).map(|k| ((a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy).round() as u8));
+        }
+    }
+    out
+}
+
+fn rgb_png(w: u32, h: u32, px: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(png::ColorType::Rgb);
+    e.set_depth(png::BitDepth::Eight);
+    e.write_header()?.write_image_data(px)?;
+    Ok(out)
+}
+
+/// A texture as the PNG of a prop's picture: solid, and in one of the game's sizes.
+fn picture(t: &Texture) -> Result<Vec<u8>> {
+    ensure!(t.width > 0 && t.height > 0 && t.width as u64 * t.height as u64 <= MOST_PIXELS, "{} x {} pixels", t.width, t.height);
+    let mut img = texture::pixels(t, &texture::level0(t)?)?;
+    while img.width > 2048 || img.height > 2048 {
+        img = texture::half(&img);
+    }
+    let (w, h) = fit(img.width, img.height);
+    rgb_png(w, h, &resized(&img, w, h))
+}
+
+/// One part of a model as a prop of its own.
+struct Piece {
+    name: String,
+    blocks: Vec<u8>,
+    virt: usize,
+    bounds: Box3,
+    centre: [f32; 3],
+    radius: f32,
+}
+
+/// Points the prop's three texture parameters at its own pictures.
+fn paint(blocks: &mut [u8], virt: usize, picture: &str) -> Result<()> {
+    let mut spots = Vec::new();
+    {
+        let r = R { d: blocks, virt };
+        let ptr = |o: usize| r.ptr(o)?.with_context(|| format!("no pointer at 0x{o:X}"));
+        let shader = ptr(ptr(ptr(0x10)? + 0x10)?)?;
+        let (names, values) = (ptr(shader + 0x20)?, ptr(shader + 0x10)?);
+        let found = (0..r.u8(names + 1)? as usize).map(|i| Ok((r.u32(names + 8 + 8 * i)?, values + 8 * i))).collect::<Result<Vec<_>>>()?;
+        for (slot, long, short) in [(DIFFUSE, name64(picture), joaat(picture)), (BUMP, name64(FLAT), joaat(FLAT)), (SHINE, NO_SHINE.0, NO_SHINE.1)] {
+            let value = found.iter().find(|f| f.0 == slot).with_context(|| format!("it has no texture parameter 0x{slot:08X}"))?.1;
+            let record = ptr(ptr(value)? + 0x30)?;
+            ensure!(record >= 8 && record + 16 <= r.d.len() && !spots.iter().any(|s: &(usize, u64, u32)| s.0 == record), "its texture parameters are of another make");
+            spots.push((record, long, short));
+        }
+    }
+    for (o, long, short) in spots {
+        blocks[o + 8..o + 16].copy_from_slice(&long.to_le_bytes());
+        blocks[o - 8..o - 4].copy_from_slice(&short.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// The box around a mesh, the middle of it, and how far its corners are from there.
+fn around(mesh: &Mesh) -> (Box3, [f32; 3], f32) {
+    let b = mesh.vertices.iter().map(|v| v.position.map(|c| c as f32)).fold(place::NOTHING, |b, p| place::join(b, (p, p)));
+    let c: [f32; 3] = std::array::from_fn(|k| (b.0[k] + b.1[k]) / 2.0);
+    let far = |p: [f64; 3]| (0..3).map(|k| (p[k] - c[k] as f64).powi(2)).sum::<f64>().sqrt() as f32;
+    (b, c, mesh.vertices.iter().map(|v| far(v.position)).fold(0.0, f32::max))
+}
+
+/// The name of a model's props, before their number.
+fn stem(set: &str, model: &str) -> String {
+    let plain = model.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+    if plain && set.len() + model.len() < 56 { format!("{set}_{model}") } else { format!("{set}_{:08x}", joaat(model)) }
+}
+
+/// The props of a model.
+#[allow(clippy::too_many_arguments)]
+fn pieces(set: &str, m: &Mod, model: u32, archetype: Option<&Archetype>, donor: &(Vec<u8>, u64), pictures: &mut Pictures, left: &mut Left, notes: &mut Vec<String>) -> Result<Vec<Piece>> {
+    let (name, path) = &m.models[&model];
+    let d = std::fs::read(path)?;
+    let read = ydr::read(&d, name)?;
+    let (v, p) = ytd::blocks(&d)?;
+    let own = ytd::inside(&v, &p).map(|t| t.0).unwrap_or_default();
+    let mut data = v;
+    let virt = data.len();
+    data.extend(p);
+    let shaders = ydr::shaders_of(&R { d: &data, virt }, 0, |_| false, &mut 0)?;
+    let see_through: HashSet<u32> = SEE_THROUGH.iter().map(|s| joaat(s)).collect();
+    let stem = stem(set, name);
+    let mut out = Vec::new();
+    for (i, g) in read.drawable.geometries.iter().enumerate() {
+        let mut no = |why: &str| *left.entry(format!("triangles {why}")).or_default() += g.indices.len() / 3;
+        if shaders.get(g.shader).is_some_and(|s| see_through.contains(&s.name)) {
+            no("of glass, decals and other see-through parts");
+            continue;
+        }
+        let Some(texture) = read.maps.get(g.shader).and_then(|s| s.0.as_ref()) else {
+            no("without a picture");
+            continue;
+        };
+        let Some(picture) = pictures.get(set, m, model, &own, archetype.map_or(0, |a| a.textures), texture) else {
+            no("whose picture is not in the mod, or does not decode");
+            continue;
+        };
+        let (mesh, ..) = match gta5prop::join(std::slice::from_ref(g)) {
+            Ok(x) => x,
+            Err(e) => {
+                notes.push(format!("{name}, part {}: left out: {e:#}", i + 1));
+                continue;
+            }
+        };
+        if mesh.triangles.is_empty() {
+            continue;
+        }
+        let (mut blocks, _) = gta5prop::put(&donor.0, donor.1 as usize, &mesh).with_context(|| format!("{PROP} of the game"))?;
+        let mut virt = donor.1 as usize;
+        paint(&mut blocks, virt, &picture).with_context(|| format!("{PROP} of the game"))?;
+        let (bounds, centre, radius) = around(&mesh);
+        for (o, f) in [(0x20, [centre[0], centre[1], centre[2], radius]), (0x30, [bounds.0[0], bounds.0[1], bounds.0[2], 0.0]), (0x40, [bounds.1[0], bounds.1[1], bounds.1[2], 0.0])] {
+            // the fourth number of the box's corners stays as it was
+            let n = if o == 0x20 { 4 } else { 3 };
+            blocks[o..o + 4 * n].copy_from_slice(&f[..n].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+        }
+        blocks[INSIDE..INSIDE + 8].fill(0);
+        let solid = !read.collision.triangles.is_empty() || !read.collision.left.is_empty();
+        if out.is_empty() && solid && archetype.is_none_or(|a| a.physics == a.name) {
+            match zbn::inside(&blocks, virt, &d, &bound::IDENTITY) {
+                Ok((b, v, _)) => (blocks, virt) = (b, v),
+                Err(e) => notes.push(format!("{name}: its own collision is left out: {e:#}")),
+            }
+        }
+        out.push(Piece { name: format!("{stem}_{}", out.len() + 1), blocks, virt, bounds, centre, radius });
+    }
+    Ok(out)
+}
+
+/// The collision files of the mod, each at its spot: a building's where the map is, an interior's with the interior.
+fn solids(m: &Mod, rooms: &[Room], spot: Spot, left: &mut Left) -> Vec<(String, PathBuf, Spot)> {
+    let of = |inside: bool| -> HashSet<u32> {
+        let kind = m.types.values().filter(|a| a.interior.is_some() == inside);
+        kind.flat_map(|a| if inside { vec![a.name, a.physics] } else { vec![a.physics] }).filter(|h| *h != 0).collect()
+    };
+    let (interiors, movable) = (of(true), of(false));
+    let mut out = Vec::new();
+    for (stem, path) in &m.collision {
+        let hash = joaat(stem);
+        if stem.strip_prefix("hi@").is_some_and(|s| m.collision.contains_key(s)) {
+            continue; // the same ground once more
+        }
+        if interiors.contains(&hash) {
+            let here = rooms.iter().filter(|r| r.archetype == hash || m.types[&r.archetype].physics == hash);
+            let n = out.len();
+            out.extend(here.map(|r| (stem.clone(), path.clone(), Spot { from: [0.0; 3], at: spot.point(r.position), turn: spot.turn + r.yaw })));
+            if out.len() == n {
+                *left.entry("collision files of interiors that no map places".into()).or_default() += 1;
+            }
+        } else if movable.contains(&hash) {
+            *left.entry("collision files of models that can move".into()).or_default() += 1;
+        } else {
+            out.push((stem.clone(), path.clone(), spot));
+        }
+    }
+    out
+}
+
+/// `n` of `what`.
+fn many(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `vicerpf gta5 addon-map`: the mod in `ask.folder` as a pack and a package in the folder `ask.out`.
+pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
+    let (game, set, out) = (ask.game, ask.name, ask.out);
+    ensure!((1..=24).contains(&set.len()) && set.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "--name {set}: use 1 to 24 of a to z, 0 to 9 and _");
+    crate::mcp::out_allowed(game, out)?;
+    ensure!(!out.exists() || out.is_dir() && std::fs::read_dir(out)?.next().is_none(), "{} is there already: give -o a new folder", out.display());
+    let build = crate::mods::game_build(game)?;
+    let m = Mod::read(ask.folder, ask.skip)?;
+    let mut left = Left::new();
+    let mut notes: Vec<String> = m.broken.iter().map(|(f, e)| format!("{f} does not read: {e}")).collect();
+    let (stands, rooms) = stands(&m, &mut left);
+    ensure!(!stands.is_empty(), "nothing of the mod is placed by its maps, so there is no place to build. {}", listed(&left));
+
+    // the pictures the models name, then the props
+    let models: BTreeMap<u32, u32> = stands.iter().rev().map(|s| (s.model, s.archetype)).collect();
+    let mut wanted = BTreeSet::new();
+    for h in models.keys() {
+        // one that does not read is reported below
+        if let Ok(x) = std::fs::read(&m.models[h].1).map_err(anyhow::Error::from).and_then(|d| ydr::read(&d, "")) {
+            wanted.extend(x.maps.into_iter().filter_map(|t| t.0).map(|t| t.to_lowercase()));
+        }
+    }
+    let mut pictures = Pictures { stored: HashMap::new(), made: HashMap::new(), files: BTreeMap::new() };
+    for (i, (_, path)) in m.textures.iter().enumerate() {
+        let read = std::fs::read(path).map_err(anyhow::Error::from).and_then(|d| ytd::blocks(&d)).and_then(|(v, p)| ytd::dictionary(&v, &p, 0));
+        match read {
+            Ok((l, _)) => {
+                for t in l {
+                    let low = t.name.to_lowercase();
+                    if wanted.contains(&low) {
+                        pictures.stored.entry(low).or_default().push((i, t));
+                    }
+                }
+            }
+            Err(e) => notes.push(format!("{} does not read: {e:#}", path.display())),
+        }
+    }
+    let [donor] = place::starts(ctx, game, [(PROPS, &format!("{PROP}.zdr"))])?;
+    let mut props: BTreeMap<u32, Vec<Piece>> = BTreeMap::new();
+    for (&model, archetype) in &models {
+        match pieces(set, &m, model, m.types.get(archetype), &donor, &mut pictures, &mut left, &mut notes) {
+            Ok(l) => _ = props.insert(model, l),
+            Err(e) => notes.push(format!("{}: left out: {e:#}", m.models[&model].0)),
+        }
+    }
+    let count: usize = props.values().map(Vec::len).sum();
+    ensure!(count > 0, "no model of the mod could be converted. {} {}", listed(&left), notes.join(". "));
+
+    // where they stand
+    let mut known = HashMap::new();
+    let (mut types, mut map) = (Types::default(), Map::default());
+    for (model, l) in &props {
+        let lod = stands.iter().filter(|s| s.model == *model).map(|s| s.lod).fold(SEEN, f32::max);
+        for p in l {
+            let name = joaat(&p.name);
+            ensure!(known.insert(name, p.name.clone()).is_none(), "two props get the hash 0x{name:08X}: give another --name");
+            types.archetypes.push(Archetype {
+                name, asset: name, asset_kind: 2, textures: 0, drawables: 0, physics: 0, clips: 0, low: p.bounds.0, high: p.bounds.1, centre: p.centre,
+                radius: p.radius, lod, flags: 32, hours: None, extensions: 0, interior: None,
+            });
+        }
+    }
+    for s in &stands {
+        for p in props.get(&s.model).into_iter().flatten() {
+            map.entities.push(Entity {
+                archetype: joaat(&p.name), position: s.position, rotation: s.rotation, scale: s.scale, flags: 32, parent: None, lod: s.lod, child_lod: 0.0,
+                level: 5, children: 0, extensions: 0, interior: None,
+            });
+        }
+    }
+    let [zmap, ztyp] = place::starts(ctx, game, [(place::METADATA, place::ZMAP), (place::METADATA, place::ZTYP)])?;
+    let placed = place::place((&zmap.0, zmap.1), (&ztyp.0, ztyp.1), None, &[map], &[types], &known, set, ask.from, ask.at, ask.turn)?;
+    let spot = placed.spot;
+    for (why, n) in &placed.notes.out {
+        *left.entry(why.to_string()).or_default() += n;
+    }
+    let b = stands.iter().flat_map(|s| props.get(&s.model).into_iter().flatten().map(move |p| (s, p))).fold(place::NOTHING, |b, (s, p)| {
+        (0..8).fold(b, |b, i| {
+            let c: [f32; 3] = std::array::from_fn(|k| if i >> k & 1 == 0 { p.bounds.0[k] } else { p.bounds.1[k] } * s.scale[usize::from(k == 2)]);
+            let v = place::turned(s.rotation, c);
+            let v = spot.point(std::array::from_fn(|k| s.position[k] + v[k]));
+            place::join(b, (v, v))
+        })
+    });
+    let mut solid = Vec::new();
+    for (stem, path, spot) in solids(&m, &rooms, spot, &mut left) {
+        match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|d| zbn::convert(&d, &spot.matrix())) {
+            Ok((made, _)) => {
+                let (virt, blocks) = modpack::resource_file(made.clone());
+                let ground = bound::meshes(&blocks, virt.unwrap_or(blocks.len() as u64) as usize)?;
+                let g = ground.iter().flat_map(|x| &x.positions).fold(place::NOTHING, |b, p| place::join(b, (*p, *p)));
+                let past = (0..2).map(|k| (b.0[k] - g.0[k]).max(g.1[k] - b.1[k])).fold(0.0, f32::max);
+                if past > FAR {
+                    notes.push(format!("{stem}.ybn reaches {past:.0} m past the models. If it is GTA V's own ground, leave it out with --skip {stem}.ybn"));
+                }
+                solid.push(made);
+            }
+            Err(e) => notes.push(format!("{stem}.ybn is left out, so you fall through what it was for: {e:#}")),
+        }
+    }
+
+    // the archives
+    let open = |a: &str| Ok::<_, anyhow::Error>(ctx.open(&format!("{}/{a}", game.display()))?.0);
+    let file = |name: &str, bytes: &[u8]| {
+        let (virt, blocks) = modpack::resource_file(bytes.to_vec());
+        named(ctx, name, blocks, virt)
+    };
+    let of = |ext: &str| placed.files.iter().filter(move |f| f.0.ends_with(ext)).map(|f| file(&f.0, &f.1)).collect::<Vec<_>>();
+    let maps = open(MAPS)?;
+    let like = crate::maprows::untagged(ctx, &maps)?.with_context(|| format!("{MAPS} has no type file to go by"))?;
+    let changes: Vec<write::Change> = props.values().flatten().map(|p| named(ctx, &format!("{}.zdr", p.name), p.blocks.clone(), Some(p.virt as u64))).collect();
+    let mut inside = vec![
+        (format!("{set}_props"), "props", archive(ctx, &open(PROPS)?, &format!("{set}_props"), changes, Some(name64(PROP))).context("the archive of props")?),
+        (format!("{set}_metadata"), "map", archive(ctx, &maps, &format!("{set}_metadata"), of(".ztyp"), Some(like)).context("the archive of type files")?),
+        // the map's row names its type file, or its models never load
+        (format!("{set}_map"), "map", archive_with(ctx, &maps, &format!("{set}_map"), of(".zmap"), of(".ztyp"), None).context("the archive of maps")?),
+    ];
+    if !solid.is_empty() {
+        let l = solid.iter().enumerate().map(|(i, b)| file(&format!("{set}_{}.zbn", i + 1), b)).collect();
+        inside.push((format!("{set}_col"), "map", archive(ctx, &open(COLLISION)?, &format!("{set}_col"), l, None).context("the archive of collision")?));
+    }
+    let sizes: Vec<(String, usize)> = [count, 1, placed.files.len() - 1, solid.len()].iter().zip(&inside).map(|(n, i)| (i.0.clone(), *n)).collect();
+    let items = |which: &str| inside.iter().filter(|i| i.1 == which).map(|i| item(&format!("{}.rpf", i.0), "RPF_FILE")).collect::<String>();
+    let texts = pack_texts(PACK, &[("props", items("props")), ("map", items("map"))], &[("GROUP_DEFAULT", &["props", "map"])]);
+    let mut entries: Vec<write::Change> = texts.into_iter().map(|(n, t)| named(ctx, &n, t.into_bytes(), None)).collect();
+    entries.extend(inside.into_iter().map(|(n, _, b)| named(ctx, &format!("data/{n}.rpf"), b, None)));
+    let pattern: Archive = open("pack/core_licenses/core_licenses_data.rpf")?;
+    let mut files = BTreeMap::from([(PACK_FILE.to_string(), archive(ctx, &pattern, PACK, entries, None)?)]);
+
+    // the package
+    let (a, e) = ctx.open(&format!("{}/appdata0.rpf/install.dat", game.display()))?;
+    let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.context("install.dat is not an entry")?)?, &Dict(&|_| None))?;
+    let taken = "the game's install.dat already has a pack of maps made with vicerpf: uninstall that mod first";
+    files.insert(INSTALL.into(), pack_installed(&xml, PACK, "map", taken)?.into_bytes());
+    let used = pictures.files.len();
+    files.extend(pictures.files.into_iter().map(|(n, b)| (format!("{STORE}/{n}.png"), b)));
+    files.insert(format!("{STORE}/{FLAT}.png"), rgb_png(128, 128, &[188, 188, 255].repeat(128 * 128))?);
+    let in_package: Vec<&str> = files.keys().filter_map(|f| f.strip_prefix("package/")).collect();
+    let at = |v: [f32; 3]| v.map(|c| format!("{c}")).join(",");
+    let manifest = serde_json::json!({
+        "name": out.file_name().map_or(set.into(), |n| n.to_string_lossy()),
+        "version": "1.0.0",
+        "author": "",
+        "description": format!("Adds the map {set} at {}", at(spot.at)),
+        "build": build,
+        "files": in_package,
+    });
+    files.insert(MANIFEST.into(), format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes());
+    write_folder(out, &files, |tmp| {
+        for (n, want) in &sizes {
+            let (a, _) = ctx.open_unmapped(&format!("{}/data/{n}.rpf", tmp.join(PACK_FILE).display())).with_context(|| format!("reading back {n}"))?;
+            ensure!(a.entries.len() == *want, "{n} does not read back as it was written: {} files, not {want}", a.entries.len());
+        }
+        Ok(())
+    })?;
+
+    if crate::quiet() {
+    } else if ctx.json {
+        crate::emit(&mut std::io::stdout(), serde_json::json!({
+            "written": out, "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
+            "pictures": used, "collision": solid.len(), "left_out": left, "notes": notes,
+        }))?;
+    } else {
+        let [models, ground, maps, types, textures] = m.counts;
+        println!("read {}, {}, {}, {}, {}", many(models, ".ydr"), many(ground, ".ybn"), many(maps, ".ymap"), many(types, ".ytyp"), many(textures, ".ytd"));
+        println!("{set} is in {}: {}, placed {} times, {}, {}", out.display(), many(count, "new prop"), placed.notes.placed, many(used, "picture"), many(solid.len(), "collision file"));
+        println!("  in GTA VI it goes from {} to {}", b.0.map(|v| format!("{v:.1}")).join(","), b.1.map(|v| format!("{v:.1}")).join(","));
+        println!("  the point {} of the GTA V map is now at {}, turned {} degrees", at(spot.from), at(spot.at), spot.turn);
+        left.iter().for_each(|(why, n)| println!("  left out: {n} {why}"));
+        notes.iter().for_each(|n| println!("  {n}"));
+        if solid.is_empty() {
+            println!("  WARNING: the mod has no collision file that fits, so you may fall through its floors");
+        }
+        println!("Put it in the game in two steps, with the game closed:");
+        println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
+        println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
+    }
+    Ok(())
+}
+
+/// What was left out, in one line.
+fn listed(left: &Left) -> String {
+    if left.is_empty() { String::new() } else { format!("Left out: {}.", left.iter().map(|(why, n)| format!("{n} {why}")).collect::<Vec<_>>().join(", ")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ymap::Interior;
+    use crate::ymap::tests::{Made, V, thing};
+
+    /// A quarter turn anticlockwise, as an interior's own place stores it.
+    const QUARTER: [f32; 4] = [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
+
+    fn entity(archetype: &str, position: [f32; 3], rotation: [f32; 4], level: u32) -> Entity {
+        Entity { archetype: joaat(archetype), position, rotation, scale: [1.0; 2], flags: 32, parent: None, lod: 80.0, child_lod: 0.0, level, children: 0, extensions: 0, interior: None }
+    }
+
+    fn archetype(name: &str, asset: &str, interior: Option<Interior>) -> Archetype {
+        Archetype {
+            name: joaat(name), asset: joaat(asset), asset_kind: 2, textures: 0, drawables: 0, physics: joaat(name), clips: 0, low: [-1.0; 3], high: [1.0; 3], centre: [0.0; 3],
+            radius: 2.0, lod: 90.0, flags: 32, hours: None, extensions: 0, interior,
+        }
+    }
+
+    fn a_mod(models: &[&str], types: Vec<Archetype>, entities: Vec<Entity>) -> Mod {
+        Mod {
+            models: models.iter().map(|n| (joaat(n), (n.to_string(), PathBuf::from(format!("{n}.ydr"))))).collect(),
+            types: types.into_iter().map(|a| (a.name, a)).collect(),
+            maps: vec![Map { entities, ..Map::default() }],
+            ..Mod::default()
+        }
+    }
+
+    fn near(a: &[f32], b: &[f32]) {
+        assert!(a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4), "{a:?} is not {b:?}");
+    }
+
+    #[test]
+    fn what_the_maps_place() {
+        let mut timed = archetype("lamp", "lamp", None);
+        timed.hours = Some(0xFF);
+        let m = a_mod(&["wall", "lamp"], vec![archetype("house", "wall", None), timed], vec![
+            entity("house", [1.0, 2.0, 3.0], back(QUARTER), 0),
+            entity("wall", [4.0, 5.0, 6.0], [0.0, 0.0, 0.0, 1.0], 5),
+            entity("house", [1.0, 2.0, 3.0], back(QUARTER), 2),
+            entity("lamp", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 5),
+            entity("prop_of_the_game", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 5),
+            entity("prop_of_the_game", [9.0; 3], [0.0, 0.0, 0.0, 1.0], 5),
+        ]);
+        let mut left = Left::new();
+        let (l, rooms) = stands(&m, &mut left);
+        assert_eq!(l.iter().map(|s| (s.model, s.archetype)).collect::<Vec<_>>(), [(joaat("wall"), joaat("house")), (joaat("wall"), joaat("wall"))]);
+        near(&l[0].rotation, &back(QUARTER)); // outside it stays as the file has it
+        near(&[l[0].lod, l[1].lod], &[80.0, 80.0]);
+        assert!(rooms.is_empty());
+        assert_eq!(left.values().collect::<Vec<_>>(), [&1, &1, &2], "{left:?}");
+        assert!(left.contains_key("things of 1 models that are GTA V's own and not in the mod"));
+    }
+
+    #[test]
+    fn an_interior_turns_what_is_in_it() {
+        let inside = Interior {
+            entities: vec![entity("chair", [2.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], 0)],
+            rooms: Vec::new(), portals: Vec::new(), flags: 0, zones: 0,
+            sets: vec![(joaat("on"), vec![(0, entity("table", [0.0, 1.0, 0.0], back(QUARTER), 0))]), (joaat("off"), vec![(0, entity("chair", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0))])],
+        };
+        let mut place = entity("bar", [10.0, 20.0, 30.0], QUARTER, 0);
+        place.interior = Some(vec![joaat("on")]);
+        let mut m = a_mod(&["chair", "table"], vec![archetype("bar", "bar", Some(inside))], vec![place]);
+        let mut left = Left::new();
+        let (l, rooms) = stands(&m, &mut left);
+        assert_eq!(l.len(), 2);
+        // two metres along x become two along y, and the chair turns with the room
+        near(&l[0].position, &[10.0, 22.0, 31.0]);
+        near(&place::turned(l[0].rotation, [1.0, 0.0, 0.0]), &[0.0, 1.0, 0.0]);
+        // the table is a quarter turn round in the room, so half a turn in all
+        near(&l[1].position, &[9.0, 20.0, 30.0]);
+        near(&place::turned(l[1].rotation, [1.0, 0.0, 0.0]), &[-1.0, 0.0, 0.0]);
+        near(&[rooms[0].yaw, l[0].lod], &[90.0, 90.0]);
+        assert_eq!(left.values().sum::<usize>(), 1, "{left:?}");
+
+        // its collision goes with it, and other ground where the map goes
+        for n in ["bar", "ground", "hi@ground", "door"] {
+            m.collision.insert(n.into(), PathBuf::from(n));
+        }
+        m.types.insert(joaat("door"), archetype("door", "door", None));
+        let spot = Spot { from: [10.0, 20.0, 30.0], at: [100.0, 200.0, 5.0], turn: 90.0 };
+        let l = solids(&m, &rooms, spot, &mut left);
+        assert_eq!(l.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["bar", "ground"]);
+        near(&l[0].2.at, &[100.0, 200.0, 5.0]);
+        near(&[l[0].2.turn], &[180.0]);
+        assert_eq!(l[1].2, spot);
+    }
+
+    #[test]
+    fn a_folder_without_maps_says_why() {
+        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("stream")).unwrap();
+        std::fs::write(d.join("dlc.rpf"), b"RPF7").unwrap();
+        let why = |d: &Path| format!("{:#}", Mod::read(d, &[]).err().unwrap());
+        assert!(why(&d).contains("out of its .rpf"), "{}", why(&d));
+        std::fs::write(d.join("a.ymap"), b"nothing").unwrap();
+        assert!(why(&d).contains("a.ymap"), "{}", why(&d));
+        let mut made = Made::default();
+        let e = made.put("CEntityDef", thing(joaat("wall"), [1.0, 2.0, 3.0], u32::MAX));
+        let root = made.put("CMapData", vec![("name", V::N(7)), ("parent", V::N(0)), ("entities", V::P(vec![e])), ("carGenerators", V::P(vec![]))]);
+        std::fs::write(d.join("stream").join("B.YMAP"), made.file(root)).unwrap();
+        for f in ["Wall.ydr", "stream/wall.ydr", "wall.ybn", "wall.ytd", "old.yft"] {
+            std::fs::write(d.join(f), b"").unwrap();
+        }
+        assert!(Mod::read(&d, &["strea".into()]).is_err());
+        assert_eq!(Mod::read(&d, &["Wall.ydr".into(), "a.ymap".into()]).unwrap().counts, [0, 1, 1, 0, 1]);
+        let m = Mod::read(&d, &[]).unwrap();
+        assert_eq!((m.maps.len(), m.models.len(), m.collision.len(), m.textures.len(), m.others.len(), m.broken.len()), (1, 1, 1, 1, 1, 1));
+        assert_eq!(stands(&m, &mut Left::new()).0.len(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn pictures_get_a_size_of_the_game() {
+        assert_eq!([fit(1024, 1024), fit(600, 300), fit(4, 4), fit(64, 512), fit(2048, 8), fit(900, 2000)], [(1024, 1024), (1024, 512), (128, 128), (128, 512), (2048, 1024), (2048, 2048)]);
+        let img = Image { width: 2, height: 1, kind: Px::Rgba8, px: vec![200, 0, 0, 0, 0, 100, 0, 255] };
+        assert_eq!(resized(&img, 2, 1), [200, 0, 0, 0, 100, 0]); // the same size, without its alpha
+        let wide = resized(&img, 4, 1);
+        assert_eq!(wide[..3], [150, 25, 0]); // its left edge goes over into the right one
+        assert_eq!(wide.len(), 12);
+        let deep = Image { width: 1, height: 1, kind: Px::Grey16, px: vec![0xFF, 0x80] };
+        assert_eq!(resized(&deep, 1, 1), [0x80; 3]);
+    }
+
+    #[test]
+    fn the_prop_gets_its_own_pictures() {
+        let mut d = vec![0u8; 0x400];
+        let ptr = |d: &mut Vec<u8>, at: usize, to: usize| d[at..at + 8].copy_from_slice(&(0x5000_0000 + to as u64).to_le_bytes());
+        for (at, to) in [(0x10, 0x40), (0x50, 0x80), (0x80, 0xA0), (0xC0, 0x100), (0xB0, 0x140)] {
+            ptr(&mut d, at, to);
+        }
+        d[0x101] = 3;
+        for (i, slot) in [SHINE, DIFFUSE, BUMP].into_iter().enumerate() {
+            d[0x108 + 8 * i..][..4].copy_from_slice(&slot.to_le_bytes());
+            ptr(&mut d, 0x140 + 8 * i, 0x180 + 0x40 * i);
+            ptr(&mut d, 0x1B0 + 0x40 * i, 0x280 + 0x40 * i);
+        }
+        let n = d.len();
+        paint(&mut d, n, "my_map_t1_d").unwrap();
+        let of = |d: &[u8], i: usize| {
+            let o = 0x280 + 0x40 * i;
+            (u64::from_le_bytes(d[o + 8..o + 16].try_into().unwrap()), u32::from_le_bytes(d[o - 8..o - 4].try_into().unwrap()))
+        };
+        assert_eq!([of(&d, 0), of(&d, 1), of(&d, 2)], [NO_SHINE, (name64("my_map_t1_d"), joaat("my_map_t1_d")), (name64(FLAT), joaat(FLAT))]);
+        // two parameters with one record would paint the normal map over the picture
+        ptr(&mut d, 0x1F0, 0x280);
+        assert!(paint(&mut d, n, "x").is_err());
+        d[0x101] = 1;
+        assert!(paint(&mut d, n, "x").is_err());
+    }
+
+    #[test]
+    fn names_of_props() {
+        assert_eq!(stem("bar", "v_1_wall"), "bar_v_1_wall");
+        assert_eq!(stem("bar", "wall (2)"), format!("bar_{:08x}", joaat("wall (2)")));
+        assert_eq!(stem("bar", &"x".repeat(60)).len(), 12);
+    }
+}

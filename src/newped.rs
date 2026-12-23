@@ -432,12 +432,36 @@ fn own_piece(d: &[u8], old: &str, new: &str, pictures: &[u64], picture: u64) -> 
     Ok((out, from))
 }
 
+const HEAD: &str = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n";
+
+/// A file of a pack's `data` folder in a change set.
+pub(crate) fn item(file: &str, ty: &str) -> String {
+    format!("    <Item>\n      <filename>$(target)/data/{file}</filename>\n      <fileType>{ty}</fileType>\n      <flags>Persistent</flags>\n      <contents>CONTENTS_DEFAULT</contents>\n    </Item>\n")
+}
+
+/// The texts of the pack `pack`: its change sets, each a name and its items, in the order the game loads them, and the
+/// groups that say when, each with the names of its sets.
+pub(crate) fn pack_texts(pack: &str, sets: &[(&str, String)], groups: &[(&str, &[&str])]) -> Vec<(String, String)> {
+    let set = |id: &str, items: &str| format!("{HEAD}<CDataFileMgr__ContentChangeSetDef>\n  <id>{pack}_{id}</id>\n  <registrationGroup />\n  <fileList>\n{items}  </fileList>\n  <flags>Default</flags>\n  <changesetIncludeFlags />\n  <mapAddAtPhase value=\"0\" />\n  <mapRemoveAtPhase value=\"0\" />\n  <executionConditions>\n    <activeChangesetConditions />\n    <genericConditions />\n  </executionConditions>\n</CDataFileMgr__ContentChangeSetDef>");
+    let loads: String = sets.iter().map(|(id, _)| format!("    <Item>\n      <loadPath>$(root)/changesets/ccs_{pack}_{id}.meta</loadPath>\n      <changesetIncludeFlags>kDefault</changesetIncludeFlags>\n    </Item>\n")).collect();
+    let groups: String = groups.iter().map(|(name, ids)| {
+        let ids: String = ids.iter().map(|id| format!("        <Item>{pack}_{id}</Item>\n")).collect();
+        format!("    <Item>\n      <NameHash>{name}</NameHash>\n      <ContentChangeSets>\n{ids}      </ContentChangeSets>\n    </Item>\n")
+    }).collect();
+    let mut out = vec![
+        ("content.xml".into(), format!("{HEAD}<CDataFileMgr__ContentDef>\n  <contentSets />\n  <includedSets />\n  <includedChangesets>\n{loads}  </includedChangesets>\n</CDataFileMgr__ContentDef>")),
+        (
+            "setup2.xml".into(),
+            format!("{HEAD}<SSetupData>\n  <deviceName>{pack}</deviceName>\n  <datFile>content.xml</datFile>\n  <timeStamp />\n  <nameHash>{pack}</nameHash>\n  <contentChangeSets />\n  <contentChangeSetGroups>\n{groups}  </contentChangeSetGroups>\n  <startupScript />\n  <type>EXTRACONTENT_LEVEL_PACK</type>\n  <order value=\"1\" />\n  <minorOrder value=\"0\" />\n  <dependencyPackHash />\n  <requiredVersion />\n  <subPackCount value=\"0\" />\n  <platformDataUnderRoot value=\"false\" />\n</SSetupData>"),
+        ),
+    ];
+    out.extend(sets.iter().map(|(id, items)| (format!("changesets/ccs_{pack}_{id}.meta"), set(id, items))));
+    out
+}
+
 /// The files of the pack besides the archives and lists: what it holds and when the game reads it. `own`: the peds
 /// with pieces of their own.
 fn texts(own: &[String]) -> Vec<(String, String)> {
-    let head = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n";
-    let item = |file: &str, ty: &str| format!("    <Item>\n      <filename>$(target)/data/{file}</filename>\n      <fileType>{ty}</fileType>\n      <flags>Persistent</flags>\n      <contents>CONTENTS_DEFAULT</contents>\n    </Item>\n");
-    let set = |id: &str, items: &str| format!("{head}<CDataFileMgr__ContentChangeSetDef>\n  <id>{PACK}_{id}</id>\n  <registrationGroup />\n  <fileList>\n{items}  </fileList>\n  <flags>Default</flags>\n  <changesetIncludeFlags />\n  <mapAddAtPhase value=\"0\" />\n  <mapRemoveAtPhase value=\"0\" />\n  <executionConditions>\n    <activeChangesetConditions />\n    <genericConditions />\n  </executionConditions>\n</CDataFileMgr__ContentChangeSetDef>");
     // the pieces are mounted before the kits that name them, and the pieces' lists read before the peds
     let mut kits = String::new();
     if !own.is_empty() {
@@ -447,27 +471,20 @@ fn texts(own: &[String]) -> Vec<(String, String)> {
     let mut lists: String = own.iter().flat_map(|n| [format!("{n}_pieces"), format!("{n}_pictures")]).map(|f| item(&f, "METAPED_ASSETS")).collect();
     lists += &item("kitped_definitions", "KITPED_DEFINITIONS");
     lists += &item(&format!("{PACK}_peds"), "PED_METADATA_FILE");
-    let load = |id: &str| format!("    <Item>\n      <loadPath>$(root)/changesets/ccs_{PACK}_{id}.meta</loadPath>\n      <changesetIncludeFlags>kDefault</changesetIncludeFlags>\n    </Item>\n");
-    let group = |name: &str, id: &str| format!("    <Item>\n      <NameHash>{name}</NameHash>\n      <ContentChangeSets>\n        <Item>{PACK}_{id}</Item>\n      </ContentChangeSets>\n    </Item>\n");
-    vec![
-        ("content.xml".into(), format!("{head}<CDataFileMgr__ContentDef>\n  <contentSets />\n  <includedSets />\n  <includedChangesets>\n{}{}  </includedChangesets>\n</CDataFileMgr__ContentDef>", load("kits"), load("lists"))),
-        (
-            "setup2.xml".into(),
-            format!(
-                "{head}<SSetupData>\n  <deviceName>{PACK}</deviceName>\n  <datFile>content.xml</datFile>\n  <timeStamp />\n  <nameHash>{PACK}</nameHash>\n  <contentChangeSets />\n  <contentChangeSetGroups>\n{}{}  </contentChangeSetGroups>\n  <startupScript />\n  <type>EXTRACONTENT_LEVEL_PACK</type>\n  <order value=\"1\" />\n  <minorOrder value=\"0\" />\n  <dependencyPackHash />\n  <requiredVersion />\n  <subPackCount value=\"0\" />\n  <platformDataUnderRoot value=\"false\" />\n</SSetupData>",
-                group("INIT_LEVEL_WITH_MAP_UNLOADED_PRE", "kits"),
-                group("INIT_LEVEL_WITH_MAP_UNLOADED", "lists")
-            ),
-        ),
-        (format!("changesets/ccs_{PACK}_kits.meta"), set("kits", &kits)),
-        (format!("changesets/ccs_{PACK}_lists.meta"), set("lists", &lists)),
-    ]
+    pack_texts(PACK, &[("kits", kits), ("lists", lists)], &[("INIT_LEVEL_WITH_MAP_UNLOADED_PRE", &["kits"]), ("INIT_LEVEL_WITH_MAP_UNLOADED", &["lists"])])
 }
 
 /// The patch that puts our pack in `appdata0.rpf/install.dat`, whose XML is `xml`: the archive's place, its mount and the
 /// pack, and the three in the set the game reads when a session starts. A pack that fails there is left out and the game
 /// goes on. As a patch it goes together with other mods that have a pack.
 fn installed(xml: &str) -> Result<String> {
+    pack_installed(xml, PACK, "peds", "the game's install.dat already has a pack of peds made with vicerpf: uninstall that mod first, and make all your peds in one folder")
+}
+
+/// `installed` for the pack `pack`, one or two letters. `what` is in the names of its three items, and `taken` is the
+/// error when they are there already.
+pub(crate) fn pack_installed(xml: &str, pack: &str, what: &str, taken: &'static str) -> Result<String> {
+    ensure!((1..=2).contains(&pack.len()), "{pack}: a pack's name is one or two letters"); // its paths have to fit in 15
     let zero = "0".repeat(32);
     // a short text in 16 bytes: its length is in the last one
     let short = |s: &str| {
@@ -481,11 +498,11 @@ fn installed(xml: &str) -> Result<String> {
     let value = |f: &str, v: &str| format!("        <_0x{f}>{v}</_0x{f}>\n");
     let empty = |f: &str| format!("        <_0x{f} n=\"0\" />\n");
     let start = base.iter().map(|f| bytes(f, &zero)).collect::<String>() + &value("605091E8", "0");
-    let root = format!("{PACK}:/");
-    let of = |what: &str| joaat(&format!("vicerpf_peds_{what}"));
+    let root = format!("{pack}:/");
+    let of = |part: &str| joaat(&format!("vicerpf_{what}_{part}"));
     let items = [
-        ("gc", "6D94E06E", bytes("DC79CE51", &short(&format!("{PACK}_GC:/"))) + &bytes("5B183DDC", &short(&format!("%ROOT%/pack/{PACK}/"))) + &bytes("AC2A1CA7", &zero) + &value("B5B0B370", "true") + &value("AA3DCA34", "false")),
-        ("data", "80AA47E6", bytes("DC79CE51", &short(&root)) + &bytes("5B183DDC", &short(&format!("{PACK}_GC:/{PACK}.rpf"))) + &value("3718F2BB", "1") + &value("7A0485CF", "false") + &value("AA3DCA34", "true")),
+        ("gc", "6D94E06E", bytes("DC79CE51", &short(&format!("{pack}_GC:/"))) + &bytes("5B183DDC", &short(&format!("%ROOT%/pack/{pack}/"))) + &bytes("AC2A1CA7", &zero) + &value("B5B0B370", "true") + &value("AA3DCA34", "false")),
+        ("data", "80AA47E6", bytes("DC79CE51", &short(&root)) + &bytes("5B183DDC", &short(&format!("{pack}_GC:/{pack}.rpf"))) + &value("3718F2BB", "1") + &value("7A0485CF", "false") + &value("AA3DCA34", "true")),
         (
             "pack",
             "82E51B81",
@@ -498,7 +515,7 @@ fn installed(xml: &str) -> Result<String> {
                 + &bytes("4B621302", "0700000000000000"),
         ),
     ];
-    ensure!(!xml.contains(&format!("0x{:08X}", of("pack"))), "the game's install.dat already has a pack of peds made with vicerpf: uninstall that mod first, and make all your peds in one folder");
+    ensure!(!xml.contains(&format!("0x{:08X}", of("pack"))), taken);
     let made = "install.dat is of another make than the one this was written for";
     let map = xml.find("\n  <_0xB0A4DA95>\n").context(made)?;
     let end = map + xml[map..].find("\n  </_0xB0A4DA95>\n").context(made)?;
@@ -528,14 +545,19 @@ fn change(ctx: &Ctx, a: &Archive, e: &Entry) -> Result<write::Change> {
 }
 
 /// A file for an archive, under its name.
-fn named(ctx: &Ctx, name: &str, bytes: Vec<u8>, virt: Option<u64>) -> write::Change {
+pub(crate) fn named(ctx: &Ctx, name: &str, bytes: Vec<u8>, virt: Option<u64>) -> write::Change {
     let (hash, ty, hash32) = write::naming(&ctx.exe, name);
     write::Change { name: hash, hash32, ty, bytes, raw: ty == Some(0), virt }
 }
 
 /// An archive with `files` and nothing else, made after the archive `a` of the game. A file of `like`'s type gets what
 /// the archive's own columns say of that entry. `name` gives it its id: two mounted archives with one id may clash.
-fn archive(ctx: &Ctx, a: &Archive, name: &str, files: Vec<write::Change>, like: Option<u64>) -> Result<Vec<u8>> {
+pub(crate) fn archive(ctx: &Ctx, a: &Archive, name: &str, files: Vec<write::Change>, like: Option<u64>) -> Result<Vec<u8>> {
+    archive_with(ctx, a, name, files, Vec::new(), like)
+}
+
+/// `archive`, where a map's row also names the type files in `beside`, which go in another archive.
+pub(crate) fn archive_with(ctx: &Ctx, a: &Archive, name: &str, mut files: Vec<write::Change>, beside: Vec<write::Change>, like: Option<u64>) -> Result<Vec<u8>> {
     modpack::cut_changes(ctx, a, &files)?;
     let delete = a.entries.iter().filter(|e| !files.iter().any(|c| (c.name, c.ty) == (e.name, e.ty))).map(|e| (e.name, e.ty)).collect();
     let mut edits = write::Edits { delete, ..Default::default() };
@@ -543,6 +565,11 @@ fn archive(ctx: &Ctx, a: &Archive, name: &str, files: Vec<write::Change>, like: 
         edits.like = files.iter().filter(|c| c.ty == e.ty && c.name != e.name).map(|c| ((c.name, c.ty), (e.name, e.ty))).collect();
     }
     modpack::texture_lists(ctx, a, files.iter(), &mut edits, &|i| format!("{name}: entry {i}"))?;
+    let own = files.len();
+    files.extend(beside);
+    let warnings = crate::maprows::map_rows(ctx, a, &files, &mut edits, &|i| format!("{name}: entry {i}"))?;
+    ensure!(warnings.is_empty(), "{}", warnings.join(". "));
+    files.truncate(own);
     let mut out = Vec::new();
     write::rebuild_edits(&ctx.exe, a, files, &edits, &mut out)?;
     put(&mut out, 0x10, &name64(name).to_le_bytes());
@@ -624,7 +651,7 @@ fn own_rows(rows: &[u8], keys: &[(Vec<u8>, Vec<u8>)], dress: &str) -> Result<Vec
 }
 
 /// The files below `dir`, by their paths with `/`.
-fn files_of(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+pub(crate) fn files_of(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let (mut out, mut todo) = (BTreeMap::new(), vec![dir.to_path_buf()]);
     while let Some(d) = todo.pop() {
         for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
@@ -658,7 +685,7 @@ fn before(out: &Path, build: &str) -> Result<Option<Vec<(String, String, bool)>>
 }
 
 /// Writes `files` as the folder `out`: beside it first, so a folder that is there stays as it was until all is written.
-fn write_folder(out: &Path, files: &BTreeMap<String, Vec<u8>>, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
+pub(crate) fn write_folder(out: &Path, files: &BTreeMap<String, Vec<u8>>, check: impl Fn(&Path) -> Result<()>) -> Result<()> {
     let beside = |what: &str| -> Result<PathBuf> {
         let name = out.file_name().with_context(|| format!("{} is not a folder to write", out.display()))?.to_string_lossy();
         Ok(out.with_file_name(format!("{name}.{what}-{}", std::process::id())))

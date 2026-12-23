@@ -1571,6 +1571,35 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
   the next one of its kind that has one, unless you asked for it with `--wear`.
 - It reads the files of GTA V Legacy. If the mod has a version for Enhanced and one for Legacy, it takes the Legacy one.
 
+`vicerpf gta5 addon-map <mod folder> --game <game folder> --name my_place --at x,y,z -o <folder>` turns a GTA V map mod
+into one more place in GTA VI. Its models get names of their own, so no model of the game changes. The command itself has
+not been tried in the game yet. A house, a garage and a bridge made in the same steps by hand were: the player stood on
+them, and they came and went by distance (2026-12-23).
+
+```
+vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 -o my_place
+```
+
+1. Take the mod's `.ymap`, `.ytyp`, `.ydr`, `.ytd` and `.ybn` files out of its `.rpf` into one folder. Folders inside it
+   are read too.
+2. Pick a spot with room for it, and run the command. `--at` is where it goes, and `--turn` turns it, in degrees. The
+   point of the GTA V map that lands there is the middle of the map at its lowest height, or the one you give with
+   `--from`.
+3. Close the game and copy the folder `my_place\own\rpf` into your mods folder. If that has a `pack\v` from another map,
+   stop: the new one would take its place.
+4. Run `vicerpf mod install "C:\Games\GTA6" my_place\package`.
+
+- The command prints the box the map fills in GTA VI, and all that it left out.
+- Every part of a model with a picture of its own becomes one prop. Glass, decals and other see-through parts are left
+  out, because a prop's picture is solid. So are parts whose picture isn't in the mod.
+- Models that are GTA V's own are left out. Many maps are built from those, so a mod can lose most of itself. Models in a
+  `.ydd` or a `.yft` are not converted yet.
+- An interior comes as its models and its collision, not as rooms. It has no lights of its own, so it is dark at night.
+- Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Leave those out with
+  `--skip <folder or file>`, as in `--skip vanilla`. The command names collision that reaches far past the models.
+- Trees and grass of the game stay where they are, also inside a house. Pick a clear spot.
+- One map can be in the game at a time. Lights, doors that open, sounds and water are left out.
+
 `vicerpf gta5 ped ped.ydd --donor part.zdd --skeleton body.zft -o <mod folder>/stream/part.zdd` puts a GTA V ped's body in
 a part of a stock GTA VI ped, the donor. It moves the body onto the donor's bones, so it walks with the game's own
 animations. Seen in game under larp (2026-12-22): one ped mod in the place of a stock ped that is a single part. It stood

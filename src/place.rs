@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 use vicerpf_core::{exe::Exe, rpf::Entry, write};
 
 /// The files of the game that new ones start from, both with one item of the plainest kind.
-const METADATA: &str = "levels.rpf/levels/americas/map/environment/island_01/city/north_beach/nb_metadata.rpf";
-const ZMAP: &str = "nb_21_hd_13_500_500.zmap";
-const ZTYP: &str = "nb_13_long_0.ztyp";
+pub(crate) const METADATA: &str = "levels.rpf/levels/americas/map/environment/island_01/city/north_beach/nb_metadata.rpf";
+pub(crate) const ZMAP: &str = "nb_21_hd_13_500_500.zmap";
+pub(crate) const ZTYP: &str = "nb_13_long_0.ztyp";
 /// And those for an interior: a type file with one that has every part, a map file that places one with nothing behind
 /// it, and a room file.
 const INSIDE: [(&str, &str); 3] = [
@@ -70,7 +70,7 @@ pub struct Spot {
 }
 
 impl Spot {
-    fn point(&self, p: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn point(&self, p: [f32; 3]) -> [f32; 3] {
         let (s, c) = (self.turn as f64).to_radians().sin_cos();
         let d: [f64; 3] = std::array::from_fn(|i| p[i] as f64 - self.from[i] as f64);
         [d[0] * c - d[1] * s + self.at[0] as f64, d[0] * s + d[1] * c + self.at[1] as f64, d[2] + self.at[2] as f64].map(|v| v as f32)
@@ -107,7 +107,7 @@ pub fn join(a: Box3, b: Box3) -> Box3 {
 }
 
 /// `v` turned back by a stored rotation, so from the model to the world.
-fn turned(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn turned(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let (u, w) = ([-q[0], -q[1], -q[2]], q[3]);
     let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
     let t = cross(u, v).map(|x| 2.0 * x);
@@ -116,7 +116,7 @@ fn turned(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 }
 
 /// The box around a thing of archetype `a` at `p`, with the stored rotation `q`.
-fn around(a: &Archetype, scale: [f32; 2], p: [f32; 3], q: [f32; 4]) -> Box3 {
+pub(crate) fn around(a: &Archetype, scale: [f32; 2], p: [f32; 3], q: [f32; 4]) -> Box3 {
     (0..8).fold(NOTHING, |b, i| {
         let c: [f32; 3] = std::array::from_fn(|k| if i >> k & 1 == 0 { a.low[k] } else { a.high[k] } * scale[usize::from(k == 2)]);
         let v = turned(q, c);
@@ -735,13 +735,13 @@ pub struct Ask<'a> {
 }
 
 /// The entry shown as `name`: an archive keeps the hash of the name without its extension, and the type beside it.
-fn entry<'a>(exe: &Exe, all: &'a [Entry], name: &str) -> Option<&'a Entry> {
+pub(crate) fn entry<'a>(exe: &Exe, all: &'a [Entry], name: &str) -> Option<&'a Entry> {
     let (n, ty, _) = write::naming(exe, name);
     all.iter().find(|e| e.name == n && e.ty == ty)
 }
 
 /// The files of `game` to start from, each its archive and its name: their data and virtual size.
-fn starts<const N: usize>(ctx: &Ctx, game: &Path, files: [(&str, &str); N]) -> Result<[(Vec<u8>, u64); N]> {
+pub(crate) fn starts<const N: usize>(ctx: &Ctx, game: &Path, files: [(&str, &str); N]) -> Result<[(Vec<u8>, u64); N]> {
     let stock = |(archive, n): (&str, &str)| -> Result<(Vec<u8>, u64)> {
         let (a, _) = ctx.open(&game.join(archive).to_string_lossy().replace('\\', "/"))?;
         let e = entry(&ctx.exe, &a.entries, n).with_context(|| format!("this game has no {n} in {archive}"))?;

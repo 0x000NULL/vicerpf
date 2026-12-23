@@ -230,6 +230,18 @@ fn tagged(stored: &[(Key, Option<u32>, bool)], files: &[(Key, Option<u32>)], edi
     own.chain(files.iter().filter(|f| from(f.0).is_some_and(has)).filter_map(|f| f.1)).collect()
 }
 
+/// The first type file of the archive that the game does not load on its own, to add new ones like it.
+pub(crate) fn untagged(ctx: &Ctx, a: &Archive) -> Result<Option<u64>> {
+    let (_, raws) = a.raw_toc(&ctx.exe)?;
+    let is = |ty: Option<u8>| ty.and_then(|t| ctx.exe.ext(t)).is_some_and(|x| ctx.exe.platform.ext("typ")[1..] == *x);
+    Ok(a.entries.iter().zip(&raws).find(|(e, raw)| is(e.ty) && !tag(raw)).map(|(e, _)| e.name))
+}
+
+/// Whether an entry has the tag of a type file the game loads on its own.
+fn tag(raw: &rpf::RawValues) -> bool {
+    raw.iter().any(|r| r.0 == COL_TAG && r.1.len() == 8 && rpf::rd64(&r.1, 0) == DLC_ITYP_REQUEST)
+}
+
 /// Puts into `edits` what the table says of each new map in `changes`. A map that replaces one of the archive's keeps
 /// its row. The type files are looked for in `changes` first, then in the archive; a map added like another takes that
 /// one's after its own, up to the number the game reads. `label` names a change in an error
@@ -274,7 +286,6 @@ pub(crate) fn map_rows(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits:
     };
     let kept = if table {
         let (_, raws) = a.raw_toc(&ctx.exe)?;
-        let tag = |raw: &rpf::RawValues| raw.iter().any(|r| r.0 == COL_TAG && r.1.len() == 8 && rpf::rd64(&r.1, 0) == DLC_ITYP_REQUEST);
         let stored: Vec<_> = a.entries.iter().zip(&raws).filter(|(e, _)| is_ext(e.ty, "typ")).map(|(e, raw)| ((e.name, e.ty), e.hash32, tag(raw))).collect();
         let files: Vec<_> = changes.iter().filter(|c| is_ext(c.ty, "typ")).map(|c| ((c.name, c.ty), c.hash32)).collect();
         tagged(&stored, &files, edits)
