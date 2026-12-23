@@ -349,8 +349,7 @@ pub fn oct(n: [f32; 3]) -> [f32; 2] {
     }
 }
 
-/// A unit vector from its octahedral map: what `model::normals` does with the fields (the tests' way back).
-#[cfg(test)]
+/// A unit vector from its octahedral map: what `model::normals` does with the fields.
 pub fn unoct(p: [f32; 2]) -> [f32; 3] {
     let (x, y) = (p[0], p[1]);
     let z = 1.0 - x.abs() - y.abs();
@@ -379,6 +378,21 @@ pub fn encode_normal(ty: u8, w: u32, n: [f32; 3]) -> Option<u32> {
         0x18 => Some(w & !0x3FFF_FFFF | field(n[0], 10) | field(n[1], 10) << 10 | field(n[2], 10) << 20),
         _ => None,
     }
+}
+
+/// The word `w` of format 0x29 (bit 31 set, the normal in it) with the way U runs along the surface in bits 20 to 29, and
+/// in bit 30 whether V runs along normal x tangent. The angle goes around the normal the word holds, 1024 steps a turn.
+/// `tangent` is a direction, then a side below 0 where V runs along normal x tangent.
+pub fn encode_tangent(w: u32, tangent: [f64; 4]) -> u32 {
+    let part = |k: u32| (w >> (10 * k) & 0x3FF) as f32 / 1023.0 * 2.0 - 1.0;
+    let [x, y, z] = unoct([part(0), part(1)]).map(f64::from);
+    // two ways at right angles to the normal, without a square root (Duff and others, 2017)
+    let s = if z >= 0.0 { 1.0 } else { -1.0 };
+    let a = -1.0 / (s + z);
+    let b = x * y * a;
+    let along = |v: [f64; 3]| v[0] * tangent[0] + v[1] * tangent[1] + v[2] * tangent[2];
+    let turn = along([b, s + y * y * a, -y]).atan2(s * along([s + x * x * a, b, -x])) / std::f64::consts::TAU;
+    w & !(0x7FF << 20) | ((-turn * 1024.0).round() as i32 as u32 & 0x3FF) << 20 | ((tangent[3] < 0.0) as u32) << 30
 }
 
 /// How the position fields are laid out: the axis (0 x, 1 y, 2 z) each of the three fields holds, from the
@@ -1058,6 +1072,42 @@ mod tests {
         let w = encode_normal(0x18, 0xC000_0000, [1.0, 0.0, -1.0]).unwrap();
         assert_eq!((w >> 30, w & 1023, w >> 20 & 1023), (3, 1023, 0));
         assert_eq!(encode_normal(0x1C, 0, [0.0, 0.0, 1.0]), None);
+    }
+
+    /// The way back from the angle, by turning around the normal the word holds.
+    #[test]
+    fn a_tangent_goes_around_the_normal_of_its_word() {
+        let word = |n, t: [f64; 4]| encode_tangent(encode_normal(0x29, 0xFFF0_0000, n).unwrap(), t);
+        // seen from the tip of the normal the steps run clockwise from x, above and below
+        for (n, t, want) in [
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0], 0),
+            ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], 768),
+            ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0, 1.0], 256),
+            ([0.0, 0.0, -1.0], [-3.0, 0.0, 0.0, -1.0], 512 | 1 << 10),
+        ] {
+            let w = word(n, t);
+            assert_eq!((w >> 20, w & 0xF_FFFF), (want | 1 << 11, encode_normal(0x29, 1 << 31, n).unwrap() & 0xF_FFFF), "{n:?} {t:?}");
+        }
+        // angle 0 on tilted normals, worked out by hand; the second is where the frame's sign has just turned
+        for (n, t) in [
+            ([0.6, 0.0, 0.8], [0.8, 0.0, -0.6, 1.0]),
+            ([0.96, 0.0, -0.28], [0.28, 0.0, 0.96, 1.0]),
+            ([0.48, 0.64, 0.6], [0.856, -0.192, -0.48, 1.0]),
+            ([0.48, 0.64, -0.6], [0.856, -0.192, 0.48, 1.0]),
+        ] {
+            let off = (word(n, t) >> 20 & 0x3FF) as i32;
+            assert!(!(3..1022).contains(&off), "{n:?}: {off}");
+        }
+        for (a, b, turn) in (0..12).flat_map(|a| (1..12).flat_map(move |b| (0..8).map(move |t| (a, b, t)))) {
+            let (a, b) = (a as f32 / 12.0 * std::f32::consts::TAU, b as f32 / 12.0 * std::f32::consts::PI);
+            let n = [b.sin() * a.cos(), b.sin() * a.sin(), b.cos()];
+            let step = |t: [f64; 4]| (word(n, t) >> 20 & 0x3FF) as i32;
+            // east and north on the ball, both at right angles to n
+            let (e, u) = ([-a.sin(), a.cos(), 0.0].map(f64::from), [-b.cos() * a.cos(), -b.cos() * a.sin(), b.sin()].map(f64::from));
+            let at = |k: i32| { let (s, c) = (k as f64 / 8.0 * std::f64::consts::TAU).sin_cos(); [e[0] * c + u[0] * s, e[1] * c + u[1] * s, e[2] * c + u[2] * s, 1.0] };
+            let off = (step(at(turn + 1)) - step(at(turn)) + 128).rem_euclid(1024);
+            assert!(off <= 2 || off >= 1022, "normal {n:?}, turn {turn}: {off}");
+        }
     }
 
     /// A position goes to its field and back to within half a step; fields pack and unpack as the reader's

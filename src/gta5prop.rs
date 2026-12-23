@@ -8,7 +8,8 @@ use anyhow::{ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// All geometries as one mesh, with the texture coordinates in every set, and how many triangles without an area it left out.
+/// All geometries as one mesh, with the texture coordinates in the first set, and how many triangles without an area it
+/// left out. The prop's other sets stay as they are: a stock prop can hold one value for all of its vertices there.
 fn join(geometries: &[Geometry]) -> Result<(Mesh, usize)> {
     // before anything is made: geometries can share their bytes, so a small file can name very many vertices
     let sum = |of: fn(&Geometry) -> usize| geometries.iter().map(of).sum::<usize>();
@@ -49,7 +50,7 @@ fn join(geometries: &[Geometry]) -> Result<(Mesh, usize)> {
             let [x, y, z] = unit(along);
             // GTA VI's ordinary side is the one where V runs against normal x tangent
             let side = if dot(cross(normal, along), v) > 0.0 { -1.0 } else { 1.0 };
-            out.vertices.push(Vertex { position: at(i as u32), normal, tangent: [x, y, z, side], uv: [uv(i); 4], bone: None });
+            out.vertices.push(Vertex { position: at(i as u32), normal, tangent: [x, y, z, side], uv: [uv(i), None, None, None], bone: None });
         }
     }
     Ok((out, flat_ones))
@@ -81,17 +82,30 @@ fn put(prop: &[u8], virt: usize, mesh: &Mesh) -> Result<(Vec<u8>, usize)> {
         let models = r.models(list).with_context(|| format!("level {level} of the prop does not read"))?;
         let parts = models.iter().map(|m| Ok(r.u16(m + 0x36)? as usize)).sum::<Result<usize>>()?;
         ensure!(parts == 1, "level {level} of the prop has {parts} parts, each with its own textures: give a prop with one");
-        levels.push(level);
+        let decl = models.first().and_then(|&m| declaration(&r, m)).with_context(|| format!("level {level} of the prop has no vertex declaration"))?;
+        let has = |slot: usize| prop.get(decl + 0xD0 + slot).is_some_and(|&size| size > 0);
+        ensure!(has(28), "level {level} of the prop has no texture coordinates in its first set: give another prop");
+        levels.push((level, has(9)));
     }
     ensure!(!levels.is_empty(), "the prop has no model");
     let mut out = prop.to_vec();
-    for &level in &levels {
+    // a tangent stream (slot 9) follows the second set, so there both sets get the coordinates the tangents come from
+    let mut both = mesh.clone();
+    both.vertices.iter_mut().for_each(|v| v.uv[1] = v.uv[0]);
+    for &(level, stream) in &levels {
+        let mesh = if stream { &both } else { mesh };
         out = carwrite::write(&out, virt, Place { level, model: 0, geometry: 0 }, mesh, false).with_context(|| format!("level {level} of the prop"))?;
     }
-    for &level in &levels {
+    for &(level, _) in &levels {
         ensure!(read_level(&out, virt, level)?.indices.len() == 3 * mesh.triangles.len(), "level {level} of the prop does not read back");
     }
     Ok((out, levels.len()))
+}
+
+/// The vertex declaration of a model's first geometry.
+fn declaration(r: &R, model: usize) -> Option<usize> {
+    let geometry = r.v(r.v(model + 8)?)?;
+    r.v(r.v(geometry + 8)? + 0x40)
 }
 
 /// The one part of a level. `drawables` reads the first level, so this one takes its place in a copy.
@@ -185,7 +199,7 @@ mod tests {
         assert_eq!((mesh.vertices.len(), mesh.triangles.len(), flat_ones), (13, 6, 2));
         assert_eq!(mesh.triangles[2], [4, 5, 6]);
         assert_eq!((mesh.vertices[0].normal, mesh.vertices[0].tangent), ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0, -1.0]));
-        assert_eq!((mesh.vertices[4].tangent, mesh.vertices[5].uv[3]), ([-1.0, 0.0, 0.0, 1.0], Some([0.0, 0.0])));
+        assert_eq!((mesh.vertices[4].tangent, mesh.vertices[5].uv), ([-1.0, 0.0, 0.0, 1.0], [Some([0.0, 0.0]), None, None, None]));
         assert_eq!((mesh.vertices[8].normal, mesh.vertices[8].tangent), ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0, 1.0]));
         assert_eq!(mesh.vertices[8].uv, [None; 4]);
     }
@@ -235,6 +249,29 @@ mod tests {
             assert_eq!(corners, [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], "level {level}");
         }
         assert!(format!("{:#}", put(&two, virt, &mesh).unwrap_err()).contains("has 2 parts"));
+
+        // with a tangent stream the second set gets the coordinates too, without one it keeps the prop's own
+        let decl = declaration(&R { d: &d, virt }, 0xC20).unwrap();
+        let sets = |d: &[u8]| {
+            let (out, _) = put(d, virt, &mesh).unwrap();
+            let r = R { d: &out, virt };
+            let model = r.models(r.v(0x58).unwrap()).unwrap()[0];
+            let decl = declaration(&r, model).unwrap();
+            let data = r.p(r.v(r.v(r.v(model + 8).unwrap()).unwrap() + 8).unwrap() + 0x18).unwrap();
+            [28, 29].map(|s| {
+                let (at, size) = (data + r.u32(decl + 4 * s).unwrap() as usize, out[decl + 0xD0 + s] as usize);
+                out[at..at + 8 * size].to_vec()
+            })
+        };
+        d = carwrite::tests::with_second_set(&d, decl);
+        assert!(d[decl + 0xD0 + 9] > 0 && d[decl + 0xD0 + 28] == d[decl + 0xD0 + 29]);
+        let [first, second] = sets(&d);
+        assert_eq!(first, second);
+        let slot = carwrite::tests::without_tangents(&d, decl);
+        let [first, second] = sets(&slot);
+        assert_ne!(first, second);
+        d[decl + 0xD0 + 28] = 0;
+        assert!(format!("{:#}", put(&d, virt, &mesh).unwrap_err()).contains("no texture coordinates in its first set"));
     }
 
     #[test]

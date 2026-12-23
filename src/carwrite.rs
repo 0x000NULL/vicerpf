@@ -7,7 +7,7 @@
 //! lengths (docs/FORMAT.md, "Writing a geometry with other counts").
 
 use crate::model::{skeleton, R};
-use crate::modeledit::{encode_normal, field_axes, fields, pack, FIELD_MAX};
+use crate::modeledit::{encode_normal, encode_tangent, field_axes, fields, pack, FIELD_MAX};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -46,7 +46,8 @@ pub struct Place {
 pub struct Vertex {
     pub position: [f64; 3],
     pub normal: [f64; 3],
-    /// The way the second texture set (slot 29) runs along U, then 1, or -1 where that set is mirrored (as in glTF).
+    /// The way the second texture set (slot 29) runs along U, then 1, or -1 where that set is mirrored (as in glTF). In a
+    /// geometry without a tangent stream (slot 9), such as a prop's, it is the first set's (slot 28).
     pub tangent: [f64; 4],
     /// Texture coordinate sets 0 to 3; one left out is the closest vertex's, and one the geometry does not have is not
     /// written.
@@ -197,7 +198,12 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
             let donor = raw(s, donors[i]);
             match (s, UV.iter().position(|&u| u == s).and_then(|u| v.uv[u])) {
                 (0, _) => vertex_data.extend(packed[first + i].to_le_bytes()),
-                (4, _) => vertex_data.extend(encode_normal(0x29, 1 << 31, unit(v.normal).map(|c| c as f32)).unwrap().to_le_bytes()),
+                (4, _) => {
+                    let w = encode_normal(0x29, 1 << 31, unit(v.normal).map(|c| c as f32)).unwrap();
+                    // without a stream of its own the tangent is in the normal's word
+                    let w = if streams.contains_key(&9) { w } else { encode_tangent(w, v.tangent) };
+                    vertex_data.extend(w.to_le_bytes());
+                }
                 (16, _) => vertex_data.extend([255, 0, 0, 0]),
                 (20, _) => {
                     vertex_data.extend(&bones[i].to_le_bytes()[..width]);
@@ -1581,6 +1587,45 @@ pub(crate) mod tests {
         }
         mesh.vertices[3].tangent[3] = 0.0;
         assert!(write(&fixture(), VIRT, SECOND, &mesh, true).is_err());
+    }
+
+    /// The entry with a second set of texture coordinates in the declaration at `decl`, the second part's: after the
+    /// other streams, all zero.
+    pub(crate) fn with_second_set(d: &[u8], decl: usize) -> Vec<u8> {
+        let mut d = d.to_vec();
+        put(&mut d, decl + 4 * 29, &0xF0u32.to_le_bytes());
+        (d[decl + 0xD0 + 29], d[decl + 0x104 + 29]) = (4, 0x26);
+        put(&mut d, decl + 0x138, &(4u32 << 10 | 30 << 2 | 1).to_le_bytes());
+        put(&mut d, VIRT + 0x200 + 4 * 4, &((0xF0u32 / 2) << 8 | 0x28).to_le_bytes());
+        put(&mut d, VIRT + 0x200 + 0xF0, &[0; 16]);
+        d
+    }
+
+    /// The entry without slot 9 in the declaration at `decl`: no size, no format, and no word for it in the header of
+    /// the vertex data, which starts at VIRT + 0x200 for the second part.
+    pub(crate) fn without_tangents(d: &[u8], decl: usize) -> Vec<u8> {
+        let mut d = d.to_vec();
+        (d[decl + 0xD0 + 9], d[decl + 0x104 + 9]) = (0, 0);
+        put(&mut d, VIRT + 0x200 + 4 * 11, &[0; 4]);
+        d
+    }
+
+    #[test]
+    fn a_tangent_without_a_stream_goes_into_the_normals_word() {
+        let mut mesh = cuboid([-0.25, -0.5, 0.25], [0.5, 0.25, 0.75]);
+        mesh.vertices[3].tangent[3] = 1.0;
+        let words = |d: &[u8]| {
+            let out = write(d, VIRT, SECOND, &mesh, false).unwrap();
+            let at = R { d: &out, virt: VIRT }.p(0x880 + 0x18).unwrap() + word32(&out, 0x900 + 4 * 4) as usize;
+            (0..mesh.vertices.len()).map(|i| word32(&out, at + 4 * i)).collect::<Vec<_>>()
+        };
+        let with = words(&fixture());
+        assert!(with.iter().all(|w| w >> 20 == 1 << 11));
+        let d = without_tangents(&fixture(), 0x900);
+        for (i, (w, own)) in words(&d).into_iter().zip(with).enumerate() {
+            assert_eq!(w, encode_tangent(own, mesh.vertices[i].tangent), "vertex {i}");
+            assert_eq!(w >> 30 & 1, (mesh.vertices[i].tangent[3] < 0.0) as u32, "vertex {i}");
+        }
     }
 
     #[test]
