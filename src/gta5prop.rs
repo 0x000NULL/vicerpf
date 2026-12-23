@@ -168,6 +168,7 @@ fn left_out(m: &ydr::Model, flat_ones: usize) -> Vec<(String, String)> {
 pub fn print(ctx: &Ctx, ydr: &Path, game: &Path, into: &str, out: &Path) -> Result<()> {
     let name = ydr.file_stem().context("no file name")?.to_string_lossy();
     let m = std::fs::read(ydr).map_err(Into::into).and_then(|b| ydr::read(&b, &name)).with_context(|| ydr.display().to_string())?;
+    crate::mcp::out_allowed(game, out)?;
     let (to, into) = target(out, into)?;
     let (archive, entry) = ctx.open(&format!("{}/{into}", game.display()))?;
     let entry = entry.with_context(|| format!("{into} is an archive"))?;

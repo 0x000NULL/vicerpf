@@ -167,6 +167,7 @@ fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
     let own = newcar::record(info, donor, &[&ty, &flag, MAKE, ROOF_ANIMATION[0], ROOF_ANIMATION[1]])?;
     let kind = car.text("type");
     let bike = kind == "VEHICLE_TYPE_BIKE";
+    ensure!(!kind.is_empty(), "its vehicles.meta does not say what kind it is: its <type> is empty or missing");
     ensure!(bike || kind == "VEHICLE_TYPE_CAR", "it is a {kind}: only cars (VEHICLE_TYPE_CAR) and motorbikes (VEHICLE_TYPE_BIKE) can be converted yet");
     ensure!(!bike || own[0] == BIKE, "it is a motorbike and {donor} is not: give --to double");
     ensure!(bike || own[0] != BIKE, "{donor} is a motorbike and this is a car: give --to a car");
@@ -378,7 +379,7 @@ fn is_model(d: &[u8]) -> Result<()> {
 
 /// `RRGGBB` as the ARGB number a layout has.
 pub fn colour(s: &str) -> Result<u32, String> {
-    let hex = s.trim_start_matches('#');
+    let hex = s.strip_prefix('#').unwrap_or(s);
     let fits = hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit());
     fits.then(|| u32::from_str_radix(hex, 16).unwrap() | 0xFF00_0000).ok_or_else(|| format!("{s:?} is not a colour: give six hex digits, red, green, blue (C81E1E)"))
 }
@@ -636,6 +637,7 @@ mod tests {
     fn only_cars_on_a_car_without_a_folding_roof() {
         let donor = lent(&[]);
         has(why(read(&START.replace("TYPE_CAR", "TYPE_BOAT"), &donor)), &["VEHICLE_TYPE_BOAT", "only cars", "motorbikes"]);
+        has(why(read(&START.replace("VEHICLE_TYPE_CAR", ""), &donor)), &["<type> is empty or missing"]);
         has(why(given("", &lent(&[(joaat("type"), vec![3, 0, 0, 0])]))), &["fast is not a car", "--to"]);
         // a bike goes on a bike, and a car does not
         let (bike, two) = (START.replace("TYPE_CAR", "TYPE_BIKE"), lent(&[(joaat("type"), vec![7, 0, 0, 0])]));
@@ -841,7 +843,7 @@ mod tests {
     #[test]
     fn a_colour_is_six_hex_digits() {
         assert_eq!((colour("C81E1E"), colour("#000aff")), (Ok(0xFFC8_1E1E), Ok(0xFF00_0AFF)));
-        for bad in ["", "red", "C81E1", "C81E1E00", "+81E1E", "C81E1\u{e9}"] {
+        for bad in ["", "red", "##C81E1E", "C81E1", "C81E1E00", "+81E1E", "C81E1\u{e9}"] {
             assert!(colour(bad).unwrap_err().contains("six hex digits"), "{bad}");
         }
     }
