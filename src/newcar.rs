@@ -137,13 +137,9 @@ pub struct Info {
     pub class: u32,
 }
 
-/// The car record of `donor` in its file. Its model name is text; the hash of the game name stands in for it in a file
-/// whose names don't read as text.
+/// The car record of `donor` in its file.
 fn car_record<'a, 'i>(list: &[Node<'a, 'i>], donor: &str) -> Option<Node<'a, 'i>> {
-    list.iter().copied().filter(|i| is(i, CAR)).find(|&i| match child(i, MODEL_NAME) {
-        Some(f) if f.attribute("hex").is_none() => f.text().unwrap_or("").trim().eq_ignore_ascii_case(donor),
-        _ => text(i, GAME_NAME) == hash(donor),
-    })
+    list.iter().copied().find(|i| is(i, CAR) && text(*i, MODEL_NAME).eq_ignore_ascii_case(donor))
 }
 
 /// `donor`'s vehicleinfo cut to its record, its first kit that has a layout and that kit's first layout, all three
@@ -166,10 +162,8 @@ pub fn info(d: &[u8], donor: &str, new: &str) -> Result<Info> {
         }
     }
     for f in [MODEL_NAME, TEXTURE_NAME] {
-        // a file whose names read as bytes keeps the donor's here
-        if child(car, f).is_some_and(|c| c.attribute("hex").is_none()) {
-            e.set(car, f, new)?;
-        }
+        ensure!(child(car, f).is_some_and(|c| c.attribute("hex").is_none()), "the {f} of {donor} is not text: pick another car to copy");
+        e.set(car, f, new)?;
     }
     e.set(car, CAR_HANDLING, &hash(new))?;
     e.set(car, GAME_NAME, &hash(new))?;
@@ -481,7 +475,7 @@ pub fn copy(ctx: &Ctx, root: &Path, donor: &str, new: &str, shown: Option<&str>,
 mod tests {
     use super::*;
     use crate::modpack::tests::archive;
-    use crate::pso::tests::{psin, short};
+    use crate::pso::tests::{psin, short, to_text};
     use std::path::PathBuf;
     use vicerpf_core::exe::Exe;
     use vicerpf_core::rpf::{COL_LOC, COL_NAME};
@@ -496,20 +490,22 @@ mod tests {
     /// A data file whose root has the list `list` of `items` (type, bytes), each a block of its own.
     fn listed(list: &str, items: &[(&str, Vec<u8>)]) -> Vec<u8> {
         let (name, n) = (joaat("name"), items.len() as u32);
-        // the model's name is text, as the reader shows it
-        let car: &[_] = &[(num(MODEL_NAME), 0, 68, 0, 0), (num(TEXTURE_NAME), 16, 68, 0, 0), (num(CAR_HANDLING), 32, 74, 0, 0), (num(GAME_NAME), 36, 74, 0, 0), (num(CLASS), 40, 21, 0, 0), (0x71, 44, 21, 0, 0)];
+        let car: &[_] = &[(num(MODEL_NAME), 0, 66, 0, 0), (num(TEXTURE_NAME), 8, 66, 0, 0), (num(CAR_HANDLING), 16, 74, 0, 0), (num(GAME_NAME), 20, 74, 0, 0), (num(CLASS), 24, 21, 0, 0), (0x71, 28, 21, 0, 0)];
         let kit: &[_] = &[(num(KIT_CAR), 0, 34, 0, 0), (name, 8, 74, 0, 0), (num(LABEL), 12, 74, 0, 0), (0x71, 16, 21, 0, 0)];
         let layout: &[_] = &[(name, 0, 74, 0, 0), (num(LAYOUT_KIT), 4, 74, 0, 0), (joaat("handling"), 8, 74, 0, 0), (0x71, 12, 21, 0, 0)];
         let class: &[_] = &[(name, 0, 34, 0, 0), (0x71, 8, 21, 0, 0)];
         let handling: &[_] = &[(num(HANDLING_NAME), 0, 74, 0, 0), (0x71, 4, 21, 0, 0)];
         let top: &[_] = &[(num(list), 0, 92, 1, 0), (0x100, 0, 7, 0, 0)];
-        let refs = (0..n as u64).flat_map(|i| (i + 3).to_le_bytes()).collect();
+        let refs = (0..n as u64).flat_map(|i| (i + 4).to_le_bytes()).collect();
         let root = [&n.to_le_bytes()[..], &n.to_le_bytes(), &1u64.to_le_bytes()].concat();
-        let mut blocks = vec![(0x47, refs), (0xF1, root)];
+        let mut blocks = vec![(0x47, refs), (0xF1, root), (0x10, CHARS.to_vec())];
         blocks.extend(items.iter().map(|(t, b)| (num(t), b.clone())));
-        let sorts = [(0xF1, 16, top), (num(CAR), 48, car), (num(KIT), 24, kit), (num(LAYOUT), 16, layout), (num(CLASS_ITEMS[0]), 16, class), (num(CLASS_ITEMS[1]), 16, class), (num(HANDLED), 8, handling)];
+        let sorts = [(0xF1, 16, top), (num(CAR), 32, car), (num(KIT), 24, kit), (num(LAYOUT), 16, layout), (num(CLASS_ITEMS[0]), 16, class), (num(CLASS_ITEMS[1]), 16, class), (num(HANDLED), 8, handling)];
         psin(&blocks, &sorts, 2)
     }
+
+    /// The text that car records point at, in block 3.
+    const CHARS: &[u8] = b"fast\0other\0";
 
     const HANDLED: &str = "_0x90779A14";
 
@@ -518,7 +514,8 @@ mod tests {
     }
 
     fn a_car(name: &str, class: u32) -> (&'static str, Vec<u8>) {
-        (CAR, [short(name), short(name), words(&[joaat(name), joaat(name), class, 77])].concat())
+        let at = CHARS.windows(name.len()).position(|w| w == name.as_bytes()).unwrap() as u64;
+        (CAR, [to_text(3, at), to_text(3, at), words(&[joaat(name), joaat(name), class, 77])].concat())
     }
 
     fn a_kit(car: &str, name: &str) -> (&'static str, Vec<u8>) {
@@ -585,7 +582,7 @@ mod tests {
         has(of(&[a_car("other", 1)]), &["no car record of fast"]);
         has(of(&[a_car("fast", 1), a_kit("other", "k")]), &["no kit of fast", "pick another"]);
         has(of(&[a_car("fast", 1), a_kit("fast", "k"), a_layout("l", "k2")]), &["no layout", "pick another"]);
-        has(why(info(b"not a data file, but long enough to look at", "fast", "x")), &["not a data file"]);
+        has(why(info(b"not a data file, but long enough to look at", "fast", "x")), &["not a PSIN file"]);
     }
 
     #[test]
@@ -665,7 +662,10 @@ mod tests {
     fn game(dir: &Path) -> (Ctx, PathBuf) {
         let mut exts = vec![""; 12];
         (exts[0], exts[11]) = ("rpf", "zmt");
-        let ctx = Ctx { exe: Exe::with_exts(&exts), ..crate::modpack::tests::ctx() };
+        let mut ctx = Ctx { exe: Exe::with_exts(&exts), ..crate::modpack::tests::ctx() };
+        for n in ["packs/base/data/vehicles/vehicle_metadata", "data/lang/american_final"] {
+            ctx.names.add(n);
+        }
         let g = dir.join("game");
         std::fs::create_dir_all(&g).unwrap();
         std::fs::write(g.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
@@ -793,6 +793,11 @@ mod tests {
         has(why(install(&file)), &["vrcar1 already has the streamed file", "uninstall that mod first"]);
         let broken = mods::tests::a_mod(&dir, "broken", &[("stream/else.zft", b"no header")]);
         has(why(install(&broken)), &["stream/else.zft", "RSC8"]);
+        // a mod may hold nothing but streamed files
+        install(&mods::tests::a_mod(&dir, "models", &[("stream/else.zft", model)])).unwrap();
+        assert_eq!(&std::fs::read(root.join("loose/models/stream/else.zft")).unwrap(), model);
+        mods::uninstall(&ctx, &g, &root, "models").unwrap();
+        assert!(!root.join("loose/models").exists());
         // 22 more fit, 23 don't
         let many = |name: &str, n: usize| {
             let add: String = (0..n).map(|i| format!("<Item>c{i}/vehicleinfo</Item>")).collect();

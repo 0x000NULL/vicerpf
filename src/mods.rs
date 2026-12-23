@@ -1408,7 +1408,7 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         note(&mut notes, format!("{f}: not in a folder named as an archive or texture store of the game, so it is left out"), "warning: ");
     }
     let (files, stream) = (files, loose.iter().copied().filter(|f| streamed(f).is_some()).collect::<Vec<_>>());
-    ensure!(!files.is_empty(), "{name}: none of its files is in a folder named as an archive or texture store of the game, so there is nothing to install");
+    ensure!(files.len() + stream.len() > 0, "{name}: none of its files is in a folder named as an archive or texture store of the game, so there is nothing to install");
     for f in &stream {
         write::read_loose(&std::fs::read(src.join(f)).with_context(|| format!("reading {f}"))?).with_context(|| format!("{name}: {f}: `vicerpf cat --loose` writes a file the loader takes"))?;
     }
