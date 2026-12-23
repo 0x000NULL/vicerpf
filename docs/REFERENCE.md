@@ -1340,7 +1340,8 @@ has to wear one piece for its whole body, or the command says so and writes noth
 - The names are 1 to 24 of `a` to `z`, `0` to `9` and `_`, and can't be those of a ped the game has.
 - A mod loader newer than v0.2.5 is needed. With an older one the game stops at start.
 - The table of outfits is the whole one of your game's build. After a game update, make the peds again
-  in a new folder: the command refuses a folder made from another build.
+  in a new folder: the command refuses a folder made from another build. Give the new folder the same name in another
+  place, make all the peds in it without `--install`, then run `vicerpf ped install` once. It takes the place of the old one.
 - Two mods that each bring a table of outfits don't add up: the game uses one of them. Put the peds in one folder.
 - With `--body` the donor's bump and mask pictures make way for flat ones of the game, they are painted for its own body.
 - All your peds are one pack. Mods with other packs fit next to it.

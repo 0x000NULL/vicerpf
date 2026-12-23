@@ -477,6 +477,8 @@ pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
         add_one(ctx, a, &pedmod::Source::new(a.ped, a.pick)?)?;
         return crate::newped::finish(ctx, a.game, a.out, a.install);
     }
+    // a wrong --to is wrong for every ped
+    a.to.map_or(Ok(()), |to| crate::newped::has_donor(ctx, a.game, to))?;
     let (n, failed) = add_all(a, |s| add_one(ctx, a, s))?;
     if ctx.json {
         let failed: Vec<_> = failed.iter().map(|(n, why)| json!({ "name": n, "why": why })).collect();
@@ -757,7 +759,6 @@ mod tests {
         assert_eq!(rows(colours(red, red)), [(255, 0); 4]);
     }
 
-    /// A ped of many pieces: each has a file, its own bones or the .yft's, and the texture with the name it asks for.
     #[test]
     fn a_womans_name_gets_a_womans_bones() {
         let woman = "a_f_y_aa_genpop_casual_mixed_mid_00";
@@ -765,6 +766,7 @@ mod tests {
         assert_eq!(["a_m_m_farmer_01", "ig_f_x", "a_c_husky", "f", "visitor", ""].map(base), ["cs_ricardo_diaz"; 6]);
     }
 
+    /// A ped of many pieces: each has a file, its own bones or the .yft's, and the texture with the name it asks for.
     #[test]
     fn a_ped_of_many_pieces_is_put_together() {
         let files = [("guy/head_000_r.ydd".to_string(), file(&["head_000_r*"])), ("guy/uppr_001_u.ydd".to_string(), file(&["something else*"]))];

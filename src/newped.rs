@@ -737,9 +737,9 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
 
     // the donor
     let mt = ctx.exe.platform.ext("mt");
-    let metapeds = stock(ctx, c.game, "packs", &format!("packs/base/data/metapeds{mt}")).context("the ped list")?;
+    let metapeds = ped_list(ctx, c.game)?;
     ensure!(record(&metapeds, name)?.is_none(), "the game already has a ped {name}");
-    let found = record(&metapeds, &donor)?.with_context(|| format!("the game has no ped {donor}"))?.to_vec();
+    let found = donor_in(&metapeds, &donor)?.to_vec();
     let kitped = stock(ctx, c.game, "packs", &format!("packs/base/data/kitped_definitions{mt}")).context("the table of outfits")?;
     let (kits, _) = catalog::open_top(ctx, c.game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
     let mut d = clothes(ctx, &kits, &kitped, &donor, found.clone());
@@ -916,6 +916,20 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     Ok(())
 }
 
+/// The game's own list of peds.
+fn ped_list(ctx: &Ctx, game: &Path) -> Result<Vec<u8>> {
+    stock(ctx, game, "packs", &format!("packs/base/data/metapeds{}", ctx.exe.platform.ext("mt"))).context("the ped list")
+}
+
+fn donor_in<'a>(metapeds: &'a [u8], donor: &str) -> Result<&'a [u8]> {
+    record(metapeds, donor)?.with_context(|| format!("the game has no ped {donor}"))
+}
+
+/// Whether the game has a ped `donor` to make others from.
+pub fn has_donor(ctx: &Ctx, game: &Path, donor: &str) -> Result<()> {
+    donor_in(&ped_list(ctx, game)?, &donor.to_ascii_lowercase()).map(|_| ())
+}
+
 /// Whether `out` can take a ped: it is new, or has peds made for this version of the game.
 pub fn ready(game: &Path, out: &Path) -> Result<()> {
     before(out, &crate::mods::game_build(game)?).map(|_| ())
@@ -940,24 +954,31 @@ fn with_pack(pack: &Path, to: &Path, install: impl FnOnce() -> Result<()>) -> Re
     let (new, old) = (to.with_extension("rpf.new"), to.with_extension("rpf.old"));
     let closed = |p: &Path| format!("writing {}: close the game first", p.display());
     let dir = to.parent().with_context(|| format!("{} is not a file to write", to.display()))?;
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    std::fs::copy(pack, &new).with_context(|| format!("writing {}", new.display()))?;
+    let made: Vec<_> = dir.ancestors().take_while(|d| !d.exists()).collect();
     let there = to.exists();
-    let moved = || -> std::io::Result<()> {
+    let mut aside = false;
+    let mut put = || -> Result<()> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::copy(pack, &new).with_context(|| format!("writing {}", new.display()))?;
         if there {
-            crate::mods::patiently(|| std::fs::rename(to, &old))?;
+            crate::mods::patiently(|| std::fs::rename(to, &old)).with_context(|| closed(to))?;
+            aside = true;
         }
-        crate::mods::patiently(|| std::fs::rename(&new, to))
+        crate::mods::patiently(|| std::fs::rename(&new, to)).with_context(|| closed(to))
     };
-    let done = moved().with_context(|| closed(to)).and_then(|()| install());
+    let done = put().and_then(|()| install());
     if done.is_err() {
         let _ = std::fs::remove_file(&new);
-        if !there {
-            let _ = std::fs::remove_file(to);
-        } else if old.exists() {
+        if aside {
             crate::mods::patiently(|| std::fs::rename(&old, to)).with_context(|| format!("the pack as it was is now {}", old.display()))?;
+        } else if !there {
+            let _ = std::fs::remove_file(to);
         }
-    } else if there {
+        // only empty folders go, the deepest first
+        for d in made {
+            let _ = std::fs::remove_dir(d);
+        }
+    } else if aside {
         let _ = std::fs::remove_file(&old);
     }
     done
@@ -1266,13 +1287,19 @@ mod tests {
         let alone = || std::fs::read_dir(to.parent().unwrap()).unwrap().count();
         std::fs::write(&pack, b"first").unwrap();
         assert!(with_pack(&pack, &to, || bail!("no")).is_err());
-        assert_eq!(alone(), 0);
+        assert!(!dir.join("rpf").exists(), "the folders it made are gone too");
         with_pack(&pack, &to, || Ok(())).unwrap();
         assert_eq!((read(), alone()), (b"first".to_vec(), 1));
         std::fs::write(&pack, b"second").unwrap();
         assert!(with_pack(&pack, &to, || bail!("no")).is_err());
         assert_eq!((read(), alone()), (b"first".to_vec(), 1));
         with_pack(&pack, &to, || Ok(())).unwrap();
+        assert_eq!((read(), alone()), (b"second".to_vec(), 1));
+        // a run that was stopped left its old pack: that is not the pack as it was
+        std::fs::write(to.with_extension("rpf.old"), b"left").unwrap();
+        assert!(with_pack(&dir.join("none.rpf"), &to, || Ok(())).is_err());
+        assert_eq!(read(), b"second");
+        assert!(with_pack(&pack, &to, || bail!("no")).is_err());
         assert_eq!((read(), alone()), (b"second".to_vec(), 1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
