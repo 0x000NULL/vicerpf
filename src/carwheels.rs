@@ -17,7 +17,7 @@ type Matrix = [[f64; 4]; 4];
 /// The low corner and the high one.
 type Span = ([f64; 3], [f64; 3]);
 
-/// How far the middle of a collision part that moves with a wheel may be from the wheel, in metres.
+/// How far the middle of a collision part that moves with a wheel or a number plate may be from it, in metres.
 const REACH: f64 = 0.5;
 /// The kinds of collision: a list of parts, and a wheel.
 const LIST: u8 = 6;
@@ -202,8 +202,9 @@ impl<'a> File<'a> {
         Ok(())
     }
 
-    /// Moves the bones of the number plates. A vertex on one of them stays where it is drawn, as the bone's inverse bind
-    /// changes with it. Says how far the crash cage is from the new place of a bone at most.
+    /// Moves the bones of the number plates, and the thin box each one has in the collision. A vertex on one of them stays
+    /// where it is drawn, as the bone's inverse bind changes with it. Says how far the crash cage is from the new place of a
+    /// bone at most.
     fn plates(&mut self, by: [Option<[f64; 3]>; 2]) -> Result<f64> {
         let mut moved = Vec::<(Vec<usize>, [f64; 3])>::new();
         let mut tops = Vec::new();
@@ -218,21 +219,25 @@ impl<'a> File<'a> {
                     continue;
                 }
                 let under = self.under(top);
-                ensure!(self.bones[top].parent.is_some() && !tops.iter().any(|(t, _)| under.contains(t)), "{name} holds more than a number plate");
-                ensure!(!self.on.iter().flatten().any(|b| under.contains(b)), "{name} has collision of its own");
-                tops.push((top, add(from, by)));
+                ensure!(self.bones[top].parent.is_some() && !tops.iter().any(|(t, ..)| under.contains(t)), "{name} holds more than a number plate");
+                tops.push((top, from, by));
                 moved.push((under, by));
             }
         }
         let all: Vec<usize> = moved.iter().flat_map(|(on, _)| on.clone()).collect();
         let before = self.gap(&all)?;
-        for (&(top, _), (under, by)) in tops.iter().zip(&moved) {
-            self.shift_bone(top, under, *by)?;
+        let mut changed = BTreeSet::new();
+        for (&(top, from, by), (under, _)) in tops.iter().zip(&moved) {
+            self.shift_bone(top, under, by)?;
+            self.shift_parts(under, by, from, &mut changed)?;
+        }
+        if !changed.is_empty() {
+            self.refit(&changed)?;
         }
         let off = self.recage(&moved)?;
         self.reread()?;
-        for (top, to) in tops {
-            let off = far(place_of(&self.bones[top].world), to);
+        for (top, from, by) in tops {
+            let off = far(place_of(&self.bones[top].world), add(from, by));
             ensure!(off < 1e-5, "{} is {off:.6} m from its new place", self.bones[top].name);
         }
         ensure!(self.gap(&all)? < before + 1e-5, "the bones and their inverse binds do not agree any more");
@@ -321,21 +326,27 @@ impl<'a> File<'a> {
         let (carrier, from) = (self.carrier(wheel)?, place_of(&self.bones[self.bone(wheel)?].world));
         let under = self.under(carrier);
         self.shift_bone(carrier, &under, by)?;
+        self.shift_parts(&under, by, from, changed)?;
+        let ground = self.ground(from)?;
+        self.shift(ground, by)
+    }
+
+    /// Moves the collision parts of the bones `under`, which are what is at `from`. Adds them to `changed`.
+    fn shift_parts(&mut self, under: &[usize], by: [f64; 3], from: [f64; 3], changed: &mut BTreeSet<usize>) -> Result<()> {
         // the parts have two lists of matrices, which can be one and the same
         let lists = BTreeSet::from([self.at(self.parts + 0x78)?, self.at(self.parts + 0x80)?]);
         for k in 0..self.on.len() {
             if let Some(b) = self.on[k].filter(|b| under.contains(b)) {
                 let (low, high) = self.part_box(k)?;
                 let off = far(std::array::from_fn(|a| (low[a] + high[a]) / 2.0), from);
-                ensure!(off < REACH, "the collision of {} is {off:.2} m from {wheel}, so it is not that wheel's own", self.bones[b].name);
+                ensure!(off < REACH, "the collision of {} is {off:.2} m from what it moves with", self.bones[b].name);
                 for list in &lists {
                     self.shift(list + 64 * k + 48, by)?;
                 }
                 changed.insert(k);
             }
         }
-        let ground = self.ground(from)?;
-        self.shift(ground, by)
+        Ok(())
     }
 
     /// Gives the bones that moved, each list with how far it went, their new places in the crash cage. After a hit a car's
@@ -485,7 +496,7 @@ impl<'a> File<'a> {
         for (at, three) in places {
             same &= self.floats::<3>(at)?.into_iter().zip(three).all(|(a, b)| close(a, b));
         }
-        ensure!(same, "a wheel leaves the box of the donor's collision, which is not laid out as expected");
+        ensure!(same, "a part leaves the box of the donor's collision, which is not laid out as expected");
         let (low, high) = span(boxes.iter().flat_map(|(_, b)| [b.0, b.1]).chain([low, high]));
         let (places, radius) = shape(low, high);
         for (at, three) in places {
@@ -1106,25 +1117,7 @@ pub(crate) mod tests {
             close(three(TABLE + 0x30 + 0x10), [0.5, 0.0, 0.0]);
         }
         close(three(GROUND + 0x10), [0.0, 0.0, -RADIUS]);
-        // each box of the tree holds its part and is no more than a step larger, and the first one holds all
-        let (middle, step, low, high) = (three(TREE + 0x20), three(TREE + 0x40), three(TREE), three(TREE + 0x10));
-        let node = |i: usize| -> Span {
-            let side = |k: usize| i16::from_le_bytes([file.d[NODES + 16 * i + 2 * k], file.d[NODES + 16 * i + 2 * k + 1]]) as f64 * step[k % 3] + middle[k % 3];
-            ([side(0), side(1), side(2)], [side(3), side(4), side(5)])
-        };
-        for (i, k) in [(1, 0), (3, 1), (5, 2), (7, 3), (8, 4)] {
-            let (part, own, all) = (file.part_box(k).unwrap(), node(i), node(0));
-            for a in 0..3 {
-                let small = 2.0 * step[a] + 1e-6;
-                assert!(own.0[a] <= part.0[a] + 1e-6 && own.0[a] >= part.0[a] - small, "part {k}: {own:?} is not {part:?}");
-                assert!(own.1[a] >= part.1[a] - 1e-6 && own.1[a] <= part.1[a] + small, "part {k}: {own:?} is not {part:?}");
-                assert!(all.0[a] <= own.0[a] && all.1[a] >= own.1[a]);
-                assert!(low[a] <= part.0[a] + 1e-6 && high[a] >= part.1[a] - 1e-6);
-            }
-        }
-        for (at, three) in [(PARTS + 0x20, high), (PARTS + 0x30, low), (PARTS + 0x40, middle)] {
-            close(file.floats(at).unwrap(), three);
-        }
+        boxed(&file);
         // the balls of the triangles, and the boxes of the geometry, the model and the car, hold the vertices
         for g in 0..2 {
             let (r, points) = (file.r(), vertices(file.d, g));
@@ -1144,6 +1137,30 @@ pub(crate) mod tests {
                 let (lo, hi) = (three(at), three(at + 16));
                 assert!(points.iter().all(|p| (0..3).all(|k| p[k] >= lo[k] - 2e-5 && p[k] <= hi[k] + 2e-5)), "a vertex is out of the box at {at:X}");
             }
+        }
+    }
+
+    /// Checks that each box of the collision's tree holds its part and is no more than a step larger, and that the first
+    /// one holds all.
+    fn boxed(file: &File) {
+        let three = |at: usize| file.floats::<3>(at).unwrap();
+        let (middle, step, low, high) = (three(TREE + 0x20), three(TREE + 0x40), three(TREE), three(TREE + 0x10));
+        let node = |i: usize| -> Span {
+            let side = |k: usize| i16::from_le_bytes([file.d[NODES + 16 * i + 2 * k], file.d[NODES + 16 * i + 2 * k + 1]]) as f64 * step[k % 3] + middle[k % 3];
+            ([side(0), side(1), side(2)], [side(3), side(4), side(5)])
+        };
+        for (i, k) in [(1, 0), (3, 1), (5, 2), (7, 3), (8, 4)] {
+            let (part, own, all) = (file.part_box(k).unwrap(), node(i), node(0));
+            for a in 0..3 {
+                let small = 2.0 * step[a] + 1e-6;
+                assert!(own.0[a] <= part.0[a] + 1e-6 && own.0[a] >= part.0[a] - small, "part {k}: {own:?} is not {part:?}");
+                assert!(own.1[a] >= part.1[a] - 1e-6 && own.1[a] <= part.1[a] + small, "part {k}: {own:?} is not {part:?}");
+                assert!(all.0[a] <= own.0[a] && all.1[a] >= own.1[a]);
+                assert!(low[a] <= part.0[a] + 1e-6 && high[a] >= part.1[a] - 1e-6);
+            }
+        }
+        for (at, three) in [(PARTS + 0x20, high), (PARTS + 0x30, low), (PARTS + 0x40, middle)] {
+            close(file.floats(at).unwrap(), three);
         }
     }
 
@@ -1365,23 +1382,36 @@ pub(crate) mod tests {
     }
 
     /// A car with plates in place of some of its wheels. One lamp hangs on the rear plate. The other one hangs on the chassis
-    /// half a metre from it, or a whole one with `apart`.
+    /// half a metre from it, or a whole one with `apart`. Each plate has a thin box in the collision, as in the game.
     pub(crate) fn plated(apart: bool) -> (Vec<u8>, usize) {
         let (near, off) = if apart { ("plate_f", "platelight1") } else { ("platelight1", "plate_f") };
         let mut car = made(&["chassis", "plate_r", "platelight", near, "glass", off, "x", "y", "z"]);
-        // its collision is all on the chassis
-        for k in 1..5 {
-            put(&mut car.0, 0x3200 + 0x70 * k + 8, &joaat("chassis").to_le_bytes());
+        for (k, name) in [(1, "plate_r"), (2, "plate_f"), (3, "chassis"), (4, "chassis")] {
+            put(&mut car.0, 0x3200 + 0x70 * k + 8, &joaat(name).to_le_bytes());
         }
+        plate_boxes(&mut car.0);
         car
     }
 
+    /// Puts the box of each plate where its bone is.
+    fn plate_boxes(d: &mut Vec<u8>) {
+        for (k, hook) in hooks(d, JOINTED).unwrap().into_iter().enumerate() {
+            let part = BOUNDS + 0x80 * (k + 1);
+            d[part + 0x10] = 4;
+            words(d, part + 0x20, &[0.15, 0.01, 0.07]);
+            words(d, part + 0x30, &[-0.15, -0.01, -0.07]);
+            words(d, MATRICES + 64 * (k + 1) + 48, &hook.unwrap().at);
+        }
+        File::new(d, JOINTED).unwrap().refit(&[1, 2].into()).unwrap();
+    }
+
     /// Turns the chassis of such a car back, with the rear plate half a metre behind its middle and the front one in front.
-    pub(crate) fn straight(d: &mut [u8]) {
+    pub(crate) fn straight(d: &mut Vec<u8>) {
         for (i, turn, place) in [(0, [0.0, 0.0, 0.0, 1.0], [0.0; 3]), (1, [0.0, 0.0, 1.0, 0.0], [0.0, -0.5, 0.0]), (5, [0.0, 0.0, 0.0, 1.0], [0.0, 0.5, 0.0])] {
             words(d, 0x1000 + 0x50 * i, &turn);
             words(d, 0x1000 + 0x50 * i + 0x10, &place);
         }
+        plate_boxes(d);
     }
 
     #[test]
@@ -1409,6 +1439,15 @@ pub(crate) mod tests {
             assert!((0..2).all(|g| vertices(&old, g) == vertices(new, g)));
             let (old, new) = (File::new(&mut old, JOINTED).unwrap(), File::new(new, JOINTED).unwrap());
             assert!(new.gap(&(0..9).collect::<Vec<_>>()).unwrap() < 1e-5);
+            boxed(&new);
+            // the boxes of the plates go with them, and the other parts stay
+            for (k, went) in [stay, by[0].unwrap_or(stay), by[1].unwrap_or(stay), stay, stay].into_iter().enumerate() {
+                let at = MATRICES + 64 * k + 48;
+                close(new.floats(at).unwrap(), add(old.floats(at).unwrap(), went));
+            }
+            for (k, hook) in hooks(new.d, JOINTED).unwrap().into_iter().enumerate() {
+                close(new.floats(MATRICES + 64 * (k + 1) + 48).unwrap(), hook.unwrap().at);
+            }
             let cage = Cage::read(&new.r(), 9).unwrap().unwrap();
             for (i, went) in went.into_iter().enumerate() {
                 close(place_of(&new.bones[i].world), add(place_of(&old.bones[i].world), went));
@@ -1430,8 +1469,9 @@ pub(crate) mod tests {
             format!("{:#}", plates(&mut files, by).unwrap_err())
         };
         let by = [Some([0.1; 3]), None];
-        let e = refused(&|d| put(d, 0x3208, &joaat("platelight").to_le_bytes()), by);
-        assert!(e.contains("plate_r has collision of its own"), "{e}");
+        // a part that is far from the plate is not its own
+        let e = refused(&|d| words(d, MATRICES + 64 + 48, &[0.25, -0.1, -0.25]), by);
+        assert!(e.contains("the collision of plate_r is 0.60 m from what it moves with"), "{e}");
         // the plate is at another place in the second file, or it is not there
         let e = refused(&|d| words(d, 0x1000 + 0x50 + 0x10, &[0.6]), by);
         assert!(e.contains("do not have their number plates at the same places"), "{e}");
@@ -1442,7 +1482,6 @@ pub(crate) mod tests {
         assert!(refused(&|_| (), [Some([f64::NAN; 3]), None]).contains("not a number"));
         // one plate hangs on the other one
         let mut files = [made(&["chassis", "plate_f", "plate_r", "a", "b", "c", "d", "e", "f"])];
-        put(&mut files[0].0, 0x3278, &joaat("chassis").to_le_bytes());
         let e = format!("{:#}", plates(&mut files, [by[0]; 2]).unwrap_err());
         assert!(e.contains("plate_f holds more than a number plate"), "{e}");
         // a file that is cut short stops with an error

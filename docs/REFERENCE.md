@@ -1526,10 +1526,11 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   are folded away. Its materials and the look of its wheels stay. So do its bones and collision, except those that move
   with the wheels and the number plates.
 - The number plates are the game's own. The game hangs them on two of the donor's bones, `plate_r` and `plate_f`, so these
-  go where the car has its own plates. The lamps of the rear plate go with it. At an end where the car has no plate, it
-  goes straight in or out until it is on the body. A plate keeps the size and the lean it has on the donor. It hangs on
-  the same part as on the donor, so a rear plate on a car's boot stays behind when the boot opens. A bike has a rear one
-  only. When the plates can't be moved, it says why. This has not been tried in the game yet.
+  go where the car has its own plates. The small box each plate has in the collision goes with it, and so do the lamps of
+  the rear one. At an end where the car has no plate, it goes straight in or out until it is on the body. A plate keeps
+  the size and the lean it has on the donor. It hangs on the same part as on the donor, so a rear plate on a car's boot
+  stays behind when the boot opens. A bike has a rear one only. When the plates can't be moved, it says why. This has not
+  been tried in the game yet.
 - All paint counts as one plain panel, so the car has one colour and the shop's main paint covers it. The donor's zones
   for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
 - The trim, the glass and the lamps each take one spot of the donor's textures, so they have no pictures of their own.
