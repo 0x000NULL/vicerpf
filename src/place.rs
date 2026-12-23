@@ -317,14 +317,29 @@ pub(crate) fn renamed(d: (&[u8], u64), of: &str, name: &str) -> Result<Vec<u8>> 
     let old = hex64(of);
     // four spaces before it: an item of the root's array, not one inside an item
     let mut items = xml.split_inclusive("\n    </Item>\n").filter_map(|i| Some(&i[i.find("    <Item")?..]));
-    let mut item = items.find(|i| text(i, NAME64).is_some_and(|r| i[r] == old)).with_context(|| format!("the game's file has no {of}"))?.to_string();
-    for (tag, v) in [(NAME64, hex64(name)), ("_0x66D9CB52", hex32(name)), (NAME, hex32(name)), (ID, hex64(&format!("{name}/type")))] {
-        set(&mut item, tag, &v)?;
-    }
-    if text(&item, GUID).is_some() {
-        set(&mut item, GUID, &hash::name64(&format!("{name}/type")).to_string())?;
-    }
+    let mut item = items.find(|i| own(i, NAME64).is_some_and(|r| i[r] == old)).with_context(|| format!("the game's file has no {of}"))?.to_string();
+    call(&mut item, name)?;
     refilled(d, ARCHETYPES, &[], &[item])
+}
+
+/// Gives an archetype the name `name` and IDs of its own.
+fn call(item: &mut String, name: &str) -> Result<()> {
+    let id = format!("{name}/type");
+    for (tag, v) in [(NAME64, hex64(name)), ("_0x66D9CB52", hex32(name)), (NAME, hex32(name)), (ID, hex64(&id))] {
+        let at = own(item, tag).with_context(|| format!("the game's file has no field {tag}"))?;
+        item.replace_range(at, &v);
+    }
+    if let Some(at) = own(item, GUID) {
+        item.replace_range(at, &hash::name64(&id).to_string());
+    }
+    Ok(())
+}
+
+/// Where the text of the field `tag` of an item of the root's array is. What the item has inside, such as a light, can
+/// have fields with the same tag, further in and before it.
+fn own(item: &str, tag: &str) -> Option<std::ops::Range<usize>> {
+    let a = item.find(&format!("\n      <{tag}"))?;
+    text(&item[a..], tag).map(|r| a + r.start..a + r.end)
 }
 
 /// The XML without any names, so that a field is found whatever name list the player has.
@@ -966,6 +981,18 @@ pub(crate) mod tests {
         let lines = |s: &str| s.lines().map(|l| l.trim().to_string()).collect::<Vec<_>>();
         assert_eq!(lines(&same), lines(old));
         assert!(format!("{:#}", renamed((d, virt), "tree", "spot_tree").unwrap_err()).contains("has no tree"));
+    }
+
+    #[test]
+    fn a_new_name_leaves_what_is_inside_alone() {
+        let item = |[id64, a, b, id, guid]: [&str; 5]| {
+            let inside = format!("        <Item type=\"_0x000000C1\">\n          <{NAME}>0x00000001</{NAME}>\n          <{ID} hex=\"1\">0000000000000002</{ID}>\n          <{GUID}>3</{GUID}>\n        </Item>\n");
+            format!("    <Item type=\"_0x000000C0\">\n      <{EXTENSIONS} n=\"1\">\n{inside}      </{EXTENSIONS}>\n      <{NAME64} hex=\"1\">{id64}</{NAME64}>\n      <_0x66D9CB52>{a}</_0x66D9CB52>\n      <{NAME}>{b}</{NAME}>\n      <{ID} hex=\"1\">{id}</{ID}>\n      <{GUID}>{guid}</{GUID}>\n    </Item>\n")
+        };
+        let mut made = item(["0000000000000004", "0x00000005", "0x00000006", "0000000000000007", "8"]);
+        call(&mut made, "spot_lamp").unwrap();
+        let (long, short, id) = (hex64("spot_lamp"), hex32("spot_lamp"), "spot_lamp/type");
+        assert_eq!(made, item([&long, &short, &short, &hex64(id), &hash::name64(id).to_string()]));
     }
 
     /// A thing that leans: its rotation as a file stores it.
