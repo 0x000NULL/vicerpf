@@ -310,6 +310,23 @@ fn refilled(d: (&[u8], u64), tag: &str, head: &[(&str, String)], items: &[String
     whole(d, &[open, before, interior::array(tag, items), inner[b..].to_string(), close].concat())
 }
 
+/// A type file with only the archetype `of` of the game's file `d`, all it has, under the new name `name`. It shows the
+/// model of the old one.
+pub(crate) fn renamed(d: (&[u8], u64), of: &str, name: &str) -> Result<Vec<u8>> {
+    let xml = shown(d.0, d.1)?;
+    let old = hex64(of);
+    // four spaces before it: an item of the root's array, not one inside an item
+    let mut items = xml.split_inclusive("\n    </Item>\n").filter_map(|i| Some(&i[i.find("    <Item")?..]));
+    let mut item = items.find(|i| text(i, NAME64).is_some_and(|r| i[r] == old)).with_context(|| format!("the game's file has no {of}"))?.to_string();
+    for (tag, v) in [(NAME64, hex64(name)), ("_0x66D9CB52", hex32(name)), (NAME, hex32(name)), (ID, hex64(&format!("{name}/type")))] {
+        set(&mut item, tag, &v)?;
+    }
+    if text(&item, GUID).is_some() {
+        set(&mut item, GUID, &hash::name64(&format!("{name}/type")).to_string())?;
+    }
+    refilled(d, ARCHETYPES, &[], &[item])
+}
+
 /// The XML without any names, so that a field is found whatever name list the player has.
 fn shown(d: &[u8], virt: u64) -> Result<String> {
     pso::to_xml(d, virt, &Dict(&|_| None))?.context("it does not read as placement")
@@ -925,6 +942,30 @@ pub(crate) mod tests {
 
     fn close(a: &[f32], b: &[f32]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001)
+    }
+
+    #[test]
+    fn a_kind_of_the_game_gets_a_second_name() {
+        let p = run(vec![], vec![kind("shed"), kind("fence")], None, [0.0; 3], 0.0).unwrap();
+        let (virt, d) = sized(&p.files[0].1).unwrap();
+        let (_, old) = back(&p.files[0].1, ARCHETYPES);
+        let old = old.iter().find(|i| i[text(i, NAME64).unwrap()] == hex64("Fence")).unwrap();
+        let made = renamed((d, virt), "Fence", "spot_fence").unwrap();
+        let (_, items) = back(&made, ARCHETYPES);
+        assert_eq!(items.len(), 1);
+        let of = |i: &str, t: &str| i[text(i, t).unwrap()].to_string();
+        assert_eq!([NAME64, "_0x66D9CB52", NAME].map(|t| of(&items[0], t)), [hex64("spot_fence"), hex32("spot_fence"), hex32("spot_fence")]);
+        assert_ne!(of(&items[0], ID), of(old, ID));
+        assert_ne!(of(&items[0], GUID), of(old, GUID));
+        // the model and everything else is that of the old one
+        assert_eq!(of(&items[0], "_0x99D56B7B"), hex64("Fence"));
+        let mut same = items[0].clone();
+        for t in [NAME64, "_0x66D9CB52", NAME, ID, GUID] {
+            set(&mut same, t, &of(old, t)).unwrap();
+        }
+        let lines = |s: &str| s.lines().map(|l| l.trim().to_string()).collect::<Vec<_>>();
+        assert_eq!(lines(&same), lines(old));
+        assert!(why(renamed((d, virt), "tree", "spot_tree")).contains("has no tree"));
     }
 
     /// A thing that leans: its rotation as a file stores it.

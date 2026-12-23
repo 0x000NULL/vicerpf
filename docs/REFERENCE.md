@@ -1675,9 +1675,10 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   around it. The housing of a street or wall lamp counts as a ceiling too, so such a lamp outdoors can get one. A light
   in another model than the ceiling gets none.
   `--no-lamps` hangs none. `--lamp x,y,z` hangs one where you say, in place of those, and you can give it more than once.
-  The point is one of GTA VI, at the ceiling. In the game, lamps hung with `--lamp` lit the living room and the kitchen
-  of a house at night, on the first visit too. In an earlier run some rooms stayed dark until the player had gone 400 m
-  away and come back. The spots the command finds by itself have not been tried in the game yet.
+  The point is one of GTA VI, at the ceiling. In the game, the lamps lit the rooms of a house at night, both the ones hung
+  with `--lamp` and the ones at the spots the command finds. In some runs lamps were missing until the player had
+  gone 400 m away and come back. The lamps now come with a type of their own that the game waits for. That has not been
+  tried in the game yet.
 - Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Leave those out with
   `--skip <folder or file>`, as in `--skip vanilla`. The command names collision that reaches far past the models.
 - A map can have up to 4,096 collision files and 512 MB of collision, with a copy for each place an interior stands. With

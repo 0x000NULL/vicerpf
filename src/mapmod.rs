@@ -35,7 +35,9 @@ const MAPS: &str = "levels.rpf/levels/americas/map/environment/island_01/tr_trop
 const COLLISION: &str = "levels.rpf/levels/americas/map/environment/island_01/city/venetian_islands/vi_merged.rpf";
 
 /// A ceiling lamp of the game, white, its origin at the ceiling. It lights 5 m around. Then its box, how far away it is
-/// seen, and its type file.
+/// seen, and its type file. That one stays loaded, so the game doesn't wait for it before it fills a map: a lamp placed
+/// under its own name can be missing until the map loads again. A map waits for a type file of ours, so the lamp gets a
+/// second name in one.
 const LAMP: &str = "prop_am_light_flush_bowl_04a";
 const LAMP_BOX: Box3 = ([-0.25, -0.25, -0.15], [0.25, 0.25, 0.0]);
 const LAMP_SEEN: f32 = 60.0;
@@ -836,9 +838,11 @@ fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, left: &mut L
     out
 }
 
-/// The map file `set`.zmap, with the game's lamp at each of `spots`. `zmap` and `ztyp` are files of the game to start from.
-fn lamps(zmap: &(Vec<u8>, u64), ztyp: &(Vec<u8>, u64), set: &str, spots: &[[f32; 3]]) -> Result<(String, Vec<u8>)> {
-    let name = joaat(LAMP);
+/// The files `set`_lamps.ztyp and `set`_lamps.zmap: the game's lamp under a name of ours, and one at each of `spots`.
+/// `zmap` and `ztyp` are files of the game to start from, `stock` is the one that has the lamp.
+fn lamps(zmap: &(Vec<u8>, u64), ztyp: &(Vec<u8>, u64), stock: &(Vec<u8>, u64), set: &str, spots: &[[f32; 3]]) -> Result<[(String, Vec<u8>); 2]> {
+    let (ours, set) = (format!("{set}_vr_lamp"), format!("{set}_lamps"));
+    let name = joaat(&ours);
     let (low, high) = LAMP_BOX;
     let lamp = Archetype {
         name, asset: name, asset_kind: 2, textures: 0, drawables: 0, physics: 0, clips: 0, low, high, centre: [0.0, 0.0, low[2] / 2.0], radius: 0.4, lod: LAMP_SEEN,
@@ -850,12 +854,13 @@ fn lamps(zmap: &(Vec<u8>, u64), ztyp: &(Vec<u8>, u64), set: &str, spots: &[[f32;
     };
     let map = Map { entities: spots.iter().map(at).collect(), ..Map::default() };
     let types = Types { archetypes: vec![lamp], ..Types::default() };
-    let known = HashMap::from([(name, LAMP.to_string())]);
-    let made = place::place((&zmap.0, zmap.1), (&ztyp.0, ztyp.1), None, &[map], &[types], &known, set, Some([0.0; 3]), [0.0; 3], 0.0)?;
-    // the game has the lamp's type file already
+    let known = HashMap::from([(name, ours.clone())]);
+    let made = place::place((&zmap.0, zmap.1), (&ztyp.0, ztyp.1), None, &[map], &[types], &known, &set, Some([0.0; 3]), [0.0; 3], 0.0)?;
+    // the type file made with it has only the box, the game's own entry also has the light
+    let types = place::renamed((&stock.0, stock.1), LAMP, &ours)?;
     let mut maps = made.files.into_iter().filter(|f| f.0.ends_with(".zmap"));
     match (maps.next(), maps.next()) {
-        (Some(one), None) => Ok(one),
+        (Some(one), None) => Ok([(format!("{set}.ztyp"), types), one]),
         _ => bail!("the lamps don't fit in one map file"),
     }
 }
@@ -1014,7 +1019,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         }
     }
     let [zmap, ztyp] = place::starts(ctx, game, [(place::METADATA, place::ZMAP), (place::METADATA, place::ZTYP)])?;
-    let placed = place::place((&zmap.0, zmap.1), (&ztyp.0, ztyp.1), None, &[map], &[types], &known, set, ask.from, ask.at, ask.turn)?;
+    let mut placed = place::place((&zmap.0, zmap.1), (&ztyp.0, ztyp.1), None, &[map], &[types], &known, set, ask.from, ask.at, ask.turn)?;
     let spot = placed.spot;
     for (why, n) in &placed.notes.out {
         *left.entry(why.to_string()).or_default() += n;
@@ -1061,11 +1066,6 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         let (virt, blocks) = modpack::resource_file(bytes.to_vec());
         named(ctx, name, blocks, virt)
     };
-    let of = |ext: &str| placed.files.iter().filter(move |f| f.0.ends_with(ext)).map(|f| file(&f.0, &f.1)).collect::<Vec<_>>();
-    let maps = open(MAPS)?;
-    let like = crate::maprows::untagged(ctx, &maps)?.with_context(|| format!("{MAPS} has no type file to go by"))?;
-    let changes: Vec<write::Change> = props.values().flatten().map(|p| named(ctx, &format!("{}.zdr", p.name), p.blocks.clone(), Some(p.virt as u64))).collect();
-    let (mut on_map, mut beside) = (of(".zmap"), of(".ztyp"));
     let mut spots = ask.lamps.to_vec();
     if spots.is_empty() && !ask.no_lamps {
         spots = hung(&stands, &lights).into_iter().map(|p| spot.point(p)).collect();
@@ -1075,26 +1075,29 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         }
     }
     if !spots.is_empty() {
-        let (n, made) = lamps(&zmap, &ztyp, &format!("{set}_lamps"), &spots).context("the lamps")?;
-        on_map.push(file(&n, &made));
-        let [(types, virt)] = place::starts(ctx, game, [LAMP_TYPES])?;
-        beside.push(named(ctx, LAMP_TYPES.1, types, Some(virt)));
+        let [stock] = place::starts(ctx, game, [LAMP_TYPES])?;
+        placed.files.extend(lamps(&zmap, &ztyp, &stock, set, &spots).context("the lamps")?);
         for p in ask.lamps.iter().filter(|p| (0..3).any(|k| p[k] < b.0[k] - 1.0 || p[k] > b.1[k] + 1.0)) {
             notes.push(format!("the lamp at {} is outside the map: --lamp takes a point of GTA VI", p.map(|c| format!("{c}")).join(",")));
         }
     }
-    let map_files = on_map.len();
+    let of = |ext: &str| placed.files.iter().filter(move |f| f.0.ends_with(ext)).map(|f| file(&f.0, &f.1)).collect::<Vec<_>>();
+    let maps = open(MAPS)?;
+    let like = crate::maprows::untagged(ctx, &maps)?.with_context(|| format!("{MAPS} has no type file to go by"))?;
+    let changes: Vec<write::Change> = props.values().flatten().map(|p| named(ctx, &format!("{}.zdr", p.name), p.blocks.clone(), Some(p.virt as u64))).collect();
+    let (on_map, types) = (of(".zmap"), of(".ztyp"));
+    let (map_files, type_files) = (on_map.len(), types.len());
     let mut inside = vec![
         (format!("{set}_props"), "props", archive(ctx, &open(PROPS)?, &format!("{set}_props"), changes, Some(name64(PROP))).context("the archive of props")?),
         (format!("{set}_metadata"), "map", archive(ctx, &maps, &format!("{set}_metadata"), of(".ztyp"), Some(like)).context("the archive of type files")?),
-        // the map's row names its type file, or its models never load
-        (format!("{set}_map"), "map", archive_with(ctx, &maps, &format!("{set}_map"), on_map, beside, None).context("the archive of maps")?),
+        // a map's row names its type file, or its models never load
+        (format!("{set}_map"), "map", archive_with(ctx, &maps, &format!("{set}_map"), on_map, types, None).context("the archive of maps")?),
     ];
     if !solid.is_empty() {
         let l = solid.iter().enumerate().map(|(i, b)| file(&format!("{set}_{}.zbn", i + 1), b)).collect();
         inside.push((format!("{set}_col"), "map", archive(ctx, &open(COLLISION)?, &format!("{set}_col"), l, None).context("the archive of collision")?));
     }
-    let sizes: Vec<(String, usize)> = [count, 1, map_files, solid.len()].iter().zip(&inside).map(|(n, i)| (i.0.clone(), *n)).collect();
+    let sizes: Vec<(String, usize)> = [count, type_files, map_files, solid.len()].iter().zip(&inside).map(|(n, i)| (i.0.clone(), *n)).collect();
     let items = |which: &str| inside.iter().filter(|i| i.1 == which).map(|i| item(&format!("{}.rpf", i.0), "RPF_FILE")).collect::<String>();
     let texts = pack_texts(PACK, &[("props", items("props")), ("map", items("map"))], &[("GROUP_DEFAULT", &["props", "map"])]);
     let mut entries: Vec<write::Change> = texts.into_iter().map(|(n, t)| named(ctx, &n, t.into_bytes(), None)).collect();
@@ -1230,14 +1233,21 @@ mod tests {
     fn a_lamp_hangs_where_it_was_asked_for() {
         use crate::place::tests::{back, numbers, zmap, ztyp};
         let spots = [[-2370.5, -5665.5, 5.75], [12.0, 3.5, 40.0]];
-        let (name, made) = lamps(&zmap(), &ztyp(), "there_lamps", &spots).unwrap();
-        assert_eq!(name, "there_lamps.zmap");
+        // the game's file, with a lamp of ours in place of the game's
+        let (n, a) = (joaat(LAMP), archetype(LAMP, LAMP, None));
+        let (map, types) = (zmap(), ztyp());
+        let p = place::place((&map.0, map.1), (&types.0, types.1), None, &[], &[Types { archetypes: vec![a], ..Types::default() }], &HashMap::from([(n, LAMP.to_string())]), "stock", None, [0.0; 3], 0.0).unwrap();
+        let (virt, d) = modpack::sized(&p.files[0].1).unwrap();
+        let [(kinds, kind), (name, made)] = lamps(&map, &types, &(d.to_vec(), virt), "there", &spots).unwrap();
+        assert_eq!([kinds.as_str(), name.as_str()], ["there_lamps.ztyp", "there_lamps.zmap"]);
+        let (_, items) = back(&kind, "_0x018A3B1B");
+        assert!(items.len() == 1 && items[0].contains(&place::hex64("there_vr_lamp")) && items[0].contains(&place::hex64(LAMP)), "{items:?}");
         let (_, items) = back(&made, "_0xCCAB9307");
         assert_eq!(items.len(), 2);
         for (item, p) in items.iter().zip(spots) {
             near(&numbers::<3>(item, "_0x01166164"), &p);
             near(&numbers::<4>(item, "_0x77DD4010"), &[0.0, 0.0, 0.0, 1.0]);
-            assert!(item.contains(&place::hex64(LAMP)), "{item}");
+            assert!(item.contains(&place::hex64("there_vr_lamp")), "{item}");
         }
     }
 
