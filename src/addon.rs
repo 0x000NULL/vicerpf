@@ -1,4 +1,4 @@
-//! A GTA V add-on car as a mod that adds a car to GTA VI (`vicerpf gta5 addon`): the values of its vehicles.meta and
+//! A GTA V add-on car or motorbike as a mod that adds a car to GTA VI (`vicerpf gta5 addon`): the values of its vehicles.meta and
 //! handling.meta and a converted body, on a copy of one of the game's cars, which lends everything else.
 
 use crate::newcar::{self, Donor, Own};
@@ -148,17 +148,25 @@ struct Values {
     /// GTA V's names of the fields that were carried over, with their value
     done: Vec<(String, String)>,
     left: Vec<(String, String)>,
+    /// a motorbike, not a car
+    bike: bool,
 }
+
+/// The `type` of a motorbike in GTA VI's records. A car's is 0.
+const BIKE: &str = "7";
 
 /// `car`'s values for a copy of `donor`, whose car file is `info`.
 fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
     let (ty, flag) = (format!("_0x{:08X}", joaat("type")), format!("_0x{:08X}", joaat("flags")));
     let own = newcar::record(info, donor, &[&ty, &flag, MAKE, ROOF_ANIMATION[0], ROOF_ANIMATION[1]])?;
     let kind = car.text("type");
-    ensure!(kind == "VEHICLE_TYPE_CAR", "it is a {kind}: only cars (VEHICLE_TYPE_CAR) can be converted yet");
-    ensure!(own[0] == "0", "{donor} is not a car but another kind of vehicle: give --to a car");
+    let bike = kind == "VEHICLE_TYPE_BIKE";
+    ensure!(bike || kind == "VEHICLE_TYPE_CAR", "it is a {kind}: only cars (VEHICLE_TYPE_CAR) and motorbikes (VEHICLE_TYPE_BIKE) can be converted yet");
+    ensure!(!bike || own[0] == BIKE, "it is a motorbike and {donor} is not: give --to double");
+    ensure!(bike || own[0] != BIKE, "{donor} is a motorbike and this is a car: give --to a car");
+    ensure!(bike || own[0] == "0", "{donor} is not a car but another kind of vehicle: give --to a car");
     ensure!(own[3..].iter().all(|r| *r == format!("0x{:08X}", joaat("NULL"))), "{donor} has a folding roof: give --to a car without one");
-    let mut v = Values::default();
+    let mut v = Values { bike, ..Values::default() };
     let set = |v: &mut Values, field: &str, to: &str, value: String| {
         v.done.push((field.into(), value.clone()));
         v.record.push((to.into(), value));
@@ -391,13 +399,14 @@ fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>) -> Result<(Own
     let v = values(&car, &donor.info, &donor.name).with_context(|| format!("{} in {}", s.model, file.display()))?;
     let h = s.handling.as_ref().map(|(p, t)| gta5::handling(t, Some(&s.handling_id), new).with_context(|| p.display().to_string())).transpose()?;
     let ops = h.iter().flat_map(|h| h.patch["patches"].as_array().cloned().unwrap_or_default()).collect();
-    // a body has its roof on it: the donor's would sit on top
-    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], handling: ops }, v, h))
+    // a body has its roof on it: the donor's would sit on top. A bike's shop has mudguards and exhausts for its own frame
+    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.bike, handling: ops }, v, h))
 }
 
 /// What no field stands for: the parts the new car has from its donor, and the ones it has none of.
-fn rest(donor: &str) -> [String; 2] {
-    [format!("collision, textures, tuning parts, colours and sound: {donor}'s are used"), "liveries and wraps: the new car has none".into()]
+fn rest(donor: &str, bike: bool) -> [String; 2] {
+    let (parts, gone) = if bike { ("tuning parts without a model", "liveries, wraps and tuning parts with a model: the new bike has none") } else { ("tuning parts", "liveries and wraps: the new car has none") };
+    [format!("collision, textures, {parts}, colours and sound: {donor}'s are used"), gone.into()]
 }
 
 pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
@@ -460,7 +469,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     for (f, w) in left() {
         println!("  {f}: {w}");
     }
-    for l in rest(&donor.name) {
+    for l in rest(&donor.name, v.bike) {
         println!("  {l}");
     }
     p.next(root, ask.out);
@@ -611,8 +620,13 @@ mod tests {
     #[test]
     fn only_cars_on_a_car_without_a_folding_roof() {
         let donor = lent(&[]);
-        has(why(read(&START.replace("TYPE_CAR", "TYPE_BIKE"), &donor)), &["VEHICLE_TYPE_BIKE", "only cars"]);
+        has(why(read(&START.replace("TYPE_CAR", "TYPE_BOAT"), &donor)), &["VEHICLE_TYPE_BOAT", "only cars", "motorbikes"]);
         has(why(given("", &lent(&[(joaat("type"), vec![3, 0, 0, 0])]))), &["fast is not a car", "--to"]);
+        // a bike goes on a bike, and a car does not
+        let (bike, two) = (START.replace("TYPE_CAR", "TYPE_BIKE"), lent(&[(joaat("type"), vec![7, 0, 0, 0])]));
+        assert!(read(&bike, &two).unwrap().bike && !given("", &donor).unwrap().bike);
+        has(why(read(&bike, &donor)), &["it is a motorbike and fast is not", "--to double"]);
+        has(why(given("", &two)), &["fast is a motorbike and this is a car", "--to a car"]);
         for r in ROOF_ANIMATION {
             has(why(given("", &lent(&[(num(r), joaat("roof_open").to_le_bytes().to_vec())]))), &["fast has a folding roof", "--to"]);
         }
@@ -816,7 +830,9 @@ mod tests {
 
     #[test]
     fn a_new_car_is_not_said_to_have_the_donors_liveries() {
-        let l = rest("banshee");
+        let l = rest("double", true);
+        assert!(l[0].contains("parts without a model") && l[1].contains("parts with a model: the new bike has none"), "{l:?}");
+        let l = rest("banshee", false);
         assert!(l[0].ends_with("sound: banshee's are used") && !l[0].contains("liveries"), "{}", l[0]);
         assert_eq!(l[1], "liveries and wraps: the new car has none");
     }
@@ -835,12 +851,17 @@ mod tests {
         let (own, v, h) = own(&s, &donor, "vrnew", Some(0xFFC8_1E1E)).unwrap();
         assert_eq!((v.done, h.unwrap().left[0].0.as_str()), (pairs(&[("steerWheelMult", "0.5")]), "fMystery"));
         assert_eq!((own.without.as_slice(), own.colour), (&[joaat("roof")][..], Some(0xFFC8_1E1E)));
+        assert!(!own.bare);
         let p = newcar::package(&donor, "vrnew", "New", Some(&own)).unwrap();
         let info = p.files.iter().find(|f| f.0.ends_with("vrnew/vehicleinfo.zmt")).unwrap().1;
         assert_eq!(fields_of(info, "vrnew")["_0xDF187C80"], "0.5");
         let patch: serde_json::Value = serde_json::from_slice(&p.files["data.rpf/data/vehiclehandling.zmt.patch.json"]).unwrap();
         let last = patch["patches"].as_array().unwrap().last().unwrap();
         assert!(last["xpath"].as_str().unwrap().contains("'vrnew'") && last["set"] == "1500", "{last}");
+        // a bike's copy loses the shop parts made for the donor's body
+        put(&d.join("vehicles.meta"), meta(&[&a_car("vrCar").replace("TYPE_CAR", "TYPE_BIKE")]));
+        let two = lent(&[(joaat("type"), vec![7, 0, 0, 0])]);
+        assert!(super::own(&source(&d, None).unwrap(), &two, "vrnew", None).unwrap().0.bare);
         // a wrong value names the car and the file
         put(&d.join("vehicles.meta"), meta(&[&(a_car("vrCar") + "<steerWheelMult value=\"x\" />")]));
         has(why(super::own(&source(&d, None).unwrap(), &donor, "vrnew", None)), &["vrcar in ", "vehicles.meta", "steerWheelMult"]);

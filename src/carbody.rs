@@ -130,7 +130,8 @@ static DONORS: [Donor; 5] = [
             far(&[(0, 6)], &[(0, 4)]),
         ],
     },
-    // these files are the whole bike: its mudguards, exhausts and other parts for the shop are in files of their own
+    // these files are the whole bike: its mudguards, exhausts and other parts for the shop are in files of their own.
+    // (0, 4) of the first and (0, 3) of the second have bone weights, which can't be written, so they get no trim
     Donor {
         name: "double",
         archive: "vehicles_motorbikes",
@@ -138,9 +139,9 @@ static DONORS: [Donor; 5] = [
         bike: true,
         wheelbase: 1.399,
         slots: [
-            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 3), (0, 6), (0, 4)], &[(0, 14)], &[(0, 5)]], shaders: NEAR },
-            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5), (0, 3)], &[(0, 12)], &[(0, 4)]], shaders: NEAR },
-            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5), (0, 3)], &[(0, 12)], &[(0, 4)]], shaders: LOW },
+            Slot { file: 0, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 3), (0, 6)], &[(0, 14)], &[(0, 5)]], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(0, 0)], &[(0, 1), (0, 2), (0, 5)], &[(0, 12)], &[(0, 4)]], shaders: LOW },
             Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], &[(0, 2)], &[(0, 1)]], shaders: FAR },
         ],
     },
@@ -913,15 +914,15 @@ fn named(name: &str) -> Result<&'static Donor> {
     DONORS.iter().find(|d| d.name.eq_ignore_ascii_case(name)).with_context(|| format!("{name} can't be the donor. These can: {}", names()))
 }
 
-/// Stops when `name` is not a car that can take a body and be the start of a new car, before anything slow is done.
+/// Stops when `name` is not a car or bike that can take a body and be the start of a new one, before anything slow is done.
 pub fn check_donor(name: &str) -> Result<()> {
-    let fit = || DONORS.iter().filter(|d| !d.folds && !d.bike);
-    let names = || {
-        let all: Vec<_> = fit().map(|d| d.name).collect();
+    let fit = || DONORS.iter().filter(|d| !d.folds);
+    let names = |bike| {
+        let all: Vec<_> = fit().filter(|d| d.bike == bike).map(|d| d.name).collect();
         let (last, rest) = all.split_last().unwrap();
-        format!("{} and {last}", rest.join(", "))
+        if rest.is_empty() { last.to_string() } else { format!("{} and {last}", rest.join(", ")) }
     };
-    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car: only {} can", names());
+    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car: only {} can, and {} for a motorbike", names(false), names(true));
     Ok(())
 }
 
@@ -932,7 +933,7 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
     let double = &DONORS[4];
     if let Some(asked) = asked {
         let d = named(asked)?;
-        ensure!(!bike || d.bike, "{} can't be the donor: it is a car, and this is a bike with two wheels. gta5 body can put it on the {}, gta5 addon takes no bikes yet", d.name, double.name);
+        ensure!(!bike || d.bike, "{} can't be the donor: it is a car, and this is a bike with two wheels. {} can take it", d.name, double.name);
         ensure!(bike || !d.bike, "{} can't be the donor: it is a bike, and this is not", d.name);
         return Ok((d, "you asked for it".to_string()));
     }
@@ -1300,15 +1301,15 @@ mod tests {
         assert_eq!(pick(frame(0.75, -0.5), None).unwrap(), "double");
         assert_eq!(pick(frame(0.75, -0.5), Some("Double")).unwrap(), "double");
         let e = format!("{:#}", pick(frame(0.75, -0.5), Some("banshee")).unwrap_err());
-        assert!(e.contains("banshee can't be the donor: it is a car") && e.contains("gta5 body can put it on the double"), "{e}");
+        assert!(e.contains("banshee can't be the donor: it is a car") && e.ends_with("double can take it"), "{e}");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("double")).unwrap_err());
         assert!(e.contains("double can't be the donor: it is a bike"), "{e}");
-        // a new car takes no donor with a folding roof, and no bike
-        for name in ["cheetah", "zion2", "double"] {
+        // a new car takes no donor with a folding roof
+        for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
-            assert!(e.contains(name) && e.ends_with("only banshee, stanier and boxville can"), "{e}");
+            assert!(e.contains(name) && e.ends_with("only banshee, stanier and boxville can, and double for a motorbike"), "{e}");
         }
-        assert!(["banshee", "Stanier", "boxville"].iter().all(|d| check_donor(d).is_ok()));
+        assert!(["banshee", "Stanier", "boxville", "double"].iter().all(|d| check_donor(d).is_ok()));
     }
 
     /// The size is looked at first: the whole file would go into memory.

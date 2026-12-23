@@ -350,16 +350,16 @@ enum Gta5Cmd {
         #[arg(long, requires = "map")]
         game: Option<PathBuf>,
     },
-    /// Write a mod that adds a GTA V add-on car as a new car: its converted body, its own handling and the values of its
+    /// Write a mod that adds a GTA V add-on car or motorbike as a new one: its converted body, its own handling and the values of its
     /// vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound
     Addon {
         /// The add-on car's folder, with its .meta files anywhere in it
         dir: PathBuf,
-        /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee)
+        /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee), and double for a motorbike
         #[arg(long)]
         to: String,
         /// A folder with three models you converted yourself (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`). Without it the
-        /// car's own .yft files are converted, and --to is banshee, stanier or boxville
+        /// car's own .yft files are converted, and --to is banshee, stanier or boxville, or double for a motorbike
         #[arg(long)]
         body: Option<PathBuf>,
         /// The car in the folder, by its model name, when it has more than one

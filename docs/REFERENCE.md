@@ -1753,7 +1753,7 @@ vicerpf mod install <game folder> mymod
   `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
   files out with OpenIV first.
 - `--to` is the game's car to build on: `banshee`, `stanier` or `boxville`. Pick the one closest in size, with the
-  same doors. With `--body` it can be any car without a folding roof. It takes no bikes yet, only `gta5 body` does.
+  same doors. With `--body` it can be any car without a folding roof. A motorbike goes on `double`.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`.
   Without a `<model>_hi.yft` it uses the one there is. The command says what will look wrong. It stops when there is no
   `<model>.yft`, and when two of them have the same name. It also stops at a `.yft` from GTA V Enhanced.
@@ -1779,11 +1779,14 @@ These don't:
 
 - its own collision, tuning parts, sound and textures. The new car has the stock car's.
 - its liveries. The new car has none, and none of the stock car's wraps either.
+- on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
+  body, so the shop doesn't offer them for the new bike.
 - its make. If the stock car has another make, the new car has none.
 - flags that go with the stock car's parts, such as the ones for extras and liveries.
 
 A `.meta` file that is broken or over 4 MB is skipped, and the command names it. It stops when the car itself can't be
-read, when two files give the same car different values, and when the add-on is not a car.
+read, when two files give the same car different values, and when the add-on is not a car or a
+motorbike. It also stops when a motorbike is given a car to build on, or a car the `double`.
 
 ## New cars
 

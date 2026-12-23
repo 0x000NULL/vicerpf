@@ -220,6 +220,8 @@ pub struct Own {
     pub colour: Option<u32>,
     /// the slots whose part the new body already has in it, as their hash: the layout loses it
     pub without: Vec<u32>,
+    /// the shop loses every part that has a model, but for the chassis: they are made for the donor's body
+    pub bare: bool,
     /// changes to the new handling record
     pub handling: Vec<Value>,
 }
@@ -305,12 +307,16 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
             e.set(car, f, v)?;
         }
     }
+    let mut worn = Vec::new();
+    if own.is_some_and(|o| o.bare) {
+        worn.extend(list.iter().filter(|i| is(i, PART) && entries(**i, &tag("elements")).next().is_some()).map(|i| text(*i, &name)));
+    }
     for (at, l) in [(kit, KIT_PARTS), (layout, LAYOUT_PARTS)] {
         for i in entries(at, l) {
             let t = i.text().unwrap_or("").trim();
             if chassis == Some(t) {
                 e.put(i, &hash(&chassis_name(new)));
-            } else if wraps.contains(t) || at == layout && without.contains(&t) {
+            } else if wraps.contains(t) || at == layout && without.contains(&t) || at == kit && worn.contains(&t) {
                 e.delete(i);
             }
         }
@@ -1033,7 +1039,7 @@ pub(crate) mod tests {
 
     fn an_own() -> Own {
         let handling = json!({ "xpath": "//Item[_0x93DB5464='vrcar1']/_0x00000071", "set": "99" });
-        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], handling: vec![handling] }
+        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], bare: false, handling: vec![handling] }
     }
 
     /// The new car's chassis part and body element have names of their own and its model, the kit and the layout name
@@ -1061,6 +1067,25 @@ pub(crate) mod tests {
             let i = info(&d, "fast", "vrcar1", Some(&Own::default())).unwrap();
             assert_eq!(i.class, 6);
             assert_eq!(shown(&i.bytes, ITEMS), want("6", "77", &["p_seat", "vrcar1_chassis", "p_roof"], 0xFF11_2233), "{loose}");
+        }
+    }
+
+    /// The shop of a bare one keeps the chassis and the parts without a model, and the layout stays as it is.
+    #[test]
+    fn a_bare_one_has_no_shop_parts_with_a_model() {
+        let d = with_body(&[], false).info;
+        // the seat part loses its element
+        let x = xml(&d).unwrap();
+        let doc = Document::parse(&x).unwrap();
+        let mut e = Edits::default();
+        let seat = items(&doc, ITEMS).unwrap().into_iter().find(|i| is(i, PART) && text(*i, &tag("name")) == hash("p_seat")).unwrap();
+        entries(seat, &tag("elements")).for_each(|i| e.delete(i));
+        let d = put(&d, &e.apply(&x)).unwrap();
+        let hashes = |n: &[&str]| n.iter().map(|n| hash(n)).collect::<Vec<_>>().join(" ");
+        for (bare, want) in [(false, &["vrcar1_chassis", "p_roof", "p_seat"][..]), (true, &["vrcar1_chassis", "p_seat"])] {
+            let made = shown(&info(&d, "fast", "vrcar1", Some(&Own { bare, ..Own::default() })).unwrap().bytes, ITEMS);
+            let of = |ty: &str| made.iter().find(|i| i.0 == ty).unwrap().1[4].clone();
+            assert_eq!((of(KIT), of(LAYOUT)), (hashes(want), hashes(&["p_seat", "vrcar1_chassis", "p_roof"])), "{bare}");
         }
     }
 

@@ -401,9 +401,14 @@ fn read_meshlets(r: &R, md: usize, n: usize) -> Result<Vec<Meshlet>> {
     let bones = r.u16(md + 2)? & TABLE != 0;
     ensure!(table + if bones { 2 * count } else { 0 } <= r.d.len(), "the meshlets run past the end");
     let mut starts = Vec::with_capacity(count + 1);
+    // a meshlet's first triangle has 16 bits, so past 65,535 it starts at 0 again
+    let (mut low, mut rounds) = (0, 0);
     for k in 0..count {
         let (w, f) = (r.u16(md + 12 + 16 * k)? as usize, r.u16(md + 16 + 16 * k)? as usize);
-        starts.push((f | (w >> 14 & 1) << 16, r.u16(md + 18 + 16 * k)? as usize));
+        let t = r.u16(md + 18 + 16 * k)? as usize;
+        rounds += (t < low) as usize;
+        low = t;
+        starts.push((f | (w >> 14 & 1) << 16, rounds << 16 | t));
     }
     starts.push((references, triangles));
     let mut out = Vec::with_capacity(count);
@@ -916,6 +921,23 @@ pub(crate) mod tests {
         }
         d.extend(physical);
         d
+    }
+
+    /// The number of a meshlet's first triangle has 16 bits: the ones after 65,535 are read where they are.
+    #[test]
+    fn more_triangles_than_16_bits_count_are_read() {
+        let all: Vec<Meshlet> = (0..1030u32).map(|k| meshlet(vec![[k % 2, 2, 3]; MESHLET], k as u16)).collect();
+        let mut block = vec![0; 16];
+        block.extend(meshlet_block(&all, &SQUARE, 0xC002).unwrap());
+        assert_eq!(R { d: &block, virt: 16 }.u32(16 + 4).unwrap(), 131_840);
+        let read = read_meshlets(&R { d: &block, virt: 16 }, 16, 4).unwrap();
+        assert!(read.len() == all.len() && read.iter().zip(&all).all(|(a, b)| (&a.triangles, a.bone) == (&b.triangles, b.bone)));
+        // a start that goes back in a small one is still refused
+        let mut small = vec![0; 16];
+        small.extend(meshlet_block(&all[..3], &SQUARE, 0xC002).unwrap());
+        small[16 + 18 + 16 * 2..][..2].copy_from_slice(&5u16.to_le_bytes());
+        let e = read_meshlets(&R { d: &small, virt: 16 }, 16, 4).err().expect("refused");
+        assert!(format!("{e:#}").contains("meshlet 1 is out of range"), "{e:#}");
     }
 
     #[test]
