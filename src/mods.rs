@@ -152,7 +152,7 @@ pub fn loader_too_old<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>)
     } else {
         "No released loader can do it yet: until one can, leave such a mod out (`vicerpf mod uninstall <name>`).".into()
     };
-    Some(format!("{which} is too old for a mod that adds a pack of its own: the game stops at start. The mount table (appdata0.rpf/install.dat) is changed here, so check whether a pack is added. {fix}"))
+    Some(format!("{which} is too old for a mod that adds a pack of its own: the game can't mount it and may stop at start. The mount table (appdata0.rpf/install.dat) is changed here, so check whether a pack is added. {fix}"))
 }
 
 /// `loader_missing` and `loader_too_old`, those that apply.

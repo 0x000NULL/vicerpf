@@ -625,7 +625,7 @@ UTF-8. A refusal names the file and says what to give instead.
   pair the same way: `<Item new="1" key="...">`, anywhere among the others. The key can be a hash, a name or a number,
   as the others in the map are. A map that would be more than 7/8 full is
   refused, and so are a first pair in an empty map (`n="0"`) and a changed key. A new pair in the mount table (`appdata0.rpf/install.dat`) works in the game: it mounts a pack of your own, whose change set then
-  runs. That needs a mod loader newer than v0.2.5: with v0.2.5 or older the game does not find the added archive and stops at start. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
+  runs. That needs a mod loader newer than v0.2.5: with v0.2.5 or older the game does not find the added archive, and stops at start if the pack is in the start-up set. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
   (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
@@ -1241,8 +1241,9 @@ sizes, and with the texture's own image every chunk equal to the game's chunk in
 ### A pack of your own
 
 New props can go in a pack of your own, so no big archive of the game has to be built again. Two such packs drew their
-prop in the game (LARP, with a mod loader newer than v0.2.5). With v0.2.5 or older the game stops at start. The two
-ways below differ in when the pack is mounted and in how the game is told to load the `.ztyp`.
+prop in the game (LARP, with a mod loader newer than v0.2.5). v0.2.5 and older can't add an archive, so the pack isn't
+mounted: the last row of the table says what happens then. The two ways below differ in when the pack is mounted and
+in how the game is told to load the `.ztyp`.
 
 1. Make the two inner archives with `repack --only --like`: one from a stock archive of props with your `.zdr`, one from
    a stock `_metadata.rpf` with your `.ztyp`. `--only` leaves the stock entries out. Give each file its real name.
@@ -1250,8 +1251,9 @@ ways below differ in when the pack is mounted and in how the game is told to loa
    two archives as `$(target)/data/<file>.rpf`, type `RPF_FILE`, and `setup2.xml` puts it in `GROUP_DEFAULT`.
 3. Build the pack from a folder with those files in it: `repack <stock pack .rpf> <folder> --only -o <name>.rpf`.
 4. Copy it to `rpf/pack/<name>/<name>.rpf` in the mods folder. `mod install` can't carry a whole new pack yet.
-5. Add three pairs to the mount table (`appdata0.rpf/install.dat`), as FORMAT.md says under "Which archives the game
-   mounts", and their keys to one install set.
+5. Add three pairs to the mount table (`appdata0.rpf/install.dat`): copy the three of a stock pack, give each a key of
+   its own and change the fields FORMAT.md names under "Which archives the game mounts". Then add the keys to one
+   install set.
 
 | | At session start | At game start |
 |---|---|---|

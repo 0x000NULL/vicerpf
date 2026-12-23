@@ -489,6 +489,9 @@ The texts are 16 bytes: the text, zeros, and 0x80 plus the length in the last by
 - Type `_0x82E51B81`, the pack: `_0xC3A2F469` is the joaat of its name, `_0xDDE5F5FB` its device, `_0x2E556633` the joaat
   of the change set group to run, or 0.
 
+The pairs have more fields, and some of them aren't 0. For a new pack copy the three pairs of a stock one and change
+these.
+
 An install set (type `_0x720F3999`) lists such keys in `_0xB0A4DA95`, and the game mounts a set at a time: 0xC1FA30C2 when it
 starts (0x141DAC680), 0xAEE74B7D when a session starts (0x1421B7716). A failed mount in the first one stops the game
 (`int3` at 0x141DAC734), one in the second is silent. In the second set the group is 0, as in `core_restofworld`, and
