@@ -475,8 +475,8 @@ fn texts(own: &[String]) -> Vec<(String, String)> {
 }
 
 /// The patch that puts our pack in `appdata0.rpf/install.dat`, whose XML is `xml`: the archive's place, its mount and the
-/// pack, and the three in the set the game reads when a session starts. A pack that fails there is left out and the game
-/// goes on. As a patch it goes together with other mods that have a pack.
+/// pack, and the three in the set the game reads when a session starts. If one of them fails there, the game undoes the
+/// whole set, its own packs too. As a patch it goes together with other mods that have a pack.
 fn installed(xml: &str) -> Result<String> {
     pack_installed(xml, PACK, "peds", "the game's install.dat already has a pack of peds made with vicerpf: uninstall that mod first, and make all your peds in one folder")
 }
@@ -506,7 +506,7 @@ pub(crate) fn pack_installed(xml: &str, pack: &str, what: &str, taken: &'static 
         (
             "pack",
             "82E51B81",
-            value("C3A2F469", "0xEFDD5F9B")
+            value("C3A2F469", &format!("0x{:08X}", joaat(pack))) // the pack the row asks for, `nameHash` in its setup2.xml
                 + &value("2E556633", "0x22AD50C6")
                 + &empty("48FF35FE")
                 + &empty("90D233BA")
@@ -1214,6 +1214,13 @@ mod tests {
         // after the last pack of the game, and the others stay
         assert_eq!(p[3]["xpath"], "/_0xD457AB07/_0xC897AF02/Item[@key='0xAEE74B7D']/value/_0xB0A4DA95/Item[text()='0x00000002']");
         assert_eq!(p[3]["replace"], format!("<Item>0x00000002</Item><Item>{}</Item><Item>{}</Item><Item>{}</Item>", new[0], new[1], new[2]));
+        // the row asks for the pack by the name its setup2.xml gives
+        for pack in ["q", "v"] {
+            let out: serde_json::Value = serde_json::from_str(&pack_installed(xml, pack, "map", "taken").unwrap()).unwrap();
+            let asked = format!("<_0xC3A2F469>0x{:08X}</_0xC3A2F469>", joaat(pack));
+            assert!(out["patches"][2]["add"].as_str().unwrap().contains(&asked), "{pack}");
+            assert!(pack_texts(pack, &[], &[])[1].1.contains(&format!("<nameHash>{pack}</nameHash>")));
+        }
         assert!(installed(&xml.replace("0x00000001", &new[2])).unwrap_err().to_string().contains("already"));
         assert!(installed(&xml.replace("0xAEE74B7D", "0x1")).unwrap_err().to_string().contains("another make"));
         assert!(installed(&xml.replace("n=\"1\"", "n=\"2\"")).unwrap_err().to_string().contains("another make"));

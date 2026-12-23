@@ -66,7 +66,7 @@ const MOST_PIXELS: u64 = 8192 * 8192;
 /// The most things a mod may place, and the most props they may become.
 const MOST_PLACED: usize = 100_000;
 
-/// The most collision files a map gets, and the most bytes of the mod's `.ybn` files that go into them. An interior that
+/// The most collision files a map gets, and the most bytes of the mod's own collision that go into them. An interior that
 /// is placed many times has its own copy at each place.
 const MOST_GROUND: (usize, u64) = (4096, 512 << 20);
 
