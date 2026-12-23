@@ -658,7 +658,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
         let name = ctx.name(e);
         let base = match raws.remove(&i) {
             Some((path, _, Some(_))) => {
-                r.errors.push(format!("{path}: a resource file (RSC8 or VRES) with converted files for the same entry after it: give one or the other"));
+                r.errors.push(format!("{path}: a resource file (RSC8 or VRES) with converted files for the same entry: give one or the other"));
                 continue;
             }
             Some((_, bytes, None)) => bytes,
