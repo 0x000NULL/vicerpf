@@ -505,6 +505,12 @@ pub(crate) fn key(stem: &str) -> u64 {
     }
 }
 
+/// The store a texture with a new name goes in when a car uses it, from the game folder: the last bit of its hash picks
+/// one of two (docs/FORMAT.md, the index reader).
+pub(crate) fn vehicle_store(hash: u64) -> PathBuf {
+    Path::new("data/ttdb/vehicles").join(format!("ttdb_vehicles_loose_{}_1.ttpf", hash & 1))
+}
+
 /// A texture's new chunks.
 pub struct Edit {
     pub hash: u64,

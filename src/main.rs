@@ -6,6 +6,7 @@
 
 mod awc;
 mod bound;
+mod cartex;
 mod catalog;
 mod clip;
 mod map;

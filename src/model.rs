@@ -113,6 +113,10 @@ impl R<'_> {
     }
     /// The models of the model list at `l`, when it is one.
     pub(crate) fn models(&self, l: usize) -> Option<Vec<usize>> {
+        self.models_within(l, &mut { usize::MAX })
+    }
+    /// The same, taking each geometry it looks at off `left`. At 0 there is no answer.
+    pub(crate) fn models_within(&self, l: usize, left: &mut usize) -> Option<Vec<usize>> {
         let (a, n) = (self.v(l)?, self.u16(l + 8).ok()? as usize);
         if n == 0 || n > 64 {
             return None;
@@ -121,7 +125,11 @@ impl R<'_> {
         let ms = ms?;
         for &m in &ms {
             let (ga, gn) = (self.v(m + 8)?, self.u16(m + 0x36).ok()? as usize);
-            if gn == 0 || gn > 1024 || !(0..gn).all(|i| self.v(ga + 8 * i).is_some_and(|g| self.geometry_like(g))) {
+            let mut look = |i| {
+                *left = left.saturating_sub(1);
+                *left > 0 && self.v(ga + 8 * i).is_some_and(|g| self.geometry_like(g))
+            };
+            if gn == 0 || gn > 1024 || !(0..gn).all(&mut look) {
                 return None;
             }
         }

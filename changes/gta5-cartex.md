@@ -1,0 +1,1 @@
+- docs/FORMAT.md says what a model's shader names and draw kinds are, and where a geometry's shader number is.

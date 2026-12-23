@@ -423,8 +423,7 @@ fn for_stores(d: &[u8], map: &str, game: &Path, stores: &Stores) -> Result<(Vec<
             places.push((p.strip_prefix(game).with_context(|| p.display().to_string())?.to_path_buf(), Some((w.width, w.height, w.dxgi))));
         }
         if places.is_empty() {
-            // the store a new name belongs in goes by its hash's last bit (docs/FORMAT.md, the index reader)
-            places.push((Path::new("data/ttdb/vehicles").join(format!("ttdb_vehicles_loose_{}_1.ttpf", hash & 1)), None));
+            places.push((crate::ttpf::vehicle_store(hash), None));
         }
         let png = match as_png(t) {
             Ok(png) => png,

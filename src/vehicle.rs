@@ -29,7 +29,7 @@ const VEHICLE: u32 = 0xFB1F_80FF;
 const UNSET: u32 = 0xFFFF_00FF;
 /// The texture hash a shader names when it has no texture (docs/FORMAT.md, "Models").
 const NO_TEXTURE: u64 = 0x5D7A_3A87_CC19_967D;
-/// The name hash of the paint shader, which is the body panels' (its name is not known). Of the 324
+/// The name hash of the paint shader, which is the body panels': joaat("standard_vehicle_2lyr"). Of the 324
 /// `_hi` fragments of one-word names (the vehicles), 320 have it, and in them it is the untextured
 /// shader with most vertices; it holds 34.8 of the 35.9 million vertices of untextured shaders. In a
 /// picture of the phoenix with each shader's materials in a colour of its own, the body, the doors and

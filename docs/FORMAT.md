@@ -2215,7 +2215,18 @@ dictionary's or a fragment's drawables without their own roots.
   the name, u32 }`: for a texture, the second word / 4 is its place among the texture pointers
   (0xC8E8C282 `DiffuseTex`, 0x1E77BF4C `BumpTex`, 0xC6F46E79 `SpecularTex`). A texture object's +0x30
   points to its name record, whose +8 is the hash the texture stores are keyed by; 0x5D7A3A87CC19967D
-  stands for no texture.
+  stands for no texture. The u32 at -8 from there is the joaat of the same name. Whether the game reads it is not known,
+  so vicerpf changes both.
+- A shader's name hash is the joaat of its effect's name: 0x412DA645 `standard_vehicle` (one texture on plain
+  parts), 0x4AA38282 `standard_vehicle_2lyr` (paint and trim), 0x476AC73A `standard_vehicle_2lyr_lod`,
+  0x4D2B05E7 `standard_vehicle_2lyr_cutout`, 0xFA9CC069 `standard_vehicle_glass`.
+- Shader numbers and draw kinds, from 34 files of 28 cars (786 shaders with textures): a model's +0x20 points to its
+  shader numbers, a u16 per geometry (+0x36 counts them). A shader record is 0x40 bytes, and its +0x39 is the draw
+  kind: 0 solid, 1 see-through, 2 decal, 3 with holes. The u16 at a drawable's +0x80 + 4 * level has the bit
+  1 << kind for each kind in that level, and 0xFF in its high byte. What the game does without the bit was not tried.
+  The record, the values, the texture pointers, the parameter table, the texture objects and the name records of a
+  shader each have one pointer to them in the file, so one shader can be written over without changing another
+  (src/cartex.rs). The texture pointers come right after the values.
 - The parameter table, as far as vicerpf reads it (from the vehicle and ped shaders, not from the
   executable): byte +1 is the number of texture entries and byte +4 the number of all entries (a shader
   with 23 texture entries and 75 others has 0x62 there, one with 7 and 59 has 0x42). The other entries
@@ -2608,8 +2619,8 @@ Each is a PSO resource (Text tables and other PSO resources), read as follows:
   recipe (most are aircraft, boats and trailers). What it stands for (a placeholder, a livery) was not
   found.
 - vicerpf gives a vehicle fragment (all three levels of detail) the colour of its vehicle's first recipe
-  as the base colour factor of every material of the paint shader (name hash 0x4AA38282, its name is not
-  known; where no untextured material has it, every untextured material) that names 0x5D7A3A87CC19967D (no texture) as its DiffuseTex: 9 of the 34 materials of
+  as the base colour factor of every material of the paint shader (name hash 0x4AA38282,
+  `standard_vehicle_2lyr`; where no untextured material has it, every untextured material) that names 0x5D7A3A87CC19967D (no texture) as its DiffuseTex: 9 of the 34 materials of
   picador_hi.zft with its wheels, 8 of the 32 of phoenix_hi.zft (every untextured shader was painted
   before: 13 of 35 and 12 of 33). The shader is told by what it carries: 320 of the 324 `_hi`
   fragments of one-word names (the vehicles) have it, and in them it is the untextured shader with most

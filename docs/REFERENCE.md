@@ -394,7 +394,7 @@ Each entry goes to its own path under the output folder, by what it holds:
   vehicles have recipes): a vehicle fragment (`picador.zft`, `picador_mid.zft`, `picador_hi.zft`)
   gets its first recipe's colour on the materials of its paint shader that name no texture, unless that
   colour is magenta (22 vehicles, what it stands for not known: those stay plain). The paint shader is
-  the one of the body panels, told by its name hash 0x4AA38282 (its name is not known): 320 of the 324
+  the one of the body panels, told by its name hash 0x4AA38282 (`standard_vehicle_2lyr`): 320 of the 324
   vehicle `_hi` fragments have it, and in them it holds 34.8 of the 35.9 million vertices of untextured
   shaders; in a picture of a vehicle with each shader's materials in a colour of its own, the body, the
   doors and the bonnet are its. Lamp panels, trim strips and every other untextured shader get no
