@@ -620,6 +620,8 @@ impl<'a> Doc<'a> {
 
     #[allow(clippy::too_many_arguments)]
     fn walk_value(&self, m: &Member, mems: &[Member], at: usize, room: usize, tag: &str, depth: usize, out: &mut Out) -> Result<()> {
+        // an array or map can name itself as its own element, and never gets to `walk_struct`
+        ensure!(depth < 96, "PSIN nested too deep");
         let d = depth + 1;
         // a file's values each have bytes of their own, so 8 walks and value bytes per byte of the file
         // means repeats; every PSIN file and PSO resource of the package stays under it (the surveys)
@@ -1840,6 +1842,35 @@ pub(crate) mod tests {
             let e = format!("{:#}", apply(&d, 0, &x.replacen(&format!("key=\"{was}\""), &format!("key=\"{new}\""), 1)).unwrap_err());
             assert!(e.contains("a pair's key cannot change"), "{kt}: {e}");
         }
+    }
+
+    /// A map whose value is that same map, and an array whose element is that same array, stop with an error.
+    #[test]
+    fn a_map_or_array_in_itself_is_refused() {
+        let step = 16 + 16 * 24;
+        let mut table = vec![0u8; step];
+        table[..16].fill(0x80);
+        table[0] = 0;
+        // slot 0: key 0, then a map: one group, one pair, block 1, which is this table
+        table[16 + 8..16 + 24].copy_from_slice(&[u32s(&[1, 1]), 1u64.to_le_bytes().to_vec()].concat());
+        table.resize(100_000, 0);
+        let mut root = u32s(&[1, 1]);
+        root.extend(1u64.to_le_bytes());
+        let top: &[_] = &[(0x51, 0, 117, 0, 0x20001), (0x100, 0, 74, 0, 0), (0x100, 0, 117, 0, 0x20001)];
+        let group: &[_] = &[(0x93C4_95AF, 16, 80, 1, 16), (0x100, 0, 5, 0, 0xB1)];
+        let one: &[_] = &[(0x6098_A50E, 0, 74, 0, 0), (0x063F_A3F2, 8, 117, 0, 0x20001)];
+        let d = psin(&[(0xB0, table), (0xC2, root)], &[(0xC2, 0x10, top), (0xB0, step as u32, group), (0xB1, 24, one)], 2);
+        let e = format!("{:#}", to_xml(&d, 0, &Dict(&|_| None)).unwrap_err());
+        assert!(e.contains("nested too deep"), "{e}");
+        // an array (82: reference, count) of one array, which is itself
+        let mut a = 1u64.to_le_bytes().to_vec();
+        a.extend(1u64.to_le_bytes());
+        let root = a.clone();
+        a.resize(100_000, 0);
+        let top: &[_] = &[(0x51, 0, 82, 1, 0), (0x100, 0, 82, 1, 0)];
+        let d = psin(&[(0xB0, a), (0xC2, root)], &[(0xC2, 0x10, top)], 2);
+        let e = format!("{:#}", to_xml(&d, 0, &Dict(&|_| None)).unwrap_err());
+        assert!(e.contains("nested too deep"), "{e}");
     }
 
     /// A pair past the last group is in the first one; one a group with room comes before is not where the game looks, so
