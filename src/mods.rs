@@ -189,7 +189,7 @@ fn takes_new_packs(dll: &[u8]) -> bool {
 }
 
 /// Whether the release at LOADER_URL does (`takes_new_packs`). To set again whenever LOADER_URL moves.
-const RELEASE_TAKES_NEW_PACKS: bool = false;
+const RELEASE_TAKES_NEW_PACKS: bool = true;
 
 const LOADER: &str = "vicerpf_mods.dll";
 
@@ -199,8 +199,8 @@ pub fn loader_beside() -> Option<PathBuf> {
 }
 
 /// The loader release this vicerpf takes, from the loader's own repository, and that file's SHA-256.
-pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.5/vicerpf_mods.dll";
-const LOADER_SHA256: &str = "345c13d16087f68435574a35525fad9b110b6db51bbcfe0513bc300c277df789";
+pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.6/vicerpf_mods.dll";
+const LOADER_SHA256: &str = "39d4168ec53962440be1646e64f3c86f225d43780ff1a9c368ae4d6e8a11580a";
 
 fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;

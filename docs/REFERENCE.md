@@ -625,7 +625,7 @@ UTF-8. A refusal names the file and says what to give instead.
   pair the same way: `<Item new="1" key="...">`, anywhere among the others. The key can be a hash, a name or a number,
   as the others in the map are. A map that would be more than 7/8 full is
   refused, and so are a first pair in an empty map (`n="0"`) and a changed key. A new pair in the mount table (`appdata0.rpf/install.dat`) works in the game: it mounts a pack of your own, whose change set then
-  runs. That needs a mod loader newer than v0.2.5: with v0.2.5 or older the game does not find the added archive, and stops at start if the pack is in the start-up set. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
+  runs. That needs mod loader v0.2.6 or newer: with an older one the game does not find the added archive, and stops at start if the pack is in the start-up set. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
   (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
@@ -1243,7 +1243,7 @@ sizes, and with the texture's own image every chunk equal to the game's chunk in
 ### A pack of your own
 
 New props can go in a pack of your own, so no big archive of the game has to be built again. Two such packs drew their
-prop in the game (LARP, with a mod loader newer than v0.2.5). v0.2.5 and older can't add an archive, so the pack isn't
+prop in the game (LARP, with a test build of the mod loader). It needs mod loader v0.2.6 or newer. Older ones can't add an archive, so the pack isn't
 mounted: the last row of the table says what happens then. The two ways below differ in when the pack is mounted and
 in how the game is told to load the `.ztyp`.
 
@@ -1515,8 +1515,8 @@ bulldozer's wire mesh its colour and its holes both showed.
 
 `vicerpf gta5 addon <folder> --to banshee` turns a GTA V add-on car into a mod that adds it to GTA VI.
 Three added cars, with models given by `--body`, have been driven in the game with a test loader. `gta5 addon` making the
-body from the `.yft` files itself has not been tried in the game yet. No released mod loader can load an added car yet, so the car doesn't work for
-players for now.
+body from the `.yft` files itself has not been tried in the game yet. The new car needs mod loader v0.2.6
+or newer.
 
 The new car is a copy of the game's car that `--to` names. It gets the add-on's values, handling and body. The game's
 own car stays as it is.
@@ -1565,7 +1565,7 @@ read, when two files give the same car different values, and when the add-on is 
 ## New cars
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
-No released mod loader can load an added car yet, so the car doesn't work for players for now. Copies of a car, a bike
+The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike
 and a truck have been driven in the game with a test loader. A copy of the banshee came out black there and didn't take
 paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
 
