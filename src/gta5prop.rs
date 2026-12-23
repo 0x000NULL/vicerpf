@@ -345,6 +345,7 @@ mod tests {
             drawable: model::Drawable { geometries: Vec::new(), diffuse: Vec::new(), bump: Vec::new(), bones: Vec::new(), name: String::new() },
             maps: vec![(name("wood"), name("wood_n")), (name("Wood"), None), (None, None)],
             collision: ydr::Collision::default(),
+            lights: Vec::new(),
             left: vec![(name("tangents").unwrap(), name("not converted yet").unwrap())],
         };
         m.collision.triangles.push(([0, 1, 2], 0));

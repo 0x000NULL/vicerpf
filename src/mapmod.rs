@@ -3,6 +3,7 @@
 //! model of the game changes. An interior comes as its models and its collision, not as rooms.
 
 use crate::carwrite::Mesh;
+use crate::model::Geometry;
 use crate::newped::{archive, archive_with, item, named, pack_installed, pack_texts, write_folder};
 use crate::place::{self, Box3, Spot};
 use crate::psin::Dict;
@@ -38,6 +39,12 @@ const LAMP: &str = "prop_am_light_flush_bowl_04a";
 const LAMP_BOX: Box3 = ([-0.25, -0.25, -0.15], [0.25, 0.25, 0.0]);
 const LAMP_SEEN: f32 = 60.0;
 const LAMP_TYPES: (&str, &str) = ("levels.rpf/levels/americas/props/lighting/am_lights_int_ceiling_metadata.rpf", "am_lights_int_ceiling.ztyp");
+
+/// How far above a light of the mod its lamp's ceiling can be. In two real mods it is 0.03 to 0.45 m. A lamp on a pole or
+/// under a roof has none so near, and gets no ceiling lamp.
+const CEILING: f32 = 1.0;
+/// The most lamps that are hung without being asked for.
+const MOST_LAMPS: usize = 128;
 
 /// The prop's texture parameters: colour, normal map, and the one for shine. All three are changed.
 const DIFFUSE: u32 = 0xC8E8_C282;
@@ -101,8 +108,9 @@ pub struct Ask<'a> {
     pub turn: f32,
     /// folders and files of the mod to leave out, by name
     pub skip: &'a [String],
-    /// where to hang a lamp of the game, in GTA VI
+    /// where to hang a lamp of the game, in GTA VI. Without any, one hangs at each light of the mod that is under a ceiling
     pub lamps: &'a [[f32; 3]],
+    pub no_lamps: bool,
     pub out: &'a Path,
 }
 
@@ -682,6 +690,35 @@ fn lamps(zmap: &(Vec<u8>, u64), ztyp: &(Vec<u8>, u64), set: &str, spots: &[[f32;
     }
 }
 
+/// The point of the model right above `p`, when it is at most `CEILING` up.
+fn ceiling(geometries: &[Geometry], p: [f32; 3]) -> Option<[f32; 3]> {
+    let corners = |g: &Geometry, t: &[u32]| Some([*g.positions.get(t[0] as usize)?, *g.positions.get(t[1] as usize)?, *g.positions.get(t[2] as usize)?]);
+    let height = |[a, b, c]: [[f32; 3]; 3]| {
+        let side = |a: [f32; 3], b: [f32; 3]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+        let (x, y, z) = (side(b, c), side(c, a), side(a, b));
+        let all = x + y + z;
+        // a wall has no size seen from below
+        ((x >= 0.0 && y >= 0.0 && z >= 0.0 || x <= 0.0 && y <= 0.0 && z <= 0.0) && all.abs() > 1e-6).then(|| (x * a[2] + y * b[2] + z * c[2]) / all)
+    };
+    let hits = geometries.iter().flat_map(|g| g.indices.chunks_exact(3).filter_map(move |t| height(corners(g, t)?)));
+    hits.filter(|z| (0.0..=CEILING).contains(&(z - p[2]))).min_by(f32::total_cmp).map(|z| [p[0], p[1], z])
+}
+
+/// Where the mod's own lamps hang, in GTA V: `lights` has the points of each model. Two within 1 m are one.
+fn hung(stands: &[Stand], lights: &BTreeMap<u32, Vec<[f32; 3]>>) -> Vec<[f32; 3]> {
+    let mut out: Vec<[f32; 3]> = Vec::new();
+    for s in stands {
+        for l in lights.get(&s.model).into_iter().flatten() {
+            let v = place::turned(s.rotation, [l[0] * s.scale[0], l[1] * s.scale[0], l[2] * s.scale[1]]);
+            let p: [f32; 3] = std::array::from_fn(|k| s.position[k] + v[k]);
+            if out.len() <= MOST_LAMPS && !out.iter().any(|q| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f32>() < 1.0) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 /// `n` of `what`.
 fn many(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
@@ -718,10 +755,11 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
             l.push(s.archetype);
         }
     }
-    let mut wanted = BTreeSet::new();
+    let (mut wanted, mut lights) = (BTreeSet::new(), BTreeMap::new());
     for h in models.keys() {
         // one that does not read is reported below
         if let Ok(x) = std::fs::read(&m.models[h].1).map_err(anyhow::Error::from).and_then(|d| ydr::read(&d, "")) {
+            lights.insert(*h, x.lights.iter().take(MOST_LAMPS).filter_map(|&p| ceiling(&x.drawable.geometries, p)).collect::<Vec<_>>());
             wanted.extend(x.maps.into_iter().filter_map(|t| t.0).map(|t| t.to_lowercase()));
         }
     }
@@ -837,8 +875,16 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     let like = crate::maprows::untagged(ctx, &maps)?.with_context(|| format!("{MAPS} has no type file to go by"))?;
     let changes: Vec<write::Change> = props.values().flatten().map(|p| named(ctx, &format!("{}.zdr", p.name), p.blocks.clone(), Some(p.virt as u64))).collect();
     let (mut on_map, mut beside) = (of(".zmap"), of(".ztyp"));
-    if !ask.lamps.is_empty() {
-        let (n, made) = lamps(&zmap, &ztyp, &format!("{set}_lamps"), ask.lamps).context("the lamps")?;
+    let mut spots = ask.lamps.to_vec();
+    if spots.is_empty() && !ask.no_lamps {
+        spots = hung(&stands, &lights).into_iter().map(|p| spot.point(p)).collect();
+        if spots.len() > MOST_LAMPS {
+            spots.truncate(MOST_LAMPS);
+            notes.push(format!("the mod has more than {MOST_LAMPS} ceiling lights, and only the first {MOST_LAMPS} got a lamp"));
+        }
+    }
+    if !spots.is_empty() {
+        let (n, made) = lamps(&zmap, &ztyp, &format!("{set}_lamps"), &spots).context("the lamps")?;
         on_map.push(file(&n, &made));
         let [(types, virt)] = place::starts(ctx, game, [LAMP_TYPES])?;
         beside.push(named(ctx, LAMP_TYPES.1, types, Some(virt)));
@@ -903,7 +949,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     } else if ctx.json {
         crate::emit(&mut std::io::stdout(), serde_json::json!({
             "written": out, "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
-            "pictures": used, "collision": solid.len(), "solid_props": with, "lamps": ask.lamps.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "notes": notes,
+            "pictures": used, "collision": solid.len(), "solid_props": with, "lamps": spots.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "notes": notes,
         }))?;
     } else {
         let [models, ground, maps, types, textures] = m.counts;
@@ -914,8 +960,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         }
         println!("  in GTA VI it goes from {} to {}", b.0.map(|v| format!("{v:.1}")).join(","), b.1.map(|v| format!("{v:.1}")).join(","));
         println!("  the point {} of the GTA V map is now at {}, turned {} degrees", at(spot.from), at(spot.at), spot.turn);
-        if !ask.lamps.is_empty() {
-            println!("  {} of the game", many(ask.lamps.len(), "lamp"));
+        if !spots.is_empty() {
+            println!("  {} of the game{}", many(spots.len(), "lamp"), if ask.lamps.is_empty() { ", where the mod has its ceiling lights" } else { "" });
         }
         left.iter().for_each(|(why, n)| println!("  left out: {n} {why}"));
         notes.iter().for_each(|n| println!("  {n}"));
@@ -989,6 +1035,27 @@ mod tests {
             near(&numbers::<4>(item, "_0x77DD4010"), &[0.0, 0.0, 0.0, 1.0]);
             assert!(item.contains(&place::hex64(LAMP)), "{item}");
         }
+    }
+
+    #[test]
+    fn the_mods_own_lights_get_a_lamp_under_the_ceiling() {
+        // a floor at 0, a ceiling at 2.5, a roof at 9, and a wall through the light
+        let flat = |z: f32| [[0.0, 0.0, z], [4.0, 0.0, z], [4.0, 4.0, z], [0.0, 4.0, z]];
+        let positions: Vec<[f32; 3]> = [flat(0.0), flat(9.0), flat(2.5)].concat().into_iter().chain([[1.0, 0.0, 0.0], [1.0, 4.0, 0.0], [1.0, 4.0, 3.0]]).collect();
+        let indices = (0..3).flat_map(|k| [0, 1, 2, 0, 3, 2].map(|i| i + 4 * k)).chain([12, 13, 14, 0, 1, 99]).collect();
+        let g = [Geometry { positions, uvs: None, more_uvs: Vec::new(), normals: Vec::new(), indices, shader: 0, joints: Vec::new(), weights: Vec::new() }];
+        assert_eq!(ceiling(&g, [1.0, 3.0, 2.05]), Some([1.0, 3.0, 2.5]));
+        assert_eq!(ceiling(&g, [3.0, 1.0, 2.05]), Some([3.0, 1.0, 2.5]));
+        assert_eq!([[1.0, 3.0, 1.0], [1.0, 3.0, 2.6], [5.0, 3.0, 2.3]].map(|p| ceiling(&g, p)), [None; 3], "too low, above it, beside it");
+        // a quarter turn, twice as wide; the second light is within 1 m of the first
+        let stand = |x: f32| Stand { model: 7, archetype: 7, position: [x, 0.0, 5.0], rotation: back(QUARTER), scale: [2.0, 1.0], lod: 50.0 };
+        let lights = BTreeMap::from([(7, vec![[1.0, 0.0, 2.5], [1.2, 0.0, 2.5]])]);
+        let l = hung(&[stand(10.0), stand(20.0)], &lights);
+        assert_eq!(l.len(), 2);
+        near(&l[0], &[10.0, 2.0, 7.5]);
+        near(&l[1], &[20.0, 2.0, 7.5]);
+        let many: Vec<Stand> = (0..1000).map(|i| stand(i as f32 * 10.0)).collect();
+        assert_eq!(hung(&many, &lights).len(), MOST_LAMPS + 1);
     }
 
     #[test]

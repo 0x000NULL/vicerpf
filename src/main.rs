@@ -327,6 +327,9 @@ enum Gta5Cmd {
         /// Hang one of the game's ceiling lamps here, x,y,z in GTA VI, for a room that is dark. Can be given more than once
         #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
         lamp: Vec<[f32; 3]>,
+        /// Hang no lamps. Without this and --lamp, one hangs at each light of the mod that is right under a ceiling
+        #[arg(long, conflicts_with = "lamp")]
+        no_lamps: bool,
         /// The new folder to write, not in the game folder
         #[arg(short, long)]
         out: PathBuf,
@@ -1706,7 +1709,7 @@ fn run(cli: Cli) -> Result<()> {
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
         Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, all, to, name, wear, yft, ytd, game, out, install, mods } } => ydd::addon(&ctx, &ydd::Addon { install: install.then(|| mods_root(&mods)).transpose()?.as_deref(), ped: &ped, pick: pick.as_deref(), all, to: to.as_deref(), name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
-        Cmd::Gta5 { cmd: Gta5Cmd::AddonMap { folder, game, name, at, from, turn, skip, lamp, out } } => mapmod::addon(&ctx, &mapmod::Ask { folder: &folder, game: &game, name: &name, at, from, turn, skip: &skip, lamps: &lamp, out: &out }),
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonMap { folder, game, name, at, from, turn, skip, lamp, no_lamps, out } } => mapmod::addon(&ctx, &mapmod::Ask { folder: &folder, game: &game, name: &name, at, from, turn, skip: &skip, lamps: &lamp, no_lamps, out: &out }),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {

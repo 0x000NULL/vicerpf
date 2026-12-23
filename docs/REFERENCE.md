@@ -1653,16 +1653,18 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   Take each one's `.ytd` along, because it has the pictures.
 - A mod that changes a building of GTA V often has the model but not the map, because GTA V's own map places it. The
   command names the models that no map of the mod places. Export the `.ymap` that has them into the folder as well.
-- An interior comes as its models and its collision, not as rooms. It has no lights of its own, so it is dark, also by
-  day. `--lamp x,y,z` hangs one of the game's ceiling lamps in it, and you can give it more than once. The point is one of
-  GTA VI, at the ceiling, and a lamp lights about 5 m around it. In a game run with such lamps, put in by hand, some rooms
-  stayed dark until the player had gone 400 m away and come back.
+- An interior comes as its models and its collision, not as rooms. GTA VI's own light does not reach into it, so it is
+  dark without lamps, also by day. The command hangs one of the game's ceiling lamps at each light of the mod that has a
+  ceiling at most 1 m above it, up to 128. They are all the same white lamp, and each lights about 5 m around it.
+  `--no-lamps` hangs none. `--lamp x,y,z` hangs one where you say, in place of those, and you can give it more than once.
+  The point is one of GTA VI, at the ceiling. In a game run with such lamps, put in by hand, some rooms stayed dark until
+  the player had gone 400 m away and come back.
 - Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Leave those out with
   `--skip <folder or file>`, as in `--skip vanilla`. The command names collision that reaches far past the models.
 - A map can have up to 4,096 collision files and 512 MB of collision, with a copy for each place an interior stands. With
   more, the command stops and writes nothing.
 - Trees and grass of the game stay where they are, also inside a house. Pick a clear spot.
-- One map can be in the game at a time. Lights, doors that open, sounds and water are left out.
+- One map can be in the game at a time. All other lights, doors that open, sounds and water are left out.
 
 `vicerpf gta5 ped ped.ydd --donor part.zdd --skeleton body.zft -o <mod folder>/stream/part.zdd` puts a GTA V ped's body in
 a part of a stock GTA VI ped, the donor. It moves the body onto the donor's bones, so it walks with the game's own
