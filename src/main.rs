@@ -190,7 +190,7 @@ enum Gta5Cmd {
     },
     /// A GTA V car's or motorbike's body on a stock GTA VI one, the donor: its _hi, _mid and far files, for a mod's stream
     /// folder. The donor keeps its materials and the collision of its body. A car's wheels go where the car has them, in
-    /// the car's sizes. What is left out and what will look wrong is listed
+    /// the car's sizes, and a bike's stay. What is left out and what will look wrong is listed
     Body {
         /// The .yft
         yft: PathBuf,

@@ -1482,8 +1482,11 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   and wheel parts, and a wheel part can set the tyre's size too.
 - The wheels move in the donor's crash cage too. Without that they jump to the donor's places at the first hit. When the
   cage ends before a wheel's new place, it says how far the wheel can jump at most.
-- A bike's wheels are not moved. When a car's can't be moved they stay where the donor has them too. It says why, and how far off each one is. It always
-  says how far off each hinge is.
+- This works on all four car donors. The suspension that belongs to one wheel moves with it. An axle that two wheels
+  share, like both of the boxville's and the stanier's at the back, stays where the donor has it. Only the banshee's
+  moved wheels have been tried in the game.
+- A bike's wheels are not moved. When a car's can't be moved they stay where the donor has them too. It says why, and
+  how far off each one is. It always says how far off each hinge is.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
   are folded away. Its materials, the look of its wheels, its other bones and the rest of its collision stay.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
@@ -1761,9 +1764,10 @@ vicerpf mod install <game folder> mymod
 - `--to` is the game's car to build on: `banshee`, `stanier` or `boxville`. Pick the one closest in size, with the
   same doors. With `--body` it can be any car without a folding roof. A motorbike goes on `double`.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock car's
-  wheels go to the add-on's places and sizes too. The double's wheels stay where they are.
-  Without a `<model>_hi.yft` it uses the one there is. The command says what will look wrong. It stops when there is no
-  `<model>.yft`, and when two of them have the same name. It also stops at a `.yft` from GTA V Enhanced.
+  wheels go to the add-on's places and sizes too. That has only been tried in the game on the banshee. The double's
+  wheels stay where they are. Without a `<model>_hi.yft` it uses the one there is. The command says what will look
+  wrong. It stops when there is no `<model>.yft`, and when two of them have the same name. It also stops at a `.yft`
+  from GTA V Enhanced.
 - `--body <models>` takes models you converted yourself instead: a folder with `mycar.zft`, `mycar_mid.zft` and
   `mycar_hi.zft`. All three can have the add-on's model name or the stock car's too. The command stops when one is
   missing or broken, and it says which files it took.
