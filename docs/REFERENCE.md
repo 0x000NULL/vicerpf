@@ -1643,17 +1643,24 @@ An interior in the `.ytyp` comes along with its rooms, portals, entity sets and 
 one yet.
 
 - The files are `<interior>.zmt`, which says where each room is, and `<name>_interior_<interior>_milo_.zmap` for each
-  place it stands. From the second place on the number comes first: `<name>_2_interior_<interior>_milo_.zmap`. The
-  interior itself is in `<name>.ztyp`.
+  place it stands. All placed interiors are counted together, and from the second on the number comes first:
+  `<name>_2_interior_<interior>_milo_.zmap`. The interior itself is in `<name>.ztyp`.
+- It keeps the name it has in GTA V, so make sure GTA VI has no interior of that name. If its name isn't known, it's
+  `<name>_interior_1` and so on, and the output says so.
 - Its collision is a file of its own. Make it with `gta5 collision` without `--from` and `--at`, name it
-  `<interior>.zbn` and put it in the same archive as the `.zmt`.
+  `<interior>.zbn` and add it to the same archive as the `.zmt`. vicerpf then writes the list the game finds it by.
 - A room is the box GTA V gives it. A room that isn't a box, such as an L, reaches further than its walls. A room with no
   box gets the whole interior's, and the output says so.
 - Every room gets the same light, one of the game's own settings. GTA V's names for them mean nothing in GTA VI.
-- Of a portal's flags only 2, 8 and 64 carry over, and it counts the portals that had others.
+- Of a portal's flags only 2, 8 and 64 carry over, and mirrors and a portal's own sound setting don't. Neither do a room's
+  flags, and places with their own light and colour. It counts these.
+- A placed interior's group and floor are always 0. A room keeps its floor.
+- A thing in no room and no portal goes with the outside, and it counts them.
 - It has no sound settings and no far model yet. The game's own interiors nearly all have both.
 - Left out, with the reason: an interior with no room besides the outside, with more than 31 rooms, with a portal that
-  doesn't have four corners or leads to a room that isn't there, and with a number past 1,000,000.
+  doesn't have four corners or leads to a room that isn't there, and with a number past 1,000,000. Also one with more
+  than 10,000 things, rooms, portals and sets, or more than 4,000 in one list, such as the things of one set. In all
+  interiors together it takes 50,000 of those. It takes 1,000 interiors, and places 1,000.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place

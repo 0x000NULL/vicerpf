@@ -1,8 +1,9 @@
-//! GTA V placement (`.ymap` and `.ytyp`) as GTA VI's (`.zmap` and `.ztyp`), at a new spot in the world.
+//! GTA V placement (`.ymap` and `.ytyp`) as GTA VI's (`.zmap` and `.ztyp`, and a `.zmt` for the rooms of an interior),
+//! at a new spot in the world.
 //!
-//! Both of GTA VI's files are PSO resources, which name none of their fields and list the types of all their arrays, so
-//! a new one starts as a small file of the player's own game with one item in it. That item becomes the first of ours,
-//! and the others are copies of it.
+//! GTA VI's files are PSO resources, which name none of their fields and list the types of all their arrays, so a new
+//! one starts as a small file of the player's own game. For a map and its models that is one with one item in it: the
+//! item becomes the first of ours, and the others are copies of it. For an interior only its types are used.
 //!
 //! A position turns about the map's own middle and moves to the new spot. Both games store an outdoor entity's rotation
 //! the wrong way round (from the world to the model), so without a turn it stays as it is. GTA VI finds a model and its
@@ -14,7 +15,7 @@ use crate::psin::Dict;
 use crate::ymap::{self, Archetype, Entity, Map, Types};
 use crate::{hash, pso, ydr, Ctx};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::{exe::Exe, rpf::Entry, write};
 
@@ -40,6 +41,10 @@ const LARGEST: f32 = 1e6;
 pub const SEEN: f32 = 100.0;
 /// The least distance an interior is loaded from.
 const NEAREST: f32 = 120.0;
+/// The most interiors, described and placed: each is a file of its own.
+const INTERIORS: usize = 1000;
+/// The most things, rooms, portals and sets in all interiors together.
+const INSIDES: usize = 50_000;
 
 // names of fields, as the XML shows them without a name list
 const NAME: &str = "_0xE6E17F14";
@@ -52,6 +57,8 @@ const ID: &str = "_0x1B60404D";
 const GUID: &str = "_0x9A7B6E6D";
 const FLAGS: &str = "_0x67D26872";
 const LOD: &str = "_0xBF74DFA7";
+/// a number that all things outside in one area share
+const AREA: &str = "_0x7850BF1A";
 
 /// Where a map goes: `from` is the point of the map that lands on `at`, and the map turns about it by `turn` degrees,
 /// anticlockwise seen from above.
@@ -73,9 +80,7 @@ impl Spot {
     fn stored(&self, q: [f32; 4]) -> [f32; 4] {
         let (s, c) = (self.turn as f64 / 2.0).to_radians().sin_cos();
         let [x, y, z, w] = q.map(|v| v as f64);
-        let q = [x * c - y * s, y * c + x * s, z * c - w * s, w * c + z * s];
-        let n = q.iter().map(|v| v * v).sum::<f64>().sqrt();
-        if n.is_finite() && n > 1e-6 { q.map(|v| (v / n) as f32) } else { [0.0, 0.0, 0.0, 1.0] }
+        unit([x * c - y * s, y * c + x * s, z * c - w * s, w * c + z * s])
     }
 
     /// The same as a matrix of four rows, the last the move: what a collision file's shapes go through.
@@ -85,6 +90,12 @@ impl Spot {
         let o = self.point([0.0; 3]);
         [c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, o[0], o[1], o[2], 1.0]
     }
+}
+
+/// A rotation made as long as one is, or none when it has no length.
+pub fn unit(q: [f64; 4]) -> [f32; 4] {
+    let n = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if n.is_finite() && n > 1e-6 { q.map(|v| (v / n) as f32) } else { [0.0, 0.0, 0.0, 1.0] }
 }
 
 pub type Box3 = ([f32; 3], [f32; 3]);
@@ -111,6 +122,15 @@ fn around(a: &Archetype, scale: [f32; 2], p: [f32; 3], q: [f32; 4]) -> Box3 {
         let v = turned(q, c);
         let v = std::array::from_fn(|k| p[k] + v[k]);
         join(b, (v, v))
+    })
+}
+
+/// The box around the box `b` at `p`, with the stored rotation `q`.
+fn boxed(b: Box3, p: [f32; 3], q: [f32; 4]) -> Box3 {
+    (0..8).fold(NOTHING, |all, i| {
+        let v = turned(q, std::array::from_fn(|k| if i >> k & 1 == 0 { b.0[k] } else { b.1[k] }));
+        let v = std::array::from_fn(|k| p[k] + v[k]);
+        join(all, (v, v))
     })
 }
 
@@ -150,6 +170,10 @@ pub struct Notes {
 pub struct Room {
     /// what its `.zmt` is called, and what its collision has to be called too
     pub name: String,
+    /// whether that is its name in GTA V
+    pub known: bool,
+    /// how many times it is placed
+    pub placed: usize,
     pub rooms: usize,
     pub portals: usize,
     pub sets: usize,
@@ -157,8 +181,10 @@ pub struct Room {
     pub exits: usize,
     /// rooms that had no box and got the interior's
     pub rooms_without_box: usize,
-    /// portals with flags that were not carried over
-    pub portal_flags: usize,
+    /// things in no room and no portal: they went to the first room, the outside
+    pub loose: usize,
+    /// what GTA V's has and this one does not, and how many of each
+    pub dropped: Vec<(&'static str, usize)>,
 }
 
 /// A map at its new spot: the files, each a name and its bytes, as `mod pack` takes them.
@@ -338,14 +364,113 @@ fn kind_of<'a>(kinds: &Kinds<'a>, e: &Entity, inside: bool) -> std::result::Resu
     }
 }
 
+/// Why the interior `i` is one too many, if it is. `so_far` is how many there are and how much is in them.
+fn too_many(so_far: &mut [usize; 2], i: &ymap::Interior) -> Option<&'static str> {
+    let now = [so_far[0] + 1, so_far[1] + interior::size(i)];
+    if now[0] > INTERIORS {
+        Some("interiors past the first 1000")
+    } else if now[1] > INSIDES {
+        Some("interiors with more in them than fits: 50000 things, rooms, portals and sets in all")
+    } else {
+        *so_far = now;
+        None
+    }
+}
+
+/// What the maps place: the entities of each `.zmap`, and the interiors.
+type Sorted<'a> = (Vec<Vec<(usize, &'a Entity, &'a Archetype)>>, Vec<&'a Entity>);
+
+fn sorted<'a>(maps: &'a [Map], kinds: &Kinds<'a>, notes: &mut Notes) -> Sorted<'a> {
+    let (mut kept, mut milos) = (Vec::new(), Vec::new());
+    for m in maps {
+        let mut here = Vec::new();
+        for (i, e) in m.entities.iter().enumerate() {
+            let no = match kind_of(kinds, e, false) {
+                Ok(a) if a.interior.is_none() => {
+                    here.push((i, e, a));
+                    continue;
+                }
+                Ok(_) if milos.len() < INTERIORS => {
+                    milos.push(e);
+                    continue;
+                }
+                Ok(_) => "interiors placed past the first 1000",
+                Err(why) => why,
+            };
+            *notes.out.entry(no).or_default() += 1;
+        }
+        for (what, n) in &m.other {
+            *notes.out.entry(what).or_default() += n;
+        }
+        kept.extend(here.chunks(MOST).map(<[_]>::to_vec));
+    }
+    (kept, milos)
+}
+
+/// An interior that is described, for the places it stands.
+struct Shape {
+    name: String,
+    /// the portals that lead outside
+    exits: usize,
+    bounds: Box3,
+    /// which of the notes is its
+    note: usize,
+}
+
+/// The file that places the interior `s` as `e` says, the `k`th of them, seen from `far`: its name, and the fields of
+/// its one item and of the file itself. `area` is what the things outside have in that field.
+#[allow(clippy::type_complexity)]
+fn milo(set_name: &str, k: usize, s: &Shape, e: &Entity, far: f32, area: Option<&str>, spot: &Spot) -> (String, Vec<(&'static str, String)>, [(&'static str, String); 7]) {
+    // the names the game's own have: the area, the interior, and `_milo_`
+    let first = if k == 0 { set_name.to_string() } else { format!("{set_name}_{}", k + 1) };
+    let file = format!("{first}_interior_{}_milo_", s.name);
+    let (p, q) = (spot.point(e.position), spot.stored(back(e.rotation)));
+    let b = boxed(s.bounds, p, q);
+    let mut item = vec![
+        (ID, hex64(&file)),
+        ("_0x77DD4010", list(&back(q))),
+        ("_0xC8A7B90A", hex64(&s.name)),
+        ("_0x01166164", list(&p)),
+        ("_0xA023A02C", hex32(&s.name)),
+        (FLAGS, "1572992".into()),
+        ("_0x9CA32637", "1".into()),
+        ("_0x10FB7C42", "1".into()),
+        ("_0xD89231BD", "-1".into()),
+        (LOD, "-1".into()),
+        ("_0x6C8F1715", "5".into()),
+        ("_0x84799847", "-1".into()),
+        ("_0x951BDD14", "0".into()),
+        ("_0x8264E631", "0".into()),
+        ("_0x330689B3", hex64(&s.name)),
+        ("_0x1F837FB7", s.exits.to_string()),
+    ];
+    item.extend(area.map(|a| (AREA, a.to_string())));
+    let seen = join(b, (p.map(|v| v - far), p.map(|v| v + far)));
+    let head = [
+        (NAME, hex32(&file)),
+        (NAME64, hex64(&file)),
+        (PARENT, hex32(set_name)),
+        ("_0xDD22821F", four(seen.0)),
+        ("_0xA22EA335", four(seen.1)),
+        ("_0x1C75BCF1", four(b.0)),
+        ("_0x6D074437", four(b.1)),
+    ];
+    (file, item, head)
+}
+
+/// A corner of a map's box, whose fourth number the game's files give the value of x.
+fn four(v: [f32; 3]) -> String {
+    list(&[v[0], v[1], v[2], v[0]])
+}
+
 /// A rotation the other way round: a map stores a model's turned back, and an interior's as it is.
 fn back(q: [f32; 4]) -> [f32; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
 
 /// Places what `maps` hold, whose kinds `types` describe, starting from the two files of the game (data and virtual
-/// size); `inside` are the three for interiors, needed when there are any. `set` names the new files; `known` gives the name of a 32-bit hash. Without `from`, the map's middle is the
-/// point that lands on `at`, at its lowest height.
+/// size); `inside` are the three for interiors, needed when there are any. `set_name` names the new files; `known` gives
+/// the name of a 32-bit hash. Without `from`, the map's middle is the point that lands on `at`, at its lowest height.
 #[allow(clippy::too_many_arguments)]
 pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, u64); 3]>, maps: &[Map], types: &[Types], known: &HashMap<u32, String>, set_name: &str, from: Option<[f32; 3]>, at: [f32; 3], turn: f32) -> Result<Placed> {
     ensure!(!set_name.is_empty() && set_name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "--name {set_name}: use a to z, 0 to 9 and _");
@@ -354,11 +479,12 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
     let shown = |h: u32| name(h).cloned().unwrap_or_else(|| format!("0x{h:08X}"));
     let mut notes = Notes::default();
     let mut kinds: Kinds = BTreeMap::new();
+    let mut so_far = [0; 2];
     for a in types.iter().flat_map(|t| &t.archetypes) {
         if kinds.contains_key(&a.name) {
             continue; // the first of a name counts, as in the game
         }
-        let no = why_not(a, name(a.name), name(a.asset));
+        let no = why_not(a, name(a.name), name(a.asset)).or_else(|| too_many(&mut so_far, a.interior.as_ref()?));
         if let Some(why) = no {
             notes.kinds_out.entry(why).or_default().push(shown(a.name));
         }
@@ -419,8 +545,7 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
     }
     notes.kinds = items.len();
     let mut files = Vec::new();
-    // the name of each interior, the portals that lead outside, and its box
-    let mut insides: BTreeMap<u32, (String, usize, Box3)> = BTreeMap::new();
+    let mut insides: BTreeMap<u32, Shape> = BTreeMap::new();
     let donor = |i: usize| inside.map(|d| (&d[i].0[..], d[i].1)).context("the game's files for an interior are missing");
     for a in kinds.values().flatten() {
         let Some(i) = &a.interior else { continue };
@@ -441,8 +566,21 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
         files.push((format!("{n}.zmt"), whole(donor(2)?, &[open, made.volumes, close].concat()).with_context(|| format!("{n}.zmt"))?));
         items.push(made.definition);
         notes.extras += a.extensions;
-        notes.interiors.push(Room { name: n.clone(), rooms: i.rooms.len() - 1, portals: i.portals.len(), sets: i.sets.len(), entities: made.entities, exits: made.exits, rooms_without_box: made.no_box, portal_flags: made.flags });
-        insides.insert(a.name, (n, made.exits, made.bounds));
+        notes.flags[0] += usize::from(a.flags != 0 || i.flags != 0);
+        insides.insert(a.name, Shape { name: n.clone(), exits: made.exits, bounds: made.bounds, note: notes.interiors.len() });
+        notes.interiors.push(Room {
+            name: n,
+            known: name(a.name).is_some(),
+            placed: 0,
+            rooms: i.rooms.len() - 1,
+            portals: i.portals.len(),
+            sets: i.sets.len(),
+            entities: made.entities,
+            exits: made.exits,
+            rooms_without_box: made.no_box,
+            loose: made.loose,
+            dropped: made.dropped,
+        });
     }
     ensure!(!items.is_empty(), "nothing in the .ytyp files can be placed: {}", why(&notes.kinds_out.iter().map(|(k, v)| (*k, v.len())).collect()));
     notes.textures.sort();
@@ -450,27 +588,9 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
     let types = if insides.is_empty() { start.finish(&[], &items) } else { refilled(donor(0)?, ARCHETYPES, &[], &items) };
     files.insert(0, (format!("{set_name}.ztyp"), types.with_context(|| format!("{set_name}.ztyp"))?));
 
-    let mut kept: Vec<Vec<(usize, &Entity, &Archetype)>> = Vec::new();
-    let mut milos: Vec<&Entity> = Vec::new();
-    for m in maps {
-        let mut here = Vec::new();
-        for (i, e) in m.entities.iter().enumerate() {
-            match kind_of(&kinds, e, false) {
-                Ok(a) if a.interior.is_some() => milos.push(e),
-                Ok(a) => here.push((i, e, a)),
-                Err(why) => *notes.out.entry(why).or_default() += 1,
-            }
-        }
-        for (what, n) in &m.other {
-            *notes.out.entry(what).or_default() += n;
-        }
-        kept.extend(here.chunks(MOST).map(<[_]>::to_vec));
-    }
+    let (kept, milos) = sorted(maps, &kinds, &mut notes);
     let all = kept.iter().flatten().fold(NOTHING, |b, (_, e, a)| join(b, around(a, e.scale, e.position, e.rotation)));
-    let corner = |b: Box3, i: usize| -> [f32; 3] { std::array::from_fn(|k| if i >> k & 1 == 0 { b.0[k] } else { b.1[k] }) };
-    // the box around an interior at `p`, with the rotation `q` as a model would store it
-    let room = |b: Box3, p: [f32; 3], q: [f32; 4]| (0..8).map(|i| turned(q, corner(b, i))).map(|v| std::array::from_fn(|k| p[k] + v[k])).fold(NOTHING, |b, v| join(b, (v, v)));
-    let all = milos.iter().fold(all, |b, e| join(b, room(insides[&e.archetype].2, e.position, back(e.rotation))));
+    let all = milos.iter().fold(all, |b, e| join(b, boxed(insides[&e.archetype].bounds, e.position, back(unit(e.rotation.map(f64::from))))));
     notes.placed = kept.iter().map(Vec::len).sum();
     notes.instances = milos.len();
     let none = || format!("nothing in the .ymap files can be placed: {}", why(&notes.out));
@@ -518,7 +638,6 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
             }
             items.push(item);
         }
-        let four = |v: [f32; 3]| list(&[v[0], v[1], v[2], v[0]]);
         let head = [
             (NAME, hex32(&file)),
             (NAME64, hex64(&file)),
@@ -530,53 +649,34 @@ pub fn place(zmap: (&[u8], u64), ztyp: (&[u8], u64), inside: Option<&[(Vec<u8>, 
         ];
         files.push((format!("{file}.zmap"), start.finish(&head, &items).with_context(|| format!("{file}.zmap"))?));
     }
+    let area = if milos.is_empty() { None } else {
+        let item = Start::new(zmap, ENTITIES).with_context(|| format!("{ZMAP} of the game"))?.item;
+        text(&item, AREA).map(|r| item[r].to_string())
+    };
     for (k, e) in milos.iter().enumerate() {
-        let (n, exits, bounds) = &insides[&e.archetype];
-        // the names the game's own have: the area, the interior, and `_milo_`
-        let area = if k == 0 { set_name.to_string() } else { format!("{set_name}_{}", k + 1) };
-        let file = format!("{area}_interior_{n}_milo_");
-        let (p, q) = (spot.point(e.position), spot.stored(back(e.rotation)));
-        let b = room(*bounds, p, q);
-        let far = kinds[&e.archetype].map_or(SEEN, |a| reach(e, a)).max(NEAREST);
-        let start = Start::new(donor(1)?, ENTITIES).with_context(|| format!("{} of the game", INSIDE[1].1))?;
-        let mut item = start.item.clone();
-        let sets: Vec<String> = e.interior.iter().flatten().map(|s| format!("<Item>0x{s:08X}</Item>\n")).collect();
+        let shape = &insides[&e.archetype];
+        let kind = kinds[&e.archetype].ok();
+        let sets: HashSet<u32> = kind.and_then(|a| a.interior.as_ref()).iter().flat_map(|i| &i.sets).map(|s| s.0).collect();
+        // a set that is named twice is on once
+        let mut seen = HashSet::new();
+        let (on, not): (Vec<u32>, Vec<u32>) = e.interior.iter().flatten().copied().filter(|s| seen.insert(*s)).partition(|s| sets.contains(s));
+        if !not.is_empty() {
+            *notes.out.entry("sets that are on from the start but not in the interior").or_default() += not.len();
+        }
+        let far = kind.map_or(SEEN, |a| reach(e, a)).max(NEAREST);
+        let (file, fields, head) = milo(set_name, k, shape, e, far, area.as_deref(), &spot);
+        let mut item = Start::new(donor(1)?, ENTITIES).with_context(|| format!("{} of the game", INSIDE[1].1))?.item;
         let none = "<_0x53DF8649 n=\"0\" />\n";
         ensure!(item.matches(none).count() == 1, "{} of the game has sets of its own", INSIDE[1].1);
-        item = item.replace(none, &interior::array("_0x53DF8649", &sets));
-        for (tag, v) in [
-            (ID, hex64(&file)),
-            ("_0x77DD4010", list(&back(q))),
-            ("_0xC8A7B90A", hex64(n)),
-            ("_0x01166164", list(&p)),
-            ("_0xA023A02C", hex32(n)),
-            (FLAGS, "1572992".into()),
-            ("_0x9CA32637", "1".into()),
-            ("_0x10FB7C42", "1".into()),
-            ("_0xD89231BD", "-1".into()),
-            (LOD, "-1".into()),
-            ("_0x6C8F1715", "5".into()),
-            ("_0x84799847", "-1".into()),
-            ("_0x951BDD14", "0".into()),
-            ("_0x8264E631", "0".into()),
-            ("_0x330689B3", hex64(n)),
-            ("_0x1F837FB7", exits.to_string()),
-        ] {
-            set(&mut item, tag, &v)?;
+        let on: Vec<String> = on.iter().map(|s| format!("<Item>0x{s:08X}</Item>\n")).collect();
+        item = item.replace(none, &interior::array("_0x53DF8649", &on));
+        for (tag, v) in &fields {
+            set(&mut item, tag, v)?;
         }
-        let four = |v: [f32; 3]| list(&[v[0], v[1], v[2], v[0]]);
-        let seen = join(b, (p.map(|v| v - far), p.map(|v| v + far)));
-        let head = [
-            (NAME, hex32(&file)),
-            (NAME64, hex64(&file)),
-            (PARENT, hex32(set_name)),
-            ("_0xDD22821F", four(seen.0)),
-            ("_0xA22EA335", four(seen.1)),
-            ("_0x1C75BCF1", four(b.0)),
-            ("_0x6D074437", four(b.1)),
-        ];
         files.push((format!("{file}.zmap"), refilled(donor(1)?, ENTITIES, &head, &[item]).with_context(|| format!("{file}.zmap"))?));
         notes.extras += e.extensions;
+        notes.flags[1] += usize::from(e.flags != 0);
+        notes.interiors[shape.note].placed += 1;
     }
     Ok(Placed { files, spot, notes })
 }
@@ -587,6 +687,15 @@ fn why(out: &BTreeMap<&'static str, usize>) -> String {
         return "they are empty".into();
     }
     out.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
+}
+
+/// `1 room`, `2 rooms`, `2 entities`.
+fn many(n: usize, what: &str) -> String {
+    match what.strip_suffix('y') {
+        _ if n == 1 => format!("1 {what}"),
+        Some(w) => format!("{n} {w}ies"),
+        None => format!("{n} {what}s"),
+    }
 }
 
 fn number(s: &str) -> Option<f32> {
@@ -657,7 +766,7 @@ pub fn print(ctx: &Ctx, ask: &Ask) -> Result<()> {
     ydr::write_new(&paths.iter().map(PathBuf::as_path).zip(p.files.into_iter().map(|f| f.1)).collect::<Vec<_>>())?;
     let n = &p.notes;
     // with nothing placed there is no middle to go by
-    let rooms: Vec<_> = n.interiors.iter().map(|i| serde_json::json!({ "name": i.name, "rooms": i.rooms, "portals": i.portals, "exits": i.exits, "entity_sets": i.sets, "entities": i.entities, "rooms_without_box": i.rooms_without_box, "portal_flags_dropped": i.portal_flags })).collect();
+    let rooms: Vec<_> = n.interiors.iter().map(|i| serde_json::json!({ "name": i.name, "name_known": i.known, "placed": i.placed, "rooms": i.rooms, "portals": i.portals, "exits": i.exits, "entity_sets": i.sets, "entities": i.entities, "rooms_without_box": i.rooms_without_box, "in_no_room": i.loose, "dropped": i.dropped.iter().copied().collect::<BTreeMap<_, _>>() })).collect();
     let from = (n.placed + n.instances > 0).then_some(p.spot.from).or(ask.from);
     if ctx.json {
         println!("{}", serde_json::json!({ "files": paths.iter().zip(&sizes).map(|(p, n)| serde_json::json!({ "file": p, "bytes": n })).collect::<Vec<_>>(),
@@ -670,13 +779,22 @@ pub fn print(ctx: &Ctx, ask: &Ask) -> Result<()> {
     }
     println!("  {} archetypes, {} entities", n.kinds, n.placed);
     for i in &n.interiors {
-        println!("  interior {}: {} rooms, {} portals ({} lead outside), {} entity sets, {} entities", i.name, i.rooms, i.portals, i.exits, i.sets, i.entities);
-        println!("    its collision has to be {}.zbn, beside {}.zmt in the archive, made without a spot: gta5 collision", i.name, i.name);
-        if i.rooms_without_box > 0 {
-            println!("    {} rooms had no box: they have the whole interior's", i.rooms_without_box);
+        println!("  interior {}: {}, {} ({} to the outside), {}, {}", i.name, many(i.rooms, "room"), many(i.portals, "portal"), i.exits, many(i.sets, "entity set"), many(i.entities, "entity"));
+        if !i.known {
+            println!("    its own name is not known, so it got this one");
         }
-        if i.portal_flags > 0 {
-            println!("    not carried over: some of GTA V's flags on {} portals", i.portal_flags);
+        if i.placed == 0 {
+            println!("    none of the .ymap files places it");
+        }
+        println!("    its collision has to be {}.zbn: gta5 collision, without a spot. Add it to the same archive as {}.zmt, and vicerpf writes the list the game finds it by", i.name, i.name);
+        if i.rooms_without_box > 0 {
+            println!("    {} had no box and got the whole interior's", many(i.rooms_without_box, "room"));
+        }
+        if i.loose > 0 {
+            println!("    {} in no room and no portal went with the outside", many(i.loose, "entity"));
+        }
+        for (what, n) in &i.dropped {
+            println!("    not carried over: {what} ({n})");
         }
         if i.exits == 0 {
             println!("    no portal leads outside, so it is not seen from there");
@@ -746,7 +864,7 @@ mod tests {
     fn zmap() -> (Vec<u8>, u64) {
         stock(
             &[(ID, 66), ("_0xC8A7B90A", 66), ("_0x77DD4010", 52), (EXTENSIONS, 82), ("_0x01166164", 49), ("_0xA023A02C", 74), (FLAGS, 21), ("_0x9CA32637", 33), ("_0x10FB7C42", 33),
-                ("_0xD89231BD", 20), (LOD, 33), ("_0xCA974BCD", 33), ("_0xA687AC89", 21), ("_0x3C852527", 21), ("_0x2691F019", 21), ("_0x78BDB785", 21), ("_0x6C8F1715", 21), ("_0x0DC5F270", 21), ("_0x540CA436", 21)],
+                ("_0xD89231BD", 20), (LOD, 33), ("_0xCA974BCD", 33), ("_0xA687AC89", 21), ("_0x3C852527", 21), ("_0x2691F019", 21), ("_0x78BDB785", 21), ("_0x6C8F1715", 21), ("_0x0DC5F270", 21), ("_0x540CA436", 21), (AREA, 21)],
             &[(NAME, 74), (PARENT, 74), (NAME64, 66), ("_0xDD22821F", 51), ("_0xA22EA335", 51), ("_0x1C75BCF1", 51), ("_0x6D074437", 51), (ENTITIES, 82)],
         )
     }
@@ -941,6 +1059,7 @@ mod tests {
                 let (virt, d) = sized(d).unwrap();
                 std::fs::write(Path::new(&out).join(format!("{n}.xml")), shown(d, virt).unwrap()).unwrap();
             }
+        }
         assert_eq!(p.files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["spot.ztyp", "flat.zmt", "spot.zmap", "spot_interior_flat_milo_.zmap", "spot_2_interior_flat_milo_.zmap"]);
         assert_eq!((p.notes.kinds, p.notes.placed, p.notes.instances, p.notes.interiors[0].exits), (1, 1, 2, 1));
         let get = |x: &str, tag: &str| x[text(x, tag).unwrap()].to_string();
@@ -953,7 +1072,244 @@ mod tests {
         assert!(one.iter().skip(1).any(|s| s.contains("0x00001234")), "{one:?}");
         let (_, two) = back(&p.files[4].1, ENTITIES);
         assert_eq!((two.len(), numbers::<3>(&two[0], "_0x01166164")), (1, [149.0, 200.0, 10.0]));
+    }
+
+    #[test]
+    fn a_placed_interior_turns_with_the_map() {
+        let spot = Spot { from: [100.0, 200.0, 30.0], at: [-1000.0, 50.0, 2.0], turn: 35.0 };
+        let shape = Shape { name: "flat".into(), exits: 3, bounds: ([-1.0, -2.0, 0.0], [3.0, 2.0, 5.0]), note: 0 };
+        // an interior's rotation is stored as it is, so the other way round from a model's
+        let e = thing("flat", [110.0, 195.0, 31.0], super::back(LEANS));
+        let (file, item, head) = milo("spot", 0, &shape, &e, 150.0, Some("77"), &spot);
+        let get = |l: &[(&str, String)], tag: &str| l.iter().find(|f| f.0 == tag).unwrap().1.clone();
+        let v = |l: &[(&str, String)], tag: &str| get(l, tag).split(", ").map(|v| v.parse().unwrap()).collect::<Vec<f32>>();
+        assert_eq!((file.as_str(), get(&item, ID), get(&item, AREA), get(&item, "_0x1F837FB7")), ("spot_interior_flat_milo_", hex64(&file), "77".into(), "3".into()));
+        assert_eq!((get(&head, NAME), get(&head, PARENT)), (hex32(&file), hex32("spot")));
+
+        // every corner of it is where the map's own spot puts it, and the boxes hold them all
+        let (p, q) = (v(&item, "_0x01166164"), v(&item, "_0x77DD4010"));
+        let (p, q): ([f32; 3], [f32; 4]) = (p.try_into().unwrap(), q.try_into().unwrap());
+        let world = |p: [f32; 3], stored: [f32; 4], c| { let v = turned(super::back(stored), c); std::array::from_fn(|i| p[i] + v[i]) };
+        let mut all = NOTHING;
+        for i in 0..8 {
+            let c = std::array::from_fn(|k| if i >> k & 1 == 0 { shape.bounds.0[k] } else { shape.bounds.1[k] });
+            let (now, want): ([f32; 3], _) = (world(p, q, c), spot.point(world(e.position, e.rotation, c)));
+            assert!(close(&now, &want), "{now:?}, not {want:?}");
+            all = join(all, (want, want));
         }
+        let (low, high) = (v(&head, "_0x1C75BCF1"), v(&head, "_0x6D074437"));
+        assert!(close(&low[..3], &all.0) && close(&high[..3], &all.1) && low[3] == low[0] && high[3] == high[0], "{low:?} {high:?}");
+        let (low, high) = (v(&head, "_0xDD22821F"), v(&head, "_0xA22EA335"));
+        assert!(close(&low[..3], &p.map(|v| v - 150.0)) && close(&high[..3], &p.map(|v| v + 150.0)), "{low:?} {high:?}");
+
+        // the second one has another name, and no field the game's file did not have
+        let (file, item, _) = milo("spot", 1, &shape, &e, 150.0, None, &spot);
+        assert_eq!((file.as_str(), item.iter().any(|f| f.0 == AREA)), ("spot_2_interior_flat_milo_", false));
+    }
+
+    /// What a value is in a file: its type, and the name of its structure.
+    type Of = (u8, u32);
+    /// A structure's fields: the name, what it is and, for an array, what it holds.
+    type Fields = Vec<(u32, Of, Option<Of>)>;
+
+    fn number_of(name: &str) -> u32 {
+        u32::from_str_radix(name.strip_prefix("_0x").unwrap(), 16).unwrap()
+    }
+
+    /// What holds the value of `n`, as its text looks.
+    fn looks(n: roxmltree::Node) -> Of {
+        let t = n.text().unwrap();
+        let ty = match t.split(", ").count() {
+            _ if n.has_attribute("hex") => if t.len() == 16 { 100 } else { 200 },
+            _ if t.starts_with("0x") => 74,
+            _ if t == "true" || t == "false" => 1,
+            3 => 49,
+            4 => 51,
+            12 => 53,
+            _ => match t.parse::<i128>() {
+                Ok(v) if v < 0 => 20,
+                Ok(v) if v > u32::MAX as i128 => 23,
+                Ok(_) => 21,
+                Err(_) => 33,
+            },
+        };
+        (ty, 0)
+    }
+
+    /// One that holds both.
+    fn both(a: Of, b: Of) -> Of {
+        if a == b { a } else { *[(33, 0), (23, 0), (20, 0)].iter().find(|t| [a, b].contains(t)).unwrap_or_else(|| panic!("{a:?} and {b:?}")) }
+    }
+
+    /// Adds the structure of `n` and those in it to `all`.
+    fn learn(n: roxmltree::Node, all: &mut BTreeMap<u32, Fields>) -> Of {
+        let ty = number_of(n.attribute("type").unwrap());
+        let mut value = |c: roxmltree::Node| if c.has_attribute("type") { learn(c, all) } else { looks(c) };
+        let fields: Fields = n.children().filter(|c| c.is_element()).map(|c| {
+            let name = number_of(c.tag_name().name());
+            if !c.has_attribute("n") {
+                return (name, value(c), None);
+            }
+            // archetypes are of more than one kind, so the array holds references
+            let l: Vec<Of> = c.children().filter(|c| c.is_element()).map(&mut value).collect();
+            (name, (82, 0), if name == number_of(ARCHETYPES) { Some((7, 0)) } else { l.into_iter().reduce(both) })
+        }).collect();
+        match all.get_mut(&ty) {
+            None => {
+                all.insert(ty, fields);
+            }
+            Some(old) => {
+                assert_eq!(old.iter().map(|f| f.0).collect::<Vec<_>>(), fields.iter().map(|f| f.0).collect::<Vec<_>>());
+                for (o, f) in old.iter_mut().zip(fields) {
+                    o.1 = both(o.1, f.1);
+                    o.2 = match (o.2, f.2) { (Some(a), Some(b)) => Some(both(a, b)), (a, b) => a.or(b) };
+                }
+            }
+        }
+        (5, ty)
+    }
+
+    /// A file that holds what `xml` says, with the structures that `like` shows: the game's own are not in this repo.
+    fn donor(like: &str, xml: &str) -> (Vec<u8>, u64) {
+        fn size(all: &BTreeMap<u32, Fields>, t: Of) -> u32 {
+            match t.0 {
+                5 => all[&t.1].iter().map(|f| size(all, f.1)).sum(),
+                1 => 1,
+                20 | 21 | 33 | 74 => 4,
+                23 | 100 => 8,
+                53 => 48,
+                _ => 16,
+            }
+        }
+        let (x, mut all) = (roxmltree::Document::parse(like).unwrap(), BTreeMap::new());
+        let (_, top) = learn(x.root_element(), &mut all);
+        let made: Vec<_> = all.iter().map(|(name, l)| {
+            let (mut at, mut fields, mut held) = (0, Vec::new(), Vec::new());
+            for &(n, t, of) in l {
+                fields.push((n, at, t.0, if t.0 == 82 { (l.len() + held.len()) as u16 } else { 0 }, t.1));
+                if t.0 == 82 {
+                    let of = of.unwrap_or((21, 0));
+                    held.push((0x100, 0, of.0, 0, of.1));
+                }
+                at += size(&all, t);
+            }
+            fields.extend(held);
+            (*name, at, fields)
+        }).collect();
+        let structs: Vec<_> = made.iter().map(|m| (m.0, m.1, &m.2[..])).collect();
+        let (d, virt) = resource(&structs, (0xE1, &[]), &[(top, vec![0; size(&all, (5, top)) as usize])], 1);
+        pso::build::build(&d, virt, xml).unwrap()
+    }
+
+    /// The three files an interior starts from, made from what `house` becomes, and an archetype beside it.
+    fn inside(house: &Archetype) -> [(Vec<u8>, u64); 3] {
+        let made = interior::convert("flat", house, house.interior.as_ref().unwrap(), &|t| t.to_string(), &mut |_| Some(("shed".into(), 30.0)));
+        let t = ztyp();
+        let mut shed = Start::new((&t.0, t.1), ARCHETYPES).unwrap().item;
+        set(&mut shed, GUID, &u64::MAX.to_string()).unwrap();
+        let types = format!("<_0x000000A2 type=\"_0x000000A2\">{}<{NAME}>0x00000000</{NAME}></_0x000000A2>", interior::array(ARCHETYPES, &[shed, made.definition]));
+        let rooms = format!("<_0x000000A4 type=\"_0x000000A4\">{}</_0x000000A4>", made.volumes);
+
+        let shape = Shape { name: "flat".into(), exits: 1, bounds: made.bounds, note: 0 };
+        let spot = Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 };
+        let (_, item, head) = milo("spot", 0, &shape, &thing("flat", [0.0; 3], [0.0, 0.0, 0.0, 1.0]), 150.0, Some("5"), &spot);
+        let lines = |l: &[(&str, String)]| l.iter().map(|(t, v)| format!("<{t}{}>{v}</{t}>\n", if v.len() == 16 && !v.contains(',') { " hex=\"1\"" } else { "" })).collect::<String>();
+        let map = |sets: &str| format!("<_0x000000A3 type=\"_0x000000A3\">{}<{ENTITIES} n=\"1\"><Item type=\"_0x000000B3\">{}<{EXTENSIONS} n=\"0\" />{sets}</Item></{ENTITIES}></_0x000000A3>", lines(&head), lines(&item));
+        [
+            donor(&types, &types),
+            donor(&map("<_0x53DF8649 n=\"1\"><Item>0x00000001</Item></_0x53DF8649>"), &map("<_0x53DF8649 n=\"0\" />")),
+            donor(&rooms, &rooms),
+        ]
+    }
+
+    /// The whole way: from a map and its kinds to the files, with a turn.
+    #[test]
+    fn an_interior_is_placed_with_what_is_in_it() {
+        let mut i = crate::interior::tests::flat();
+        for e in i.entities.iter_mut().chain(i.sets.iter_mut().flat_map(|s| &mut s.1).map(|e| &mut e.1)) {
+            e.archetype = hash::joaat("shed");
+        }
+        i.entities[0].flags = 1;
+        i.entities[2].archetype = hash::joaat("nobody_knows");
+        let house = Archetype { asset_kind: 4, flags: 1, interior: Some(i), ..kind("flat") };
+        let mut long = house.clone();
+        long.name = 1;
+        let l = &mut long.interior.as_mut().unwrap().entities;
+        *l = vec![l[0].clone(); 4001];
+        let (m, t, inside) = (zmap(), ztyp(), inside(&house));
+        let run = |entities: Vec<Entity>, archetypes: Vec<Archetype>| {
+            let maps = [Map { entities, ..Map::default() }];
+            let maps = if maps[0].entities.is_empty() { &[][..] } else { &maps[..] };
+            place((&m.0, m.1), (&t.0, t.1), Some(&inside), maps, &[Types { name: 0, archetypes }], &known(&["shed", "flat"]), "spot", Some([10.0, 20.0, 30.0]), [100.0, 200.0, 3.0], 90.0).unwrap()
+        };
+
+        // the first has a set of its own on, twice, and one it does not have; its rotation is twice as long as one is
+        let first = Entity { interior: Some(vec![0x1234, 0x9999, 0x1234]), flags: 1, ..thing("flat", [10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 2.0]) };
+        let second = Entity { interior: Some(vec![]), ..thing("flat", [15.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0]) };
+        let p = run(vec![first, second], vec![kind("shed"), house.clone(), long]);
+        assert_eq!(p.files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["spot.ztyp", "flat.zmt", "spot_interior_flat_milo_.zmap", "spot_2_interior_flat_milo_.zmap"]);
+        let n = &p.notes;
+        assert_eq!((n.kinds, n.placed, n.instances, n.flags), (1, 0, 2, [1, 2]));
+        assert_eq!(n.out, BTreeMap::from([("things the .ytyp files do not describe (GTA V's own, or of another mod)", 1), ("sets that are on from the start but not in the interior", 1)]));
+        assert_eq!(n.kinds_out, BTreeMap::from([("interiors with more than 4000 things in one list", vec!["0x00000001".to_string()])]));
+        assert_eq!((n.interiors.len(), n.interiors[0].placed, n.interiors[0].entities, n.interiors[0].exits), (1, 2, 7, 1));
+
+        // eight things less the one nobody knows, and the two rooms
+        assert_eq!(back(&p.files[0].1, ARCHETYPES).1.concat().matches("_0xCE501483").count(), 7);
+        assert_eq!(back(&p.files[1].1, crate::interior::ROOM_LIST).1.concat().matches("<_0x138E7D5A>").count(), 2);
+        for (k, at, sets) in [(2, [100.0, 200.0, 3.0], 1), (3, [100.0, 205.0, 3.0], 0)] {
+            let (head, one) = back(&p.files[k].1, ENTITIES);
+            assert!(close(&numbers::<3>(&one[0], "_0x01166164"), &at), "{one:?}");
+            assert!(close(&numbers::<4>(&one[0], "_0x77DD4010"), &[0.0, 0.0, FRAC_1_SQRT_2, FRAC_1_SQRT_2]), "{one:?}");
+            // what the game's outdoor file has there, not the 5 of the interior's
+            assert_eq!((&one[0][text(&one[0], AREA).unwrap()], &head[text(&head, PARENT).unwrap()]), ("0", &hex32("spot")[..]));
+            assert_eq!(one[1..].iter().filter(|s| s.contains("0x00001234")).count(), sets);
+            assert_eq!(one.len(), 1 + sets);
+            // -1 to 3 and -2 to 2 before the turn
+            assert!(close(&numbers::<4>(&head, "_0x1C75BCF1")[..3], &[at[0] - 2.0, at[1] - 1.0, 3.0]), "{head}");
+        }
+
+        // one past the most that are described
+        let mut bare = house;
+        bare.interior.as_mut().unwrap().entities.clear();
+        let l = (0..=INTERIORS as u32).map(|n| Archetype { name: n + 1, ..bare.clone() }).chain([kind("shed")]).collect();
+        let n = run(vec![], l).notes;
+        assert_eq!((n.interiors.len(), n.kinds_out.into_iter().map(|k| (k.0, k.1.len())).collect::<Vec<_>>()), (INTERIORS, vec![("interiors past the first 1000", 1)]));
+    }
+
+    #[test]
+    fn interiors_have_a_limit() {
+        let flat = crate::interior::tests::flat;
+        // `n` things in three sets, since one list holds less
+        let with = |n: usize| { let mut i = flat(); let e = i.entities[0].clone(); i.sets = (0..3).map(|s| (s, vec![(1, e.clone()); n / 3])).collect(); i };
+        let house = |i| Archetype { asset_kind: 4, interior: Some(i), ..kind("flat") };
+        assert_eq!(why_not(&house(with(9000)), None, None), None);
+        assert_eq!(why_not(&house(with(10_000)), None, None), Some("interiors with more than 10000 things, rooms, portals and sets"));
+        let list = |n: usize| { let mut i = flat(); let e = i.entities[0].clone(); i.entities = vec![e; n]; i };
+        assert_eq!([4000, 4001].map(|n| why_not(&house(list(n)), None, None)), [None, Some("interiors with more than 4000 things in one list")]);
+        assert_eq!(why_not(&house(with(3 * 4001)), None, None), Some("interiors with more than 10000 things, rooms, portals and sets"));
+        let mut one = with(3 * 4001);
+        one.sets.truncate(1);
+        assert_eq!(why_not(&house(one), None, None), Some("interiors with more than 4000 things in one list"));
+
+        let mut so_far = [0; 2];
+        assert_eq!((0..6).filter(|_| too_many(&mut so_far, &with(9000)).is_none()).count(), 5);
+        // one that is left out leaves room for a smaller one
+        assert_eq!(too_many(&mut so_far, &flat()), None);
+        let mut so_far = [0; 2];
+        assert_eq!((0..INTERIORS + 5).filter(|_| too_many(&mut so_far, &flat()).is_none()).count(), INTERIORS);
+
+        let (house, mut notes) = (house(flat()), Notes::default());
+        let mut e = thing("flat", [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        e.interior = Some(vec![]);
+        let maps = [Map { entities: vec![e; INTERIORS + 5], ..Map::default() }];
+        let (kept, milos) = sorted(&maps, &BTreeMap::from([(house.name, Ok(&house))]), &mut notes);
+        assert_eq!((kept.len(), milos.len(), notes.out), (0, INTERIORS, BTreeMap::from([("interiors placed past the first 1000", 5)])));
+    }
+
+    #[test]
+    fn one_of_a_thing_is_not_many() {
+        assert_eq!([many(1, "room"), many(0, "room"), many(1, "entity"), many(2, "entity")], ["1 room", "0 rooms", "1 entity", "2 entities"]);
     }
 
     #[test]

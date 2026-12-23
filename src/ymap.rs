@@ -292,7 +292,7 @@ pub struct Map {
     pub other: BTreeMap<&'static str, usize>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Room {
     pub name: String,
     pub low: [f32; 3],
@@ -300,29 +300,37 @@ pub struct Room {
     pub flags: u32,
     /// joaat of the name of its light and colour settings
     pub timecycle: u32,
+    pub floor: u32,
     /// the entities in it, by their place in the interior's list
     pub entities: Vec<u32>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Portal {
     /// The rooms it joins, by number; 0 is outside
     pub rooms: [u32; 2],
     pub flags: u32,
+    /// which mirror goes first when several are in sight
+    pub mirror: u32,
+    /// how much of a sound it keeps back
+    pub sound: u32,
     pub corners: Vec<[f32; 3]>,
     pub entities: Vec<u32>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Interior {
     pub entities: Vec<Entity>,
     pub rooms: Vec<Room>,
     pub portals: Vec<Portal>,
     /// entities that a script turns on and off together: the set's name, and each one with its room
     pub sets: Vec<(u32, Vec<(u32, Entity)>)>,
+    pub flags: u32,
+    /// how many places in it have a light and colour of their own
+    pub zones: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Archetype {
     pub name: u32,
     /// joaat of the name of the file (or of the entry of `drawables`) that has the model
@@ -415,6 +423,7 @@ fn interior(m: &Meta, s: At) -> Result<Interior> {
             high: m.floats(r, "bbMax")?,
             flags: m.u32(r, "flags")?,
             timecycle: m.u32(r, "timecycleName")?,
+            floor: m.u32(r, "floorId")?,
             entities: known(&format!("room {i}"), m.numbers(r, "attachedObjects")?)?,
         });
     }
@@ -422,7 +431,14 @@ fn interior(m: &Meta, s: At) -> Result<Interior> {
     for (i, p) in m.structs(s, "portals")?.into_iter().enumerate() {
         let joins = [m.u32(p, "roomFrom")?, m.u32(p, "roomTo")?];
         ensure!(joins.iter().all(|&r| (r as usize) < rooms.len()), "portal {i} joins rooms {} and {}, and there are {}", joins[0], joins[1], rooms.len());
-        portals.push(Portal { rooms: joins, flags: m.u32(p, "flags")?, corners: m.points(p, "corners")?, entities: known(&format!("portal {i}"), m.numbers(p, "attachedObjects")?)? });
+        portals.push(Portal {
+            rooms: joins,
+            flags: m.u32(p, "flags")?,
+            mirror: m.u32(p, "mirrorPriority")?,
+            sound: m.u32(p, "audioOcclusion")?,
+            corners: m.points(p, "corners")?,
+            entities: known(&format!("portal {i}"), m.numbers(p, "attachedObjects")?)?,
+        });
     }
     let mut sets = Vec::new();
     for (i, e) in m.structs(s, "entitySets")?.into_iter().enumerate() {
@@ -430,7 +446,7 @@ fn interior(m: &Meta, s: At) -> Result<Interior> {
         ensure!(rooms.len() == list.len(), "entity set {i} has {} entities and the rooms of {}", list.len(), rooms.len());
         sets.push((m.u32(e, "name")?, rooms.into_iter().zip(list).collect()));
     }
-    Ok(Interior { entities, rooms, portals, sets })
+    Ok(Interior { entities, rooms, portals, sets, flags: m.u32(s, "mloFlags")?, zones: m.count(s, "timeCycleModifiers")? })
 }
 
 fn archetype(m: &Meta, s: At) -> Result<Archetype> {
@@ -533,9 +549,9 @@ fn json<W: Write>(w: &mut W, f: &Path, file: &File, name: &dyn Fn(u32) -> String
                     return Ok(write!(w, "{head}")?);
                 };
                 object(w, head, &mut [("interior", &mut |w| {
-                    object(w, serde_json::json!({ "portals": i.portals.iter().map(|p| serde_json::json!({ "rooms": p.rooms, "flags": p.flags, "corners": p.corners, "entities": p.entities })).collect::<Vec<_>>() }), &mut [
+                    object(w, serde_json::json!({ "flags": i.flags, "zones": i.zones, "portals": i.portals.iter().map(|p| serde_json::json!({ "rooms": p.rooms, "flags": p.flags, "mirror": p.mirror, "sound": p.sound, "corners": p.corners, "entities": p.entities })).collect::<Vec<_>>() }), &mut [
                         ("entities", &mut |w| array(w, &i.entities, |w, e| Ok(write!(w, "{}", entity(e))?))),
-                        ("rooms", &mut |w| array(w, &i.rooms, |w, r| Ok(write!(w, "{}", serde_json::json!({ "name": r.name, "low": r.low, "high": r.high, "flags": r.flags, "timecycle": name(r.timecycle), "entities": r.entities }))?))),
+                        ("rooms", &mut |w| array(w, &i.rooms, |w, r| Ok(write!(w, "{}", serde_json::json!({ "name": r.name, "low": r.low, "high": r.high, "flags": r.flags, "timecycle": name(r.timecycle), "floor": r.floor as i32, "entities": r.entities }))?))),
                         ("sets", &mut |w| array(w, &i.sets, |w, (n, l)| object(w, serde_json::json!({ "name": name(*n) }), &mut [("entities", &mut |w| array(w, l, |w, (r, e)| Ok(write!(w, "{}", serde_json::json!({ "room": r, "entity": entity(e) }))?)))]))),
                     ])
                 })])

@@ -2,7 +2,7 @@
 //! that places it, each as the XML `pso::build` makes a file from. What the fields hold is in docs/FORMAT.md,
 //! Interiors. A room is the box GTA V gives it.
 
-use crate::place::{hex32, hex64, join, list, sane, Box3, NOTHING, SEEN};
+use crate::place::{hex32, hex64, join, list, sane, unit, Box3, NOTHING, SEEN};
 use crate::ymap::{Archetype, Entity, Interior};
 use vicerpf_core::hash;
 
@@ -65,9 +65,21 @@ pub struct Inside {
     pub entities: usize,
     /// rooms without a box of their own: they have the interior's
     pub no_box: usize,
-    /// portals with flags that were not carried over
-    pub flags: usize,
+    /// things that were in no room and no portal: they are in the first room, the outside
+    pub loose: usize,
+    /// what GTA V's has and this one does not, and how many of each
+    pub dropped: Vec<(&'static str, usize)>,
 }
+
+/// How many things, rooms, portals and sets it has, which is what the size of its definition goes by.
+pub fn size(i: &Interior) -> usize {
+    i.entities.len() + i.rooms.len() + i.portals.len() + i.sets.iter().map(|s| 1 + s.1.len()).sum::<usize>()
+}
+
+/// The most of those in one interior, so that a file made to be large does not take all the memory.
+const LARGEST: usize = 10_000;
+/// The most in one list of an interior: an array of the game's files holds 1 MiB, and a thing takes some 160 bytes.
+const LIST: usize = 4000;
 
 /// Why an interior can't be written, if it can't.
 pub fn why_not(a: &Archetype, i: &Interior) -> Option<&'static str> {
@@ -76,6 +88,10 @@ pub fn why_not(a: &Archetype, i: &Interior) -> Option<&'static str> {
         Some("interiors without a room")
     } else if i.rooms.len() > ROOMS {
         Some("interiors with more than 31 rooms")
+    } else if size(i) > LARGEST {
+        Some("interiors with more than 10000 things, rooms, portals and sets")
+    } else if [i.entities.len(), i.portals.len(), i.sets.len()].into_iter().chain(i.sets.iter().map(|s| s.1.len())).any(|n| n > LIST) {
+        Some("interiors with more than 4000 things in one list")
     } else if i.portals.iter().any(|p| p.corners.len() != 4) {
         Some("interiors with a portal that does not have four corners")
     } else if i.portals.iter().flat_map(|p| p.rooms).any(|r| r as usize >= i.rooms.len()) {
@@ -117,7 +133,9 @@ pub fn convert(name: &str, a: &Archetype, i: &Interior, id: &dyn Fn(&str) -> Str
     let mut take = |l: &[u32]| -> Vec<usize> { l.iter().filter_map(|&k| free.get_mut(k as usize)?.take()).collect() };
     let in_portals: Vec<_> = i.portals.iter().map(|p| take(&p.entities)).collect();
     let mut in_rooms: Vec<_> = i.rooms.iter().map(|r| take(&r.entities)).collect();
-    in_rooms[0].extend(free.into_iter().flatten());
+    let left: Vec<usize> = free.into_iter().flatten().collect();
+    let mut loose = left.len();
+    in_rooms[0].extend(left);
 
     let numbers = |l: &[usize]| array(ATTACHED, &l.iter().map(|n| field("Item", n)).collect::<Vec<_>>());
     let touching = |n: usize| i.portals.iter().filter(|p| p.rooms.contains(&(n as u32))).count();
@@ -132,7 +150,7 @@ pub fn convert(name: &str, a: &Archetype, i: &Interior, id: &dyn Fn(&str) -> Str
             field("_0xC208509C", NO_HASH),
             field(FLAGS, if limbo { 256 } else { 32 }),
             field("_0x41E225B3", touching(n)),
-            field("_0x8264E631", 0),
+            field("_0x8264E631", r.floor as i32),
             field("_0x20F3D23E", -1),
             numbers(&in_rooms[n]),
             array("_0x4B496F93", &[]),
@@ -162,6 +180,7 @@ pub fn convert(name: &str, a: &Archetype, i: &Interior, id: &dyn Fn(&str) -> Str
         for (k, (place, e)) in l.iter().enumerate() {
             let there = if place & IN_PORTAL != 0 { ((place ^ IN_PORTAL) as usize) < i.portals.len() } else { (*place as usize) < i.rooms.len() };
             if let Some((model, lod)) = fit(e) {
+                loose += usize::from(!there);
                 places.push(field("Item", if there { *place } else { 0 }));
                 inside.push(thing(&id(&format!("set/{s}/{k}")), e, &model, lod));
             }
@@ -206,7 +225,12 @@ pub fn convert(name: &str, a: &Archetype, i: &Interior, id: &dyn Fn(&str) -> Str
         rest(),
     ]);
 
-    Inside { definition, volumes: volumes(&rooms), exits: touching(0), bounds, entities, no_box, flags: i.portals.iter().filter(|p| p.flags & !PORTAL_FLAGS != 0).count() }
+    let dropped = [
+        ("rooms' flags", i.rooms.iter().filter(|r| r.flags != 0).count()),
+        ("portals' other flags, mirrors or sound settings", i.portals.iter().filter(|p| p.flags & !PORTAL_FLAGS != 0 || p.mirror != 0 || p.sound != 0).count()),
+        ("places with their own light and colour", i.zones),
+    ];
+    Inside { definition, volumes: volumes(&rooms), exits: touching(0), bounds, entities, no_box, loose, dropped: dropped.into_iter().filter(|d| d.1 > 0).collect() }
 }
 
 fn item(ty: &str, l: &[String]) -> String {
@@ -232,11 +256,11 @@ fn rest() -> String {
     ].concat()
 }
 
-/// An entity inside: its place and its rotation are the interior's own, as in GTA V.
+/// An entity inside: its place and its rotation are by the interior's own axes, as in GTA V.
 fn thing(id: &str, e: &Entity, model: &str, lod: f32) -> String {
     item("_0xCE501483", &[
         hexed(ID, hex64(id)),
-        field("_0x77DD4010", list(&e.rotation)),
+        field("_0x77DD4010", list(&unit(e.rotation.map(f64::from)))),
         hexed("_0xC8A7B90A", hex64(model)),
         array("_0xF17E7F28", &[]),
         field("_0x01166164", list(&e.position)),
@@ -373,11 +397,11 @@ pub mod tests {
     }
 
     fn room(name: &str, low: [f32; 3], high: [f32; 3], entities: Vec<u32>) -> Room {
-        Room { name: name.into(), low, high, flags: 0, timecycle: 0, entities }
+        Room { name: name.into(), low, high, flags: 0, timecycle: 0, floor: 0, entities }
     }
 
     fn portal(rooms: [u32; 2], flags: u32, entities: Vec<u32>) -> Portal {
-        Portal { rooms, flags, corners: vec![[0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 2.0], [0.0, -1.0, 2.0]], entities }
+        Portal { rooms, flags, mirror: 0, sound: 0, corners: vec![[0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 2.0], [0.0, -1.0, 2.0]], entities }
     }
 
     /// Two rooms side by side with a door outside and one between them, five things and a set of three.
@@ -388,6 +412,8 @@ pub mod tests {
             rooms: vec![room("limbo", [0.0; 3], [0.0; 3], vec![]), room("hall", [-1.0, -2.0, 0.0], [1.0, 2.0, 5.0], vec![0, 1, 2]), room("den", [1.0, -2.0, 0.0], [3.0, 2.0, 5.0], vec![3, 99])],
             portals: vec![portal([1, 0], 64, vec![1]), portal([1, 2], 1 | 8, vec![])],
             sets: vec![(0x1234, vec![(2, model(5)), (IN_PORTAL | 1, model(6)), (IN_PORTAL | 2, model(7))])],
+            flags: 0,
+            zones: 0,
         }
     }
 
@@ -413,7 +439,7 @@ pub mod tests {
         assert_eq!(arrays(&made.definition, ATTACHED), [s(&["3"]), s(&["0"]), s(&["2"]), s(&["1"]), s(&[])]);
         // the second portal is there, a third is not
         assert_eq!(arrays(&made.definition, "_0xDDFC2211"), [s(&["2", "2147483649", "0"])]);
-        assert_eq!((made.exits, made.entities, made.no_box, made.flags, made.bounds), (1, 7, 0, 1, ([-1.0, -2.0, 0.0], [3.0, 2.0, 5.0])));
+        assert_eq!((made.exits, made.entities, made.no_box, made.loose, made.bounds), (1, 7, 0, 2, ([-1.0, -2.0, 0.0], [3.0, 2.0, 5.0])));
         for n in [0, 1, 3, 4] {
             assert_eq!(made.definition.matches(&hex32(&format!("m{n}"))).count(), 1);
         }
@@ -421,6 +447,53 @@ pub mod tests {
         assert_eq!(touching, ["1", "2", "1"]);
         assert_eq!(made.volumes.matches("<_0x138E7D5A>").count(), 2);
         assert!(made.volumes.contains("<_0x138E7D5A>1<") && made.volumes.contains("<_0x138E7D5A>2<"));
+    }
+
+    /// What every field `tag` holds, in order.
+    fn all<'a>(x: &'a str, tag: &str) -> Vec<&'a str> {
+        x.split(&format!("<{tag}")).skip(1).filter_map(|s| s.split_once('>')).filter(|s| matches!(s.0, "" | " hex=\"1\"")).map(|s| s.1.split_once('<').unwrap().0).collect()
+    }
+
+    #[test]
+    fn rooms_portals_and_things_keep_their_places() {
+        let mut i = flat();
+        i.rooms[2].floor = u32::MAX;
+        i.portals[1].corners[2] = [1.5, -0.25, 2.0];
+        i.entities[3].position = [2.0, -1.0, 0.5];
+        // twice as long as a rotation is, and one that is none
+        i.entities[3].rotation = [0.0, 0.0, -1.2, 1.6];
+        i.entities[4].rotation = [0.0; 4];
+        let d = convert("flat", &house(), &i, &|t| t.to_string(), &mut |e| Some((format!("m{}", e.archetype), 30.0))).definition;
+        let (rooms, rest) = d.split_once(&format!("<{ROOM_LIST} n=")).unwrap().1.split_once(&format!("</{ROOM_LIST}>")).unwrap();
+        assert_eq!(all(rooms, NAME), ["limbo", "hall", "den"].map(hex32));
+        assert_eq!(all(rooms, LOW), ["-1, -2, 0, -1", "-1, -2, 0, -1", "1, -2, 0, 1"]);
+        assert_eq!(all(rooms, HIGH), ["3, 2, 5, 3", "1, 2, 5, 1", "3, 2, 5, 3"]);
+        assert_eq!(all(rooms, "_0x8264E631"), ["0", "0", "-1"]);
+
+        assert_eq!((all(rest, "_0xF470D2FD"), all(rest, "_0x9B649621")), (vec!["1", "1"], vec!["0", "2"]));
+        let corners = arrays(rest, "_0x4F42AEB3");
+        assert_eq!(corners.len(), 2);
+        let texts = |n: usize| rest.split("<_0x4F42AEB3 n=\"4\">").nth(n + 1).unwrap().split_once("</_0x4F42AEB3>").unwrap().0.split("<Item>").skip(1).map(|s| s.split_once('<').unwrap().0).collect::<Vec<_>>();
+        assert_eq!(texts(0), ["0, -1, 0, 0", "0, 1, 0, 0", "0, 1, 2, 0", "0, -1, 2, 0"]);
+        assert_eq!(texts(1)[2], "1.5, -0.25, 2, 0");
+
+        // the five things, then the set's three
+        assert_eq!(all(&d, "_0x01166164"), ["0, 0, 0", "1, 0, 0", "2, 0, 0", "2, -1, 0.5", "4, 0, 0", "5, 0, 0", "6, 0, 0", "7, 0, 0"]);
+        let turns = all(&d, "_0x77DD4010");
+        assert_eq!((turns[0], turns[3], turns[4]), ("0, 0, 0, 1", "0, 0, -0.6, 0.8", "0, 0, 0, 1"));
+    }
+
+    #[test]
+    fn what_is_dropped_is_counted() {
+        let made = |i: &Interior| convert("flat", &house(), i, &|t| t.to_string(), &mut |_| None).dropped;
+        let mut i = flat();
+        // 1 of a portal is not carried over; 64 and 8 are
+        assert_eq!(made(&i), [("portals' other flags, mirrors or sound settings", 1)]);
+        i.portals[1].flags = 8;
+        assert_eq!(made(&i), []);
+        (i.rooms[1].flags, i.rooms[2].flags, i.zones) = (96, 1, 4);
+        (i.portals[0].mirror, i.portals[1].sound) = (1, 1);
+        assert_eq!(made(&i).iter().map(|d| d.1).collect::<Vec<_>>(), [2, 2, 4]);
     }
 
     #[test]
