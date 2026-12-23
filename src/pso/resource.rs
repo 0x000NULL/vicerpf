@@ -310,8 +310,8 @@ pub(crate) mod tests {
     }
 
     /// Pairs added to a hash map (117), alone and with an item for an array: every pair copies the region its value is in,
-    /// and the block is still padded only once, after the last of them. No region lies across two memory blocks, there
-    /// are no more blocks than before, and the result reads back the same.
+    /// and the block is still padded only once, after the last of them, and only when it has to be. No region lies across
+    /// two memory blocks, there are no more blocks than before, and the result reads back the same.
     #[test]
     fn pairs_added_to_a_hash_map_are_padded_once() {
         let rec: &[_] = &[(0x51, 0, 21, 0, 0), (0x52, 4, 33, 0, 0)];
@@ -333,23 +333,28 @@ pub(crate) mod tests {
             resource(&[(0xA1, 8, rec), (0xB2, 0x20, top)], (0xE1, &[(1, 0x71)]), &regions, 6)
         };
         let base = made(16, 16).0.windows(16).position(|w| w == [0xC3; 16]).unwrap();
-        // two memory blocks, 0xF0 bytes short of the second one's end
-        let (d, virt) = made(0xE_0000 - base, 0xFF10);
-        assert_eq!((virt, super::cut_region(&d, virt as usize)), (0xE_FF10, None));
-        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
-        let i = x.find("    <Item key=\"0x00000005\">").unwrap();
-        let j = i + x[i..].find("\n    </Item>\n").unwrap() + 13;
-        let pairs: String = (0..10).map(|k| x[i..j].replace("0x00000005", &format!("0x{:08X}", 0x10 + k)).replace(">0<", &format!(">{}<", 200 + k))).collect();
-        let k = x.rfind("\n    <Item").unwrap() + 1;
-        let l = k + x[k..].find("\n    </Item>\n").unwrap() + 13;
-        assert!(j < k, "{x}");
-        for item in ["", &x[k..l]] {
-            let y = |pairs: &str| format!("{}{pairs}{}{item}{}", &x[..j], &x[j..l], &x[l..]).replace("n=\"94\"", if item.is_empty() { "n=\"94\"" } else { "n=\"95\"" });
-            let e = apply(&d, virt, &y(&pairs.replace("<Item key", "<Item new=\"1\" key"))).unwrap();
-            let nv = e.len() - (d.len() - virt as usize);
-            assert_eq!(super::cut_region(&e, nv), None, "0x{nv:x}");
-            assert_eq!(nv, 0x10_0000);
-            assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y(&pairs));
+        // two memory blocks. Each pair copies the region the one before it made, so only the tenth copy, 0x340 bytes from 0x1C00
+        // after the old end, is in use. 0xF0 bytes short of the second block's end it lies past that end whole, and nothing is
+        // padded. 0x1D00 bytes short it would lie across the end, so the block is padded, once. The item for the array takes
+        // 0x5F0 bytes more: a copy of its region, and the array of 95 after it.
+        for (left, sizes) in [(0xF0, [0xF_1E50, 0xF_2440]), (0x1D00, [0x10_0000; 2])] {
+            let (d, virt) = made(0xE_0000 - base, 0x1_0000 - left);
+            assert_eq!((virt, super::cut_region(&d, virt as usize)), (0xF_0000 - left as u64, None));
+            let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+            let i = x.find("    <Item key=\"0x00000005\">").unwrap();
+            let j = i + x[i..].find("\n    </Item>\n").unwrap() + 13;
+            let pairs: String = (0..10).map(|k| x[i..j].replace("0x00000005", &format!("0x{:08X}", 0x10 + k)).replace(">0<", &format!(">{}<", 200 + k))).collect();
+            let k = x.rfind("\n    <Item").unwrap() + 1;
+            let l = k + x[k..].find("\n    </Item>\n").unwrap() + 13;
+            assert!(j < k, "{x}");
+            for (item, size) in ["", &x[k..l]].into_iter().zip(sizes) {
+                let y = |pairs: &str| format!("{}{pairs}{}{item}{}", &x[..j], &x[j..l], &x[l..]).replace("n=\"94\"", if item.is_empty() { "n=\"94\"" } else { "n=\"95\"" });
+                let e = apply(&d, virt, &y(&pairs.replace("<Item key", "<Item new=\"1\" key"))).unwrap();
+                let nv = e.len() - (d.len() - virt as usize);
+                assert_eq!(super::cut_region(&e, nv), None, "0x{nv:x}");
+                assert_eq!(nv, size, "0x{left:x} bytes short: 0x{nv:x}");
+                assert_eq!(to_xml(&e, nv as u64, &Dict(&none)).unwrap().unwrap(), y(&pairs));
+            }
         }
     }
 

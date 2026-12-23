@@ -1117,7 +1117,7 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                 Some((_, f)) if edits.is_empty() => {
                     let (virt, bytes) = resource_file(std::fs::read(f).with_context(|| format!("reading {}", f.display()))?);
                     let mut r = Report::default();
-                    check_raw_sized(ctx, &a, &e, &bytes, virt, &path, &mut r);
+                    check_raw_sized(ctx, &a, &e, &bytes, virt, &path, Some(f), &mut r);
                     // the path is put in front of the first one below
                     let why = r.errors.join("\n");
                     ensure!(why.is_empty(), "{}", why.strip_prefix(&format!("{path}: ")).unwrap_or(&why));

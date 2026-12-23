@@ -3435,7 +3435,8 @@ mod tests {
         };
         assert_eq!(build("Bob"), json!(["Realism was installed already, version 3.0 by Ann. Version 1.0 replaced it."]));
         assert_eq!(build("Bob"), json!([]));
-        assert_eq!(build(""), json!(["Realism was installed already, version 1.0 by Bob. Version 1.0 replaced it."]));
+        assert_eq!(build("Cid"), json!(["Realism was installed already, version 1.0 by Bob. Version 1.0 replaced it."]));
+        // a field left empty keeps the author the manifest has
         assert_eq!(build(""), json!([]));
     }
 

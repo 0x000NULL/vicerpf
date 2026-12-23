@@ -2584,7 +2584,7 @@ pub(crate) fn put_new(p: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
         match std::fs::metadata(p) {
             // (written again only when it changes: `write_whole` waits for the disk)
             Ok(m) if m.is_file() && m.len() == bytes.len() as u64 && std::fs::read(p).is_ok_and(|b| b == bytes) => return Ok(()),
-            Err(_) if !device(p) => {}
+            Err(_) if !device_path(p) => {}
             _ => return write_whole(p, |f| Ok(f.write_all(bytes)?), |_| Ok(())),
         }
         let tmp = mods::partial(p);
@@ -2617,7 +2617,7 @@ pub(crate) fn put_new(p: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
 }
 
 /// Whether `p` is a device such as NUL: Windows gives no metadata for it, but its full path is \\.\NUL.
-fn device(p: &Path) -> bool {
+fn device_path(p: &Path) -> bool {
     cfg!(windows) && std::path::absolute(p).is_ok_and(|p| p.as_os_str().to_string_lossy().starts_with(r"\\.\"))
 }
 
@@ -2626,7 +2626,7 @@ fn device(p: &Path) -> bool {
 pub(crate) fn write_whole(out: &Path, fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<()>, check: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let creating = || format!("creating {}", out.display());
     let there = std::fs::metadata(out).ok();
-    if there.is_none() && device(out) || there.as_ref().is_some_and(|m| !m.is_file()) {
+    if there.is_none() && device_path(out) || there.as_ref().is_some_and(|m| !m.is_file()) {
         // a device or a pipe is written to, never replaced (a folder is an error here)
         let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(creating)?);
         fill(&mut f)?;
