@@ -96,16 +96,25 @@ fn target(dir: &Path, out: Option<&Path>, rel: &str) -> Result<PathBuf> {
     Ok(to)
 }
 
-/// `to` is neither in the game folder nor a folder that holds it.
+/// `at` is below a folder with a game in it, the executable beside common.rpf. This finds the game when `mcp` was
+/// started on a folder inside it, and when `at` is a network name of the same disk.
+fn in_a_game(at: &Path) -> bool {
+    at.ancestors().any(|a| a.join("common.rpf").is_file() && vicerpf_core::exe::Exe::find(a).is_ok_and(|e| e.parent() == Some(a)))
+}
+
+/// `to` is neither in the game folder nor a folder that holds it, and not the executable the keys come from.
 fn apart(dir: &Path, to: &Path) -> Result<()> {
     let (game, at) = (on_disk(dir)?, on_disk(to)?);
-    ensure!(!at.starts_with(&game) && !game.starts_with(&at), "{} is in the game folder or holds it: write to another folder", to.display());
+    ensure!(!at.starts_with(&game) && !game.starts_with(&at) && !in_a_game(&at), "{} is in the game folder or holds it: write to another folder", to.display());
+    let exe = exe_path(dir).ok();
+    ensure!(!at.is_file() || exe.is_none_or(|e| e.file_name() != at.file_name()), "{} is the game's executable: write to another name", to.display());
     Ok(())
 }
 
 /// `--out` may not be the game folder or in it.
 pub(crate) fn out_allowed(dir: &Path, out: &Path) -> Result<()> {
-    ensure!(!on_disk(out)?.starts_with(on_disk(dir)?), "{} is in the game folder: give --out a folder outside it", out.display());
+    let at = on_disk(out)?;
+    ensure!(!at.starts_with(on_disk(dir)?) && !in_a_game(&at), "{} is in the game folder: give --out a folder outside it", out.display());
     Ok(())
 }
 
@@ -226,10 +235,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let names = crate::convert::dictionary(ctx, &exe_path(dir)?);
             let lookup = |h: u32| names.get(&h).cloned();
             let dict = crate::psin::Dict(&lookup);
-            let name = ctx.name(&e);
-            if let Some(out) = args.get("out").and_then(Value::as_str) {
-                let to = writable(out_dir, out)?.join(crate::safe(&name));
-                apart(dir, &to)?;
+            if let Some(to) = to {
                 return crate::convert::entry_to(ctx, &d, &name, e.virt, &to, &dict);
             }
             let text = if d.starts_with(b"PSIN") {
@@ -447,6 +453,18 @@ mod tests {
         }
         assert!(target(&t.join("Game/x64"), Some(&t), "Game").is_err());
         assert_eq!(target(&real, Some(&t), "Game2/x.txt").unwrap(), t.join("Game2").join("x.txt"));
+
+        // started on a folder inside the game: the folder with the executable and common.rpf is the game's
+        let exe = vicerpf_core::platform::PLATFORMS[0].exe;
+        std::fs::write(real.join(exe), b"x").unwrap();
+        let sub = real.join("x64");
+        assert!(target(&sub, Some(&t), &format!("Game/{exe}")).unwrap_err().to_string().contains("executable"));
+        assert!(target(&sub, Some(&t), "Game/out/x.txt").is_ok(), "an executable alone, above the folder that has the archives");
+        std::fs::write(real.join("common.rpf"), b"x").unwrap();
+        for bad in ["Game/common.rpf", "Game/out/x.txt", "Game"] {
+            assert!(target(&sub, Some(&t), bad).is_err(), "{bad}");
+        }
+        assert!(out_allowed(&sub, &real.join("out")).is_err() && out_allowed(&sub, &t).is_ok());
         std::fs::remove_dir_all(&t).unwrap();
     }
 
