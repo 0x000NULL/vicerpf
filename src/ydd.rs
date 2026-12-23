@@ -436,10 +436,9 @@ fn one_picture(parts: &[&Part], ytds: &[Vec<u8>]) -> Result<(Vec<Vec<Geometry>>,
     }
     ensure!(pictures.iter().any(Option::is_some), "none of the ped's textures is there: {}", grey.join(", "));
     let of: Vec<(&Geometry, usize)> = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| (g, names.iter().position(|n| *n == name(part, g)).unwrap_or(0)))).collect();
-    // a badge or a tattoo lies on the rest: its shader is drawn after it, in bucket 2
-    let badge = |part: &Part, g: &Geometry| part.shaders[g.shader].bucket == 2;
-    let laid: Vec<bool> = names.iter().map(|n| parts.iter().all(|part| part.geometries.iter().all(|g| g.indices.is_empty() || badge(part, g) || name(part, g) != *n))).collect();
-    pedpicture::lay(&mut pictures, &of, &laid);
+    // what lies on the rest has a shader that is drawn after it: the sign on a cap in bucket 1, a badge or a tattoo in 2
+    let over: Vec<u8> = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| part.shaders[g.shader].bucket)).map(|b| if b <= 2 { b } else { 0 }).collect();
+    pedpicture::lay(&mut pictures, &of, &over);
     let (image, uvs) = pedpicture::join(&pictures, &of)?;
     let mut wrong: Vec<String> = grey.into_iter().map(|why| format!("grey in the picture: {why}")).collect();
     wrong.extend(parts.iter().map(|part| (part, part.geometries.iter().map(pedpicture::bad).sum::<usize>())).filter(|b| b.1 > 0).map(|(part, n)| format!("{n} corners of {} have no place in the picture, and got the one of a corner next to them", part.name)));

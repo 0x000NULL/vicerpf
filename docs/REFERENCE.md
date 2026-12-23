@@ -1715,17 +1715,19 @@ and walked with no stretched limbs.
   body onto it. Put the PNG in your mod in the place of the donor's colour picture. The textures come from the `.ytd` of
   the same name next to the `.ydd`, or the one given with `--ytd`. Seen in game under larp (2026-12-23) on two peds.
 - A texture that isn't in the `.ytd` or can't be read is grey in the picture, and the command says which. Textures
-  inside the `.ydd` aren't read. The picture is solid. A badge or a tattoo that lies on the rest (`ped_decal`) gets the
-  colour of the clothes or skin under it where it is see-through, one colour for each picture. Other see-through places,
-  for example the ends of hair, come out in the colour their texture has there.
+  inside the `.ydd` aren't read. The picture is solid. What lies on the rest, like a badge, a tattoo or the logo on a cap
+  (`ped_decal`, `ped_alpha`), gets the colour of the clothes or skin under it where it is see-through, one colour for each
+  picture. On a cap with a pattern you can see that colour around the logo. Other see-through places, for example the ends
+  of hair, come out in the colour their texture has there.
 - Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs
   are the same, so you need one of them.
 - The donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
-- Seen in game and not fixed yet: hair is solid, so a fringe can cover the eyes. The logo on a cap can have a black or
-  white panel around it, or not show. A shirt can poke through the jacket over it. With `addon-ped`, `--wear` picks other
-  hair or clothes.
+- Seen in game and not fixed yet: hair is solid, so a fringe can cover the eyes. A shirt can poke through the jacket
+  over it. With `addon-ped`, `--wear` picks other hair or clothes.
 - A part gets the texture its model names. If that is for another skin than the head's, and the mod has one for the
   head's skin, the part gets that one: hands `hand_diff_000_c_bla` for a head `head_diff_000_a_bla`. Not seen in game yet.
+- The logo on a cap had a black or white panel around it in the game, or did not show. It is on the colour of the cap now.
+  Not seen in game yet.
 - Cloth, props, expressions and the ped's own voice and behaviour are left out.
 - A part of the game holds 65,535 triangles, 65,536 vertices and 2,047 meshlets. Most bodies with more are made
   with fewer triangles, 65,000 or less, and the command says from how many to how many. The flat places lose theirs

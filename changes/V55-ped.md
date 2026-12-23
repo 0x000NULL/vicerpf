@@ -28,3 +28,5 @@
   old folder is.
 - A ped from GTA V could have light hands with a dark head, or the other way round. The hands get the texture for the
   head's skin now, if the mod has one.
+- The logo on the cap of a ped from GTA V could have a black or white panel around it, or not show. It is on the colour of
+  the cap now.

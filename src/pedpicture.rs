@@ -4,7 +4,8 @@
 //! Each picture gets a tile, and in it only the piece its geometries use. A coordinate can lie outside 0 to 1, where the
 //! picture repeats, so each connected piece of a mesh is first moved back by whole pictures.
 //!
-//! shortcut: the see-through places of a picture come out in the colour that is stored there.
+//! shortcut: the see-through places of a picture come out in the colour that is stored there, but for what lies on the
+//! clothes or the skin (`lay`).
 
 use crate::model::Geometry;
 use crate::texture::{Image, Px};
@@ -120,24 +121,42 @@ fn sample(image: &Image, uv: [f64; 2]) -> [f64; 3] {
 /// How many corners of a badge are asked what is under them.
 const ASKED: usize = 256;
 
-/// Fills in the see-through pictures of what lies on the clothes or the skin, such as badges and tattoos: `laid` says which
-/// pictures those are. The one picture of a ped is solid, so what is see-through gets the colour under it: the middle one of
-/// the colours that the other `geometries` have next to its corners.
-pub(crate) fn lay(pictures: &mut [Option<Image>], geometries: &[(&Geometry, usize)], laid: &[bool]) {
+/// Whether `image` is solid where `g` uses it. One corner in a hundred may be off.
+fn is_solid(image: &Image, g: &Geometry, corners: &[usize]) -> bool {
+    let size = [image.width as usize, image.height as usize];
+    let clear = |uv: &[f32; 2]| {
+        let [x, y]: [usize; 2] = std::array::from_fn(|k| ((uv[k].rem_euclid(1.0) * size[k] as f32) as usize).min(size[k] - 1));
+        image.px[4 * (y * size[0] + x) + 3] < 128
+    };
+    let uvs = g.uvs.iter().flat_map(|uvs| corners.iter().filter_map(move |&v| uvs.get(v))).filter(|uv| !is_bad(uv));
+    uvs.filter(|uv| clear(uv)).count() * 100 <= corners.len()
+}
+
+/// Fills in the see-through places of what lies on the clothes or the skin, such as badges, tattoos and the sign on a cap:
+/// `over` says of each of the `geometries` how far up it lies, and 0 is what lies on nothing. The one picture of a ped is
+/// solid, so what is see-through gets the colour under it: the middle one of the colours that the geometries further down
+/// have next to its corners. A picture that something further down also uses, as a cap does with its sign, is only filled
+/// in when it is solid there, so that nothing but the sign changes.
+pub(crate) fn lay(pictures: &mut [Option<Image>], geometries: &[(&Geometry, usize)], over: &[u8]) {
     let corners = |g: &Geometry| -> Vec<usize> {
         let used: std::collections::BTreeSet<u32> = g.indices.iter().copied().collect();
         used.into_iter().map(|v| v as usize).filter(|&v| v < g.positions.len()).collect()
     };
-    let mut under: Vec<([f32; 3], [f32; 2], usize)> = Vec::new();
-    for &(g, i) in geometries.iter().filter(|g| !laid[g.1] && pictures[g.1].is_some()) {
-        let Some(uvs) = &g.uvs else { continue };
-        under.extend(corners(g).into_iter().filter_map(|v| uvs.get(v).filter(|uv| !is_bad(uv)).map(|uv| (g.positions[v], *uv, i))));
-    }
-    for i in (0..pictures.len()).filter(|&i| laid[i]) {
-        if !pictures[i].as_ref().is_some_and(|p| p.px.chunks_exact(4).any(|p| p[3] < 255)) {
+    let all: Vec<(&Geometry, usize, u8, Vec<usize>)> = geometries.iter().zip(over).map(|(&(g, i), &o)| (g, i, o, corners(g))).collect();
+    // the lowest first, so that a badge on something see-through gets what that has become
+    let mut order: Vec<(u8, usize)> = (0..pictures.len()).filter_map(|i| all.iter().filter(|a| a.1 == i && a.2 > 0).map(|a| a.2).min().map(|o| (o, i))).collect();
+    order.sort_unstable();
+    for (o, i) in order {
+        let Some(picture) = pictures[i].as_ref().filter(|p| p.px.chunks_exact(4).any(|p| p[3] < 255)) else { continue };
+        if !all.iter().filter(|a| a.1 == i && a.2 < o).all(|(g, _, _, corners)| is_solid(picture, g, corners)) {
             continue;
         }
-        let on: Vec<[f32; 3]> = geometries.iter().filter(|g| g.1 == i).flat_map(|(g, _)| corners(g).into_iter().map(|v| g.positions[v])).collect();
+        let mut under: Vec<([f32; 3], [f32; 2], usize)> = Vec::new();
+        for (g, j, _, corners) in all.iter().filter(|a| a.2 < o && pictures[a.1].is_some()) {
+            let Some(uvs) = &g.uvs else { continue };
+            under.extend(corners.iter().filter_map(|&v| uvs.get(v).filter(|uv| !is_bad(uv)).map(|uv| (g.positions[v], *uv, *j))));
+        }
+        let on: Vec<[f32; 3]> = all.iter().filter(|a| a.1 == i && a.2 >= o).flat_map(|(g, _, _, corners)| corners.iter().map(|&v| g.positions[v])).collect();
         let far = |a: &[f32; 3], b: &[f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>();
         let near = on.iter().step_by(on.len().div_ceil(ASKED).max(1)).filter_map(|p| under.iter().min_by(|a, b| far(p, &a.0).total_cmp(&far(p, &b.0))));
         let colours: Vec<[f64; 3]> = near.filter_map(|(_, uv, i)| pictures[*i].as_ref().map(|p| sample(p, uv.map(f64::from)))).collect();
@@ -300,16 +319,35 @@ mod tests {
         let (sleeve, glove, on) = (at([0.0, 1.0, 2.0]), at([9.0, 9.0, 9.0]), at([0.1, 1.1, 8.0]));
         let all = [(&sleeve, 0), (&glove, 1), (&on, 2)];
         let mut pictures = [solid([200, 0, 0, 7]), solid([0, 90, 0, 255]), badge.clone()];
-        lay(&mut pictures, &all, &[false, false, true]);
+        lay(&mut pictures, &all, &[0, 0, 2]);
         assert_eq!(pictures[2].as_ref().unwrap().px, [[200, 0, 0, 255], [10, 20, 30, 255], [160, 0, 50, 255]].concat());
         assert_eq!(pictures[0].as_ref().unwrap().px, [200, 0, 0, 7]);
         // with nothing under it the ground is grey, and a solid picture stays as it is
         let mut alone = [None, None, badge];
-        lay(&mut alone, &all, &[false, false, true]);
+        lay(&mut alone, &all, &[0, 0, 2]);
         assert_eq!(alone[2].as_ref().unwrap().px[..4], GREY);
         let mut whole = [None, None, solid([1, 2, 3, 255])];
-        lay(&mut whole, &all, &[false, false, true]);
+        lay(&mut whole, &all, &[0, 0, 2]);
         assert_eq!(whole[2].as_ref().unwrap().px, [1, 2, 3, 255]);
+    }
+
+    /// A cap and the sign on it have one picture: the cap's half is solid, the sign's is not. What is see-through in the sign
+    /// gets the colour of the cap, and a badge on the sign the colour the sign has then. A cap that is see-through itself
+    /// keeps its picture.
+    #[test]
+    fn a_sign_gets_the_colour_of_its_cap() {
+        let one = |px: Vec<[u8; 4]>| Some(Image { width: px.len() as u32, height: 1, kind: Px::Rgba8, px: px.concat() });
+        let at = |x: f32, u: f32| Geometry { positions: vec![[x, 0.0, 0.0]; 3], ..geometry(&[[u, 0.5]; 3]) };
+        let (cap, sign, badge, head) = (at(1.0, 0.125), at(2.0, 0.875), at(3.0, 0.5), at(-9.0, 0.5));
+        let all = [(&cap, 0), (&sign, 0), (&badge, 1), (&head, 2)];
+        let own = |cap: u8| vec![[200, 0, 0, cap], [200, 0, 0, cap], [9, 9, 9, 255], [255, 255, 255, 0]];
+        let mut pictures = [one(own(255)), one(vec![[255, 255, 255, 0]]), one(vec![[0, 90, 0, 255]])];
+        lay(&mut pictures, &all, &[0, 1, 2, 0]);
+        assert_eq!(pictures[0].as_ref().unwrap().px, [[200, 0, 0, 255], [200, 0, 0, 255], [9, 9, 9, 255], [200, 0, 0, 255]].concat());
+        assert_eq!(pictures[1].as_ref().unwrap().px, [200, 0, 0, 255]);
+        let mut open = [one(own(3)), None, None];
+        lay(&mut open, &all, &[0, 1, 2, 0]);
+        assert!(open[0] == one(own(3)));
     }
 
     #[test]
