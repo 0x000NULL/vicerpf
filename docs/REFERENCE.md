@@ -1138,7 +1138,8 @@ file's outer shape, for an added file and for a replaced one. An archive whose t
 use one that has some. When the box of a replaced file changes, `mod pack` rebuilds the archive instead of writing
 it in place, and `mod live` asks you to restart the game. A new `.zbn` goes in without its `RSC8` header. An interior
 also has a `.zmt` of the same name, and the game finds the interior's collision by a list on that entry. When you add
-the two, or replace one, vicerpf writes that list if the entry has none. It holds the one name: a second, finer `.zbn`
+the two, or replace one, vicerpf writes that list if the entry has none, and rebuilds the archive for it.
+It holds the one name: a second, finer `.zbn`
 (`hi@` and the name) is not put on it. An archive whose table has no place for the list takes no such pair: use one that
 has interiors. Renaming the two leaves the list as it is, with the old name. Added collision has not been tried in the
 game yet.
