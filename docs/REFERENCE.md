@@ -1442,8 +1442,11 @@ adder_livery, my_new_livery
 
 `vicerpf refs <game folder> <path of the model>` lists the textures a GTA VI car uses. Each texture is written as
 `<mod folder>/<store>.ttpf/<16 hex digits>.png`, in the store the game keeps it in. Run `mod check` next: it reports a
-texture its store can't take. It has not been tried in the game yet.
+texture its store can't take. Tried in game under larp (2026-12-22) with one picture on two vehicles: on the bulldozer's
+wire mesh its colour and its holes both showed.
 
+- On a part with layers of paint and dirt, only some of your picture may show. On the wastelander's bed the holes showed,
+  but the colour did not.
 - At the game's own size a texture keeps the store's format, mostly BC7. So the picture is compressed again and loses a
   little quality, and its mip levels are made from the largest one. BC1 has no half-transparent pixels, and BC5 keeps only
   red and green.
