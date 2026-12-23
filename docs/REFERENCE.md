@@ -1466,8 +1466,9 @@ wire mesh its colour and its holes both showed.
   GTA VI may use their channels differently.
 
 `vicerpf gta5 addon <folder> --to banshee` turns a GTA V add-on car into a mod that adds it to GTA VI.
-It has not been tried in the game yet. No released mod loader can load an added car yet either, so the car doesn't
-work in the game for now.
+One add-on car, with its models given by `--body`, has been driven in the game with a test loader. A body made from the
+`.yft` has not been tried in the game yet. No released mod loader can load an added car yet, so the car doesn't work for
+players for now.
 
 The new car is a copy of the game's car that `--to` names. It gets the add-on's values, handling and body. The game's
 own car stays as it is.
@@ -1514,8 +1515,9 @@ read, when two files give the same car different values, and when the add-on is 
 ## New cars
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
-No released mod loader can load an added car yet, so the car doesn't work in the game for now. It has not been tried in
-the game either. `mod install` rebuilds `packs.rpf` for it, which needs about 5 GB of free disk.
+No released mod loader can load an added car yet, so the car doesn't work for players for now. Copies of a car, a bike,
+a truck, a boat and a helicopter have been driven in the game with a test loader. `mod install` rebuilds `packs.rpf` for
+it, which needs about 5 GB of free disk.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
@@ -1527,8 +1529,8 @@ vicerpf mod install <game folder> mycar
   text table only, so a game in another language doesn't show it.
 - The new car has the same model, sound and parts as the stock one, and one kit and one layout of it. It gets a car
   record, a kit, a layout, class items, handling and a shown name of its own.
-- The mod folder has the new car's two data files, a line for each of them in `vehiclecontent.zmt`, its handling records
-  and its label. Its three models go in `stream/`.
+- The mod folder has the new car's data files (up to six), its lines in five lists of `vehiclecontent.zmt`, its handling
+  records and its label. Its three models go in `stream/`.
 - The command stops when the game or an installed mod already has the name, or when the folder of `-o` holds
   something. `--mods <folder>` says which mods folder to look in.
 - It also stops for a stock car it can't copy, such as one with no kit. Pick another one then.
