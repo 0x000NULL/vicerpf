@@ -1,4 +1,4 @@
-//! Writes one geometry of a vehicle model anew, with its own numbers of vertices, triangles and meshlets, which
+//! Writes one geometry of a vehicle or prop model anew, with its own numbers of vertices, triangles and meshlets, which
 //! `modeledit` does not do. The geometry follows one bone as a whole, or each of its vertices follows one
 //! bone, also where the geometry has room for weights. A new vertex takes what the mesh does not say (colours, a
 //! texture coordinate set left out) from the closest vertex of the entry's own. The
@@ -22,6 +22,9 @@ const FLOATS_CODE: u32 = 0x42;
 pub(crate) const BLOCK: usize = 0x10000;
 /// The bone table's entry of a meshlet whose vertices follow different bones.
 const MIXED: u16 = 0xFFFF;
+/// The meshlet flags of a geometry without bones, and the bit that says a bone table follows the references.
+const NO_BONES: u16 = 0x8000;
+const TABLE: u16 = 0x4000;
 /// A geometry's row of bone bits, in bytes.
 const ROW: usize = 144;
 /// With this many triangles next to a group no more are added to choose from. Without a limit, tens of thousands of
@@ -73,7 +76,11 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     ensure!(virt <= data.len(), "virtual block past the end");
     check(mesh)?;
     let r = R { d: data, virt };
-    let drawable = r.v(0x18).context("the entry has no drawable")?;
+    // a .zdr is its drawable, a .zft names it
+    let drawable = match r.v(0x50).and_then(|l| r.models(l)) {
+        Some(_) => 0,
+        None => r.v(0x18).context("the entry has no drawable")?,
+    };
     let models = model_list(&r, drawable, at.level)?.with_context(|| format!("the entry has no level {}", at.level))?;
     let model = *models.get(at.model).with_context(|| format!("level {} has no model {}", at.level, at.model))?;
     let count = r.u16(model + 0x36)? as usize;
@@ -90,7 +97,8 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
 
     // the entry's own meshlets
     let flags = r.u16(md + 2)?;
-    let whole = (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF);
+    // a geometry without bones is written like one that follows bone 0 as a whole, but has no bone table
+    let whole = (flags >> 13 == 7).then_some(flags >> 1 & 0xFFF).or((flags == NO_BONES).then_some(0));
     ensure!(whole.is_some() || matches!(flags, 0xC000 | 0xC002), "meshlet flags 0x{flags:04x} are not handled");
 
     // the streams
@@ -378,13 +386,14 @@ fn not_shared(r: &R, drawable: usize, own: usize, parts: [usize; 4]) -> Result<(
     Ok(())
 }
 
-/// The meshlets of the block at `md`, which has a bone table, a triangle's corners as numbers of the geometry's `n` vertices.
+/// The meshlets of the block at `md` (on bone 0 when it has no bone table), a triangle's corners as numbers of the geometry's `n` vertices.
 fn read_meshlets(r: &R, md: usize, n: usize) -> Result<Vec<Meshlet>> {
     let (count, triangles, references) = (r.u16(md)? as usize, r.u32(md + 4)? as usize, r.u32(md + 8)? as usize);
     let (tris, refs) = (md + 12 + 16 * count, md + 12 + 16 * count + 4 * triangles);
     // before any memory is asked for by these counts
     let table = refs + 2 * references;
-    ensure!(table + 2 * count <= r.d.len(), "the meshlets run past the end");
+    let bones = r.u16(md + 2)? & TABLE != 0;
+    ensure!(table + if bones { 2 * count } else { 0 } <= r.d.len(), "the meshlets run past the end");
     let mut starts = Vec::with_capacity(count + 1);
     for k in 0..count {
         let (w, f) = (r.u16(md + 12 + 16 * k)? as usize, r.u16(md + 16 + 16 * k)? as usize);
@@ -408,7 +417,7 @@ fn read_meshlets(r: &R, md: usize, n: usize) -> Result<Vec<Meshlet>> {
             ts.push(corners);
         }
         if !ts.is_empty() {
-            out.push(meshlet(ts, r.u16(table + 2 * k)?));
+            out.push(meshlet(ts, if bones { r.u16(table + 2 * k)? } else { 0 }));
         }
     }
     Ok(out)
@@ -525,7 +534,7 @@ pub(crate) fn meshlet_block(meshlets: &[Meshlet], positions: &[[f64; 3]], flags:
         out.extend(m.references.iter().flat_map(|&v| (v as u16).to_le_bytes()));
     }
     // the table follows the references at once; the buffer's length counts it from a multiple of 4
-    let table = if flags & 0x4000 != 0 { meshlets } else { &[] };
+    let table = if flags & TABLE != 0 { meshlets } else { &[] };
     let length = (out.len().next_multiple_of(4) + 2 * table.len()).next_multiple_of(16);
     out.extend(table.iter().flat_map(|m| m.bone.to_le_bytes()));
     out.resize(length, 0);
@@ -572,7 +581,7 @@ pub(crate) fn lay_out(old: usize, sizes: [usize; 2]) -> ([usize; 2], usize) {
 fn put_bounds(out: &mut [u8], r: &R, drawable: usize, model: usize, count: usize, geometry: usize, lo: [f32; 3], hi: [f32; 3]) -> Result<()> {
     let boxes = r.v(model + 0x18).context("the model has no box")?;
     let read = |at: usize| -> Result<([f32; 3], [f32; 3])> { Ok(([r.f32(at)?, r.f32(at + 4)?, r.f32(at + 8)?], [r.f32(at + 16)?, r.f32(at + 20)?, r.f32(at + 24)?])) };
-    let copy = r.d.get(0x80..0x90) == r.d.get(drawable + 0x20..drawable + 0x30);
+    let copy = drawable != 0 && r.d.get(0x80..0x90) == r.d.get(drawable + 0x20..drawable + 0x30);
     let mut write = |at: usize, lo: [f32; 3], hi: [f32; 3], own: bool| {
         for k in 0..3 {
             put(out, at + 4 * k, &lo[k].to_le_bytes());
@@ -1243,6 +1252,44 @@ pub(crate) mod tests {
         let mut d = fixture();
         put(&mut d, VIRT + 0x200 + 0x6C, &3u32.to_le_bytes());
         assert_eq!(error(&d, SECOND, &cuboid([0.0; 3], [0.5; 3])), "position axis order 3 is not known");
+    }
+
+    /// `fixture` as a .zdr: the root is the drawable, and its geometries have no bones and no bone table.
+    fn prop() -> Vec<u8> {
+        let mut d = fixture();
+        d.copy_within(DRAWABLE + 0x10..DRAWABLE + 0x60, 0x10);
+        let extension = d[DRAWABLE + 0xB0..DRAWABLE + 0xB8].to_vec();
+        put(&mut d, 0xB0, &extension);
+        for i in 0..2 {
+            let block = meshlet_block(&[meshlet(vec![[0, 1, 2], [0, 2, 3]], 0)], &SQUARE, NO_BONES).unwrap();
+            d[VIRT + 0x200 * i + 0x180..][..0x40].fill(0);
+            put(&mut d, VIRT + 0x200 * i + 0x180, &block);
+        }
+        d
+    }
+
+    #[test]
+    fn a_prop_takes_a_mesh_without_bones() {
+        let d = prop();
+        let mesh = ball(9, 16, [0.0, -2.0, 0.5], 1.5);
+        for keep in [true, false] {
+            let out = write(&d, VIRT, SECOND, &mesh, keep).unwrap();
+            let r = R { d: &out, virt: VIRT };
+            let md = r.p(0xAC0 + 0x18).unwrap();
+            let (count, triangles, references) = (word16(&out, md) as usize, word32(&out, md + 4) as usize, word32(&out, md + 8) as usize);
+            assert_eq!((word16(&out, md + 2), triangles), (NO_BONES, mesh.triangles.len() + if keep { 2 } else { 0 }));
+            // nothing after the references but what fills the last 16 bytes
+            let end = 12 + 16 * count + 4 * triangles + 2 * references;
+            assert_eq!(4 * word32(&out, 0xAC0 + 8) as usize, end.next_multiple_of(16));
+            assert!(out[md + end..md + end.next_multiple_of(16)].iter().all(|&b| b == 0));
+            let read: usize = read_meshlets(&r, md, 4 + mesh.vertices.len()).unwrap().iter().map(|m| m.triangles.len()).sum();
+            assert_eq!(read, triangles);
+            // the root's box grows, and its bytes at 0x80, no copy of the sphere here, stay
+            let low = mesh.vertices.iter().map(|v| v.position[1]).fold(-1.0, f64::min);
+            assert!(low < -3.0 && (float(&out, 0x34) - low).abs() < 0.01);
+            assert_eq!(out[0x80..0x90], d[0x80..0x90]);
+        }
+        assert!(error(&d, SECOND, &on(mesh, "chassis")).contains("no bone named"));
     }
 
     #[test]
