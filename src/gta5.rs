@@ -90,8 +90,13 @@ impl Walk<'_> {
 
     /// Counts a file or folder of the mod, by its path.
     fn count(&mut self, path: &str) -> Result<()> {
+        self.count_len(path.len())
+    }
+
+    /// The same for a path that is not made yet, by its length.
+    fn count_len(&mut self, len: usize) -> Result<()> {
         self.seen += 1;
-        self.paths += path.len();
+        self.paths = self.paths.saturating_add(len);
         ensure!(self.seen <= MOST_FILES && self.paths <= MOST_PATHS, "the mod has more than {MOST_FILES} files and folders, or their paths are longer than {} MB", MOST_PATHS >> 20);
         Ok(())
     }
@@ -195,11 +200,9 @@ impl Walk<'_> {
         match zip.index_for_name("assembly.xml") {
             Some(i) => {
                 let xml = String::from_utf8(unpacked(&mut zip, i, MOST_XML).context("assembly.xml")?).context("assembly.xml is not text")?;
-                for (source, target) in oiv_targets(&xml)? {
+                for (source, target) in oiv_targets(&xml, |len| self.count_len(under.len() + len + " (content/)".len()))? {
                     let i = zip.index_for_name(&format!("content/{source}")).with_context(|| format!("assembly.xml names content/{source}, which the package does not have"))?;
-                    let at = format!("{under}{target} (content/{source})");
-                    self.count(&at)?;
-                    files.push((i, at));
+                    files.push((i, format!("{under}{target} (content/{source})")));
                 }
             }
             None => {
@@ -295,7 +298,8 @@ fn unpacked(zip: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>, i: usize, most:
 }
 
 /// Where an OpenIV package's `assembly.xml` puts each of its content files: (source in content/, target).
-pub fn oiv_targets(xml: &str) -> Result<Vec<(String, String)>> {
+/// `count` gets the length of the two together before they are made, and can refuse them.
+fn oiv_targets(xml: &str, mut count: impl FnMut(usize) -> Result<()>) -> Result<Vec<(String, String)>> {
     let doc = roxmltree::Document::parse(xml).context("reading assembly.xml")?;
     let mut out = Vec::new();
     for add in doc.descendants().filter(|n| n.has_tag_name("add")) {
@@ -305,12 +309,14 @@ pub fn oiv_targets(xml: &str) -> Result<Vec<(String, String)>> {
         }
         let source = add.attribute("source").context("assembly.xml: an <add> without a source")?;
         // inside an <archive path="...">: the file goes into that archive (archives nest)
-        let mut target = add.text().unwrap_or("").trim().to_string();
-        for (n, a) in add.ancestors().filter(|n| n.has_tag_name("archive")).enumerate() {
-            ensure!(n < DEEPEST_RPF, "assembly.xml: more than {DEEPEST_RPF} archives in one another");
-            target = format!("{}/{target}", a.attribute("path").unwrap_or(""));
+        let mut target = vec![add.text().unwrap_or("").trim()];
+        for a in add.ancestors().filter(|n| n.has_tag_name("archive")) {
+            ensure!(target.len() <= DEEPEST_RPF, "assembly.xml: more than {DEEPEST_RPF} archives in one another");
+            target.push(a.attribute("path").unwrap_or(""));
         }
-        out.push((source.replace('\\', "/"), target));
+        count(source.len() + target.iter().map(|t| t.len()).sum::<usize>() + target.len() - 1)?;
+        target.reverse();
+        out.push((source.replace('\\', "/"), target.join("/")));
     }
     Ok(out)
 }
@@ -536,6 +542,41 @@ mod tests {
         assert_eq!(flags_size(4 | 1 << 17), 0x2_0000);
         assert_eq!(flags_size(4 | 1 << 17 | 1 << 11), 0x2_0000 + 0x4_0000);
         assert_eq!(flags_version(0x2000_0000, 0x1000_0000), 0x21);
+    }
+
+    /// The paths of an assembly.xml are counted by their length, each before it is made.
+    #[test]
+    fn the_paths_of_an_assembly_are_counted_first() {
+        let xml = r#"<package><content><archive path="a/b.rpf"><archive path="c.rpf"><add source="x\y.ydr"> d/y.ydr </add></archive><add source="z"/></archive><add source="w">w</add></content></package>"#;
+        let mut lens = Vec::new();
+        let made = oiv_targets(xml, |n| {
+            lens.push(n);
+            Ok(())
+        });
+        let made = made.unwrap();
+        assert_eq!(made, [("x/y.ydr", "a/b.rpf/c.rpf/d/y.ydr"), ("z", "a/b.rpf/"), ("w", "w")].map(|(s, t)| (s.to_string(), t.to_string())));
+        assert_eq!(lens, made.iter().map(|(s, t)| s.len() + t.len()).collect::<Vec<_>>());
+        // the first one over the limit is the last one looked at
+        let mut asked = 0;
+        let error = oiv_targets(xml, |_| {
+            asked += 1;
+            ensure!(asked < 2, "too long");
+            Ok(())
+        });
+        assert_eq!((error.unwrap_err().to_string().as_str(), asked), ("too long", 2));
+
+        // a package is held to the limit of a whole mod, before it is known that the file is not there
+        let long = format!("<package><content><archive path=\"{}\">{}</archive></content></package>", "a".repeat(1 << 20), r#"<add source="b"/>"#.repeat(300));
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("assembly.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(long.as_bytes()).unwrap();
+        let dir = std::env::temp_dir().join(format!("vicerpf-gta5-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("long.oiv");
+        std::fs::write(&p, zip.finish().unwrap().into_inner()).unwrap();
+        let error = format!("{:#}", ls(&p).unwrap_err());
+        assert!(error.contains("their paths are longer than 256 MB"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// An .oiv package whose assembly.xml puts a dlc.rpf (with a plain file, a resource and an archive inside

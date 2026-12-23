@@ -1544,7 +1544,7 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
    It also takes the ped's `.ydd` with the `.ytd` and `.yft` of the same name next to it. Unpack a `.rar` or a `.7z` first.
    The ped keeps its name from the mod, or give another one with `--name`.
 2. For a second ped, run it again with the same `-o`. If a mod has more than one ped, the command lists them.
-   `--pick <name>` takes one, and `--all` takes every ped of the mod. The ones it can't make are listed with the reason,
+   `--pick <name>` takes one, and `--all` takes every ped of the mod, up to 1,000. The ones it can't make are listed with the reason,
    and the exit code is 1 then. The others are in the folder.
 3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder. If that has a `pack\q` from other peds,
    stop: the new one would take its place. Make all your peds in one folder.

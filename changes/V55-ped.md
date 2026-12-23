@@ -6,6 +6,6 @@
 - New command `gta5 addon-ped`: it turns a GTA V add-on ped into one more ped of the game, with one command. It does the
   work of `gta5 ped` and `ped copy`. It takes the mod as you downloaded it: a `.zip`, an `.oiv`, a `dlc.rpf`, a folder or a
   `.ydd`. The ped's name comes from the mod. `--pick` names one ped of a mod with more than one,
-  and `--all` takes all of them. Files a Mac adds to a zip are left out, and a damaged zip is an error.
+  and `--all` takes all of them, up to 1,000. Files a Mac adds to a zip are left out, and a damaged zip is an error.
   `--wear` picks the hair and clothes of a ped that has a choice of them.
   `--to` takes any ped of the game for the bones, the walk and the voice.

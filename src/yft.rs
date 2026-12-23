@@ -335,8 +335,8 @@ fn weigh(r: &R, o: usize, g: &mut Geometry, bones: usize, seen: &mut Seen) -> Re
 pub(crate) struct Read {
     pub(crate) seen: Seen,
     geometries: usize,
-    vertices: usize,
-    corners: usize,
+    pub(crate) vertices: usize,
+    pub(crate) corners: usize,
     /// What the names of the shaders' textures take.
     pub(crate) names: usize,
 }

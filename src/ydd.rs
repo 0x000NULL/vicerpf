@@ -27,6 +27,8 @@ const YDD: u32 = ydr::YDR;
 const MOST_DRAWABLES: usize = 4096;
 /// The most bones of all its skeletons together.
 const MOST_BONES: usize = 64 << 10;
+/// The most peds `--all` takes.
+const MOST_PEDS: usize = 1000;
 /// The parts a ped is made of, by the names GTA V has for them.
 const COMPONENTS: [&str; 12] = ["head", "berd", "hair", "uppr", "lowr", "hand", "feet", "teef", "accs", "task", "decl", "jbib"];
 
@@ -82,6 +84,11 @@ fn bones_of(d: &[u8]) -> Result<yft::Skeleton> {
 
 /// Reads a `.ydd`. The skeleton of a drawable that has none of its own is the one of the ped's `.yft`.
 pub(crate) fn read(d: &[u8], yft: Option<&[u8]>) -> Result<Ped> {
+    read_counted(d, yft, &mut yft::Read::default())
+}
+
+/// The same, with what was read of it in `counts`.
+fn read_counted(d: &[u8], yft: Option<&[u8]>, counts: &mut yft::Read) -> Result<Ped> {
     let (mut data, p) = ytd::blocks(d)?;
     ensure!(u32_at(d, 4)? == YDD, "not a .ydd of GTA V Legacy (resource version {YDD})");
     let virt = data.len();
@@ -92,7 +99,7 @@ pub(crate) fn read(d: &[u8], yft: Option<&[u8]>) -> Result<Ped> {
     ensure!(count <= MOST_DRAWABLES, "it has {count} models, more than {MOST_DRAWABLES}");
     let (hashes, list) = (r.ptr(0x20)?.context("its names are missing")?, r.ptr(0x30)?.context("its models are missing")?);
     let known = names();
-    let (mut out, mut counts, mut bones) = (Ped { parts: Vec::new(), skeletons: Vec::new() }, yft::Read::default(), 0);
+    let (mut out, mut bones) = (Ped { parts: Vec::new(), skeletons: Vec::new() }, 0);
     let mut skeletons: Vec<(usize, yft::Skeleton)> = Vec::new();
     let mut outside = yft.map(bones_of).transpose().context("the .yft")?;
     for i in 0..count {
@@ -113,7 +120,7 @@ pub(crate) fn read(d: &[u8], yft: Option<&[u8]>) -> Result<Ped> {
                 }
             };
             let shaders = yft::group(&r, drawable, &mut counts.names)?.unwrap_or_default();
-            let [geometries, ..] = yft::levels(&r, drawable, Some(&skeletons[skeleton].1), shaders.len(), &mut counts)?;
+            let [geometries, ..] = yft::levels(&r, drawable, Some(&skeletons[skeleton].1), shaders.len(), counts)?;
             Ok(Part { name: name.clone(), component, shaders, geometries, skeleton })
         };
         let part = one().with_context(|| format!("model {i} ({name})"))?;
@@ -395,11 +402,37 @@ pub struct Addon<'a> {
     pub out: &'a Path,
 }
 
+/// What the files of one ped have together, or the most they may have.
+#[derive(Clone, Copy, Default)]
+struct InAll {
+    vertices: usize,
+    corners: usize,
+    bones: usize,
+    /// What the names of the textures take.
+    names: usize,
+}
+
+/// The most of a whole ped: the vertices and corners of 4 of the largest files, and 1024 bones for each of its files.
+const MOST_IN_ALL: InAll = InAll { vertices: 12 << 20, corners: 40 << 20, bones: 512 << 10, names: 64 << 20 };
+
 /// Reads the `.ydd` files of a ped, one or a file for each piece: a piece whose model has no name we know has its file's.
 fn pieces(files: &[(String, Vec<u8>)], yft: Option<&[u8]>) -> Result<Ped> {
+    pieces_up_to(files, yft, &MOST_IN_ALL)
+}
+
+fn pieces_up_to(files: &[(String, Vec<u8>)], yft: Option<&[u8]>, most: &InAll) -> Result<Ped> {
     let mut ped = Ped { parts: Vec::new(), skeletons: Vec::new() };
+    let mut all = InAll::default();
     for (path, bytes) in files {
-        let mut one = read(bytes, yft).with_context(|| path.clone())?;
+        let mut counts = yft::Read::default();
+        let mut one = read_counted(bytes, yft, &mut counts).with_context(|| path.clone())?;
+        all.vertices += counts.vertices;
+        all.corners += counts.corners;
+        all.bones += one.skeletons.iter().map(Vec::len).sum::<usize>();
+        all.names += counts.names;
+        ensure!(all.vertices <= most.vertices && all.corners <= most.corners, "{path}: with it the pieces of the ped have more than {} vertices or {} triangles", most.vertices, most.corners / 3);
+        ensure!(all.bones <= most.bones, "{path}: with it the pieces of the ped have more than {} bones", most.bones);
+        ensure!(all.names <= most.names, "{path}: with it the texture names of the ped are longer than {} MB", most.names >> 20);
         if let ([part], Some(stem)) = (&mut one.parts[..], pedmod::stem(path, ".ydd")) {
             if let (None, Some(c)) = (part.component, component(&stem)) {
                 (part.name, part.component) = (stem, Some(c));
@@ -441,21 +474,7 @@ pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
         crate::newped::steps(ctx, a.game, a.out);
         return Ok(());
     }
-    let found = pedmod::every(a.ped)?;
-    // what is wrong with the folder is wrong for every ped
-    crate::newped::ready(a.game, a.out)?;
-    let (n, mut names, mut failed) = (found.len(), BTreeSet::new(), Vec::new());
-    for ped in found {
-        let (name, at) = (ped.name.clone(), pedmod::at(&ped));
-        let made = if names.insert(name.clone()) {
-            pedmod::Source::of(a.ped, ped).and_then(|s| add_one(ctx, a, &s))
-        } else {
-            Err(anyhow::anyhow!("the mod has another ped of this name: take this one with --pick {at} and give it a --name"))
-        };
-        if let Err(e) = made {
-            failed.push((name, format!("{e:#}")));
-        }
-    }
+    let (n, failed) = add_all(a, |s| add_one(ctx, a, s))?;
     if ctx.json {
         let failed: Vec<_> = failed.iter().map(|(n, why)| json!({ "name": n, "why": why })).collect();
         crate::emit(&mut std::io::stdout(), json!({ "made": n - failed.len(), "failed": failed }))?;
@@ -467,6 +486,29 @@ pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
     }
     ensure!(failed.is_empty(), "{} of the {n} peds of {} could not be made", failed.len(), a.ped.display());
     Ok(())
+}
+
+/// Makes every ped of the mod with `make`: how many it has, and the name of each one that was not made with why.
+fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Result<(usize, Vec<(String, String)>)> {
+    let found = pedmod::every(a.ped)?;
+    let n = found.len();
+    // the mod is read again for each of them
+    ensure!(n <= MOST_PEDS, "{} has {n} peds, and --all takes {MOST_PEDS} at most: take the ones you want with --pick", a.ped.display());
+    // what is wrong with the folder is wrong for every ped
+    crate::newped::ready(a.game, a.out)?;
+    let (mut names, mut failed) = (BTreeSet::new(), Vec::new());
+    for ped in found {
+        let (name, at) = (ped.name.clone(), pedmod::at(&ped));
+        let made = if names.insert(name.clone()) {
+            pedmod::Source::of(a.ped, ped).and_then(|s| make(&s))
+        } else {
+            Err(anyhow::anyhow!("the mod has another ped of this name: take this one with --pick {at} and give it a --name"))
+        };
+        if let Err(e) = made {
+            failed.push((name, format!("{e:#}")));
+        }
+    }
+    Ok((n, failed))
 }
 
 /// A GTA V ped as one more ped of the game: its body on the bones and in the pieces of the ped `to`, under its own name.
@@ -706,6 +748,94 @@ mod tests {
         assert_eq!(textures_of(&parts, &ytds), ytds[..1]);
         let error = pieces(&[("guy/head_000_r.ydd".into(), file(&["head_000_r"]))], None).err().unwrap();
         assert!(format!("{error:#}").starts_with("guy/head_000_r.ydd: model 0 (head_000_r): it has no bones"));
+    }
+
+    /// The files of a ped are counted together. Each here has a triangle, the bones of a person and a texture name.
+    #[test]
+    fn the_pieces_of_a_ped_have_one_limit() {
+        let files = [("head_000_r.ydd".to_string(), file(&["head_000_r*"])), ("uppr_000_u.ydd".to_string(), file(&["uppr_000_u*"]))];
+        let bones = 2 * person(false, 1.0, 0.3, 0.0).len();
+        let mut counts = [yft::Read::default(), yft::Read::default()];
+        for (f, c) in files.iter().zip(&mut counts) {
+            read_counted(&f.1, None, c).unwrap();
+        }
+        let names = counts[0].names + counts[1].names;
+        assert!(counts.iter().all(|c| (c.vertices, c.corners) == (3, 3) && c.names > 0));
+        let most = InAll { vertices: 6, corners: 6, bones, names };
+        assert_eq!(pieces_up_to(&files, None, &most).unwrap().parts.len(), 2);
+        let error = |most: InAll| pieces_up_to(&files, None, &most).err().unwrap().to_string();
+        for (most, why) in [
+            (InAll { vertices: 5, ..most }, "5 vertices or 2 triangles"),
+            (InAll { corners: 5, ..most }, "6 vertices or 1 triangles"),
+            (InAll { bones: bones - 1, ..most }, "bones"),
+            (InAll { names: names - 1, ..most }, "texture names"),
+        ] {
+            let e = error(most);
+            assert!(e.starts_with("uppr_000_u.ydd: with it") && e.contains(why), "{e}");
+        }
+    }
+
+    /// `--all` on a small mod: each ped is tried, one that fails doesn't stop the others, and the end is an error.
+    #[test]
+    fn all_peds_of_a_mod_are_tried() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ydd-all-{}", std::process::id()));
+        let (game, out) = (dir.join("game"), dir.join("out"));
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("appxmanifest.xml"), r#"<Package><Identity Name="a" Version="1.0.0.0"/></Package>"#).unwrap();
+        let zip = |name: &str, files: &[(String, Vec<u8>)]| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
+            for (n, b) in files {
+                z.start_file(n.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut z, b).unwrap();
+            }
+            z.finish().unwrap();
+            dir.join(name)
+        };
+        let body = file(&["head_000_r*"]);
+        let peds = zip("peds.zip", &["anna.ydd", "bad-name.ydd", "carl.ydd", "more/anna.ydd", "carl_p.ydd"].map(|n| (n.to_string(), body.clone())));
+        fn ask<'a>(ped: &'a Path, game: &'a Path, out: &'a Path) -> Addon<'a> {
+            Addon { ped, pick: None, all: true, to: "cs_ricardo_diaz", name: None, wear: &[], yft: None, ytd: None, game, out }
+        }
+
+        let mut tried = Vec::new();
+        let (n, failed) = add_all(&ask(&peds, &game, &out), |s| {
+            tried.push(s.ped.name.clone());
+            assert_eq!(s.load(&s.ped.ydds)?, [body.clone()]);
+            crate::newped::check_name(&s.ped.name)
+        }).unwrap();
+        tried.sort();
+        assert_eq!((n, tried), (4, ["anna", "bad-name", "carl"].map(str::to_string).to_vec()), "without the hats");
+        let why = |name: &str| failed.iter().filter(|f| f.0 == name).map(|f| f.1.as_str()).collect::<Vec<_>>();
+        assert_eq!((failed.len(), why("bad-name").len(), why("carl").len()), (2, 1, 0));
+        assert!(matches!(why("anna")[..], [w] if w.contains("another ped of this name") && w.contains("--pick ")), "{failed:?}");
+
+        // the command itself: this game folder has no ped to build on and the mod no textures, so none is made
+        let ctx = crate::Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new() };
+        let error = |ped| format!("{:#}", addon(&ctx, &ask(ped, &game, &out)).unwrap_err());
+        assert!(error(&peds).starts_with("4 of the 4 peds of "), "{}", error(&peds));
+        assert!(!out.exists(), "nothing is written for a ped that fails");
+
+        // the most peds, and one more: that is refused before any of them is tried
+        let mut many: Vec<_> = (0..MOST_PEDS).map(|i| (format!("a{i}.ydd"), Vec::new())).collect();
+        let mut tried = 0;
+        let mut count = |ped: &Path| {
+            tried = 0;
+            let r = add_all(&ask(ped, &game, &out), |_| {
+                tried += 1;
+                Ok(())
+            });
+            (r.map(|r| (r.0, r.1.len())).map_err(|e| e.to_string()), tried)
+        };
+        assert_eq!(count(&zip("most.zip", &many)), (Ok((MOST_PEDS, 0)), MOST_PEDS));
+        many.push(("b.ydd".into(), Vec::new()));
+        let (error, tried) = count(&zip("more.zip", &many));
+        assert!(error.unwrap_err().contains("has 1001 peds, and --all takes 1000 at most") && tried == 0);
+
+        // a folder of something else is refused before the first ped
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("notes.txt"), b"mine").unwrap();
+        assert!(add_all(&ask(&peds, &game, &out), |_| panic!("no ped is tried")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
