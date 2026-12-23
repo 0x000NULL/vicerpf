@@ -1188,7 +1188,8 @@ mod tests {
     #[test]
     fn matrices_apply_and_a_glb_reads() {
         // a node scaled by 2 and moved 1 along x: rotation about y by a quarter turn after it
-        let n = serde_json::json!({ "translation": [1.0, 0.0, 0.0], "scale": [2.0, 2.0, 2.0], "rotation": [0.0, 0.7071067811865476, 0.0, 0.7071067811865476] });
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let n = serde_json::json!({ "translation": [1.0, 0.0, 0.0], "scale": [2.0, 2.0, 2.0], "rotation": [0.0, half, 0.0, half] });
         let m = local(&n);
         let p = |v: [f64; 3]| (0..3).map(|r| m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r]).collect::<Vec<_>>();
         let got = p([1.0, 0.0, 0.0]);
