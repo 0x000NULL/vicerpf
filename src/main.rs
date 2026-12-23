@@ -2572,7 +2572,7 @@ pub(crate) fn put_new(p: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
 }
 
 /// Writes `out` whole or not at all: `fill` writes a new file beside it, which takes its name once `check` passed.
-/// When either fails, the new file goes and what `out` was stays.
+/// When either fails, the new file goes and what `out` was stays. An `out` that is read-only is an error on every system.
 pub(crate) fn write_whole(out: &Path, fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<()>, check: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let creating = || format!("creating {}", out.display());
     let there = std::fs::metadata(out).ok();
@@ -2583,6 +2583,13 @@ pub(crate) fn write_whole(out: &Path, fill: impl FnOnce(&mut std::io::BufWriter<
         let mut f = std::io::BufWriter::new(std::fs::File::create(out).with_context(creating)?);
         fill(&mut f)?;
         return Ok(f.flush()?);
+    }
+    if let Some(m) = &there {
+        ensure!(!m.permissions().readonly(), "{} is read-only: it stays as it is", out.display());
+        // elsewhere than on Windows a rename goes over a file that can't be written, so ask the file itself
+        if cfg!(unix) {
+            std::fs::OpenOptions::new().write(true).open(out).with_context(|| format!("writing {}", out.display()))?;
+        }
     }
     // a link stays one: the file it names is replaced
     let out = if there.is_some() { std::fs::canonicalize(out).with_context(creating)? } else { out.to_path_buf() };
@@ -3523,6 +3530,27 @@ mod tests {
         write_whole(&out, put(b"new"), |t| { assert_eq!(std::fs::read(t)?, b"new"); Ok(()) }).unwrap();
         assert_eq!((std::fs::read(&out).unwrap(), files()), (b"new".to_vec(), 1));
         assert!(write_whole(&d, put(b"new"), |_| Ok(())).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A file that is read-only is not replaced, on any system, and nothing is written beside it.
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        let d = std::env::temp_dir().join(format!("vicerpf-read-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("out.rpf");
+        std::fs::write(&out, b"good").unwrap();
+        let was = std::fs::metadata(&out).unwrap().permissions();
+        let mut p = was.clone();
+        p.set_readonly(true);
+        std::fs::set_permissions(&out, p).unwrap();
+        let e = write_whole(&out, |_| bail!("filled"), |_| Ok(())).unwrap_err().to_string();
+        assert!(e.contains("out.rpf is read-only"), "{e}");
+        assert_eq!((std::fs::read(&out).unwrap(), std::fs::read_dir(&d).unwrap().count()), (b"good".to_vec(), 1));
+        std::fs::set_permissions(&out, was).unwrap();
+        write_whole(&out, |f| Ok(f.write_all(b"new")?), |_| Ok(())).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(d);
     }
 

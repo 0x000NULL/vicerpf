@@ -22,3 +22,4 @@
   `extract` and `convert` have `overwrite`.
 - **Changed for scripts:** `replace`, `delete`, `rename`, `add` and `repack` stop with exit 1 when a file is there at `-o`, and
   leave it as it is. `--overwrite` writes over it. The MCP `patch` does the same and has `overwrite`.
+- An output file that is read-only is an error on Linux and macOS too, as on Windows, and stays as it is.
