@@ -1489,13 +1489,15 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   and wheel parts, and a wheel part can set the tyre's size too.
 - The wheels move in the donor's crash cage too. Without that they jump to the donor's places at the first hit. When the
   cage ends before a wheel's new place, it says how far the wheel can jump at most.
-- This works on all four car donors. The suspension that belongs to one wheel moves with it. An axle that two wheels
-  share, like both of the boxville's and the stanier's at the back, stays where the donor has it. Only the banshee's
-  moved wheels have been tried in the game.
+- This works on all four car donors. The bones of the suspension that belongs to one wheel move with it, and so
+  does their collision. The donor's visible suspension is folded away with its body. An axle that two wheels share, like both
+  of the boxville's and the stanier's at the back, stays where the donor has it. Only the banshee's moved wheels have
+  been tried in the game.
 - A bike's wheels are not moved. When a car's can't be moved they stay where the donor has them too. It says why, and
   how far off each one is. It always says how far off each hinge is.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
-  are folded away. Its materials, the look of its wheels, its other bones and the rest of its collision stay.
+  are folded away. Its materials and the look of its wheels stay. So do its bones and collision, except those that move
+  with the wheels.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
   has pictures of its own. Badges, decals, dials and number plates are left out.
 - Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass too.
