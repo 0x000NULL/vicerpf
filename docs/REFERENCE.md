@@ -1242,7 +1242,8 @@ texture its store can't take. It has not been tried in the game yet.
 - The `.ytd` can hold up to 512 MB, listed or not. Split a larger one first.
 - `mod pack` writes the whole store again, and the vehicle stores are 195 to 890 MB. To use
   two mods that change one store, put both in with `mod install`.
-- DXT3 textures are left out. Normal and specular maps go in as they are, but GTA VI may use their channels differently.
+- DXT3 textures and ones of more pixels than 8192 x 8192 are left out. Normal and specular maps go in as they are, but
+  GTA VI may use their channels differently.
 
 ## Mods
 
