@@ -1481,7 +1481,7 @@ fn same_shape(x: &roxmltree::Document, given: roxmltree::Node, own: roxmltree::N
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b) || b.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).is_some_and(|h| joaat(a) == h);
     let (g, o) = (given.tag_name().name(), own.tag_name().name());
     let at = || format!("<{g}> (line {})", x.text_pos_at(given.range().start).row);
-    const ONLY: &str = "only values can change, not names, array sizes or types, but for items added to an array or a map (convert the entry again to see it as it is)";
+    const ONLY: &str = "only values can change, not names, array sizes or types, but for items added to an array or a map (mark a new pair of a hash map new=\"1\"); convert the entry again to see it as it is";
     ensure!(same(g, o), "{}: the entry has <{o}> here; {ONLY}", at());
     match (given.attribute("type"), own.attribute("type")) {
         (Some(a), Some(b)) if same(a, b) => {}
