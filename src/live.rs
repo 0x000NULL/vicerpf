@@ -241,8 +241,10 @@ fn contents(ctx: &Ctx, game: &Path, target: &str, g: &Group) -> Result<(Vec<u8>,
             (Some(virt), body) => return Ok((body, Some(virt))),
             (None, raw) => raw,
         },
-        Some(raw) if modpack::sized(&raw).is_some() => bail!("a sized resource file (VRES), but the entry is not a resource"),
-        Some(raw) => raw,
+        Some(raw) => match modpack::resource_file(raw) {
+            (Some(_), _) => bail!("a resource file (VRES or RSC8) for an entry that is not a resource: give the plain file, without the header"),
+            (None, raw) => raw,
+        },
         None => a.read(&ctx.exe, &e)?,
     };
     let virt = modpack::virt_of(&e, base.len())?;
@@ -796,6 +798,30 @@ pub(crate) mod tests {
         std::fs::write(dir.join("e.json"), b"{}").unwrap();
         let both = vec![(String::new(), file.clone()), (".json".to_string(), dir.join("e.json"))];
         assert!(contents(&ctx, &game, "x.rpf/x.zmt", &both).unwrap_err().to_string().contains("one or the other"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A resource file for an entry that is not a resource is refused on a save, as `mod pack` refuses it: in place
+    /// it would put the header into the entry when the length is the same.
+    #[test]
+    fn a_resource_file_is_refused_for_a_plain_entry() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-liveplain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let words = [16u32.to_le_bytes(), 17u32.to_le_bytes()].concat();
+        let rsc8 = vicerpf_core::write::loose_resource(&words, &[7; 32], Some(16)).unwrap();
+        let vres = [&b"VRES"[..], &[1u32, 16, 16].map(u32::to_le_bytes).concat(), &[7; 32]].concat();
+        assert_eq!(rsc8.len(), vres.len());
+        archive(&ctx, &dir.join("x.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("b.txt", None, vec![b'b'; rsc8.len()])]);
+        let file = dir.join("b.txt");
+        let g: Group = vec![(String::new(), file.clone())];
+        for bytes in [rsc8, vres] {
+            std::fs::write(&file, bytes).unwrap();
+            let e = contents(&ctx, &dir, "x.rpf/b.txt", &g).unwrap_err().to_string();
+            assert!(e.contains("not a resource"), "{e}");
+        }
+        std::fs::write(&file, b"plain").unwrap();
+        assert_eq!(contents(&ctx, &dir, "x.rpf/b.txt", &g).unwrap(), (b"plain".to_vec(), None));
         let _ = std::fs::remove_dir_all(dir);
     }
 
