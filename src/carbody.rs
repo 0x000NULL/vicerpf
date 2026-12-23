@@ -2069,7 +2069,8 @@ mod tests {
         assert!(DONORS.iter().flat_map(|d| &d.slots).all(|s| (s.file == 2) == (s.shaders[LAMPS] == COVERS)));
     }
 
-    /// Needs the game (GTA6_DIR): every donor is laid out the way the table says, and the wheels of every car move.
+    /// Needs the game (GTA6_DIR): every donor is laid out the way the table says, its number plates move, and so do the
+    /// wheels of every car.
     #[test]
     #[ignore]
     fn the_donors_are_in_the_game() {
@@ -2088,6 +2089,23 @@ mod tests {
             let bones = bones(&R { d: &files[0].0, virt: files[0].1 }).unwrap();
             let (_, base) = axles(&places(&bones), d.name).unwrap();
             assert!((base - d.wheelbase).abs() < 0.002, "{} {base}", d.name);
+            // every donor has a rear plate, and only the bike has no front one
+            let hooks = |files: &[(Vec<u8>, usize)]| files.iter().map(|(b, virt)| carwheels::hooks(b, *virt).unwrap()).collect::<Vec<_>>();
+            let by = [Some([0.03, -0.05, 0.02]), (d.name != "double").then_some([-0.02, 0.04, -0.03])];
+            let mut moved = files.clone();
+            let off = carwheels::plates(&mut moved, by).unwrap_or_else(|e| panic!("{}: {e:#}", d.name));
+            println!("{}: the crash cage is {off:.4} m from a plate that moved", d.name);
+            for (old, new) in hooks(&files).into_iter().zip(hooks(&moved)) {
+                for (((old, new), by), out) in old.into_iter().zip(new).zip(by).zip([-1.0, 1.0]) {
+                    assert_eq!((old.is_some(), new.is_some()), (by.is_some(), by.is_some()), "{}", d.name);
+                    let (Some(old), Some(new), Some(by)) = (old, new, by) else { continue };
+                    // out of the car and up, and some lean back a little
+                    assert!(old.axes[1][1] * out > 0.9 && old.axes[2][2] > 0.9, "{} {:?}", d.name, old.axes);
+                    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+                    assert!(near(new.at, std::array::from_fn(|k| old.at[k] + by[k])), "{} {:?} {:?}", d.name, old.at, new.at);
+                    assert!((0..3).all(|k| near(new.axes[k], old.axes[k])), "{} {:?}", d.name, new.axes);
+                }
+            }
             let carriers = match d.name {
                 "banshee" => ["sus_dw_modern_car_lf", "sus_dw_modern_car_rf", "sus_dw_modern_car_lr", "sus_dw_modern_car_rr"],
                 "zion2" => ["sus_mp_car_lf", "sus_mp_car_rf", "sus_mp_car_lr", "sus_mp_car_rr"],

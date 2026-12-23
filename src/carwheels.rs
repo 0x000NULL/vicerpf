@@ -207,7 +207,7 @@ impl<'a> File<'a> {
     /// bone at most.
     fn plates(&mut self, by: [Option<[f64; 3]>; 2]) -> Result<f64> {
         let mut moved = Vec::<(Vec<usize>, [f64; 3])>::new();
-        let mut tops = Vec::new();
+        let mut tops = Vec::<(usize, [f64; 3], [f64; 3])>::new();
         for (names, by) in PLATES.iter().zip(by) {
             let Some(by) = by else { continue };
             let plate = place_of(&self.bones[self.bone(names[0])?].world);
@@ -229,7 +229,8 @@ impl<'a> File<'a> {
         let mut changed = BTreeSet::new();
         for (&(top, from, by), (under, _)) in tops.iter().zip(&moved) {
             self.shift_bone(top, under, by)?;
-            self.shift_parts(under, by, from, &mut changed)?;
+            let name = self.bones[top].name.clone();
+            self.shift_parts(under, by, (&name, from), &mut changed)?;
         }
         if !changed.is_empty() {
             self.refit(&changed)?;
@@ -326,20 +327,20 @@ impl<'a> File<'a> {
         let (carrier, from) = (self.carrier(wheel)?, place_of(&self.bones[self.bone(wheel)?].world));
         let under = self.under(carrier);
         self.shift_bone(carrier, &under, by)?;
-        self.shift_parts(&under, by, from, changed)?;
+        self.shift_parts(&under, by, (wheel, from), changed)?;
         let ground = self.ground(from)?;
         self.shift(ground, by)
     }
 
-    /// Moves the collision parts of the bones `under`, which are what is at `from`. Adds them to `changed`.
-    fn shift_parts(&mut self, under: &[usize], by: [f64; 3], from: [f64; 3], changed: &mut BTreeSet<usize>) -> Result<()> {
+    /// Moves the collision parts of the bones `under`, which are `what`, at `from`. Adds them to `changed`.
+    fn shift_parts(&mut self, under: &[usize], by: [f64; 3], (what, from): (&str, [f64; 3]), changed: &mut BTreeSet<usize>) -> Result<()> {
         // the parts have two lists of matrices, which can be one and the same
         let lists = BTreeSet::from([self.at(self.parts + 0x78)?, self.at(self.parts + 0x80)?]);
         for k in 0..self.on.len() {
             if let Some(b) = self.on[k].filter(|b| under.contains(b)) {
                 let (low, high) = self.part_box(k)?;
                 let off = far(std::array::from_fn(|a| (low[a] + high[a]) / 2.0), from);
-                ensure!(off < REACH, "the collision of {} is {off:.2} m from what it moves with", self.bones[b].name);
+                ensure!(off < REACH, "the collision of {} is {off:.2} m from {what}, so it does not belong to it", self.bones[b].name);
                 for list in &lists {
                     self.shift(list + 64 * k + 48, by)?;
                 }
@@ -1471,7 +1472,7 @@ pub(crate) mod tests {
         let by = [Some([0.1; 3]), None];
         // a part that is far from the plate is not its own
         let e = refused(&|d| words(d, MATRICES + 64 + 48, &[0.25, -0.1, -0.25]), by);
-        assert!(e.contains("the collision of plate_r is 0.60 m from what it moves with"), "{e}");
+        assert!(e.contains("the collision of plate_r is 0.60 m from plate_r"), "{e}");
         // the plate is at another place in the second file, or it is not there
         let e = refused(&|d| words(d, 0x1000 + 0x50 + 0x10, &[0.6]), by);
         assert!(e.contains("do not have their number plates at the same places"), "{e}");
