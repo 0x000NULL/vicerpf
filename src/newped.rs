@@ -20,7 +20,11 @@ use vicerpf_core::write;
 const PACK: &str = "q";
 /// Where the pack goes below the folder written, and in a mods folder.
 const PACK_FILE: &str = "own/rpf/pack/q/q.rpf";
-const INSTALL: &str = "package/appdata0.rpf/install.dat.xml";
+const INSTALL: &str = "package/appdata0.rpf/install.dat.patch.json";
+/// Two rows every ped can use, whose pictures are one colour: a flat bump picture, and a mask that is rough all over and
+/// takes no light away. A body with no mask at all is drawn black where the sun does not reach it.
+const FLAT_NORMAL: u64 = 0x683D_29B6_8D1E_A44C;
+const FLAT_MASK: u64 = 0x35F3_47B6_9EB6_AC27;
 const MANIFEST: &str = "package/vicerpf-mod.json";
 /// The texture store of our pictures: one of the four of the peds, by the low 2 bits of the picture's name64. All of
 /// ours get a name that goes in the first, so a mod rebuilds one store and not four.
@@ -351,7 +355,7 @@ impl Names {
 }
 
 /// A ped's kits `d` with names of their own. `body`: the pieces are not the donor's, so its bump and mask pictures,
-/// which are painted for its own body, are left out. Gives the kits and the pairs of keys that changed.
+/// which are painted for its own body, make way for flat ones. Gives the kits and the pairs of keys that changed.
 #[allow(clippy::type_complexity)]
 fn own_kits(d: &[u8], k: &Kits, name: &str, names: &Names, body: bool) -> Result<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>)> {
     let mut keys: Vec<(u32, u32)> = k.kits.iter().enumerate().map(|(i, &o)| (o, joaat(&format!("{name}_kit_{i}")))).collect();
@@ -361,7 +365,7 @@ fn own_kits(d: &[u8], k: &Kits, name: &str, names: &Names, body: bool) -> Result
     let mut long: Vec<(u64, u64)> = vec![(k.pieces[0], name64(&names.piece))];
     long.extend(k.colours.iter().map(|&c| (c, name64(&names.picture))));
     if body {
-        long.extend(k.normals.iter().chain(&k.masks).map(|&p| (p, 0)));
+        long.extend(k.normals.iter().map(|&p| (p, FLAT_NORMAL)).chain(k.masks.iter().map(|&p| (p, FLAT_MASK))));
     }
     let keys: Vec<(Vec<u8>, Vec<u8>)> = keys.iter().map(|k| (k.0.to_le_bytes().to_vec(), k.1.to_le_bytes().to_vec())).collect();
     let all: Vec<_> = long.iter().map(|k| (k.0.to_le_bytes().to_vec(), k.1.to_le_bytes().to_vec())).chain(keys.iter().cloned()).collect();
@@ -383,7 +387,8 @@ fn kits_xml(xml: &str, old: &[u8], new: &[u8], k: &Kits, name: &str, names: &Nam
     text(k.pieces[0], name64(&names.piece));
     k.colours.iter().for_each(|&c| text(c, name64(&names.picture)));
     if body {
-        k.normals.iter().chain(&k.masks).for_each(|&p| text(p, 0));
+        k.normals.iter().for_each(|&p| text(p, FLAT_NORMAL));
+        k.masks.iter().for_each(|&p| text(p, FLAT_MASK));
     }
     ensure!(old.len() == new.len(), "the kits changed their length");
     let got = pso::to_xml(new, new.len() as u64, &Dict(&|_| None))?.context("the kits are not PSO data")?;
@@ -439,8 +444,9 @@ fn texts(own: &[String]) -> Vec<(String, String)> {
     ]
 }
 
-/// The XML of `appdata0.rpf/install.dat` with our pack in it: the archive's place, its mount and the pack, and the three
-/// in the set the game reads when a session starts. A pack that fails there is left out and the game goes on.
+/// The patch that puts our pack in `appdata0.rpf/install.dat`, whose XML is `xml`: the archive's place, its mount and the
+/// pack, and the three in the set the game reads when a session starts. A pack that fails there is left out and the game
+/// goes on. As a patch it goes together with other mods that have a pack.
 fn installed(xml: &str) -> Result<String> {
     let zero = "0".repeat(32);
     // a short text in 16 bytes: its length is in the last one
@@ -473,17 +479,22 @@ fn installed(xml: &str) -> Result<String> {
         ),
     ];
     ensure!(!xml.contains(&format!("0x{:08X}", of("pack"))), "the game's install.dat already has a pack of ours");
-    let map: String = items.iter().map(|(n, ty, v)| format!("    <Item new=\"1\" key=\"0x{:08X}\">\n      <value type=\"_0x{ty}\">\n{start}{v}      </value>\n    </Item>\n", of(n))).collect();
-    let lines: String = items.iter().map(|(n, ..)| format!("          <Item>0x{:08X}</Item>\n", of(n))).collect();
     let made = "install.dat is of another make than the one this was written for";
-    let end = xml.find("\n  </_0xB0A4DA95>\n").context(made)? + 1;
+    let map = xml.find("\n  <_0xB0A4DA95>\n").context(made)?;
+    let end = map + xml[map..].find("\n  </_0xB0A4DA95>\n").context(made)?;
     let set = end + xml[end..].find("<Item key=\"0xAEE74B7D\">").context(made)?;
     let list = set + xml[set..].find("<_0xB0A4DA95 n=\"").context(made)? + "<_0xB0A4DA95 n=\"".len();
     let quote = list + xml[list..].find('"').context(made)?;
     let n: usize = xml[list..quote].parse().context(made)?;
     let close = quote + xml[quote..].find("        </_0xB0A4DA95>").context(made)?;
-    ensure!(xml[quote..close].matches("<Item>").count() == n, made);
-    Ok([&xml[..end], &map, &xml[end..list], &(n + items.len()).to_string(), &xml[quote..close], &lines, &xml[close..]].concat())
+    let rows: Vec<&str> = xml[quote..close].split("<Item>").skip(1).filter_map(|r| r.split_once("</Item>")).map(|r| r.0).collect();
+    ensure!(rows.len() == n, made);
+    let last = rows.last().context(made)?;
+    ensure!(rows.iter().filter(|r| *r == last).count() == 1, made);
+    let mut patches: Vec<_> = items.iter().map(|(n, ty, v)| serde_json::json!({ "xpath": "/_0xD457AB07/_0xB0A4DA95", "add": format!("<Item new=\"1\" key=\"0x{:08X}\">\n      <value type=\"_0x{ty}\">\n{start}{v}      </value>\n    </Item>", of(n)) })).collect();
+    let lines: String = items.iter().map(|(n, ..)| format!("<Item>0x{:08X}</Item>", of(n))).collect();
+    patches.push(serde_json::json!({ "xpath": format!("/_0xD457AB07/_0xC897AF02/Item[@key='0xAEE74B7D']/value/_0xB0A4DA95/Item[text()='{last}']"), "replace": format!("<Item>{last}</Item>{lines}") }));
+    Ok(format!("{}\n", serde_json::to_string_pretty(&serde_json::json!({ "patches": patches }))?))
 }
 
 fn check_name(name: &str) -> Result<()> {
@@ -584,7 +595,7 @@ fn files_of(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 
 /// The peds a folder this command wrote says it has: name, donor, and whether it has pieces of its own. None for a
 /// folder that is not there or empty; another folder is refused.
-fn before(out: &Path) -> Result<Option<Vec<(String, String, bool)>>> {
+fn before(out: &Path, build: &str) -> Result<Option<Vec<(String, String, bool)>>> {
     if !out.exists() || out.is_dir() && std::fs::read_dir(out)?.next().is_none() {
         return Ok(None);
     }
@@ -592,6 +603,8 @@ fn before(out: &Path) -> Result<Option<Vec<(String, String, bool)>>> {
     let text = std::fs::read(out.join(MANIFEST)).with_context(not)?;
     let m: serde_json::Value = serde_json::from_slice(&text).with_context(not)?;
     let peds = m["peds"].as_array().with_context(not)?;
+    let was = m["build"].as_str().unwrap_or("another build");
+    ensure!(was == build, "the peds in {} were made from game build {was}, this game is {build}: give -o a new folder and make them again", out.display());
     peds.iter().map(|p| Some((p["name"].as_str()?.to_string(), p["from"].as_str()?.to_string(), p["own"].as_bool()?))).collect::<Option<Vec<_>>>().with_context(not).map(Some)
 }
 
@@ -635,7 +648,8 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     let (name, donor) = (c.name, c.donor.to_ascii_lowercase());
     check_name(name)?;
     ensure!(c.body.is_none() || c.picture.is_some(), "--body needs --picture: the donor's picture is painted for its own body");
-    let there = before(c.out)?;
+    let build = crate::mods::game_build(c.game)?;
+    let there = before(c.out, &build)?;
     let mut peds = there.clone().unwrap_or_default();
     ensure!(!peds.iter().any(|p| p.0 == name), "{} already has a ped {name}", c.out.display());
     let own = c.picture.is_some();
@@ -781,7 +795,7 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
         "version": "1.0.0",
         "author": "",
         "description": format!("Adds {} under {} own name{}", peds.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "), if peds.len() == 1 { "its" } else { "their" }, if peds.len() == 1 { "" } else { "s" }),
-        "build": crate::mods::game_build(c.game)?,
+        "build": build,
         "files": in_package,
         "peds": peds.iter().map(|p| serde_json::json!({ "name": p.0, "from": p.1, "own": p.2 })).collect::<Vec<_>>(),
     });
@@ -796,7 +810,11 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     } else if ctx.json {
         crate::emit(&mut std::io::stdout(), serde_json::json!({ "written": c.out, "name": name, "from": donor, "name64": format!("{:016x}", name64(name)), "joaat": format!("0x{:08X}", joaat(name)), "peds": peds.len() }))?;
     } else {
-        println!("{name} (0x{:08X}, 0x{:016X}), a copy of {donor}, is in {} with {} other peds", joaat(name), name64(name), c.out.display(), peds.len() - 1);
+        println!("{name} (0x{:08X}, 0x{:016X}), a copy of {donor}, is in {}{}", joaat(name), name64(name), c.out.display(), match peds.len() - 1 {
+            0 => String::new(),
+            1 => " with 1 other ped".into(),
+            n => format!(" with {n} other peds"),
+        });
         println!("Put it in the game in two steps, with the game closed:");
         println!("  1. copy the folder {} into your mods folder", c.out.join("own").join("rpf").display());
         println!("  2. vicerpf mod install \"{}\" \"{}\"", c.game.display(), c.out.join("package").display());
@@ -961,7 +979,7 @@ mod tests {
         let k = Kits { kits: vec![0x1111_1111], outfits: vec![0x2222_2222], pieces: vec![0x33; 1], colours: vec![0x44], normals: vec![0x55], masks: vec![0x66] };
         let d = [&[0xFF; 4][..], &0x1111_1111u32.to_le_bytes(), &0x2222_2222u32.to_le_bytes(), &0x33u64.to_le_bytes(), &0x44u64.to_le_bytes(), &0x55u64.to_le_bytes(), &0x66u64.to_le_bytes()].concat();
         let want = |normal: u64, mask: u64| [&[0xFF; 4][..], &joaat("mine_kit_0").to_le_bytes(), &joaat("mine_outfit_0").to_le_bytes(), &name64("mine_body_full").to_le_bytes(), &name64(&names.picture).to_le_bytes(), &normal.to_le_bytes(), &mask.to_le_bytes()].concat();
-        assert_eq!(own_kits(&d, &k, "mine", &names, true).unwrap().0, want(0, 0));
+        assert_eq!(own_kits(&d, &k, "mine", &names, true).unwrap().0, want(FLAT_NORMAL, FLAT_MASK));
         assert_eq!(own_kits(&d, &k, "mine", &names, false).unwrap().0, want(0x55, 0x66));
         assert!(own_kits(&d[..12], &k, "mine", &names, false).is_err());
     }
@@ -988,18 +1006,25 @@ mod tests {
     #[test]
     fn the_pack_is_put_in_the_mount_table() {
         let xml = "<_0xD457AB07>\n  <_0xB0A4DA95>\n    <Item key=\"0x00000001\">\n    </Item>\n  </_0xB0A4DA95>\n  <_0xB0A4DA95>\n    <Item key=\"0xA137CED5\">\n        <_0xB0A4DA95 n=\"1\">\n          <Item>0x00000003</Item>\n        </_0xB0A4DA95>\n    </Item>\n    <Item key=\"0xAEE74B7D\">\n        <_0xB0A4DA95 n=\"1\">\n          <Item>0x00000002</Item>\n        </_0xB0A4DA95>\n    </Item>\n  </_0xB0A4DA95>\n</_0xD457AB07>\n";
-        let out = installed(xml).unwrap();
-        let doc = roxmltree::Document::parse(&out).unwrap();
-        let maps: Vec<_> = doc.root_element().children().filter(|c| c.is_element()).collect();
-        let new: Vec<&str> = maps[0].children().filter(|c| c.attribute("new") == Some("1")).filter_map(|c| c.attribute("key")).collect();
-        assert_eq!(new.len(), 3);
-        let set = maps[1].children().find(|c| c.attribute("key") == Some("0xAEE74B7D")).unwrap().children().find(|c| c.is_element()).unwrap();
-        assert_eq!(set.attribute("n"), Some("4"));
-        let items: Vec<&str> = set.children().filter_map(|c| c.text()).filter(|t| t.starts_with("0x")).collect();
-        assert_eq!(items, [&["0x00000002"][..], &new[..]].concat());
-        assert!(out.contains("<_0x5B183DDC hex=\"1\">25524f4f54252f7061636b2f712f008e<"));
-        assert!(installed(&out).unwrap_err().to_string().contains("already"));
+        let out: serde_json::Value = serde_json::from_str(&installed(xml).unwrap()).unwrap();
+        let p = out["patches"].as_array().unwrap();
+        assert_eq!(p.len(), 4);
+        let new: Vec<String> = p[..3]
+            .iter()
+            .map(|p| {
+                assert_eq!(p["xpath"], "/_0xD457AB07/_0xB0A4DA95");
+                let doc = roxmltree::Document::parse(p["add"].as_str().unwrap()).unwrap();
+                assert_eq!(doc.root_element().attribute("new"), Some("1"));
+                doc.root_element().attribute("key").unwrap().to_string()
+            })
+            .collect();
+        assert!(p[0]["add"].as_str().unwrap().contains("<_0x5B183DDC hex=\"1\">25524f4f54252f7061636b2f712f008e<"));
+        // after the last pack of the game, and the others stay
+        assert_eq!(p[3]["xpath"], "/_0xD457AB07/_0xC897AF02/Item[@key='0xAEE74B7D']/value/_0xB0A4DA95/Item[text()='0x00000002']");
+        assert_eq!(p[3]["replace"], format!("<Item>0x00000002</Item><Item>{}</Item><Item>{}</Item><Item>{}</Item>", new[0], new[1], new[2]));
+        assert!(installed(&xml.replace("0x00000001", &new[2])).unwrap_err().to_string().contains("already"));
         assert!(installed(&xml.replace("0xAEE74B7D", "0x1")).unwrap_err().to_string().contains("another make"));
+        assert!(installed(&xml.replace("n=\"1\"", "n=\"2\"")).unwrap_err().to_string().contains("another make"));
     }
 
     #[test]
@@ -1023,11 +1048,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vicerpf-newped-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let out = dir.join("out");
-        assert_eq!(before(&out).unwrap(), None);
-        let mut files = BTreeMap::from([(MANIFEST.to_string(), br#"{"peds":[{"name":"mine","from":"one","own":true}]}"#.to_vec()), ("package/a/b.png".into(), vec![1])]);
+        assert_eq!(before(&out, "1.0").unwrap(), None);
+        let mut files = BTreeMap::from([(MANIFEST.to_string(), br#"{"build":"1.0","peds":[{"name":"mine","from":"one","own":true}]}"#.to_vec()), ("package/a/b.png".into(), vec![1])]);
         write_folder(&out, &files, |_| Ok(())).unwrap();
-        assert_eq!(before(&out).unwrap(), Some(vec![("mine".into(), "one".into(), true)]));
+        assert_eq!(before(&out, "1.0").unwrap(), Some(vec![("mine".into(), "one".into(), true)]));
         assert_eq!(files_of(&out).unwrap(), files);
+        assert!(before(&out, "1.1").unwrap_err().to_string().contains("made from game build 1.0, this game is 1.1"));
         // one that does not check out leaves the folder as it was
         let was = files.clone();
         files.insert("c".into(), vec![2]);
@@ -1038,7 +1064,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         // a folder of something else is not touched
         std::fs::remove_file(out.join(MANIFEST)).unwrap();
-        assert!(before(&out).unwrap_err().to_string().contains("give -o a new folder"));
+        assert!(before(&out, "1.0").unwrap_err().to_string().contains("give -o a new folder"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

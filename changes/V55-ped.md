@@ -1,3 +1,5 @@
 - New command `ped copy`: it copies a ped of the game under a name of its own, so the game has one more ped and none of
   its own peds changes. `--picture` and `--body` give the new ped its own look. Run it again on the same folder to add
   more peds. One folder of the output goes in the mods folder by hand, and `mod install` takes the other.
+  With `--body` the new ped uses the game's flat bump and mask pictures. The mount table goes in as a patch, so
+  it installs beside another mod that adds rows to it.
