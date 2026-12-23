@@ -526,6 +526,12 @@ pub(crate) mod tests {
         (g, g + 0x80, g + 0x100, g + 0x280, g + 0x2C0)
     }
 
+    /// How many triangles the records of a part's geometries say, in the order of its places.
+    pub(crate) fn triangles(d: &[u8], virt: usize) -> Vec<usize> {
+        let r = R { d, virt };
+        walk(&r, drawable(&r).unwrap()).unwrap().1.iter().map(|g| r.u16(g.mo + 0xA).unwrap() as usize).collect()
+    }
+
     /// A part made here: level 0 has a model of two geometries, level 1 a model of one. Each geometry has four vertices.
     pub(crate) fn part() -> Vec<u8> {
         let v = virtual_pointer;

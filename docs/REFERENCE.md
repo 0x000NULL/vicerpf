@@ -1621,6 +1621,9 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 - A model can name a texture the mod has under another ending, `hair_diff_000_a_uni` for `hair_diff_000_a_whi`. It takes
   the first one it finds for that piece and number. If a piece of clothing or hair has no texture in the mod, it takes
   the next one of its kind that has one, unless you asked for it with `--wear`.
+- Close by you see the whole body. Further away the ped has fewer triangles: 20,000 at most, then 8,000, then 4,000. The
+  game's own peds of many parts get lighter that way too. A body with fewer than that stays as it is. This is only tested
+  offline.
 - It reads the files of GTA V Legacy. If the mod has a version for Enhanced and one for Legacy, it takes the Legacy one.
 
 `vicerpf gta5 addon-map <mod folder> --game <game folder> --name my_place --at x,y,z -o <folder>` turns a GTA V map mod
@@ -1695,7 +1698,7 @@ and walked with no stretched limbs.
 - Write the donor's part and the skeleton to files with `vicerpf cat --loose` first. A file from `vicerpf extract` doesn't
   say how long its blocks are, so a part from there stops with an error.
 - A part has up to three files, `<name>.zdd`, `<name>+hi.zdd` and `<name>+lo.zdd`. Run the command once for each. All
-  three get the same mesh.
+  three get the same mesh here. `addon-ped` gives the ones for further away fewer triangles.
 - `--empty other.zdd` writes another part of the donor with nothing in it, next to `-o` under its own name. Use it for a
   donor that wears more than one part. This is only tested offline.
 - The bones come from the `.yft` next to the `.ydd`, or the one given with `--yft`. They are matched by name. A `.ydd`

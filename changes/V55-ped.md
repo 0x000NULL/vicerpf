@@ -21,3 +21,5 @@
   out with a warning now, and the rest of the mod is read.
 - A ped from GTA V with more triangles than the game's peds can hold was an error. It is made with fewer triangles now, up
   to 65,000, and the command says so.
+- A ped made with `gta5 addon-ped` has fewer triangles further away, like the game's own peds: 20,000 at most, then 8,000,
+  then 4,000. Before, it had all of them at every distance.

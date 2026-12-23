@@ -265,19 +265,36 @@ fn fitted(mesh: Mesh) -> (Mesh, Option<String>) {
     (less, (has < had).then(|| format!("a little rougher than it was: it is more than a ped's part can hold, so it is made with {has} triangles and not its {had}")))
 }
 
-/// The donor's part with `mesh` in one geometry of each level, and nothing in the others.
-fn fill(donor: &[u8], mesh: &Mesh) -> Result<Done> {
+/// The most triangles of the body in each level of a ped's middle file, and in its file for far away. The heads, hands and
+/// shoes of the game's own peds get lighter in these steps too. The file for close by has the whole body.
+const MIDDLE: [usize; 2] = [20_000, 8_000];
+const FAR: usize = 4_000;
+
+/// The body for each of a ped's three files, in the order of `newped`'s levels: the middle one, close by and far away. Each
+/// has a mesh for each of its levels.
+fn by_distance(mesh: Mesh) -> [Vec<Mesh>; 3] {
+    let less = |mesh: &Mesh, most: usize| if mesh.shape.triangles.len() > most { thin(mesh, most, 65_000) } else { mesh.clone() };
+    let one = less(&mesh, MIDDLE[0]);
+    let two = less(&one, MIDDLE[1]);
+    let far = less(&two, FAR);
+    [vec![one, two], vec![mesh], vec![far]]
+}
+
+/// The donor's part with a mesh in one geometry of each level, and nothing in the others. The first of `meshes` goes in the
+/// first level, and the last one in all the levels that are left.
+fn fill(donor: &[u8], meshes: &[Mesh]) -> Result<Done> {
     let (virt, d) = blocks_of(donor)?;
+    let mesh = meshes.first().context("no mesh to write")?;
     let d = &d[..];
     let places = pedwrite::places(d, virt)?;
-    ensure!(!mesh.shape.triangles.is_empty(), "nothing of the ped is left to write");
+    ensure!(meshes.iter().all(|m| !m.shape.triangles.is_empty()), "nothing of the ped is left to write");
     let middle = mesh.shape.vertices[0].position;
     let bone = mesh.bones[0].first().context("a vertex follows no bone")?.0;
     let (mut parts, mut to, mut levels) = (Vec::new(), Vec::new(), BTreeSet::new());
     for p in places {
         if levels.insert(p.level) {
             to.push(p);
-            parts.push((p, mesh.clone()));
+            parts.push((p, meshes[(levels.len() - 1).min(meshes.len() - 1)].clone()));
         } else {
             parts.push((p, pedwrite::blank(bone, middle)));
         }
@@ -632,7 +649,7 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     let make = |skeleton: &[u8], pieces: &[Vec<u8>]| -> Result<Vec<Vec<u8>>> {
         let (mesh, rougher) = fitted(worn(&ped, &parts, Some(&geometries), &theirs(skeleton)?)?.0);
         notes.borrow_mut().extend(rougher);
-        pieces.iter().map(|p| Ok(fill(p, &mesh)?.file)).collect()
+        pieces.iter().zip(by_distance(mesh)).map(|(p, meshes)| Ok(fill(p, &meshes)?.file)).collect()
     };
     let made = crate::newped::Body::Made(&make);
     crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: to, name, out: a.out, body: Some(made), picture: Some(pedpicture::png(&image)?), notes: &notes })
@@ -668,7 +685,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     let joined = joined.transpose()?;
     let (mesh, textures) = worn(&ped, &parts, joined.as_ref().map(|j| &j.1[..]), &to)?;
     let (mesh, rougher) = fitted(mesh);
-    let done = fill(&load(donor)?, &mesh).with_context(|| donor.display().to_string())?;
+    let done = fill(&load(donor)?, std::slice::from_ref(&mesh)).with_context(|| donor.display().to_string())?;
     let pictures: BTreeSet<&str> = textures.iter().map(|t| t.1.as_str()).collect();
     let mut wrong: Vec<String> = match &joined {
         Some(j) => j.3.clone(),
@@ -1148,7 +1165,7 @@ mod tests {
         assert_eq!(mesh.shape.triangles, [[0, 1, 2], [3, 4, 5]]);
         assert!(mesh.bones.iter().all(|b| b[0].0 == joaat("SKEL_Head") && b[1].0 == joaat("SKEL_ROOT") && (b[0].1 / b[1].1 - 192.0 / 63.0).abs() < 1e-6));
         let donor = carwrite::to_sized(&part(), VIRT);
-        let done = fill(&donor, &mesh).unwrap();
+        let done = fill(&donor, std::slice::from_ref(&mesh)).unwrap();
         assert_eq!((done.vertices, done.triangles, done.bones, done.blank, done.places.len()), (6, 2, 2, 1, 2));
         let (virt, d) = blocks_of(&done.file).unwrap();
         let counts = |d: &[u8], virt| model::drawables(d, virt).unwrap().iter().flat_map(|d| &d.geometries).map(|g| g.indices.len() / 3).collect::<Vec<_>>();
@@ -1157,8 +1174,8 @@ mod tests {
         let read = model::drawables(&d, virt).unwrap();
         assert!(read.iter().all(|d| d.bones.iter().all(|b| b.hash == 42)));
         assert!(read.iter().flat_map(|d| &d.geometries).all(|g| g.positions.iter().all(|p| *p == g.positions[0])));
-        assert!(format!("{:#}", fill(&part(), &mesh).err().unwrap()).contains("vicerpf cat --loose"));
-        assert!(format!("{:#}", fill(&donor, &Mesh::default()).err().unwrap()).contains("nothing of the ped is left"));
+        assert!(format!("{:#}", fill(&part(), &[mesh]).err().unwrap()).contains("vicerpf cat --loose"));
+        assert!(format!("{:#}", fill(&donor, &[Mesh::default()]).err().unwrap()).contains("nothing of the ped is left"));
     }
 
     /// A body with more triangles than a geometry holds is made with fewer, and the command says so.
@@ -1167,15 +1184,39 @@ mod tests {
         let donor = carwrite::to_sized(&part(), VIRT);
         let large = sheet(190);
         assert_eq!(large.shape.triangles.len(), 72_200);
-        assert!(format!("{:#}", fill(&donor, &large).err().unwrap()).contains("72200 triangles are more than the 65,535"));
+        assert!(format!("{:#}", fill(&donor, std::slice::from_ref(&large)).err().unwrap()).contains("72200 triangles are more than the 65,535"));
         let (mesh, said) = fitted(large);
         assert!(said.unwrap().contains("its 72200 triangles are more than"));
-        let done = fill(&donor, &mesh).unwrap();
+        let done = fill(&donor, &[mesh]).unwrap();
         assert!((60_000..=65_000).contains(&done.triangles), "{}", done.triangles);
         assert!((done.high[0] - 1.0).abs() < 1e-9 && done.low[0].abs() < 1e-9);
         // one that fits stays as it is
         let small = sheet(50);
         let (mesh, said) = fitted(small.clone());
         assert!(said.is_none() && mesh.shape.triangles == small.shape.triangles && mesh.bones == small.bones);
+    }
+
+    /// The files for further away get a body with fewer triangles, and each level of a file its own.
+    #[test]
+    fn the_body_gets_lighter_with_the_distance() {
+        let counts = |files: &[Vec<Mesh>; 3]| files.iter().map(|f| f.iter().map(|m| m.shape.triangles.len()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let files = by_distance(sheet(120));
+        let all = counts(&files);
+        let (middle, close, far) = (&all[0], &all[1], &all[2]);
+        assert_eq!((close[0], close.len(), middle.len(), far.len()), (28_800, 1, 2, 1));
+        assert!((19_000..=20_000).contains(&middle[0]) && (7_500..=8_000).contains(&middle[1]) && (3_500..=4_000).contains(&far[0]), "{middle:?} {far:?}");
+        // a light body stays as it is everywhere
+        assert_eq!(counts(&by_distance(sheet(40))), [vec![3200, 3200], vec![3200], vec![3200]]);
+
+        // the levels of the written part: the first has two geometries, and the second of those is left empty
+        let donor = carwrite::to_sized(&part(), VIRT);
+        let done = fill(&donor, &files[0]).unwrap();
+        assert_eq!(done.triangles, middle[0]);
+        let (virt, d) = blocks_of(&done.file).unwrap();
+        assert_eq!(pedwrite::tests::triangles(&d, virt), [middle[0], 1, middle[1]]);
+        // one mesh goes in all of them
+        let (virt, d) = blocks_of(&fill(&donor, &files[2]).unwrap().file).unwrap();
+        assert_eq!(pedwrite::tests::triangles(&d, virt), [far[0], 1, far[0]]);
+        assert!(fill(&donor, &[]).is_err());
     }
 }
