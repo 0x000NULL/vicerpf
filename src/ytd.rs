@@ -48,6 +48,10 @@ const MOST: usize = 512 << 20;
 /// How many bytes of pixels the textures of a `.ytd` may use more than once, all together.
 const MOST_SHARED: usize = 64 << 20;
 
+/// The most pixels of a texture that is written as a PNG: 8192 x 8192. As RGBA that is 256 MB, and the format allows 16
+/// GB.
+const MOST_PIXELS: u32 = 1 << 26;
+
 /// The longest texture name that is read. No name of the game's comes near it.
 const LONGEST_NAME: usize = 255;
 
@@ -310,6 +314,29 @@ fn convert_some(d: &[u8], want: impl Fn(&str) -> bool) -> Result<Converted> {
     Ok(Converted { file, done, left })
 }
 
+/// The textures inside a `.ydr` of the blocks `v` and `p`, and the ones not read with why.
+#[allow(clippy::type_complexity)]
+pub fn inside(v: &[u8], p: &[u8]) -> Result<(Vec<Texture>, Vec<(String, String)>)> {
+    let Some(root) = crate::ydr::dictionary(v)? else { return Ok(Default::default()) };
+    if u16_at(v, root + 0x38)? == 0 {
+        return Ok(Default::default());
+    }
+    let (found, left) = read(v, p, root)?;
+    if found.is_empty() {
+        return Ok((Vec::new(), left));
+    }
+    let (file, virt, _) = write(found)?;
+    Ok((texture::dictionary(&XBOX_SERIES, &file, virt)?, left))
+}
+
+/// The most detailed level of `t` as a PNG, or why it is not one.
+pub fn as_png(t: &Texture) -> std::result::Result<Vec<u8>, String> {
+    if t.width.saturating_mul(t.height) > MOST_PIXELS {
+        return Err(format!("it is {} x {}, and vicerpf writes PNGs of up to 8192 x 8192 pixels", t.width, t.height));
+    }
+    texture::level0(t).and_then(|l| texture::png(t, &l)).map_err(|_| format!("its format (DXGI {}) has no PNG form", t.format.dxgi))
+}
+
 /// `vicerpf gta5 textures`: writes the `.ztd` to `out`, and says what was left out.
 pub fn print(ytd: &Path, out: &Path, json: bool) -> Result<()> {
     let bytes = std::fs::read(ytd).with_context(|| ytd.display().to_string())?;
@@ -402,10 +429,10 @@ fn for_stores(d: &[u8], map: &str, game: &Path, stores: &Stores) -> Result<(Vec<
             // the store a new name belongs in goes by its hash's last bit (docs/FORMAT.md, the index reader)
             places.push((Path::new("data/ttdb/vehicles").join(format!("ttdb_vehicles_loose_{}_1.ttpf", hash & 1)), None));
         }
-        let png = match texture::level0(t).and_then(|l| texture::png(t, &l)) {
+        let png = match as_png(t) {
             Ok(png) => png,
-            Err(_) => {
-                left.push((t.name.clone(), format!("its format (DXGI {}) has no PNG form", t.format.dxgi)));
+            Err(why) => {
+                left.push((t.name.clone(), why));
                 continue;
             }
         };
@@ -846,6 +873,17 @@ mod tests {
             let mut z = flate2::write::DeflateEncoder::new(good[..16].to_vec(), flate2::Compression::fast());
             z.write_all(&[&v[..], &p].concat()).unwrap();
             let _ = convert(&z.finish().unwrap());
+        }
+    }
+
+    /// A PNG is not made of more pixels than the memory has room for.
+    #[test]
+    fn a_texture_too_large_for_a_png_is_left_out() {
+        let mut t = back(&convert(&ytd(&[("a", 16, 16, b"DXT5", 1, chain(16, 16, 16, true, 1).concat())])).unwrap().file).remove(0);
+        assert!(as_png(&t).is_ok());
+        for (w, h) in [(8193, 8192), (65535, 65535)] {
+            (t.width, t.height) = (w, h);
+            assert!(as_png(&t).unwrap_err().contains("up to 8192 x 8192"));
         }
     }
 

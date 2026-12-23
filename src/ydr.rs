@@ -13,6 +13,7 @@
 //!   numbers at +0x10. The vertex buffer: u16 +0x08 bytes a vertex, data +0x10 (or +0x20 when that is null), u32 +0x18
 //!   vertices, declaration +0x30: u32 of which parts a vertex has, in the order of the bits, and at +0x08 a u64 with 4
 //!   bits a part for its type. Part 0 is the position, 3 the normal, 6 texture coordinate set 0.
+//! - lights: their count u16 +0xB8.
 //! - collision +0xC8 (null when it has none). A shape's kind is u8 +0x10. 10 holds children: pointers +0x70, a 64-byte
 //!   matrix each +0x78, count u16 +0xA0. 4 and 8 are meshes laid out as GTA VI's (src/bound.rs), but a primitive's type
 //!   is the low 3 bits of its first byte. A material is a u64 (+0xF0), and its number is the low byte.
@@ -26,16 +27,19 @@ use crate::model::{self, Drawable, Geometry};
 use crate::world::R;
 use crate::ytd;
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
 use std::path::Path;
 use vicerpf_core::hash::joaat;
-use vicerpf_core::platform::XBOX_SERIES;
 
 /// The version of a GTA V `.ydr`. The 2025 Enhanced edition's has another and another layout.
 pub const YDR: u32 = 165;
 
 /// How many bytes of vertices and indices geometries may use more than once, all together.
 const MOST_SHARED: usize = 64 << 20;
+
+/// The most geometries of a model. Each one is a draw call of its own, so no real model comes near it.
+const MOST_GEOMETRIES: usize = 4096;
 
 /// The collision of a `.ydr`, its children's matrices applied.
 #[derive(Default)]
@@ -45,13 +49,26 @@ pub struct Collision {
     pub triangles: Vec<([u32; 3], u8)>,
     /// Shapes that are not triangles, by kind: not converted.
     pub left: BTreeMap<&'static str, usize>,
+    /// Bytes of the file read for it, those read again counted again.
+    used: usize,
+}
+
+/// What the geometries read so far have, all together.
+#[derive(Default)]
+pub(crate) struct Seen {
+    /// Bytes of vertices and indices, those read again counted again.
+    used: usize,
+    /// The parts of a vertex any of them has, a bit each.
+    parts: u32,
 }
 
 pub struct Model {
     pub drawable: Drawable,
-    /// Per shader, its diffuse texture's name.
-    pub diffuse: Vec<Option<String>>,
+    /// Per shader, the names of its diffuse texture and its normal map.
+    pub maps: Vec<(Option<String>, Option<String>)>,
     pub collision: Collision,
+    /// What the file has that is not converted, with why.
+    pub left: Vec<(String, String)>,
 }
 
 /// The offset of the texture dictionary inside a `.ydr`, None when it has none.
@@ -76,14 +93,16 @@ fn read_blocks(r: &R, name: &str) -> Result<Model> {
     let maps = shaders(r)?;
     let list = r.ptr(0x50)?.context("it has no detailed level")?;
     let models = r.ptr(list)?.context("its detailed level has no models")?;
-    let (mut geometries, mut used) = (Vec::new(), 0);
+    let (mut geometries, mut seen) = (Vec::new(), Seen::default());
     for m in 0..r.u16(list + 8)? as usize {
         let at = r.ptr(models + 8 * m)?.with_context(|| format!("model {m} is missing"))?;
         let bind = r.u32(at + 0x28)?;
         ensure!(bind >> 8 & 0xFF == 0 && bind >> 24 == 0, "model {m} moves with bones, and vicerpf converts only static models so far");
         let (Some(list), Some(of)) = (r.ptr(at + 8)?, r.ptr(at + 0x20)?) else { continue };
-        for g in 0..r.u16(at + 0x10)? as usize {
-            let read = r.ptr(list + 8 * g)?.context("it is missing").and_then(|o| geometry(r, o, r.u16(of + 2 * g)? as usize, &mut used));
+        let count = r.u16(at + 0x10)? as usize;
+        ensure!(geometries.len() + count <= MOST_GEOMETRIES, "it has more than {MOST_GEOMETRIES} geometries");
+        for g in 0..count {
+            let read = r.ptr(list + 8 * g)?.context("it is missing").and_then(|o| geometry(r, o, r.u16(of + 2 * g)? as usize, &mut seen));
             let read = read.with_context(|| format!("model {m}, geometry {g}"))?;
             ensure!(read.shader < maps.len(), "model {m}, geometry {g} has shader {}, of {}", read.shader, maps.len());
             geometries.push(read);
@@ -95,11 +114,22 @@ fn read_blocks(r: &R, name: &str) -> Result<Model> {
     }
     let key = |n: &Option<String>| n.as_ref().map(|n| joaat(n) as u64);
     let drawable = Drawable { geometries, diffuse: maps.iter().map(|m| key(&m.0)).collect(), bump: maps.iter().map(|m| key(&m.1)).collect(), bones: Vec::new(), name: name.to_string() };
-    Ok(Model { drawable, diffuse: maps.into_iter().map(|m| m.0).collect(), collision })
+    let mut left = Vec::new();
+    for (bits, what) in [(0x30, "vertex colours"), (0x3F80, "the other sets of texture coordinates"), (0x4000, "tangents")] {
+        if seen.parts & bits != 0 {
+            left.push((what.to_string(), "not converted yet".to_string()));
+        }
+    }
+    match r.u16(0xB8)? {
+        0 => {}
+        n => left.push((format!("lights ({n})"), "not converted yet".to_string())),
+    }
+    Ok(Model { drawable, maps, collision, left })
 }
 
 /// Each shader's diffuse texture and normal map, by name.
-fn shaders(r: &R) -> Result<Vec<(Option<String>, Option<String>)>> {
+#[allow(clippy::type_complexity)]
+pub(crate) fn shaders(r: &R) -> Result<Vec<(Option<String>, Option<String>)>> {
     let Some(group) = r.ptr(0x10)? else { return Ok(Vec::new()) };
     let Some(list) = r.ptr(group + 0x10)? else { return Ok(Vec::new()) };
     let (diffuse, bump) = (joaat("DiffuseSampler"), joaat("BumpSampler"));
@@ -121,13 +151,14 @@ fn shaders(r: &R) -> Result<Vec<(Option<String>, Option<String>)>> {
     (0..r.u16(group + 0x18)? as usize).map(|i| one(i).with_context(|| format!("shader {i}"))).collect()
 }
 
-/// The text at `o`, up to 255 bytes of it.
-fn text(r: &R, o: usize) -> String {
-    String::from_utf8_lossy(r.d[o..].iter().take(255).take_while(|&&b| b != 0).copied().collect::<Vec<u8>>().as_slice()).into_owned()
+/// The text at `o`, up to 255 bytes of it. A control character becomes a `?`, as in src/ytd.rs: names are printed.
+pub(crate) fn text(r: &R, o: usize) -> String {
+    String::from_utf8_lossy(r.d[o..].iter().take(255).take_while(|&&b| b != 0).copied().collect::<Vec<u8>>().as_slice()).replace(char::is_control, "?")
 }
 
 /// Where each part of a vertex is and its type, and the bytes a vertex takes.
-fn layout(flags: u32, types: u64) -> Result<([Option<(usize, u8)>; 16], usize)> {
+#[allow(clippy::type_complexity)]
+pub(crate) fn layout(flags: u32, types: u64) -> Result<([Option<(usize, u8)>; 16], usize)> {
     let (mut parts, mut at) = ([None; 16], 0);
     for (k, part) in parts.iter_mut().enumerate().filter(|(k, _)| flags >> k & 1 == 1) {
         let t = (types >> (4 * k) & 15) as u8;
@@ -143,7 +174,7 @@ fn layout(flags: u32, types: u64) -> Result<([Option<(usize, u8)>; 16], usize)> 
     Ok((parts, at))
 }
 
-fn geometry(r: &R, o: usize, shader: usize, used: &mut usize) -> Result<Geometry> {
+pub(crate) fn geometry(r: &R, o: usize, shader: usize, seen: &mut Seen) -> Result<Geometry> {
     let vb = r.ptr(o + 0x18)?.context("it has no vertices")?;
     let ib = r.ptr(o + 0x38)?.context("it has no triangles")?;
     let (stride, n) = (r.u16(vb + 8)? as usize, r.u32(vb + 0x18)? as usize);
@@ -152,14 +183,16 @@ fn geometry(r: &R, o: usize, shader: usize, used: &mut usize) -> Result<Geometry
         None => r.ptr(vb + 0x20)?.context("its vertices are missing")?,
     };
     let decl = r.ptr(vb + 0x30)?.context("its vertices have no layout")?;
-    let (parts, size) = layout(r.u32(decl)?, r.u32(decl + 8)? as u64 | (r.u32(decl + 12)? as u64) << 32)?;
+    let flags = r.u32(decl)?;
+    let (parts, size) = layout(flags, r.u32(decl + 8)? as u64 | (r.u32(decl + 12)? as u64) << 32)?;
     ensure!(size == stride, "its vertices take {stride} bytes each, and their layout says {size}");
     let count = r.u32(o + 0x58)? as usize;
     let numbers = r.ptr(ib + 0x10)?.context("its triangles are missing")?;
     ensure!(count % 3 == 0, "{count} corners are not whole triangles");
     let (vertices, indices) = (r.bytes(data, n * stride)?, r.bytes(numbers, 2 * count)?);
-    *used += vertices.len() + indices.len();
-    ensure!(*used <= r.d.len() + MOST_SHARED, "the geometries use the same vertices over and over");
+    seen.parts |= flags;
+    seen.used += vertices.len() + indices.len();
+    ensure!(seen.used <= r.d.len() + MOST_SHARED, "the geometries use the same vertices over and over");
     let floats = |k: usize, want: u8, what: &str| -> Result<Option<usize>> {
         let Some((at, t)) = parts[k] else { return Ok(None) };
         ensure!(t == want, "its {what} are of type {t}, and vicerpf reads type {want}");
@@ -177,14 +210,26 @@ fn geometry(r: &R, o: usize, shader: usize, used: &mut usize) -> Result<Geometry
     Ok(Geometry { positions, uvs, normals, indices, shader, joints: Vec::new(), weights: Vec::new() })
 }
 
+impl Collision {
+    /// Counts `n` more bytes read. Shapes can point at the same ones, so a small file could keep us reading for days.
+    fn spend(&mut self, r: &R, n: usize) -> Result<()> {
+        self.used += n;
+        ensure!(self.used <= r.d.len() + MOST_SHARED, "its shapes use the same parts of the file over and over");
+        Ok(())
+    }
+}
+
 fn shape(r: &R, o: usize, m: &[f32; 16], depth: usize, out: &mut Collision) -> Result<()> {
     ensure!(depth < 16, "shapes nested deeper than 16");
+    out.spend(r, 0x80)?;
     let kind = r.u8(o + 0x10)?;
     match kind {
         10 => {
             let Some(children) = r.ptr(o + 0x70)? else { return Ok(()) };
             let matrices = r.ptr(o + 0x78)?;
-            for i in 0..r.u16(o + 0xA0)? as usize {
+            let count = r.u16(o + 0xA0)? as usize;
+            out.spend(r, (8 + 64) * count)?;
+            for i in 0..count {
                 let Some(c) = r.ptr(children + 8 * i)? else { continue };
                 let mut own = IDENTITY;
                 if let Some(at) = matrices {
@@ -211,8 +256,9 @@ fn mesh(r: &R, o: usize, m: &[f32; 16], out: &mut Collision) -> Result<()> {
     let (materials, index) = (r.ptr(o + 0xF0)?, r.ptr(o + 0x118)?);
     let first = out.positions.len();
     let (vertices, primitives) = (r.bytes(vertices, 6 * nv)?, r.bytes(primitives, 16 * np)?);
-    ensure!(6 * (first + nv) + 16 * (out.triangles.len() + np) <= r.d.len() + MOST_SHARED, "its shapes use the same triangles over and over");
+    out.spend(r, vertices.len() + primitives.len())?;
     out.positions.extend(vertices.chunks_exact(6).map(|v| place(m, std::array::from_fn(|k| i16::from_le_bytes([v[2 * k], v[2 * k + 1]]) as f32 * scale[k] + offset[k]))));
+    ensure!(out.positions[first..].iter().flatten().all(|c| c.is_finite()), "a position is not a number");
     for (i, p) in primitives.chunks_exact(16).enumerate() {
         let kind = match p[0] & 7 {
             0 => {
@@ -256,6 +302,70 @@ impl Collision {
     }
 }
 
+/// What came of the textures the model's shaders name.
+#[derive(Default)]
+struct Textures {
+    /// Written into the glTF.
+    written: usize,
+    /// Names whose pixels are not in the `.ydr`.
+    away: Vec<String>,
+    /// Inside, but not in the glTF, with why.
+    left: Vec<(String, String)>,
+    /// Geometries whose shader names no diffuse texture.
+    bare: usize,
+}
+
+/// The model as glTF binary with its textures, which are in the blocks `v` and `p` of its `.ydr`.
+fn with_textures(m: &Model, name: &str, v: &[u8], p: &[u8]) -> Result<(Vec<u8>, Textures)> {
+    let (inside, left) = ytd::inside(v, p).context("its textures")?;
+    let mut out = Textures { left, ..Default::default() };
+    let (mut written, mut failed) = (BTreeSet::new(), BTreeMap::new());
+    let of: HashMap<u64, usize> = inside.iter().enumerate().map(|(i, t)| (joaat(&t.name) as u64, i)).collect();
+    let glb = model::glb(name, std::slice::from_ref(&m.drawable), &mut |h| {
+        let i = *of.get(&h)?;
+        match ytd::as_png(&inside[i]) {
+            Ok(png) => {
+                written.insert(i);
+                Some(png)
+            }
+            Err(why) => {
+                failed.insert(i, why);
+                None
+            }
+        }
+    })?;
+    out.written = written.len();
+    for (i, t) in inside.iter().enumerate().filter(|(i, _)| !written.contains(i)) {
+        let why = failed.remove(&i).unwrap_or_else(|| "no geometry has it as its diffuse texture or normal map".to_string());
+        out.left.push((t.name.clone(), why));
+    }
+    let known: BTreeSet<u32> = inside.iter().map(|t| &t.name).chain(out.left.iter().map(|l| &l.0)).map(|n| joaat(n)).collect();
+    let used: BTreeSet<usize> = m.drawable.geometries.iter().filter(|g| !g.positions.is_empty()).map(|g| g.shader).collect();
+    let names: BTreeSet<&String> = used.iter().flat_map(|&s| [&m.maps[s].0, &m.maps[s].1]).flatten().collect();
+    out.away = names.into_iter().filter(|n| !known.contains(&joaat(n))).cloned().collect();
+    out.bare = m.drawable.geometries.iter().filter(|g| !g.positions.is_empty() && m.maps[g.shader].0.is_none()).count();
+    Ok((glb, out))
+}
+
+/// Writes the files, none of which may be there. When one fails, those before it are taken away again.
+fn write_new(files: &[(&Path, Vec<u8>)]) -> Result<()> {
+    let mut made = Vec::new();
+    let all = files.iter().try_for_each(|(to, bytes)| {
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
+        }
+        let mut f = std::fs::File::create_new(to).with_context(|| to.display().to_string())?;
+        made.push(*to);
+        f.write_all(bytes).with_context(|| to.display().to_string())
+    });
+    if all.is_err() {
+        for p in made {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    all
+}
+
 /// `vicerpf gta5 model`: writes the glTF, and the collision's when asked, and says what was left out.
 pub fn print(ydr: &Path, out: &Path, collision: Option<&Path>, json: bool) -> Result<()> {
     let shown = || ydr.display().to_string();
@@ -266,56 +376,37 @@ pub fn print(ydr: &Path, out: &Path, collision: Option<&Path>, json: bool) -> Re
         ensure!(o.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")), "{}: give the .glb file to write", o.display());
         ensure!(!o.exists(), "{} is there already: give another name", o.display());
     }
-    ensure!(collision != Some(out), "the model and its collision need two files");
     let others: Vec<String> = m.collision.left.iter().map(|(kind, n)| format!("{n} of kind {kind}")).collect();
     let others = if others.is_empty() { String::new() } else { format!(", only shapes vicerpf does not convert yet ({})", others.join(", ")) };
     ensure!(collision.is_none() || !m.collision.triangles.is_empty(), "{} has no triangles of collision inside{others}: leave out --collision", ydr.display());
-    // a model with no textures inside is a good one: a .ytd has them
-    let (mut pngs, mut left) = (HashMap::new(), Vec::new());
-    if dictionary(&ytd::blocks(&bytes)?.0)?.is_some() {
-        match ytd::convert(&bytes) {
-            Ok(c) => {
-                let (virt, z) = crate::modpack::sized(&c.file).context("the textures do not read back")?;
-                for t in crate::texture::dictionary(&XBOX_SERIES, z, virt as usize)? {
-                    pngs.insert(joaat(&t.name) as u64, crate::texture::level0(&t).and_then(|l| crate::texture::png(&t, &l))?);
-                }
-                left = c.left;
-            }
-            Err(e) => left.push(("its textures".to_string(), format!("{e:#}"))),
-        }
-    }
-    let write = |to: &Path, d: Drawable, tex: &mut dyn FnMut(u64) -> Option<Vec<u8>>| -> Result<()> {
-        let glb = model::glb(&name, &[d], tex)?;
-        if let Some(dir) = to.parent() {
-            std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
-        }
-        std::fs::write(to, glb).with_context(|| to.display().to_string())
-    };
-    let count = |f: fn(&Geometry) -> usize| m.drawable.geometries.iter().map(f).sum::<usize>();
-    let (vertices, triangles) = (count(|g| g.positions.len()), count(|g| g.indices.len() / 3));
-    let (geometries, inside) = (m.drawable.geometries.len(), pngs.len());
-    let mut away: Vec<&String> = m.drawable.geometries.iter().filter_map(|g| m.diffuse[g.shader].as_ref()).filter(|n| !pngs.contains_key(&(joaat(n) as u64))).collect();
-    away.sort();
-    away.dedup();
-    write(out, m.drawable, &mut |h| pngs.get(&h).cloned())?;
+    let (v, p) = ytd::blocks(&bytes)?;
+    let (glb, t) = with_textures(&m, &name, &v, &p).with_context(shown)?;
+    let mut files = vec![(out, glb)];
     if let Some(to) = collision {
-        write(to, m.collision.drawable(&name), &mut |_| None)?;
+        files.push((to, model::glb(&name, &[m.collision.drawable(&name)], &mut |_| None)?));
     }
+    write_new(&files)?;
+    let count = |f: fn(&Geometry) -> usize| m.drawable.geometries.iter().map(f).sum::<usize>();
+    let (vertices, triangles, geometries) = (count(|g| g.positions.len()), count(|g| g.indices.len() / 3), m.drawable.geometries.len());
+    let left: Vec<_> = t.left.iter().chain(&m.left).collect();
     let mut materials: BTreeMap<u8, usize> = BTreeMap::new();
     for (_, k) in &m.collision.triangles {
         *materials.entry(*k).or_default() += 1;
     }
     if json {
-        println!("{}", serde_json::json!({ "file": out, "geometries": geometries, "vertices": vertices, "triangles": triangles, "textures": inside,
-            "textures_elsewhere": away, "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>(),
+        println!("{}", serde_json::json!({ "file": out, "geometries": geometries, "vertices": vertices, "triangles": triangles, "textures": t.written,
+            "textures_elsewhere": t.away, "geometries_without_texture": t.bare, "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>(),
             "collision": { "file": collision, "triangles": m.collision.triangles.len(), "materials": materials, "not_converted": m.collision.left } }));
         return Ok(());
     }
-    println!("{}: {triangles} triangles, {vertices} vertices, {geometries} geometries, {inside} textures", out.display());
-    for n in away {
+    println!("{}: {triangles} triangles, {vertices} vertices, {geometries} geometries, {} textures", out.display(), t.written);
+    for n in &t.away {
         println!("  {n}: its pixels are not in the .ydr, look for a .ytd that has it");
     }
-    for (n, why) in &left {
+    if t.bare > 0 {
+        println!("  {} geometries have a shader that names no diffuse texture", t.bare);
+    }
+    for (n, why) in left {
         println!("  left out: {n}: {why}");
     }
     if !m.collision.triangles.is_empty() {
@@ -332,46 +423,69 @@ pub fn print(ydr: &Path, out: &Path, collision: Option<&Path>, json: bool) -> Re
 mod tests {
     use super::*;
 
+    fn put(v: &mut [u8], o: usize, b: &[u8]) {
+        v[o..o + b.len()].copy_from_slice(b);
+    }
+
+    fn add(v: &mut Vec<u8>, b: &[u8]) -> usize {
+        v.resize(v.len().next_multiple_of(16), 0);
+        v.extend(b);
+        v.len() - b.len()
+    }
+
+    fn ptr(o: usize) -> [u8; 8] {
+        (0x5000_0000 + o as u64).to_le_bytes()
+    }
+
+    fn floats(f: &[f32]) -> Vec<u8> {
+        f.iter().flat_map(|f| f.to_le_bytes()).collect()
+    }
+
+    /// A shape that holds `children`, each with its matrix.
+    fn composite(v: &mut Vec<u8>, children: &[usize], matrices: &[[f32; 16]]) -> usize {
+        let list = add(v, &children.iter().flat_map(|&c| ptr(c)).collect::<Vec<u8>>());
+        let matrices = add(v, &floats(&matrices.concat()));
+        let o = add(v, &[0; 0xB0]);
+        v[o + 0x10] = 10;
+        put(v, o + 0x70, &ptr(list));
+        put(v, o + 0x78, &ptr(matrices));
+        put(v, o + 0xA0, &(children.len() as u16).to_le_bytes());
+        o
+    }
+
     /// A `.ydr` made here: a square of two triangles on a shader with the texture inside and a square on one whose
     /// texture is not, a second set of collision shapes under a matrix, and the pixels of the texture.
     fn made() -> (Vec<u8>, Vec<u8>) {
         let (mut v, mut p) = (vec![0u8; 0x100], Vec::new());
-        fn put(v: &mut [u8], o: usize, b: &[u8]) {
-            v[o..o + b.len()].copy_from_slice(b);
-        }
-        fn add(v: &mut Vec<u8>, b: &[u8]) -> usize {
-            v.resize(v.len().next_multiple_of(16), 0);
-            v.extend(b);
-            v.len() - b.len()
-        }
-        let ptr = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
-        let floats = |f: &[f32]| f.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
-        // the texture, 16 x 16 A8R8G8B8, one colour, and one that is only named
-        let name = add(&mut v, b"Planks\0");
-        let texture = add(&mut v, &[0; 0x90]);
-        put(&mut v, texture + 0x28, &ptr(name));
-        put(&mut v, texture + 0x50, &[16u16, 16, 1, 64].map(u16::to_le_bytes).concat());
-        put(&mut v, texture + 0x58, &21u32.to_le_bytes());
-        v[texture + 0x5D] = 1;
-        put(&mut v, texture + 0x70, &0x6000_0000u64.to_le_bytes());
+        // the textures, 16 x 16 and one colour: A8R8G8B8, a format that is not converted, and one no shader names
+        let mut textures = [(&b"Planks\0"[..], 21), (b"odd\0", u32::from_le_bytes(*b"ATI2")), (b"spare\0", 21), (b"far_away\0", 0), (b"far_\x1bbump\0", 0)].map(|(name, format)| {
+            let name = add(&mut v, name);
+            let t = add(&mut v, &[0; 0x90]);
+            put(&mut v, t + 0x28, &ptr(name));
+            put(&mut v, t + 0x50, &[16u16, 16, 1, 64].map(u16::to_le_bytes).concat());
+            put(&mut v, t + 0x58, &format.to_le_bytes());
+            v[t + 0x5D] = 1;
+            put(&mut v, t + 0x70, &0x6000_0000u64.to_le_bytes());
+            t
+        });
         p.extend([10u8, 20, 30, 255].repeat(256));
-        let list = add(&mut v, &ptr(texture));
+        // the last two are only named
+        let list = add(&mut v, &textures.map(ptr)[..3].concat());
         let dictionary = add(&mut v, &[0; 0x40]);
         put(&mut v, dictionary + 0x30, &ptr(list));
-        put(&mut v, dictionary + 0x38, &1u16.to_le_bytes());
-        let name = add(&mut v, b"far_away\0");
-        let named = add(&mut v, &[0; 0x90]);
-        put(&mut v, named + 0x28, &ptr(name));
-        // two shaders: a parameter of two vectors, then the texture
-        let shaders = [texture, named].map(|t| {
-            let at = add(&mut v, &[0; 16 * 2 + 16 * 2 + 8]);
+        put(&mut v, dictionary + 0x38, &3u16.to_le_bytes());
+        textures.swap(2, 3);
+        // two shaders: a parameter of two vectors, then the diffuse texture and the normal map
+        let shaders = [[textures[0], textures[1]], [textures[2], textures[4]]].map(|t| {
+            let at = add(&mut v, &[0; 16 * 3 + 16 * 2 + 12]);
             v[at] = 2;
-            put(&mut v, at + 8, &ptr(at + 32));
-            put(&mut v, at + 24, &ptr(t));
-            put(&mut v, at + 64, &[joaat("hardAlphaBlend"), joaat("DiffuseSampler")].map(u32::to_le_bytes).concat());
+            put(&mut v, at + 8, &ptr(at + 48));
+            put(&mut v, at + 24, &ptr(t[0]));
+            put(&mut v, at + 40, &ptr(t[1]));
+            put(&mut v, at + 80, &["hardAlphaBlend", "DiffuseSampler", "BumpSampler"].map(joaat).map(u32::to_le_bytes).concat());
             let s = add(&mut v, &[0; 0x20]);
             put(&mut v, s, &ptr(at));
-            v[s + 0x10] = 2;
+            v[s + 0x10] = 3;
             s
         });
         let list = add(&mut v, &shaders.map(ptr).concat());
@@ -435,15 +549,10 @@ mod tests {
         let cube = add(&mut v, &[0; 0x80]);
         v[cube + 0x10] = 3;
         // the files have any number in a matrix's fourth column
-        let moved = floats(&[1.0, 0.0, 0.0, f32::NAN, 0.0, 1.0, 0.0, f32::NAN, 0.0, 0.0, 1.0, f32::NAN, 100.0, 0.0, 0.0, f32::NAN]);
-        let matrices = add(&mut v, &moved.repeat(2));
-        let list = add(&mut v, &[mesh, cube].map(ptr).concat());
-        let root = add(&mut v, &[0; 0xB0]);
-        v[root + 0x10] = 10;
-        put(&mut v, root + 0x70, &ptr(list));
-        put(&mut v, root + 0x78, &ptr(matrices));
-        put(&mut v, root + 0xA0, &2u16.to_le_bytes());
+        let moved = [1.0, 0.0, 0.0, f32::NAN, 0.0, 1.0, 0.0, f32::NAN, 0.0, 0.0, 1.0, f32::NAN, 100.0, 0.0, 0.0, f32::NAN];
+        let root = composite(&mut v, &[mesh, cube], &[moved; 2]);
         put(&mut v, 0xC8, &ptr(root));
+        put(&mut v, 0xB8, &4u16.to_le_bytes());
         (v, p)
     }
 
@@ -455,11 +564,102 @@ mod tests {
         let g = &m.drawable.geometries;
         assert_eq!(g.iter().map(|g| (g.shader, g.positions.len(), g.indices.clone())).collect::<Vec<_>>(), [(1, 4, vec![0, 1, 2, 0, 2, 3]), (0, 4, vec![0, 1, 2, 0, 2, 3])]);
         assert_eq!((g[1].positions[2], g[1].normals[2], g[1].uvs.as_ref().unwrap()[2]), ([2.0, 3.0, 32.0], [0.0, 0.0, 1.0], [1.0, 1.0]));
-        assert_eq!(m.diffuse, [Some("Planks".to_string()), Some("far_away".to_string())]);
+        assert_eq!(m.maps, [("Planks", "odd"), ("far_away", "far_?bump")].map(|(a, b)| (Some(a.to_string()), Some(b.to_string()))));
+        assert_eq!(m.left.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["vertex colours", "lights (4)"]);
         let c = &m.collision;
         assert_eq!(c.positions, [[101.0, 2.0, 3.0], [103.0, 2.0, 3.0], [101.0, -1.0, 3.0]]);
         assert_eq!(c.triangles, [([0, 1, 2], 0x38)]);
         assert_eq!(c.left, BTreeMap::from([("box", 1), ("sphere", 1)]));
+    }
+
+    /// Every texture is accounted for: written, named with why it was left out, or somewhere else.
+    #[test]
+    fn each_texture_is_written_or_named() {
+        let (mut v, p) = made();
+        let said = |v: &[u8]| {
+            let m = read(&ytd::resource(YDR, v.to_vec(), p.clone()), "x").unwrap();
+            with_textures(&m, "x", v, &p).unwrap().1
+        };
+        let t = said(&v);
+        assert_eq!((t.written, t.bare, t.away), (1, 0, vec!["far_?bump".to_string(), "far_away".to_string()]));
+        assert_eq!(t.left, [("odd", "format ATI2 is not converted yet"), ("spare", "no geometry has it as its diffuse texture or normal map")].map(|(a, b)| (a.to_string(), b.to_string())));
+        // no shader says which one is the diffuse texture
+        let name = joaat("DiffuseSampler").to_le_bytes();
+        for at in (0..v.len() - 4).filter(|&at| v[at..at + 4] == name).collect::<Vec<_>>() {
+            v[at] ^= 1;
+        }
+        let t = said(&v);
+        assert_eq!((t.written, t.bare, t.away, t.left.len()), (0, 2, vec!["far_?bump".to_string()], 3));
+        // a model with no textures inside
+        let group = R { d: &v, virt: v.len() }.ptr(0x10).unwrap().unwrap();
+        put(&mut v, group + 8, &[0; 8]);
+        let t = said(&v);
+        assert_eq!((t.written, t.away, t.left.len()), (0, vec!["far_?bump".to_string(), "odd".to_string()], 0));
+    }
+
+    /// A child's own matrix comes before its parent's, and each child has its own.
+    #[test]
+    fn nested_shapes_go_where_all_their_matrices_put_them() {
+        let mut v = vec![0; 0x100];
+        let mesh = add(&mut v, &[0; 0x150]);
+        v[mesh + 0x10] = 4;
+        put(&mut v, mesh + 0x90, &floats(&[1.0; 3]));
+        put(&mut v, mesh + 0xD0, &1u32.to_le_bytes());
+        let corner = add(&mut v, &[1i16, 2, 3].map(i16::to_le_bytes).concat());
+        for at in [0x88, 0xB0] {
+            put(&mut v, mesh + at, &ptr(corner));
+        }
+        let still = IDENTITY;
+        let away = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 100., 0., 0., 1.];
+        // x to y, then 10 along x; y to z, then 5 up
+        let inner = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 10., 0., 0., 1.];
+        let outer = [1., 0., 0., 0., 0., 0., 1., 0., 0., -1., 0., 0., 0., 0., 5., 1.];
+        let inside = composite(&mut v, &[mesh, mesh], &[inner, still]);
+        let root = composite(&mut v, &[inside, mesh], &[outer, away]);
+        let mut c = Collision::default();
+        shape(&R { d: &v, virt: v.len() }, root, &IDENTITY, 0, &mut c).unwrap();
+        assert_eq!(c.positions, [[8., -3., 6.], [1., -3., 7.], [101., 2., 3.]]);
+        put(&mut v, mesh + 0x90, &floats(&[f32::NAN]));
+        let e = shape(&R { d: &v, virt: v.len() }, root, &IDENTITY, 0, &mut Collision::default()).unwrap_err().to_string();
+        assert!(e.contains("not a number"), "{e}");
+    }
+
+    /// A small file whose parts point at the same data many times stops soon, and does not run on or fill the memory.
+    #[test]
+    fn the_same_data_over_and_over_is_refused() {
+        let refused = |v: &[u8], root: usize| {
+            let e = shape(&R { d: v, virt: v.len() }, root, &IDENTITY, 0, &mut Collision::default()).unwrap_err().to_string();
+            assert!(e.contains("over and over"), "{e}");
+        };
+        // 200 to the power of 12 boxes
+        let mut v = vec![0; 0x100];
+        let mut o = add(&mut v, &[0; 0x80]);
+        v[o + 0x10] = 3;
+        for _ in 0..12 {
+            o = composite(&mut v, &[o; 200], &[IDENTITY; 200]);
+        }
+        refused(&v, o);
+        // a mesh of 50,000 spheres, 1,000 times
+        let mut v = vec![0; 0x100];
+        let spheres = add(&mut v, &[1; 16].repeat(50_000));
+        let mesh = add(&mut v, &[0; 0x150]);
+        v[mesh + 0x10] = 8;
+        put(&mut v, mesh + 0xD4, &50_000u32.to_le_bytes());
+        for at in [0x88, 0xB0] {
+            put(&mut v, mesh + at, &ptr(spheres));
+        }
+        let root = composite(&mut v, &[mesh; 1000], &[IDENTITY; 1000]);
+        refused(&v, root);
+        // one geometry 5,000 times
+        let (mut v, p) = made();
+        let r = R { d: &v, virt: v.len() };
+        let model = [0x50, 0, 0].iter().fold(0, |o, k| r.ptr(o + k).unwrap().unwrap());
+        let one = r.ptr(r.ptr(model + 8).unwrap().unwrap()).unwrap().unwrap();
+        let list = add(&mut v, &ptr(one).repeat(5000));
+        put(&mut v, model + 8, &ptr(list));
+        put(&mut v, model + 0x10, &5000u16.to_le_bytes());
+        let e = read(&ytd::resource(YDR, v, p), "x").err().unwrap().to_string();
+        assert!(e.contains("more than 4096 geometries"), "{e}");
     }
 
     /// The command writes a glTF that our own reader takes, with the texture in it, and the collision as a second one.
@@ -481,6 +681,12 @@ mod tests {
         let t = crate::modeledit::model_triangles(&std::fs::read(&solid).unwrap()).unwrap();
         assert_eq!((t.len(), t[0][2].pos), (1, [101.0, -1.0, 3.0]));
         assert!(print(&from, &to, None, false).unwrap_err().to_string().contains("there already"));
+        // the same file under two names is not written over, and a failed one leaves nothing
+        std::fs::remove_file(&to).unwrap();
+        for second in [dir.join(".").join("bridge.glb"), from.join("solid.glb")] {
+            assert!(print(&from, &to, Some(&second), false).is_err());
+            assert!(!to.exists(), "{}", second.display());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -508,7 +714,9 @@ mod tests {
             let mut v = v.clone();
             v[i] ^= 0xFF;
             let whole = [&v[..], &p].concat();
-            let _ = read_blocks(&R { d: &whole, virt: v.len() }, "x");
+            if let Ok(m) = read_blocks(&R { d: &whole, virt: v.len() }, "x") {
+                let _ = with_textures(&m, "x", &v, &p);
+            }
         }
     }
 }

@@ -111,8 +111,8 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// A GTA V model (.ydr) as a .glb, with the textures that are inside it. Static models only: a prop or a piece of a
-    /// building, not a ped or a car. What is not converted is listed
+    /// A GTA V model (.ydr) as a .glb, with the diffuse textures and normal maps that are inside it. Static models
+    /// only: a prop or a piece of a building, not a ped or a car. What is not converted is listed
     Model {
         /// The .ydr
         ydr: PathBuf,
