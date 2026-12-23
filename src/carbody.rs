@@ -928,6 +928,9 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         "the wheels are the donor's".to_string(),
         "the collision is the donor's, so you can hit or walk through places where the two cars differ".to_string(),
     ];
+    if (done.fit.scale - 1.0).abs() > 0.05 {
+        out.push(format!("the car is {:.0}% of its own size, so that its wheels sit on the {}'s: a donor with a closer wheelbase keeps more of it", done.fit.scale * 100.0, donor.name));
+    }
     let far = |list: &mut dyn Iterator<Item = (&str, [f64; 3])>| list.map(|(n, d)| format!("{n} {:.1} cm", cm(d))).collect::<Vec<_>>().join(", ");
     out.push(format!("the wheels are off from the wheel arches: {}", far(&mut done.fit.wheels.iter().map(|w| (w.0, w.1)))));
     if !done.hinges.is_empty() {
@@ -968,6 +971,9 @@ fn left(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, done: &Done) -> 
                 out.push((format!("flat triangles ({})", level.flat), "they have no area".to_string()));
             }
         }
+    }
+    if car.bones.iter().any(|b| b.name.starts_with("wheel_lm") || b.name.starts_with("wheel_rm")) {
+        out.push(("the car's middle wheels".to_string(), "the donor has four wheels".to_string()));
     }
     let from: BTreeSet<usize> = done.levels.iter().filter_map(|l| l.from).collect();
     for k in 0..5 {
@@ -1055,6 +1061,7 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
             "files": list,
             "will_look_wrong": looks,
             "left_out": left.iter().map(|(n, w)| json!({"name": n, "why": w})).collect::<Vec<_>>(),
+            "needs_metadata": name != donor.name,
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
@@ -1254,6 +1261,12 @@ mod tests {
         both[TRIM] = 0;
         assert!(line(both).unwrap().ends_with(": extra_2"));
         assert!(line([0; 4]).is_none());
+        // a car made much smaller or larger says so
+        let sized = |scale| {
+            let done = Done { files: Vec::new(), levels: Vec::new(), fit: Fit { scale, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new() };
+            looks(&DONORS[0], &done, false).into_iter().find(|l| l.contains("its own size"))
+        };
+        assert!(sized(0.774).unwrap().starts_with("the car is 77% of its own size") && sized(1.04).is_none());
     }
 
     fn soup(uvs: Vec<[f64; 2]>) -> Soup {

@@ -1595,8 +1595,9 @@ the `data/` of a ViceHook mod package with loose files, and goes into `mods\loos
 It refuses a file name another installed mod already has, and a `loose\<mod>\stream` folder it did not make itself.
 It keeps a list of the files it put there and never deletes or replaces any other, in `stream` or next to it. If a new version of
 the mod has a file with the name of one of yours, it isn't installed until you move yours away. A file under a name on
-that list is the mod's: if you change it, the next `mod` command puts the mod's own back. To change it, change it in the
-mod's folder and install the mod again. After an uninstall the
+that list is the mod's, so don't edit it there. On most disks it is the same file as the one vicerpf keeps for the mod, so
+an edit changes both, and an uninstall removes both. Else the next `mod` command puts the mod's own back. To change it,
+change it in the mod's folder and install the mod again. After an uninstall the
 game still reads the files you left in `stream`. `mod pack`
 without `--loose` leaves them out and says so.
 

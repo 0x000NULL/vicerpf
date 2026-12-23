@@ -805,7 +805,10 @@ impl State {
         let mut warn = |text: String| note(&mut told, text, "warning: ");
         let list = self.dir().join("loose.json");
         if list.exists() && !std::fs::read(&list).is_ok_and(|b| serde_json::from_slice::<Value>(&b).is_ok_and(|v| v.is_object())) {
-            warn(format!("{} can't be read, so vicerpf doesn't know which files in {} it put there, and leaves them all. Delete it, move your mods' folders out of there and run `vicerpf mod list`: that puts the installed mods' files back", list.display(), self.root.join("loose").display()));
+            warn(format!("{} can't be read, so vicerpf doesn't know which files in {} it put there. It leaves them all and adds none. Delete it, move your mods' folders out of there and run `vicerpf mod list`: that puts the installed mods' files back", list.display(), self.root.join("loose").display()));
+            // a list saved now would not have the files that are there
+            self.told.append(&mut told);
+            return Ok(());
         }
         let before = self.loose_ours();
         let mut ours = before.clone();
@@ -5412,9 +5415,14 @@ pub(crate) mod tests {
         };
         assert_eq!(said("other"), 1);
         assert!(file.is_file());
+        // the list stays as it is, or nobody would know about x.zft after the next mod with streamed files
+        install(&ctx, &g, &root, &a_mod(&dir, "more", &[("stream/y.zft", &data)]), false).unwrap();
+        let more = root.join("loose/more/stream/y.zft");
+        assert!(!more.exists() && std::fs::read(&list_file).unwrap() == b"{");
         std::fs::remove_file(&list_file).unwrap();
         std::fs::rename(root.join("loose/models"), dir.join("away")).unwrap();
         list(false, &root, None, &[]).unwrap();
+        assert!(more.is_file());
         assert_eq!((std::fs::read(&file).unwrap(), said("third")), (data, 0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
