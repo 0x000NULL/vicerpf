@@ -122,17 +122,33 @@ pub fn streams(d: &[u8]) -> Result<Vec<Stream>> {
             let mut chans: Vec<Stream> = (0..channels)
                 .map(|c| Ok(Stream { hash: rd32(d, m + 0xC + 0x10 * c)?, codec, music: Some((k, c)), ..Default::default() }))
                 .collect::<Result<_>>()?;
+            let mut read_to = vec![0u64; channels]; // the unit each channel has been read up to
             for b in 0..blocks.max(1) {
                 let Some(blk) = data.get(b * block..) else { break };
                 let pages: Vec<usize> = (0..channels).map(|c| rd32(blk, 0x18 * c + 4).map(|v| v as usize)).collect::<Result<_>>()?;
                 let head = 0x18 * channels + 4 * pages.iter().sum::<usize>();
                 let mut at = head.div_ceil(PAGE) * PAGE;
+                let mut table = 0x18 * channels; // each page's first unit
                 for (c, &np) in pages.iter().enumerate() {
+                    let from = chans[c].packets.len();
                     for p in 0..np {
                         let s = at + p * PAGE;
                         page(blk.get(s..s + PAGE).context("AWC page out of range")?, &mut chans[c].packets);
                     }
                     at += np * PAGE;
+                    // a page that crosses a block's start is stored in both blocks: its packets before the
+                    // unit the channel has been read up to are not taken twice
+                    if np > 0 {
+                        let mut unit = rd32(blk, table)? as u64;
+                        let mut repeated = 0;
+                        for p in &chans[c].packets[from..] {
+                            repeated += (unit < read_to[c]) as usize;
+                            unit += units(p);
+                        }
+                        chans[c].packets.drain(from..from + repeated);
+                        read_to[c] = unit;
+                    }
+                    table += 4 * np;
                 }
             }
             // the header's length (in units: samples times the Opus stream's channels) trims the end
@@ -971,6 +987,12 @@ pub(crate) mod tests {
                 let (Some((_, _, m, _)), Some((_, size, off, _))) = (find(0x48), find(0x55)) else { continue };
                 let chans: Vec<Vec<Vec<u8>>> = ss.iter().filter(|s| s.music.is_some_and(|x| x.0 == k)).map(|s| s.packets.clone()).collect();
                 if chans.len() > 1 {
+                    // no packet is read twice: a channel is as long as its header says, plus the encoder's
+                    // delay and padding
+                    for (c, p) in chans.iter().enumerate() {
+                        let (read, header) = (p.iter().map(|p| units(p)).sum::<u64>(), rd32(&d, m + 0xC + 0x10 * c + 4).unwrap() as u64);
+                        assert!(read >= header && read - header < 4 * units(&p[0]), "{f}: stream {k} channel {c}: {read} units read, {header} in the header");
+                    }
                     // the game repeats a page that crosses a block's start (with a skip); vicerpf
                     // starts each block on a packet instead: the same packets read back
                     let (mut out, mut repl) = (d.clone(), Repl::new());
@@ -1607,6 +1629,45 @@ pub(crate) mod tests {
         // 0x55 shorter: everything after it comes forward, and no old byte remains
         r.insert(pos(0x55), vec![2; 20]);
         assert_eq!(places(&r), ([(0x40, 32), (0x60, 12), (0x70, 20), (0x84, 9), (0x90, 8)], 0x98));
+    }
+
+    /// A page that crosses a block's start is in both blocks, as the game's cutscene music has it: its packets
+    /// come out once, and a channel without such a page keeps all of its own.
+    #[test]
+    fn a_music_page_stored_in_two_blocks_is_read_once() {
+        // channel 0 has three packets of 20 ms a page, channel 1 two
+        let chan = |id: u8, n: u8, size: usize| (0..n).map(|k| [vec![0xF8, id, k], vec![1; size]].concat()).collect::<Vec<_>>();
+        let chans = [chan(0, 9, 600), chan(1, 4, 900)];
+        let ps: Vec<_> = chans.iter().map(|c| pages(c).unwrap()).collect();
+        assert_eq!((ps[0].len(), ps[1].len()), (3, 2));
+        let mut data = Vec::new();
+        for (a, b) in [(0..2, 0..1), (1..3, 1..2)] {
+            let start = data.len();
+            let both = [&ps[0][a], &ps[1][b]];
+            for l in both {
+                for v in [u32::MAX, l.len() as u32, 0, 0, 0, 0] {
+                    data.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            both.iter().flat_map(|l| l.iter()).for_each(|(_, first)| data.extend_from_slice(&(*first as u32).to_le_bytes()));
+            data.resize(start + PAGE, 0);
+            both.iter().flat_map(|l| l.iter()).for_each(|(pg, _)| data.extend_from_slice(pg));
+        }
+        let mut d = b"ADAT".to_vec();
+        for v in [0xFF00_0001u32, 1, 0x24, 0x77 | 2 << 29] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        for (ty, size, at) in [(0x48u64, 0x2C, 0x24), (0x55, data.len() as u64, 0x800u64)] {
+            d.extend_from_slice(&(ty << 56 | size << 28 | at).to_le_bytes());
+        }
+        for v in [2u32, 4 * PAGE as u32, 2, 0x1111, 9 * 960, 48000 << 16, 0x10B, 0x2222, 4 * 960, 48000 << 16, 0x10B] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.resize(0x800, 0);
+        d.extend_from_slice(&data);
+        let s = streams(&d).unwrap();
+        assert_eq!(s.iter().map(|s| s.hash).collect::<Vec<_>>(), [0x1111, 0x2222]);
+        assert!(s[0].packets == chans[0] && s[1].packets == chans[1], "{} and {} packets", s[0].packets.len(), s[1].packets.len());
     }
 
     /// A one-sound AWC (vgmstream layout) with two 20 ms mono packets in one page.

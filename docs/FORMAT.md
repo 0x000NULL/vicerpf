@@ -4087,6 +4087,8 @@ count of 69,285 here did not say what it counted).
   stop 2 bytes short of a page's end). Tag 0xA3 holds each block's first unit. The game's files page
   each channel without a break and repeat a page that crosses a block's start (its skip says how far in
   the block starts); a channel's last block does not count its last packet.
+  481 of the 582 cutscene banks have such pages. The skip is not always the length of the repeat (65 times it
+  isn't), so vicerpf goes by each page's first unit and takes the packets once.
 
 Writing back (vicerpf): a WAV file (mono, 16-bit integer, for codec 0x00) for a PCM sound replaces its
 data; the two sample counts and the rate of the format header follow the file, a loop start (+0x04 and
