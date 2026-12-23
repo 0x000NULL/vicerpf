@@ -1648,19 +1648,22 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 - Models that are GTA V's own are left out. Many maps are built from those, so a mod can lose most of itself. Models in a
   `.ydd` or a `.yft` are not converted yet.
 - To have those too, export them from your own GTA V with a tool such as OpenIV, and give the folder with `--gta5`. It
-  reads plain `.ydr`, `.ytyp`, `.ytd` and `.ybn` files and gtxd.meta, in folders inside it too, and never GTA V's own
-  archives. The `.ytyp` files say which pictures and collision a model has, and gtxd.meta says where the rest of its
-  pictures are, so take those along. The folder can hold more than the mod needs, because only what the maps use is
-  taken.
+  reads plain `.ydr`, `.ytyp`, `.ytd` and `.ybn` files and GTA V's gtxd files, in folders inside it too, and never GTA
+  V's own archives. The `.ytyp` files say which pictures and collision a model has, and the gtxd files say where the rest
+  of its pictures are, so take those along. A gtxd file is named `gtxd.meta` or `gtxd.ymt`, also with something in front
+  or `.xml` behind. When the command can't read one it says so, and then export it as XML. That is not checked on a real
+  export yet. The folder can hold more than the mod needs, because only what the maps use is taken.
 - What the mod has itself always comes first. When the folder has two files of one name that differ, and the maps need
-  that one, the command stops and names both. Keep the one from the newest update.
-- What is still missing is listed by the joaat of its name, and `--json` has the whole list, and the files it took. If
+  that one, the command stops and names both. It also stops when two `.ytyp` files differ on a model that the maps use.
+  Keep the one from the newest update. Pictures that a gtxd file leads to are the exception: when two of those differ,
+  the command uses neither and tells you.
+- What is still missing is listed by the joaat of its name, and `--json` has the whole list, and the files it used. If
   the maps place nothing else, it stops with an error that names them all. CodeWalker shows the names when you open the
   `.ymap`.
 - A map made with `--gta5` has GTA V's own models and pictures in it. That is for your own game, so don't share it.
   `--gta5` is only tested offline.
 - A mod that changes a building of GTA V often has the model but not the map, because GTA V's own map places it. The
-  command names the models that no map of the mod places. Export the `.ymap` that has them into the folder as well.
+  command names the models that no map of the mod places. Export the `.ymap` that has them into the mod's folder.
 - An interior comes as its models and its collision, not as rooms. GTA VI's own light does not reach into it, so it is
   dark without lamps, also by day. The command hangs one of the game's ceiling lamps at each light of the mod that has a
   ceiling at most 1 m above it in the same model, up to 128. They are all the same white lamp, and each lights about 5 m

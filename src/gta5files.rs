@@ -2,7 +2,7 @@
 //! plain files, found by name: GTA V's own archives are encrypted and are not read.
 //!
 //! Most things in a mod are named by a 32-bit hash, so a file is found by the hash of its name. The folder can hold far
-//! more than a mod needs. Its `.ytyp` files and its gtxd.meta are read whole, any other file only when it is asked for.
+//! more than a mod needs. Its `.ytyp` files and its gtxd files are read whole, any other file only when it is asked for.
 
 use crate::modpack;
 use crate::ymap::{self, Archetype};
@@ -18,7 +18,7 @@ pub struct Files {
     found: HashMap<(u32, &'static str), Vec<PathBuf>>,
     /// each archetype of the `.ytyp` files, with the file it is from
     types: HashMap<u32, Vec<(Archetype, PathBuf)>>,
-    /// the `.ytd` that a `.ytd` goes on in, by gtxd.meta
+    /// the `.ytd` that a `.ytd` goes on in, by the gtxd files
     parents: HashMap<u32, Vec<u32>>,
     /// files that do not read, with why
     pub broken: Vec<String>,
@@ -33,23 +33,26 @@ impl Files {
         for (rel, path) in all {
             let low = rel.to_lowercase();
             let Some((stem, ext)) = low.rsplit('/').next().and_then(|n| n.rsplit_once('.')) else { continue };
-            let Some(kind) = KINDS.iter().copied().find(|k| *k == ext).or((stem == "gtxd" && ext == "meta").then_some("meta")) else { continue };
-            if matches!(kind, "ytyp" | "meta") {
+            let Some(kind) = KINDS.iter().copied().find(|k| *k == ext).or(gtxd(&low).then_some("gtxd")) else { continue };
+            if matches!(kind, "ytyp" | "gtxd") {
                 if let Err(e) = f.add(kind, &path) {
                     f.broken.push(format!("{}: {e:#}", path.display()));
                 }
             }
             f.found.entry((joaat(stem), kind)).or_default().push(path);
         }
-        ensure!(!f.found.is_empty(), "--gta5 {}: it has none of the files this looks for (.{} and gtxd.meta). Give the folder with the files you exported, not GTA V's own", dir.display(), KINDS.join(", ."));
+        ensure!(!f.found.is_empty(), "--gta5 {}: it has none of the files this looks for (.{} and gtxd). Give the folder with the files you exported, not GTA V's own", dir.display(), KINDS.join(", ."));
         Ok(f)
     }
 
-    /// Reads a `.ytyp` or gtxd.meta.
+    /// Reads a `.ytyp` or a gtxd file, which is XML or the game's own binary form of it.
     fn add(&mut self, kind: &str, path: &Path) -> Result<()> {
         let d = std::fs::read(path)?;
-        if kind == "meta" {
-            for (child, parent) in parents(std::str::from_utf8(&d).context("it is not text: export it as XML")?)? {
+        if kind == "gtxd" {
+            let xml = if d.starts_with(crate::rbf::MAGIC) { crate::rbf::to_xml(&d)? } else { String::from_utf8(d).ok().context("it is not text: export it as XML")? };
+            let pairs = parents(&xml)?;
+            ensure!(!pairs.is_empty(), "it names no .ytd that goes on in another");
+            for (child, parent) in pairs {
                 let l = self.parents.entry(child).or_default();
                 if !l.contains(&parent) {
                     l.push(parent);
@@ -77,8 +80,13 @@ impl Files {
         Ok(Some(first))
     }
 
-    /// The archetype with that name, which has to be the same in each `.ytyp` that has it.
-    pub fn archetype(&self, name: u32) -> Result<Option<&Archetype>> {
+    /// Whether there is a file of this kind with that name.
+    pub fn has(&self, name: u32, kind: &'static str) -> bool {
+        self.found.contains_key(&(name, kind))
+    }
+
+    /// The archetype with that name and the `.ytyp` it is from. It has to be the same in each `.ytyp` that has it.
+    pub fn archetype(&self, name: u32) -> Result<Option<(&Archetype, &Path)>> {
         let Some(((first, from), more)) = self.types.get(&name).and_then(|l| l.split_first()) else { return Ok(None) };
         if !more.is_empty() {
             let text = format!("{first:?}");
@@ -86,7 +94,7 @@ impl Files {
                 ensure!(format!("{a:?}") == text, "{} and {}", from.display(), path.display());
             }
         }
-        Ok(Some(first))
+        Ok(Some((first, from.as_path())))
     }
 
     /// The `.ytd` files a model that names `textures` can have its pictures from, by their names' joaat: that one, then the ones it goes on in.
@@ -105,7 +113,13 @@ impl Files {
     }
 }
 
-/// Each child and its parent in a gtxd.meta, by the joaat of their names.
+/// Whether a file with this name, in lower case, says which `.ytd` goes on in which: gtxd.meta, gtxd.ymt, or one with
+/// something in front, as in mph4_gtxd.ymt. A tool that exports it as XML can add .xml to that.
+fn gtxd(name: &str) -> bool {
+    [".meta", ".ymt", ".xml", ".meta.xml", ".ymt.xml"].iter().any(|e| name.strip_suffix(e).is_some_and(|n| n.ends_with("gtxd")))
+}
+
+/// Each child and its parent in a gtxd file, by the joaat of their names.
 fn parents(xml: &str) -> Result<Vec<(u32, u32)>> {
     let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
     let text = |n: &roxmltree::Node, tag: &str| n.children().find(|c| c.has_tag_name(tag)).and_then(|c| c.text()).map(|t| joaat(&t.trim().to_lowercase()));
@@ -140,6 +154,29 @@ mod tests {
         assert!(f.broken.len() == 1 && f.broken[0].contains("bad.ytyp"), "{:?}", f.broken);
         assert_eq!(f.line(joaat("bench")), ["bench", "wood", "all"].map(joaat), "each one once, also when they go round");
         assert_eq!(f.line(5), [5]);
+        assert!(f.has(joaat("two"), "ytd") && !f.has(joaat("two"), "ydr"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_gtxd_file_has_more_than_one_name_and_form() {
+        for n in ["gtxd.meta", "gtxd.ymt", "gtxd.ymt.xml", "mph4_gtxd.ymt", "gtxd.xml"] {
+            assert!(gtxd(n), "{n}");
+        }
+        for n in ["gtxd", "gtxd.txt", "gtxd_old.meta", "peds.ymt", "gtxd.ytd"] {
+            assert!(!gtxd(n), "{n}");
+        }
+        let dir = std::env::temp_dir().join(format!("vicerpf-gta5gtxd-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let of = |child: &str, parent: &str| format!("<CMapParentTxds><txdRelationships><Item><parent>{parent}</parent><child>{child}</child></Item></txdRelationships></CMapParentTxds>");
+        std::fs::write(dir.join("gtxd.ymt"), crate::rbf::apply(&format!("<rbf>{}</rbf>", of("a", "b"))).unwrap()).unwrap();
+        std::fs::write(dir.join("mph4_gtxd.ymt.xml"), of("b", "c")).unwrap();
+        std::fs::write(dir.join("x_gtxd.ymt"), [0x50, 0x53, 0x49, 0x4E, 0xFF]).unwrap();
+        std::fs::write(dir.join("y_gtxd.meta"), "<a/>").unwrap();
+        let f = Files::open(&dir).unwrap();
+        assert_eq!(f.line(joaat("a")), ["a", "b", "c"].map(joaat));
+        assert!(f.broken.len() == 2 && f.broken[0].contains("export it as XML") && f.broken[1].contains("names no .ytd"), "{:?}", f.broken);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
