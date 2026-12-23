@@ -848,11 +848,11 @@ mod tests {
     use crate::pso::resource::tests::resource;
 
     /// Fields one after another as `resource` takes them: the name and the type. 82 is an array of `of`, whose
-    /// description comes last. Type 66 is one the XML shows as hex, 8 bytes long here.
+    /// description comes last. Type 79 is a 64-bit hash, 8 bytes that the XML shows as hex.
     fn fields(l: &[(&str, u8)], of: u32) -> (Vec<(u32, u32, u8, u16, u32)>, u32) {
         let (mut at, mut out) = (0u32, Vec::new());
         for &(n, ty) in l {
-            let (size, step) = match ty { 49 | 51 | 52 | 82 => (16, 16), 22 | 23 | 66 => (8, 8), _ => (4, 4) };
+            let (size, step) = match ty { 49 | 51 | 52 | 82 => (16, 16), 22 | 23 | 79 => (8, 8), _ => (4, 4) };
             at = at.next_multiple_of(step);
             let n = u32::from_str_radix(&n[3..], 16).unwrap();
             out.push((n, at, ty, if ty == 82 { l.len() as u16 } else { 0 }, 0));
@@ -876,15 +876,15 @@ mod tests {
 
     fn zmap() -> (Vec<u8>, u64) {
         stock(
-            &[(ID, 66), ("_0xC8A7B90A", 66), ("_0x77DD4010", 52), (EXTENSIONS, 82), ("_0x01166164", 49), ("_0xA023A02C", 74), (FLAGS, 21), ("_0x9CA32637", 33), ("_0x10FB7C42", 33),
+            &[(ID, 79), ("_0xC8A7B90A", 79), ("_0x77DD4010", 52), (EXTENSIONS, 82), ("_0x01166164", 49), ("_0xA023A02C", 74), (FLAGS, 21), ("_0x9CA32637", 33), ("_0x10FB7C42", 33),
                 ("_0xD89231BD", 20), (LOD, 33), ("_0xCA974BCD", 33), ("_0xA687AC89", 21), ("_0x3C852527", 21), ("_0x2691F019", 21), ("_0x78BDB785", 21), ("_0x6C8F1715", 21), ("_0x0DC5F270", 21), ("_0x540CA436", 21), (AREA, 21)],
-            &[(NAME, 74), (PARENT, 74), (NAME64, 66), ("_0xDD22821F", 51), ("_0xA22EA335", 51), ("_0x1C75BCF1", 51), ("_0x6D074437", 51), (ENTITIES, 82)],
+            &[(NAME, 74), (PARENT, 74), (NAME64, 79), ("_0xDD22821F", 51), ("_0xA22EA335", 51), ("_0x1C75BCF1", 51), ("_0x6D074437", 51), (ENTITIES, 82)],
         )
     }
 
     fn ztyp() -> (Vec<u8>, u64) {
         stock(
-            &[(NAME64, 66), ("_0x3594390A", 66), ("_0x99D56B7B", 66), (ID, 66), ("_0xD9EF8236", 49), ("_0xE78AA618", 49), ("_0xD61872FF", 49), (EXTENSIONS, 82), (GUID, 23), ("_0xC067A638", 21), (FLAGS, 21),
+            &[(NAME64, 79), ("_0x3594390A", 79), ("_0x99D56B7B", 79), (ID, 79), ("_0xD9EF8236", 49), ("_0xE78AA618", 49), ("_0xD61872FF", 49), (EXTENSIONS, 82), (GUID, 23), ("_0xC067A638", 21), (FLAGS, 21),
                 ("_0x07D164A8", 21), (LOD, 33), ("_0x6C1523E4", 21), ("_0x82E8C5DE", 33), ("_0xAD5D5B4C", 33), ("_0x66D9CB52", 74), (NAME, 74), ("_0xD3C717FC", 74), ("_0x069004B2", 21), ("_0x9A77C7C5", 74)],
             &[(ARCHETYPES, 82), (NAME, 74)],
         )
