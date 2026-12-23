@@ -202,7 +202,7 @@ pub fn loader_beside() -> Option<PathBuf> {
 pub const LOADER_URL: &str = "https://github.com/0x000NULL/vicerpf-modloader/releases/download/v0.2.6/vicerpf_mods.dll";
 const LOADER_SHA256: &str = "39d4168ec53962440be1646e64f3c86f225d43780ff1a9c368ae4d6e8a11580a";
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -2181,10 +2181,18 @@ fn look(dir: &Path, depth: usize, package: bool, found: &mut Found) {
     }
 }
 
-/// The installed mods of the mods folder `root` that add peds (`ped copy`, `gta5 addon-ped`), each with the peds it adds.
-pub(crate) fn with_peds(root: &Path) -> Result<Vec<(String, Vec<String>)>> {
+/// An installed mod that adds peds (`ped copy`, `gta5 addon-ped`).
+pub(crate) struct WithPeds {
+    pub name: String,
+    pub peds: Vec<String>,
+    /// The hash of its pack, which is beside the mod.
+    pub pack: Option<String>,
+}
+
+/// The installed mods of the mods folder `root` that add peds.
+pub(crate) fn with_peds(root: &Path) -> Result<Vec<WithPeds>> {
     let peds = |m: &Value| -> Option<Vec<String>> { Some(m["peds"].as_array()?.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()) };
-    Ok(State::load(root)?.mods.iter().filter_map(|m| Some((State::name(m).to_string(), peds(m)?))).collect())
+    Ok(State::load(root)?.mods.iter().filter_map(|m| Some(WithPeds { name: State::name(m).to_string(), peds: peds(m)?, pack: m["pack"].as_str().map(String::from) })).collect())
 }
 
 /// For `mod live` into the mods folder `root`: the installed mods' files in load order, which it packs
