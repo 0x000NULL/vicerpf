@@ -14,6 +14,7 @@
 
 use crate::texture;
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use rayon::prelude::*;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -571,6 +572,8 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
             None => by.push((hash, vec![f])),
         }
     }
+    // in the order of the files, the errors too
+    let mut jobs = Vec::new();
     for (hash, fs) in by {
         // a texture the store does not have is added, in the form of one of its size (`donor`)
         let (t, new, replaces) = match st.textures.iter().find(|t| t.hash == hash) {
@@ -579,7 +582,7 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
                 Ok((w, h)) if (w, h) != (t.width, t.height) => match st.donor(w, h) {
                     Some(d) => (d, true, true),
                     None => {
-                        errors.push((fs.last().unwrap().0.clone(), anyhow!("texture {hash:016x} is {} x {}; at {w} x {h} it takes the form of a texture of that size, and {} has none vicerpf reads", t.width, t.height, st.path.display())));
+                        jobs.push(Err((fs.last().unwrap().0.clone(), anyhow!("texture {hash:016x} is {} x {}; at {w} x {h} it takes the form of a texture of that size, and {} has none vicerpf reads", t.width, t.height, st.path.display()))));
                         continue;
                     }
                 },
@@ -593,79 +596,90 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
                 if let (Some(n), Some(i), Some(base)) = (split.next(), split.next(), split.next()) {
                     if let (Ok(n), Ok(i)) = (n.parse::<u64>(), i.parse::<u64>()) {
                         if n.checked_add(1).is_some_and(u64::is_power_of_two) && i <= n && hash & n != i {
-                            errors.push((f.0.clone(), anyhow!("texture {hash:016x} belongs in {base}_{}_{n}.ttpf: {stem}.ttpf holds only the textures whose hash & {n} is {i}", hash & n)));
+                            jobs.push(Err((f.0.clone(), anyhow!("texture {hash:016x} belongs in {base}_{}_{n}.ttpf: {stem}.ttpf holds only the textures whose hash & {n} is {i}", hash & n))));
                             continue;
                         }
                     }
                 }
                 if f.0.to_ascii_lowercase().ends_with(".dds") {
-                    errors.push((f.0.clone(), anyhow!("{} has no texture {hash:016x}; a new one is added from a PNG", st.path.display())));
+                    jobs.push(Err((f.0.clone(), anyhow!("{} has no texture {hash:016x}; a new one is added from a PNG", st.path.display()))));
                     continue;
                 }
                 let png = std::fs::read(&f.1).map_err(anyhow::Error::from).and_then(|b| texture::read_png(&b)).with_context(|| format!("reading {}", f.1.display()));
                 let (w, h) = match png {
                     Ok(p) => (p.width, p.height),
                     Err(e) => {
-                        errors.push((f.0.clone(), e));
+                        jobs.push(Err((f.0.clone(), e)));
                         continue;
                     }
                 };
                 match st.donor(w, h) {
                     Some(d) => (d, true, false),
                     None => {
-                        errors.push((f.0.clone(), anyhow!("{} has no texture {hash:016x}, and none of {w} x {h} vicerpf reads to take a new one's form from", st.path.display())));
+                        jobs.push(Err((f.0.clone(), anyhow!("{} has no texture {hash:016x}, and none of {w} x {h} vicerpf reads to take a new one's form from", st.path.display()))));
                         continue;
                     }
                 }
             }
         };
         if let Some((a, b)) = fs.iter().enumerate().find_map(|(i, a)| fs[i + 1..].iter().find(|b| b.1.parent() == a.1.parent()).map(|b| (a, b))) {
-            errors.push((b.0.clone(), anyhow!("two files for texture {hash:016x} in one folder ({}, {}); only one can be applied", a.1.display(), b.1.display())));
+            jobs.push(Err((b.0.clone(), anyhow!("two files for texture {hash:016x} in one folder ({}, {}); only one can be applied", a.1.display(), b.1.display()))));
             continue;
         }
-        let one = || -> Result<Option<Edit>> {
-            let (mut tex, k) = st.texture(t)?;
-            let (mut changed, mut soft) = (false, false);
-            for (m, p) in &fs {
-                let file = std::fs::read(p)?;
-                let mut bytes = tex.data.clone();
-                changed |= if m.to_ascii_lowercase().ends_with(".dds") {
-                    soft = false;
-                    texture::replace_dds(&mut bytes, &tex, &texture::read_dds(&tex, &file).with_context(|| format!("reading {}", p.display()))?)?
-                } else {
-                    let img = texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?;
-                    soft = img.half_clear();
-                    texture::replace(&mut bytes, &tex, &img)?
-                };
-                tex.data = bytes;
-            }
-            if !changed && !stored && !new {
-                return Ok(None);
-            }
-            let level0 = texture::level0(&tex)?;
-            let mut chunks = Vec::new();
-            let mut at = 0;
-            for k in k.clone() {
-                let piece = &tex.data[at..at + (vstart(st.words[k + 1]) - vstart(st.words[k])) as usize];
-                at += piece.len();
-                chunks.push(if stored {
-                    piece.to_vec()
-                } else {
-                    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-                    z.write_all(piece)?;
-                    z.finish()?
-                });
-            }
-            let new = new.then(|| {
-                let i = 16 + 16 * t.index;
-                (st.index[i..i + 16].try_into().unwrap(), k.clone().map(|k| vstart(st.words[k + 1]) - vstart(st.words[k])).collect())
+        jobs.push(Ok((hash, fs, t, new, replaces)));
+    }
+    // packing one takes seconds, so they are made side by side
+    let one = |hash: u64, fs: &[&(String, PathBuf)], t: &bcpack::ttpf::Texture, new: bool, replaces: bool| -> Result<Option<Edit>> {
+        let (mut tex, k) = st.texture(t)?;
+        let (mut changed, mut soft) = (false, false);
+        for (m, p) in fs {
+            let file = std::fs::read(p)?;
+            let mut bytes = tex.data.clone();
+            changed |= if m.to_ascii_lowercase().ends_with(".dds") {
+                soft = false;
+                texture::replace_dds(&mut bytes, &tex, &texture::read_dds(&tex, &file).with_context(|| format!("reading {}", p.display()))?)?
+            } else {
+                let img = texture::read_png(&file).with_context(|| format!("reading {}", p.display()))?;
+                soft = img.half_clear();
+                texture::replace(&mut bytes, &tex, &img)?
+            };
+            tex.data = bytes;
+        }
+        if !changed && !stored && !new {
+            return Ok(None);
+        }
+        let level0 = texture::level0(&tex)?;
+        let mut chunks = Vec::new();
+        let mut at = 0;
+        for k in k.clone() {
+            let piece = &tex.data[at..at + (vstart(st.words[k + 1]) - vstart(st.words[k])) as usize];
+            at += piece.len();
+            chunks.push(if stored {
+                piece.to_vec()
+            } else {
+                let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+                z.write_all(piece)?;
+                z.finish()?
             });
-            let k = if new.is_some() { 0..0 } else { k };
-            Ok(Some(Edit { hash, k, new, codec: if stored { 0 } else { ZLIB }, chunks, level0, file: fs.last().unwrap().0.clone(), replaces, hard: (soft && (70..=72).contains(&t.dxgi)).then(|| st.soft_size(t.width, t.height)) }))
-        };
-        match one() {
+        }
+        let new = new.then(|| {
+            let i = 16 + 16 * t.index;
+            (st.index[i..i + 16].try_into().unwrap(), k.clone().map(|k| vstart(st.words[k + 1]) - vstart(st.words[k])).collect())
+        });
+        let k = if new.is_some() { 0..0 } else { k };
+        Ok(Some(Edit { hash, k, new, codec: if stored { 0 } else { ZLIB }, chunks, level0, file: fs.last().unwrap().0.clone(), replaces, hard: (soft && (70..=72).contains(&t.dxgi)).then(|| st.soft_size(t.width, t.height)) }))
+    };
+    let made: Vec<_> = jobs
+        .into_par_iter()
+        .map(|job| {
+            let (hash, fs, t, new, replaces) = job?;
+            one(hash, &fs, t, new, replaces).map_err(|e| (fs.last().unwrap().0.clone(), e))
+        })
+        .collect();
+    for m in made {
+        match m {
             Ok(e) => out.extend(e),
-            Err(e) => errors.push((fs.last().unwrap().0.clone(), e)),
+            Err(e) => errors.push(e),
         }
     }
     out.sort_by_key(|e| e.k.start);
