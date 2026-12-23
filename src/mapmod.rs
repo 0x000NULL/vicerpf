@@ -407,7 +407,7 @@ enum Solid<'a> {
 /// than one archetype, and the props of it are the same for all, so any of them is enough. `inside` says that the model
 /// file has some.
 fn solid_of<'a>(m: &'a Mod, types: &[Option<&Archetype>], inside: bool) -> Solid<'a> {
-    if inside && types.iter().any(|a| a.is_none_or(|a| a.physics == a.name)) {
+    if inside && types.iter().any(|a| a.is_none_or(|a| a.physics != 0 && (a.physics == a.name || a.physics == a.asset))) {
         return Solid::Model;
     }
     let named: HashSet<u32> = types.iter().flatten().map(|a| a.physics).collect();
@@ -430,11 +430,12 @@ fn apart(a: Box3, b: Box3) -> f32 {
     (0..3).map(|k| (a.0[k] - b.1[k]).max(b.0[k] - a.1[k])).fold(0.0, f32::max)
 }
 
-/// Stops before more collision is made than fits in memory. `sizes` has the bytes of each file, once for each place.
+/// Stops before more collision is made than fits in memory. `sizes` has the bytes of each file, once for each place: first
+/// of the mod's own files, then of the made ones.
 fn not_too_much(sizes: impl Iterator<Item = u64>) -> Result<()> {
     let (n, bytes) = sizes.fold((0, 0u64), |(n, b), s| (n + 1, b.saturating_add(s)));
     let (most, room) = MOST_GROUND;
-    ensure!(n <= most && bytes <= room, "the map would get {n} collision files, made from {} MB of .ybn, and {most} and {} MB are the most: leave some out with --skip", bytes >> 20, room >> 20);
+    ensure!(n <= most && bytes <= room, "the map would get {n} collision files with {} MB, and {most} and {} MB are the most: leave some out with --skip", bytes >> 20, room >> 20);
     Ok(())
 }
 
@@ -730,7 +731,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
             place::join(b, (v, v))
         })
     });
-    let mut solid = Vec::new();
+    let mut solid: Vec<Vec<u8>> = Vec::new();
     let grounds = solids(&m, &rooms, &used, spot, &mut left);
     // one that is gone is reported below
     not_too_much(grounds.iter().map(|g| std::fs::metadata(&g.1).map_or(0, |f| f.len())))?;
@@ -743,6 +744,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
                     notes.push(format!("{stem}.ybn reaches {past:.0} m past the models. If it is GTA V's own ground, leave it out with --skip {stem}.ybn"));
                 }
                 solid.push(made);
+                // a small .ybn can unpack to a big one
+                not_too_much(solid.iter().map(|d| d.len() as u64))?;
             }
             Err(e) => notes.push(format!("{stem}.ybn is left out, so you fall through what it was for: {e:#}")),
         }
@@ -837,8 +840,9 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         }
         left.iter().for_each(|(why, n)| println!("  left out: {n} {why}"));
         notes.iter().for_each(|n| println!("  {n}"));
-        if solid.is_empty() && with == 0 {
-            println!("  WARNING: the mod has no collision that fits, so you may fall through its floors");
+        if solid.is_empty() {
+            let but = if with > 0 { " but that of its props" } else { "" };
+            println!("  WARNING: the mod has no collision that fits{but}, so you may fall through its floors");
         }
         println!("Put it in the game in two steps, with the game closed:");
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
@@ -991,7 +995,10 @@ mod tests {
         assert_eq!(solid_of(&m, &[Some(&named), Some(&bare)], true), file);
         assert_eq!(solid_of(&m, &[Some(&bare), Some(&own)], true), Solid::Model);
         assert_eq!(solid_of(&m, &[None], true), Solid::Model);
+        // the .ytyp can name the model file and not the archetype
+        assert_eq!(solid_of(&m, &[Some(&of("b", joaat("wall")))], true), Solid::Model);
         assert_eq!(solid_of(&m, &[Some(&bare)], true), Solid::Unused);
+        assert_eq!(solid_of(&m, &[Some(&Archetype { asset: 0, ..of("a", 0) })], true), Solid::Unused);
         assert_eq!(solid_of(&m, &[Some(&own), None], false), Solid::None);
         let a = ([0.0; 3], [2.0; 3]);
         assert_eq!([apart(a, ([1.0; 3], [9.0; 3])), apart(a, ([1.0, 1.0, 62.0], [2.0, 2.0, 63.0])), apart(([1.0, 1.0, 62.0], [2.0, 2.0, 63.0]), a)], [0.0, 60.0, 60.0]);
