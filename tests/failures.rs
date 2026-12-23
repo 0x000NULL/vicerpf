@@ -75,6 +75,9 @@ fn every_command_fails_with_one_error_line_and_exit_code_1() {
 fn a_wrong_command_line_exits_2() {
     assert_eq!(run(&["ls"]).0, 2);
     assert_eq!(run(&["no-such-command"]).0, 2);
+    // --car is for one car: with --game every car would be converted
+    let (code, err) = run(&["gta5", "handling", "x", "--game", "g", "--car", "X", "--out", "o"]);
+    assert!(code == 2 && err.contains("--car") && err.contains("--game"), "exit {code}: {err}");
 }
 
 /// The running game holds packs.rpf without sharing it: vicerpf says so plainly and exits 3.

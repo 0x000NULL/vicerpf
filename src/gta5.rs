@@ -250,7 +250,7 @@ pub struct Handling {
 pub fn handling(meta: &str, car: Option<&str>, to: &str) -> Result<Handling> {
     ensure!(!to.is_empty() && to.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "{to:?} is not a car's handling name");
     let doc = roxmltree::Document::parse(meta.trim_start_matches('\u{feff}')).context("reading the handling.meta")?;
-    let name = |n: &roxmltree::Node| n.children().find(|c| c.has_tag_name("handlingName")).and_then(|c| c.text()).unwrap_or("").trim().to_string();
+    let name = |n: &roxmltree::Node| crate::handling::text(n, "handlingName");
     let cars: Vec<_> = doc.descendants().filter(|n| n.has_tag_name("Item") && n.attribute("type") == Some("CHandlingData")).collect();
     let names = || cars.iter().map(&name).collect::<Vec<_>>().join(", ");
     ensure!(!cars.is_empty(), "no CHandlingData item in it: not a GTA V handling.meta");
@@ -259,7 +259,7 @@ pub fn handling(meta: &str, car: Option<&str>, to: &str) -> Result<Handling> {
         None if cars.len() == 1 => &cars[0],
         None => bail!("it has {} cars: name one with --car ({})", cars.len(), names()),
     };
-    let (set, left) = values(item)?;
+    let (set, left) = values(item).with_context(|| name(item))?;
     ensure!(!set.is_empty(), "{} has no field GTA VI has too", name(item));
     let ops: Vec<_> = set.iter().map(|v| serde_json::json!({ "xpath": format!("//Item[_0x93DB5464='{to}']/_0x41C8DEC7/Item[@type='{}']/{}", v.record, v.path), "set": v.value })).collect();
     let done = set.into_iter().map(|v| (v.field.to_string(), v.value)).collect();
@@ -288,7 +288,11 @@ pub(crate) fn values(item: &roxmltree::Node) -> Result<(Vec<Value>, Vec<(String,
         let num = |a: &str| -> Result<f64> {
             let t = f.attribute(a).with_context(|| format!("{field}: no {a}"))?;
             let v = t.trim().parse::<f64>().ok().filter(|v| v.is_finite()).with_context(|| format!("{field}: {t:?} is not a number"))?;
-            Ok(v * scale)
+            // the game keeps an f32: 1e39 is a number, but there it would be infinite
+            let v = v * scale;
+            ensure!((v as f32).is_finite(), "{field}: {t:?} is too large");
+            ensure!(field != "fMass" || v as f32 > 0.0, "{field}: {t:?} is not a mass, it has to be more than 0");
+            Ok(v)
         };
         let show = |v: f64| format!("{}", v as f32);
         let value = if field.starts_with("vec") {
@@ -303,10 +307,18 @@ pub(crate) fn values(item: &roxmltree::Node) -> Result<(Vec<Value>, Vec<(String,
     Ok((set, left))
 }
 
+/// A handling.meta's text. UTF-16 is refused with what to do about it; a stray byte of another encoding is not.
+pub(crate) fn meta_text(meta: &Path) -> Result<String> {
+    let b = std::fs::read(meta).with_context(|| meta.display().to_string())?;
+    if b.starts_with(b"\xFF\xFE") || b.starts_with(b"\xFE\xFF") || b.contains(&0) {
+        return crate::unconvert::utf8(&b, meta);
+    }
+    Ok(String::from_utf8_lossy(&b).into_owned())
+}
+
 /// `vicerpf gta5 handling` with `--to`: writes one car's patch into the mod folder `out`, and says what was left out.
 pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json: bool) -> Result<()> {
-    let bytes = std::fs::read(meta).with_context(|| meta.display().to_string())?;
-    let h = handling(&String::from_utf8_lossy(&bytes), car, to).with_context(|| meta.display().to_string())?;
+    let h = handling(&meta_text(meta)?, car, to).with_context(|| meta.display().to_string())?;
     let file = out.join("data.rpf").join("data").join("vehiclehandling.zmt.patch.json");
     ensure!(!file.exists(), "{} is there already: give another folder", file.display());
     std::fs::create_dir_all(file.parent().unwrap())?;
@@ -316,6 +328,7 @@ pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json
         return Ok(());
     }
     println!("{}: {}'s handling for GTA VI's {to}, {} fields", file.display(), h.car, h.done.len());
+    println!("a GTA VI car that uses {to}'s values changes too, --game names them");
     for (f, v) in &h.done {
         println!("  {f} = {v}");
     }
@@ -431,5 +444,42 @@ mod tests {
         assert!(handling(&two, Some("c3"), "banshee").is_err());
         assert!(handling(&one, None, "x' or '1").is_err());
         assert!(handling("<a/>", None, "banshee").is_err());
+    }
+
+    #[test]
+    fn handling_numbers_the_game_cannot_hold_are_an_error() {
+        let car = |fields: &str| format!("<a><Item type=\"CHandlingData\"><handlingName>MYCAR</handlingName>{fields}</Item></a>");
+        let err = |fields: &str| format!("{:#}", handling(&car(fields), None, "banshee").err().expect(fields));
+        // a number as f64, but not as the f32 the game keeps
+        assert_eq!(err("<fBrakeForce value=\"1e39\" />"), "MYCAR: fBrakeForce: \"1e39\" is too large");
+        assert_eq!(err("<vecInertiaMultiplier x=\"1\" y=\"-1e39\" z=\"1\" />"), "MYCAR: vecInertiaMultiplier: \"-1e39\" is too large");
+        // it is the value in GTA VI's unit that counts
+        assert!(handling(&car("<fInitialDriveMaxFlatVel value=\"4e38\" />"), None, "banshee").is_ok());
+        for m in ["0", "-1200", "1e-60"] {
+            assert_eq!(err(&format!("<fMass value=\"{m}\" />")), format!("MYCAR: fMass: \"{m}\" is not a mass, it has to be more than 0"));
+        }
+        assert!(handling(&car("<fSuspensionRaise value=\"-0.1\" />"), None, "banshee").is_ok());
+    }
+
+    #[test]
+    fn a_handling_name_with_a_comment_in_it_is_whole() {
+        let m = "<a><Item type=\"CHandlingData\"><handlingName>MY<!-- x -->CAR</handlingName><fMass value=\"1\" /></Item></a>";
+        assert_eq!(handling(m, Some("mycar"), "banshee").unwrap().car, "MYCAR");
+    }
+
+    #[test]
+    fn a_handling_meta_in_utf16_says_how_to_save_it() {
+        let f = std::env::temp_dir().join(format!("vicerpf-handling-utf16-{}.meta", std::process::id()));
+        let read = |b: &[u8]| {
+            std::fs::write(&f, b).unwrap();
+            meta_text(&f).map_err(|e| format!("{e:#}"))
+        };
+        let wide: Vec<u8> = "<a/>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let want = Err(format!("{} is UTF-16 (Unicode): save it as UTF-8", f.display()));
+        assert_eq!(read(&[b"\xFF\xFE", &wide[..]].concat()), want);
+        assert_eq!(read(&wide), want);
+        // a comment in an old encoding doesn't stop the file
+        assert_eq!(read(b"<!-- \xE9 -->"), Ok("<!-- \u{fffd} -->".to_string()));
+        let _ = std::fs::remove_file(&f);
     }
 }

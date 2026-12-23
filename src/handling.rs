@@ -7,7 +7,7 @@
 //! text, which comes from the vehicle list vicerpf has built in, so it works the same with no name list.
 
 use crate::gta5::{values, Value};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use roxmltree::Node;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -26,10 +26,18 @@ fn kind_words(k: u8) -> String {
     [(BIKE, "a bike"), (BOAT, "a boat"), (AIR, "an aircraft"), (TRAILER, "a trailer"), (CAR, "a car")].iter().filter(|w| k & w.0 != 0).map(|w| w.1).collect::<Vec<_>>().join(" and ")
 }
 
-/// Whether a GTA V vehicle's values may go on a GTA VI one. A bike's go on a bike, or on a boat when it is a boat
+fn is_a(name: &str, kind: u8) -> String {
+    if kind == 0 { format!("the file doesn't mark what {name} is") } else { format!("{name} is {}", kind_words(kind)) }
+}
+
+/// Whether a GTA V vehicle's values may go on a GTA VI one. Kind 0 isn't known: a guess takes it for a car, and a pair
+/// is up to the user. A bike's go on a bike, or on a boat when it is a boat
 /// too. GTA VI's file doesn't tell a trailer from a car except by name, so a trailer goes on one that isn't called a
 /// trailer only when the name is the same or the user paired them.
 fn fits(five: u8, six: u8, guess: bool) -> bool {
+    if five == 0 {
+        return !guess || six & CAR != 0;
+    }
     if five & BIKE != 0 {
         return six & BIKE != 0 || five & six & BOAT != 0;
     }
@@ -64,8 +72,10 @@ fn child<'a, 'i>(n: &Node<'a, 'i>, tag: &str) -> Option<Node<'a, 'i>> {
     n.children().find(|c| c.has_tag_name(tag))
 }
 
-fn text<'a>(n: &Node<'a, '_>, tag: &str) -> &'a str {
-    child(n, tag).and_then(|c| c.text()).unwrap_or("").trim()
+/// The text in a tag. A comment inside it splits it in two, so the parts are joined.
+pub(crate) fn text(n: &Node, tag: &str) -> String {
+    let t: String = child(n, tag).iter().flat_map(|c| c.children()).filter(|t| t.is_text()).filter_map(|t| t.text()).collect();
+    t.trim().to_string()
 }
 
 struct Five<'a, 'i> {
@@ -74,10 +84,12 @@ struct Five<'a, 'i> {
     kind: u8,
 }
 
+/// What the file marks it as, 0 for nothing: many GTA V files give a car no mark, and some a bike.
 fn kind_five(item: &Node) -> u8 {
-    let k = child(item, "SubHandlingData").map_or(0, |s| {
+    let types = child(item, "SubHandlingData").map_or(0, |s| {
         s.children().filter_map(|i| i.attribute("type")).fold(0, |k, t| {
             k | match t {
+                "CCarHandlingData" => CAR,
                 "CBikeHandlingData" => BIKE,
                 "CBoatHandlingData" => BOAT,
                 "CFlyingHandlingData" => AIR,
@@ -86,7 +98,19 @@ fn kind_five(item: &Node) -> u8 {
             }
         })
     });
-    if k == 0 { CAR } else { k }
+    // a bike, a boat or an aircraft can have a car's data beside its own
+    if types & !CAR != 0 { types & !CAR } else { types }
+}
+
+fn is_handling(n: &Node) -> bool {
+    n.has_tag_name("Item") && n.attribute("type") == Some("CHandlingData")
+}
+
+/// The items that should each be a car: every `CHandlingData`, and an item of another type or none that isn't inside
+/// one and doesn't hold one.
+fn items<'a, 'i>(doc: &'a roxmltree::Document<'i>) -> Vec<Node<'a, 'i>> {
+    let holds = |n: &Node| n.descendants().any(|d| is_handling(&d));
+    doc.descendants().filter(|n| n.has_tag_name("Item")).filter(|n| is_handling(n) || (n.ancestors().skip(1).filter(|a| a.has_tag_name("Item")).all(|a| !is_handling(&a) && holds(&a)) && !holds(n))).collect()
 }
 
 /// A GTA VI car. One name is in the game's file twice, and a path by name finds both: they count as one car here.
@@ -114,13 +138,13 @@ impl Cars {
             if name.is_empty() || name.contains('\'') {
                 continue;
             }
-            let car = cars.by_hash.entry(key(name)).or_insert_with(|| {
-                cars.order.push(key(name));
-                Six { name: name.to_string(), parents: Vec::new(), records: HashSet::new(), mass: None }
+            let car = cars.by_hash.entry(key(&name)).or_insert_with(|| {
+                cars.order.push(key(&name));
+                Six { name: name.clone(), parents: Vec::new(), records: HashSet::new(), mass: None }
             });
             let parent = text(&item, "_0x49A01A86");
-            if !parent.is_empty() && key(parent) != 0 {
-                car.parents.push(key(parent));
+            if !parent.is_empty() && key(&parent) != 0 {
+                car.parents.push(key(&parent));
             }
             for r in child(&item, "_0x41C8DEC7").iter().flat_map(|r| r.children()) {
                 let Some(t) = r.attribute("type") else { continue };
@@ -177,6 +201,17 @@ impl Cars {
         }
     }
 
+    /// The names of the other cars that take any of `to`'s own `records`, straight or through their parents. A car with
+    /// its own record of that type, or with one from a nearer parent, doesn't.
+    fn heirs(&self, to: u32, records: &HashSet<&str>) -> Vec<String> {
+        let six = &self.by_hash[&to];
+        let takes = |h: u32| {
+            let line = self.line(h);
+            records.iter().any(|&t| line.iter().find(|c| c.records.contains(t)).is_some_and(|&c| std::ptr::eq(c, six)))
+        };
+        self.order.iter().filter(|&&h| h != to && takes(h)).map(|h| self.by_hash[h].name.clone()).collect()
+    }
+
     /// Its own mass, or the one it takes from a parent.
     fn mass(&self, hash: u32) -> Option<f64> {
         self.line(hash).iter().find_map(|c| c.mass)
@@ -192,6 +227,10 @@ pub struct Match {
     pub set: Vec<(&'static str, String)>,
     /// the records the GTA VI car doesn't have, each with the fields that would go in it
     pub without: Vec<(&'static str, Vec<&'static str>)>,
+    /// other GTA VI cars that take a changed record from this one, so they change too
+    pub also: Vec<String>,
+    /// nothing says what kind of vehicle the GTA V one is
+    pub unmarked: bool,
 }
 
 /// A GTA V car that was left out.
@@ -211,33 +250,47 @@ pub struct Converted {
     pub skipped: Vec<Skip>,
     /// fields that no car's could be carried over, with why
     pub left: Vec<(String, &'static str)>,
-    /// names that are in the file more than once
-    pub twice: Vec<String>,
 }
 
 /// Every car of the GTA V `meta` on the car GTA VI has for it. `xml` is GTA VI's `vehiclehandling.zmt` as XML. `pairs`
 /// (`NAME=GTA6NAME`) go before a same name, and a same name before a guess; `exact` leaves the guesses out.
 pub fn convert(meta: &str, xml: &str, exact: bool, pairs: &[String]) -> Result<Converted> {
     let doc = roxmltree::Document::parse(meta.trim_start_matches('\u{feff}')).context("reading the handling.meta")?;
-    let (mut fives, mut twice): (Vec<Five>, Vec<String>) = (Vec::new(), Vec::new());
-    for item in doc.descendants().filter(|n| n.has_tag_name("Item") && n.attribute("type") == Some("CHandlingData")) {
-        let car = Five { name: text(&item, "handlingName").to_string(), item, kind: kind_five(&item) };
+    let items = items(&doc);
+    ensure!(items.iter().any(is_handling), "no CHandlingData item in it: not a GTA V handling.meta");
+    let mut fives: Vec<Five> = Vec::new();
+    // the items that are no car to convert: they are listed too, so the counts add up to the file's
+    let mut others: Vec<Skip> = Vec::new();
+    for item in items {
+        let name = text(&item, "handlingName");
+        if !is_handling(&item) {
+            let reason = item.attribute("type").map_or("it has no type, a car's is CHandlingData".to_string(), |t| format!("its type is {t}, a car's is CHandlingData"));
+            others.push(Skip { from: name, why: "not_handling", reason, candidates: Vec::new() });
+            continue;
+        }
+        if name.is_empty() {
+            others.push(Skip { from: name, why: "no_name", reason: "it has no handlingName".into(), candidates: Vec::new() });
+            continue;
+        }
+        let car = Five { name, item, kind: kind_five(&item) };
         // the last of two cars with the same name counts
         match fives.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&car.name)) {
             Some(c) => {
-                if !twice.iter().any(|t| t.eq_ignore_ascii_case(&car.name)) {
-                    twice.push(car.name.clone());
-                }
-                *c = car;
+                let old = std::mem::replace(c, car);
+                others.push(Skip { from: old.name, why: "twice", reason: "in the file more than once, the last one counts".into(), candidates: Vec::new() });
             }
             None => fives.push(car),
         }
     }
-    ensure!(!fives.is_empty(), "no CHandlingData item in it: not a GTA V handling.meta");
     let mut cars = Cars::read(xml)?;
     // a GTA V name with the same hash is the name too
     cars.name(crate::catalog::vehicle_names().map(str::to_string).chain(fives.iter().map(|c| c.name.to_ascii_lowercase())));
     let cars = cars;
+    // what the file doesn't mark, GTA VI's car of the same name can tell
+    for f in fives.iter_mut().filter(|f| f.kind == 0 && cars.by_hash.contains_key(&key(&f.name))) {
+        f.kind = cars.kind(key(&f.name));
+    }
+    let fives = fives;
 
     // pairs are checked whole before anything else
     let mut paired: HashMap<usize, u32> = HashMap::new();
@@ -265,7 +318,7 @@ pub fn convert(meta: &str, xml: &str, exact: bool, pairs: &[String]) -> Result<C
     let has_already = |to: u32, taken: &HashMap<u32, (String, bool)>| {
         let (by, done) = &taken[&to];
         let to = &cars.by_hash[&to].name;
-        if *done { format!("{to} has {by}'s values already") } else { format!("{to} goes with {by}, which is left out") }
+        if *done { format!("{to} has {by}'s values already") } else { format!("GTA VI's {to} is kept for {by}, which is left out too (see its line)") }
     };
     for i in 0..fives.len() {
         if let Some(&to) = paired.get(&i) {
@@ -274,7 +327,7 @@ pub fn convert(meta: &str, xml: &str, exact: bool, pairs: &[String]) -> Result<C
     }
     for i in 0..fives.len() {
         let to = key(&fives[i].name);
-        if out[i].is_none() && !fives[i].name.is_empty() && cars.by_hash.contains_key(&to) {
+        if out[i].is_none() && cars.by_hash.contains_key(&to) {
             out[i] = Some(if taken.get(&to).is_some_and(|t| t.1) {
                 Err(skip(i, "taken", has_already(to, &taken), vec![cars.by_hash[&to].name.clone()]))
             } else {
@@ -295,7 +348,7 @@ pub fn convert(meta: &str, xml: &str, exact: bool, pairs: &[String]) -> Result<C
             ([], ..) => Err(skip(i, "no_match", "GTA VI has no car of that name".into(), Vec::new())),
             (_, [], _) => {
                 let is: Vec<_> = near.iter().map(|h| format!("{} is {}", name(h), kind_words(cars.kind(*h)))).collect();
-                Err(skip(i, "kind", format!("not the same kind: {} is {}, GTA VI's {}", car.name, kind_words(car.kind), is.join(", ")), near.iter().map(name).collect()))
+                Err(skip(i, "kind", format!("not the same kind: {}, GTA VI's {}", is_a(&car.name, car.kind), is.join(", ")), near.iter().map(name).collect()))
             }
             (_, all, []) => Err(skip(i, "taken", all.iter().map(|&h| has_already(h, &taken)).collect::<Vec<_>>().join(", "), all.iter().map(name).collect())),
             // with two that fit, one of them being taken doesn't make the other one right
@@ -305,7 +358,8 @@ pub fn convert(meta: &str, xml: &str, exact: bool, pairs: &[String]) -> Result<C
                 Err(skip(i, "several", format!("could be {}{has}: pick one with --pair {}={}", names.join(" or "), car.name, names[0]), names))
             }
             (_, &[to], _) => match (num(&text_mass(&car.item)), cars.mass(to)) {
-                (Some(a), Some(b)) if a > 0.0 && b > 0.0 && a.max(b) / a.min(b) <= 2.0 => put(i, to, true, &mut taken),
+                _ if values(&car.item).is_err() => Err(skip(i, "bad_number", format!("{:#}", values(&car.item).err().unwrap()), vec![name(&to)])),
+                (Some(a), Some(b)) if b > 0.0 && a.max(b) / a.min(b) <= 2.0 => put(i, to, true, &mut taken),
                 (Some(a), Some(b)) => Err(skip(i, "mass", format!("too far apart in mass for a guess: {} has {a}, GTA VI's {} has {b}", car.name, name(&to)), vec![name(&to)])),
                 _ => Err(skip(i, "mass", format!("no mass to check the guess {} by", name(&to)), vec![name(&to)])),
             },
@@ -322,7 +376,8 @@ pub fn convert(meta: &str, xml: &str, exact: bool, pairs: &[String]) -> Result<C
             Err(s) => skipped.push(s),
         }
     }
-    Ok(Converted { patch: serde_json::json!({ "patches": ops }), matched, skipped, left, twice })
+    skipped.extend(others);
+    Ok(Converted { patch: serde_json::json!({ "patches": ops }), matched, skipped, left })
 }
 
 fn text_mass(item: &Node) -> String {
@@ -339,7 +394,7 @@ fn one(five: &Five, cars: &Cars, to: u32, guess: bool, left: &mut Vec<(String, &
     let skip = |why, reason| Skip { from: five.name.clone(), why, reason, candidates: vec![six.name.clone()] };
     let kind = cars.kind(to);
     if !fits(five.kind, kind, guess) {
-        return Err(skip("kind", format!("not the same kind: {} is {}, GTA VI's {} is {}", five.name, kind_words(five.kind), six.name, kind_words(kind))));
+        return Err(skip("kind", format!("not the same kind: {}, GTA VI's {} is {}", is_a(&five.name, five.kind), six.name, kind_words(kind))));
     }
     let (all, not) = values(&five.item).map_err(|e| skip("bad_number", format!("{e:#}")))?;
     if all.is_empty() {
@@ -362,9 +417,31 @@ fn one(five: &Five, cars: &Cars, to: u32, guess: bool, left: &mut Vec<(String, &
             None => without.push((v.record, vec![v.field])),
         }
     }
+    let also = cars.heirs(to, &set.iter().map(|v| v.record).collect());
     // the whole path: with //Item every change would look through the whole file
     let ops = set.iter().map(|v| serde_json::json!({ "xpath": format!("/_0xC182020B/_0xD7D2768D/Item[_0x93DB5464='{}']/_0x41C8DEC7/Item[@type='{}']/{}", six.name, v.record, v.path), "set": v.value })).collect();
-    Ok((Match { from: five.name.clone(), to: six.name.clone(), guess, set: set.into_iter().map(|v| (v.field, v.value)).collect(), without }, ops))
+    Ok((Match { from: five.name.clone(), to: six.name.clone(), guess, set: set.into_iter().map(|v| (v.field, v.value)).collect(), without, also, unmarked: five.kind == 0 }, ops))
+}
+
+/// Puts `patch` in `file` once it fits `entry`, the game's file. If it can't, nothing is left: no file, and no folder
+/// that wasn't there.
+fn write_patch(file: &Path, patch: &serde_json::Value, entry: &[u8]) -> Result<()> {
+    let dir = file.parent().unwrap();
+    let new: Vec<_> = dir.ancestors().take_while(|d| !d.as_os_str().is_empty() && !d.exists()).collect();
+    let part = file.with_extension("json.part");
+    let wrote = std::fs::create_dir_all(dir)
+        .with_context(|| dir.display().to_string())
+        .and_then(|_| std::fs::write(&part, serde_json::to_string_pretty(patch)?).with_context(|| part.display().to_string()))
+        .and_then(|_| crate::patch::apply(&part, entry, entry.to_vec(), 0, ENTRY).context("the patch does not fit the game's file, nothing was written"))
+        .and_then(|_| std::fs::rename(&part, file).with_context(|| file.display().to_string()));
+    if wrote.is_err() {
+        let _ = std::fs::remove_file(&part);
+        // only an empty folder goes
+        for d in new {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+    wrote
 }
 
 /// `vicerpf gta5 handling --game`: writes the patch into the mod folder `out` and lists what went where. The patch is put
@@ -372,62 +449,68 @@ fn one(five: &Five, cars: &Cars, to: u32, guess: bool, left: &mut Vec<(String, &
 pub fn print(ctx: &crate::Ctx, game: &Path, meta: &Path, out: &Path, exact: bool, pairs: &[String]) -> Result<()> {
     let file = out.join("data.rpf").join("data").join("vehiclehandling.zmt.patch.json");
     ensure!(!file.exists(), "{} is there already: give another folder", file.display());
-    let bytes = std::fs::read(meta).with_context(|| meta.display().to_string())?;
+    let text = crate::gta5::meta_text(meta)?;
     let (a, e) = ctx.open(&format!("{}/{ENTRY}", game.to_string_lossy().replace('\\', "/")))?;
     let entry = a.read(&ctx.exe, &e.with_context(|| format!("no {ENTRY} in {}", game.display()))?)?;
     let xml = crate::pso::to_xml(&entry, 0, &crate::psin::Dict(&|_| None))?.with_context(|| format!("{ENTRY} does not convert to XML"))?;
-    let c = convert(&String::from_utf8_lossy(&bytes), &xml, exact, pairs).with_context(|| meta.display().to_string())?;
+    let c = convert(&text, &xml, exact, pairs).with_context(|| meta.display().to_string())?;
     drop(xml);
-    if c.matched.is_empty() {
-        let s = &c.skipped[0];
-        bail!("{}: none of its {} cars could be converted, nothing was written. {}: {}", meta.display(), c.skipped.len(), s.from, s.reason);
+    if !c.matched.is_empty() {
+        write_patch(&file, &c.patch, &entry)?;
     }
-    std::fs::create_dir_all(file.parent().unwrap())?;
-    let part = file.with_extension("json.part");
-    let wrote = std::fs::write(&part, serde_json::to_string_pretty(&c.patch)?)
-        .with_context(|| part.display().to_string())
-        .and_then(|_| crate::patch::apply(&part, &entry, entry.clone(), 0, ENTRY).context("the patch does not fit the game's file, nothing was written"))
-        .and_then(|_| std::fs::rename(&part, &file).with_context(|| file.display().to_string()));
-    if wrote.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    wrote?;
-    if ctx.json {
-        println!("{}", json(&c, &file));
-    } else {
-        print!("{}", listing(&c, &file));
-    }
-    Ok(())
+    let (shown, result) = report(&c, meta, &file, ctx.json);
+    print!("{shown}");
+    result
 }
 
-fn json(c: &Converted, file: &Path) -> serde_json::Value {
+/// What to show, and the command's result. With no car converted there is no file, but the list still says why.
+fn report(c: &Converted, meta: &Path, file: &Path, as_json: bool) -> (String, Result<()>) {
+    let none = c.matched.is_empty();
+    let file = (!none).then_some(file);
+    let shown = if as_json { format!("{}\n", json(c, file)) } else { listing(c, file) };
+    let result = if none { Err(anyhow!("{}: none of its {} cars could be converted, nothing was written", meta.display(), c.skipped.len())) } else { Ok(()) };
+    (shown, result)
+}
+
+/// `file` is the patch, if there is one.
+fn json(c: &Converted, file: Option<&Path>) -> serde_json::Value {
     use serde_json::json;
     json!({
         "file": file,
         "matched": c.matched.iter().map(|m| json!({
-            "from": m.from, "to": m.to, "guess": m.guess,
+            "from": m.from, "to": m.to, "guess": m.guess, "kind_unknown": m.unmarked,
             "fields": m.set.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>(),
             "left_out_records": m.without.iter().map(|(r, f)| json!({ "record": r, "fields": f })).collect::<Vec<_>>(),
+            "also_changes": m.also,
         })).collect::<Vec<_>>(),
         "skipped": c.skipped.iter().map(|s| json!({ "from": s.from, "why": s.why, "reason": s.reason, "candidates": s.candidates })).collect::<Vec<_>>(),
         "left_out": c.left.iter().map(|(f, why)| json!({ "field": f, "why": why })).collect::<Vec<_>>(),
-        "twice": c.twice,
     })
 }
 
-fn listing(c: &Converted, file: &Path) -> String {
+fn listing(c: &Converted, file: Option<&Path>) -> String {
     use std::fmt::Write;
     let mut o = String::new();
     let guesses = c.matched.iter().filter(|m| m.guess).count();
-    let _ = writeln!(o, "{}: {} of {} cars converted, {guesses} of them by a guess", file.display(), c.matched.len(), c.matched.len() + c.skipped.len());
+    let all = c.matched.len() + c.skipped.len();
+    let _ = match file {
+        Some(f) => writeln!(o, "{}: {} of {all} cars converted, {guesses} of them by a guess", f.display(), c.matched.len()),
+        None => writeln!(o, "none of {all} cars converted, nothing was written"),
+    };
     for m in &c.matched {
         let _ = write!(o, "  {} -> {}, {} fields", m.from, m.to, m.set.len());
         if m.guess {
             o.push_str(" (a guess: the names are alike)");
+        } else if m.unmarked {
+            let _ = write!(o, ", {}", is_a(&m.from, 0));
         }
         if !m.without.is_empty() {
             let f: Vec<_> = m.without.iter().flat_map(|w| w.1.iter().copied()).collect();
             let _ = write!(o, ", without {}: {} has no record of its own for them", f.join(", "), m.to);
+        }
+        if let [first @ .., last] = &m.also[..] {
+            let names = if first.is_empty() { last.clone() } else { format!("{} and {last}", first.join(", ")) };
+            let _ = write!(o, ", also changes {names}, which {} its values", if first.is_empty() { "uses" } else { "use" });
         }
         o.push('\n');
     }
@@ -437,17 +520,17 @@ fn listing(c: &Converted, file: &Path) -> String {
     // one line for each reason; cars that could be the same ones share the first car's line
     let mut groups: Vec<(&Skip, Vec<&str>)> = Vec::new();
     for s in &c.skipped {
-        let from = if s.from.is_empty() { "(no name)" } else { &s.from };
         match groups.iter_mut().find(|(g, _)| g.why == s.why && if s.why == "several" { g.candidates == s.candidates } else { g.reason == s.reason }) {
-            Some(g) => g.1.push(from),
-            None => groups.push((s, vec![from])),
+            Some(g) => g.1.push(&s.from),
+            None => groups.push((s, vec![&s.from])),
         }
     }
     for (s, names) in groups {
-        let _ = writeln!(o, "  {}: {}", names.join(", "), s.reason);
-    }
-    if !c.twice.is_empty() {
-        let _ = writeln!(o, "in the file more than once, the last one counts: {}", c.twice.join(", "));
+        let mut who: Vec<String> = names.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect();
+        if who.len() < names.len() {
+            who.push(format!("{} with no name", names.len() - who.len()));
+        }
+        let _ = writeln!(o, "  {}: {}", who.join(", "), s.reason);
     }
     if !c.left.is_empty() {
         let _ = writeln!(o, "fields left out of every car, {}:", c.left.len());
@@ -534,7 +617,7 @@ mod tests {
         // 6 letters aren't enough, nor 7 characters with a number in them
         let (l, c) = run(&[plain("ROADSTE"), plain("GLIDER"), plain("GLIDE7X")], &[car("roadster"), car("gliderxl"), car("glide7xl")], false, &[]);
         assert_eq!(l, ["ROADSTE~roadster", "GLIDER!no_match", "GLIDE7X!no_match"]);
-        assert!(listing(&c, Path::new("p")).contains("  ROADSTE -> roadster, 4 fields (a guess: the names are alike)\n"));
+        assert!(listing(&c, Some(Path::new("p"))).contains("  ROADSTE -> roadster, 4 fields (a guess: the names are alike)\n"));
     }
 
     #[test]
@@ -558,7 +641,7 @@ mod tests {
         assert_eq!(l, ["domi2!several", "domi3!several"]);
         assert_eq!(c.skipped[0].candidates, ["domi7", "domi9"]);
         assert_eq!(c.skipped[0].reason, "could be domi7 or domi9: pick one with --pair domi2=domi7");
-        assert!(listing(&c, Path::new("p")).contains("  domi2, domi3: could be domi7 or domi9: pick"));
+        assert!(listing(&c, Some(Path::new("p"))).contains("  domi2, domi3: could be domi7 or domi9: pick"));
         // one of the two being taken doesn't settle it
         let (l, c) = run(&[plain("domi2"), plain("domi3")], &[car("domi7"), car("domi9")], false, &["domi2=domi7"]);
         assert_eq!(l, ["domi2>domi7", "domi3!several"]);
@@ -595,16 +678,77 @@ mod tests {
         let bike6 = |n: &str| six(n, "bikebase", "1000", ALL);
         let base = six("bikebase", "0x00000000", "1000", &["_0x53C1E998"]);
         let bike5 = |n: &str| five(n, "1000", &["CBikeHandlingData"]);
+        let car5 = |n: &str| five(n, "1000", &["CCarHandlingData"]);
         // the kind comes from a parent, that the file may give by its hash
         assert_eq!(run(&[bike5("moto")], &[base.clone(), six("moto", &format!("0x{:08X}", joaat("bikebase")), "1000", ALL)], false, &[]).0, ["moto>moto"]);
-        assert_eq!(run(&[bike5("moto"), plain("vroom")], &[base.clone(), car("moto"), bike6("vroom")], false, &[]).0, ["moto!kind", "vroom!kind"]);
-        assert_eq!(run(&[bike5("moto"), plain("vroom")], &[base.clone(), car("moto2"), bike6("vroom2")], false, &[]).0, ["moto!kind", "vroom!kind"]);
-        assert_eq!(run(&[bike5("moto"), plain("vroom")], &[base.clone(), car("roader"), bike6("chop")], false, &["moto=roader", "vroom=chop"]).0, ["moto!kind", "vroom!kind"]);
+        assert_eq!(run(&[bike5("moto"), car5("vroom")], &[base.clone(), car("moto"), bike6("vroom")], false, &[]).0, ["moto!kind", "vroom!kind"]);
+        assert_eq!(run(&[bike5("moto"), car5("vroom")], &[base.clone(), car("moto2"), bike6("vroom2")], false, &[]).0, ["moto!kind", "vroom!kind"]);
+        assert_eq!(run(&[bike5("moto"), car5("vroom")], &[base.clone(), car("roader"), bike6("chop")], false, &["moto=roader", "vroom=chop"]).0, ["moto!kind", "vroom!kind"]);
         // a water bike is a boat in GTA VI
         let ski = five("ski", "1000", &["CBikeHandlingData", "CBoatHandlingData"]);
         let boat = six("ski", "", "1000", &with(ALL, &["_0x8E179807"]));
         assert_eq!(run(&[ski.clone()], &[boat], false, &[]).0, ["ski>ski"]);
         assert_eq!(run(&[ski, five("fly", "1000", &["CBikeHandlingData", "CFlyingHandlingData"])], &[car("ski"), six("fly", "", "1000", &with(ALL, &["_0x76C01D33"]))], false, &[]).0, ["ski!kind", "fly!kind"]);
+    }
+
+    #[test]
+    fn a_car_the_file_does_not_mark_is_what_gta_vi_says_it_is() {
+        let bike6 = |n: &str| six(n, "", "1000", &with(ALL, &["_0x53C1E998"]));
+        let sixes = [bike6("sanchez"), bike6("chopper"), car("banshee"), car("roader2")];
+        // GTA VI's sanchez is a bike, so this one is too, whatever it is paired with
+        let (l, c) = run(&[plain("SANCHEZ")], &sixes, false, &["SANCHEZ=banshee"]);
+        assert_eq!(l, ["SANCHEZ!kind"]);
+        assert_eq!(c.skipped[0].reason, "not the same kind: SANCHEZ is a bike, GTA VI's banshee is a car");
+        let (l, c) = run(&[plain("SANCHEZ")], &sixes, false, &["SANCHEZ=chopper"]);
+        assert_eq!((&l[..], c.matched[0].unmarked), (&["SANCHEZ>chopper".to_string()][..], false));
+        // with nothing to tell by, a pair goes through and the line says so
+        for to in ["banshee", "chopper"] {
+            let (l, c) = run(&[plain("MYTHING")], &sixes, false, &[&format!("MYTHING={to}")]);
+            assert_eq!((l, c.matched[0].unmarked), (vec![format!("MYTHING>{to}")], true));
+            assert!(listing(&c, None).contains(&format!("  MYTHING -> {to}, 4 fields, the file doesn't mark what MYTHING is\n")));
+            assert_eq!(json(&c, None)["matched"][0]["kind_unknown"], true);
+        }
+        // a marked one needs no such words, and a car's mark beside a bike's doesn't make it a car
+        let (_, c) = run(&[five("MYTHING", "1000", &["CCarHandlingData"])], &sixes, false, &["MYTHING=banshee"]);
+        assert!(!c.matched[0].unmarked);
+        assert_eq!(run(&[five("MYTHING", "1000", &["CCarHandlingData", "CBikeHandlingData"])], &sixes, false, &["MYTHING=banshee"]).0, ["MYTHING!kind"]);
+        // a guess goes on a car only
+        let (l, c) = run(&[plain("chopper7"), plain("roader")], &sixes, false, &[]);
+        assert_eq!(l, ["roader~roader2", "chopper7!kind"]);
+        assert_eq!(c.skipped[0].reason, "not the same kind: the file doesn't mark what chopper7 is, GTA VI's chopper is a bike");
+    }
+
+    #[test]
+    fn cars_that_use_a_changed_cars_values_are_named() {
+        let own = |n: &str, parent: &str, r: &[&str]| six(n, parent, "1000", r);
+        let sixes = [
+            car("base"),
+            own("bare", "base", &[]),
+            own("whole", "base", ALL),
+            own("grand", "bare", &[]),
+            own("under", "whole", &[]),
+            own("part", "base", &ALL[..3]),
+            own("kid", "part", &[]),
+            car("other"),
+        ];
+        let also = |c: &Converted, n: &str| c.matched.iter().find(|m| m.to == n).unwrap().also.join(" ");
+        // `whole` has all of its own, so neither it nor `under` changes; `part` and `kid` take one record of the four
+        let (_, c) = run(&[plain("base")], &sixes, false, &[]);
+        assert_eq!(also(&c, "base"), "bare grand part kid");
+        assert!(listing(&c, None).contains("  base -> base, 4 fields, also changes bare, grand, part and kid, which use its values\n"));
+        assert_eq!(json(&c, None)["matched"][0]["also_changes"], serde_json::json!(["bare", "grand", "part", "kid"]));
+        // converted in the same run: `whole` takes nothing from `base`, `part` gets its own three and still takes the fourth
+        let (l, c) = run(&[plain("base"), five("whole", "1100", &[]), five("part", "1200", &[])], &sixes, false, &[]);
+        assert_eq!(l, ["base>base", "whole>whole", "part>part"]);
+        assert_eq!([also(&c, "base"), also(&c, "whole"), also(&c, "part")], ["bare grand part kid", "under", "kid"]);
+        assert!(listing(&c, None).contains("also changes under, which uses its values\n"));
+        let masses: Vec<_> = c.patch["patches"].as_array().unwrap().iter().filter(|p| p["xpath"].as_str().unwrap().ends_with("_0x23762435")).map(|p| p["set"].as_str().unwrap()).collect();
+        assert_eq!(masses, ["1000", "1100", "1200"]);
+        assert_eq!(c.matched[2].without, [("_0xC746F5ED", vec!["fSuspensionRaise"])]);
+        // only a record that is written counts: with a mass alone, the cars with their own mass stay as they are
+        let mass = "<Item type=\"CHandlingData\"><handlingName>base</handlingName><fMass value=\"900\" /></Item>".to_string();
+        assert_eq!(also(&run(&[mass], &sixes, false, &[]).1, "base"), "bare grand");
+        assert_eq!(also(&run(&[plain("other")], &sixes, false, &[]).1, "other"), "");
     }
 
     #[test]
@@ -615,7 +759,7 @@ mod tests {
         let air6 = six("plane", "", "1000", &with(ALL, &["_0x76C01D33"]));
         // a parent's aircraft record doesn't make a car one
         assert_eq!(run(&[boat5("amphi"), air5("plane"), plain("roader")], &[car("amphi"), air6.clone(), six("roader", "plane", "1000", ALL)], false, &[]).0, ["plane>plane", "roader>roader", "amphi!kind"]);
-        assert_eq!(run(&[plain("plane")], &[air6], false, &[]).0, ["plane!kind"]);
+        assert_eq!(run(&[five("plane", "1000", &["CCarHandlingData"])], &[air6], false, &[]).0, ["plane!kind"]);
         // a trailer goes on the same name or a pair, but a guess needs the word in the name
         assert_eq!(run(&[trailer5("graintrail"), trailer5("tanker"), trailer5("hauling"), trailer5("box")], &[car("graintrailer"), car("tanker"), car("haulingbig"), car("crate")], false, &["box=crate"]).0, ["graintrail~graintrailer", "tanker>tanker", "box>crate", "hauling!kind"]);
         assert_eq!(run(&[plain("freight")], &[car("freighttrailer")], false, &[]).0, ["freight!kind"]);
@@ -635,7 +779,7 @@ mod tests {
         assert_eq!(c.matched[0].set.iter().map(|s| s.0).collect::<Vec<_>>(), ["fMass", "fBrakeForce"]);
         assert_eq!(c.matched[0].without, [("_0x6FDD2F18", vec!["fInitialDriveMaxFlatVel"]), ("_0xC746F5ED", vec!["fSuspensionRaise"])]);
         assert_eq!(c.patch["patches"].as_array().unwrap().len(), 2);
-        assert!(listing(&c, Path::new("p")).contains("JET -> jet, 2 fields, without fInitialDriveMaxFlatVel, fSuspensionRaise: jet has"));
+        assert!(listing(&c, Some(Path::new("p"))).contains("JET -> jet, 2 fields, without fInitialDriveMaxFlatVel, fSuspensionRaise: jet has"));
     }
 
     #[test]
@@ -662,22 +806,86 @@ mod tests {
         let (l, c) = run(&[five("roader", "heavy", &[]), plain("como")], &[car("roader"), car("como")], false, &[]);
         assert_eq!(l, ["como>como", "roader!bad_number"]);
         assert_eq!(c.skipped[0].reason, "fMass: \"heavy\" is not a number");
+        // too large for the game's f32, and no mass at all; a guess with one says so too
+        let (l, c) = run(&[five("roader", "1e39", &[]), five("como", "-5", &[]), five("domi", "0", &[]), plain("zip")], &[car("roader"), car("como"), car("domi9"), car("zip")], false, &[]);
+        assert_eq!(l, ["zip>zip", "roader!bad_number", "como!bad_number", "domi!bad_number"]);
+        assert_eq!(c.skipped.iter().map(|s| s.reason.as_str()).collect::<Vec<_>>(), ["fMass: \"1e39\" is too large", "fMass: \"-5\" is not a mass, it has to be more than 0", "fMass: \"0\" is not a mass, it has to be more than 0"]);
+        assert_eq!(c.skipped[2].candidates, ["domi9"]);
     }
 
     #[test]
     fn the_last_of_two_with_one_name_counts() {
         let (l, c) = run(&[five("ROADER", "1100", &[]), five("roader", "1200", &[])], &[car("roader")], false, &[]);
-        assert_eq!(l, ["roader>roader"]);
-        assert_eq!((c.matched[0].set[0].1.as_str(), &c.twice[..]), ("1200", &["roader".to_string()][..]));
-        assert!(listing(&c, Path::new("p")).contains("in the file more than once, the last one counts: roader\n"));
+        assert_eq!(l, ["roader>roader", "ROADER!twice"]);
+        assert_eq!((c.matched[0].set[0].1.as_str(), c.skipped[0].why), ("1200", "twice"));
+        assert!(listing(&c, None).contains("  ROADER: in the file more than once, the last one counts\n"));
+    }
+
+    #[test]
+    fn every_item_of_the_file_is_counted() {
+        let untyped = plain("NOTYPE").replacen(" type=\"CHandlingData\"", "", 1);
+        let other = plain("ODD").replacen("CHandlingData", "CThing", 1);
+        let c = run(&[plain("ROADER"), plain(""), plain(""), untyped, other, plain("roader")], &[car("roader")], false, &[]).1;
+        assert_eq!(c.skipped.iter().map(|s| (s.from.as_str(), s.why)).collect::<Vec<_>>(), [("", "no_name"), ("", "no_name"), ("NOTYPE", "not_handling"), ("ODD", "not_handling"), ("ROADER", "twice")]);
+        let l = listing(&c, None);
+        assert!(l.contains(" of 6 cars converted") || l.contains("none of 6 cars"), "{l}");
+        assert!(l.contains("left out, 5:\n  2 with no name: it has no handlingName\n  NOTYPE: it has no type, a car's is CHandlingData\n  ODD: its type is CThing, a car's is CHandlingData\n"), "{l}");
+        // a list around the cars is no car
+        let wrapped = format!("<Item><Cars>{}{}</Cars></Item>", plain("roader"), "<Item />");
+        assert_eq!(run(&[wrapped], &[car("roader")], false, &[]).0, ["roader>roader", "!not_handling"]);
+        // no car at all is another file
+        assert!(convert("<a><Item type=\"CThing\" /></a>", &game(&[car("roader")]), false, &[]).unwrap_err().to_string().contains("not a GTA V handling.meta"));
+        assert_eq!(run(&[plain("")], &[car("roader")], false, &[]).0, ["!no_name"]);
+    }
+
+    #[test]
+    fn a_comment_does_not_cut_a_name() {
+        assert_eq!(run(&[plain("ROA<!-- was RODE -->DER")], &[car("roa"), car("roader")], false, &[]).0, ["ROADER>roader"]);
+    }
+
+    #[test]
+    fn with_no_car_converted_the_list_comes_before_the_error() {
+        let (_, c) = run(&[plain("gone"), plain("lost"), five("roader", "heavy", &[])], &[car("roader")], false, &[]);
+        let (list, r) = report(&c, Path::new("my.meta"), Path::new("p"), false);
+        assert_eq!(list.lines().collect::<Vec<_>>()[..4], ["none of 3 cars converted, nothing was written", "left out, 3:", "  gone, lost: GTA VI has no car of that name", "  roader: fMass: \"heavy\" is not a number"]);
+        assert_eq!(r.unwrap_err().to_string(), "my.meta: none of its 3 cars could be converted, nothing was written");
+        let (j, r) = report(&c, Path::new("my.meta"), Path::new("p"), true);
+        let j: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!((&j["file"], j["skipped"].as_array().unwrap().len(), r.is_err()), (&serde_json::Value::Null, 3, true));
+        let (_, c) = run(&[plain("roader")], &[car("roader")], false, &[]);
+        let (list, r) = report(&c, Path::new("my.meta"), Path::new("p"), false);
+        assert!(list.starts_with("p: 1 of 1 cars") && r.is_ok());
+    }
+
+    #[test]
+    fn a_car_kept_for_one_that_is_left_out_says_so() {
+        let (l, c) = run(&[plain("cop"), plain("cop2")], &[six("cop", "sedan", "", &[]), car("sedan")], false, &[]);
+        assert_eq!(l, ["cop!no_records", "cop2!taken"]);
+        assert_eq!(c.skipped[1].reason, "GTA VI's cop is kept for cop, which is left out too (see its line)");
+    }
+
+    #[test]
+    fn a_patch_that_does_not_fit_leaves_no_folder() {
+        let top = std::env::temp_dir().join(format!("vicerpf-handling-put-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir(&top).unwrap();
+        let patch = serde_json::json!({ "patches": [{ "xpath": "/a/b", "set": "1" }] });
+        let file = top.join("mod").join("data").join("x.patch.json");
+        assert!(write_patch(&file, &patch, b"not the game's file").is_err());
+        assert!(top.exists() && !top.join("mod").exists());
+        // a folder that was there stays, with what is in it
+        std::fs::create_dir(top.join("mod")).unwrap();
+        assert!(write_patch(&file, &patch, b"not the game's file").is_err());
+        assert!(top.join("mod").exists() && !top.join("mod").join("data").exists());
+        let _ = std::fs::remove_dir_all(&top);
     }
 
     #[test]
     fn the_json_has_what_the_list_has() {
         let (_, c) = run(&[plain("como"), plain("gone")], &[six("como7", "", "1000", &ALL[..3])], false, &[]);
-        let j = json(&c, Path::new("p"));
-        assert_eq!(j["matched"][0], serde_json::json!({ "from": "como", "to": "como7", "guess": true, "fields": [{ "field": "fMass", "value": "1000" }, { "field": "fBrakeForce", "value": "0.5" }, { "field": "fInitialDriveMaxFlatVel", "value": "36.666668" }], "left_out_records": [{ "record": "_0xC746F5ED", "fields": ["fSuspensionRaise"] }] }));
+        let j = json(&c, Some(Path::new("p")));
+        assert_eq!(j["matched"][0], serde_json::json!({ "from": "como", "to": "como7", "guess": true, "kind_unknown": true, "also_changes": [], "fields": [{ "field": "fMass", "value": "1000" }, { "field": "fBrakeForce", "value": "0.5" }, { "field": "fInitialDriveMaxFlatVel", "value": "36.666668" }], "left_out_records": [{ "record": "_0xC746F5ED", "fields": ["fSuspensionRaise"] }] }));
         assert_eq!(j["skipped"][0], serde_json::json!({ "from": "gone", "why": "no_match", "reason": "GTA VI has no car of that name", "candidates": [] }));
-        assert!(listing(&c, Path::new("p")).starts_with("p: 1 of 2 cars converted, 1 of them by a guess\n"));
+        assert!(listing(&c, Some(Path::new("p"))).starts_with("p: 1 of 2 cars converted, 1 of them by a guess\n"));
     }
 }

@@ -105,7 +105,7 @@ enum Gta5Cmd {
         #[arg(long, conflicts_with = "game")]
         to: Option<String>,
         /// With --to: the car in the handling.meta, when it has more than one
-        #[arg(long, requires = "to")]
+        #[arg(long, requires = "to", conflicts_with = "game")]
         car: Option<String>,
         /// The game folder: converts every car that GTA VI has too. It is only read
         #[arg(long)]

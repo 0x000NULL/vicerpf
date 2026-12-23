@@ -1241,19 +1241,29 @@ A whole file, with `--game`:
 - `--exact` leaves the guesses out.
 - `--pair dominator2=dominator7` puts a GTA V car on the GTA VI car you name. Give it once for each pair. It goes before a
   same name and before a guess.
-- Both cars have to be the same kind. A bike's values never go on a car, even with `--pair`.
+- Both cars have to be the same kind. A bike's values never go on a car, even with `--pair`. The kind comes from the
+  file's sub-handling data, or from GTA VI's car of the same name if the file has no mark. If neither knows it, only
+  `--pair` can put it on something other than a car, and the line says the file doesn't mark what it is.
 - A GTA VI car can lack one of the records that hold the values. The list says which fields it goes without. If it has
   none of them, it takes its values from another car and is left out: police uses stanierg2's.
-- The list ends with the cars that were left out and why. A bad number leaves out its own car only.
-- If a name is in the handling.meta twice, the last one counts. With `--to` it is the first one.
-- `--json` has `matched` (`from`, `to`, `guess`, `fields`, `left_out_records`) and `skipped` (`from`, `why`, `reason`,
-  `candidates`). `why` is one of `no_match`, `several`, `taken`, `kind`, `mass`, `no_records`, `no_fields` and
-  `bad_number`.
+- A car that takes its values from one you change is changed too, so its name is in that line: `COMET -> stanierg2, 13
+  fields, also changes police and 0x5B5B87E2, which use its values`. A car with its own values is not changed.
+- The list ends with the cars that were left out and why. A bad number leaves out its own car only. So does a mass that
+  is not above 0.
+- An item with no name, or one that isn't a `CHandlingData`, is in that list too, so the counts add up to the file's items.
+- If a name is in the handling.meta twice, the last one counts and the others are left out. With `--to` it is the first
+  one.
+- If no car can be converted, you get the list, then an error, and nothing is written.
+- `--json` has `matched` (`from`, `to`, `guess`, `kind_unknown`, `also_changes`, `fields`, `left_out_records`) and
+  `skipped` (`from`, `why`, `reason`, `candidates`). `why` is one of `no_match`, `several`, `taken`, `kind`, `mass`,
+  `no_records`, `no_fields`, `bad_number`, `not_handling`, `no_name` and `twice`. `file` is `null` if nothing was written.
 - The game folder is only read. The patch is tried on the game's file in memory before it is written.
 
 One car, with `--to`:
 
 - `--car NAME` picks the car when the file has more than one. Without it the command stops and lists the cars.
+- GTA VI cars that take their values from the car you name change too. This way reads no game file, so it can't say which
+  ones. `--game` names them.
 - The GTA VI car needs its own handling records. If it takes one from another car, `mod pack` says the path finds
   nothing.
 
