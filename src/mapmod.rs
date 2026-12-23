@@ -935,7 +935,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
 fn nothing(left: &Left, idle: Option<String>, missing: &[String]) -> String {
     let stock = (!missing.is_empty()).then(|| format!("{STOCK}: {}. Export them into the folder and run this again", missing.join(", ")));
     let more: String = idle.into_iter().chain(stock).map(|n| format!(" {n}.")).collect();
-    format!("the maps place no model that is in the folder, so there is nothing to build. {}{more}", listed(left))
+    format!("the maps place nothing that can be built. {}{more}", listed(left))
 }
 
 /// What was left out, in one line.

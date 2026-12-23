@@ -1592,9 +1592,9 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 - It reads the files of GTA V Legacy. If the mod has a version for Enhanced and one for Legacy, it takes the Legacy one.
 
 `vicerpf gta5 addon-map <mod folder> --game <game folder> --name my_place --at x,y,z -o <folder>` turns a GTA V map mod
-into one more place in GTA VI. Its models get names of their own, so no model of the game changes. The command itself has
-not been tried in the game yet. A house, a garage and a bridge made in the same steps by hand were: the player stood on
-them, and they came and went by distance (2026-12-23).
+into one more place in GTA VI. Its models get names of their own, so no model of the game changes. A garage the
+command made was tried in the game: the player stood on its floor, and it came and went by distance (2026-12-23). A house
+and a bridge made in the same steps by hand did the same.
 
 ```
 vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 -o my_place
