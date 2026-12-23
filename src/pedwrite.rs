@@ -492,7 +492,7 @@ pub(crate) mod tests {
         if two_sets {
             all.extend([(17, 4, 0x1C, 7, 0x26), (20, 16, 0x03, 8, 0x13), (21, 16, 0x03, 9, 0x13), (24, 4, 0x1C, 1, 0x26), (26, 4, 0x1C, 13, 0x26), (28, 4, 0x26, 3, 0x28), (33, 16, 0x02, 17, 0x12)]);
         } else {
-            all.extend([(20, 4, 0x1E, 8, 0x29), (24, 4, 0x1C, 1, 0x26), (26, 4, 0x1C, 13, 0x26), (28, 8, 0x10, 3, 0x42), (33, 8, 0x0A, 17, 0x32)]);
+            all.extend([(20, 4, 0x1E, 8, 0x29), (24, 4, 0x1C, 1, 0x26), (26, 4, 0x1C, 13, 0x26), (28, 8, 0x10, 3, 0x42), (29, 4, 0x26, 4, 0x28), (33, 8, 0x0A, 17, 0x32)]);
         }
         all
     }
@@ -691,8 +691,8 @@ pub(crate) mod tests {
                 match s {
                     0 => assert_eq!(word32(&out, vd + 4 * 20), (at as u32 + 4 * n as u32 - 64) << 8 | 0x99),
                     9 => assert!((0..n).all(|k| word32(value(k), 0) >> 30 == if mesh.shape.vertices[k].tangent[3] > 0.0 { 3 } else { 0 })),
-                    // the value most of the old vertices had
-                    24 | 33 => assert!((0..n).all(|k| value(k).iter().all(|&b| b == 0x40 + s as u8))),
+                    // the value most of the old vertices had; the meshes have no second set of texture coordinates
+                    24 | 29 | 33 => assert!((0..n).all(|k| value(k).iter().all(|&b| b == 0x40 + s as u8))),
                     26 => assert!((0..n).all(|k| value(k) == [0, 0, 0x5A, 0x5A])),
                     _ => {}
                 }

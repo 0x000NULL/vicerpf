@@ -147,6 +147,9 @@ fn pick<'a>(ped: &'a Ped, wear: &[String]) -> Result<(Vec<&'a Part>, Vec<(String
     let worn = |p: &Part| p.component.and_then(|c| best[c.0]);
     // the most triangles of a part that is there for nothing to be worn
     let nothing = if best.iter().flatten().any(|p| triangles(p) > 2) { 2 } else { 0 };
+    if let Some(p) = (0..COMPONENTS.len()).filter(|&c| asked[c]).filter_map(|c| best[c]).find(|p| triangles(p) <= nothing) {
+        bail!("{} has nothing to wear in it, it is empty or a placeholder: leave it out of --wear, or name another one", p.name);
+    }
     left.extend(ped.parts.iter().filter_map(|p| {
         let b = worn(p)?;
         Some((p.name.clone(), match triangles(b) {
@@ -291,9 +294,6 @@ fn one_picture(parts: &[&Part], ytd: &[u8]) -> Result<(Vec<Vec<Geometry>>, Image
     Ok((geometries, image, grey))
 }
 
-/// `vicerpf gta5 ped`: writes the part, and says which textures it needs and what was left out. `picture` is the PNG to
-/// write its textures to, and the `.ytd` they come from when it is not the one next to the `.ydd`.
-#[allow(clippy::too_many_arguments)]
 /// The body of the `parts` on the bones `to`, and the texture of each part. `geometries`: those of the parts with their
 /// textures in one picture.
 #[allow(clippy::type_complexity)]
@@ -378,6 +378,9 @@ fn left_out(left: &[(String, String)]) -> Vec<String> {
     whys.into_iter().map(|w| format!("left out, {w}: {}", left.iter().filter(|l| l.1 == w).map(|l| l.0.as_str()).collect::<Vec<_>>().join(", "))).collect()
 }
 
+/// `vicerpf gta5 ped`: writes the part, and says which textures it needs and what was left out. `picture` is the PNG to
+/// write its textures to, and the `.ytd` they come from when it is not the one next to the `.ydd`.
+#[allow(clippy::too_many_arguments)]
 pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, emptied: &[PathBuf], picture: Option<(&Path, Option<&Path>)>, out: &Path, json: bool) -> Result<()> {
     let load = |p: &Path| std::fs::read(p).with_context(|| p.display().to_string());
     ensure!(!out.exists(), "{} is there already: give another file", out.display());
@@ -563,6 +566,8 @@ mod tests {
         let (parts, left) = pick(&ped, &[]).unwrap();
         assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["head_000_r"]);
         assert_eq!(left.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect::<Vec<_>>(), [("uppr_000_u", "it is a placeholder of 1 triangle"), ("uppr_001_u", "uppr_000_u is the first of its kind, and is empty")]);
+        // asking for it by name is an error, not a ped with nothing there
+        assert_eq!(pick(&ped, &["uppr_000_u".into()]).unwrap_err().to_string(), "uppr_000_u has nothing to wear in it, it is empty or a placeholder: leave it out of --wear, or name another one");
         // and so is one with no triangles
         ped.parts[0].geometries[0].indices.clear();
         let (parts, left) = pick(&ped, &[]).unwrap();

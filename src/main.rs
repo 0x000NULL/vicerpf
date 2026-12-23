@@ -252,7 +252,7 @@ enum Gta5Cmd {
     AddonPed {
         /// The ped's .ydd, or the folder it is in. The ped is one .ydd with its .ytd and .yft beside it
         ped: PathBuf,
-        /// The game's ped to build it on: one that wears a single piece
+        /// The game's ped to build it on: its bones, walk and voice. Any ped with the right build, man or woman
         #[arg(long, default_value = "cs_ricardo_diaz")]
         to: String,
         /// The new ped's name: 1 to 24 of a to z, 0 to 9 and _ (default: the name of the .ydd)

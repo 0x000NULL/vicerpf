@@ -37,6 +37,9 @@ const LEVELS: [&str; 3] = ["", "+hi", "+lo"];
 const RECORD: usize = 0x180;
 const PLACE: usize = 24;
 const ROW: usize = 0x20;
+/// The ped whose clothes a new body goes in when its donor wears more than one piece: the only one of the game's 1,463
+/// named peds that wears a single piece for its whole body.
+const ONE_PIECE: &str = "cs_ricardo_diaz";
 
 /// What `ped copy` is asked for.
 pub struct Copy<'a> {
@@ -495,7 +498,7 @@ fn installed(xml: &str) -> Result<String> {
                 + &bytes("4B621302", "0700000000000000"),
         ),
     ];
-    ensure!(!xml.contains(&format!("0x{:08X}", of("pack"))), "the game's install.dat already has a pack of ours");
+    ensure!(!xml.contains(&format!("0x{:08X}", of("pack"))), "the game's install.dat already has a pack of peds made with vicerpf: uninstall that mod first, and make all your peds in one folder");
     let made = "install.dat is of another make than the one this was written for";
     let map = xml.find("\n  <_0xB0A4DA95>\n").context(made)?;
     let end = map + xml[map..].find("\n  </_0xB0A4DA95>\n").context(made)?;
@@ -594,13 +597,25 @@ fn stock(ctx: &Ctx, game: &Path, top: &str, rest: &str) -> Result<Vec<u8>> {
     a.read(&ctx.exe, &e.with_context(|| format!("{rest} is not an entry"))?)
 }
 
+/// What the new ped `record` wears: the outfits and kits of the game's ped `of`.
+fn clothes(ctx: &Ctx, kits: &Archive, kitped: &[u8], of: &str, record: Vec<u8>) -> Result<Donor> {
+    let rows = Outfits::of(kitped)?.rows(kitped, joaat(of))?.with_context(|| format!("{of} has no outfits, so it is not a ped that can be copied yet: use another one"))?.to_vec();
+    let kit = kits.entries.iter().find(|e| e.name == name64(of)).with_context(|| format!("{of} has no kits of its own, so it is not a ped that can be copied yet: use another one"))?;
+    let kits = change(ctx, kits, kit)?;
+    let xml = pso::to_xml(&kits.bytes, kits.bytes.len() as u64, &Dict(&|_| None))?.context("the donor's kits are not PSO data")?;
+    Ok(Donor { record, rows, names: Kits::of(&xml)?, kits, xml })
+}
+
 /// The files below `dir`, by their paths with `/`.
 fn files_of(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let (mut out, mut todo) = (BTreeMap::new(), vec![dir.to_path_buf()]);
     while let Some(d) = todo.pop() {
         for f in std::fs::read_dir(&d).with_context(|| format!("reading {}", d.display()))? {
-            let p = f?.path();
-            if p.is_dir() {
+            let f = f?;
+            let (p, kind) = (f.path(), f.file_type()?);
+            // a link could lead back up
+            ensure!(!kind.is_symlink(), "{} is a link: this folder has only the files vicerpf wrote", p.display());
+            if kind.is_dir() {
                 todo.push(p);
             } else {
                 out.insert(p.strip_prefix(dir)?.to_string_lossy().replace('\\', "/"), std::fs::read(&p).with_context(|| format!("reading {}", p.display()))?);
@@ -682,12 +697,14 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     ensure!(record(&metapeds, name)?.is_none(), "the game already has a ped {name}");
     let found = record(&metapeds, &donor)?.with_context(|| format!("the game has no ped {donor}"))?.to_vec();
     let kitped = stock(ctx, c.game, "packs", &format!("packs/base/data/kitped_definitions{mt}")).context("the table of outfits")?;
-    let rows = Outfits::of(&kitped)?.rows(&kitped, joaat(&donor))?.with_context(|| format!("{donor} has no outfits, so it is not a ped that can be copied yet: use another one"))?.to_vec();
     let (kits, _) = catalog::open_top(ctx, c.game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
-    let kit = kits.entries.iter().find(|e| e.name == name64(&donor)).with_context(|| format!("{donor} has no kits of its own, so it is not a ped that can be copied yet: use another one"))?;
-    let bytes = change(ctx, &kits, kit)?;
-    let xml = pso::to_xml(&bytes.bytes, bytes.bytes.len() as u64, &Dict(&|_| None))?.context("the donor's kits are not PSO data")?;
-    let d = Donor { record: found, rows, names: Kits::of(&xml)?, kits: bytes, xml };
+    let mut d = clothes(ctx, &kits, &kitped, &donor, found.clone())?;
+    let mut dress = donor.clone();
+    if matches!(c.body, Some(Body::Made(_))) && d.names.pieces.len() != 1 {
+        // the bones, the walk and the voice are in the record, the clothes are not: a ped of any build can wear these
+        dress = ONE_PIECE.into();
+        d = clothes(ctx, &kits, &kitped, &dress, found)?;
+    }
 
     // what is there already
     let mut files = if there.is_some() { files_of(c.out)? } else { BTreeMap::new() };
@@ -710,17 +727,19 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     if own {
         let names = Names::of(name);
         let paint = name64(&names.picture);
-        let [piece] = d.names.pieces[..] else { bail!("{donor} wears {} pieces: a body or picture of your own needs a donor with one piece for the whole body, like cs_ricardo_diaz", d.names.pieces.len()) };
+        let [piece] = d.names.pieces[..] else { bail!("{dress} wears {} pieces: a body or picture of your own needs a donor with one piece for the whole body, like {ONE_PIECE}", d.names.pieces.len()) };
+        ensure!(c.body.is_none() || !(d.names.normals.is_empty() || d.names.masks.is_empty()), "{dress}'s clothes name no bump or no mask picture, so a new body in them would be black: use another donor");
         let (new, keys) = own_kits(&kit.bytes, &d.names, name, &names, c.body.is_some())?;
-        ensure!(kits_xml(&d.xml, &kit.bytes, &new, &d.names, name, &names, c.body.is_some())?, "the kits of {donor} did not come out as they should: use another donor");
+        ensure!(kits_xml(&d.xml, &kit.bytes, &new, &d.names, name, &names, c.body.is_some())?, "the kits of {dress} did not come out as they should: use another donor");
         kit.bytes = new;
+        ensure!(rows.chunks_exact(ROW).all(|r| keys.iter().any(|k| r[4..8] == k.0[..])), "an outfit of {dress} is made of a kit that is not in its kits: use another donor");
         rows = swapped(&rows, &keys).0;
 
         // the piece, from the game or from --body, at each level of detail
         let path = catalog::metaped_paths(ctx, c.game, &[piece])?.pop().context("the donor's piece")?;
         let (folder, file) = path.rsplit_once('/').context("the donor's piece")?;
         let (base, dd) = file.rsplit_once('.').context("the donor's piece")?;
-        ensure!(name64(base) == piece, "the name of {donor}'s piece {base} is not known: use another donor");
+        ensure!(name64(base) == piece, "the name of {dress}'s piece {base} is not known: use another donor");
         let (models, _) = ctx.open(folder)?;
         let mut from = 0;
         let theirs = |l: &str| {
@@ -743,7 +762,7 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
         for (i, l) in LEVELS.iter().enumerate() {
             let f = format!("{base}{l}.{dd}");
             let (virt, bytes) = match c.body {
-                Some(Body::Folder(b)) => modpack::resource_file(std::fs::read(b.join(&f)).with_context(|| format!("{} has no {f}: --body is the folder of the three pieces made with {donor}", b.display()))?),
+                Some(Body::Folder(b)) => modpack::resource_file(std::fs::read(b.join(&f)).with_context(|| format!("{} has no {f}: --body is the folder of the three pieces made with {dress}", b.display()))?),
                 Some(Body::Made(_)) => modpack::resource_file(made[i].clone()),
                 None => {
                     let e = theirs(l)?;
@@ -799,7 +818,7 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     let ours: Vec<String> = peds.iter().filter(|p| p.2).map(|p| p.0.clone()).collect();
     inside.extend(texts(&ours).into_iter().map(|(n, t)| named(ctx, &n, t.into_bytes(), None)));
     let sum = (pack.kits.len(), pack.models.len());
-    inside.push(named(ctx, &format!("data/{PACK}_kits.rpf"), archive(ctx, &kits, &format!("{PACK}_kits"), pack.kits, Some(name64(&donor)))?, None));
+    inside.push(named(ctx, &format!("data/{PACK}_kits.rpf"), archive(ctx, &kits, &format!("{PACK}_kits"), pack.kits, Some(name64(&dress)))?, None));
     if !pack.models.is_empty() {
         // a plain copy added to peds with pieces: any archive of pieces does as a pattern
         let (a, piece) = match like {
@@ -848,7 +867,7 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
         });
         c.notes.iter().for_each(|n| println!("  {n}"));
         println!("Put it in the game in two steps, with the game closed:");
-        println!("  1. copy the folder {} into your mods folder", c.out.join("own").join("rpf").display());
+        println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from other peds, stop: the new one would take its place. Make all your peds in one folder", c.out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
         println!("  2. vicerpf mod install \"{}\" \"{}\"", c.game.display(), c.out.join("package").display());
     }
     Ok(())

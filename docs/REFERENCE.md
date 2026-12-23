@@ -1278,7 +1278,8 @@ moves with the same animations, and the donor's outfits.
 2. Run the command. To add a second ped, run it again with the same `-o`. All the peds go in one pack, because the game
    keeps only the last table of outfits it reads.
 3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder. `mod install` can't carry a whole new
-   pack yet, so do this before the next step.
+   pack yet, so do this before the next step. If the mods folder already has a `pack\q` from other peds, stop: the new
+   one would take its place and those peds would be gone. Make all your peds in one folder.
 4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
 5. Spawn the ped by its name, with a trainer or a script.
 
@@ -1499,12 +1500,14 @@ vicerpf gta5 addon-ped "C:\Mods\my ped" --game "C:\Games\GTA6" -o my_peds
 1. Put the ped's `.ydd`, `.ytd` and `.yft` in one folder, all with the same name. That name becomes the ped's name in
    GTA VI, or give another one with `--name`. Files ending in `_p` have the ped's hats and glasses, which are left out.
 2. Run the command. For a second ped, run it again with the same `-o`.
-3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder.
+3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder. If that has a `pack\q` from other peds,
+   stop: the new one would take its place. Make all your peds in one folder.
 4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
 5. Spawn the ped by its name, with a trainer or a script.
 
 - `--to` names the game's ped it is built on, `cs_ricardo_diaz` if you don't say. It gives the skeleton, the walk and
-  the voice, so pick another one for a ped of another build. It has to wear one piece for its whole body.
+  the voice, so pick a woman for a woman. The body itself always goes in the clothes of `cs_ricardo_diaz`, because no
+  other ped of the game wears a single piece. Another ped than `cs_ricardo_diaz` has not been tried in the game yet.
 - Many peds have a choice of hair and clothes. The ped wears the lowest number of each, or the ones you name:
   `--wear uppr_003_u --wear hair_002_u`. The list of what was left out has the names. Run it again with another
   `--name` for a second look of the same ped.
