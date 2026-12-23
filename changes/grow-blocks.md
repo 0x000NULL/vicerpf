@@ -4,3 +4,5 @@
   game yet. `mod check`, `mod pack` (with `--loose` too) and `verify --deep` now name such a file,
   and `add`, `replace`, `repack` and MCP `patch` refuse it. They check the textures of a dictionary and the vertices
   and meshlets of a model, at every level of detail, too. Make it again from its XML or `.glb`.
+- An edit that would take a PSO resource's virtual block past 256 MiB is refused now. The limit was 2 GiB, but the
+  pointers in the file only reach 256 MiB.

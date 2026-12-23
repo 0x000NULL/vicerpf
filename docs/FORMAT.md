@@ -1885,7 +1885,8 @@ items have no known size is hex in the XML, reference and all, so the copy keeps
 same items. A copied item that holds a hash map (type 117) is refused. After the last item or pair of the edit the virtual block is padded, once, to a whole 64 KiB when it
 would otherwise take one memory block more than before (the page map has a slot for each) or when one of the moved
 regions would lie across two memory blocks (Memory map of a resource). A block that was whole 64 KiB is padded again
-by the next edit, which adds after the padding. Then the used size (+0x4E) is
+by the next edit, which adds after the padding. An edit that would take the virtual block past 256 MiB is refused:
+its pointers start at 0x50000000 and the physical block's at 0x60000000. Then the used size (+0x4E) is
 written as 0, since a nonzero one would free the moved regions (Text tables, the used size). An
 item marked `<Item delete="1">` is taken out: the items after it move down in place, the freed end is
 zeroed and the count goes down. Not taken: items for an empty array. An item put in before the end, or
