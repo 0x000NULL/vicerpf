@@ -298,7 +298,7 @@ pub fn check(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<()> {
 /// What the table of an archive says of a map (`.zmap`): the game reads it there before it opens the file.
 #[derive(Clone, PartialEq, Debug)]
 pub struct MapRow {
-    /// the block of its boxes (`BLOCK_MAP`) and its list
+    /// the block of its boxes (`BLOCK_MAP`) and its list; not read when the archive has no column for it
     pub map: Vec<u8>,
     /// the block of the interior it places (`BLOCK_INTERIOR`) and its list: without it the game gives that interior no collision
     pub interior: Option<Vec<u8>>,
@@ -520,8 +520,9 @@ fn array_len(col: u64, v: &[u8]) -> usize {
 /// each block with its list. `kinds` are the kinds of block of the archive (`block_kinds`).
 fn drop_arrays(toc: &mut [u8], kinds: &[u64], items: &mut [Item], runs: &mut Vec<(u64, usize, usize)>, mut starts: Vec<(u64, usize, usize)>) -> Result<()> {
     if runs.iter().any(|r| r.0 == COL_BLOCKS) {
-        // what the new ones may come to: a broken table can name the same bytes any number of times
-        let mut left = runs.iter().filter(|r| r.0 == COL_BLOCKS).map(|r| r.2 - r.1).sum::<usize>().saturating_mul(16);
+        // what the new ones may come to: a broken table can name the same bytes any number of times, and a good one
+        // holds equal ones once
+        let mut left = runs.iter().filter(|r| r.0 == COL_BLOCKS).map(|r| r.2 - r.1).sum::<usize>().saturating_mul(16).max(64 << 20);
         for it in items.iter_mut() {
             let Some(i) = it.raw.iter().position(|r| r.0 == COL_BLOCKS) else { continue };
             // the places of the array and of the value (`Archive::raw_toc`): the blocks are at offsets from the value
@@ -2631,7 +2632,7 @@ mod tests {
         // and count the block has of its list
         let run_list = |n: u32, count: u32, at: u32, len: u32, key: u32, list: [u32; 2]| {
             let mut toc: Vec<u8> = (0..n).flat_map(|_| [key, at, len].map(u32::to_le_bytes).concat()).collect();
-            toc.resize(0x1000, 0);
+            toc.resize(if n == 100 { 1 << 20 } else { 0x1000 }, 0);
             if let Some(b) = toc.get_mut(at as usize + 0x1C..at as usize + 0x24) {
                 b.copy_from_slice(&list.map(u32::to_le_bytes).concat());
             }
@@ -2650,7 +2651,7 @@ mod tests {
             assert!(e.contains(says), "{e}");
         }
         assert!(format!("{:#}", run(1, 1, 0x800, 0x20).unwrap_err()).contains("only 32 bytes"));
-        for (r, says) in [(run(1, u32::MAX, 0x800, 0x68), "an array of blocks"), (run(1, 1, 0xFF0, 0x68), "a block runs past"), (run(100, 100, 0x800, 0x800), "far more")] {
+        for (r, says) in [(run(1, u32::MAX, 0x800, 0x68), "an array of blocks"), (run(1, 1, 0xFF0, 0x68), "a block runs past"), (run(100, 100, 0x800, 0xF_0000), "far more")] {
             assert!(format!("{:#}", r.unwrap_err()).contains(says));
         }
         // a run of no bytes, its one array without elements at the table's end: the value goes, and so does the run

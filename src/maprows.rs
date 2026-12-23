@@ -195,11 +195,11 @@ fn files_for<'t>(uses: Vec<u64>, find: &mut dyn FnMut(u64) -> Result<Option<(u32
     Ok((files, unknown))
 }
 
-/// The interior a map places, if any. `table`: whether the archive's table has a column for maps.
-fn placed(map: Node<'_>, table: bool) -> Result<Option<Node<'_>>> {
+/// The interior a map places, if any. `blocks`: whether the archive's table has a column for it.
+fn placed(map: Node<'_>, blocks: bool) -> Result<Option<Node<'_>>> {
     let l: Vec<Node> = items(map, THINGS)?.into_iter().filter(|t| is(*t, PLACED)).collect();
     ensure!(l.len() < 2, "it places {} interiors, and the table has room for one a map: put each in a .zmap of its own", l.len());
-    ensure!(l.is_empty() || table, "it places an interior, and the archive's table has no place for one, which the game takes its collision by: put the .zmap in an archive that has maps with interiors");
+    ensure!(l.is_empty() || blocks, "it places an interior, and the archive's table has no place for one, which the game takes its collision by: put the .zmap in an archive that has maps with interiors");
     Ok(l.first().copied())
 }
 
@@ -240,7 +240,10 @@ pub(crate) fn map_rows(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits:
     if !changes.iter().any(new) {
         return Ok(Vec::new());
     }
-    let table = [rpf::COL_BLOCKS, rpf::COL_EA2E, rpf::COL_PARENT].iter().any(|h| a.columns.iter().any(|c| c.0 == *h));
+    let has = |h: u64| a.columns.iter().any(|c| c.0 == h);
+    // some archives have a place for the type files and the parent, and none for the boxes and the interior
+    let blocks = has(rpf::COL_BLOCKS);
+    let table = blocks || has(rpf::COL_EA2E) || has(rpf::COL_PARENT);
     let virt = |c: &write::Change| c.virt.unwrap_or(c.bytes.len() as u64);
     let mut ours = Vec::new();
     for (n, c) in changes.iter().enumerate().filter(|(_, c)| table && is_ext(c.ty, "typ")) {
@@ -281,6 +284,7 @@ pub(crate) fn map_rows(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits:
     let (mut rows, mut warnings) = (Vec::new(), Vec::new());
     for (n, c) in changes.iter().enumerate().filter(|(_, c)| new(c)) {
         let key = (c.name, c.ty);
+        rows.retain(|r: &(Key, MapRow)| r.0 != key); // of two mods with one map the last one is written
         let mut row = || -> Result<Option<MapRow>> {
             let x = match xml(&c.bytes, virt(c)) {
                 Err(_) if !table => return Ok(None), // the table says nothing of it either way
@@ -292,7 +296,7 @@ pub(crate) fn map_rows(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits:
             if !is(map, MAP) {
                 return Ok(None);
             }
-            let placed = placed(map, table)?;
+            let placed = placed(map, blocks)?;
             if !table {
                 return Ok(None);
             }
@@ -312,11 +316,6 @@ pub(crate) fn map_rows(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits:
                 let more = if unknown.len() > 1 { format!(" and {} more", unknown.len() - 1) } else { String::new() };
                 warnings.push(format!("{}: no type file (.ztyp) here describes {first:016x}{more}, so the map's row names none for it. The game shows it only when something else loads its type file. Put yours in the same archive, under its full name", label(n)));
             }
-            for t in types.iter().filter(|t| kept.contains(t)) {
-                let name = changes.iter().position(|c| is_ext(c.ty, "typ") && c.hash32 == Some(*t)).map(label);
-                let name = name.or_else(|| a.entries.iter().find(|e| is_ext(e.ty, "typ") && e.hash32 == Some(*t)).map(|e| ctx.name(e)));
-                warnings.push(format!("{}: its type file {} has the tag DLC_ITYP_REQUEST, and the game doesn't load a map with such a type file. Add the type file under a new name, without --like or like an entry that has no tag", label(n), name.unwrap_or_else(|| format!("_0x{t:08X}"))));
-            }
             if types.len() > TYPE_FILES {
                 warnings.push(format!("{}: the map uses {} type files (.ztyp), and the game reads only {TYPE_FILES}", label(n), types.len()));
             }
@@ -327,8 +326,13 @@ pub(crate) fn map_rows(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits:
                     }
                 }
             }
+            for t in types.iter().filter(|t| kept.contains(t)) {
+                let name = changes.iter().position(|c| is_ext(c.ty, "typ") && c.hash32 == Some(*t)).map(label);
+                let name = name.or_else(|| a.entries.iter().find(|e| is_ext(e.ty, "typ") && e.hash32 == Some(*t)).map(|e| ctx.name(e)));
+                warnings.push(format!("{}: its type file {} has the tag DLC_ITYP_REQUEST, and the game doesn't load a map with such a type file. Add the type file under a new name, without --like or like an entry that has no tag", label(n), name.unwrap_or_else(|| format!("_0x{t:08X}"))));
+            }
             Ok(Some(MapRow {
-                map: map_block(map, &name64)?,
+                map: if blocks { map_block(map, &name64)? } else { Vec::new() },
                 interior: placed.map(|p| interior_block(map, p)).transpose()?,
                 types,
                 parent: hash(map, 0x6C0F_9C8C)?,
