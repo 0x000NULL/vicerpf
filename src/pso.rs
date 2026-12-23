@@ -16,6 +16,7 @@
 //! | 16, 17, 18, 19, 20, 21, 22, 23 | s8, u8, s16, u16, s32, u32, s64, u64 |
 //! | 32, 33 | f16, f32 |
 //! | 48, 49, 50, 51, 52, 53, 54 | 2, 3, 3, 4, 4 floats (8, 16, 12, 16, 16 bytes), 3x4 and 4x4 floats |
+//! | 66 | text: a u64 reference to characters that a zero byte ends (`Doc::pointed`) |
 //! | 68 | text, 16 bytes: up to 14 bytes in place, longer in the block of characters (`Doc::string`) |
 //! | 74, 75 | 32-bit name hash (joaat) |
 //! | 77 | 32-bit hash of a name in a namespace, the low 6 bits of sub (29: a text label in the item catalogs) |
@@ -28,7 +29,7 @@
 //! | 113 | map { u8 1, 7 bytes, u64 ref, u16 count, u16 capacity }: count structs of the type of the block ref points into |
 //! | 117 | hash map { u32 groups, u32 count, u64 ref } (`Doc::hash_map`); each pair an `<Item key="...">` with its `<value>`, an empty one `n="0"` |
 //!
-//! Other types (8, 12, 66, 79, 83, 99, 101, ...) are shown as hex. The XML holds
+//! Other types (8, 12, 79, 83, 99, 101, ...) are shown as hex. The XML holds
 //! one element per value, in order; converting back walks the same order and writes only the values
 //! whose text changed, in place, so an unedited file gives the same bytes. References can not change;
 //! items may be added to an array or a map, anywhere in it (`grown`). XML whose root element has no `block` attribute was written before the
@@ -215,8 +216,8 @@ fn key_hash(ty: u8, k: u64) -> u64 {
 }
 
 thread_local! {
-    /// What is shown as earlier builds showed it, while XML they wrote is applied (`apply`): 0 nothing; 1 text (type 68), and
-    /// a list of it, as hex; 2 as builds up to 0.9.9, hash maps of a hash to a reference only, and an empty one as hex too;
+    /// What is shown as earlier builds showed it, while XML they wrote is applied (`apply`): 0 nothing; 1 text (types 66 and 68),
+    /// and a list of it, as hex; 2 as builds up to 0.9.9, hash maps of a hash to a reference only, and an empty one as hex too;
     /// 3 as builds up to 0.9.4, type 77 as hex too.
     static BEFORE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
@@ -227,6 +228,7 @@ fn size(ty: u8) -> Option<usize> {
         18 | 19 | 32 | 97 => 2,
         20 | 21 | 33 | 74 | 75 | 98 => 4,
         77 if BEFORE.get() < 3 => 4,
+        66 if BEFORE.get() < 1 => 8,
         68 if BEFORE.get() < 1 => 16,
         22 | 23 | 48 | 7 => 8,
         50 => 12,
@@ -247,10 +249,15 @@ fn is_long(b: &[u8]) -> bool {
     b[15] & 0x80 == 0 && b[..7].iter().any(|&x| x != 0)
 }
 
+/// The bytes that hex digits, two for each, stand for.
+fn unhex(t: &str) -> Option<Vec<u8>> {
+    let t = Some(t).filter(|t| t.len() % 2 == 0 && t.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    (0..t.len() / 2).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
 /// The 16 bytes that 32 hex digits stand for.
 fn hex16(t: &str) -> Option<Vec<u8>> {
-    let t = Some(t).filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit()))?;
-    (0..16).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()
+    unhex(t).filter(|b| b.len() == 16)
 }
 
 fn f16_to_f32(h: u16) -> f32 {
@@ -595,7 +602,7 @@ impl<'a> Doc<'a> {
 
     /// `size`, but for text of the older form, whose layout is not known: it stays hex, and so does a list of it.
     fn sized(&self, ty: u8) -> Option<usize> {
-        size(ty).filter(|_| ty != 68 || !self.be)
+        size(ty).filter(|_| !matches!(ty, 66 | 68) || !self.be)
     }
 
     /// The text of a value of type 68, its 16 bytes given. In place when the last byte has its top bit set: its low 7 bits
@@ -625,6 +632,21 @@ impl<'a> Doc<'a> {
             }
         };
         Ok(std::str::from_utf8(chars).ok().filter(|t| !t.chars().any(unshowable)).map(str::to_string))
+    }
+
+    /// The text of a value of type 66, its 8 bytes given: a reference to characters that a zero byte ends, in a block of
+    /// type 0x10. Also how many bytes were read to find that zero. None for null and for a reference to anything but
+    /// the start of a text that XML would give back: these stay hex, as they were before this was read.
+    fn pointed(&self, b: &[u8]) -> (Option<String>, usize) {
+        let r = u64::from_le_bytes(b[..8].try_into().unwrap());
+        let Some((0x10, p, end)) = self.reference(r).ok().flatten() else { return (None, 0) };
+        // the first in the block, or right after another's zero
+        if r >> 20 & 0xF_FFFF_FFFF != 0 && self.d[p - 1] != 0 {
+            return (None, 0);
+        }
+        let chars = &self.d[p..end];
+        let Some(n) = chars.iter().position(|&x| x == 0) else { return (None, chars.len()) };
+        (std::str::from_utf8(&chars[..n]).ok().filter(|t| !t.chars().any(unshowable)).map(str::to_string), n + 1)
     }
 
     fn walk_struct(&self, name: u32, at: usize, depth: usize, out: &mut Out) -> Result<()> {
@@ -678,6 +700,12 @@ impl<'a> Doc<'a> {
                 self.fits(out)?;
             }
             hex = self.string(b)?.is_none();
+        }
+        if ty == 66 && !hex {
+            let (text, read) = self.pointed(&self.d[at..at + len]);
+            out.cost += read;
+            self.fits(out)?;
+            hex = text.is_none();
         }
         if let Some((x, dict)) = &mut out.xml {
             let text = self.show(at, ty, len, extra, Some(dict));
@@ -832,7 +860,11 @@ impl<'a> Doc<'a> {
                 name.unwrap_or_else(|| v.to_string())
             }
             _ => {
-                let text = if ty == 68 { self.string(b).ok().flatten() } else { None };
+                let text = match ty {
+                    66 if self.decoded(66) => self.pointed(b).0,
+                    68 => self.string(b).ok().flatten(),
+                    _ => None,
+                };
                 text.unwrap_or_else(|| b.iter().map(|x| format!("{x:02x}")).collect())
             }
         }
@@ -896,7 +928,7 @@ impl<'a> Doc<'a> {
                     v.to_le_bytes()[..l.len].to_vec()
                 }
             },
-            68 => bail!("text is put in by `values`"),
+            66 | 68 => bail!("text is put in by `values`"),
             t => unreachable!("type {t} has no size"),
         };
         Ok(self.le(l.ty, &v))
@@ -940,6 +972,37 @@ impl<'a> Doc<'a> {
         Ok(NewText::Long(bi, t.to_string()))
     }
 
+    /// `new_text` for the value of type 66 at `at`, whose text always goes to a block of characters.
+    fn new_pointed(&self, text: &str, hex: bool, at: usize) -> Result<NewText> {
+        let t = if text.contains('\n') { text.trim() } else { text };
+        let cur = &self.d[at..at + 8];
+        // earlier builds showed the bytes up to the next member: those after the reference stay as they are
+        let set = |b: &[u8]| {
+            ensure!(self.d.get(at..at + b.len()).is_some_and(|c| c[8..] == b[8..]), "{t:?}: 16 hex digits expected, the bytes after them are not the value's");
+            Ok(if &b[..8] == cur { NewText::Same } else { NewText::Bytes(b[..8].to_vec()) })
+        };
+        if hex {
+            let b = unhex(t.trim()).filter(|b| b.len() >= 8).with_context(|| format!("{t:?}: 16 hex digits expected (to write text, take hex=\"1\" away)"))?;
+            return set(&b);
+        }
+        if self.pointed(cur).0.as_deref() == Some(t) {
+            return Ok(NewText::Same);
+        }
+        // the reference as hex, as a patch made for an earlier build sets it
+        if let Some(b) = unhex(t).filter(|b| b.len() >= 8 && self.pointed(b).0.is_some()) {
+            return set(&b);
+        }
+        if let Some(c) = t.chars().find(|&c| unshowable(c)) {
+            bail!("{t:?}: a text can not hold the character U+{:04X}", c as u32);
+        }
+        // the block its characters are in now, else the first block of characters
+        let own = (u32::from_le_bytes(cur[..4].try_into().unwrap()) & 0xF_FFFF) as usize;
+        let own = Some(own).filter(|&i| self.blocks.get(i.wrapping_sub(1)).is_some_and(|b| b.0 == 0x10));
+        let bi = own.or_else(|| self.blocks.iter().position(|b| b.0 == 0x10).map(|i| i + 1));
+        let bi = bi.with_context(|| format!("{t:?}: this file has no block of characters to put a text in"))?;
+        Ok(NewText::Long(bi, t.to_string()))
+    }
+
     /// The text builds before this one gave a value of type 48 (one f64) or 50 (two floats), which in
     /// their XML, unedited, changes nothing.
     fn shown_before(&self, l: &Leaf) -> Option<String> {
@@ -953,7 +1016,7 @@ impl<'a> Doc<'a> {
     }
 }
 
-/// What a value of type 68 becomes (`Doc::new_text`).
+/// What a value of type 66 or 68 becomes (`Doc::new_pointed`, `Doc::new_text`).
 enum NewText {
     Same,
     Bytes(Vec<u8>),
@@ -1594,16 +1657,17 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let mut res = d.to_vec();
     let mut long = Vec::new();
     for ((text, node), l) in texts.iter().zip(&leaves) {
-        if l.ty == 68 && doc.decoded(68) {
-            let to = &mut res[l.at..l.at + 16];
+        if matches!(l.ty, 66 | 68) && doc.decoded(l.ty) {
+            let to = &mut res[l.at..l.at + l.len];
             let at = || format!("<{}> (line {})", node.tag_name().name(), x.text_pos_at(node.range().start).row);
             let spaced = !text.contains('\n') && text.trim() != text && node.children().any(|c| c.is_comment());
             ensure!(!spaced, "{}: {text:?} has a comment, and a space at its start or end that may not be the text's: take the comment out", at());
-            let new = doc.new_text(text, node.attribute("hex") == Some("1"), &d[l.at..l.at + 16]);
+            let hex = node.attribute("hex") == Some("1");
+            let new = if l.ty == 66 { doc.new_pointed(text, hex, l.at) } else { doc.new_text(text, hex, &d[l.at..l.at + 16]) };
             match new.with_context(at)? {
                 NewText::Same => {}
                 NewText::Bytes(b) => to.copy_from_slice(&b),
-                NewText::Long(bi, t) => long.push((l.at, bi, t)),
+                NewText::Long(bi, t) => long.push((l.at, bi, l.ty, t)),
             }
             continue;
         }
@@ -1624,28 +1688,37 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     Ok(res)
 }
 
-/// `d` with each text of `long` (where its 16 bytes are, its block, the text) in its block: at the block's end,
-/// one right after the other as in the game's own files, each with a closing zero, and the 16 bytes pointed at it. Characters
+/// `d` with each text of `long` (where its value is, its block, its type, the text) in its block: at the block's end,
+/// one right after the other as in the game's own files, each with a closing zero, and the value pointed at it. Characters
 /// that are there already never change, as other values may point at them. Two values with the same text get one each: the
 /// reader counts a text for every value that has it (`fits`), so the file grows by as much.
-fn lengthen(mut d: Vec<u8>, virt: usize, mut long: Vec<(usize, usize, String)>) -> Result<Vec<u8>> {
+fn lengthen(mut d: Vec<u8>, virt: usize, mut long: Vec<(usize, usize, u8, String)>) -> Result<Vec<u8>> {
     let blocks: std::collections::BTreeSet<usize> = long.iter().map(|x| x.1).collect();
     let mut virt = virt;
     for bi in blocks {
-        let mut chars = Vec::new();
-        for (_, _, t) in long.iter().filter(|x| x.1 == bi) {
+        let doc = Doc::parse(&d, virt as u64)?.context("this PSIN file is not of the kind whose data converts")?;
+        let &(_, p, n) = doc.blocks.get(bi.wrapping_sub(1)).context("a text's block is not in the file")?;
+        // a text of type 66 has to come after a zero (`pointed`), which a block's last text may lack
+        let mut chars = vec![0; (n > 0 && d[p + n - 1] != 0 && long.iter().any(|x| x.1 == bi && x.2 == 66)) as usize];
+        let first = chars.len();
+        for (.., t) in long.iter().filter(|x| x.1 == bi) {
             chars.extend_from_slice(t.as_bytes());
             chars.push(0);
         }
-        let doc = Doc::parse(&d, virt as u64)?.context("this PSIN file is not of the kind whose data converts")?;
         let (mut out, nv, mut start, (from, by)) = append(&doc, &d, virt, bi, &chars, 1)?;
-        for (at, b, t) in &mut long {
+        start += first;
+        for (at, b, ty, t) in &mut long {
             if *at >= from {
                 *at += by;
             }
             if *b == bi {
                 let (r, n) = ((start as u64) << 20 | bi as u64, t.len() as u16);
                 start += t.len() + 1;
+                if *ty == 66 {
+                    // the top byte is not the reference's
+                    out[*at..*at + 7].copy_from_slice(&r.to_le_bytes()[..7]);
+                    continue;
+                }
                 out[*at..*at + 8].copy_from_slice(&r.to_le_bytes());
                 out[*at + 8..*at + 10].copy_from_slice(&n.to_le_bytes());
                 out[*at + 10..*at + 12].copy_from_slice(&(n + 1).to_le_bytes());
@@ -2697,6 +2770,160 @@ pub(crate) mod tests {
         let two: &[_] = &[(0xBDA5_F9F5, 0, 92, 1, 0), (0x100, 0, 68, 0, 0), (0x4C, 16, 92, 3, 0), (0x100, 0, 5, 0, 0xA1)];
         let list = |bi: u64, n: u8| [&[n, 0, 0, 0, n, 0, 0, 0][..], &bi.to_le_bytes()].concat();
         psin(&[(0x44, short("a")), (0xA1, u32s(&[10, 20, 30])), (0xC1, [list(1, 1), list(2, 3)].concat())], &[(0xA1, 4, &[(0x62, 0, 21, 0, 0)]), (0xC1, 0x20, two)], 3)
+    }
+
+    /// A value of type 66 that points at `at` of block `bi`, and a struct of two (0x61, 0x62) and a list of them (0x63).
+    pub(crate) fn to_text(bi: u64, at: u64) -> Vec<u8> {
+        (at << 20 | bi).to_le_bytes().to_vec()
+    }
+
+    const NAMED: &[(u32, u32, u8, u16, u32)] = &[(0x61, 0, 66, 0, 0), (0x62, 8, 66, 0, 0), (0x63, 16, 92, 3, 0), (0x100, 0, 66, 0, 0)];
+    const NAMES: &[u8] = b"banshee\0car_b\0";
+
+    fn named_root(one: &[u8], n: u32) -> Vec<u8> {
+        [one, &to_text(2, 0), &n.to_le_bytes(), &n.to_le_bytes(), &1u64.to_le_bytes()].concat()
+    }
+
+    /// Blocks: 1 the list, 2 the characters, 3 the root, 4 what comes after. Three values share one text.
+    pub(crate) fn named() -> Vec<u8> {
+        let list = [to_text(2, 0), to_text(2, 8), to_text(2, 7)].concat();
+        psin(&[(0x42, list), (0x10, NAMES.to_vec()), (0xC2, named_root(&to_text(2, 0), 3)), (0x4A, u32s(&[1, 2, 3]))], &[(0xC2, 0x20, NAMED)], 3)
+    }
+
+    #[test]
+    fn pointed_text_is_shown_and_changed() {
+        let mut d = named();
+        // the third is no start of a text: it points at the zero after one
+        let x = plain_xml(&d);
+        assert!(x.contains("  <_0x00000061>banshee</_0x00000061>\n  <_0x00000062>banshee</_0x00000062>\n"), "{x}");
+        assert!(x.contains("    <Item>banshee</Item>\n    <Item>car_b</Item>\n    <Item hex=\"1\">0200700000000000</Item>\n"), "{x}");
+        assert_eq!(apply(&d, 0, &x).unwrap(), d);
+        // the top byte of a reference stays
+        let at = d.windows(8).rposition(|w| w == to_text(2, 0)).unwrap() - 8;
+        d[at + 7] = 0xA5;
+        checksum(&mut d);
+        assert_eq!(plain_xml(&d), x);
+        for t in ["r32", "averylongcar15x", "", " a  b ", "h\u{e9} &lt;&amp;", "0200000000000000x", "00112233445566ff"] {
+            let y = x.replacen(">banshee<", &format!(">{t}<"), 1);
+            let e = apply(&d, 0, &y).unwrap();
+            assert_eq!(plain_xml(&e), y, "{t}");
+            let raw = t.replace("&lt;", "<").replace("&amp;", "&");
+            assert_eq!(block(&e, 0, 2), [NAMES, raw.as_bytes(), &[0]].concat(), "{t}");
+            let mut root = block(&d, 0, 3);
+            root[..7].copy_from_slice(&to_text(2, NAMES.len() as u64)[..7]);
+            assert_eq!(block(&e, 0, 3), root);
+            assert_eq!((block(&e, 0, 1), block(&e, 0, 4)), (block(&d, 0, 1), block(&d, 0, 4)));
+            let mut again = e.clone();
+            checksum(&mut again);
+            assert_eq!(again, e, "the checksum is right");
+            assert_eq!(apply(&e, 0, &y).unwrap(), e);
+        }
+        // two values with one new text, and items of the list, one put in between
+        let y = x.replace(">banshee<", ">r32<").replace("    <Item>car_b", "    <Item new=\"1\">car_c</Item>\n    <Item>car_b").replace("n=\"3\"", "n=\"4\"");
+        assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), y.replace("<Item new=\"1\">car_c", "<Item>car_c"));
+        for t in ["a\tb", "a\nb"] {
+            let e = format!("{:#}", apply(&d, 0, &x.replacen(">banshee<", &format!(">{t}<"), 1)).unwrap_err());
+            assert!(e.contains("_0x00000061") && e.contains("can not hold"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_reference_to_no_text_stays_hex() {
+        // no closing zero in its last text
+        let chars = b"ab\0\xE9\0c\td\0last";
+        let file = |one: &[u8]| psin(&[(0x42, to_text(2, 0)), (0x10, chars.to_vec()), (0xC2, named_root(one, 1))], &[(0xC2, 0x20, NAMED)], 3);
+        // null, inside a text, not UTF-8, a character XML can't hold, no zero, the block's end and past it, other blocks
+        for one in [vec![0; 8], to_text(2, 1), to_text(2, 3), to_text(2, 5), to_text(2, 9), to_text(2, 13), to_text(2, 14), to_text(1, 0), to_text(9, 0), to_text(0, 3)] {
+            let d = file(&one);
+            let x = plain_xml(&d);
+            let hex: String = one.iter().map(|b| format!("{b:02x}")).collect();
+            assert!(x.contains(&format!("<_0x00000061 hex=\"1\">{hex}</_0x00000061>")), "{x}");
+            assert_eq!(apply(&d, 0, &x).unwrap(), d);
+            let y = x.replacen(&format!(" hex=\"1\">{hex}"), ">r32", 1);
+            let e = apply(&d, 0, &y).unwrap();
+            assert_eq!(plain_xml(&e), y);
+            assert_eq!(block(&e, 0, 2), [&chars[..], b"\0r32\0"].concat(), "a zero ends the last text first");
+            let e = format!("{:#}", apply(&d, 0, &x.replacen(&hex, "r32", 1)).unwrap_err());
+            assert!(e.contains("take hex=\"1\" away"), "{e}");
+        }
+        // a file with no characters
+        let d = psin(&[(0x42, vec![0; 8]), (0x4A, u32s(&[1])), (0xC2, named_root(&[0; 8], 1))], &[(0xC2, 0x20, NAMED)], 3);
+        let e = format!("{:#}", apply(&d, 0, &plain_xml(&d).replacen(" hex=\"1\">0000000000000000", ">r32", 1)).unwrap_err());
+        assert!(e.contains("no block of characters"), "{e}");
+        // many values of one large text, clean or not
+        for end in [&[0][..], &[1, 0], &[]] {
+            let many = |n: u32| {
+                let rows = (0..n).flat_map(|_| to_text(2, 0)).collect::<Vec<_>>();
+                psin(&[(0x42, rows), (0x10, [&[b'x'; 60_000][..], end].concat()), (0xC2, named_root(&to_text(2, 0), n))], &[(0xC2, 0x20, NAMED)], 3)
+            };
+            let d = many(5);
+            assert_eq!(apply(&d, 0, &plain_xml(&d)).unwrap(), d);
+            let e = format!("{:#}", to_xml(&many(5000), 0, &Dict(&|_| None)).unwrap_err());
+            assert!(e.contains("more values than the file holds bytes"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_copied_item_gets_pointed_text_of_its_own() {
+        let item: &[_] = &[(0x51, 0, 66, 0, 0), (0x52, 8, 82, 2, 0), (0x100, 0, 66, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 5, 0, 0xA1)];
+        let array = |bi: u64| [&bi.to_le_bytes()[..], &[1, 0, 1, 0, 0, 0, 0, 0]].concat();
+        let d = psin(&[(0xA1, [to_text(3, 0), array(2)].concat()), (0x42, to_text(3, 0)), (0x10, NAMES.to_vec()), (0xC1, array(1))], &[(0xA1, 0x18, item), (0xC1, 0x10, top)], 4);
+        let x = plain_xml(&d);
+        let i = x.find("    <Item").unwrap();
+        let j = i + x[i..].find("\n    </Item>\n").unwrap() + 13;
+        assert_eq!(x[i..j].matches(">banshee<").count(), 2, "{x}");
+        for (a, b) in [("banshee", "banshee"), ("r32", "averylongcar15x"), ("banshee", "r32")] {
+            let copy = x[i..j].replacen(">banshee<", ">\u{1}<", 1).replacen(">banshee<", &format!(">{b}<"), 1).replace('\u{1}', a);
+            let y = format!("{}{copy}{}", &x[..j], &x[j..]).replace("<_0x00000061 n=\"1\">", "<_0x00000061 n=\"2\">");
+            assert_eq!(plain_xml(&apply(&d, 0, &y).unwrap()), y);
+        }
+    }
+
+    #[test]
+    fn a_resource_gets_pointed_text() {
+        let (d, virt) = resource::tests::resource(&[(0xC2, 0x20, NAMED)], (0xE1, &[]), &[(0x42, to_text(2, 8)), (0x10, NAMES.to_vec()), (0xC2, named_root(&to_text(2, 0), 1))], 3);
+        let none = |_: u32| None;
+        let x = to_xml(&d, virt, &Dict(&none)).unwrap().unwrap();
+        assert!(x.contains("<_0x00000061>banshee<") && x.contains("<Item>car_b</Item>"), "{x}");
+        assert_eq!(apply(&d, virt, &x).unwrap(), d);
+        let y = x.replacen(">banshee<", ">averylongcar15x<", 1).replace("    <Item>car_b</Item>\n", "    <Item>car_b</Item>\n    <Item>r32</Item>\n").replace("n=\"1\"", "n=\"2\"");
+        let e = apply(&d, virt, &y).unwrap();
+        let nv = (e.len() - (d.len() - virt as usize)) as u64;
+        assert_eq!(to_xml(&e, nv, &Dict(&none)).unwrap().unwrap(), y);
+    }
+
+    /// XML that earlier builds wrote, with the reference as hex, and with the padding after it.
+    #[test]
+    fn old_xml_with_a_reference_as_hex_applies() {
+        let d = named();
+        let x = plain_xml(&d);
+        let change = |old: &str| {
+            assert_eq!(apply(&d, 0, old).unwrap(), d);
+            // to the other text there is, and to the middle of one
+            let e = apply(&d, 0, &old.replacen("0200000000000000", "0200800000000000", 1)).unwrap();
+            assert_eq!(plain_xml(&e), x.replacen(">banshee<", ">car_b<", 1));
+            let e = apply(&d, 0, &old.replacen("0200000000000000", "0200100000000000", 1)).unwrap();
+            assert_eq!(plain_xml(&e), x.replacen(">banshee<", " hex=\"1\">0200100000000000<", 1));
+        };
+        for level in 1..=3 {
+            let old = to_xml_before(&d, 0, level).unwrap().unwrap();
+            assert!(old.contains("<_0x00000061 hex=\"1\">0200000000000000<") && old.contains("<_0x00000063 hex=\"1\">03000000030000000100000000000000<"), "{old}");
+            change(&old);
+        }
+        change(&x.replacen(">banshee<", " hex=\"1\">0200000000000000<", 1));
+        // 0.9.9 showed all 16 bytes up to the next member
+        let pad: &[_] = &[(0x61, 0, 66, 0, 0), (0x62, 16, 21, 0, 0)];
+        let root = [to_text(1, 0), vec![1, 2, 3, 4, 5, 6, 7, 8], u32s(&[7, 0])].concat();
+        let d = psin(&[(0x10, NAMES.to_vec()), (0xC3, root)], &[(0xC3, 0x18, pad)], 2);
+        let x = plain_xml(&d);
+        let old = x.replacen(">banshee<", " hex=\"1\">01000000000000000102030405060708<", 1);
+        assert_eq!(to_xml_before(&d, 0, 2).unwrap().unwrap(), old);
+        assert_eq!(apply(&d, 0, &old).unwrap(), d);
+        assert_eq!(plain_xml(&apply(&d, 0, &old.replace(">0100000", ">0100800")).unwrap()), x.replace("banshee", "car_b"));
+        // the padding too, as it could be changed there
+        let e = apply(&d, 0, &old.replace("0708<", "07ff<")).unwrap();
+        assert_eq!((plain_xml(&e), block(&e, 0, 2)[15]), (x, 0xFF));
     }
 
     /// The older form's layout of text is not known: it stays hex.

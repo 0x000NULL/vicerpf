@@ -2396,7 +2396,8 @@ Both as of 2026-12-17.
   space under 8 GiB; `mod check` reports these. Its replaced chunks are zlib, not BCPack, which
   vicerpf cannot encode; the game's request builder takes zlib chunks for any texture (918,223 of the
   package's 1,026,833 chunks are zlib); a store written by vicerpf was drawn in the sixth launch.
-- PSIN and PSO resources: values change, references do not; items can be added to an array or a
+- PSIN and PSO resources: values change, references do not (a reference to a text is shown as the text, and that
+  can change to any length); items can be added to an array or a
   map, anywhere in it (a map file's entities: copy the last `<Item>`, edit it, set `n`), but not in a
   PSIN file of the older form. An item is taken out when its `<Item>` gets `delete="1"` (not the root, nor
   anything inside an item the same XML adds: both are refused with the line). When the same XML adds an item, one of its

@@ -2073,6 +2073,20 @@ still applies, and so does a patch that sets or expects that hex. The changed fi
 length, or with a reference that is outside the file's blocks, is refused. Hex of characters that aren't UTF-8 or that
 XML can't hold goes in as it is, and stays hex.
 
+Type 66 is a u64 reference to a text of UTF-8 bytes in a block of type 0x10, with a zero after it. The low 20 bits
+are the number of the block from 1, and the next 36 bits are the offset in it, as in the other references. No length
+is stored. A car's model name is one, for example. An empty text is a reference to a zero.
+All 783 different PSIN files with a member of this type in a set of 28,054, and the 1,940 resources of `vm0.rpf`,
+come back byte for byte.
+
+vicerpf shows it as text when the reference points at the start of a text: at the start of the block, or right after a
+zero. The text has to be UTF-8 that XML can hold, with a zero after it in the block. Any other value is shown with
+`hex="1"`, and so is a null reference and every one of the older form. A new text can have any length. It goes at the
+end of the block its old text is in, or of the first block of type 0x10, with a zero after it. Only the changed
+value points at it, so values that shared the old text keep it. The old text stays in the file. A new text is refused
+when the file has no block of type 0x10. XML from 0.9.9 shows every one as hex. It still applies, and so does a patch
+that sets or expects that hex.
+
 Other types are not decoded; vicerpf shows their bytes as hex. What the game does with them, from the
 structure-walking functions named below (values: the members of these types in the XML of every PSIN
 file of the package, from the survey `psin_survey` in src/pso.rs):
@@ -2083,7 +2097,7 @@ file of the package, from the survey `psin_survey` in src/pso.rs):
 | 12 | one u32 | yes (kind 4) | 47,464 |
 | 13, 34 | four u32 | no | 14,156; 1,346 |
 | 64, 99 | none | no | 7,296; 121,896 |
-| 66, 90 | one u32, as type 7 | yes, at +0 (kind 2, as type 7) | 371,686; 81 |
+| 66, 90 | one u32, as type 7 | yes, at +0 (kind 2, as type 7) | 371,686, shown as text (above); 81 |
 | 77 | one u32 | no | 0, shown as a hash (above) |
 | 83 | its elements, then a u32 count after them | an array in place (kind 0xC, with `extra` and the element size), as type 80 | 9,654 |
 | 84 | a u32 count at +4, its elements from +8 | the same, as type 80 | 1,540 |

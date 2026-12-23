@@ -617,6 +617,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// A reference (type 66) as text, as the hex of an earlier build, and one that was null.
+    #[test]
+    fn a_patch_of_a_pointed_text() {
+        let d = tmp("pointed");
+        let data = crate::pso::tests::named();
+        let shown = |d: &[u8]| crate::pso::to_xml(d, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+        let mut i = 0;
+        let mut run = |patches: Value| {
+            i += 1;
+            let p = patch(&d, &format!("p{i}"), serde_json::json!({ "patches": patches }));
+            apply(&p, &data, data.clone(), 0, "cars.zmt").map(|r| shown(&r.0))
+        };
+        let x = shown(&data);
+        for t in ["r32", "averylongcar15x"] {
+            let e = run(serde_json::json!([{ "xpath": "/*/_0x00000061", "set": t, "expect": "banshee" }])).unwrap();
+            assert_eq!(e, x.replacen(">banshee<", &format!(">{t}<"), 1));
+        }
+        for expect in ["0200000000000000", "banshee"] {
+            let e = run(serde_json::json!([{ "xpath": "/*/_0x00000061", "set": "0200800000000000", "expect": expect }])).unwrap();
+            assert_eq!(e, x.replacen(">banshee<", ">car_b<", 1), "{expect}");
+        }
+        let e = run(serde_json::json!([{ "xpath": "/*/_0x00000063/Item[3]", "replace": "<Item>r32</Item>" }, { "xpath": "/*/_0x00000063", "add": "<Item>car_c</Item>" }])).unwrap();
+        assert_eq!(e, x.replace(" hex=\"1\">0200700000000000</Item>", ">r32</Item>\n    <Item>car_c</Item>").replace("n=\"3\"", "n=\"4\""));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     /// A patch that fails is not tried on the older form, where its path finds another list.
     #[test]
     fn a_failed_text_does_not_change_a_hash() {
