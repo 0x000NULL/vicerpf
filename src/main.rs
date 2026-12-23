@@ -58,6 +58,7 @@ mod water;
 mod world;
 mod ydr;
 mod ytd;
+mod zbn;
 
 use vicerpf_core::{exe, hash, names, rpf, verify, write};
 
@@ -123,6 +124,15 @@ enum Gta5Cmd {
         /// Also write the collision inside it to this .glb, its triangles only
         #[arg(long)]
         collision: Option<PathBuf>,
+    },
+    /// GTA V collision (a .ybn, or what is inside a .ydr) as GTA VI's (.zbn): triangles, boxes, spheres, capsules and
+    /// cylinders, with their materials
+    Collision {
+        /// The .ybn, or a .ydr with collision inside
+        from: PathBuf,
+        /// The .zbn to write
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd), or with --map its textures for GTA VI's texture stores,
     /// where a car's body textures are; textures GTA VI has no match for are listed
@@ -1167,6 +1177,7 @@ fn run(cli: Cli) -> Result<()> {
             Gta5Cmd::Ls { path } => gta5::print_ls(path, cli.json),
             Gta5Cmd::Handling { meta, to, car, out } => gta5::print_handling(meta, car.as_deref(), to, out, cli.json),
             Gta5Cmd::Model { ydr, out, collision } => ydr::print(ydr, out, collision.as_deref(), cli.json),
+            Gta5Cmd::Collision { from, out } => zbn::print(from, out, cli.json),
             Gta5Cmd::Textures { ytd, out, map: Some(map), game: Some(game) } => {
                 let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
                 ytd::print_stores(ytd, map, game, &convert::open_stores(&exe, game), out, cli.json)
