@@ -1505,6 +1505,9 @@ vicerpf gta5 addon-ped "C:\Mods\my ped" --game "C:\Games\GTA6" -o my_peds
 
 - `--to` names the game's ped it is built on, `cs_ricardo_diaz` if you don't say. It gives the skeleton, the walk and
   the voice, so pick another one for a ped of another build. It has to wear one piece for its whole body.
+- Many peds have a choice of hair and clothes. The ped wears the lowest number of each, or the ones you name:
+  `--wear uppr_003_u --wear hair_002_u`. The list of what was left out has the names. Run it again with another
+  `--name` for a second look of the same ped.
 - The command lists what will look wrong and what it left out. The limits are those of `gta5 ped`, below, and the
   folder it writes and its limits are those of `ped copy`, in "A new ped" above.
 - It takes a ped that is one `.ydd` with its textures in one `.ytd`. A ped that comes as a folder of many `.ydd` files,

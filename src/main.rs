@@ -258,6 +258,10 @@ enum Gta5Cmd {
         /// The new ped's name: 1 to 24 of a to z, 0 to 9 and _ (default: the name of the .ydd)
         #[arg(long)]
         name: Option<String>,
+        /// A part for the ped to wear, like uppr_003_u, for a ped with a choice of them; can be given more than once.
+        /// Without it the lowest number of each kind is taken
+        #[arg(long)]
+        wear: Vec<String>,
         /// The ped's .yft, which has the bones (default: the one of the same name next to the .ydd)
         #[arg(long)]
         yft: Option<PathBuf>,
@@ -1565,7 +1569,7 @@ fn run(cli: Cli) -> Result<()> {
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, exports them with export, and writes one's model with glb"),
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
-        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, to, name, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, to: &to, name: name.as_deref(), yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, to: &to, name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {

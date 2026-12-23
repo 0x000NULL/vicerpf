@@ -114,15 +114,27 @@ pub(crate) fn read(d: &[u8], yft: Option<&[u8]>) -> Result<Ped> {
 
 const EMPTY: &str = "it has nothing in its most detailed level";
 
-/// The parts that make up one ped: of each component the lowest number, and what else was in the file. A ped that wears
-/// nothing of a component has a square inside its body there, which is left out too.
-fn pick(ped: &Ped) -> (Vec<&Part>, Vec<(String, String)>) {
+/// The parts that make up one ped: of each component the one in `wear`, else the lowest number, and what else was in the
+/// file. A ped that wears nothing of a component has a square inside its body there, which is left out too.
+fn pick<'a>(ped: &'a Ped, wear: &[String]) -> Result<(Vec<&'a Part>, Vec<(String, String)>)> {
     let triangles = |p: &Part| p.geometries.iter().map(|g| g.indices.len() / 3).sum::<usize>();
     let mut left = Vec::new();
     let mut best: [Option<&Part>; COMPONENTS.len()] = Default::default();
     let mut others = Vec::new();
+    let mut asked = [false; COMPONENTS.len()];
+    for w in wear {
+        let part = ped.parts.iter().find(|p| p.component.is_some() && p.name.eq_ignore_ascii_case(w)).with_context(|| {
+            let names: Vec<&str> = ped.parts.iter().filter(|p| p.component.is_some()).map(|p| p.name.as_str()).collect();
+            format!("the ped has no part {w} to wear: it has {}", if names.is_empty() { "none with the name of a ped's part".to_string() } else { names.join(", ") })
+        })?;
+        let (c, _) = part.component.unwrap();
+        ensure!(!asked[c] || best[c].is_some_and(|b| b.name == part.name), "{} and {} are parts of the same kind: the ped wears one of them", best[c].map_or("", |b| &b.name), part.name);
+        asked[c] = true;
+        best[c] = Some(part);
+    }
     for part in &ped.parts {
         match part.component {
+            Some((c, _)) if asked[c] => {}
             Some((c, n)) => {
                 if best[c].and_then(|b| b.component).is_none_or(|b| n < b.1) {
                     best[c] = Some(part);
@@ -154,7 +166,7 @@ fn pick(ped: &Ped) -> (Vec<&Part>, Vec<(String, String)>) {
     } else {
         left.extend(others.into_iter().map(|p| (p.name.clone(), "its name is not one of a ped's parts".to_string())));
     }
-    (out, left)
+    Ok((out, left))
 }
 
 /// The texture of a shader that has its colours.
@@ -306,6 +318,7 @@ pub struct Addon<'a> {
     pub ped: &'a Path,
     pub to: &'a str,
     pub name: Option<&'a str>,
+    pub wear: &'a [String],
     pub yft: Option<&'a Path>,
     pub ytd: Option<&'a Path>,
     pub game: &'a Path,
@@ -346,7 +359,7 @@ pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
     let near = ydd.with_extension("yft");
     let yft = a.yft.map(Path::to_path_buf).or_else(|| near.exists().then_some(near)).map(|p| load(&p)).transpose()?;
     let ped = read(&load(&ydd)?, yft.as_deref()).with_context(|| ydd.display().to_string())?;
-    let (parts, left) = pick(&ped);
+    let (parts, left) = pick(&ped, a.wear)?;
     let ytd = a.ytd.map_or_else(|| ydd.with_extension("ytd"), Path::to_path_buf);
     let (geometries, image, grey) = one_picture(&parts, &load(&ytd)?).with_context(|| ytd.display().to_string())?;
     let mut notes: Vec<String> = grey.iter().map(|why| format!("will look wrong: grey in the picture: {why}")).collect();
@@ -372,7 +385,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     let yft = yft.map(Path::to_path_buf).or_else(|| near.exists().then_some(near)).map(|p| load(&p)).transpose()?;
     let ped = read(&load(ydd)?, yft.as_deref()).with_context(|| ydd.display().to_string())?;
     let to = theirs(&load(skeleton)?).with_context(|| skeleton.display().to_string())?;
-    let (parts, left) = pick(&ped);
+    let (parts, left) = pick(&ped, &[])?;
     let joined = picture.map(|(to, ytd)| {
         let ytd = ytd.map_or_else(|| ydd.with_extension("ytd"), Path::to_path_buf);
         let (geometries, image, grey) = one_picture(&parts, &load(&ytd)?).with_context(|| ytd.display().to_string())?;
@@ -535,23 +548,28 @@ mod tests {
     fn the_first_of_each_part_is_taken() {
         let ped = read(&file(&["uppr_001_u*", "head_000_r*", "uppr_000_u*", "a hat*"]), None).unwrap();
         assert_eq!((ped.parts.len(), ped.skeletons.len()), (4, 4));
-        let (parts, left) = pick(&ped);
+        let (parts, left) = pick(&ped, &[]).unwrap();
         assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["head_000_r", "uppr_000_u"]);
         assert_eq!(left.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["uppr_000_u is used", "its name is not one of a ped's parts"]);
         assert_eq!(colours(&parts[1].shaders[0]), Some("uppr_000_u_skin"));
+        // the others can be asked for
+        let wear = |names: &[&str]| pick(&ped, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>()).map(|(p, l)| (p.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), l[0].1.clone())).map_err(|e| e.to_string());
+        assert_eq!(wear(&["UPPR_001_u", "uppr_001_u"]).unwrap(), (vec!["head_000_r".to_string(), "uppr_001_u".to_string()], "uppr_001_u is used".to_string()));
+        assert_eq!(wear(&["uppr_001_u", "uppr_000_u"]).unwrap_err(), "uppr_001_u and uppr_000_u are parts of the same kind: the ped wears one of them");
+        assert_eq!(wear(&["a hat"]).unwrap_err(), "the ped has no part a hat to wear: it has uppr_001_u, head_000_r, uppr_000_u");
         // what is worn next to a square inside the body is all that is left of it
         let mut ped = read(&file(&["uppr_000_u*", "head_000_r*", "uppr_001_u*"]), None).unwrap();
         ped.parts[1].geometries[0].indices = [0, 1, 2].repeat(3);
-        let (parts, left) = pick(&ped);
+        let (parts, left) = pick(&ped, &[]).unwrap();
         assert_eq!(parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["head_000_r"]);
         assert_eq!(left.iter().map(|l| (l.0.as_str(), l.1.as_str())).collect::<Vec<_>>(), [("uppr_000_u", "it is a placeholder of 1 triangle"), ("uppr_001_u", "uppr_000_u is the first of its kind, and is empty")]);
         // and so is one with no triangles
         ped.parts[0].geometries[0].indices.clear();
-        let (parts, left) = pick(&ped);
+        let (parts, left) = pick(&ped, &[]).unwrap();
         assert_eq!((parts.len(), left.iter().map(|l| l.1.as_str()).collect::<Vec<_>>()), (1, vec![EMPTY, "uppr_000_u is the first of its kind, and is empty"]));
         // with no name that says what is what, all of it is the ped
         let ped = read(&file(&["body*", "a hat*"]), None).unwrap();
-        assert_eq!((pick(&ped).0.len(), pick(&ped).1.len()), (2, 0));
+        assert_eq!((pick(&ped, &[]).unwrap().0.len(), pick(&ped, &[]).unwrap().1.len()), (2, 0));
     }
 
     #[test]

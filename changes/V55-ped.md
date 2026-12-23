@@ -4,4 +4,5 @@
   With `--body` the new ped uses the game's flat bump and mask pictures. The mount table goes in as a patch, so
   it installs beside another mod that adds rows to it.
 - New command `gta5 addon-ped`: it turns a GTA V add-on ped into one more ped of the game, with one command. It does the
-  work of `gta5 ped` and `ped copy`, and takes the ped's name from its `.ydd`.
+  work of `gta5 ped` and `ped copy`, and takes the ped's name from its `.ydd`. `--wear` picks the hair and clothes of a
+  ped that has a choice of them.
