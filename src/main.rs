@@ -132,6 +132,10 @@ enum Gta5Cmd {
     Collision {
         /// The .ybn, or a .ydr with collision inside
         file: PathBuf,
+        /// A GTA VI model (.zdr, from `vicerpf cat --loose` or a sized resource file) to put the collision inside, as a
+        /// placed prop has it; -o is then the .zdr to write
+        #[arg(long)]
+        into: Option<PathBuf>,
         /// The .zbn to write
         #[arg(short, long)]
         out: PathBuf,
@@ -1220,7 +1224,7 @@ fn run(cli: Cli) -> Result<()> {
             Gta5Cmd::Handling { meta, to, car, out } => gta5::print_handling(meta, car.as_deref(), to, out, cli.json),
             Gta5Cmd::Model { ydr, out, collision } => ydr::print(ydr, out, collision.as_deref(), cli.json),
             Gta5Cmd::Map { files } => ymap::print(files, cli.json),
-            Gta5Cmd::Collision { file, out, from, at, turn } => zbn::print(file, out, from.zip(*at).map(|(from, at)| place::Spot { from, at, turn: *turn }), cli.json),
+            Gta5Cmd::Collision { file, into, out, from, at, turn } => zbn::print(file, into.as_deref(), out, from.zip(*at).map(|(from, at)| place::Spot { from, at, turn: *turn }), cli.json),
             Gta5Cmd::Place { files, game, name, at, from, turn, out } => {
                 let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
                 let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
