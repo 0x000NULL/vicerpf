@@ -22,6 +22,7 @@ use crate::model::Stores;
 use crate::texture::{self, Texture};
 use crate::ydr::{write_new, YDR};
 use crate::yft::YFT;
+use crate::zbn::YBN;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -105,11 +106,11 @@ fn u64_at(d: &[u8], o: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(d.get(o..o + 8).context("cut short")?.try_into().unwrap()))
 }
 
-/// The virtual and the physical block of a `.ytd`, a `.ydr` or a `.yft`.
+/// The virtual and the physical block of a `.ytd`, a `.ydr`, a `.yft` or a `.ybn`.
 pub fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     ensure!(d.len() >= 16 && u32_at(d, 0)? == RSC7, "not a GTA V resource (no RSC7 header)");
     let version = u32_at(d, 4)?;
-    ensure!([YTD, YDR, YFT].contains(&version), "a resource of version {version}: vicerpf reads .ytd files of version {YTD}, .ydr files of version {YDR} and .yft files of version {YFT}, not those of GTA V Enhanced or other kinds of file");
+    ensure!([YTD, YDR, YFT, YBN].contains(&version), "a resource of version {version}: vicerpf reads .ytd files of version {YTD}, .ydr files of version {YDR}, .yft files of version {YFT} and .ybn files of version {YBN}, not those of GTA V Enhanced or other kinds of file");
     let (virt, phys) = (flags_size(u32_at(d, 8)?), flags_size(u32_at(d, 12)?));
     ensure!(virt + phys <= MOST as u64, "its header says it holds {} MB, and vicerpf reads .ytd files of up to {} MB: the file is damaged, or its textures are too large for one dictionary and have to be split over several", (virt + phys) >> 20, MOST >> 20);
     let mut inflated = flate2::read::DeflateDecoder::new(&d[16..]);
