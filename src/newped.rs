@@ -11,6 +11,7 @@ use crate::mods::{WithPeds, sha256, with_peds};
 use crate::psin::Dict;
 use crate::{Ctx, modpack, pso};
 use anyhow::{Context, Result, bail, ensure};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::{joaat, name64};
@@ -51,8 +52,8 @@ pub struct Copy<'a> {
     pub body: Option<Body<'a>>,
     /// A PNG of 1024x1024.
     pub picture: Option<Vec<u8>>,
-    /// What to say about the ped once it is written.
-    pub notes: Vec<String>,
+    /// What to say about the ped once it is written. Making its body can add to it.
+    pub notes: &'a RefCell<Vec<String>>,
 }
 
 /// Makes a ped's pieces out of the donor's: its skeleton and its piece at each of the `LEVELS`, as files that say how
@@ -909,14 +910,14 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     })?;
     if crate::quiet() {
     } else if ctx.json {
-        crate::emit(&mut std::io::stdout(), serde_json::json!({ "written": c.out, "name": name, "from": donor, "name64": format!("{:016x}", name64(name)), "joaat": format!("0x{:08X}", joaat(name)), "peds": peds.len(), "notes": c.notes }))?;
+        crate::emit(&mut std::io::stdout(), serde_json::json!({ "written": c.out, "name": name, "from": donor, "name64": format!("{:016x}", name64(name)), "joaat": format!("0x{:08X}", joaat(name)), "peds": peds.len(), "notes": *c.notes.borrow() }))?;
     } else {
         println!("{name} (0x{:08X}, 0x{:016X}), a copy of {donor}, is in {}{}", joaat(name), name64(name), c.out.display(), match peds.len() - 1 {
             0 => String::new(),
             1 => " with 1 other ped".into(),
             n => format!(" with {n} other peds"),
         });
-        c.notes.iter().for_each(|n| println!("  {n}"));
+        c.notes.borrow().iter().for_each(|n| println!("  {n}"));
     }
     Ok(())
 }

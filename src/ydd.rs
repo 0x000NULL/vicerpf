@@ -10,6 +10,7 @@ use crate::pedfit::Fit;
 use crate::pedmod;
 use crate::pedpicture;
 use crate::pedwrite::{self, Mesh};
+use crate::thin::thin;
 use crate::texture::{self, Image, Px};
 use crate::world::R;
 use crate::ydr::{self, Shader};
@@ -17,6 +18,7 @@ use crate::yft;
 use crate::ytd;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::joaat;
@@ -237,6 +239,30 @@ struct Done {
 fn blocks_of(file: &[u8]) -> Result<(usize, Vec<u8>)> {
     let (virt, d) = modpack::resource_file(file.to_vec());
     Ok((virt.context("it does not say how long its blocks are: write it with `vicerpf cat --loose`, not with `extract`")? as usize, d))
+}
+
+/// The most triangles of a body that is made to fit. With more it stays an error.
+const MANY: usize = 1_000_000;
+
+/// The body with as many triangles as a geometry can hold, and what to say when it had more.
+fn fitted(mesh: Mesh) -> (Mesh, Option<String>) {
+    let had = mesh.shape.triangles.len();
+    if had > MANY || pedwrite::fits(&mesh.shape) {
+        return (mesh, None);
+    }
+    let mut most = had.min(65_000);
+    let mut less = thin(&mesh, most, 65_000);
+    while !pedwrite::fits(&less.shape) {
+        most = most * 9 / 10;
+        let next = thin(&less, most, 65_000);
+        if next.shape.triangles.len() == less.shape.triangles.len() {
+            // it doesn't get smaller: writing it says what is too much
+            return (mesh, None);
+        }
+        less = next;
+    }
+    let has = less.shape.triangles.len();
+    (less, (has < had).then(|| format!("a little rougher than it was: its {had} triangles are more than a ped's part can hold, so it is made with {has}")))
 }
 
 /// The donor's part with `mesh` in one geometry of each level, and nothing in the others.
@@ -602,12 +628,14 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     let mut notes = vec![format!("made from {}, with the bones, walk and voice of {to}{}", of.ydds[0], if a.to.is_none() { ": --to takes another ped" } else { "" })];
     notes.extend(wrong.map(|why| format!("will look wrong: {why}")));
     notes.extend(left_out(&left));
+    let notes = RefCell::new(notes);
     let make = |skeleton: &[u8], pieces: &[Vec<u8>]| -> Result<Vec<Vec<u8>>> {
-        let (mesh, _) = worn(&ped, &parts, Some(&geometries), &theirs(skeleton)?)?;
+        let (mesh, rougher) = fitted(worn(&ped, &parts, Some(&geometries), &theirs(skeleton)?)?.0);
+        notes.borrow_mut().extend(rougher);
         pieces.iter().map(|p| Ok(fill(p, &mesh)?.file)).collect()
     };
     let made = crate::newped::Body::Made(&make);
-    crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: to, name, out: a.out, body: Some(made), picture: Some(pedpicture::png(&image)?), notes })
+    crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: to, name, out: a.out, body: Some(made), picture: Some(pedpicture::png(&image)?), notes: &notes })
 }
 
 /// What to say of a ped without a `.yft`: its vertices count in the bones of that, and the `.ydd` can have them in another order.
@@ -639,6 +667,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     });
     let joined = joined.transpose()?;
     let (mesh, textures) = worn(&ped, &parts, joined.as_ref().map(|j| &j.1[..]), &to)?;
+    let (mesh, rougher) = fitted(mesh);
     let done = fill(&load(donor)?, &mesh).with_context(|| donor.display().to_string())?;
     let pictures: BTreeSet<&str> = textures.iter().map(|t| t.1.as_str()).collect();
     let mut wrong: Vec<String> = match &joined {
@@ -671,6 +700,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
             "textures": textures.iter().map(|(p, t)| json!({"part": p, "texture": t})).collect::<Vec<_>>(),
             "picture": joined.as_ref().map(|j| j.0.display().to_string()),
             "will_look_wrong": wrong,
+            "rougher": rougher,
             "left_out": left.iter().map(|(n, w)| json!({"name": n, "why": w})).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
@@ -682,6 +712,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     others.iter().for_each(|(p, _)| println!("  emptied: {}", p.display()));
     joined.iter().for_each(|j| println!("  picture: {}", j.0.display()));
     wrong.iter().for_each(|l| println!("will look wrong: {l}"));
+    rougher.iter().for_each(|l| println!("{l}"));
     left_out(&left).iter().for_each(|l| println!("{l}"));
     Ok(())
 }
@@ -691,6 +722,7 @@ mod tests {
     use super::*;
     use crate::pedfit::tests::{bones, person};
     use crate::pedwrite::tests::{part, VIRT};
+    use crate::thin::tests::sheet;
     use crate::ydr::tests::{add, floats, ptr, put};
     use crate::yft::tests::{level_of, shaders, triangle};
 
@@ -1117,5 +1149,23 @@ mod tests {
         assert!(read.iter().flat_map(|d| &d.geometries).all(|g| g.positions.iter().all(|p| *p == g.positions[0])));
         assert!(format!("{:#}", fill(&part(), &mesh).err().unwrap()).contains("vicerpf cat --loose"));
         assert!(format!("{:#}", fill(&donor, &Mesh::default()).err().unwrap()).contains("nothing of the ped is left"));
+    }
+
+    /// A body with more triangles than a geometry holds is made with fewer, and the command says so.
+    #[test]
+    fn a_body_that_is_too_large_is_made_to_fit() {
+        let donor = carwrite::to_sized(&part(), VIRT);
+        let large = sheet(190);
+        assert_eq!(large.shape.triangles.len(), 72_200);
+        assert!(format!("{:#}", fill(&donor, &large).err().unwrap()).contains("72200 triangles are more than the 65,535"));
+        let (mesh, said) = fitted(large);
+        assert!(said.unwrap().contains("its 72200 triangles are more than"));
+        let done = fill(&donor, &mesh).unwrap();
+        assert!((60_000..=65_000).contains(&done.triangles), "{}", done.triangles);
+        assert!((done.high[0] - 1.0).abs() < 1e-9 && done.low[0].abs() < 1e-9);
+        // one that fits stays as it is
+        let small = sheet(50);
+        let (mesh, said) = fitted(small.clone());
+        assert!(said.is_none() && mesh.shape.triangles == small.shape.triangles && mesh.bones == small.bones);
     }
 }

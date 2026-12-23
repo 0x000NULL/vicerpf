@@ -19,3 +19,5 @@
   without wear now.
 - One archive in a mod that can't be read, like an encrypted one, stopped `vicerpf gta5 ls` and `addon-ped`. It is left
   out with a warning now, and the rest of the mod is read.
+- A ped from GTA V with more triangles than the game's peds can hold was an error. It is made with fewer triangles now, up
+  to 65,000, and the command says so.

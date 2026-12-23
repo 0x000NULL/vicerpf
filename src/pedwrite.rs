@@ -60,6 +60,20 @@ pub fn blank(bone: u32, position: [f64; 3]) -> Mesh {
     Mesh { shape: carwrite::Mesh { vertices: vec![vertex; 3], triangles: vec![[0, 1, 2]] }, bones: vec![vec![(bone, 1.0)]; 3] }
 }
 
+/// Whether a geometry has room for the mesh, with a little to spare: the positions are rounded when they are written.
+pub fn fits(mesh: &carwrite::Mesh) -> bool {
+    let triangles = mesh.triangles.len();
+    if triangles > 65_535 || mesh.vertices.len() > 65_536 {
+        return false;
+    }
+    let positions: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| v.position).collect();
+    // so few that each could have a meshlet of its own
+    triangles <= 2000 || {
+        let meshlets: Vec<_> = group(&mesh.triangles, &positions).into_iter().map(|ts| meshlet(ts.iter().map(|&t| mesh.triangles[t]).collect(), 0)).collect();
+        meshlets.len() <= 2000 && limits(triangles, meshlets.iter().map(|m| m.references.len()).sum::<usize>() + 1000).is_ok()
+    }
+}
+
 /// A geometry of the entry: its place and where its parts are.
 struct Geometry {
     place: Place,
