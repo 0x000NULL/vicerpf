@@ -6,8 +6,6 @@
 
 mod awc;
 mod bound;
-// no command uses it yet
-#[cfg_attr(not(test), allow(dead_code))]
 mod carwrite;
 mod catalog;
 mod clip;

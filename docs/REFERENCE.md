@@ -1200,7 +1200,9 @@ offline.
 - The most it takes is 65,536 vertices and 65,535 triangles, within 127 m of the model's origin on each axis.
 - The first set of texture coordinates goes into every set the prop has. The vertex colours are the prop's, from its
   closest vertex.
-- Triangles without an area are left out. The command lists that, and everything else of the `.ydr` it left out.
+- Triangles without an area are left out. The command lists them, and also the diffuse textures, normal maps, collision,
+  lights, vertex colours and other texture coordinates it left out. It does not list other textures (such as specular
+  maps), bones or the lower levels of the `.ydr`. Those are left out too.
 - Pack it with `vicerpf mod pack <game folder> mymod -o <mods>\loose\mymod --loose`. That writes only
   `stream/<prop>.zdr`, which the mod loader reads. Without `--loose` it writes the whole 76 GB `levels.rpf` again.
 

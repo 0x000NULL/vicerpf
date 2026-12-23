@@ -117,7 +117,7 @@ fn left_out(m: &ydr::Model, flat_ones: usize) -> Vec<(String, String)> {
     let shapes = m.collision.left.values().sum::<usize>();
     let keeps = "the prop keeps its own".to_string();
     if !textures.is_empty() {
-        left.push((format!("textures ({})", textures.len()), keeps.clone()));
+        left.push((format!("diffuse textures and normal maps ({})", textures.len()), keeps.clone()));
     }
     if !m.collision.triangles.is_empty() || shapes > 0 {
         left.push((format!("collision ({} triangles, {shapes} other shapes)", m.collision.triangles.len()), keeps));
@@ -262,7 +262,7 @@ mod tests {
         };
         m.collision.triangles.push(([0, 1, 2], 0));
         let names = |m: &ydr::Model, flat| left_out(m, flat).into_iter().map(|l| l.0).collect::<Vec<_>>();
-        assert_eq!(names(&m, 3), ["tangents", "textures (2)", "collision (1 triangles, 0 other shapes)", "triangles (3)"]);
+        assert_eq!(names(&m, 3), ["tangents", "diffuse textures and normal maps (2)", "collision (1 triangles, 0 other shapes)", "triangles (3)"]);
         (m.maps, m.collision, m.left) = (Vec::new(), ydr::Collision::default(), Vec::new());
         assert!(names(&m, 0).is_empty());
     }
