@@ -747,7 +747,8 @@ pub struct Lock {
     made: bool,
 }
 
-fn lock(root: &Path) -> Result<Lock> {
+/// Holds the mods folder `root` for one command, until the lock is dropped.
+pub(crate) fn lock(root: &Path) -> Result<Lock> {
     lock_with(root, || ())
 }
 
@@ -760,7 +761,7 @@ fn lock_with(root: &Path, opened: impl FnMut()) -> Result<Lock> {
         std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))
     };
     let Some(file) = take(&dir.join("lock"), make, opened)? else {
-        bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, the window's Build and install): run this again when it has finished", root.display())
+        bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, `mod pack`, the window's Build and install): run this again when it has finished", root.display())
     };
     Ok(Lock { file, root: root.to_path_buf(), made })
 }
@@ -769,6 +770,7 @@ fn lock_with(root: &Path, opened: impl FnMut()) -> Result<Lock> {
 /// lets go of it when the command that holds it ends, however it ends, so a file that is left there holds nobody off.
 pub(crate) fn take(path: &Path, mut make: impl FnMut() -> Result<()>, mut opened: impl FnMut()) -> Result<Option<std::fs::File>> {
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
     // `waits`: a second at most. `races`: the lock file and its folders can go away with a lock, so
     // another command's may have done so since this one made or opened them, and a lock on a file that is gone holds nobody off
@@ -783,7 +785,8 @@ pub(crate) fn take(path: &Path, mut make: impl FnMut() -> Result<()>, mut opened
                 races += 1;
                 continue;
             }
-            Err(e) if (waits == 0 && races == 0) || waits == 20 || races == 100 => return Err(e),
+            // ("access denied" is waited for: Windows says it of a file that is being removed)
+            Err(e) if (waits == 0 && races == 0 && !e.downcast_ref::<std::io::Error>().is_some_and(denied)) || waits == 20 || races == 100 => return Err(e),
             Err(_) => {
                 waits += 1;
                 wait();
@@ -816,8 +819,7 @@ impl Drop for Lock {
     fn drop(&mut self) {
         let dir = self.root.join("vicerpf");
         if !dir.join("mods.json").exists() {
-            // shortcut: removed while held; a command that opens it in that instant fails with "access
-            // denied" rather than "busy". Only when nothing is installed.
+            // (removed while held: a command that opens it in that instant is told "access denied", and waits)
             remove_folder(&dir.join("packages"));
             remove_folder(&self.root.join("rpf"));
             // (from here on the next command can make its own)
@@ -4699,6 +4701,24 @@ pub(crate) mod tests {
             // with nothing installed the empty folder can stay: this try can land while the other one removes it
             assert!(root.exists() || !installed, "the mods folder is gone");
         }
+    }
+
+    /// "Access denied" on the lock file is waited for, up to a second: Windows says it of a file that is being removed.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_file_that_cannot_be_opened_is_tried_again() {
+        let root = vicerpf_core::temp::folder("lock-denied").unwrap().join("mods");
+        // (a folder there is "access denied" too)
+        let at = root.join("vicerpf").join("lock");
+        std::fs::create_dir_all(&at).unwrap();
+        assert!(lock(&root).is_err());
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::remove_dir(at).unwrap();
+        });
+        let got = lock(&root);
+        ends.join().unwrap();
+        got.unwrap();
     }
 
     /// A mods.json with a name or path that is not in the mods folder is refused by every command that reads it: the

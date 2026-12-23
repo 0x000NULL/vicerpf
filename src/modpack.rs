@@ -855,6 +855,9 @@ pub fn pack_report(ctx: &Ctx, game: &Path, src: &Path, out: &Path, say: bool) ->
         bail!("{} holds no files", src.display());
     }
     check_out(src, out)?;
+    // the archives folder of a mods folder is held as a whole: an install looks at what is there, and removes half-written files
+    let full = std::path::absolute(out).with_context(|| format!("reading {}", out.display()))?;
+    let _lock = crate::live::managed(&full).map(|root| crate::mods::lock(&root)).transpose()?;
     Ok((w, pack_files(ctx, game, list, out)?))
 }
 
@@ -1364,6 +1367,11 @@ fn not_the_games_of(dest: &Path, game: &Path, rel: &str, root: Option<&Path>, fo
 /// `kept` folder is not the game's. A second name of one elsewhere counts with `root` only, as in `not_the_games_of`.
 fn is_the_games(at: &Path, game: &Path, root: Option<&Path>) -> Result<bool> {
     let id = |p: &Path| crate::mods::folder_id(p).with_context(|| format!("reading {}", p.display()));
+    // (`at` can go away meanwhile: another command moves the old archive aside)
+    let same = |p: &Path| match crate::mods::folder_id(at) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        r => Ok::<_, anyhow::Error>(r.with_context(|| format!("reading {}", at.display()))? == id(p)?),
+    };
     let (Some(name), Some(dir)) = (at.file_name(), at.parent()) else { return Ok(false) };
     if !at.extension().is_some_and(|e| e.eq_ignore_ascii_case("rpf") || e.eq_ignore_ascii_case("ttpf")) {
         return Ok(false);
@@ -1380,7 +1388,7 @@ fn is_the_games(at: &Path, game: &Path, root: Option<&Path>) -> Result<bool> {
             let (p, kind) = (f.path(), f.file_type()?);
             if kind.is_dir() {
                 stack.push(p);
-            } else if kind.is_file() && f.file_name().eq_ignore_ascii_case(name) && id(&p)? == id(at)? && (root.is_some() || id(&d)? == id(dir)?) && !kept(&d, game, root)? {
+            } else if kind.is_file() && f.file_name().eq_ignore_ascii_case(name) && same(&p)? && (root.is_some() || id(&d)? == id(dir)?) && !kept(&d, game, root)? {
                 return Ok(true);
             }
         }
@@ -2781,6 +2789,31 @@ pub(crate) mod tests {
         pack().unwrap();
         pack_loose().unwrap();
         assert!(!moved.exists() && !half.exists() && out.join("common.rpf").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `mod pack` into the archives folder of a mods folder waits for the command that changes that folder, or stops with
+    /// nothing written. Any other folder isn't held.
+    #[test]
+    fn a_pack_into_a_mods_folder_holds_it() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-packmods-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        let (root, other) = (dir.join("mods"), dir.join("other"));
+        std::fs::create_dir_all(root.join("vicerpf")).unwrap();
+        std::fs::write(root.join("vicerpf").join("mods.json"), b"{}").unwrap();
+        let pack = |out: &Path| pack_report(&ctx, &dir.join("g"), &dir.join("mod"), out, false).map(|_| ());
+        let held = (crate::mods::lock(&root).unwrap(), crate::mods::lock(&other).unwrap());
+        let e = format!("{:#}", pack(&root.join("rpf")).unwrap_err());
+        assert!(e.contains("another vicerpf command") && e.contains("run this again"), "{e}");
+        assert!(!root.join("rpf").exists());
+        pack(&other.join("rpf")).unwrap();
+        drop(held);
+        pack(&root.join("rpf")).unwrap();
+        assert!(root.join("rpf").join("common.rpf").is_file());
+        // let go again, and the list stays
+        drop(crate::mods::lock(&root).unwrap());
+        assert_eq!(std::fs::read(root.join("vicerpf").join("mods.json")).unwrap(), b"{}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

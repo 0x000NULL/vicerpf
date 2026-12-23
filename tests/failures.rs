@@ -140,8 +140,6 @@ fn mod_list_names_the_or_loader_mods_it_cannot_read() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
-/// With VICERPF_GAME_DIR: `--like` and `--textures` on add, and `repack --only` with `--like`: the new archive's id is
-/// name64 of its file's name, and --like with no added file of that type is an error.
 /// `fit` leaves a file that is there as it is: it needs `--overwrite`, and that gets as far as reading the donor.
 #[test]
 fn fit_needs_overwrite_for_a_file_that_is_there() {
@@ -159,6 +157,8 @@ fn fit_needs_overwrite_for_a_file_that_is_there() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// With VICERPF_GAME_DIR: `--like` and `--textures` on add, and `repack --only` with `--like`: the new archive's id is
+/// name64 of its file's name, and --like with no added file of that type is an error.
 #[test]
 #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored"]
 fn new_models_on_the_command_line() {

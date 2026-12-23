@@ -3,6 +3,8 @@
 - One `mod pack` at a time puts its files into an output folder, and with `--loose` the whole run has the folder to itself.
   Another one waits about a second, then stops with an error that says what to do. A lock file that a killed command left does
   not stop the next one.
+- `mod pack` into the `rpf` folder of a mods folder and the commands that change that folder, such as `mod install`, take
+  turns too.
 - `vicerpf mcp --out` finds out whether the folder is in the game folder by the folder itself, not by how its path is written.
   `extract`, `convert` and `patch` ask that for each file too, so `--out` can be a folder the game folder is in.
 - `mod pack --loose` puts new files into a mods folder in the game folder, whatever that folder is called.

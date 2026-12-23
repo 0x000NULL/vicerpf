@@ -975,7 +975,7 @@ pub fn glb_one(ctx: &mut Ctx, exe: &Path, game: &Path, kind: &str, key: &str, ou
         if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(d)?;
         }
-        std::fs::write(out, &glb).with_context(|| format!("writing {}", out.display()))?;
+        crate::write_whole(out, |f| Ok(std::io::Write::write_all(f, &glb)?), |_| Ok(()))?;
         eprintln!("{} ({} bytes) from {}", out.display(), glb.len(), entries.join(", "));
         Ok(())
     })();

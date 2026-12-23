@@ -464,7 +464,7 @@ pub fn live(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<
 /// The mods folder `out` is the `rpf` of: one with vicerpf's list or the mod loader, or an `rpf` that holds files already.
 /// Those may be the person's own, so they are kept and put back as in the default folder. An empty `rpf` elsewhere is just
 /// a folder to build into.
-fn managed(out: &Path) -> Option<PathBuf> {
+pub(crate) fn managed(out: &Path) -> Option<PathBuf> {
     let root = out.parent().filter(|_| out.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf")))?;
     let is = root.join("vicerpf").join("mods.json").is_file() || mods::loader_missing(root).is_none() || modpack::files(out).is_ok_and(|f| !f.is_empty());
     is.then(|| root.to_path_buf())

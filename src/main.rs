@@ -1609,7 +1609,7 @@ fn run(cli: Cli) -> Result<()> {
             o.write_all(&bytes)?;
             o.flush()?;
         } else {
-            std::fs::write(out, &bytes).with_context(|| out.display().to_string())?;
+            write_whole(out, |f| Ok(f.write_all(&bytes)?), |_| Ok(()))?;
             eprintln!("{}: {} bytes", out.display(), bytes.len());
         }
         return Ok(());
@@ -2582,11 +2582,10 @@ pub(crate) fn put_new(p: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
     }
     if overwrite {
         match std::fs::metadata(p) {
-            // a device is written to, never replaced (a folder is an error here)
-            Ok(m) if !m.is_file() => return std::fs::write(p, bytes).with_context(writing),
-            Ok(m) => ensure!(!m.permissions().readonly(), "{} is read-only: it stays as it is", p.display()),
-            Err(_) if device(p) => return std::fs::write(p, bytes).with_context(writing),
-            Err(_) => {}
+            // (written again only when it changes: `write_whole` waits for the disk)
+            Ok(m) if m.is_file() && m.len() == bytes.len() as u64 && std::fs::read(p).is_ok_and(|b| b == bytes) => return Ok(()),
+            Err(_) if !device(p) => {}
+            _ => return write_whole(p, |f| Ok(f.write_all(bytes)?), |_| Ok(())),
         }
         let tmp = mods::partial(p);
         let done = mods::new_file(&tmp).and_then(|mut f| f.write_all(bytes)).and_then(|()| mods::patiently(|| std::fs::rename(&tmp, p)));
@@ -3799,6 +3798,15 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"mine");
         put_new(&p, b"new", true).unwrap();
         assert_eq!((std::fs::read(&p).unwrap(), std::fs::read(&other).unwrap()), (b"new".to_vec(), b"mine".to_vec()));
+        // a link stays one: the file it names is replaced
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&other, &link).unwrap();
+            put_new(&link, b"through", true).unwrap();
+            assert!(link.is_symlink() && std::fs::read(&other).unwrap() == b"through");
+            std::fs::remove_file(&link).unwrap();
+        }
         let was = std::fs::metadata(&p).unwrap().permissions();
         let mut locked = was.clone();
         locked.set_readonly(true);
