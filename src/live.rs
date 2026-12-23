@@ -299,25 +299,55 @@ fn wait_for_lock(root: &Path) {
     }
 }
 
-/// Takes away the archives under `out` that only the installed copy of the live mod changes (`copy`: its files):
-/// they are not in `written`, and would keep the copy's edits. The deploy at the stop builds them again.
-fn without_copys_archives(game: &Path, out: &Path, copy: &[(String, PathBuf)], written: &[String]) -> Result<()> {
+/// The archives that only the installed copy of the live mod changes (`copy`: its files), and none of `files`.
+fn only_the_copys(game: &Path, copy: &[(String, PathBuf)], files: &[(String, PathBuf)]) -> Vec<String> {
+    let of = |files: &[(String, PathBuf)]| -> BTreeMap<String, String> {
+        let archive = |rel: &str| modpack::archive_parts(game, rel).map(|n| rel.split('/').take(n).collect::<Vec<_>>().join("/"));
+        files.iter().filter_map(|f| archive(&f.0)).map(|a| (a.to_ascii_lowercase(), a)).collect()
+    };
+    let built = of(files);
+    of(copy).into_iter().filter(|(a, _)| !built.contains_key(a)).map(|(_, a)| a).collect()
+}
+
+/// Removes the archive `a` under `out`, the rpf folder of the mods folder `root`. An error when it is the game's: the
+/// folder it is in can be a link.
+fn take_out(game: &Path, root: &Path, out: &Path, a: &str) -> Result<()> {
+    let p = out.join(a);
+    modpack::not_the_games(&p, game, a, Some(root))?;
+    Ok(mods::patiently(|| std::fs::remove_file(&p))?)
+}
+
+/// Takes away the archives `only` under `out` (`only_the_copys`): they would keep the copy's edits. The deploy at the stop
+/// builds them again.
+fn without_copys_archives(game: &Path, root: &Path, out: &Path, only: &[String]) -> Result<()> {
     let mut gone: Vec<String> = Vec::new();
-    for (rel, _) in copy {
-        let Some(n) = modpack::archive_parts(game, rel) else { continue };
-        let a = rel.split('/').take(n).collect::<Vec<_>>().join("/");
-        if written.iter().chain(&gone).any(|w| w.eq_ignore_ascii_case(&a)) || !out.join(&a).is_file() {
-            continue;
-        }
-        match mods::patiently(|| std::fs::remove_file(out.join(&a))) {
+    for a in only.iter().filter(|a| out.join(a).is_file()) {
+        match take_out(game, root, out, a) {
             Ok(()) => {
                 println!("{a}: only the installed copy changes it, so it is taken out until mod live stops");
-                gone.push(a);
+                gone.push(a.clone());
             }
-            Err(e) => eprintln!("warning: {a} keeps the installed copy's edits until mod live stops: it could not be taken out ({e})"),
+            Err(e) => eprintln!("warning: {a} keeps the installed copy's edits until mod live stops: it could not be taken out ({e:#})"),
         }
     }
     if gone.is_empty() { Ok(()) } else { modpack::signed_list(out, &gone, &[]) }
+}
+
+/// What to do about an archive under `out` that `mod live` can't write or take out because it is in the game folder
+/// (`InGame`).
+fn way_out(e: anyhow::Error, game: &Path, out: &Path) -> anyhow::Error {
+    let Some(rel) = e.downcast_ref::<modpack::InGame>().map(|g| g.0.clone()) else { return mods::in_use(e) };
+    let inside = out.ancestors().find(|p| p.exists()).is_some_and(|p| mods::under(p, game).unwrap_or(false));
+    let link = mods::link_in(out, &rel);
+    if inside && link.is_none() && e.chain().count() == 1 {
+        // (in place of the error: what that one says to use is what was given)
+        return anyhow::anyhow!("{}: the output folder is the game's: mod live does not replace {rel} in the game folder, also not in a mods folder there: pass --out a folder outside the game folder", out.display());
+    }
+    e.context(match link {
+        Some(l) => format!("{} is a link into the game folder: remove the link and run mod live again", l.display()),
+        None if inside => format!("{}: mod live does not replace archives in the game folder: pass --out a folder outside the game folder", out.display()),
+        None => format!("{} is a link to the game's own file: remove the link and run mod live again", out.join(&rel).display()),
+    })
 }
 
 /// Where the rebuilt archive under `out` holds `target` now, looked up in the file as it is now:
@@ -473,22 +503,22 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
     let mut installed = Installed { files: files.clone(), list: None, known: BTreeMap::new() };
     files.extend(list);
     let mut own = Vec::new();
+    let mut taken = Ok(());
     if let (Some(r), Some(l)) = (&root, &lock) {
-        let written;
-        (written, own) = mods::pack_live(l, ctx, game, r, src, files, &out).map_err(|e| match format!("{e:#}").contains("the output folder is the game's") {
-            // (what it says to use is what was given)
-            true => anyhow::anyhow!("{}: the output folder is the game's: mod live does not replace archives in the game folder, also not a mods folder's own: pass --out a folder outside the game folder", out.display()),
-            false => e,
-        })?;
-        without_copys_archives(game, &out, copy.as_ref().map_or(&[], |c| &c.1), &written)?;
+        let only = only_the_copys(game, copy.as_ref().map_or(&[], |c| &c.1), &files);
+        // (before anything is changed; `take_out` asks again)
+        only.iter().filter(|a| out.join(a).is_file()).try_for_each(|a| modpack::not_the_games(&out.join(a), game, a, Some(r))).map_err(|e| way_out(e, game, &out))?;
+        (_, own) = mods::pack_live(l, ctx, game, r, src, files, &out).map_err(|e| way_out(e, game, &out))?;
+        // (from here on an error stops it below, where the installed mods get their archives back)
+        taken = without_copys_archives(game, r, &out, &only);
         let list = r.join("vicerpf").join("mods.json");
         installed.list = Some((list.clone(), mods_list(&list)));
     } else {
-        modpack::pack_files_with(ctx, game, files, &out, true)?;
+        modpack::pack_files_with(ctx, game, files, &out, true).map_err(|e| way_out(e, game, &out))?;
     }
     // watching runs unlocked: an install meanwhile changes mods.json and the archives, and watch stops on that
     drop(lock);
-    let r = watch(ctx, game, src, &out, &mut installed, seen, stop);
+    let r = taken.and_then(|_| watch(ctx, game, src, &out, &mut installed, seen, stop));
     if let Some(root) = &root {
         // the command that made watch stop may still be at work
         wait_for_lock(root);
@@ -496,7 +526,7 @@ fn run_as(ctx: &Ctx, game: &Path, src: &Path, out: Option<&Path>, exe: Option<&P
             let again = format!("`{}`", redeploy_command(exe, game, root));
             // an install that stopped it may have rebuilt them
             let hold = if r.is_err() { "may still hold" } else { "still hold" };
-            format!("the archives in {} {hold} the live folder's edits. Fix the cause, then run {again} (Redeploy all in the window). The cause", out.display())
+            format!("the archives in {} {hold} the live folder's edits. Fix the cause, then run {again} (Redeploy all in the window).{} The cause", out.display(), mods::still_kept(&out, own.iter().map(|(rel, kept, sure)| (rel.as_str(), kept.as_str(), *sure))))
         });
         if let Err(e) = back {
             // why it stopped comes first
@@ -1488,6 +1518,183 @@ pub(crate) mod tests {
             let _ = std::fs::remove_dir_all(dir);
         }
         assert_eq!(wrong, Vec::<String>::new());
+    }
+
+    /// `mod live` of `src` into `out`, stopped as soon as it runs: its error, empty for none.
+    fn live_stopped(game: &Path, src: &Path, out: &Path) -> String {
+        run(&ctx(), game, src, Some(out), &AtomicBool::new(true)).map_or_else(|e| format!("{e:#}"), |()| String::new())
+    }
+
+    /// The mods folder `root` with no mod in it.
+    fn no_mods(root: &Path) {
+        std::fs::create_dir_all(root.join("vicerpf")).unwrap();
+        std::fs::create_dir_all(root.join("rpf")).unwrap();
+        std::fs::write(root.join("vicerpf/mods.json"), r#"{"mods": []}"#).unwrap();
+    }
+
+    /// An archive that only the installed copy changes is not taken out when its folder is a link into the game folder by now.
+    #[test]
+    fn live_takes_out_no_archive_of_the_game() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livetakeout");
+        std::fs::create_dir_all(game.join("pack")).unwrap();
+        std::fs::copy(game.join("x.rpf"), game.join("pack/y.rpf")).unwrap();
+        let p = |to| patch(b"AAAA BBBB", "BBBB", to);
+        let mine = a_mod(&dir, "mine", &[("x.rpf/t.txt.patch.json", p("1111")), ("pack/y.rpf/t.txt.patch.json", p("1111"))]);
+        mods::install(&ctx, &game, &root, &mine, false).unwrap();
+        let (rpf, away) = (root.join("rpf"), dir.join("away"));
+        std::fs::rename(rpf.join("pack"), &away).unwrap();
+        mods::tests::link(&game.join("pack"), &rpf.join("pack"));
+        let v2 = a_mod(&dir.join("v2"), "mine", &[("x.rpf/t.txt.patch.json", p("2222"))]);
+        let before = (mods::tests::snapshot(&game), std::fs::read(rpf.join("x.rpf")).unwrap(), std::fs::read(root.join("vicerpf/mods.json")).unwrap());
+        let e = live_stopped(&game, &v2, &rpf);
+        assert!(mods::tests::snapshot(&game) == before.0, "a file of the game changed: {e}");
+        assert!((std::fs::read(rpf.join("x.rpf")).unwrap(), std::fs::read(root.join("vicerpf/mods.json")).unwrap()) == (before.1, before.2), "{e}");
+        assert!(e.contains("pack/y.rpf") && e.contains("remove the link") && !e.contains("--out"), "{e}");
+        // the delete itself asks too
+        assert!(take_out(&game, &root, &rpf, "pack/y.rpf").unwrap_err().is::<modpack::InGame>());
+        assert!(mods::tests::snapshot(&game) == before.0);
+        // with the folder back it works, and the archive is there again at the end
+        std::fs::remove_dir(rpf.join("pack")).or_else(|_| std::fs::remove_file(rpf.join("pack"))).unwrap();
+        std::fs::rename(&away, rpf.join("pack")).unwrap();
+        assert_eq!(live_stopped(&game, &v2, &rpf), "");
+        assert!(rpf.join("pack/y.rpf").is_file() && mods::tests::snapshot(&game) == before.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `mod live` packs no new archive into the game folder through a linked folder, and no file beside it there goes.
+    #[test]
+    fn live_puts_no_new_archive_in_the_game() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livenewlink");
+        for d in ["pack", "other"] {
+            std::fs::create_dir_all(game.join(d)).unwrap();
+        }
+        std::fs::copy(game.join("x.rpf"), game.join("pack/y.rpf")).unwrap();
+        for n in ["partial", "old", "kept"] {
+            std::fs::write(game.join("other").join(format!("y.rpf.{n}")), b"the game's").unwrap();
+        }
+        no_mods(&root);
+        mods::tests::link(&game.join("other"), &root.join("rpf/pack"));
+        let before = mods::tests::snapshot(&game);
+        let m = a_mod(&dir, "new", &[("pack/y.rpf/t.txt.patch.json", patch(b"AAAA BBBB", "BBBB", "1111"))]);
+        let e = live_stopped(&game, &m, &root.join("rpf"));
+        assert!(mods::tests::snapshot(&game) == before, "{e}");
+        assert!(e.contains("pack/y.rpf") && e.contains("remove the link") && !e.contains("--out"), "{e}");
+        mods::redeploy(&ctx, &game, &root).unwrap();
+        assert!(mods::tests::snapshot(&game) == before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What to do is said by where the archive is: another `--out` helps only when this one is in the game folder.
+    #[test]
+    fn live_says_what_to_do_about_a_file_of_the_game() {
+        let ctx = ctx();
+        for what in ["hard link", "linked folder", "in the game"] {
+            let (dir, game, mut root) = setup(&ctx, "livewayout");
+            std::fs::create_dir_all(game.join("pack")).unwrap();
+            std::fs::copy(game.join("x.rpf"), game.join("pack/y.rpf")).unwrap();
+            if what == "in the game" {
+                root = game.join("vicemods");
+            }
+            no_mods(&root);
+            let rel = if what == "linked folder" { "pack/y.rpf" } else { "x.rpf" };
+            match what {
+                "hard link" => std::fs::hard_link(game.join(rel), root.join("rpf").join(rel)).unwrap(),
+                "linked folder" => mods::tests::link(&game.join("pack"), &root.join("rpf/pack")),
+                _ => std::fs::write(root.join("rpf").join(rel), b"the player's own").unwrap(),
+            }
+            let before = (std::fs::read(game.join(rel)).unwrap(), std::fs::read(root.join("rpf").join(rel)).unwrap());
+            let m = a_mod(&dir, "new", &[(&format!("{rel}/t.txt.patch.json"), patch(b"AAAA BBBB", "BBBB", "1111"))]);
+            let e = live_stopped(&game, &m, &root.join("rpf"));
+            assert!(e.contains(rel) && e.contains("the output folder is the game's"), "{what}: {e}");
+            assert_eq!((e.contains("pass --out"), e.contains("remove the link")), (what == "in the game", what != "in the game"), "{what}: {e}");
+            assert!((std::fs::read(game.join(rel)).unwrap(), std::fs::read(root.join("rpf").join(rel)).unwrap()) == before, "{what}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// When the installed mods' archives can't be built again at the stop, the player's own archives that are still
+    /// moved aside are named.
+    #[test]
+    fn a_failed_stop_names_the_players_archives() {
+        let ctx = ctx();
+        let (dir, game, root) = setup(&ctx, "livestopnames");
+        std::fs::copy(game.join("x.rpf"), game.join("y.rpf")).unwrap();
+        let p = || patch(b"AAAA BBBB", "BBBB", "1111");
+        mods::install(&ctx, &game, &root, &a_mod(&dir, "two", &[("y.rpf/t.txt.patch.json", p())]), false).unwrap();
+        let rpf = root.join("rpf");
+        std::fs::write(rpf.join("x.rpf"), b"the player's own").unwrap();
+        let src = a_mod(&dir, "new", &[("x.rpf/t.txt.patch.json", p())]);
+        let e = format!("{:#}", watching(&game, &src, &rpf, |_| std::fs::write(game.join("y.rpf"), b"no archive").unwrap()).unwrap_err());
+        assert_eq!(std::fs::read(rpf.join("x.rpf.kept")).unwrap(), b"the player's own", "{e}");
+        assert!(e.contains(&rpf.join("x.rpf.kept").display().to_string()) && e.contains("Give it its old name back"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An archive that another program has open without sharing: what to do is said, not only the number of the error.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_archive_says_to_close_the_game() {
+        let ctx = ctx();
+        for (what, held) in [("redeploy", "rpf"), ("uninstall", "rpf"), ("uninstall", "game")] {
+            let (dir, game, root) = setup(&ctx, "liveheld");
+            std::fs::copy(game.join("x.rpf"), game.join("y.rpf")).unwrap();
+            let p = |c| patch(b"AAAA BBBB", "BBBB", c);
+            mods::install(&ctx, &game, &root, &a_mod(&dir, "one", &[("x.rpf/t.txt.patch.json", p("1111"))]), false).unwrap();
+            mods::install(&ctx, &game, &root, &a_mod(&dir, "two", &[("y.rpf/t.txt.patch.json", p("2222"))]), false).unwrap();
+            let free = hold(&if held == "rpf" { root.join("rpf/x.rpf") } else { game.join("x.rpf") }).unwrap();
+            let r = if what == "redeploy" { mods::redeploy(&ctx, &game, &root).map(|_| ()) } else { mods::uninstall(&ctx, &game, &root, "one").map(|_| ()) };
+            // (the game's own archive may not be read for this)
+            if held == "rpf" || r.is_err() {
+                let e = r.expect_err(what);
+                assert!(format!("{e:#}").contains("close the game") && format!("{e:#}").contains("run this again") && e.is::<mods::InUse>(), "{what} {held}: {e:#}");
+            }
+            free();
+            mods::redeploy(&ctx, &game, &root).unwrap();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The mods folders a player may have: install, again, live, uninstall and live, and the game's own files stay.
+    #[test]
+    fn every_place_of_a_mods_folder_works() {
+        let ctx = ctx();
+        for at in ["mods", "game/mods", "game/vicemods", "game", "a link", "game/mods as a link"] {
+            let (dir, game, mut root) = setup(&ctx, "liveplaces");
+            std::fs::create_dir_all(game.join("pack")).unwrap();
+            std::fs::copy(game.join("x.rpf"), game.join("pack/y.rpf")).unwrap();
+            let before = mods::tests::snapshot(&game);
+            match at {
+                "a link" | "game/mods as a link" => {
+                    std::fs::create_dir_all(dir.join("real")).unwrap();
+                    root = if at == "a link" { root } else { game.join("mods") };
+                    mods::tests::link(&dir.join("real"), &root);
+                }
+                _ => root = dir.join(at),
+            }
+            let rpf = root.join("rpf");
+            let p = |to| patch(b"AAAA BBBB", "BBBB", to);
+            let one = a_mod(&dir, "one", &[("x.rpf/t.txt.patch.json", p("1111")), ("pack/y.rpf/t.txt.patch.json", p("1111"))]);
+            for _ in 0..2 {
+                mods::install(&ctx, &game, &root, &one, false).unwrap_or_else(|e| panic!("{at}: {e:#}"));
+                assert_eq!(texts(&ctx, &rpf).unwrap()[0], "AAAA 1111", "{at}");
+            }
+            // over archives that are there: in the game folder only in a folder called mods
+            let e = live_stopped(&game, &one, &rpf);
+            assert_eq!(e.contains("pass --out"), ["game/vicemods", "game"].contains(&at), "{at}: {e}");
+            assert!(e.is_empty() || e.contains("pass --out"), "{at}: {e}");
+            mods::uninstall(&ctx, &game, &root, "one").unwrap_or_else(|e| panic!("{at}: {e:#}"));
+            for _ in 0..2 {
+                // (without its list an empty `rpf` is just a folder to build into)
+                no_mods(&root);
+                assert_eq!(live_stopped(&game, &one, &rpf), "", "{at}");
+            }
+            assert!(!rpf.join("x.rpf").exists() && !rpf.join("pack/y.rpf").exists(), "{at}");
+            let after = mods::tests::snapshot(&game);
+            assert!(before.iter().all(|f| after.contains(f)), "{at}: a file of the game changed");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     const CHANGED: &str = "the installed mods changed while mod live was running: start mod live again";

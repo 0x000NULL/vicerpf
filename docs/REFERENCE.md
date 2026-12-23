@@ -2320,7 +2320,8 @@ When `mod live` is stopped with Ctrl+C it rebuilds them from the installed mods 
 next `mod install`, `uninstall` or `redeploy` does, and `mod list` says so until then).
 With a list from 0.9.9 or older only `redeploy` clears an archive that no installed mod uses. `install`, `uninstall`
 and `order` leave it. If that rebuild fails,
-the archives still hold the live folder's edits: fix what the error names, then run `mod redeploy`. A file
+the archives still hold the live folder's edits: fix what the error names, then run `mod redeploy`. The error also
+names each file of yours that is still called `.kept`: give it its old name back. A file
 saved while `mod live` still packs is written right after. One that another program holds is tried again until
 it can be read. A file of your own where `mod live` writes an archive is kept as
 `<archive>.kept`. `mod live` says its full path, and the file gets its own name back when `mod live` stops, unless an
@@ -2448,6 +2449,9 @@ above it, any link in the mod is. Choose a folder that is not in the mod or abov
 They also refuse to replace a file that is in the game folder, unless it is in a folder called `mods`. That
 goes for `pack --loose` and for a mods folder's own `rpf` too. With a mods folder in the game folder that is
 not in a folder called `mods`, give `mod live` an `--out` outside the game folder.
+`pack` and `mod live` put no new archive in the game folder either, unless it is in a folder called `mods` or
+in a mods folder's own `rpf`. `pack --loose` can put new files there. When a folder inside the output folder is
+a link into the game folder, `mod live` stops before it changes anything: remove the link and run it again.
 `install`, `uninstall`, `order` and `redeploy` replace the archives in the mods folder's `rpf`. The mods
 folder can be anywhere in the game folder, under any name, and it can be the game folder itself. There its
 `rpf`, `vicerpf` and `vicerpf\packages` have to be real folders. When one is a link into the game folder,

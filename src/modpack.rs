@@ -985,7 +985,7 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
             if !done.insert(top.clone()) {
                 continue;
             }
-            make_folder(&out.join("g").join(&top), game, &top, None, &mut Vec::new())?;
+            make_folder(&out.join("g").join(&top), game, &top, Dest::Loose, &mut Vec::new())?;
             put(format!("g/{top}"), &whole(&top)?)?;
             continue;
         };
@@ -1205,7 +1205,7 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 
 /// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
-    let written = commit(ctx, build(ctx, game, files, out, stored, None)?)?;
+    let written = commit(ctx, build(ctx, game, files, out, stored, Dest::Given(out))?)?;
     for w in &written {
         let _ = std::fs::remove_file(aside(&out.join(w)));
     }
@@ -1306,7 +1306,7 @@ fn not_the_games_of(dest: &Path, game: &Path, rel: &str, root: Option<&Path>, fo
         }
     };
     let free = free && (there.is_none() || under(dir, game)? || !is_the_games(&at, game, root)?);
-    ensure!(!own && free, "{rel}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)");
+    ensure!(!own && free, InGame(rel.to_string()));
     Ok(())
 }
 
@@ -1340,16 +1340,50 @@ fn is_the_games(at: &Path, game: &Path, root: Option<&Path>) -> Result<bool> {
 
 /// Makes the folder `dest` goes in (`make_folders`); an error when `dest` is a file of the game (`not_the_games`). That is
 /// looked at after the folder is made: a path through a folder that is not there yet leads nowhere.
-fn make_folder(dest: &Path, game: &Path, rel: &str, root: Option<&Path>, made: &mut Vec<PathBuf>) -> Result<()> {
+fn make_folder(dest: &Path, game: &Path, rel: &str, goes: Dest, made: &mut Vec<PathBuf>) -> Result<()> {
     let dir = dest.parent().unwrap();
     make_folders(dir, made).with_context(|| format!("making {}", dir.display()))?;
-    not_the_games(dest, game, rel, root)
+    let (check, mods) = match goes {
+        Dest::Mods(root) => (Some(root), Some(root)),
+        Dest::Live(root) => (None, Some(root)),
+        // (a mods folder's rpf in the game folder)
+        Dest::Given(out) => (None, out.parent().filter(|_| out.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rpf")))),
+        Dest::Loose => (None, None),
+    };
+    not_the_games(dest, game, rel, check)?;
+    if !matches!(goes, Dest::Loose) && !dest.exists() {
+        // not a new file next to the game's own either
+        ensure!(!crate::mods::under(dir, game)? || kept(dir, game, mods)?, InGame(rel.to_string()));
+    }
+    Ok(())
 }
+
+/// Where the archives that are built go: `Mods` and `Live` name the mods folder, `Given` the folder the player gave.
+/// `Loose` files can go next to the game's own, but not over them.
+#[derive(Clone, Copy)]
+pub enum Dest<'a> {
+    Mods(&'a Path),
+    Live(&'a Path),
+    Given(&'a Path),
+    Loose,
+}
+
+/// The file (its path in the output folder) is the game's, or would be a new one in the game folder.
+#[derive(Debug)]
+pub struct InGame(pub String);
+
+impl std::fmt::Display for InGame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: the output folder is the game's: rebuilt files go elsewhere (the mods folder's rpf)", self.0)
+    }
+}
+
+impl std::error::Error for InGame {}
 
 /// Every archive and store `files` go into, written beside its place under `out` and read back; on any
 /// error none of them is left, nor a folder made for them, and nothing in `out` has changed (`commit` puts them in place).
-/// `root` is the mods folder when `out` is its `rpf` (`not_the_games`).
-pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, root: Option<&Path>) -> Result<Vec<Built>> {
+/// `goes` says what `out` is (`make_folder`).
+pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool, goes: Dest) -> Result<Vec<Built>> {
     let folders = folders(&files);
     let (plan, left) = plan(game, files);
     print_warnings(&Report { warnings: left, ..Report::default() });
@@ -1359,7 +1393,7 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     let r = (|| -> Result<()> {
         for (_, (archive, rel, files)) in plan {
             let dest = out.join(&rel);
-            make_folder(&dest, game, &rel, root, &mut made)?;
+            make_folder(&dest, game, &rel, goes, &mut made)?;
             let mut r = Report { stored, folders: folders.clone(), ..Report::default() };
             let n = files.len();
             let tmp = PathBuf::from(format!("{}.partial", dest.display()));
@@ -2483,7 +2517,7 @@ pub(crate) mod tests {
         e.write_header().unwrap().write_image_data(&[255, 0, 255, 255].repeat(64 * 64)).unwrap();
         std::fs::write(&f, &png).unwrap();
         let out = tmp.join("out");
-        let built = build(&ctx, &dir, vec![(rel.to_string(), f)], &out, false, None).unwrap();
+        let built = build(&ctx, &dir, vec![(rel.to_string(), f)], &out, false, Dest::Given(&out)).unwrap();
         assert!(built[0].signed, "written in place");
         let p = built[0].tmp.clone();
         assert_eq!(std::fs::metadata(&p).unwrap().len(), std::fs::metadata(dir.join("textures.rpf")).unwrap().len());

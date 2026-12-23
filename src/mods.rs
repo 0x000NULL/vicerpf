@@ -860,7 +860,7 @@ impl State {
     }
     fn save(&self) -> Result<()> {
         let p = self.dir().join("mods.json");
-        if self.mods.is_empty() && self.deployed.is_empty() && self.undo.is_empty() && self.packing.is_none() {
+        if self.mods.is_empty() && self.deployed.is_empty() && self.undo.is_empty() && self.moved.is_empty() && self.packing.is_none() {
             // nothing installed: leave no trace (the lock removes the rest). A list that stays still names the
             // last mod, so the change fails rather than have the mod back with the next command.
             match patiently(|| std::fs::remove_file(&p)) {
@@ -1012,14 +1012,18 @@ impl State {
             }
             return Ok(());
         };
-        for rel in rels() {
-            let p = rpf.join(rel);
-            for p in [modpack::aside(&p), p] {
-                modpack::not_the_games(&p, game, rel, Some(&self.root)).with_context(|| {
-                    let l = link_in(&rpf, rel).map_or(String::new(), |l| format!(": {} is a link: remove it and run the command again", l.display()));
-                    format!("a mod command did not finish, and {} can't be put back as it was{l}", p.display())
-                })?;
-            }
+        rels().try_for_each(|rel| self.is_ours(game, rel))
+    }
+
+    /// `undo_is_ours` for the one archive `rel`.
+    fn is_ours(&self, game: &Path, rel: &str) -> Result<()> {
+        let rpf = self.root.join("rpf");
+        let p = rpf.join(rel);
+        for p in [modpack::aside(&p), p] {
+            modpack::not_the_games(&p, game, rel, Some(&self.root)).with_context(|| {
+                let l = link_in(&rpf, rel).map_or(String::new(), |l| format!(": {} is a link: remove it and run the command again", l.display()));
+                format!("a mod command did not finish, and {} can't be put back as it was{l}", p.display())
+            })?;
         }
         Ok(())
     }
@@ -1030,11 +1034,19 @@ impl State {
     /// and packages the list does not name. After a `mod live` that was stopped while it put its archives in place
     /// (`packing`), one it moved aside and did not replace goes back, and the person's own that it did replace stays
     /// under another name (`kept_name`), which is always said. `say`: each is said (not when a command undoes its own change).
-    /// Nothing is changed when `undo_is_ours` says no.
+    /// One that can't be put back (or is the game's by now, `is_ours`) does not stop the others: it stays listed, and the
+    /// error names what is still moved aside. Without the game folder nothing is changed when `undo_is_ours` says no.
     fn tidy(&mut self, game: Option<&Path>, say: bool) -> Result<()> {
-        self.undo_is_ours(game)?;
+        if game.is_none() {
+            self.undo_is_ours(None)?;
+        }
         let rpf = self.root.join("rpf");
         let packing = self.packing.take();
+        let (undo, moved) = (std::mem::take(&mut self.undo), std::mem::take(&mut self.moved));
+        let ours = |st: &State, rel: &str| game.map_or(Ok(()), |g| st.is_ours(g, rel));
+        // what went wrong, and the archives it went wrong with
+        let (mut bad, mut failed): (Vec<anyhow::Error>, Vec<String>) = (Vec::new(), Vec::new());
+        let mut said_kept: Vec<String> = Vec::new();
         let mut back = Vec::new();
         let kept_note = |told: &mut Vec<String>, rel: &str, kept: &str, sure: bool| {
             let what = kept_words(&rpf, rel, kept, sure);
@@ -1043,47 +1055,72 @@ impl State {
         for (rel, _, _, own) in packing.iter().flat_map(|p| &p.files) {
             let p = rpf.join(rel);
             let old = modpack::aside(&p);
-            if !old.is_file() {
-                continue;
-            }
-            if !p.exists() {
-                patiently(|| std::fs::rename(&old, &p)).with_context(|| format!("putting back {} from {}", p.display(), old.display()))?;
-                back.push(rel.clone());
-            } else if let Some(sure) = own {
-                let kept = kept_name(&rpf, rel);
-                patiently(|| std::fs::rename(&old, rpf.join(&kept))).with_context(|| format!("keeping your own {}: close the program that has it open", old.display()))?;
-                kept_note(&mut self.told, rel, &kept, *sure);
-                // the file `moved` was saved for, so it is said once
-                self.moved.retain(|m| m.1 != kept);
+            let r = ours(self, rel).and_then(|_| {
+                if !old.is_file() {
+                    return Ok(());
+                }
+                if !p.exists() {
+                    patiently(|| std::fs::rename(&old, &p)).with_context(|| format!("putting back {} from {}", p.display(), old.display()))?;
+                    back.push(rel.clone());
+                } else if let Some(sure) = own {
+                    let kept = kept_name(&rpf, rel);
+                    patiently(|| std::fs::rename(&old, rpf.join(&kept))).with_context(|| format!("keeping your own {}: close the program that has it open", old.display()))?;
+                    kept_note(&mut self.told, rel, &kept, *sure);
+                    said_kept.push(kept);
+                }
+                Ok(())
+            });
+            if let Err(e) = r {
+                bad.push(e);
+                failed.push(rel.clone());
             }
         }
-        let undo = std::mem::take(&mut self.undo);
-        let moved = std::mem::take(&mut self.moved);
         let swap = self.swap.take();
+        let mut undone = Vec::new();
         for (rel, had) in &undo {
             let p = rpf.join(rel);
-            modpack::put_back(&p, *had).with_context(|| format!("putting back {} as it was before a mod command that did not finish", p.display()))?;
+            let r = ours(self, rel).and_then(|_| modpack::put_back(&p, *had).with_context(|| format!("putting back {} as it was before a mod command that did not finish", p.display())));
+            match r {
+                Ok(()) => undone.push(rel.clone()),
+                Err(e) => {
+                    bad.push(e);
+                    failed.push(rel.clone());
+                    self.undo.push((rel.clone(), *had));
+                }
+            }
         }
-        for (rel, kept) in &moved {
-            // not there: the change stopped before it moved the file. Over the mods' archive, if that is in place.
-            let (p, k) = (rpf.join(rel), rpf.join(kept));
-            if !k.is_file() {
+        // (`said_kept`: the file `moved` was saved for, so it is said once)
+        for (rel, kept) in moved.iter().filter(|m| !said_kept.contains(&m.1)) {
+            if holds(&failed, rel) {
+                self.moved.push((rel.clone(), kept.clone()));
                 continue;
             }
-            if let Some(live) = &packing {
-                if p.exists() {
+            let r = ours(self, rel).and_then(|_| ours(self, kept)).and_then(|_| {
+                // not there: the change stopped before it moved the file. Over the mods' archive, if that is in place.
+                let (p, k) = (rpf.join(rel), rpf.join(kept));
+                if !k.is_file() {
+                    return Ok(());
+                }
+                if let Some(live) = packing.as_ref().filter(|_| p.exists()) {
                     // live's archive is in place, or a newer file of the person's: neither is written over
                     let sure = live.files.iter().find(|f| f.0 == *rel).and_then(|f| f.3).unwrap_or(false);
                     kept_note(&mut self.told, rel, kept, sure);
-                    continue;
+                    return Ok(());
                 }
-                back.push(rel.clone());
+                patiently(|| std::fs::rename(&k, &p)).with_context(|| format!("putting back {} from {}", p.display(), k.display()))?;
+                if packing.is_some() {
+                    back.push(rel.clone());
+                }
+                Ok(())
+            });
+            if let Err(e) = r {
+                bad.push(e);
+                self.moved.push((rel.clone(), kept.clone()));
             }
-            patiently(|| std::fs::rename(&k, &p)).with_context(|| format!("putting back {} from {}", p.display(), k.display()))?;
         }
         // an archive put back is not the one the list of archives written in place may name: the loader
         // then turns the signature check off, which every archive loads with
-        let undone: Vec<String> = undo.iter().map(|u| u.0.clone()).chain(back).collect();
+        undone.extend(back);
         if !undone.is_empty() {
             modpack::signed_list(&rpf, &undone, &[]).with_context(|| format!("writing {}", rpf.join(modpack::SIGNED).display()))?;
         }
@@ -1103,11 +1140,26 @@ impl State {
                 gone.push(d.path());
             }
         }
-        if !undo.is_empty() || packing.is_some() || swap.is_some() {
+        // (listed until all of it is done: what is done already is not done again)
+        let was_packing = packing.is_some();
+        self.packing = packing.filter(|_| !bad.is_empty());
+        if !undo.is_empty() || !moved.is_empty() || was_packing || swap.is_some() {
             self.save()?;
         }
         if say && !undone.is_empty() {
             eprintln!("put back the archives of a mod command that did not finish: {}", undone.join(", "));
+        }
+        if !bad.is_empty() {
+            let sure = |rel: &str| self.packing.iter().flat_map(|p| &p.files).any(|f| f.0 == *rel && f.3 == Some(true));
+            let mut left = still_kept(&rpf, self.moved.iter().map(|(rel, kept)| (rel.as_str(), kept.as_str(), sure(rel))));
+            for rel in &failed {
+                let p = rpf.join(rel);
+                let old = modpack::aside(&p);
+                if old.is_file() && !p.exists() && ours(self, rel).is_ok() {
+                    left += &format!(" {rel} is still called {}: give it its old name back.", old.display());
+                }
+            }
+            return Err(all_of(bad, |others| Unfinished(format!("not all that a mod command left behind when it did not finish could be put back. The next mod command tries again.{left}{others} The cause"))));
         }
         for d in [rpf.clone(), self.dir()] {
             for (rel, p) in modpack::files(&d).unwrap_or_default() {
@@ -1154,6 +1206,10 @@ fn own_vicerpf(game: &Path, root: &Path) -> Result<()> {
 /// package it copied in), so the folder is as it was; when it succeeds, what it kept aside is removed. Returns what
 /// was warned of after the change.
 fn change(game: &Path, root: &Path, f: impl FnOnce(&mut State) -> Result<()>) -> Result<Vec<String>> {
+    change_it(game, root, f).map_err(in_use)
+}
+
+fn change_it(game: &Path, root: &Path, f: impl FnOnce(&mut State) -> Result<()>) -> Result<Vec<String>> {
     own_vicerpf(game, root)?;
     own_rpf(game, root)?;
     let _lock = lock(root)?;
@@ -1166,7 +1222,7 @@ fn change(game: &Path, root: &Path, f: impl FnOnce(&mut State) -> Result<()>) ->
     let r = f(&mut st);
     let t = State::load(root).and_then(|mut s| s.tidy(Some(game), false).map(|_| s.told));
     match (r, t) {
-        (Err(e), Err(t)) => Err(e.context(format!("the change failed, and undoing it failed too ({t:#}); the next mod command tries again"))),
+        (Err(e), Err(t)) => Err(e.context(format!("the change failed, and undoing it failed too ({t:#}). The next mod command tries again"))),
         (r, t) => r.and(t),
     }
 }
@@ -1178,6 +1234,44 @@ fn add_notes(notes: &mut Vec<String>, more: Vec<String>) {
             notes.push(n);
         }
     }
+}
+
+/// On an error: another program has a file open, so the same command works later.
+#[derive(Debug)]
+pub(crate) struct InUse;
+
+impl std::fmt::Display for InUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "a file is open in another program: close the game (or the other program that has it open) and run this again")
+    }
+}
+
+/// `e`, with what to do when it comes from a file another program has open. (`HeldZip` says it itself.)
+pub(crate) fn in_use(e: anyhow::Error) -> anyhow::Error {
+    if crate::held(&e) && !e.is::<HeldZip>() && !e.is::<InUse>() { e.context(InUse) } else { e }
+}
+
+/// On an error of `State::tidy`: what is still not put back, and what to do.
+#[derive(Debug)]
+struct Unfinished(String);
+
+impl std::fmt::Display for Unfinished {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// One error for all of `bad` (at least one): one that says a file is in use goes last, as the cause, and `what` gets the
+/// text of the others.
+fn all_of<C: std::fmt::Display + Send + Sync + 'static>(mut bad: Vec<anyhow::Error>, what: impl FnOnce(String) -> C) -> anyhow::Error {
+    let cause = bad.remove(bad.iter().position(crate::held).unwrap_or(0));
+    let others = bad.iter().map(|e| format!(" Also: {e:#}.")).collect();
+    cause.context(what(others))
+}
+
+/// What to say of those of the person's own files that still have the name they are kept under.
+pub(crate) fn still_kept<'a>(rpf: &Path, own: impl Iterator<Item = (&'a str, &'a str, bool)>) -> String {
+    own.filter(|o| rpf.join(o.1).is_file()).map(|(rel, kept, sure)| format!(" {} Give it its old name back.", kept_words(rpf, rel, kept, sure))).collect()
 }
 
 /// Whether `list` holds `rel` (archive paths: without case, as the game and the loader take them).
@@ -1508,7 +1602,7 @@ fn deploy(ctx: &Ctx, game: &Path, st: &mut State, from: Option<(&str, &Path)>, o
     }
     let mut files = mod_files(st, from);
     files.retain(|(f, _)| archive_of(game, f).is_none_or(|a| rebuilt(&a)));
-    let built = if files.is_empty() { Vec::new() } else { modpack::build(ctx, game, files, &rpf, false, Some(&st.root))? };
+    let built = if files.is_empty() { Vec::new() } else { modpack::build(ctx, game, files, &rpf, false, modpack::Dest::Mods(&st.root))? };
     if let Some(b) = built.iter().find(|b| newcar::METADATA.split('/').next().is_some_and(|a| b.rel.eq_ignore_ascii_case(a))) {
         // an install is refused; any other change goes on, so that a mod can still be taken out
         match cars_in_all(ctx, game, &b.tmp).context("counting the cars") {
@@ -1932,7 +2026,7 @@ pub fn list(json_out: bool, root: &Path, game: Option<&Path>, exts: &[String]) -
         let own = game.map_or(Ok(()), own);
         // (a folder that is no good is no change that did not finish; a lock another command holds is one going on)
         let note = |e: anyhow::Error, change: bool| eprintln!("note: {e:#}{}", if change { "; the list is as it was before that change" } else { "" });
-        let unfinished = |st: &State| !st.undo.is_empty() || st.packing.is_some() || st.swap.is_some();
+        let unfinished = |st: &State| !st.undo.is_empty() || !st.moved.is_empty() || st.packing.is_some() || st.swap.is_some();
         let change = own.is_ok() || unfinished(&st);
         match own.and_then(|_| lock(root)) {
             Ok(_lock) => {
@@ -2430,7 +2524,7 @@ pub fn installed(game: &Path, root: &Path) -> Result<(Lock, Vec<(String, PathBuf
     own_rpf(game, root)?;
     let lock = lock(root)?;
     let mut st = State::load(root)?;
-    st.tidy(Some(game), true)?;
+    st.tidy(Some(game), true).map_err(in_use)?;
     Ok((lock, mod_files(&st, None)))
 }
 
@@ -2479,15 +2573,13 @@ pub fn give_back(game: &Path, root: &Path, own: &[Own]) -> Result<()> {
     if own.is_empty() {
         return Ok(());
     }
-    own_vicerpf(game, root)?;
-    own_rpf(game, root)?;
-    let _held = lock(root)?;
     let rpf = root.join("rpf");
-    own_names(game, root, own).with_context(|| {
-        let left: String = own.iter().filter(|o| rpf.join(&o.1).is_file()).map(|(rel, kept, sure)| format!(" {}", kept_words(&rpf, rel, kept, *sure))).collect();
-        format!("your own files can't get their names back.{left}")
-    })?;
-    for (rel, kept, sure) in own {
+    let left = |own: &mut dyn Iterator<Item = &Own>| still_kept(&rpf, own.map(|(rel, kept, sure)| (rel.as_str(), kept.as_str(), *sure)));
+    let held = own_vicerpf(game, root).and_then(|_| own_rpf(game, root)).and_then(|_| lock(root));
+    let _held = held.with_context(|| format!("your own files could not get their names back.{} The cause", left(&mut own.iter())))?;
+    let mut bad = Vec::new();
+    for o in own {
+        let (rel, kept, sure) = o;
         let (p, k) = (rpf.join(rel), rpf.join(kept));
         if !k.is_file() {
             continue;
@@ -2496,10 +2588,18 @@ pub fn give_back(game: &Path, root: &Path, own: &[Own]) -> Result<()> {
             note(&mut Vec::new(), format!("{} Another file has its name now. To use yours again, uninstall the mods that go into it, then give it its old name back.", kept_words(&rpf, rel, kept, *sure)), "warning: ");
             continue;
         }
-        patiently(|| std::fs::rename(&k, &p)).with_context(|| format!("giving {} its name {} back: close the program that has it open, then rename it", k.display(), p.display()))?;
-        println!("your own {rel} is back in place");
+        let r = own_names(game, root, std::slice::from_ref(o)).with_context(|| link_in(&rpf, rel).map_or(format!("{} can't get its name back", k.display()), |l| format!("{} is a link: remove it", l.display())));
+        match r.and_then(|_| patiently(|| std::fs::rename(&k, &p)).with_context(|| format!("giving {} its name {} back: close the program that has it open, then rename it", k.display(), p.display()))) {
+            Ok(()) => println!("your own {rel} is back in place"),
+            Err(e) => bad.push(e),
+        }
     }
-    Ok(())
+    if bad.is_empty() {
+        return Ok(());
+    }
+    // (one another file has the name of was said above)
+    let left = left(&mut own.iter().filter(|o| rpf.join(&o.0).symlink_metadata().is_err()));
+    Err(all_of(bad, |others| format!("not all of your own files could get their names back.{left}{others} The cause")))
 }
 
 /// For `mod live` of `src`: `files` packed into the archives under `out`, `root`'s rpf, and listed (`track`). What it is
@@ -2508,7 +2608,7 @@ pub fn give_back(game: &Path, root: &Path, own: &[Own]) -> Result<()> {
 /// for `give_back`.
 pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, files: Vec<(String, PathBuf)>, out: &Path) -> Result<(Vec<String>, Vec<Own>)> {
     // (no mods folder given: in the game folder, `mod live` replaces files in a folder called `mods` only)
-    let built = modpack::build(ctx, game, files, out, true, None)?;
+    let built = modpack::build(ctx, game, files, out, true, modpack::Dest::Live(root)).map_err(in_use)?;
     let tmps: Vec<PathBuf> = built.iter().map(|b| b.tmp.clone()).collect();
     let mut own = Vec::new();
     let r = packing(held, root, game, src, &built).and_then(|o| {
@@ -2526,8 +2626,9 @@ pub fn pack_live(held: &Lock, ctx: &Ctx, game: &Path, root: &Path, src: &Path, f
                 let _ = std::fs::remove_file(t);
             }
             // what is in place all the same is listed, the rest dropped, and the person's own files get their names back.
-            let Err(t) = State::load(root).and_then(|mut s| s.tidy(Some(game), false)) else { return Err(e) };
-            let kept: String = own.iter().filter(|o| out.join(&o.1).is_file()).map(|(rel, kept, sure)| format!(" {}", kept_words(out, rel, kept, *sure))).collect();
+            let Err(t) = State::load(root).and_then(|mut s| s.tidy(Some(game), false)) else { return Err(in_use(e)) };
+            // (`tidy` names them itself, if it came that far)
+            let kept = if t.is::<Unfinished>() { String::new() } else { still_kept(out, own.iter().map(|(rel, kept, sure)| (rel.as_str(), kept.as_str(), *sure))) };
             return Err(e.context(format!("`mod live` could not put its archives in place, and undoing that failed too ({t:#}). The next mod command tries again.{kept}")));
         }
     };
@@ -3664,7 +3765,7 @@ pub(crate) mod tests {
             let rpf = root.join("rpf");
             std::fs::create_dir_all(root.join("vicerpf")).unwrap();
             let files = vec![("a.rpf/hello.txt".to_string(), into_a.join("a.rpf").join("hello.txt"))];
-            let built = crate::modpack::build(&ctx, &g, files, &rpf, true, Some(&root)).unwrap();
+            let built = crate::modpack::build(&ctx, &g, files, &rpf, true, crate::modpack::Dest::Mods(&root)).unwrap();
             assert_eq!(built.len(), 1);
             packing(&lock(&root).unwrap(), &root, &g, &dir, &built).unwrap();
             if placed {
@@ -3777,7 +3878,7 @@ pub(crate) mod tests {
             }
             let before = std::fs::read(&a).unwrap();
             let files = vec![("a.rpf/hello.txt".to_string(), m1.join("a.rpf").join("hello.txt"))];
-            let built = crate::modpack::build(&ctx, &g, files, &rpf, true, Some(&root)).unwrap();
+            let built = crate::modpack::build(&ctx, &g, files, &rpf, true, crate::modpack::Dest::Mods(&root)).unwrap();
             packing(&lock(&root).unwrap(), &root, &g, &dir, &built).unwrap();
             if placed {
                 crate::modpack::commit(&ctx, built).unwrap();
@@ -3889,7 +3990,7 @@ pub(crate) mod tests {
         link(&g.join("sub"), &rpf.join("sub"));
         let own = [("sub/a.rpf".to_string(), "sub/a.rpf.kept".to_string(), true)];
         let e = format!("{:#}", give_back(&g, &root, &own).unwrap_err());
-        assert!(e.contains("can't get their names back") && e.contains("a.rpf.kept"), "{e}");
+        assert!(e.contains("could get their names back") && e.contains("a.rpf.kept"), "{e}");
         assert!(snapshot(&g) == before.0);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5731,6 +5832,151 @@ pub(crate) mod tests {
             assert!(format!("{e:#}").contains("the output folder is the game's"), "{at}: {e:#}");
             let after: Vec<_> = snapshot(&g).into_iter().filter(|f| !f.0.ends_with("/lock")).collect();
             assert!(after == before, "{at}: a file changed");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Keeps the file `p` from getting another name until the returned function is called. None when that cannot be done (root).
+    fn stuck(p: &Path) -> Option<Box<dyn FnOnce()>> {
+        #[cfg(windows)]
+        return crate::live::tests::hold(p);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let d = p.parent().unwrap().to_path_buf();
+            let rights = |d: &Path, m| std::fs::set_permissions(d, std::fs::Permissions::from_mode(m)).unwrap();
+            rights(&d, 0o555);
+            let root = std::fs::write(d.join("try"), b"").is_ok();
+            if root {
+                let _ = std::fs::remove_file(d.join("try"));
+                rights(&d, 0o755);
+                println!("SKIPPED, not tested: root renames any file");
+            }
+            (!root).then(|| Box::new(move || rights(&d, 0o755)) as Box<dyn FnOnce()>)
+        }
+    }
+
+    /// A start of `mod live` that fails: one archive that can't be put back does not keep the player's others from it, and
+    /// each that is still moved aside is named.
+    #[test]
+    fn a_failed_live_puts_back_what_it_can() {
+        let ctx = crate::modpack::tests::ctx();
+        for what in ["link", "stuck"] {
+            let dir = std::env::temp_dir().join(format!("vicerpf-livepart-{what}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&ctx, &dir);
+            for d in ["sub", "other"] {
+                std::fs::create_dir_all(g.join(d)).unwrap();
+            }
+            std::fs::copy(g.join("a.rpf"), g.join("sub/c.rpf")).unwrap();
+            let (root, m) = (dir.join("mods"), a_mod(&dir, "m1", &[INTO_A[0], EDIT[0], ("sub/c.rpf/hello.txt", b"new")]));
+            let rpf = root.join("rpf");
+            // a folder has the place of an archive, so not all can go in place
+            std::fs::create_dir_all(rpf.join("b.rpf/x")).unwrap();
+            std::fs::write(rpf.join("b.rpf/x/y"), b"y").unwrap();
+            std::fs::write(rpf.join("a.rpf"), OWN).unwrap();
+            if what == "stuck" {
+                std::fs::create_dir_all(rpf.join("sub")).unwrap();
+                std::fs::write(rpf.join("sub/c.rpf"), OWN).unwrap();
+            }
+            let before = snapshot(&g);
+            let free = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let (free2, rpf2, away, other) = (free.clone(), rpf.clone(), dir.join("away"), g.join("other"));
+            AT.set(Some(Box::new(move |s| match (what, s) {
+                ("link", "moved a.rpf") => {
+                    std::fs::rename(rpf2.join("sub"), &away).unwrap();
+                    link(&other, &rpf2.join("sub"));
+                }
+                ("stuck", "moved sub/c.rpf") => *free2.borrow_mut() = stuck(&rpf2.join("sub/c.rpf.kept")),
+                _ => {}
+            })));
+            let files = modpack::mod_files(&m, &mut Vec::new()).unwrap();
+            let r = pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &m, files, &rpf);
+            AT.set(None);
+            let e = format!("{:#}", r.unwrap_err());
+            assert_eq!(std::fs::read(rpf.join("a.rpf")).unwrap(), OWN, "{what}: {e}");
+            assert!(!rpf.join("a.rpf.kept").exists() && !e.contains("a.rpf.kept"), "{what}: {e}");
+            assert!(snapshot(&g) == before, "{what}: a file of the game changed: {e}");
+            let free = free.take();
+            if what == "link" {
+                assert!(e.contains(&format!("{} is a link: remove it", rpf.join("sub").display())), "{e}");
+                std::fs::remove_dir(rpf.join("sub")).or_else(|_| std::fs::remove_file(rpf.join("sub"))).unwrap();
+            } else if let Some(free) = free {
+                assert!(e.contains("c.rpf.kept") && e.contains("Give it its old name back"), "{e}");
+                free();
+                assert_eq!(std::fs::read(rpf.join("sub/c.rpf.kept")).unwrap(), OWN);
+            }
+            // the next command does the rest
+            std::fs::remove_dir_all(rpf.join("b.rpf")).unwrap();
+            redeploy(&ctx, &g, &root).unwrap();
+            assert_eq!(std::fs::read(rpf.join("a.rpf")).unwrap(), OWN, "{what}");
+            assert!(what == "link" || std::fs::read(rpf.join("sub/c.rpf")).unwrap() == OWN);
+            let st = State::load(&root).unwrap();
+            assert!(st.packing.is_none() && st.moved.is_empty() && st.undo.is_empty(), "{what}");
+            assert!(snapshot(&g) == before, "{what}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// One file that can't get its name back when `mod live` stops does not keep the others from theirs, and it is named.
+    #[test]
+    fn give_back_goes_on_after_a_file_it_cannot_rename() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-giveback-{}", std::process::id()));
+        for what in ["stuck", "game's"] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let g = game(&crate::modpack::tests::ctx(), &dir);
+            let (root, rpf) = (dir.join("mods"), dir.join("mods/rpf"));
+            std::fs::create_dir_all(rpf.join("sub")).unwrap();
+            for n in ["a.rpf.kept", "sub/c.rpf.kept"] {
+                std::fs::write(rpf.join(n), OWN).unwrap();
+            }
+            let mut free = None;
+            if what == "stuck" {
+                free = stuck(&rpf.join("sub/c.rpf.kept"));
+                if free.is_none() {
+                    continue;
+                }
+            } else {
+                std::fs::create_dir_all(g.join("other")).unwrap();
+                std::fs::rename(rpf.join("sub/c.rpf.kept"), g.join("other/c.rpf.kept")).unwrap();
+                std::fs::remove_dir(rpf.join("sub")).unwrap();
+                link(&g.join("other"), &rpf.join("sub"));
+            }
+            let own = ["sub/c.rpf", "a.rpf"].map(|n| (n.to_string(), format!("{n}.kept"), true));
+            let e = format!("{:#}", give_back(&g, &root, &own).unwrap_err());
+            assert_eq!(std::fs::read(rpf.join("a.rpf")).unwrap(), OWN, "{what}: {e}");
+            assert!(e.contains("c.rpf.kept") && e.contains("Give it its old name back") && !e.contains("a.rpf.kept"), "{what}: {e}");
+            assert!(rpf.join("sub/c.rpf.kept").is_file() && !rpf.join("sub/c.rpf").exists(), "{what}");
+            if let Some(free) = free {
+                free();
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `mod pack` puts no archive in the game folder, also not a new one, but in a folder called `mods` there it does.
+    #[test]
+    fn pack_puts_no_new_archive_in_the_game() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-packnew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        std::fs::create_dir_all(g.join("other")).unwrap();
+        for n in ["partial", "old"] {
+            std::fs::write(g.join("other").join(format!("a.rpf.{n}")), b"the game's").unwrap();
+        }
+        let before = snapshot(&g);
+        let m = a_mod(&dir, "one", &[("a.rpf/hello.txt", b"changed")]);
+        let pack = |out: &Path| modpack::pack_files(&ctx, &g, modpack::mod_files(&m, &mut Vec::new()).unwrap(), out);
+        link(&g.join("other"), &dir.join("linked"));
+        for out in [g.join("other"), g.join("none"), dir.join("linked")] {
+            let e = pack(&out).expect_err(&out.display().to_string());
+            assert!(e.is::<modpack::InGame>(), "{}: {e:#}", out.display());
+            assert!(snapshot(&g) == before && !g.join("none").exists(), "{}", out.display());
+        }
+        for out in [g.join("mods"), g.join("mods/x"), g.join("vicemods/rpf"), dir.join("out")] {
+            pack(&out).unwrap_or_else(|e| panic!("{}: {e:#}", out.display()));
+            assert!(out.join("a.rpf").is_file());
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

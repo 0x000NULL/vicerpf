@@ -1387,6 +1387,8 @@ pub(crate) fn explain(e: &anyhow::Error) -> String {
     let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>());
     let hint = match io.map(|io| (io.kind(), io.raw_os_error())) {
         // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+        // (said already)
+        _ if e.is::<mods::InUse>() => "",
         Some((_, Some(32 | 33))) if cfg!(windows) => " (a program has the file open: close the game, or the program showing the file, and try again)",
         Some((std::io::ErrorKind::PermissionDenied, _)) => " (access refused: the file may be open in the game or another program, or read-only)",
         Some((std::io::ErrorKind::StorageFull, _)) => " (the disk is full: a rebuilt archive needs as much free space as the original, 28.5 GB for audio.rpf)",
@@ -1407,6 +1409,8 @@ pub(crate) fn failure(e: &anyhow::Error) -> (i32, String) {
     let one = |t: String| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
     if let (true, Some(zip)) = (held(e), e.downcast_ref::<mods::HeldZip>()) {
         (3, format!("{} is open in another program: close whatever has it open and run this again ({})", zip.0.display(), one(no_temp(format!("{e:#}")))))
+    } else if e.is::<mods::InUse>() {
+        (3, one(no_temp(format!("{e:#}"))))
     } else if held(e) {
         (3, format!("a game file is open in another program, most likely the running game: close the game and try again ({})", one(no_temp(format!("{e:#}")))))
     } else {
