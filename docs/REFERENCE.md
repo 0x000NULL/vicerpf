@@ -1344,7 +1344,7 @@ is written:
 
 ```
 vicerpf extract data.rpf -p data/lang/american_final.rpf -o x
-vicerpf repack x/data.rpf/data/lang/american_final.rpf extra/ --only -o vicerpf_extra.rpf
+vicerpf repack x/data.rpf/data/lang/american_final.rpf extra/ --only -o vicerpf_extra.rpf   # a folder without files is refused
 ```
 
 When the archive you give is a standalone one, the new archive gets an id of its own (header +0x10), made from its file

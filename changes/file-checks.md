@@ -13,3 +13,4 @@
   such as a hard link or a path through a share.
 - An archive that is being replaced is kept as `<name>.vicerpf-<number>.old` until the new one is in place. If a command was
   stopped there, the next one that writes to that folder puts it back and says so. A file of your own called `<name>.old` stays.
+- `repack --only` refuses a folder that holds no files, and names it.

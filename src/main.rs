@@ -2194,6 +2194,7 @@ impl Ctx {
         if !only {
             return Ok((changes, Vec::new()));
         }
+        ensure!(!changes.is_empty(), "{} holds no files, and --only keeps only what the folder has a file for: nothing of {} would be left. Give the folder with the files to keep", dir.display(), a.label);
         // a change without a type is for the entry of its name that has none, or else for the one whose type has no
         // extension (write::plan_edits)
         let extless = |e: &Entry| e.ty.is_some_and(|t| self.exe.ext(t).is_none()) && !a.entries.iter().any(|o| o.name == e.name && o.ty.is_none());
@@ -3331,6 +3332,18 @@ mod tests {
             // with --only the other entry of the hash has no file, so it goes
             assert_eq!(r.run(true).unwrap(), want(&[(H, Some(2), "MAP")]));
         }
+    }
+
+    /// `--only` with a folder that holds no files is refused by the folder's name, and what is at the output stays.
+    #[test]
+    fn repack_only_needs_a_file() {
+        let r = Repack::new("only-none", &[(H, Some(2), b"map")], &[]);
+        std::fs::create_dir_all(r.dir.join("in").join("data")).unwrap();
+        let e = format!("{:#}", r.run(true).unwrap_err());
+        assert!(e.contains(&r.dir.join("in").display().to_string()), "{e}");
+        assert!(!r.dir.join("out.rpf").exists());
+        // without it the archive is written as it was
+        assert_eq!(r.run(false).unwrap(), want(&[(H, Some(2), "map")]));
     }
 
     /// Two types may share an extension (106 and 112 are both .znmd): the file is for the entry that is there,
