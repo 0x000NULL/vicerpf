@@ -44,8 +44,7 @@ mod navmesh;
 mod newcar;
 mod package;
 mod patch;
-// no command uses it yet
-#[cfg_attr(not(test), allow(dead_code))]
+mod pedfit;
 mod pedwrite;
 mod psin;
 mod pso;
@@ -65,6 +64,7 @@ mod update;
 mod vehicle;
 mod water;
 mod world;
+mod ydd;
 mod ydr;
 mod yft;
 mod ytd;
@@ -213,6 +213,28 @@ enum Gta5Cmd {
         #[arg(long)]
         into: String,
         /// The mod folder to write
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// A GTA V ped's body in a part of a GTA VI ped, moved onto that ped's bones and weighted to them, so that it walks
+    /// with the game's animations. All of it goes in one place of the donor's part, and the rest of the part is emptied
+    Ped {
+        /// The .ydd
+        ydd: PathBuf,
+        /// The ped's .yft, which has the bones. Without it vicerpf takes the .yft of the same name next to the .ydd
+        #[arg(long)]
+        yft: Option<PathBuf>,
+        /// The part of the GTA VI ped that is written over, a .zdd from `cat --loose`
+        #[arg(long)]
+        donor: PathBuf,
+        /// The skeleton of the GTA VI ped, a .zft from `cat --loose`
+        #[arg(long)]
+        skeleton: PathBuf,
+        /// Another part the GTA VI ped wears, written with nothing in it next to --out under its own name; can be given
+        /// more than once
+        #[arg(long)]
+        empty: Vec<PathBuf>,
+        /// The .zdd to write
         #[arg(short, long)]
         out: PathBuf,
     },
@@ -1319,6 +1341,7 @@ fn run(cli: Cli) -> Result<()> {
             let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
             return carbody::print(&exe, yft, hi.as_deref(), donor.as_deref(), game, name.as_deref(), out, cli.json);
         }
+        Cmd::Gta5 { cmd: Gta5Cmd::Ped { ydd, yft, donor, skeleton, empty, out } } => return ydd::print(ydd, yft.as_deref(), donor, skeleton, empty, out, cli.json),
         _ => {}
     }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {

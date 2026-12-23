@@ -1,0 +1,3 @@
+- `vicerpf gta5 ped ped.ydd --donor part.zdd --skeleton body.zft -o <mod folder>/stream/part.zdd` puts the body of a GTA V
+  ped in the place of a stock GTA VI ped. It moves the body onto that ped's bones, so it walks with the game's own
+  animations. It lists the textures the body needs and what it left out. Seen in game with one ped mod under larp.

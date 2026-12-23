@@ -118,29 +118,29 @@ const ENDS: [&str; 3] = ["_hi", "_mid", ""];
 const SOURCES: [&[usize]; 4] = [&[4, 0, 1, 2, 3], &[1, 0, 2, 3], &[2, 1, 3, 0], &[2, 3, 1, 0]];
 const SOURCE_NAMES: [&str; 5] = ["high", "med", "low", "vlow", "high of the _hi.yft"];
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn long(a: [f64; 3]) -> f64 {
+pub(crate) fn long(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
-fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let l = long(a);
     (l > 1e-12 && l.is_finite()).then(|| a.map(|c| c / l))
 }
 
 /// A direction across `n`.
-fn across(n: [f64; 3]) -> [f64; 3] {
+pub(crate) fn across(n: [f64; 3]) -> [f64; 3] {
     unit(cross(n, if n[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] })).unwrap_or([1.0, 0.0, 0.0])
 }
 

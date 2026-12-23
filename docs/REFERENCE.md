@@ -1453,6 +1453,29 @@ list from its row in the archive, and a loose model has no row.
   archive again. With `--loose` it writes only `stream/<prop>.zdr`, which the mod loader reads, but expect the prop to be
   black that way.
 
+`vicerpf gta5 ped ped.ydd --donor part.zdd --skeleton body.zft -o <mod folder>/stream/part.zdd` puts a GTA V ped's body in
+a part of a stock GTA VI ped, the donor. It moves the body onto the donor's bones, so it walks with the game's own
+animations. Seen in game under larp (2026-12-22): one ped mod in the place of a stock ped that is a single part. It stood
+and walked with no stretched limbs.
+
+- Write the donor's part and the skeleton to files with `vicerpf cat --loose` first. A file from `vicerpf extract` doesn't
+  say how long its blocks are, so a part from there stops with an error.
+- A part has up to three files, `<name>.zdd`, `<name>+hi.zdd` and `<name>+lo.zdd`. Run the command once for each. All
+  three get the same mesh.
+- `--empty other.zdd` writes another part of the donor with nothing in it, next to `-o` under its own name. Use it for a
+  donor that wears more than one part. This is only tested offline.
+- The bones come from the `.yft` next to the `.ydd`, or the one given with `--yft`. They are matched by name. It
+  says how many of them were used and how tall the ped is.
+- It takes the lowest number of each part, for example `uppr_000_u`, and lists the others as left out.
+- The body gets one picture, because the donor's part has one. It lists the textures the body needs, and says so when
+  there is more than one, because the others will look wrong. The picture isn't converted by this command.
+- The donor's pictures for bumps and shine stay. In the game the clothes had spots and one dark patch, and we think that
+  is why.
+- Cloth, props, expressions and the ped's own voice and behaviour are left out.
+- A body of more than 65,535 triangles or 2,047 meshlets stops with an error.
+- It reads the files of GTA V Legacy: a `.ydd` of resource version 165 and a `.yft` of 162.
+- It does not write over a file. `--json` gives the same as the text.
+
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
 of the whole entry. Seen in game under larp (2026-12-22) with an earlier build: DXT1, DXT5 and A8R8G8B8 textures, on a car's

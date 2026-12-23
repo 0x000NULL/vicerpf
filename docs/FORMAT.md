@@ -2589,9 +2589,10 @@ dictionary's or a fragment's drawables without their own roots.
     been loaded in the game yet.
   - The first triangle of a meshlet has 16 bits and no more were seen, and the first reference has 17. So a
     geometry holds up to 65,535 triangles and 131,071 references here.
-- Writing a ped's part (`pedwrite`, library code with no command yet). It writes every geometry of a part's `.zdd`
-  anew. It has not written a stock part back yet, and nothing it wrote has been loaded in the game. The counts below
-  come from 296 parts with about 760 geometries.
+- Writing a ped's part (`pedwrite`, which `vicerpf gta5 ped` uses). It writes every geometry of a part's `.zdd`
+  anew. The game loads and draws a part it wrote (under larp, 2026-12-22). Of 519 stock parts written back, 517 keep
+  their meshes. It refuses the other two: one has a vertex stream of 8 bytes in format 0x10, and one has a texture
+  coordinate outside -4 to 4. The counts below come from 296 parts with about 760 geometries.
   - A part is one drawable without a skeleton, with level 0 or levels 0 and 1, one model a level and 1 to 45 geometries a
     model. No geometry shares a record or a buffer with another. 5 parts have another pointer into the physical
     block, and `pedwrite` refuses those.
@@ -2606,6 +2607,7 @@ dictionary's or a fragment's drawables without their own roots.
   - The 8 bytes at +0x58 of a geometry repeat the vertex buffer's +0x08 (757 of 758).
   - A vertex has one set of four weights (slot 16) or two (16 and 17), most of them in falling order. The bone numbers
     (20 and 21) are four u32 (format 0x03) or four bytes (0x1E) a set. The stock sums are 248 to 255, `pedwrite` makes 255.
+    In some `+lo` parts four weights are left of more, and they add up to only about 170.
     Slot 33 has 16 bytes with two sets and 8 with one. What it says is not known, so each new vertex gets the value most
     of the old ones have. Slots 24 and 25 are done the same way.
   - The meshlet flags are 0x8000: no bone table and no bone for the whole geometry. No part has more than 2,047

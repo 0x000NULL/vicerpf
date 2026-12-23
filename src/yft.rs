@@ -246,7 +246,7 @@ pub(crate) fn skeleton(r: &R, drawable: usize) -> Result<Skeleton> {
 }
 
 /// What takes a point `m` placed back again, None when nothing does.
-fn inverse(m: &[f32; 16]) -> Option<[f32; 16]> {
+pub(crate) fn inverse(m: &[f32; 16]) -> Option<[f32; 16]> {
     let a = |i: usize, k: usize| m[4 * (i % 3) + k % 3] as f64;
     let co = |i: usize, k: usize| a(i + 1, k + 1) * a(i + 2, k + 2) - a(i + 1, k + 2) * a(i + 2, k + 1);
     let det = (0..3).map(|k| a(0, k) * co(0, k)).sum::<f64>();
@@ -945,7 +945,7 @@ pub fn print(yft: &Path, hi: Option<&Path>, out: &Path, json: bool) -> Result<()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ydr::tests::{add, floats, ptr, put};
 
@@ -956,7 +956,7 @@ mod tests {
 
     /// A geometry of one triangle, (0,0,0) (1,0,0) (0,2,0), its normals at -x: position, weights and bones when it has
     /// them, normal, texture coordinates.
-    fn triangle(v: &mut Vec<u8>, weights: Option<([[u8; 4]; 2], &[u16])>) -> usize {
+    pub(crate) fn triangle(v: &mut Vec<u8>, weights: Option<([[u8; 4]; 2], &[u16])>) -> usize {
         let mut data = Vec::new();
         for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]] {
             data.extend(floats(&p));
@@ -988,7 +988,7 @@ mod tests {
     }
 
     /// Gives `drawable` a level of models, each one geometry with its shader and what it is bound to.
-    fn level_of(v: &mut Vec<u8>, drawable: usize, level: usize, models: &[(usize, u16, u32)]) {
+    pub(crate) fn level_of(v: &mut Vec<u8>, drawable: usize, level: usize, models: &[(usize, u16, u32)]) {
         let models: Vec<[u8; 8]> = models.iter().map(|&(g, shader, bind)| {
             let (list, of) = (add(v, &ptr(g)), add(v, &shader.to_le_bytes()));
             let m = add(v, &[0; 0x30]);
@@ -1004,7 +1004,7 @@ mod tests {
     }
 
     /// Gives `drawable` shaders, each with a diffuse texture that is only named.
-    fn shaders(v: &mut Vec<u8>, drawable: usize, names: &[&str]) {
+    pub(crate) fn shaders(v: &mut Vec<u8>, drawable: usize, names: &[&str]) {
         let list: Vec<[u8; 8]> = names.iter().map(|name| {
             let name = add(v, format!("{name}\0").as_bytes());
             let t = add(v, &[0; 0x90]);

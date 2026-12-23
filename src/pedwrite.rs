@@ -467,11 +467,11 @@ fn put_bounds(out: &mut [u8], r: &R, drawable: usize, models: &[Model], written:
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model;
 
-    const VIRT: usize = 0x2000;
+    pub(crate) const VIRT: usize = 0x2000;
     const DRAWABLE: usize = 0x320;
     /// Where the lists of bones of the two models are, and how many bones they name.
     const LISTS: [(usize, usize); 2] = [(0x260, 3), (0x270, 1)];
@@ -503,7 +503,7 @@ mod tests {
     }
 
     /// A part made here: level 0 has a model of two geometries, level 1 a model of one. Each geometry has four vertices.
-    fn part() -> Vec<u8> {
+    pub(crate) fn part() -> Vec<u8> {
         let v = virtual_pointer;
         let mut d = vec![0u8; VIRT + 3 * ROOM];
         put(&mut d, 0x08, &v(0x40));
@@ -868,9 +868,16 @@ mod tests {
                     for (i, (v, w)) in a.1.shape.vertices.iter().zip(&b.1.shape.vertices).enumerate() {
                         ensure!((0..3).all(|k| (v.position[k] - w.position[k]).abs() < step), "vertex {i} moved from {:?} to {:?}", v.position, w.position);
                         ensure!((0..3).all(|k| (v.normal[k] - w.normal[k]).abs() < 0.02), "the normal of vertex {i} turned from {:?} to {:?}", v.normal, w.normal);
-                        let heaviest = |b: &[(u32, f64)]| b.iter().map(|w| w.1).fold(0.0, f64::max);
-                        // stock weights add up to 248 to 255, the new ones to 255
-                        ensure!((heaviest(&a.1.bones[i]) - heaviest(&b.1.bones[i])).abs() <= 8.0, "the weights of vertex {i} changed");
+                        // a stock vertex can name a bone twice, and the ones of a far part can add up to 170 of 255: the shares count
+                        let shares = |b: &[(u32, f64)]| {
+                            let total: f64 = b.iter().map(|w| w.1).sum();
+                            b.iter().fold(BTreeMap::<u32, f64>::new(), |mut all, w| {
+                                *all.entry(w.0).or_default() += w.1 / total;
+                                all
+                            })
+                        };
+                        let (old, new) = (shares(&a.1.bones[i]), shares(&b.1.bones[i]));
+                        ensure!(old.keys().chain(new.keys()).all(|k| (old.get(k).unwrap_or(&0.0) - new.get(k).unwrap_or(&0.0)).abs() < 0.005), "the weights of vertex {i} changed from {old:?} to {new:?}");
                     }
                 }
                 Ok(())
