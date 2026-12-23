@@ -8,6 +8,7 @@ mod addon;
 mod awc;
 mod bound;
 mod carbody;
+mod carwheels;
 mod carwrite;
 mod catalog;
 mod clip;
@@ -188,7 +189,8 @@ enum Gta5Cmd {
         out: PathBuf,
     },
     /// A GTA V car's or motorbike's body on a stock GTA VI one, the donor: its _hi, _mid and far files, for a mod's stream
-    /// folder. The donor keeps its materials, wheels and collision. What is left out and what will look wrong is listed
+    /// folder. The donor keeps its materials and the collision of its body. A car's wheels go where the car has them, in
+    /// the car's sizes. What is left out and what will look wrong is listed
     Body {
         /// The .yft
         yft: PathBuf,

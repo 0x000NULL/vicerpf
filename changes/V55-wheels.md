@@ -1,0 +1,1 @@
+- `vicerpf gta5 body` and `vicerpf gta5 addon` now put the wheels where the GTA V car has them, with its radius and width. The wheels still look like the stock car's. For example `vicerpf gta5 addon mycar --to banshee --game <game folder> -o mymod` needs no option for it. Wheels larger than the stock car's have not been tried in the game yet.

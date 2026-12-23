@@ -423,6 +423,30 @@ pub(crate) struct Body {
     pub shaders: Vec<String>,
     /// high, med, low, vlow
     pub levels: [Vec<BodyPart>; 4],
+    /// The bones of the wheels that have collision, each with the wheel's radius and half its width.
+    pub wheels: Vec<(String, [f32; 2])>,
+}
+
+/// The size of each wheel's collision. The first part that a bone has counts.
+fn wheel_sizes(r: &R, skeleton: &Skeleton) -> Result<Vec<(String, [f32; 2])>> {
+    /// The kinds of collision: a list of parts, and the two a wheel can have.
+    const LIST: u8 = 10;
+    const ROUND: [u8; 2] = [12, 13];
+    let mut out: Vec<(String, [f32; 2])> = Vec::new();
+    let Some(physics) = physics(r)? else { return Ok(out) };
+    let Some(all) = r.ptr(physics + 0xE8)? else { return Ok(out) };
+    let Some(parts) = r.ptr(all + 0x70)?.filter(|_| r.u8(all + 0x10).is_ok_and(|kind| kind == LIST)) else { return Ok(out) };
+    let count = r.u16(all + 0xA0)? as usize;
+    // a part of the collision is that of the part of the physics with its number
+    for (i, child) in children(r, physics)?.into_iter().enumerate().take(count) {
+        let Some(part) = r.ptr(parts + 8 * i)? else { continue };
+        let name = bone_of(skeleton, r.u16(child + 0x12)?);
+        if name.starts_with("wheel_") && ROUND.contains(&r.u8(part + 0x10)?) && out.iter().all(|(n, _)| *n != name) {
+            let [x, y, z] = r.f3(part + 0x20)?;
+            out.push((name, [y.max(z), x]));
+        }
+    }
+    Ok(out)
 }
 
 /// Reads the body of a `.yft`.
@@ -452,7 +476,9 @@ pub(crate) fn body(d: &[u8]) -> Result<Body> {
         levels[l] = geometries.into_iter().zip(second).map(|(geometry, second)| BodyPart { geometry, second }).collect();
     }
     let shaders = file.groups[0].shaders.iter().map(|s| known(s.name, &SHADERS, "vehicle_")).collect();
-    Ok(Body { bones: file.skeleton.bones, shaders, levels })
+    // a body is still a body without them
+    let wheels = wheel_sizes(&r, &file.skeleton).unwrap_or_default();
+    Ok(Body { bones: file.skeleton.bones, shaders, levels, wheels })
 }
 
 fn read_blocks(r: &R) -> Result<File> {
@@ -1091,6 +1117,34 @@ pub(crate) mod tests {
 
     fn close(a: [f32; 3], b: [f32; 3]) {
         assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5), "{a:?} is not {b:?}");
+    }
+
+    /// The parts of the made car are the left front wheel twice, the left rear one and the chassis.
+    #[test]
+    fn a_wheel_has_the_size_of_its_collision() {
+        let mut v = made();
+        assert!(body(&file(v.clone())).unwrap().wheels.is_empty());
+        let shapes = [(12, [0.125, 0.35, 0.35]), (12, [0.5, 0.5, 0.5]), (13, [0.25, 0.375, 0.4]), (3, [2.0; 3])].map(|(kind, high)| {
+            let at = add(&mut v, &[0; 0x80]);
+            v[at + 0x10] = kind;
+            put(&mut v, at + 0x20, &floats(&high));
+            ptr(at)
+        });
+        let list = add(&mut v, &shapes.concat());
+        let all = add(&mut v, &[0; 0xB0]);
+        put(&mut v, all + 0x70, &ptr(list));
+        put(&mut v, all + 0xA0, &4u16.to_le_bytes());
+        v[all + 0x10] = 10;
+        let r = R { d: &v, virt: v.len() };
+        let physics = physics(&r).unwrap().unwrap();
+        put(&mut v, physics + 0xE8, &ptr(all));
+        assert_eq!(body(&file(v.clone())).unwrap().wheels, [("wheel_lf".to_string(), [0.35, 0.125]), ("wheel_lr".to_string(), [0.4, 0.25])]);
+        // collision that can't be read is no reason to stop
+        put(&mut v, all + 0x70, &ptr(0x0FFF_0000));
+        assert!(body(&file(v.clone())).unwrap().wheels.is_empty());
+        put(&mut v, all + 0x70, &ptr(list));
+        v[all + 0x10] = 4;
+        assert!(body(&file(v)).unwrap().wheels.is_empty());
     }
 
     fn document(glb: &[u8]) -> Value {

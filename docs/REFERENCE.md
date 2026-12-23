@@ -1476,10 +1476,14 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   other files, and this command does not change them. No bike it made has been tried in the game yet.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
-- The car is sized by its wheelbase and put on the donor's wheels. The wheels are the donor's and stay where that car has
-  them, so they can sit off-center in the arches. It says how far off each wheel and each hinge is.
+- The car is sized by its wheelbase. The donor's wheels then go where the car has its own, with the radius and width of the
+  car's own. The size comes from the wheels' collision in the `.yft`. A wheel without one gets the size of the other wheel
+  on its axle, or keeps the donor's. This is the size of the tyre. The size of the rim comes from the donor's metadata
+  and wheel parts, and a wheel part can set the tyre's size too.
+- A bike's wheels are not moved. When a car's can't be moved they stay where the donor has them too. It says why, and how far off each one is. It always
+  says how far off each hinge is.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
-  are folded away. Its bones, materials, wheels and collision stay.
+  are folded away. Its materials, the look of its wheels, its other bones and the rest of its collision stay.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
   has pictures of its own. Badges, decals, dials and number plates are left out.
 - Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass too.
@@ -1754,7 +1758,8 @@ vicerpf mod install <game folder> mymod
   files out with OpenIV first.
 - `--to` is the game's car to build on: `banshee`, `stanier` or `boxville`. Pick the one closest in size, with the
   same doors. With `--body` it can be any car without a folding roof. A motorbike goes on `double`.
-- The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`.
+- The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock car's
+  wheels go to the add-on's places and sizes too. The double's wheels stay where they are.
   Without a `<model>_hi.yft` it uses the one there is. The command says what will look wrong. It stops when there is no
   `<model>.yft`, and when two of them have the same name. It also stops at a `.yft` from GTA V Enhanced.
 - `--body <models>` takes models you converted yourself instead: a folder with `mycar.zft`, `mycar_mid.zft` and

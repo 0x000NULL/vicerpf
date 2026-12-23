@@ -553,7 +553,7 @@ pub(crate) fn meshlet_block(meshlets: &[Meshlet], positions: &[[f64; 3]], flags:
 }
 
 /// `x` as a half-float, rounded up.
-fn half_up(x: f64) -> u16 {
+pub(crate) fn half_up(x: f64) -> u16 {
     let e = if x > 0.0 { (x.log2().floor() as i32).max(-14) } else { return 0 };
     let f = ((x / 2f64.powi(e) - 1.0) * 1024.0).ceil() as i32;
     (((e + 15) << 10) + f) as u16
@@ -589,7 +589,7 @@ pub(crate) fn lay_out(old: usize, sizes: [usize; 2]) -> ([usize; 2], usize) {
 /// Writes the geometry's own box; the model's box, the drawable's box and its sphere only grow. The entry's root
 /// has a copy of the sphere at +0x80, which stays one.
 #[allow(clippy::too_many_arguments)]
-fn put_bounds(out: &mut [u8], r: &R, drawable: usize, model: usize, count: usize, geometry: usize, lo: [f32; 3], hi: [f32; 3]) -> Result<()> {
+pub(crate) fn put_bounds(out: &mut [u8], r: &R, drawable: usize, model: usize, count: usize, geometry: usize, lo: [f32; 3], hi: [f32; 3]) -> Result<()> {
     let boxes = r.v(model + 0x18).context("the model has no box")?;
     let read = |at: usize| -> Result<([f32; 3], [f32; 3])> { Ok(([r.f32(at)?, r.f32(at + 4)?, r.f32(at + 8)?], [r.f32(at + 16)?, r.f32(at + 20)?, r.f32(at + 24)?])) };
     let copy = drawable != 0 && r.d.get(0x80..0x90) == r.d.get(drawable + 0x20..drawable + 0x30);
@@ -633,7 +633,7 @@ fn put_bounds(out: &mut [u8], r: &R, drawable: usize, model: usize, count: usize
 
 /// Where the tilted boxes of the geometry lie: the drawable's extension (+0xB0) numbers its models over all
 /// levels, their geometries, and each geometry's boxes. None without an extension.
-fn tilted_boxes(r: &R, drawable: usize, at: Place) -> Result<Vec<usize>> {
+pub(crate) fn tilted_boxes(r: &R, drawable: usize, at: Place) -> Result<Vec<usize>> {
     let Some(e) = r.v(drawable + 0xB0) else { return Ok(Vec::new()) };
     let first = |list: usize, i: usize, inner: usize| -> Result<usize> {
         let a = r.v(e + list).context("the drawable's numbers of models and geometries do not read")?;
@@ -664,7 +664,7 @@ impl Grid {
         p
     }
 
-    fn cell(&self, k: usize, p: [f64; 3]) -> f64 {
+    pub(crate) fn cell(&self, k: usize, p: [f64; 3]) -> f64 {
         ((p[self.axes[k]] - self.offset[k] as f64) / self.scale[k] as f64).round_ties_even()
     }
 
@@ -800,7 +800,7 @@ pub(crate) mod tests {
 
     /// An entry of one drawable: one model of two geometries, each a square of four vertices on bone 5, with
     /// boxes, the numbers of the extension and a tilted box for each geometry.
-    fn fixture() -> Vec<u8> {
+    pub(crate) fn fixture() -> Vec<u8> {
         let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
         let p = |o: usize| (0x6000_0000 + o as u64).to_le_bytes();
         let f = |a: &[f32]| a.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();

@@ -405,8 +405,12 @@ fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>) -> Result<(Own
 
 /// What no field stands for: the parts the new car has from its donor, and the ones it has none of.
 fn rest(donor: &str, bike: bool) -> [String; 2] {
-    let (parts, gone) = if bike { ("tuning parts without a model", "liveries, wraps and tuning parts with a model: the new bike has none") } else { ("tuning parts", "liveries and wraps: the new car has none") };
-    [format!("collision, textures, {parts}, colours and sound: {donor}'s are used"), gone.into()]
+    let (body, parts, gone) = if bike {
+        ("collision", "tuning parts without a model", "liveries, wraps and tuning parts with a model: the new bike has none")
+    } else {
+        ("the body's collision", "tuning parts", "liveries and wraps: the new car has none")
+    };
+    [format!("{body}, textures, {parts}, colours and sound: {donor}'s are used"), gone.into()]
 }
 
 pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
