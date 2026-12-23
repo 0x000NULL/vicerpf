@@ -1244,13 +1244,14 @@ fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String
     for o in maps.iter().filter(|o| o.at != m.at) {
         ensure!(table(o)? != mine, "line {line}: another map of the entry has the same table, so this one cannot get pairs");
     }
-    if (m.slots.len() + 1) * 8 > doc.num(m.at, 4)? as usize * 16 * 7 {
-        return rehashed(&doc, d, virt as usize, m, xml, &kids(map).into_iter().map(|n| x.get_node(n).unwrap().range()).collect::<Vec<_>>()).with_context(|| format!("line {line}: making the map larger")).map(Some);
-    }
     let src = m.slots[from];
     let (klen, pair, voff) = (m.klen, m.pair, m.voff);
     let key = doc.parse_key(text, &Leaf { at: src, ty: m.key.ty, len: klen, extra: m.key.extra }).with_context(|| format!("line {line}: the key"))?;
     ensure!(!m.slots.iter().any(|&s| d[s..s + klen] == key[..]), "line {line}: the map has the key {text} already");
+    // after the key's checks: the larger map has its items in another order, so later lines are not the file's
+    if (m.slots.len() + 1) * 8 > doc.num(m.at, 4)? as usize * 16 * 7 {
+        return rehashed(&doc, d, virt as usize, m, xml, &kids(map).into_iter().map(|n| x.get_node(n).unwrap().range()).collect::<Vec<_>>()).with_context(|| format!("line {line}: making the map larger")).map(Some);
+    }
 
     let mut new = d[src..src + pair].to_vec();
     new[..klen].copy_from_slice(&key);
@@ -1725,6 +1726,13 @@ fn append_psin(doc: &Doc, d: &[u8], bi: usize, extra: &[u8], unit: usize) -> Res
     Ok((out, 0, start, (from, by)))
 }
 
+/// How an error names a value: its element and line, and the key of the pair it is in, as a pair added to a hash map moves
+/// lines (`paired`).
+fn where_in(x: &roxmltree::Document, n: roxmltree::Node) -> String {
+    let key = n.ancestors().find_map(|a| a.attribute("key")).map(|k| format!(", key {k}")).unwrap_or_default();
+    format!("<{}> (line {}{key})", n.tag_name().name(), x.text_pos_at(n.range().start).row)
+}
+
 /// `d` with the values of `x` put in, in place, but for new text too long for that (`lengthen`).
 fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     let doc = Doc::parse(d, virt)?.context("this PSIN file is not of the kind whose data converts")?;
@@ -1766,7 +1774,7 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
     for ((text, node), l) in texts.iter().zip(&leaves) {
         if matches!(l.ty, 66 | 68) && doc.decoded(l.ty) {
             let to = &mut res[l.at..l.at + l.len];
-            let at = || format!("<{}> (line {})", node.tag_name().name(), x.text_pos_at(node.range().start).row);
+            let at = || where_in(x, *node);
             let spaced = !text.contains('\n') && text.trim() != text && node.children().any(|c| c.is_comment());
             ensure!(!spaced, "{}: {text:?} has a comment, and a space at its start or end that may not be the text's: take the comment out", at());
             let hex = node.attribute("hex") == Some("1");
@@ -1782,7 +1790,7 @@ fn values(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Vec<u8>> {
         if doc.show(l.at, l.ty, l.len, l.extra, None) == text.trim() || doc.shown_before(l).is_some_and(|s| s == text.trim()) {
             continue;
         }
-        let at = || format!("<{}> (line {})", node.tag_name().name(), x.text_pos_at(node.range().start).row);
+        let at = || where_in(x, *node);
         let bytes = doc.parse_value(text, l).with_context(at)?;
         if bytes != d[l.at..l.at + l.len] {
             // a reference to text in the form of an earlier build (`BEFORE`), which `new_pointed` has not seen
@@ -2109,7 +2117,7 @@ pub(crate) mod tests {
 
     /// A hash map gets a pair (`<Item new="1" key="...">`) in the first free slot of its key's group, wherever its item is
     /// in the XML, with a struct of its own; the others keep theirs. A full group's key goes in the next group. A key the map
-    /// has, and a pair that would fill it past 7/8, are refused.
+    /// has is refused. A pair that would fill it past 7/8 makes it larger, and each pair keeps its value.
     #[test]
     fn a_hash_map_gets_a_pair() {
         // two groups: group 0 holds 0x05 in its slot 0, group 1 holds 0x80 to 0x8E in slots 0 to 14
@@ -2278,6 +2286,11 @@ pub(crate) mod tests {
     /// A file whose root is one hash map with keys of the type `kt` and values that are a struct of one number, in the pairs
     /// themselves; its form is in the schema. `at` is each pair's group, slot, key and value.
     fn a_map(kt: u8, pair: usize, voff: usize, groups: usize, at: &[(usize, usize, u64, u32)]) -> Vec<u8> {
+        a_map_in(false, kt, pair, voff, groups, at).0
+    }
+
+    /// `a_map`, as a PSO resource when `res`, and its virtual size.
+    fn a_map_in(res: bool, kt: u8, pair: usize, voff: usize, groups: usize, at: &[(usize, usize, u64, u32)]) -> (Vec<u8>, u64) {
         let step = 16 + 16 * pair;
         let mut table = vec![0u8; groups * step];
         (0..groups).for_each(|g| table[g * step..g * step + 16].fill(0x80));
@@ -2294,7 +2307,11 @@ pub(crate) mod tests {
         let group: &[_] = &[(0x93C4_95AF, 16, 80, 1, 16), (0x100, 0, 5, 0, 0xB1)];
         let one: &[_] = &[(0x6098_A50E, 0, kt, 0, 0), (0x063F_A3F2, voff as u32, 5, 0, 0xA)];
         let structs = [(0xC2, 0x10, top), (0xB0, step as u32, group), (0xB1, pair as u32, one), (0xA, 4, &[(0x52, 0, 21, 0, 0)][..])];
-        if at.is_empty() { psin(&[(0xC2, vec![0; 16])], &structs, 1) } else { psin(&[(0xB0, table), (0xC2, root)], &structs, 2) }
+        if res {
+            return resource::tests::resource(&structs, (0xE1, &[]), &[(0xB0, table), (0xC2, root)], 2);
+        }
+        let d = if at.is_empty() { psin(&[(0xC2, vec![0; 16])], &structs, 1) } else { psin(&[(0xB0, table), (0xC2, root)], &structs, 2) };
+        (d, 0)
     }
 
     fn plain_xml(d: &[u8]) -> String {
@@ -2325,6 +2342,47 @@ pub(crate) mod tests {
             assert_eq!(z.replacen(&item.replace("new=\"1\" ", ""), "", 1), x, "{kt}: the others are as they were");
             let e = format!("{:#}", apply(&d, 0, &x.replacen(&format!("key=\"{was}\""), &format!("key=\"{new}\""), 1)).unwrap_err());
             assert!(e.contains("a pair's key cannot change"), "{kt}: {e}");
+        }
+    }
+
+    /// A map of one group with 14 pairs, the most it holds, gets a second group for one more, for every kind of key and in
+    /// both kinds of file: each old pair is as it was. What is wrong with the new pair is said with its key.
+    #[test]
+    fn full_hash_maps_of_every_key_grow() {
+        for (kt, pair, voff, new) in [(17u8, 8, 4, "7"), (19, 8, 4, "7"), (20, 8, 4, "-7"), (21, 8, 4, "7"), (22, 16, 8, "-7"), (23, 16, 8, "7"), (74, 12, 8, "0x00000007"), (79, 16, 8, "0x0123456789ABCDEF")] {
+            let at: Vec<_> = (0..14).map(|i| (0, i, 100 + i as u64, 1000 + i as u32)).collect();
+            for res in [false, true] {
+                let (d, virt) = a_map_in(res, kt, pair, voff, 1, &at);
+                let xml = |d: &[u8], virt: u64| to_xml(d, virt, &Dict(&|_| None)).unwrap().unwrap();
+                let items = |x: &str| {
+                    let mut v: Vec<String> = x.split("    <Item key=").skip(1).map(|t| t[..t.find("    </Item>").unwrap()].to_string()).collect();
+                    v.sort();
+                    v
+                };
+                let x = xml(&d, virt);
+                assert_eq!(items(&x).len(), 14, "{kt} {res}: {x}");
+                let i = x.find("    <Item key=").unwrap();
+                let j = i + x[i..].find("    </Item>\n").unwrap() + "    </Item>\n".len();
+                let was = x[i..].split('"').nth(1).unwrap();
+                let item = x[i..j].replace(&format!("key=\"{was}\""), &format!("new=\"1\" key=\"{new}\"")).replace(">1000<", ">33<");
+                let with = |item: &str| format!("{}{item}{}", &x[..i], &x[i..]);
+                let g = apply(&d, virt, &with(&item)).unwrap_or_else(|e| panic!("{kt} {res}: {e:#}"));
+                let gv = if res { virt + (g.len() - d.len()) as u64 } else { 0 };
+                let z = xml(&g, gv);
+                let mut want = items(&x);
+                want.extend(items(&item.replace("new=\"1\" ", "")));
+                want.sort();
+                assert_eq!(items(&z), want, "{kt} {res}");
+                let doc = Doc::parse(&g, gv).unwrap().unwrap();
+                assert_eq!(doc.num(own_all(&doc).unwrap().2[0].at, 4).unwrap(), 2, "{kt} {res}: two groups");
+                assert_eq!(apply(&g, gv, &z).unwrap(), g);
+                // the lines are the file's own where the key is wrong, and the key is named where a value is
+                let line = x[..i].matches('\n').count() + 1;
+                let e = format!("{:#}", apply(&d, virt, &with(&item.replace(new, was))).unwrap_err());
+                assert!(e.contains(&format!("line {line}: the map has the key {was} already")), "{kt} {res}: {e}");
+                let e = format!("{:#}", apply(&d, virt, &with(&item.replace(">33<", ">x<"))).unwrap_err());
+                assert!(e.contains(&format!("key {new})")), "{kt} {res}: {e}");
+            }
         }
     }
 
