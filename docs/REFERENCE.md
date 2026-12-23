@@ -1400,6 +1400,8 @@ adds the car's more detailed model. Bodies it made from three real add-on cars h
   are folded away. Its bones, materials, wheels and collision stay.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
   has pictures of its own. Badges, decals, dials and number plates are left out.
+- Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass, so the windows stay
+  clear at a distance.
 - Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
 - GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
 - A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left
