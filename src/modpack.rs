@@ -951,7 +951,8 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
     if others && whole.iter().all(|(rel, _)| archive_parts(game, rel).is_none()) {
         print_warnings(&Report { warnings: plan(game, whole).1, ..Report::default() });
     } else {
-        pack_files(ctx, game, whole, work)?;
+        // (`work` may be in the game folder; it is new, so nothing there is replaced)
+        commit(ctx, build(ctx, game, whole, work, false, Dest::Loose)?)?;
     }
     let list = &list[..];
     // false: a file of that name is written already, and stays
@@ -2961,6 +2962,14 @@ pub(crate) mod tests {
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         linked_field(&ctx, &dir);
+        // new loose files next to the game's own: the mods folder can have any name
+        for out in ["g/vicemods/loose/mymod", "g/loose/mymod"] {
+            let out = dir.join(out);
+            let written = pack_loose(&ctx, &dir.join("g"), &dir.join("mod"), &out).unwrap();
+            assert!(written.contains(&"common/b.txt".to_string()), "{written:?}");
+            assert_eq!(std::fs::read(out.join("common/b.txt")).unwrap(), b"changed", "{}", out.display());
+            assert!(!out.join(".vicerpf-loose-work").exists());
+        }
         for _ in 0..2 {
             pack(&ctx, &dir.join("g"), &dir.join("mod"), &dir.join("g/mods/rpf")).unwrap();
             pack_loose(&ctx, &dir.join("g"), &dir.join("mod"), &dir.join("g/Mods/loose")).unwrap();
