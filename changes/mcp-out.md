@@ -1,0 +1,1 @@
+Fixed: `vicerpf mcp` with `--out` set to a folder above the game folder could write over the game's own files. It refuses those paths now. It also refuses an `--out` that is the game folder spelled in another case, or reached through a link.

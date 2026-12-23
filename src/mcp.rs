@@ -89,7 +89,21 @@ fn on_disk(p: &Path) -> Result<PathBuf> {
     Ok(if rest.as_os_str().is_empty() { there } else { there.join(rest) })
 }
 
-/// `--out` may not be the game folder or in it: nothing written there lands among the game's files.
+/// Where a tool writes `rel`, checked against the game folder `dir` too: `--out` may be a folder above it.
+fn target(dir: &Path, out: Option<&Path>, rel: &str) -> Result<PathBuf> {
+    let to = writable(out, rel)?;
+    apart(dir, &to)?;
+    Ok(to)
+}
+
+/// `to` is neither in the game folder nor a folder that holds it.
+fn apart(dir: &Path, to: &Path) -> Result<()> {
+    let (game, at) = (on_disk(dir)?, on_disk(to)?);
+    ensure!(!at.starts_with(&game) && !game.starts_with(&at), "{} is in the game folder or holds it: write to another folder", to.display());
+    Ok(())
+}
+
+/// `--out` may not be the game folder or in it.
 pub(crate) fn out_allowed(dir: &Path, out: &Path) -> Result<()> {
     ensure!(!on_disk(out)?.starts_with(on_disk(dir)?), "{} is in the game folder: give --out a folder outside it", out.display());
     Ok(())
@@ -195,7 +209,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let (a, e) = ctx.open(&full(arg("path")?)?)?;
             let e = e.context("that is an archive")?;
             let d = a.read(&ctx.exe, &e)?;
-            let to = writable(out_dir, arg("out")?)?;
+            let to = target(dir, out_dir, arg("out")?)?;
             std::fs::create_dir_all(to.parent().unwrap())?;
             std::fs::write(&to, &d).with_context(|| format!("writing {}", to.display()))?;
             Ok(format!("{} bytes written to {}", d.len(), to.display()))
@@ -209,7 +223,9 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let dict = crate::psin::Dict(&lookup);
             let name = ctx.name(&e);
             if let Some(out) = args.get("out").and_then(Value::as_str) {
-                return crate::convert::entry_to(ctx, &d, &name, e.virt, &writable(out_dir, out)?.join(crate::safe(&name)), &dict);
+                let to = writable(out_dir, out)?.join(crate::safe(&name));
+                apart(dir, &to)?;
+                return crate::convert::entry_to(ctx, &d, &name, e.virt, &to, &dict);
             }
             let text = if d.starts_with(b"PSIN") {
                 crate::convert::psin_xml(&d, &dict)?
@@ -235,13 +251,13 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             Ok(json!({ "files": n, "errors": r.errors, "warnings": r.warnings }).to_string())
         }
         "pack" => {
-            let (src, dest) = (writable(out_dir, arg("mod")?)?, writable(out_dir, arg("dest")?)?);
+            let (src, dest) = (writable(out_dir, arg("mod")?)?, target(dir, out_dir, arg("dest")?)?);
             let (warnings, written) = crate::modpack::pack_report(ctx, dir, &src, &dest, false)?;
             Ok(json!({ "written": written, "to": dest, "warnings": warnings }).to_string())
         }
         "patch" => {
             let file = writable(out_dir, arg("file")?)?;
-            let dest = writable(out_dir, arg("dest")?)?;
+            let dest = target(dir, out_dir, arg("dest")?)?;
             let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
             let entry = arg("entry")?;
             let change = if args.get("add").and_then(Value::as_bool).unwrap_or(false) {
@@ -419,6 +435,13 @@ mod tests {
             assert!(out_allowed(&real, &t.join("nowhere/../Game")).is_err());
         }
         assert!(out_allowed(&real, &t.join("Game2/new")).is_ok());
+
+        // with --out above the game folder, a tool writes beside the game and not in it or over it
+        for bad in ["Game", "Game/x.txt", "Game/x64/new/y.rpf", "."] {
+            assert!(target(&real, Some(&t), bad).is_err(), "{bad}");
+        }
+        assert!(target(&t.join("Game/x64"), Some(&t), "Game").is_err());
+        assert_eq!(target(&real, Some(&t), "Game2/x.txt").unwrap(), t.join("Game2").join("x.txt"));
         std::fs::remove_dir_all(&t).unwrap();
     }
 

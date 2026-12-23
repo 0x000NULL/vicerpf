@@ -428,7 +428,7 @@ pub fn spot(s: &str) -> std::result::Result<[f32; 3], String> {
 
 /// A turn from the command line.
 pub fn degrees(s: &str) -> std::result::Result<f32, String> {
-    number(s).ok_or_else(|| "give the degrees as one number: 90".into())
+    number(s).ok_or_else(|| format!("give the degrees as one number, not past {LARGEST}: 90"))
 }
 
 /// What `vicerpf gta5 place` was given.
