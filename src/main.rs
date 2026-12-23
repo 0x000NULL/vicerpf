@@ -187,15 +187,16 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
-    /// A GTA V car's body on a stock GTA VI car, the donor: its _hi, _mid and far files, for a mod's stream folder. The
-    /// donor keeps its materials, wheels and collision. What is left out and what will look wrong is listed
+    /// A GTA V car's or motorbike's body on a stock GTA VI one, the donor: its _hi, _mid and far files, for a mod's stream
+    /// folder. The donor keeps its materials, wheels and collision. What is left out and what will look wrong is listed
     Body {
         /// The .yft
         yft: PathBuf,
         /// The car's _hi.yft, which has the most detailed level
         #[arg(long)]
         hi: Option<PathBuf>,
-        /// banshee, zion2, stanier or boxville. Without it vicerpf picks one by the rear doors and the wheelbase
+        /// banshee, zion2, stanier or boxville, or double for a motorbike. Without it vicerpf picks one by the wheels, the
+        /// rear doors and the wheelbase
         #[arg(long)]
         donor: Option<String>,
         /// The game folder, where the donor's files are read

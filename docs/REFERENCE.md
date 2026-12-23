@@ -1471,6 +1471,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - The donor is `banshee`, `zion2`, `stanier` or `boxville`. The boxville is for vans, and no converted van has been tried
   in the game yet. A car with rear doors goes on the stanier or the boxville, and one without them on any but the
   stanier, whichever has the closest wheelbase. `--donor` picks one yourself.
+- A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
+  fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
+  other files, and this command does not change them. No bike it made has been tried in the game yet.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
 - The car is sized by its wheelbase and put on the donor's wheels. The wheels are the donor's and stay where that car has
@@ -1750,7 +1753,7 @@ vicerpf mod install <game folder> mymod
   `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
   files out with OpenIV first.
 - `--to` is the game's car to build on: `banshee`, `stanier` or `boxville`. Pick the one closest in size, with the
-  same doors. With `--body` it can be any car without a folding roof.
+  same doors. With `--body` it can be any car without a folding roof. It takes no bikes yet, only `gta5 body` does.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`.
   Without a `<model>_hi.yft` it uses the one there is. The command says what will look wrong. It stops when there is no
   `<model>.yft`, and when two of them have the same name. It also stops at a `.yft` from GTA V Enhanced.
