@@ -39,6 +39,7 @@ mod modeledit;
 mod mods;
 mod natives;
 mod navmesh;
+mod newcar;
 mod package;
 mod patch;
 // no command uses it yet
@@ -96,6 +97,30 @@ struct Cli {
     layer: Option<mods::Layer>,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum CarCmd {
+    /// Write a mod that adds one of the game's cars again under a new name, with its own handling, class and shown
+    /// name and the same models, sound and parts; every car of the game stays as it is
+    Copy {
+        /// The car to copy, by its model name (banshee)
+        car: String,
+        /// The new car's name: 1 to 15 of a-z, 0-9 and _
+        name: String,
+        /// The game folder
+        #[arg(long)]
+        game: PathBuf,
+        /// The mod folder to write, for `mod install`: a new one, or an empty one
+        #[arg(short, long)]
+        out: PathBuf,
+        /// The name players see (default: the new car's name)
+        #[arg(long)]
+        shown: Option<String>,
+        /// The mods folder whose mods may not have the new name (default: the --layer's, as for `mod install`)
+        #[arg(long)]
+        mods: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -528,6 +553,11 @@ enum Cmd {
     Lang {
         #[command(subcommand)]
         cmd: LangCmd,
+    },
+    /// Makes a car mod: `copy` adds one of the game's cars again under a new name
+    Car {
+        #[command(subcommand)]
+        cmd: CarCmd,
     },
     /// Reads GTA V mods, with no game folder: `ls` lists what is in one, `handling` and `textures` convert
     Gta5 {
@@ -1254,6 +1284,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Catalog { dir, .. } | Cmd::Map { dir, .. } | Cmd::Find { dir, .. } | Cmd::Index { dir } | Cmd::Refs { dir, .. } | Cmd::RefsNative { dir, .. } | Cmd::Search { dir, .. } | Cmd::Gui { dir, .. } | Cmd::Mount { dir, .. } | Cmd::Mcp { dir, .. } | Cmd::Names { cmd: NamesCmd::Build { dir, .. } | NamesCmd::Textures { dir } | NamesCmd::Stats { dir, .. } } => dir.clone(),
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
+        Cmd::Car { cmd: CarCmd::Copy { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: Some(game), .. } } => game.clone(),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Gta5 { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
@@ -1271,6 +1302,11 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
         Cmd::Lang { cmd: LangCmd::Export { game, language, out, source } } => lang::export(&ctx, &game, &language, source.as_deref(), &out),
         Cmd::Lang { cmd: LangCmd::Import { game, po, out } } => lang::import(&ctx, &game, &po, &out),
+        Cmd::Car { cmd: CarCmd::Copy { car, name, game, out, shown, mods } } => {
+            // a default mods folder that can't be told or isn't there has no names to keep clear of
+            let root = if mods.is_some() { Some(mods_root(&mods)?) } else { mods_root(&None).ok().filter(|r| r.is_dir()) };
+            newcar::copy(&ctx, &game, &car, &name, shown.as_deref(), root.as_deref(), &out)
+        }
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;
             ctx.ls(&a, recursive, long, &mut std::io::stdout().lock())

@@ -1462,6 +1462,29 @@ texture its store can't take. It has not been tried in the game yet.
 - DXT3 textures and ones of more pixels than 8192 x 8192 are left out. Normal and specular maps go in as they are, but
   GTA VI may use their channels differently.
 
+## New cars
+
+`vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
+It has not been tried in the game yet.
+
+```
+vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
+vicerpf mod install <game folder> mycar
+```
+
+- The first name is a stock car's model name. The second is the new car's: 1 to 15 of `a-z`, `0-9` and `_`.
+- `--shown` is the name players see. Without it they see the new car's name.
+- The new car has the same model, sound and parts as the stock one, and one kit and one layout of it. It gets a car
+  record, a kit, a layout, class items, handling and a shown name of its own.
+- The mod folder has the new car's two data files, a line for each of them in `vehiclecontent.zmt`, its handling records
+  and its label. Its three models go in `stream/`.
+- The command stops when the game or an installed mod already has the name, or when the folder of `-o` holds
+  something. `--mods <folder>` says which mods folder to look in.
+- It also stops for a stock car it can't copy, such as one with no kit. Pick another one then.
+- The game has room for 23 new cars. `mod install` refuses the mod that goes past that.
+- `mod install` rebuilds `packs.rpf` (4.8 GB) and `data.rpf` (481 MB). It doesn't rebuild `levels.rpf`.
+- To change how the car drives, edit the values in the mod's `vehiclehandling.zmt.patch.json` and install it again.
+
 ## Mods
 
 `vicerpf mod pack <game folder> <mod folder> -o <mods>\rpf` rebuilds every archive that the mod's
@@ -1504,6 +1527,10 @@ archive with a mount is refused too. Anywhere else its whole archive goes out, w
 writes one from an entry of the game, which is how a mod adds a model under a new name
 (`cat --loose ...\mint_sign_biohazard_01a.zdr > stream\vh_sign.zdr`, plus its archetype in a `.ztyp`). The folder is
 the `data/` of a ViceHook mod package with loose files, and goes into `mods\loose\<mod>\` as it is.
+
+`mod install` puts a mod's `stream/` files in `<mods>\loose\<mod>\stream\`, and `mod uninstall` takes them out again.
+It refuses a file name another installed mod already has, and a `loose\<mod>` folder it did not make itself. `mod pack`
+without `--loose` leaves them out and says so.
 
 In the game so far (Xbox Series 1.0.2.1 under VIctory): on 2026-12-01 a rebuilt archive with one changed
 ordinary file (`data\version.txt`) loaded. On 2026-12-02 two launches crashed on resources written by the

@@ -1,0 +1,830 @@
+//! A new car made from one the game has: the mod folder with its record, kit, layout, class items, handling, shown name
+//! and models under a name of its own. The functions on bytes take one file each, so another source of cars can use them.
+
+use crate::{lang, mods, pso, Ctx};
+use anyhow::{bail, ensure, Context, Result};
+use rayon::prelude::*;
+use roxmltree::{Document, Node};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::Path;
+use vicerpf_core::hash::{joaat, name64};
+use vicerpf_core::rpf::{Archive, Entry};
+use vicerpf_core::write;
+
+/// The archive with every car's records.
+pub const METADATA: &str = "packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf";
+const HANDLING: &str = "data.rpf/data/vehiclehandling.zmt";
+const TEXTS: &str = "data.rpf/data/lang/american_final.rpf";
+const CLASSES: &str = "levels.rpf/levels/americas/vehicles/";
+/// The cars mods can add together: the game has room for 350, and 327 are its own.
+pub const ROOM: usize = 23;
+
+// item types
+const CAR: &str = "_0xE59AA857";
+const KIT: &str = "_0x78814510";
+const LAYOUT: &str = "_0x51019114";
+const CLASS_ITEMS: [&str; 2] = ["_0x35113883", "_0x06B510A2"];
+// lists
+const ITEMS: &str = "_0xB411FA7E";
+const HANDLINGS: &str = "_0xD7D2768D";
+const STOCK_CARS: &str = "_0x8FAF0800";
+/// The files with car records the game reads, in vehiclecontent.
+const CAR_FILES: &str = "_0xBDA5F9F5";
+const CLASS_FILES: &str = "_0x7DF6A53C";
+// fields
+const MODEL_NAME: &str = "_0x0B939623";
+const TEXTURE_NAME: &str = "_0xC07308CA";
+const CAR_HANDLING: &str = "_0xEC41BD9C";
+const GAME_NAME: &str = "_0x120E5836";
+const CLASS: &str = "_0x886C418D";
+const KIT_CAR: &str = "_0x9629979A";
+const LABEL: &str = "_0x73B59518";
+const LAYOUT_KIT: &str = "_0x7204A391";
+const HANDLING_NAME: &str = "_0x93DB5464";
+
+/// A field by its plain name, as the XML shows it without a name list.
+fn tag(name: &str) -> String {
+    format!("_0x{:08X}", joaat(name))
+}
+
+/// A name's hash as a field of text or a number shows it.
+fn hash(name: &str) -> String {
+    format!("0x{:08X}", joaat(name))
+}
+
+/// A model's name64 as its field shows it: the eight bytes as they are stored.
+fn model_hex(name: &str) -> String {
+    name64(name).to_le_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn kit_name(new: &str) -> String {
+    format!("{new}_kit")
+}
+
+fn layout_name(new: &str) -> String {
+    format!("{new}_layout")
+}
+
+/// The text label of the new car's shown name.
+pub fn label(new: &str) -> String {
+    format!("{new}_name")
+}
+
+pub fn check_name(new: &str) -> Result<()> {
+    let fits = (1..=15).contains(&new.len()) && new.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    ensure!(fits, "{new:?} can't be a car's name: use 1 to 15 of a-z, 0-9 and _");
+    Ok(())
+}
+
+/// A data file as XML with every name and hash as a number, so the same file reads the same with any name list.
+fn xml(d: &[u8]) -> Result<String> {
+    pso::to_xml(d, 0, &crate::psin::Dict(&|_: u32| None))?.context("not a data file vicerpf reads")
+}
+
+fn child<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    n.children().find(|c| c.has_tag_name(name))
+}
+
+fn text<'a>(n: Node<'a, '_>, name: &str) -> &'a str {
+    child(n, name).and_then(|c| c.text()).unwrap_or("").trim()
+}
+
+/// The typed items of the root's list `list`.
+fn items<'a, 'i>(doc: &'a Document<'i>, list: &str) -> Result<Vec<Node<'a, 'i>>> {
+    let l = child(doc.root_element(), list).with_context(|| format!("it has no list {list}"))?;
+    Ok(l.children().filter(Node::is_element).collect())
+}
+
+fn is(n: &Node, ty: &str) -> bool {
+    n.attribute("type") == Some(ty)
+}
+
+/// Changes to parts of an XML text that don't overlap.
+#[derive(Default)]
+struct Edits(Vec<(Range<usize>, String)>);
+
+impl Edits {
+    /// Gives the field `name` of `item` a new text.
+    fn set(&mut self, item: Node, name: &str, value: &str) -> Result<()> {
+        let f = child(item, name).with_context(|| format!("the item has no field {name}"))?;
+        let attrs: String = f.attributes().map(|a| format!(" {}=\"{}\"", a.name(), a.value())).collect();
+        self.0.push((f.range(), format!("<{name}{attrs}>{value}</{name}>")));
+        Ok(())
+    }
+
+    fn delete(&mut self, item: Node) {
+        let at = item.range().start + 1 + item.tag_name().name().len();
+        self.0.push((at..at, " delete=\"1\"".into()));
+    }
+
+    fn apply(mut self, text: &str) -> String {
+        self.0.sort_by_key(|e| std::cmp::Reverse(e.0.start));
+        let mut s = text.to_string();
+        for (r, new) in self.0 {
+            s.replace_range(r, &new);
+        }
+        s
+    }
+}
+
+/// A car's own file with its record, a kit and a layout, cut and renamed.
+#[derive(Debug)]
+pub struct Info {
+    pub bytes: Vec<u8>,
+    /// the class number the game sorts the car under
+    pub class: u32,
+}
+
+/// The car record of `donor` in its file. Its model name is text; the hash of the game name stands in for it in a file
+/// whose names don't read as text.
+fn car_record<'a, 'i>(list: &[Node<'a, 'i>], donor: &str) -> Option<Node<'a, 'i>> {
+    list.iter().copied().filter(|i| is(i, CAR)).find(|&i| match child(i, MODEL_NAME) {
+        Some(f) if f.attribute("hex").is_none() => f.text().unwrap_or("").trim().eq_ignore_ascii_case(donor),
+        _ => text(i, GAME_NAME) == hash(donor),
+    })
+}
+
+/// `donor`'s vehicleinfo cut to its record, its first kit that has a layout and that kit's first layout, all three
+/// under `new`'s names. Everything else in them stays the donor's.
+pub fn info(d: &[u8], donor: &str, new: &str) -> Result<Info> {
+    let x = xml(d)?;
+    let doc = Document::parse(&x)?;
+    let list = items(&doc, ITEMS)?;
+    let car = car_record(&list, donor).with_context(|| format!("it has no car record of {donor}"))?;
+    let kits: Vec<_> = list.iter().copied().filter(|i| is(i, KIT) && text(*i, KIT_CAR) == model_hex(donor)).collect();
+    ensure!(!kits.is_empty(), "it has no kit of {donor}: pick another car to copy");
+    let name = tag("name");
+    let layout = |kit: Node| list.iter().copied().find(|i| is(i, LAYOUT) && text(*i, LAYOUT_KIT) == text(kit, &name));
+    let (kit, layout) = kits.iter().find_map(|k| Some((*k, layout(*k)?))).with_context(|| format!("it has no layout for a kit of {donor}: pick another car to copy"))?;
+
+    let mut e = Edits::default();
+    for i in &list {
+        if ![car, kit, layout].contains(i) {
+            e.delete(*i);
+        }
+    }
+    for f in [MODEL_NAME, TEXTURE_NAME] {
+        // a file whose names read as bytes keeps the donor's here
+        if child(car, f).is_some_and(|c| c.attribute("hex").is_none()) {
+            e.set(car, f, new)?;
+        }
+    }
+    e.set(car, CAR_HANDLING, &hash(new))?;
+    e.set(car, GAME_NAME, &hash(new))?;
+    e.set(kit, &name, &hash(&kit_name(new)))?;
+    e.set(kit, KIT_CAR, &model_hex(new))?;
+    e.set(kit, LABEL, &hash(&label(new)))?;
+    e.set(layout, &name, &hash(&layout_name(new)))?;
+    e.set(layout, LAYOUT_KIT, &hash(&kit_name(new)))?;
+    e.set(layout, &tag("handling"), &hash(new))?;
+    let class = text(car, CLASS).parse().context("the car's class is not a number")?;
+    Ok(Info { bytes: pso::apply(d, 0, &e.apply(&x))?, class })
+}
+
+/// A class file cut to the items of `donor`, under `new`'s name.
+pub fn class(d: &[u8], donor: &str, new: &str) -> Result<Vec<u8>> {
+    let x = xml(d)?;
+    let doc = Document::parse(&x)?;
+    let (name, own) = (tag("name"), model_hex(donor));
+    let (mut e, mut kept) = (Edits::default(), Vec::new());
+    for i in items(&doc, ITEMS)? {
+        if text(i, &name) == own {
+            e.set(i, &name, &model_hex(new))?;
+            kept.push(i.attribute("type").unwrap_or(""));
+        } else {
+            e.delete(i);
+        }
+    }
+    for t in CLASS_ITEMS {
+        ensure!(kept.contains(&t), "it has no {t} of {donor}");
+    }
+    pso::apply(d, 0, &e.apply(&x))
+}
+
+/// A patch that adds every handling record of `donor` again under `new`.
+pub fn handling_patch(d: &[u8], donor: &str, new: &str) -> Result<Value> {
+    let x = xml(d)?;
+    let doc = Document::parse(&x)?;
+    let list = items(&doc, HANDLINGS)?;
+    ensure!(!list.iter().any(|i| text(*i, HANDLING_NAME) == hash(new)), "it already has a handling record named {new}: use another name");
+    let mut patches = Vec::new();
+    for i in list.iter().filter(|i| text(**i, HANDLING_NAME) == hash(donor)) {
+        let f = child(*i, HANDLING_NAME).unwrap().range();
+        let own = &x[i.range()];
+        let at = i.range().start;
+        let item = format!("{}<{HANDLING_NAME}>{}</{HANDLING_NAME}>{}", &own[..f.start - at], hash(new), &own[f.end - at..]);
+        patches.push(json!({ "xpath": format!("/*/{HANDLINGS}"), "add": item }));
+    }
+    ensure!(!patches.is_empty(), "it has no handling record of {donor}: pick another car to copy");
+    Ok(json!({ "patches": patches }))
+}
+
+/// A patch that puts `new`'s two files on the game's lists.
+pub fn content_patch(new: &str) -> Value {
+    let add = |list: &str, file: &str| json!({ "xpath": format!("/*/{list}"), "add": format!("<Item>{new}/{file}</Item>") });
+    json!({ "patches": [add(CAR_FILES, "vehicleinfo"), add(CLASS_FILES, "vehicleclass")] })
+}
+
+/// The cars the content list patch `d` adds, each by its folder.
+pub fn cars_added(d: &[u8]) -> Vec<String> {
+    let Ok(v) = serde_json::from_slice::<Value>(d) else { return Vec::new() };
+    let mut out = Vec::new();
+    for p in v["patches"].as_array().into_iter().flatten() {
+        if !p["xpath"].as_str().is_some_and(|x| x.contains(CAR_FILES)) {
+            continue;
+        }
+        let Some(add) = p["add"].as_str() else { continue };
+        let whole = format!("<r>{add}</r>");
+        let Ok(doc) = Document::parse(&whole) else { continue };
+        let names = doc.root_element().children().filter_map(|i| i.text()?.trim().strip_suffix("/vehicleinfo").map(str::to_ascii_lowercase));
+        out.extend(names);
+    }
+    out
+}
+
+/// Where in a mod the patch of the content list is.
+pub fn content_file() -> String {
+    format!("{METADATA}/vehiclecontent.zmt{}", crate::patch::SUFFIX)
+}
+
+/// What a car in the game is made of.
+pub struct Donor {
+    pub name: String,
+    pub info: Vec<u8>,
+    pub class: Vec<u8>,
+    pub handling: Vec<u8>,
+    /// each model as a loose file, by what its name has after the car's (`.zft`, `_mid.zft`, `_hi.zft`)
+    pub models: Vec<(String, Vec<u8>)>,
+}
+
+/// A mod folder that isn't written yet.
+pub struct Package {
+    pub name: String,
+    pub shown: String,
+    pub class: u32,
+    /// every file but the manifest, by its place in the folder
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+/// The mod for a car `new`, shown as `shown`, with everything `donor` has.
+pub fn package(donor: &Donor, new: &str, shown: &str) -> Result<Package> {
+    check_name(new)?;
+    ensure!(!shown.trim().is_empty() && !shown.contains(char::is_control), "the shown name is empty or has a line break or another control character: give --shown one line of text");
+    let from = &donor.name;
+    let info = info(&donor.info, from, new).with_context(|| format!("{METADATA}/{from}/vehicleinfo.zmt"))?;
+    let class = class(&donor.class, from, new).with_context(|| format!("the class file of {from}"))?;
+    let mut files = BTreeMap::new();
+    let pretty = |v: &Value| -> Result<Vec<u8>> { Ok((serde_json::to_string_pretty(v)? + "\n").into_bytes()) };
+    files.insert(content_file(), pretty(&content_patch(new))?);
+    for (file, bytes) in [("vehicleinfo", info.bytes), ("vehicleclass", class)] {
+        files.insert(format!("{METADATA}/{new}/{file}.zmt"), bytes);
+        files.insert(format!("{METADATA}/{new}/{file}.zmt.like"), format!("{from}/vehicleinfo.zmt\n").into_bytes());
+    }
+    files.insert(format!("{HANDLING}{}", crate::patch::SUFFIX), pretty(&handling_patch(&donor.handling, from, new).context(HANDLING)?)?);
+    files.insert(format!("{TEXTS}/global.json"), pretty(&json!({ label(new): shown }))?);
+    for (rest, bytes) in &donor.models {
+        files.insert(format!("stream/{new}{rest}"), bytes.clone());
+    }
+    Ok(Package { name: new.into(), shown: shown.into(), class: info.class, files })
+}
+
+/// Refuses an output folder that holds something, or a file.
+fn check_out(out: &Path) -> Result<()> {
+    if let Ok(m) = std::fs::symlink_metadata(out) {
+        ensure!(m.is_dir(), "{} is a file: give -o a new folder", out.display());
+        ensure!(std::fs::read_dir(out)?.next().is_none(), "{} already holds something: give -o a new folder, or empty that one yourself", out.display());
+    }
+    Ok(())
+}
+
+impl Package {
+    fn manifest(&self, build: &str) -> Value {
+        json!({
+            "name": self.name,
+            "version": "1.0.0",
+            "author": "",
+            "description": format!("Adds the car {}", self.name),
+            "build": build,
+            "cars": [{ "name": self.name, "shown": self.shown, "class": self.class }],
+            "files": self.files.keys().collect::<Vec<_>>(),
+        })
+    }
+
+    /// Writes the folder, all of it or nothing: it is made beside `out` and then gets its name.
+    pub fn write(&self, out: &Path, build: &str) -> Result<()> {
+        check_out(out)?;
+        let mut name = out.file_name().with_context(|| format!("{}: not a folder's name", out.display()))?.to_os_string();
+        name.push(format!(".partial-{}", std::process::id()));
+        let tmp = out.with_file_name(name);
+        let fill = || -> Result<()> {
+            let manifest = (serde_json::to_string_pretty(&self.manifest(build))? + "\n").into_bytes();
+            for (rel, bytes) in self.files.iter().map(|(f, b)| (f.as_str(), b)).chain([(mods::MANIFEST, &manifest)]) {
+                let p = tmp.join(rel);
+                std::fs::create_dir_all(p.parent().unwrap())?;
+                std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
+            }
+            if out.is_dir() {
+                std::fs::remove_dir(out)?;
+            }
+            mods::patiently(|| std::fs::rename(&tmp, out)).with_context(|| format!("writing {}", out.display()))
+        };
+        let made = std::fs::create_dir_all(out.parent().unwrap()).and_then(|_| std::fs::create_dir(&tmp)).with_context(|| format!("making {}", tmp.display()));
+        made?;
+        let r = fill();
+        if r.is_err() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+        r
+    }
+}
+
+/// The game's archives a car is read from.
+pub struct Game<'a> {
+    ctx: &'a Ctx,
+    root: &'a Path,
+    archives: Vec<Archive>,
+}
+
+impl<'a> Game<'a> {
+    pub fn open(ctx: &'a Ctx, root: &'a Path) -> Result<Self> {
+        Ok(Self { ctx, root, archives: ctx.archives(root)? })
+    }
+
+    fn archive(&self, label: &str) -> Result<&Archive> {
+        self.archives.iter().find(|a| a.label.replace('\\', "/").eq_ignore_ascii_case(label)).with_context(|| format!("{} has no {label}", self.root.display()))
+    }
+
+    /// Whether `e` is `stem` with the platform's extension for `rest` (`ft`: `.zft` on Xbox).
+    fn is(&self, e: &Entry, stem: &str, rest: &str) -> bool {
+        e.name == name64(stem) && e.ty.and_then(|t| self.ctx.exe.ext(t)).is_some_and(|x| x.trim_start_matches('.') == self.ctx.exe.platform.ext(rest)[1..].to_string())
+    }
+
+    fn find<'b>(&self, a: &'b Archive, stem: &str, rest: &str) -> Option<&'b Entry> {
+        a.entries.iter().find(|e| self.is(e, stem, rest))
+    }
+
+    fn read(&self, a: &Archive, stem: &str) -> Result<Vec<u8>> {
+        let e = self.find(a, stem, "mt").with_context(|| format!("{} has no {stem}.zmt", a.label))?;
+        a.read(&self.ctx.exe, e)
+    }
+
+    /// The names of the game's own cars.
+    pub fn cars(&self) -> Result<Vec<String>> {
+        let x = xml(&self.read(self.archive(METADATA)?, "vehiclecontent")?)?;
+        let doc = Document::parse(&x)?;
+        Ok(items(&doc, STOCK_CARS)?.iter().filter_map(|i| i.text()).map(|t| t.trim().to_ascii_lowercase()).collect())
+    }
+
+    /// Everything the car `name` is made of; an error names what it lacks.
+    pub fn donor(&self, name: &str) -> Result<Donor> {
+        let name = name.to_ascii_lowercase();
+        let cars = self.cars()?;
+        ensure!(cars.contains(&name), "{name} is not one of the game's {} cars: give a car's model name, like banshee", cars.len());
+        let metadata = self.archive(METADATA)?;
+        let info = self.read(metadata, &format!("{name}/vehicleinfo")).with_context(|| format!("{name} has no file of its own to copy: pick another car"))?;
+        let mut found = None;
+        for a in &self.archives {
+            let label = a.label.replace('\\', "/").to_ascii_lowercase();
+            let Some(stem) = label.strip_prefix(CLASSES).and_then(|l| l.strip_suffix(".rpf")).filter(|s| !s.contains('/')) else { continue };
+            if self.find(a, &name, "ft").is_none() {
+                continue;
+            }
+            if let Some(e) = self.find(a, stem, "mt") {
+                let d = a.read(&self.ctx.exe, e)?;
+                if class(&d, &name, &name).is_ok() {
+                    found = Some((a, d));
+                    break;
+                }
+            }
+        }
+        let (a, class) = found.with_context(|| format!("no class file under {CLASSES} has {name} with its model: pick another car to copy"))?;
+        let ext = self.ctx.exe.platform.ext("ft");
+        let mut models = Vec::new();
+        for part in ["", "_mid", "_hi"] {
+            let e = self.find(a, &format!("{name}{part}"), "ft").with_context(|| format!("{} has no {name}{part}{ext}: a car to copy needs all three models, so pick another", a.label))?;
+            ensure!(e.virt > 0, "{name}{part}{ext} is not a resource");
+            let d = write::loose_resource(&a.resource_location(&self.ctx.exe, e)?, &a.read(&self.ctx.exe, e)?, Some(e.virt))?;
+            models.push((format!("{part}{ext}"), d));
+        }
+        let handling = self.read(self.archive("data.rpf")?, "data/vehiclehandling")?;
+        Ok(Donor { name, info, class, handling, models })
+    }
+
+    /// Refuses a new name the game already uses for a car, a model, a kit, a layout or a text.
+    pub fn check_new(&self, new: &str) -> Result<()> {
+        check_name(new)?;
+        ensure!(!self.cars()?.iter().any(|c| c == new), "the game has a car named {new}: use another name");
+        let model = self.archives.iter().find(|a| ["", "_mid", "_hi"].iter().any(|p| self.find(a, &format!("{new}{p}"), "ft").is_some()));
+        if let Some(a) = model {
+            bail!("the game has a model named {new} ({}): use another name", a.label);
+        }
+        let metadata = self.archive(METADATA)?;
+        let ids = [(KIT, kit_name(new)), (LAYOUT, layout_name(new))];
+        let taken = metadata.entries.par_iter().map(|e| -> Result<Option<String>> {
+            if !e.ty.and_then(|t| self.ctx.exe.ext(t)).is_some_and(|x| x.ends_with("mt")) {
+                return Ok(None);
+            }
+            let d = metadata.read(&self.ctx.exe, e)?;
+            let hit: Vec<_> = ids.iter().filter(|i| d.windows(4).any(|w| w == joaat(&i.1).to_le_bytes())).collect();
+            if hit.is_empty() {
+                return Ok(None);
+            }
+            let x = xml(&d)?;
+            let doc = Document::parse(&x)?;
+            let name = tag("name");
+            let has = |i: &&&(&str, String)| doc.descendants().any(|n| is(&n, i.0) && text(n, &name) == hash(&i.1));
+            Ok(hit.iter().find(has).map(|i| format!("{} already has an item with the hash of {}: use another name", self.ctx.name(e), i.1)))
+        });
+        if let Some(why) = taken.collect::<Result<Vec<_>>>()?.into_iter().flatten().next() {
+            bail!("{why}");
+        }
+        let own = joaat(&label(new));
+        let texts = lang::tables(self.ctx, self.root, "american")?;
+        if let Some((table, _)) = texts.iter().find(|(_, t)| t.iter().any(|(k, _)| *k == own)) {
+            bail!("the game's text table {table} already has the label {}: use another name", label(new));
+        }
+        Ok(())
+    }
+}
+
+/// The cars the manifest `m` says its mod adds.
+pub fn cars_of(m: &Value) -> impl Iterator<Item = &str> {
+    m["cars"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str())
+}
+
+/// `car copy`: writes to `out` a mod that adds the game's car `donor` again as `new`. `installed` is a mods folder
+/// whose mods may not have the name either.
+pub fn copy(ctx: &Ctx, root: &Path, donor: &str, new: &str, shown: Option<&str>, installed: Option<&Path>, out: &Path) -> Result<()> {
+    check_name(new)?;
+    check_out(out)?;
+    for m in installed.map(mods::manifests).transpose()?.into_iter().flatten() {
+        let name = m["name"].as_str().unwrap_or("");
+        ensure!(!cars_of(&m).any(|c| c.eq_ignore_ascii_case(new)) && !name.eq_ignore_ascii_case(new), "the installed mod {name} already uses the name {new}: use another name, or uninstall that mod first");
+    }
+    let game = Game::open(ctx, root)?;
+    let from = game.donor(donor)?;
+    game.check_new(new)?;
+    let p = package(&from, new, shown.unwrap_or(new))?;
+    p.write(out, &mods::game_build(root)?)?;
+    if ctx.json {
+        println!("{}", json!({ "mod": out.display().to_string(), "car": new, "from": from.name, "shown": p.shown, "class": p.class, "files": p.files.keys().collect::<Vec<_>>() }));
+        return Ok(());
+    }
+    println!("{}: {new}, a copy of {}, shown as {}, {} files", out.display(), from.name, p.shown, p.files.len());
+    println!("Put it in the game with: vicerpf mod install \"{}\" \"{}\"", root.display(), out.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modpack::tests::archive;
+    use crate::pso::tests::{psin, short};
+    use std::path::PathBuf;
+    use vicerpf_core::exe::Exe;
+    use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+
+    const RPF: Option<u8> = Some(0);
+    const ZMT: Option<u8> = Some(11);
+
+    fn num(tag: &str) -> u32 {
+        u32::from_str_radix(&tag[3..], 16).unwrap()
+    }
+
+    /// A data file whose root has the list `list` of `items` (type, bytes), each a block of its own.
+    fn listed(list: &str, items: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let (name, n) = (joaat("name"), items.len() as u32);
+        // the model's name is text, as the reader shows it
+        let car: &[_] = &[(num(MODEL_NAME), 0, 68, 0, 0), (num(TEXTURE_NAME), 16, 68, 0, 0), (num(CAR_HANDLING), 32, 74, 0, 0), (num(GAME_NAME), 36, 74, 0, 0), (num(CLASS), 40, 21, 0, 0), (0x71, 44, 21, 0, 0)];
+        let kit: &[_] = &[(num(KIT_CAR), 0, 34, 0, 0), (name, 8, 74, 0, 0), (num(LABEL), 12, 74, 0, 0), (0x71, 16, 21, 0, 0)];
+        let layout: &[_] = &[(name, 0, 74, 0, 0), (num(LAYOUT_KIT), 4, 74, 0, 0), (joaat("handling"), 8, 74, 0, 0), (0x71, 12, 21, 0, 0)];
+        let class: &[_] = &[(name, 0, 34, 0, 0), (0x71, 8, 21, 0, 0)];
+        let handling: &[_] = &[(num(HANDLING_NAME), 0, 74, 0, 0), (0x71, 4, 21, 0, 0)];
+        let top: &[_] = &[(num(list), 0, 92, 1, 0), (0x100, 0, 7, 0, 0)];
+        let refs = (0..n as u64).flat_map(|i| (i + 3).to_le_bytes()).collect();
+        let root = [&n.to_le_bytes()[..], &n.to_le_bytes(), &1u64.to_le_bytes()].concat();
+        let mut blocks = vec![(0x47, refs), (0xF1, root)];
+        blocks.extend(items.iter().map(|(t, b)| (num(t), b.clone())));
+        let sorts = [(0xF1, 16, top), (num(CAR), 48, car), (num(KIT), 24, kit), (num(LAYOUT), 16, layout), (num(CLASS_ITEMS[0]), 16, class), (num(CLASS_ITEMS[1]), 16, class), (num(HANDLED), 8, handling)];
+        psin(&blocks, &sorts, 2)
+    }
+
+    const HANDLED: &str = "_0x90779A14";
+
+    fn words(v: &[u32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    fn a_car(name: &str, class: u32) -> (&'static str, Vec<u8>) {
+        (CAR, [short(name), short(name), words(&[joaat(name), joaat(name), class, 77])].concat())
+    }
+
+    fn a_kit(car: &str, name: &str) -> (&'static str, Vec<u8>) {
+        (KIT, [&name64(car).to_le_bytes()[..], &words(&[joaat(name), joaat("shown"), 5, 0])].concat())
+    }
+
+    fn a_layout(name: &str, kit: &str) -> (&'static str, Vec<u8>) {
+        (LAYOUT, words(&[joaat(name), joaat(kit), joaat("fast"), joaat(name)]))
+    }
+
+    fn a_class_item(k: usize, car: &str) -> (&'static str, Vec<u8>) {
+        (CLASS_ITEMS[k], [&name64(car).to_le_bytes()[..], &words(&[joaat(car), 0])].concat())
+    }
+
+    /// The donor `fast`: its first kit has no layout, its second has two.
+    fn donor() -> Donor {
+        let info = [a_kit("fast", "kit0"), a_car("other", 1), a_layout("l9", "kit9"), a_car("fast", 6), a_kit("fast", "kit1"), a_layout("l1", "kit1"), a_layout("l2", "kit1")];
+        let class = [a_class_item(0, "other"), a_class_item(0, "fast"), a_class_item(1, "other"), a_class_item(1, "fast")];
+        let model = |b: u8| [&b"RSC8\x05\0\0\0\x10\0\0\0\0\0\0\0"[..], &[b; 16]].concat();
+        Donor {
+            name: "fast".into(),
+            info: listed(ITEMS, &info),
+            class: listed(ITEMS, &class),
+            handling: handling(),
+            models: vec![(".zft".into(), model(1)), ("_mid.zft".into(), model(2)), ("_hi.zft".into(), model(3))],
+        }
+    }
+
+    fn handling() -> Vec<u8> {
+        let h = |n: &str, v: u32| (HANDLED, words(&[joaat(n), v]));
+        listed(HANDLINGS, &[h("fast", 11), h("other", 12), h("fast", 13)])
+    }
+
+    /// Each item of `list` in a data file: its type and its fields' texts.
+    fn shown(d: &[u8], list: &str) -> Vec<(String, Vec<String>)> {
+        let x = xml(d).unwrap();
+        let doc = Document::parse(&x).unwrap();
+        let fields = |i: &Node| i.children().filter(Node::is_element).map(|f| f.text().unwrap_or("").to_string()).collect();
+        items(&doc, list).unwrap().iter().map(|i| (i.attribute("type").unwrap_or("").to_string(), fields(i))).collect()
+    }
+
+    fn why<T>(r: Result<T>) -> String {
+        format!("{:#}", r.err().expect("refused"))
+    }
+
+    fn has(e: String, parts: &[&str]) {
+        assert!(parts.iter().all(|p| e.contains(p)), "{e}");
+    }
+
+    #[test]
+    fn a_car_file_is_cut_to_one_car_with_a_kit_that_has_a_layout() {
+        let i = info(&donor().info, "fast", "vrcar1").unwrap();
+        assert_eq!(i.class, 6);
+        let h = |n: &str| hash(n);
+        let want = [
+            (CAR, vec!["vrcar1".to_string(), "vrcar1".into(), h("vrcar1"), h("vrcar1"), "6".into(), "77".into()]),
+            (KIT, vec![model_hex("vrcar1"), h("vrcar1_kit"), h("vrcar1_name"), "5".into()]),
+            (LAYOUT, vec![h("vrcar1_layout"), h("vrcar1_kit"), h("vrcar1"), joaat("l1").to_string()]),
+        ];
+        assert_eq!(shown(&i.bytes, ITEMS), want.map(|(t, f)| (t.to_string(), f)));
+        assert_eq!(model_hex("banshee"), "37de769e1fbe9248");
+        // what a donor can lack
+        let of = |items: &[(&str, Vec<u8>)]| why(info(&listed(ITEMS, items), "fast", "x"));
+        has(of(&[a_car("other", 1)]), &["no car record of fast"]);
+        has(of(&[a_car("fast", 1), a_kit("other", "k")]), &["no kit of fast", "pick another"]);
+        has(of(&[a_car("fast", 1), a_kit("fast", "k"), a_layout("l", "k2")]), &["no layout", "pick another"]);
+        has(why(info(b"not a data file, but long enough to look at", "fast", "x")), &["not a data file"]);
+    }
+
+    #[test]
+    fn a_class_file_is_cut_to_both_items_of_the_car() {
+        let c = class(&donor().class, "fast", "vrcar1").unwrap();
+        assert_eq!(shown(&c, ITEMS), CLASS_ITEMS.map(|t| (t.to_string(), vec![model_hex("vrcar1"), joaat("fast").to_string()])));
+        has(why(class(&listed(ITEMS, &[a_class_item(0, "fast"), a_class_item(1, "other")]), "fast", "x")), &[CLASS_ITEMS[1], "fast"]);
+    }
+
+    #[test]
+    fn every_handling_record_of_the_car_is_added_under_the_new_name() {
+        let d = handling();
+        let p = handling_patch(&d, "fast", "vrcar1").unwrap();
+        let items: Vec<&str> = p["patches"].as_array().unwrap().iter().map(|p| p["add"].as_str().unwrap()).collect();
+        assert_eq!(items.len(), 2);
+        for (i, v) in items.iter().zip(["11", "13"]) {
+            assert!(i.contains(&hash("vrcar1")) && i.contains(&format!(">{v}<")) && !i.contains(&hash("fast")), "{i}");
+        }
+        has(why(handling_patch(&d, "slow", "vrcar1")), &["no handling record of slow", "pick another"]);
+        has(why(handling_patch(&d, "fast", "other")), &["already has", "use another name"]);
+    }
+
+    #[test]
+    fn names_that_do_not_fit_are_refused() {
+        for n in ["a", "vrcar1", "a_b_c", "123456789012345"] {
+            check_name(n).unwrap();
+        }
+        for n in ["", "1234567890123456", "Car", "my car", "a-b", "a/b", "h\u{e9}"] {
+            has(why(check_name(n)), &["1 to 15 of a-z, 0-9 and _"]);
+            assert!(package(&donor(), n, "x").is_err());
+        }
+        for shown in ["", "  ", "two\nlines"] {
+            has(why(package(&donor(), "vrcar1", shown)), &["--shown"]);
+        }
+    }
+
+    #[test]
+    fn the_folder_is_written_whole_and_never_over_another() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-newcar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = package(&donor(), "vrcar1", "The \"Fast\" One").unwrap();
+        let m = "packs.rpf/packs/base/data/vehicles/vehicle_metadata.rpf";
+        let mut want: Vec<String> = ["vehiclecontent.zmt.patch.json", "vrcar1/vehicleclass.zmt", "vrcar1/vehicleclass.zmt.like", "vrcar1/vehicleinfo.zmt", "vrcar1/vehicleinfo.zmt.like"].map(|f| format!("{m}/{f}")).into();
+        want.extend(["data.rpf/data/vehiclehandling.zmt.patch.json", "data.rpf/data/lang/american_final.rpf/global.json", "stream/vrcar1.zft", "stream/vrcar1_mid.zft", "stream/vrcar1_hi.zft"].map(String::from));
+        want.sort();
+        assert_eq!(p.files.keys().cloned().collect::<Vec<_>>(), want);
+        assert_eq!(p.files["data.rpf/data/lang/american_final.rpf/global.json"], b"{\n  \"vrcar1_name\": \"The \\\"Fast\\\" One\"\n}\n");
+        assert_eq!(cars_added(&p.files[&content_file()]), ["vrcar1"]);
+        let count = || std::fs::read_dir(&dir).unwrap().count();
+        // a new folder and an empty one
+        std::fs::create_dir(dir.join("empty")).unwrap();
+        for out in [dir.join("new"), dir.join("empty")] {
+            p.write(&out, "1.0.2.1").unwrap();
+            let (manifest, _) = (mods::manifest(&out).unwrap(), ());
+            assert_eq!(manifest["cars"], json!([{ "name": "vrcar1", "shown": "The \"Fast\" One", "class": 6 }]));
+            assert_eq!((manifest["build"].as_str(), manifest["files"].as_array().unwrap().len()), (Some("1.0.2.1"), 10));
+            assert_eq!(std::fs::read(out.join("stream/vrcar1_hi.zft")).unwrap(), donor().models[2].1);
+        }
+        // one that holds something, and a file, stay as they are
+        let full = dir.join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("mine.txt"), "mine").unwrap();
+        std::fs::write(dir.join("file"), "mine").unwrap();
+        has(why(p.write(&full, "1")), &["already holds something", "-o"]);
+        has(why(p.write(&dir.join("file"), "1")), &["is a file", "-o"]);
+        assert_eq!((std::fs::read_dir(&full).unwrap().count(), std::fs::read(dir.join("file")).unwrap(), count()), (1, b"mine".to_vec(), 4));
+        // a stop in the middle leaves nothing
+        let mut bad = package(&donor(), "vrcar1", "x").unwrap();
+        bad.files.insert("stream/vrcar1.zft/below".into(), Vec::new());
+        assert!(bad.write(&dir.join("half"), "1").is_err());
+        assert_eq!(count(), 4);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A made-up game with the four files a new car changes, and the class file and models left out.
+    fn game(dir: &Path) -> (Ctx, PathBuf) {
+        let mut exts = vec![""; 12];
+        (exts[0], exts[11]) = ("rpf", "zmt");
+        let ctx = Ctx { exe: Exe::with_exts(&exts), ..crate::modpack::tests::ctx() };
+        let g = dir.join("game");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("appxmanifest.xml"), r#"<Package><Identity Name="x" Version="1.0.2.1" /></Package>"#).unwrap();
+        let cols = [(COL_LOC, 24), (COL_NAME, 8)];
+        let made = |name: &str, entries: Vec<(&str, Option<u8>, Vec<u8>)>| {
+            let p = dir.join(name);
+            archive(&ctx, &p, &cols, entries);
+            std::fs::read(p).unwrap()
+        };
+        let metadata = made("m.rpf", vec![("vehiclecontent", ZMT, content()), ("fast/vehicleinfo", ZMT, donor().info), ("other/vehicleinfo", ZMT, listed(ITEMS, &[a_car("other", 1), a_kit("other", "taken_kit")]))]);
+        archive(&ctx, &g.join("packs.rpf"), &cols, vec![("packs/base/data/vehicles/vehicle_metadata", RPF, metadata)]);
+        let texts = made("t.rpf", vec![("global", ZMT, crate::texttable::tests::table())]);
+        archive(&ctx, &g.join("data.rpf"), &cols, vec![("data/vehiclehandling", ZMT, handling()), ("data/lang/american_final", RPF, texts)]);
+        (ctx, g)
+    }
+
+    /// The content file: the stock cars, the car files and the class files, each a list of text.
+    fn content() -> Vec<u8> {
+        let lists: [&[&str]; 3] = [&["fast", "other"], &["fast/vehicleinfo", "x/y"], &["one/one", "two/two"]];
+        let text: &[_] = &[(num(STOCK_CARS), 0, 92, 3, 0), (num(CAR_FILES), 16, 92, 3, 0), (num(CLASS_FILES), 32, 92, 3, 0), (0x100, 0, 68, 0, 0)];
+        let chars = b"fast/vehicleinfo\0".to_vec();
+        let value = |t: &str| if t.len() < 15 { short(t) } else { crate::pso::tests::far(5, 0, t.len() as u16) };
+        let mut blocks: Vec<(u32, Vec<u8>)> = lists.iter().map(|l| (0x44, l.iter().flat_map(|t| value(t)).collect())).collect();
+        blocks.push((0xF2, (1..4u64).flat_map(|b| [&2u32.to_le_bytes()[..], &2u32.to_le_bytes(), &b.to_le_bytes()].concat()).collect()));
+        blocks.push((0x10, chars));
+        psin(&blocks, &[(0xF2, 48, text)], 4)
+    }
+
+    fn lines(d: &[u8], list: &str) -> Vec<String> {
+        let x = xml(d).unwrap();
+        let doc = Document::parse(&x).unwrap();
+        items(&doc, list).unwrap().iter().map(|i| i.text().unwrap_or("").to_string()).collect()
+    }
+
+    /// Two cars installed together, one removed: the other is whole, then without both nothing is left.
+    #[test]
+    fn two_cars_install_together_and_each_can_go() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-twocars-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = game(&dir);
+        let root = dir.join("mods");
+        let src = |n: &str| dir.join(format!("src-{n}"));
+        let cars = ["vrcar1", "vrcar2"];
+        for n in cars {
+            package(&donor(), n, &format!("Shown {n}")).unwrap().write(&src(n), "1.0.2.1").unwrap();
+        }
+        let stock = mods::tests::snapshot(&g);
+        // the stock lists with these cars' own lines after them, and their files and streamed models
+        let check = |on: &[&str]| {
+            let all = ctx.archives(&root.join("rpf")).unwrap();
+            let read = |label: &str, stem: &str| {
+                let a = all.iter().find(|a| a.label == label)?;
+                a.entries.iter().find(|e| e.name == name64(stem)).map(|e| a.read(&ctx.exe, e).unwrap())
+            };
+            let with = |own: &[&str], file: &str| own.iter().map(|s| s.to_string()).chain(on.iter().map(|n| format!("{n}/{file}"))).collect::<Vec<_>>();
+            let c = read(METADATA, "vehiclecontent").unwrap();
+            assert_eq!(lines(&c, STOCK_CARS), ["fast", "other"]);
+            assert_eq!(lines(&c, CAR_FILES), with(&["fast/vehicleinfo", "x/y"], "vehicleinfo"));
+            assert_eq!(lines(&c, CLASS_FILES), with(&["one/one", "two/two"], "vehicleclass"));
+            let h = shown(&read("data.rpf", "data/vehiclehandling").unwrap(), HANDLINGS);
+            assert_eq!((&h[..3], h.len()), (&shown(&handling(), HANDLINGS)[..], 3 + 2 * on.len()));
+            let texts = crate::texttable::entries(&read(TEXTS, "global").unwrap()).unwrap().unwrap();
+            let own = crate::texttable::entries(&crate::texttable::tests::table()).unwrap().unwrap();
+            assert!(texts.len() == own.len() + on.len() && own.iter().all(|t| texts.contains(t)));
+            for n in cars {
+                let p = package(&donor(), n, "x").unwrap();
+                let is_on = on.contains(&n);
+                assert_eq!(h[3..].iter().filter(|i| i.1[0] == hash(n)).count(), 2 * is_on as usize);
+                assert_eq!(texts.iter().any(|t| *t == (joaat(&label(n)), format!("Shown {n}"))), is_on);
+                for f in ["vehicleinfo", "vehicleclass"] {
+                    assert_eq!(read(METADATA, &format!("{n}/{f}")), is_on.then(|| p.files[&format!("{METADATA}/{n}/{f}.zmt")].clone()), "{n}/{f}");
+                }
+                for (rest, bytes) in donor().models {
+                    let f = root.join("loose").join(n).join("stream").join(format!("{n}{rest}"));
+                    assert_eq!(std::fs::read(f).ok(), is_on.then_some(bytes));
+                }
+            }
+        };
+        let install = |n: &str| mods::install(&ctx, &g, &root, &src(n), false);
+        for (first, last) in [("vrcar1", "vrcar2"), ("vrcar2", "vrcar1")] {
+            install(first).unwrap();
+            check(&[first]);
+            install(last).unwrap();
+            check(&[first, last]);
+            mods::uninstall(&ctx, &g, &root, first).unwrap();
+            check(&[last]);
+            // the same mod again takes its own place
+            install(last).unwrap();
+            check(&[last]);
+            mods::uninstall(&ctx, &g, &root, last).unwrap();
+            let left: Vec<_> = crate::modpack::files(&root.join("rpf")).unwrap_or_default();
+            assert!(!root.join("loose").exists() && left.iter().all(|f| !f.0.ends_with(".rpf")), "{left:?}");
+        }
+        assert!(mods::tests::snapshot(&g) == stock, "the game's files are as they were");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A car or a streamed file that another mod has, one car too many, and a folder that is the person's own.
+    #[test]
+    fn an_install_that_clashes_is_refused_and_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-carclash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = game(&dir);
+        let root = dir.join("mods");
+        let install = |d: &Path| mods::install(&ctx, &g, &root, d, false);
+        let car = |n: &str| {
+            let d = dir.join(format!("src-{n}"));
+            package(&donor(), n, "x").unwrap().write(&d, "1.0.2.1").unwrap();
+            d
+        };
+        // the person's own loose folder is not taken, nor removed
+        let own = root.join("loose/vrcar1/stream");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("mine.zft"), "mine").unwrap();
+        let one = car("vrcar1");
+        has(why(install(&one)), &["not from vicerpf", "Move that folder away"]);
+        assert_eq!(std::fs::read(own.join("mine.zft")).unwrap(), b"mine");
+        std::fs::remove_dir_all(root.join("loose")).unwrap();
+        install(&one).unwrap();
+        let before = mods::tests::snapshot(&root);
+        let model = &donor().models[0].1;
+        let same = mods::tests::a_mod(&dir, "samecar", &[(&content_file(), &serde_json::to_vec(&content_patch("vrcar1")).unwrap())]);
+        has(why(install(&same)), &["vrcar1 already adds a car named vrcar1", "uninstall that mod first"]);
+        let file = mods::tests::a_mod(&dir, "samefile", &[("stream/VRCAR1.zft", model)]);
+        has(why(install(&file)), &["vrcar1 already has the streamed file", "uninstall that mod first"]);
+        let broken = mods::tests::a_mod(&dir, "broken", &[("stream/else.zft", b"no header")]);
+        has(why(install(&broken)), &["stream/else.zft", "RSC8"]);
+        // 22 more fit, 23 don't
+        let many = |name: &str, n: usize| {
+            let add: String = (0..n).map(|i| format!("<Item>c{i}/vehicleinfo</Item>")).collect();
+            let p = json!({ "patches": [{ "xpath": format!("/*/{CAR_FILES}"), "add": add }] });
+            mods::tests::a_mod(&dir, name, &[(&content_file(), &serde_json::to_vec(&p).unwrap())])
+        };
+        has(why(install(&many("toomany", ROOM))), &["room for 23 new cars", "add 24", "uninstall"]);
+        assert!(mods::tests::snapshot(&root) == before, "refused installs change nothing");
+        install(&many("full", ROOM - 1)).unwrap();
+        has(why(install(&car("vrcar2"))), &["add 24"]);
+        // the name of a car a mod adds is refused before the game is read
+        let e = why(copy(&ctx, &g, "fast", "vrcar1", None, Some(&root), &dir.join("out")));
+        has(e, &["the installed mod vrcar1", "use another name"]);
+        assert!(!dir.join("out").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_that_can_not_be_made_says_why_and_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-nocopy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = game(&dir);
+        let out = dir.join("out");
+        let copy = |from: &str, new: &str| why(copy(&ctx, &g, from, new, None, None, &out));
+        has(copy("fast", "Bad Name"), &["1 to 15 of"]);
+        has(copy("slow", "vrcar1"), &["slow is not one of the game's 2 cars", "like banshee"]);
+        has(copy("fast", "vrcar1"), &["no class file", "pick another car"]);
+        let game = Game::open(&ctx, &g).unwrap();
+        has(why(game.check_new("other")), &["the game has a car named other"]);
+        has(why(game.check_new("taken")), &["taken_kit", "use another name"]);
+        game.check_new("vrcar1").unwrap();
+        assert!(!out.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -1109,6 +1109,10 @@ fn plan(game: &Path, files: Vec<(String, PathBuf)>) -> (Plan, Vec<String>) {
     for (rel, file) in files {
         let parts: Vec<&str> = rel.split('/').collect();
         let Some(k) = archive_parts(game, &rel) else {
+            if crate::mods::streamed(&rel).is_some() {
+                left.push(format!("{}: a loose streamed file goes into no archive, so it is left out. `vicerpf mod install` puts it where the mod loader reads it, and so does `mod pack --loose`", file.display()));
+                continue;
+            }
             left.push(format!("{}: not in a folder named as an archive or texture store of {}, so it is left out", file.display(), game.display()));
             continue;
         };
@@ -1466,6 +1470,12 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
         r.warnings.extend(crate::mods::loader_warnings(m, list.iter().map(|(rel, _)| rel.as_str())));
     }
     let n = list.len();
+    let (stream, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|(rel, _)| crate::mods::streamed(rel).is_some());
+    for (rel, file) in stream {
+        if let Err(e) = std::fs::read(&file).map_err(anyhow::Error::from).and_then(|d| vicerpf_core::write::read_loose(&d).map(|_| ())) {
+            r.errors.push(format!("{rel}: {e:#}. `vicerpf cat --loose` writes a file the loader takes"));
+        }
+    }
     r.folders = folders(&list);
     let (p, left) = plan(game, list);
     r.warnings.extend(left);

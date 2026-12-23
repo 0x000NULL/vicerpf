@@ -18,12 +18,13 @@
 //! mods before it did, and edits of later mods are applied on top of it (`conflicts`).
 //! Uninstalling the last mod removes everything the manager made.
 
-use crate::{modpack, Ctx};
+use crate::{modpack, newcar, Ctx};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::platform::PLATFORMS;
+use vicerpf_core::write;
 
 pub const MANIFEST: &str = "vicerpf-mod.json";
 
@@ -133,12 +134,14 @@ pub fn loader_missing(root: &Path) -> Option<String> {
     })
 }
 
-/// A warning when one of `files` changes the game's mount table and the loader in `root` (or, with none there, the
+/// A warning when one of `files` changes the game's mount table, or its list of car files, and the loader in `root` (or, with none there, the
 /// release `mod loader` downloads) does not tell the game about an archive it does not have: a mod that brings a pack
 /// of its own then stops the game at start.
 pub fn loader_too_old<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let table = |f: &str| f.replace('\\', "/").to_ascii_lowercase().starts_with("appdata0.rpf/install.dat");
-    if !files.into_iter().any(table) {
+    let files: Vec<String> = files.into_iter().map(|f| f.replace('\\', "/").to_ascii_lowercase()).collect();
+    let table = files.iter().any(|f| f.starts_with("appdata0.rpf/install.dat"));
+    let car = files.contains(&newcar::content_file());
+    if !table && !car {
         return None;
     }
     let which = match std::fs::read(root.join(LOADER)) {
@@ -152,6 +155,9 @@ pub fn loader_too_old<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>)
     } else {
         "No released loader can do it yet: until one can, leave such a mod out (`vicerpf mod uninstall <name>`).".into()
     };
+    if !table {
+        return Some(format!("{which} is too old for a mod that adds a car: the new car doesn't work in the game. {fix}"));
+    }
     Some(format!("{which} is too old for a mod that adds a pack of its own: the game can't mount it and may stop at start. The mount table (appdata0.rpf/install.dat) is changed here, so check whether a pack is added. {fix}"))
 }
 
@@ -340,6 +346,43 @@ pub(crate) fn manifest_json(dir: &Path) -> Result<Value> {
     serde_json::from_slice(&text).map_err(|e| mistake(dir, format!("{MANIFEST} is not valid JSON, {e}")))
 }
 
+/// The file name of a mod file that is a loose streamed one: `stream/<file>` at the top of the mod, which the loader
+/// reads from the mods folder and no archive is rebuilt for.
+pub(crate) fn streamed(f: &str) -> Option<&str> {
+    f.split_once('/').filter(|(d, n)| d.eq_ignore_ascii_case("stream") && !n.is_empty() && !n.contains('/')).map(|p| p.1)
+}
+
+/// `m`'s loose streamed files, by file name.
+fn streams(m: &Value) -> impl Iterator<Item = &str> {
+    m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(streamed)
+}
+
+/// Why the mod `name` can't be installed with the others: a car or a streamed file another mod has too, or more new
+/// cars than the game has room for. `src` is the folder `name` comes from.
+fn clash(st: &State, name: &str, src: &Path) -> Option<String> {
+    let content = newcar::content_file();
+    let cars = |m: &Value| -> BTreeSet<String> {
+        let dir = if State::name(m) == name { src.to_path_buf() } else { st.package(State::name(m)) };
+        let list = m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| f.eq_ignore_ascii_case(&content));
+        let added = list.filter_map(|f| std::fs::read(dir.join(f)).ok()).flat_map(|d| newcar::cars_added(&d));
+        added.chain(newcar::cars_of(m).map(str::to_string)).collect()
+    };
+    let new = st.mods.iter().find(|m| State::name(m) == name)?;
+    let (own, files): (_, BTreeSet<String>) = (cars(new), streams(new).map(str::to_ascii_lowercase).collect());
+    let mut all = own.clone();
+    for m in st.mods.iter().filter(|m| State::name(m) != name) {
+        let theirs = cars(m);
+        if let Some(c) = own.intersection(&theirs).next() {
+            return Some(format!("{} already adds a car named {c}: uninstall that mod first, or give this car another name", State::name(m)));
+        }
+        if let Some(f) = streams(m).find(|f| files.contains(&f.to_ascii_lowercase())) {
+            return Some(format!("{} already has the streamed file {f}: uninstall that mod first", State::name(m)));
+        }
+        all.extend(theirs);
+    }
+    (!own.is_empty() && all.len() > newcar::ROOM).then(|| format!("the game has room for {} new cars, and the installed mods with this one add {}: uninstall a mod that adds a car first", newcar::ROOM, all.len()))
+}
+
 fn checked(dir: &Path, m: Value) -> Result<Value> {
     check_name(m["name"].as_str().with_context(|| format!("{MANIFEST} has no name"))?)?;
     let files = m["files"].as_array().with_context(|| format!("{MANIFEST} has no list of files"))?;
@@ -352,6 +395,10 @@ fn checked(dir: &Path, m: Value) -> Result<Value> {
         ensure!(dir.join(f).is_file(), "{f} is listed in {MANIFEST} but is not in the mod");
     }
     ensure!(m.get("order").is_none_or(|o| o.as_u64().is_some_and(|o| o >= 1)), "order: the place in the load order the mod asks for, a number from 1 (first, lowest priority)");
+    if let Some(cars) = m.get("cars") {
+        let named = |c: &Value| c["name"].as_str().is_some_and(|n| newcar::check_name(n).is_ok());
+        ensure!(cars.as_array().is_some_and(|a| a.iter().all(named)), "cars: a list of the cars the mod adds, each {{\"name\": a name of 1 to 15 of a-z, 0-9 and _, \"shown\": ..., \"class\": ...}}");
+    }
     for k in RELATIONS {
         ensure!(m.get(k).is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|n| n.as_str().is_some_and(|n| !n.is_empty())))), "{k}: a list of mod names");
     }
@@ -409,7 +456,7 @@ pub fn init_with(dir: &Path, mut m: Value, game: Option<&Path>) -> Result<()> {
         let file = rel.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
         if SYSTEM_FILES.contains(&file.as_str()) {
             eprintln!("warning: {}: a file the system makes, so it is left out", p.display());
-        } else if rel.contains('/') && game.is_none_or(|g| modpack::archive_parts(g, &rel).is_some()) {
+        } else if streamed(&rel).is_some() || rel.contains('/') && game.is_none_or(|g| modpack::archive_parts(g, &rel).is_some()) {
             files.push(rel);
         } else {
             eprintln!("warning: {}: not in a folder named as an archive or texture store of the game, so it is left out", p.display());
@@ -518,6 +565,24 @@ impl Drop for Lock {
     }
 }
 
+/// Makes `to` the file `from`, as a second name of it where the disk can and else as a copy. A file of its size and
+/// write time is taken as done.
+fn same_file(from: &Path, to: &Path) -> Result<()> {
+    let is = std::fs::metadata(from)?;
+    if std::fs::metadata(to).is_ok_and(|t| t.len() == is.len() && t.modified().ok() == is.modified().ok()) {
+        return Ok(());
+    }
+    if to.exists() {
+        patiently(|| std::fs::remove_file(to))?;
+    }
+    std::fs::create_dir_all(to.parent().unwrap())?;
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to)?;
+        std::fs::File::options().write(true).open(to)?.set_modified(is.modified()?)?;
+    }
+    Ok(())
+}
+
 /// Removes the folder `p` when it is empty. A link or junction stays: Windows removes one to a full folder too.
 pub(crate) fn remove_folder(p: &Path) -> bool {
     !p.is_symlink() && std::fs::remove_dir(p).is_ok()
@@ -621,6 +686,78 @@ impl State {
         self.mods.iter().position(|m| Self::name(m).eq_ignore_ascii_case(name))
     }
 
+    /// The folder the loader reads the mod `name`'s loose files from.
+    fn loose(&self, name: &str) -> PathBuf {
+        self.root.join("loose").join(name)
+    }
+
+    /// The mods whose loose folder vicerpf made: a folder there that isn't one of them is the person's own.
+    fn loose_ours(&self) -> Vec<String> {
+        let v = std::fs::read(self.dir().join("loose.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        v.iter().flat_map(|v| v.as_array().into_iter().flatten()).filter_map(|n| n.as_str().map(String::from)).collect()
+    }
+
+    fn save_loose(&self, ours: &[String]) -> Result<()> {
+        let p = self.dir().join("loose.json");
+        if ours.is_empty() {
+            return if p.exists() { patiently(|| std::fs::remove_file(&p)).with_context(|| format!("removing {}", p.display())) } else { Ok(()) };
+        }
+        write_json(&p, &json!(ours))
+    }
+
+    /// Makes `loose` hold the streamed files of the installed mods as their packages have them, and nothing else that
+    /// vicerpf put there. What can't be done now is said, and the next command tries again.
+    fn sync_loose(&self) -> Result<()> {
+        let before = self.loose_ours();
+        let mut ours = before.clone();
+        let mut making = Vec::new();
+        for m in self.mods.iter().filter(|m| streams(m).next().is_some()) {
+            let name = State::name(m).to_string();
+            if !ours.contains(&name) {
+                if self.loose(&name).exists() {
+                    eprintln!("warning: {} is not from vicerpf, so {name}'s streamed files are not put there: move that folder away and run `vicerpf mod list`", self.loose(&name).display());
+                    continue;
+                }
+                ours.push(name.clone());
+            }
+            making.push((name, streams(m).collect::<Vec<_>>()));
+        }
+        if ours.is_empty() {
+            return Ok(());
+        }
+        // on the list before the folder is there: a stop in between leaves none that nobody owns
+        if ours != before {
+            self.save_loose(&ours)?;
+        }
+        for (name, files) in &making {
+            let (from, to) = (self.package(name).join("stream"), self.loose(name).join("stream"));
+            for f in files {
+                if let Err(e) = same_file(&from.join(f), &to.join(f)) {
+                    eprintln!("warning: {}: {e:#}. Close the game and run `vicerpf mod list`", to.join(f).display());
+                }
+            }
+            for d in std::fs::read_dir(&to).into_iter().flatten().flatten() {
+                if !files.iter().any(|f| d.file_name().to_string_lossy() == **f) {
+                    let _ = std::fs::remove_file(d.path());
+                }
+            }
+        }
+        ours.retain(|name| {
+            if making.iter().any(|m| m.0 == *name) {
+                return true;
+            }
+            let d = self.loose(name);
+            let gone = !d.exists() || patiently(|| std::fs::remove_dir_all(&d)).is_ok();
+            if !gone {
+                eprintln!("warning: {} could not be removed, and the game still reads it: close the game and run `vicerpf mod list`", d.display());
+            }
+            !gone
+        });
+        self.save_loose(&ours)?;
+        remove_folder(&self.root.join("loose"));
+        Ok(())
+    }
+
     /// Puts right what a mod command that did not finish left (under the lock): a change mods.json still
     /// lists in `undo` is undone (the archives it replaced or removed go back, the ones it added go, an
     /// upgraded package's old copy goes back), then `.partial` files and archives kept aside are removed,
@@ -716,7 +853,7 @@ impl State {
                 eprintln!("removed {}: left by a mod command that did not finish", p.display());
             }
         }
-        Ok(())
+        self.sync_loose()
     }
 }
 
@@ -903,7 +1040,7 @@ fn mod_files(st: &State, from: Option<(&str, &Path)>) -> Vec<(String, PathBuf)> 
             Some((n, d)) if n == State::name(m) => d.to_path_buf(),
             _ => st.package(State::name(m)),
         };
-        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for f in m["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| streamed(f).is_none()) {
             // part by part: a message names the file with the system's own separators
             files.push((f.to_string(), f.split('/').fold(dir.clone(), |p, s| p.join(s))));
         }
@@ -1267,11 +1404,15 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
     }
     // a listed file in no archive of the game is said here, once, and not copied in
     let (files, loose): (Vec<&str>, Vec<&str>) = m["files"].as_array().unwrap().iter().filter_map(Value::as_str).partition(|f| modpack::archive_parts(game, f).is_some());
-    for f in &loose {
+    for f in loose.iter().filter(|f| streamed(f).is_none()) {
         note(&mut notes, format!("{f}: not in a folder named as an archive or texture store of the game, so it is left out"), "warning: ");
     }
+    let (files, stream) = (files, loose.iter().copied().filter(|f| streamed(f).is_some()).collect::<Vec<_>>());
     ensure!(!files.is_empty(), "{name}: none of its files is in a folder named as an archive or texture store of the game, so there is nothing to install");
-    m["files"] = json!(files);
+    for f in &stream {
+        write::read_loose(&std::fs::read(src.join(f)).with_context(|| format!("reading {f}"))?).with_context(|| format!("{name}: {f}: `vicerpf cat --loose` writes a file the loader takes"))?;
+    }
+    m["files"] = json!(files.into_iter().chain(stream).collect::<Vec<_>>());
     change(root, |st| {
         let mut said = Vec::new();
         if let Some((kind, after)) = named_after(&m) {
@@ -1314,6 +1455,12 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         if let Some(why) = broken(st) {
             bail!("{name} is not installed: {why}");
         }
+        if let Some(why) = clash(st, &name, src) {
+            bail!("{name} is not installed: {why}");
+        }
+        let loose = st.loose(&name);
+        let ours = st.loose_ours().contains(&name);
+        ensure!(ours || streams(&m).next().is_none() || !loose.exists(), "{name} is not installed: {} is there and not from vicerpf. Move that folder away first", loose.display());
         // the listed files copied in beside first: a name or a disk that does not take them stops here
         let pkg = st.package(&name);
         let (staging, old) = (pkg.with_file_name(format!("{name}~new")), pkg.with_file_name(format!("{name}~old")));
@@ -1324,6 +1471,10 @@ fn install_folder(ctx: &Ctx, game: &Path, root: &Path, src: &Path, made: bool, z
         write_json(&staging.join(MANIFEST), &m)?;
         // built from the mod's own folder: a message names its files, not the copy's
         let moved = deploy(ctx, game, st, Some((&name, src)), Some(touched), &mut notes).context(NotBuilt)?;
+        // `tidy` makes it again from the package that is there then
+        if ours && loose.exists() {
+            patiently(|| std::fs::remove_dir_all(&loose)).with_context(|| format!("removing {}: close the game first", loose.display()))?;
+        }
         if pkg.exists() {
             patiently(|| std::fs::rename(&pkg, &old)).with_context(|| format!("moving {} aside", pkg.display()))?;
         }
