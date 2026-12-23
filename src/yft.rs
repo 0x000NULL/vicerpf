@@ -400,6 +400,52 @@ fn read(d: &[u8]) -> Result<File> {
     read_blocks(&R { d: &data, virt })
 }
 
+/// One geometry of a car's body, in the car's place, with its bones.
+pub(crate) struct BodyPart {
+    pub geometry: Geometry,
+    /// Its second set of texture coordinates.
+    pub second: Option<Vec<[f32; 2]>>,
+}
+
+/// The body of a car, for `carbody.rs`.
+pub(crate) struct Body {
+    pub bones: Vec<Bone>,
+    /// The shaders' names, or their hashes.
+    pub shaders: Vec<String>,
+    /// high, med, low, vlow
+    pub levels: [Vec<BodyPart>; 4],
+}
+
+/// Reads the body of a `.yft`.
+pub(crate) fn body(d: &[u8]) -> Result<Body> {
+    let (mut data, p) = ytd::blocks(d)?;
+    ensure!(u32_at(d, 4)? == YFT, "not a .yft of GTA V Legacy (resource version {YFT})");
+    let virt = data.len();
+    data.extend(p);
+    let r = R { d: &data, virt };
+    let file = read_blocks(&r)?;
+    let drawable = r.ptr(0x30)?.context("it has no model")?;
+    let mut seen = Seen::default();
+    let mut levels: [Vec<BodyPart>; 4] = Default::default();
+    for (l, geometries) in file.body.into_iter().enumerate() {
+        // the same order as in `level`: the geometries of each model, one model after the other
+        let mut second = Vec::new();
+        if let Some(list) = r.ptr(drawable + 0x50 + 8 * l)?.filter(|_| !geometries.is_empty()) {
+            let models = r.ptr(list)?.context("its models are missing")?;
+            for m in 0..r.u16(list + 8)? as usize {
+                let model = r.ptr(models + 8 * m)?.with_context(|| format!("model {m} is missing"))?;
+                for k in 0..r.u16(model + 0x10)? as usize {
+                    let list = r.ptr(model + 8)?.with_context(|| format!("model {m} has no list of geometries"))?;
+                    second.push(ydr::second_uvs(&r, r.ptr(list + 8 * k)?.context("it is missing")?, &mut seen)?);
+                }
+            }
+        }
+        levels[l] = geometries.into_iter().zip(second).map(|(geometry, second)| BodyPart { geometry, second }).collect();
+    }
+    let shaders = file.groups[0].shaders.iter().map(|s| known(s.name, &SHADERS, "vehicle_")).collect();
+    Ok(Body { bones: file.skeleton.bones, shaders, levels })
+}
+
 fn read_blocks(r: &R) -> Result<File> {
     let drawable = r.ptr(0x30)?.context("it has no model")?;
     let skeleton = skeleton(r, drawable)?;

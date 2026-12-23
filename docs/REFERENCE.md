@@ -1387,6 +1387,24 @@ It does not write over a file. Only tested offline.
 - A car of more than 3,145,728 vertices or 3,495,253 triangles, with all its levels and wheels, stops with an error.
 - It reads the `.yft` of GTA V Legacy (resource version 162). One from GTA V Enhanced stops with an error.
 
+`vicerpf gta5 body car.yft --game <game folder> -o <mod folder>/stream` puts a GTA V car's body on a stock GTA VI car, the
+donor. It writes the donor's three files, `_hi`, `_mid` and the far one, and does not write over a file. `--hi car_hi.yft`
+adds the car's more detailed model. Only tested offline.
+
+- The donor is `banshee`, `zion2` or `stanier`. A car with rear doors goes on the stanier, and the others on the one with
+  the closest wheelbase. `--donor` picks one yourself.
+- `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
+  command does not write it.
+- The car is sized by its wheelbase and put on the donor's wheels. It says how far off each wheel and each hinge is.
+- The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
+  are folded away. Its bones, materials, wheels and collision stay.
+- The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
+  has pictures of its own. Badges, decals, dials and number plates are left out.
+- A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left
+  out, and the next one is used. It says which.
+- A car with only one level uses it in every file where it fits.
+- `--json` gives the same: the fit, every geometry written, what is left out and what will look wrong.
+
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
 of the whole entry. Seen in game under larp (2026-12-22): DXT1, DXT5 and A8R8G8B8 textures, on a car's instrument

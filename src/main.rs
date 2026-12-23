@@ -6,8 +6,7 @@
 
 mod awc;
 mod bound;
-// no command uses it yet
-#[cfg_attr(not(test), allow(dead_code))]
+mod carbody;
 mod carwrite;
 mod catalog;
 mod clip;
@@ -151,6 +150,27 @@ enum Gta5Cmd {
         #[arg(long)]
         hi: Option<PathBuf>,
         /// The .glb to write
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// A GTA V car's body on a stock GTA VI car, the donor: its _hi, _mid and far files, for a mod's stream folder. The
+    /// donor keeps its materials, wheels and collision. What is left out and what will look wrong is listed
+    Body {
+        /// The .yft
+        yft: PathBuf,
+        /// The car's _hi.yft, which has the most detailed level
+        #[arg(long)]
+        hi: Option<PathBuf>,
+        /// banshee, zion2 or stanier. Without it vicerpf picks one by the rear doors and the wheelbase
+        #[arg(long)]
+        donor: Option<String>,
+        /// The game folder, where the donor's files are read
+        #[arg(long)]
+        game: PathBuf,
+        /// The name of the files, for a car added next to the donor. Without it they replace the donor
+        #[arg(long)]
+        name: Option<String>,
+        /// The folder to write the three files in
         #[arg(short, long)]
         out: PathBuf,
     },
@@ -1212,6 +1232,10 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Textures { ytd, out, .. } } => return ytd::print(ytd, out, cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Model { ydr, out, collision } } => return ydr::print(ydr, out, collision.as_deref(), cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Car { yft, hi, out } } => return yft::print(yft, hi.as_deref(), out, cli.json),
+        Cmd::Gta5 { cmd: Gta5Cmd::Body { yft, hi, donor, game, name, out } } => {
+            let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
+            return carbody::print(&exe, yft, hi.as_deref(), donor.as_deref(), game, name.as_deref(), out, cli.json);
+        }
         _ => {}
     }
     if let Cmd::Fit { donor, model, out } = &cli.cmd {

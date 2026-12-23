@@ -2514,7 +2514,7 @@ dictionary's or a fragment's drawables without their own roots.
   their offset, so they change with the vertex count (next section). (4) The declaration's stream offsets follow it. (5) New
   meshlets: up to 128 vertices and 128 triangles, the first word above, the radius and the centre. (6) Streams the
   file does not hold (tangents, colours, the other texture coordinate sets, bone weights) would have to be made.
-- Writing a geometry with other counts (`carwrite`, library code with no command yet). It takes a rigid geometry
+- Writing a geometry with other counts (`carwrite`, which `vicerpf gta5 body` uses). It takes a rigid geometry
   of a `.zft` with tilted boxes, on one bone as a whole or with bone numbers a vertex. Each new vertex is on
   one bone, also in a geometry with weights. A drawable alone (`.zdr`) is refused. A box added to a geometry on one bone (the body of
   `stanier_hi.zft`) was drawn in the game and moved with the car. A mesh on several bones, and one in the other

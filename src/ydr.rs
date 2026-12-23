@@ -252,6 +252,24 @@ pub(crate) fn geometry(r: &R, o: usize, shader: usize, seen: &mut Seen) -> Resul
     Ok(Geometry { positions, uvs, more_uvs: Vec::new(), normals, indices, shader, joints: Vec::new(), weights: Vec::new() })
 }
 
+/// The second set of texture coordinates of a geometry `geometry` has read, None when it has none.
+pub(crate) fn second_uvs(r: &R, o: usize, seen: &mut Seen) -> Result<Option<Vec<[f32; 2]>>> {
+    let vb = r.ptr(o + 0x18)?.context("it has no vertices")?;
+    let (stride, n) = (r.u16(vb + 8)? as usize, r.u32(vb + 0x18)? as usize);
+    let data = match r.ptr(vb + 0x10)? {
+        Some(at) => at,
+        None => r.ptr(vb + 0x20)?.context("its vertices are missing")?,
+    };
+    let decl = r.ptr(vb + 0x30)?.context("its vertices have no layout")?;
+    let (parts, size) = layout(r.u32(decl)?, r.u32(decl + 8)? as u64 | (r.u32(decl + 12)? as u64) << 32)?;
+    ensure!(size == stride, "its vertices take {stride} bytes each, and their layout says {size}");
+    let Some((at, 5)) = parts[7] else { return Ok(None) };
+    let vertices = r.bytes(data, n * stride)?;
+    seen.spend(r, vertices.len())?;
+    let f = |v: &[u8], at: usize| f32::from_le_bytes(v[at..at + 4].try_into().unwrap());
+    Ok(Some(vertices.chunks_exact(stride).map(|v| [f(v, at), f(v, at + 4)]).collect()))
+}
+
 impl Collision {
     /// Counts `n` more bytes read. Shapes can point at the same ones, so a small file could keep us reading for days.
     fn spend(&mut self, r: &R, n: usize) -> Result<()> {

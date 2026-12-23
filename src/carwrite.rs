@@ -9,7 +9,7 @@
 use crate::model::{skeleton, R};
 use crate::modeledit::{encode_normal, field_axes, fields, pack, FIELD_MAX};
 use anyhow::{bail, ensure, Context, Result};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The most vertices and the most triangles of a meshlet.
 const MESHLET: usize = 128;
@@ -24,6 +24,13 @@ pub(crate) const BLOCK: usize = 0x10000;
 const MIXED: u16 = 0xFFFF;
 /// A geometry's row of bone bits, in bytes.
 const ROW: usize = 144;
+/// With this many triangles next to a group no more are added to choose from. Without a limit, tens of thousands of
+/// triangles around one point would take minutes.
+const NEXT: usize = 512;
+/// How many triangles are looked at in all for the closest one with none next to the group. After that only the first
+/// `FEW` left are looked at each time.
+const LOOKS: usize = 400_000_000;
+const FEW: usize = 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
@@ -267,10 +274,22 @@ pub fn to_sized(blocks: &[u8], virt: usize) -> Vec<u8> {
 
 /// The triangles are a u16 of the meshlet object, a meshlet's first reference has 17 bits.
 pub(crate) fn limits(triangles: usize, references: usize) -> Result<()> {
-    ensure!(triangles <= 65_535, "{triangles} triangles are more than the 65,535 a geometry can hold");
-    ensure!(references <= 131_071, "{references} vertex references are more than the 131,071 a geometry can hold");
+    ensure!(triangles <= 65_535, TooLarge(format!("{triangles} triangles are more than the 65,535 a geometry can hold")));
+    ensure!(references <= 131_071, TooLarge(format!("{references} vertex references are more than the 131,071 a geometry can hold")));
     Ok(())
 }
+
+/// The error of a mesh that is too large for any geometry.
+#[derive(Debug)]
+pub struct TooLarge(String);
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TooLarge {}
 
 /// A texture coordinate as two signed 16-bit integers, 8192 a tile, when it fits.
 pub(crate) fn short(uv: [f64; 2]) -> Option<[i16; 2]> {
@@ -404,7 +423,7 @@ pub(crate) fn meshlet(triangles: Vec<[u32; 3]>, bone: u16) -> Meshlet {
 /// The triangles in groups of up to 128 triangles and 128 vertices. A group starts at the first triangle
 /// left and grows by the triangle next to it that adds the fewest vertices, then the closest one; with none next
 /// to it, by the closest one left. Vertices at one position count as neighbours (a hard edge has two of each).
-/// The triangles of a group stay in their order.
+/// The triangles of a group stay in their order. `NEXT` and `LOOKS` limit the search in a mesh made to be slow.
 pub(crate) fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
     let key = |v: u32| positions[v as usize].map(f64::to_bits);
     let mut around: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
@@ -415,20 +434,25 @@ pub(crate) fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<u
     }
     let centre: Vec<[f64; 3]> = triangles.iter().map(|t| [0, 1, 2].map(|k| t.iter().map(|&v| positions[v as usize][k]).sum::<f64>() / 3.0)).collect();
     let mut left: BTreeSet<usize> = (0..triangles.len()).collect();
+    let mut free = vec![true; triangles.len()];
+    let mut looks = 0;
     let mut out = Vec::new();
     while let Some(&start) = left.iter().next() {
         let (mut ts, mut vs, mut next, mut sum) = (Vec::new(), BTreeSet::new(), BTreeSet::new(), [0.0; 3]);
+        // the positions whose triangles are in `next` already
+        let mut seen = HashSet::new();
         let mut take = Some(start);
         while let Some(t) = take {
             left.remove(&t);
+            free[t] = false;
             next.remove(&t);
             ts.push(t);
             for k in 0..3 {
                 sum[k] += centre[t][k];
             }
             for &v in &triangles[t] {
-                if vs.insert(v) {
-                    next.extend(around[&key(v)].iter().copied().filter(|t| left.contains(t)));
+                if vs.insert(v) && next.len() < NEXT && seen.insert(key(v)) {
+                    next.extend(around[&key(v)].iter().copied().filter(|&t| free[t]).take(NEXT));
                 }
             }
             if ts.len() == MESHLET {
@@ -437,9 +461,12 @@ pub(crate) fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<u
             let middle = sum.map(|s| s / ts.len() as f64);
             let added = |t: usize| triangles[t].iter().filter(|v| !vs.contains(v)).count();
             let better = |a: &usize, b: &usize| distance(centre[*a], middle).total_cmp(&distance(centre[*b], middle)).then(a.cmp(b));
-            take = next.iter().copied().min_by(|a, b| added(*a).cmp(&added(*b)).then(better(a, b)));
+            let near = next.iter().map(|&t| (added(t), distance(centre[t], middle), t));
+            take = near.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))).map(|n| n.2);
             if take.is_none() {
-                take = left.iter().copied().min_by(better);
+                let most = if looks < LOOKS { left.len() } else { FEW };
+                looks += left.len().min(most);
+                take = left.iter().copied().take(most).min_by(better);
             }
             take = take.filter(|&t| vs.len() + added(t) <= MESHLET);
         }
@@ -693,12 +720,12 @@ pub(crate) fn bounds(points: impl Iterator<Item = [f64; 3]>) -> ([f64; 3], [f64;
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model;
 
     const VIRT: usize = 0x1000;
-    const DRAWABLE: usize = 0x320;
+    pub(crate) const DRAWABLE: usize = 0x320;
     const SECOND: Place = Place { level: 0, model: 0, geometry: 1 };
     /// slot, bytes, format, header word, header code
     const STREAMS: [(usize, usize, u8, usize, u32); 6] = [(0, 8, 0x10, 0, 0x42), (4, 4, 0x29, 2, 0x21), (9, 4, 0x18, 11, 0x27), (24, 4, 0x1C, 1, 0x26), (28, 4, 0x26, 3, 0x28), (33, 2, 0x0E, 17, 0x42)];
@@ -706,7 +733,7 @@ mod tests {
     const SQUARE: [[f64; 3]; 4] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
 
     /// A box of six sides with hard edges, as a mesh.
-    fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Mesh {
+    pub(crate) fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Mesh {
         let mut mesh = Mesh::default();
         for axis in 0..3 {
             for side in [-1.0, 1.0] {
@@ -822,12 +849,12 @@ mod tests {
     }
 
     /// The length of the virtual block of `jointed`.
-    const JOINTED: usize = 0x7000;
+    pub(crate) const JOINTED: usize = 0x7000;
 
     /// `fixture` with a skeleton of `bones` bones, where the vertices of the second geometry follow the bones 1, 1, 1
     /// and 2, by numbers of `bytes` bytes. Its two triangles are a meshlet each, the first on bone 1, the second on
     /// both.
-    fn jointed(bytes: usize, bones: usize) -> Vec<u8> {
+    pub(crate) fn jointed(bytes: usize, bones: usize) -> Vec<u8> {
         let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
         let mut d = fixture();
         put(&mut d, DRAWABLE + 0x18, &v(0xB00));
@@ -865,6 +892,31 @@ mod tests {
         }
         d.extend(physical);
         d
+    }
+
+    #[test]
+    fn many_triangles_around_one_point_are_grouped_in_time() {
+        let rim = |i: usize| [(i as f64 * 1e-4).cos(), (i as f64 * 1e-4).sin(), 0.0];
+        // one corner for all of them
+        let shared: Vec<[f64; 3]> = std::iter::once([0.0; 3]).chain((0..65_001).map(rim)).collect();
+        let fan: Vec<[u32; 3]> = (0..65_000).map(|i| [0, i + 1, i + 2]).collect();
+        // three corners for each, one of them always in the same place
+        let own: Vec<[f64; 3]> = (0..21_000).flat_map(|i| [[0.0; 3], rim(2 * i), rim(2 * i + 1)]).collect();
+        let stack: Vec<[u32; 3]> = (0..21_000).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect();
+        // none next to another
+        let apart: Vec<[f64; 3]> = (0..63_000).map(rim).collect();
+        let start = std::time::Instant::now();
+        for (triangles, positions) in [(&fan, &shared), (&stack, &own), (&stack, &apart)] {
+            let groups = group(triangles, positions);
+            let mut all: Vec<usize> = groups.iter().flatten().copied().collect();
+            all.sort_unstable();
+            assert!(all.into_iter().eq(0..triangles.len()));
+            for g in groups {
+                let vertices: BTreeSet<u32> = g.iter().flat_map(|&t| triangles[t]).collect();
+                assert!(g.len() <= MESHLET && vertices.len() <= MESHLET);
+            }
+        }
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 
     fn on(mut mesh: Mesh, bone: &str) -> Mesh {
