@@ -1107,7 +1107,9 @@ nothing unless started with `--out <folder>`: then `extract` is offered and `con
 destructive. With `--out` it also offers `check` (a mod folder or zip below it, checked as `mod check` does, its
 errors and warnings returned), `pack` (a mod folder packed as `mod pack` does, into `dest`) and `patch` (a copy of
 `archive` with `entry` replaced by `file`, or added with `add`, written to `dest`). Their `mod`, `file` and `dest` are
-paths below `--out`, and `--out` may not be in the game folder, so nothing is written there. For Claude Code:
+paths below `--out`. Nothing is written in the game folder: `--out` may not be in it, and when `--out` is a folder above
+it, a path that leads into the game folder is refused. The same goes for any folder with a game's executable and
+common.rpf in it, and for a file that is there and has the name of a game's executable. For Claude Code:
 
 ```
 claude mcp add vicerpf -- vicerpf mcp H:\GTA6\GTA6.Xbox.v1.0.2.1

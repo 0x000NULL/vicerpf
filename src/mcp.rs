@@ -79,9 +79,43 @@ fn writable(out: Option<&Path>, rel: &str) -> Result<PathBuf> {
     crate::gui::under(base, rel)
 }
 
-/// `--out` may not be the game folder or in it: nothing the agent writes lands among the game's files.
-fn out_allowed(dir: &Path, out: &Path) -> Result<()> {
-    ensure!(!std::path::absolute(out)?.starts_with(std::path::absolute(dir)?), "{} is in the game folder: give --out a folder outside it", out.display());
+/// `p` as the disk has it, whatever its case and the links on the way: what is not there yet stays as it was given.
+fn on_disk(p: &Path) -> Result<PathBuf> {
+    let p = std::path::absolute(p)?;
+    let there = p.ancestors().find_map(|a| Some((a.canonicalize().ok()?, p.strip_prefix(a).ok()?)));
+    let Some((there, rest)) = there else { return Ok(p) };
+    ensure!(!rest.components().any(|c| c == std::path::Component::ParentDir), "{}: a folder before a .. is not there", p.display());
+    // joining nothing would add a slash
+    Ok(if rest.as_os_str().is_empty() { there } else { there.join(rest) })
+}
+
+/// Where a tool writes `rel`, checked against the game folder `dir` too: `--out` may be a folder above it.
+fn target(dir: &Path, out: Option<&Path>, rel: &str) -> Result<PathBuf> {
+    let to = writable(out, rel)?;
+    apart(dir, &to)?;
+    Ok(to)
+}
+
+/// `at` is below a folder with a game in it, the executable beside common.rpf. This finds the game when `mcp` was
+/// started on a folder inside it, and when `at` is a network name of the same disk.
+fn in_a_game(at: &Path) -> bool {
+    at.ancestors().any(|a| a.join("common.rpf").is_file() && vicerpf_core::exe::Exe::find(a).is_ok_and(|e| e.parent() == Some(a)))
+}
+
+/// `to` is neither in the game folder nor a folder that holds it, and not a game's executable: the keys may come from one
+/// that is somewhere else (`--exe`).
+fn apart(dir: &Path, to: &Path) -> Result<()> {
+    let (game, at) = (on_disk(dir)?, on_disk(to)?);
+    ensure!(!at.starts_with(&game) && !game.starts_with(&at) && !in_a_game(&at), "{} is in the game folder or holds it: write to another folder", to.display());
+    let exe = vicerpf_core::platform::PLATFORMS.iter().any(|p| at.file_name().is_some_and(|n| n.eq_ignore_ascii_case(p.exe)));
+    ensure!(!exe || !at.is_file(), "{} is the game's executable: write to another name", to.display());
+    Ok(())
+}
+
+/// `--out` may not be the game folder or in it.
+pub(crate) fn out_allowed(dir: &Path, out: &Path) -> Result<()> {
+    let at = on_disk(out)?;
+    ensure!(!at.starts_with(on_disk(dir)?) && !in_a_game(&at), "{} is in the game folder: give --out a folder outside it", out.display());
     Ok(())
 }
 
@@ -185,7 +219,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let (a, e) = ctx.open(&full(arg("path")?)?)?;
             let e = e.context("that is an archive")?;
             let d = a.read(&ctx.exe, &e)?;
-            let to = writable(out_dir, arg("out")?)?;
+            let to = target(dir, out_dir, arg("out")?)?;
             std::fs::create_dir_all(to.parent().unwrap())?;
             std::fs::write(&to, &d).with_context(|| format!("writing {}", to.display()))?;
             Ok(format!("{} bytes written to {}", d.len(), to.display()))
@@ -194,12 +228,16 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             let (a, e) = ctx.open(&full(arg("path")?)?)?;
             let e = e.context("that is an archive: convert one entry")?;
             let d = a.read(&ctx.exe, &e)?;
+            let name = ctx.name(&e);
+            let to = args.get("out").and_then(Value::as_str).map(|out| writable(out_dir, out).map(|p| p.join(crate::safe(&name)))).transpose()?;
+            if let Some(to) = &to {
+                apart(dir, to)?;
+            }
             let names = crate::convert::dictionary(ctx, &exe_path(dir)?);
             let lookup = |h: u32| names.get(&h).cloned();
             let dict = crate::psin::Dict(&lookup);
-            let name = ctx.name(&e);
-            if let Some(out) = args.get("out").and_then(Value::as_str) {
-                return crate::convert::entry_to(ctx, &d, &name, e.virt, &writable(out_dir, out)?.join(crate::safe(&name)), &dict);
+            if let Some(to) = to {
+                return crate::convert::entry_to(ctx, &d, &name, e.virt, &to, &dict);
             }
             let text = if d.starts_with(b"PSIN") {
                 crate::convert::psin_xml(&d, &dict)?
@@ -225,13 +263,13 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             Ok(json!({ "files": n, "errors": r.errors, "warnings": r.warnings }).to_string())
         }
         "pack" => {
-            let (src, dest) = (writable(out_dir, arg("mod")?)?, writable(out_dir, arg("dest")?)?);
+            let (src, dest) = (writable(out_dir, arg("mod")?)?, target(dir, out_dir, arg("dest")?)?);
             let (warnings, written) = crate::modpack::pack_report(ctx, dir, &src, &dest, false)?;
             Ok(json!({ "written": written, "to": dest, "warnings": warnings }).to_string())
         }
         "patch" => {
             let file = writable(out_dir, arg("file")?)?;
-            let dest = writable(out_dir, arg("dest")?)?;
+            let dest = target(dir, out_dir, arg("dest")?)?;
             let (virt, bytes) = crate::modpack::resource_file(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
             let entry = arg("entry")?;
             let change = if args.get("add").and_then(Value::as_bool).unwrap_or(false) {
@@ -392,6 +430,45 @@ mod tests {
             assert!(out_allowed(game, Path::new(bad)).is_err(), "{bad}");
         }
         assert!(out_allowed(game, Path::new("games/GTA6-out")).is_ok());
+
+        // a real folder is the same one in another case (Windows) and through a link
+        let t = std::env::temp_dir().join(format!("vicerpf-out-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("Game/x64")).unwrap();
+        let real = t.join("Game");
+        #[cfg(windows)]
+        for bad in ["GAME", "game/new/deep", "gAmE/X64"] {
+            assert!(out_allowed(&real, &t.join(bad)).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&real, t.join("link")).unwrap();
+            assert!(out_allowed(&real, &t.join("link/new")).is_err());
+            assert!(out_allowed(&t.join("link"), &real.join("new")).is_err());
+            assert!(out_allowed(&real, &t.join("nowhere/../Game")).is_err());
+        }
+        assert!(out_allowed(&real, &t.join("Game2/new")).is_ok());
+
+        // with --out above the game folder, a tool writes beside the game and not in it or over it
+        for bad in ["Game", "Game/x.txt", "Game/x64/new/y.rpf", "."] {
+            assert!(target(&real, Some(&t), bad).is_err(), "{bad}");
+        }
+        assert!(target(&t.join("Game/x64"), Some(&t), "Game").is_err());
+        assert_eq!(target(&real, Some(&t), "Game2/x.txt").unwrap(), t.join("Game2").join("x.txt"));
+
+        // started on a folder inside the game: the folder with the executable and common.rpf is the game's
+        let exe = vicerpf_core::platform::PLATFORMS[0].exe;
+        std::fs::write(real.join(exe), b"x").unwrap();
+        let sub = real.join("x64");
+        assert!(target(&sub, Some(&t), &format!("Game/{exe}")).unwrap_err().to_string().contains("executable"));
+        std::fs::write(t.join(exe.to_uppercase()), b"x").unwrap();
+        assert!(target(&sub, Some(&t), &exe.to_uppercase()).unwrap_err().to_string().contains("executable"));
+        assert!(target(&sub, Some(&t), "Game/out/x.txt").is_ok(), "an executable alone, above the folder that has the archives");
+        std::fs::write(real.join("common.rpf"), b"x").unwrap();
+        for bad in ["Game/common.rpf", "Game/out/x.txt", "Game"] {
+            assert!(target(&sub, Some(&t), bad).is_err(), "{bad}");
+        }
+        assert!(out_allowed(&sub, &real.join("out")).is_err() && out_allowed(&sub, &t).is_ok());
+        std::fs::remove_dir_all(&t).unwrap();
     }
 
     /// F4's flow on the real package (VICERPF_GAME_DIR): a mod adding a line to common.rpf's version.txt is checked,
@@ -415,6 +492,18 @@ mod tests {
         let packed: Value = serde_json::from_str(&call(&ctx, &dir, o, "pack", &json!({ "mod": "mod", "dest": "packed" })).unwrap()).unwrap();
         assert_eq!(packed["written"], json!(["common.rpf"]), "{packed}");
         assert!(out.join("packed/common.rpf").is_file());
+        // the packed folder as the game folder: every tool that writes refuses a path in it
+        let copy = out.join("packed");
+        let (path, file) = ("common.rpf/data/version.txt", "mod/common.rpf/data/version.txt");
+        for (tool, args) in [
+            ("extract", json!({ "path": path, "out": "packed/common.rpf" })),
+            ("convert", json!({ "path": path, "out": "packed" })),
+            ("pack", json!({ "mod": "mod", "dest": "packed" })),
+            ("patch", json!({ "archive": "common.rpf", "entry": "data/version.txt", "file": file, "dest": "packed/common.rpf" })),
+        ] {
+            let e = call(&ctx, &copy, o, tool, &args).unwrap_err().to_string();
+            assert!(e.contains("is in the game folder or holds it"), "{tool}: {e}");
+        }
         call(&ctx, &dir, o, "patch", &json!({ "archive": "common.rpf", "entry": "data/version.txt", "file": "mod/common.rpf/data/version.txt", "dest": "patched/common.rpf" })).unwrap();
         let (b, e) = ctx.open(&format!("{}/data/version.txt", out.join("patched/common.rpf").display())).unwrap();
         assert_eq!(b.read(&ctx.exe, &e.unwrap()).unwrap(), text);
