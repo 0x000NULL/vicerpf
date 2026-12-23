@@ -151,7 +151,7 @@
   "The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: copy it there; then start the game as usual.": "ゲームはMODローダー (vicerpf_mods.dll) があるときだけこれを開けますが、まだそのフォルダにありません。コピーしてから、いつも通りゲームを起動してください。",
   "The game still needs the mod loader before it opens it: see the top of this panel.": "ゲームがこれを開くには、まだ MODローダーが必要です。このパネルの上部を見てください。",
   "The layers did not play: {error}": "レイヤーを再生できませんでした: {error}",
-  "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game stops on a rebuilt archive. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "MODローダー (vicerpf_mods.dll) が {folder} にありません。ないと、再構築したアーカイブでゲームが止まります。「ダウンロード」は vicerpf が指定するリリースを github.com/0x000NULL/vicerpf-modloader から取得して SHA-256 を確認します。手元のローダーファイルを選ぶこともできます。",
+  "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "MODローダー (vicerpf_mods.dll) が {folder} にありません。ないと、ゲームはMODを使いません。「ダウンロード」は vicerpf が指定するリリースを github.com/0x000NULL/vicerpf-modloader から取得して SHA-256 を確認します。手元のローダーファイルを選ぶこともできます。",
   "The name list is being built (see Tools). Start the app again when it is done.": "名前リストを作成中です（ツールを参照）。完了したらアプリを再起動してください。",
   "The other build's game folder (compared as the older one)": "もう一方のビルドのゲームフォルダ（古い方として比較）",
   "The plugin failed:": "プラグインが失敗しました:",

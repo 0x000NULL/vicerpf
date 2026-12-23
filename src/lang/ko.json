@@ -151,7 +151,7 @@
   "The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: copy it there; then start the game as usual.": "게임은 모드 로더(vicerpf_mods.dll)가 있어야만 이것을 열 수 있는데, 아직 그 폴더에 없습니다. 복사한 다음 평소처럼 게임을 시작하세요.",
   "The game still needs the mod loader before it opens it: see the top of this panel.": "게임이 이 모드를 열려면 아직 모드 로더가 필요합니다. 이 패널의 위쪽을 보세요.",
   "The layers did not play: {error}": "레이어를 재생하지 못함: {error}",
-  "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game stops on a rebuilt archive. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "모드 로더(vicerpf_mods.dll)가 {folder}에 없습니다. 없으면 다시 만든 아카이브에서 게임이 멈춥니다. 다운로드는 vicerpf가 지정한 릴리스를 github.com/0x000NULL/vicerpf-modloader에서 받아 SHA-256을 확인하거나, 가지고 있는 로더 파일을 선택하세요.",
+  "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "모드 로더(vicerpf_mods.dll)가 {folder}에 없습니다. 없으면 게임이 모드를 사용하지 않습니다. 다운로드는 vicerpf가 지정한 릴리스를 github.com/0x000NULL/vicerpf-modloader에서 받아 SHA-256을 확인하거나, 가지고 있는 로더 파일을 선택하세요.",
   "The name list is being built (see Tools). Start the app again when it is done.": "이름 목록을 만드는 중입니다(도구 참조). 끝나면 앱을 다시 시작하세요.",
   "The other build's game folder (compared as the older one)": "다른 빌드의 게임 폴더 (이전 버전으로 비교)",
   "The plugin failed:": "플러그인이 실패했습니다:",

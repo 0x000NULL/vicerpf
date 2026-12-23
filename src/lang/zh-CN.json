@@ -151,7 +151,7 @@
   "The game opens it only with the mod loader (vicerpf_mods.dll), which is not in that folder yet: copy it there; then start the game as usual.": "游戏只有通过模组加载器 (vicerpf_mods.dll) 才能打开它，而该文件夹中还没有它：请将其复制过去，然后照常启动游戏。",
   "The game still needs the mod loader before it opens it: see the top of this panel.": "游戏还需要模组加载器才能打开它：请看此面板顶部。",
   "The layers did not play: {error}": "层未能播放：{error}",
-  "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game stops on a rebuilt archive. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "模组加载器 (vicerpf_mods.dll) 不在 {folder} 中：没有它，游戏会卡在重建的归档上。“下载”会从 github.com/0x000NULL/vicerpf-modloader 获取 vicerpf 指定的版本并校验其 SHA-256，也可以选择你已有的加载器文件。",
+  "The mod loader (vicerpf_mods.dll) is not in {folder}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.": "模组加载器 (vicerpf_mods.dll) 不在 {folder} 中：没有它，游戏不会使用你的模组。“下载”会从 github.com/0x000NULL/vicerpf-modloader 获取 vicerpf 指定的版本并校验其 SHA-256，也可以选择你已有的加载器文件。",
   "The name list is being built (see Tools). Start the app again when it is done.": "名称列表正在构建（见“工具”）。完成后请重新启动应用。",
   "The other build's game folder (compared as the older one)": "另一个版本的游戏文件夹（作为较旧的版本进行比较）",
   "The plugin failed:": "插件失败：",

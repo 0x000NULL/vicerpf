@@ -311,7 +311,7 @@ const loader = () => api('/api/loader').then(r => r.json()).then(l => {
   if (launcher && !launcher.chosen) l.warning = l.old = null;
   const el = $('#loader'); el.hidden = !l.warning && !l.old;
   // not beside the program: the person chooses the file (the server takes it only if it is the loader)
-  el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game stops on a rebuilt archive. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.`);
+  el.textContent = !l.warning ? '' : 'Warning: ' + (l.beside ? l.warning : `the mod loader (vicerpf_mods.dll) is not in ${l.root}: without it the game does not use your mods. Download gets the release vicerpf names from github.com/0x000NULL/vicerpf-modloader and checks its SHA-256, or choose a loader file you have.`);
   if (l.warning) {
     const b = document.createElement('button');
     const done = () => { toast('Mod loader copied.', 4000); loader(); };

@@ -125,12 +125,12 @@ pub fn game_build(game: &Path) -> Result<String> {
     Ok(v[..v.find('"').unwrap_or(0)].to_string())
 }
 
-/// A warning when the mod loader is not in `root`: without its signature switch the game stops on
-/// the first rebuilt archive it opens (an assertion in System Init).
+/// A warning when the mod loader is not in `root`: it is what points the game at the archives in `mods`, so without it
+/// the game reads its own.
 pub fn loader_missing(root: &Path) -> Option<String> {
     (!root.join(LOADER).is_file()).then(|| {
         let fix = format!("`vicerpf mod loader --mods \"{}\"` downloads it (it asks first) and checks it.", root.display());
-        format!("the mod loader ({LOADER}) is not in {}: without it the game stops on a rebuilt archive (its signature no longer matches). {fix}", root.display())
+        format!("the mod loader ({LOADER}) is not in {}: without it the game does not use your mods. {fix}", root.display())
     })
 }
 
