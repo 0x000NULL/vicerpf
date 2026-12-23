@@ -19,7 +19,7 @@
 use crate::gta5::{flags_size, u32_at, RSC7};
 use crate::model::Stores;
 use crate::texture::{self, Texture};
-use crate::ydr::YDR;
+use crate::ydr::{write_new, YDR};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashSet;
 use std::io::Read;
@@ -343,10 +343,7 @@ pub fn print(ytd: &Path, out: &Path, json: bool) -> Result<()> {
     let c = convert(&bytes).with_context(|| ytd.display().to_string())?;
     ensure!(out.extension().is_some_and(|e| e.eq_ignore_ascii_case("ztd")), "{}: give the .ztd file to write", out.display());
     ensure!(!out.exists(), "{} is there already: give another name", out.display());
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
-    }
-    std::fs::write(out, &c.file).with_context(|| out.display().to_string())?;
+    write_new(&[(out, c.file)])?;
     if json {
         println!("{}", serde_json::json!({ "file": out, "textures": c.done.iter().map(|t| serde_json::json!({ "name": t.name, "width": t.width, "height": t.height, "format": t.format, "levels": t.levels, "levels_in_ytd": t.had })).collect::<Vec<_>>(), "left_out": c.left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() }));
         return Ok(());
@@ -452,15 +449,13 @@ pub fn print_stores(ytd: &Path, map: &Path, game: &Path, stores: &Stores, out: &
     ensure!(stores.hashes().next().is_some(), "{}: no texture store in it, give the game folder", game.display());
     let d = std::fs::read(ytd).with_context(|| ytd.display().to_string())?;
     let list = std::fs::read_to_string(map).with_context(|| map.display().to_string())?;
-    let (files, left) = for_stores(&d, &list, game, stores).with_context(|| format!("{} with {}", ytd.display(), map.display()))?;
-    if let Some(p) = files.iter().map(|f| out.join(&f.path)).find(|p| p.exists()) {
+    let (mut files, left) = for_stores(&d, &list, game, stores).with_context(|| format!("{} with {}", ytd.display(), map.display()))?;
+    let paths: Vec<PathBuf> = files.iter().map(|f| out.join(&f.path)).collect();
+    if let Some(p) = paths.iter().find(|p| p.exists()) {
         bail!("{} is there already: give another folder", p.display());
     }
-    for f in &files {
-        let p = out.join(&f.path);
-        std::fs::create_dir_all(p.parent().unwrap()).with_context(|| p.display().to_string())?;
-        std::fs::write(&p, &f.png).with_context(|| p.display().to_string())?;
-    }
+    let pngs: Vec<_> = paths.iter().zip(&mut files).map(|(p, f)| (p.as_path(), std::mem::take(&mut f.png))).collect();
+    write_new(&pngs)?;
     if json {
         println!("{}", serde_json::json!({ "folder": out, "textures": files.iter().map(|f| serde_json::json!({ "name": f.from, "to": f.to, "file": out.join(&f.path), "new": f.was.is_none(), "width": f.size.0, "height": f.size.1, "game": f.was.map(|(w, h, dxgi)| serde_json::json!({ "width": w, "height": h, "dxgi": dxgi })) })).collect::<Vec<_>>(), "left_out": left.iter().map(|(n, why)| serde_json::json!({ "name": n, "why": why })).collect::<Vec<_>>() }));
     } else {
@@ -928,6 +923,12 @@ mod tests {
         let e = format!("{:#}", for_stores(&car, "bdoy, my_twin", &game, &stores).err().unwrap());
         assert!(e.starts_with("the list names bdoy: no texture"), "{e}");
         assert!(run(&dir.join("nowhere")).unwrap_err().to_string().contains("no texture store"));
+        // when one can't be written, the ones before it are taken away
+        let block = out.join("data/ttdb/vehicles");
+        std::fs::create_dir_all(block.parent().unwrap()).unwrap();
+        std::fs::write(&block, "").unwrap();
+        assert!(run(&game).is_err() && !out.join(&files[0].path).exists());
+        std::fs::remove_file(&block).unwrap();
         run(&game).unwrap();
         assert!(run(&game).unwrap_err().to_string().contains("there already"));
         let img = texture::read_png(&std::fs::read(out.join(&files[0].path)).unwrap()).unwrap();
