@@ -1273,7 +1273,7 @@ resources"); the mod loader reads these from 0.2.1 on. It is made from the game'
 whole file for it with the edits that come after that file, so no archive is rebuilt
 for it, not even a 76 GB levels.rpf. A
 file the mod already has under `stream/` is copied when it reads as a loose resource. A `.zbn` that covers another
-area than the game's own is refused: its box is in the archive's table, so pack it without `--loose`. `vicerpf cat --loose <entry>`
+area than the game's own is refused, and so is a new one: its box is in the archive's table, so pack it without `--loose`. `vicerpf cat --loose <entry>`
 writes one from an entry of the game, which is how a mod adds a model under a new name
 (`cat --loose ...\mint_sign_biohazard_01a.zdr > stream\vh_sign.zdr`, plus its archetype in a `.ztyp`). The folder is
 the `data/` of a ViceHook mod package with loose files, and goes into `mods\loose\<mod>\` as it is.

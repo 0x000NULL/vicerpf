@@ -1043,6 +1043,13 @@ pub(crate) mod tests {
         assert!(e.contains("x.rpf/c.zbn: it covers another area") && e.contains("without --loose"), "{e}");
         std::fs::write(&file, zbn(1.0, 7)).unwrap();
         assert_eq!(modpack::pack_loose(&ctx, &game, &src, &dir.join("loose")).unwrap(), ["stream/c.zbn"]);
+        // a new one, in an archive the loader has a mount for
+        archive(&ctx, &game.join("common.rpf"), &cols, vec![("c.zbn", Some(6), zbn(1.0, 0))]);
+        let new = dir.join("new");
+        std::fs::create_dir_all(new.join("common.rpf")).unwrap();
+        std::fs::write(new.join("common.rpf").join("d.zbn"), zbn(1.0, 0)).unwrap();
+        let e = format!("{:#}", modpack::pack_loose(&ctx, &game, &new, &dir.join("loose2")).unwrap_err());
+        assert!(e.contains("common.rpf/d.zbn: new collision needs its box") && e.contains("without --loose"), "{e}");
         // live: against the box in the packed archive's table
         assert_eq!(pack(zbn(5.0, 7), true), 5.0);
         let e = format!("{:#}", write_in_place(&ctx, &out, "x.rpf/c.zbn", &zbn(1.0, 7), None, None).unwrap_err());

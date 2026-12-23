@@ -776,6 +776,8 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
             put(format!("{mount}/{nested}"), &n.src.read_at(n.base, n.len as usize)?)?;
             continue;
         }
+        // the game's own went to stream/ (loose_streamed); a new one would lose the box the archive's table gives it
+        ensure!(!path.to_ascii_lowercase().ends_with(".zbn"), "{rel}: new collision needs its box in the archive's table, which a loose file does not have: pack it without --loose");
         put(format!("{mount}/{path}"), &a.read(&ctx.exe, &e)?)?;
     }
     // shortcut: a warning, not a fix; the loader's route for platform: archives needs a look in the running game (V39)
