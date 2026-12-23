@@ -22,6 +22,7 @@ use crate::model::Stores;
 use crate::texture::{self, Texture};
 use crate::ydr::{write_new, YDR};
 use crate::yft::YFT;
+use crate::ymap::MAP;
 use crate::zbn::YBN;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -47,6 +48,9 @@ const FORMATS: &[(u32, &str, u8)] = &[
 /// dictionary of a real car or map comes near half of that. The `.ztd` has its own check because a texture takes at
 /// least 4 KiB there, and thin ones grow up to 16 times.
 const MOST: usize = 512 << 20;
+
+/// The same for a `.ybn`, a `.ymap` and a `.ytyp`: they have no pixels.
+const MOST_SMALL: usize = 64 << 20;
 
 /// How many bytes of pixels the textures of a `.ytd` may use more than once, all together.
 const MOST_SHARED: usize = 64 << 20;
@@ -106,12 +110,14 @@ fn u64_at(d: &[u8], o: usize) -> Result<u64> {
     Ok(u64::from_le_bytes(d.get(o..o + 8).context("cut short")?.try_into().unwrap()))
 }
 
-/// The virtual and the physical block of a `.ytd`, a `.ydr`, a `.yft` or a `.ybn`.
+/// The virtual and the physical block of a `.ytd`, a `.ydr`, a `.yft`, a `.ybn`, a `.ymap` or a `.ytyp`.
 pub fn blocks(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     ensure!(d.len() >= 16 && u32_at(d, 0)? == RSC7, "not a GTA V resource (no RSC7 header)");
     let version = u32_at(d, 4)?;
-    ensure!([YTD, YDR, YFT, YBN].contains(&version), "a resource of version {version}: vicerpf reads .ytd files of version {YTD}, .ydr files of version {YDR}, .yft files of version {YFT} and .ybn files of version {YBN}, not those of GTA V Enhanced or other kinds of file");
+    ensure!([YTD, YDR, YFT, YBN, MAP].contains(&version), "a resource of version {version}: vicerpf reads .ytd files of version {YTD}, .ydr files of version {YDR}, .yft files of version {YFT}, .ybn files of version {YBN}, and .ymap and .ytyp files of version {MAP}, not those of GTA V Enhanced or other kinds of file");
     let (virt, phys) = (flags_size(u32_at(d, 8)?), flags_size(u32_at(d, 12)?));
+    let small = [YBN, MAP].contains(&version);
+    ensure!(!small || virt + phys <= MOST_SMALL as u64, "its header says it holds {} MB, and vicerpf reads a file of this kind of up to {} MB: the file is damaged", (virt + phys) >> 20, MOST_SMALL >> 20);
     ensure!(virt + phys <= MOST as u64, "its header says it holds {} MB, and vicerpf reads .ytd files of up to {} MB: the file is damaged, or its textures are too large for one dictionary and have to be split over several", (virt + phys) >> 20, MOST >> 20);
     let mut inflated = flate2::read::DeflateDecoder::new(&d[16..]);
     let mut take = |size: u64| -> Result<Vec<u8>> {
@@ -351,6 +357,7 @@ pub fn convert(d: &[u8]) -> Result<Converted> {
 /// `convert` with only the textures whose name `want` takes.
 fn convert_some(d: &[u8], want: impl Fn(&str) -> bool) -> Result<Converted> {
     let (v, p) = blocks(d)?;
+    ensure!([YTD, YDR, YFT].contains(&u32_at(d, 4)?), "it holds no textures: give a .ytd, a .ydr or a .yft");
     // the dictionaries of the wheels that are not read, with why
     let mut broken = Vec::new();
     let roots = match u32_at(d, 4)? {
@@ -813,6 +820,12 @@ pub(crate) mod tests {
         };
         let e = claims(15 | 1 << 7);
         assert!(e.contains("says it holds 1024 MB") && e.contains("up to 512 MB"), "{e}");
+        // a file with no pixels has a lower one
+        let head = [RSC7, YBN, 14 | 1 << 17, 0].map(u32::to_le_bytes).concat();
+        let e = blocks(&[&head[..], &[0xFF; 64]].concat()).unwrap_err().to_string();
+        assert!(e.contains("of up to 64 MB"), "{e}");
+        let e = convert(&resource(YBN, vec![0; 0x200], Vec::new())).err().unwrap().to_string();
+        assert!(e.contains("it holds no textures"), "{e}");
         // under the limit it gets as far as the data
         let e = claims(15 | 1 << 27);
         assert!(e.contains("does not inflate"), "{e}");

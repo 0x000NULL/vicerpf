@@ -1589,6 +1589,20 @@ write over a file. Only tested offline.
 - It reads files of GTA V Legacy: a `.ybn` of resource version 43, a `.ydr` of 165. A `.ybn` can hold up to 64 MB once
   inflated.
 
+`vicerpf gta5 map place.ymap place.ytyp` shows what a GTA V map mod places, with no game folder. It only reads: the
+command that writes GTA VI placement files from it isn't there yet.
+
+- For a `.ymap` it lists each model placed and how many times. Things a map file can hold besides models (parked cars,
+  grass, occluders, lights) are counted by kind.
+- For a `.ytyp` it lists each model with its kind of file, its texture dictionary and the distance you see it from. An
+  interior also shows how many things, rooms, portals and entity sets it has.
+- `--json` prints everything it read: positions, rotations, scales, flags, LOD parents, boxes, rooms with their boxes
+  and portals with their corners.
+- GTA V stores names as numbers. The command knows a name when a file next to the one you give it has that name, and
+  shows the number when not.
+- A rotation is shown as the file stores it. For a model in a `.ymap` that is the inverse of how it stands.
+- It reads GTA V's compiled files (resource version 2), up to 64 MB once inflated. It does not read XML ones.
+
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
 of the whole entry. Seen in game under larp (2026-12-22) with an earlier build: DXT1, DXT5 and A8R8G8B8 textures, on a car's
