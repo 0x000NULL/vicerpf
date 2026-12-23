@@ -625,7 +625,7 @@ UTF-8. A refusal names the file and says what to give instead.
   pair the same way: `<Item new="1" key="...">`, anywhere among the others. The key can be a hash, a name or a number,
   as the others in the map are. A map that would be more than 7/8 full gets twice the room,
   and its pairs then come in another order. The game ran with a mount table of 59 pairs, three packs of your own. A first pair in an empty map (`n="0"`) and a changed key are refused. A new pair in the mount table (`appdata0.rpf/install.dat`) works in the game: it mounts a pack of your own, whose change set then
-  runs. That needs a mod loader newer than v0.2.5: with v0.2.5 or older the game does not find the added archive, and stops at start if the pack is in the start-up set. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
+  runs. That needs mod loader v0.2.6 or newer: with an older one the game does not find the added archive, and stops at start if the pack is in the start-up set. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
   (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
@@ -1346,7 +1346,7 @@ has to wear one piece for its whole body, or the command says so and writes noth
 
 - The mod gets the name of the `-o` folder: letters, digits, `-`, `_`, `.` and spaces.
 - The names are 1 to 24 of `a` to `z`, `0` to `9` and `_`, and can't be those of a ped the game has.
-- A mod loader newer than v0.2.5 is needed. With an older one the game stops at start.
+- It needs mod loader v0.2.6 or newer. With an older one the game stops at start.
 - The table of outfits is the whole one of your game's build. After a game update, make the peds again
   in a new folder: the command refuses a folder made from another build. Give the new folder the same name in another
   place, make all the peds in it without `--install`, then run `vicerpf ped install` once. It takes the place of the old one.
@@ -1561,7 +1561,11 @@ list from its row in the archive, and a loose model has no row.
   does a prop without a first set of texture coordinates.
 - All of the prop's levels get the same full shape.
 - The new shape is solid or see-through as the prop's own material is. So a pane of glass needs a glass prop of about its
-  size. This command keeps the glass prop's own texture, and on a glass prop it is only tested offline.
+  size. This command keeps the glass prop's own texture, and on a glass prop it is only tested offline. What we tried in
+  game is the material of
+  `levels.rpf/levels/americas/props/vfx/vfx_damage_models.rpf/vfx_dm_debris_glass_01.zdr` (broken glass, under 1 m) in
+  new props in a pack, with the colour textures of GTA V mods and their alpha. A door's and a window's panes were
+  see-through from both sides under larp (2026-12-23), a bit pale.
 - The most it takes is 65,536 vertices and 65,535 triangles, within 127 m of the model's origin on each axis.
 - The first set of texture coordinates goes into the prop's first set. The other sets and the vertex colours are the
   prop's, from its closest vertex. Where the prop has a tangent stream, its second set gets the coordinates too.
@@ -1850,8 +1854,7 @@ vehicles: on the bulldozer's wire mesh its colour and its holes both showed.
 
 `vicerpf gta5 addon <folder> --to banshee` turns a GTA V add-on car into a mod that adds it to GTA VI.
 Three add-on cars and a van made with `gta5 addon` alone have been driven in the game with a test loader. The cars were on
-the `banshee`, the van on the `boxville`.
-No released mod loader can load an added car yet, so the car doesn't work for players for now.
+the `banshee`, the van on the `boxville`. The new car needs mod loader v0.2.6 or newer.
 
 The new car is a copy of the game's car that `--to` names. It gets the add-on's values, handling and body. The game's
 own car stays as it is.
@@ -1907,9 +1910,9 @@ motorbike. It also stops when a motorbike is given a car to build on, or a car t
 ## New cars
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
-No released mod loader can load an added car yet, so the car doesn't work for players for now. Copies of a car, a bike
-and a truck have been driven in the game with a test loader. A copy of the banshee came out black there and didn't take
-paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
+The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike
+and a truck have been in the game with a test loader, without a crash. A copy of the banshee came out black there and
+didn't take paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
