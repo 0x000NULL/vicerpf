@@ -209,11 +209,12 @@ fn fill(donor: &[u8], mesh: &Mesh) -> Result<Done> {
     Ok(Done { file: carwrite::to_sized(&blocks, virt), places: to, blank: parts.len() - levels.len(), vertices: mesh.shape.vertices.len(), triangles: mesh.shape.triangles.len(), bones: bones.len(), low, high })
 }
 
-/// A part with nothing in it, for what the donor ped wears besides the part the body went to.
-fn empty(part: &[u8]) -> Result<Vec<u8>> {
+/// A part with nothing in it, for what the donor ped wears besides the part the body went to. It follows `bone`, one that the
+/// ped has.
+fn empty(part: &[u8], bone: u32) -> Result<Vec<u8>> {
     let (virt, d) = blocks_of(part)?;
     let d = &d[..];
-    let blanks: Vec<(Place, Mesh)> = pedwrite::places(d, virt)?.into_iter().map(|p| (p, pedwrite::blank(0, [0.0; 3]))).collect();
+    let blanks: Vec<(Place, Mesh)> = pedwrite::places(d, virt)?.into_iter().map(|p| (p, pedwrite::blank(bone, [0.0; 3]))).collect();
     let (blocks, virt) = pedwrite::write(d, virt, &blanks)?;
     Ok(carwrite::to_sized(&blocks, virt))
 }
@@ -304,9 +305,10 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
         Some(j) => j.3.iter().map(|why| format!("grey in the picture: {why}")).collect(),
         None => (pictures.len() > 1).then(|| format!("its parts have {} different textures, and all of it goes in one place that takes one: --picture puts them in one", pictures.len())).into_iter().collect(),
     };
+    let bone = mesh.bones[0][0].0;
     let others: Vec<(PathBuf, Vec<u8>)> = emptied
         .iter()
-        .map(|p| Ok((out.with_file_name(p.file_name().context("a part to empty needs a file name")?), empty(&load(p)?).with_context(|| p.display().to_string())?)))
+        .map(|p| Ok((out.with_file_name(p.file_name().context("a part to empty needs a file name")?), empty(&load(p)?, bone).with_context(|| p.display().to_string())?)))
         .collect::<Result<_>>()?;
     let mut files = vec![(out, done.file.clone())];
     files.extend(others.iter().map(|(p, d)| (p.as_path(), d.clone())));
@@ -490,8 +492,9 @@ mod tests {
         let (virt, d) = blocks_of(&done.file).unwrap();
         let counts = |d: &[u8], virt| model::drawables(d, virt).unwrap().iter().flat_map(|d| &d.geometries).map(|g| g.indices.len() / 3).collect::<Vec<_>>();
         assert_eq!(counts(&d, virt)[0], 2);
-        let (virt, d) = blocks_of(&empty(&donor).unwrap()).unwrap();
+        let (virt, d) = blocks_of(&empty(&donor, 42).unwrap()).unwrap();
         let read = model::drawables(&d, virt).unwrap();
+        assert!(read.iter().all(|d| d.bones.iter().all(|b| b.hash == 42)));
         assert!(read.iter().flat_map(|d| &d.geometries).all(|g| g.positions.iter().all(|p| *p == g.positions[0])));
         assert!(format!("{:#}", fill(&part(), &mesh).err().unwrap()).contains("vicerpf cat --loose"));
         assert!(format!("{:#}", fill(&donor, &Mesh::default()).err().unwrap()).contains("nothing of the ped is left"));
