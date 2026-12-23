@@ -2679,6 +2679,21 @@ mod tests {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
+    /// Two top-level names that are the same stop the whole script of the page, so nothing in the window works. No cargo test
+    /// runs the script, so this one looks at the names (and CI has node parse it).
+    #[test]
+    fn no_name_of_the_pages_script_is_used_twice() {
+        let script = PAGE.split_once("<script>").unwrap().1.split_once("</script>").unwrap().0;
+        let mut seen = std::collections::BTreeSet::new();
+        for l in script.lines() {
+            // the top level is what starts at the first column
+            let Some(rest) = ["async function ", "function ", "const ", "let ", "class "].iter().find_map(|k| l.strip_prefix(k)) else { continue };
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || "_$".contains(*c)).collect();
+            assert!(name.is_empty() || seen.insert(name.clone()), "{name} is there twice");
+        }
+        assert!(seen.len() > 50, "{}", seen.len());
+    }
+
     /// Who may call: this page (its Host, its Origin or none, the token), nobody else; refused before any body is read.
     #[test]
     fn only_this_page_with_its_token_may_call() {

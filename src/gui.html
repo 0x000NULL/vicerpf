@@ -429,7 +429,7 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
       <span title="${esc(m.description || '')}">${esc(m.name)} ${esc(m.version || '')}${m.author ? ' by ' + esc(m.author) : ''} · ${m.files} file${m.files === 1 ? '' : 's'} · game ${esc(m.build || '?')}</span><button class="go" title="Remove this mod and rebuild the others">Uninstall</button>`;
     const move = async to => {
       li.querySelectorAll('button').forEach(x => x.disabled = true);
-      try { changed(await api(`/api/order?name=${enc(m.name)}&to=${to}&root=${enc(l.root)}`, { method: 'POST' }).then(r => r.json()), `${m.name} is now ${to} of ${l.mods.length}.`); }
+      try { modsChanged(await api(`/api/order?name=${enc(m.name)}&to=${to}&root=${enc(l.root)}`, { method: 'POST' }).then(r => r.json()), `${m.name} is now ${to} of ${l.mods.length}.`); }
       catch (e) { toast('Not moved: ' + e.message, 9000); refused(e); }
       installed();
     };
@@ -438,7 +438,7 @@ const installed = () => api('/api/mods').then(r => r.json()).then(l => {
     const b = li.querySelector('.go');
     b.onclick = async () => {
       b.disabled = true; b.textContent = 'Uninstalling…';
-      try { changed(await api(`/api/uninstall?name=${enc(m.name)}&root=${enc(l.root)}`, { method: 'POST' }).then(r => r.json()), `Uninstalled ${m.name}.`); }
+      try { modsChanged(await api(`/api/uninstall?name=${enc(m.name)}&root=${enc(l.root)}`, { method: 'POST' }).then(r => r.json()), `Uninstalled ${m.name}.`); }
       catch (e) { toast('Not uninstalled: ' + e.message, 9000); refused(e); }
       installed(); loader();
     };
@@ -461,7 +461,7 @@ function modMsg(text, bad) {
 // what a change warned of, but not of an archive the list of installed mods names: that line goes when the archive does
 const notesOf = r => r.notes.filter(n => !r.leftovers.some(p => n.startsWith(p + ' ')));
 // a change to the installed mods is done: what it warned of stays in the panel
-const changed = (r, text) => {
+const modsChanged = (r, text) => {
   const notes = notesOf(r);
   if (!notes.length) return toast(text, 6000);
   if (!waiting) $('#modmsgs').innerHTML = '';

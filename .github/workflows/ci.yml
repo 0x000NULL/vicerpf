@@ -23,6 +23,9 @@ jobs:
           python-version: '3.12'
       - run: python tools/doccheck.py selftest
       - run: python tools/doccheck.py --need-exe
+      # the script of the window's page: an error in it stops the whole window, and no cargo test runs it
+      - shell: bash
+        run: node -e 'new (require("vm").Script)(require("fs").readFileSync("src/gui.html","utf8").match(/<script>([^]*?)<\/script>/)[1])'
 
 
   # the native app (app/, a workspace of its own): it builds and its tests pass on x64 and arm64
