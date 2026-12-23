@@ -72,17 +72,19 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
         }
     }
     let mut out = Vec::new();
-    let mut hats: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // the hats and glasses the mod has: the folder they are in, the ped they are for, their names
+    let mut hats: Vec<(String, String, Vec<String>)> = Vec::new();
+    let place = |folder: &str| folder.replace('\\', "/").to_ascii_lowercase();
     for (folder, ydds) in folders {
         // the hats and glasses of a ped of many pieces: `man_p/p_head_000.ydd`
-        let whose = folder.to_ascii_lowercase().strip_suffix("_p").map(str::to_string);
+        let (above, own) = split(folder);
+        let whose = own.to_ascii_lowercase().strip_suffix("_p").map(str::to_string);
         let (worn, ydds): (Vec<_>, Vec<_>) = ydds.into_iter().partition(|(s, _)| whose.is_some() && s.starts_with("p_"));
         if let (Some(whose), false) = (whose, worn.is_empty()) {
-            hats.insert(whose, worn.into_iter().map(|h| h.0).collect());
+            hats.push((place(above), whose, worn.into_iter().map(|h| h.0).collect()));
         }
         let (pieces, single): (Vec<_>, Vec<_>) = ydds.into_iter().partition(|(s, _)| crate::ydd::component(s).is_some());
         if !pieces.is_empty() {
-            let (above, own) = split(folder);
             let name = if own.is_empty() { mod_name.to_ascii_lowercase() } else { own.to_ascii_lowercase() };
             let named = |f: &str| with(f, ".yft").iter().find(|y| y.0 == name).map(|y| y.1.clone());
             let inside = with(folder, ".yft");
@@ -98,12 +100,26 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
     }
     let names: BTreeSet<String> = out.iter().map(|f| f.name.clone()).collect();
     let (own, mut out): (Vec<_>, Vec<_>) = out.into_iter().partition(|f| !f.pieces && f.name.strip_suffix("_p").is_some_and(|n| names.contains(n)));
-    for f in &mut out {
+    hats.extend(own.into_iter().map(|h| (place(&h.folder), h.name.strip_suffix("_p").unwrap_or(&h.name).to_string(), vec![h.name])));
+    // a ped by its place and name, by its name, and one of pieces by the folder they are in
+    let mut whose: BTreeMap<(Option<String>, Option<String>), BTreeSet<usize>> = BTreeMap::new();
+    for (i, f) in out.iter().enumerate() {
+        let (at, name) = (place(&f.folder), Some(f.name.clone()));
+        let mut keys = vec![(Some(at.clone()), name.clone()), (None, name.clone())];
         if f.pieces {
-            f.hats = hats.remove(&f.folder.to_ascii_lowercase()).unwrap_or_default();
+            keys.extend([(Some(place(split(&f.folder).0)), name), (Some(at), None)]);
         }
-        if own.iter().any(|h| h.folder == f.folder && h.name.strip_suffix("_p") == Some(f.name.as_str())) {
-            f.hats.push(format!("{}_p", f.name));
+        for k in keys {
+            whose.entry(k).or_default().insert(i);
+        }
+    }
+    for (at, name, worn) in hats {
+        let keys = [(Some(at.clone()), Some(name.clone())), (None, Some(name)), (Some(at), None)];
+        // two peds can have the same name, one for each version of GTA V. With more it is not clear whose they are
+        if let Some(peds) = keys.iter().filter_map(|k| whose.get(k)).find(|p| p.len() <= 2) {
+            for &i in peds {
+                out[i].hats.extend(worn.iter().cloned());
+            }
         }
     }
     out
@@ -265,6 +281,14 @@ mod tests {
         // the hats and glasses are named, each with the ped they are for
         assert_eq!((of("man").hats.join(" "), guy.hats.join(" ")), ("man_p".into(), "p_head_000".into()));
         assert!(of("cop").hats.is_empty() && of("star").hats.is_empty());
+        // also when they are not next to the ped as GTA V has them
+        let hats = |paths: &[&str]| peds(&items(paths), "Mod").iter().map(|f| format!("{}: {}", f.name, f.hats.join(" "))).collect::<Vec<_>>();
+        assert_eq!(hats(&["s/man.ydd", "s/Man_P/p_eyes_000.ydd", "s/Man_P/p_head_000.ydd"]), ["man: p_eyes_000 p_head_000"]);
+        assert_eq!(hats(&["head_000_r.ydd", "guy_p\\p_head_000.ydd"]), ["mod: p_head_000"], "the pieces at the top of the mod");
+        assert_eq!(hats(&["s/guy/head_000_r.ydd", "s/guy_p.ydd"]), ["guy: guy_p"]);
+        assert_eq!(hats(&["a/man.ydd", "b/man_p.ydd", "b/other.ydd"]), ["man: man_p", "other: "]);
+        assert_eq!(hats(&["a/man.ydd", "a/man_p.ydd", "b/man.ydd", "b/man_p/p_head_001.ydd"]), ["man: man_p", "man: p_head_001"], "each its own");
+        assert_eq!(hats(&["a/man.ydd", "b/man.ydd", "c/man.ydd", "d/man_p.ydd"]), ["man: ", "man: ", "man: "], "it is not clear whose they are");
         // what a Mac adds to a zip is no ped, and the textures for Legacy are taken before the ones for Enhanced
         assert!(peds(&items(&["__MACOSX/z/._man.ydd", "z/._man.ydd", "__MACOSX/z/man.ydd"]), "mod").is_empty());
         let mut two = items(&["z/man.ydd", "z/man.ytd", "z/MAN.ytd"]);

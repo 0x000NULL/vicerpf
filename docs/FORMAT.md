@@ -2681,7 +2681,11 @@ dictionary's or a fragment's drawables without their own roots.
     (20 and 21) are four u32 (format 0x03) or four bytes (0x1E) a set. The stock sums are 248 to 255, `pedwrite` makes 255.
     In some `+lo` parts four weights are left of more, and they add up to only about 170.
     Slot 33 has 16 bytes with two sets and 8 with one. What it says is not known, so each new vertex gets the value most
-    of the old ones have. Slots 24 and 25 are done the same way.
+    of the old ones have.
+  - Slot 24 has something to do with wear. Most of the game's clothes have 1A 02 18 FF there or close to it, and 0 in
+    slot 25. The body of `cs_ricardo_diaz` has FF FF FF FF in both, and dark clothes written with that get light patches
+    in the game. With 1A 02 18 FF nearly all of them are gone, and with 0 in slot 25 too the rest is. Slot 25 alone does
+    nothing. `pedwrite` writes both. Which byte does what is not known.
   - The meshlet flags are 0x8000: no bone table and no bone for the whole geometry. No part has more than 2,047
     meshlets in a geometry.
   - The extension at +0xB0 has the tilted boxes at +0x40 and their number, a u16, at +0x48: one a geometry, over all levels.

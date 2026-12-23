@@ -392,6 +392,8 @@ fn encode(r: &R, g: &Geometry, mesh: &carwrite::Mesh, weights: &[Vec<(u32, u8)>]
                 let rest = commonest((0..n).map(|i| &own(i)[2..]));
                 vertex_data.extend([0, 0, rest[0], rest[1]].repeat(total));
             }
+            24 if size == 4 => vertex_data.extend(CLEAN.repeat(total)),
+            25 if size == 4 => vertex_data.extend([0u8; 4].repeat(total)),
             _ => vertex_data.extend(commonest((0..n).map(own)).repeat(total)),
         }
     }
@@ -410,6 +412,10 @@ fn encode(r: &R, g: &Geometry, mesh: &carwrite::Mesh, weights: &[Vec<(u32, u8)>]
     let (lo, hi) = bounds(used.iter().map(|&v| positions[v as usize]));
     Ok(Written { vertex_data, meshlet_data, offsets, vertices: total, triangles: mesh.triangles.len(), references, meshlets: meshlets.len(), lo: lo.map(|c| c as f32), hi: hi.map(|c| c as f32) })
 }
+
+/// Slot 24 of clothes without wear, as most of the game's have it. With the 0xFFFFFFFF some bodies hold there, dark
+/// clothes get light patches.
+const CLEAN: [u8; 4] = [0x1A, 0x02, 0x18, 0xFF];
 
 /// The value most of `values` have; of several as common, the lowest.
 fn commonest<'a>(values: impl Iterator<Item = &'a [u8]>) -> &'a [u8] {
@@ -490,7 +496,7 @@ pub(crate) mod tests {
     fn streams(two_sets: bool) -> Vec<(usize, usize, u8, usize, u32)> {
         let mut all = vec![(0, 8, 0x10, 0, 0x42), (4, 4, 0x29, 2, 0x21), (9, 4, 0x18, 11, 0x27), (16, 4, 0x1C, 6, 0x26)];
         if two_sets {
-            all.extend([(17, 4, 0x1C, 7, 0x26), (20, 16, 0x03, 8, 0x13), (21, 16, 0x03, 9, 0x13), (24, 4, 0x1C, 1, 0x26), (26, 4, 0x1C, 13, 0x26), (28, 4, 0x26, 3, 0x28), (33, 16, 0x02, 17, 0x12)]);
+            all.extend([(17, 4, 0x1C, 7, 0x26), (20, 16, 0x03, 8, 0x13), (21, 16, 0x03, 9, 0x13), (24, 4, 0x1C, 1, 0x26), (25, 4, 0x1C, 12, 0x26), (26, 4, 0x1C, 13, 0x26), (28, 4, 0x26, 3, 0x28), (33, 16, 0x02, 17, 0x12)]);
         } else {
             all.extend([(20, 4, 0x1E, 8, 0x29), (24, 4, 0x1C, 1, 0x26), (26, 4, 0x1C, 13, 0x26), (28, 8, 0x10, 3, 0x42), (29, 4, 0x26, 4, 0x28), (33, 8, 0x0A, 17, 0x32)]);
         }
@@ -692,7 +698,10 @@ pub(crate) mod tests {
                     0 => assert_eq!(word32(&out, vd + 4 * 20), (at as u32 + 4 * n as u32 - 64) << 8 | 0x99),
                     9 => assert!((0..n).all(|k| word32(value(k), 0) >> 30 == if mesh.shape.vertices[k].tangent[3] > 0.0 { 3 } else { 0 })),
                     // the value most of the old vertices had; the meshes have no second set of texture coordinates
-                    24 | 29 | 33 => assert!((0..n).all(|k| value(k).iter().all(|&b| b == 0x40 + s as u8))),
+                    29 | 33 => assert!((0..n).all(|k| value(k).iter().all(|&b| b == 0x40 + s as u8))),
+                    // clothes without wear, whatever the old body had
+                    24 => assert!((0..n).all(|k| value(k) == [0x1A, 0x02, 0x18, 0xFF])),
+                    25 => assert!((0..n).all(|k| value(k) == [0; 4])),
                     26 => assert!((0..n).all(|k| value(k) == [0, 0, 0x5A, 0x5A])),
                     _ => {}
                 }

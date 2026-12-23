@@ -1561,9 +1561,9 @@ list from its row in the archive, and a loose model has no row.
 `vicerpf gta5 addon-ped <ped mod> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of
 GTA VI. It gets its own name, body and picture, and it walks with the game's own animations. No ped of the game changes.
 Seen in game under larp (2026-12-23): two ped mods stood and walked under their own names. After that, 28 peds of one
-mod with many peds were spawned by name in one game, and all 28 were drawn whole. Dark clothes had light blotches on some.
-Some also had white patches where a badge or a name tag lies on the clothes. That is fixed since, but the fix has not been
-seen in game yet.
+mod with many peds were spawned by name in one game, and all 28 were drawn whole. Dark clothes had light patches on some,
+and some had white patches where a badge or a name tag lies on the clothes. Both are fixed since. The fix for dark clothes
+was seen in game on two bodies changed by hand. What the command writes now has not been in the game yet.
 
 ```
 vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_peds
@@ -1594,8 +1594,9 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
   for each texture. The second kind was tested with files made for it, not with a real mod yet.
 - The bones come from the ped's `.yft`. Without one the command uses those in the `.ydd`, which can be in another order,
   and says so: the ped can look wrong then. `--yft` names the file.
-- Files ending in `_p` have the ped's hats and glasses, which are left out. The command names them. A mod with only those
-  changes a ped of GTA V, and there is no body in it to take. A mod with only hair for a ped is the same.
+- Files ending in `_p` have the ped's hats and glasses, which are left out. The command names the ones it finds in
+  the mod. A mod with only those changes a ped of GTA V, and there is no body in it to take. A mod with only hair for a
+  ped is the same.
 - A model can name a texture the mod has under another ending, `hair_diff_000_a_uni` for `hair_diff_000_a_whi`. It takes
   the first one it finds for that piece and number. If a piece of clothing or hair has no texture in the mod, it takes
   the next one of its kind that has one, unless you asked for it with `--wear`.
