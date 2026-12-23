@@ -1111,7 +1111,9 @@ mod tests {
         let whole = got(&[(MASS, "1500"), (SPEED, &speed), (STEERING, &turn)]);
         assert_eq!(of(&[(MASS, 1.0), (SPEED, 1.0), (STEERING, 1.0)], &[], &[]), (whole.clone(), all.clone(), left.clone()));
         assert_eq!(of(&[(MASS, 1.0), (SPEED, 1.0)], &[(STEERING, 2.0)], &[]), (whole.clone(), all.clone(), left.clone()));
-        assert_eq!(of(&[(MASS, 1.0)], &[(SPEED, 2.0)], &[(STEERING, 3.0)]), (whole, all, left));
+        assert_eq!(of(&[(MASS, 1.0)], &[(SPEED, 2.0)], &[(STEERING, 3.0)]), (whole.clone(), all.clone(), left.clone()));
+        // a stock car with no records of its own: its list is empty in the file, and the new car's is written with all three
+        assert_eq!(of(&[], &[(MASS, 2.0), (SPEED, 2.0)], &[(STEERING, 3.0)]), (whole, all, left));
         // nowhere: the value is named, not lost
         assert_eq!(of(&[(MASS, 1.0)], &[(SPEED, 2.0)], &[]), (got(&[(MASS, "1500"), (SPEED, &speed)]), "fMass fInitialDriveMaxFlatVel".into(), "fMystery fSteeringLock".into()));
         assert_eq!(of(&[], &[], &[]), (got(&[]), String::new(), "fMystery fMass fInitialDriveMaxFlatVel fSteeringLock".into()));
