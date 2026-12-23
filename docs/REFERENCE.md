@@ -1638,6 +1638,7 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
    stop: the new one would take its place.
 4. Run `vicerpf mod install "C:\Games\GTA6" my_place\package`.
 
+- It needs mod loader v0.2.6 or newer. With an older one the game stops at start.
 - The command prints the box the map fills in GTA VI, and all that it left out.
 - Every part of a model with a picture of its own becomes one prop. Glass, decals, leaves, railings and other parts
   that are see-through or have holes are left out, because a prop's picture is solid. A solid part whose
