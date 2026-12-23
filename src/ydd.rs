@@ -33,6 +33,8 @@ const MOST_BONES: usize = 64 << 10;
 const MOST_PEDS: usize = 1000;
 /// The parts a ped is made of, by the names GTA V has for them.
 const COMPONENTS: [&str; 12] = ["head", "berd", "hair", "uppr", "lowr", "hand", "feet", "teef", "accs", "task", "decl", "jbib"];
+/// The end of the name of a texture that fits every skin, where others have `whi` or `lat`.
+const ANY_SKIN: &str = "uni";
 
 /// One drawable of a ped.
 pub(crate) struct Part {
@@ -199,7 +201,7 @@ fn pick<'a>(ped: &'a Ped, wear: &[String]) -> Result<(Vec<&'a Part>, Vec<(String
 /// without one. A part stays when no other is better.
 fn with_pictures(ped: &Ped, parts: &[&Part], wear: &[String], there: &[String]) -> Vec<String> {
     let used = |p: &Part| p.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| g.shader).collect::<BTreeSet<usize>>();
-    let has = |p: &Part| used(p).into_iter().all(|s| colours(&p.shaders[s]).is_some_and(|t| texture_like(there.iter().map(String::as_str), t).is_some()));
+    let has = |p: &Part| used(p).into_iter().all(|s| colours(&p.shaders[s]).is_some_and(|t| texture_like(there.iter().map(String::as_str), t, None).is_some()));
     let triangles = |p: &Part| p.geometries.iter().map(|g| g.indices.len() / 3).sum::<usize>();
     let mut out = wear.to_vec();
     for part in parts.iter().filter(|p| !has(p) && !wear.iter().any(|w| w.eq_ignore_ascii_case(&p.name))) {
@@ -366,20 +368,33 @@ fn bc2(blocks: &[u8], w: u32, h: u32) -> Result<Image> {
     Ok(image)
 }
 
+/// What GTA V's name of a ped's texture says: `hand_diff_000_a_lat` is for `hand_000`, and for the skin `lat`.
+fn kind(name: &str) -> Option<(String, String)> {
+    let n = name.to_ascii_lowercase();
+    let parts: Vec<&str> = n.split('_').collect();
+    let [c, "diff", number, letter, skin] = parts[..] else { return None };
+    (COMPONENTS.contains(&c) && number.len() == 3 && letter.len() == 1).then(|| (format!("{c}_{number}"), skin.to_string()))
+}
+
 /// Which of the textures `names` is the one a model calls `wanted`. The game puts a ped's own choice in the place of the
 /// last two parts of `hair_diff_000_a_uni`, its letter and who it is for, so a mod may have only `hair_diff_000_a_whi`.
-fn texture_like<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str) -> Option<usize> {
-    let kind = |n: &str| -> Option<(String, String)> {
-        let n = n.to_ascii_lowercase();
-        let parts: Vec<&str> = n.split('_').collect();
-        let [c, "diff", number, letter, _] = parts[..] else { return None };
-        (COMPONENTS.contains(&c) && number.len() == 3 && letter.len() == 1).then(|| (format!("{c}_{number}"), n.clone()))
+/// `skin` is that of the ped's head: a texture for another skin gives way to the one for this skin, if there is one.
+fn texture_like<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str, skin: Option<&str>) -> Option<usize> {
+    let (of, own) = kind(wanted).unzip();
+    let first = |skin: Option<&str>| {
+        let like = names.clone().enumerate().filter(|(_, n)| kind(n).is_some_and(|k| Some(&k.0) == of.as_ref() && skin.is_none_or(|s| k.1 == s)));
+        like.min_by_key(|(_, n)| n.to_ascii_lowercase()).map(|l| l.0)
     };
-    let exact = names.clone().position(|n| n.eq_ignore_ascii_case(wanted));
-    exact.or_else(|| {
-        let of = kind(wanted)?.0;
-        names.enumerate().filter_map(|(i, n)| kind(n).filter(|k| k.0 == of).map(|k| (k.1, i))).min().map(|k| k.1)
-    })
+    let other = skin.filter(|s| own.as_deref().is_some_and(|o| o != ANY_SKIN && o != *s));
+    other.and_then(|s| first(Some(s))).or_else(|| names.clone().position(|n| n.eq_ignore_ascii_case(wanted))).or_else(|| first(None))
+}
+
+/// The skin of the head of the `parts`, by the name of its texture in `names`. None when that is for any skin.
+fn skin_of<'a>(parts: &[&Part], names: impl Iterator<Item = &'a str> + Clone) -> Option<String> {
+    let used = parts.iter().flat_map(|p| p.geometries.iter().filter(|g| !g.indices.is_empty()).filter_map(|g| colours(&p.shaders[g.shader])));
+    let head = used.into_iter().find(|n| kind(n).is_some_and(|k| k.0.starts_with("head_")))?;
+    let there = names.clone().nth(texture_like(names, head, None)?)?;
+    kind(there).map(|k| k.1).filter(|s| s != ANY_SKIN)
 }
 
 /// The geometries of the `parts` with their textures in one picture, that picture, and what will look wrong in it with
@@ -404,11 +419,12 @@ fn one_picture(parts: &[&Part], ytds: &[Vec<u8>]) -> Result<(Vec<Vec<Geometry>>,
         there.extend(t);
         bad.extend(b);
     }
+    let skin = skin_of(parts, there.iter().map(|t| t.name.as_str()));
     let (mut pictures, mut grey) = (Vec::new(), Vec::new());
     for n in &names {
         let found = (|| -> std::result::Result<Image, String> {
             let n = n.as_ref().ok_or("a geometry names no texture")?;
-            let Some(t) = texture_like(there.iter().map(|t| t.name.as_str()), n).map(|i| &there[i]) else {
+            let Some(t) = texture_like(there.iter().map(|t| t.name.as_str()), n, skin.as_deref()).map(|i| &there[i]) else {
                 return Err(bad.iter().find(|b| joaat(&b.0) == joaat(n)).map_or_else(|| format!("{n} is not in the .ytd"), |b| format!("{n}: {}", b.1)));
             };
             if t.width.saturating_mul(t.height) > ytd::MOST_PIXELS {
@@ -530,7 +546,8 @@ fn textures_in(ytd: &[u8]) -> Result<Vec<String>> {
 fn textures_of(parts: &[&Part], ytds: &[String]) -> Vec<String> {
     let used: BTreeSet<String> = parts.iter().flat_map(|p| p.geometries.iter().filter_map(|g| colours(&p.shaders[g.shader]))).map(str::to_ascii_lowercase).collect();
     let stems: Vec<String> = ytds.iter().map(|t| pedmod::stem(t, ".ytd").unwrap_or_default()).collect();
-    let there: BTreeSet<usize> = used.iter().filter_map(|u| texture_like(stems.iter().map(String::as_str), u)).collect();
+    let skin = skin_of(parts, stems.iter().map(String::as_str));
+    let there: BTreeSet<usize> = used.iter().filter_map(|u| texture_like(stems.iter().map(String::as_str), u, skin.as_deref())).collect();
     there.into_iter().map(|i| ytds[i].clone()).collect()
 }
 
@@ -862,7 +879,7 @@ mod tests {
     #[test]
     fn a_texture_has_its_peds_own_ending() {
         let names = ["uppr_diff_000_b_uni", "Hair_Diff_000_b_uni", "hair_diff_000_a_whi", "hair_diff_001_a_uni", "hair_normal_000", "teeth"];
-        let like = |n| texture_like(names.iter().copied(), n).map(|i| names[i]);
+        let like = |n| texture_like(names.iter().copied(), n, None).map(|i| names[i]);
         assert_eq!(like("hair_diff_000_a_uni"), Some("hair_diff_000_a_whi"));
         assert_eq!(like("hair_diff_000_b_UNI"), Some("Hair_Diff_000_b_uni"));
         assert_eq!((like("TEETH"), like("teeth_diff"), like("head_diff_000_a_uni"), like("hair_diff_002_a_uni"), like("hair_normal_001")), (Some("teeth"), None, None, None, None));
@@ -909,6 +926,34 @@ mod tests {
         assert!(no_yft(None).unwrap().contains("--yft") && no_yft(Some(&[])).is_none());
         let error = pieces(&[("guy/head_000_r.ydd".into(), file(&["head_000_r"]))], None).err().unwrap();
         assert!(format!("{error:#}").starts_with("guy/head_000_r.ydd: model 0 (head_000_r): it has no bones"));
+    }
+
+    /// A model names one texture for its hands, and a ped can have hands for each skin: they get the one of the head it wears.
+    #[test]
+    fn the_hands_have_the_skin_of_the_head() {
+        let mut ped = read(&file(&["head_000_r*", "head_001_r*", "hand_000_r*", "uppr_000_u*"]), None).unwrap();
+        for part in &mut ped.parts {
+            let (c, _) = part.name.split_once('_').unwrap();
+            let named = match part.name.as_str() {
+                "head_000_r" => "head_diff_000_a_bla".to_string(),
+                "head_001_r" => "head_diff_001_a_uni".to_string(),
+                _ => format!("{c}_diff_000_a_{}", if c == "hand" { "lat" } else { "uni" }),
+            };
+            part.shaders[0].textures = vec![(joaat("DiffuseSampler"), named)];
+        }
+        let worn = |head: &str| -> Vec<&Part> { ped.parts.iter().filter(|p| !p.name.starts_with("head") || p.name == head).collect() };
+        let ytds = ["head_diff_000_a_bla", "head_diff_001_a_whi", "hand_diff_000_a_lat", "hand_diff_000_b_whi", "hand_diff_000_c_BLA", "uppr_diff_000_a_uni", "uppr_diff_000_b_bla"].map(|n| format!("{n}.ytd"));
+        let used = |head: &str, ytds: &[String]| textures_of(&worn(head), ytds).join(" ");
+        assert_eq!(used("head_000_r", &ytds), "head_diff_000_a_bla.ytd hand_diff_000_c_BLA.ytd uppr_diff_000_a_uni.ytd");
+        assert_eq!(used("head_001_r", &ytds), "head_diff_001_a_whi.ytd hand_diff_000_b_whi.ytd uppr_diff_000_a_uni.ytd", "the head's own texture says the skin, not the name in the model");
+        assert_eq!(used("head_000_r", &ytds[..4]), "head_diff_000_a_bla.ytd hand_diff_000_a_lat.ytd", "no hands of that skin: the ones the model names");
+
+        let argb = |n: &'static str, bgra: [u8; 4]| -> ytd::tests::Made<'static> { (n, 4, 4, &[21, 0, 0, 0], 1, bgra.repeat(16)) };
+        let image = ytd::tests::ytd(&[argb("head_diff_000_a_bla", [0, 0, 60, 255]), argb("hand_diff_000_a_lat", [0, 0, 200, 255]), argb("hand_diff_000_c_bla", [0, 0, 70, 255]), argb("uppr_diff_000_a_uni", [0, 180, 0, 255])]);
+        let (_, picture, wrong) = one_picture(&worn("head_000_r"), &[image]).unwrap();
+        assert_eq!(wrong, [""; 0]);
+        let has = |px: [u8; 3]| picture.px.chunks_exact(4).any(|p| p[..3] == px);
+        assert!(has([60, 0, 0]) && has([70, 0, 0]) && !has([200, 0, 0]));
     }
 
     /// The files of a ped are counted together. Each here has a triangle, the bones of a person and a texture name.

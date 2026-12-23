@@ -26,3 +26,5 @@
 - `ped copy` and `addon-ped` keep the version, author and description you wrote in the mod's manifest when you add another
   ped. Before, they went back to the first ones. If a run was stopped while it replaced the folder, the next one says where the
   old folder is.
+- A ped from GTA V could have light hands with a dark head, or the other way round. The hands get the texture for the
+  head's skin now, if the mod has one.

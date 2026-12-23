@@ -1722,8 +1722,10 @@ and walked with no stretched limbs.
   are the same, so you need one of them.
 - The donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
 - Seen in game and not fixed yet: hair is solid, so a fringe can cover the eyes. The logo on a cap can have a black or
-  white panel around it, or not show. A shirt can poke through the jacket over it. The hands can have another skin colour
-  than the head. With `addon-ped`, `--wear` picks other hair or clothes.
+  white panel around it, or not show. A shirt can poke through the jacket over it. With `addon-ped`, `--wear` picks other
+  hair or clothes.
+- A part gets the texture its model names. If that is for another skin than the head's, and the mod has one for the
+  head's skin, the part gets that one: hands `hand_diff_000_c_bla` for a head `head_diff_000_a_bla`. Not seen in game yet.
 - Cloth, props, expressions and the ped's own voice and behaviour are left out.
 - A part of the game holds 65,535 triangles, 65,536 vertices and 2,047 meshlets. Most bodies with more are made
   with fewer triangles, 65,000 or less, and the command says from how many to how many. The flat places lose theirs
