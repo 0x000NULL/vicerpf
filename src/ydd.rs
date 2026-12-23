@@ -14,7 +14,7 @@ use crate::world::R;
 use crate::ydr::{self, Shader};
 use crate::yft;
 use crate::ytd;
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -282,6 +282,85 @@ fn one_picture(parts: &[&Part], ytd: &[u8]) -> Result<(Vec<Vec<Geometry>>, Image
 /// `vicerpf gta5 ped`: writes the part, and says which textures it needs and what was left out. `picture` is the PNG to
 /// write its textures to, and the `.ytd` they come from when it is not the one next to the `.ydd`.
 #[allow(clippy::too_many_arguments)]
+/// The body of the `parts` on the bones `to`, and the texture of each part. `geometries`: those of the parts with their
+/// textures in one picture.
+#[allow(clippy::type_complexity)]
+fn worn(ped: &Ped, parts: &[&Part], geometries: Option<&[Vec<Geometry>]>, to: &[Bone]) -> Result<(Mesh, Vec<(String, String)>)> {
+    let mut mesh = Mesh::default();
+    let mut textures = Vec::new();
+    let mut fits: HashMap<usize, Fit> = HashMap::new();
+    for (i, part) in parts.iter().enumerate() {
+        if let std::collections::hash_map::Entry::Vacant(e) = fits.entry(part.skeleton) {
+            e.insert(Fit::new(&ped.skeletons[part.skeleton], to).with_context(|| part.name.clone())?);
+        }
+        let geometries: Vec<&Geometry> = geometries.map_or(&part.geometries, |g| &g[i]).iter().collect();
+        join(&mut mesh, fits[&part.skeleton].mesh(&geometries).with_context(|| part.name.clone())?);
+        let used: BTreeSet<usize> = geometries.iter().map(|g| g.shader).collect();
+        textures.extend(used.into_iter().filter_map(|s| colours(&part.shaders[s])).map(|t| (part.name.clone(), t.to_string())));
+    }
+    Ok((mesh, textures))
+}
+
+/// What `gta5 addon-ped` is asked for.
+pub struct Addon<'a> {
+    pub ped: &'a Path,
+    pub to: &'a str,
+    pub name: Option<&'a str>,
+    pub yft: Option<&'a Path>,
+    pub ytd: Option<&'a Path>,
+    pub game: &'a Path,
+    pub out: &'a Path,
+}
+
+/// The ped's .ydd: `ped` itself, or the only one in the folder `ped`.
+fn body_file(ped: &Path) -> Result<PathBuf> {
+    if !ped.is_dir() {
+        return Ok(ped.to_path_buf());
+    }
+    let mut found = Vec::new();
+    for f in std::fs::read_dir(ped).with_context(|| ped.display().to_string())? {
+        let p = f?.path();
+        if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ydd")) {
+            found.push(p);
+        }
+    }
+    found.sort();
+    match &found[..] {
+        [one] => Ok(one.clone()),
+        [] => bail!("{} has no .ydd: give the folder with the ped's .ydd, .ytd and .yft in it", ped.display()),
+        many => bail!("{} has {} .ydd files, give one of them: {}", ped.display(), many.len(), many.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy()).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// A GTA V ped as one more ped of the game: its body on the bones and in the pieces of the ped `to`, under its own name.
+pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
+    let load = |p: &Path| std::fs::read(p).with_context(|| p.display().to_string());
+    let ydd = body_file(a.ped)?;
+    let stem = ydd.file_stem().context("the .ydd has no name")?.to_string_lossy().to_ascii_lowercase();
+    let name = a.name.unwrap_or(&stem);
+    crate::newped::check_name(name).context("give one with --name")?;
+    let near = ydd.with_extension("yft");
+    let yft = a.yft.map(Path::to_path_buf).or_else(|| near.exists().then_some(near)).map(|p| load(&p)).transpose()?;
+    let ped = read(&load(&ydd)?, yft.as_deref()).with_context(|| ydd.display().to_string())?;
+    let (parts, left) = pick(&ped);
+    let ytd = a.ytd.map_or_else(|| ydd.with_extension("ytd"), Path::to_path_buf);
+    let (geometries, image, grey) = one_picture(&parts, &load(&ytd)?).with_context(|| ytd.display().to_string())?;
+    let mut notes: Vec<String> = grey.iter().map(|why| format!("will look wrong: grey in the picture: {why}")).collect();
+    notes.extend(left_out(&left));
+    let make = |skeleton: &[u8], pieces: &[Vec<u8>]| -> Result<Vec<Vec<u8>>> {
+        let (mesh, _) = worn(&ped, &parts, Some(&geometries), &theirs(skeleton)?)?;
+        pieces.iter().map(|p| Ok(fill(p, &mesh)?.file)).collect()
+    };
+    let made = crate::newped::Body::Made(&make);
+    crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: a.to, name, out: a.out, body: Some(made), picture: Some(pedpicture::png(&image)?), notes })
+}
+
+/// The parts of a ped that are left out, a line for each reason.
+fn left_out(left: &[(String, String)]) -> Vec<String> {
+    let whys: BTreeSet<&str> = left.iter().map(|l| l.1.as_str()).collect();
+    whys.into_iter().map(|w| format!("left out, {w}: {}", left.iter().filter(|l| l.1 == w).map(|l| l.0.as_str()).collect::<Vec<_>>().join(", "))).collect()
+}
+
 pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, emptied: &[PathBuf], picture: Option<(&Path, Option<&Path>)>, out: &Path, json: bool) -> Result<()> {
     let load = |p: &Path| std::fs::read(p).with_context(|| p.display().to_string());
     ensure!(!out.exists(), "{} is there already: give another file", out.display());
@@ -296,18 +375,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
         anyhow::Ok((to, geometries, pedpicture::png(&image)?, grey))
     });
     let joined = joined.transpose()?;
-    let mut mesh = Mesh::default();
-    let mut textures = Vec::new();
-    let mut fits: HashMap<usize, Fit> = HashMap::new();
-    for (i, part) in parts.iter().enumerate() {
-        if let std::collections::hash_map::Entry::Vacant(e) = fits.entry(part.skeleton) {
-            e.insert(Fit::new(&ped.skeletons[part.skeleton], &to).with_context(|| part.name.clone())?);
-        }
-        let geometries: Vec<&Geometry> = joined.as_ref().map_or(&part.geometries, |j| &j.1[i]).iter().collect();
-        join(&mut mesh, fits[&part.skeleton].mesh(&geometries).with_context(|| part.name.clone())?);
-        let used: BTreeSet<usize> = geometries.iter().map(|g| g.shader).collect();
-        textures.extend(used.into_iter().filter_map(|s| colours(&part.shaders[s])).map(|t| (part.name.clone(), t.to_string())));
-    }
+    let (mesh, textures) = worn(&ped, &parts, joined.as_ref().map(|j| &j.1[..]), &to)?;
     let done = fill(&load(donor)?, &mesh).with_context(|| donor.display().to_string())?;
     let pictures: BTreeSet<&str> = textures.iter().map(|t| t.1.as_str()).collect();
     let wrong: Vec<String> = match &joined {
@@ -350,10 +418,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     others.iter().for_each(|(p, _)| println!("  emptied: {}", p.display()));
     joined.iter().for_each(|j| println!("  picture: {}", j.0.display()));
     wrong.iter().for_each(|l| println!("will look wrong: {l}"));
-    let whys: BTreeSet<&str> = left.iter().map(|l| l.1.as_str()).collect();
-    for w in whys {
-        println!("left out, {w}: {}", left.iter().filter(|l| l.1 == w).map(|l| l.0.as_str()).collect::<Vec<_>>().join(", "));
-    }
+    left_out(&left).iter().for_each(|l| println!("{l}"));
     Ok(())
 }
 
@@ -443,6 +508,21 @@ mod tests {
 
         let other = ytd::tests::ytd(&[argb("other", [1, 2, 3, 255])]);
         assert!(one_picture(&parts, &other).err().unwrap().to_string().contains("none of the ped's textures is there"));
+    }
+
+    #[test]
+    fn the_ped_can_be_a_folder_with_one_ydd() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-ydd-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub.ydd")).unwrap();
+        let error = |p: &Path| format!("{:#}", body_file(p).unwrap_err());
+        assert!(error(&dir).contains("has no .ydd"));
+        std::fs::write(dir.join("Man.YDD"), b"").unwrap();
+        std::fs::write(dir.join("man.ytd"), b"").unwrap();
+        assert_eq!(body_file(&dir).unwrap(), dir.join("Man.YDD"));
+        std::fs::write(dir.join("other.ydd"), b"").unwrap();
+        assert!(error(&dir).ends_with("has 2 .ydd files, give one of them: Man.YDD, other.ydd"));
+        assert_eq!(body_file(&dir.join("other.ydd")).unwrap(), dir.join("other.ydd"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

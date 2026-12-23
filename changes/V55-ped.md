@@ -3,3 +3,5 @@
   more peds. One folder of the output goes in the mods folder by hand, and `mod install` takes the other.
   With `--body` the new ped uses the game's flat bump and mask pictures. The mount table goes in as a patch, so
   it installs beside another mod that adds rows to it.
+- New command `gta5 addon-ped`: it turns a GTA V add-on ped into one more ped of the game, with one command. It does the
+  work of `gta5 ped` and `ped copy`, and takes the ped's name from its `.ydd`.

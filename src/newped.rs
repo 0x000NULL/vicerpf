@@ -25,6 +25,8 @@ const INSTALL: &str = "package/appdata0.rpf/install.dat.patch.json";
 /// takes no light away. A body with no mask at all is drawn black where the sun does not reach it.
 const FLAT_NORMAL: u64 = 0x683D_29B6_8D1E_A44C;
 const FLAT_MASK: u64 = 0x35F3_47B6_9EB6_AC27;
+/// The archive of the peds' skeletons, in packs.rpf.
+const SKELETONS: &str = "packs/base/models/metaped_fragments.rpf";
 const MANIFEST: &str = "package/vicerpf-mod.json";
 /// The texture store of our pictures: one of the four of the peds, by the low 2 bits of the picture's name64. All of
 /// ours get a name that goes in the first, so a mod rebuilds one store and not four.
@@ -42,8 +44,23 @@ pub struct Copy<'a> {
     pub donor: &'a str,
     pub name: &'a str,
     pub out: &'a Path,
-    pub body: Option<&'a Path>,
-    pub picture: Option<&'a Path>,
+    pub body: Option<Body<'a>>,
+    /// A PNG of 1024x1024.
+    pub picture: Option<Vec<u8>>,
+    /// What to say about the ped once it is written.
+    pub notes: Vec<String>,
+}
+
+/// Makes a ped's pieces out of the donor's: its skeleton and its piece at each of the `LEVELS`, as files that say how
+/// long their parts are, and gives the pieces in the same order.
+pub type Make<'a> = &'a dyn Fn(&[u8], &[Vec<u8>]) -> Result<Vec<Vec<u8>>>;
+
+/// Where the body of the new ped comes from.
+#[derive(Clone, Copy)]
+pub enum Body<'a> {
+    /// A folder with the donor's pieces, a body of your own in them.
+    Folder(&'a Path),
+    Made(Make<'a>),
 }
 
 fn r32(d: &[u8], at: usize) -> Result<u32> {
@@ -497,7 +514,7 @@ fn installed(xml: &str) -> Result<String> {
     Ok(format!("{}\n", serde_json::to_string_pretty(&serde_json::json!({ "patches": patches }))?))
 }
 
-fn check_name(name: &str) -> Result<()> {
+pub fn check_name(name: &str) -> Result<()> {
     ensure!((1..=24).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'), "{name:?} is not a name for a ped: use 1 to 24 of a to z, 0 to 9 and _");
     Ok(())
 }
@@ -653,14 +670,11 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     let mut peds = there.clone().unwrap_or_default();
     ensure!(!peds.iter().any(|p| p.0 == name), "{} already has a ped {name}", c.out.display());
     let own = c.picture.is_some();
-    let picture = c.picture.map(|p| -> Result<Vec<u8>> {
-        let png = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
-        let i = crate::texture::read_png(&png).with_context(|| p.display().to_string())?;
-        ensure!((i.width, i.height) == (1024, 1024), "{} is {}x{}: a ped's picture has to be 1024x1024", p.display(), i.width, i.height);
-        ensure!(matches!(i.kind, crate::texture::Px::Rgba8) && i.px.chunks_exact(4).all(|p| p[3] == 255), "{} has to be 8-bit and opaque", p.display());
-        Ok(png)
-    });
-    let picture = picture.transpose()?;
+    if let Some(png) = &c.picture {
+        let i = crate::texture::read_png(png).context("the picture")?;
+        ensure!((i.width, i.height) == (1024, 1024), "the picture is {}x{}: a ped's picture has to be 1024x1024", i.width, i.height);
+        ensure!(matches!(i.kind, crate::texture::Px::Rgba8) && i.px.chunks_exact(4).all(|p| p[3] == 255), "the picture has to be 8-bit and opaque");
+    }
 
     // the donor
     let mt = ctx.exe.platform.ext("mt");
@@ -709,13 +723,30 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
         ensure!(name64(base) == piece, "the name of {donor}'s piece {base} is not known: use another donor");
         let (models, _) = ctx.open(folder)?;
         let mut from = 0;
-        for l in LEVELS {
+        let theirs = |l: &str| {
+            let e = models.entries.iter().find(|e| e.name == name64(&format!("{base}{l}"))).with_context(|| format!("{base}{l}.{dd} is not in the game"))?;
+            change(ctx, &models, e)
+        };
+        let sized = |e: write::Change| -> Result<Vec<u8>> { Ok(crate::carwrite::to_sized(&e.bytes, e.virt.context("a file of the donor does not say how long its parts are")? as usize)) };
+        let made = match c.body {
+            Some(Body::Made(make)) => {
+                let (bones, _) = catalog::open_top(ctx, c.game, "packs", SKELETONS)?;
+                let key = r64(&d.record, 0x10)?;
+                let e = bones.entries.iter().find(|e| e.name == key).with_context(|| format!("the skeleton of {donor} is not in {SKELETONS}: use another donor"))?;
+                let pieces = LEVELS.iter().map(|l| sized(theirs(l)?)).collect::<Result<Vec<_>>>()?;
+                let made = make(&sized(change(ctx, &bones, e)?)?, &pieces)?;
+                ensure!(made.len() == LEVELS.len(), "{} pieces were made, not one for each level of detail", made.len());
+                made
+            }
+            _ => Vec::new(),
+        };
+        for (i, l) in LEVELS.iter().enumerate() {
             let f = format!("{base}{l}.{dd}");
             let (virt, bytes) = match c.body {
-                Some(b) => modpack::resource_file(std::fs::read(b.join(&f)).with_context(|| format!("{} has no {f}: --body is the folder of the three pieces made with {donor}", b.display()))?),
+                Some(Body::Folder(b)) => modpack::resource_file(std::fs::read(b.join(&f)).with_context(|| format!("{} has no {f}: --body is the folder of the three pieces made with {donor}", b.display()))?),
+                Some(Body::Made(_)) => modpack::resource_file(made[i].clone()),
                 None => {
-                    let e = models.entries.iter().find(|e| e.name == name64(&format!("{base}{l}"))).with_context(|| format!("{f} is not in the game"))?;
-                    let e = change(ctx, &models, e)?;
+                    let e = theirs(l)?;
                     (e.virt, e.bytes)
                 }
             };
@@ -736,7 +767,7 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
             Ok(())
         })?;
         pack.files.insert(format!("{name}_pieces{mt}"), pieces.with_context(|| format!("{base} is not in the list of pieces"))?);
-        let i = crate::texture::read_png(picture.as_ref().unwrap())?;
+        let i = crate::texture::read_png(c.picture.as_ref().unwrap())?;
         let mean = |k: usize| (i.px.chunks_exact(4).map(|p| p[k] as u64).sum::<u64>() / (i.px.len() as u64 / 4)) as u8;
         let average = [mean(0), mean(1), mean(2), 255];
         let mut pictures = None;
@@ -754,7 +785,7 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
             }
         }
         pack.files.insert(format!("{name}_pictures{mt}"), pictures.context("the donor's picture is in no list of pictures")?);
-        files.insert(format!("{STORE}/{}.png", names.picture), picture.unwrap());
+        files.insert(format!("{STORE}/{}.png", names.picture), c.picture.clone().unwrap());
         like = Some((models, piece));
     }
     let table = format!("kitped_definitions{mt}");
@@ -808,13 +839,14 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     })?;
     if crate::quiet() {
     } else if ctx.json {
-        crate::emit(&mut std::io::stdout(), serde_json::json!({ "written": c.out, "name": name, "from": donor, "name64": format!("{:016x}", name64(name)), "joaat": format!("0x{:08X}", joaat(name)), "peds": peds.len() }))?;
+        crate::emit(&mut std::io::stdout(), serde_json::json!({ "written": c.out, "name": name, "from": donor, "name64": format!("{:016x}", name64(name)), "joaat": format!("0x{:08X}", joaat(name)), "peds": peds.len(), "notes": c.notes }))?;
     } else {
         println!("{name} (0x{:08X}, 0x{:016X}), a copy of {donor}, is in {}{}", joaat(name), name64(name), c.out.display(), match peds.len() - 1 {
             0 => String::new(),
             1 => " with 1 other ped".into(),
             n => format!(" with {n} other peds"),
         });
+        c.notes.iter().for_each(|n| println!("  {n}"));
         println!("Put it in the game in two steps, with the game closed:");
         println!("  1. copy the folder {} into your mods folder", c.out.join("own").join("rpf").display());
         println!("  2. vicerpf mod install \"{}\" \"{}\"", c.game.display(), c.out.join("package").display());

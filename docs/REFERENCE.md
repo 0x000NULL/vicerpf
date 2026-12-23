@@ -1487,6 +1487,29 @@ list from its row in the archive, and a loose model has no row.
   archive again. With `--loose` it writes only `stream/<prop>.zdr`, which the mod loader reads, but expect the prop to be
   black that way.
 
+`vicerpf gta5 addon-ped <ped folder> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of
+GTA VI. It gets its own name, body and picture, and it walks with the game's own animations. No ped of the game changes.
+Two ped mods made this way in two steps, with `gta5 ped` and `ped copy`, have been seen in the game under larp
+(2026-12-23). The one command that does both has not been tried in the game yet.
+
+```
+vicerpf gta5 addon-ped "C:\Mods\my ped" --game "C:\Games\GTA6" -o my_peds
+```
+
+1. Put the ped's `.ydd`, `.ytd` and `.yft` in one folder, all with the same name. That name becomes the ped's name in
+   GTA VI, or give another one with `--name`.
+2. Run the command. For a second ped, run it again with the same `-o`.
+3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder.
+4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
+5. Spawn the ped by its name, with a trainer or a script.
+
+- `--to` names the game's ped it is built on, `cs_ricardo_diaz` if you don't say. It gives the skeleton, the walk and
+  the voice, so pick another one for a ped of another build. It has to wear one piece for its whole body.
+- The command lists what will look wrong and what it left out. The limits are those of `gta5 ped`, below, and the
+  folder it writes and its limits are those of `ped copy`, in "A new ped" above.
+- It takes a ped that is one `.ydd` with its textures in one `.ytd`. A ped that comes as a folder of many `.ydd` files,
+  one for each piece of clothing, is refused.
+
 `vicerpf gta5 ped ped.ydd --donor part.zdd --skeleton body.zft -o <mod folder>/stream/part.zdd` puts a GTA V ped's body in
 a part of a stock GTA VI ped, the donor. It moves the body onto the donor's bones, so it walks with the game's own
 animations. Seen in game under larp (2026-12-22): one ped mod in the place of a stock ped that is a single part. It stood
@@ -1506,7 +1529,7 @@ and walked with no stretched limbs.
   there is more than one, because the others will look wrong without `--picture`.
 - `--picture face.png` puts up to 16 of the ped's textures next to each other in one PNG of 1024 x 1024, and moves the
   body onto it. Put the PNG in your mod in the place of the donor's colour picture. The textures come from the `.ytd` of
-  the same name next to the `.ydd`, or the one given with `--ytd`. This is only tested offline.
+  the same name next to the `.ydd`, or the one given with `--ytd`. Seen in game under larp (2026-12-23) on two peds.
 - A texture that isn't in the `.ytd` or can't be read is grey in the picture, and the command says which. Textures
   inside the `.ydd` aren't read. See-through places, for example the ends of hair, come out solid.
 - Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs

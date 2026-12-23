@@ -247,6 +247,30 @@ enum Gta5Cmd {
         #[arg(short, long)]
         out: PathBuf,
     },
+    /// A GTA V ped as one more ped of GTA VI, under its own name: its body goes on the bones of one of the game's peds, so
+    /// it walks with the game's animations, and no ped of the game changes
+    AddonPed {
+        /// The ped's .ydd, or the folder it is in. The ped is one .ydd with its .ytd and .yft beside it
+        ped: PathBuf,
+        /// The game's ped to build it on: one that wears a single piece
+        #[arg(long, default_value = "cs_ricardo_diaz")]
+        to: String,
+        /// The new ped's name: 1 to 24 of a to z, 0 to 9 and _ (default: the name of the .ydd)
+        #[arg(long)]
+        name: Option<String>,
+        /// The ped's .yft, which has the bones (default: the one of the same name next to the .ydd)
+        #[arg(long)]
+        yft: Option<PathBuf>,
+        /// The ped's textures (default: the .ytd of the same name next to the .ydd)
+        #[arg(long)]
+        ytd: Option<PathBuf>,
+        /// The game folder
+        #[arg(long)]
+        game: PathBuf,
+        /// The folder to write; one with peds this command or `ped copy` wrote gets the ped added to it
+        #[arg(short, long)]
+        out: PathBuf,
+    },
     /// A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd), or with --map its textures for GTA VI's texture stores,
     /// where a car's body textures are; textures GTA VI has no match for are listed
     Textures {
@@ -1397,7 +1421,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mod { cmd: ModCmd::Pack { game, .. } | ModCmd::Install { game, .. } | ModCmd::Uninstall { game, .. } | ModCmd::Order { game, .. } | ModCmd::Redeploy { game, .. } | ModCmd::Check { game, .. } | ModCmd::Reads { game, .. } | ModCmd::Live { game, .. } } => game.clone(),
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
-        Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } } => game.clone(),
+        Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } | Gta5Cmd::AddonPed { game, .. } } => game.clone(),
         Cmd::Ped { cmd: PedCmd::Copy { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: Some(game), .. } } => game.clone(),
@@ -1566,7 +1590,11 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
-        Cmd::Ped { cmd: PedCmd::Copy { game, donor, name, out, body, picture } } => newped::copy(&ctx, &newped::Copy { game: &game, donor: &donor, name: &name, out: &out, body: body.as_deref(), picture: picture.as_deref() }),
+        Cmd::Ped { cmd: PedCmd::Copy { game, donor, name, out, body, picture } } => {
+            let picture = picture.map(|p| std::fs::read(&p).with_context(|| format!("reading {}", p.display()))).transpose()?;
+            newped::copy(&ctx, &newped::Copy { game: &game, donor: &donor, name: &name, out: &out, body: body.as_deref().map(newped::Body::Folder), picture, notes: Vec::new() })
+        }
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, to, name, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, to: &to, name: name.as_deref(), yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: false } } => modpack::pack(&ctx, &game, &src, &out),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: true } } => {
             for w in modpack::pack_loose(&ctx, &game, &src, &out)? {
