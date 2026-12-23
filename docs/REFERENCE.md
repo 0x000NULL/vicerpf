@@ -1490,8 +1490,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   the game were on the banshee. None on the zion2 has been tried yet.
 - The boxville is for vans, and you have to ask for it with `--donor boxville`. One van made this way has been driven in
   the game with a test loader. When a car's wheelbase is closer to the boxville's, the command says so.
-- `--donor stanier` still works, but a car on it looks wrong for now. In the game the lamps stayed dark and the windows
-  couldn't be seen. The wheels move more in a crash than the stock car's. How its trim looks has not been checked yet.
+- `--donor stanier` still works, but a car on it looks wrong for now. On a test car in the game the windows couldn't be
+  seen. The wheels move more in a crash than the stock car's. How its trim and rims look has not been checked yet.
+- The head lamps stay dark on all the cars tried so far, on the banshee and on the stanier.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
   other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
