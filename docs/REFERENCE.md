@@ -1497,7 +1497,7 @@ vicerpf gta5 addon-ped "C:\Mods\my ped" --game "C:\Games\GTA6" -o my_peds
 ```
 
 1. Put the ped's `.ydd`, `.ytd` and `.yft` in one folder, all with the same name. That name becomes the ped's name in
-   GTA VI, or give another one with `--name`.
+   GTA VI, or give another one with `--name`. Files ending in `_p` have the ped's hats and glasses, which are left out.
 2. Run the command. For a second ped, run it again with the same `-o`.
 3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder.
 4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.

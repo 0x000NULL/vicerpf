@@ -312,7 +312,8 @@ pub struct Addon<'a> {
     pub out: &'a Path,
 }
 
-/// The ped's .ydd: `ped` itself, or the only one in the folder `ped`.
+/// The ped's .ydd: `ped` itself, or the only one in the folder `ped`. `man_p.ydd` next to `man.ydd` has the hats and
+/// glasses of `man`, which are left out.
 fn body_file(ped: &Path) -> Result<PathBuf> {
     if !ped.is_dir() {
         return Ok(ped.to_path_buf());
@@ -325,6 +326,9 @@ fn body_file(ped: &Path) -> Result<PathBuf> {
         }
     }
     found.sort();
+    let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    let stems: BTreeSet<String> = found.iter().map(|p| stem(p)).collect();
+    found.retain(|p| !stem(p).strip_suffix("_p").is_some_and(|s| stems.contains(s)));
     match &found[..] {
         [one] => Ok(one.clone()),
         [] => bail!("{} has no .ydd: give the folder with the ped's .ydd, .ytd and .yft in it", ped.display()),
@@ -519,6 +523,8 @@ mod tests {
         std::fs::write(dir.join("Man.YDD"), b"").unwrap();
         std::fs::write(dir.join("man.ytd"), b"").unwrap();
         assert_eq!(body_file(&dir).unwrap(), dir.join("Man.YDD"));
+        std::fs::write(dir.join("man_p.ydd"), b"").unwrap();
+        assert_eq!(body_file(&dir).unwrap(), dir.join("Man.YDD"), "its hats and glasses are not a second ped");
         std::fs::write(dir.join("other.ydd"), b"").unwrap();
         assert!(error(&dir).ends_with("has 2 .ydd files, give one of them: Man.YDD, other.ydd"));
         assert_eq!(body_file(&dir.join("other.ydd")).unwrap(), dir.join("other.ydd"));
