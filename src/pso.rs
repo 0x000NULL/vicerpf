@@ -1206,7 +1206,7 @@ fn grown(d: &[u8], virt: u64, x: &roxmltree::Document) -> Result<Option<(Vec<u8>
 /// pair's slot puts it and no longer marked; None when it marks none. The pair's value is a copy of what the last pair of
 /// its shape points at, and takes the item's values after, as any item does. The slot is the first free one of the key's
 /// group (`key_hash`), or of the next group with room: so on every pair of the maps of 1.0.2.1 looked at (`the_games_hash_maps_keep_their_keys_in_place`), none of which is more than 7/8 full.
-// shortcut: a map that would be more than 7/8 full is refused, not made larger; grow the table once a map needs it
+/// A map without room for it is made larger first (`rehashed`), and the item is then still marked.
 fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String)>> {
     let x = roxmltree::Document::parse(xml).context("reading the XML")?;
     let marked = |n: &roxmltree::Node| n.has_attribute("key") && matches!(n.attribute("new"), Some("1" | "true"));
@@ -1235,6 +1235,9 @@ fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String
     let from = o.children().filter(|c| c.is_element()).collect::<Vec<_>>().into_iter().rposition(|p| like(item, p)).with_context(|| format!("line {line}: no pair of the map has the shape of this one (its types and array sizes): copy one whole"))?;
     let text = item.attribute("key").unwrap();
     ensure!(!doc.be, "line {line}: a map of the older form cannot get pairs");
+    if (m.slots.len() + 1) * 8 > doc.num(m.at, 4)? as usize * 16 * 7 {
+        return rehashed(&doc, d, virt as usize, m, xml, &kids(map).into_iter().map(|n| x.get_node(n).unwrap().range()).collect::<Vec<_>>()).with_context(|| format!("line {line}: making the map larger")).map(Some);
+    }
     let src = m.slots[from];
     let (klen, pair, voff) = (m.klen, m.pair, m.voff);
     let key = doc.parse_key(text, &Leaf { at: src, ty: m.key.ty, len: klen, extra: m.key.extra }).with_context(|| format!("line {line}: the key"))?;
@@ -1252,7 +1255,6 @@ fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String
     ensure!(groups.is_power_of_two(), "line {line}: a map of {groups} groups cannot get pairs");
     let (_, table, _) = after.reference(after.ref_at(m.at + 8)?)?.context("a map without its groups")?;
     let count = after.num(m.at + 4, 4)? as u32;
-    ensure!((count as usize + 1) * 8 <= groups * 16 * 7, "line {line}: the map has {count} pairs and no room for another");
     let mut k = [0u8; 8];
     k[..klen].copy_from_slice(&key);
     let h = key_hash(m.key.ty, u64::from_le_bytes(k));
@@ -1286,6 +1288,59 @@ fn paired(d: &[u8], virt: u64, xml: &str) -> Result<Option<(Vec<u8>, u64, String
         out.insert_str(at, &text);
     }
     Ok(Some((cur, v as u64, out)))
+}
+
+/// `d` with the hash map `m` in a table of twice the groups at the end of its block, each pair where its key puts it
+/// there, and `xml` with the map's items (`items`: where each old one is in it) in that order. A pair's bytes stay as they
+/// are: a reference is a block and a place in it. The old table is left as an empty one.
+fn rehashed(doc: &Doc, d: &[u8], virt: usize, m: &Pairs, xml: &str, items: &[std::ops::Range<usize>]) -> Result<(Vec<u8>, u64, String)> {
+    let groups = doc.num(m.at, 4)? as usize;
+    ensure!(groups.is_power_of_two(), "a map of {groups} groups cannot get pairs");
+    ensure!(items.len() == m.slots.len(), "{} items in the XML, {} pairs in the map", items.len(), m.slots.len());
+    let refr = doc.ref_at(m.at + 8)?;
+    let (_, old, _) = doc.reference(refr)?.context("a map without its groups")?;
+    let step = 16 + 16 * m.pair;
+    let empty = |groups: usize| {
+        let mut t = vec![0u8; groups * step];
+        t.chunks_mut(step).for_each(|g| g[..16].fill(0x80));
+        t
+    };
+    let mut table = empty(groups * 2);
+    let mut at = Vec::new();
+    for (i, &s) in m.slots.iter().enumerate() {
+        let mut k = [0u8; 8];
+        k[..m.klen].copy_from_slice(&d[s..s + m.klen]);
+        let h = key_hash(m.key.ty, u64::from_le_bytes(k));
+        let (g, free) = (0..groups * 2)
+            .map(|i| ((h >> 7) as usize).wrapping_add(i) & (groups * 2 - 1))
+            .find_map(|g| (0..16).find(|&k| table[g * step + k] == 0x80).map(|k| (g * step, k)))
+            .context("a map without a free slot")?;
+        table[g + free] = (h & 0x7F) as u8;
+        let slot = g + 16 + free * m.pair;
+        table[slot..slot + m.pair].copy_from_slice(&d[s..s + m.pair]);
+        at.push((slot, i));
+    }
+    at.sort_unstable();
+    let mut cur = d.to_vec();
+    cur.get_mut(old..old + groups * step).context("a map's groups are past the end")?.copy_from_slice(&empty(groups));
+    let bi = (refr & 0xF_FFFF) as usize;
+    // the game reads a group's control bytes 16 at a time
+    let unit = (1..=16).map(|k| k * doc.unit(bi)).find(|u| u % 16 == 0).unwrap();
+    let (mut out, nv, start, (from, by)) = append(doc, &cur, virt, bi, &table, unit)?;
+    let h = if m.at >= from { m.at + by } else { m.at };
+    out[h..h + 4].copy_from_slice(&(groups as u32 * 2).to_le_bytes());
+    out[h + 8..h + 16].copy_from_slice(&((refr & 0xFF00_0000_0000_0000) | (start as u64) << 20 | bi as u64).to_le_bytes());
+    if out.starts_with(b"PSIN") {
+        checksum(&mut out);
+    }
+    let (mut text, mut end) = (String::with_capacity(xml.len()), 0);
+    for (r, &(_, i)) in items.iter().zip(&at) {
+        text.push_str(&xml[end..r.start]);
+        text.push_str(&xml[items[i].clone()]);
+        end = r.end;
+    }
+    text.push_str(&xml[end..]);
+    Ok((out, nv as u64, text))
 }
 
 /// `d` without the items `xml` marks `<Item delete="1">`, and `xml` without them; None when it marks
@@ -2093,7 +2148,38 @@ pub(crate) mod tests {
         // 28 of the 32 places are the most
         let many = |n: u32| (0..n).map(|k| item(&format!("0x{:08X}", 0x200 + k), k + 40)).collect::<String>();
         assert_eq!(to_xml(&apply(&d, 0, &at(end, &many(12))).unwrap(), 0, &Dict(&none)).unwrap().unwrap().matches("<Item key=").count(), 28);
-        assert!(e(at(end, &many(13))).contains("no room for another"));
+        // one more, or 40 more: the map gets twice the groups, and each pair keeps its value
+        for n in [13u32, 40, 100] {
+            let g = apply(&d, 0, &at(end, &many(n))).unwrap();
+            let y = to_xml(&g, 0, &Dict(&none)).unwrap().unwrap();
+            assert_eq!(y.matches("<Item key=").count(), 16 + n as usize);
+            let one = |xml: &str, key: &str| {
+                let i = xml.find(&format!("<Item key=\"{key}\">")).unwrap();
+                xml[i..i + xml[i..].find("</Item>").unwrap()].to_string()
+            };
+            for key in ["0x00000005".to_string(), "0x00000080".into(), "0x0000008E".into()] {
+                assert_eq!(one(&y, &key), one(&x, &key));
+            }
+            for k in 0..n {
+                let key = format!("0x{:08X}", 0x200 + k);
+                assert_eq!(one(&y, &key), one(&item(&key, k + 40).replace("new=\"1\" ", ""), &key));
+            }
+            // every pair is in the group its key puts it in, or a later one with room; the XML is the file's own
+            let doc = Doc::parse(&g, 0).unwrap().unwrap();
+            let m = own_all(&doc).unwrap().2.remove(0);
+            let groups = doc.num(m.at, 4).unwrap() as usize;
+            assert!(groups.is_power_of_two() && (16 + n as usize) * 8 <= groups * 16 * 7 && (16 + n as usize) * 16 > groups * 16 * 7, "{groups}");
+            assert_eq!(doc.num(m.at + 4, 4).unwrap() as usize, 16 + n as usize);
+            let table = doc.reference(doc.ref_at(m.at + 8).unwrap()).unwrap().unwrap().1;
+            assert_eq!(table % 16, doc.blocks[0].1 % 16);
+            for &s in &m.slots {
+                let h = u32::from_le_bytes(g[s..s + 4].try_into().unwrap());
+                let (at, home) = ((s - table) / 0x110, (h >> 7) as usize & (groups - 1));
+                assert_eq!(g[table + at * 0x110 + (s - table - at * 0x110 - 16) / 16], (h & 0x7F) as u8);
+                assert!((home..).take_while(|q| q & (groups - 1) != at).all(|q| (0..16).all(|k| g[table + (q & (groups - 1)) * 0x110 + k] != 0x80)));
+            }
+            assert_eq!(apply(&g, 0, &y).unwrap(), g);
+        }
     }
 
     /// A copied item gets a hash map of its own: the same keys in the same slots, and values that change apart, both where

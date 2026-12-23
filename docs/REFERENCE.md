@@ -623,9 +623,9 @@ UTF-8. A refusal names the file and says what to give instead.
   end moves every item after it one place on, and nothing else is renumbered: a value elsewhere that
   points at those items by their index (a parent index, for example) must be changed by hand. A hash map takes a new
   pair the same way: `<Item new="1" key="...">`, anywhere among the others. The key can be a hash, a name or a number,
-  as the others in the map are. A map that would be more than 7/8 full is
-  refused, and so are a first pair in an empty map (`n="0"`) and a changed key. A new pair in the mount table (`appdata0.rpf/install.dat`) works in the game: it mounts a pack of your own, whose change set then
-  runs. That needs mod loader v0.2.6 or newer: with an older one the game does not find the added archive, and stops at start if the pack is in the start-up set. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
+  as the others in the map are. A map that would be more than 7/8 full gets twice the room,
+  and its pairs then come in another order (not tried in the game yet). A first pair in an empty map (`n="0"`) and a changed key are refused. A new pair in the mount table (`appdata0.rpf/install.dat`) works in the game: it mounts a pack of your own, whose change set then
+  runs. That needs a mod loader newer than v0.2.5: with v0.2.5 or older the game does not find the added archive, and stops at start if the pack is in the start-up set. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
   (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
   text and attributes change, and elements can be added or removed. An attribute's string holds up to
