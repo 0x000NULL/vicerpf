@@ -1611,6 +1611,8 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   until the player had gone 400 m away and come back.
 - Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Leave those out with
   `--skip <folder or file>`, as in `--skip vanilla`. The command names collision that reaches far past the models.
+- A map can have up to 4,096 collision files and 512 MB of collision, with a copy for each place an interior stands. With
+  more, the command stops and writes nothing.
 - Trees and grass of the game stay where they are, also inside a house. Pick a clear spot.
 - One map can be in the game at a time. Lights, doors that open, sounds and water are left out.
 

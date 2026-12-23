@@ -66,8 +66,8 @@ const MOST_PIXELS: u64 = 8192 * 8192;
 /// The most things a mod may place, and the most props they may become.
 const MOST_PLACED: usize = 100_000;
 
-/// The most collision files a map gets, and the most bytes of the mod's own collision that go into them. An interior that
-/// is placed many times has its own copy at each place.
+/// The most collision files a map gets, and the most bytes of collision in them and in its props. An interior that is
+/// placed many times has its own copy at each place.
 const MOST_GROUND: (usize, u64) = (4096, 512 << 20);
 
 /// Shaders whose picture is see-through or lies on another surface, for a file that does not say so itself (see
@@ -387,8 +387,8 @@ struct Piece {
     bounds: Box3,
     centre: [f32; 3],
     radius: f32,
-    /// the model's collision is in this one
-    solid: bool,
+    /// the bytes the model's collision takes, when it is in this one
+    solid: Option<u64>,
 }
 
 /// Where the collision that goes into a model comes from.
@@ -430,13 +430,25 @@ fn apart(a: Box3, b: Box3) -> f32 {
     (0..3).map(|k| (a.0[k] - b.1[k]).max(b.0[k] - a.1[k])).fold(0.0, f32::max)
 }
 
-/// Stops before more collision is made than fits in memory. `sizes` has the bytes of each file, once for each place: first
-/// of the mod's own files, then of the made ones.
-fn not_too_much(sizes: impl Iterator<Item = u64>) -> Result<()> {
-    let (n, bytes) = sizes.fold((0, 0u64), |(n, b), s| (n + 1, b.saturating_add(s)));
+/// Stops before more collision is made than fits in memory. `files` has the bytes of each file, once for each place: first
+/// of the mod's own files, then of the made ones. `in_props` is what the collision inside the props takes.
+fn not_too_much(files: impl Iterator<Item = u64>, in_props: u64) -> Result<()> {
+    let (n, bytes) = files.fold((0, in_props), |(n, b), s| (n + 1, b.saturating_add(s)));
     let (most, room) = MOST_GROUND;
-    ensure!(n <= most && bytes <= room, "the map would get {n} collision files with {} MB, and {most} and {} MB are the most: leave some out with --skip", bytes >> 20, room >> 20);
+    ensure!(n <= most, "the map would get {n} collision files, and {most} is the most: leave some out with --skip");
+    ensure!(bytes <= room, "the map would get more than {} MB of collision, which is the most: leave some out with --skip", room >> 20);
     Ok(())
+}
+
+/// What to say about the floors of a map with `files` collision files of its own, when `solid` of its `models` have
+/// collision inside.
+fn floors(files: usize, solid: usize, models: usize) -> Option<String> {
+    match solid {
+        _ if files > 0 => None,
+        0 => Some("WARNING: the mod has no collision that fits, so you may fall through its floors".into()),
+        n if n < models => Some(format!("only {n} of {models} models have collision, so check the floors")),
+        _ => None,
+    }
 }
 
 /// Points the prop's three texture parameters at its own pictures.
@@ -550,10 +562,10 @@ fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], don
             blocks[o..o + 4 * n].copy_from_slice(&f[..n].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
         }
         blocks[INSIDE..INSIDE + 8].fill(0);
-        let mut has = false;
+        let mut has = None;
         if let Some((d, file)) = solid.take() {
             match zbn::inside(&blocks, virt, &d, &bound::IDENTITY) {
-                Ok((b, v, _)) => (blocks, virt, from, has) = (b, v, file, true),
+                Ok((b, v, _)) => (has, blocks, virt, from) = (Some((b.len() - blocks.len()) as u64), b, v, file),
                 Err(e) => notes.push(format!("{name}: its own collision is left out, so you fall through it: {e:#}")),
             }
         }
@@ -562,7 +574,7 @@ fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], don
     if solid.is_some() {
         notes.push(format!("{name}: none of its parts could be converted, so its collision is left out too"));
     }
-    if let (Some((stem, ground)), true) = (lies, out.iter().any(|p| p.solid)) {
+    if let (Some((stem, ground)), true) = (lies, out.iter().any(|p| p.solid.is_some())) {
         let shape = out.iter().fold(place::NOTHING, |b, p| place::join(b, p.bounds));
         let far = apart(ground, shape);
         if far > FAR {
@@ -679,13 +691,16 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     let [donor] = place::starts(ctx, game, [(PROPS, &format!("{PROP}.zdr"))])?;
     let mut props: BTreeMap<u32, Vec<Piece>> = BTreeMap::new();
     let mut used = HashSet::new();
-    let mut all = 0;
+    let (mut all, mut in_props) = (0, 0);
     for (&model, (times, archetypes)) in &models {
         let archetypes: Vec<_> = archetypes.iter().map(|a| m.types.get(a)).collect();
         match pieces(set, &m, model, &archetypes, &donor, &mut pictures, &mut left, &mut notes) {
             Ok((l, file)) => {
                 all += times * l.len();
                 ensure!(all <= MOST_PLACED, "the map would place more than {MOST_PLACED} props: leave some out with --skip");
+                // models that name the same file have a copy each
+                in_props += l.iter().filter_map(|p| p.solid).sum::<u64>();
+                not_too_much(std::iter::empty(), in_props)?;
                 props.insert(model, l);
                 used.extend(file);
             }
@@ -734,8 +749,13 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     let mut solid: Vec<Vec<u8>> = Vec::new();
     let grounds = solids(&m, &rooms, &used, spot, &mut left);
     // one that is gone is reported below
-    not_too_much(grounds.iter().map(|g| std::fs::metadata(&g.1).map_or(0, |f| f.len())))?;
+    not_too_much(grounds.iter().map(|g| std::fs::metadata(&g.1).map_or(0, |f| f.len())), in_props)?;
+    let mut bad = HashSet::new();
     for (stem, path, spot) in grounds {
+        // an interior can be placed many times
+        if bad.contains(&path) {
+            continue;
+        }
         match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|d| zbn::convert(&d, &spot.matrix())) {
             Ok((made, _)) => {
                 let g = ground_box(&made)?;
@@ -745,9 +765,12 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
                 }
                 solid.push(made);
                 // a small .ybn can unpack to a big one
-                not_too_much(solid.iter().map(|d| d.len() as u64))?;
+                not_too_much(solid.iter().map(|d| d.len() as u64), in_props)?;
             }
-            Err(e) => notes.push(format!("{stem}.ybn is left out, so you fall through what it was for: {e:#}")),
+            Err(e) => {
+                notes.push(format!("{stem}.ybn is left out, so you fall through what it was for: {e:#}"));
+                bad.insert(path);
+            }
         }
     }
 
@@ -811,7 +834,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         "files": in_package,
     });
     files.insert(MANIFEST.into(), format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes());
-    let with = props.values().flatten().filter(|p| p.solid).count();
+    let with = props.values().flatten().filter(|p| p.solid.is_some()).count();
     write_folder(out, &files, |tmp| {
         for (n, want) in &sizes {
             let (a, _) = ctx.open_unmapped(&format!("{}/data/{n}.rpf", tmp.join(PACK_FILE).display())).with_context(|| format!("reading back {n}"))?;
@@ -840,9 +863,10 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         }
         left.iter().for_each(|(why, n)| println!("  left out: {n} {why}"));
         notes.iter().for_each(|n| println!("  {n}"));
-        if solid.is_empty() {
-            let but = if with > 0 { " but that of its props" } else { "" };
-            println!("  WARNING: the mod has no collision that fits{but}, so you may fall through its floors");
+        let models = props.values().filter(|l| !l.is_empty());
+        let hard = models.clone().filter(|l| l.iter().any(|p| p.solid.is_some())).count();
+        if let Some(say) = floors(solid.len(), hard, models.count()) {
+            println!("  {say}");
         }
         println!("Put it in the game in two steps, with the game closed:");
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
@@ -979,9 +1003,20 @@ mod tests {
         let rooms = stands(&m, &mut Left::new()).unwrap().1;
         let l = solids(&m, &rooms, &HashSet::new(), Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 }, &mut Left::new());
         assert_eq!(l.len(), 5000);
-        assert!(not_too_much(l.iter().map(|_| 100)).is_err());
-        assert!(not_too_much([1 << 20; 512].into_iter()).is_ok() && not_too_much([1 << 20; 513].into_iter()).is_err());
-        assert!(not_too_much([u64::MAX; 2].into_iter()).is_err());
+        assert!(not_too_much(l.iter().map(|_| 100), 0).is_err());
+        assert!(not_too_much([1 << 20; 512].into_iter(), 0).is_ok() && not_too_much([1 << 20; 513].into_iter(), 0).is_err());
+        assert!(not_too_much([u64::MAX; 2].into_iter(), 0).is_err());
+        // the copies inside the props count too
+        assert!(not_too_much([1 << 20; 256].into_iter(), 256 << 20).is_ok() && not_too_much([1 << 20; 256].into_iter(), 257 << 20).is_err());
+        assert!(not_too_much(std::iter::empty(), 513 << 20).is_err());
+    }
+
+    #[test]
+    fn it_warns_of_floors_only_when_nothing_is_solid() {
+        assert!(floors(0, 0, 3).unwrap().starts_with("WARNING"));
+        assert_eq!(floors(0, 1, 3).unwrap(), "only 1 of 3 models have collision, so check the floors");
+        assert_eq!(floors(0, 3, 3), None);
+        assert_eq!(floors(1, 0, 3), None);
     }
 
     #[test]
