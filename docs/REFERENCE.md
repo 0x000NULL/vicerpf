@@ -1498,10 +1498,9 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   tried yet.
 - The boxville is for vans, and you have to ask for it with `--donor boxville`. One van made this way has been driven in
   the game with a test loader. When a car's wheelbase is closer to the boxville's, the command says so.
-- `--donor stanier` still works, but a car on it looks wrong for now. On a test car in the game the windows couldn't be
+- `--donor stanier` still works, but it isn't right yet. On a test car in the game the windows couldn't be
   seen. The wheels move more in a crash than the stock car's. How its trim and rims look has not been checked yet.
-- The head lamps stay dark on all the cars tried so far, on the banshee and on the stanier. Their covers were black too.
-  That should be fixed now, but it has not been tried in the game yet.
+- The lights of a converted car haven't been tested.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
   other files, and this command does not change them. The collision and the rider's place stay the double's too, and the
@@ -1866,7 +1865,7 @@ vicerpf mod install <game folder> mymod
   `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
   files out with OpenIV first.
 - `--to` is the game's car to build on: `banshee` for a car, `boxville` for a van or `double` for a motorbike. `stanier`
-  works too, but a car on it looks wrong for now (see `gta5 body`). With `--body` it can be any car without a folding
+  still works, but it isn't right yet (see `gta5 body`). With `--body` it can be any car without a folding
   roof. Pick the one closest in size then, with the same doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock car's
   wheels go to the add-on's places and sizes too. That has not been tried in the game on the boxville yet. The double's

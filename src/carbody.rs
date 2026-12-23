@@ -1187,10 +1187,10 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
         format!("the collision {}is the donor's, so you can hit or walk through places where the two {} differ", if done.wheels.is_ok() { "of the body " } else { "" }, if donor.bike { "bikes" } else { "cars" }),
     ];
     if !donor.bike {
-        out.push("the head lamps stay dark on all the cars tried so far".to_string());
+        out.push("the lights of a converted car haven't been tested".to_string());
     }
     if donor.name == ROUGH {
-        out.insert(0, "cars on the stanier are not right yet: the windows can't be seen, and hits move the wheels more than on the stock car. The banshee looks better".to_string());
+        out.insert(0, "cars on the stanier are not right yet: on a test car in the game the windows couldn't be seen, and hits move the wheels more than on the stock car. The banshee looks better".to_string());
     }
     if (done.fit.scale - 1.0).abs() > 0.05 {
         let (what, better) = if donor.bike { ("bike", "") } else { ("car", ": a donor with a closer wheelbase keeps more of it") };
