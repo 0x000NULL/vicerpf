@@ -1931,7 +1931,8 @@ A hash map (type 117) takes a new pair, `<Item new="1" key="...">`, wherever it 
 (h >> 7) modulo the groups, where h is the key's hash (type 117, below), or the next one with room when that is full, and the slot is the group's first free one. That
 holds for all 419,983 pairs of the 18,719 maps in every 23rd entry of the package, and none of those maps is more than 7/8
 full. A pair that would pass that puts the map in a new table of twice the groups at the end of its block, where every
-pair is placed again by its key, and the old table stays as an empty one. The game has not been run with such a map yet.
+pair is placed again by its key, and the old table stays as an empty one. The game ran with the mount table grown that way: 59 pairs,
+and the props, map and peds of its three added packs were there.
 
 The PSO resources of the package (`pso_resource_survey` in src/pso/resource.rs; every resource of the
 types below read whole, and the first 20 of each archive of every other resource type, 85,992 in all,

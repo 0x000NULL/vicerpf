@@ -1,1 +1,1 @@
-You can now add as many pairs to a hash map as you like. Before, a full map was refused, so `install.dat` only had room for two packs of your own. A map that got larger has not been tried in the game yet.
+You can now add as many pairs to a hash map as you like. Before, a full map was refused, so `install.dat` only had room for two packs of your own. The game ran with three added packs in it. Larger maps in other files have not been tried in the game yet.

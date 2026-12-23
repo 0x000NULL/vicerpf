@@ -624,7 +624,7 @@ UTF-8. A refusal names the file and says what to give instead.
   points at those items by their index (a parent index, for example) must be changed by hand. A hash map takes a new
   pair the same way: `<Item new="1" key="...">`, anywhere among the others. The key can be a hash, a name or a number,
   as the others in the map are. A map that would be more than 7/8 full gets twice the room,
-  and its pairs then come in another order (not tried in the game yet). A first pair in an empty map (`n="0"`) and a changed key are refused. A new pair in the mount table (`appdata0.rpf/install.dat`) works in the game: it mounts a pack of your own, whose change set then
+  and its pairs then come in another order. The game ran with a mount table of 59 pairs, three packs of your own. A first pair in an empty map (`n="0"`) and a changed key are refused. A new pair in the mount table (`appdata0.rpf/install.dat`) works in the game: it mounts a pack of your own, whose change set then
   runs. That needs a mod loader newer than v0.2.5: with v0.2.5 or older the game does not find the added archive, and stops at start if the pack is in the start-up set. New pairs in other hash maps have not been tried in the game. New array items were: the colour table
   (`aeedada88c420773.zmt`) with 8 colours added to its 1,010.
 - `<entry>.xml` of an RBF0 file: the file is written again whole from the XML, so values, strings,
@@ -1300,7 +1300,7 @@ has to wear one piece for its whole body, or the command says so and writes noth
   in a new folder: the command refuses a folder made from another build.
 - Two mods that each bring a table of outfits don't add up: the game uses one of them. Put the peds in one folder.
 - With `--body` the donor's bump and mask pictures make way for flat ones of the game, they are painted for its own body.
-- The game's mount table has room for two more packs. All your peds are one pack, so one more mod with a pack fits.
+- All your peds are one pack. Mods with other packs fit next to it.
 - To take the peds out, run `vicerpf mod uninstall` first, then delete `pack\q` from the mods folder.
 
 ## GTA V mods
