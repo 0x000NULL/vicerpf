@@ -43,9 +43,14 @@ pub struct Mesh {
 
 /// The mesh shapes of a `.zbn` resource, children of kind 6 followed down; shapes of other kinds are left out.
 pub fn meshes(d: &[u8], virt: usize) -> Result<Vec<Mesh>> {
+    meshes_at(d, virt, 0)
+}
+
+/// The same of the shape at `o`: a model has its own inside (`.zdr` root +0xC8).
+pub fn meshes_at(d: &[u8], virt: usize, o: usize) -> Result<Vec<Mesh>> {
     let r = R { d, virt };
     let mut out = Vec::new();
-    shape(&r, 0, &IDENTITY, 0, &mut 0, &mut out)?;
+    shape(&r, o, &IDENTITY, 0, &mut 0, &mut out)?;
     Ok(out)
 }
 

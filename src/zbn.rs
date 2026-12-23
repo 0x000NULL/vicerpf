@@ -23,7 +23,7 @@ use crate::{ydr, ytd};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use vicerpf_core::write::grown;
+use vicerpf_core::write::{self, grown};
 
 /// The version of a GTA V `.ybn`.
 pub const YBN: u32 = 43;
@@ -448,13 +448,16 @@ impl Out {
         self.floats(o, &b.0);
         self.put(o + 0x0C, &1u32.to_le_bytes());
         self.floats(o + 0x10, &[b.1[0], b.1[1], b.1[2], MARGIN, mid[0], mid[1], mid[2], MARGIN / 2.0]);
-        self.floats(o + 0x30, &back.map(|s| 1.0 / s));
-        self.floats(o + 0x40, &back);
+        self.floats(o + 0x30, &[1.0 / back[0], 1.0 / back[1], 1.0 / back[2], 1.0 / MARGIN_STEP]);
+        self.floats(o + 0x40, &[back[0], back[1], back[2], MARGIN_STEP]);
         self.ptr(o + 0x50, rows);
         self.put(o + 0x58, &[(nodes.len() as u32).to_le_bytes(), (nodes.len() as u32).to_le_bytes()].concat());
         o
     }
 }
+
+/// The fourth number of a step: what one is over half the margin, as the game's own files have it.
+const MARGIN_STEP: f32 = MARGIN / 2.0 / 32767.0;
 
 /// What one step of a 16-bit position is over the box `b`.
 fn scale(b: &Box3) -> [f32; 3] {
@@ -608,7 +611,7 @@ fn write_mesh(out: &mut Out, m: &Mesh, which: &[usize], notes: &mut Notes, wrote
     let o = out.add(&[0; 0x150]);
     out.head(o, [5, 0x41], &b, mid, far + MARGIN);
     out.put(o + 0x84, &(vertices.len() as u32).to_le_bytes());
-    out.floats(o + 0x90, &step);
+    out.floats(o + 0x90, &[step[0], step[1], step[2], MARGIN_STEP]);
     out.floats(o + 0xA0, &[mid[0], mid[1], mid[2], MARGIN / 2.0]);
     out.put(o + 0xD0, &[(vertices.len() as u32).to_le_bytes(), (prims.len() as u32).to_le_bytes()].concat());
     out.put(o + 0xDA, &[1]);
@@ -629,8 +632,20 @@ type Wrote<'a> = (&'a Mesh, Vec<(Vec<Prim>, [f32; 3])>);
 
 /// The meshes as a `.zbn` resource, all of it virtual block.
 fn write(meshes: &[Mesh]) -> Result<(Vec<u8>, Notes, Vec<Wrote<'_>>)> {
-    let (mut out, mut notes, mut all) = (Out::default(), Notes::default(), Vec::new());
+    let mut out = Out::default();
     let (root, page) = (out.add(&[0; 0xB0]), out.add(&[0; 0x20]));
+    let (notes, all) = group(&mut out, root, meshes)?;
+    out.ptr(root + 0x08, page);
+    let len = grown(out.d.len(), out.d.len(), &out.parts);
+    out.d.resize(len, 0);
+    // one memory block, or two when it is whole 64 KiB and a rest
+    out.put(page + 8, &[if len > 0x1_0000 && len % 0x1_0000 != 0 { 2 } else { 1 }]);
+    Ok((out.d, notes, all))
+}
+
+/// The meshes as the kind 6 shape at `root`, whose 0xB0 bytes are there.
+fn group<'a>(out: &mut Out, root: usize, meshes: &'a [Mesh]) -> Result<(Notes, Vec<Wrote<'a>>)> {
+    let (mut notes, mut all) = (Notes::default(), Vec::new());
     // place, box, sphere's centre and flags of each
     let mut children = Vec::new();
     for m in meshes.iter().filter(|m| !m.prims.is_empty()) {
@@ -641,7 +656,7 @@ fn write(meshes: &[Mesh]) -> Result<(Vec<u8>, Notes, Vec<Wrote<'_>>)> {
         tree.build(&mut order, 0);
         let mut wrote = Vec::new();
         for (_, first, n) in tree.nodes.iter().filter(|n| n.2 > 0) {
-            if let Some(c) = write_mesh(&mut out, m, &order[*first..first + n], &mut notes, &mut wrote)? {
+            if let Some(c) = write_mesh(out, m, &order[*first..first + n], &mut notes, &mut wrote)? {
                 let (flags, known) = pair(m.flags);
                 if !known {
                     *notes.flags.entry(m.flags).or_default() += 1;
@@ -666,7 +681,6 @@ fn write(meshes: &[Mesh]) -> Result<(Vec<u8>, Notes, Vec<Wrote<'_>>)> {
     let off: [f32; 3] = std::array::from_fn(|k| (children.iter().map(|c| ((c.0 .2[k] - heavy[k]) as f64).powi(2)).sum::<f64>() / n as f64) as f32);
     out.floats(root + 0x50, &heavy);
     out.floats(root + 0x60, &[1.0 + off[1] + off[2], 1.0 + off[0] + off[2], 1.0 + off[0] + off[1], n as f32]);
-    out.ptr(root + 0x08, page);
     let list = out.add(&children.iter().flat_map(|c| (0x5000_0000 + c.0 .0 as u64).to_le_bytes()).collect::<Vec<u8>>());
     let mut own = IDENTITY;
     own[15] = 0.0;
@@ -687,16 +701,11 @@ fn write(meshes: &[Mesh]) -> Result<(Vec<u8>, Notes, Vec<Wrote<'_>>)> {
         let to = out.tree(&b, &tree.nodes);
         out.ptr(root + 0xA0, to);
     }
-    let len = grown(out.d.len(), out.d.len(), &out.parts);
-    out.d.resize(len, 0);
-    // one memory block, or two when it is whole 64 KiB and a rest
-    out.put(page + 8, &[if len > 0x1_0000 && len % 0x1_0000 != 0 { 2 } else { 1 }]);
-    Ok((out.d, notes, all))
+    Ok((notes, all))
 }
 
-/// Reads `z` back and compares each primitive with the one it was made from.
-fn check(z: &[u8], all: &[Wrote]) -> Result<()> {
-    let back = bound::meshes(z, z.len())?;
+/// Compares each primitive read back with the one it was made from.
+fn check(back: Vec<bound::Mesh>, all: &[Wrote]) -> Result<()> {
     let from: Vec<_> = all.iter().flat_map(|(m, w)| w.iter().map(move |w| (m, w))).collect();
     ensure!(back.len() == from.len(), "{} meshes read back, of {}", back.len(), from.len());
     for (i, (b, (m, (prims, step)))) in back.iter().zip(from).enumerate() {
@@ -718,16 +727,63 @@ fn check(z: &[u8], all: &[Wrote]) -> Result<()> {
 pub fn convert(d: &[u8], to: &[f32; 16]) -> Result<(Vec<u8>, Notes)> {
     let meshes = read(d, to)?;
     let (z, notes, all) = write(&meshes)?;
-    check(&z, &all).context("the .zbn made is wrong, so nothing was written")?;
+    bound::meshes(&z, z.len()).and_then(|b| check(b, &all)).context("the .zbn made is wrong, so nothing was written")?;
     Ok(([&b"VRES"[..], &[1, z.len() as u32, 0].map(u32::to_le_bytes).concat(), &z].concat(), notes))
 }
 
-/// `vicerpf gta5 collision`: writes the `.zbn` to `out`, moved to `spot`, and says what was left out or changed.
-pub fn print(from: &Path, out: &Path, spot: Option<Spot>, json: bool) -> Result<()> {
+/// Where a model's root points to its collision.
+const INSIDE: usize = 0xC8;
+
+/// The collision of GTA V's `d` (a `.ybn` or a `.ydr`), moved by `to`, inside a GTA VI model: `zdr` is a decoded `.zdr`
+/// whose virtual block is `virt` bytes. Gives the two blocks, the new size of the virtual one, and the notes. The
+/// collision goes after what is there, so nothing of the model moves. What collision it had stays in the file, unused.
+pub fn inside(zdr: &[u8], virt: usize, d: &[u8], to: &[f32; 16]) -> Result<(Vec<u8>, usize, Notes)> {
+    ensure!(virt % 16 == 0 && virt >= 0x100 && virt <= zdr.len(), "a virtual block of {virt} bytes in a .zdr of {}: it is damaged", zdr.len());
+    let r = R { d: zdr, virt };
+    ensure!(r.ptr(0x50)?.is_some() && r.ptr(0x08)?.is_some(), "no model at its start: give a .zdr");
+    r.ptr(INSIDE).context("no model at its start: give a .zdr")?;
+    let meshes = read(d, to)?;
+    let mut out = Out { d: zdr[..virt].to_vec(), parts: Vec::new() };
+    let root = out.add(&[0; 0xB0]);
+    let (notes, all) = group(&mut out, root, &meshes)?;
+    out.ptr(INSIDE, root);
+    // the model's page map has a slot for each memory block it had, so it keeps as many: whole 64 KiB are one, and with
+    // a rest two
+    let two = |len: usize| len > 0x1_0000 && len % 0x1_0000 != 0;
+    let mut len = grown(virt, out.d.len(), &out.parts);
+    if two(virt) && !two(len) {
+        len += 16;
+    }
+    ensure!(len < 0x1000_0000, "the model would be {} MB with this collision, too large for its pointers", len >> 20);
+    out.d.resize(len, 0);
+    out.d.extend(&zdr[virt..]);
+    bound::meshes_at(&out.d, len, root).and_then(|b| check(b, &all)).context("the collision made is wrong, so nothing was written")?;
+    Ok((out.d, len, notes))
+}
+
+/// `inside` for a file: a loose resource (`RSC8`) or a sized one (`VRES`), and the same kind comes out.
+fn into_file(zdr: &[u8], d: &[u8], to: &[f32; 16]) -> Result<(Vec<u8>, Notes)> {
+    if let Some((virt, blocks)) = crate::modpack::sized(zdr) {
+        let (blocks, virt, notes) = inside(blocks, virt as usize, d, to)?;
+        return Ok(([&b"VRES"[..], &[1, virt as u32, (blocks.len() - virt) as u32].map(u32::to_le_bytes).concat(), &blocks].concat(), notes));
+    }
+    let (virt, blocks) = write::read_loose(zdr).context("give a .zdr from `vicerpf cat --loose`, or a sized resource file")?;
+    let (blocks, virt, notes) = inside(blocks, virt as usize, d, to)?;
+    Ok((write::loose_resource(&zdr[8..16], &blocks, Some(virt as u64))?, notes))
+}
+
+/// `vicerpf gta5 collision`: writes the `.zbn` to `out`, or the model `into` with the collision inside, moved to `spot`,
+/// and says what was left out or changed.
+pub fn print(from: &Path, into: Option<&Path>, out: &Path, spot: Option<Spot>, json: bool) -> Result<()> {
     let shown = || from.display().to_string();
-    ensure!(out.extension().is_some_and(|e| e.eq_ignore_ascii_case("zbn")), "{}: give the .zbn file to write", out.display());
+    let want = if into.is_some() { "zdr" } else { "zbn" };
+    ensure!(out.extension().is_some_and(|e| e.eq_ignore_ascii_case(want)), "{}: give the .{want} file to write", out.display());
     ensure!(!out.exists(), "{} is there already: give another name", out.display());
-    let (file, n) = convert(&std::fs::read(from).with_context(shown)?, &spot.map_or(IDENTITY, |s| s.matrix())).with_context(shown)?;
+    let (d, to) = (std::fs::read(from).with_context(shown)?, spot.map_or(IDENTITY, |s| s.matrix()));
+    let (file, n) = match into {
+        Some(zdr) => into_file(&std::fs::read(zdr).with_context(|| zdr.display().to_string())?, &d, &to).with_context(|| format!("{} into {}", from.display(), zdr.display()))?,
+        None => convert(&d, &to).with_context(shown)?,
+    };
     let bytes = file.len();
     ydr::write_new(&[(out, file)])?;
     let kinds: Vec<(&str, usize)> = NAMES.into_iter().zip(n.kinds).filter(|k| k.1 > 0).collect();
@@ -1117,6 +1173,63 @@ mod tests {
         assert!(convert(&none, &IDENTITY).unwrap_err().to_string().contains("no collision inside"));
     }
 
+    /// A model's virtual block of `virt` bytes, with nothing in it but what `inside` looks at, and 32 bytes of physical.
+    fn model(virt: usize) -> Vec<u8> {
+        let mut d: Vec<u8> = (0..virt + 32).map(|i| i as u8).collect();
+        d[INSIDE..INSIDE + 8].fill(0);
+        d[0x08..0x10].copy_from_slice(&0x5000_0080u64.to_le_bytes());
+        d[0x50..0x58].copy_from_slice(&0x5000_0090u64.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn collision_goes_inside_a_model() {
+        let at = [[0, 0, 0], [0, 100, 0], [100, 0, -100]];
+        let d = ybn(|o| (0..7).map(|_| (mesh(o, &at, &[tri(1, 0, 2)], &[1], &[0]), IDENTITY, 0x3E)).collect());
+        let own = made_of(&d).1;
+        // one memory block, one it no longer fits, whole ones, two, and two that would fill the second
+        let more = inside(&model(0x1000), 0x1000, &d, &IDENTITY).unwrap().1 - 0x1000;
+        for (virt, want) in [(0x1000, 0x1000 + more), (0xFFF0, 0x2_0000), (0x2_0000, 0x3_0000), (0x2_1000, 0x2_1000 + more), (0x3_0000 - more, 0x3_0010), (0x2_FFF0, 0x4_0010)] {
+            let m = model(virt);
+            let (z, len, notes) = inside(&m, virt, &d, &IDENTITY).unwrap();
+            assert_eq!((len, notes.meshes), (want, 7), "{virt:#x}");
+            // the model is as it was but for the pointer, and the physical block follows
+            let r = R { d: &z, virt: len };
+            let root = r.ptr(INSIDE).unwrap().unwrap();
+            assert_eq!((&z[..INSIDE], &z[INSIDE + 8..virt], &z[len..]), (&m[..INSIDE], &m[INSIDE + 8..virt], &m[virt..]));
+            assert_eq!((root, r.ptr(root + 8).unwrap(), r.u8(root + 0x10).unwrap()), (virt, None, 6));
+            let back = bound::meshes_at(&z, len, root).unwrap();
+            assert_eq!(back.len(), own.len());
+            assert!(back.iter().zip(&own).all(|(a, b)| a.positions == b.positions));
+        }
+        // a second time: the new one counts, not the one before
+        let (z, len, _) = inside(&model(0x1000), 0x1000, &d, &IDENTITY).unwrap();
+        let one = ybn(|o| vec![(mesh(o, &at, &[tri(1, 0, 2)], &[1], &[0]), IDENTITY, 0x3E)]);
+        let (z, len, _) = inside(&z, len, &one, &IDENTITY).unwrap();
+        let root = R { d: &z, virt: len }.ptr(INSIDE).unwrap().unwrap();
+        assert_eq!(bound::meshes_at(&z, len, root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_model_file_stays_the_kind_it_was() {
+        let at = [[0, 0, 0], [0, 100, 0], [100, 0, -100]];
+        let d = ybn(|o| vec![(mesh(o, &at, &[tri(1, 0, 2)], &[1], &[0]), IDENTITY, 0x3E)]);
+        let m = model(0x1000);
+        let (blocks, virt, _) = inside(&m, 0x1000, &d, &IDENTITY).unwrap();
+        let sized = [&b"VRES"[..], &[1u32, 0x1000, 32].map(u32::to_le_bytes).concat(), &m].concat();
+        let (z, _) = into_file(&sized, &d, &IDENTITY).unwrap();
+        assert_eq!(crate::modpack::sized(&z).unwrap(), (virt as u64, &blocks[..]));
+        // the low bits of a loose file's size words are the resource's version
+        let loose = write::loose_resource(&[&0x100Bu32.to_le_bytes()[..], &0x21u32.to_le_bytes()].concat(), &m, Some(0x1000)).unwrap();
+        let (z, _) = into_file(&loose, &d, &IDENTITY).unwrap();
+        assert_eq!(write::read_loose(&z).unwrap(), (virt as u64, &blocks[..]));
+        assert_eq!((z[..8].to_vec(), z[8] & 15, z[12] & 15), (loose[..8].to_vec(), 11, 1));
+        let why = |z: &[u8]| format!("{:#}", into_file(z, &d, &IDENTITY).unwrap_err());
+        assert!(why(&m).contains("vicerpf cat --loose"));
+        assert!(why(&[&b"VRES"[..], &[1u32, 0x1000, 32].map(u32::to_le_bytes).concat(), &vec![0; 0x1020]].concat()).contains("no model at its start"));
+        assert!(why(&[&b"VRES"[..], &[1u32, 0x20, 0].map(u32::to_le_bytes).concat(), &[0; 0x20]].concat()).contains("it is damaged"));
+    }
+
     #[test]
     fn a_damaged_file_is_refused() {
         let at = [[0, 0, 0], [100, 0, 0], [0, 100, 0]];
@@ -1176,10 +1289,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (from, out) = (dir.join("a.ybn"), dir.join("new").join("a.zbn"));
         std::fs::write(&from, ybn(|o| vec![(simple(o, 3, [-1.0; 3], [1.0; 3], [1.7, 0.04], 1), IDENTITY, 0x3E)])).unwrap();
-        assert!(print(&from, &dir.join("a.ydr"), None, false).unwrap_err().to_string().contains("give the .zbn file to write"));
-        print(&from, &out, None, false).unwrap();
+        assert!(print(&from, None, &dir.join("a.ydr"), None, false).unwrap_err().to_string().contains("give the .zbn file to write"));
+        print(&from, None, &out, None, false).unwrap();
         let first = std::fs::read(&out).unwrap();
-        assert!(print(&from, &out, None, true).unwrap_err().to_string().contains("is there already"));
+        assert!(print(&from, None, &out, None, true).unwrap_err().to_string().contains("is there already"));
         assert_eq!(std::fs::read(&out).unwrap(), first);
         std::fs::remove_dir_all(&dir).unwrap();
     }

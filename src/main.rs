@@ -283,6 +283,10 @@ enum Gta5Cmd {
     Collision {
         /// The .ybn, or a .ydr with collision inside
         file: PathBuf,
+        /// A GTA VI model (.zdr, from `vicerpf cat --loose` or a sized resource file) to put the collision inside, as a
+        /// placed prop has it; -o is then the .zdr to write
+        #[arg(long)]
+        into: Option<PathBuf>,
         /// The .zbn to write
         #[arg(short, long)]
         out: PathBuf,
@@ -1453,8 +1457,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Textures { ytd, out, .. } } => return ytd::print(ytd, out, cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Model { ydr, out, collision } } => return ydr::print(ydr, out, collision.as_deref(), cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Map { files } } => return ymap::print(files, cli.json),
-        Cmd::Gta5 { cmd: Gta5Cmd::Collision { file, out, from, at, turn } } => {
-            return zbn::print(file, out, from.zip(*at).map(|(from, at)| place::Spot { from, at, turn: *turn }), cli.json);
+        Cmd::Gta5 { cmd: Gta5Cmd::Collision { file, into, out, from, at, turn } } => {
+            return zbn::print(file, into.as_deref(), out, from.zip(*at).map(|(from, at)| place::Spot { from, at, turn: *turn }), cli.json);
         }
         Cmd::Gta5 { cmd: Gta5Cmd::Place { files, game, name, at, from, turn, out } } => {
             let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;

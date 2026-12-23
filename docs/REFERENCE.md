@@ -1588,6 +1588,10 @@ write over a file. Only tested offline.
   length, for example 1 cm over 4 km. One that lies along an axis keeps its sides.
 - `--from x,y,z --at x,y,z` moves the whole file: the first point lands on the second. `--turn` turns it about that
   point, in degrees, anticlockwise seen from above. Give it the spot `gta5 place` prints, so both land in one place.
+- `--into prop.zdr -o new.zdr` puts the collision inside a GTA VI model instead, which is where a placed prop has it.
+  Get the `.zdr` with `vicerpf cat --loose`, or give a sized resource file. The same kind of file comes out. The model
+  itself doesn't change, and collision it already had isn't used anymore. The prop's `.ztyp` also has to say it has
+  collision: the one `gta5 place` writes does.
 - A mesh of more than 16,000 shapes is split.
 - It reads its own file back before it writes it, and stops if a corner moved by more than half a step. A step is the
   size of the mesh over 65,534: 1.5 mm for one of 100 m.
