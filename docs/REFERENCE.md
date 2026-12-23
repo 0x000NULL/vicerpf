@@ -1588,7 +1588,8 @@ and walked with no stretched limbs.
 
 `vicerpf gta5 collision garage.ybn -o <name>.zbn` turns GTA V collision into a GTA VI collision file, with no game
 folder. It also takes a `.ydr` with collision inside. The file it writes is a sized resource file (above). It does not
-write over a file. Only tested offline.
+write over a file. Seen in game under larp (2026-12-22): the player stood in a house and on a footbridge with collision
+from a `.ybn`. The other ways in are only tested offline.
 
 - Triangles, boxes, spheres, capsules, cylinders and discs carry over in place, with each part's own position and
   rotation. A disc becomes a flat cylinder.
@@ -1632,8 +1633,8 @@ write over a file. Only tested offline.
 
 `vicerpf gta5 place place.ymap place.ytyp --game <game> --name <name> --at x,y,z -o <folder>` writes GTA VI placement
 files: `<name>.ztyp` with the kinds of model, and `<name>.zmap` with where each one stands. An interior also gets a room
-file (`.zmt`) and a `.zmap` of its own. Give it all the `.ymap` and `.ytyp` files of the map at once. Only tested
-offline.
+file (`.zmt`) and a `.zmap` of its own. Give it all the `.ymap` and `.ytyp` files of the map at once. Seen in
+game under larp (2026-12-22): a house and a footbridge stood where it put them.
 
 - `--at` is where the map goes in GTA VI. `--from` is the point of the GTA V map that lands there. Without it that's the
   middle of the map, at its lowest height. `--turn` turns the map about that point, in degrees, anticlockwise seen from
