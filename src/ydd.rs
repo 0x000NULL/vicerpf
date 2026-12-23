@@ -318,12 +318,6 @@ fn texture_like<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str) 
 /// The geometries of the `parts` with their textures in one picture, that picture, and what will look wrong in it with
 /// why. The textures are those of the files `ytds`.
 fn one_picture(parts: &[&Part], ytds: &[Vec<u8>]) -> Result<(Vec<Vec<Geometry>>, Image, Vec<String>)> {
-    let (mut there, mut bad) = (Vec::new(), Vec::new());
-    for ytd in ytds {
-        let (t, b) = textures(ytd)?;
-        there.extend(t);
-        bad.extend(b);
-    }
     let mut order: Vec<&&Part> = parts.iter().collect();
     order.sort_by_key(|p| p.component.map_or(ROOM.len(), |c| ROOM.iter().position(|&r| r == c.0).unwrap_or(ROOM.len())));
     let name = |part: &Part, g: &Geometry| colours(&part.shaders[g.shader]).map(str::to_ascii_lowercase);
@@ -337,6 +331,12 @@ fn one_picture(parts: &[&Part], ytds: &[Vec<u8>]) -> Result<(Vec<Vec<Geometry>>,
         }
     }
     ensure!(names.len() <= pedpicture::MOST, "the ped has {} pictures, and up to {} fit in one", names.len(), pedpicture::MOST);
+    let (mut there, mut bad) = (Vec::new(), Vec::new());
+    for ytd in ytds {
+        let (t, b) = textures(ytd)?;
+        there.extend(t);
+        bad.extend(b);
+    }
     let (mut pictures, mut grey) = (Vec::new(), Vec::new());
     for n in &names {
         let found = (|| -> std::result::Result<Image, String> {
@@ -384,6 +384,8 @@ fn worn(ped: &Ped, parts: &[&Part], geometries: Option<&[Vec<Geometry>]>, to: &[
 pub struct Addon<'a> {
     pub ped: &'a Path,
     pub pick: Option<&'a str>,
+    /// Every ped of the mod.
+    pub all: bool,
     pub to: &'a str,
     pub name: Option<&'a str>,
     pub wear: &'a [String],
@@ -432,10 +434,44 @@ fn textures_of(parts: &[&Part], ytds: &[String]) -> Vec<String> {
     there.into_iter().map(|i| ytds[i].clone()).collect()
 }
 
-/// A GTA V ped as one more ped of the game: its body on the bones and in the pieces of the ped `to`, under its own name.
+/// `vicerpf gta5 addon-ped`: the ped of a mod as one more ped of the game, or with `all` each one that can be made.
 pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
+    if !a.all || pedmod::is_ydd(a.ped) {
+        add_one(ctx, a, &pedmod::Source::new(a.ped, a.pick)?)?;
+        crate::newped::steps(ctx, a.game, a.out);
+        return Ok(());
+    }
+    let found = pedmod::every(a.ped)?;
+    // what is wrong with the folder is wrong for every ped
+    crate::newped::ready(a.game, a.out)?;
+    let (n, mut names, mut failed) = (found.len(), BTreeSet::new(), Vec::new());
+    for ped in found {
+        let (name, at) = (ped.name.clone(), pedmod::at(&ped));
+        let made = if names.insert(name.clone()) {
+            pedmod::Source::of(a.ped, ped).and_then(|s| add_one(ctx, a, &s))
+        } else {
+            Err(anyhow::anyhow!("the mod has another ped of this name: take this one with --pick {at} and give it a --name"))
+        };
+        if let Err(e) = made {
+            failed.push((name, format!("{e:#}")));
+        }
+    }
+    if ctx.json {
+        let failed: Vec<_> = failed.iter().map(|(n, why)| json!({ "name": n, "why": why })).collect();
+        crate::emit(&mut std::io::stdout(), json!({ "made": n - failed.len(), "failed": failed }))?;
+    } else {
+        failed.iter().for_each(|(n, why)| eprintln!("{n} was not made: {why}"));
+    }
+    if failed.len() < n {
+        crate::newped::steps(ctx, a.game, a.out);
+    }
+    ensure!(failed.is_empty(), "{} of the {n} peds of {} could not be made", failed.len(), a.ped.display());
+    Ok(())
+}
+
+/// A GTA V ped as one more ped of the game: its body on the bones and in the pieces of the ped `to`, under its own name.
+fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     let load = |p: &Path| std::fs::read(p).with_context(|| p.display().to_string());
-    let source = pedmod::Source::new(a.ped, a.pick)?;
     let of = &source.ped;
     let name = a.name.unwrap_or(&of.name);
     crate::newped::check_name(name).context("give one with --name")?;
@@ -688,7 +724,10 @@ mod tests {
         assert_eq!((s.ped.name.as_str(), &s.ped.ydds[..], &s.ped.ytds[..]), ("man", &["Man.YDD".to_string()][..], &["man.ytd".to_string()][..]), "its hats and glasses are not a second ped");
         assert_eq!(s.load(&["man.ytd".into(), "Man.YDD".into()]).unwrap(), [b"a".to_vec(), body.clone()]);
         std::fs::write(dir.join("other.ydd"), &body).unwrap();
-        assert!(error(&dir, None).ends_with("has 2 peds, name one of them with --pick: man, other"));
+        assert!(error(&dir, None).ends_with("has 2 peds, name one of them with --pick, or take all of them with --all: man, other"));
+        let every = |p: &Path| pedmod::every(p).unwrap().iter().map(|f| (f.name.clone(), pedmod::at(f))).collect::<Vec<_>>();
+        assert_eq!(every(&dir), [("man", "man"), ("other", "other")].map(|(n, at)| (n.to_string(), at.to_string())), "without the hats");
+        assert!(pedmod::is_ydd(&dir.join("Man.YDD")) && !pedmod::is_ydd(&dir.join("sub.ydd")) && !pedmod::is_ydd(&dir));
         assert_eq!(of(&dir, Some("Other")).unwrap().ped.ydds, ["other.ydd"]);
         assert!(error(&dir, Some("third")).contains("has no ped third: it has man, other"));
         let one = of(&dir.join("other.ydd"), None).unwrap();
@@ -698,7 +737,24 @@ mod tests {
         std::fs::write(dir.join("in/guy/uppr_000_u.ydd"), &body).unwrap();
         std::fs::write(dir.join("in/guy.yft"), b"bones").unwrap();
         let s = of(&dir.join("in/guy"), None).unwrap();
+        // --all names the second ped of the same name by where it is
+        std::fs::write(dir.join("in/man.ydd"), &body).unwrap();
+        assert_eq!(every(&dir).iter().filter(|f| f.0 == "man").map(|f| f.1.as_str()).collect::<Vec<_>>(), ["man", "in/man.ydd"]);
         assert_eq!((s.ped.name.as_str(), s.load(&[s.ped.yft.clone().unwrap(), s.ped.ydds[0].clone()]).unwrap()), ("guy", vec![b"bones".to_vec(), body.clone()]));
+        // a zip, with what a Mac adds to one
+        let zip = |name: &str, files: &[(&str, &[u8])]| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
+            for (n, b) in files {
+                z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut z, b).unwrap();
+            }
+            z.finish().unwrap();
+            dir.join(name)
+        };
+        let s = of(&zip("Mods.zip", &[("mod/man.ydd", &body[..]), ("__MACOSX/mod/._man.ydd", &b"a Mac's own file"[..])]), None).unwrap();
+        assert_eq!((s.ped.name.as_str(), s.load(&s.ped.ydds).unwrap()), ("man", vec![body.clone()]));
+        assert_eq!(of(&zip("Guy.zip", &[("uppr_000_u.ydd", &body[..])]), None).unwrap().ped.name, "guy");
+        assert!(error(&zip("Hats.zip", &[("man_p/p_head_000.ydd", &body[..])]), None).contains("has only hats or glasses of a ped and not its body"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

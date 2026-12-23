@@ -885,11 +885,23 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
             n => format!(" with {n} other peds"),
         });
         c.notes.iter().for_each(|n| println!("  {n}"));
-        println!("Put it in the game in two steps, with the game closed:");
-        println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from other peds, stop: the new one would take its place. Make all your peds in one folder", c.out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
-        println!("  2. vicerpf mod install \"{}\" \"{}\"", c.game.display(), c.out.join("package").display());
     }
     Ok(())
+}
+
+/// Whether `out` can take a ped: it is new, or has peds made for this version of the game.
+pub fn ready(game: &Path, out: &Path) -> Result<()> {
+    before(out, &crate::mods::game_build(game)?).map(|_| ())
+}
+
+/// Says how the peds in `out` get in the game.
+pub fn steps(ctx: &Ctx, game: &Path, out: &Path) {
+    if crate::quiet() || ctx.json {
+        return;
+    }
+    println!("Put it in the game in two steps, with the game closed:");
+    println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from other peds, stop: the new one would take its place. Make all your peds in one folder", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
+    println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
 }
 
 #[cfg(test)]

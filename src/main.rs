@@ -265,6 +265,9 @@ enum Gta5Cmd {
         /// Which ped of the mod, when it has more than one: the name the error lists
         #[arg(long)]
         pick: Option<String>,
+        /// Every ped of the mod, each under its own name; the ones that can't be made are listed
+        #[arg(long, conflicts_with_all = ["pick", "name", "wear", "yft", "ytd"])]
+        all: bool,
         /// The game's ped to build it on: its bones, walk and voice. Any ped with the right build, man or woman
         #[arg(long, default_value = "cs_ricardo_diaz")]
         to: String,
@@ -1646,7 +1649,7 @@ fn run(cli: Cli) -> Result<()> {
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, exports them with export, and writes one's model with glb"),
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
-        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, pick: pick.as_deref(), to: &to, name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, all, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, pick: pick.as_deref(), all, to: &to, name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {
@@ -1676,7 +1679,9 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
         Cmd::Ped { cmd: PedCmd::Copy { game, donor, name, out, body, picture } } => {
             let picture = picture.map(|p| std::fs::read(&p).with_context(|| format!("reading {}", p.display()))).transpose()?;
-            newped::copy(&ctx, &newped::Copy { game: &game, donor: &donor, name: &name, out: &out, body: body.as_deref().map(newped::Body::Folder), picture, notes: Vec::new() })
+            newped::copy(&ctx, &newped::Copy { game: &game, donor: &donor, name: &name, out: &out, body: body.as_deref().map(newped::Body::Folder), picture, notes: Vec::new() })?;
+            newped::steps(&ctx, &game, &out);
+            Ok(())
         }
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: false } } => modpack::pack(&ctx, &game, &src, &out),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: true } } => {

@@ -1345,7 +1345,8 @@ has to wear one piece for its whole body, or the command says so and writes noth
 ## GTA V mods
 
 `vicerpf gta5 ls <mod>` lists what is in a GTA V mod, with no game folder. It takes an `.oiv` package, a `.zip`,
-an `.rpf` archive, a folder or a single file, and reads the archives and packages inside them too.
+an `.rpf` archive, a folder or a single file, and reads the archives and packages inside them too
+(up to 16 archives and 4 packages in one another).
 Each line has the file's path and its
 kind. A resource (`.ydr`, `.yft`, `.ytd`, `.ybn`, `.ytyp`) shows its version and its virtual and physical bytes once
 inflated. An `.oiv` file also shows where its `assembly.xml` puts it. Edits the package makes to the game's own XML or
@@ -1532,8 +1533,8 @@ list from its row in the archive, and a loose model has no row.
 
 `vicerpf gta5 addon-ped <ped mod> --game <game folder> -o my_peds` turns a GTA V add-on ped into one more ped of
 GTA VI. It gets its own name, body and picture, and it walks with the game's own animations. No ped of the game changes.
-Two ped mods made this way in two steps, with `gta5 ped` and `ped copy`, have been seen in the game under larp
-(2026-12-23). The one command that does both has not been tried in the game yet.
+Seen in game under larp (2026-12-23): two ped mods, one of them made with this command. They stood and walked under
+their own names.
 
 ```
 vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_peds
@@ -1542,8 +1543,9 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 1. Run the command on the mod as you downloaded it: a `.zip`, an `.oiv`, a `dlc.rpf`, or a folder with any of them in it.
    It also takes the ped's `.ydd` with the `.ytd` and `.yft` of the same name next to it. Unpack a `.rar` or a `.7z` first.
    The ped keeps its name from the mod, or give another one with `--name`.
-2. For a second ped, run it again with the same `-o`. If a mod has more than one ped, the command lists them, and
-   `--pick <name>` takes one.
+2. For a second ped, run it again with the same `-o`. If a mod has more than one ped, the command lists them.
+   `--pick <name>` takes one, and `--all` takes every ped of the mod. The ones it can't make are listed with the reason,
+   and the exit code is 1 then. The others are in the folder.
 3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder. If that has a `pack\q` from other peds,
    stop: the new one would take its place. Make all your peds in one folder.
 4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
@@ -1551,7 +1553,8 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 
 - `--to` names the game's ped it is built on, `cs_ricardo_diaz` if you don't say. It gives the skeleton, the walk and
   the voice, so pick a woman for a woman. The body itself always goes in the clothes of `cs_ricardo_diaz`, because no
-  other ped of the game wears a single piece. Another ped than `cs_ricardo_diaz` has not been tried in the game yet.
+  other ped of the game wears a single piece. Seen in game under larp (2026-12-23) on one
+  other ped too, a woman of the game.
 - Many peds have a choice of hair and clothes. The ped wears the lowest number of each, or the ones you name:
   `--wear uppr_003_u --wear hair_002_u`. The list of what was left out has the names. Run it again with another
   `--name` for a second look of the same ped.

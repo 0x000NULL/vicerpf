@@ -58,12 +58,16 @@ fn mended(g: &Geometry) -> Result<Option<Vec<[f32; 2]>>> {
     if let Some(uvs) = uvs.as_mut().filter(|_| n > 0) {
         // from corner to corner, so a triangle with three bad ones gets them from the one beside it
         for _ in 0..n {
+            let mut changed = false;
             for t in g.indices.chunks_exact(3) {
                 if let Some(good) = t.iter().map(|&v| uvs[v as usize]).find(|uv| !is_bad(uv)) {
-                    t.iter().filter(|&&v| is_bad(&uvs[v as usize])).copied().collect::<Vec<_>>().into_iter().for_each(|v| uvs[v as usize] = good);
+                    t.iter().filter(|&&v| is_bad(&uvs[v as usize])).copied().collect::<Vec<_>>().into_iter().for_each(|v| {
+                        uvs[v as usize] = good;
+                        changed = true;
+                    });
                 }
             }
-            if !g.indices.iter().any(|&v| is_bad(&uvs[v as usize])) {
+            if !changed {
                 break;
             }
         }

@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 /// The most `.ydd` files of one ped. The ones of the game have up to some dozens.
 const MOST_PIECES: usize = 512;
+/// The most bytes the files of one ped have once inflated.
+const MOST_LOADED: u64 = 2 << 30;
 /// The most peds an error lists.
 const MOST_LISTED: usize = 20;
 
@@ -36,6 +38,11 @@ fn split(path: &str) -> (&str, &str) {
     path.rfind(['/', '\\']).map_or(("", path), |i| (&path[..i], &path[i + 1..]))
 }
 
+/// Whether a Mac put this file in a zip beside the real one: `__MACOSX/._man.ydd`.
+fn of_a_mac(path: &str) -> bool {
+    split(path).1.starts_with("._") || path.split(['/', '\\']).any(|p| p == "__MACOSX")
+}
+
 /// A file's name without its ending, in lower case, when it ends in `end`.
 pub(crate) fn stem(path: &str, end: &str) -> Option<String> {
     split(path).1.to_ascii_lowercase().strip_suffix(end).map(str::to_string)
@@ -43,11 +50,21 @@ pub(crate) fn stem(path: &str, end: &str) -> Option<String> {
 
 /// The peds in the files `items` of the mod `mod_name`.
 fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
-    let with = |folder: &str, end: &str| -> Vec<(String, String)> {
-        items.iter().filter(|i| split(&i.path).0 == folder).filter_map(|i| Some((stem(&i.path, end)?, i.path.clone()))).collect()
-    };
+    // the bones and textures of each folder, by their ending. A mod can have one for Enhanced too: ours is first then
+    let mut near: BTreeMap<(String, &'static str), Vec<(String, String)>> = BTreeMap::new();
+    for ours in [true, false] {
+        for i in items.iter().filter(|i| !of_a_mac(&i.path)) {
+            for (end, version) in [(".yft", crate::yft::YFT), (".ytd", crate::ytd::YTD)] {
+                let Some(s) = stem(&i.path, end) else { continue };
+                if matches!(i.kind, Kind::Resource { version: v, .. } if v != version) != ours {
+                    near.entry((split(&i.path).0.to_string(), end)).or_default().push((s, i.path.clone()));
+                }
+            }
+        }
+    }
+    let with = |folder: &str, end: &'static str| near.get(&(folder.to_string(), end)).map_or(&[][..], Vec::as_slice);
     let mut folders: BTreeMap<&str, BTreeMap<String, &str>> = BTreeMap::new();
-    for i in items {
+    for i in items.iter().filter(|i| !of_a_mac(&i.path)) {
         if let (Some(s), true) = (stem(&i.path, ".ydd"), matches!(i.kind, Kind::File(_) | Kind::Resource { version: YDR, .. })) {
             folders.entry(split(&i.path).0).or_default().entry(s).or_insert(&i.path);
         }
@@ -60,15 +77,15 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
         if !pieces.is_empty() {
             let (above, own) = split(folder);
             let name = if own.is_empty() { mod_name.to_ascii_lowercase() } else { own.to_ascii_lowercase() };
-            let named = |f: &str| with(f, ".yft").into_iter().find(|y| y.0 == name).map(|y| y.1);
+            let named = |f: &str| with(f, ".yft").iter().find(|y| y.0 == name).map(|y| y.1.clone());
             let inside = with(folder, ".yft");
-            let yft = named(folder).or_else(|| if own.is_empty() { None } else { named(above) }).or_else(|| if let [one] = &inside[..] { Some(one.1.clone()) } else { None });
+            let yft = named(folder).or_else(|| if own.is_empty() { None } else { named(above) }).or_else(|| if let [one] = inside { Some(one.1.clone()) } else { None });
             // the chest or the legs: a mod can have only new hair for a ped of GTA V
             let body = pieces.iter().any(|(s, _)| crate::ydd::component(s).is_some_and(|c| c.0 == 3 || c.0 == 4));
-            out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ytds: with(folder, ".ytd").into_iter().map(|t| t.1).collect() });
+            out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ytds: with(folder, ".ytd").iter().map(|t| t.1.clone()).collect() });
         }
         for (name, path) in single {
-            let file = |end| with(folder, end).into_iter().find(|f| f.0 == name).map(|f| f.1);
+            let file = |end| with(folder, end).iter().find(|f| f.0 == name).map(|f| f.1.clone());
             out.push(Found { folder: folder.into(), ydds: vec![path.into()], pieces: false, body: !name.ends_with("_p"), yft: file(".yft"), ytds: file(".ytd").into_iter().collect(), name });
         }
     }
@@ -77,41 +94,67 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
     out
 }
 
+/// The peds of the mod `path`, and what it has of peds without a body.
+fn both(path: &Path) -> Result<(Vec<Found>, Vec<Found>)> {
+    let shown = path.display();
+    ensure!(path.exists(), "{shown} is not there");
+    let items = gta5::ls(path)?;
+    // the last name of a path like `.` is not there: any will do, and --name gives a better one
+    let mod_name = if path.is_dir() { path.file_name() } else { path.file_stem() }.map_or("ped".into(), |n| n.to_string_lossy());
+    let (hats, all): (Vec<_>, Vec<_>) = peds(&items, &mod_name).into_iter().partition(|f| !f.body);
+    if all.is_empty() && hats.is_empty() {
+        let of = |legacy: bool| items.iter().any(|i| !of_a_mac(&i.path) && stem(&i.path, ".ydd").is_some() && (!legacy || matches!(i.kind, Kind::File(_) | Kind::Resource { version: YDR, .. })));
+        ensure!(!of(true), "{shown} has only hats or glasses of a ped and not its body. A mod like that changes a ped of GTA V, and can't be made into one of its own");
+        let enhanced = of(false);
+        ensure!(!enhanced, "{shown} has .ydd files, but none of GTA V Legacy (resource version {YDR}): give the mod's version for Legacy, not the one for Enhanced");
+        bail!("{shown} has no .ydd, so there is no ped in it");
+    }
+    Ok((all, hats))
+}
+
+/// Whether `path` is a ped itself and not a mod with peds.
+pub(crate) fn is_ydd(path: &Path) -> bool {
+    path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ydd"))
+}
+
+/// All peds of the mod `path` that have a body.
+pub(crate) fn every(path: &Path) -> Result<Vec<Found>> {
+    let (all, hats) = both(path)?;
+    ensure!(!all.is_empty(), "{}", no_body(path, &hats));
+    Ok(all)
+}
+
+fn no_body(path: &Path, hats: &[Found]) -> String {
+    format!("{} has only hair, hats or glasses of a ped ({}) and not its body. A mod like that changes a ped of GTA V, and can't be made into one of its own", path.display(), list(hats))
+}
+
 /// The ped of the mod `path`, which has one, or the one called `pick`.
 pub(crate) fn find(path: &Path, pick: Option<&str>) -> Result<Found> {
     let shown = path.display();
-    let items = gta5::ls(path)?;
-    // the last name of a path like `.` is not there: any will do, and --name gives a better one
-    let mod_name = path.file_name().map_or("ped".into(), |n| n.to_string_lossy());
-    let mut all = peds(&items, &mod_name);
-    let (hats, bodies): (Vec<_>, Vec<_>) = all.drain(..).partition(|f| !f.body);
-    all = bodies;
+    let (mut all, hats) = both(path)?;
     if let Some(pick) = pick {
         // they can still be asked for: a ped's own name can end in _p
         all.extend(hats);
         let names = list(&all);
         let pick = pick.replace('\\', "/").to_ascii_lowercase();
-        all.retain(|f| f.name == pick || at(f) == pick);
+        all.retain(|f| f.name == pick || at(f) == pick || at(f).trim_end_matches(".ydd").trim_end_matches('/') == pick);
         ensure!(!all.is_empty(), "{shown} has no ped {pick}: it has {names}");
-    } else if all.is_empty() {
-        ensure!(hats.is_empty(), "{shown} has only hair, hats or glasses of a ped ({}) and not its body. A mod like that changes a ped of GTA V, and can't be made into one of its own", list(&hats));
-        let enhanced = items.iter().any(|i| stem(&i.path, ".ydd").is_some());
-        ensure!(!enhanced, "{shown} has .ydd files, but none of GTA V Legacy (resource version {YDR}): give the mod's version for Legacy, not the one for Enhanced");
-        bail!("{shown} has no .ydd, so there is no ped in it");
+    } else {
+        ensure!(!all.is_empty(), "{}", no_body(path, &hats));
     }
     match all.len() {
         1 => Ok(all.remove(0)),
-        n => bail!("{shown} has {n} peds, name one of them with --pick: {}", list(&all)),
+        n => bail!("{shown} has {n} peds, name one of them with --pick, or take all of them with --all: {}", list(&all)),
     }
 }
 
-/// Where a ped is, in lower case with `/`.
-fn at(f: &Found) -> String {
+/// Where a ped is, in lower case with `/`: its folder of pieces, or its `.ydd`.
+pub(crate) fn at(f: &Found) -> String {
     let folder = f.folder.replace('\\', "/").to_ascii_lowercase();
     match () {
         _ if folder.is_empty() => f.name.clone(),
-        _ if f.pieces => folder,
-        _ => format!("{folder}/{}", f.name),
+        _ if f.pieces => format!("{folder}/"),
+        _ => format!("{folder}/{}.ydd", f.name),
     }
 }
 
@@ -133,24 +176,8 @@ pub(crate) struct Source {
 
 impl Source {
     pub fn new(path: &Path, pick: Option<&str>) -> Result<Self> {
-        let is = |p: &Path, end: &str| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(end));
-        if !path.is_file() || !is(path, "ydd") {
-            ensure!(path.exists(), "{} is not there", path.display());
-            let mut ped = find(path, pick)?;
-            ensure!(ped.ydds.len() <= MOST_PIECES, "{} has {} .ydd files, more than {MOST_PIECES}", ped.name, ped.ydds.len());
-            let mut from = Some(path.to_path_buf());
-            // the folder of a ped of many pieces was given: its bones are next to that folder
-            if ped.pieces && ped.folder.is_empty() && ped.yft.is_none() && path.is_dir() {
-                let whole = std::path::absolute(path)?;
-                let near = whole.with_file_name(format!("{}.yft", ped.name));
-                if near.is_file() {
-                    let full = |p: &String| whole.join(p).to_string_lossy().into_owned();
-                    (ped.ydds, ped.ytds) = (ped.ydds.iter().map(full).collect(), ped.ytds.iter().map(full).collect());
-                    ped.yft = Some(near.to_string_lossy().into_owned());
-                    from = None;
-                }
-            }
-            return Ok(Self { ped, from });
+        if !is_ydd(path) {
+            return Self::of(path, find(path, pick)?);
         }
         ensure!(pick.is_none(), "--pick names a ped of a mod with more than one, and {} is one ped", path.display());
         let near = |end| Some(path.with_extension(end)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned());
@@ -159,11 +186,32 @@ impl Source {
         Ok(Self { ped, from: None })
     }
 
-    pub fn load(&self, files: &[String]) -> Result<Vec<Vec<u8>>> {
-        match &self.from {
-            Some(from) => gta5::take(from, files),
-            None => files.iter().map(|p| std::fs::read(p).with_context(|| p.clone())).collect(),
+    /// The ped `ped` that was found in the mod `path`.
+    pub fn of(path: &Path, mut ped: Found) -> Result<Self> {
+        ensure!(ped.ydds.len() <= MOST_PIECES, "{} has {} .ydd files, more than {MOST_PIECES}", ped.name, ped.ydds.len());
+        let mut from = Some(path.to_path_buf());
+        // the folder of a ped of many pieces was given: its bones are next to that folder
+        if ped.pieces && ped.folder.is_empty() && ped.yft.is_none() && path.is_dir() {
+            let whole = std::path::absolute(path)?;
+            let near = whole.with_file_name(format!("{}.yft", ped.name));
+            if near.is_file() {
+                let full = |p: &String| whole.join(p).to_string_lossy().into_owned();
+                (ped.ydds, ped.ytds) = (ped.ydds.iter().map(full).collect(), ped.ytds.iter().map(full).collect());
+                ped.yft = Some(near.to_string_lossy().into_owned());
+                from = None;
+            }
         }
+        Ok(Self { ped, from })
+    }
+
+    pub fn load(&self, files: &[String]) -> Result<Vec<Vec<u8>>> {
+        let loaded: Vec<Vec<u8>> = match &self.from {
+            Some(from) => gta5::take(from, files)?,
+            None => files.iter().map(|p| std::fs::read(p).with_context(|| p.clone())).collect::<Result<_>>()?,
+        };
+        let large = loaded.iter().map(|d| gta5::inflated(d)).fold(0, u64::saturating_add);
+        ensure!(large <= MOST_LOADED, "the files of {} are larger than {} GB", self.ped.name, MOST_LOADED >> 30);
+        Ok(loaded)
     }
 }
 
@@ -189,7 +237,12 @@ mod tests {
         assert_eq!(of("cop").ytds, ["x\\cop.ytd (content/tex/cop.ytd)"]);
         let guy = of("guy");
         assert_eq!((guy.pieces, guy.yft.as_deref(), guy.ydds.len(), guy.ytds.len()), (true, Some("s.rpf/guy.yft"), 2, 1));
-        assert_eq!((at(guy), at(of("cop"))), ("s.rpf/guy".into(), "x/cop".into()));
+        assert_eq!((at(guy), at(of("cop"))), ("s.rpf/guy/".into(), "x/cop.ydd".into()));
+        // what a Mac adds to a zip is no ped, and the textures for Legacy are taken before the ones for Enhanced
+        assert!(peds(&items(&["__MACOSX/z/._man.ydd", "z/._man.ydd", "__MACOSX/z/man.ydd"]), "mod").is_empty());
+        let mut two = items(&["z/man.ydd", "z/man.ytd", "z/MAN.ytd"]);
+        two[2].kind = Kind::Resource { version: crate::ytd::YTD, virt: 0, phys: 0 };
+        assert_eq!(peds(&two, "mod")[0].ytds, ["z/MAN.ytd"]);
         // the folder of the pieces itself was given
         let own = peds(&items(&["head_000_r.ydd", "bones.yft"]), "Guy");
         assert_eq!((own[0].name.as_str(), own[0].yft.as_deref()), ("guy", Some("bones.yft")));

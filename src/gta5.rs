@@ -67,21 +67,38 @@ struct Walk<'a> {
     items: Vec<Item>,
     want: &'a [String],
     got: Vec<Option<Vec<u8>>>,
+    /// so far: the files and folders, the bytes of their paths, the bytes unpacked to look inside, and those kept
+    seen: usize,
+    paths: usize,
+    unpacked: u64,
+    kept: u64,
 }
 
 impl Walk<'_> {
     fn add(&mut self, path: String, kind: Kind, bytes: impl FnOnce() -> Result<Vec<u8>>) -> Result<()> {
         if let Some(i) = self.want.iter().position(|w| *w == path) {
             if self.got[i].is_none() {
-                self.got[i] = Some(bytes().with_context(|| path.clone())?);
+                let b = bytes().with_context(|| path.clone())?;
+                self.kept += b.len() as u64;
+                ensure!(self.kept <= MOST_UNPACKED, "{path}: with it the files asked for are larger than {} GB", MOST_UNPACKED >> 30);
+                self.got[i] = Some(b);
             }
         }
         self.items.push(Item { path, kind });
         Ok(())
     }
 
-    /// The files of an RPF7 archive `d`, under `at`, the archives inside it read too.
-    fn rpf7(&mut self, d: &[u8], at: &str) -> Result<()> {
+    /// Counts a file or folder of the mod, by its path.
+    fn count(&mut self, path: &str) -> Result<()> {
+        self.seen += 1;
+        self.paths += path.len();
+        ensure!(self.seen <= MOST_FILES && self.paths <= MOST_PATHS, "the mod has more than {MOST_FILES} files and folders, or their paths are longer than {} MB", MOST_PATHS >> 20);
+        Ok(())
+    }
+
+    /// The files of an RPF7 archive `d`, under `at`, the archives inside it read too. It is in `depth` other archives.
+    fn rpf7(&mut self, d: &[u8], at: &str, depth: usize) -> Result<()> {
+        ensure!(depth < DEEPEST_RPF, "{at}: more than {DEEPEST_RPF} archives in one another");
         ensure!(u32_at(d, 0)? == RPF7, "{at}: not an RPF7 archive");
         let (count, names_len, enc) = (u32_at(d, 4)? as usize, u32_at(d, 8)? as usize, u32_at(d, 12)?);
         // shortcut: AES and NG archives need keys from the player's own GTA5.exe; mods are mostly unencrypted (OPEN)
@@ -106,12 +123,13 @@ impl Walk<'_> {
                 let e = entry(k)?;
                 let w = u64::from_le_bytes(e[..8].try_into().unwrap());
                 let path = format!("{dir}{}", name(if u32_at(e, 4)? == 0x7FFF_FF00 { u32_at(e, 0)? as usize } else { (w & 0xFFFF) as usize })?);
+                let full = format!("{at}/{path}");
+                self.count(&full)?;
                 if u32_at(e, 4)? == 0x7FFF_FF00 {
                     todo.push((k, format!("{path}/")));
                     continue;
                 }
                 let (stored, off) = ((w >> 16 & 0xFF_FFFF) as usize, (w >> 40 & 0x7F_FFFF) as usize * 512);
-                let full = format!("{at}/{path}");
                 let past = "it runs past the archive's end";
                 if w >> 63 == 1 {
                     let (sys, gfx) = (u32_at(e, 8)?, u32_at(e, 12)?);
@@ -131,7 +149,7 @@ impl Walk<'_> {
                     self.items.push(Item { path: full.clone(), kind: Kind::Archive });
                     ensure!(off > 0, "{full}: starts inside its own table");
                     let inner = d.get(off..off + size).with_context(|| format!("{full}: past the archive's end"))?;
-                    self.rpf7(inner, &full)?;
+                    self.rpf7(inner, &full, depth + 1)?;
                 } else {
                     self.add(full, Kind::File(size as u64), || {
                         ensure!(!encrypted, "it is encrypted, which is not read yet");
@@ -139,6 +157,7 @@ impl Walk<'_> {
                         if stored == 0 {
                             return Ok(data.to_vec());
                         }
+                        ensure!(size as u64 <= MOST_UNPACKED, "it is larger than {} GB", MOST_UNPACKED >> 30);
                         let mut b = Vec::new();
                         flate2::read::DeflateDecoder::new(data).take(size as u64).read_to_end(&mut b).context("it does not inflate")?;
                         ensure!(b.len() == size, "it is cut short");
@@ -151,16 +170,20 @@ impl Walk<'_> {
     }
 
     /// One file of a mod: an archive's or a package's files, a resource's kind, else its size. `head` is its first 16
-    /// bytes, and `whole` reads all of it.
+    /// bytes, and `whole` reads all of it. `depth` is how many packages it is in.
     fn file(&mut self, at: String, len: u64, head: &[u8], depth: usize, whole: impl FnOnce() -> Result<Vec<u8>>) -> Result<()> {
-        if head.len() >= 4 && u32_at(head, 0)? == RPF7 {
+        let rpf = head.len() >= 4 && u32_at(head, 0)? == RPF7;
+        if rpf || head.starts_with(b"PK") && is_package(&at) && depth < DEEPEST {
             self.items.push(Item { path: at.clone(), kind: Kind::Archive });
-            return self.rpf7(&whole()?, &at);
-        }
-        let lower = at.to_ascii_lowercase();
-        if head.starts_with(b"PK") && [".oiv", ".zip", ".oiv)", ".zip)"].iter().any(|e| lower.ends_with(e)) && depth < DEEPEST {
-            self.items.push(Item { path: at.clone(), kind: Kind::Archive });
-            return self.package(whole()?, &format!("{at}/"), depth + 1).with_context(|| at);
+            if depth > 0 {
+                self.unpacked = self.unpacked.saturating_add(len);
+                ensure!(self.unpacked <= MOST_IN_ALL, "{at}: the archives in the mod unpack to more than {} GB", MOST_IN_ALL >> 30);
+            }
+            let bytes = whole().with_context(|| at.clone())?;
+            if rpf {
+                return self.rpf7(&bytes, &at, 0);
+            }
+            return self.package(bytes, &format!("{at}/"), depth + 1).with_context(|| at);
         }
         self.add(at, resource(head).unwrap_or(Kind::File(len)), whole)
     }
@@ -171,28 +194,30 @@ impl Walk<'_> {
         let mut files: Vec<(usize, String)> = Vec::new();
         match zip.index_for_name("assembly.xml") {
             Some(i) => {
-                let xml = String::from_utf8(unpacked(&mut zip, i, MOST_UNPACKED)?).context("assembly.xml is not text")?;
+                let xml = String::from_utf8(unpacked(&mut zip, i, MOST_XML).context("assembly.xml")?).context("assembly.xml is not text")?;
                 for (source, target) in oiv_targets(&xml)? {
                     let i = zip.index_for_name(&format!("content/{source}")).with_context(|| format!("assembly.xml names content/{source}, which the package does not have"))?;
-                    files.push((i, format!("{under}{target} (content/{source})")));
+                    let at = format!("{under}{target} (content/{source})");
+                    self.count(&at)?;
+                    files.push((i, at));
                 }
             }
             None => {
                 for i in 0..zip.len() {
                     let f = zip.by_index_raw(i)?;
                     if !f.is_dir() {
-                        files.push((i, format!("{under}{}", f.name()?.replace('\\', "/"))));
+                        let at = format!("{under}{}", f.name()?.replace('\\', "/"));
+                        self.count(&at)?;
+                        files.push((i, at));
                     }
                 }
             }
         }
         for (i, at) in files {
             let len = zip.by_index_raw(i)?.size();
-            let head = unpacked(&mut zip, i, 16).with_context(|| at.clone())?;
-            self.file(at, len, &head, depth, || {
-                ensure!(len <= MOST_UNPACKED, "it is larger than {} GB", MOST_UNPACKED >> 30);
-                unpacked(&mut zip, i, len)
-            })?;
+            let mut head = Vec::new();
+            zip.by_index(i).map_err(anyhow::Error::from).and_then(|f| Ok(f.take(16).read_to_end(&mut head)?)).with_context(|| at.clone())?;
+            self.file(at, len, &head, depth, || unpacked(&mut zip, i, MOST_UNPACKED))?;
         }
         Ok(())
     }
@@ -214,10 +239,14 @@ impl Walk<'_> {
             for e in entries {
                 let p = e.path();
                 if p.is_dir() {
-                    stack.push(p);
+                    // a link to a folder above it would never end
+                    if !e.file_type()?.is_symlink() {
+                        stack.push(p);
+                    }
                     continue;
                 }
                 let rel = p.strip_prefix(path).unwrap().to_string_lossy().replace('\\', "/");
+                self.count(&rel)?;
                 let mut head = Vec::new();
                 let f = std::fs::File::open(&p).with_context(|| p.display().to_string())?;
                 let len = f.metadata()?.len();
@@ -229,14 +258,39 @@ impl Walk<'_> {
     }
 }
 
-/// How many packages can be in one another, and the most a file of one unpacks to.
+/// How many packages can be in one another, and how many RPF7 archives.
 const DEEPEST: usize = 4;
+const DEEPEST_RPF: usize = 16;
+/// The most a file unpacks to, all the archives inside a mod, and an `assembly.xml`.
 const MOST_UNPACKED: u64 = 2 << 30;
+const MOST_IN_ALL: u64 = 8 << 30;
+const MOST_XML: u64 = 16 << 20;
+/// The most files and folders of a mod, and bytes of their paths.
+const MOST_FILES: usize = 1_000_000;
+const MOST_PATHS: usize = 256 << 20;
 
-/// The first `most` bytes of file `i` of a zip.
+/// How large a file is once inflated, by its header when it is a resource.
+pub(crate) fn inflated(d: &[u8]) -> u64 {
+    match resource(d) {
+        Some(Kind::Resource { virt, phys, .. }) => virt.saturating_add(phys),
+        _ => d.len() as u64,
+    }
+}
+
+/// Whether a file's name is one of a zip we look inside. A package's file has its source after its path.
+fn is_package(at: &str) -> bool {
+    let at = at.to_ascii_lowercase();
+    [".oiv", ".zip", ".oiv)", ".zip)"].iter().any(|e| at.ends_with(e))
+}
+
+/// File `i` of a zip, which can have `most` bytes. It is read to its end, where the zip's checksum is compared.
 fn unpacked(zip: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>, i: usize, most: u64) -> Result<Vec<u8>> {
+    let f = zip.by_index(i)?;
+    let len = f.size();
+    ensure!(len <= most, "it is larger than {} MB", most >> 20);
     let mut b = Vec::new();
-    zip.by_index(i)?.take(most).read_to_end(&mut b)?;
+    f.take(len + 1).read_to_end(&mut b)?;
+    ensure!(b.len() as u64 == len, "it is not as long as the zip says");
     Ok(b)
 }
 
@@ -252,7 +306,8 @@ pub fn oiv_targets(xml: &str) -> Result<Vec<(String, String)>> {
         let source = add.attribute("source").context("assembly.xml: an <add> without a source")?;
         // inside an <archive path="...">: the file goes into that archive (archives nest)
         let mut target = add.text().unwrap_or("").trim().to_string();
-        for a in add.ancestors().filter(|n| n.has_tag_name("archive")) {
+        for (n, a) in add.ancestors().filter(|n| n.has_tag_name("archive")).enumerate() {
+            ensure!(n < DEEPEST_RPF, "assembly.xml: more than {DEEPEST_RPF} archives in one another");
             target = format!("{}/{target}", a.attribute("path").unwrap_or(""));
         }
         out.push((source.replace('\\', "/"), target));
@@ -269,7 +324,7 @@ pub fn ls(path: &Path) -> Result<Vec<Item>> {
 
 /// The bytes of the files `want` of a mod, by the paths `ls` gives them. A resource comes with its `RSC7` header.
 pub fn take(path: &Path, want: &[String]) -> Result<Vec<Vec<u8>>> {
-    let mut walk = Walk { items: Vec::new(), want, got: vec![None; want.len()] };
+    let mut walk = Walk { want, got: vec![None; want.len()], ..Walk::default() };
     walk.all(path)?;
     walk.got.into_iter().zip(want).map(|(b, w)| b.with_context(|| format!("{} has no {w}", path.display()))).collect()
 }
@@ -292,7 +347,7 @@ pub fn print_ls(path: &Path, json: bool) -> Result<()> {
             match it.kind {
                 Kind::File(n) => println!("{}  file, {n} bytes", it.path),
                 Kind::Resource { version, virt, phys } => println!("{}  resource version {version}, virtual {virt} bytes, physical {phys} bytes", it.path),
-                Kind::Archive => println!("{}  RPF7 archive", it.path),
+                Kind::Archive => println!("{}  {}", it.path, if is_package(&it.path) { "package" } else { "RPF7 archive" }),
             }
         }
     }
@@ -536,8 +591,54 @@ mod tests {
         // an encrypted archive is named, not misread
         let mut enc = dlc.clone();
         enc[12..16].copy_from_slice(&0x0FFF_FFF9u32.to_le_bytes());
-        assert!(format!("{:#}", Walk::default().rpf7(&enc, "dlc.rpf").unwrap_err()).contains("encrypted RPF7"));
+        assert!(format!("{:#}", Walk::default().rpf7(&enc, "dlc.rpf", 0).unwrap_err()).contains("encrypted RPF7"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file that a download damaged is an error, not a file with wrong bytes.
+    #[test]
+    fn a_damaged_zip_is_an_error() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("a.txt", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        zip.write_all(&[b'x'; 100]).unwrap();
+        let good = zip.finish().unwrap().into_inner();
+        let mut bad = good.clone();
+        let at = bad.windows(100).position(|w| w == [b'x'; 100]).unwrap();
+        bad[at + 50] = b'y';
+        let p = std::env::temp_dir().join(format!("vicerpf-damaged-{}.zip", std::process::id()));
+        let read = |b: &[u8]| {
+            std::fs::write(&p, b).unwrap();
+            take(&p, &["a.txt".into()])
+        };
+        assert_eq!(read(&good).unwrap(), [vec![b'x'; 100]]);
+        assert!(format!("{:#}", read(&bad).unwrap_err()).starts_with("a.txt: "));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn archives_in_one_another_have_an_end() {
+        let mut d = archive(&[("a.txt", b"x", None)]);
+        for _ in 1..DEEPEST_RPF {
+            d = archive(&[("a.rpf", &d, None)]);
+        }
+        let mut walk = Walk::default();
+        walk.rpf7(&d, "mod", 0).unwrap();
+        assert_eq!(walk.items.len(), DEEPEST_RPF);
+        d = archive(&[("a.rpf", &d, None)]);
+        assert!(Walk::default().rpf7(&d, "mod", 0).unwrap_err().to_string().ends_with("more than 16 archives in one another"));
+        // 32 names for one archive in each of 5: 33 million files
+        let names: Vec<String> = (0..32).map(|i| format!("{i}.rpf")).collect();
+        let mut d = archive(&[("a.txt", b"x", None)]);
+        for _ in 0..5 {
+            let files: Vec<(&str, &[u8], Option<(u32, u32)>)> = names.iter().enumerate().map(|(i, n)| (n.as_str(), if i == 0 { &d[..] } else { &[] }, None)).collect();
+            let mut all = archive(&files);
+            // each entry gets the place and size of the first
+            for i in 2..=32 {
+                all.copy_within(16 + 16 + 2..16 + 16 + 12, 16 + 16 * i + 2);
+            }
+            d = all;
+        }
+        assert!(Walk::default().rpf7(&d, "mod", 0).unwrap_err().to_string().starts_with("the mod has more than 1000000 files and folders"));
     }
 
     #[test]
