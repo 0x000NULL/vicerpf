@@ -32,13 +32,22 @@ fn hash(name: &str) -> u32 {
     name.strip_prefix("_0x").and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| joaat(name))
 }
 
-fn kids<'a>(n: Node<'a, 'a>) -> Vec<Node<'a, 'a>> {
-    n.children().filter(|n| n.is_element()).collect()
-}
 
 impl<'a> Made<'a> {
     fn line(&self, n: Node) -> String {
         format!("<{}> (line {})", n.tag_name().name(), self.x.text_pos_at(n.range().start).row)
+    }
+
+    /// The elements in `n`, which holds no text beside them.
+    fn kids(&self, n: Node<'a, 'a>) -> Result<Vec<Node<'a, 'a>>> {
+        ensure!(n.children().filter(|c| c.is_text()).all(|c| c.text().unwrap_or("").trim().is_empty()), "{}: text beside its values", self.line(n));
+        Ok(n.children().filter(|n| n.is_element()).collect())
+    }
+
+    /// The text of `n`, a value that holds no elements.
+    fn text(&self, n: Node<'a, 'a>) -> Result<String> {
+        ensure!(n.children().all(|c| !c.is_element()), "{}: a value with elements in it", self.line(n));
+        Ok(n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect())
     }
 
     /// Room for `len` zero bytes in a region of type `ty`: (region, offset).
@@ -79,7 +88,7 @@ impl<'a> Made<'a> {
         ensure!(depth < 64, "{}: nested too deep", self.line(n));
         let (size, mems) = self.doc.structs.get(&ty).context("a structure not in the schema")?.clone();
         let real: Vec<Member> = mems.iter().filter(|m| m.name != 0x100).copied().collect();
-        let given = kids(n);
+        let given = self.kids(n)?;
         for (i, m) in real.iter().enumerate() {
             let g = *given.get(i).with_context(|| format!("{} holds {} values, its structure {}: _0x{:08X} is missing", self.line(n), given.len(), real.len(), m.name))?;
             ensure!(hash(g.tag_name().name()) == m.name, "{}: the structure has _0x{:08X} here", self.line(g), m.name);
@@ -91,6 +100,8 @@ impl<'a> Made<'a> {
     }
 
     fn value(&mut self, m: &Member, mems: &[Member], n: Node<'a, 'a>, at: (usize, usize), room: usize, depth: usize) -> Result<()> {
+        // a damaged schema can have an array of itself, which no structure's own check sees
+        ensure!(depth < 64, "{}: nested too deep", self.line(n));
         let refer = |to: (usize, usize)| (to.0 as u64 + 1 | (to.1 as u64) << 20).to_le_bytes();
         match m.ty {
             5 if self.doc.structs.contains_key(&m.extra) => {
@@ -98,7 +109,7 @@ impl<'a> Made<'a> {
                 self.structure(m.extra, n, at, depth)
             }
             7 if n.attribute("null") == Some("1") => {
-                ensure!(kids(n).is_empty(), "{}: null, but it holds values", self.line(n));
+                ensure!(self.kids(n)?.is_empty(), "{}: null, but it holds values", self.line(n));
                 Ok(())
             }
             7 => {
@@ -112,7 +123,7 @@ impl<'a> Made<'a> {
             80 | 82 | 92 | 113 | 117 => self.zeros(m, n, at, if matches!(m.ty, 82 | 92) { 16 } else { room }),
             t if self.doc.decoded(t) => {
                 let len = super::size(t).unwrap();
-                let mut b = self.doc.parse_value(n.text().unwrap_or(""), &Leaf { at: 0, ty: t, len, extra: m.extra }).with_context(|| self.line(n))?;
+                let mut b = self.doc.parse_value(&self.text(n)?, &Leaf { at: 0, ty: t, len, extra: m.extra }).with_context(|| self.line(n))?;
                 if t == 49 {
                     b[12..].fill(0); // parse_value keeps the padding of the place it is given
                 }
@@ -120,7 +131,7 @@ impl<'a> Made<'a> {
             }
             // sets of bits, IDs and names of 8 bytes: none holds a reference
             8 | 79 | 99..=104 => {
-                let b = self.doc.parse_value(n.text().unwrap_or(""), &Leaf { at: 0, ty: m.ty, len: room, extra: 0 }).with_context(|| self.line(n))?;
+                let b = self.doc.parse_value(&self.text(n)?, &Leaf { at: 0, ty: m.ty, len: room, extra: 0 }).with_context(|| self.line(n))?;
                 self.put(at, &b)
             }
             _ => self.zeros(m, n, at, room),
@@ -128,19 +139,20 @@ impl<'a> Made<'a> {
     }
 
     /// A value shown as hex that may hold references: taken only when it has none, which is all zero but a map's first byte.
-    fn zeros(&mut self, m: &Member, n: Node, at: (usize, usize), len: usize) -> Result<()> {
-        let b = self.doc.parse_value(n.text().unwrap_or(""), &Leaf { at: 0, ty: 0, len, extra: 0 }).with_context(|| self.line(n))?;
+    fn zeros(&mut self, m: &Member, n: Node<'a, 'a>, at: (usize, usize), len: usize) -> Result<()> {
+        let b = self.doc.parse_value(&self.text(n)?, &Leaf { at: 0, ty: 0, len, extra: 0 }).with_context(|| self.line(n))?;
         let from = (m.ty == 113) as usize;
         ensure!(b.iter().skip(from).all(|&x| x == 0), "{}: a value of type {} is not known well enough to make a new one", self.line(n), m.ty);
         self.put(at, &b)
     }
 
     fn array(&mut self, m: &Member, mems: &[Member], n: Node<'a, 'a>, at: (usize, usize), depth: usize, refer: impl Fn((usize, usize)) -> [u8; 8]) -> Result<()> {
-        let items = kids(n);
+        let items = self.kids(n)?;
         let count = items.len();
         ensure!(n.attribute("n") == Some(count.to_string().as_str()), "{}: n=\"{}\", but it holds {count} items: n is the number of items", self.line(n), n.attribute("n").unwrap_or(""));
         for i in &items {
             ensure!(i.tag_name().name() == "Item", "{}: an array holds <Item> elements", self.line(*i));
+            ensure!(i.attribute("delete") != Some("1"), "{}: delete=\"1\" takes an item out of a file that has it; leave it out of a new one", self.line(*i));
         }
         if m.ty == 113 {
             self.put(at, &[1])?;
@@ -357,6 +369,91 @@ mod tests {
         let hex = x.split_once("<_0x00000067").unwrap().1.split_once("</").unwrap().0.split_once('>').unwrap().1.to_string();
         assert!(hex.bytes().all(|c| c == b'0'), "{x}");
         assert!(why(&x.replace(&format!(">{hex}</_0x00000067>"), &format!(">{}1</_0x00000067>", &hex[1..]))).contains("not known well enough"));
+
+        // nothing in the XML is dropped without a word
+        assert!(why(&x.replace(">5<", ">5<extra />6<")).contains("a value with elements in it"));
+        assert!(why(&x.replace("<_0x00000061>", "stray <_0x00000061>")).contains("text beside its values"));
+        assert!(why(&x.replacen("<Item type", "<Item delete=\"1\" type", 1)).contains("leave it out"));
+        let split = x.replace(">5<", ">1<!-- a note -->2<");
+        assert!(split != x);
+        let (b, v) = build(&d, virt, &split).unwrap();
+        assert!(xml(&b, v).contains("<_0x00000061>12<"));
+    }
+
+    /// A hash that is mistyped is refused, not taken for a name.
+    #[test]
+    fn a_hash_with_a_typo_is_refused() {
+        let top: &[_] = &[(0x61, 0, 74, 0, 0)];
+        let (d, virt) = resource(&[(0xB2, 16, top)], (0xE1, &[]), &[(0xB2, vec![0; 16])], 1);
+        let x = xml(&d, virt);
+        let with = |t: &str| build(&d, virt, &x.replace("0x00000000", t)).map(|(b, v)| xml(&b, v).split_once("<_0x00000061>").unwrap().1[..10].to_string());
+        assert_eq!((with("0x12AB34CD").unwrap(), with("0X12ab34cd").unwrap()), ("0x12AB34CD".into(), "0x12AB34CD".into()));
+        assert_eq!(with("shed").unwrap(), format!("0x{:08X}", joaat("shed")));
+        for t in ["0x123456789", "0x12G4", "0x", "0x+1"] {
+            assert!(format!("{:#}", with(t).unwrap_err()).contains("up to 8 hex digits"), "{t}");
+        }
+    }
+
+    /// A damaged schema whose array holds arrays of itself, and XML nested as deep, gives an error.
+    #[test]
+    fn an_array_of_itself_ends() {
+        let top: &[_] = &[(0x61, 0, 82, 1, 0), (0x100, 0, 82, 1, 0)];
+        let (d, virt) = resource(&[(0xB2, 16, top)], (0xE1, &[]), &[(0xB2, vec![0; 16])], 1);
+        let deep = format!("<_0x000000B2 type=\"_0x000000B2\"><_0x00000061 n=\"1\">{}{}</_0x00000061></_0x000000B2>", "<Item n=\"1\">".repeat(3000), "</Item>".repeat(3000));
+        let e = std::thread::Builder::new().stack_size(64 << 20).spawn(move || format!("{:#}", build(&d, virt, &deep).unwrap_err())).unwrap().join().unwrap();
+        assert!(e.contains("nested too deep"), "{e}");
+    }
+
+    /// What the small donor does not have: a page map, a structure on 256 bytes, the tables at +0x40 and +0x50, a map,
+    /// and arrays that need a second region of their type and more than 64 KiB.
+    #[test]
+    fn the_layout_follows_the_donor() {
+        let pair: &[_] = &[(0x31, 0, 74, 0, 0), (0x32, 4, 74, 0, 0)];
+        let top: &[_] = &[(0x61, 0, 92, 6, 0), (0x62, 16, 92, 6, 0), (0x63, 32, 113, 0, 0x50004), (0x64, 56, 80, 6, 2), (0x100, 0, 74, 0, 0), (0x100, 0, 74, 0, 0), (0x100, 0, 21, 0, 0)];
+        let mut root = vec![0; 64];
+        root[32] = 1;
+        root[40..48].copy_from_slice(&1u64.to_le_bytes());
+        root[48..52].copy_from_slice(&[1, 0, 1, 0]);
+        let (mut d, _) = resource(&[(0xA1, 8, pair), (0xB2, 64, top)], (0xE1, &[(1, 0x71)]), &[(0xA1, [3u32.to_le_bytes(), 4u32.to_le_bytes()].concat()), (0xB2, root), (21, vec![0; 16])], 2);
+        // its last region is in physical memory, and nothing refers to it
+        d[0x60 + 29] = 8; // the pair on 1 << 8
+        let add = |d: &mut Vec<u8>, at: usize, b: &[u8]| {
+            d.resize(d.len().next_multiple_of(16), 0);
+            let p = VIRTUAL + d.len() as u64;
+            d[at..at + 8].copy_from_slice(&p.to_le_bytes());
+            d.extend(b);
+        };
+        // all of it is one virtual block now
+        let table = (u64::from_le_bytes(rd(&d, 0x38).unwrap()) - VIRTUAL) as usize;
+        add(&mut d, table + 16 * 2 + 8, &[0; 16]);
+        add(&mut d, 8, &[&[0u8; 8][..], &[3, 2, 0, 0, 0, 0, 0, 0], &[0; 40]].concat());
+        let names = [&1u32.to_le_bytes()[..], &7u32.to_le_bytes(), &5u32.to_le_bytes(), b"hello"].concat();
+        add(&mut d, 0x40, &names);
+        let ids = [&2u32.to_le_bytes()[..], &[0xAB; 32]].concat();
+        add(&mut d, 0x50, &ids);
+        d.resize(d.len().next_multiple_of(16), 0);
+        let virt = d.len() as u64;
+        let x = xml(&d, virt);
+        assert!(x.contains("<_0x00000063 n=\"1\">"), "{x}");
+
+        let many = |tag: &str, n: usize| format!("<{tag} n=\"{n}\">{}</{tag}>", "<Item>9</Item>".repeat(n));
+        let big = x.replace("<_0x00000061 n=\"0\" />", &many("_0x00000061", 200_000)).replace("<_0x00000062 n=\"0\" />", &many("_0x00000062", 100_000));
+        let (b, v) = build(&d, virt, &big).unwrap();
+        assert_eq!((b.len() as u64, v % 0x1_0000), (v, 0));
+        let doc = super::super::resource::parse(&b, v as usize).unwrap();
+        let mut l: Vec<(u32, usize)> = doc.blocks.iter().map(|b| (b.0, b.2)).collect();
+        l.sort();
+        assert_eq!(l, [(21, 400_000), (21, 800_000), (0xA1, 8), (0xB2, 64)]);
+        let y = xml(&b, v);
+        assert_eq!((y.matches("<Item>9</Item>").count(), y.contains("0x00000003"), y.contains("0x00000004")), (300_000, true, true));
+        let to = |at: usize| (u64::from_le_bytes(rd(&b, at).unwrap()) - VIRTUAL) as usize;
+        assert_eq!(b[to(8) + 8..to(8) + 10], [1, 0]);
+        assert_eq!((&b[to(0x40)..][..names.len()], &b[to(0x50)..][..ids.len()]), (&names[..], &ids[..]));
+        let pairs = doc.blocks.iter().position(|b| b.0 == 0xA1).unwrap();
+        assert_eq!(to(to(0x38) + 16 * pairs + 8) % 256, 0);
+
+        let three = x.replace("<_0x00000064 n=\"2\">", "<_0x00000064 n=\"3\"><Item>1</Item>");
+        assert!(format!("{:#}", build(&d, virt, &three).unwrap_err()).contains("a fixed array of 2"));
     }
 
     /// With VICERPF_GAME_DIR: map files, type files and room files of the game built new from their XML, each with
@@ -394,6 +491,8 @@ mod tests {
         }
         println!("built the same, by entry type: {same:?}; bytes {sizes:?}");
         for (w, n) in &why { println!("REFUSED {n:?} {w}") }
-        assert!(same.values().sum::<usize>() > 100);
+        // what can't be built is a type that is not known well enough, less than a third of the files
+        let (same, not) = (same.values().sum::<usize>(), why.values().map(|n| n.0).sum::<usize>());
+        assert!(same > 100 && not * 3 < same + not, "{same} built, {not} not");
     }
 }
