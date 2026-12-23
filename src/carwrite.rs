@@ -52,6 +52,8 @@ pub struct Vertex {
     /// Texture coordinate sets 0 to 3; one left out is the closest vertex's, and one the geometry does not have is not
     /// written.
     pub uv: [Option<[f64; 2]>; 4],
+    /// What it gets in the two colour streams (slots 24 and 25); one left out is the closest vertex's.
+    pub colours: [Option<[u8; 4]>; 2],
     /// The name of the bone it follows. In a geometry that follows one bone as a whole it may be left out.
     pub bone: Option<String>,
 }
@@ -120,6 +122,10 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
     for (s, size, format) in [(0, 8, 0x10), (4, 4, 0x29), (9, 4, 0x18), (28, 4, 0x26), (29, 4, 0x26), (30, 4, 0x26), (31, 4, 0x26)] {
         let (z, f) = (data[decl + 0xD0 + s], data[decl + 0x104 + s]);
         ensure!((z, f) == (size, format) || z == 0 && s > 4 || UV.contains(&s) && (z, f) == FLOATS, "vertex stream {s} of {z} bytes, format 0x{f:x}, is not handled");
+    }
+    for s in [24, 25] {
+        let (z, f) = (data[decl + 0xD0 + s], data[decl + 0x104 + s]);
+        ensure!((z, f) == (4, 0x1C) || mesh.vertices.iter().all(|v| v.colours[s - 24].is_none()), "vertex stream {s} of {z} bytes, format 0x{f:x}, can't take the mesh's colours");
     }
     for (s, (o, z)) in &streams {
         // 17 and 21 would be bones 5 to 8 of a vertex, 11 a second tangent: copied, they would be wrong for a new vertex
@@ -215,6 +221,7 @@ pub fn write(data: &[u8], virt: usize, at: Place, mesh: &Mesh, keep: bool) -> Re
                     let side = if side > 0.0 { 3 << 30 } else { 0 };
                     vertex_data.extend((side | f[0] | f[1] << 10 | f[2] << 20).to_le_bytes());
                 }
+                (24 | 25, _) if v.colours[s - 24].is_some() => vertex_data.extend(v.colours[s - 24].unwrap()),
                 (_, Some(uv)) if wide || donor.len() == 8 => vertex_data.extend(uv.iter().flat_map(|&c| (c as f32).to_le_bytes())),
                 (_, Some(uv)) => vertex_data.extend(short(uv).unwrap().iter().flat_map(|q| q.to_le_bytes())),
                 _ => vertex_data.extend(own_bytes(donors[i])),
@@ -415,6 +422,8 @@ fn read_meshlets(r: &R, md: usize, n: usize) -> Result<Vec<Meshlet>> {
     for (k, w) in starts.windows(2).enumerate() {
         let ((r0, t0), (r1, t1)) = (w[0], w[1]);
         ensure!(r0 <= r1 && t0 <= t1 && r1 <= references && t1 <= triangles, "meshlet {k} is out of range");
+        // a start that went back by mistake was taken for one more round
+        ensure!(t1 - t0 <= MESHLET, "meshlet {k} has {} triangles, the most is {MESHLET}", t1 - t0);
         let mut ts = Vec::with_capacity(t1 - t0);
         for t in t0..t1 {
             let w = r.u32(tris + 4 * t)? as usize;
@@ -773,7 +782,7 @@ pub(crate) mod tests {
                 for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     let position = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0 + (hi[k] - lo[k]) / 2.0 * (n[k] + a * u[k] + b * w[k]));
                     let uv = [1.0, 1.0 / 7.0, 1.0 / 5.5, 1.0 / 6.0].map(|c| Some([a * 0.15 * c, b * 0.15 * c]));
-                    mesh.vertices.push(Vertex { position, normal: n, tangent: [u[0], u[1], u[2], -1.0], uv, bone: None });
+                    mesh.vertices.push(Vertex { position, normal: n, tangent: [u[0], u[1], u[2], -1.0], uv, colours: [None; 2], bone: None });
                 }
                 mesh.triangles.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
             }
@@ -788,7 +797,7 @@ pub(crate) mod tests {
             for j in 0..around {
                 let (p, t) = ((i as f64 + 0.5) / (rings + 1) as f64 * std::f64::consts::PI, j as f64 / around as f64 * std::f64::consts::TAU);
                 let normal = [p.sin() * t.cos(), p.sin() * t.sin(), p.cos()];
-                mesh.vertices.push(Vertex { position: [0, 1, 2].map(|k| middle[k] + radius * normal[k]), normal, tangent: [-t.sin(), t.cos(), 0.0, 1.0], uv: [None; 4], bone: None });
+                mesh.vertices.push(Vertex { position: [0, 1, 2].map(|k| middle[k] + radius * normal[k]), normal, tangent: [-t.sin(), t.cos(), 0.0, 1.0], uv: [None; 4], colours: [None; 2], bone: None });
             }
         }
         for (i, j) in (0..rings).flat_map(|i| (0..around).map(move |j| (i, j))) {
@@ -932,9 +941,13 @@ pub(crate) mod tests {
         assert_eq!(R { d: &block, virt: 16 }.u32(16 + 4).unwrap(), 131_840);
         let read = read_meshlets(&R { d: &block, virt: 16 }, 16, 4).unwrap();
         assert!(read.len() == all.len() && read.iter().zip(&all).all(|(a, b)| (&a.triangles, a.bone) == (&b.triangles, b.bone)));
-        // a start that goes back in a small one is still refused
+        // a start that goes back in a small one is still refused, and so is one that leaves a meshlet too many
         let mut small = vec![0; 16];
         small.extend(meshlet_block(&all[..3], &SQUARE, 0xC002).unwrap());
+        let mut many = small.clone();
+        many[16 + 18 + 16..][..2].copy_from_slice(&200u16.to_le_bytes());
+        let e = read_meshlets(&R { d: &many, virt: 16 }, 16, 4).err().expect("refused");
+        assert_eq!(format!("{e:#}"), "meshlet 0 has 200 triangles, the most is 128");
         small[16 + 18 + 16 * 2..][..2].copy_from_slice(&5u16.to_le_bytes());
         let e = read_meshlets(&R { d: &small, virt: 16 }, 16, 4).err().expect("refused");
         assert!(format!("{e:#}").contains("meshlet 1 is out of range"), "{e:#}");
@@ -1254,6 +1267,33 @@ pub(crate) mod tests {
         assert_eq!(e.to_string(), "vertex 0 is on bone \"door_b\", the geometry follows bone 1 as a whole");
     }
 
+    /// A vertex with a colour of its own gets it, and the ones next to it keep the closest vertex's. A geometry without
+    /// that stream, or with another kind of it, can't take one.
+    #[test]
+    fn a_vertex_has_its_own_colour() {
+        let d = fixture();
+        let plain = cuboid([-0.25, -0.5, 0.25], [0.5, 0.25, 0.75]);
+        let colours = |out: &[u8]| -> Vec<u32> {
+            let r = R { d: out, virt: VIRT };
+            let at = r.p(0x880 + 0x18).unwrap() + r.u32(0x900 + 4 * 24).unwrap() as usize;
+            (0..28).map(|i| r.u32(at + 4 * i).unwrap()).collect()
+        };
+        let mut want = colours(&write(&d, VIRT, SECOND, &plain, true).unwrap());
+        let mut mesh = plain.clone();
+        for i in (0..24).step_by(3) {
+            mesh.vertices[i].colours[0] = Some([i as u8, 2, 3, 4]);
+            want[4 + i] = u32::from_le_bytes([i as u8, 2, 3, 4]);
+        }
+        assert_eq!(colours(&write(&d, VIRT, SECOND, &mesh, true).unwrap()), want);
+        let mut second = plain.clone();
+        second.vertices[5].colours[1] = Some([1; 4]);
+        assert_eq!(error(&d, SECOND, &second), "vertex stream 25 of 0 bytes, format 0x0, can't take the mesh's colours");
+        let mut other = d.clone();
+        other[0x900 + 0x104 + 24] = 0x1E;
+        assert!(write(&other, VIRT, SECOND, &plain, true).is_ok());
+        assert_eq!(error(&other, SECOND, &mesh), "vertex stream 24 of 4 bytes, format 0x1e, can't take the mesh's colours");
+    }
+
     #[test]
     fn the_axis_with_sixteen_bits_stays_the_donors() {
         // the word at +0x6C: 0 stores (z, y, x), 1 stores (z, x, y), the last one with 16 bits
@@ -1512,7 +1552,7 @@ pub(crate) mod tests {
             let first = mesh.vertices.len() as u32;
             for k in 0..25 {
                 let position = [(k % 5) as f64 * 0.01 + (s % 40) as f64 * 0.05 - 1.0, (k / 5) as f64 * 0.01 + (s / 40) as f64 * 0.05 - 1.0, 0.5];
-                mesh.vertices.push(Vertex { position, normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], uv: [None; 4], bone: None });
+                mesh.vertices.push(Vertex { position, normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], uv: [None; 4], colours: [None; 2], bone: None });
             }
             for q in (0..20).filter(|q| q % 5 != 4) {
                 mesh.triangles.push([q, q + 1, q + 6].map(|k| first + k));
@@ -1712,7 +1752,7 @@ pub(crate) mod tests {
             let n: Vec<Option<f64>> = w[2..].iter().map(|n| n.parse().ok()).collect();
             let three = |i: usize| [0, 1, 2].map(|k| n[i + k].unwrap());
             let uv = [10, 12, 14, 16].map(|i| Some([n[i]?, n[i + 1]?]));
-            mesh.vertices.push(Vertex { position: three(0), normal: three(3), tangent: [6, 7, 8, 9].map(|i| n[i].unwrap()), uv, bone: Some(w[1].to_string()) });
+            mesh.vertices.push(Vertex { position: three(0), normal: three(3), tangent: [6, 7, 8, 9].map(|i| n[i].unwrap()), uv, colours: [None; 2], bone: Some(w[1].to_string()) });
         }
         let out = write(&d, virt, Place { level: place[0], model: place[1], geometry: place[2] }, &mesh, false).unwrap();
         std::fs::write(a[4], &out).unwrap();

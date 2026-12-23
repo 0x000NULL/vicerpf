@@ -56,7 +56,7 @@ pub(crate) fn join(geometries: &[Geometry]) -> Result<(Mesh, usize, usize)> {
             let [x, y, z] = unit(along);
             // GTA VI's ordinary side is the one where V runs against normal x tangent
             let side = if dot(cross(normal, along), v) > 0.0 { -1.0 } else { 1.0 };
-            out.vertices.push(Vertex { position: at(i as u32), normal, tangent: [x, y, z, side], uv: [uv(i), None, None, None], bone: None });
+            out.vertices.push(Vertex { position: at(i as u32), normal, tangent: [x, y, z, side], uv: [uv(i), None, None, None], colours: [None; 2], bone: None });
         }
     }
     Ok((out, flat_ones, turned))

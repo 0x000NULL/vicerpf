@@ -1483,7 +1483,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   stanier, whichever has the closest wheelbase. `--donor` picks one yourself.
 - A motorbike goes on the `double`. It has to have two wheels, on the bones `wheel_lf` and `wheel_lr`. The handlebars and
   fork follow the donor's steering, and the swingarm follows the donor's. The parts the shop sells for the double are in
-  other files, and this command does not change them. No bike it made has been tried in the game yet.
+  other files, and this command does not change them. One bike made this way has been driven in the game. It stood on
+  its nose the first time it was spawned, and that is not fixed yet.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
 - The car is sized by its wheelbase. The donor's wheels then go where the car has its own, with the radius and width of the
@@ -1501,6 +1502,8 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
   are folded away. Its materials and the look of its wheels stay. So do its bones and collision, except those that move
   with the wheels.
+- All paint counts as one plain panel, so the car has one colour and the shop's main paint covers it. The donor's zones
+  for stripes and other markings don't fit another body. A second colour the car had in GTA V is lost.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
   has pictures of its own. Badges, decals, dials and number plates are left out.
 - Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass too.
@@ -1810,9 +1813,8 @@ bulldozer's wire mesh its colour and its holes both showed.
   GTA VI may use their channels differently.
 
 `vicerpf gta5 addon <folder> --to banshee` turns a GTA V add-on car into a mod that adds it to GTA VI.
-Three added cars, with models given by `--body`, have been driven in the game with a test loader. `gta5 addon` making the
-body from the `.yft` files itself has not been tried in the game yet. The new car needs mod loader v0.2.6
-or newer.
+Three add-on cars, with bodies `gta5 body` made from their `.yft` files, have been driven in the game with a test loader.
+No released mod loader can load an added car yet, so the car doesn't work for players for now.
 
 The new car is a copy of the game's car that `--to` names. It gets the add-on's values, handling and body. The game's
 own car stays as it is.
@@ -1856,6 +1858,7 @@ These don't:
 - its liveries. The new car has none, and none of the stock car's wraps either.
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
+- on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.
 - its make. If the stock car has another make, the new car has none.
 - flags that go with the stock car's parts, such as the ones for extras and liveries.
 

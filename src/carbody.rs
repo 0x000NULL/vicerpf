@@ -133,7 +133,7 @@ static DONORS: [Donor; 5] = [
         ],
     },
     // these files are the whole bike: its mudguards, exhausts and other parts for the shop are in files of their own.
-    // (0, 4) of the first and (0, 3) of the second have bone weights, which can't be written, so they get no trim
+    // (0, 4) of the first and (0, 3) of the second have bone weights in a form carwrite doesn't write, so they get no trim
     Donor {
         name: "double",
         archive: "vehicles_motorbikes",
@@ -485,6 +485,7 @@ fn cut(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize) -> Cut {
                     normal: soup.normals[v],
                     tangent: [0.0, 0.0, 0.0, -sign],
                     uv: [None, Some(uv[c]), None, None],
+                    colours: [None; 2],
                     bone: Some(soup.names[soup.bones[v] as usize].clone()),
                 });
                 sums.push([0.0; 3]);
@@ -554,8 +555,21 @@ fn bones(r: &R) -> Result<Vec<Bone>> {
     model::skeleton(r, r.v(drawable(r)? + 0x18).context("the donor's file has no bones")?)
 }
 
+/// The vertices of a geometry with the paint's plain colours: on the body, and in no paint zone.
+fn plain(r: &R, g: usize) -> Option<Vec<usize>> {
+    let vb = r.v(g + 8)?;
+    let (data, decl) = (r.p(vb + 0x18)?, r.v(vb + 0x40)?);
+    let n = (r.u32(decl + 0x138).ok()? >> 10) as usize;
+    let last = |set: usize, v: usize| -> Option<u8> {
+        (*r.d.get(decl + 0xD0 + set)? == 4).then_some(())?;
+        r.d.get(data + r.u32(decl + 4 * set).ok()? as usize + 4 * v + 3).copied()
+    };
+    Some((0..n).filter(|&v| [24, 25].map(|set| last(set, v)) == PLAIN_COLOURS.map(|c| Some(c[3]))).collect())
+}
+
 /// The texture coordinates most of a geometry's vertices are near, in one of its sets, and what part of them that is.
-fn spot(r: &R, g: usize, set: usize) -> Option<([f64; 2], f64)> {
+/// With `of`, only those vertices count.
+fn spot(r: &R, g: usize, set: usize, of: Option<&[usize]>) -> Option<([f64; 2], f64)> {
     let vb = r.v(g + 8)?;
     let (data, decl) = (r.p(vb + 0x18)?, r.v(vb + 0x40)?);
     let n = (r.u32(decl + 0x138).ok()? >> 10) as usize;
@@ -571,21 +585,40 @@ fn spot(r: &R, g: usize, set: usize) -> Option<([f64; 2], f64)> {
         };
         uv.iter().all(|c| c.is_finite()).then_some(uv)
     };
-    for v in 0..n {
+    let all: Vec<usize> = (0..n).collect();
+    let of = of.unwrap_or(&all);
+    for &v in of {
         let uv = read(v)?;
         cells.entry(((uv[0] * 64.0).floor() as i32, (uv[1] * 64.0).floor() as i32)).or_insert((0, v)).0 += 1;
     }
     // the first one of the fullest, so that the same car gives the same file
     let (count, first) = cells.into_values().max_by_key(|&(n, v)| (n, std::cmp::Reverse(v)))?;
-    Some((read(first)?, count as f64 / n as f64))
+    Some((read(first)?, count as f64 / of.len() as f64))
 }
 
-/// Gives a mesh the donor's coordinates in the sets that are not the car's own.
-fn colour(r: &R, g: usize, trim: bool, mesh: &Mesh) -> Mesh {
-    let pick = |set: usize, always: bool| spot(r, g, set).filter(|s| always || s.1 > 0.5).map(|s| s.0);
-    let (base, second, third) = (pick(28, trim), pick(30, false), pick(31, false));
+/// Where the paint's second set points on every car, a spot in the donor's body with one plain colour.
+const PLAIN: [f64; 2] = [0.842, 0.83];
+/// The two vertex colours of all paint. The last byte of the first is the number of the panel (0 is the body, others are
+/// the bonnet, the bumpers, or dark parts that take no paint). The last byte of the second is the paint zone. A zone is
+/// a place in the donor's own sheet of markings, and 63 is no zone, only the paint.
+const PLAIN_COLOURS: [[u8; 4]; 2] = [[0, 0, 0, 0], [64, 128, 128, 63]];
+
+/// Gives a mesh the donor's coordinates in the sets that are not the car's own. Where the donor's vertices don't agree
+/// on one, each new vertex keeps that of the donor's nearest. Paint and trim always take one for all: on paint the
+/// donor's own coordinates are those of its stickers, and would lay pieces of them over the car. The one for paint is
+/// that of the donor's plain paint, where most of that agrees: a far file has its wheels and trim in the same geometry.
+fn colour(r: &R, g: usize, job: usize, mesh: &Mesh) -> Mesh {
+    let plain = plain(r, g).filter(|p| job == PAINT && !p.is_empty());
+    let pick = |set: usize, always: bool| {
+        let agreed = plain.as_deref().and_then(|p| spot(r, g, set, Some(p))).filter(|s| s.1 > 0.5);
+        agreed.or_else(|| spot(r, g, set, None).filter(|s| always || s.1 > 0.5)).map(|s| s.0)
+    };
+    let (base, second, third) = (pick(28, job == PAINT || job == TRIM), pick(30, job == PAINT), pick(31, job == PAINT));
     let mut out = mesh.clone();
     out.vertices.iter_mut().for_each(|v| (v.uv[0], v.uv[2], v.uv[3]) = (base, second, third));
+    if job == PAINT {
+        out.vertices.iter_mut().for_each(|v| (v.uv[1], v.colours) = (Some(PLAIN), PLAIN_COLOURS.map(Some)));
+    }
     out
 }
 
@@ -611,7 +644,7 @@ fn wheels(r: &R, g: usize, bones: &[Bone]) -> Result<Mesh> {
                 let v = v as usize;
                 let normal = unit(sums[v]).unwrap_or([1.0, 0.0, 0.0]);
                 let t = across(normal);
-                out.vertices.push(Vertex { position: g.positions[v].map(f64::from), normal, tangent: [t[0], t[1], t[2], 1.0], uv: [None; 4], bone: on[v].map(str::to_string) });
+                out.vertices.push(Vertex { position: g.positions[v].map(f64::from), normal, tangent: [t[0], t[1], t[2], 1.0], uv: [None; 4], colours: [None; 2], bone: on[v].map(str::to_string) });
                 out.vertices.len() as u32 - 1
             })
         });
@@ -620,10 +653,10 @@ fn wheels(r: &R, g: usize, bones: &[Bone]) -> Result<Mesh> {
     Ok(out)
 }
 
-/// Adds a mesh to another, with the donor's closest texture coordinates in every set.
+/// Adds a mesh to another.
 fn add(to: &mut Mesh, mesh: &Mesh) {
     let first = to.vertices.len() as u32;
-    to.vertices.extend(mesh.vertices.iter().map(|v| Vertex { uv: [None; 4], ..v.clone() }));
+    to.vertices.extend(mesh.vertices.iter().cloned());
     to.triangles.extend(mesh.triangles.iter().map(|t| t.map(|v| first + v)));
 }
 
@@ -661,16 +694,20 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
     let mut new = blocks.clone();
     let mut start = 0;
     if slot.file == 2 {
-        // one geometry has it all: the donor's wheels, then the paint, and the trim when there is room
+        // one geometry has it all: the donor's wheels, then the paint, and the trim when there is room. The paint gets
+        // its colours as in the near files. The rest takes everything from the donor's closest vertices
         start = 2;
         let at = slot.jobs[PAINT][0];
-        let mut own = Mesh::default();
-        {
+        let (own, body) = {
             let r = R { d: &new, virt };
-            add(&mut own, &wheels(&r, geometry(&r, slot.level, at)?, &bones(&r)?)?);
-        }
+            let g = geometry(&r, slot.level, at)?;
+            let mut body = [PAINT, TRIM].map(|j| jobs[j].meshes.clone());
+            body[PAINT].iter_mut().for_each(|m| *m = colour(&r, g, PAINT, m));
+            body[TRIM].iter_mut().flat_map(|m| &mut m.vertices).for_each(|v| v.uv = [None; 4]);
+            (wheels(&r, g, &bones(&r)?)?, body)
+        };
         let join = |upto: usize| {
-            let parts: Vec<&Mesh> = std::iter::once(&own).chain(jobs[..=upto].iter().flat_map(|c| &c.meshes)).collect();
+            let parts: Vec<&Mesh> = std::iter::once(&own).chain(body[..=upto].iter().flatten()).collect();
             (jobs[..=upto].iter().all(|c| c.rest == 0) && fits(&parts)).then(|| {
                 let mut all = Mesh::default();
                 parts.iter().for_each(|m| add(&mut all, m));
@@ -712,7 +749,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
             for (i, &at) in free.iter().enumerate() {
                 let coloured = {
                     let r = R { d: &new, virt };
-                    colour(&r, geometry(&r, slot.level, at)?, j == TRIM, mesh)
+                    colour(&r, geometry(&r, slot.level, at)?, j, mesh)
                 };
                 match carwrite::write(&new, virt, place(at), &coloured, false) {
                     Ok(b) => {
@@ -1025,7 +1062,7 @@ fn cm(v: [f64; 3]) -> f64 {
 fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     let mut out = vec![
         "the trim takes one spot of the donor's textures, and the lamps take theirs from the closest places on the donor, so they have no pictures of their own".to_string(),
-        "badges, decals, dials and number plates are missing".to_string(),
+        "badges, decals, dials and number plates are missing, and all paint has one colour".to_string(),
         match &done.wheels {
             Ok(sizes) if sizes.iter().all(Option::is_some) => "the wheels are the donor's, at the places and in the sizes of the car's own".to_string(),
             Ok(_) => "the wheels are the donor's, at the places of the car's own. The car's file has no size that fits for one or more of them, so these keep the donor's".to_string(),
@@ -1602,6 +1639,11 @@ mod tests {
         put(0xE68, &7u32.to_le_bytes());
         put(0x140, &v(0xE80));
         put(0xE82, &1u16.to_le_bytes());
+        // and the second colour stream of paint, in the second geometry
+        put(0x900 + 4 * 25, &0xF0u32.to_le_bytes());
+        put(0x900 + 0xD0 + 25, &[4]);
+        put(0x900 + 0x104 + 25, &[0x1C]);
+        put(JOINTED + 0x200 + 4 * 9, &(0x78u32 << 8 | 0x26).to_le_bytes());
         d
     }
 
@@ -1645,6 +1687,36 @@ mod tests {
         assert_eq!(level.left.iter().map(|l| l.0.clone()).collect::<Vec<_>>(), [format!("paint ({n} triangles)"), format!("glass ({} triangles)", n + 5)]);
     }
 
+    /// The far file has one geometry for all of it. Its paint is as plain as in the near files, and the donor's wheels
+    /// and the trim keep what the donor has.
+    #[test]
+    fn the_paint_of_the_far_file_is_plain_too() {
+        let far = Slot { file: 2, ..ONE };
+        let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_b");
+        let one = || Cut { meshes: vec![mesh.clone()], rest: 0 };
+        let mut stock = donor();
+        // the second bone is a wheel, and the first triangle is on it
+        stock[0xB90..][..9].copy_from_slice(b"wheel_lf\0");
+        let (mut blocks, mut level) = (stock, Level { from: Some(0), ..Level::default() });
+        fill(&mut blocks, JOINTED, &far, &[one(), one(), Cut::default(), Cut::default()], &mut level).unwrap();
+        assert!(level.left.is_empty() && level.puts.len() == 1, "{:?}", level.left);
+        let (all, n) = (&level.puts[0].mesh.vertices, mesh.vertices.len());
+        let (wheel, rest) = all.split_at(all.len() - 2 * n);
+        let (paint, trim) = rest.split_at(n);
+        assert!(wheel.len() == 3 && wheel.iter().all(|v| v.bone.as_deref() == Some("wheel_lf")));
+        assert!(paint.iter().all(|v| v.uv[1] == Some(PLAIN) && v.colours == PLAIN_COLOURS.map(Some)));
+        assert!(wheel.iter().chain(trim).all(|v| v.uv == [None; 4] && v.colours == [None; 2]));
+        // and that is what the file has
+        let r = R { d: &blocks, virt: JOINTED };
+        let g = geometry(&r, 0, (0, 1)).unwrap();
+        let (vb, decl) = (r.v(g + 8).unwrap(), 0x900);
+        for (k, plain) in PLAIN_COLOURS.into_iter().enumerate() {
+            let at = r.p(vb + 0x18).unwrap() + r.u32(decl + 4 * (24 + k)).unwrap() as usize;
+            let has: Vec<bool> = (0..all.len()).map(|i| blocks[at + 4 * i..][..4] == plain).collect();
+            assert_eq!(has, all.iter().map(|v| v.colours[k].is_some()).collect::<Vec<_>>(), "{k}");
+        }
+    }
+
     /// The reason is that of the triangles left out, not of a geometry that was passed over on the way.
     #[test]
     fn the_reason_belongs_to_what_was_left_out() {
@@ -1680,6 +1752,62 @@ mod tests {
         assert!(e.contains("banshee") && e.contains("00000005"), "{e}");
     }
 
+    /// Paint takes one point of each set even when the donor's vertices don't agree on any. With their own they would
+    /// show pieces of the donor's stickers.
+    #[test]
+    fn paint_takes_one_point_of_every_set() {
+        const VIRT: usize = 0x400;
+        let (vb, decl) = (0x40, 0x80);
+        let v = |o: usize| (0x5000_0000 + o as u64).to_le_bytes();
+        // four vertices with the sets 28, 30 and 31, all on other points but for the first `same`. With `plain` they also
+        // have the two colours, and only those vertices have the ones of plain paint.
+        let file = |same: usize, plain: Option<&[usize]>| {
+            let mut d = vec![0u8; VIRT + 0x100];
+            let mut put = |at: usize, b: &[u8]| d[at..at + b.len()].copy_from_slice(b);
+            put(8, &v(vb));
+            put(vb + 0x18, &0x6000_0000u64.to_le_bytes());
+            put(vb + 0x40, &v(decl));
+            put(decl + 0x138, &(4u32 << 10).to_le_bytes());
+            for (k, set) in [28, 30, 31].into_iter().enumerate() {
+                put(decl + 4 * set, &(16 * k as u32).to_le_bytes());
+                put(decl + 0xD0 + set, &[4]);
+                for i in 0..4 {
+                    let at = if i < same { 1 } else { i as i16 + 2 };
+                    put(VIRT + 16 * k + 4 * i, &[at * 1024, k as i16 * 1024].map(i16::to_le_bytes).concat());
+                }
+            }
+            for (k, set) in [24, 25].into_iter().enumerate().filter(|_| plain.is_some()) {
+                put(decl + 4 * set, &(48 + 16 * k as u32).to_le_bytes());
+                put(decl + 0xD0 + set, &[4]);
+                // the others are each plain in one of the two only
+                (0..4).for_each(|i| put(VIRT + 48 + 16 * k + 4 * i, &if plain.is_some_and(|p| p.contains(&i)) || i % 2 == k { PLAIN_COLOURS[k] } else { [9; 4] }));
+            }
+            d
+        };
+        let mesh = Mesh { vertices: vec![Vertex { uv: [None, Some([0.3; 2]), None, None], ..cuboid([0.0; 3], [1.0; 3]).vertices[0].clone() }; 3], triangles: vec![[0, 1, 2]] };
+        let sets = |d: &[u8], job: usize| {
+            let out = colour(&R { d, virt: VIRT }, 0, job, &mesh);
+            let paint = job == PAINT;
+            let own = if paint { PLAIN } else { [0.3; 2] };
+            assert!(out.vertices.iter().all(|v| v.uv == out.vertices[0].uv && v.uv[1] == Some(own)));
+            assert!(out.vertices.iter().all(|v| v.colours == if paint { PLAIN_COLOURS.map(Some) } else { [None; 2] }));
+            [0, 2, 3].map(|k| out.vertices[0].uv[k])
+        };
+        let (apart, agreed) = (file(0, None), file(3, None));
+        let first = |x: f64| [0.0, 0.125, 0.25].map(|y| Some([x, y]));
+        assert_eq!(sets(&apart, PAINT), first(0.25));
+        assert_eq!(sets(&apart, TRIM), [Some([0.25, 0.0]), None, None]);
+        assert_eq!(sets(&apart, GLASS), [None; 3]);
+        // most of them agree: that is the point for every job
+        (0..4).for_each(|job| assert_eq!(sets(&agreed, job), first(0.125), "{job}"));
+        // paint takes the point of the plain paint, also when most of the others agree on another. With none it's as before.
+        let (one, none) = (file(3, Some(&[3])), file(3, Some(&[])));
+        assert_eq!((sets(&one, PAINT), sets(&one, TRIM)), (first(0.625), first(0.125)));
+        assert_eq!(sets(&none, PAINT), first(0.125));
+        // plain paint that doesn't agree on a point doesn't choose one
+        assert_eq!(sets(&file(2, Some(&[2, 3])), PAINT), first(0.125));
+    }
+
     /// Needs the game (GTA6_DIR): every donor is laid out the way the table says, and the wheels of every car move.
     #[test]
     #[ignore]
@@ -1688,6 +1816,14 @@ mod tests {
         let exe = Exe::load(&Exe::find(&game).unwrap()).unwrap();
         for d in &DONORS {
             let files = stock(&exe, &game, d).unwrap();
+            // all paint has the two colour streams
+            for slot in &d.slots {
+                let r = R { d: &files[slot.file].0, virt: files[slot.file].1 };
+                for &at in slot.jobs[PAINT] {
+                    let decl = r.v(r.v(geometry(&r, slot.level, at).unwrap() + 8).unwrap() + 0x40).unwrap();
+                    assert!([24, 25].iter().all(|s| (r.d[decl + 0xD0 + s], r.d[decl + 0x104 + s]) == (4, 0x1C)), "{} {} {at:?}", d.name, slot.file);
+                }
+            }
             let bones = bones(&R { d: &files[0].0, virt: files[0].1 }).unwrap();
             let (_, base) = axles(&places(&bones), d.name).unwrap();
             assert!((base - d.wheelbase).abs() < 0.002, "{} {base}", d.name);

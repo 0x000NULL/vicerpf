@@ -155,6 +155,12 @@ struct Values {
 /// The `type` of a motorbike in GTA VI's records. A car's is 0.
 const BIKE: &str = "7";
 
+/// The places and parts of the game's other motorbikes don't fit a new body yet.
+fn takes(donor: &str, bike: bool) -> Result<()> {
+    ensure!(!bike || donor.eq_ignore_ascii_case("double"), "a motorbike can't go on {donor} yet, only on the double: give --to double");
+    Ok(())
+}
+
 /// `car`'s values for a copy of `donor`, whose car file is `info`.
 fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
     let (ty, flag) = (format!("_0x{:08X}", joaat("type")), format!("_0x{:08X}", joaat("flags")));
@@ -404,13 +410,17 @@ fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>) -> Result<(Own
 }
 
 /// What no field stands for: the parts the new car has from its donor, and the ones it has none of.
-fn rest(donor: &str, bike: bool) -> [String; 2] {
+fn rest(donor: &str, bike: bool) -> Vec<String> {
     let (body, parts, gone) = if bike {
         ("collision", "tuning parts without a model", "liveries, wraps and tuning parts with a model: the new bike has none")
     } else {
         ("the body's collision", "tuning parts", "liveries and wraps: the new car has none")
     };
-    [format!("{body}, textures, {parts}, colours and sound: {donor}'s are used"), gone.into()]
+    let mut out = vec![format!("{body}, textures, {parts}, colours and sound: {donor}'s are used"), gone.into()];
+    if bike {
+        out.push(format!("how it leans, wheelies and stoppies (SubHandlingData): {donor}'s is used"));
+    }
+    out
 }
 
 pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
@@ -437,6 +447,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     }
     game.check_new(new)?;
     let (own, v, h) = own(&s, &donor, new, ask.colour)?;
+    takes(&donor.name, v.bike)?;
     // the slow part, so it comes after everything that can stop the command
     if let Some((yft, hi)) = own_files {
         let made = carbody::make(&ctx.exe, &yft, hi.as_deref(), &donor.name, root)
@@ -452,7 +463,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     if ctx.json {
         let set = |l: &[(String, String)]| l.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>();
         let mut j = p.json(ask.out, &donor.name);
-        j["gta5"] = json!({ "car": s.model, "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "unread": s.unread, "body": from, "will_look_wrong": looks });
+        j["gta5"] = json!({ "car": s.model, "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "donor_or_none": rest(&donor.name, v.bike), "unread": s.unread, "body": from, "will_look_wrong": looks });
         println!("{j}");
         return Ok(());
     }
@@ -631,6 +642,9 @@ mod tests {
         assert!(read(&bike, &two).unwrap().bike && !given("", &donor).unwrap().bike);
         has(why(read(&bike, &donor)), &["it is a motorbike and fast is not", "--to double"]);
         has(why(given("", &two)), &["fast is a motorbike and this is a car", "--to a car"]);
+        // and of the bikes only on the double
+        has(why(takes("sanchez", true)), &["can't go on sanchez yet", "--to double"]);
+        assert!(takes("Double", true).is_ok() && takes("banshee", false).is_ok());
         for r in ROOF_ANIMATION {
             has(why(given("", &lent(&[(num(r), joaat("roof_open").to_le_bytes().to_vec())]))), &["fast has a folding roof", "--to"]);
         }
@@ -835,10 +849,11 @@ mod tests {
     #[test]
     fn a_new_car_is_not_said_to_have_the_donors_liveries() {
         let l = rest("double", true);
-        assert!(l[0].contains("parts without a model") && l[1].contains("parts with a model: the new bike has none"), "{l:?}");
+        assert!(l[0].contains("parts without a model") && l[1].contains("parts with a model: the new bike has none") && l[2].contains("SubHandlingData"), "{l:?}");
         let l = rest("banshee", false);
         assert!(l[0].ends_with("sound: banshee's are used") && !l[0].contains("liveries"), "{}", l[0]);
         assert_eq!(l[1], "liveries and wraps: the new car has none");
+        assert_eq!(l.len(), 2);
     }
 
     /// The car's handling is on the new record, its roof part goes, and what is left out is known.

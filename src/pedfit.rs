@@ -358,7 +358,7 @@ impl Fit {
                 let at = *done.entry((v, turned, tiles)).or_insert_with(|| {
                     let f = &all[v];
                     let uv = std::array::from_fn(|i| f.uv[i] - tiles[i] as f64);
-                    out.shape.vertices.push(Vertex { position: f.at, normal: f.normal, tangent: [0.0, 0.0, 0.0, -sign], uv: [Some(uv), None, None, None], bone: None });
+                    out.shape.vertices.push(Vertex { position: f.at, normal: f.normal, tangent: [0.0, 0.0, 0.0, -sign], uv: [Some(uv), None, None, None], colours: [None; 2], bone: None });
                     out.bones.push(f.bones.clone());
                     sums.push([0.0; 3]);
                     sums.len() as u32 - 1

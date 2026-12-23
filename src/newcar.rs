@@ -307,9 +307,11 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
             e.set(car, f, v)?;
         }
     }
+    // Only the kit loses these. The layout has none to lose on the double, the one donor for this: its other parts there
+    // have no element or are in the game's shared files, and those are rims, tyres and the like.
     let mut worn = Vec::new();
     if own.is_some_and(|o| o.bare) {
-        worn.extend(list.iter().filter(|i| is(i, PART) && entries(**i, &tag("elements")).next().is_some()).map(|i| text(*i, &name)));
+        worn.extend(list.iter().filter(|i| is(i, PART) && entries(**i, &tag("elements")).next().is_some()).map(|i| text(*i, &name)).filter(|n| !n.is_empty()));
     }
     for (at, l) in [(kit, KIT_PARTS), (layout, LAYOUT_PARTS)] {
         for i in entries(at, l) {
