@@ -2384,6 +2384,12 @@ dictionary's or a fragment's drawables without their own roots.
   (0xC8E8C282 `DiffuseTex`, 0x1E77BF4C `BumpTex`, 0xC6F46E79 `SpecularTex`). A texture object's +0x30
   points to its name record, whose +8 is the hash the texture stores are keyed by; 0x5D7A3A87CC19967D
   stands for no texture.
+- A shader's render group is the low 7 bits of its byte +0x39: 0 solid, 1 see-through, 2 decal, 3 cut-out. The byte
+  +0x3C is 1 << group and +0x3D is 0xFF. It is so in all 3,470 shaders of 2,118 prop files from 16 archives (2,790
+  solid, 73 see-through, 264 decal, 341 cut-out, and 2 of a group 6 whose use is not known). The names come from what
+  those props are, not from the executable. A stock shader of group 1 was seen in game (2026-12-23): a wall shows
+  through the panes of a door and a window. The high bit of +0x39 is set in 2,021 of the 3,470, and what it does is not
+  known.
 - The parameter table, as far as vicerpf reads it (from the vehicle and ped shaders, not from the
   executable): byte +1 is the number of texture entries and byte +4 the number of all entries (a shader
   with 23 texture entries and 75 others has 0x62 there, one with 7 and 59 has 0x42). The other entries

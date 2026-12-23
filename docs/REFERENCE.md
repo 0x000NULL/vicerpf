@@ -1432,6 +1432,12 @@ row in the archive, and a loose model has no row.
 - The parts of the `.ydr` become one mesh. The prop needs to have one part too: one with more stops with an error. So
   does a prop without a first set of texture coordinates.
 - All of the prop's levels get the same full shape.
+- The new shape is solid or see-through as the prop's own material is. So a pane of glass needs a glass prop of about its
+  size. This command keeps the glass prop's own texture, and on a glass prop it is only tested offline. What we tried in
+  game is the material of
+  `levels.rpf/levels/americas/props/vfx/vfx_damage_models.rpf/vfx_dm_debris_glass_01.zdr` (broken glass, under 1 m) in
+  new props in a pack, with the colour textures of GTA V mods and their alpha. A door's and a window's panes were
+  see-through from both sides under larp (2026-12-23), a bit pale.
 - The most it takes is 65,536 vertices and 65,535 triangles, within 127 m of the model's origin on each axis.
 - The first set of texture coordinates goes into the prop's first set. The other sets and the vertex colours are the
   prop's, from its closest vertex. Where the prop has a tangent stream, its second set gets the coordinates too.
