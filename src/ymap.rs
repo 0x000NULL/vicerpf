@@ -15,7 +15,8 @@ use std::path::Path;
 /// The resource version of a `.ymap` and a `.ytyp`.
 pub const MAP: u32 = 2;
 
-/// The most items read from one file, an item two lists share counted twice. GTA V's own files have a few thousand.
+/// The most items and bytes of text read from one file, what two lists share counted twice. A small file has a lower
+/// limit: its own size. GTA V's own files have a few thousand.
 const MOST: usize = 1 << 20;
 
 /// Where a structure is, and which.
@@ -26,7 +27,6 @@ struct At {
 }
 
 struct Field {
-    name: u32,
     at: usize,
     kind: u8,
     /// for a list: the field that describes its items
@@ -38,6 +38,8 @@ struct Field {
 struct Kind {
     size: usize,
     fields: Vec<Field>,
+    /// the first field of each name, by its place in `fields`
+    named: HashMap<u32, usize>,
 }
 
 struct Block {
@@ -72,21 +74,35 @@ impl<'a> Meta<'a> {
         let u16 = |o: usize| -> Result<usize> { Ok(r.u16(o)? as usize) };
         let mut kinds = HashMap::new();
         let list = r.ptr(0x20)?.context("it does not say what its structures are")?;
+        // structures can point at the same rows, so a small file could describe billions of fields
+        let mut described = 0;
         for s in (0..u16(0x48)?).map(|i| list + 32 * i) {
-            let mut fields = Vec::new();
+            let (mut fields, mut named) = (Vec::new(), HashMap::new());
             let n = u16(s + 0x1E)?;
+            described += 16 * n;
+            ensure!(described <= d.len(), "its structures have more fields than the file has room for: it is damaged");
             if n > 0 {
                 let rows = r.ptr(s + 0x10)?.context("a structure without its fields")?;
-                for f in (0..n).map(|i| rows + 16 * i) {
-                    fields.push(Field { name: r.u32(f)?, at: r.u32(f + 4)? as usize, kind: r.u8(f + 8)?, items: u16(f + 10)?, of: r.u32(f + 12)? });
+                for (i, f) in (0..n).map(|i| (i, rows + 16 * i)) {
+                    named.entry(r.u32(f)?).or_insert(i);
+                    fields.push(Field { at: r.u32(f + 4)? as usize, kind: r.u8(f + 8)?, items: u16(f + 10)?, of: r.u32(f + 12)? });
                 }
             }
-            kinds.insert(r.u32(s)?, Kind { size: r.u32(s + 0x18)? as usize, fields });
+            kinds.insert(r.u32(s)?, Kind { size: r.u32(s + 0x18)? as usize, fields, named });
         }
         let list = r.ptr(0x30)?.context("it has no data")?;
         let mut blocks = Vec::new();
         for b in (0..u16(0x4C)?).map(|i| list + 16 * i) {
-            blocks.push(Block { kind: r.u32(b)?, len: r.u32(b + 4)? as usize, at: r.ptr(b + 8)?.unwrap_or(0) });
+            let (kind, len) = (r.u32(b)?, r.u32(b + 4)? as usize);
+            let at = match r.ptr(b + 8)? {
+                Some(at) => at,
+                None => {
+                    ensure!(len == 0, "a block of {len} bytes without its data");
+                    0
+                }
+            };
+            ensure!(len <= d.len() - at.min(d.len()), "a block goes past the end of the data");
+            blocks.push(Block { kind, at, len });
         }
         let first = (r.u32(0x1C)? as usize).checked_sub(1).and_then(|i| blocks.get(i)).context("it does not say where it starts")?;
         let root = At { kind: first.kind, at: first.at };
@@ -99,8 +115,8 @@ impl<'a> Meta<'a> {
 
     /// The field `name` of `s`, and where its value is.
     fn field(&self, s: At, name: &str) -> Option<(&Field, usize)> {
-        let name = key(name);
-        self.kinds.get(&s.kind)?.fields.iter().find(|f| f.name == name).map(|f| (f, s.at.saturating_add(f.at)))
+        let k = self.kinds.get(&s.kind)?;
+        k.named.get(&key(name)).map(|&i| (&k.fields[i], s.at.saturating_add(k.fields[i].at)))
     }
 
     /// A number, a hash or a set of flags, whatever its width; 0 when the file has no such field.
@@ -140,6 +156,14 @@ impl<'a> Meta<'a> {
         Ok(At { kind: b.kind, at: b.at + o })
     }
 
+    /// Counts `n` more items or bytes of text. Lists can share theirs, so a small file could ask for any number.
+    fn spend(&self, n: usize) -> Result<()> {
+        self.items.set(self.items.get() + n);
+        let most = MOST.min(self.r.d.len());
+        ensure!(self.items.get() <= most, "it holds more than {most} items: it is damaged");
+        Ok(())
+    }
+
     /// The list `name` of `s`: the field that describes its items, where the first is, and how many there are.
     fn list(&self, s: At, name: &str, size: impl Fn(&Field) -> usize) -> Result<Option<(&Field, At, usize)>> {
         let Some((f, at)) = self.field(s, name) else { return Ok(None) };
@@ -148,15 +172,20 @@ impl<'a> Meta<'a> {
         if n == 0 {
             return Ok(None);
         }
-        self.items.set(self.items.get() + n);
-        ensure!(self.items.get() <= MOST, "it holds more than {MOST} items: it is damaged");
+        self.spend(n)?;
         let item = self.kinds[&s.kind].fields.get(f.items).with_context(|| format!("{name} does not say what its items are"))?;
         Ok(Some((item, self.target(at, n, size(item)).with_context(|| name.to_string())?, n)))
     }
 
     /// How many items the list `name` has.
     fn count(&self, s: At, name: &str) -> Result<usize> {
-        Ok(self.list(s, name, |_| 0)?.map_or(0, |l| l.2))
+        // at least a byte each, so a count has to have something behind it
+        let size = |f: &Field| match f.kind {
+            0x05 => self.kinds.get(&f.of).map_or(1, |k| k.size.max(1)),
+            0x07 => 8,
+            _ => 1,
+        };
+        Ok(self.list(s, name, size)?.map_or(0, |l| l.2))
     }
 
     /// The structures of the list `name`, held in it or pointed at.
@@ -201,6 +230,7 @@ impl<'a> Meta<'a> {
         if n == 0 {
             return Ok(String::new());
         }
+        self.spend(n)?;
         Ok(String::from_utf8_lossy(self.r.bytes(self.target(at, n, 1)?.at, n)?).trim_end_matches('\0').to_string())
     }
 }
@@ -441,12 +471,11 @@ pub fn print(files: &[std::path::PathBuf], json: bool) -> Result<()> {
     let plural = |n: usize, what: &str| match n { 1 => format!("1 {what}"), _ if what == "entity" => format!("{n} entities"), _ => format!("{n} {what}s") };
     let shown = |e: &Entity| serde_json::json!({ "archetype": name(e.archetype), "position": e.position, "rotation": e.rotation, "scale": e.scale, "flags": e.flags,
         "parent": e.parent, "lod": e.lod, "child_lod": e.child_lod, "level": e.level, "children": e.children, "extensions": e.extensions, "interior": e.interior.as_ref().map(|s| s.iter().map(|&h| name(h)).collect::<Vec<_>>()) });
-    let mut all = Vec::new();
     for f in files {
         let at = || f.display().to_string();
         match read(&std::fs::read(f).with_context(at)?).with_context(at)? {
-            File::Map(m) if json => all.push(serde_json::json!({ "file": f, "kind": "map", "name": (m.name != 0).then(|| name(m.name)), "parent": (m.parent != 0).then(|| name(m.parent)), "entities": m.entities.iter().map(shown).collect::<Vec<_>>(), "other": m.other })),
-            File::Types(t) if json => all.push(serde_json::json!({ "file": f, "kind": "types", "name": name(t.name), "archetypes": t.archetypes.iter().map(|a| serde_json::json!({
+            File::Map(m) if json => println!("{}", serde_json::json!({ "file": f, "kind": "map", "name": (m.name != 0).then(|| name(m.name)), "parent": (m.parent != 0).then(|| name(m.parent)), "entities": m.entities.iter().map(shown).collect::<Vec<_>>(), "other": m.other })),
+            File::Types(t) if json => println!("{}", serde_json::json!({ "file": f, "kind": "types", "name": name(t.name), "archetypes": t.archetypes.iter().map(|a| serde_json::json!({
                 "name": name(a.name), "asset": name(a.asset), "asset_kind": a.asset_kind, "textures": name(a.textures), "drawables": name(a.drawables), "physics": name(a.physics), "clips": name(a.clips),
                 "low": a.low, "high": a.high, "centre": a.centre, "radius": a.radius, "lod": a.lod, "flags": a.flags, "hours": a.hours, "extensions": a.extensions,
                 "interior": a.interior.as_ref().map(|i| serde_json::json!({
@@ -483,9 +512,6 @@ pub fn print(files: &[std::path::PathBuf], json: bool) -> Result<()> {
             }
         }
     }
-    if json {
-        println!("{}", serde_json::to_string(&all)?);
-    }
     Ok(())
 }
 
@@ -508,6 +534,8 @@ pub mod tests {
         T(&'static str),
         /// structures pointed at
         P(Vec<u32>),
+        /// structures held in the list: the name, each one's bytes
+        S(&'static str, Vec<Vec<u8>>),
         /// numbers
         L(Vec<u32>),
         /// points
@@ -529,17 +557,19 @@ pub mod tests {
             for (f, v) in fields {
                 let at = b.len() as u32;
                 // the type; for a list also its items' type, and how many
+                let of = if let V::S(name, _) = &v { key(name) } else { 0 };
                 let (kind, item, data, n) = match v {
                     V::N(n) => (0x15, 0, bytes(&[n]), 0),
                     V::F(x) => (match x.len() { 1 => 0x21, 3 => 0x33, _ => 0x34 }, 0, floats(&x), 0),
                     V::T(t) => (0x44, 0x10, t.bytes().collect(), t.len()),
                     V::P(p) => (0x52, 0x07, p.iter().flat_map(|&p| (p as u64).to_le_bytes()).collect(), p.len()),
+                    V::S(_, s) => (0x52, 0x05, s.concat(), s.len()),
                     V::L(l) => (0x52, 0x15, bytes(&l), l.len()),
                     V::C(c) => (0x52, 0x33, c.iter().flat_map(|c| floats(&[c[0], c[1], c[2], 0.0])).collect(), c.len()),
                 };
                 if item > 0 {
-                    rows.push([0x100, 0, item, 0]);
-                    let p = if n > 0 { self.block(item, data) } else { 0 };
+                    rows.push([0x100, 0, item, of]);
+                    let p = if n > 0 { self.block(if of > 0 { of } else { item }, data) } else { 0 };
                     b.extend(bytes(&[p, 0, n as u32 * 0x10001]));
                 } else {
                     b.extend(data);
@@ -685,11 +715,79 @@ pub mod tests {
     }
 
     #[test]
+    fn structures_held_in_a_list_are_read() {
+        // the other way a list can have its structures: one after another, not pointed at
+        let mut m = Made::default();
+        m.put("CEntityDef", thing(1, [1.0, 2.0, 3.0], u32::MAX));
+        let a = m.blocks[m.blocks.len() - 1].1.clone();
+        m.put("CEntityDef", thing(2, [4.0, 5.0, 6.0], 0));
+        let b = m.blocks[m.blocks.len() - 1].1.clone();
+        let car = m.put("CCarGen", vec![("position", V::F(vec![0.0; 3]))]);
+        let cars = vec![m.blocks[car as usize - 1].1.clone(); 3];
+        let root = m.put("CMapData", vec![("entities", V::S("CEntityDef", vec![a, b])), ("carGenerators", V::S("CCarGen", cars))]);
+        let d = m.file(root);
+        let File::Map(f) = read(&d).unwrap() else { panic!("not a map") };
+        assert_eq!(f.entities.iter().map(|e| (e.archetype, e.position, e.parent)).collect::<Vec<_>>(), [(1, [1.0, 2.0, 3.0], None), (2, [4.0, 5.0, 6.0], Some(0))]);
+        assert_eq!(f.other, BTreeMap::from([("parked car", 3)]));
+        // a fourth car, which is not there
+        let mut d = ytd::blocks(&d).unwrap().0;
+        let at = d.windows(8).position(|w| w == [3, 0, 0, 0, 3, 0, 3, 0]).map_or_else(|| d.windows(4).position(|w| w == [3, 0, 3, 0]).unwrap(), |i| i + 4);
+        d[at] = 4;
+        let e = refused(&ytd::resource(MAP, d, Vec::new()));
+        assert!(e.contains("carGenerators") && e.contains("past its block's end"), "{e}");
+    }
+
+    #[test]
+    fn a_block_that_is_not_in_the_file_is_refused() {
+        let (m, root) = a_map();
+        let d = ytd::blocks(&m.file(root)).unwrap().0;
+        let list = u64::from_le_bytes(d[0x30..0x38].try_into().unwrap()) as usize - 0x5000_0000;
+        for (o, v, says) in [(4, 0x00FF_FFFFu32, "past the end of the data"), (8, 0, "without its data")] {
+            let mut d = d.clone();
+            d[list + o..][..4].copy_from_slice(&v.to_le_bytes());
+            if o == 8 {
+                d[list + 12..][..4].copy_from_slice(&[0; 4]);
+            }
+            let e = refused(&ytd::resource(MAP, d, Vec::new()));
+            assert!(e.contains(says), "{e}");
+        }
+    }
+
+    #[test]
     fn lists_that_share_their_items_do_not_run_on() {
         let mut m = Made::default();
         let e = m.put("CEntityDef", thing(1, [0.0; 3], u32::MAX));
         let house = m.put("CMloArchetypeDef", vec![("name", V::N(1)), ("entities", V::P(vec![e; 60_000]))]);
         let root = m.put("CMapTypes", vec![("archetypes", V::P(vec![house; 1_000]))]);
-        assert!(refused(&m.file(root)).contains("more than 1048576 items"));
+        assert!(refused(&m.file(root)).contains("items: it is damaged"));
+    }
+
+    #[test]
+    fn structures_that_share_their_fields_do_not_run_on() {
+        // 3,000 structures of the same 3,000 fields: 150 KB of file, and 9 million fields
+        let (mut m, root) = a_map();
+        let rows = m.kinds.len();
+        m.kinds.push((1, 16, vec![[5, 0, 0x15, 0]; 3_000]));
+        let mut d = ytd::blocks(&m.file(root)).unwrap().0;
+        let u64_at = |d: &[u8], o: usize| u64::from_le_bytes(d[o..o + 8].try_into().unwrap());
+        let list = (u64_at(&d, 0x20) - 0x5000_0000) as usize;
+        let one = d[list + 32 * rows..][..32].to_vec();
+        d.resize(d.len().next_multiple_of(16), 0);
+        let at = 0x5000_0000 + d.len() as u64;
+        (0..3_000).for_each(|_| d.extend(&one));
+        d[0x20..0x28].copy_from_slice(&at.to_le_bytes());
+        d[0x48..0x4A].copy_from_slice(&3_000u16.to_le_bytes());
+        assert!(refused(&ytd::resource(MAP, d, Vec::new())).contains("more fields than the file has room for"));
+    }
+
+    #[test]
+    fn rooms_that_share_a_name_do_not_run_on() {
+        // 3,000 rooms with the same name of 3,000 letters: 30 KB of file, and 9 MB of names
+        let mut m = Made::default();
+        let long: &'static str = "a".repeat(3_000).leak();
+        let room = m.put("CMloRoomDef", vec![("name", V::T(long))]);
+        let house = m.put("CMloArchetypeDef", vec![("name", V::N(1)), ("rooms", V::P(vec![room; 3_000]))]);
+        let root = m.put("CMapTypes", vec![("archetypes", V::P(vec![house]))]);
+        assert!(refused(&m.file(root)).contains("items: it is damaged"));
     }
 }

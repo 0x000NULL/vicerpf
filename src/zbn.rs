@@ -118,9 +118,16 @@ const KEPT: u64 = 0x1F_00FF;
 /// editor.
 const LOST: u64 = 0xFF_FFFF_FFFF & !KEPT;
 
-/// Shapes that aren't meshes share one when their middles are in the same cube of this many metres: a step of a mesh is
-/// its size over 65,534.
+/// Shapes that aren't meshes share one when their middles are in the same cube of this many metres, or less for thin
+/// ones: a step of a mesh is its size over 65,534.
 const NEAR: f32 = 256.0;
+
+/// Which cubes a shape of these sides goes by: how often `NEAR` is halved so that a step is at most a quarter of its
+/// thinnest side, and how often it is doubled to hold the longest. Shapes that differ in either don't share a mesh.
+fn size_class(sides: [f32; 3]) -> [i32; 2] {
+    let (thin, long) = (sides.into_iter().fold(f32::MAX, f32::min), sides.into_iter().fold(0.0, f32::max));
+    [(NEAR / (thin * 8192.0)).log2().ceil().clamp(0.0, 16.0) as i32, (long / NEAR).log2().ceil().clamp(0.0, 16.0) as i32]
+}
 
 /// The GTA VI material for GTA V's.
 fn made(gta5: u64) -> u64 {
@@ -153,8 +160,8 @@ struct Walk<'a> {
     /// bytes read so far, a shape read twice counted twice
     used: usize,
     out: Vec<Mesh>,
-    /// what isn't a mesh, by flags and cube of `NEAR`
-    simple: BTreeMap<(Flags, [i32; 3]), Mesh>,
+    /// what isn't a mesh, by flags, `size_class` and cube
+    simple: BTreeMap<(Flags, [i32; 2], [i32; 3]), Mesh>,
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -269,8 +276,13 @@ impl Walk<'_> {
         let material = r.u32(o + 0x4C)? as u64 | (r.u32(o + 0x5C)? as u64) << 32;
         let placed: Vec<_> = corners.iter().map(|&c| place(m, c)).collect();
         ensure!(placed.iter().flatten().all(|c| c.is_finite()), "a collision position is not a number");
-        let cube = place(m, centre).map(|c| (c / NEAR).round() as i32);
-        let to = self.simple.entry((flags, cube)).or_insert_with(|| Mesh { flags, ..Default::default() });
+        let class = size_class(std::array::from_fn(|k| {
+            let row = [m[4 * k], m[4 * k + 1], m[4 * k + 2]];
+            2.0 * half[k] * dot(row, row).sqrt()
+        }));
+        let near = NEAR / (1 << class[0]) as f32;
+        let cube = place(m, centre).map(|c| (c / near).round() as i32);
+        let to = self.simple.entry((flags, class, cube)).or_insert_with(|| Mesh { flags, ..Default::default() });
         let first = to.positions.len() as u32;
         to.positions.extend(placed);
         let material = to.keep(material);
@@ -455,6 +467,8 @@ pub struct Notes {
     pub materials: BTreeMap<u8, usize>,
     /// triangles too thin to have a side: left out
     pub thin: usize,
+    /// boxes and cylinders too thin for a step of their mesh: left out
+    pub flat: usize,
     /// GTA V's flags `pair` has no match for: how many meshes have them
     pub flags: BTreeMap<Flags, usize>,
     /// primitives read whose material says more than a GTA VI one, and in which bits
@@ -524,14 +538,25 @@ fn write_mesh(out: &mut Out, m: &Mesh, which: &[usize], notes: &mut Notes, wrote
             let (x, y): ([i64; 3], [i64; 3]) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
             x[1] * y[2] == x[2] * y[1] && x[2] * y[0] == x[0] * y[2] && x[0] * y[1] == x[1] * y[0]
         };
-        let before = prims.len();
-        let kept: Vec<bool> = prims.iter().zip(&corners).map(|(p, at)| p.kind != 0 || !line(at)).collect();
-        let mut kept = kept.into_iter();
-        prims.retain(|_| kept.next().unwrap());
-        if prims.len() == before {
+        // the corners of a box in one plane, or the ends of a cylinder in one place
+        let flat = |p: &Prim, at: &[u16; 4]| {
+            let [a, b, c, d] = at.map(|v| vertices.get(v as usize).map_or([0; 3], |v| v.map(i64::from)));
+            let [b, c, d] = [b, c, d].map(|x| -> [i64; 3] { std::array::from_fn(|k| x[k] - a[k]) });
+            match p.kind {
+                3 => b[0] * (c[1] * d[2] - c[2] * d[1]) + b[1] * (c[2] * d[0] - c[0] * d[2]) + b[2] * (c[0] * d[1] - c[1] * d[0]) == 0,
+                4 => b == [0; 3],
+                _ => false,
+            }
+        };
+        let gone: Vec<bool> = prims.iter().zip(&corners).map(|(p, at)| if p.kind == 0 { line(at) } else { flat(p, at) }).collect();
+        if !gone.contains(&true) {
             break (b, step, mid, corners, vertices);
         }
-        notes.thin += before - prims.len();
+        for (p, _) in prims.iter().zip(&gone).filter(|g| *g.1) {
+            *(if p.kind == 0 { &mut notes.thin } else { &mut notes.flat }) += 1;
+        }
+        let mut gone = gone.into_iter();
+        prims.retain(|_| !gone.next().unwrap());
     };
     let pos: Vec<[f32; 3]> = vertices.iter().map(|q| std::array::from_fn(|k| q[k] as f32 * step[k] + mid[k])).collect();
     // the leaves' order is the primitives'
@@ -704,7 +729,7 @@ pub fn print(from: &Path, out: &Path, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::json!({ "file": out, "bytes": bytes, "meshes": n.meshes, "shapes": kinds.iter().copied().collect::<BTreeMap<_, _>>(),
             "materials": n.materials.iter().map(|(&k, c)| serde_json::json!({ "gta5": k, "gta6": material(k).0, "known": material(k).1, "shapes": c })).collect::<Vec<_>>(),
-            "left_out": { "thin_triangles": n.thin }, "flags_not_known": n.flags.iter().map(|(&f, c)| serde_json::json!({ "gta5": f.0, "gta5_meets": f.1, "gta6": pair(f).0 .0, "gta6_meets": pair(f).0 .1, "meshes": c })).collect::<Vec<_>>(),
+            "left_out": { "thin_triangles": n.thin, "flat_shapes": n.flat }, "flags_not_known": n.flags.iter().map(|(&f, c)| serde_json::json!({ "gta5": f.0, "gta5_meets": f.1, "gta6": pair(f).0 .0, "gta6_meets": pair(f).0 .1, "meshes": c })).collect::<Vec<_>>(),
             "material_bits_lost": { "shapes": n.lost.0, "bits": n.lost.1 } }));
         return Ok(());
     }
@@ -716,6 +741,9 @@ pub fn print(from: &Path, out: &Path, json: bool) -> Result<()> {
     }
     if n.thin > 0 {
         println!("  left out: {} too thin to have a side", plural("triangle", n.thin));
+    }
+    if n.flat > 0 {
+        println!("  left out: {} too thin for the size of the mesh", if n.flat == 1 { "1 box or cylinder".to_string() } else { format!("{} boxes or cylinders", n.flat) });
     }
     for (&f, c) in &n.flags {
         let ((is, meets), _) = pair(f);
@@ -1009,6 +1037,24 @@ mod tests {
         });
         let (_, m, _) = made_of(&d);
         assert_eq!(m.iter().map(|m| m.prims.len()).collect::<Vec<_>>(), [2, 1]);
+    }
+
+    #[test]
+    fn a_thin_box_beside_a_very_large_one_keeps_its_sides() {
+        let boxes = |halves: &[[f32; 3]], m: [f32; 16]| {
+            made_of(&ybn(|o| halves.iter().map(|&h| (simple(o, 3, h.map(|c| -c), h, [h[0] * 2.0, 0.0], 1), m, 0x3E)).collect::<Vec<_>>()))
+        };
+        // 4 km and 200 m across, then 2 cm and 2 mm thick: each kept, and as thick as it was
+        let (_, m, n) = boxes(&[[2000.0, 2000.0, 5.0], [100.0, 100.0, 1.0], [1.0, 1.0, 0.01], [1.0, 1.0, 0.001]], IDENTITY);
+        assert_eq!((n.kinds[3], n.flat), (4, 0));
+        let mut thick: Vec<f32> = m.iter().flat_map(|m| m.prims.iter().map(|p| around([p], &m.positions))).map(|b| b.1[2] - b.0[2]).collect();
+        thick.sort_by(f32::total_cmp);
+        assert!(thick.iter().zip([0.002, 0.02, 2.0, 10.0]).all(|(a, b)| (a - b).abs() < b * 0.3), "{thick:?}");
+        // each axis has its own step, so 1 cm over 4 km is there while it lies flat, and less than a step when it slopes
+        let of = |m| boxes(&[[2000.0, 2000.0, 0.005], [1.0; 3]], m).2;
+        let c = 0.5f32.sqrt();
+        let slope = std::array::from_fn(|k| match k { 0 | 10 => c, 2 => -c, 8 => c, _ => IDENTITY[k] });
+        assert_eq!([of(IDENTITY), of(slope)].map(|n| (n.kinds[3], n.flat)), [(2, 0), (1, 1)]);
     }
 
     #[test]
