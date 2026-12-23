@@ -79,14 +79,35 @@ fn writable(out: Option<&Path>, rel: &str) -> Result<PathBuf> {
     crate::gui::under(base, rel)
 }
 
-/// `p` as the disk has it, whatever its case and the links on the way: what is not there yet stays as it was given.
-fn on_disk(p: &Path) -> Result<PathBuf> {
-    let p = std::path::absolute(p)?;
-    let there = p.ancestors().find_map(|a| Some((a.canonicalize().ok()?, p.strip_prefix(a).ok()?)));
-    let Some((there, rest)) = there else { return Ok(p) };
-    ensure!(!rest.components().any(|c| c == std::path::Component::ParentDir), "{}: a folder before a .. is not there", p.display());
-    // joining nothing would add a slash
-    Ok(if rest.as_os_str().is_empty() { there } else { there.join(rest) })
+/// Where `p` is on the disk, whatever its case and the links on the way: the nearest folder (or file) that is there, and
+/// `p` itself, with what is not there yet below it.
+fn on_disk(p: &Path) -> Result<(PathBuf, PathBuf)> {
+    use std::path::Component;
+    let mut path = std::path::absolute(p)?;
+    loop {
+        let mut near = path.as_path();
+        let real = loop {
+            match (near.canonicalize(), near.parent()) {
+                (Err(e), Some(up)) if e.kind() == std::io::ErrorKind::NotFound => near = up,
+                (r, _) => break r.with_context(|| format!("reading {}", near.display()))?,
+            }
+        };
+        let rest = path.strip_prefix(near)?;
+        if !rest.components().any(|c| c == Component::ParentDir) {
+            // joining nothing would add a slash
+            let at = if rest.as_os_str().is_empty() { real.clone() } else { real.join(rest) };
+            return Ok((real, at));
+        }
+        // a '..' after a folder that is not there yet: where the path leads once that folder is made
+        path = rest.components().fold(real, |mut p, c| {
+            if c == Component::ParentDir {
+                p.pop();
+            } else {
+                p.push(c);
+            }
+            p
+        });
+    }
 }
 
 /// Where a tool writes `rel`, checked against the game folder `dir` too: `--out` may be a folder above it.
@@ -105,17 +126,19 @@ fn in_a_game(at: &Path) -> bool {
 /// `to` is neither in the game folder nor a folder that holds it, and not a game's executable: the keys may come from one
 /// that is somewhere else (`--exe`).
 fn apart(dir: &Path, to: &Path) -> Result<()> {
-    let (game, at) = (on_disk(dir)?, on_disk(to)?);
-    ensure!(!at.starts_with(&game) && !game.starts_with(&at) && !in_a_game(&at), "{} is in the game folder or holds it: write to another folder", to.display());
+    let (there, at) = on_disk(to)?;
+    let holds = there == at && crate::mods::under(dir, &at)?;
+    ensure!(!holds && !crate::mods::under(&there, dir)? && !in_a_game(&at), "{} is in the game folder or holds it: write to another folder", to.display());
     let exe = vicerpf_core::platform::PLATFORMS.iter().any(|p| at.file_name().is_some_and(|n| n.eq_ignore_ascii_case(p.exe)));
     ensure!(!exe || !at.is_file(), "{} is the game's executable: write to another name", to.display());
     Ok(())
 }
 
-/// `--out` may not be the game folder or in it.
+/// `--out` may not be the game folder or in it. The folders are compared, not how their paths are spelled; of one that is
+/// not there yet, the nearest folder that is.
 pub(crate) fn out_allowed(dir: &Path, out: &Path) -> Result<()> {
-    let at = on_disk(out)?;
-    ensure!(!at.starts_with(on_disk(dir)?) && !in_a_game(&at), "{} is in the game folder: give --out a folder outside it", out.display());
+    let (there, at) = on_disk(out)?;
+    ensure!(!crate::mods::under(&there, dir)? && !in_a_game(&at), "{} is in the game folder: give --out a folder outside it", out.display());
     Ok(())
 }
 
@@ -422,32 +445,85 @@ mod tests {
         pack_tool(true);
     }
 
-    /// `--out` in the game folder, or the game folder itself, is refused; beside it is fine.
+    /// `--out` in the game folder, or the game folder itself, is refused however its path is spelled; beside it is fine.
     #[test]
     fn out_may_not_be_in_the_game_folder() {
-        let game = Path::new("games/GTA6");
-        for bad in ["games/GTA6", "games/GTA6/mods", "games/GTA6/./x"] {
-            assert!(out_allowed(game, Path::new(bad)).is_err(), "{bad}");
+        let base = std::env::temp_dir().join(format!("vicerpf-mcp-allowed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (game, other) = (base.join("The game folder"), base.join("Other"));
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        crate::mods::tests::link(&game, &base.join("link"));
+        let real = game.canonicalize().unwrap();
+        let mut bad: Vec<PathBuf> = vec![
+            game.clone(),
+            game.join("mods"),
+            game.join("./x"),
+            game.join("not/there/yet"),
+            other.join("../The game folder"),
+            other.join("../The game folder/new"),
+            base.join("not there/../The game folder/mods"),
+            // (`\\?\` on Windows)
+            real.join("mods"),
+            real.join("new"),
+            base.join("link"),
+            base.join("link/mods"),
+            base.join("link/new/x"),
+        ];
+        if cfg!(windows) {
+            bad.extend(["the GAME folder", "THE GAME FOLDER/new", "The game folder./mods"].map(|n| base.join(n)));
         }
-        assert!(out_allowed(game, Path::new("games/GTA6-out")).is_ok());
-
-        // a real folder is the same one in another case (Windows) and through a link
-        let t = std::env::temp_dir().join(format!("vicerpf-out-{}", std::process::id()));
-        std::fs::create_dir_all(t.join("Game/x64")).unwrap();
-        let real = t.join("Game");
         #[cfg(windows)]
-        for bad in ["GAME", "game/new/deep", "gAmE/X64"] {
-            assert!(out_allowed(&real, &t.join(bad)).is_err(), "{bad}");
-        }
-        #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&real, t.join("link")).unwrap();
-            assert!(out_allowed(&real, &t.join("link/new")).is_err());
-            assert!(out_allowed(&t.join("link"), &real.join("new")).is_err());
-            assert!(out_allowed(&real, &t.join("nowhere/../Game")).is_err());
+            use std::os::windows::process::CommandExt;
+            let line = format!("/d /c for %I in (\"{}\") do @echo %~sI", game.display());
+            let said = std::process::Command::new("cmd").raw_arg(line).output().unwrap().stdout;
+            let short = PathBuf::from(String::from_utf8_lossy(&said).trim());
+            if short.is_dir() && short.file_name() != game.file_name() {
+                bad.extend([short.join("mods"), short.join("new"), short]);
+            } else {
+                println!("skipped the short name: this volume has none");
+            }
         }
-        assert!(out_allowed(&real, &t.join("Game2/new")).is_ok());
+        for b in &bad {
+            assert!(out_allowed(&game, b).is_err_and(|e| e.to_string().contains("is in the game folder")), "{}", b.display());
+            // and with the game folder given by its other names
+            for g in [&real, &base.join("link")] {
+                assert!(out_allowed(g, b).is_err(), "{} in {}", b.display(), g.display());
+            }
+        }
+        for ok in [other.clone(), other.join("new/x"), base.join("The game folder-out"), game.join("../Other"), game.join("new/../../Other/x"), base.clone()] {
+            assert!(out_allowed(&game, &ok).is_ok(), "{}", ok.display());
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
+    /// With `--out` a folder the game's is in, `patch` and `extract` still write nothing in the game folder.
+    #[test]
+    fn an_agent_writes_nothing_in_the_game_folder() {
+        let ctx = crate::modpack::tests::ctx();
+        let base = std::env::temp_dir().join(format!("vicerpf-mcp-above-{}", std::process::id()));
+        crate::modpack::tests::linked_field(&ctx, &base);
+        let was = std::fs::read(base.join("g/common.rpf")).unwrap();
+        std::fs::write(base.join("new.txt"), "new").unwrap();
+        for dest in ["g/common.rpf", "g/new.rpf"] {
+            let e = call(&ctx, &base.join("g"), Some(&base), "patch", &json!({ "archive": "common.rpf", "entry": "b.txt", "file": "new.txt", "dest": dest })).unwrap_err();
+            assert!(e.to_string().contains("is in the game folder"), "{e:#}");
+            let e = call(&ctx, &base.join("g"), Some(&base), "extract", &json!({ "path": "common.rpf/b.txt", "out": dest })).unwrap_err();
+            assert!(e.to_string().contains("is in the game folder"), "{e:#}");
+        }
+        assert!(std::fs::read(base.join("g/common.rpf")).unwrap() == was && !base.join("g/new.rpf").exists());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// With `--out` above the game folder a tool writes beside the game and not in it, over it or over its executable, also
+    /// when the server was started on a folder inside the game.
+    #[test]
+    fn an_agents_files_stay_beside_the_game() {
+        let t = std::env::temp_dir().join(format!("vicerpf-mcp-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let real = t.join("Game");
+        std::fs::create_dir_all(real.join("x64")).unwrap();
         // with --out above the game folder, a tool writes beside the game and not in it or over it
         for bad in ["Game", "Game/x.txt", "Game/x64/new/y.rpf", "."] {
             assert!(target(&real, Some(&t), bad).is_err(), "{bad}");
