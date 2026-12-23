@@ -1136,8 +1136,10 @@ the list, `n` raised). Collision (`.zbn`) can be added too. It is stored as a re
 `.zbn` files were all taken out. The game loads it by a box in the archive's own table, which vicerpf writes from the
 file's outer shape, for an added file and for a replaced one. An archive whose table has no such box takes no `.zbn`:
 use one that has some. When the box of a replaced file changes, `mod pack` rebuilds the archive instead of writing
-it in place, and `mod live` asks you to restart the game. A new `.zbn` goes in without its `RSC8`
-header. Added collision has not been tried in the game yet.
+it in place, and `mod live` asks you to restart the game. A new `.zbn` goes in without its `RSC8` header. An interior
+also has a `.zmt` of the same name, and the game finds the interior's collision by a list on that entry. When you add
+the two, or replace one, vicerpf writes that list if the entry has none. It holds the one name: a second, finer `.zbn`
+(`hi@` and the name) is not put on it. Added collision has not been tried in the game yet.
 Other resources (models, texture dictionaries) are replaced, not added.
 
 `repack` takes a file named by its hash (`0123456789abcdef.zmap`, as `extract` names an entry without a known
