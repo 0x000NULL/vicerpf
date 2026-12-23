@@ -2181,6 +2181,12 @@ fn look(dir: &Path, depth: usize, package: bool, found: &mut Found) {
     }
 }
 
+/// The installed mods of the mods folder `root` that add peds (`ped copy`, `gta5 addon-ped`), each with the peds it adds.
+pub(crate) fn with_peds(root: &Path) -> Result<Vec<(String, Vec<String>)>> {
+    let peds = |m: &Value| -> Option<Vec<String>> { Some(m["peds"].as_array()?.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect()) };
+    Ok(State::load(root)?.mods.iter().filter_map(|m| Some((State::name(m).to_string(), peds(m)?))).collect())
+}
+
 /// For `mod live` into the mods folder `root`: the installed mods' files in load order, which it packs
 /// before its own, and the folder's lock, held until its archives are packed and tracked.
 pub fn installed(root: &Path) -> Result<(Lock, Vec<(String, PathBuf)>)> {

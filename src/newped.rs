@@ -894,14 +894,76 @@ pub fn ready(game: &Path, out: &Path) -> Result<()> {
     before(out, &crate::mods::game_build(game)?).map(|_| ())
 }
 
+/// Whether the pack of the mod `name` with `peds` may go in a mods folder: `there` is what that has of mods with peds, and
+/// `other` says that a pack of something else lies in its place. The game reads one list of outfits, so it takes one such mod.
+fn may_go_in(name: &str, peds: &[&str], there: &[(String, Vec<String>)], other: Option<&Path>) -> Result<()> {
+    for (n, old) in there {
+        ensure!(n.eq_ignore_ascii_case(name), "the mod {n} in your mods folder adds peds too, and the game takes only one mod that does: make these peds in the folder {n} was made in (-o), or take {n} out with `vicerpf mod uninstall`");
+        let gone: Vec<&str> = old.iter().map(String::as_str).filter(|o| !peds.contains(o)).collect();
+        ensure!(gone.is_empty(), "the mod {n} in your mods folder has peds that would be gone: {}. Make these peds in the folder it was made in (-o)", gone.join(", "));
+    }
+    if let (true, Some(p)) = (there.is_empty(), other) {
+        bail!("{} is there and is not from an installed mod: move it away if you don't need its peds", p.display());
+    }
+    Ok(())
+}
+
+/// Puts `pack` in the place `to` and runs `install`. When that fails, the place is as it was.
+fn with_pack(pack: &Path, to: &Path, install: impl FnOnce() -> Result<()>) -> Result<()> {
+    let (new, old) = (to.with_extension("rpf.new"), to.with_extension("rpf.old"));
+    let closed = |p: &Path| format!("writing {}: close the game first", p.display());
+    let dir = to.parent().with_context(|| format!("{} is not a file to write", to.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    std::fs::copy(pack, &new).with_context(|| format!("writing {}", new.display()))?;
+    let there = to.exists();
+    let moved = || -> std::io::Result<()> {
+        if there {
+            crate::mods::patiently(|| std::fs::rename(to, &old))?;
+        }
+        crate::mods::patiently(|| std::fs::rename(&new, to))
+    };
+    let done = moved().with_context(|| closed(to)).and_then(|()| install());
+    if done.is_err() {
+        let _ = std::fs::remove_file(&new);
+        if !there {
+            let _ = std::fs::remove_file(to);
+        } else if old.exists() {
+            crate::mods::patiently(|| std::fs::rename(&old, to)).with_context(|| format!("the pack as it was is now {}", old.display()))?;
+        }
+    } else if there {
+        let _ = std::fs::remove_file(&old);
+    }
+    done
+}
+
+/// Puts the peds in `out` in the mods folder `root`: their pack, and their package with `mod install`.
+pub fn put_in(ctx: &Ctx, game: &Path, out: &Path, root: &Path) -> Result<()> {
+    let peds = before(out, &crate::mods::game_build(game)?)?.with_context(|| format!("there are no peds in {}", out.display()))?;
+    let m: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join(MANIFEST))?)?;
+    let name = m["name"].as_str().with_context(|| format!("{MANIFEST} has no name"))?;
+    let (pack, to) = (out.join(PACK_FILE), root.join(PACK_FILE.trim_start_matches("own/")));
+    let other = to.exists() && std::fs::read(&to).with_context(|| format!("reading {}", to.display()))? != std::fs::read(&pack)?;
+    may_go_in(name, &peds.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), &crate::mods::with_peds(root)?, other.then_some(&to))?;
+    with_pack(&pack, &to, || crate::mods::install_from(ctx, game, root, &out.join("package"), false).map(drop))
+}
+
+/// Puts the peds in `out` in the mods folder `root`, or says how they get in the game.
+pub fn finish(ctx: &Ctx, game: &Path, out: &Path, root: Option<&Path>) -> Result<()> {
+    match root {
+        Some(root) => put_in(ctx, game, out, root).with_context(|| format!("the peds are in {}, but not in your mods folder", out.display())),
+        None => {
+            steps(ctx, game, out);
+            Ok(())
+        }
+    }
+}
+
 /// Says how the peds in `out` get in the game.
-pub fn steps(ctx: &Ctx, game: &Path, out: &Path) {
+fn steps(ctx: &Ctx, game: &Path, out: &Path) {
     if crate::quiet() || ctx.json {
         return;
     }
-    println!("Put it in the game in two steps, with the game closed:");
-    println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from other peds, stop: the new one would take its place. Make all your peds in one folder", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
-    println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
+    println!("Put it in your mods folder with the game closed: vicerpf ped install \"{}\" \"{}\"", game.display(), out.display());
 }
 
 #[cfg(test)]
@@ -1153,6 +1215,38 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::os::unix::fs::symlink("..", dir.join("up")).unwrap();
         assert!(files_of(&dir).unwrap_err().to_string().contains("is a link"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_mods_folder_keeps_the_peds_it_has() {
+        let there = |n: &str, p: &[&str]| vec![(n.to_string(), p.iter().map(|p| p.to_string()).collect::<Vec<_>>())];
+        let file = Path::new("q.rpf");
+        assert!(may_go_in("peds", &["one"], &[], None).is_ok());
+        assert!(may_go_in("peds", &["one", "two"], &there("Peds", &["one"]), Some(file)).is_ok(), "the same mod with one more");
+        let error = |there: &[_], other| may_go_in("peds", &["one"], there, other).unwrap_err().to_string();
+        assert!(error(&there("peds", &["one", "two"]), None).contains("would be gone: two"));
+        assert!(error(&there("more", &["one"]), None).contains("the mod more"));
+        assert!(error(&[], Some(file)).contains("not from an installed mod"));
+    }
+
+    #[test]
+    fn a_failed_install_leaves_the_pack_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-putin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pack, to) = (dir.join("made.rpf"), dir.join("rpf/pack/q/q.rpf"));
+        let read = || std::fs::read(&to).unwrap();
+        let alone = || std::fs::read_dir(to.parent().unwrap()).unwrap().count();
+        std::fs::write(&pack, b"first").unwrap();
+        assert!(with_pack(&pack, &to, || bail!("no")).is_err());
+        assert_eq!(alone(), 0);
+        with_pack(&pack, &to, || Ok(())).unwrap();
+        assert_eq!((read(), alone()), (b"first".to_vec(), 1));
+        std::fs::write(&pack, b"second").unwrap();
+        assert!(with_pack(&pack, &to, || bail!("no")).is_err());
+        assert_eq!((read(), alone()), (b"first".to_vec(), 1));
+        with_pack(&pack, &to, || Ok(())).unwrap();
+        assert_eq!((read(), alone()), (b"second".to_vec(), 1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

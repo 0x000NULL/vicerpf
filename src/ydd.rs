@@ -389,6 +389,8 @@ fn worn(ped: &Ped, parts: &[&Part], geometries: Option<&[Vec<Geometry>]>, to: &[
 
 /// What `gta5 addon-ped` is asked for.
 pub struct Addon<'a> {
+    /// The mods folder the peds go in when they are made.
+    pub install: Option<&'a Path>,
     pub ped: &'a Path,
     pub pick: Option<&'a str>,
     /// Every ped of the mod.
@@ -472,8 +474,7 @@ fn textures_of(parts: &[&Part], ytds: &[String]) -> Vec<String> {
 pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
     if !a.all || pedmod::is_ydd(a.ped) {
         add_one(ctx, a, &pedmod::Source::new(a.ped, a.pick)?)?;
-        crate::newped::steps(ctx, a.game, a.out);
-        return Ok(());
+        return crate::newped::finish(ctx, a.game, a.out, a.install);
     }
     let (n, failed) = add_all(a, |s| add_one(ctx, a, s))?;
     if ctx.json {
@@ -483,7 +484,7 @@ pub fn addon(ctx: &crate::Ctx, a: &Addon) -> Result<()> {
         failed.iter().for_each(|(n, why)| eprintln!("{n} was not made: {why}"));
     }
     if failed.len() < n {
-        crate::newped::steps(ctx, a.game, a.out);
+        crate::newped::finish(ctx, a.game, a.out, a.install)?;
     }
     ensure!(failed.is_empty(), "{} of the {n} peds of {} could not be made", failed.len(), a.ped.display());
     Ok(())
@@ -817,7 +818,7 @@ mod tests {
         let body = file(&["head_000_r*"]);
         let peds = zip("peds.zip", &["anna.ydd", "bad-name.ydd", "carl.ydd", "more/anna.ydd", "carl_p.ydd"].map(|n| (n.to_string(), body.clone())));
         fn ask<'a>(ped: &'a Path, game: &'a Path, out: &'a Path) -> Addon<'a> {
-            Addon { ped, pick: None, all: true, to: "cs_ricardo_diaz", name: None, wear: &[], yft: None, ytd: None, game, out }
+            Addon { install: None, ped, pick: None, all: true, to: None, name: None, wear: &[], yft: None, ytd: None, game, out }
         }
 
         let mut tried = Vec::new();

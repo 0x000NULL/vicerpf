@@ -291,6 +291,12 @@ enum Gta5Cmd {
         /// The folder to write; one with peds this command or `ped copy` wrote gets the ped added to it
         #[arg(short, long)]
         out: PathBuf,
+        /// Also put it in your mods folder, ready to play. Close the game first
+        #[arg(long)]
+        install: bool,
+        /// The mods folder for --install (default: the --layer's, as for `mod install`)
+        #[arg(long, requires = "install")]
+        mods: Option<PathBuf>,
     },
     /// GTA V collision (a .ybn, or what is inside a .ydr) as GTA VI's (.zbn): triangles, boxes, spheres, capsules and
     /// cylinders, with their materials
@@ -852,6 +858,16 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum PedCmd {
+    /// Put the peds in a folder `ped copy` or `gta5 addon-ped` made in your mods folder. Close the game first
+    Install {
+        /// The game folder
+        game: PathBuf,
+        /// The folder with the peds (their -o)
+        dir: PathBuf,
+        /// The mods folder (default: the --layer's, as for `mod install`)
+        #[arg(long)]
+        mods: Option<PathBuf>,
+    },
     /// Copy a ped of the game under a new name, with a body and picture of your own if you give them
     Copy {
         /// The game's folder
@@ -869,6 +885,12 @@ enum PedCmd {
         /// The new ped's picture: a PNG of 1024x1024, opaque
         #[arg(long, value_name = "PNG")]
         picture: Option<PathBuf>,
+        /// Also put it in your mods folder, ready to play. Close the game first
+        #[arg(long)]
+        install: bool,
+        /// The mods folder for --install (default: the --layer's, as for `mod install`)
+        #[arg(long, requires = "install")]
+        mods: Option<PathBuf>,
     },
 }
 
@@ -1507,7 +1529,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { game, .. } } => game.clone(),
         Cmd::Lang { cmd: LangCmd::Export { game, .. } | LangCmd::Import { game, .. } } => game.clone(),
         Cmd::Car { cmd: CarCmd::Copy { game, .. } } | Cmd::Gta5 { cmd: Gta5Cmd::Addon { game, .. } | Gta5Cmd::AddonPed { game, .. } } => game.clone(),
-        Cmd::Ped { cmd: PedCmd::Copy { game, .. } } => game.clone(),
+        Cmd::Ped { cmd: PedCmd::Copy { game, .. } | PedCmd::Install { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: Some(game), .. } } => game.clone(),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
@@ -1650,7 +1672,7 @@ fn run(cli: Cli) -> Result<()> {
             k => bail!("no catalog of {k}: vicerpf lists weapons, items, peds, props and interiors, exports them with export, and writes one's model with glb"),
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
-        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, all, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, pick: pick.as_deref(), all, to: to.as_deref(), name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, all, to, name, wear, yft, ytd, game, out, install, mods } } => ydd::addon(&ctx, &ydd::Addon { install: install.then(|| mods_root(&mods)).transpose()?.as_deref(), ped: &ped, pick: pick.as_deref(), all, to: to.as_deref(), name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {
@@ -1678,11 +1700,12 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Search { dir, max_mb, resources, .. } => search::build(&ctx, &exe_path, &dir, max_mb, resources),
         Cmd::Mount { dir, port } => dav::serve(&ctx, &dir, port),
         Cmd::Mcp { dir, out } => mcp::serve(&ctx, &dir, out.as_deref()),
-        Cmd::Ped { cmd: PedCmd::Copy { game, donor, name, out, body, picture } } => {
+        Cmd::Ped { cmd: PedCmd::Install { game, dir, mods } } => newped::put_in(&ctx, &game, &dir, &mods_root(&mods)?),
+        Cmd::Ped { cmd: PedCmd::Copy { game, donor, name, out, body, picture, install, mods } } => {
+            let root = install.then(|| mods_root(&mods)).transpose()?;
             let picture = picture.map(|p| std::fs::read(&p).with_context(|| format!("reading {}", p.display()))).transpose()?;
             newped::copy(&ctx, &newped::Copy { game: &game, donor: &donor, name: &name, out: &out, body: body.as_deref().map(newped::Body::Folder), picture, notes: Vec::new() })?;
-            newped::steps(&ctx, &game, &out);
-            Ok(())
+            newped::finish(&ctx, &game, &out, root.as_deref())
         }
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: false } } => modpack::pack(&ctx, &game, &src, &out),
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: true } } => {

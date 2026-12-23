@@ -1,9 +1,10 @@
 - New command `ped copy`: it copies a ped of the game under a name of its own, so the game has one more ped and none of
   its own peds changes. `--picture` and `--body` give the new ped its own look. Run it again on the same folder to add
-  more peds. One folder of the output goes in the mods folder by hand, and `mod install` takes the other.
+  more peds. `--install`, or `ped install` afterwards, puts them in your mods folder.
   With `--body` the new ped uses the game's flat bump and mask pictures. The mount table goes in as a patch, so
   it installs beside another mod that adds rows to it.
-- New command `gta5 addon-ped`: it turns a GTA V add-on ped into one more ped of the game, with one command. It does the
+- New command `gta5 addon-ped`: it turns a GTA V add-on ped into one more ped of the game, with one command, and with
+  `--install` it is in your mods folder too. It does the
   work of `gta5 ped` and `ped copy`. It takes the mod as you downloaded it: a `.zip`, an `.oiv`, a `dlc.rpf`, a folder or a
   `.ydd`. The ped's name comes from the mod. `--pick` names one ped of a mod with more than one,
   and `--all` takes all of them, up to 1,000. Files a Mac adds to a zip are left out, and a damaged zip is an error.

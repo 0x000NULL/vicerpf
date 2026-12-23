@@ -1316,11 +1316,13 @@ moves with the same animations, and the donor's outfits.
 1. Pick a donor: a ped of the game with the right build and voice. One without outfits or kits of its own is refused.
 2. Run the command. To add a second ped, run it again with the same `-o`. All the peds go in one pack, because the game
    keeps only the last table of outfits it reads.
-3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder. `mod install` can't carry a whole new
-   pack yet, so do this before the next step. If the mods folder already has a `pack\q` from other peds, stop: the new
-   one would take its place and those peds would be gone. Make all your peds in one folder.
-4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
-5. Spawn the ped by its name, with a trainer or a script.
+3. Close the game and run `vicerpf ped install "C:\Games\GTA6" my_peds`. It puts the pack and the pictures in your mods
+   folder. `--mods <folder>` names another one.
+4. Spawn the ped by its name, with a trainer or a script.
+
+`--install` on `ped copy` does steps 2 and 3 in one go. The install stops, and changes nothing, when the mods folder has peds that the new
+folder lacks: the new pack would take their place. Make all your peds in one folder. By hand it's two steps: copy the
+folder `my_peds\own\rpf` into your mods folder, then run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
 
 Without more options the ped looks like its donor. `--picture my_ped.png` gives it a picture of its own on the donor's
 body: a PNG of 1024x1024, opaque. `--body DIR` with `--picture` gives it a body of its own too. DIR has the donor's
@@ -1546,10 +1548,9 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 2. For a second ped, run it again with the same `-o`. If a mod has more than one ped, the command lists them.
    `--pick <name>` takes one, and `--all` takes every ped of the mod, up to 1,000. The ones it can't make are listed with the reason,
    and the exit code is 1 then. The others are in the folder.
-3. Close the game and copy the folder `my_peds\own\rpf` into your mods folder. If that has a `pack\q` from other peds,
-   stop: the new one would take its place. Make all your peds in one folder.
-4. Run `vicerpf mod install "C:\Games\GTA6" my_peds\package`.
-5. Spawn the ped by its name, with a trainer or a script.
+3. Close the game and run `vicerpf ped install "C:\Games\GTA6" my_peds`, as for `ped copy` above. `--install` on
+   `addon-ped` does it in one go.
+4. Spawn the ped by its name, with a trainer or a script.
 
 - `--to` names the game's ped it is built on. It gives the skeleton, the walk and the voice, so pick a woman for a woman.
   If you don't say, a ped with a woman's name in the mod (`a_f_`, `g_f_`, `s_f_`, `u_f_` or `mp_f_`) is built on
