@@ -772,6 +772,14 @@ fn into_file(zdr: &[u8], d: &[u8], to: &[f32; 16]) -> Result<(Vec<u8>, Notes)> {
     Ok((write::loose_resource(&zdr[8..16], &blocks, Some(virt as u64))?, notes))
 }
 
+/// The spot of a whole map is no use for the collision in a `.ydr`, which is around the model's own zero point.
+fn fits(d: &[u8], into: bool, spot: Option<Spot>) -> Result<()> {
+    let model = d.get(4..8) == Some(&ydr::YDR.to_le_bytes()[..]);
+    ensure!(!(model && into && spot.is_some()), "the collision in a .ydr already fits its model: leave out --from, --at and --turn with --into");
+    ensure!(!model || spot.is_none_or(|s| s.from == [0.0; 3]), "the collision in a .ydr is around the model's own zero point, not the map's: use --into with the model's .zdr, or --from=0,0,0 with --at and --turn where the model stands");
+    Ok(())
+}
+
 /// `vicerpf gta5 collision`: writes the `.zbn` to `out`, or the model `into` with the collision inside, moved to `spot`,
 /// and says what was left out or changed.
 pub fn print(from: &Path, into: Option<&Path>, out: &Path, spot: Option<Spot>, json: bool) -> Result<()> {
@@ -780,6 +788,7 @@ pub fn print(from: &Path, into: Option<&Path>, out: &Path, spot: Option<Spot>, j
     ensure!(out.extension().is_some_and(|e| e.eq_ignore_ascii_case(want)), "{}: give the .{want} file to write", out.display());
     ensure!(!out.exists(), "{} is there already: give another name", out.display());
     let (d, to) = (std::fs::read(from).with_context(shown)?, spot.map_or(IDENTITY, |s| s.matrix()));
+    fits(&d, into.is_some(), spot).with_context(shown)?;
     let (file, n) = match into {
         Some(zdr) => into_file(&std::fs::read(zdr).with_context(|| zdr.display().to_string())?, &d, &to).with_context(|| format!("{} into {}", from.display(), zdr.display()))?,
         None => convert(&d, &to).with_context(shown)?,
@@ -974,6 +983,23 @@ mod tests {
         for (c, want) in corners(&m[0], &m[0].prims[0]).into_iter().zip([[999.0, -201.0, 6.0], [1000.0, -201.0, 6.0], [1000.0, -200.0, 5.0]]) {
             assert!(close(c, want), "{c:?}, not {want:?}");
         }
+    }
+
+    #[test]
+    fn collision_in_a_model_does_not_take_the_spot_of_a_map() {
+        let file = |v: u32| [&b"RSC7"[..], &v.to_le_bytes()].concat();
+        let spot = |x| Some(Spot { from: [x, 0.0, 0.0], at: [1.0, 2.0, 3.0], turn: 90.0 });
+        assert!(fits(&file(ydr::YDR), false, spot(5.0)).unwrap_err().to_string().contains("--into"));
+        // in the model any spot would move it away from what you see, also one from 0,0,0
+        for x in [0.0, 5.0] {
+            assert!(fits(&file(ydr::YDR), true, spot(x)).unwrap_err().to_string().contains("leave out"));
+        }
+        fits(&file(ydr::YDR), true, None).unwrap();
+        fits(&file(43), true, spot(5.0)).unwrap();
+        for (v, s) in [(ydr::YDR, spot(0.0)), (ydr::YDR, None), (43, spot(5.0))] {
+            fits(&file(v), false, s).unwrap();
+        }
+        fits(b"RSC", false, spot(5.0)).unwrap();
     }
 
     #[test]
