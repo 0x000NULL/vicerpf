@@ -1899,6 +1899,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Repack { archive, dir, out, only, like } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
+            not_the_source(&chain, &a, &out)?;
             let (changes, delete) = ctx.repack_changes(&a, &dir, only)?;
             let mut edits = write::Edits { delete, ..Default::default() };
             if let Some(l) = like {
@@ -2270,6 +2271,7 @@ impl Ctx {
 
     /// `write` with entries of the innermost archive taken out or renamed (`edits`).
     fn write_edits(&self, mut chain: Vec<(Archive, Entry)>, a: Archive, changes: Vec<write::Change>, edits: &write::Edits, out: &Path) -> Result<()> {
+        not_the_source(&chain, &a, out)?;
         modpack::cut_changes(self, &a, &changes)?;
         let mut edits = edits.clone();
         let label = |i: usize| format!("{}: entry {:016x}", a.label, changes[i].name);
@@ -2286,10 +2288,7 @@ impl Ctx {
         let none = write::Edits::default();
         let edits_n = (edits.delete.len(), edits.rename.len());
         let mut edits = Some(edits);
-        let top = chain.first().map_or(&a.path, |c| &c.0.path).clone();
-        if out.exists() && std::fs::canonicalize(out)? == std::fs::canonicalize(&top)? {
-            bail!("{} is the archive being read: write to another file", out.display());
-        }
+
         let expect: Vec<(u64, Vec<u8>)> = changes.iter().map(|c| (c.name, c.bytes.clone())).collect();
         let path: Vec<u64> = chain.iter().map(|(_, e)| e.name).collect();
         let (n, label) = (changes.len(), a.label.clone());
@@ -2472,6 +2471,14 @@ impl Ctx {
         }
         Ok(())
     }
+}
+
+/// An error when `out` is the archive file that is read: the one `chain` starts with, or `a` when it is in no other. The
+/// files are compared, not their paths: a hard link and a path through a share name the same one.
+fn not_the_source(chain: &[(Archive, Entry)], a: &Archive, out: &Path) -> Result<()> {
+    let top = chain.first().map_or(&a.path, |c| &c.0.path);
+    ensure!(!mods::one_file(out, top)?, "{} is the archive being read: write to another file", out.display());
+    Ok(())
 }
 
 #[derive(Default)]
@@ -3446,6 +3453,31 @@ mod tests {
         assert!(r.ctx.write_edits(Vec::new(), a, Vec::new(), &gone, &out).is_err());
         assert_eq!(std::fs::read(&out).unwrap(), b"a good archive");
         assert_eq!(files(), before);
+    }
+
+    /// An edit is not written over the archive it reads, whatever name or path that is given by.
+    #[test]
+    fn an_edit_is_not_written_over_its_source() {
+        let r = Repack::new("source", &[(H, Some(1), b"types")], &[("0123456789abcdef.ztyp", b"TYPES")]);
+        let source = r.dir.join("a.rpf");
+        std::fs::hard_link(&source, r.dir.join("same.rpf")).unwrap();
+        let mut ways = vec![source.clone(), r.dir.join("in/../a.rpf"), r.dir.join("same.rpf"), source.canonicalize().unwrap()];
+        #[cfg(windows)]
+        ways.extend(mods::tests::by_share(&r.dir).iter().map(|d| d.join("a.rpf")));
+        ways.push(r.dir.join("in/none/../../a.rpf"));
+        let had = std::fs::read(&source).unwrap();
+        for out in ways {
+            // (a folder that is not there leads to no file on Linux and Mac)
+            if !out.exists() {
+                continue;
+            }
+            let a = Archive::open(&r.ctx.exe, &source).unwrap();
+            let (changes, _) = r.ctx.repack_changes(&a, &r.dir.join("in"), false).unwrap();
+            let e = r.ctx.write(Vec::new(), a, changes, &out).expect_err(&out.display().to_string());
+            assert!(e.to_string().contains("is the archive being read"), "{e:#}");
+            assert_eq!(std::fs::read(&source).unwrap(), had, "{}", out.display());
+        }
+        assert_eq!(r.run(false).unwrap(), want(&[(H, Some(1), "TYPES")]));
     }
 
     /// The files under `dir`, by their paths in it.

@@ -9,3 +9,5 @@
   The message names it.
 - `mod live` calls the game's own archive under a second name in the mods folder a link, and says to remove it.
 - When undoing a change stops on a file in use, the message says to close the game, and the exit code is 3.
+- `replace`, `add`, `delete`, `rename`, `repack` and the MCP `patch` refuse the archive they read as `-o` under any name of it,
+  such as a hard link or a path through a share.

@@ -320,6 +320,16 @@ pub(crate) fn folder_id(p: &Path) -> std::io::Result<same_file::Handle> {
     same_file::Handle::from_path(p)
 }
 
+/// Whether `a` and `b` are one file, however their paths are spelled and under whatever names. A path with no file at it
+/// is not another's.
+pub(crate) fn one_file(a: &Path, b: &Path) -> Result<bool> {
+    if !a.is_file() || !b.is_file() {
+        return Ok(false);
+    }
+    let id = |p: &Path| folder_id(p).with_context(|| format!("reading {}", p.display()));
+    Ok(id(a)? == id(b)?)
+}
+
 /// The same for a file that is open: its path may be another file's by now.
 #[cfg(unix)]
 fn open_id(f: &std::fs::File) -> std::io::Result<(u64, u64)> {
