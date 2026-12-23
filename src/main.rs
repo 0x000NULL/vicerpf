@@ -28,6 +28,7 @@ mod lang;
 mod launcher;
 mod lights;
 mod live;
+mod maprows;
 mod mcp;
 
 /// Set while stdout carries a protocol (`vicerpf mcp`): what writes says nothing there.
@@ -2139,6 +2140,9 @@ impl Ctx {
         let label = |i: usize| format!("{}: entry {:016x}", a.label, changes[i].name);
         for i in modpack::texture_lists(self, &a, changes.iter(), &mut edits, &label)? {
             eprintln!("warning: {}: entry {:016x}: {}", a.label, changes[i].name, modpack::UNLISTED);
+        }
+        for w in maprows::map_rows(self, &a, &changes, &mut edits, &label)? {
+            eprintln!("warning: {w}");
         }
         for i in write::without_joaat(&self.exe, &a, &changes) {
             eprintln!("warning: {}: {}", label(i), modpack::NO_JOAAT);

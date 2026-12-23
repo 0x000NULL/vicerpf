@@ -143,11 +143,11 @@ archive in the chain was rebuilt.
 | 0x286030A358A789FB | 64 | file cipher, optional per entry (the reader asks has-column at 0x1428CD428): { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8 8 (in every 1.0.2.1 archive; new chunk values are written so), u8 format } |
 | 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are indices into chunk 4; 0xD07A10's are floats; 0x14BB5E's are 64-bit names, the collision of an interior (below); the other three are not decoded |
-| 0xEA2E64902A50E4B8 | 12 | (trailer, 338 archives) { u32, u32 offset of an array from this value, u32 count }, the array of u32. The game reads it at 0x1423D1975 (from 0x143E5BEE4) |
-| 0x5A9C2ED48D5E0959 | 8 | (trailer, 316 archives) { u32 offset of an array from this value, u32 count }, the elements 12 bytes { u16 key, u16, u32 offset of a block from THIS VALUE (not from the element), u32 length }. 0x1428CFDB0 gets the value (0x145568B20, which jumps to the value lookup 0x140038300), finds the element of a key (0x1455B27C0: a binary search on the u16), and takes the block at value + [element + 4], [element + 8] bytes (0x1428CFE15 to 0x1428CFE2F); the key is the index of a 24-byte record found by a u64 in TOC chunk 11 (0x145568B10, 0x1428CFC50). Its callers are in 0x143E5BA20 |
+| 0xEA2E64902A50E4B8 | 12 | (trailer, 338 archives) { u32, u32 offset of an array from this value, u32 count }, the array of u32. On a `.zmap` they are the joaats of the names of the type files (`.ztyp`) the map uses, those of what is inside a placed interior too, and the first u32 is 1 when the map places one. The game keeps 31 at most. The game reads it at 0x1423D1975 (from 0x143E5BEE4) |
+| 0x5A9C2ED48D5E0959 | 8 | (trailer, 316 archives) { u32 offset of an array from this value, u32 count }, the elements 12 bytes { u16 key, u16, u32 offset of a block from THIS VALUE (not from the element), u32 length }. 0x1428CFDB0 gets the value (0x145568B20, which jumps to the value lookup 0x140038300), finds the element of a key (0x1455B27C0: a binary search on the u16), and takes the block at value + [element + 4], [element + 8] bytes (0x1428CFE15 to 0x1428CFE2F); the key is the index of a 24-byte record found by a u64 in TOC chunk 11 (0x145568B10, 0x1428CFC50). Its callers are in 0x143E5BA20. Two kinds of block are read: the boxes of a map and a placed interior (Blocks of a map, below) |
 | 0x2B551F38BCA38F34 | 8 | (trailer, 193 archives) { u32 offset of an array of u32 from this value, u32 count }. Its hash is nowhere in the executable, neither as 8 bytes nor as either half, so the game does not read it; in the archive looked at closer, its u32s equal the first u32 of rows of 0x658E1E |
 | 0x354D34A2F99040D1 | 28 | (trailer, 970 archives) the box of a collision resource (type 6, `.zbn`): { f32 minimum xyz, f32 maximum xyz, u8 kind, 3 zero bytes } (read at 0x143E5CA90; Type 6 below) |
-| 0xEACDFB5A68C99445 | 4 | (trailer, 315 archives) not decoded; no u32 of its 2,749 rows resolves into the area after the rows, so it points at nothing in the TOC |
+| 0xEACDFB5A68C99445 | 4 | (trailer, 315 archives) on a `.zmap`, the joaat of the map it belongs to (the file's field 0x6C0F9C8C) |
 | 0x658E1EF6E7B629CA, 0x938FA71DA04CF30D | 80, 96 | (trailer, 316 and 59 archives) not decoded; neither hash is in the executable (as 8 bytes), so the game does not read them |
 | 0x90456C0FBC4D5746 | 8 | inline u64 group tag: 3 distinct values over 1,258 entries of data.rpf (d44c036ddf80dd6d on 1,244). The game reads it at 0x141DEF294 and files (archive, entry) under the value in a table at 0x149E58218 (0x14155FFF0). On a `.ztyp` entry the tag `DLC_ITYP_REQUEST` (0x671EA456BA67AFB2) has the game load the file and keep it: added at 0x14274B660, taken out at 0x14274B730 |
 | 0xB6F5BDB2C66DA2E9 | 8 | (trailer) the digest, on all 1,255,039 entries: the low 64 bits of MurmurHash3_x64_128, seed 0x7FFFFFFF, over the entry's stored bytes as they are in the archive (still encrypted and compressed, with the padding to 16 and any lead bytes), with one change: the finalization XORs in the length's low byte (`len & 0xFF`), not the whole length. The stored bytes `FORCE_EMPTY_RPF\0` (16 bytes) give 0xA0AE9368507B47E3. Checked on all 790,426 entries of the 2,550 archives vicerpf lists (top-level and nested, every storage form, 16 bytes to 14 GB); the entries of the other nested archives were not checked. The name plays no part (2,085 groups of entries with one digest have different names), and the same contents encrypted with another IV give another digest (the eight common.rpf entries that decode to the same 1398 bytes have eight values). The game never looks the column up (its hash is not in the executable, as 8 bytes or as either half); the signature covers it |
@@ -187,6 +187,45 @@ levels.rpf with only 0xEA2E64, whose one array there is a zero u32. A 0x5A9C2E e
 in the column's run, and no two of its values share an array, in every archive of the package. Its
 blocks are found from the value's own address, so when a rebuild moves the value and the run apart,
 every element's offset changes by what the value's own offset changes (Writing).
+
+### Blocks of a map
+
+TOC chunk 11 is `{ u32 kinds, u32 fields, u32 0 }`, then 24 bytes a kind `{ u64 hash, u16 size, u16 8, u16 its fields,
+u16 0, u32 its first field, u32 0 }`, then 16 bytes a field. The place of a kind there is the key of its blocks in
+0x5A9C2E, so look it up by its hash. The values below come from the `.zmap` itself. x, y and z are of
+its boxes: `near` and `far` are its fields 0xDD22821F and 0xA22EA335 (where it streams in), `lo` and `hi` are 0x1C75BCF1
+and 0x6D074437 (what is in it).
+
+Both blocks are 0x68 bytes, and that is the length their element has. The list lies right after the block and is not in the
+length: so in all 120,129 blocks of 1.0.2.1. Copy a block by its element alone and you lose its list.
+
+0xF07B5F1820EA0B48, the map, 0x68 bytes and its list:
+
+| Offset | Value |
+|---|---|
+| 0x00 | u8 bit 1 of `flags`, u8 1 when bit 0 of `flags` is off, u16 0 |
+| 0x04 | f32 far y, lo x, lo z, near y, near z |
+| 0x18 | u32 0x6A675035 |
+| 0x1C | u32 offset of the list from the block, u32 count (both 0 for none): the 64-bit names of the maps in 0x75D16ADF |
+| 0x24 | f32 far z, lo y, hi y, hi x, far x, hi z, near x |
+| 0x40 | u64 0x9FA5986C, 0x2B52E465, 0x65876A4D, 0x2F42B680, 0xE5CDB664 |
+
+0x44C9F77AD4685466, the interior the map places (an item of type 0x09CC28BE, one a map), 0x68 bytes and its list. Without it the game
+gives the interior no collision:
+
+| Offset | Value |
+|---|---|
+| 0x00 | u8 1 when 0xD89231BD is -1, 3 zero bytes |
+| 0x04 | f32 lo x, hi y |
+| 0x0C | u32 0x951BDD14, u32 0x8264E631 |
+| 0x14 | f32 rotation x, hi z, hi x, lo z, position z |
+| 0x28 | u32 joaat of the interior's name (0xA023A02C) |
+| 0x2C | f32 position x, y |
+| 0x34 | u32 0x1F837FB7 |
+| 0x38 | f32 rotation z, w, lo y |
+| 0x44 | u32 offset of the list from the block, u32 count (both 0 for none): the `ID` of every other thing of the map, in the file's order. It isn't what the interior's own 0x4578D050 lists |
+| 0x4C | f32 rotation y |
+| 0x50 | u64 the interior's name, u64 its `ID`, u64 its name again |
 
 ## Names and types
 
@@ -565,7 +604,9 @@ none in that field. The 39 without a label are vehicle weapons, animals and kind
   still share a row. An ignored test does this to every TOC of the package (next item).
 - The three columns of the map metadata archives (0xEA2E64902A50E4B8, 0x5A9C2ED48D5E0959 and
   0x2B551F38BCA38F34, Array columns) are carried the same way, and each 0x5A9C2E element's block
-  offset gets the delta of its value's offset, since the game adds it to the value's address. The
+  offset gets the delta of its value's offset, since the game adds it to the value's address. When an
+  entry is taken out, the 0x5A9C2E arrays and blocks of the others are written anew instead, each block with its list, and a
+  block of a kind other than the two in Blocks of a map is refused. The
   columns 0x658E1E and 0x938FA7, which the game does not read, are copied as they are. With these
   the ignored test (`the_games_arrays_come_out_as_they_went_in`) takes every TOC of the package (none
   refused): the 867,929 arrays and blocks of the 1,926 archives with such columns come out the same,

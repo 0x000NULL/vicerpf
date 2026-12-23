@@ -1191,6 +1191,16 @@ When the archive you give is a standalone one, the new archive gets an id of its
 name. Two archives the game mounts with one id may clash, so give each a different name. An archive inside another
 keeps the id it had.
 
+A new map (`.zmap`) gets its row in the archive's table from the file itself: its boxes, the interior it places, the map it
+belongs to, and the type files (`.ztyp`) that describe what is in it. The game reads those before it opens the file. vicerpf
+finds a type file by what the map uses, first among the files you add with it, then in the same archive. For one it can't find
+there you get a warning and the row goes without it, so put yours in the same archive as the map. A map can place one interior, and it needs an archive whose
+table has a place for interiors: use one that has some. A new map that names other maps (field 0x75D16ADF) is refused
+there when vicerpf doesn't know the full name of one: add that map too, under its name. With `--like` these three things
+(columns 0x5A9C2ED48D5E0959, 0xEA2E64902A50E4B8 and 0xEACDFB5A68C99445) still come from your file, and every other column comes from the entry you name.
+The type files of that entry are added after yours, up to the 31 the game reads. A map you replace keeps the row it had, so
+its boxes stay as they were. New maps with these rows have not been tried in the game yet.
+
 `--like <entry>` is for new models: they take the other columns of that entry of the archive, such as a stock prop's.
 The list of an interior's collision is not taken along, as it names the other interior's file.
 `repack --like` stops when no added file is of that entry's type. `add` has it too, and in a mod folder a text file

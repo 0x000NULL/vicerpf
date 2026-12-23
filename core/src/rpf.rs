@@ -93,15 +93,16 @@ pub const COL_TEXTURES: u64 = 0x97C2_7D97_4803_FFEC;
 /// bytes } (read at 0x143E5CA90). `write::zbn_box` works it out.
 pub const COL_BOX: u64 = 0x354D_34A2_F990_40D1;
 /// Columns whose values hold nothing that points into the TOC: the tag 0x90456C0FBC4D5746 (read at
-/// 0x141DEF294), and 0x354D34A2F99040D1 and 0xEACDFB5A68C99445, no u32 field of which resolves into
-/// the out-of-line area in any of their 92,120 and 2,749 rows; 0x658E1EF6E7B629CA and
+/// 0x141DEF294), 0x354D34A2F99040D1 and `COL_PARENT`, no u32 field of which resolves into the out-of-line
+/// area in any of their 92,120 and 2,749 rows; 0x658E1EF6E7B629CA and
 /// 0x938FA71DA04CF30D (80 and 96 bytes), whose hashes are nowhere in the executable, so the game does
 /// not read them.
-const INLINE_COLUMNS: [u64; 5] = [0x9045_6C0F_BC4D_5746, COL_BOX, 0xEACD_FB5A_68C9_9445, 0x658E_1EF6_E7B6_29CA, 0x938F_A71D_A04C_F30D];
+const INLINE_COLUMNS: [u64; 5] = [0x9045_6C0F_BC4D_5746, COL_BOX, COL_PARENT, 0x658E_1EF6_E7B6_29CA, 0x938F_A71D_A04C_F30D];
 /// The trailer columns of the map metadata archives that point into the TOC as the array columns do.
 /// 0x2B551F38BCA38F34: { u32 offset of an array of u32 from the value's address, u32 count }; its hash
 /// is nowhere in the executable, so the game does not read it. 0xEA2E64902A50E4B8: { u32, u32 offset
-/// of an array from the value's address, u32 count } (read at 0x1423D1975).
+/// of an array from the value's address, u32 count } (read at 0x1423D1975): the joaats of the type files
+/// (`.ztyp`) a map uses, the first u32 1 on a map with a placed interior. The game takes 31 at most.
 pub const COL_HASHES: u64 = 0x2B55_1F38_BCA3_8F34;
 pub const COL_EA2E: u64 = 0xEA2E_6490_2A50_E4B8;
 /// { u32 offset of an array from the value's address, u32 count }, the elements 12 bytes { u16 key,
@@ -109,6 +110,15 @@ pub const COL_EA2E: u64 = 0xEA2E_6490_2A50_E4B8;
 /// value (0x145568B20), finds the element of a key (0x1455B27C0, a binary search on the u16) and takes
 /// the block at value + [element + 4], [element + 8] bytes. So the elements' offsets move with the value.
 pub const COL_BLOCKS: u64 = 0x5A9C_2ED4_8D5E_0959;
+/// The joaat of the name of the map a `.zmap` belongs to (its field 0x6C0F9C8C).
+pub const COL_PARENT: u64 = 0xEACD_FB5A_68C9_9445;
+/// The two kinds of block the game reads from `COL_BLOCKS`: the boxes of a map, and the placed interior of a map that
+/// has one. A block's key is the place of its kind in TOC chunk 11 (`block_kinds`).
+pub const BLOCK_MAP: u64 = 0xF07B_5F18_20EA_0B48;
+pub const BLOCK_INTERIOR: u64 = 0x44C9_F77A_D468_5466;
+/// The length a `COL_BLOCKS` element has for either kind. The list of 8-byte values a block may have follows it and is not
+/// in the length: so in all 120,129 blocks of 1.0.2.1.
+pub const BLOCK_LEN: usize = 0x68;
 
 /// Where a column's value holds the offset of its out-of-line array from the value's own address: +0
 /// for the array columns, `COL_HASHES` and `COL_BLOCKS`, +4 for `COL_EA2E`.
@@ -542,6 +552,31 @@ pub fn texture_hashes(h: &Header, toc: &[u8]) -> Result<Option<Vec<u64>>> {
     let count = rd32(toc, o) as usize;
     ensure!(o + 8 + count * 8 <= end, "chunk 4 runs past the table");
     Ok(Some((0..count).map(|k| rd64(toc, o + 8 + k * 8)).collect()))
+}
+
+/// The kinds of block in `COL_BLOCKS`, from TOC chunk 11, in the order of their keys: { u32 kinds, u32 fields, u32 0 },
+/// then 24 bytes a kind { u64 hash, u16 size, .. }. Empty in an archive without the chunk.
+pub fn block_kinds(h: &Header, toc: &[u8]) -> Result<Vec<u64>> {
+    let Some((_, c)) = toc_chunks(h, toc).into_iter().find(|c| c.0 == 11) else { return Ok(Vec::new()) };
+    ensure!(c.len() >= 12, "chunk 11 has only {} bytes", c.len());
+    let n = rd32(&c, 0) as usize;
+    ensure!(n <= (c.len() - 12) / 24, "chunk 11 runs past its end");
+    Ok((0..n).map(|k| rd64(&c, 12 + 24 * k)).collect())
+}
+
+/// The block of `len` bytes at `at` in `toc`, of a kind the game reads, with the list that follows it.
+pub fn block_with_list(toc: &[u8], kind: u64, at: usize, len: usize) -> Result<&[u8]> {
+    // where the block has its list's offset from itself, and the count after it
+    let field = match kind {
+        BLOCK_MAP => 0x1C,
+        BLOCK_INTERIOR => 0x44,
+        _ => bail!("a block of the kind {kind:016x}, which is not known"),
+    };
+    let b = at.checked_add(len).and_then(|e| toc.get(at..e)).context("a block runs past the table")?;
+    ensure!(len >= field + 8, "a block of only {len} bytes");
+    let (list, n) = (rd32(b, field) as usize, rd32(b, field + 4) as usize);
+    let len = if n == 0 { len } else { len.max(list + 8 * n) };
+    toc[at..].get(..len).context("the list of a block runs past the table")
 }
 
 /// The indices of a `COL_TEXTURES` value as `Archive::raw_toc` gives it (its array's place in `toc` in the first

@@ -494,6 +494,7 @@ fn refusals(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits: &write::Ed
         let own = write::Edits {
             textures: edits.textures.iter().filter(|t| t.0 == key || renamed(t.0)).cloned().collect(),
             like: edits.like.iter().filter(|l| l.0 == key).cloned().collect(),
+            maps: edits.maps.iter().filter(|m| m.0 == key).cloned().collect(),
             ..base.clone()
         };
         if let Err(e) = write::check_edits(&ctx.exe, a, vec![dup(c)], &own) {
@@ -741,6 +742,10 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
     }
     match texture_lists(ctx, a, changes.iter(), &mut edits, &|i| paths[i].clone()) {
         Ok(l) => r.warnings.extend(l.into_iter().map(|i| format!("{}: {UNLISTED}", paths[i]))),
+        Err(e) => r.errors.push(format!("{e:#}")),
+    }
+    match crate::maprows::map_rows(ctx, a, &changes, &mut edits, &|i| paths[i].clone()) {
+        Ok(l) => r.warnings.extend(l),
         Err(e) => r.errors.push(format!("{e:#}")),
     }
     r.warnings.extend(write::without_joaat(&ctx.exe, a, &changes).into_iter().map(|i| format!("{}: {NO_JOAAT}", paths[i])));

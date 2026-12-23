@@ -16,7 +16,7 @@
 //! signature check off (github.com/0x000NULL/vicerpf-modloader).
 
 use crate::exe::Exe;
-use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_NAMES, COL_BLOCKS, COL_TEXTURES};
+use crate::rpf::{align, array_field, array_runs, block_kinds, block_with_list, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, BLOCK_INTERIOR, BLOCK_LEN, BLOCK_MAP, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_EA2E, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_NAMES, COL_BLOCKS, COL_PARENT, COL_TEXTURES};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -295,6 +295,19 @@ pub fn check(exe: &Exe, a: &Archive, changes: Vec<Change>) -> Result<()> {
     plan(exe, a, changes).map(|_| ())
 }
 
+/// What the table of an archive says of a map (`.zmap`): the game reads it there before it opens the file.
+#[derive(Clone, PartialEq, Debug)]
+pub struct MapRow {
+    /// the block of its boxes (`BLOCK_MAP`) and its list
+    pub map: Vec<u8>,
+    /// the block of the interior it places (`BLOCK_INTERIOR`) and its list: without it the game gives that interior no collision
+    pub interior: Option<Vec<u8>>,
+    /// the joaats of the type files it uses (`COL_EA2E`)
+    pub types: Vec<u32>,
+    /// the joaat of the map it belongs to (`COL_PARENT`)
+    pub parent: u32,
+}
+
 /// Entries taken out of an archive, and entries given another name, by (name, type): a renamed entry keeps its
 /// contents and its other columns, and takes the new 64-bit name and, where the archive has the column, the
 /// joaat of the new name.
@@ -308,11 +321,13 @@ pub struct Edits {
     /// An added entry and the archive's own entry of the same type whose other columns it takes (a model's texture
     /// list and the four floats of 0xD07A10F04686160D).
     pub like: Vec<((u64, Option<u8>), (u64, Option<u8>))>,
+    /// What the table says of added maps. It comes before what `like` gives for those columns.
+    pub maps: Vec<((u64, Option<u8>), MapRow)>,
 }
 
 impl Edits {
     pub fn is_empty(&self) -> bool {
-        self.delete.is_empty() && self.rename.is_empty() && self.textures.is_empty() && self.like.is_empty()
+        self.delete.is_empty() && self.rename.is_empty() && self.textures.is_empty() && self.like.is_empty() && self.maps.is_empty()
     }
 }
 
@@ -333,7 +348,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     for k in edits.delete.iter().chain(edits.rename.iter().map(|r| &r.0)) {
         ensure!(a.entries.iter().any(|e| hit(k, e)), "{}: entry {:016x} is not in it", a.label, k.0);
     }
-    for (new, _) in &edits.like {
+    for new in edits.like.iter().map(|l| &l.0).chain(edits.maps.iter().map(|m| &m.0)) {
         ensure!(changes.iter().any(|c| (c.name, c.ty) == *new) && !a.entries.iter().any(|e| hit(new, e)), "{}: entry {:016x} is not an added one, so it has columns of its own", a.label, new.0);
     }
     for r in &edits.rename {
@@ -455,7 +470,11 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
             (COL_LOC_RSC, rsc_of[&c.ty].clone())
         } else if has(COL_LOC) { (COL_LOC, vec![0; 24]) } else if has(COL_LOC_ALT) { (COL_LOC_ALT, vec![0; 16]) } else { bail!("{}: entry {name:016x} cannot be added: the archive has only resource locations", a.label) };
         raw.push(loc);
+        let own_row = edits.maps.iter().any(|m| m.0 == (c.name, c.ty));
         for v in like.into_iter().flat_map(|l| l.0) {
+            if own_row && matches!(v.0, COL_BLOCKS | COL_EA2E | COL_PARENT) {
+                continue; // `map_rows` gives it its own
+            }
             // the 32-bit name hash is the entry's own: one named by its hash alone has none to give; so is a room's list of
             // its collision (`name_lists`)
             if !raw.iter().any(|r| r.0 == v.0) && !matches!(v.0, COL_HASH32 | COL_NAMES | COL_LOC | COL_LOC_ALT | COL_LOC_RSC) {
@@ -471,10 +490,14 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         runs.retain(|r| r.0 != COL_TEXTURES); // written anew
     }
     if !edits.delete.is_empty() {
-        drop_arrays(&mut toc, &mut items, &mut runs, starts);
+        let kinds = block_kinds(&a.header, &toc)?;
+        drop_arrays(&mut toc, &kinds, &mut items, &mut runs, starts).with_context(|| a.label.clone())?;
     }
     // after `drop_arrays`: a new list is not in the old table yet
     name_lists(&mut items, &changed, &has).with_context(|| a.label.clone())?;
+    if !edits.maps.is_empty() {
+        map_rows(&block_kinds(&a.header, &toc)?, &mut items, &edits.maps, &has).with_context(|| a.label.clone())?;
+    }
     let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, hashes.as_deref())?;
     Ok((toc_bytes, items, offsets))
 }
@@ -493,10 +516,34 @@ fn array_len(col: u64, v: &[u8]) -> usize {
 /// Takes the arrays of entries taken out from the runs `lay_out` copies: the ones still used move up in `toc`, to a place
 /// of the same alignment. Left in, they would be data no value points at, and the archive written could not be rebuilt
 /// (`array_runs`). `starts` is every array of the archive (column, place, length); arrays that share bytes move as one.
-/// An archive with `COL_BLOCKS`, whose blocks lie in its run too, keeps them.
-fn drop_arrays(toc: &mut [u8], items: &mut [Item], runs: &mut Vec<(u64, usize, usize)>, mut starts: Vec<(u64, usize, usize)>) {
+/// The arrays of `COL_BLOCKS` have blocks in the run too, so each one still used is taken out of it and written as a new one,
+/// each block with its list. `kinds` are the kinds of block of the archive (`block_kinds`).
+fn drop_arrays(toc: &mut [u8], kinds: &[u64], items: &mut [Item], runs: &mut Vec<(u64, usize, usize)>, mut starts: Vec<(u64, usize, usize)>) -> Result<()> {
     if runs.iter().any(|r| r.0 == COL_BLOCKS) {
-        return;
+        // what the new ones may come to: a broken table can name the same bytes any number of times
+        let mut left = runs.iter().filter(|r| r.0 == COL_BLOCKS).map(|r| r.2 - r.1).sum::<usize>().saturating_mul(16);
+        for it in items.iter_mut() {
+            let Some(i) = it.raw.iter().position(|r| r.0 == COL_BLOCKS) else { continue };
+            // the places of the array and of the value (`Archive::raw_toc`): the blocks are at offsets from the value
+            let v = &it.raw[i].1;
+            let (at, n, value) = (rd32(v, 0) as usize, rd32(v, 4) as usize, rd32(v, 8) as usize);
+            let elements = toc.get(at..at + 12 * n).context("an array of blocks runs past the table")?;
+            let mut blocks: Vec<(u32, &[u8])> = Vec::with_capacity(n);
+            for e in elements.chunks_exact(12) {
+                let (b, len) = (value + rd32(e, 4) as usize, rd32(e, 8) as usize);
+                let kind = *kinds.get(rd32(e, 0) as usize).context("a block of a kind the table doesn't name")?;
+                let b = block_with_list(toc, kind, b, len)?;
+                left = left.checked_sub(12 + b.len()).context("the blocks of its entries are far more than its table holds")?;
+                blocks.push((rd32(e, 0), b));
+            }
+            let v = blocks_value(&blocks);
+            if n == 0 {
+                it.raw.remove(i);
+            } else {
+                it.raw[i].1 = v;
+            }
+        }
+        runs.retain(|r| r.0 != COL_BLOCKS);
     }
     starts.sort_unstable();
     runs.retain_mut(|(col, start, end)| {
@@ -534,6 +581,7 @@ fn drop_arrays(toc: &mut [u8], items: &mut [Item], runs: &mut Vec<(u64, usize, u
         *end = at;
         at > *start
     });
+    Ok(())
 }
 
 /// Gives `items` the texture lists of `lists`. The lists are indices into chunk 4's sorted hashes, so new hashes move
@@ -890,6 +938,68 @@ fn name_lists(items: &mut [Item], changed: &std::collections::HashSet<(u64, Opti
     Ok(())
 }
 
+/// A `COL_BLOCKS` value that comes with its array: the offset (`section` sets it) and count, then the elements, whose
+/// offsets are from the array's start here, and the blocks. A list after a block is not in its element's length.
+fn blocks_value(blocks: &[(u32, &[u8])]) -> Vec<u8> {
+    let mut v = [[0; 4], (blocks.len() as u32).to_le_bytes()].concat();
+    let mut at = align(12 * blocks.len(), 8);
+    for (key, b) in blocks {
+        v.extend([*key, at as u32, b.len().min(BLOCK_LEN) as u32].map(u32::to_le_bytes).concat());
+        at = align(at + b.len(), 8);
+    }
+    for (_, b) in blocks {
+        v.resize(align(v.len(), 8), 0);
+        v.extend_from_slice(b);
+    }
+    v
+}
+
+/// Gives the added maps of `maps` what the table says of them, in the columns the archive has. `kinds` are the kinds of
+/// block its chunk 11 names. Without a map's boxes in the table the game takes them from the file; without the block of
+/// a placed interior it gives the interior no collision, so such a map is refused.
+fn map_rows(kinds: &[u64], items: &mut [Item], maps: &[((u64, Option<u8>), MapRow)], has: &dyn Fn(u64) -> bool) -> Result<()> {
+    for ((name, ty), m) in maps {
+        let is = |i: &Item| i.ty == *ty && i.raw.iter().any(|v| v.0 == COL_NAME && rd64(&v.1, 0) == *name);
+        let raw = &mut items.iter_mut().find(|i| is(i)).with_context(|| format!("entry {name:016x} is not written, so the table can't describe it"))?.raw;
+        let mut blocks: Vec<(u32, &[u8])> = Vec::new();
+        for (kind, b) in [(BLOCK_MAP, Some(&m.map)), (BLOCK_INTERIOR, m.interior.as_ref())] {
+            let key = kinds.iter().position(|k| *k == kind).filter(|_| has(COL_BLOCKS));
+            match (b, key) {
+                (Some(b), Some(k)) => blocks.push((k as u32, b)),
+                (Some(_), None) if kind == BLOCK_INTERIOR => bail!("entry {name:016x} places an interior, and the archive's table has no place for one, which the game takes its collision by: put the .zmap in an archive that has maps with interiors"),
+                _ => {}
+            }
+        }
+        blocks.sort_by_key(|b| b.0); // the game looks a key up with a binary search
+        let mut put = |col: u64, v: Vec<u8>| {
+            raw.retain(|r| r.0 != col);
+            raw.push((col, v));
+        };
+        if !blocks.is_empty() {
+            put(COL_BLOCKS, blocks_value(&blocks));
+        }
+        if has(COL_EA2E) && !m.types.is_empty() {
+            let head = [m.interior.is_some() as u32, 0, m.types.len() as u32];
+            put(COL_EA2E, head.iter().chain(&m.types).flat_map(|v| v.to_le_bytes()).collect());
+        }
+        if has(COL_PARENT) {
+            put(COL_PARENT, m.parent.to_le_bytes().to_vec());
+        }
+    }
+    Ok(())
+}
+
+/// Whether the value `r` of the array column `col` comes with its array, after its own `stride` bytes (`name_lists`,
+/// `map_rows`, `drop_arrays`). One from the old table doesn't, and a `COL_BLOCKS` one has the place it was at there
+/// (`Archive::raw_toc`), 4 bytes.
+fn own_array(col: u64, stride: usize, r: &[u8]) -> bool {
+    match col {
+        COL_NAMES | COL_EA2E => r.len() > stride,
+        COL_BLOCKS => r.len() > stride + 4,
+        _ => false,
+    }
+}
+
 /// An entry with new contents, stored in `form` (the form of the entry they replace): its values with
 /// the cipher and the trailer digest dropped and the chunk table replaced. `Change::raw` asks for no
 /// compression: every chunk stored as it is.
@@ -947,8 +1057,8 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
 /// The rows of columns `js`, whose values start at `base` in the TOC, then their out-of-line data in
 /// column order (as the game's archives have it): each chunk value's table, and each array column's
 /// run of arrays copied from the old TOC `toc` (`runs`) to an address of the same alignment mod 16, the
-/// rows' offsets rewritten. Element sizes are not needed. A new array (`name_lists`) comes with its value, after the
-/// value's own bytes, and goes behind the run.
+/// rows' offsets rewritten. Element sizes are not needed. A new array comes with its value, after the value's own
+/// bytes (`own_array`), and goes behind the run.
 fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js: std::ops::Range<usize>, base: usize, runs: &[(u64, usize, usize)], offs: &mut [u32]) -> Result<Vec<u8>> {
     let mut vals = Vec::new();
     let mut at = vec![Vec::new(); cols.len()]; // where each row went
@@ -977,9 +1087,9 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
             }
         } else if let Some(k) = array_field(cols[j].0) {
             let stride = cols[j].1 as usize;
-            let new_list = |r: &[u8]| cols[j].0 == COL_NAMES && r.len() > stride;
+            let own = |r: &[u8]| own_array(cols[j].0, stride, r);
             let run = runs.iter().find(|r| r.0 == cols[j].0);
-            if run.is_none() && !rows[j].iter().any(|r| new_list(r)) {
+            if run.is_none() && !rows[j].iter().any(|r| own(r)) {
                 continue;
             }
             let (start, end) = run.map_or((0, 0), |r| (r.1, r.2));
@@ -988,11 +1098,19 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
             vals.extend_from_slice(&toc[start..end]);
             // a row holds where its array starts in the old TOC (Archive::raw_toc)
             for (r, &a) in rows[j].iter().zip(&at[j]) {
-                if new_list(r) {
+                if own(r) {
                     vals.resize(align(base + vals.len(), 8) - base, 0);
                     let rel = (vals.len() - a) as u32;
                     vals[a + k..a + k + 4].copy_from_slice(&rel.to_le_bytes());
+                    let new = vals.len();
                     vals.extend_from_slice(&r[stride..]);
+                    if cols[j].0 == COL_BLOCKS {
+                        // from the array's start to from the value
+                        for e in (new..new + 12 * rd32(r, 4) as usize).step_by(12) {
+                            let b = rd32(&vals, e + 4) + rel;
+                            vals[e + 4..e + 8].copy_from_slice(&b.to_le_bytes());
+                        }
+                    }
                     continue;
                 }
                 let t = (rd32(r, k) as usize).checked_sub(start).filter(|&t| t <= end - start).context("an array outside its run")?;
@@ -1097,9 +1215,9 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
         let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
         for i in 0..count {
             if let Some(v) = &values[j][i] {
-                // a texture list written anew has its elements after the value, its offset not set yet
-                let key = if cols[j].0 == COL_TEXTURES { v.clone() } else { v[..stride].to_vec() };
-                let unique = matches!(cols[j].0, COL_CHUNKS | COL_LOC | COL_LOC_ALT | COL_LOC_RSC) || (cols[j].0 == COL_NAMES && v.len() > stride);
+                // a value with a new array has the elements after it, and its offset is not set yet
+                let key = if cols[j].0 == COL_TEXTURES || own_array(cols[j].0, stride, v) { v.clone() } else { v[..stride].to_vec() };
+                let unique = matches!(cols[j].0, COL_CHUNKS | COL_LOC | COL_LOC_ALT | COL_LOC_RSC);
                 let r = if unique { None } else { seen.get(&key).copied() };
                 let r = r.unwrap_or_else(|| { rows[j].push(v.clone()); seen.insert(key, rows[j].len() - 1); rows[j].len() - 1 });
                 index[j][i] = Some(r);
@@ -1521,11 +1639,16 @@ mod tests {
     /// Each entry's arrays in a TOC (decrypted) as the game finds them: at the value's address plus its
     /// offset, `count & 0x1FFFFFFF` elements of `count >> 29` bytes, or where that is 0 of the size
     /// measured in the game's archives; for COL_BLOCKS each element's key and its block (at the
-    /// value's address plus the element's offset). By (entry index, column).
+    /// value's address plus the element's offset), with its list where TOC chunk 11 names the kind. By (entry index, column).
     fn arrays(toc: &[u8]) -> std::collections::BTreeMap<(usize, u64), Vec<u8>> {
         let h = Header { raw: toc[..0x40].try_into().unwrap() };
         let (_, _, raws) = parse_toc(&h, toc, true).unwrap(); // array values: value address + offset
         let get = |t: usize, n: usize| toc.get(t..t + n).expect("an array inside the TOC").to_vec();
+        let kinds = block_kinds(&h, toc).unwrap();
+        let block = |key: u32, at: usize, len: usize| match kinds.get(key as usize) {
+            Some(k) => block_with_list(toc, *k, at, len).unwrap().to_vec(),
+            None => get(at, len),
+        };
         let mut out = std::collections::BTreeMap::new();
         for (i, raw) in raws.into_iter().enumerate() {
             for (c, v) in raw.into_iter().filter(|r| array_field(r.0).is_some()) {
@@ -1533,7 +1656,7 @@ mod tests {
                     COL_EA2E => get(rd32(&v, 4) as usize, 4 * rd32(&v, 8) as usize),
                     COL_BLOCKS => {
                         let (t, n, at) = (rd32(&v, 0) as usize, rd32(&v, 4) as usize, rd32(&v, 8) as usize);
-                        (t..t + 12 * n).step_by(12).flat_map(|e| [get(e, 4), get(at + rd32(toc, e + 4) as usize, rd32(toc, e + 8) as usize)].concat()).collect()
+                        (t..t + 12 * n).step_by(12).flat_map(|e| [get(e, 4), block(rd32(toc, e), at + rd32(toc, e + 4) as usize, rd32(toc, e + 8) as usize)].concat()).collect()
                     }
                     _ => {
                         let size = match (rd32(&v, 4) >> 29, c) { (0, 0x14BB_5EE5_D9F2_9CA6) => 8, (0, _) => 4, (s, _) => s as usize };
@@ -2480,6 +2603,148 @@ mod tests {
             Some((0..rd32(&v, 4) as usize).map(|i| rd64(&toc, rd32(&v, 0) as usize + i * 8)).collect())
         };
         a.entries.iter().zip(raws).filter_map(|(e, r)| Some(((e.name, e.ty), list(r)?))).collect()
+    }
+
+    /// An archive without entries whose table has the columns of maps, and in chunk 11 the kinds of block `kinds`.
+    fn map_archive(path: &std::path::Path, kinds: &[u64]) {
+        empty_archive(path, &[(COL_LOC, 24), (COL_NAME, 8), (COL_CHUNKS, 8), (COL_BLOCKS, 8), (COL_EA2E, 12), (COL_PARENT, 4)]);
+        let mut b = std::fs::read(path).unwrap();
+        let mut c = [kinds.len() as u32, 0, 0].map(u32::to_le_bytes).concat();
+        for k in kinds {
+            c.extend(k.to_le_bytes());
+            c.extend([0; 16]);
+        }
+        (b[0x1A], b[0x1C], b[0x22]) = (1, c.len() as u8, 3);
+        c.resize(align(c.len(), 16), 0);
+        let part = [&[11u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0][..], &c].concat();
+        let size = (b.len() + part.len()) as u32;
+        b.splice(0x40..0x40, part);
+        b[4..8].copy_from_slice(&size.to_le_bytes());
+        b[8..12].copy_from_slice(&size.to_le_bytes());
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// Blocks that a broken table puts past its end, or names over and over, give an error.
+    #[test]
+    fn broken_blocks_are_refused_when_an_entry_is_taken_out() {
+        // an array at 0 whose elements all name the block of `len` bytes at `at`, the value at 0; `list` is the offset
+        // and count the block has of its list
+        let run_list = |n: u32, count: u32, at: u32, len: u32, key: u32, list: [u32; 2]| {
+            let mut toc: Vec<u8> = (0..n).flat_map(|_| [key, at, len].map(u32::to_le_bytes).concat()).collect();
+            toc.resize(0x1000, 0);
+            if let Some(b) = toc.get_mut(at as usize + 0x1C..at as usize + 0x24) {
+                b.copy_from_slice(&list.map(u32::to_le_bytes).concat());
+            }
+            let raw = vec![(COL_BLOCKS, [0, count, 0].map(u32::to_le_bytes).concat())];
+            let mut items = [Item { raw, src: Err(Vec::new()), size: 0, ty: Some(7), align: 16 }];
+            drop_arrays(&mut toc, &[1, BLOCK_MAP], &mut items, &mut vec![(COL_BLOCKS, 0, 0x1000)], Vec::new()).map(|_| items[0].raw[0].1.clone())
+        };
+        let run = |n, count, at, len| run_list(n, count, at, len, 1, [0, 0]).map(|v| v.len());
+        // the offset and count, one element, 4 zeros, the block
+        assert_eq!(run(1, 1, 0x800, 0x68).unwrap(), 8 + 16 + 0x68);
+        // a list of two goes along, and the element's length stays that of the block
+        let v = run_list(1, 1, 0x800, 0x68, 1, [0x68, 2]).unwrap();
+        assert_eq!((v.len(), rd32(&v, 16)), (8 + 16 + 0x78, 0x68));
+        for (key, list, says) in [(1, [0x68, 0x100], "the list of a block"), (1, [u32::MAX; 2], "the list of a block"), (0, [0, 0], "is not known"), (2, [0, 0], "doesn't name")] {
+            let e = format!("{:#}", run_list(1, 1, 0x800, 0x68, key, list).unwrap_err());
+            assert!(e.contains(says), "{e}");
+        }
+        assert!(format!("{:#}", run(1, 1, 0x800, 0x20).unwrap_err()).contains("only 32 bytes"));
+        for (r, says) in [(run(1, u32::MAX, 0x800, 0x68), "an array of blocks"), (run(1, 1, 0xFF0, 0x68), "a block runs past"), (run(100, 100, 0x800, 0x800), "far more")] {
+            assert!(format!("{:#}", r.unwrap_err()).contains(says));
+        }
+        // a run of no bytes, its one array without elements at the table's end: the value goes, and so does the run
+        let raw = vec![(COL_BLOCKS, [0x1000u32, 0, 0].map(u32::to_le_bytes).concat())];
+        let (mut items, mut runs) = ([Item { raw, src: Err(Vec::new()), size: 0, ty: Some(7), align: 16 }], vec![(COL_BLOCKS, 0x1000, 0x1000)]);
+        drop_arrays(&mut [0; 0x1000], &[], &mut items, &mut runs, vec![(COL_BLOCKS, 0x1000, 0)]).unwrap();
+        assert!(items[0].raw.is_empty() && runs.is_empty());
+    }
+
+    #[test]
+    fn a_new_map_gets_its_row() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-maprows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p: Vec<_> = (0..7).map(|i| dir.join(format!("{i}.rpf"))).collect();
+        let change = |n: u64| Change { virt: None, name: n, hash32: None, ty: Some(7), bytes: vec![n as u8; 50], raw: false };
+        // a block filled with `b`, and its list of `n` values, whose place is at `field`
+        let block = |b: u8, field: usize, n: u32| {
+            let mut v = vec![b; 0x68 + 8 * n as usize];
+            v[field..field + 8].copy_from_slice(&[if n == 0 { 0 } else { 0x68 }, n].map(u32::to_le_bytes).concat());
+            v
+        };
+        let map = |b: u8| block(b, 0x1C, b as u32 % 3);
+        let row = |b: u8, interior: Option<Vec<u8>>, types: &[u32]| MapRow { map: map(b), interior, types: types.to_vec(), parent: 0x100 + b as u32 };
+        let key = |n: u64| (n, Some(7));
+        let build = |a: &Archive, c, edits: &Edits, to: &std::path::Path| {
+            rebuild_edits(&exe, a, c, edits, &mut std::fs::File::create(to).unwrap()).unwrap();
+            Archive::open(&exe, to).unwrap()
+        };
+        // by entry name: the elements of the blocks (key and block), the type files, the first u32 with them, and the parent
+        type Row = (Vec<u8>, Vec<u8>, Option<u32>, Option<u32>);
+        let rows = |a: &Archive| -> HashMap<u64, Row> {
+            let (toc, raws) = a.raw_toc(&exe).unwrap();
+            array_runs(&a.header, &toc).unwrap();
+            let arr = arrays(&toc);
+            let get = |i, c| arr.get(&(i, c)).cloned().unwrap_or_default();
+            let int = |r: &RawValues, c| r.iter().find(|v| v.0 == c).map(|v| rd32(&v.1, 0));
+            a.entries.iter().zip(&raws).enumerate().map(|(i, (e, r))| (e.name, (get(i, COL_BLOCKS), get(i, COL_EA2E), int(r, COL_EA2E), int(r, COL_PARENT)))).collect()
+        };
+        let el = |k: u32, b: &[u8]| [&k.to_le_bytes()[..], b].concat();
+        let ints = |v: &[u32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        // the interiors' kind first, as in the game's archives that have both
+        map_archive(&p[0], &[BLOCK_INTERIOR, BLOCK_MAP]);
+        let a0 = Archive::open(&exe, &p[0]).unwrap();
+        // maps with lists of none to two names, one with an interior and its list of one ID; two maps with the same row; one with no type files
+        let inside = block(0xA5, 0x44, 1);
+        let maps = vec![(key(1), row(1, Some(inside.clone()), &[5, 6, 7])), (key(2), row(2, None, &[8])), (key(3), row(2, None, &[8])), (key(4), row(4, None, &[]))];
+        let a1 = build(&a0, (1..=5).map(change).collect(), &Edits { maps, ..Default::default() }, &p[1]);
+        let two: Row = (el(1, &map(2)), ints(&[8]), Some(0), Some(0x102));
+        let want = HashMap::from([
+            (1, ([el(0, &inside), el(1, &map(1))].concat(), ints(&[5, 6, 7]), Some(1), Some(0x101))),
+            (2, two.clone()),
+            (3, two.clone()),
+            (4, (el(1, &map(4)), vec![], None, Some(0x104))),
+            (5, (vec![], vec![], None, None)),
+        ]);
+        assert_eq!(rows(&a1), want);
+        // the game reads the 64-bit values of a block where they are
+        let (toc, raws) = a1.raw_toc(&exe).unwrap();
+        for v in raws.iter().flatten().filter(|v| v.0 == COL_BLOCKS).map(|v| &v.1) {
+            let (at, n, value) = (rd32(v, 0) as usize, rd32(v, 4) as usize, rd32(v, 8));
+            assert!((0..n).all(|k| (value + rd32(&toc, at + 12 * k + 4)) % 8 == 0));
+            // as in the game's archives, a list is not in its block's length
+            assert!((0..n).all(|k| rd32(&toc, at + 12 * k + 8) == 0x68));
+        }
+        // the rows go along with another change; one more map comes in beside them
+        let a2 = build(&a1, vec![change(6)], &Edits { maps: vec![(key(6), row(6, None, &[9]))], ..Default::default() }, &p[2]);
+        let mut all = want.clone();
+        all.insert(6, (el(1, &map(6)), ints(&[9]), Some(0), Some(0x106)));
+        assert_eq!(rows(&a2), all);
+        // a map taken out takes its blocks along, and the archive can be rebuilt again
+        let a3 = build(&a2, vec![], &Edits { delete: vec![key(1), key(4)], ..Default::default() }, &p[3]);
+        all.retain(|k, _| ![1, 4].contains(k));
+        assert_eq!(rows(&a3), all);
+        let a4 = build(&a3, vec![change(5)], &Edits::default(), &p[4]);
+        assert_eq!(rows(&a4), all);
+        assert!(a3.raw_toc(&exe).unwrap().0.len() < a2.raw_toc(&exe).unwrap().0.len());
+        // added like another it has its own row, and that one's when it is given none
+        let like = vec![(key(7), key(1)), (key(8), key(1))];
+        let a5 = build(&a1, vec![change(7), change(8)], &Edits { like, maps: vec![(key(7), row(7, None, &[]))], ..Default::default() }, &p[5]);
+        let got = rows(&a5);
+        assert_eq!(got[&7], (el(1, &map(7)), vec![], None, Some(0x107)));
+        assert_eq!(got[&8], want[&1]);
+        // no place for an interior in the table: refused; a map without one goes in, under the key of its kind there
+        map_archive(&p[6], &[BLOCK_MAP]);
+        let b = Archive::open(&exe, &p[6]).unwrap();
+        let edits = |r| Edits { maps: vec![(key(1), r)], ..Default::default() };
+        let e = format!("{:#}", check_edits(&exe, &b, vec![change(1)], &edits(row(1, Some(inside), &[]))).unwrap_err());
+        assert!(e.contains("no place for one"), "{e}");
+        let b1 = build(&b, vec![change(1)], &edits(row(1, None, &[])), &p[0]);
+        assert_eq!(rows(&b1)[&1].0, el(0, &map(1)));
+        // only an added entry takes a row
+        assert!(check_edits(&exe, &a1, vec![change(1)], &edits(row(1, None, &[]))).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -1,0 +1,2 @@
+- A new map (`.zmap`) now gets its row in the table of the archive: its boxes, the interior it places, the map it belongs to and the type files it uses. The game gives a new interior no collision without it. An archive whose table has no place for interiors refuses a map that places one. It warns when no type file here describes what the map uses, and when a map uses more than the 31 the game reads. Not tried in the game yet.
+- Taking a map out of an archive now takes its data out of the table too. Before, the old data stayed behind and the next rebuild could be refused.
