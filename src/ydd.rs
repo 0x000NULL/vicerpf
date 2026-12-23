@@ -250,10 +250,10 @@ fn fitted(mesh: Mesh) -> (Mesh, Option<String>) {
     if had > MANY || pedwrite::fits(&mesh.shape) {
         return (mesh, None);
     }
-    let mut most = had.min(65_000);
-    let mut less = thin(&mesh, most, 65_000);
+    let mut less = thin(&mesh, had.min(65_000), 65_000);
     while !pedwrite::fits(&less.shape) {
-        most = most * 9 / 10;
+        // from what it has now: too many vertices can leave it with far fewer triangles than were asked for
+        let most = (less.shape.triangles.len() * 9 / 10).min(65_000);
         let next = thin(&less, most, 65_000);
         if next.shape.triangles.len() == less.shape.triangles.len() {
             // it doesn't get smaller: writing it says what is too much
@@ -262,7 +262,7 @@ fn fitted(mesh: Mesh) -> (Mesh, Option<String>) {
         less = next;
     }
     let has = less.shape.triangles.len();
-    (less, (has < had).then(|| format!("a little rougher than it was: its {had} triangles are more than a ped's part can hold, so it is made with {has}")))
+    (less, (has < had).then(|| format!("a little rougher than it was: it is more than a ped's part can hold, so it is made with {has} triangles and not its {had}")))
 }
 
 /// The donor's part with `mesh` in one geometry of each level, and nothing in the others.
@@ -807,6 +807,16 @@ mod tests {
 
         let other = ytd::tests::ytd(&[argb("other", [1, 2, 3, 255])]);
         assert!(one_picture(&parts, &[other]).err().unwrap().to_string().contains("none of the ped's textures is there"));
+
+        // one picture holds as many as fit, and one more is an error, not a ped with a part missing
+        let names: Vec<String> = (0..=pedpicture::MOST).map(|i| format!("uppr_{i:03}_u*")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let first = ytd::tests::ytd(&[argb("uppr_000_u_skin", [0, 0, 200, 255])]);
+        for (n, fits) in [(pedpicture::MOST, true), (pedpicture::MOST + 1, false)] {
+            let ped = read(&file(&names[..n]), None).unwrap();
+            let done = one_picture(&ped.parts.iter().collect::<Vec<_>>(), std::slice::from_ref(&first));
+            assert_eq!(done.as_ref().err().map(|e| e.to_string()), (!fits).then(|| format!("the ped has {n} pictures, and up to {} fit in one", pedpicture::MOST)));
+        }
     }
 
     /// The see-through picture of a badge gets the colour of the clothes it lies on, in any part. Hair keeps the colours it

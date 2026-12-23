@@ -777,6 +777,13 @@ mod tests {
             d = all;
         }
         assert!(Walk::default().rpf7(&d, "mod", 0).unwrap_err().to_string().starts_with("the mod has more than 1000000 files and folders"));
+        // a limit ends the whole mod, it is not one archive that is left out
+        let dir = std::env::temp_dir().join(format!("vicerpf-toomany-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.rpf"), &d).unwrap();
+        std::fs::write(dir.join("2.rpf"), archive(&[("a.txt", b"x", None)])).unwrap();
+        assert!(parts(&dir).unwrap_err().to_string().starts_with("the mod has more than 1000000 files and folders"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -54,11 +54,14 @@ pub(crate) fn stem(path: &str, end: &str) -> Option<String> {
 fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
     // the bones and textures of each folder, by their ending. A mod can have one for Enhanced too: ours is first then
     let mut near: BTreeMap<(String, &'static str), Vec<(String, String)>> = BTreeMap::new();
+    // the first one of each name, so a mod of many peds doesn't look through all of them for each ped
+    let mut first: BTreeMap<(&str, &'static str, String), &str> = BTreeMap::new();
     for ours in [true, false] {
         for i in items.iter().filter(|i| !of_a_mac(&i.path)) {
             for (end, version) in [(".yft", crate::yft::YFT), (".ytd", crate::ytd::YTD)] {
                 let Some(s) = stem(&i.path, end) else { continue };
                 if matches!(i.kind, Kind::Resource { version: v, .. } if v != version) != ours {
+                    first.entry((split(&i.path).0, end, s.clone())).or_insert(&i.path);
                     near.entry((split(&i.path).0.to_string(), end)).or_default().push((s, i.path.clone()));
                 }
             }
@@ -86,7 +89,7 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
         let (pieces, single): (Vec<_>, Vec<_>) = ydds.into_iter().partition(|(s, _)| crate::ydd::component(s).is_some());
         if !pieces.is_empty() {
             let name = if own.is_empty() { mod_name.to_ascii_lowercase() } else { own.to_ascii_lowercase() };
-            let named = |f: &str| with(f, ".yft").iter().find(|y| y.0 == name).map(|y| y.1.clone());
+            let named = |f| first.get(&(f, ".yft", name.clone())).map(|y| y.to_string());
             let inside = with(folder, ".yft");
             let yft = named(folder).or_else(|| if own.is_empty() { None } else { named(above) }).or_else(|| if let [one] = inside { Some(one.1.clone()) } else { None });
             // the chest or the legs: a mod can have only new hair for a ped of GTA V
@@ -94,7 +97,7 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
             out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ytds: with(folder, ".ytd").iter().map(|t| t.1.clone()).collect(), hats: Vec::new() });
         }
         for (name, path) in single {
-            let file = |end| with(folder, end).iter().find(|f| f.0 == name).map(|f| f.1.clone());
+            let file = |end| first.get(&(folder, end, name.clone())).map(|f| f.to_string());
             out.push(Found { folder: folder.into(), ydds: vec![path.into()], pieces: false, body: !name.ends_with("_p"), yft: file(".yft"), ytds: file(".ytd").into_iter().collect(), hats: Vec::new(), name });
         }
     }

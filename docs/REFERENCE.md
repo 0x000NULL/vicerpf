@@ -1718,9 +1718,10 @@ and walked with no stretched limbs.
   white panel around it, or not show. A shirt can poke through the jacket over it. The hands can have another skin colour
   than the head. With `addon-ped`, `--wear` picks other hair or clothes.
 - Cloth, props, expressions and the ped's own voice and behaviour are left out.
-- A part of the game holds 65,535 triangles, 65,536 vertices and 2,047 meshlets. A body with more is made with fewer
-  triangles, 65,000 or less, and the command says from how many to how many. The flat places lose theirs first. A body
-  of more than 1,000,000 triangles stops with an error. The game hasn't been run with one that was made smaller yet.
+- A part of the game holds 65,535 triangles, 65,536 vertices and 2,047 meshlets. Most bodies with more are made
+  with fewer triangles, 65,000 or less, and the command says from how many to how many. The flat places lose theirs
+  first. A body of more than 1,000,000 triangles stops with an error, and so does one that can't be made smaller, like
+  one where each triangle has its own normals. The game hasn't been run with one that was made smaller yet.
 - It reads the files of GTA V Legacy: a `.ydd` of resource version 165 and a `.yft` of 162.
 - It does not write over a file. `--json` gives the same as the text.
 
