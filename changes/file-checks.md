@@ -39,3 +39,4 @@
   link), that name keeps the old contents. A command that is stopped leaves the old file.
 - An output file that is read-only is an error on Linux and macOS too, as on Windows, and stays as it is.
 - `diff --changelog` refuses to write over one of the two archives. `replace` and `add` refuse an `-o` that is the file they put in.
+- Saving a file or a model from the native app (app/) over an old one keeps the old one until the new one is whole.

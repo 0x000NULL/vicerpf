@@ -88,7 +88,7 @@ impl ModelView {
             if ui.button(t.t("Export glTF")).clicked() {
                 let name = format!("{}.glb", path.rsplit('/').next().unwrap_or("model"));
                 if let Some(to) = rfd::FileDialog::new().set_file_name(name).add_filter("glTF", &["glb"]).save_file() {
-                    self.note = std::fs::write(&to, &m.glb).err().map(|e| format!("{} {e}", t.t("Could not save it:")));
+                    self.note = crate::put(&to, &m.glb).err().map(|e| format!("{} {e}", t.t("Could not save it:")));
                 }
             }
             if let Some(n) = &self.note {

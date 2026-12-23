@@ -26,7 +26,8 @@ mod world;
 use backend::{Backend, State};
 use eframe::egui;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -234,6 +235,25 @@ fn settings() -> Option<PathBuf> {
     Some(base.join("vicerpf").join("app.json"))
 }
 
+/// Writes `bytes` as the file `p`: beside it first, then in its place. When that fails, a file that was at `p` is as it was.
+pub(crate) fn put(p: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // a link stays one: the file it names is replaced
+    let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if std::fs::metadata(&p).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let mut tmp = p.as_os_str().to_owned();
+    tmp.push(format!(".{}.partial", std::process::id()));
+    let mut f = std::fs::File::create_new(&tmp)?;
+    let done = f.write_all(bytes);
+    drop(f);
+    let done = done.and_then(|()| std::fs::rename(&tmp, &p));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 /// The game folder chosen last time, when it is still there.
 fn remembered() -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings()?).ok()?).ok()?;
@@ -262,4 +282,27 @@ fn main() -> eframe::Result {
     let mut opts = eframe::NativeOptions::default();
     opts.viewport = egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]).with_title("vicerpf").with_icon(icon());
     eframe::run_native("vicerpf-app", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, game)))))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_saved_file_is_replaced_whole_and_a_read_only_one_stays() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-app-put-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.glb");
+        super::put(&p, b"one").unwrap();
+        super::put(&p, b"two").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        let was = std::fs::metadata(&p).unwrap().permissions();
+        let mut ro = was.clone();
+        ro.set_readonly(true);
+        std::fs::set_permissions(&p, ro).unwrap();
+        assert!(super::put(&p, b"three").is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        std::fs::set_permissions(&p, was).unwrap();
+        // nothing else is left beside it
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

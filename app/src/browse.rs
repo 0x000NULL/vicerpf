@@ -512,7 +512,7 @@ impl BrowseView {
             Act::Tex(i, ev, url) => self.go(b, move |api| Got::Tex(i, ev, api.get(&url).and_then(|d| picture(&d, 256)))),
             Act::Save(url, name) => {
                 let Some(to) = rfd::FileDialog::new().set_file_name(&name).save_file() else { return };
-                self.go(b, move |api| Got::Saved(api.get(&url).and_then(|d| std::fs::write(&to, d).map_err(|e| e.to_string())).map(|_| to.display().to_string())));
+                self.go(b, move |api| Got::Saved(api.get(&url).and_then(|d| crate::put(&to, &d).map_err(|e| e.to_string())).map(|_| to.display().to_string())));
             }
             Act::Replace => {
                 let Some(f) = rfd::FileDialog::new().pick_file() else { return };

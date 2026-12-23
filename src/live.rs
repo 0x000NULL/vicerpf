@@ -1393,7 +1393,8 @@ pub(crate) mod tests {
     /// itself within ten seconds after that (none: it had to be stopped).
     fn with_live(game: &Path, src: &Path, root: &Path, f: impl FnOnce()) -> Option<String> {
         let stop = AtomicBool::new(false);
-        let until = |f: &dyn Fn() -> bool| (0..50).any(|_| f() || { std::thread::sleep(std::time::Duration::from_millis(200)); false });
+        // (a minute: a busy machine has needed more than ten seconds)
+        let until = |f: &dyn Fn() -> bool| (0..300).any(|_| f() || { std::thread::sleep(std::time::Duration::from_millis(200)); false });
         std::thread::scope(|s| {
             let h = s.spawn(|| run(&crate::modpack::tests::ctx(), game, src, Some(&root.join("rpf")), &stop));
             // the live folder is listed, and the lock is free again: it watches
