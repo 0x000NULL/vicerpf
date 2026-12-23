@@ -142,7 +142,7 @@ archive in the chain was rebuilt.
 | 0x4EAA16DD829995BC | 16 | location: offset = u32[1] << 4, stored = u32[0] << 4, size = u64[1] & 2^48-1, type = byte +0xE, deflate flag = byte +0xF |
 | 0x286030A358A789FB | 64 | file cipher, optional per entry (the reader asks has-column at 0x1428CD428): { u32 key, u16 alg 0x11, iv[16], u16, u64 head, u64 enc, u64 skip, u64 tail, u32 flags } |
 | 0xE0C12D7A5D4884C5 | 8 | chunks: { u32 offset of the chunk table from this value, u16 count, u8 8 (in every 1.0.2.1 archive; new chunk values are written so), u8 format } |
-| 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are indices into chunk 4; 0xD07A10's are floats; the other four are not decoded |
+| 0x97C27D974803FFEC, 0xD07A10F04686160D, 0x14DCDA113546FB3E, 0x14BB5EE5D9F29CA6, 0x24555172AC4A2929, 0xF87F70B45142A585 | 8 | arrays (below): { u32 offset of an array from this value, u32 count }. 0x97C27D's arrays are indices into chunk 4; 0xD07A10's are floats; 0x14BB5E's are 64-bit names, the collision of an interior (below); the other three are not decoded |
 | 0xEA2E64902A50E4B8 | 12 | (trailer, 338 archives) { u32, u32 offset of an array from this value, u32 count }, the array of u32. The game reads it at 0x1423D1975 (from 0x143E5BEE4) |
 | 0x5A9C2ED48D5E0959 | 8 | (trailer, 316 archives) { u32 offset of an array from this value, u32 count }, the elements 12 bytes { u16 key, u16, u32 offset of a block from THIS VALUE (not from the element), u32 length }. 0x1428CFDB0 gets the value (0x145568B20, which jumps to the value lookup 0x140038300), finds the element of a key (0x1455B27C0: a binary search on the u16), and takes the block at value + [element + 4], [element + 8] bytes (0x1428CFE15 to 0x1428CFE2F); the key is the index of a 24-byte record found by a u64 in TOC chunk 11 (0x145568B10, 0x1428CFC50). Its callers are in 0x143E5BA20 |
 | 0x2B551F38BCA38F34 | 8 | (trailer, 193 archives) { u32 offset of an array of u32 from this value, u32 count }. Its hash is nowhere in the executable, neither as 8 bytes nor as either half, so the game does not read it; in the archive looked at closer, its u32s equal the first u32 of rows of 0x658E1E |
@@ -168,6 +168,10 @@ The other five have 0 in those bits; their elements measure 8 bytes (0x14BB5E) o
 columns are in 1,519 of the 4,373 archives (378,069 entries; all nested: levels.rpf 1,325, anim.rpf 81,
 story000.rpf 63, packs.rpf 33, shared_minigame000.rpf 9, data.rpf 3, others 5). Four of the six are
 trailer columns in 175 archives (0x14BB5E 91, 0x14DCDA 70, 0x24555172 13, 0xF87F70 1).
+
+0x14BB5E is on 1,358 entries of levels.rpf, every one a `.zmt` with a `.zbn` of the same name beside it: the interiors.
+Its u64s are the names of the `.zbn` files the interior's collision is in (read at 0x143E5C570). Each list has the
+entry's own name, and 1,198 of them also `hi@` and that name (941 before it, 257 after it).
 
 Where the arrays lie, in all 4,373 TOCs: the rows of a section (main, trailer) are followed by 0 or 8
 zero bytes, then by one run per column that has out-of-line data, in column order; a run holds every

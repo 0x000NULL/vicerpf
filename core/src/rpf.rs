@@ -83,7 +83,10 @@ pub const COL_DIGEST: u64 = 0xB6F5_BDB2_C66D_A2E9; // trailer column: u64 per en
 /// chunk 4, of `[value + 4] >> 29` bytes (2 in 118,639 values, 1 in 16,285). Measured element sizes of
 /// the others, whose top count bits are 0: 8 bytes for 0x14BB5E, 4 for the rest.
 pub const ARRAY_COLUMNS: [u64; 6] =
-    [0x14BB_5EE5_D9F2_9CA6, 0x14DC_DA11_3546_FB3E, 0x2455_5172_AC4A_2929, 0x97C2_7D97_4803_FFEC, 0xD07A_10F0_4686_160D, 0xF87F_70B4_5142_A585];
+    [COL_NAMES, 0x14DC_DA11_3546_FB3E, 0x2455_5172_AC4A_2929, 0x97C2_7D97_4803_FFEC, 0xD07A_10F0_4686_160D, 0xF87F_70B4_5142_A585];
+/// The collision files of a room, on the entry of its mesh (`.zmt`): the 64-bit hashes of their names (read at
+/// 0x143E5C570). `write::name_lists` writes it.
+pub const COL_NAMES: u64 = 0x14BB_5EE5_D9F2_9CA6;
 /// The box of a collision resource (`.zbn`), which the game streams it by: { f32 min xyz, f32 max xyz, u8 kind, 3 zero
 /// bytes } (read at 0x143E5CA90). `write::zbn_box` works it out.
 pub const COL_BOX: u64 = 0x354D_34A2_F990_40D1;

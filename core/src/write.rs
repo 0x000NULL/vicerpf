@@ -16,7 +16,7 @@
 //! signature check off (github.com/0x000NULL/vicerpf-modloader).
 
 use crate::exe::Exe;
-use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_BLOCKS};
+use crate::rpf::{align, array_field, array_runs, chunk_word, rd16, rd32, rd64, Archive, Chunk, Header, RawValues, COL_BOX, COL_CHUNKS, COL_CIPHER, COL_DIGEST, COL_HASH32, COL_LOC, COL_LOC_ALT, COL_LOC_RSC, COL_NAME, COL_NAMES, COL_BLOCKS};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::io::Write;
@@ -316,6 +316,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
     // has no extension (types 64 to 115 when the executable's second table is not found), and that
     // entry keeps its type.
     let extless = |e: &crate::rpf::Entry| e.ty.is_some_and(|t| exe.ext(t).is_none());
+    let changed: std::collections::HashSet<(u64, Option<u8>)> = changes.iter().map(|c| (c.name, c.ty)).collect();
     let mut by_name: HashMap<(u64, Option<u8>), Change> = changes.into_iter().map(|c| ((c.name, c.ty), c)).collect();
     let mut picked: Vec<Option<Change>> = a.entries.iter().map(|e| by_name.remove(&(e.name, e.ty))).collect();
     for (i, e) in a.entries.iter().enumerate() {
@@ -396,6 +397,7 @@ fn plan_edits(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Re
         let form = collision_row(&mut raw, &c, form, chunk4, &has).with_context(|| format!("{}: entry {name:016x}", a.label))?;
         items.push(new_item(raw, c, form, &has, 0x1000).with_context(|| format!("{}: entry {name:016x}", a.label))?);
     }
+    name_lists(&mut items, &changed, &has).with_context(|| a.label.clone())?;
     in_table_order(exe, &mut items);
     let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs)?;
     Ok((toc_bytes, items, offsets))
@@ -601,6 +603,8 @@ fn stored_len(it: &Item) -> u64 {
 
 /// The resource type of collision (`.zbn`).
 const TYPE_BOUNDS: u8 = 6;
+/// The resource type of a data file (`.zmt`): among others the mesh that says which room of an interior a point is in.
+const TYPE_DATA: u8 = 11;
 /// Its resource location without sizes and offset: the flag bits, no physical block and the type, as on all of the
 /// game's.
 const BOUNDS_LOC: [u8; 20] = [2, 0, 0, 0, 0xF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TYPE_BOUNDS, 0, 0, 0];
@@ -670,6 +674,25 @@ fn collision_row(raw: &mut RawValues, c: &Change, form: Form, chunk4: bool, has:
     Ok(Form::Resource(if chunk4 { 4 } else { 2 }))
 }
 
+/// Gives the mesh of a room (`.zmt`) the list of the collision files that belong to it, where it has none and either of
+/// the two is new or replaced: the `.zbn` of the same name. The game takes an interior's collision from that list, and
+/// all 1,358 of its own hold the mesh's own name (1,198 also `hi@` and that name, which can't be told from the hash of a
+/// name, so it isn't added). A list that is there stays as it is.
+fn name_lists(items: &mut [Item], changed: &std::collections::HashSet<(u64, Option<u8>)>, has: &dyn Fn(u64) -> bool) -> Result<()> {
+    let name = |i: &Item| i.raw.iter().find(|v| v.0 == COL_NAME).map(|v| rd64(&v.1, 0));
+    let bounds: std::collections::HashSet<u64> = items.iter().filter(|i| i.ty == Some(TYPE_BOUNDS)).filter_map(name).collect();
+    for i in items.iter_mut().filter(|i| i.ty == Some(TYPE_DATA) && !i.raw.iter().any(|v| v.0 == COL_NAMES)) {
+        let Some(n) = name(i).filter(|n| bounds.contains(n)) else { continue };
+        if !changed.contains(&(n, i.ty)) && !changed.contains(&(n, Some(TYPE_BOUNDS))) {
+            continue;
+        }
+        ensure!(has(COL_NAMES), "entry {n:016x}: the archive's table has no column for the collision of a room (0x{COL_NAMES:016X}): put the .zmt and its .zbn in an archive that has rooms");
+        // where the list goes (`section`) and how many names, then the names
+        i.raw.push((COL_NAMES, [&[0, 0, 0, 0, 1, 0, 0, 0][..], &n.to_le_bytes()].concat()));
+    }
+    Ok(())
+}
+
 /// An entry with new contents, stored in `form` (the form of the entry they replace): its values with
 /// the cipher and the trailer digest dropped and the chunk table replaced. `Change::raw` asks for no
 /// compression: every chunk stored as it is.
@@ -727,7 +750,8 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
 /// The rows of columns `js`, whose values start at `base` in the TOC, then their out-of-line data in
 /// column order (as the game's archives have it): each chunk value's table, and each array column's
 /// run of arrays copied from the old TOC `toc` (`runs`) to an address of the same alignment mod 16, the
-/// rows' offsets rewritten. Element sizes are not needed.
+/// rows' offsets rewritten. Element sizes are not needed. A new array (`name_lists`) comes with its value, after the
+/// value's own bytes, and goes behind the run.
 fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js: std::ops::Range<usize>, base: usize, runs: &[(u64, usize, usize)], offs: &mut [u32]) -> Result<Vec<u8>> {
     let mut vals = Vec::new();
     let mut at = vec![Vec::new(); cols.len()]; // where each row went
@@ -747,13 +771,25 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
                 vals[a..a + 4].copy_from_slice(&rel.to_le_bytes());
                 vals.extend_from_slice(&r[cols[j].1 as usize..]);
             }
-        } else if let Some(&(_, start, end)) = runs.iter().find(|r| r.0 == cols[j].0) {
+        } else if let Some(k) = array_field(cols[j].0) {
+            let stride = cols[j].1 as usize;
+            let new_list = |r: &[u8]| cols[j].0 == COL_NAMES && r.len() > stride;
+            let (start, end) = runs.iter().find(|r| r.0 == cols[j].0).map_or((0, 0), |r| (r.1, r.2));
+            if start == end && !rows[j].iter().any(|r| new_list(r)) {
+                continue;
+            }
             vals.resize(vals.len() + (start + 16 - (base + vals.len()) % 16) % 16, 0);
             let new = vals.len();
             vals.extend_from_slice(&toc[start..end]);
             // a row holds where its array starts in the old TOC (Archive::raw_toc)
-            let k = array_field(cols[j].0).context("a run of a column that holds no array")?;
             for (r, &a) in rows[j].iter().zip(&at[j]) {
+                if new_list(r) {
+                    vals.resize(align(base + vals.len(), 8) - base, 0);
+                    let rel = (vals.len() - a) as u32;
+                    vals[a + k..a + k + 4].copy_from_slice(&rel.to_le_bytes());
+                    vals.extend_from_slice(&r[stride..]);
+                    continue;
+                }
                 let t = (rd32(r, k) as usize).checked_sub(start).filter(|&t| t <= end - start).context("an array outside its run")?;
                 let rel = (new + t - a) as u32;
                 vals[a + k..a + k + 4].copy_from_slice(&rel.to_le_bytes());
@@ -851,7 +887,7 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
         for i in 0..count {
             if let Some(v) = &values[j][i] {
                 let key = v[..stride].to_vec();
-                let unique = matches!(cols[j].0, COL_CHUNKS | COL_LOC | COL_LOC_ALT | COL_LOC_RSC);
+                let unique = matches!(cols[j].0, COL_CHUNKS | COL_LOC | COL_LOC_ALT | COL_LOC_RSC) || (cols[j].0 == COL_NAMES && v.len() > stride);
                 let r = if unique { None } else { seen.get(&key).copied() };
                 let r = r.unwrap_or_else(|| { rows[j].push(v.clone()); seen.insert(key, rows[j].len() - 1); rows[j].len() - 1 });
                 index[j][i] = Some(r);
@@ -1921,6 +1957,46 @@ mod tests {
         assert!(n[2] > 0 && n[1] == 0);
     }
 
+    /// Against the game's own archives (VICERPF_GAME_DIR): with the lists taken out, `name_lists` gives one to each entry
+    /// that had one and to no other, with a name its own list has, and the table reads back.
+    #[test]
+    #[ignore]
+    fn the_games_rooms_get_a_list_back() {
+        let Ok(dir) = std::env::var("VICERPF_GAME_DIR") else { return };
+        let dir = std::path::Path::new(&dir);
+        let exe = Exe::load(&dir.join("game_scarlett_master.exe")).unwrap();
+        fn walk(exe: &Exe, a: &Archive, n: &mut [usize; 2]) {
+            for e in a.entries.iter().filter(|e| a.is_archive(e)) {
+                walk(exe, &a.nested(exe, e, &format!("{}/{:016x}", a.label, e.name)).unwrap(), n);
+            }
+            if !a.entries.iter().any(|e| e.ty == Some(TYPE_BOUNDS)) {
+                return;
+            }
+            let toc = a.raw_toc(exe).unwrap().0;
+            let (_, mut items, _) = plan(exe, a, vec![]).unwrap();
+            items.iter_mut().for_each(|i| i.raw.retain(|v| v.0 != COL_NAMES));
+            let all = a.entries.iter().map(|e| (e.name, e.ty)).collect();
+            name_lists(&mut items, &all, &|c| a.columns.iter().any(|x| x.0 == c)).unwrap();
+            let new = arrays(&lay_out(&toc, &a.header, &items, &array_runs(&a.header, &toc).unwrap()).unwrap().0);
+            let old = arrays(&toc);
+            assert!(old.keys().eq(new.keys()), "{}: another entry has a list", a.label);
+            for (k, v) in &old {
+                if k.1 == COL_NAMES {
+                    let own = a.entries[k.0].name.to_le_bytes();
+                    assert!(new[k] == own && v.chunks(8).any(|x| x == own), "{}: {:016x}", a.label, a.entries[k.0].name);
+                    n[1] += 1;
+                } else {
+                    assert!(&new[k] == v, "{}: another column changed", a.label);
+                }
+            }
+            n[0] += 1;
+        }
+        let mut n = [0; 2];
+        walk(&exe, &Archive::open(&exe, &dir.join("levels.rpf")).unwrap(), &mut n);
+        println!("{} archives with collision, {} lists", n[0], n[1]);
+        assert!(n[1] > 0);
+    }
+
     /// A collision resource with the box `min` to `max` and one child with the type flags `ty`.
     fn zbn(min: [f32; 3], max: [f32; 3], ty: u64) -> Vec<u8> {
         let mut b = vec![0u8; 0xC0];
@@ -1939,6 +2015,65 @@ mod tests {
         let mut v: Vec<u8> = min.iter().chain(&max).flat_map(|f| f.to_le_bytes()).collect();
         v.extend([kind, 0, 0, 0]);
         v
+    }
+
+    /// The names in the list (`COL_NAMES`) of each entry, by name and type.
+    fn lists(exe: &Exe, a: &Archive) -> HashMap<(u64, Option<u8>), Vec<u64>> {
+        let (toc, raws) = a.raw_toc(exe).unwrap();
+        let list = |r: RawValues| {
+            let v = r.into_iter().find(|v| v.0 == COL_NAMES)?.1;
+            Some((0..rd32(&v, 4) as usize).map(|i| rd64(&toc, rd32(&v, 0) as usize + i * 8)).collect())
+        };
+        a.entries.iter().zip(raws).filter_map(|(e, r)| Some(((e.name, e.ty), list(r)?))).collect()
+    }
+
+    #[test]
+    fn a_new_room_mesh_gets_the_list_of_its_collision() {
+        let exe = Exe::empty();
+        let dir = std::env::temp_dir().join(format!("vicerpf-rooms-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p: Vec<_> = (0..8).map(|i| dir.join(format!("{i}.rpf"))).collect();
+        let bounds = || zbn([0.0; 3], [1.0; 3], 0x3E);
+        let change = |n: u64, ty, bytes: Vec<u8>| Change { virt: None, name: n, hash32: None, ty: Some(ty), bytes, raw: false };
+        let build = |a: &Archive, c, to: &std::path::Path| {
+            rebuild(&exe, a, c, &mut std::fs::File::create(to).unwrap()).unwrap();
+            Archive::open(&exe, to).unwrap()
+        };
+        let mut cols = vec![(COL_LOC, 24), (COL_LOC_RSC, 20), (COL_NAME, 8), (COL_HASH32, 4), (COL_CHUNKS, 8), (COL_BOX, 28), (COL_NAMES, 8), (ARRAY_COLUMNS[3], 8)];
+        cols.sort();
+        empty_archive(&p[0], &cols);
+        let a0 = Archive::open(&exe, &p[0]).unwrap();
+        // two rooms, a mesh and a .zbn without the other
+        let a1 = build(&a0, vec![change(1, 11, vec![7; 300]), change(1, 6, bounds()), change(2, 11, vec![8; 90]), change(3, 6, bounds()), change(4, 11, vec![9; 40]), change(4, 6, bounds())], &p[1]);
+        let want = HashMap::from([((1, Some(11)), vec![1]), ((4, Some(11)), vec![4])]);
+        assert_eq!(lists(&exe, &a1), want);
+        // the game wants the names at an address it can read 8 bytes at
+        let (_, raws) = a1.raw_toc(&exe).unwrap();
+        assert!(raws.iter().flatten().filter(|v| v.0 == COL_NAMES).all(|v| rd32(&v.1, 0) % 8 == 0));
+        // the lists that are there go along with another change, and a .zbn that comes later gives its mesh one
+        let a2 = build(&a1, vec![change(9, 11, vec![1; 20])], &p[2]);
+        assert_eq!(lists(&exe, &a2), want);
+        let a3 = build(&a2, vec![change(2, 6, bounds()), change(1, 11, vec![5; 700])], &p[3]);
+        let mut all = want.clone();
+        all.insert((2, Some(11)), vec![2]);
+        assert_eq!(lists(&exe, &a3), all);
+        for e in &a3.entries {
+            a3.read(&exe, e).unwrap();
+        }
+        // a list that is there stays, whatever it holds, when the mesh and the .zbn are both new
+        let item = |raw, ty| Item { raw, src: Ok((0, 0)), size: 0, ty: Some(ty), align: 16 };
+        let name = |n: u64| (COL_NAME, n.to_le_bytes().to_vec());
+        let mut items = vec![item(vec![name(4), (COL_NAMES, vec![9; 8])], 11), item(vec![name(4)], 6)];
+        name_lists(&mut items, &[(4, Some(11)), (4, Some(6))].into(), &|_| true).unwrap();
+        assert_eq!(items[0].raw, [name(4), (COL_NAMES, vec![9; 8])]);
+        // an archive without the column: refused only where a list is needed
+        cols.retain(|c| c.0 != COL_NAMES);
+        empty_archive(&p[4], &cols);
+        let a4 = Archive::open(&exe, &p[4]).unwrap();
+        let a5 = build(&a4, vec![change(1, 11, vec![7; 300]), change(3, 6, bounds())], &p[5]);
+        let e = format!("{:#}", rebuild(&exe, &a5, vec![change(1, 6, bounds())], &mut std::io::sink()).unwrap_err());
+        assert!(e.contains("no column for the collision of a room"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
