@@ -48,6 +48,7 @@ mod patch;
 mod pedfit;
 mod pedpicture;
 mod pedwrite;
+mod place;
 mod psin;
 mod pso;
 mod rbf;
@@ -281,16 +282,50 @@ enum Gta5Cmd {
     /// cylinders, with their materials
     Collision {
         /// The .ybn, or a .ydr with collision inside
-        from: PathBuf,
+        file: PathBuf,
         /// The .zbn to write
         #[arg(short, long)]
         out: PathBuf,
+        /// Moves it: the point of the GTA V map that lands on --at, x,y,z. `gta5 place` prints the one it used
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true, requires = "at")]
+        from: Option<[f32; 3]>,
+        /// Where that point goes: x,y,z
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true, requires = "from")]
+        at: Option<[f32; 3]>,
+        /// Degrees to turn it about that point, anticlockwise seen from above
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true, requires = "at")]
+        turn: f32,
     },
     /// What a GTA V map file places (.ymap), or what a .ytyp describes: models and interiors
     Map {
         /// The .ymap and .ytyp files
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+    /// GTA V map files (.ymap and .ytyp) as GTA VI's (.zmap and .ztyp), at a new spot: models on the outside only. What is
+    /// left out is listed
+    Place {
+        /// The .ymap and .ytyp files, in the folder with the models: the names come from the files there
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// The game folder: the new files start from two small ones of the game
+        #[arg(long)]
+        game: PathBuf,
+        /// The name of the new files: a to z, 0 to 9 and _, and not one the game has
+        #[arg(long)]
+        name: String,
+        /// Where it goes: x,y,z
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
+        at: [f32; 3],
+        /// The point of the GTA V map that lands on --at, x,y,z; without it the middle of the map, at its lowest height
+        #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
+        from: Option<[f32; 3]>,
+        /// Degrees to turn it, anticlockwise seen from above
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        turn: f32,
+        /// The folder to write the files to
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd), or with --map its textures for GTA VI's texture stores,
     /// where a car's body textures are; textures GTA VI has no match for are listed
@@ -1418,7 +1453,15 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Textures { ytd, out, .. } } => return ytd::print(ytd, out, cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Model { ydr, out, collision } } => return ydr::print(ydr, out, collision.as_deref(), cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Map { files } } => return ymap::print(files, cli.json),
-        Cmd::Gta5 { cmd: Gta5Cmd::Collision { from, out } } => return zbn::print(from, out, cli.json),
+        Cmd::Gta5 { cmd: Gta5Cmd::Collision { file, out, from, at, turn } } => {
+            return zbn::print(file, out, from.zip(*at).map(|(from, at)| place::Spot { from, at, turn: *turn }), cli.json);
+        }
+        Cmd::Gta5 { cmd: Gta5Cmd::Place { files, game, name, at, from, turn, out } } => {
+            let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
+            let names = Names::load(cli.names.clone().or_else(Names::default_path))?;
+            let ctx = Ctx { exe, names, failed: AtomicUsize::new(0), json: cli.json, plugins: Vec::new() };
+            return place::print(&ctx, &place::Ask { files, game, name, from: *from, at: *at, turn: *turn, out });
+        }
         Cmd::Gta5 { cmd: Gta5Cmd::Car { yft, hi, out } } => return yft::print(yft, hi.as_deref(), out, cli.json),
         Cmd::Gta5 { cmd: Gta5Cmd::Body { yft, hi, donor, game, name, out } } => {
             let exe = Exe::load(&match &cli.exe { Some(p) => p.clone(), None => Exe::find(game)? })?;
@@ -1448,7 +1491,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Ped { cmd: PedCmd::Copy { game, .. } } => game.clone(),
         Cmd::Mod { cmd: ModCmd::Init { .. } | ModCmd::List { .. } | ModCmd::Loader { .. } | ModCmd::Zip { .. } } | Cmd::Hash { .. } | Cmd::Whatis { .. } | Cmd::Names { cmd: NamesCmd::Export { .. } } => unreachable!(),
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { game: Some(game), .. } } => game.clone(),
-        Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
+        Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Grep { path, .. } | Cmd::Diff { old: path, .. } | Cmd::Tui { path, .. } => path.clone(),
         Cmd::Verify { path, .. } => if Path::new(path).is_dir() { PathBuf::from(path) } else { split(path)?.0 },
@@ -1589,7 +1632,7 @@ fn run(cli: Cli) -> Result<()> {
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
         Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, to, name, wear, yft, ytd, game, out } } => ydd::addon(&ctx, &ydd::Addon { ped: &ped, to: &to, name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
-        Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
+        Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {
             "build" => map::build(&ctx, &exe_path, &dir, out.as_deref()),

@@ -1585,15 +1585,17 @@ write over a file. Only tested offline.
 - A GTA V material can say more than its number and room, for example that you can shoot through it. That is not carried
   over yet. The command counts the shapes it was on.
 - A triangle with no area is left out and counted. So is a sloping box or cylinder that is too thin for its own
-  length, for example 1 cm over 4 km.
+  length, for example 1 cm over 4 km. One that lies along an axis keeps its sides.
+- `--from x,y,z --at x,y,z` moves the whole file: the first point lands on the second. `--turn` turns it about that
+  point, in degrees, anticlockwise seen from above. Give it the spot `gta5 place` prints, so both land in one place.
 - A mesh of more than 16,000 shapes is split.
 - It reads its own file back before it writes it, and stops if a corner moved by more than half a step. A step is the
   size of the mesh over 65,534: 1.5 mm for one of 100 m.
 - It reads files of GTA V Legacy: a `.ybn` of resource version 43, a `.ydr` of 165. A `.ybn` can hold up to 64 MB once
-  inflated.
+  inflated. Converting takes about 6 to 18 times that size in memory.
 
-`vicerpf gta5 map place.ymap place.ytyp` shows what a GTA V map mod places, with no game folder. It only reads: the
-command that writes GTA VI placement files from it isn't there yet.
+`vicerpf gta5 map place.ymap place.ytyp` shows what a GTA V map mod places, with no game folder. It only reads.
+`vicerpf gta5 place` (below) writes GTA VI placement files.
 
 - For a `.ymap` it lists each model placed and how many times. Things a map file can hold besides models (parked cars,
   grass, occluders, lights) are counted by kind. Counting grass and lights is not tested yet.
@@ -1605,6 +1607,24 @@ command that writes GTA VI placement files from it isn't there yet.
   shows the number when not.
 - A rotation is shown as the file stores it. For a model in a `.ymap` that is the inverse of how it stands.
 - It reads GTA V's compiled files (resource version 2), up to 64 MB once inflated. It does not read XML ones.
+
+`vicerpf gta5 place place.ymap place.ytyp --game <game> --name <name> --at x,y,z -o <folder>` writes GTA VI placement
+files: `<name>.ztyp` with the kinds of model, and `<name>.zmap` with where each one stands. Give it all the `.ymap` and
+`.ytyp` files of the map at once. Only tested offline.
+
+- `--at` is where the map goes in GTA VI. `--from` is the point of the GTA V map that lands there. Without it that's the
+  middle of the map, at its lowest height. `--turn` turns the map about that point, in degrees, anticlockwise seen from
+  above.
+- It prints the spot it used as `--from`, `--at` and `--turn`. Give `gta5 collision` the same three.
+- It needs the game folder because the new files start from two small ones of the game. It writes nothing there.
+- Positions, rotations, scales and LOD distances carry over. The boxes that say when the map loads are worked out anew.
+- A model needs its name, not only its number. So keep the `.ydr` files next to the `.ymap`: names come from the files
+  there.
+- A map of more than 1,500 models is split over more `.zmap` files.
+- Not done yet, and counted in the output: interiors, models that aren't in one of the `.ytyp` files (GTA V's own
+  props), `.yft` models, far LOD models, models that only show at some hours, and extras on models such as lights and
+  ladders.
+- It doesn't convert the models, textures or collision. `gta5 model`, `gta5 textures` and `gta5 collision` do that.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place

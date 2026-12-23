@@ -10,6 +10,7 @@ use crate::ytd;
 use anyhow::{bail, ensure, Context, Result};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::Path;
 
 /// The resource version of a `.ymap` and a `.ytyp`.
@@ -156,6 +157,24 @@ impl<'a> Meta<'a> {
         Ok(At { kind: b.kind, at: b.at + o })
     }
 
+    /// `n` items of `size` bytes from the pointer at `at`: where each is. A block holds up to 16 KB, and a longer list goes
+    /// on in the one after it.
+    fn run(&self, at: usize, n: usize, size: usize) -> Result<Vec<At>> {
+        let first = self.target(at, 1, size)?;
+        let mut i = (self.r.u32(at)? as usize & 0xFFF) - 1;
+        let (mut out, mut o) = (Vec::new(), first.at - self.blocks[i].at);
+        loop {
+            let b = &self.blocks[i];
+            let fit = ((b.len - o) / size).min(n - out.len());
+            out.extend((0..fit).map(|k| At { kind: b.kind, at: b.at + o + k * size }));
+            if out.len() == n {
+                return Ok(out);
+            }
+            (i, o) = (i + 1, 0);
+            ensure!(self.blocks.get(i).is_some_and(|b| b.kind == first.kind && b.len >= size), "a list of {n} at 0x{at:X} points past its block's end");
+        }
+    }
+
     /// Counts `n` more items or bytes of text. Lists can share theirs, so a small file could ask for any number.
     fn spend(&self, n: usize) -> Result<()> {
         self.items.set(self.items.get() + n);
@@ -164,8 +183,8 @@ impl<'a> Meta<'a> {
         Ok(())
     }
 
-    /// The list `name` of `s`: the field that describes its items, where the first is, and how many there are.
-    fn list(&self, s: At, name: &str, size: impl Fn(&Field) -> usize) -> Result<Option<(&Field, At, usize)>> {
+    /// The list `name` of `s`: the field that describes its items, and where each is. None when it is empty.
+    fn list(&self, s: At, name: &str, size: impl Fn(&Field) -> usize) -> Result<Option<(&Field, Vec<At>)>> {
         let Some((f, at)) = self.field(s, name) else { return Ok(None) };
         ensure!(f.kind == 0x52, "{name} is not a list (type 0x{:X})", f.kind);
         let n = self.r.u16(at + 8)? as usize;
@@ -174,7 +193,7 @@ impl<'a> Meta<'a> {
         }
         self.spend(n)?;
         let item = self.kinds[&s.kind].fields.get(f.items).with_context(|| format!("{name} does not say what its items are"))?;
-        Ok(Some((item, self.target(at, n, size(item)).with_context(|| name.to_string())?, n)))
+        Ok(Some((item, self.run(at, n, size(item).max(1)).with_context(|| name.to_string())?)))
     }
 
     /// How many items the list `name` has.
@@ -185,24 +204,26 @@ impl<'a> Meta<'a> {
             0x07 => 8,
             _ => 1,
         };
-        Ok(self.list(s, name, size)?.map_or(0, |l| l.2))
+        Ok(self.list(s, name, size)?.map_or(0, |l| l.1.len()))
     }
 
     /// The structures of the list `name`, held in it or pointed at.
     fn structs(&self, s: At, name: &str) -> Result<Vec<At>> {
         let size = |k: u32| self.kinds.get(&k).map_or(0, |k| k.size);
-        let Some((item, first, n)) = self.list(s, name, |i| if i.kind == 0x07 { 8 } else { size(i.of) })? else { return Ok(Vec::new()) };
+        let Some((item, l)) = self.list(s, name, |i| if i.kind == 0x07 { 8 } else { size(i.of) })? else { return Ok(Vec::new()) };
         match item.kind {
             0x05 => {
                 ensure!(size(item.of) > 0, "{name} holds a structure the file does not describe (0x{:08X})", item.of);
-                Ok((0..n).map(|i| At { kind: item.of, at: first.at + i * size(item.of) }).collect())
+                Ok(l.into_iter().map(|i| At { kind: item.of, at: i.at }).collect())
             }
-            0x07 => (0..n)
-                .map(|i| {
-                    let t = self.target(first.at + 8 * i, 0, 0).with_context(|| format!("{name} {i}"))?;
+            0x07 => l
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let t = self.target(p.at, 0, 0).with_context(|| format!("{name} {i}"))?;
                     ensure!(size(t.kind) > 0, "{name} {i} is a structure the file does not describe (0x{:08X})", t.kind);
                     // its last byte has to be in the block too
-                    self.target(first.at + 8 * i, 1, size(t.kind)).with_context(|| format!("{name} {i}"))
+                    self.target(p.at, 1, size(t.kind)).with_context(|| format!("{name} {i}"))
                 })
                 .collect(),
             k => bail!("{name} is not a list of structures (type 0x{k:X})"),
@@ -211,16 +232,16 @@ impl<'a> Meta<'a> {
 
     /// The numbers or hashes of the list `name`.
     fn numbers(&self, s: At, name: &str) -> Result<Vec<u32>> {
-        let Some((item, first, n)) = self.list(s, name, |_| 4)? else { return Ok(Vec::new()) };
+        let Some((item, l)) = self.list(s, name, |_| 4)? else { return Ok(Vec::new()) };
         ensure!(matches!(item.kind, 0x14 | 0x15 | 0x4A), "{name} is not a list of numbers (type 0x{:X})", item.kind);
-        (0..n).map(|i| self.r.u32(first.at + 4 * i)).collect()
+        l.iter().map(|i| self.r.u32(i.at)).collect()
     }
 
     /// The points of the list `name`, 16 bytes each.
     fn points(&self, s: At, name: &str) -> Result<Vec<[f32; 3]>> {
-        let Some((item, first, n)) = self.list(s, name, |_| 16)? else { return Ok(Vec::new()) };
+        let Some((item, l)) = self.list(s, name, |_| 16)? else { return Ok(Vec::new()) };
         ensure!(item.kind == 0x33, "{name} is not a list of points (type 0x{:X})", item.kind);
-        (0..n).map(|i| self.r.f3(first.at + 16 * i)).collect()
+        l.iter().map(|i| self.r.f3(i.at)).collect()
     }
 
     fn text(&self, s: At, name: &str) -> Result<String> {
@@ -451,9 +472,9 @@ pub fn read(d: &[u8]) -> Result<File> {
     Ok(File::Types(Types { name: m.u32(s, "name")?, archetypes }))
 }
 
-/// `vicerpf gta5 map`: what a `.ymap` places, or what a `.ytyp` describes. A name shows when a file beside it, or
-/// another file given, has it; the files hold only its hash.
-pub fn print(files: &[std::path::PathBuf], json: bool) -> Result<()> {
+/// The names that `files` and the files beside them have, by their hash: the only ones there are, since a `.ymap` and a
+/// `.ytyp` hold hashes.
+pub fn names(files: &[std::path::PathBuf]) -> HashMap<u32, String> {
     let mut names = HashMap::new();
     let mut know = |p: &Path| {
         if let Some(s) = p.file_name().and_then(|n| n.to_str()).map(|n| n.split('.').next().unwrap_or(n).to_ascii_lowercase()) {
@@ -467,23 +488,81 @@ pub fn print(files: &[std::path::PathBuf], json: bool) -> Result<()> {
             know(&e.path());
         }
     }
+    names
+}
+
+/// Writes `head` and then its lists, item by item: a file can hold a million entities, too many for one tree of values.
+fn object<W: Write>(w: &mut W, head: serde_json::Value, lists: &mut [(&str, &mut dyn FnMut(&mut W) -> Result<()>)]) -> Result<()> {
+    let head = head.to_string();
+    write!(w, "{}", &head[..head.len() - 1])?;
+    for (name, list) in lists {
+        write!(w, ",\"{name}\":")?;
+        list(w)?;
+    }
+    write!(w, "}}")?;
+    Ok(())
+}
+
+fn array<W: Write, T>(w: &mut W, items: &[T], mut one: impl FnMut(&mut W, &T) -> Result<()>) -> Result<()> {
+    write!(w, "[")?;
+    for (i, t) in items.iter().enumerate() {
+        if i > 0 {
+            write!(w, ",")?;
+        }
+        one(w, t)?;
+    }
+    write!(w, "]")?;
+    Ok(())
+}
+
+/// What `gta5 map --json` prints for `f`, on one line.
+fn json<W: Write>(w: &mut W, f: &Path, file: &File, name: &dyn Fn(u32) -> String) -> Result<()> {
+    let entity = |e: &Entity| serde_json::json!({ "archetype": name(e.archetype), "position": e.position, "rotation": e.rotation, "scale": e.scale, "flags": e.flags,
+        "parent": e.parent, "lod": e.lod, "child_lod": e.child_lod, "level": e.level, "children": e.children, "extensions": e.extensions, "interior": e.interior.as_ref().map(|s| s.iter().map(|&h| name(h)).collect::<Vec<_>>()) });
+    match file {
+        File::Map(m) => {
+            let head = serde_json::json!({ "file": f, "kind": "map", "name": (m.name != 0).then(|| name(m.name)), "parent": (m.parent != 0).then(|| name(m.parent)), "other": m.other });
+            object(w, head, &mut [("entities", &mut |w| array(w, &m.entities, |w, e| Ok(write!(w, "{}", entity(e))?)))])?;
+        }
+        File::Types(t) => {
+            let one = |w: &mut W, a: &Archetype| {
+                let mut head = serde_json::json!({ "name": name(a.name), "asset": name(a.asset), "asset_kind": a.asset_kind, "textures": name(a.textures), "drawables": name(a.drawables), "physics": name(a.physics), "clips": name(a.clips),
+                    "low": a.low, "high": a.high, "centre": a.centre, "radius": a.radius, "lod": a.lod, "flags": a.flags, "hours": a.hours, "extensions": a.extensions });
+                let Some(i) = &a.interior else {
+                    head["interior"] = serde_json::Value::Null;
+                    return Ok(write!(w, "{head}")?);
+                };
+                object(w, head, &mut [("interior", &mut |w| {
+                    object(w, serde_json::json!({ "portals": i.portals.iter().map(|p| serde_json::json!({ "rooms": p.rooms, "flags": p.flags, "corners": p.corners, "entities": p.entities })).collect::<Vec<_>>() }), &mut [
+                        ("entities", &mut |w| array(w, &i.entities, |w, e| Ok(write!(w, "{}", entity(e))?))),
+                        ("rooms", &mut |w| array(w, &i.rooms, |w, r| Ok(write!(w, "{}", serde_json::json!({ "name": r.name, "low": r.low, "high": r.high, "flags": r.flags, "timecycle": name(r.timecycle), "entities": r.entities }))?))),
+                        ("sets", &mut |w| array(w, &i.sets, |w, (n, l)| object(w, serde_json::json!({ "name": name(*n) }), &mut [("entities", &mut |w| array(w, l, |w, (r, e)| Ok(write!(w, "{}", serde_json::json!({ "room": r, "entity": entity(e) }))?)))]))),
+                    ])
+                })])
+            };
+            object(w, serde_json::json!({ "file": f, "kind": "types", "name": name(t.name) }), &mut [("archetypes", &mut |w| array(w, &t.archetypes, one))])?;
+        }
+    }
+    writeln!(w)?;
+    Ok(())
+}
+
+/// `vicerpf gta5 map`: what a `.ymap` places, or what a `.ytyp` describes. A name shows when a file beside it, or
+/// another file given, has it; the files hold only its hash.
+pub fn print(files: &[std::path::PathBuf], json: bool) -> Result<()> {
+    let names = names(files);
     let name = |h: u32| names.get(&h).cloned().unwrap_or_else(|| format!("0x{h:08X}"));
     let plural = |n: usize, what: &str| match n { 1 => format!("1 {what}"), _ if what == "entity" => format!("{n} entities"), _ => format!("{n} {what}s") };
-    let shown = |e: &Entity| serde_json::json!({ "archetype": name(e.archetype), "position": e.position, "rotation": e.rotation, "scale": e.scale, "flags": e.flags,
-        "parent": e.parent, "lod": e.lod, "child_lod": e.child_lod, "level": e.level, "children": e.children, "extensions": e.extensions, "interior": e.interior.as_ref().map(|s| s.iter().map(|&h| name(h)).collect::<Vec<_>>()) });
     for f in files {
         let at = || f.display().to_string();
-        match read(&std::fs::read(f).with_context(at)?).with_context(at)? {
-            File::Map(m) if json => println!("{}", serde_json::json!({ "file": f, "kind": "map", "name": (m.name != 0).then(|| name(m.name)), "parent": (m.parent != 0).then(|| name(m.parent)), "entities": m.entities.iter().map(shown).collect::<Vec<_>>(), "other": m.other })),
-            File::Types(t) if json => println!("{}", serde_json::json!({ "file": f, "kind": "types", "name": name(t.name), "archetypes": t.archetypes.iter().map(|a| serde_json::json!({
-                "name": name(a.name), "asset": name(a.asset), "asset_kind": a.asset_kind, "textures": name(a.textures), "drawables": name(a.drawables), "physics": name(a.physics), "clips": name(a.clips),
-                "low": a.low, "high": a.high, "centre": a.centre, "radius": a.radius, "lod": a.lod, "flags": a.flags, "hours": a.hours, "extensions": a.extensions,
-                "interior": a.interior.as_ref().map(|i| serde_json::json!({
-                    "entities": i.entities.iter().map(shown).collect::<Vec<_>>(),
-                    "rooms": i.rooms.iter().map(|r| serde_json::json!({ "name": r.name, "low": r.low, "high": r.high, "flags": r.flags, "timecycle": name(r.timecycle), "entities": r.entities })).collect::<Vec<_>>(),
-                    "portals": i.portals.iter().map(|p| serde_json::json!({ "rooms": p.rooms, "flags": p.flags, "corners": p.corners, "entities": p.entities })).collect::<Vec<_>>(),
-                    "sets": i.sets.iter().map(|(n, l)| serde_json::json!({ "name": name(*n), "entities": l.iter().map(|(r, e)| serde_json::json!({ "room": r, "entity": shown(e) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
-                })) })).collect::<Vec<_>>() })),
+        let file = read(&std::fs::read(f).with_context(at)?).with_context(at)?;
+        if json {
+            let mut w = std::io::BufWriter::new(std::io::stdout().lock());
+            self::json(&mut w, f, &file, &name)?;
+            w.flush()?;
+            continue;
+        }
+        match file {
             File::Map(m) => {
                 println!("{}: {}", at(), plural(m.entities.len(), "entity"));
                 let mut kinds: BTreeMap<u32, (usize, bool)> = BTreeMap::new();
@@ -694,6 +773,67 @@ pub mod tests {
     fn numbers_of_things_that_are_not_there_are_refused() {
         assert!(refused(&an_interior(2, 0)).contains("room 1 has an entity the interior does not have"));
         assert!(refused(&an_interior(1, 2)).contains("portal 0 joins rooms 1 and 2, and there are 2"));
+    }
+
+    /// 3 parked cars, a list held in the block before the root's: `cut` bytes of it are in a block of their own.
+    fn cars(cut: Option<usize>, kind: Option<u32>) -> Vec<u8> {
+        let mut m = Made::default();
+        m.put("CCarGen", vec![("position", V::F(vec![0.0; 3]))]);
+        let root = m.put("CMapData", vec![("name", V::N(7)), ("carGenerators", V::S("CCarGen", vec![vec![0; 16]; 3]))]);
+        let Some(cut) = cut else { return m.file(root) };
+        let i = root as usize - 2;
+        let rest = m.blocks[i].1.split_off(cut);
+        let of = kind.unwrap_or(m.blocks[i].0);
+        m.blocks.insert(i + 1, (of, rest));
+        m.file(root + 1)
+    }
+
+    #[test]
+    fn a_long_list_goes_on_in_the_next_block() {
+        for cut in [None, Some(16), Some(32)] {
+            let File::Map(m) = read(&cars(cut, None)).unwrap() else { panic!("not a map") };
+            assert_eq!(m.other, BTreeMap::from([("parked car", 3)]), "{cut:?}");
+        }
+        // into a block of something else, and past the last one
+        assert!(refused(&cars(Some(16), Some(1))).contains("past its block's end"));
+        let mut m = Made::default();
+        m.put("CCarGen", vec![("position", V::F(vec![0.0; 3]))]);
+        let l = m.put("CMapData", vec![("name", V::N(7)), ("carGenerators", V::S("CCarGen", vec![vec![0; 16]; 3]))]);
+        let list = l as usize - 2;
+        m.blocks[list].1.truncate(32);
+        assert!(refused(&m.file(l)).contains("past its block's end"));
+    }
+
+    #[test]
+    fn entities_go_on_in_the_next_block_in_order() {
+        let mut m = Made::default();
+        let all: Vec<u32> = (0..5).map(|i| m.put("CEntityDef", thing(0x1234, [i as f32, 0.0, 0.0], u32::MAX))).collect();
+        let root = m.put("CMapData", vec![("name", V::N(7)), ("entities", V::P(all))]);
+        let i = root as usize - 2;
+        let rest = m.blocks[i].1.split_off(24);
+        m.blocks.insert(i + 1, (7, rest));
+        let File::Map(m) = read(&m.file(root + 1)).unwrap() else { panic!("not a map") };
+        assert_eq!(m.entities.iter().map(|e| e.position[0]).collect::<Vec<_>>(), [0.0, 1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn json_is_one_line_with_everything_read() {
+        let show = |d: &[u8]| {
+            let mut w = Vec::new();
+            json(&mut w, Path::new("a"), &read(d).unwrap(), &|h| format!("{h:X}")).unwrap();
+            assert_eq!(w.iter().filter(|&&c| c == b'\n').count(), 1);
+            serde_json::from_slice::<serde_json::Value>(&w).unwrap()
+        };
+        let (m, root) = a_map();
+        let v = show(&m.file(root));
+        assert_eq!((&v["kind"], &v["name"], &v["parent"], &v["other"]["parked car"]), (&"map".into(), &"7".into(), &serde_json::Value::Null, &2.into()));
+        assert_eq!((v["entities"].as_array().unwrap().len(), &v["entities"][1]["position"], &v["entities"][2]["interior"][0]), (3, &serde_json::json!([4.0, 5.0, 6.0]), &"AB".into()));
+        let v = show(&an_interior(1, 0));
+        let a = v["archetypes"].as_array().unwrap();
+        assert_eq!((a.len(), &a[0]["interior"], &a[1]["hours"], &a[2]["name"]), (3, &serde_json::Value::Null, &255.into(), &"99".into()));
+        let i = &a[2]["interior"];
+        assert_eq!((&i["entities"][1]["archetype"], &i["rooms"][1]["name"], &i["rooms"][1]["entities"], &i["portals"][0]["rooms"]), (&"22".into(), &"hall".into(), &serde_json::json!([0, 1]), &serde_json::json!([1, 0])));
+        assert_eq!((&i["sets"][0]["name"], &i["sets"][0]["entities"][0]["room"], &i["sets"][0]["entities"][0]["entity"]["archetype"]), (&"33".into(), &1.into(), &"22".into()));
     }
 
     #[test]
