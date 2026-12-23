@@ -1390,15 +1390,25 @@ It does not write over a file. Only tested offline.
 - A car of more than 3,145,728 vertices or 3,495,253 triangles, with all its levels and wheels, stops with an error.
 - It reads the `.yft` of GTA V Legacy (resource version 162). One from GTA V Enhanced stops with an error.
 
-`vicerpf gta5 body car.yft --game <game folder> -o <mod folder>/stream` puts a GTA V car's body on a stock GTA VI car, the
-donor. It writes the donor's three files, `_hi`, `_mid` and the far one, and does not write over a file. `--hi car_hi.yft`
-adds the car's more detailed model. Bodies it made from three real add-on cars have been driven in the game.
+`vicerpf gta5 body car.yft --game <game folder> --donor banshee -o <mod folder>/<archive folder>` puts a GTA V car's body
+on a stock GTA VI car, the donor. It writes the donor's three files, `_hi`, `_mid` and the far one, and does not write over
+a file. `--hi car_hi.yft` adds the car's more detailed model.
 
+- `<archive folder>` is the donor's own archive, so that `mod check` and `mod pack` find the files. It is
+  `levels.rpf/levels/americas/vehicles/vehicles_cars_sport.rpf` for the banshee and
+  `levels.rpf/levels/americas/vehicles/vehicles_cars_convertible.rpf` for the zion2. In another folder, like `stream`,
+  `mod check` gives errors.
+- A body in place of the stock car has not been tried in the game yet. The bodies of three real add-on cars have been
+  driven there, but as new cars next to the stock ones.
+- `mod pack` writes the whole 76 GB `levels.rpf` again for it. With `--loose` it writes only the three files, but the car
+  may be black that way. A converted prop was.
 - The donor is `banshee` or `zion2`. Without `--donor` a car goes on the one with the closer wheelbase. Neither has rear
-  doors, so the rear doors of a four-door car stay shut. The three cars tried in the game were on the banshee. None on
-  the zion2 has been tried yet.
+  doors, so the rear doors of a four-door car stay shut. The three cars driven in the game were on a copy of the
+  banshee. None on the zion2 has been tried yet.
 - `--donor stanier` still works, but a car on it looks wrong for now. On a test car in the game the windows couldn't be
   seen.
+- Parts of the body can come out black or in another colour. Each paint vertex keeps the paint zone of
+  the donor's closest vertex.
 - The head lamps stay dark on all the cars tried so far, on the banshee and on the stanier.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
