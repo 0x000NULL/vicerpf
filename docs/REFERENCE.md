@@ -1416,17 +1416,20 @@ adds the car's more detailed model. Bodies it made from three real add-on cars h
 - A car with only one level uses it in every file where it fits.
 - `--json` gives the same: the fit, every geometry written, what is left out and what will look wrong.
 
-`vicerpf gta5 prop bridge.ydr --game <game folder> --into levels.rpf/<path>/<prop>.zdr -o <mod folder>` puts the shape of
-a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Tried in
+`vicerpf gta5 prop bridge.ydr --game <game folder> --into levels.rpf/<path>/<prop>.zdr -o <mod folder>` puts the shape
+of a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Tried in
 game under larp (2026-12-23), packed without `--loose`: a footbridge, a garage door and some girders were drawn in the
-right shape, with the textures of the props they replaced. The door was black from the front, because its normals point
-against its triangles. The command turns such normals now, and that is only tested offline. Packed with `--loose`
-(2026-12-22) the shape was right but all black. The likely reason is that the game takes a model's texture list from its
-row in the archive, and a loose model has no row.
+right shape, with the textures of the props they replaced. The door was black from the front at first, because its
+normals point against its triangles. The command turns such normals now, and the door has its colours from both sides.
+Packed with `--loose` (2026-12-22) the shape was right but all black. The likely reason is that the game takes a model's
+texture list from its row in the archive, and a loose model has no row.
 
 - The prop keeps its own textures, collision and draw distance. So the new shape shows the prop's texture, and you walk
   into the old shape. Pick a prop of about the same size: its file with the box, the radius and the draw distance stays
-  as it is, so a big shape on a small prop can disappear while part of it is still in view.
+  as it is, so a big shape on a small prop can disappear while part of it is still in view. The 37 m footbridge in the
+  place of a phone box was fading at 75 m and gone at 110 m: the phone box has a draw distance of 60 m.
+- Pick a prop that stands still. A prop that moves by itself moves the new shape too: the girders took the place of a
+  fan, and they turned like one.
 - Where the normals of a part point against its triangles on more than three quarters of its area, it turns the ones that
   do and prints how many.
 - The parts of the `.ydr` become one mesh. The prop needs to have one part too: one with more stops with an error. So
