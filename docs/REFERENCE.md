@@ -1550,7 +1550,8 @@ These carry over:
 - from `vehicles.meta`: the class, plate, wheel type, swankness, buoyancy, most flags, and the numbers and switches the
   game has a known field for. The command lists every field it leaves out.
 - from `handling.meta`: the same fields as `gta5 handling` above. Without a `handling.meta` the car drives like the
-  stock one, and the command says so.
+  stock one, and the command says so. The car that `--to` names needs all its own handling records. Some lack one, such
+  as `trailersmall`. `mod check` and `mod install` then say a patch finds nothing in the entry, and nothing is installed.
 
 These don't:
 
@@ -1566,8 +1567,8 @@ read, when two files give the same car different values, and when the add-on is 
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
 The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike
-and a truck have been driven in the game with a test loader. A copy of the banshee came out black there and didn't take
-paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
+and a truck have been in the game with a test loader, without a crash. A copy of the banshee came out black there and
+didn't take paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
