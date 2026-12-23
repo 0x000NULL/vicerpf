@@ -270,11 +270,20 @@ pub(crate) fn turn(m: &[f32; 16], n: [f32; 3]) -> [f32; 3] {
     if long > 0.0 && long.is_finite() { v.map(|c| c / long) } else { n }
 }
 
+/// Whether `m` makes a mirror image, which turns every triangle inside out.
+fn mirrors(m: &[f32; 16]) -> bool {
+    let a = |i: usize, k: usize| m[4 * i + k % 3] as f64;
+    (0..3).map(|k| a(0, k) * (a(1, k + 1) * a(2, k + 2) - a(1, k + 2) * a(2, k + 1))).sum::<f64>() < 0.0
+}
+
 /// Moves a geometry with `m` and hangs it on `bone`.
 fn hang(g: &mut Geometry, m: &[f32; 16], bone: usize) -> Result<()> {
     g.positions.iter_mut().for_each(|p| *p = place(m, *p));
     g.normals.iter_mut().for_each(|n| *n = turn(m, *n));
     ensure!(g.positions.iter().flatten().all(|c| c.is_finite()), "a position is not a number");
+    if mirrors(m) {
+        g.indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+    }
     g.joints = vec![[bone as u16, 0, 0, 0, 0, 0, 0, 0]; g.positions.len()];
     g.weights = vec![[255, 0, 0, 0, 0, 0, 0, 0]; g.positions.len()];
     Ok(())
@@ -1111,6 +1120,34 @@ mod tests {
         assert_eq!((car.extras(), car.doors()), (vec!["extra_2", "extra_10"], vec![(0, "door_dside_f"), (5, "boot")]));
         let left: Vec<&str> = car.left.iter().map(|l| l.0.as_str()).collect();
         assert_eq!(left, ["collision and physics", "the separate model on chassis", "the second model on wheel_lf", "damaged parts (1)", "how the windows break", "DirtSampler (3 shaders)"]);
+    }
+
+    /// A mirrored bone must not turn a part inside out: the triangle still looks the way its normal does.
+    #[test]
+    fn a_mirrored_part_keeps_its_outside() {
+        let scaled = |s: [f32; 3]| [s[0], 0.0, 0.0, 0.0, 0.0, s[1], 0.0, 0.0, 0.0, 0.0, s[2], 0.0, 4.0, 5.0, 6.0, 1.0];
+        let quarter = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let mirror = scaled([-1.0, 1.0, 1.0]);
+        for (m, corners) in [
+            (IDENTITY, [0, 1, 2]),
+            (quarter, [0, 1, 2]),
+            (mirror, [0, 2, 1]),
+            (then(&mirror, &quarter), [0, 2, 1]),
+            (scaled([1.0, 1.0, -2.0]), [0, 2, 1]),
+            // two sides mirrored are half a turn
+            (scaled([-1.0, -1.0, 1.0]), [0, 1, 2]),
+            (scaled([-1.0; 3]), [0, 2, 1]),
+        ] {
+            let normal = [0.0, 0.0, 1.0];
+            let positions = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+            let mut g = Geometry { positions, normals: vec![normal; 3], uvs: None, indices: vec![0, 1, 2], shader: 0, joints: Vec::new(), weights: Vec::new() };
+            hang(&mut g, &m, 3).unwrap();
+            assert_eq!(g.indices, corners, "{m:?}");
+            let p = corners.map(|c| g.positions[c as usize]);
+            let (a, b): ([f32; 3], [f32; 3]) = (std::array::from_fn(|i| p[1][i] - p[0][i]), std::array::from_fn(|i| p[2][i] - p[0][i]));
+            let face = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            assert!(face.iter().zip(g.normals[0]).map(|(f, n)| f * n).sum::<f32>() > 0.0, "{m:?}");
+        }
     }
 
     /// Each wheel is at its own bone, and one that has no model of its own gets a left one turned around.

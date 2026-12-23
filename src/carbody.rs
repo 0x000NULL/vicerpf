@@ -252,6 +252,20 @@ struct Sorted {
     wheels: usize,
     /// Triangles with no area.
     flat: usize,
+    /// The car's extra parts, by the job they are in.
+    extras: [BTreeSet<String>; 4],
+}
+
+/// The extra part (`extra_1` and so on) that bone `i` belongs to.
+fn extra(bones: &[Bone], i: usize) -> Option<&str> {
+    let (mut at, mut steps) = (Some(i), 0);
+    while let Some(b) = at.and_then(|i| bones.get(i)).filter(|_| steps <= bones.len()) {
+        if b.name.strip_prefix("extra_").is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())) {
+            return Some(&b.name);
+        }
+        (at, steps) = (b.parent, steps + 1);
+    }
+    None
 }
 
 fn job(shader: &str) -> Option<usize> {
@@ -268,7 +282,9 @@ fn heaviest(g: &Geometry, v: usize) -> usize {
 fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&str, usize>) -> Sorted {
     let mut out = Sorted::default();
     let homes: Vec<String> = (0..car.bones.len()).map(|i| home(&car.bones, i, donor)).collect();
-    let wheel: Vec<bool> = car.bones.iter().map(|b| b.name.starts_with("wheel_")).collect();
+    // a part under a wheel's bone, like wheelmesh_lf, would go on the donor's wheel
+    let wheel: Vec<bool> = car.bones.iter().zip(&homes).map(|(b, home)| [b.name.as_str(), home].iter().any(|n| n.starts_with("wheel_") || n.starts_with("wheelmesh_"))).collect();
+    let extras: Vec<Option<&str>> = (0..car.bones.len()).map(|i| extra(&car.bones, i)).collect();
     let pane: Vec<bool> = car.bones.iter().map(|b| PANES.contains(&b.name.as_str())).collect();
     let number = |c: f32| if c.is_finite() { c as f64 } else { 0.0 };
     // for each job the place of each bone of the car in its `names`; the last one is for a bone the car does not have
@@ -319,11 +335,15 @@ fn sort(car: &yft::Body, level: &[yft::BodyPart], fit: &Fit, donor: &HashMap<&st
                     out.wheels += 1;
                     continue;
                 }
+                let part = extras.get(bones[t[0] as usize]).copied().flatten();
                 let t = [first + t[0], first + t[1], first + t[2]];
                 let p = t.map(|v| soup.positions[v as usize]);
                 // thousands of these in one place would keep the writer busy for hours
                 if long(cross(sub(p[1], p[0]), sub(p[2], p[0]))) > 0.0 {
                     soup.triangles.push(t);
+                    if let Some(name) = part.filter(|&n| !out.extras[j].contains(n)) {
+                        out.extras[j].insert(name.to_string());
+                    }
                 } else {
                     out.flat += 1;
                 }
@@ -580,6 +600,7 @@ struct Level {
     others: BTreeMap<String, usize>,
     wheels: usize,
     flat: usize,
+    extras: [BTreeSet<String>; 4],
 }
 
 /// Writes one level: every job into the first of its geometries that takes it, and the rest of the level folded away.
@@ -636,7 +657,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
             why = "the paint has no place".to_string();
         }
         for mesh in &jobs[j].meshes {
-            let mut taken = None;
+            let (mut taken, mut failed) = (None, None);
             for (i, &at) in free.iter().enumerate() {
                 let coloured = {
                     let r = R { d: &new, virt };
@@ -650,7 +671,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
                         break;
                     }
                     Err(e) => {
-                        why = format!("geometry {}-{}-{}: {e:#}", slot.level, at.0, at.1);
+                        failed = Some(format!("geometry {}-{}-{}: {e:#}", slot.level, at.0, at.1));
                         if e.is::<carwrite::TooLarge>() {
                             break;
                         }
@@ -662,7 +683,10 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
                     free.remove(i);
                     out.written[j] += mesh.triangles.len();
                 }
-                None => left += mesh.triangles.len(),
+                None => {
+                    left += mesh.triangles.len();
+                    why = failed.unwrap_or(why);
+                }
             }
         }
         if left > 0 {
@@ -799,7 +823,7 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             }
             let mut jobs: [Cut; 4] = std::array::from_fn(|j| if j == PAINT { Cut::default() } else { cut(&sorted.jobs[j], &small, most(j)) });
             jobs[PAINT] = paint;
-            let mut tried = Level { from: Some(k), others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, ..Level::default() };
+            let mut tried = Level { from: Some(k), others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, extras: sorted.extras, ..Level::default() };
             let (blocks, virt) = &mut files[slot.file];
             fill(blocks, *virt, slot, &jobs, &mut tried).with_context(|| format!("{}{} level {}", donor.name, ENDS[slot.file], slot.level))?;
             if tried.from.is_none() {
@@ -908,6 +932,13 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     out.push(format!("the wheels are off from the wheel arches: {}", far(&mut done.fit.wheels.iter().map(|w| (w.0, w.1)))));
     if !done.hinges.is_empty() {
         out.push(format!("these open around the donor's hinges, off by: {}", far(&mut done.hinges.iter().map(|h| (h.0.as_str(), h.1)))));
+    }
+    let drawn = |l: &Level| (0..4).filter(|&j| l.written[j] > 0).flat_map(|j| l.extras[j].iter().cloned()).collect::<Vec<_>>();
+    let mut extras: Vec<String> = done.levels.iter().filter(|l| l.from.is_some()).flat_map(drawn).collect();
+    extras.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
+    extras.dedup();
+    if !extras.is_empty() {
+        out.push(format!("GTA V picks which extra parts a car has, and here these are always there, all at once: {}", extras.join(", ")));
     }
     if roof && donor.name == "banshee" {
         out.push("the banshee's hardtop is in files of its own (banshee_roof_stock), so a car with that roof on still shows it".to_string());
@@ -1176,6 +1207,7 @@ mod tests {
         assert_eq!(s.others.into_iter().collect::<Vec<_>>(), [("no shader".to_string(), 1), ("vehicle_badges".to_string(), 2)]);
         assert_eq!(s.jobs[PAINT].names, ["door_dside_f"]);
         assert_eq!(s.jobs[PAINT].positions[2], [3.0, 2.0, 0.0]);
+        assert!(s.extras.iter().all(BTreeSet::is_empty));
     }
 
     /// Some cars draw their panes with vehicle_mesh from the second level on.
@@ -1195,6 +1227,33 @@ mod tests {
         assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [1, 1, 2, 0]);
         let on = |j: usize| s.jobs[j].triangles.iter().flatten().map(|&v| s.jobs[j].names[s.jobs[j].bones[v as usize] as usize].as_str()).collect::<Vec<_>>();
         assert!(on(GLASS).iter().all(|n| *n == "windscreen") && on(TRIM).iter().all(|n| *n == "bodyshell"));
+    }
+
+    /// A part under a wheel's bone is the wheel's, and the extra parts are named by the job they are in.
+    #[test]
+    fn wheel_parts_and_extras_are_known_by_their_parents() {
+        let mut bones = chassis(1.3, -1.3, 0.8);
+        bones.extend([("wheelmesh_lf", 1), ("caliper", 1), ("extra_2", 0), ("bolt", 7), ("extra_10", 0), ("extra_light", 0)].map(|(n, p)| bone(n, Some(p), [0.0; 3])));
+        let shaders = ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec();
+        let one = |shader, joint| part(shader, joint, SQUARE.to_vec(), vec![0, 1, 2], None);
+        let level = [one(0, 5), one(0, 6), one(0, 0), one(0, 8), one(1, 9), one(1, 10)];
+        let car = yft::Body { bones, shaders, levels: Default::default() };
+        let donor: HashMap<&str, usize> = [("bodyshell", 0), ("wheel_lf", 1)].into();
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor);
+        assert_eq!((s.wheels, s.jobs[PAINT].triangles.len(), s.jobs[TRIM].triangles.len()), (2, 2, 2));
+        assert!(s.extras[PAINT].iter().eq(["extra_2"]) && s.extras[TRIM].iter().eq(["extra_10"]));
+        // only the jobs that were written are drawn
+        let line = |written| {
+            let levels = vec![Level { from: Some(0), written, extras: s.extras.clone(), ..Level::default() }];
+            let done = Done { files: Vec::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new() };
+            looks(&DONORS[1], &done, true).into_iter().find(|l| l.contains("extra parts"))
+        };
+        let mut both = [0; 4];
+        (both[PAINT], both[TRIM]) = (2, 2);
+        assert!(line(both).unwrap().ends_with(": extra_2, extra_10"));
+        both[TRIM] = 0;
+        assert!(line(both).unwrap().ends_with(": extra_2"));
+        assert!(line([0; 4]).is_none());
     }
 
     fn soup(uvs: Vec<[f64; 2]>) -> Soup {
@@ -1306,6 +1365,31 @@ mod tests {
         fill(&mut same, JOINTED, &ONE, &[cut(vec![on(mesh.clone(), "no such bone")], 0), Cut::default(), cut(vec![mesh], 5), Cut::default()], &mut level).unwrap();
         assert!(same == stock && level.from.is_none() && level.puts.is_empty());
         assert_eq!(level.left.iter().map(|l| l.0.clone()).collect::<Vec<_>>(), [format!("paint ({n} triangles)"), format!("glass ({} triangles)", n + 5)]);
+    }
+
+    /// The reason is that of the triangles left out, not of a geometry that was passed over on the way.
+    #[test]
+    fn the_reason_belongs_to_what_was_left_out() {
+        let two = Slot { file: 0, level: 0, jobs: [&[(0, 0), (0, 1)], &[], &[], &[]], shaders: [5, 0, 0, 0] };
+        let mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
+        let mut level = Level { from: Some(0), ..Level::default() };
+        fill(&mut donor(), JOINTED, &two, &[Cut { meshes: vec![mesh], rest: 5 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
+        // the first geometry can't have it
+        assert_eq!(level.puts[0].at, (0, 1));
+        assert_eq!(level.left, [("paint (5 triangles)".to_string(), "the donor has no more geometries for it".to_string())]);
+    }
+
+    /// A mesh too large for any geometry is tried once.
+    #[test]
+    fn a_mesh_too_large_is_not_tried_again() {
+        let two = Slot { file: 0, level: 0, jobs: [&[(0, 1), (0, 0)], &[], &[], &[]], shaders: [7, 0, 0, 0] };
+        let mut mesh = on(cuboid([-0.5; 3], [0.5; 3]), "door_a");
+        mesh.triangles = mesh.triangles.iter().copied().cycle().take(65_536).collect();
+        let e = carwrite::write(&donor(), JOINTED, Place { level: 0, model: 0, geometry: 1 }, &mesh, false).unwrap_err();
+        assert!(e.is::<carwrite::TooLarge>(), "{e:#}");
+        let mut level = Level { from: Some(0), ..Level::default() };
+        fill(&mut donor(), JOINTED, &two, &[Cut { meshes: vec![mesh], rest: 0 }, Cut::default(), Cut::default(), Cut::default()], &mut level).unwrap();
+        assert!(level.from.is_none() && level.left[0].1.starts_with("geometry 0-0-1: 65536 triangles"), "{:?}", level.left);
     }
 
     #[test]

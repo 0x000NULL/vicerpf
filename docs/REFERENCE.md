@@ -1389,7 +1389,7 @@ It does not write over a file. Only tested offline.
 
 `vicerpf gta5 body car.yft --game <game folder> -o <mod folder>/stream` puts a GTA V car's body on a stock GTA VI car, the
 donor. It writes the donor's three files, `_hi`, `_mid` and the far one, and does not write over a file. `--hi car_hi.yft`
-adds the car's more detailed model. Only tested offline.
+adds the car's more detailed model. Bodies it made from three real add-on cars have been driven in the game.
 
 - The donor is `banshee`, `zion2` or `stanier`. A car with rear doors goes on the stanier, and the others on the one with
   the closest wheelbase. `--donor` picks one yourself.
@@ -1400,6 +1400,7 @@ adds the car's more detailed model. Only tested offline.
   are folded away. Its bones, materials, wheels and collision stay.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
   has pictures of its own. Badges, decals, dials and number plates are left out.
+- GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
 - A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left
   out, and the next one is used. It says which.
 - A car with only one level uses it in every file where it fits.

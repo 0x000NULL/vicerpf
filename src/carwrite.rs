@@ -425,6 +425,11 @@ pub(crate) fn meshlet(triangles: Vec<[u32; 3]>, bone: u16) -> Meshlet {
 /// to it, by the closest one left. Vertices at one position count as neighbours (a hard edge has two of each).
 /// The triangles of a group stay in their order. `NEXT` and `LOOKS` limit the search in a mesh made to be slow.
 pub(crate) fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<usize>> {
+    group_within(triangles, positions, LOOKS)
+}
+
+/// `group` with another limit than `LOOKS`.
+fn group_within(triangles: &[[u32; 3]], positions: &[[f64; 3]], limit: usize) -> Vec<Vec<usize>> {
     let key = |v: u32| positions[v as usize].map(f64::to_bits);
     let mut around: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
     for (t, c) in triangles.iter().enumerate() {
@@ -464,7 +469,7 @@ pub(crate) fn group(triangles: &[[u32; 3]], positions: &[[f64; 3]]) -> Vec<Vec<u
             let near = next.iter().map(|&t| (added(t), distance(centre[t], middle), t));
             take = near.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))).map(|n| n.2);
             if take.is_none() {
-                let most = if looks < LOOKS { left.len() } else { FEW };
+                let most = if looks < limit { left.len() } else { FEW };
                 looks += left.len().min(most);
                 take = left.iter().copied().take(most).min_by(better);
             }
@@ -666,22 +671,26 @@ impl Grid {
 /// Finds the closest of some points; of several as close, the first.
 struct Nearest<'a> {
     points: &'a [[f64; 3]],
-    /// By x, then number.
+    /// The one the points are spread the most along: the more they differ, the fewer are looked at.
+    axis: usize,
+    /// By their place on `axis`, then number.
     sorted: Vec<usize>,
 }
 
 impl<'a> Nearest<'a> {
     fn new(points: &'a [[f64; 3]]) -> Self {
+        let (lo, hi) = bounds(points.iter().copied());
+        let axis = (1..3).fold(0, |m, k| if hi[k] - lo[k] > hi[m] - lo[m] { k } else { m });
         let mut sorted: Vec<usize> = (0..points.len()).collect();
-        sorted.sort_by(|&a, &b| points[a][0].total_cmp(&points[b][0]).then(a.cmp(&b)));
-        Nearest { points, sorted }
+        sorted.sort_by(|&a, &b| points[a][axis].total_cmp(&points[b][axis]).then(a.cmp(&b)));
+        Nearest { points, axis, sorted }
     }
 
     fn find(&self, p: [f64; 3]) -> usize {
-        let middle = self.sorted.partition_point(|&i| self.points[i][0] < p[0]);
+        let middle = self.sorted.partition_point(|&i| self.points[i][self.axis] < p[self.axis]);
         let mut best = (f64::MAX, usize::MAX);
         let mut look = |i: usize| {
-            if (self.points[i][0] - p[0]).powi(2) > best.0 {
+            if (self.points[i][self.axis] - p[self.axis]).powi(2) > best.0 {
                 return false;
             }
             let d = distance(self.points[i], p);
@@ -895,7 +904,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn many_triangles_around_one_point_are_grouped_in_time() {
+    fn many_triangles_around_one_point_are_grouped() {
         let rim = |i: usize| [(i as f64 * 1e-4).cos(), (i as f64 * 1e-4).sin(), 0.0];
         // one corner for all of them
         let shared: Vec<[f64; 3]> = std::iter::once([0.0; 3]).chain((0..65_001).map(rim)).collect();
@@ -905,7 +914,6 @@ pub(crate) mod tests {
         let stack: Vec<[u32; 3]> = (0..21_000).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect();
         // none next to another
         let apart: Vec<[f64; 3]> = (0..63_000).map(rim).collect();
-        let start = std::time::Instant::now();
         for (triangles, positions) in [(&fan, &shared), (&stack, &own), (&stack, &apart)] {
             let groups = group(triangles, positions);
             let mut all: Vec<usize> = groups.iter().flatten().copied().collect();
@@ -916,7 +924,43 @@ pub(crate) mod tests {
                 assert!(g.len() <= MESHLET && vertices.len() <= MESHLET);
             }
         }
-        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    }
+
+    /// Past the limit a group only looks at the first triangles left, and still every triangle is in one group.
+    #[test]
+    fn a_long_search_is_cut_short() {
+        // triangles that touch nothing, a metre apart, and the last one close to the first
+        let places = (0..2 * FEW).map(|i| if i + 1 == 2 * FEW { 0.1 } else { i as f64 });
+        let positions: Vec<[f64; 3]> = places.flat_map(|x| [[x, 0.0, 0.0], [x + 0.01, 0.0, 0.0], [x, 0.01, 0.0]]).collect();
+        let triangles: Vec<[u32; 3]> = (0..2 * FEW as u32).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect();
+        let last = triangles.len() - 1;
+        for (limit, close) in [(LOOKS, true), (0, false)] {
+            let groups = group_within(&triangles, &positions, limit);
+            assert_eq!(groups[0].contains(&last), close);
+            let mut all: Vec<usize> = groups.iter().flatten().copied().collect();
+            all.sort_unstable();
+            assert!(all.into_iter().eq(0..triangles.len()));
+            assert!(groups.iter().all(|g| 3 * g.len() <= MESHLET));
+        }
+    }
+
+    /// The same point as when all are looked at, whichever way the points are spread.
+    #[test]
+    fn the_closest_point_is_found_on_every_axis() {
+        for axis in 0..3 {
+            let points: Vec<[f64; 3]> = (0..200).map(|i| {
+                let mut p = [0, 1, 2].map(|k| ((i * (7 + 6 * k)) % 11) as f64 / 10.0);
+                p[axis] = ((i * 37) % 100) as f64 / 10.0;
+                p
+            }).collect();
+            let near = Nearest::new(&points);
+            assert_eq!(near.axis, axis);
+            for i in 0..100 {
+                let p = [0, 1, 2].map(|k| ((i * (5 + 8 * k)) % 23) as f64 / 2.0 - 1.0);
+                let all = (0..points.len()).min_by(|&a, &b| distance(points[a], p).total_cmp(&distance(points[b], p))).unwrap();
+                assert_eq!(near.find(p), all);
+            }
+        }
     }
 
     fn on(mut mesh: Mesh, bone: &str) -> Mesh {
