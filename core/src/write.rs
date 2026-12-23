@@ -774,10 +774,11 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
         } else if let Some(k) = array_field(cols[j].0) {
             let stride = cols[j].1 as usize;
             let new_list = |r: &[u8]| cols[j].0 == COL_NAMES && r.len() > stride;
-            let (start, end) = runs.iter().find(|r| r.0 == cols[j].0).map_or((0, 0), |r| (r.1, r.2));
-            if start == end && !rows[j].iter().any(|r| new_list(r)) {
+            let run = runs.iter().find(|r| r.0 == cols[j].0);
+            if run.is_none() && !rows[j].iter().any(|r| new_list(r)) {
                 continue;
             }
+            let (start, end) = run.map_or((0, 0), |r| (r.1, r.2));
             vals.resize(vals.len() + (start + 16 - (base + vals.len()) % 16) % 16, 0);
             let new = vals.len();
             vals.extend_from_slice(&toc[start..end]);
@@ -1406,6 +1407,18 @@ mod tests {
         let i = a1.entries.iter().position(|e| e.name == 0x22).unwrap();
         assert_eq!(raws1[i].iter().find(|r| r.0 == TAG).unwrap().1, vec![0xF7; 8]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run of empty arrays has no bytes, and its rows still point into the new TOC and not into the old one.
+    #[test]
+    fn an_empty_run_gets_its_new_place() {
+        let toc = [0u8; 400];
+        let col = ARRAY_COLUMNS[3];
+        let k = array_field(col).unwrap();
+        let row = [320u32.to_le_bytes(), [0; 4]].concat();
+        let vals = section(&toc, &[(col, 8, 0, 0)], &[vec![row.clone(), row]], 0..1, 64, &[(col, 320, 320)], &mut [0]).unwrap();
+        assert_eq!((k, vals.len()), (0, 16));
+        assert_eq!((rd32(&vals, 0), rd32(&vals, 8)), (16, 8));
     }
 
     /// Out-of-line data that no known column points at is refused, by check and rebuild alike.
