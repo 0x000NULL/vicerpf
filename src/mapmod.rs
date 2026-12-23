@@ -704,6 +704,12 @@ fn ceiling(geometries: &[Geometry], p: [f32; 3]) -> Option<[f32; 3]> {
     hits.filter(|z| (0.0..=CEILING).contains(&(z - p[2]))).min_by(f32::total_cmp).map(|z| [p[0], p[1], z])
 }
 
+/// Where a model's lights get a lamp. One more than `MOST_LAMPS` is enough to know there are too many,
+/// and only the lights with a ceiling count.
+fn under_ceilings(geometries: &[Geometry], lights: &[[f32; 3]]) -> Vec<[f32; 3]> {
+    lights.iter().filter_map(|&p| ceiling(geometries, p)).take(MOST_LAMPS + 1).collect()
+}
+
 /// Where the mod's own lamps hang, in GTA V: `lights` has the points of each model. Two within 1 m are one.
 fn hung(stands: &[Stand], lights: &BTreeMap<u32, Vec<[f32; 3]>>) -> Vec<[f32; 3]> {
     let mut out: Vec<[f32; 3]> = Vec::new();
@@ -759,7 +765,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     for h in models.keys() {
         // one that does not read is reported below
         if let Ok(x) = std::fs::read(&m.models[h].1).map_err(anyhow::Error::from).and_then(|d| ydr::read(&d, "")) {
-            lights.insert(*h, x.lights.iter().filter_map(|&p| ceiling(&x.drawable.geometries, p)).take(MOST_LAMPS + 1).collect::<Vec<_>>());
+            lights.insert(*h, under_ceilings(&x.drawable.geometries, &x.lights));
             wanted.extend(x.maps.into_iter().filter_map(|t| t.0).map(|t| t.to_lowercase()));
         }
     }
@@ -1047,6 +1053,11 @@ mod tests {
         assert_eq!(ceiling(&g, [1.0, 3.0, 2.05]), Some([1.0, 3.0, 2.5]));
         assert_eq!(ceiling(&g, [3.0, 1.0, 2.05]), Some([3.0, 1.0, 2.5]));
         assert_eq!([[1.0, 3.0, 1.0], [1.0, 3.0, 2.6], [5.0, 3.0, 2.3]].map(|p| ceiling(&g, p)), [None; 3], "too low, above it, beside it");
+        // more lights without a ceiling than there can be lamps, then two with one
+        let mut far = vec![[5.0, 3.0, 2.3]; MOST_LAMPS + 1];
+        far.extend([[1.0, 3.0, 2.05], [3.0, 1.0, 2.05]]);
+        assert_eq!(under_ceilings(&g, &far), [[1.0, 3.0, 2.5], [3.0, 1.0, 2.5]]);
+        assert_eq!(under_ceilings(&g, &[[1.0, 3.0, 2.05]; 1000]).len(), MOST_LAMPS + 1);
         // a quarter turn, twice as wide; the second light is within 1 m of the first
         let stand = |x: f32| Stand { model: 7, archetype: 7, position: [x, 0.0, 5.0], rotation: back(QUARTER), scale: [2.0, 1.0], lod: 50.0 };
         let lights = BTreeMap::from([(7, vec![[1.0, 0.0, 2.5], [1.2, 0.0, 2.5]])]);
