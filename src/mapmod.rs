@@ -221,7 +221,7 @@ fn after(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 /// All that the mod's maps place, the things in its interiors too, and the interiors.
-fn stands(m: &Mod, left: &mut Left) -> Result<(Vec<Stand>, Vec<Room>)> {
+fn stands(m: &Mod, left: &mut Left) -> Result<(Vec<Stand>, Vec<Room>, BTreeSet<u32>)> {
     let (mut out, mut rooms) = (Vec::new(), Vec::new());
     let mut foreign = BTreeMap::<u32, usize>::new();
     let mut add = |e: &Entity, position: [f32; 3], rotation: [f32; 4], least: f32, left: &mut Left| {
@@ -278,12 +278,11 @@ fn stands(m: &Mod, left: &mut Left) -> Result<(Vec<Stand>, Vec<Room>)> {
     if !foreign.is_empty() {
         *left.entry(format!("things of {} models that are GTA V's own and not in the mod", foreign.len())).or_default() += foreign.values().sum::<usize>();
     }
-    Ok((out, rooms))
+    Ok((out, rooms, foreign.keys().map(|&a| m.shows(a)).collect()))
 }
 
-/// What the maps and the mod don't have of each other: models of the mod that no map of it places, and the joaat of each model that a map
-/// places and the mod doesn't have.
-fn gaps(m: &Mod) -> (Vec<&str>, BTreeSet<u32>) {
+/// The models of the mod that no map of it places.
+fn idle(m: &Mod) -> Vec<&str> {
     let outside = || m.maps.iter().flat_map(|x| &x.entities).map(|e| e.archetype);
     let mut placed: HashSet<u32> = outside().collect();
     for i in outside().collect::<HashSet<u32>>().iter().filter_map(|a| m.types.get(a)?.interior.as_ref()) {
@@ -292,13 +291,7 @@ fn gaps(m: &Mod) -> (Vec<&str>, BTreeSet<u32>) {
     let shown: HashSet<u32> = placed.iter().map(|&a| m.shows(a)).collect();
     // hi@x is x once more, for close by
     let again = |stem: &str| stem.strip_prefix("hi@").is_some_and(|s| m.models.contains_key(&joaat(s)));
-    let idle = m.models.iter().filter(|(h, (stem, _))| !shown.contains(*h) && !again(stem)).map(|(_, x)| x.0.as_str()).collect();
-    let have = |a: u32| {
-        let t = m.types.get(&a);
-        let model = m.shows(a);
-        t.is_some_and(|t| t.interior.is_some() || m.others.contains(&t.drawables)) || m.models.contains_key(&model) || m.others.contains(&model)
-    };
-    (idle, placed.iter().filter(|&&a| !have(a)).map(|&a| m.shows(a)).collect())
+    m.models.iter().filter(|(h, (stem, _))| !shown.contains(*h) && !again(stem)).map(|(_, x)| x.0.as_str()).collect()
 }
 
 /// The first eight of `l`, and how many more there are.
@@ -702,9 +695,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     let m = Mod::read(ask.folder, ask.skip)?;
     let mut left = Left::new();
     let mut notes: Vec<String> = m.broken.iter().map(|(f, e)| format!("{f} does not read: {e}")).collect();
-    let (stands, rooms) = stands(&m, &mut left)?;
-    let (idle, missing) = gaps(&m);
-    let idle: Vec<String> = idle.into_iter().map(String::from).collect();
+    let (stands, rooms, missing) = stands(&m, &mut left)?;
+    let idle: Vec<String> = idle(&m).into_iter().map(String::from).collect();
     let missing: Vec<String> = missing.into_iter().map(|h| format!("0x{h:08X}")).collect();
     let idle_note = (!idle.is_empty()).then(|| {
         format!("no map of the mod places {}, so that is left out. If it takes the place of a model of GTA V, export the .ymap of GTA V that has it into the folder and run this again", some(&idle))
@@ -1003,7 +995,7 @@ mod tests {
             entity("prop_of_the_game", [9.0; 3], [0.0, 0.0, 0.0, 1.0], 5),
         ]);
         let mut left = Left::new();
-        let (l, rooms) = stands(&m, &mut left).unwrap();
+        let (l, rooms, _) = stands(&m, &mut left).unwrap();
         assert_eq!(l.iter().map(|s| (s.model, s.archetype)).collect::<Vec<_>>(), [(joaat("wall"), joaat("house")), (joaat("wall"), joaat("wall"))]);
         near(&l[0].rotation, &back(QUARTER)); // outside it stays as the file has it
         near(&[l[0].lod, l[1].lod], &[80.0, 80.0]);
@@ -1033,19 +1025,21 @@ mod tests {
         let inside = Interior {
             entities: vec![entity("chair", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0), entity("stock_lamp", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0)],
             rooms: Vec::new(), portals: Vec::new(), flags: 0, zones: 0,
-            sets: vec![(joaat("off"), vec![(0, entity("table", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0))])],
+            sets: vec![(joaat("off"), vec![(0, entity("table", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0)), (0, entity("stock_sofa", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0))])],
         };
         // the shell replaces a model that only GTA V's own map places
         let models = ["chair", "table", "wall", "hi@wall", "shell"];
         let types = || vec![archetype("bar", "bar", Some(inside.clone())), archetype("house", "wall", None)];
-        let first = vec![entity("bar", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0), entity("house", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0), entity("stock_tree", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 5)];
+        let first = vec![entity("bar", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0), entity("house", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0), entity("stock_tree", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 5),
+            entity("stock_far", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 1)]; // a stand-in, left out also when the mod has it
         let mut m = a_mod(&models, types(), first);
         let stock = BTreeSet::from([joaat("stock_lamp"), joaat("stock_tree")]);
-        assert_eq!(gaps(&m), (vec!["shell"], stock.clone()));
+        assert_eq!((idle(&m), stands(&m, &mut Left::new()).unwrap().2), (vec!["shell"], stock.clone()));
         // with GTA V's map in the folder it has its place
         m.maps.push(Map { entities: vec![entity("shell", [7.0, 8.0, 9.0], [0.0, 0.0, 0.0, 1.0], 0)], ..Map::default() });
-        assert_eq!(gaps(&m), (vec![], stock));
-        assert!(stands(&m, &mut Left::new()).unwrap().0.iter().any(|s| s.model == joaat("shell") && s.position == [7.0, 8.0, 9.0]));
+        let (l, _, missing) = stands(&m, &mut Left::new()).unwrap();
+        assert!(idle(&m).is_empty() && missing == stock);
+        assert!(l.iter().any(|s| s.model == joaat("shell") && s.position == [7.0, 8.0, 9.0]));
         let l: Vec<String> = (0..10).map(|i| i.to_string()).collect();
         assert_eq!([some(&l), some(&l[..2])], ["0, 1, 2, 3, 4, 5, 6, 7 and 2 more", "0, 1"]);
     }
@@ -1061,7 +1055,7 @@ mod tests {
         place.interior = Some(vec![joaat("on")]);
         let mut m = a_mod(&["chair", "table"], vec![archetype("bar", "bar", Some(inside))], vec![place]);
         let mut left = Left::new();
-        let (l, rooms) = stands(&m, &mut left).unwrap();
+        let (l, rooms, _) = stands(&m, &mut left).unwrap();
         assert_eq!(l.len(), 2);
         // two metres along x become two along y, and the chair turns with the room
         near(&l[0].position, &[10.0, 22.0, 31.0]);
