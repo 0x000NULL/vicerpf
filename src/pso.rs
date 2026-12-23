@@ -2692,6 +2692,13 @@ pub(crate) mod tests {
         psin(&[(0x44, short("a")), (0x4A, u32s(&[0x1234_5678])), (0xC1, [list(1), list(2)].concat())], &[(0xC1, 0x20, two)], 3)
     }
 
+    /// A list of texts and one of three structs.
+    pub(crate) fn text_and_items() -> Vec<u8> {
+        let two: &[_] = &[(0xBDA5_F9F5, 0, 92, 1, 0), (0x100, 0, 68, 0, 0), (0x4C, 16, 92, 3, 0), (0x100, 0, 5, 0, 0xA1)];
+        let list = |bi: u64, n: u8| [&[n, 0, 0, 0, n, 0, 0, 0][..], &bi.to_le_bytes()].concat();
+        psin(&[(0x44, short("a")), (0xA1, u32s(&[10, 20, 30])), (0xC1, [list(1, 1), list(2, 3)].concat())], &[(0xA1, 4, &[(0x62, 0, 21, 0, 0)]), (0xC1, 0x20, two)], 3)
+    }
+
     /// The older form's layout of text is not known: it stays hex.
     #[test]
     fn older_text_stays_hex() {

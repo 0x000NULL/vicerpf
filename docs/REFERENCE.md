@@ -2239,6 +2239,10 @@ load order, on top of what the mods before did:
   it, and the refusal for a missing one gives this game's hash to copy. A path that finds nothing is
   refused too.
 
+- A patch may still give the hex an earlier build showed for a value that is text now. A patch file that does that and
+  also takes an item out (`delete="1"`) or puts one in at its place (`new="1"`) before other changes is refused, as the later
+  changes would hit the wrong items. Write that value as text.
+
 Example: a car mod adds its own line to the list of car files in `vehiclecontent.zmt`. Name the patch after that
 entry, with `.patch.json` on the end. In the list, write the path to the car file without its `.zmt`:
 

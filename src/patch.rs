@@ -402,6 +402,11 @@ fn for_older(doc: &Doc, op: &Value) -> bool {
     })
 }
 
+/// Whether the XML takes an item out or puts one in at its place.
+fn moves_items(xml: &str) -> bool {
+    roxmltree::Document::parse(xml).is_ok_and(|d| d.descendants().any(|n| ["delete", "new"].iter().any(|a| matches!(n.attribute(*a), Some("1" | "true")))))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Form {
     Pso,
@@ -483,10 +488,21 @@ pub fn apply(file: &Path, original: &[u8], mut bytes: Vec<u8>, mut virt: u64, na
                         for part in old.chunk_by(|a, b| a == b) {
                             let r = from..from + part.len();
                             let xml = shown(&d, v)?;
-                            let new = put(&d, v, &xml, r.clone()).or_else(|e| {
+                            let step = |x: &str| Ok((put(&d, v, x, r.clone())?, r.end < run.len() && moves_items(&changed(x, r.clone())?)));
+                            let (new, moves) = step(&xml).or_else(|e: anyhow::Error| {
                                 let forms = if part[0] { before(&d, v, &xml) } else { Vec::new() };
-                                forms.iter().filter(|(_, doc)| run[r.clone()].iter().all(|op| for_older(doc, op))).find_map(|(x, _)| put(&d, v, x, r.clone()).ok()).ok_or(e)
+                                forms.iter().filter(|(_, doc)| run[r.clone()].iter().all(|op| for_older(doc, op))).find_map(|(x, _)| step(x).ok()).ok_or(e)
                             })?;
+                            // the entry is read again for the next part, where an item taken out is gone and a new pair of a
+                            // map is at its key's place: `Item[2]` would be another item than the patch means
+                            if moves {
+                                let hex = i + old.iter().position(|&o| o).unwrap() + 1;
+                                return Err(e.context(format!(
+                                    "{}: the patches up to {} take an item out (delete=\"1\") or put one in (new=\"1\"), and patch {hex} gives a value as the hex an earlier build showed. Both in one file would change the wrong items. Write patch {hex} for the entry as `vicerpf convert` shows it now, as text and not hex",
+                                    file.display(),
+                                    i + r.end
+                                )));
+                            }
                             if v > 0 {
                                 v = (v + new.len() as u64).saturating_sub(d.len() as u64);
                             }
@@ -637,6 +653,41 @@ mod tests {
         for v in [serde_json::json!([hex, first("vrcar1"), hash]), serde_json::json!([first("vrcar1"), hex, hash, hex])] {
             assert_eq!(run(v).unwrap(), was.replace("<Item>a<", "<Item>vrcar1<").replace("0x12345678", "0x9ABCDEF0"));
         }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A change for the older form splits the run, and the entry is read again in between: an item taken out or put in
+    /// before that would move the ones the later changes name.
+    #[test]
+    fn a_split_run_does_not_move_items() {
+        let d = tmp("split");
+        let data = crate::pso::tests::text_and_items();
+        let run = |v: Value| apply(&patch(&d, "p", serde_json::json!({ "patches": v })), &data, data.clone(), 0, "cars.zmt").map(|r| crate::pso::to_xml(&r.0, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap());
+        let list = "01000000010000000100000000000000";
+        let hex = serde_json::json!({ "xpath": "/*/_0xBDA5F9F5", "set": list, "expect": list });
+        let text = serde_json::json!({ "xpath": "/*/_0xBDA5F9F5/Item", "set": "b" });
+        let delete = serde_json::json!({ "xpath": "/*/_0x0000004C/Item[1]/@delete", "set": "1" });
+        let five = serde_json::json!({ "xpath": "/*/_0x0000004C/Item[2]/_0x00000062", "set": "5" });
+        let was = crate::pso::to_xml(&data, 0, &crate::psin::Dict(&|_| None)).unwrap().unwrap();
+        let item = |n: u32| format!("    <Item type=\"_0x000000A1\">\n      <_0x00000062>{n}</_0x00000062>\n    </Item>\n");
+        assert!(was.contains(&[item(10), item(20), item(30)].concat()), "{was}");
+        let want = was.replace(&[item(10), item(20)].concat(), &item(5)).replace("n=\"3\"", "n=\"2\"");
+        // with the text as it is shown now, or with nothing after the one that takes an item out
+        assert_eq!(run(serde_json::json!([delete, text, five])).unwrap(), want.replace("<Item>a<", "<Item>b<"));
+        assert_eq!(run(serde_json::json!([hex, five, delete])).unwrap(), want);
+        let new = |at: &str| serde_json::json!({ "xpath": "/*/_0x0000004C/Item[1]", "replace": format!("<Item new=\"1\" type=\"_0x000000A1\"><_0x00000062>1</_0x00000062></Item>{at}") });
+        for (v, n) in [
+            (serde_json::json!([delete, hex, five]), "patches up to 1 "),
+            (serde_json::json!([hex, five, delete, hex, five]), "patches up to 3 "),
+            (serde_json::json!([new(item(10).trim()), hex, five]), "patches up to 1 "),
+        ] {
+            let e = format!("{:#}", run(v).unwrap_err());
+            assert!(e.contains(n) && e.contains("as text and not hex"), "{e}");
+        }
+        // an added item goes last, and moves none
+        let add = serde_json::json!({ "xpath": "/*/_0x0000004C", "add": "<Item type=\"_0x000000A1\"><_0x00000062>40</_0x00000062></Item>" });
+        let all = was.replace(&[item(20), item(30)].concat(), &[item(5), item(30), item(40)].concat()).replace("n=\"3\"", "n=\"4\"");
+        assert_eq!(run(serde_json::json!([add, hex, five])).unwrap(), all);
         let _ = std::fs::remove_dir_all(d);
     }
 
