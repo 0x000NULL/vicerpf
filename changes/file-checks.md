@@ -20,3 +20,5 @@
 - **Changed for scripts:** `extract` and `convert` leave a file that is there with other contents as it is, name it, write the
   rest and exit 1. `--overwrite` writes over it. The same contents again is no error. `tui` has the flag too, and the MCP
   `extract` and `convert` have `overwrite`.
+- **Changed for scripts:** `replace`, `delete`, `rename`, `add` and `repack` stop with exit 1 when a file is there at `-o`, and
+  leave it as it is. `--overwrite` writes over it. The MCP `patch` does the same and has `overwrite`.

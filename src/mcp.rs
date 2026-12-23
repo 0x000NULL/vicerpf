@@ -46,13 +46,14 @@ fn tools(writes: bool) -> Value {
           "inputSchema": { "type": "object", "required": ["mod", "dest"], "properties": {
             "mod": { "type": "string", "description": "the mod folder, below the folder the server was given with --out" },
             "dest": { "type": "string", "description": "the folder to write the archives to, below the folder the server was given with --out" } } } },
-        { "name": "patch", "description": "A copy of an archive with one entry replaced by a file, or added (add), written to dest. A new model or other resource needs an RSC8 file (as `vicerpf cat --loose` writes it) or a VRES file. The game folder is not changed.",
+        { "name": "patch", "description": "A copy of an archive with one entry replaced by a file, or added (add), written to dest. A new model or other resource needs an RSC8 file (as `vicerpf cat --loose` writes it) or a VRES file. An archive that is there at dest stays as it is and is an error, unless overwrite. The game folder is not changed.",
           "inputSchema": { "type": "object", "required": ["archive", "entry", "file", "dest"], "properties": {
             "archive": { "type": "string", "description": "the archive, relative to the game folder: common.rpf, or a nested one" },
             "entry": { "type": "string", "description": "the entry's name in that archive: data/version.txt" },
             "file": { "type": "string", "description": "the new contents, below the folder the server was given with --out" },
             "dest": { "type": "string", "description": "the archive file to write, below the folder the server was given with --out" },
-            "add": { "type": "boolean", "description": "add the entry instead of replacing one (default false)" } } } },
+            "add": { "type": "boolean", "description": "add the entry instead of replacing one (default false)" },
+            "overwrite": { "type": "boolean", "description": "write over an archive that is there at dest (default false)" } } } },
     ]);
     let tools = list.as_array_mut().unwrap();
     if !writes {
@@ -313,6 +314,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             };
             let (chain, a, c) = change;
             let label = a.label.clone();
+            crate::new_archive(&chain, &a, &dest, overwrite)?;
             ctx.write(chain, a, vec![c], &dest)?;
             Ok(format!("{} written: {entry} {} in {label}, read back the same", dest.display(), if args.get("add").and_then(Value::as_bool).unwrap_or(false) { "added" } else { "replaced" }))
         }
@@ -553,7 +555,8 @@ mod tests {
         std::fs::remove_dir_all(&t).unwrap();
     }
 
-    /// `extract` and `convert` leave a file that is there with other contents as it is; `overwrite` writes over it, for
+    /// `extract` and `convert` leave a file that is there with other contents as it is, `patch` any archive that is
+    /// there; `overwrite` writes over it, for
     /// that call only.
     #[test]
     fn an_agent_leaves_other_files() {
@@ -582,6 +585,14 @@ mod tests {
             std::fs::write(o.join(file), "my work").unwrap();
             run(false).unwrap_err();
         }
+        std::fs::write(o.join("new.txt"), "new").unwrap();
+        let patch = |over: bool| call(&ctx, &g, Some(&o), "patch", &json!({ "archive": "x.rpf", "entry": "new.txt", "file": "new.txt", "dest": "p.rpf", "add": true, "overwrite": over }));
+        std::fs::write(o.join("p.rpf"), "my archive").unwrap();
+        let e = patch(false).unwrap_err().to_string();
+        assert!(e.contains("p.rpf is there"), "{e}");
+        assert_eq!(std::fs::read(o.join("p.rpf")).unwrap(), b"my archive");
+        patch(true).unwrap();
+        assert!(std::fs::read(o.join("p.rpf")).unwrap().starts_with(b"9FPR"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

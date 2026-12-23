@@ -1269,7 +1269,7 @@ vicerpf --json ls common.rpf | jq -r 'select(.size > 100000) | .path'
 tools, so an AI agent can browse the package; the paths it gives stay below the game folder. It writes
 nothing unless started with `--out <folder>`: then `extract` is offered and `convert` takes an `out`
 (textures and sounds written), both only below that folder, and the tools that write are marked
-destructive. With `--out` it also offers `check` (a mod folder or zip below it, checked as `mod check` does, its
+destructive. `extract`, `convert` and `patch` leave a file that is there, unless the call has `overwrite`. With `--out` it also offers `check` (a mod folder or zip below it, checked as `mod check` does, its
 errors and warnings returned), `pack` (a mod folder packed as `mod pack` does, into `dest`) and `patch` (a copy of
 `archive` with `entry` replaced by `file`, or added with `add`, written to `dest`). Their `mod`, `file` and `dest` are
 paths below `--out`. Nothing is written in the game folder: `--out` may not be in it, and when `--out` is a folder above
@@ -1290,6 +1290,9 @@ vicerpf replace data.rpf/data/credits/credits.rpf/scroll_final/writing.zmt writi
 vicerpf delete  textures.rpf/textures/ui/ui_pausemenu.rpf/pausemenu_map.ztd -o mods/textures.rpf
 vicerpf rename  common.rpf/data/hello.txt hi.txt -o mods/common.rpf
 ```
+
+Each line reads the archive you name first and writes a new one to `-o`. If a file is there already, the command stops, leaves
+it as it is and exits 1. `--overwrite` writes over it. `-o` can't be the archive being read, with or without the flag.
 
 `delete` takes an entry out. `rename` gives one another name: it keeps its contents, its type and its other
 columns. In a mod, a file named `<entry>.delete` (empty) takes the entry out, and `<entry>.rename`, holding the

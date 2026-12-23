@@ -721,6 +721,9 @@ enum Cmd {
         /// The archive to write (a copy of the outermost archive)
         #[arg(short, long)]
         out: PathBuf,
+        /// Write over an archive that is there already (without it that is an error)
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Write a copy of an archive with an entry taken out (nested archives included)
     Delete {
@@ -729,6 +732,9 @@ enum Cmd {
         /// The archive to write (a copy of the outermost archive)
         #[arg(short, long)]
         out: PathBuf,
+        /// Write over an archive that is there already (without it that is an error)
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Write a copy of an archive with an entry renamed: it keeps its contents
     Rename {
@@ -739,6 +745,9 @@ enum Cmd {
         name: String,
         #[arg(short, long)]
         out: PathBuf,
+        /// Write over an archive that is there already (without it that is an error)
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Write a copy of an archive with a file added (or the entry of that name replaced)
     Add {
@@ -749,6 +758,9 @@ enum Cmd {
         file: PathBuf,
         #[arg(short, long)]
         out: PathBuf,
+        /// Write over an archive that is there already (without it that is an error)
+        #[arg(long)]
+        overwrite: bool,
         /// Take the other columns of this entry of the archive, of the same type (a stock prop's, for a new prop)
         #[arg(long)]
         like: Option<String>,
@@ -763,6 +775,9 @@ enum Cmd {
         dir: PathBuf,
         #[arg(short, long)]
         out: PathBuf,
+        /// Write over an archive that is there already (without it that is an error)
+        #[arg(long)]
+        overwrite: bool,
         /// The folder's files are the only entries: a new archive, laid out (columns, encryption) as `archive` is
         #[arg(long)]
         only: bool,
@@ -1890,28 +1905,32 @@ fn run(cli: Cli) -> Result<()> {
             }
             package::print_diff(&d, json)
         }
-        Cmd::Replace { path, file, out } => {
+        Cmd::Replace { path, file, out, overwrite } => {
             let (chain, a, e) = ctx.chain(&path)?;
+            new_archive(&chain, &a, &out, overwrite)?;
             let e = e.context("name an entry, not an archive")?;
             let (virt, bytes) = modpack::resource_file(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
             let c = write::Change { virt, name: e.name, hash32: e.hash32, ty: e.ty, bytes, raw: e.ty == Some(0) };
             ctx.write(chain, a, vec![c], &out)
         }
-        Cmd::Delete { path, out } => {
+        Cmd::Delete { path, out, overwrite } => {
             let (chain, a, e) = ctx.chain(&path)?;
+            new_archive(&chain, &a, &out, overwrite)?;
             let e = e.context("name an entry, not an archive")?;
             ctx.write_edits(chain, a, Vec::new(), &write::Edits { delete: vec![(e.name, e.ty)], ..Default::default() }, &out)
         }
-        Cmd::Rename { path, name, out } => {
+        Cmd::Rename { path, name, out, overwrite } => {
             let (chain, a, e) = ctx.chain(&path)?;
+            new_archive(&chain, &a, &out, overwrite)?;
             let e = e.context("name an entry, not an archive")?;
             let name = ctx.new_name(&e, &path, &name)?.context("give the entry's new name")?;
             let (new, _, hash32) = write::naming(&ctx.exe, &name);
             ctx.write_edits(chain, a, Vec::new(), &write::Edits { rename: vec![((e.name, e.ty), new, hash32)], ..Default::default() }, &out)
         }
-        Cmd::Add { archive, name, file, out, like, textures } => {
+        Cmd::Add { archive, name, file, out, overwrite, like, textures } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
+            new_archive(&chain, &a, &out, overwrite)?;
             let (virt, bytes) = modpack::resource_file(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
             let (name, ty, hash32) = write::naming(&ctx.exe, &name);
             let mut edits = write::Edits::default();
@@ -1925,10 +1944,10 @@ fn run(cli: Cli) -> Result<()> {
             }
             ctx.write_edits(chain, a, vec![write::Change { virt, name, hash32, ty, bytes, raw: ty == Some(0) }], &edits, &out)
         }
-        Cmd::Repack { archive, dir, out, only, like } => {
+        Cmd::Repack { archive, dir, out, overwrite, only, like } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
-            not_the_source(&chain, &a, &out)?;
+            new_archive(&chain, &a, &out, overwrite)?;
             let (changes, delete) = ctx.repack_changes(&a, &dir, only)?;
             let mut edits = write::Edits { delete, ..Default::default() };
             if let Some(l) = like {
@@ -2506,6 +2525,14 @@ impl Ctx {
 fn not_the_source(chain: &[(Archive, Entry)], a: &Archive, out: &Path) -> Result<()> {
     let top = chain.first().map_or(&a.path, |c| &c.0.path);
     ensure!(!mods::one_file(out, top)?, "{} is the archive being read: write to another file", out.display());
+    Ok(())
+}
+
+/// An error when `out`, the archive a command is to write, is the one it reads (`not_the_source`), or is a file that is
+/// there and `overwrite` isn't given. A device or a pipe is no such file.
+pub(crate) fn new_archive(chain: &[(Archive, Entry)], a: &Archive, out: &Path, overwrite: bool) -> Result<()> {
+    not_the_source(chain, a, out)?;
+    ensure!(overwrite || !out.is_file(), "{} is there and stays as it is: --overwrite writes over it", out.display());
     Ok(())
 }
 
@@ -3510,6 +3537,26 @@ mod tests {
         let (dir, start) = if cfg!(windows) { (".", "nul.") } else { ("/dev", "null.") };
         let left = std::fs::read_dir(dir).unwrap().filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().to_lowercase().starts_with(start)).count();
         assert_eq!(left, 0);
+    }
+
+    /// The archive a command writes is a new file, or the null device: one that is there needs `--overwrite`, and the
+    /// archive being read is refused with it too.
+    #[test]
+    fn an_archive_that_is_there_needs_overwrite() {
+        let r = Repack::new("there", &[(H, Some(1), b"types")], &[]);
+        let a = Archive::open(&r.ctx.exe, &r.dir.join("a.rpf")).unwrap();
+        let out = r.dir.join("out.rpf");
+        new_archive(&[], &a, &out, false).unwrap();
+        new_archive(&[], &a, Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" }), false).unwrap();
+        std::fs::write(&out, b"another archive").unwrap();
+        let e = new_archive(&[], &a, &out, false).unwrap_err().to_string();
+        assert!(e.contains("out.rpf is there") && e.contains("--overwrite"), "{e}");
+        new_archive(&[], &a, &out, true).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"another archive");
+        for over in [false, true] {
+            let e = new_archive(&[], &a, &r.dir.join("a.rpf"), over).unwrap_err().to_string();
+            assert!(e.contains("is the archive being read"), "{e}");
+        }
     }
 
     /// An edit that is refused leaves the file it would have written over as it was, and no other file.

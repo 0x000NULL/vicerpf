@@ -191,6 +191,15 @@ fn new_models_on_the_command_line() {
     assert_eq!(id(&only), vicerpf_core::hash::name64("vh_extra"));
     assert_eq!(id(&added), id(Path::new(&rpf)));
 
+    // an archive that is there is written over only with --overwrite
+    let there = d.join("there.rpf");
+    std::fs::write(&there, b"another archive").unwrap();
+    let (code, err) = run(&["--exe", &exe, "add", "--out", &s(&there), &rpf, new, &s(&model), "--like", stock]);
+    assert!(code == 1 && last_line(&err).contains("--overwrite"), "{code} {err}");
+    assert_eq!(std::fs::read(&there).unwrap(), b"another archive");
+    ok(&["--exe", &exe, "add", "--overwrite", "--out", &s(&there), &rpf, new, &s(&model), "--like", stock]);
+    assert!(std::fs::read(&there).unwrap().starts_with(b"9FPR"));
+
     std::fs::create_dir_all(d.join("text")).unwrap();
     std::fs::write(d.join("text/a.txt"), b"a").unwrap();
     let (code, err) = run(&["--exe", &exe, "repack", "--out", &s(&d.join("no.rpf")), &rpf, &s(&d.join("text")), "--like", stock]);

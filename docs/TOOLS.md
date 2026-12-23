@@ -18,6 +18,9 @@ mods for players is in [LAUNCHERS.md](LAUNCHERS.md); this page is what every com
 rest, count it as failed and exit 1. If your tool runs them again into the same folder and wants the new contents,
 pass `--overwrite`. The same contents again is exit 0.
 
+`replace`, `delete`, `rename`, `add` and `repack` stop with exit 1 when a file is there at `-o`, whatever is in it, and
+leave it as it is. `--overwrite` writes over it. If your tool writes the same archive on every run, pass it.
+
 ## Errors
 
 An error is one line, the last one on stderr: `error: ` and then the whole reason, its causes joined by `: ` and
