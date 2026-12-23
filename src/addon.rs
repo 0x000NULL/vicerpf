@@ -407,7 +407,7 @@ fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>) -> Result<(Own
     let h = s.handling.as_ref().map(|(p, t)| gta5::handling(t, Some(&s.handling_id), new).with_context(|| p.display().to_string())).transpose()?;
     let ops = h.iter().flat_map(|h| h.patch["patches"].as_array().cloned().unwrap_or_default()).collect();
     // a body has its roof on it: the donor's would sit on top. A bike's shop has mudguards and exhausts for its own frame
-    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.bike, handling: ops }, v, h))
+    Ok((Own { record: v.record.clone(), colour, without: vec![joaat("roof")], bare: v.bike, wraps: false, handling: ops }, v, h))
 }
 
 /// What no field stands for: the parts the new car has from its donor, and the ones it has none of.

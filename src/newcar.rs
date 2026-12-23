@@ -26,7 +26,7 @@ const KIT: &str = "_0x78814510";
 const LAYOUT: &str = "_0x51019114";
 const PART: &str = "_0x0CAEF606";
 const ELEMENT: &str = "_0x77F2B89E";
-/// A wrap: it names its picture, an item of the car's vehicleinfostr.
+/// A wrap: its `data` names its picture, an item of the car's vehicleinfostr.
 const WRAP: &str = "_0x44CC9D8C";
 const CLASS_ITEMS: [&str; 2] = ["_0x35113883", "_0x06B510A2"];
 // lists
@@ -93,6 +93,12 @@ fn body_name(new: &str) -> String {
     format!("{new}_body")
 }
 
+/// The new car's own name for an item the donor has as `old`, a hash as the XML shows it. None for an item without a name.
+fn own_name(new: &str, old: &str) -> Option<u32> {
+    let old = u32::from_str_radix(old.strip_prefix("0x")?, 16).ok().filter(|h| *h != 0)?;
+    Some(joaat(&format!("{new}_{old:08x}")))
+}
+
 /// The text label of the new car's shown name.
 pub fn label(new: &str) -> String {
     format!("{new}_name")
@@ -156,6 +162,17 @@ impl Edits {
         Ok(())
     }
 
+    /// Gives each text in `item` that is a name in `names` the new one, but for those in a field of `KEPT`.
+    fn names(&mut self, item: Node, names: &HashMap<&str, String>) {
+        for t in item.descendants().filter(Node::is_text) {
+            if let Some(new) = names.get(t.text().unwrap_or("").trim()) {
+                if !t.ancestors().any(|a| KEPT.contains(&a.tag_name().name())) {
+                    self.0.push((t.range(), new.clone()));
+                }
+            }
+        }
+    }
+
     /// Gives an `<Item>` of a plain list a new text.
     fn put(&mut self, item: Node, value: &str) {
         self.0.push((item.range(), format!("<Item>{value}</Item>")));
@@ -196,6 +213,8 @@ pub struct Info {
     pub bytes: Vec<u8>,
     /// the class number the game sorts the car under
     pub class: u32,
+    /// the pictures its wraps name, still under the donor's names
+    pictures: HashSet<String>,
 }
 
 /// The car record of `donor` in its file.
@@ -222,6 +241,9 @@ pub struct Own {
     pub without: Vec<u32>,
     /// the shop loses every part that has a model, but for the chassis: they are made for the donor's body
     pub bare: bool,
+    /// the car keeps the donor's wraps, under names of its own. They are made for the donor's body, so only a car with
+    /// that body can have them
+    pub wraps: bool,
     /// changes to the new handling record
     pub handling: Vec<Value>,
 }
@@ -233,8 +255,8 @@ fn entries<'a, 'i>(n: Node<'a, 'i>, l: &str) -> impl Iterator<Item = Node<'a, 'i
 
 /// The names of the wraps in a car's file, and of every item that names one of them, straight or through another item.
 /// The game loads and drops their pictures with the car. A copy that shares a picture's name with its donor can be left
-/// with the picture of a car that is gone, and the game crashes on it. So a new car has no wraps. A name of 0 is no name:
-/// every empty field reads the same.
+/// with the picture of a car that is gone, and the game crashes on it. So a new car has none of these under the donor's
+/// names. A name of 0 is no name: every empty field reads the same.
 fn wraps<'a>(list: &[Node<'a, '_>]) -> HashSet<&'a str> {
     let name = tag("name");
     let real = |n: &&str| !n.is_empty() && *n != NO_NAME;
@@ -248,6 +270,34 @@ fn wraps<'a>(list: &[Node<'a, '_>]) -> HashSet<&'a str> {
         }
         out.extend(more);
     }
+}
+
+/// The items of `list` whose name is in `among` and that `from` names, straight or through another one of them, without
+/// those in `keep`.
+fn reached<'a, 'i>(list: &[Node<'a, 'i>], keep: &[Node<'a, 'i>], from: Vec<&'a str>, among: &HashSet<&str>) -> Vec<Node<'a, 'i>> {
+    let name = tag("name");
+    let (mut out, mut seen, mut todo) = (Vec::new(), HashSet::new(), from);
+    while let Some(n) = todo.pop() {
+        if !among.contains(n) || !seen.insert(n) {
+            continue;
+        }
+        for i in list.iter().filter(|i| text(**i, &name) == n && !keep.contains(i)) {
+            out.push(*i);
+            todo.extend(texts(*i));
+        }
+    }
+    out
+}
+
+/// Every text in an item.
+fn texts<'a>(i: Node<'a, '_>) -> Vec<&'a str> {
+    i.descendants().filter(Node::is_text).filter_map(|t| t.text()).map(str::trim).collect()
+}
+
+/// The new car's own names for `items`, by the names they have.
+fn own_names<'a>(items: &[Node<'a, '_>], new: &str) -> HashMap<&'a str, String> {
+    let name = tag("name");
+    items.iter().filter_map(|i| { let old = text(*i, &name); Some((old, format!("0x{:08X}", own_name(new, old)?))) }).collect()
 }
 
 /// Gives the new car a chassis part and a body element of its own, which name its own model: the donor's name the
@@ -273,7 +323,8 @@ fn own_body(e: &mut Edits, list: &[Node], layout: Node, donor: &str, new: &str, 
 }
 
 /// `donor`'s vehicleinfo cut to its record, its first kit that has a layout and that kit's first layout, all three
-/// under `new`'s names. Everything else in them stays the donor's, but for the wraps and what `own` changes.
+/// under `new`'s names. Everything else in them stays the donor's, but for the wraps and what `own` changes. The wraps go,
+/// or with `own.wraps` come along: each one the car, its kit or its layout names, and the parts it is in.
 pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info> {
     let x = xml(d)?;
     let doc = Document::parse(&x)?;
@@ -282,6 +333,8 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
     let kits: Vec<_> = list.iter().copied().filter(|i| is(i, KIT) && text(*i, KIT_CAR) == model_hex(donor)).collect();
     ensure!(!kits.is_empty(), "it has no kit of {donor}: pick another car to copy");
     let name = tag("name");
+    // In cometretro, declasse500, devanity, hermes, jugular and stallion a layout's label is the same value as the name of a
+    // part with a wrap, and `Edits::names` would rename it. It is never the first layout, the one taken here.
     let layout = |kit: Node| list.iter().copied().find(|i| is(i, LAYOUT) && text(*i, LAYOUT_KIT) == text(kit, &name));
     let (kit, layout) = kits.iter().find_map(|k| Some((*k, layout(*k)?))).with_context(|| format!("it has no layout for a kit of {donor}: pick another car to copy"))?;
 
@@ -289,14 +342,22 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
     let mut keep = vec![car, kit, layout];
     // the parts the car loses, and the one that gets a new name
     let (wraps, mut without, mut chassis) = (wraps(&list), Vec::new(), None);
+    // the items with a wrap that it keeps, and their new names
+    let (mut wrapped, mut names) = (Vec::new(), HashMap::new());
     if let Some(own) = own {
         let [body, part] = own_body(&mut e, &list, layout, donor, new, own)?;
         keep.extend([list[body], list[part]]);
+        if own.wraps {
+            wrapped = reached(&list, &keep, keep.iter().flat_map(|i| texts(*i)).collect(), &wraps);
+            names = own_names(&wrapped, new);
+            // these two have a name of their own already
+            names.retain(|n, _| ![body, part].iter().any(|i| text(list[*i], &name) == *n));
+        }
         // the part stays, so a wrap in it goes on its own. A wrap in the body element stops the copy below.
         let body = text(list[body], &name);
         for i in entries(list[part], &tag("elements")) {
             let t = i.text().unwrap_or("").trim();
-            if t != body && wraps.contains(t) {
+            if t != body && wraps.contains(t) && !names.contains_key(t) {
                 e.delete(i);
             }
         }
@@ -318,11 +379,14 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
             let t = i.text().unwrap_or("").trim();
             if chassis == Some(t) {
                 e.put(i, &hash(&chassis_name(new)));
-            } else if wraps.contains(t) || at == layout && without.contains(&t) || at == kit && worn.contains(&t) {
+            } else if wraps.contains(t) && !names.contains_key(t) || at == layout && without.contains(&t) || at == kit && worn.contains(&t) {
                 e.delete(i);
             }
         }
     }
+    let pictures = wrapped.iter().filter(|i| is(i, WRAP)).map(|i| text(*i, &tag("data")).to_string()).collect();
+    keep.extend(&wrapped);
+    keep.iter().for_each(|i| e.names(*i, &names));
     for i in &list {
         if !keep.contains(i) {
             e.delete(*i);
@@ -346,13 +410,13 @@ pub fn info(d: &[u8], donor: &str, new: &str, own: Option<&Own>) -> Result<Info>
     let made = xml(&cut)?;
     for i in items(&Document::parse(&made)?, ITEMS)? {
         if let Some(f) = i.descendants().find(|f| f.is_element() && f.text().is_some_and(|t| wraps.contains(t.trim()))) {
-            bail!("the {} of {donor} names a wrap in {}, and a new car has none: pick another car to copy", i.attribute("type").unwrap_or("item"), f.tag_name().name());
+            bail!("the {} of {donor} names a wrap in {}, and it can't have a name of its own there: pick another car to copy", i.attribute("type").unwrap_or("item"), f.tag_name().name());
         }
     }
     // the handling and model names below the layout, and what the cut leaves in the file
     let mut bytes = cut.clone();
     rename(&mut bytes, donor, new);
-    Ok(Info { bytes: put_back(&cut, bytes, &KEPT)?, class })
+    Ok(Info { bytes: put_back(&cut, bytes, &KEPT)?, class, pictures })
 }
 
 /// Gives `fields` of `d`, and everything in them, the text they have in `before`, the same file before `rename`.
@@ -393,20 +457,42 @@ pub fn class(d: &[u8], donor: &str, new: &str) -> Result<Vec<u8>> {
     own_models(put(d, &e.apply(&x))?, donor, new)
 }
 
-/// One of the files the game loads and drops with a car, cut to the items under the car's own name. Any other item has a
-/// name the donor's own file also has, and the game can keep the one of the two that is dropped first.
-fn own_items(d: &[u8], donor: &str) -> Result<Vec<u8>> {
+/// One of the files the game loads and drops with a car, cut to the items under the car's own name and the pictures the
+/// new car's wraps name, which get names of `new`. Any other item has a name the donor's own file also has, and the game
+/// can keep the one of the two that is dropped first. Also returns the new names of the pictures, by their old ones.
+fn own_items(d: &[u8], donor: &str, new: &str, pictures: &HashSet<String>) -> Result<(Vec<u8>, HashMap<String, String>)> {
     let x = xml(d)?;
     let doc = Document::parse(&x)?;
     let (name, own) = (tag("name"), model_hex(donor));
     let list = items(&doc, ITEMS)?;
     let mut e = Edits::default();
-    let other: Vec<_> = list.iter().filter(|i| text(**i, &name) != own).collect();
-    ensure!(other.len() < list.len(), "it has no item of {donor}: pick another car to copy");
+    let (mut keep, other): (Vec<_>, Vec<_>) = list.iter().copied().partition(|i| text(*i, &name) == own);
+    ensure!(!keep.is_empty(), "it has no item of {donor}: pick another car to copy");
     if other.is_empty() {
-        return Ok(d.to_vec());
+        return Ok((d.to_vec(), HashMap::new()));
     }
-    other.iter().for_each(|i| e.delete(**i));
+    // a picture that names another item of the file takes it along
+    let among: HashSet<_> = other.iter().map(|i| text(*i, &name)).filter(|n| !n.is_empty() && *n != NO_NAME).collect();
+    let shown = reached(&list, &keep, among.iter().copied().filter(|n| pictures.contains(*n)).collect(), &among);
+    let names = own_names(&shown, new);
+    keep.extend(shown);
+    keep.iter().for_each(|i| e.names(*i, &names));
+    other.iter().filter(|i| !keep.contains(i)).for_each(|i| e.delete(*i));
+    Ok((put(d, &e.apply(&x))?, names.into_iter().map(|(old, new)| (old.to_string(), new)).collect()))
+}
+
+/// Gives the wraps in a new car's file the new names of their pictures. A picture that isn't in the donor's own file keeps
+/// its name.
+fn own_pictures(d: &[u8], names: &HashMap<String, String>) -> Result<Vec<u8>> {
+    let x = xml(d)?;
+    let doc = Document::parse(&x)?;
+    let data = tag("data");
+    let mut e = Edits::default();
+    for i in items(&doc, ITEMS)?.into_iter().filter(|i| is(i, WRAP)) {
+        if let Some(n) = names.get(text(i, &data)) {
+            e.set(i, &data, n)?;
+        }
+    }
     put(d, &e.apply(&x))
 }
 
@@ -417,9 +503,9 @@ fn own_lights(d: &mut [u8], new: &str) -> Result<()> {
     let doc = Document::parse(&x)?;
     let name = tag("name");
     for i in items(&doc, ITEMS)? {
-        let Some(old) = text(i, &name).strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) else { continue };
-        if old != 0 {
-            swap(d, old.to_le_bytes(), joaat(&format!("{new}_{old:08x}")).to_le_bytes());
+        let old = text(i, &name);
+        if let Some(n) = own_name(new, old) {
+            swap(d, u32::from_str_radix(&old[2..], 16)?.to_le_bytes(), n.to_le_bytes());
         }
     }
     xml(d).context("it can't be read once its lights have names of the new car: pick another car to copy")?;
@@ -569,9 +655,15 @@ pub fn package(donor: &Donor, new: &str, shown: &str, own: Option<&Own>) -> Resu
     for (file, bytes) in &donor.other {
         let at = || format!("{METADATA}/{from}/{file}.zmt");
         let lights = file == "lights";
-        let mut bytes = if lights { bytes.clone() } else { own_items(bytes, from).with_context(at)? };
+        let mut bytes = bytes.clone();
         if lights {
             own_lights(&mut bytes, new).with_context(at)?;
+        } else {
+            let (cut, names) = own_items(&bytes, from, new, &info.pictures).with_context(at)?;
+            bytes = cut;
+            if !names.is_empty() {
+                info.bytes = own_pictures(&info.bytes, &names).with_context(|| format!("{METADATA}/{from}/vehicleinfo.zmt"))?;
+            }
         }
         let named = rename(&mut bytes, from, new) > 0;
         let path = |car: &str| joaat(&format!("{car}/{file}")).to_le_bytes();
@@ -799,7 +891,7 @@ pub fn copy(ctx: &Ctx, root: &Path, donor: &str, new: &str, shown: Option<&str>,
     let game = start(ctx, root, new, installed, out)?;
     let from = game.donor(donor)?;
     game.check_new(new)?;
-    let p = package(&from, new, shown.unwrap_or(new), Some(&Own::default()))?;
+    let p = package(&from, new, shown.unwrap_or(new), Some(&Own { wraps: true, ..Own::default() }))?;
     p.write(out, &mods::game_build(root)?)?;
     if ctx.json {
         println!("{}", p.json(out, &from.name));
@@ -980,6 +1072,8 @@ pub(crate) mod tests {
         let layout: &[_] = &[(name, 0, 74, 0, 0), (num(LAYOUT_KIT), 4, 74, 0, 0), (joaat("handling"), 8, 74, 0, 0), (0x71, 12, 21, 0, 0), (num(LAYOUT_PARTS), 16, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(LAYOUT_COLOUR), 32, 21, 0, 0)];
         let part: &[_] = &[(name, 0, 74, 0, 0), (joaat("slot"), 4, 74, 0, 0), (joaat("elements"), 8, 92, 3, 0), (0x100, 0, 74, 0, 0), (0x71, 24, 21, 0, 0)];
         let element: &[_] = &[(name, 0, 74, 0, 0), (0x71, 4, 21, 0, 0), (num(ELEMENT_MODEL), 8, 34, 0, 0)];
+        // its picture is 5, as `PICTURE` has it
+        let wrap: &[_] = &[(name, 0, 74, 0, 0), (joaat("data"), 4, 74, 0, 0), (num(ELEMENT_MODEL), 8, 34, 0, 0)];
         let top: &[_] = &[(num(ITEMS), 0, 92, 1, 0), (0x100, 0, 7, 0, 0)];
         let n = items.len() as u32;
         let root = [&words(&[n, n])[..], &1u64.to_le_bytes()].concat();
@@ -987,7 +1081,7 @@ pub(crate) mod tests {
         blocks.extend(items.into_iter().map(|(t, b)| (num(t), b)));
         assert_eq!(blocks.len() as u64 + 1, first);
         blocks.extend(lists);
-        let sorts = [(0xF1, 16, top), (num(CAR), car_size, &car[..]), (num(KIT), 40, kit), (num(LAYOUT), 40, layout), (num(PART), 32, part), (num(ELEMENT), 16, element), (num(WRAP), 16, element)];
+        let sorts = [(0xF1, 16, top), (num(CAR), car_size, &car[..]), (num(KIT), 40, kit), (num(LAYOUT), 40, layout), (num(PART), 32, part), (num(ELEMENT), 16, element), (num(WRAP), 16, wrap)];
         if loose {
             blocks.push((0x10, vec![0; 16]));
             let (d, virt) = crate::pso::resource::tests::resource(&sorts, (0xE1, &[]), &blocks, 2);
@@ -1047,7 +1141,7 @@ pub(crate) mod tests {
 
     fn an_own() -> Own {
         let handling = json!({ "xpath": "//Item[_0x93DB5464='vrcar1']/_0x00000071", "set": "99" });
-        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], bare: false, handling: vec![handling] }
+        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], bare: false, wraps: false, handling: vec![handling] }
     }
 
     /// The new car's chassis part and body element have names of their own and its model, the kit and the layout name
@@ -1193,14 +1287,14 @@ pub(crate) mod tests {
     fn a_file_dropped_with_the_car_keeps_only_the_items_under_its_name() {
         for loose in [false, true] {
             let d = made(ITEMS, &[a_named(0x11, 1), a_class_item(0, "fast"), a_class_item(0, "other"), a_named(0x22, 2)], loose);
-            let c = own_items(&d, "fast").unwrap();
+            let c = own_items(&d, "fast", "vrcar1", &HashSet::new()).unwrap().0;
             assert_eq!(shown(&c, ITEMS), [(CLASS_ITEMS[0].to_string(), vec![model_hex("fast"), joaat("fast").to_string()])]);
             assert_eq!(c.starts_with(b"RSC8"), loose);
             // one with nothing else stays as it is, byte for byte
             let d = made(ITEMS, &[a_class_item(0, "fast")], loose);
-            assert_eq!(own_items(&d, "fast").unwrap(), d);
+            assert_eq!(own_items(&d, "fast", "vrcar1", &HashSet::new()).unwrap().0, d);
         }
-        has(why(own_items(&listed(ITEMS, &[a_named(0x11, 1)]), "fast")), &["no item of fast", "pick another"]);
+        has(why(own_items(&listed(ITEMS, &[a_named(0x11, 1)]), "fast", "vrcar1", &HashSet::new())), &["no item of fast", "pick another"]);
     }
 
     /// A wrap goes, and so does each part that names it, straight or through another item, from the kit and the layout.
@@ -1242,6 +1336,67 @@ pub(crate) mod tests {
         for own in [None, Some(Own::default())] {
             has(why(info(&d, "fast", "vrcar1", own.as_ref())), &[CAR, "names a wrap in _0x00000300", "pick another car"]);
         }
+    }
+
+    /// The picture the wrap of `wrapped` names.
+    const PICTURE: u32 = 5;
+
+    fn with_wraps() -> Own {
+        Own { wraps: true, ..Own::default() }
+    }
+
+    fn own_hash(old: u32) -> String {
+        hash(&format!("vrcar1_{old:08x}"))
+    }
+
+    /// `car copy` keeps the wraps: the wrap, the part it is in and its picture have names of the new car in both files, and
+    /// so has every place that names them. The other pictures in the donor's file stay out.
+    #[test]
+    fn a_copy_keeps_the_wraps_under_names_of_its_own() {
+        let more = [(0x200, 74, words(&[joaat("fast/vehicleinfostr")]))];
+        let hashes = |n: &[String]| n.join(" ");
+        let (roof, wrap) = (own_hash(joaat("p_roof")), own_hash(joaat("e_roof")));
+        for loose in [false, true] {
+            let own_file = made(ITEMS, &[a_named(0x44, 1), a_class_item(1, "fast"), a_named(PICTURE, 0x33), a_named(0x55, PICTURE)], loose);
+            // on the roof, and on the chassis too
+            for (chassis, want) in [(&["e_seat", "e_body"][..], vec![hash("e_seat"), hash("vrcar1_body")]), (&["e_seat", "e_roof", "e_body"], vec![hash("e_seat"), wrap.clone(), hash("vrcar1_body")])] {
+                let info = body_file(&more, loose, "fast", &["p_seat", "p_chassis", "p_roof"], WRAP, chassis);
+                let d = Donor { info, other: vec![("vehicleinfostr".into(), own_file.clone())], ..donor() };
+                let p = package(&d, "vrcar1", "x", Some(&with_wraps())).unwrap();
+                let file = |f: &str| shown(&p.files[&format!("{METADATA}/vrcar1/{f}.zmt")], ITEMS);
+                let all = file("vehicleinfo");
+                let of = |ty: &str| all.iter().filter(|i| i.0 == ty).map(|i| i.1.clone()).collect::<Vec<_>>();
+                assert_eq!(of(KIT)[0][4], hashes(&[hash("vrcar1_chassis"), roof.clone(), hash("p_seat")]));
+                assert_eq!(of(LAYOUT)[0][4], hashes(&[hash("p_seat"), hash("vrcar1_chassis"), roof.clone()]));
+                let parts = of(PART);
+                assert_eq!(parts.iter().map(|p| (p[0].clone(), p[1].clone(), p[2].clone())).collect::<Vec<_>>(), [(hash("vrcar1_chassis"), hash("chassis"), hashes(&want)), (roof.clone(), hash("roof"), wrap.clone())]);
+                assert_eq!(of(WRAP), [[wrap.clone(), own_hash(PICTURE), model_hex("fast_roof")]]);
+                let pictures = file("vehicleinfostr");
+                assert_eq!(pictures.iter().map(|i| (i.0.as_str(), i.1[0].clone())).collect::<Vec<_>>(), [(CLASS_ITEMS[1], model_hex("vrcar1")), (NAMED, own_hash(PICTURE))], "{loose}");
+                // a car with another body has none of it
+                let p = package(&d, "vrcar1", "x", Some(&Own::default())).unwrap();
+                let file = |f: &str| shown(&p.files[&format!("{METADATA}/vrcar1/{f}.zmt")], ITEMS);
+                assert!(!file("vehicleinfo").iter().any(|i| i.0 == WRAP) && file("vehicleinfostr").len() == 1);
+            }
+        }
+    }
+
+    /// The car's record can name a wrap in a copy that keeps them, but not in a field that keeps the donor's names. A picture
+    /// takes along what it names, and one that isn't in the donor's own file keeps its name.
+    #[test]
+    fn a_wrap_gets_its_new_name_wherever_the_copy_names_it() {
+        let named = |field: u32| wrapped(&[(field, 74, words(&[joaat("e_roof")]))], &["e_seat", "e_body"]);
+        let i = info(&named(0x300), "fast", "vrcar1", Some(&with_wraps())).unwrap();
+        assert_eq!(fields_of(&i.bytes, "vrcar1")["_0x00000300"], own_hash(joaat("e_roof")));
+        assert_eq!(i.pictures, HashSet::from([format!("0x{PICTURE:08X}")]));
+        has(why(info(&named(num(KEPT[1])), "fast", "vrcar1", Some(&with_wraps()))), &[CAR, "names a wrap in", KEPT[1], "pick another car"]);
+        // the picture 0x11 names 0x22, which names it back
+        let d = made(ITEMS, &[a_class_item(1, "fast"), a_named(0x11, 0x22), a_named(0x22, 0x11), a_named(0x33, 0x11)], false);
+        let (new, names) = own_items(&d, "fast", "vrcar1", &HashSet::from(["0x00000011".to_string(), "0x00000077".into()])).unwrap();
+        let of: Vec<_> = shown(&new, ITEMS)[1..].iter().map(|i| (i.1[0].clone(), i.1[2].clone())).collect();
+        assert_eq!(of, [(own_hash(0x11), own_hash(0x22)), (own_hash(0x22), own_hash(0x11))]);
+        assert_eq!(names, HashMap::from([("0x00000011".into(), own_hash(0x11)), ("0x00000022".into(), own_hash(0x22))]));
+        assert_eq!(own_pictures(&i.bytes, &names).unwrap(), i.bytes, "its picture is not one of these");
     }
 
     /// The bytes of an empty name are all over a file, so they never get another name.
@@ -1583,13 +1738,46 @@ pub(crate) mod tests {
         game.check_new("vrcar1").unwrap();
         let cars = game.cars().unwrap();
         let (mut good, mut bad) = (0, BTreeMap::<String, Vec<&str>>::new());
+        let (mut wrapped, mut elsewhere) = (0, Vec::new());
         for car in &cars {
-            match game.donor(car).and_then(|d| package(&d, "vrcar1", "x", Some(&Own::default()))) {
-                Ok(_) => good += 1,
+            match game.donor(car).and_then(|d| Ok((package(&d, "vrcar1", "x", Some(&Own { wraps: true, ..Own::default() }))?, d))) {
+                Ok((p, d)) => {
+                    good += 1;
+                    let file = |f: &str| p.files.get(&format!("{METADATA}/vrcar1/{f}.zmt")).map(|b| xml(b).unwrap());
+                    let (old, new) = (xml(&d.info).unwrap(), file("vehicleinfo").unwrap());
+                    let (old, new) = (Document::parse(&old).unwrap(), Document::parse(&new).unwrap());
+                    let (old, new) = (items(&old, ITEMS).unwrap(), items(&new, ITEMS).unwrap());
+                    // the kit and the layout have as many parts as the donor's
+                    let kit = *new.iter().find(|i| is(i, KIT)).unwrap();
+                    let layout = *new.iter().find(|i| is(i, LAYOUT)).unwrap();
+                    let count = |i: Node, l: &str| entries(i, l).count();
+                    let same = old.iter().filter(|i| is(i, KIT) && text(**i, KIT_CAR) == model_hex(car)).any(|k| {
+                        let on = old.iter().find(|l| is(l, LAYOUT) && text(**l, LAYOUT_KIT) == text(*k, &tag("name")));
+                        on.is_some_and(|l| count(*k, KIT_PARTS) == count(kit, KIT_PARTS) && count(*l, LAYOUT_PARTS) == count(layout, LAYOUT_PARTS))
+                    });
+                    assert!(same, "{car}: the copy has other parts");
+                    // no name of a wrap or of a picture is in both cars
+                    let donors = wraps(&old);
+                    assert!(!new.iter().flat_map(|i| texts(*i)).any(|t| donors.contains(t)), "{car}: a wrap has the donor's name");
+                    let named = |x: &str| -> HashSet<String> {
+                        let x = Document::parse(x).unwrap();
+                        items(&x, ITEMS).unwrap().iter().map(|i| text(*i, &tag("name")).to_string()).filter(|n| n.starts_with("0x") && n != NO_NAME).collect()
+                    };
+                    let theirs = d.other.iter().find(|o| o.0 == "vehicleinfostr").map(|o| named(&xml(&o.1).unwrap())).unwrap_or_default();
+                    let ours = file("vehicleinfostr").map(|x| named(&x)).unwrap_or_default();
+                    assert!(ours.is_disjoint(&theirs), "{car}: a picture has the donor's name");
+                    let shows: Vec<_> = new.iter().filter(|i| is(i, WRAP)).map(|i| text(*i, &tag("data"))).collect();
+                    wrapped += usize::from(!shows.is_empty());
+                    assert!(!shows.iter().any(|n| theirs.contains(*n)), "{car}: a wrap names the donor's picture");
+                    if shows.iter().any(|n| !ours.contains(*n)) {
+                        elsewhere.push(car.as_str());
+                    }
+                }
                 Err(e) => bad.entry(format!("{e:#}").replace(car.as_str(), "<car>")).or_default().push(car),
             }
         }
-        println!("{good} of {} cars can be copied", cars.len());
+        println!("{good} of {} cars can be copied, {wrapped} of them with wraps", cars.len());
+        println!("{} have a wrap whose picture isn't in their own file: {}", elsewhere.len(), elsewhere.join(" "));
         for (why, of) in &bad {
             println!("{} cars: {why}\n  {}", of.len(), of.join(" "));
         }

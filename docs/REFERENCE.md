@@ -1915,9 +1915,9 @@ motorbike. It also stops when a motorbike is given a car to build on, or a car t
 ## New cars
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
-The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike
-and a truck have been in the game with a test loader, without a crash. A copy of the banshee came out black there and
-didn't take paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
+The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike, a truck, a boat and a helicopter have been driven in
+the game without a crash. The copies of the `banshee` and the `double` took yellow paint like the stock ones. No other
+colour has been tried. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
@@ -1927,18 +1927,20 @@ vicerpf mod install <game folder> mycar
 - The first name is a stock car's model name. The second is the new car's: 1 to 15 of `a-z`, `0-9` and `_`.
 - `--shown` is the name players see. Without it they see the new car's name. It goes into the English
   text table only, so a game in another language doesn't show it.
-- The new car has the same model, sound and parts as the stock one, but for the parts that go with a wrap. It has one
-  kit and one layout of it. It gets a car record, a kit, a layout, class items, handling and a shown name of its own.
-- It has none of the stock car's wraps. 86 of the 327 cars wear one as they spawn, so their copy can have a different
-  colour. The game drops their pictures with the car they came with, and it crashed when two cars had pictures of the
-  same name.
+- The new car has the same model, sound and parts as the stock one. It has one kit and one layout of it. It gets a car
+  record, a kit, a layout, class items, handling and a shown name of its own.
+- It has the stock car's wraps too. The wraps, the parts they are in and their pictures get names of the new car. The game
+  drops the pictures with the car they came with, and it crashed when two cars had pictures of the same name. In the game
+  a copy of `banshee` kept its stripes, also after the stock one was gone. The wrap of a copied motorbike hasn't been seen
+  yet.
+- The new car always has the stock car's first layout. The game picks one of a stock car's layouts each time, so the two
+  can spawn with a different colour or wrap.
 - The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling
   records and its label. If the stock car is on the list of light files or the priority list, the new car goes on it
   too. Its three models go in `stream/`.
 - The command stops when the game or an installed mod already has the name, or when the folder of `-o` holds
   something. `--mods <folder>` says which mods folder to look in.
-- It also stops for a stock car it can't copy, such as one with no kit, or one whose record or body names a wrap. The
-  message says why. Pick another one then.
+- It also stops for a stock car it can't copy, such as one with no kit. The message says why. Pick another one then.
 - Game version 1.0.2.1 has room for 350 cars, which is 23 more than it has. `mod install` counts them in the list it would write,
   whichever way the mods change it, and refuses the mod that goes past 350.
 - `mod install` rebuilds `packs.rpf` (4.8 GB) and `data.rpf` (481 MB). It doesn't rebuild `levels.rpf`.
