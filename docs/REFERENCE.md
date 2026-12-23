@@ -1398,27 +1398,24 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   `levels.rpf/levels/americas/vehicles/vehicles_cars_sport.rpf` for the banshee and
   `levels.rpf/levels/americas/vehicles/vehicles_cars_convertible.rpf` for the zion2. In another folder, like `stream`,
   `mod check` gives errors.
-- A body in place of the stock car has not been tried in the game yet. The bodies of three real add-on cars have been
-  driven there, but as new cars next to the stock ones.
+- A body this command writes has not been tried in the game yet.
 - `mod pack` writes the whole 76 GB `levels.rpf` again for it. With `--loose` it writes only the three files, but the car
   may be black that way. A converted prop was.
 - The donor is `banshee` or `zion2`. Without `--donor` a car goes on the one with the closer wheelbase. Neither has rear
-  doors, so the rear doors of a four-door car stay shut. The three cars driven in the game were on a copy of the
-  banshee. None on the zion2 has been tried yet.
-- `--donor stanier` still works, but a car on it looks wrong for now. On a test car in the game the windows couldn't be
-  seen.
+  doors, so the rear doors of a four-door car stay shut.
+- `--donor stanier` still works, but a car on it looks wrong for now: its windows can't be seen.
 - Parts of the body can come out black or in another colour. Each paint vertex keeps the paint zone of
   the donor's closest vertex.
-- The head lamps stay dark on all the cars tried so far, on the banshee and on the stanier.
+- The head lamps stay dark.
 - `--name` gives the files a new name, for a car added next to the donor. That car needs metadata of its own, and this
   command does not write it.
-- The car is sized by its wheelbase and put on the donor's wheels. It says how far off each wheel and each hinge is.
+- The car is sized by its wheelbase and put on the donor's wheels. The wheels are the donor's and stay where that car has
+  them, so they can sit off-center in the arches. It says how far off each wheel and each hinge is.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
   are folded away. Its bones, materials, wheels and collision stay.
 - The trim takes one spot of the donor's textures. The lamps take theirs from the closest places on the donor. Neither
   has pictures of its own. Badges, decals, dials and number plates are left out.
-- Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass, so the windows stay
-  clear at a distance.
+- Some cars draw their windows with a trim material in the lower levels. Those panes go to the glass too.
 - Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
 - GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
 - A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left
@@ -1428,29 +1425,24 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 
 `vicerpf gta5 prop bridge.ydr --game <game folder> --into levels.rpf/<path>/<prop>.zdr -o <mod folder>` puts the shape
 of a static GTA V model in the place of a GTA VI prop. Every copy of that prop on the map gets the new shape. Tried in
-game under larp (2026-12-23), packed without `--loose`: a footbridge, a garage door and some girders were drawn in the
-right shape, with the textures of the props they replaced. The door was black from the front at first, because its
-normals point against its triangles. The command turns such normals now, and the door has its colours from both sides.
-Packed with `--loose` (2026-12-22) the shape was right but all black. The likely reason is that the game takes a model's
-texture list from its row in the archive, and a loose model has no row.
+game under larp (2026-12-23) with an earlier build, packed without `--loose`: a footbridge and a garage door were drawn
+in the right shape, with the textures of the props they replaced. Some GTA V models have normals that point against
+their triangles, and came out black from the front. The command turns such normals. Packed with `--loose` (2026-12-22,
+also an earlier build) the shape was right but all black. The likely reason is that the game takes a model's texture
+list from its row in the archive, and a loose model has no row.
 
 - The prop keeps its own textures, collision and draw distance. So the new shape shows the prop's texture, and you walk
   into the old shape. Pick a prop of about the same size: its file with the box, the radius and the draw distance stays
-  as it is, so a big shape on a small prop can disappear while part of it is still in view. The 37 m footbridge in the
-  place of a phone box was fading at 75 m and gone at 110 m: the phone box has a draw distance of 60 m.
-- Pick a prop that stands still. A prop that moves by itself moves the new shape too: the girders took the place of a
-  fan, and they turned like one.
+  as it is, so a big shape on a small prop can disappear while part of it is still in view. A phone box, for example,
+  has a draw distance of 60 m, which is short for a footbridge.
+- Pick a prop that stands still. A prop that moves by itself, like a fan, moves the new shape too.
 - Where the normals of a part point against its triangles on more than three quarters of its area, it turns the ones that
   do and prints how many.
 - The parts of the `.ydr` become one mesh. The prop needs to have one part too: one with more stops with an error. So
   does a prop without a first set of texture coordinates.
 - All of the prop's levels get the same full shape.
 - The new shape is solid or see-through as the prop's own material is. So a pane of glass needs a glass prop of about its
-  size. This command keeps the glass prop's own texture, and on a glass prop it is only tested offline. What we tried in
-  game is the material of
-  `levels.rpf/levels/americas/props/vfx/vfx_damage_models.rpf/vfx_dm_debris_glass_01.zdr` (broken glass, under 1 m) in
-  new props in a pack, with the colour textures of GTA V mods and their alpha. A door's and a window's panes were
-  see-through from both sides under larp (2026-12-23), a bit pale.
+  size. This command keeps the glass prop's own texture, and on a glass prop it is only tested offline.
 - The most it takes is 65,536 vertices and 65,535 triangles, within 127 m of the model's origin on each axis.
 - The first set of texture coordinates goes into the prop's first set. The other sets and the vertex colours are the
   prop's, from its closest vertex. Where the prop has a tangent stream, its second set gets the coordinates too.
@@ -1463,8 +1455,8 @@ texture list from its row in the archive, and a loose model has no row.
 
 `vicerpf gta5 textures car.ytd -o <mod folder>/data.rpf/<path>/<name>.ztd` turns a GTA V texture dictionary into a
 GTA VI one, with no game folder. The file it writes is a sized resource file (above), so `mod pack` puts it in place
-of the whole entry. Seen in game under larp (2026-12-22): DXT1, DXT5 and A8R8G8B8 textures, on a car's instrument
-cluster. DXT3 and BC7 are only tested offline. We only tried it on `.ytd` files we made ourselves, not on one from GTA V.
+of the whole entry. Seen in game under larp (2026-12-22) with an earlier build: DXT1, DXT5 and A8R8G8B8 textures, on a car's
+instrument cluster. DXT3 and BC7 are only tested offline. We only tried it on `.ytd` files we made ourselves, not on one from GTA V.
 
 - DXT1, DXT3, DXT5, BC7 and A8R8G8B8 textures carry over with their names, sizes and pixels. Nothing is compressed
   again.
@@ -1498,8 +1490,8 @@ adder_livery, my_new_livery
 
 `vicerpf refs <game folder> <path of the model>` lists the textures a GTA VI car uses. Each texture is written as
 `<mod folder>/<store>.ttpf/<16 hex digits>.png`, in the store the game keeps it in. Run `mod check` next: it reports a
-texture its store can't take. Tried in game under larp (2026-12-22) with one picture on two vehicles: on the bulldozer's
-wire mesh its colour and its holes both showed.
+texture its store can't take. Tried in game under larp (2026-12-22) with an earlier build and one picture on two vehicles: on the
+bulldozer's wire mesh its colour and its holes both showed.
 
 - On a part with layers of paint and dirt, only some of your picture may show. On the wastelander's bed the holes showed,
   but the colour did not.
@@ -1522,7 +1514,7 @@ wire mesh its colour and its holes both showed.
   GTA VI may use their channels differently.
 
 `vicerpf gta5 addon <folder> --to banshee` turns a GTA V add-on car into a mod that adds it to GTA VI.
-One add-on car, with its models given by `--body`, has been driven in the game with a test loader. `gta5 addon` making the
+Three added cars, with models given by `--body`, have been driven in the game with a test loader. `gta5 addon` making the
 body from the `.yft` files itself has not been tried in the game yet. No released mod loader can load an added car yet, so the car doesn't work for
 players for now.
 
@@ -1573,9 +1565,9 @@ read, when two files give the same car different values, and when the add-on is 
 ## New cars
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
-No released mod loader can load an added car yet, so the car doesn't work for players for now. Copies of a car, a bike,
-a truck, a boat and a helicopter have been driven in the game with a test loader. `mod install` rebuilds `packs.rpf` for
-it, which needs about 5 GB of free disk.
+No released mod loader can load an added car yet, so the car doesn't work for players for now. Copies of a car, a bike
+and a truck have been driven in the game with a test loader. A copy of the banshee came out black there and didn't take
+paint. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"
@@ -1587,7 +1579,8 @@ vicerpf mod install <game folder> mycar
   text table only, so a game in another language doesn't show it.
 - The new car has the same model, sound and parts as the stock one, but for the parts that go with a wrap. It has one
   kit and one layout of it. It gets a car record, a kit, a layout, class items, handling and a shown name of its own.
-- It has none of the stock car's wraps. The game drops their pictures with the car they came with, and it crashed when
+- It has none of the stock car's wraps. 86 of the 327 cars wear one as they spawn, so their copy can have a different
+  colour. The game drops their pictures with the car they came with, and it crashed when
   two cars had pictures of the same name.
 - The mod folder has the new car's data files (up to six), its lines in three lists of `vehiclecontent.zmt`, its handling
   records and its label. If the stock car is on the list of light files or the priority list, the new car goes on it
