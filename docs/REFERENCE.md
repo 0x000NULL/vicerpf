@@ -1561,6 +1561,8 @@ list from its row in the archive, and a loose model has no row.
 GTA VI. It gets its own name, body and picture, and it walks with the game's own animations. No ped of the game changes.
 Seen in game under larp (2026-12-23): two ped mods stood and walked under their own names. After that, 28 peds of one
 mod with many peds were spawned by name in one game, and all 28 were drawn whole. Dark clothes had light blotches on some.
+Some also had white patches where a badge or a name tag lies on the clothes. That is fixed since, but the fix has not been
+seen in game yet.
 
 ```
 vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_peds
@@ -1572,6 +1574,7 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 2. For a second ped, run it again with the same `-o`. If a mod has more than one ped, the command lists them.
    `--pick <name>` takes one, and `--all` takes every ped of the mod, up to 1,000. The ones it can't make are listed with the reason,
    and the exit code is 1 then. The others are in the folder. A ped that was in the folder before is left as it is.
+   To make those again, give a new folder with `-o`.
 3. Close the game and run `vicerpf ped install "C:\Games\GTA6" my_peds`, as for `ped copy` above. `--install` on
    `addon-ped` does it in one go.
 4. Spawn the ped by its name, with a trainer or a script.
