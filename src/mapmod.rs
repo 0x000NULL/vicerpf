@@ -205,15 +205,17 @@ impl Mod {
     /// Takes what the maps use and the mod does not have from GTA V's files. Gives the files it took, and what to say about
     /// those it could not choose between. What the mod has itself stays the mod's.
     fn fill(&mut self, stock: &Files) -> Result<(Vec<PathBuf>, Vec<String>)> {
-        let (mut taken, mut clash, mut unclear) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+        let (mut taken, mut clash, mut unread, mut unclear) = (Vec::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let mut find = |name: u32, kind: &'static str| match stock.find(name, kind) {
             Ok(p) => p.map(Path::to_path_buf),
             Err(e) => {
-                clash.insert(format!("{e:#}"));
+                let l = if e.is::<std::io::Error>() { &mut unread } else { &mut clash };
+                l.insert(format!("{e:#}"));
                 None
             }
         };
-        let mut twice = BTreeSet::new();
+        // two `.ytyp` files that differ, and on which models
+        let mut twice: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut solid: HashSet<u32> = self.collision.keys().map(|s| joaat(s)).collect();
         let mut todo: Vec<u32> = self.maps.iter().flat_map(|x| &x.entities).filter(|e| full(e)).map(|e| e.archetype).collect();
         // the parts of interiors that are on somewhere
@@ -236,7 +238,7 @@ impl Mod {
                         from = Some(path.to_path_buf());
                     }
                     Ok(None) => {}
-                    Err(e) => _ = twice.insert(format!("{e:#}")),
+                    Err(e) => twice.entry(format!("{e:#}")).or_default().push(format!("0x{name:08X}")),
                 }
             }
             let a = self.types.get(&name);
@@ -294,7 +296,11 @@ impl Mod {
                         find(t, "ytd")
                     } else {
                         stock.find(t, "ytd").unwrap_or_else(|e| {
-                            unclear.insert(format!("{e:#}"));
+                            unclear.insert(if e.is::<std::io::Error>() {
+                                format!("a picture file of the --gta5 folder does not read, so it is not used: {e:#}")
+                            } else {
+                                format!("the --gta5 folder has pictures that don't agree, so none of them are used: {e:#}. Keep the one your game uses and move the other out")
+                            });
                             None
                         }).map(Path::to_path_buf)
                     };
@@ -305,19 +311,31 @@ impl Mod {
                 }
             }
         }
-        clash.extend(twice);
+        let unread: Vec<String> = unread.into_iter().collect();
+        ensure!(unread.is_empty(), "these files of the --gta5 folder do not read: {}", some(&unread));
+        clash.extend(twice.into_iter().map(|(two, models)| format!("{two} (on {})", some(&models))));
         let clash: Vec<String> = clash.into_iter().collect();
         ensure!(clash.is_empty(), "the --gta5 folder has files that don't agree: {}. Keep the one your game uses, which is the one from the newest update, and move the other out", some(&clash));
         taken.sort();
         taken.dedup();
-        let unclear = unclear.into_iter().map(|two| format!("the --gta5 folder has pictures that don't agree, so none of them are used: {two}. Keep the one your game uses and move the other out")).collect();
-        Ok((taken, unclear))
+        Ok((taken, unclear.into_iter().collect()))
     }
 
     /// The model file an archetype shows.
     fn shows(&self, archetype: u32) -> u32 {
         self.types.get(&archetype).map_or(archetype, |a| if a.asset != 0 { a.asset } else { archetype })
     }
+}
+
+/// Stops when one of the folders is in the other, or they are the same: GTA V's files would then count as the mod's own,
+/// and nothing would say that the map has them in it.
+fn keep_apart(folder: &Path, gta5: &Path) -> Result<()> {
+    let (a, b) = match (folder.canonicalize(), gta5.canonicalize()) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => (std::path::absolute(folder)?, std::path::absolute(gta5)?),
+    };
+    ensure!(!a.starts_with(&b) && !b.starts_with(&a), "the mod's folder {} and the --gta5 folder {} are the same, or one is inside the other. Give GTA V's files a folder of their own, outside the mod's", folder.display(), gta5.display());
+    Ok(())
 }
 
 /// The name of a file without its ending, in lower case.
@@ -446,6 +464,8 @@ type Source = std::result::Result<usize, u32>;
 
 /// The pictures of the mod that its models name.
 struct Pictures {
+    /// how many of the `.ytd` files are the mod's own. They come before GTA V's
+    mods: usize,
     /// by the lower-case name: each `.ytd` that has it, and the texture
     stored: HashMap<String, Vec<(usize, Texture)>>,
     /// the name of the PNG made of each, None for one that does not decode
@@ -457,7 +477,8 @@ struct Pictures {
 
 impl Pictures {
     /// The name of the picture `texture`, and whether it has holes, of the model `model`, whose own dictionary is `own`. `prefer` is the joaat of
-    /// the `.ytd` its archetype names, which is looked at first.
+    /// the `.ytd` its archetype names, which is looked at first. When the picture isn't there or in one that goes on from it, any `.ytd` of the mod
+    /// will do, because a mod often has no `.ytyp`. One of GTA V's won't: that is there for another model, and its picture can be another one.
     fn get(&mut self, set: &str, m: &Mod, model: u32, own: &[Texture], prefer: u32, texture: &str) -> Option<(String, bool)> {
         let low = texture.to_lowercase();
         let (source, t) = match own.iter().find(|t| t.name.to_lowercase() == low) {
@@ -465,7 +486,7 @@ impl Pictures {
             None => {
                 let l = self.stored.get(&low)?;
                 let from = |of: u32| l.iter().find(|(i, _)| m.textures[*i].0 == of);
-                let (i, t) = from(prefer).or_else(|| m.lines.get(&prefer)?.iter().find_map(|t| from(*t))).or(l.first())?;
+                let (i, t) = from(prefer).or_else(|| m.lines.get(&prefer)?.iter().find_map(|t| from(*t))).or(l.first().filter(|(i, _)| *i < self.mods))?;
                 (Ok(*i), t)
             }
         };
@@ -885,11 +906,16 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     ensure!((1..=24).contains(&set.len()) && set.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "--name {set}: use 1 to 24 of a to z, 0 to 9 and _");
     crate::mcp::out_allowed(game, out)?;
     ensure!(!out.exists() || out.is_dir() && std::fs::read_dir(out)?.next().is_none(), "{} is there already: give -o a new folder", out.display());
+    if let Some(dir) = ask.gta5 {
+        keep_apart(ask.folder, dir)?;
+    }
     let build = crate::mods::game_build(game)?;
     let mut m = Mod::read(ask.folder, ask.skip)?;
     let mut left = Left::new();
     let mut notes: Vec<String> = m.broken.iter().map(|(f, e)| format!("{f} does not read: {e}")).collect();
     let mut from_gta5 = Vec::new();
+    // `fill` puts GTA V's after these
+    let mods = m.textures.len();
     if let Some(dir) = ask.gta5 {
         let stock = Files::open(dir)?;
         let (taken, unclear) = m.fill(&stock)?;
@@ -928,7 +954,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
             wanted.extend(x.maps.into_iter().filter_map(|t| t.0).map(|t| t.to_lowercase()));
         }
     }
-    let mut pictures = Pictures { stored: HashMap::new(), made: HashMap::new(), files: BTreeMap::new(), lacking: BTreeSet::new() };
+    let mut pictures = Pictures { mods, stored: HashMap::new(), made: HashMap::new(), files: BTreeMap::new(), lacking: BTreeSet::new() };
     for (i, (_, path)) in m.textures.iter().enumerate() {
         let read = std::fs::read(path).map_err(anyhow::Error::from).and_then(|d| ytd::blocks(&d)).and_then(|(v, p)| ytd::dictionary(&v, &p, 0));
         match read {
@@ -1265,7 +1291,7 @@ mod tests {
 
     #[test]
     fn a_solid_part_without_its_picture_is_plain() {
-        let mut p = Pictures { stored: HashMap::new(), made: HashMap::new(), files: BTreeMap::new(), lacking: BTreeSet::new() };
+        let mut p = Pictures { mods: 0, stored: HashMap::new(), made: HashMap::new(), files: BTreeMap::new(), lacking: BTreeSet::new() };
         let own = |holes| Some(("t".to_string(), holes));
         assert_eq!(p.choose("my", own(false), None, "a").unwrap(), Ok("t".into()));
         assert_eq!(p.choose("my", own(true), Some(false), "a").unwrap(), Ok("t".into()));
@@ -1416,6 +1442,27 @@ mod tests {
         std::fs::write(d.join("old/props.ytyp"), ytyp("bench_b", 9)).unwrap();
         let e = made().fill(&Files::open(&d).unwrap()).unwrap_err().to_string();
         assert!(e.matches("lamp.ydr").count() == 2 && e.matches("props.ytyp").count() == 2 && !e.contains("chair"), "{e}");
+        assert!(e.contains(&format!("(on 0x{:08X})", joaat("bench"))), "only the model they differ on: {e}");
+        // one that can't be read is not one that differs
+        let stock = Files::open(&d).unwrap();
+        std::fs::remove_file(d.join("old/lamp.ydr")).unwrap();
+        let e = made().fill(&stock).unwrap_err().to_string();
+        assert!(e.contains("do not read") && e.contains("lamp.ydr") && !e.contains("agree"), "{e}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn gta_vs_files_stay_out_of_the_mods_folder() {
+        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-apart-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&d);
+        for f in ["mod/gta5", "mod2"] {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        let ok = |a: &str, b: &str| keep_apart(&d.join(a), &d.join(b)).is_ok();
+        assert!(ok("mod", "mod2") && ok("mod2", "mod") && ok("mod2", "mod/gta5"), "a name that starts the same is another folder");
+        assert!(!ok("mod", "mod/gta5") && !ok("mod/gta5", "mod") && !ok("mod", "mod") && !ok("mod", "mod2/../mod/gta5"));
+        // folders that are not there
+        assert!(ok("no", "none") && !ok("no", "no/gta5"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1426,11 +1473,17 @@ mod tests {
         let mut m = a_mod(&[], Vec::new(), Vec::new());
         m.textures = [1, 2, 3].map(|h| (h, PathBuf::new())).into();
         m.lines.insert(9, vec![9, 3, 2]);
-        let mut p = Pictures { stored: HashMap::from([("wood".into(), vec![(0, t(4)), (1, t(8)), (2, t(16))])]), made: HashMap::new(), files: BTreeMap::new(), lacking: BTreeSet::new() };
+        let mut p = Pictures { mods: 1, stored: HashMap::from([("wood".into(), vec![(0, t(4)), (1, t(8)), (2, t(16))])]), made: HashMap::new(), files: BTreeMap::new(), lacking: BTreeSet::new() };
         for (prefer, from) in [(2, 1), (9, 2), (7, 0)] {
             _ = p.get("my", &m, 5, &[], prefer, "Wood");
             assert!(p.made.contains_key(&(Ok(from), "wood".into())), "{prefer}");
         }
+        // with none in the mod, GTA V's count only for the models that lead to them
+        (p.mods, p.made) = (0, HashMap::new());
+        _ = p.get("my", &m, 5, &[], 7, "Wood");
+        assert!(p.made.is_empty());
+        _ = p.get("my", &m, 5, &[], 9, "Wood");
+        assert!(p.made.contains_key(&(Ok(2), "wood".into())));
     }
 
     #[test]

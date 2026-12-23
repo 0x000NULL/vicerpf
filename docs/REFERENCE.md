@@ -1652,11 +1652,16 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   V's own archives. The `.ytyp` files say which pictures and collision a model has, and the gtxd files say where the rest
   of its pictures are, so take those along. A gtxd file is named `gtxd.meta` or `gtxd.ymt`, also with something in front
   or `.xml` behind. When the command can't read one it says so, and then export it as XML. That is not checked on a real
-  export yet. The folder can hold more than the mod needs, because only what the maps use is taken.
-- What the mod has itself always comes first. When the folder has two files of one name that differ, and the maps need
-  that one, the command stops and names both. It also stops when two `.ytyp` files differ on a model that the maps use.
-  Keep the one from the newest update. Pictures that a gtxd file leads to are the exception: when two of those differ,
-  the command uses neither and tells you.
+  export yet. The folder can hold more than the mod needs, because only what the maps use is taken. Keep it outside the
+  mod's folder: with one inside the other, or one folder for both, the command stops.
+- What the mod has itself always comes first. What you leave out with `--skip` counts as not there, so when the maps
+  still use it, GTA V's own file of that name comes in its place.
+- When the folder has two files of one name that differ, and the maps need that one, the command stops and names both. It
+  also stops when two `.ytyp` files differ on a model that the maps use, and gives the joaat of the model's name. Keep
+  the one from the newest update. Pictures that a gtxd file leads to are the exception: when two of those differ, the
+  command uses neither and tells you.
+- A picture of GTA V only goes on a model whose `.ytyp` or gtxd files lead to it, or that has the name of its `.ytd`.
+  Without those files more parts are grey.
 - What is still missing is listed by the joaat of its name, and `--json` has the whole list, and the files it used. If
   the maps place nothing else, it stops with an error that names them all. CodeWalker shows the names when you open the
   `.ymap`.
