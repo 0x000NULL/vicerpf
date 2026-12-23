@@ -387,6 +387,8 @@ What it writes depends on what the entry holds:
   (msgctxt `<table>/0x<label hash>`, msgid the source language's text, msgstr German's). `vicerpf lang
   import <game> german.po -o mymod` writes the texts the file changes, one JSON a table as `convert`
   writes them, into a mod folder for `mod init` and `mod pack`; an empty msgstr is left as it is.
+  `lang export` stops when a file is there at `-o`, and `lang import` when one of its tables is there with other
+  contents. Nothing is written then, and `--overwrite` writes over them.
   All 13 languages go out and back with every text as it was and every one of their 1,114 tables
   rebuilt byte for byte (`every_language_comes_back_byte_for_byte`).
 - Texture dictionaries (`.ztd`) go to a folder with one PNG per texture, in the form that keeps every

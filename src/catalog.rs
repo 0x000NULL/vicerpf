@@ -1403,7 +1403,7 @@ pub fn export(ctx: &Ctx, exe: &Path, game: &Path, dir: &Path) -> Result<()> {
                 j
             })
             .collect();
-        std::fs::write(dir.join(format!("{kind}.json")), serde_json::to_string_pretty(&json)? + "\n")?;
+        crate::put_new(&dir.join(format!("{kind}.json")), (serde_json::to_string_pretty(&json)? + "\n").as_bytes(), true)?;
         let head = if slots { "kind,key,id,label,name,slot,models,values\n" } else { "kind,key,id,label,name\n" };
         // a part's models and values are each one field, `banshee;deviant` and `3d37e0df=0.7`
         let extra = |i: &Item| {
@@ -1413,7 +1413,7 @@ pub fn export(ctx: &Ctx, exe: &Path, game: &Path, dir: &Path) -> Result<()> {
         let csv: String = std::iter::once(head.to_string())
             .chain(list.iter().map(|i| format!("{},{},{},{},{}{}\n", i.kind, i.key, csv_field(&i.id), i.label, csv_field(&i.name), if slots { extra(i) } else { String::new() })))
             .collect();
-        std::fs::write(dir.join(format!("{kind}.csv")), csv)?;
+        crate::put_new(&dir.join(format!("{kind}.csv")), csv.as_bytes(), true)?;
         counts.push(format!("{kind} {}", list.len()));
     }
     println!("{} entries into {}: {}", items.len(), dir.display(), counts.join(", "));

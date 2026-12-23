@@ -122,8 +122,10 @@ pub fn build(ctx: &Ctx, dir: &Path, max_mb: u64) -> Result<()> {
 /// The index file at `path`: the entry paths and the stamp (what it was built from), then `recs`.
 fn write_index(path: &Path, stamp: &str, paths: &[String], recs: &[(u64, u32, u8)]) -> Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
-    let tmp = path.with_extension("refs.partial");
-    let mut f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+    crate::write_whole(path, |f| records(f, stamp, paths, recs), |_| Ok(()))
+}
+
+fn records(f: &mut impl Write, stamp: &str, paths: &[String], recs: &[(u64, u32, u8)]) -> Result<()> {
     let names_blob = paths.join("\n");
     f.write_all(MAGIC)?;
     f.write_all(&(paths.len() as u64).to_le_bytes())?;
@@ -136,8 +138,6 @@ fn write_index(path: &Path, stamp: &str, paths: &[String], recs: &[(u64, u32, u8
         f.write_all(&k.to_le_bytes())?;
         f.write_all(&(*id | (*kind as u32) << 30).to_le_bytes())?;
     }
-    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-    crate::mods::patiently(|| std::fs::rename(&tmp, path))?;
     Ok(())
 }
 

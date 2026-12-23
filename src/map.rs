@@ -270,10 +270,7 @@ pub fn build(ctx: &Ctx, exe: &Path, game: &Path, out: Option<&Path>) -> Result<(
         Some(p) => p.to_path_buf(),
         None => index_path().context("no vicerpf data folder")?,
     };
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(&path, &bytes)?;
+    crate::put_new(&path, &bytes, true)?;
     let n: usize = files.iter().map(|f| f.2.len()).sum();
     let per = |l: u8| files.iter().filter(|f| f.1 == l).map(|f| f.2.len()).sum::<usize>();
     println!("{} map files, {n} entities (hd {}, lod {}, slod {}, other {}), {failed} map files not read -> {} ({} MB)", files.len(), per(0), per(1), per(2), per(3), path.display(), bytes.len() >> 20);

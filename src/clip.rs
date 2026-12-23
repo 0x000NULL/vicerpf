@@ -766,7 +766,7 @@ pub fn add_to_written(ctx: &crate::Ctx, entry: &str, out: &std::path::Path, sinc
             continue;
         }
         let (glb, channels) = add_to_glb(&std::fs::read(&p)?, &anims, &name).with_context(|| p.display().to_string())?;
-        std::fs::write(&p, glb)?;
+        crate::put_new(&p, &glb, true)?;
         println!("{}: animation {name}, {channels} channels ({} parts, {:.2} s)", p.display(), anims.len(), anims.iter().map(|a| a.duration).fold(0.0, f32::max));
         n += 1;
     }

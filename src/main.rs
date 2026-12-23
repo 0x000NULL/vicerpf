@@ -536,6 +536,9 @@ enum LangCmd {
         /// The language whose texts go in msgid, for the translator to read (default: the language itself)
         #[arg(long)]
         source: Option<String>,
+        /// Write over a file that is there (without it, that is an error)
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Make a mod folder of the texts a PO file (from `lang export`) changes: one JSON a table, as
     /// `convert` writes them, for `mod init`, `mod pack` and `mod install`
@@ -547,6 +550,9 @@ enum LangCmd {
         /// The mod folder to write into
         #[arg(short, long)]
         out: PathBuf,
+        /// Write over tables that are there with other contents (without it, that is an error)
+        #[arg(long)]
+        overwrite: bool,
     },
 }
 
@@ -1591,10 +1597,10 @@ fn run(cli: Cli) -> Result<()> {
         let parts = st.encode_chunks(t, &img)?;
         std::fs::create_dir_all(out).with_context(|| out.display().to_string())?;
         for (c, b) in &parts {
-            std::fs::write(out.join(format!("{}.bin", c.offset)), b)?;
+            put_new(&out.join(format!("{}.bin", c.offset)), b, true)?;
         }
         let j = serde_json::json!({ "key": format!("{:016x}", t.hash), "store": store, "chunks": parts.iter().map(|(c, _)| { let mut v = c.json(); v["file"] = format!("{}.bin", c.offset).into(); v }).collect::<Vec<_>>() });
-        std::fs::write(out.join("chunks.json"), serde_json::to_string_pretty(&j)? + "\n")?;
+        put_new(&out.join("chunks.json"), (serde_json::to_string_pretty(&j)? + "\n").as_bytes(), true)?;
         eprintln!("{}: {} chunks", out.display(), parts.len());
         return Ok(());
     }
@@ -1686,8 +1692,8 @@ fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Gta5 { cmd: Gta5Cmd::Prop { ydr, game, into, out } } => gta5prop::print(&ctx, &ydr, &game, &into, &out),
         Cmd::Info { path } => info(&ctx, &ctx.open(&path)?.0),
-        Cmd::Lang { cmd: LangCmd::Export { game, language, out, source } } => lang::export(&ctx, &game, &language, source.as_deref(), &out),
-        Cmd::Lang { cmd: LangCmd::Import { game, po, out } } => lang::import(&ctx, &game, &po, &out),
+        Cmd::Lang { cmd: LangCmd::Export { game, language, out, source, overwrite } } => lang::export(&ctx, &game, &language, source.as_deref(), &out, overwrite),
+        Cmd::Lang { cmd: LangCmd::Import { game, po, out, overwrite } } => lang::import(&ctx, &game, &po, &out, overwrite),
         Cmd::Car { cmd: CarCmd::Copy { car, name, game, out, shown, mods } } => {
             let root = installed(&mods)?;
             newcar::copy(&ctx, &game, &car, &name, shown.as_deref(), root.as_deref(), &out)

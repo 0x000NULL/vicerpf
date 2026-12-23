@@ -30,6 +30,8 @@
 - **Changed for scripts:** `replace`, `delete`, `rename`, `add` and `repack` stop with exit 1 when a file is there at `-o`, and
   leave it as it is. `--overwrite` writes over it. The MCP `patch` does the same and has `overwrite`.
 - **Changed for scripts:** `fit` does the same for a file at `-o`, and `diff` for a file at `--changelog`. Both have `--overwrite`.
+- **Changed for scripts:** `lang export` leaves a file that is there at `-o`, so it no longer writes over a translation. `lang import`
+  writes nothing when a table is there with other contents. Both exit 1, and both have `--overwrite`.
 - **Changed for scripts:** `convert --clip` into a folder that was converted before without `--clip` needs `--overwrite`, because
   the `.glb` files have other contents then.
 - **Changed for scripts:** `repack` refuses an `-o` that is there in the folder it reads, with `--overwrite` too.

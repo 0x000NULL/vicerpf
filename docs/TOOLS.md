@@ -20,7 +20,8 @@ pass `--overwrite`. The same contents again is exit 0.
 
 `replace`, `delete`, `rename`, `add` and `repack` stop with exit 1 when a file is there at `-o`, whatever is in it, and
 leave it as it is. `--overwrite` writes over it. If your tool writes the same archive on every run, pass it.
-`fit` does the same for its `-o`, and `diff` for its `--changelog` file.
+`fit` and `lang export` do the same for their `-o`, and `diff` for its `--changelog` file. `lang import` stops when one of
+its tables is there with other contents, and writes none of them.
 
 ## Errors
 

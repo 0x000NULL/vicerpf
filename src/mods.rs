@@ -230,7 +230,7 @@ pub fn install_loader(root: &Path, from: &Path) -> Result<PathBuf> {
 pub fn write_loader(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
     std::fs::create_dir_all(root).with_context(|| format!("making {}", root.display()))?;
     let to = root.join(LOADER);
-    write_whole(&to, "partial", bytes)?;
+    whole(&to, &partial(&to), bytes, true)?;
     Ok(to)
 }
 
@@ -6275,6 +6275,9 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(&from, b"MZ loader").unwrap();
         std::fs::write(&other, b"the game's").unwrap();
+        // somebody's own file, not one of ours on the way
+        let kept = root.join(format!("{LOADER}.partial"));
+        std::fs::write(&kept, b"kept").unwrap();
         type Put<'a> = &'a dyn Fn() -> Result<()>;
         let puts: [(&str, Put); 3] = [
             ("write_loader", &|| write_loader(&root, b"MZ loader").map(|_| ())),
@@ -6287,7 +6290,8 @@ pub(crate) mod tests {
             put().unwrap();
             assert_eq!(std::fs::read(&to).unwrap(), b"MZ loader", "{what}");
             assert_eq!(std::fs::read(&other).unwrap(), b"the game's", "{what}");
-            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "{what}");
+            assert_eq!(std::fs::read(&kept).unwrap(), b"kept", "{what}");
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "{what}");
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

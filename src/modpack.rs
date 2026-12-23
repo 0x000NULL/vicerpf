@@ -1663,15 +1663,9 @@ fn commit_as(ctx: &Ctx, built: Vec<Built>, by: By) -> Result<Vec<String>> {
     if let Some(b) = built.first() {
         let root = b.dest.ancestors().nth(b.rel.split('/').count()).unwrap_or(Path::new("."));
         let list = root.join(SIGNED);
-        let (had_list, old_list) = (list.exists(), std::fs::read(&list));
         if let Err(e) = signed_list(root, &[], &built) {
-            // the folders made for them stay; the list back last, it may be half written
+            // the folders made for them stay, and so does the list: it is written whole or not at all
             let left = put_all_back(done.into_iter(), by);
-            let _ = match old_list {
-                Ok(old) => std::fs::write(&list, old),
-                Err(_) if !had_list => std::fs::remove_file(&list),
-                Err(_) => Ok(()),
-            };
             return Err(e).with_context(|| format!("writing {}{left}", list.display()));
         }
     }
