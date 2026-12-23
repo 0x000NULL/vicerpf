@@ -137,7 +137,9 @@ pub(crate) fn find(path: &Path, pick: Option<&str>) -> Result<Found> {
         all.extend(hats);
         let names = list(&all);
         let pick = pick.replace('\\', "/").to_ascii_lowercase();
-        all.retain(|f| f.name == pick || at(f) == pick || at(f).trim_end_matches(".ydd").trim_end_matches('/') == pick);
+        // where a ped is names that one, also when another has its name
+        let exact = all.iter().any(|f| at(f) == pick);
+        all.retain(|f| if exact { at(f) == pick } else { f.name == pick || at(f).trim_end_matches(".ydd").trim_end_matches('/') == pick });
         ensure!(!all.is_empty(), "{shown} has no ped {pick}: it has {names}");
     } else {
         ensure!(!all.is_empty(), "{}", no_body(path, &hats));
@@ -152,7 +154,8 @@ pub(crate) fn find(path: &Path, pick: Option<&str>) -> Result<Found> {
 pub(crate) fn at(f: &Found) -> String {
     let folder = f.folder.replace('\\', "/").to_ascii_lowercase();
     match () {
-        _ if folder.is_empty() => f.name.clone(),
+        _ if folder.is_empty() && f.pieces => f.name.clone(),
+        _ if folder.is_empty() => format!("{}.ydd", f.name),
         _ if f.pieces => format!("{folder}/"),
         _ => format!("{folder}/{}.ydd", f.name),
     }

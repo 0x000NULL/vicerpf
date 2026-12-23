@@ -500,13 +500,16 @@ fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Re
     let (mut names, mut failed) = (BTreeSet::new(), Vec::new());
     for ped in found {
         let (name, at) = (ped.name.clone(), pedmod::at(&ped));
-        let made = if names.insert(name.clone()) {
-            pedmod::Source::of(a.ped, ped).and_then(|s| make(&s))
-        } else {
+        let made = if names.contains(&name) {
             Err(anyhow::anyhow!("the mod has another ped of this name: take this one with --pick {at} and give it a --name"))
+        } else if let Err(e) = crate::newped::check_name(&name) {
+            Err(e.context(format!("take this one with --pick {at} and give it a --name")))
+        } else {
+            pedmod::Source::of(a.ped, ped).and_then(|s| make(&s))
         };
-        if let Err(e) = made {
-            failed.push((name, format!("{e:#}")));
+        match made {
+            Ok(()) => { names.insert(name); }
+            Err(e) => failed.push((name, format!("{e:#}"))),
         }
     }
     Ok((n, failed))
@@ -821,13 +824,19 @@ mod tests {
         let (n, failed) = add_all(&ask(&peds, &game, &out), |s| {
             tried.push(s.ped.name.clone());
             assert_eq!(s.load(&s.ped.ydds)?, [body.clone()]);
-            crate::newped::check_name(&s.ped.name)
+            Ok(())
         }).unwrap();
         tried.sort();
-        assert_eq!((n, tried), (4, ["anna", "bad-name", "carl"].map(str::to_string).to_vec()), "without the hats");
+        assert_eq!((n, tried), (4, ["anna", "carl"].map(str::to_string).to_vec()), "without the hats");
         let why = |name: &str| failed.iter().filter(|f| f.0 == name).map(|f| f.1.as_str()).collect::<Vec<_>>();
         assert_eq!((failed.len(), why("bad-name").len(), why("carl").len()), (2, 1, 0));
         assert!(matches!(why("anna")[..], [w] if w.contains("another ped of this name") && w.contains("--pick ")), "{failed:?}");
+        assert!(why("bad-name")[0].contains("--pick ") && why("bad-name")[0].contains("is not a name for a ped"), "{failed:?}");
+        // what it says after --pick names one ped, also when another has the same name
+        for f in pedmod::every(&peds).unwrap() {
+            assert_eq!(pedmod::find(&peds, Some(&pedmod::at(&f))).unwrap().ydds, f.ydds);
+        }
+        assert!(pedmod::find(&peds, Some("anna")).is_err());
 
         // the command itself: this game folder has no ped to build on and the mod no textures, so none is made
         let ctx = crate::Ctx { exe: vicerpf_core::exe::Exe::empty(), names: Default::default(), failed: Default::default(), json: false, plugins: Vec::new() };
@@ -876,7 +885,7 @@ mod tests {
         std::fs::write(dir.join("other.ydd"), &body).unwrap();
         assert!(error(&dir, None).ends_with("has 2 peds, name one of them with --pick, or take all of them with --all: man, other"));
         let every = |p: &Path| pedmod::every(p).unwrap().iter().map(|f| (f.name.clone(), pedmod::at(f))).collect::<Vec<_>>();
-        assert_eq!(every(&dir), [("man", "man"), ("other", "other")].map(|(n, at)| (n.to_string(), at.to_string())), "without the hats");
+        assert_eq!(every(&dir), [("man", "man.ydd"), ("other", "other.ydd")].map(|(n, at)| (n.to_string(), at.to_string())), "without the hats");
         assert!(pedmod::is_ydd(&dir.join("Man.YDD")) && !pedmod::is_ydd(&dir.join("sub.ydd")) && !pedmod::is_ydd(&dir));
         assert_eq!(of(&dir, Some("Other")).unwrap().ped.ydds, ["other.ydd"]);
         assert!(error(&dir, Some("third")).contains("has no ped third: it has man, other"));
@@ -889,7 +898,7 @@ mod tests {
         let s = of(&dir.join("in/guy"), None).unwrap();
         // --all names the second ped of the same name by where it is
         std::fs::write(dir.join("in/man.ydd"), &body).unwrap();
-        assert_eq!(every(&dir).iter().filter(|f| f.0 == "man").map(|f| f.1.as_str()).collect::<Vec<_>>(), ["man", "in/man.ydd"]);
+        assert_eq!(every(&dir).iter().filter(|f| f.0 == "man").map(|f| f.1.as_str()).collect::<Vec<_>>(), ["man.ydd", "in/man.ydd"]);
         assert_eq!((s.ped.name.as_str(), s.load(&[s.ped.yft.clone().unwrap(), s.ped.ydds[0].clone()]).unwrap()), ("guy", vec![b"bones".to_vec(), body.clone()]));
         // a zip, with what a Mac adds to one
         let zip = |name: &str, files: &[(&str, &[u8])]| {
