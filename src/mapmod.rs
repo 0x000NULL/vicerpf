@@ -218,6 +218,8 @@ impl Mod {
         let mut todo: Vec<u32> = self.maps.iter().flat_map(|x| &x.entities).filter(|e| full(e)).map(|e| e.archetype).collect();
         // the parts of interiors that are on somewhere
         let on: HashSet<u32> = self.maps.iter().flat_map(|x| &x.entities).filter_map(|e| e.interior.as_ref()).flatten().copied().collect();
+        // the models of the mod itself, before any of GTA V's
+        let own: HashSet<u32> = self.models.keys().chain(&self.others).copied().collect();
         let mut seen = HashSet::new();
         while let Some(name) = todo.pop() {
             if !seen.insert(name) {
@@ -228,7 +230,7 @@ impl Mod {
             if !self.types.contains_key(&name) {
                 match stock.archetype(name) {
                     // GTA V's could name other files or say it is only there at night, so of a model of the mod it only gives the pictures and collision
-                    Ok(Some((a, _))) if self.models.contains_key(&name) || self.others.contains(&name) => theirs = (a.textures, a.physics),
+                    Ok(Some((a, _))) if own.contains(&name) => theirs = (a.textures, a.physics),
                     Ok(Some((a, path))) => {
                         self.types.insert(name, a.clone());
                         from = Some(path.to_path_buf());
@@ -1321,7 +1323,8 @@ mod tests {
         };
         // joaat("") is 0
         let l = vec![made.put("CBaseArchetypeDef", of("wall", "other", "", "walls", "wall_col")), made.put("CBaseArchetypeDef", of("vase", "vase", "vases", "woods", "")),
-            made.put("CBaseArchetypeDef", of("tree", "tree", "", "woods", "tree_col")), made.put("CBaseArchetypeDef", of("bench", "bench", "", "woods", ""))];
+            made.put("CBaseArchetypeDef", of("tree", "tree", "", "woods", "tree_col")), made.put("CBaseArchetypeDef", of("bench", "bench", "", "woods", "")),
+            made.put("CBaseArchetypeDef", of("seat", "bench", "", "woods", ""))];
         let root = made.put("CMapTypes", vec![("name", V::N(5)), ("archetypes", V::P(l))]);
         std::fs::write(d.join("props.ytyp"), made.file(root)).unwrap();
         std::fs::write(d.join("gtxd.meta"), "<a><Item><parent>big</parent><child>walls</child></Item><Item><parent>big</parent><child>woods</child></Item></a>").unwrap();
@@ -1352,6 +1355,12 @@ mod tests {
         assert_eq!(solid_for(&m, joaat("vase"), &[None], false), Solid::None);
         assert!(solids(&m, &[], &HashSet::new(), Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 }, &mut Left::new()).is_empty());
         assert_eq!(m.lines[&prefers(joaat("wall"), &wall)], ["wall", "walls", "big"].map(joaat));
+        // GTA V's own models keep their archetypes, whichever of two that show the same file comes first
+        for placed in [["bench", "seat"], ["seat", "bench"]] {
+            let mut m = of(&placed);
+            m.fill(&stock).unwrap();
+            assert!(placed.iter().all(|n| m.types.contains_key(&joaat(n))), "{placed:?}");
+        }
         // the mod's own .ytd of a name is the one that counts
         let mut m = of(&["wall", "bench"]);
         m.textures.push((joaat("woods"), PathBuf::from("woods.ytd")));
