@@ -454,7 +454,7 @@ fn rebuild(ctx: &Ctx, a: &Archive, files: Vec<(Vec<String>, PathBuf)>, out: Opti
                     continue;
                 }
                 // collision is read by its box in the archive's table, not by name
-                let by_name = if path.to_ascii_lowercase().ends_with(".zbn") { "" } else { "; the game reads it only where something names it" };
+                let by_name = if path.to_ascii_lowercase().ends_with(&ctx.exe.platform.ext("bn")) { "" } else { "; the game reads it only where something names it" };
                 r.warnings.push(format!("{path}: no such entry, so it is added{by_name}"));
                 let rel = parts.join("/");
                 // RBF0 XML (as `convert` writes it) is added as the file it describes, named without `.xml`;
@@ -702,6 +702,15 @@ pub fn pack_loose(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<Vec<
 
 fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, out: &Path) -> Result<Vec<String>> {
     let (streamed, list) = loose_streamed(ctx, game, list)?;
+    // the game's own collision went to stream/; a new one that would go out as a file of its own loses the box the
+    // archive's table gives it (one in a nested archive, or in a top one without a mount, goes out in that archive)
+    for (rel, _) in list.iter().filter(|(rel, _)| rel.to_ascii_lowercase().ends_with(&ctx.exe.platform.ext("bn"))) {
+        let own_file = nested_of(game, rel).is_none() && archive_parts(game, rel).is_some_and(|k| {
+            let top = rel.split('/').take(k).collect::<Vec<_>>().join("/");
+            mount_of(&top).is_some() && !is_store(&top)
+        });
+        ensure!(!own_file, "{rel}: new collision needs its box in the archive's table, which a loose file does not have: pack it without --loose");
+    }
     let mut written: Vec<String> = Vec::new();
     for (rel, bytes) in streamed {
         let dest = out.join(&rel);
@@ -776,8 +785,6 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
             put(format!("{mount}/{nested}"), &n.src.read_at(n.base, n.len as usize)?)?;
             continue;
         }
-        // the game's own went to stream/ (loose_streamed); a new one would lose the box the archive's table gives it
-        ensure!(!path.to_ascii_lowercase().ends_with(".zbn"), "{rel}: new collision needs its box in the archive's table, which a loose file does not have: pack it without --loose");
         put(format!("{mount}/{path}"), &a.read(&ctx.exe, &e)?)?;
     }
     // shortcut: a warning, not a fix; the loader's route for platform: archives needs a look in the running game (V39)
@@ -822,6 +829,9 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
         let parts: Vec<&str> = rel.split('/').collect();
         if parts.len() == 2 && parts[0].eq_ignore_ascii_case("stream") {
             let bytes = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+            if rel.to_ascii_lowercase().ends_with(&ctx.exe.platform.ext("bn")) {
+                eprintln!("warning: {rel}: if this collision covers another area than the game's own, the game keeps the old area; put it at its path in the archive and pack without --loose");
+            }
             match write::read_loose(&bytes) {
                 Ok(_) => done.push((format!("stream/{}", parts[1]), bytes)),
                 Err(e) => errors.push(format!("{rel}: {e:#} (vicerpf cat --loose writes one)")),
