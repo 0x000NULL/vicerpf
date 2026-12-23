@@ -1010,18 +1010,20 @@ enum ModCmd {
         mods: Option<PathBuf>,
     },
     /// Write a mod's manifest (vicerpf-mod.json), listing every file in the folder (but those at its top,
-    /// and with --game those in no folder named as one of the game's archives or texture stores)
+    /// and with --game those in no folder named as one of the game's archives or texture stores). In a manifest
+    /// that is there it brings the files and the game version up to date and keeps every other field
     Init {
         /// The mod folder (files laid out as for `mod pack`)
         dir: PathBuf,
         #[arg(long)]
         name: String,
-        #[arg(long, default_value = "1.0")]
-        version: String,
-        #[arg(long, default_value = "")]
-        author: String,
-        #[arg(long, default_value = "")]
-        description: String,
+        /// The mod's version (default: 1.0)
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        author: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
         /// The game version it is for (default: the game folder's, from --game)
         #[arg(long)]
         build: Option<String>,
@@ -1472,7 +1474,12 @@ fn run(cli: Cli) -> Result<()> {
                 (None, Some(g)) => mods::game_build(g)?,
                 (None, None) => bail!("give --build or --game"),
             };
-            let mut m = serde_json::json!({ "name": name, "version": version, "author": author, "description": description, "build": build });
+            let mut m = serde_json::json!({ "name": name, "build": build });
+            for (k, v) in [("version", version), ("author", author), ("description", description)] {
+                if let Some(v) = v {
+                    m[k] = v.as_str().into();
+                }
+            }
             if let Some(o) = order {
                 m["order"] = (*o).into();
             }

@@ -2337,7 +2337,9 @@ game's own `x.xml`) is edited live like any other.
 **Mod packages.** A mod is a folder laid out as for `mod pack` (loose files and converted forms) with a
 manifest, `vicerpf-mod.json` (name, version, author, description, the game version it is for, its
 files, and optionally `order`: the place in the load order it asks for, 1 being the first), which
-`mod init` writes (`--order N` for the place, and `--version`, `--author` and `--description` for the rest):
+`mod init` writes (`--order N` for the place, and `--version`, `--author` and `--description` for the rest).
+Run it again after you add files or the game updates: it changes the files and the game version, and keeps
+every other field, such as `version` and `requires`. To change one of those, edit the file:
 
 ```
 vicerpf extract common.rpf -p data/version.txt -o mymod   # a mod folder: the files it changes, as laid out in the package

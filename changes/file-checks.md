@@ -14,3 +14,6 @@
 - An archive that is being replaced is kept as `<name>.vicerpf-<number>.old` until the new one is in place. If a command was
   stopped there, the next one that writes to that folder puts it back and says so. A file of your own called `<name>.old` stays.
 - `repack --only` refuses a folder that holds no files, and names it.
+- `mod init` in a folder that has a manifest changes only the files and the game version in it, and keeps every other field.
+  `--name`, `--version` and the like no longer change a field that is there: it warns, and you edit the file. The window writes
+  what you typed and keeps the rest. A manifest that cannot be read is refused.

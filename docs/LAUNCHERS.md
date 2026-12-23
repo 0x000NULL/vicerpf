@@ -79,7 +79,7 @@ package with no name is refused.
 ## Making a package
 
 `vicerpf mod init <folder>` writes the manifest from the files in a folder, and `vicerpf mod zip <folder>` makes the
-zip to upload. A mod site can run `mod check` on an upload to say if it will install, without the user's game
+zip to upload. With a manifest there already, `mod init` changes only its files and game version. A mod site can run `mod check` on an upload to say if it will install, without the user's game
 having to be the same folder: give it any copy of the same game build.
 
 ## Limits

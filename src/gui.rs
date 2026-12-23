@@ -724,11 +724,11 @@ impl App<'_> {
         self.launcher_known()?;
         let root = self.same_mods_root(shown)?;
         // the manager's rule, so that the window and `mod install` refuse the same names
-        mods::check_name(name).with_context(|| format!("{name:?}: a mod name is a plain folder name"))?;
+        if !name.is_empty() {
+            mods::check_name(name).with_context(|| format!("{name:?}: a mod name is a plain folder name"))?;
+        }
         let build = mods::game_build(&self.game)?;
-        let version = if version.trim().is_empty() { "1.0" } else { version.trim() };
-        let description = if description.trim().is_empty() { "made in vicerpf gui" } else { description.trim() };
-        mods::init(&self.work, name, version, author.trim(), description, &build)?;
+        let name = mods::init(&self.work, name, version.trim(), author.trim(), description.trim(), &build)?;
         // a failed install leaves the mods folder as it was (an earlier mod of that name stays): nothing to undo
         let done = mods::install(self.ctx, &self.game, &root, &self.work, false)?;
         // the page shows these as warnings: nobody reads the console of a window they double-clicked. Building their own mod
@@ -1149,7 +1149,7 @@ impl App<'_> {
             ("POST", "/api/uninstall") => ok_json(self.uninstall(root, q.get("name").map(String::as_str).unwrap_or(""))?),
             ("POST", "/api/build") => {
                 let f = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
-                ok_json(self.build(root, Some(f("name")).filter(|n| !n.is_empty()).unwrap_or("gui-mod"), f("version"), f("author"), f("description"))?)
+                ok_json(self.build(root, f("name"), f("version"), f("author"), f("description"))?)
             }
             ("POST", "/api/order") => {
                 let to = q.get("to").and_then(|t| t.parse().ok()).context("to: a number")?;

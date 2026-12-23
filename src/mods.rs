@@ -600,19 +600,58 @@ fn broken(st: &State) -> Option<String> {
     None
 }
 
-/// `mod init`: a manifest for a folder, listing every file in it.
-pub fn init(dir: &Path, name: &str, version: &str, author: &str, description: &str, build: &str) -> Result<()> {
-    init_with(dir, json!({ "name": name, "version": version, "author": author, "description": description, "build": build }), None)
+/// The window's `mod init`: what the person typed goes into the manifest, a field left empty stays as the manifest there has
+/// it (or gets the default), and so does every field the window has no box for. Returns the mod's name.
+pub fn init(dir: &Path, name: &str, version: &str, author: &str, description: &str, build: &str) -> Result<String> {
+    let mut m = earlier(dir)?.unwrap_or_else(|| json!({}));
+    for (k, typed, default) in [("name", name, "gui-mod"), ("version", version, "1.0"), ("author", author, ""), ("description", description, "made in vicerpf gui")] {
+        if !typed.is_empty() {
+            m[k] = json!(typed);
+        } else if m.get(k).is_none() {
+            m[k] = json!(default);
+        }
+    }
+    m["build"] = json!(build);
+    let name = m["name"].as_str().unwrap_or_default().to_string();
+    write_manifest(dir, m, None)?;
+    Ok(name)
+}
+
+/// The manifest `dir` has already, if it has one. One that can't be read is an error: it is not replaced.
+fn earlier(dir: &Path) -> Result<Option<Value>> {
+    if dir.join(MANIFEST).symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    let m = manifest_json(dir)?;
+    ensure!(m.is_object(), "{} is not a mod's manifest: correct it, or move it out of the folder", dir.join(MANIFEST).display());
+    Ok(Some(m))
 }
 
 /// Files the system makes in any folder, which no game archive holds.
 const SYSTEM_FILES: [&str; 3] = ["thumbs.db", "desktop.ini", ".ds_store"];
 
-/// `mod init` with the manifest's fields `m` (name, version, author, description, build, and order if
-/// asked): the files are every file in the folder but those at its top (a readme.txt), the system's own
-/// (Thumbs.db, desktop.ini, .DS_Store) anywhere and, with the game folder, those in no folder named as one
+/// `mod init` with the fields asked for in `given` (name, build, and version, author, description and order if given).
+/// A manifest that is there keeps every field it has but the build and the files; a field that was asked for otherwise is said.
+pub fn init_with(dir: &Path, given: Value, game: Option<&Path>) -> Result<()> {
+    let old = earlier(dir)?;
+    let mut m = old.clone().unwrap_or_else(|| json!({ "version": "1.0", "author": "", "description": "" }));
+    for (k, v) in given.as_object().into_iter().flatten() {
+        match old.as_ref().and_then(|o| o.get(k)) {
+            Some(has) if k != "build" => {
+                if has != v {
+                    eprintln!("warning: {k} stays {has}, as {} has it: change it in that file", dir.join(MANIFEST).display());
+                }
+            }
+            _ => m[k.as_str()] = v.clone(),
+        }
+    }
+    write_manifest(dir, m, game)
+}
+
+/// Writes the manifest `m` with the list of its files: every file in the folder but those at its top (a readme.txt), the
+/// system's own (Thumbs.db, desktop.ini, .DS_Store) anywhere and, with the game folder, those in no folder named as one
 /// of its archives or stores; each left out is said. A manifest that would be refused is not written.
-pub fn init_with(dir: &Path, mut m: Value, game: Option<&Path>) -> Result<()> {
+fn write_manifest(dir: &Path, mut m: Value, game: Option<&Path>) -> Result<()> {
     let mut files = Vec::new();
     for (rel, p) in modpack::files(dir)?.into_iter().filter(|f| f.0 != MANIFEST) {
         let file = rel.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
@@ -4779,6 +4818,27 @@ pub(crate) mod tests {
         assert!(!src.join(MANIFEST).exists());
         init_with(&src, json!({ "name": "ok", "build": "1.0.2.1" }), Some(&g)).unwrap();
         assert_eq!(read_json(&src.join(MANIFEST)).unwrap()["files"], json!(["a.rpf/hello.txt"]));
+        assert_eq!(read_json(&src.join(MANIFEST)).unwrap()["version"], json!("1.0"));
+        // a manifest that is there: only the files and the build change
+        let mut own = json!({ "name": "ok", "version": "2.5", "author": "Ann", "build": "1.0.0.0", "files": ["a.rpf/gone.txt"],
+            "requires": ["base"], "conflicts": ["other"], "load_after": ["base"], "homepage": "x" });
+        write_json(&src.join(MANIFEST), &own).unwrap();
+        init_with(&src, json!({ "name": "new", "version": "3.0", "build": "1.0.2.1", "order": 2 }), Some(&g)).unwrap();
+        (own["files"], own["build"], own["order"]) = (json!(["a.rpf/hello.txt"]), json!("1.0.2.1"), json!(2));
+        assert_eq!(read_json(&src.join(MANIFEST)).unwrap(), own);
+        // the window writes what was typed, and keeps the rest
+        assert_eq!(init(&src, "typed", "", "", "words", "1.0.2.2").unwrap(), "typed");
+        (own["name"], own["description"], own["build"]) = (json!("typed"), json!("words"), json!("1.0.2.2"));
+        assert_eq!(read_json(&src.join(MANIFEST)).unwrap(), own);
+        assert_eq!(init(&src, "", "", "", "", "1.0.2.2").unwrap(), "typed");
+        assert_eq!(read_json(&src.join(MANIFEST)).unwrap(), own);
+        // one that can't be read is not replaced
+        for bad in ["{ \"name\": \"ok\", ", "[]"] {
+            std::fs::write(src.join(MANIFEST), bad).unwrap();
+            assert!(init_with(&src, json!({ "name": "ok", "build": "1.0.2.1" }), Some(&g)).is_err());
+            assert!(init(&src, "ok", "", "", "", "1.0.2.1").is_err());
+            assert_eq!(std::fs::read_to_string(src.join(MANIFEST)).unwrap(), bad);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
