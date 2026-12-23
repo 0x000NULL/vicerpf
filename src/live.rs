@@ -1702,7 +1702,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(rpf.join("pack/y.rpf/full")).unwrap();
         std::fs::write(rpf.join("pack/y.rpf.kept"), b"the player's own y").unwrap();
         std::fs::write(rpf.join(modpack::SIGNED), "other.rpf\t1\t1\nx.rpf\t1\t1\n").unwrap();
-        let tmp = rpf.join(format!("{}.{}.partial", modpack::SIGNED, std::process::id()));
+        let tmp = rpf.join(format!("{}.{}-0.partial", modpack::SIGNED, std::process::id()));
         std::fs::create_dir_all(tmp.join("full")).unwrap();
         let e = format!("{:#}", mods::redeploy(&ctx, &game, &root).unwrap_err());
         assert!(e.contains("y.rpf.kept") && e.contains(modpack::SIGNED), "{e}");

@@ -895,6 +895,8 @@ pub fn pack_loose(ctx: &Ctx, game: &Path, src: &Path, out: &Path) -> Result<Vec<
     print_warnings(&Report { warnings: w, ..Report::default() });
     ensure!(!list.is_empty(), "{} holds no files", src.display());
     check_out(src, out)?;
+    // (held to the end: every such run uses this one work folder)
+    let _lock = pack_lock(out)?;
     let work = out.join(".vicerpf-loose-work");
     let _ = std::fs::remove_dir_all(&work);
     let r = loose_from(ctx, game, &list, &work, out);
@@ -1207,17 +1209,57 @@ pub fn pack_files(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &P
 /// `pack_files`, new contents in stored chunks when `stored` (`Report::stored`).
 pub fn pack_files_with(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, stored: bool) -> Result<Vec<String>> {
     let built = build(ctx, game, files, out, stored, Dest::Given(out))?;
-    if let Err(e) = bring_back(&built) {
-        for b in &built {
-            let _ = std::fs::remove_file(&b.tmp);
+    // (held until the old archives are gone)
+    let _lock = match pack_lock(out).and_then(|l| bring_back(&built).map(|()| l)) {
+        Ok(l) => l,
+        Err(e) => {
+            for b in &built {
+                let _ = std::fs::remove_file(&b.tmp);
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
-    let written = commit(ctx, built)?;
+    };
+    let written = commit_as(ctx, built, By::Pack)?;
     for w in &written {
-        drop_aside(&out.join(w));
+        drop_as(&out.join(w), By::Pack);
     }
     Ok(written)
+}
+
+/// The lock a `mod pack` holds on the folder it writes to, so another one waits for its turn or stops.
+struct PackLock {
+    file: std::fs::File,
+    path: PathBuf,
+    made: Vec<PathBuf>,
+}
+
+/// Takes that lock: a file in `out`, whose folders are made. The system lets go of it when the command ends, however it ends.
+fn pack_lock(out: &Path) -> Result<PackLock> {
+    let path = out.join(".vicerpf-pack.lock");
+    let mut made = Vec::new();
+    let make = || make_folders(out, &mut made).with_context(|| format!("making {}", out.display()));
+    let taken = crate::mods::take(&path, make, || ());
+    let e = match taken {
+        Ok(Some(file)) => return Ok(PackLock { file, path, made }),
+        Ok(None) => anyhow::anyhow!("another `mod pack` is writing to {} now: run this again when it has finished, or give another --out", out.display()),
+        Err(e) => e,
+    };
+    for d in made.iter().rev() {
+        crate::mods::remove_folder(d);
+    }
+    Err(e)
+}
+
+impl Drop for PackLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        // (only when nothing was written there)
+        for d in self.made.iter().rev() {
+            crate::mods::remove_folder(d);
+        }
+        // not by closing it alone: a program this one starts can hold the file open for a moment longer
+        let _ = self.file.unlock();
+    }
 }
 
 /// An archive or texture store written beside its place (`mods::partial`) and read back.
@@ -1440,38 +1482,75 @@ pub fn build(ctx: &Ctx, game: &Path, files: Vec<(String, PathBuf)>, out: &Path, 
     Ok(built)
 }
 
-/// Where `commit` keeps the file `p` it replaces or removes until the change is kept: a name only vicerpf gives, with the
-/// process ID in it. A plain `<name>.old` is never vicerpf's (versions before this one left some).
+/// Who moves a file aside. A mod command lists its change in mods.json, so the next one knows whether the file goes back
+/// or away (`State::tidy`). A plain `mod pack` lists nothing, so its files have a name of their own: only the next
+/// `mod pack` into that folder puts them back (`bring_back`), and no mod command removes one.
+#[derive(Clone, Copy)]
+enum By {
+    Mod,
+    Pack,
+}
+
+impl By {
+    fn mark(self) -> &'static str {
+        match self {
+            By::Mod => ".vicerpf-",
+            By::Pack => ".vicerpf-pack-",
+        }
+    }
+
+    /// Where `commit_as` keeps the file `p` it replaces or removes until the change is kept: a name only vicerpf gives,
+    /// with the process ID in it. A plain `<name>.old` is never vicerpf's (versions before this one left some).
+    fn aside(self, p: &Path) -> PathBuf {
+        PathBuf::from(format!("{}{}{}.old", p.display(), self.mark(), std::process::id()))
+    }
+
+    /// The name of the file that `name` was moved aside from, when it is one `aside` gives.
+    fn aside_of(self, name: &str) -> Option<&str> {
+        let (of, id) = name.strip_suffix(".old")?.rsplit_once(self.mark())?;
+        (!of.is_empty() && !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit())).then_some(of)
+    }
+}
+
+/// `By::aside` of a mod command.
 pub fn aside(p: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.vicerpf-{}.old", p.display(), std::process::id()))
+    By::Mod.aside(p)
 }
 
-/// The name of the file that `name` was moved aside from, when it is one `aside` gives.
+/// `By::aside_of` of a mod command.
 pub fn aside_of(name: &str) -> Option<&str> {
-    let (of, id) = name.strip_suffix(".old")?.rsplit_once(".vicerpf-")?;
-    (!of.is_empty() && !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit())).then_some(of)
+    By::Mod.aside_of(name)
 }
 
-/// Every file `p` was moved aside to (`aside`), by whichever process: this one's first, then the last written.
-fn asides(p: &Path) -> Vec<PathBuf> {
+/// `By::aside_of` of a plain `mod pack`.
+pub fn pack_aside_of(name: &str) -> Option<&str> {
+    By::Pack.aside_of(name)
+}
+
+/// Every file `p` was moved aside to (`By::aside`), by whichever process: this one's first, then the last written.
+fn asides(p: &Path, by: By) -> Vec<PathBuf> {
     let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return Vec::new() };
-    let named = |f: &std::fs::DirEntry| f.file_name().to_str().and_then(aside_of).is_some_and(|of| of == name);
+    let named = |f: &std::fs::DirEntry| f.file_name().to_str().and_then(|n| by.aside_of(n)).is_some_and(|of| of == name);
     let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut all: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(named).map(|f| f.path()).filter(|f| f.is_file()).collect();
-    let own = aside(p);
+    let own = by.aside(p);
     let written = |f: &PathBuf| f.metadata().and_then(|m| m.modified()).ok();
     all.sort_by_key(|f| std::cmp::Reverse((f.file_name() == own.file_name(), written(f))));
     all
 }
 
-/// The file `p` was moved aside to, if there is one.
+/// The file a mod command moved `p` aside to, if there is one.
 pub fn aside_there(p: &Path) -> Option<PathBuf> {
-    asides(p).into_iter().next()
+    asides(p, By::Mod).into_iter().next()
 }
 
-/// Removes what `p` was moved aside to: the change is kept.
+/// Removes what a mod command moved `p` aside to: the change is kept.
 pub fn drop_aside(p: &Path) {
-    for a in asides(p) {
+    drop_as(p, By::Mod);
+}
+
+fn drop_as(p: &Path, by: By) {
+    for a in asides(p, by) {
         let _ = std::fs::remove_file(a);
     }
 }
@@ -1484,7 +1563,7 @@ pub fn plain_old(p: &Path) -> Option<String> {
     })
 }
 
-/// Puts back the archives a command moved aside in the folders `built` goes to, when it was stopped before it put the new
+/// Puts back the archives a `mod pack` moved aside in the folders `built` goes to, when it was stopped before it put the new
 /// ones there, and says so.
 fn bring_back(built: &[Built]) -> Result<()> {
     let mut dirs: Vec<&Path> = built.iter().flat_map(|b| b.dest.ancestors().skip(1).take(b.rel.split('/').count())).collect();
@@ -1492,9 +1571,9 @@ fn bring_back(built: &[Built]) -> Result<()> {
     dirs.dedup();
     for dir in dirs {
         let names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok()).collect();
-        for p in names.iter().filter_map(|n| aside_of(n)).map(|of| dir.join(of)) {
+        for p in names.iter().filter_map(|n| pack_aside_of(n)).map(|of| dir.join(of)) {
             // (there: the new one is in place)
-            let Some(a) = aside_there(&p).filter(|_| p.symlink_metadata().is_err()) else { continue };
+            let Some(a) = asides(&p, By::Pack).into_iter().next().filter(|_| p.symlink_metadata().is_err()) else { continue };
             crate::mods::patiently(|| std::fs::rename(&a, &p)).with_context(|| format!("putting back {} from {}: a command that was stopped had moved it", p.display(), a.display()))?;
             crate::mods::note(&mut Vec::new(), format!("put back {}: a command that was stopped had moved it to {}", p.display(), a.display()), "");
         }
@@ -1518,11 +1597,19 @@ pub fn put_back(dest: &Path, had: bool) -> std::io::Result<()> {
 }
 
 /// `put_back` for each of `done`, whatever happens to the others: what to add to the error, a line for each one that
-/// is not as it was.
-fn put_all_back<'a>(done: impl Iterator<Item = (&'a Path, bool)>) -> String {
+/// is not as it was. (Each that is had was moved aside, so one that isn't there any more is a failure here.)
+fn put_all_back<'a>(done: impl Iterator<Item = (&'a Path, bool)>, by: By) -> String {
     done.filter_map(|(d, had)| {
-        let e = put_back(d, had).err()?;
-        Some(if had { format!("\n{} could not be put back ({e}): the old one is {}", d.display(), aside_there(d).unwrap_or(aside(d)).display()) } else { format!("\n{} is new and could not be removed ({e})", d.display()) })
+        if !had {
+            let e = put_back(d, false).err()?;
+            return Some(format!("\n{} is new and could not be removed ({e})", d.display()));
+        }
+        let old = by.aside(d);
+        if old.symlink_metadata().is_err() {
+            return Some(format!("\n{} could not be put back: the old one was moved to {}, which is not there any more", d.display(), old.display()));
+        }
+        let e = crate::mods::patiently(|| std::fs::rename(&old, d)).err()?;
+        Some(format!("\n{} could not be put back ({e}): the old one is {}", d.display(), old.display()))
     })
     .collect()
 }
@@ -1532,6 +1619,10 @@ fn put_all_back<'a>(done: impl Iterator<Item = (&'a Path, bool)>) -> String {
 /// before it are put back. Returns their paths relative to the output folder; the files kept aside are
 /// left for the caller to delete once the change is kept.
 pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
+    commit_as(ctx, built, By::Mod)
+}
+
+fn commit_as(ctx: &Ctx, built: Vec<Built>, by: By) -> Result<Vec<String>> {
     let mut written = Vec::new();
     let mut done: Vec<(&Path, bool)> = Vec::new();
     for b in &built {
@@ -1539,14 +1630,14 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
         let mut moved = false;
         let r = (|| {
             if had {
-                crate::mods::patiently(|| std::fs::rename(&b.dest, aside(&b.dest)))?;
+                crate::mods::patiently(|| std::fs::rename(&b.dest, by.aside(&b.dest)))?;
                 moved = true;
             }
             crate::mods::patiently(|| std::fs::rename(&b.tmp, &b.dest))
         })();
         if let Err(e) = r {
             // this one only when it was moved aside
-            let left = put_all_back(done.iter().copied().chain(moved.then_some((b.dest.as_path(), true))));
+            let left = put_all_back(done.iter().copied().chain(moved.then_some((b.dest.as_path(), true))), by);
             for rest in &built {
                 let _ = std::fs::remove_file(&rest.tmp);
             }
@@ -1567,7 +1658,7 @@ pub fn commit(ctx: &Ctx, built: Vec<Built>) -> Result<Vec<String>> {
         let (had_list, old_list) = (list.exists(), std::fs::read(&list));
         if let Err(e) = signed_list(root, &[], &built) {
             // the folders made for them stay; the list back last, it may be half written
-            let left = put_all_back(done.into_iter());
+            let left = put_all_back(done.into_iter(), by);
             let _ = match old_list {
                 Ok(old) => std::fs::write(&list, old),
                 Err(_) if !had_list => std::fs::remove_file(&list),
@@ -1603,7 +1694,7 @@ pub fn signed_list(root: &Path, gone: &[String], built: &[Built]) -> Result<()> 
         let _ = std::fs::remove_file(&p);
         return Ok(());
     }
-    crate::mods::write_whole(&p, &format!("{}.partial", std::process::id()), (lines.join("\n") + "\n").as_bytes())
+    crate::mods::write_whole(&p, &format!("{}-0.partial", std::process::id()), (lines.join("\n") + "\n").as_bytes())
 }
 
 /// `vicerpf mod check`: every problem `mod pack` would meet, without writing (and a missing loader in
@@ -2247,7 +2338,7 @@ pub(crate) mod tests {
         let put = |name: u64, virt: Option<u64>, bytes: &[u8], out: &str| {
             let a = Archive::open(&ctx.exe, &dir.join("p.rpf")).unwrap();
             let c = write::Change { virt, name, hash32: None, ty: Some(11), bytes: bytes.to_vec(), raw: false };
-            ctx.write(vec![], a, vec![c], &dir.join(out)).err().map(|e| format!("{e:#}"))
+            ctx.write(vec![], a, vec![c], &dir.join(out), true).err().map(|e| format!("{e:#}"))
         };
         let v = Some(virt as u64);
         // replace by a resource file, replace by a plain one, add
@@ -2333,7 +2424,7 @@ pub(crate) mod tests {
             for (name, bytes, out) in [(1, bad, "bad1"), (2, bad, "bad2"), (1, good, "good1"), (2, good, "good2")] {
                 let a = Archive::open(&ctx.exe, &dir.join("p.rpf")).unwrap();
                 let c = write::Change { virt: Some(virt as u64), name, hash32: None, ty: Some(11), bytes: bytes.clone(), raw: false };
-                let said = ctx.write(vec![], a, vec![c], &dir.join(out)).err().map_or(String::new(), |e| format!("{e:#}"));
+                let said = ctx.write(vec![], a, vec![c], &dir.join(out), true).err().map_or(String::new(), |e| format!("{e:#}"));
                 match out.starts_with("bad") {
                     true => assert!(said.contains(&format!("{name:016x}.{ext}: {why}")) && !dir.join(out).exists(), "{i} {name}: {said:?}"),
                     false => assert!(said.is_empty() && dir.join(out).is_file(), "{i} {name}: {said:?}"),
@@ -2391,7 +2482,7 @@ pub(crate) mod tests {
         assert!(r.errors.is_empty() && !r.warnings.iter().any(|w| w.contains(UNLISTED)), "{:?} {:?}", r.errors, r.warnings);
         let (name, ty, hash32) = write::naming(&ctx.exe, "n.zdr");
         let c = write::Change { virt: Some(virt as u64), name, hash32, ty, bytes: new, raw: false };
-        ctx.write(vec![], a, vec![c], &dir.join("add.rpf")).unwrap();
+        ctx.write(vec![], a, vec![c], &dir.join("add.rpf"), true).unwrap();
         let listed = ["mod.rpf", "add.rpf"].map(|f| {
             let a = Archive::open(&ctx.exe, &dir.join(f)).unwrap();
             let i = a.entries.iter().position(|e| (e.name, e.ty) == (name, ty)).unwrap();
@@ -2413,7 +2504,7 @@ pub(crate) mod tests {
         let c = write::Change { virt: Some(0x7000), name, hash32, ty, bytes: model, raw: false };
         let e = texture_lists(&ctx, &a, [&c].into_iter(), &mut write::Edits::default(), &|_| "x.rpf/short.zdr".into()).unwrap_err();
         assert!(format!("{e:#}").starts_with("x.rpf/short.zdr: its texture list: "), "{e:#}");
-        let e = ctx.write(vec![], a, vec![c], &dir.join("out.rpf")).unwrap_err();
+        let e = ctx.write(vec![], a, vec![c], &dir.join("out.rpf"), true).unwrap_err();
         assert!(format!("{e:#}").contains(&format!("m.rpf/{name:016x}.zdr: a model that does not read: ")), "{e:#}");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2656,6 +2747,81 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// While one `mod pack` writes to a folder, another one stops with an error that says what to do, and what is in the
+    /// folder stays: the archive the first one moved aside, and the work folder of `--loose`. A lock file that a killed
+    /// one left holds nobody off.
+    #[test]
+    fn a_second_pack_leaves_the_folder_of_the_first_alone() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-packlock-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        let (g, out, loose, f) = (dir.join("g"), dir.join("out"), dir.join("loose"), dir.join("f"));
+        std::fs::write(&f, b"new").unwrap();
+        let (moved, half) = (out.join("common.rpf.vicerpf-pack-1.old"), loose.join(".vicerpf-loose-work").join("half"));
+        for p in [&moved, &half] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"the first one's").unwrap();
+        }
+        let pack = || pack_files(&ctx, &g, vec![("common.rpf/b.txt".to_string(), f.clone())], &out).map(|_| ());
+        let pack_loose = || pack_loose(&ctx, &g, &dir.join("mod"), &loose).map(|_| ());
+        let held = (pack_lock(&out).unwrap(), pack_lock(&loose).unwrap());
+        for (e, at) in [(pack().unwrap_err(), &out), (pack_loose().unwrap_err(), &loose)] {
+            let e = format!("{e:#}");
+            assert!(e.contains(&format!("another `mod pack` is writing to {} now", at.display())) && e.contains("run this again") && e.contains("--out"), "{e}");
+        }
+        for p in [&moved, &half] {
+            assert_eq!(std::fs::read(p).unwrap(), b"the first one's");
+        }
+        assert!(!out.join("common.rpf").exists() && partials(&out.join("common.rpf")).is_empty());
+        drop(held);
+        for at in [&out, &loose] {
+            assert!(!at.join(".vicerpf-pack.lock").exists());
+            std::fs::write(at.join(".vicerpf-pack.lock"), b"").unwrap();
+        }
+        pack().unwrap();
+        pack_loose().unwrap();
+        assert!(!moved.exists() && !half.exists() && out.join("common.rpf").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Several `mod pack` runs into one folder at the same time: the archive is whole at the end, with the change of one of
+    /// them in it, and nothing else is left there.
+    #[test]
+    fn packs_at_the_same_time_leave_one_whole_archive() {
+        let ctx = ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-manypacks-{}", std::process::id()));
+        linked_field(&ctx, &dir);
+        let (g, out) = (dir.join("g"), dir.join("out"));
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let (dir, g, out) = (&dir, &g, &out);
+                s.spawn(move || {
+                    let ctx = self::ctx();
+                    let f = dir.join(format!("text{t}"));
+                    std::fs::write(&f, format!("text{t}")).unwrap();
+                    let (mut done, mut waited) = (0, 0);
+                    while done < 5 {
+                        match pack_files(&ctx, g, vec![("common.rpf/b.txt".to_string(), f.clone())], out) {
+                            Ok(_) => done += 1,
+                            Err(e) => {
+                                let e = format!("{e:#}");
+                                waited += 1;
+                                assert!(e.contains("another `mod pack` is writing") && waited < 100, "{e}");
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let a = open_unmapped(&ctx, &out.join("common.rpf")).unwrap();
+        let text = String::from_utf8(a.read(&ctx.exe, &a.entries[0]).unwrap()).unwrap();
+        assert!(["text0", "text1", "text2", "text3"].contains(&text.as_str()), "{text}");
+        drop(a);
+        let left: Vec<_> = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(left, ["common.rpf"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// `path` an archive holding `entries` (name, type, contents), as the writer makes one.
     pub(crate) fn archive(ctx: &Ctx, path: &Path, cols: &[(u64, u16)], entries: Vec<(&str, Option<u8>, Vec<u8>)>) {
         let start = path.with_extension("start");
@@ -2865,23 +3031,33 @@ pub(crate) mod tests {
         let (g, out, f) = (dir.join("g"), dir.join("out"), dir.join("f"));
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(&f, b"new").unwrap();
-        for (name, bytes) in [("other.rpf.vicerpf-1.old", "other"), ("placed.rpf.vicerpf-1.old", "before"), ("placed.rpf", "after"), ("plain.rpf.old", "plain"), ("x.rpf.vicerpf-.old", "no number")] {
+        // (the last one is a mod command's, which that one puts back itself)
+        for (name, bytes) in [
+            ("other.rpf.vicerpf-pack-1.old", "other"),
+            ("placed.rpf.vicerpf-pack-1.old", "before"),
+            ("placed.rpf", "after"),
+            ("plain.rpf.old", "plain"),
+            ("x.rpf.vicerpf-pack-.old", "no number"),
+            ("modded.rpf.vicerpf-1.old", "a mod's"),
+        ] {
             std::fs::write(out.join(name), bytes).unwrap();
         }
         let pack = || pack_files(&ctx, &g, vec![("common.rpf/b.txt".to_string(), f.clone())], &out).unwrap();
         pack();
         let read = |n: &str| std::fs::read_to_string(out.join(n)).unwrap_or_default();
-        assert_eq!((read("other.rpf"), read("placed.rpf"), read("plain.rpf.old"), read("x.rpf.vicerpf-.old")), ("other".to_string(), "after".to_string(), "plain".to_string(), "no number".to_string()));
-        assert!(!out.join("other.rpf.vicerpf-1.old").exists() && !out.join("plain.rpf").exists());
+        assert_eq!((read("other.rpf"), read("placed.rpf"), read("plain.rpf.old"), read("x.rpf.vicerpf-pack-.old")), ("other".to_string(), "after".to_string(), "plain".to_string(), "no number".to_string()));
+        assert!(!out.join("other.rpf.vicerpf-pack-1.old").exists() && !out.join("plain.rpf").exists());
+        assert_eq!((read("modded.rpf.vicerpf-1.old").as_str(), out.join("modded.rpf").exists()), ("a mod's", false));
         // the one it writes
         let packed = std::fs::read(out.join("common.rpf")).unwrap();
-        std::fs::rename(out.join("common.rpf"), out.join("common.rpf.vicerpf-1.old")).unwrap();
+        std::fs::rename(out.join("common.rpf"), out.join("common.rpf.vicerpf-pack-1.old")).unwrap();
         let built = build(&ctx, &g, vec![("common.rpf/b.txt".to_string(), f.clone())], &out, false, Dest::Given(&out)).unwrap();
         bring_back(&built).unwrap();
         assert!(std::fs::read(out.join("common.rpf")).unwrap() == packed);
-        commit(&ctx, built).unwrap();
-        drop_aside(&out.join("common.rpf"));
-        assert!(asides(&out.join("common.rpf")).is_empty() && out.join("common.rpf").is_file());
+        commit_as(&ctx, built, By::Pack).unwrap();
+        assert_eq!(asides(&out.join("common.rpf"), By::Pack).len(), 1);
+        drop_as(&out.join("common.rpf"), By::Pack);
+        assert!(asides(&out.join("common.rpf"), By::Pack).is_empty() && out.join("common.rpf").is_file());
         // missing, with a plain .old beside it
         std::fs::rename(out.join("common.rpf"), out.join("common.rpf.old")).unwrap();
         assert!(plain_old(&out.join("common.rpf")).unwrap().contains("common.rpf.old"));
@@ -2890,7 +3066,7 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// One archive that cannot go back is named, and the ones after it still go back.
+    /// One archive that cannot go back is named, one whose old file is gone too, and the ones after them still go back.
     #[test]
     fn an_archive_that_cannot_go_back_is_named() {
         let out = std::env::temp_dir().join(format!("vicerpf-putback-{}", std::process::id()));
@@ -2900,7 +3076,9 @@ pub(crate) mod tests {
         for p in [&a, &b] {
             std::fs::write(aside(p), b"old").unwrap();
         }
-        let left = put_all_back([(a.as_path(), true), (b.as_path(), true)].into_iter());
+        let c = out.join("c.rpf"); // moved aside, and that file is not there any more
+        let left = put_all_back([(a.as_path(), true), (c.as_path(), true), (b.as_path(), true)].into_iter(), By::Mod);
+        assert!(left.contains(&format!("{} could not be put back", c.display())) && left.contains("is not there any more"), "{left}");
         assert!(left.contains(&aside(&a).display().to_string()) && !left.contains("b.rpf"), "{left}");
         assert_eq!(std::fs::read(&b).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(out);
@@ -3252,11 +3430,14 @@ pub(crate) mod tests {
                 pack(&ctx, &dir.join("g"), &dir.join("mod"), &dir.join("out")).unwrap();
             }
             assert_eq!(std::fs::read(&mine).unwrap(), b"mine", "{}", at.display());
+            // vicerpf gives no file of its own this name, so it is the person's and stays
+            assert!(!at.ends_with("common.rpf.partial") || std::fs::read(&at).unwrap() == b"mine");
         }
         let to = dir.join("new.json");
         std::fs::hard_link(&mine, dir.join("new.json.partial")).unwrap();
         crate::mods::write_json(&to, &serde_json::json!({})).unwrap();
         assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+        assert_eq!(std::fs::read(dir.join("new.json.partial")).unwrap(), b"mine");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

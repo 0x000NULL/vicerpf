@@ -279,26 +279,26 @@ fn read_json(p: &Path) -> Result<Value> {
 /// Written beside and renamed: a stop or a full disk leaves the file as it was, never half a new one.
 pub(crate) fn write_json(p: &Path, v: &Value) -> Result<()> {
     std::fs::create_dir_all(p.parent().unwrap())?;
-    whole(p, "partial", (serde_json::to_string_pretty(v)? + "\n").as_bytes(), true)
+    whole(p, &partial(p), (serde_json::to_string_pretty(v)? + "\n").as_bytes(), true)
 }
 
 /// Writes `bytes` as the file `p`: beside it first, as `<p>.<ext>`, then in its place. When that fails, a file that was
 /// at `p` is as it was.
 pub(crate) fn write_whole(p: &Path, ext: &str, bytes: &[u8]) -> Result<()> {
-    whole(p, ext, bytes, false)
+    let mut tmp = p.as_os_str().to_owned();
+    tmp.push(format!(".{ext}"));
+    whole(p, Path::new(&tmp), bytes, false)
 }
 
-/// `write_whole`; with `flush` the bytes are on the disk before the file takes its name.
-fn whole(p: &Path, ext: &str, bytes: &[u8], flush: bool) -> Result<()> {
+/// Writes `tmp`, which then takes the name `p`; with `flush` the bytes are on the disk before it does.
+fn whole(p: &Path, tmp: &Path, bytes: &[u8], flush: bool) -> Result<()> {
     let put = |mut f: std::fs::File| {
         f.write_all(bytes)?;
         if flush { f.sync_all() } else { Ok(()) }
     };
-    let mut tmp = p.as_os_str().to_owned();
-    tmp.push(format!(".{ext}"));
-    let r = new_file(Path::new(&tmp)).and_then(put).and_then(|_| patiently(|| std::fs::rename(&tmp, p)));
+    let r = new_file(tmp).and_then(put).and_then(|_| patiently(|| std::fs::rename(tmp, p)));
     if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp);
     }
     r.with_context(|| format!("writing {}", p.display()))
 }
@@ -371,12 +371,19 @@ pub(crate) fn under(p: &Path, dir: &Path) -> Result<bool> {
 }
 
 /// The name `p` has until it is whole: beside it, ending in `.partial`, and used by no other command or thread that
-/// writes the same file. `State::tidy` finds it by its end.
+/// writes the same file. `State::tidy` finds it by its end (`is_partial`).
 pub(crate) fn partial(p: &Path) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let mut s = p.as_os_str().to_owned();
     s.push(format!(".{}-{}.partial", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     s.into()
+}
+
+/// Whether `name` ends the way `partial` gives it: `.<pid>-<n>.partial`. A plain `<name>.partial` is somebody's own file.
+fn is_partial(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let id = name.strip_suffix(".partial").and_then(|n| n.rsplit_once('.')).and_then(|(_, id)| id.split_once('-'));
+    id.is_some_and(|(pid, n)| number(pid) && number(n))
 }
 
 /// A new file at `p`. One that is there is deleted first, not emptied: it may be another file's second name.
@@ -745,20 +752,31 @@ fn lock(root: &Path) -> Result<Lock> {
 }
 
 /// `lock`; `opened` is called each time the lock file has been opened and is not locked yet (for the tests).
-fn lock_with(root: &Path, mut opened: impl FnMut()) -> Result<Lock> {
-    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+fn lock_with(root: &Path, opened: impl FnMut()) -> Result<Lock> {
     let dir = root.join("vicerpf");
-    let path = dir.join("lock");
-    let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
-    // `waits`: a second at most. `races`: with nothing installed the lock file and its folders go away with a lock, so
-    // another command's may have done so since this one made or opened them, and a lock on a file that is gone holds nobody off
-    let (mut made, mut waits, mut races) = (false, 0, 0);
-    loop {
+    let mut made = false;
+    let make = || {
         made |= !root.exists();
+        std::fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))
+    };
+    let Some(file) = take(&dir.join("lock"), make, opened)? else {
+        bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, the window's Build and install): run this again when it has finished", root.display())
+    };
+    Ok(Lock { file, root: root.to_path_buf(), made })
+}
+
+/// Opens the lock file `path` and locks it, its folders made by `make`: None when another command holds it. The system
+/// lets go of it when the command that holds it ends, however it ends, so a file that is left there holds nobody off.
+pub(crate) fn take(path: &Path, mut make: impl FnMut() -> Result<()>, mut opened: impl FnMut()) -> Result<Option<std::fs::File>> {
+    let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
+    // `waits`: a second at most. `races`: the lock file and its folders can go away with a lock, so
+    // another command's may have done so since this one made or opened them, and a lock on a file that is gone holds nobody off
+    let (mut waits, mut races) = (0, 0);
+    loop {
         // opened again for each try: a command that ends with nothing installed removes the file
-        let file = std::fs::create_dir_all(&dir)
-            .with_context(|| format!("making {}", dir.display()))
-            .and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("opening {}", path.display())));
+        let file = make()
+            .and_then(|()| std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).with_context(|| format!("opening {}", path.display())));
         let file = match file {
             Ok(f) => f,
             Err(e) if races < 100 && e.downcast_ref::<std::io::Error>().is_some_and(gone) => {
@@ -775,7 +793,7 @@ fn lock_with(root: &Path, mut opened: impl FnMut()) -> Result<Lock> {
         opened();
         match file.try_lock() {
             Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) if waits == 20 => break,
+            Err(std::fs::TryLockError::WouldBlock) if waits == 20 => return Ok(None),
             // up to a second: on Linux a program being started has a copy of every open file, so a lock that was let go is held a moment longer
             Err(std::fs::TryLockError::WouldBlock) => {
                 waits += 1;
@@ -785,14 +803,13 @@ fn lock_with(root: &Path, mut opened: impl FnMut()) -> Result<Lock> {
             Err(std::fs::TryLockError::Error(e)) => return Err(e).with_context(|| format!("locking {}", path.display())),
         }
         let mine = open_id(&file).with_context(|| format!("reading {}", path.display()))?;
-        match folder_id(&path) {
-            Ok(id) if id == mine => return Ok(Lock { file, root: root.to_path_buf(), made }),
+        match folder_id(path) {
+            Ok(id) if id == mine => return Ok(Some(file)),
             Err(e) if !gone(&e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-            _ if races == 100 => break,
+            _ if races == 100 => return Ok(None),
             _ => races += 1,
         }
     }
-    bail!("another vicerpf command is changing the mods folder {} now (an install, an uninstall, `mod live`, the window's Build and install): run this again when it has finished", root.display())
 }
 
 impl Drop for Lock {
@@ -1098,7 +1115,7 @@ impl State {
     /// Puts right what a mod command that did not finish left (under the lock): a change mods.json still
     /// lists in `undo` is undone (the archives it replaced or removed go back, the ones it added go, an
     /// upgraded package's old copy goes back, also when it changed no archive: `swap`), then `.partial` files and archives kept aside are removed,
-    /// and packages the list does not name. After a `mod live` that was stopped while it put its archives in place
+    /// and packages the list does not name. An archive a plain `mod pack` moved aside is never removed here. After a `mod live` that was stopped while it put its archives in place
     /// (`packing`), one it moved aside and did not replace goes back, and the person's own that it did replace stays
     /// under another name (`kept_name`), which is always said. `say`: each is said (not when a command undoes its own change).
     /// One that can't be put back (or is the game's by now, `is_ours`) does not stop the others: it stays listed, and the
@@ -1244,12 +1261,18 @@ impl State {
             }
             return Err(all_of(bad, |others| Unfinished(format!("not all that a mod command left behind when it did not finish could be put back. The next mod command tries again.{left}{others} The cause"))));
         }
-        for d in [rpf.clone(), self.dir()] {
-            for (rel, p) in modpack::files(&d).unwrap_or_default() {
-                // the packages are the mods' own files, whatever they are called
-                if (rel.ends_with(".partial") || (d == rpf && modpack::aside_of(rel.rsplit('/').next().unwrap_or(&rel)).is_some())) && (d == rpf || !rel.starts_with("packages/")) && remove_file_and_folders(&p, &rpf) {
-                    gone.push(p);
-                }
+        for (rel, p) in modpack::files(&rpf).unwrap_or_default() {
+            let name = rel.rsplit('/').next().unwrap_or(&rel);
+            if (is_partial(name) || modpack::aside_of(name).is_some()) && remove_file_and_folders(&p, &rpf) {
+                gone.push(p);
+            } else if let Some(of) = modpack::pack_aside_of(name).map(|of| p.with_file_name(of)).filter(|of| say && of.symlink_metadata().is_err()) {
+                note(&mut self.told, format!("{} is the archive {} that a `mod pack` moved aside and did not put back: the next `mod pack` into that folder does, or give it its old name back", p.display(), of.display()), "warning: ");
+            }
+        }
+        for (rel, p) in modpack::files(&self.dir()).unwrap_or_default() {
+            // the packages are the mods' own files, whatever they are called
+            if rel.ends_with(".partial") && !rel.starts_with("packages/") && remove_file_and_folders(&p, &rpf) {
+                gone.push(p);
             }
         }
         if say {
@@ -2330,7 +2353,7 @@ pub fn zip(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
             dir.with_file_name(file)
         }
     };
-    let tmp = PathBuf::from(format!("{}.partial", out.display()));
+    let tmp = partial(&out);
     let r = (|| -> Result<()> {
         let mut z = zip::ZipWriter::new(new_file(&tmp).with_context(|| format!("creating {}", tmp.display()))?);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).large_file(true);
@@ -3408,7 +3431,7 @@ pub(crate) mod tests {
         assert!(install(&ctx, &g, &fresh, &bad, false).is_err());
         assert!(!fresh.exists());
         // a stopped command's leftovers go at the next one
-        std::fs::write(root.join("rpf").join("b.rpf.partial"), b"half").unwrap();
+        std::fs::write(root.join("rpf").join("b.rpf.1-0.partial"), b"half").unwrap();
         std::fs::create_dir_all(root.join("vicerpf").join("packages").join("ghost")).unwrap();
         list(false, &root, None, &[]).unwrap();
         assert_eq!(snapshot(&root), before);
@@ -4303,15 +4326,21 @@ pub(crate) mod tests {
                 std::fs::write(rpf.join("c.rpf"), b"deployed").unwrap();
                 track(&lock(&root).unwrap(), &root, &g, &dir, &["c.rpf".to_string()]).unwrap();
             }
-            let (saved, partial) = (dir.join("list"), root.join("vicerpf").join("mods.json.partial"));
-            let (l, s, p) = (list.clone(), saved.clone(), partial.clone());
+            if what == "write" {
+                let Some(free) = unsavable(&list) else { continue };
+                free();
+            }
+            let saved = dir.join("list");
+            // lets the list be written again
+            let free: std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce()>>>> = Default::default();
+            let (l, s, f) = (list.clone(), saved.clone(), free.clone());
             AT.set(Some(Box::new(move |s_| match what {
                 _ if s_ != "moved a.rpf" => {}
                 "read" => {
                     std::fs::copy(&l, &s).unwrap();
                     std::fs::write(&l, b"{").unwrap();
                 }
-                _ => std::fs::create_dir(&p).unwrap(),
+                _ => *f.borrow_mut() = unsavable(&l),
             })));
             let files = modpack::mod_files(&m1, &mut Vec::new()).unwrap();
             let e = format!("{:#}", pack_live(&lock(&root).unwrap(), &ctx, &g, &root, &dir, files, &rpf, &[]).unwrap_err());
@@ -4323,7 +4352,8 @@ pub(crate) mod tests {
             if what == "read" {
                 std::fs::copy(&saved, &list).unwrap();
             } else {
-                std::fs::remove_dir(&partial).unwrap();
+                let free = free.take().unwrap();
+                free();
             }
             SAID.take();
             super::list(false, &root, None, &[]).unwrap();
@@ -4334,6 +4364,36 @@ pub(crate) mod tests {
             assert!(std::fs::read(rpf.join("a.rpf")).unwrap() == OWN && !kept.exists());
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A mod command removes the files a stopped one left in `rpf`, by the exact names vicerpf gives them. The archive that a
+    /// `mod pack` into that folder moved aside may be the only copy: it stays, and is named when its archive is missing.
+    #[test]
+    fn a_mod_command_leaves_what_mod_pack_moved_aside() {
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-packaside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = game(&ctx, &dir);
+        let root = dir.join("mods");
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]), false).unwrap();
+        let rpf = root.join("rpf");
+        let stay = ["x.rpf.vicerpf-pack-1.old", "a.rpf.vicerpf-pack-1.old", "mine.partial", "b.rpf.1.partial"];
+        let go = ["b.rpf.1-0.partial", "a.rpf.vicerpf-1.old"];
+        for n in stay.iter().chain(&go) {
+            std::fs::write(rpf.join(n), n).unwrap();
+        }
+        SAID.take();
+        list(false, &root, None, &[]).unwrap();
+        for n in stay {
+            assert_eq!(std::fs::read(rpf.join(n)).unwrap(), n.as_bytes(), "{n}");
+        }
+        for n in go {
+            assert!(!rpf.join(n).exists(), "{n}");
+        }
+        let said = SAID.take();
+        let named: Vec<_> = said.iter().filter(|t| t.contains("`mod pack` moved aside")).collect();
+        assert!(named.len() == 1 && named[0].contains("x.rpf.vicerpf-pack-1.old"), "{said:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A redeploy deletes a leftover that the list does not describe, so the text names it while `mod live` is on too.
@@ -4769,7 +4829,7 @@ pub(crate) mod tests {
         let m1 = a_mod(&dir, "m1", &[("a.rpf/hello.txt", b"from m1")]);
         install(&ctx, &g, &root, &m1, false).unwrap();
         let held = lock(&root).unwrap();
-        let building = root.join("rpf").join("b.rpf.partial");
+        let building = root.join("rpf").join("b.rpf.1-0.partial");
         std::fs::write(&building, b"half").unwrap();
         list(false, &root, None, &[]).unwrap();
         assert!(building.is_file());
@@ -6024,6 +6084,21 @@ pub(crate) mod tests {
             assert!(after == before, "{at}: a file changed");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Keeps the file `p` from being replaced until the returned function is called; it can be read. None as for `stuck`.
+    fn unsavable(p: &Path) -> Option<Box<dyn FnOnce()>> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // (1: others may read it)
+            let f = std::fs::OpenOptions::new().read(true).share_mode(1).open(p).unwrap();
+            Some(Box::new(move || drop(f)))
+        }
+        #[cfg(unix)]
+        {
+            stuck(p)
+        }
     }
 
     /// Keeps the file `p` from getting another name until the returned function is called. None when that cannot be done (root).
