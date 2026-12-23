@@ -1465,7 +1465,7 @@ wire mesh its colour and its holes both showed.
 - DXT3 textures and ones of more pixels than 8192 x 8192 are left out. Normal and specular maps go in as they are, but
   GTA VI may use their channels differently.
 
-`vicerpf gta5 addon <folder> --to banshee --body <models>` turns a GTA V add-on car into a mod that adds it to GTA VI.
+`vicerpf gta5 addon <folder> --to banshee` turns a GTA V add-on car into a mod that adds it to GTA VI.
 It has not been tried in the game yet. No released mod loader can load an added car yet either, so the car doesn't
 work in the game for now.
 
@@ -1473,16 +1473,21 @@ The new car is a copy of the game's car that `--to` names. It gets the add-on's 
 own car stays as it is.
 
 ```
-vicerpf gta5 addon <car folder> --to banshee --body <models> --name mycar --shown "My Car" --game <game folder> -o mymod
+vicerpf gta5 addon <car folder> --to banshee --name mycar --shown "My Car" --game <game folder> -o mymod
 vicerpf mod install <game folder> mymod
 ```
 
-- `<car folder>` is the add-on as you downloaded it, unpacked. Its `vehicles.meta` and `handling.meta` can be anywhere
-  in it. If it has only a `dlc.rpf`, take the `.meta` files out with OpenIV first.
-- `--to` is the game's car to build on. Pick one of about the same size, with the same doors and no folding roof.
-- `--body` is a folder with the car's three converted models: `mycar.zft`, `mycar_mid.zft` and `mycar_hi.zft`. All three
-  can have the add-on's model name or the stock car's too. The command stops when one is missing or broken, and it says
-  which files it took. vicerpf doesn't convert the models yet.
+- `<car folder>` is the add-on as you downloaded it, unpacked. Its `vehicles.meta`, `handling.meta`, `<model>.yft` and
+  `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
+  files out with OpenIV first.
+- `--to` is the game's car to build on: `banshee` or `stanier`. Pick the one closest in size, with the same
+  doors. With `--body` it can be any car without a folding roof.
+- The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`.
+  Without a `<model>_hi.yft` it uses the one there is. The command says what will look wrong. It stops when there is no
+  `<model>.yft`, and when two of them have the same name. It also stops at a `.yft` from GTA V Enhanced.
+- `--body <models>` takes models you converted yourself instead: a folder with `mycar.zft`, `mycar_mid.zft` and
+  `mycar_hi.zft`. All three can have the add-on's model name or the stock car's too. The command stops when one is
+  missing or broken, and it says which files it took.
 - `--car` picks the car when the folder has more than one. Without it the command stops and lists them.
 - `--name` is the new car's name, 1 to 15 of `a-z`, `0-9` and `_`. Without it the car keeps its model name.
 - `--shown` is the name players see, in English only. Without it they see the new car's name.

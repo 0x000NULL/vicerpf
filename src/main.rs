@@ -223,9 +223,10 @@ enum Gta5Cmd {
         /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee)
         #[arg(long)]
         to: String,
-        /// The folder with the car's three converted models (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`)
+        /// A folder with three models you converted yourself (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`). Without it the
+        /// car's own .yft files are converted, and --to is banshee or stanier
         #[arg(long)]
-        body: PathBuf,
+        body: Option<PathBuf>,
         /// The car in the folder, by its model name, when it has more than one
         #[arg(long)]
         car: Option<String>,
@@ -1344,7 +1345,7 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Gta5 { cmd: Gta5Cmd::Addon { dir, to, body, car, name, shown, colour, game, out, mods } } => {
             let root = installed(&mods)?;
-            let ask = addon::Ask { dir: &dir, to: &to, body: &body, car: car.as_deref(), name: name.as_deref(), shown: shown.as_deref(), colour, installed: root.as_deref(), out: &out };
+            let ask = addon::Ask { dir: &dir, to: &to, body: body.as_deref(), car: car.as_deref(), name: name.as_deref(), shown: shown.as_deref(), colour, installed: root.as_deref(), out: &out };
             addon::run(&ctx, &game, &ask)
         }
         Cmd::Ls { path, recursive, long } => {

@@ -3,7 +3,7 @@
 
 use crate::newcar::{self, Donor, Own};
 use crate::modpack::resource_file;
-use crate::{gta5, mods, Ctx};
+use crate::{carbody, gta5, mods, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use roxmltree::{Document, Node};
 use serde_json::json;
@@ -210,28 +210,66 @@ fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
 /// The largest `.meta` that is read. A car's own are far smaller.
 const LARGEST: u64 = 4 << 20;
 
-/// Every `.meta` file under `dir`, links left alone, and the ones that are too large to read, each with why.
-fn metas(dir: &Path) -> Result<(Vec<(PathBuf, String)>, Vec<String>)> {
-    let (mut todo, mut out, mut unread) = (vec![dir.to_path_buf()], Vec::new(), Vec::new());
+/// Every file under `dir` with the ending `ext`, in the order of their paths, links left alone.
+fn files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>> {
+    let (mut todo, mut out) = (vec![dir.to_path_buf()], Vec::new());
     while let Some(d) = todo.pop() {
         for e in std::fs::read_dir(&d).with_context(|| d.display().to_string())? {
             let e = e?;
             let (p, t) = (e.path(), e.file_type()?);
             if t.is_dir() {
                 todo.push(p);
-            } else if t.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("meta")) {
-                if e.metadata()?.len() > LARGEST {
-                    unread.push(format!("{}: over {} MB", p.display(), LARGEST >> 20));
-                    continue;
-                }
-                let d = std::fs::read(&p).with_context(|| p.display().to_string())?;
-                out.push((p, String::from_utf8_lossy(&d).trim_start_matches('\u{feff}').to_string()));
+            } else if t.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
+                out.push(p);
             }
         }
     }
     out.sort();
-    unread.sort();
+    Ok(out)
+}
+
+/// Every `.meta` file under `dir`, and the ones that are too large to read, each with why.
+fn metas(dir: &Path) -> Result<(Vec<(PathBuf, String)>, Vec<String>)> {
+    let (mut out, mut unread) = (Vec::new(), Vec::new());
+    for p in files(dir, "meta")? {
+        if std::fs::metadata(&p).with_context(|| p.display().to_string())?.len() > LARGEST {
+            unread.push(format!("{}: over {} MB", p.display(), LARGEST >> 20));
+            continue;
+        }
+        let d = std::fs::read(&p).with_context(|| p.display().to_string())?;
+        out.push((p, String::from_utf8_lossy(&d).trim_start_matches('\u{feff}').to_string()));
+    }
     Ok((out, unread))
+}
+
+/// The car's model anywhere under `dir`: its `.yft`, and its `_hi.yft` when there is one.
+fn yfts(dir: &Path, model: &str) -> Result<(PathBuf, Option<PathBuf>)> {
+    let found = files(dir, "yft")?;
+    let one = |stem: &str| -> Result<Option<PathBuf>> {
+        let mut all = found.iter().filter(|p| p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(stem)));
+        let first = all.next();
+        if let (Some(a), Some(b)) = (first, all.next()) {
+            bail!("{} and {} have the same name: move one of them out of the folder", a.display(), b.display());
+        }
+        Ok(first.cloned())
+    };
+    let Some(yft) = one(model)? else {
+        bail!("{}: no {model}.yft in it, the car's model. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder. Or give converted models with --body", dir.display());
+    };
+    Ok((yft, one(&format!("{model}_hi"))?))
+}
+
+/// `made`, the donor's files with a new body, in the order and with the header of `models`, the donor's own.
+fn bodies(made: Vec<(&'static str, Vec<u8>)>, models: &[(String, Vec<u8>)]) -> Result<Vec<(String, Vec<u8>)>> {
+    models
+        .iter()
+        .map(|(rest, was)| {
+            let level = rest.split('.').next().unwrap_or("");
+            let (_, d) = made.iter().find(|m| m.0 == level).with_context(|| format!("no body for {rest}"))?;
+            let (Some(virt), d) = resource_file(d.clone()) else { bail!("the body for {rest} does not read back") };
+            Ok((rest.clone(), write::loose_resource(&was[8..16], &d, Some(virt))?))
+        })
+        .collect()
 }
 
 /// What a folder with a GTA V add-on car says about one car.
@@ -324,7 +362,8 @@ pub fn colour(s: &str) -> Result<u32, String> {
 pub struct Ask<'a> {
     pub dir: &'a Path,
     pub to: &'a str,
-    pub body: &'a Path,
+    /// the folder with converted models; without it the car's own `.yft` files are converted
+    pub body: Option<&'a Path>,
     pub car: Option<&'a str>,
     pub name: Option<&'a str>,
     pub shown: Option<&'a str>,
@@ -351,20 +390,37 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     if ask.name.is_none() {
         newcar::check_name(new).context("the car's own name does not fit: give another with --name")?;
     }
+    let own_files = match ask.body {
+        Some(_) => None,
+        None => {
+            carbody::check_donor(ask.to).context("--to, when the car's own .yft is converted")?;
+            Some(yfts(ask.dir, &s.model)?)
+        }
+    };
     let game = newcar::start(ctx, root, new, ask.installed, ask.out)?;
     let mut donor = game.donor(ask.to)?;
-    let (models, from) = body(ask.body, &[new, &s.model, &donor.name], &donor.models)?;
-    donor.models = models;
+    let (mut looks, mut unmade, mut from) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(dir) = ask.body {
+        (donor.models, from) = body(dir, &[new, &s.model, &donor.name], &donor.models)?;
+    }
     game.check_new(new)?;
     let (own, v, h) = own(&s, &donor, new, ask.colour)?;
+    // the slow part, so it comes after everything that can stop the command
+    if let Some((yft, hi)) = own_files {
+        let made = carbody::make(&ctx.exe, &yft, hi.as_deref(), &donor.name, root)
+            .map_err(|e| anyhow::anyhow!("the car's body could not be converted: {e:#}. With --body you can give models you converted yourself"))?;
+        donor.models = bodies(made.files, &donor.models)?;
+        (looks, unmade) = (made.looks, made.left);
+        from = std::iter::once(yft).chain(hi).collect();
+    }
     let p = newcar::package(&donor, new, ask.shown.unwrap_or(new), Some(&own))?;
     p.write(ask.out, &mods::game_build(root)?)?;
     let handled = h.as_ref().map_or(&[][..], |h| &h.done);
-    let left = || v.left.iter().map(|(f, w)| (f.as_str(), w.as_str())).chain(h.iter().flat_map(|h| h.left.iter().map(|(f, w)| (f.as_str(), *w))));
+    let left = || v.left.iter().map(|(f, w)| (f.as_str(), w.as_str())).chain(h.iter().flat_map(|h| h.left.iter().map(|(f, w)| (f.as_str(), *w)))).chain(unmade.iter().map(|(f, w)| (f.as_str(), w.as_str())));
     if ctx.json {
         let set = |l: &[(String, String)]| l.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>();
         let mut j = p.json(ask.out, &donor.name);
-        j["gta5"] = json!({ "car": s.model, "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "unread": s.unread, "body": from });
+        j["gta5"] = json!({ "car": s.model, "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "unread": s.unread, "body": from, "will_look_wrong": looks });
         println!("{j}");
         return Ok(());
     }
@@ -375,6 +431,9 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
         None => println!("no handling of {} in a .meta file: it drives like {}", s.handling_id, donor.name),
     }
     println!("body: {}", from.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+    for l in &looks {
+        println!("will look wrong: {l}");
+    }
     for f in &s.unread {
         println!("not readable, so skipped: {f}");
     }
@@ -751,5 +810,45 @@ mod tests {
         put(&d.join("vehicles.meta"), meta(&[&(a_car("vrCar") + "<steerWheelMult value=\"x\" />")]));
         has(why(super::own(&source(&d, None).unwrap(), &donor, "vrnew", None)), &["vrcar in ", "vehicles.meta", "steerWheelMult"]);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The car's `.yft` files are found wherever they are, in small or capital letters, and nothing is guessed.
+    #[test]
+    fn the_cars_own_models_are_found() {
+        let d = folder("yft");
+        let put = |f: &str| {
+            let p = f.split('/').fold(d.clone(), |p, part| p.join(part));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
+        put("data/vehicles.meta");
+        put("stream/other.yft");
+        put("stream/vrcar.ytd");
+        has(why(yfts(&d, "vrCar")), &["no vrCar.yft in it", "OpenIV", "--body"]);
+        let hi = put("stream/hi/vrcar_hi.yft");
+        // the more detailed model alone is not the car
+        has(why(yfts(&d, "vrCar")), &["no vrCar.yft in it"]);
+        let car = put("stream/VRCAR.YFT");
+        assert_eq!(yfts(&d, "vrCar").unwrap(), (car.clone(), Some(hi.clone())));
+        std::fs::remove_file(&hi).unwrap();
+        assert_eq!(yfts(&d, "vrCar").unwrap(), (car.clone(), None));
+        let two = put("again/vrcar.yft");
+        has(why(yfts(&d, "vrCar")), &["have the same name", &car.display().to_string(), &two.display().to_string()]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Each converted file goes to the donor's model of the same level, whatever their order.
+    #[test]
+    fn a_converted_body_goes_to_its_level() {
+        let models = with_body(&[], false).models;
+        let file = |n: u8| crate::carwrite::to_sized(&[n; 32], 16);
+        let out = bodies(vec![("_hi", file(3)), ("_mid", file(2)), ("", file(1))], &models).unwrap();
+        for ((rest, d), (level, n)) in out.iter().zip([(".zft", 1), ("_mid.zft", 2), ("_hi.zft", 3)]) {
+            assert_eq!(rest, level);
+            assert_eq!(resource_file(d.clone()), (Some(16), vec![n; 32]));
+        }
+        has(why(bodies(vec![("", file(1))], &models)), &["no body for _mid.zft"]);
+        has(why(bodies(vec![("", vec![0; 40]), ("_mid", file(2)), ("_hi", file(3))], &models)), &["does not read back"]);
     }
 }

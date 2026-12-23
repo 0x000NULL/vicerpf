@@ -53,6 +53,8 @@ struct Slot {
 struct Donor {
     name: &'static str,
     archive: &'static str,
+    /// Its roof folds, so a new car can't be made from its record.
+    folds: bool,
     wheelbase: f64,
     slots: [Slot; 4],
 }
@@ -70,6 +72,7 @@ static DONORS: [Donor; 3] = [
     Donor {
         name: "banshee",
         archive: "vehicles_cars_sport",
+        folds: false,
         wheelbase: 2.633,
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (1, 1), (2, 0), (0, 2)], &[(0, 13)], &[(0, 5)]], shaders: NEAR },
@@ -81,6 +84,7 @@ static DONORS: [Donor; 3] = [
     Donor {
         name: "zion2",
         archive: "vehicles_cars_convertible",
+        folds: true,
         wheelbase: 2.768,
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], shaders: NEAR },
@@ -92,6 +96,7 @@ static DONORS: [Donor; 3] = [
     Donor {
         name: "stanier",
         archive: "vehicles_cars_sedan",
+        folds: false,
         wheelbase: 2.880,
         slots: [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1), (0, 0)], &[(0, 10)], &[(0, 2)]], shaders: NEAR },
@@ -812,12 +817,24 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
     Ok(Done { files, levels, fit, hinges })
 }
 
+/// The donor called `name`.
+fn named(name: &str) -> Result<&'static Donor> {
+    let names = || DONORS.iter().map(|d| d.name).collect::<Vec<_>>().join(", ");
+    DONORS.iter().find(|d| d.name.eq_ignore_ascii_case(name)).with_context(|| format!("{name} can't be the donor: only {} have been worked out", names()))
+}
+
+/// Stops when `name` is not a car that can take a body and be the start of a new car, before anything slow is done.
+pub fn check_donor(name: &str) -> Result<()> {
+    let fit = || DONORS.iter().filter(|d| !d.folds);
+    let names = || fit().map(|d| d.name).collect::<Vec<_>>().join(" and ");
+    ensure!(fit().any(|d| d.name.eq_ignore_ascii_case(name)), "{name} can't be the donor of a new car: only {} can", names());
+    Ok(())
+}
+
 /// The donor to use, and why.
 fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, String)> {
-    let names = || DONORS.iter().map(|d| d.name).collect::<Vec<_>>().join(", ");
     if let Some(asked) = asked {
-        let d = DONORS.iter().find(|d| d.name.eq_ignore_ascii_case(asked)).with_context(|| format!("{asked} can't be the donor: only {} have been worked out", names()))?;
-        return Ok((d, "you asked for it".to_string()));
+        return Ok((named(asked)?, "you asked for it".to_string()));
     }
     let (_, base) = axles(&places(&car.bones), "the car")?;
     if car.bones.iter().any(|b| matches!(b.name.as_str(), "door_dside_r" | "door_pside_r")) {
@@ -864,8 +881,8 @@ fn cm(v: [f64; 3]) -> f64 {
     (long(v) * 1000.0).round() / 10.0
 }
 
-/// What will look wrong in the game, in plain words.
-fn looks(donor: &Donor, done: &Done) -> Vec<String> {
+/// What will look wrong in the game, in plain words. `roof`: the car can have the donor's own roof on.
+fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
     let mut out = vec![
         "the trim takes one spot of the donor's textures, and the lamps take theirs from the closest places on the donor, so they have no pictures of their own".to_string(),
         "badges, decals, dials and number plates are missing".to_string(),
@@ -877,7 +894,7 @@ fn looks(donor: &Donor, done: &Done) -> Vec<String> {
     if !done.hinges.is_empty() {
         out.push(format!("these open around the donor's hinges, off by: {}", far(&mut done.hinges.iter().map(|h| (h.0.as_str(), h.1)))));
     }
-    if donor.name == "banshee" {
+    if roof && donor.name == "banshee" {
         out.push("the banshee's hardtop is in files of its own (banshee_roof_stock), so a car with that roof on still shows it".to_string());
     }
     for (slot, level) in donor.slots.iter().zip(&done.levels) {
@@ -921,10 +938,37 @@ fn left(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, done: &Done) -> 
     out
 }
 
+/// The largest `.yft` that is read. A car's is far smaller.
+const LARGEST: u64 = 256 << 20;
+
+fn load(p: &Path) -> Result<yft::Body> {
+    let read = || {
+        ensure!(std::fs::metadata(p)?.len() <= LARGEST, "it is over {} MB, too large for a car", LARGEST >> 20);
+        yft::body(&std::fs::read(p)?)
+    };
+    read().with_context(|| p.display().to_string())
+}
+
+/// A car's body on a donor, for a command that writes the files itself.
+pub struct Made {
+    /// each of the donor's files: what its name has after the car's (`_hi`, `_mid` or nothing), and the file with the new body
+    pub files: Vec<(&'static str, Vec<u8>)>,
+    pub looks: Vec<String>,
+    pub left: Vec<(String, String)>,
+}
+
+/// What `vicerpf gta5 body` makes of `yft` and its `_hi.yft`, for a car that never has the donor's own roof on.
+pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: &str, game: &Path) -> Result<Made> {
+    let (car, more) = (load(yft)?, hi.map(load).transpose()?);
+    let (donor, _) = choose(&car, Some(donor))?;
+    let done = convert(&car, more.as_ref(), donor, stock(exe, game, donor)?).with_context(|| yft.display().to_string())?;
+    let (looks, left) = (looks(donor, &done, false), left(&car, more.as_ref(), donor, &done));
+    Ok(Made { files: ENDS.into_iter().zip(done.files).collect(), looks, left })
+}
+
 /// `vicerpf gta5 body`: writes the three files, and says how well the car fits and what was left out.
 #[allow(clippy::too_many_arguments)]
 pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game: &Path, name: Option<&str>, out: &Path, json: bool) -> Result<()> {
-    let load = |p: &Path| std::fs::read(p).map_err(anyhow::Error::from).and_then(|d| yft::body(&d)).with_context(|| p.display().to_string());
     let (car, more) = (load(yft)?, hi.map(load).transpose()?);
     let (donor, why) = choose(&car, donor).with_context(|| yft.display().to_string())?;
     let name = name.unwrap_or(donor.name);
@@ -937,7 +981,7 @@ pub fn print(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: Option<&str>, game
         ensure!(!p.exists(), "{} is there already: give another folder", p.display());
     }
     let done = convert(&car, more.as_ref(), donor, stock(exe, game, donor)?).with_context(|| yft.display().to_string())?;
-    let (looks, left) = (looks(donor, &done), left(&car, more.as_ref(), donor, &done));
+    let (looks, left) = (looks(donor, &done, true), left(&car, more.as_ref(), donor, &done));
     let (sizes, to): (Vec<usize>, Vec<&Path>) = (done.files.iter().map(Vec::len).collect(), paths.iter().map(|p| p.as_path()).collect());
     let files: Vec<(&Path, Vec<u8>)> = to.into_iter().zip(done.files).collect();
     ydr::write_new(&files)?;
@@ -1070,6 +1114,27 @@ mod tests {
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), Some("banshee")).unwrap(), "banshee");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("cheetah")).unwrap_err());
         assert!(e.contains("banshee, zion2, stanier"), "{e}");
+        // a new car takes no donor with a folding roof
+        for name in ["cheetah", "zion2"] {
+            let e = format!("{:#}", check_donor(name).unwrap_err());
+            assert!(e.contains(name) && e.ends_with("only banshee and stanier can"), "{e}");
+        }
+        assert!(["banshee", "Stanier"].iter().all(|d| check_donor(d).is_ok()));
+    }
+
+    /// The size is looked at first: the whole file would go into memory.
+    #[test]
+    fn a_huge_yft_is_not_read() {
+        let p = std::env::temp_dir().join(format!("vicerpf-carbody-huge-{}.yft", std::process::id()));
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(LARGEST + 1).unwrap();
+        drop(f);
+        let e = format!("{:#}", load(&p).err().unwrap());
+        std::fs::write(&p, b"x").unwrap();
+        let small = format!("{:#}", load(&p).err().unwrap());
+        let _ = std::fs::remove_file(&p);
+        assert!(e.contains("over 256 MB") && e.contains("carbody-huge"), "{e}");
+        assert!(!small.contains("over 256 MB"), "{small}");
     }
 
     #[test]
