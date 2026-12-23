@@ -71,11 +71,11 @@ const SHADERS: [&str; 56] = ["basic", "badges", "blurredrotor", "blurredrotor_em
 
 /// A car's bones.
 #[derive(Default)]
-struct Skeleton {
-    bones: Vec<Bone>,
-    tags: Vec<u16>,
+pub(crate) struct Skeleton {
+    pub(crate) bones: Vec<Bone>,
+    pub(crate) tags: Vec<u16>,
     /// Where each one is in the car, rows as `place` takes them.
-    world: Vec<[f32; 16]>,
+    pub(crate) world: Vec<[f32; 16]>,
 }
 
 impl Skeleton {
@@ -201,7 +201,7 @@ fn children(r: &R, physics: usize) -> Result<Vec<usize>> {
     (0..count).map(|i| r.ptr(list.unwrap_or(0) + 8 * i)?.with_context(|| format!("part {i} of its physics is missing"))).collect()
 }
 
-fn skeleton(r: &R, drawable: usize) -> Result<Skeleton> {
+pub(crate) fn skeleton(r: &R, drawable: usize) -> Result<Skeleton> {
     let mut out = Skeleton::default();
     let Some(s) = r.ptr(drawable + 0x18)? else { return Ok(out) };
     let n = r.u16(s + 0x5E)? as usize;
@@ -264,7 +264,7 @@ fn inverse(m: &[f32; 16]) -> Option<[f32; 16]> {
 }
 
 /// A direction through `m`, of length 1 again.
-fn turn(m: &[f32; 16], n: [f32; 3]) -> [f32; 3] {
+pub(crate) fn turn(m: &[f32; 16], n: [f32; 3]) -> [f32; 3] {
     let v: [f32; 3] = std::array::from_fn(|i| n[0] * m[i] + n[1] * m[4 + i] + n[2] * m[8 + i]);
     let long = v.iter().map(|c| c * c).sum::<f32>().sqrt();
     if long > 0.0 && long.is_finite() { v.map(|c| c / long) } else { n }
@@ -323,13 +323,13 @@ fn weigh(r: &R, o: usize, g: &mut Geometry, bones: usize, seen: &mut Seen) -> Re
 
 /// Counts what is read from one file, the body and the wheels together. What is read again is counted again.
 #[derive(Default)]
-struct Read {
-    seen: Seen,
+pub(crate) struct Read {
+    pub(crate) seen: Seen,
     geometries: usize,
     vertices: usize,
     corners: usize,
     /// What the names of the shaders' textures take.
-    names: usize,
+    pub(crate) names: usize,
 }
 
 /// The geometries of the level list whose pointer is at `at`. With no `skeleton` they stay where the file has them.
@@ -375,7 +375,7 @@ fn level(r: &R, at: usize, skeleton: Option<&Skeleton>, shaders: usize, read: &m
     Ok(out)
 }
 
-fn levels(r: &R, drawable: usize, skeleton: Option<&Skeleton>, shaders: usize, read: &mut Read) -> Result<[Vec<Geometry>; 4]> {
+pub(crate) fn levels(r: &R, drawable: usize, skeleton: Option<&Skeleton>, shaders: usize, read: &mut Read) -> Result<[Vec<Geometry>; 4]> {
     let mut out: [Vec<Geometry>; 4] = Default::default();
     for (l, to) in out.iter_mut().enumerate() {
         *to = level(r, drawable + 0x50 + 8 * l, skeleton, shaders, read).with_context(|| format!("level {}", LEVELS[l]))?;
@@ -384,7 +384,7 @@ fn levels(r: &R, drawable: usize, skeleton: Option<&Skeleton>, shaders: usize, r
 }
 
 /// The shaders of a drawable with all their textures, None when it has none of its own.
-fn group(r: &R, drawable: usize, names: &mut usize) -> Result<Option<Vec<Shader>>> {
+pub(crate) fn group(r: &R, drawable: usize, names: &mut usize) -> Result<Option<Vec<Shader>>> {
     let Some(group) = r.ptr(drawable + 0x10)? else { return Ok(None) };
     let n = r.u16(group + 0x18)? as usize;
     ensure!(n <= MOST_SHADERS, "it has {n} shaders, more than {MOST_SHADERS}");
