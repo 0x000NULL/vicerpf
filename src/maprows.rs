@@ -21,6 +21,9 @@ const THINGS: u32 = 0xCCAB_9307;
 const SHOWS: u32 = 0xC8A7_B90A;
 /// The game takes no more type files than this from a map's row (0xB98874).
 const TYPE_FILES: usize = 31;
+/// The column with an entry's group tag, and the tag that has the game load a type file on its own and keep it.
+const COL_TAG: u64 = 0x9045_6C0F_BC4D_5746;
+const DLC_ITYP_REQUEST: u64 = 0x671E_A456_BA67_AFB2;
 
 /// The hash a field's name or a text is written as: hex digits after 0x (a tag has a `_` before it), or the name itself.
 fn hash_of(t: &str) -> Option<u32> {
@@ -210,6 +213,23 @@ fn listed(ctx: &Ctx, a: &Archive, key: (u64, Option<u8>)) -> Result<Vec<u32>> {
     Ok(list.chunks_exact(4).map(|c| rd32(c, 0)).collect())
 }
 
+type Key = (u64, Option<u8>);
+
+/// The joaats of the type files that will have the tag `DLC_ITYP_REQUEST` once `edits` and the added `files` (key and
+/// joaat) are in, of `stored`, the archive's own with whether each has it. An added file keeps the columns of the entry
+/// it replaces, and a new one takes those of the entry it is made like.
+fn tagged(stored: &[(Key, Option<u32>, bool)], files: &[(Key, Option<u32>)], edits: &write::Edits) -> HashSet<u32> {
+    let has = |k: Key| stored.iter().any(|s| s.0 == k && s.2);
+    let hit = |k: &Key, e: Key| k.0 == e.0 && (k.1.is_none() || k.1 == e.1);
+    let own = stored.iter().filter(|s| s.2 && !files.iter().any(|f| f.0 == s.0) && !edits.delete.iter().any(|d| hit(d, s.0)));
+    let own = own.filter_map(|s| edits.rename.iter().find(|r| hit(&r.0, s.0)).map_or(s.1, |r| r.2));
+    let from = |k: Key| match stored.iter().any(|s| s.0 == k) {
+        true => Some(k),
+        false => edits.like.iter().find(|l| l.0 == k).map(|l| l.1),
+    };
+    own.chain(files.iter().filter(|f| from(f.0).is_some_and(has)).filter_map(|f| f.1)).collect()
+}
+
 /// Puts into `edits` what the table says of each new map in `changes`. A map that replaces one of the archive's keeps
 /// its row. The type files are looked for in `changes` first, then in the archive; a map added like another takes that
 /// one's after its own, up to the number the game reads. `label` names a change in an error
@@ -249,6 +269,15 @@ pub(crate) fn map_rows(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits:
         new.or_else(|| a.entries.iter().find(|e| is_ext(e.ty, "map") && named(&ctx.name(e))).map(|e| e.name))
             .or_else(|| ctx.names.all().find(|n| joaat(n) == h).map(vicerpf_core::hash::name64))
     };
+    let kept = if table {
+        let (_, raws) = a.raw_toc(&ctx.exe)?;
+        let tag = |raw: &rpf::RawValues| raw.iter().any(|r| r.0 == COL_TAG && r.1.len() == 8 && rpf::rd64(&r.1, 0) == DLC_ITYP_REQUEST);
+        let stored: Vec<_> = a.entries.iter().zip(&raws).filter(|(e, _)| is_ext(e.ty, "typ")).map(|(e, raw)| ((e.name, e.ty), e.hash32, tag(raw))).collect();
+        let files: Vec<_> = changes.iter().filter(|c| is_ext(c.ty, "typ")).map(|c| ((c.name, c.ty), c.hash32)).collect();
+        tagged(&stored, &files, edits)
+    } else {
+        HashSet::new()
+    };
     let (mut rows, mut warnings) = (Vec::new(), Vec::new());
     for (n, c) in changes.iter().enumerate().filter(|(_, c)| new(c)) {
         let key = (c.name, c.ty);
@@ -282,6 +311,11 @@ pub(crate) fn map_rows(ctx: &Ctx, a: &Archive, changes: &[write::Change], edits:
             if let Some(first) = unknown.first() {
                 let more = if unknown.len() > 1 { format!(" and {} more", unknown.len() - 1) } else { String::new() };
                 warnings.push(format!("{}: no type file (.ztyp) here describes {first:016x}{more}, so the map's row names none for it. The game shows it only when something else loads its type file. Put yours in the same archive, under its full name", label(n)));
+            }
+            for t in types.iter().filter(|t| kept.contains(t)) {
+                let name = changes.iter().position(|c| is_ext(c.ty, "typ") && c.hash32 == Some(*t)).map(label);
+                let name = name.or_else(|| a.entries.iter().find(|e| is_ext(e.ty, "typ") && e.hash32 == Some(*t)).map(|e| ctx.name(e)));
+                warnings.push(format!("{}: its type file {} has the tag DLC_ITYP_REQUEST, and the game doesn't load a map with such a type file. Add the type file under a new name, without --like or like an entry that has no tag", label(n), name.unwrap_or_else(|| format!("_0x{t:08X}"))));
             }
             if types.len() > TYPE_FILES {
                 warnings.push(format!("{}: the map uses {} type files (.ztyp), and the game reads only {TYPE_FILES}", label(n), types.len()));
@@ -387,6 +421,22 @@ mod tests {
         };
         assert_eq!(files_for(vec![3, 5, 2, 3, 2], &mut find).unwrap(), (vec![20, 10, 30], vec![5]));
         assert_eq!(asked, [3, 5, 2, 1, 4]);
+    }
+
+    #[test]
+    fn a_type_file_has_the_tag_of_the_entry_its_columns_come_from() {
+        let (map, typ) = (Some(1), Some(2));
+        let stored = [((10, typ), Some(110), true), ((11, typ), Some(111), false), ((12, typ), Some(112), true), ((13, typ), Some(113), true), ((13, map), Some(113), false)];
+        // 10 replaced, 20 like the one without it, 21 like the one with it, 22 like none, 23 known by its hash alone
+        let files = [((10, typ), Some(110)), ((20, typ), Some(120)), ((21, typ), Some(121)), ((22, typ), Some(122)), ((23, typ), None)];
+        let edits = write::Edits {
+            delete: vec![(12, None)],
+            rename: vec![((13, typ), 14, Some(114))],
+            like: vec![((20, typ), (11, typ)), ((21, typ), (12, typ)), ((23, typ), (12, typ))],
+            ..Default::default()
+        };
+        assert_eq!(tagged(&stored, &files, &edits), HashSet::from([110, 114, 121]));
+        assert_eq!(tagged(&stored, &[], &write::Edits::default()), HashSet::from([110, 112, 113]));
     }
 
     /// With VICERPF_GAME_DIR: the blocks made from each map file of the game's map metadata archives are the ones in

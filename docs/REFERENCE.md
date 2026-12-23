@@ -1199,7 +1199,12 @@ table has a place for interiors: use one that has some. A new map that names oth
 there when vicerpf doesn't know the full name of one: add that map too, under its name. With `--like` these three things
 (columns 0x5A9C2ED48D5E0959, 0xEA2E64902A50E4B8 and 0xEACDFB5A68C99445) still come from your file, and every other column comes from the entry you name.
 The type files of that entry are added after yours, up to the 31 the game reads. A map you replace keeps the row it had, so
-its boxes stay as they were. New maps with these rows have not been tried in the game yet.
+its boxes stay as they were.
+
+The type file of a map must not have the tag `DLC_ITYP_REQUEST` (column 0x90456C0FBC4D5746). The game doesn't load a map
+that names one with it, and vicerpf warns about that. A new `.ztyp` has no tag, unless you make it with `--like` from an
+entry that has one. None of the game's own maps uses a type file with the tag. A house and a bridge added with these rows
+were drawn in the game (LARP), and the player stood on them. With the tag on the type file the same map did not load.
 
 `--like <entry>` is for new models: they take the other columns of that entry of the archive, such as a stock prop's.
 The list of an interior's collision is not taken along, as it names the other interior's file.
@@ -1298,7 +1303,8 @@ One pack added this way was in the game (LARP). Three such mods together were on
 | A pack that can't be mounted | nothing happens, and the prop is missing | the game stops |
 
 Start with the first one, it's how the game's own prop packs do it. A `.ztyp` with neither the tag nor the line doesn't
-work: the game loads it and lets it go again before you can see the prop. A `PERMANENT_ITYP_FILE` line in a pack of
+work for a prop that no map places: the game loads it and lets it go again before you can see the prop. A type file that a
+map of yours uses is the other way round. It must not have the tag, and the map loads it. A `PERMANENT_ITYP_FILE` line in a pack of
 your own does nothing. Both packs were in the game at the same time, so neither has been tried alone.
 
 ### A new ped
