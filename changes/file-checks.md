@@ -23,3 +23,4 @@
 - **Changed for scripts:** `replace`, `delete`, `rename`, `add` and `repack` stop with exit 1 when a file is there at `-o`, and
   leave it as it is. `--overwrite` writes over it. The MCP `patch` does the same and has `overwrite`.
 - An output file that is read-only is an error on Linux and macOS too, as on Windows, and stays as it is.
+- `diff --changelog` refuses to write over one of the two archives. `replace` and `add` refuse an `-o` that is the file they put in.

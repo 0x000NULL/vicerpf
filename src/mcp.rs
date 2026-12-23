@@ -314,6 +314,7 @@ fn call(ctx: &Ctx, dir: &Path, out_dir: Option<&Path>, name: &str, args: &Value)
             };
             let (chain, a, c) = change;
             let label = a.label.clone();
+            crate::not_an_input(&dest, &[&file])?;
             crate::new_archive(&chain, &a, &dest, overwrite)?;
             ctx.write(chain, a, vec![c], &dest)?;
             Ok(format!("{} written: {entry} {} in {label}, read back the same", dest.display(), if args.get("add").and_then(Value::as_bool).unwrap_or(false) { "added" } else { "replaced" }))
@@ -593,6 +594,10 @@ mod tests {
         assert_eq!(std::fs::read(o.join("p.rpf")).unwrap(), b"my archive");
         patch(true).unwrap();
         assert!(std::fs::read(o.join("p.rpf")).unwrap().starts_with(b"9FPR"));
+        // the file being put in is no dest, whatever the flag
+        let e = call(&ctx, &g, Some(&o), "patch", &json!({ "archive": "x.rpf", "entry": "new.txt", "file": "new.txt", "dest": "new.txt", "add": true, "overwrite": true })).unwrap_err().to_string();
+        assert!(e.contains("is a file being read"), "{e}");
+        assert_eq!(std::fs::read(o.join("new.txt")).unwrap(), b"new");
         let _ = std::fs::remove_dir_all(&base);
     }
 

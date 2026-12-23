@@ -200,6 +200,17 @@ fn new_models_on_the_command_line() {
     ok(&["--exe", &exe, "add", "--overwrite", "--out", &s(&there), &rpf, new, &s(&model), "--like", stock]);
     assert!(std::fs::read(&there).unwrap().starts_with(b"9FPR"));
 
+    // a file the command reads is no output, whatever the flag
+    let was = std::fs::read(&rpf).unwrap();
+    let refused = |args: &[&str]| {
+        let (code, err) = run(args);
+        assert!(code == 1 && err.contains("is a file being read"), "{args:?}: {code} {err}");
+    };
+    refused(&["--exe", &exe, "replace", "--overwrite", "--out", &s(&model), &format!("{rpf}/{stock}"), &s(&model)]);
+    refused(&["--exe", &exe, "add", "--overwrite", "--out", &s(&model), &rpf, new, &s(&model), "--like", stock]);
+    refused(&["--exe", &exe, "diff", &rpf, &s(&there), "--changelog", &rpf]);
+    assert!(std::fs::read(&model).unwrap() == cat.stdout && std::fs::read(&rpf).unwrap() == was);
+
     std::fs::create_dir_all(d.join("text")).unwrap();
     std::fs::write(d.join("text/a.txt"), b"a").unwrap();
     let (code, err) = run(&["--exe", &exe, "repack", "--out", &s(&d.join("no.rpf")), &rpf, &s(&d.join("text")), "--like", stock]);

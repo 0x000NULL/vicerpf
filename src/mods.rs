@@ -279,15 +279,24 @@ fn read_json(p: &Path) -> Result<Value> {
 /// Written beside and renamed: a stop or a full disk leaves the file as it was, never half a new one.
 pub(crate) fn write_json(p: &Path, v: &Value) -> Result<()> {
     std::fs::create_dir_all(p.parent().unwrap())?;
-    write_whole(p, "partial", (serde_json::to_string_pretty(v)? + "\n").as_bytes())
+    whole(p, "partial", (serde_json::to_string_pretty(v)? + "\n").as_bytes(), true)
 }
 
 /// Writes `bytes` as the file `p`: beside it first, as `<p>.<ext>`, then in its place. When that fails, a file that was
 /// at `p` is as it was.
 pub(crate) fn write_whole(p: &Path, ext: &str, bytes: &[u8]) -> Result<()> {
+    whole(p, ext, bytes, false)
+}
+
+/// `write_whole`; with `flush` the bytes are on the disk before the file takes its name.
+fn whole(p: &Path, ext: &str, bytes: &[u8], flush: bool) -> Result<()> {
+    let put = |mut f: std::fs::File| {
+        f.write_all(bytes)?;
+        if flush { f.sync_all() } else { Ok(()) }
+    };
     let mut tmp = p.as_os_str().to_owned();
     tmp.push(format!(".{ext}"));
-    let r = new_file(Path::new(&tmp)).and_then(|mut f| f.write_all(bytes)).and_then(|_| patiently(|| std::fs::rename(&tmp, p)));
+    let r = new_file(Path::new(&tmp)).and_then(put).and_then(|_| patiently(|| std::fs::rename(&tmp, p)));
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

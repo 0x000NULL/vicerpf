@@ -1869,6 +1869,9 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Diff { old, new, changelog, mods, things } => {
+            if let Some(p) = &changelog {
+                not_an_input(p, &[&old, &new])?;
+            }
             let json = ctx.json;
             // each side's keys come from its own executable
             let new_exe = Exe::find(&new).unwrap_or(exe_path.clone());
@@ -1906,6 +1909,7 @@ fn run(cli: Cli) -> Result<()> {
             package::print_diff(&d, json)
         }
         Cmd::Replace { path, file, out, overwrite } => {
+            not_an_input(&out, &[&file])?;
             let (chain, a, e) = ctx.chain(&path)?;
             new_archive(&chain, &a, &out, overwrite)?;
             let e = e.context("name an entry, not an archive")?;
@@ -1930,6 +1934,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Add { archive, name, file, out, overwrite, like, textures } => {
             let (chain, a, e) = ctx.chain(&archive)?;
             if e.is_some() { bail!("{archive} is an entry, not an archive") }
+            not_an_input(&out, &[&file])?;
             new_archive(&chain, &a, &out, overwrite)?;
             let (virt, bytes) = modpack::resource_file(std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?);
             let (name, ty, hash32) = write::naming(&ctx.exe, &name);
@@ -2525,6 +2530,14 @@ impl Ctx {
 fn not_the_source(chain: &[(Archive, Entry)], a: &Archive, out: &Path) -> Result<()> {
     let top = chain.first().map_or(&a.path, |c| &c.0.path);
     ensure!(!mods::one_file(out, top)?, "{} is the archive being read: write to another file", out.display());
+    Ok(())
+}
+
+/// An error when `out` is one of `files`, which the command reads (`mods::one_file`).
+pub(crate) fn not_an_input(out: &Path, files: &[&Path]) -> Result<()> {
+    for f in files {
+        ensure!(!mods::one_file(out, f)?, "{} is a file being read: write to another file", out.display());
+    }
     Ok(())
 }
 
@@ -3530,6 +3543,26 @@ mod tests {
         write_whole(&out, put(b"new"), |t| { assert_eq!(std::fs::read(t)?, b"new"); Ok(()) }).unwrap();
         assert_eq!((std::fs::read(&out).unwrap(), files()), (b"new".to_vec(), 1));
         assert!(write_whole(&d, put(b"new"), |_| Ok(())).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A file a command reads is no output for it, under another name too.
+    #[test]
+    fn a_file_that_is_read_is_not_written() {
+        let d = std::env::temp_dir().join(format!("vicerpf-input-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let (a, b, other) = (d.join("a.bin"), d.join("b.bin"), d.join("other.bin"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"a").unwrap();
+        std::fs::hard_link(&b, &other).unwrap();
+        for out in [&a, &b, &d.join("sub/../a.bin"), &other] {
+            let e = not_an_input(out, &[&a, &b]).unwrap_err().to_string();
+            assert!(e.contains("is a file being read"), "{e}");
+        }
+        // the same contents are not the same file, and a new file is none of them
+        not_an_input(&a, &[&b]).unwrap();
+        not_an_input(&d.join("new.bin"), &[&a, &b, &d]).unwrap();
         let _ = std::fs::remove_dir_all(d);
     }
 
