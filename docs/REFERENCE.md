@@ -1257,6 +1257,29 @@ in how the game is told to load the `.ztyp`.
    its own and change the fields FORMAT.md names under "Which archives the game mounts". Then add the keys to one
    install set.
 
+Ship step 5 as a patch, `appdata0.rpf/install.dat.patch.json`, and not as a whole `install.dat.xml`. Two mods that each
+give the whole file can't both win, but two patches can each add a pack:
+
+```json
+{
+  "patches": [
+    { "xpath": "/_0xD457AB07/_0xB0A4DA95", "add": "<Item new=\"1\" key=\"0x11111111\"><value type=\"_0x6D94E06E\">...</value></Item>" },
+    { "xpath": "/_0xD457AB07/_0xB0A4DA95", "add": "<Item new=\"1\" key=\"0x22222222\"><value type=\"_0x80AA47E6\">...</value></Item>" },
+    { "xpath": "/_0xD457AB07/_0xB0A4DA95", "add": "<Item new=\"1\" key=\"0x33333333\"><value type=\"_0x82E51B81\">...</value></Item>" },
+    { "xpath": "/_0xD457AB07/_0xC897AF02/Item[@key='0xAEE74B7D']/value/_0xB0A4DA95/Item[text()='0x235F5E24']",
+      "replace": "<Item>0x235F5E24</Item><Item>0x11111111</Item><Item>0x22222222</Item><Item>0x33333333</Item>" }
+  ]
+}
+```
+
+- Copy the three `<value>` parts from a stock pack in the XML `convert` writes for `install.dat`, then change the folder,
+  the archive and the names.
+- The last patch puts your keys right after `0x235F5E24`, a stock pack in the session start set.
+- Pick three keys no other pack has, such as the joaat of `<your name>_folder`, `_archive` and `_pack`.
+- Leave out `sha256`. With it, the second mod is refused, because the first one already changed the entry.
+
+One pack added this way was in the game (LARP). Three such mods together were only installed and checked, not run.
+
 | | At session start | At game start |
 |---|---|---|
 | Install set | `0xAEE74B7D`, where `core_restofworld` is | `0xC1FA30C2` |
