@@ -842,7 +842,7 @@ pub fn print(ctx: &Ctx, ask: &Ask) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::f32::consts::FRAC_1_SQRT_2;
     use crate::modpack::sized;
@@ -875,7 +875,7 @@ mod tests {
         resource(&[(0xA1, tsize, &t), (0xB1, isize, &i), (0xC1, 4, &[(0xC2, 0, 21, 0, 0)])], (0xE1, &[]), &[(0xB1, vec![0; isize as usize]), (0xA1, root)], 2)
     }
 
-    fn zmap() -> (Vec<u8>, u64) {
+    pub(crate) fn zmap() -> (Vec<u8>, u64) {
         stock(
             &[(ID, 79), ("_0xC8A7B90A", 79), ("_0x77DD4010", 52), (EXTENSIONS, 82), ("_0x01166164", 49), ("_0xA023A02C", 74), (FLAGS, 21), ("_0x9CA32637", 33), ("_0x10FB7C42", 33),
                 ("_0xD89231BD", 20), (LOD, 33), ("_0xCA974BCD", 33), ("_0xA687AC89", 21), ("_0x3C852527", 21), ("_0x2691F019", 21), ("_0x78BDB785", 21), ("_0x6C8F1715", 21), ("_0x0DC5F270", 21), ("_0x540CA436", 21), (AREA, 21)],
@@ -883,7 +883,7 @@ mod tests {
         )
     }
 
-    fn ztyp() -> (Vec<u8>, u64) {
+    pub(crate) fn ztyp() -> (Vec<u8>, u64) {
         stock(
             &[(NAME64, 79), ("_0x3594390A", 79), ("_0x99D56B7B", 79), (ID, 79), ("_0xD9EF8236", 49), ("_0xE78AA618", 49), ("_0xD61872FF", 49), (EXTENSIONS, 82), (GUID, 23), ("_0xC067A638", 21), (FLAGS, 21),
                 ("_0x07D164A8", 21), (LOD, 33), ("_0x6C1523E4", 21), ("_0x82E8C5DE", 33), ("_0xAD5D5B4C", 33), ("_0x66D9CB52", 74), (NAME, 74), ("_0xD3C717FC", 74), ("_0x069004B2", 21), ("_0x9A77C7C5", 74)],
@@ -911,7 +911,7 @@ mod tests {
     }
 
     /// A made file's fields before its items, and its items.
-    fn back(f: &[u8], tag: &str) -> (String, Vec<String>) {
+    pub(crate) fn back(f: &[u8], tag: &str) -> (String, Vec<String>) {
         let (virt, d) = sized(f).unwrap();
         let x = shown(d, virt).unwrap();
         let a = x.find(&format!("<{tag} n=")).unwrap();
@@ -919,7 +919,7 @@ mod tests {
         (format!("{}{}", &x[..a], &x[b..]), x[a..b].split("<Item").skip(1).map(str::to_string).collect())
     }
 
-    fn numbers<const N: usize>(x: &str, tag: &str) -> [f32; N] {
+    pub(crate) fn numbers<const N: usize>(x: &str, tag: &str) -> [f32; N] {
         x[text(x, tag).unwrap()].split(',').map(|v| v.trim().parse().unwrap()).collect::<Vec<_>>().try_into().unwrap()
     }
 

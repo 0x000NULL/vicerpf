@@ -1595,7 +1595,10 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   the mod.
 - Models that are GTA V's own are left out. Many maps are built from those, so a mod can lose most of itself. Models in a
   `.ydd` or a `.yft` are not converted yet.
-- An interior comes as its models and its collision, not as rooms. It has no lights of its own, so it is dark at night.
+- An interior comes as its models and its collision, not as rooms. It has no lights of its own, so it is dark, also by
+  day. `--lamp x,y,z` hangs one of the game's ceiling lamps in it, and you can give it more than once. The point is one of
+  GTA VI, at the ceiling, and a lamp lights about 5 m around it. In two game runs with such lamps, some rooms stayed dark
+  until the player had gone 400 m away and come back.
 - Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Leave those out with
   `--skip <folder or file>`, as in `--skip vanilla`. The command names collision that reaches far past the models.
 - Trees and grass of the game stay where they are, also inside a house. Pick a clear spot.
