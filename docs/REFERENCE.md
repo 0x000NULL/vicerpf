@@ -1462,6 +1462,47 @@ texture its store can't take. It has not been tried in the game yet.
 - DXT3 textures and ones of more pixels than 8192 x 8192 are left out. Normal and specular maps go in as they are, but
   GTA VI may use their channels differently.
 
+`vicerpf gta5 addon <folder> --to banshee --body <models>` turns a GTA V add-on car into a mod that adds it to GTA VI.
+It has not been tried in the game yet. No released mod loader can load an added car yet either, so the car doesn't
+work in the game for now.
+
+The new car is a copy of the game's car that `--to` names. It gets the add-on's values, handling and body. The game's
+own car stays as it is.
+
+```
+vicerpf gta5 addon <car folder> --to banshee --body <models> --name mycar --shown "My Car" --game <game folder> -o mymod
+vicerpf mod install <game folder> mymod
+```
+
+- `<car folder>` is the add-on as you downloaded it, unpacked. Its `vehicles.meta` and `handling.meta` can be anywhere
+  in it. If it has only a `dlc.rpf`, take the `.meta` files out with OpenIV first.
+- `--to` is the game's car to build on. Pick one of about the same size, with the same doors and no folding roof.
+- `--body` is a folder with the car's three converted models: `mycar.zft`, `mycar_mid.zft` and `mycar_hi.zft`. All three
+  can have the add-on's model name or the stock car's too. The command stops when one is missing or broken, and it says
+  which files it took. vicerpf doesn't convert the models yet.
+- `--car` picks the car when the folder has more than one. Without it the command stops and lists them.
+- `--name` is the new car's name, 1 to 15 of `a-z`, `0-9` and `_`. Without it the car keeps its model name.
+- `--shown` is the name players see, in English only. Without it they see the new car's name.
+- `--colour C81E1E` is the body colour as RRGGBB. Without it the car has the stock car's.
+- `--mods <folder>` says which mods folder to look in for a mod that already has the name.
+- `-o` is a new folder or an empty one. The command never writes over a file.
+
+These carry over:
+
+- from `vehicles.meta`: the class, plate, wheel type, swankness, buoyancy, most flags, and the numbers and switches the
+  game has a known field for. The command lists every field it leaves out.
+- from `handling.meta`: the same fields as `gta5 handling` above. Without a `handling.meta` the car drives like the
+  stock one, and the command says so.
+
+These don't:
+
+- its own collision, tuning parts, liveries, sound and textures. The new car has the stock car's.
+- its make. If the stock car has another make, the new car has none.
+- flags that go with the stock car's parts, such as the ones for extras and liveries.
+
+A `.meta` file that is broken or over 4 MB is skipped, and the command names it. It stops when the car itself can't be
+read, when two files give the same car different values, and when the add-on is not a car.
+
 ## New cars
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.

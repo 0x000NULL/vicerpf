@@ -55,7 +55,7 @@ const MAKE: &str = "_0x3DB8DF3E";
 /// A folding roof's animation, the name "NULL" on a car without one.
 const ROOF_ANIMATION: [&str; 2] = ["_0x73611F13", "_0x71050BD3"];
 /// Fields the new car gets its own names in, or that are read on their own.
-const NAMES: &[&str] = &["modelName", "txdName", "handlingId", "gameName", "type", "flags", "vehicleMakeName", "maxNum"];
+const NAMES: &[&str] = &["modelName", "txdName", "handlingId", "gameName", "type", "flags", "vehicleMakeName"];
 
 /// The bits of a car's flags that have a known name, by what follows `FLAG_`.
 const FLAGS: &[(u8, &str)] = &[
@@ -90,9 +90,10 @@ const FLAGS: &[(u8, &str)] = &[
     (108, "HAS_REAR_SEAT_ACTIVITIES"), (109, "IS_TRACKED_FOR_TRAILS"), (172, "BOOT_IN_FRONT"),
 ];
 
-/// The donor's bits a new car keeps: they go with the parts, the engine's place or the game, not with the body's values.
+/// The donor's bits a new car keeps: they go with the parts, the liveries, the engine's place or the game, not with the body's
+/// values.
 fn stays(bit: u8) -> bool {
-    matches!(bit, 11..=20 | 109 | 172) || !FLAGS.iter().any(|f| f.0 == bit)
+    matches!(bit, 4 | 5 | 11..=20 | 92 | 109 | 172) || !FLAGS.iter().any(|f| f.0 == bit)
 }
 
 /// The car flags of a vehicles.meta on the donor's, as GTA VI stores them (hex), and the ones without a GTA VI bit.
@@ -174,7 +175,8 @@ fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
     }
     if let Some(f) = car.field("buoyancySphereOffset") {
         let of = |a: &str| number("buoyancySphereOffset", f.attribute(a).unwrap_or("0"));
-        set(&mut v, "buoyancySphereOffset", BUOYANCY, format!("{}, {}, {}, 0", of("x")?, of("y")?, of("z")?));
+        // GTA VI's fourth number is the first again, as in a car's handling
+        set(&mut v, "buoyancySphereOffset", BUOYANCY, format!("{x}, {}, {}, {x}", of("y")?, of("z")?, x = of("x")?));
     }
     for (field, start, to, names) in KINDS {
         let t = car.text(field);
@@ -205,22 +207,31 @@ fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
     Ok(v)
 }
 
-/// Every `.meta` file under `dir`, links left alone.
-fn metas(dir: &Path) -> Result<Vec<(PathBuf, String)>> {
-    let (mut todo, mut out) = (vec![dir.to_path_buf()], Vec::new());
+/// The largest `.meta` that is read. A car's own are far smaller.
+const LARGEST: u64 = 4 << 20;
+
+/// Every `.meta` file under `dir`, links left alone, and the ones that are too large to read, each with why.
+fn metas(dir: &Path) -> Result<(Vec<(PathBuf, String)>, Vec<String>)> {
+    let (mut todo, mut out, mut unread) = (vec![dir.to_path_buf()], Vec::new(), Vec::new());
     while let Some(d) = todo.pop() {
         for e in std::fs::read_dir(&d).with_context(|| d.display().to_string())? {
-            let (p, t) = { let e = e?; (e.path(), e.file_type()?) };
+            let e = e?;
+            let (p, t) = (e.path(), e.file_type()?);
             if t.is_dir() {
                 todo.push(p);
             } else if t.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("meta")) {
+                if e.metadata()?.len() > LARGEST {
+                    unread.push(format!("{}: over {} MB", p.display(), LARGEST >> 20));
+                    continue;
+                }
                 let d = std::fs::read(&p).with_context(|| p.display().to_string())?;
                 out.push((p, String::from_utf8_lossy(&d).trim_start_matches('\u{feff}').to_string()));
             }
         }
     }
     out.sort();
-    Ok(out)
+    unread.sort();
+    Ok((out, unread))
 }
 
 /// What a folder with a GTA V add-on car says about one car.
@@ -231,11 +242,12 @@ struct Source {
     vehicles: (PathBuf, String),
     handling: Option<(PathBuf, String)>,
     handling_id: String,
+    /// the .meta files that could not be read, each with why
+    unread: Vec<String>,
 }
 
 fn source(dir: &Path, car: Option<&str>) -> Result<Source> {
-    let files = metas(dir)?;
-    let mut unread = Vec::new();
+    let (files, mut unread) = metas(dir)?;
     // each car as (file, model name, handling name, its own text)
     let (mut cars, mut handlings) = (Vec::new(), Vec::new());
     for (k, (p, text)) in files.iter().enumerate() {
@@ -247,14 +259,14 @@ fn source(dir: &Path, car: Option<&str>) -> Result<Source> {
             }
         };
         for v in vehicles(&doc).into_iter().flatten() {
-            cars.push((k, v.text("modelName").to_string(), v.text("handlingId").to_string(), text[v.0.range()].to_string()));
+            cars.push((k, v.text("modelName").to_string(), v.text("handlingId").to_string(), &text[v.0.range()]));
         }
         for i in doc.descendants().filter(|n| n.has_tag_name("Item") && n.attribute("type") == Some("CHandlingData")) {
-            handlings.push((k, Vehicle(i).text("handlingName").to_string(), text[i.range()].to_string()));
+            handlings.push((k, Vehicle(i).text("handlingName").to_string(), &text[i.range()]));
         }
     }
-    let unread = if unread.is_empty() { String::new() } else { format!(" (not readable: {})", unread.join("; ")) };
-    ensure!(!cars.is_empty(), "{}: no vehicles.meta in it{unread}. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder", dir.display());
+    let why = if unread.is_empty() { String::new() } else { format!(" (not readable: {})", unread.join("; ")) };
+    ensure!(!cars.is_empty(), "{}: no vehicles.meta in it{why}. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder", dir.display());
     let mut names: Vec<_> = cars.iter().map(|c| c.1.to_ascii_lowercase()).collect();
     names.sort();
     names.dedup();
@@ -263,46 +275,42 @@ fn source(dir: &Path, car: Option<&str>) -> Result<Source> {
         None if names.len() == 1 => &names[0],
         None => bail!("{} has {} cars: name one with --car ({})", dir.display(), names.len(), names.join(", ")),
     };
+    // the converted models are looked for by this name
+    ensure!(!model.contains('/') && crate::safe(model) == *model, "{model:?} in {} can't be a model's name", dir.display());
     // the same car can be there more than once (a folder for FiveM and one for single player), but not with other values
     let one = |what: &str, found: Vec<(usize, &str)>| -> Result<Option<(PathBuf, String)>> {
         let Some(first) = found.first() else { return Ok(None) };
-        if let Some(other) = found.iter().find(|f| f.1 != first.1) {
+        if let Some(other) = found.iter().find(|f| f.1.split_whitespace().ne(first.1.split_whitespace())) {
             bail!("{} and {} have different {what} for {model}: give the folder of one of them", files[first.0].0.display(), files[other.0].0.display());
         }
         Ok(Some(files[first.0].clone()))
     };
     let mine: Vec<_> = cars.iter().filter(|c| c.1.eq_ignore_ascii_case(model)).collect();
-    let vehicles = one("values", mine.iter().map(|c| (c.0, c.3.as_str())).collect())?.unwrap();
+    let vehicles = one("values", mine.iter().map(|c| (c.0, c.3)).collect())?.unwrap();
     let handling_id = mine[0].2.clone();
-    let handling = one("handling", handlings.iter().filter(|h| h.1.eq_ignore_ascii_case(&handling_id)).map(|h| (h.0, h.2.as_str())).collect())?;
-    Ok(Source { model: model.clone(), vehicles, handling, handling_id })
+    let handling = one("handling", handlings.iter().filter(|h| h.1.eq_ignore_ascii_case(&handling_id)).map(|h| (h.0, h.2)).collect())?;
+    Ok(Source { model: model.clone(), vehicles, handling, handling_id, unread })
 }
 
-/// The converted models in `dir` for each of the donor's models (`.zft`, `_mid.zft`, `_hi.zft`): named after one of `stems`, with that
-/// extension or `.vres`, each a loose resource.
-fn body(dir: &Path, stems: &[&str], models: &[(String, Vec<u8>)]) -> Result<Vec<(String, Vec<u8>)>> {
-    models
-        .iter()
-        .map(|(rest, was)| {
-            let level = rest.split('.').next().unwrap_or("");
-            let mut wrong = None;
-            for f in stems.iter().flat_map(|s| [format!("{s}{rest}"), format!("{s}{level}.vres")]) {
-                let p = dir.join(&f);
-                if !p.is_file() {
-                    continue;
-                }
-                let d = std::fs::read(&p).with_context(|| p.display().to_string())?;
-                if let (Some(virt), d) = resource_file(d) {
-                    return Ok((rest.clone(), write::loose_resource(&was[8..16], &d, Some(virt))?));
-                }
-                wrong = Some(p);
-            }
-            match wrong {
-                Some(p) => bail!("{} is not a loose GTA VI model (RSC8 or VRES), or its sizes do not fit its length", p.display()),
-                None => bail!("{} has no {}{rest}: the car needs its model at all three levels", dir.display(), stems[0]),
-            }
-        })
-        .collect()
+/// The converted models in `dir` for each of the donor's models (`.zft`, `_mid.zft`, `_hi.zft`), and the files they are from: each a
+/// loose resource with that extension or `.vres`. All are named after the first of `stems` that has a file there, so the levels of two
+/// cars never mix.
+fn body(dir: &Path, stems: &[&str], models: &[(String, Vec<u8>)]) -> Result<(Vec<(String, Vec<u8>)>, Vec<PathBuf>)> {
+    let file = |stem: &str, rest: &str| {
+        let level = rest.split('.').next().unwrap_or("");
+        [format!("{stem}{rest}"), format!("{stem}{level}.vres")].map(|f| dir.join(f)).into_iter().find(|p| p.is_file())
+    };
+    let stem = stems.iter().find(|s| models.iter().any(|m| file(s, &m.0).is_some())).unwrap_or(&stems[0]);
+    let (mut out, mut from) = (Vec::new(), Vec::new());
+    for (rest, was) in models {
+        let p = file(stem, rest).with_context(|| format!("{} has no {stem}{rest}: the car needs its model at all three levels", dir.display()))?;
+        let (Some(virt), d) = resource_file(std::fs::read(&p).with_context(|| p.display().to_string())?) else {
+            bail!("{} is not a loose GTA VI model (RSC8 or VRES), or its sizes do not fit its length", p.display())
+        };
+        out.push((rest.clone(), write::loose_resource(&was[8..16], &d, Some(virt))?));
+        from.push(p);
+    }
+    Ok((out, from))
 }
 
 /// `RRGGBB` as the ARGB number a layout has.
@@ -345,7 +353,8 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     }
     let game = newcar::start(ctx, root, new, ask.installed, ask.out)?;
     let mut donor = game.donor(ask.to)?;
-    donor.models = body(ask.body, &[new, &s.model, &donor.name], &donor.models)?;
+    let (models, from) = body(ask.body, &[new, &s.model, &donor.name], &donor.models)?;
+    donor.models = models;
     game.check_new(new)?;
     let (own, v, h) = own(&s, &donor, new, ask.colour)?;
     let p = newcar::package(&donor, new, ask.shown.unwrap_or(new), Some(&own))?;
@@ -355,7 +364,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     if ctx.json {
         let set = |l: &[(String, String)]| l.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>();
         let mut j = p.json(ask.out, &donor.name);
-        j["gta5"] = json!({ "car": s.model, "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>() });
+        j["gta5"] = json!({ "car": s.model, "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "unread": s.unread, "body": from });
         println!("{j}");
         return Ok(());
     }
@@ -365,11 +374,382 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
         Some((p, _)) => println!("carried over: {} values of {}", handled.len(), p.display()),
         None => println!("no handling of {} in a .meta file: it drives like {}", s.handling_id, donor.name),
     }
+    println!("body: {}", from.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+    for f in &s.unread {
+        println!("not readable, so skipped: {f}");
+    }
     println!("left out:");
     for (f, w) in left() {
         println!("  {f}: {w}");
     }
-    println!("  tuning parts, colours, liveries and sound: {}'s are used", donor.name);
+    println!("  collision, textures, tuning parts, colours, liveries and sound: {}'s are used", donor.name);
     p.next(root, ask.out);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::newcar::tests::{fields_of, has, why, with_body};
+
+    const FLAG_FIELD: &str = "flags";
+    /// Numbers that are whole ones in the donor's record.
+    const WHOLE: [&str; 2] = ["identicalModelSpawnDistance", "maxNumOfSameColor"];
+    /// The donor's flags: every bit of the 28 bytes is set.
+    const ALL: [u8; 28] = [0xFF; 28];
+
+    fn num(tag: &str) -> u32 {
+        u32::from_str_radix(&tag[3..], 16).unwrap()
+    }
+
+    /// The fields of the donor `fast` that an add-on car can change: a type, the make MAKER, no folding roof, and 7 in
+    /// every number. `other` puts other bytes in some of them.
+    fn lent(other: &[(u32, Vec<u8>)]) -> Donor {
+        let mut f: Vec<(u32, u8, Vec<u8>)> = vec![(num(BUOYANCY), 51, [7f32; 4].iter().flat_map(|v| v.to_le_bytes()).collect())];
+        let whole = |n: &str| WHOLE.contains(&n);
+        f.extend(NUMBERS.iter().filter(|n| !whole(n.0)).map(|n| (num(n.1), 33, 7f32.to_le_bytes().to_vec())));
+        f.extend(NUMBERS.iter().filter(|n| whole(n.0)).map(|n| (num(n.1), 21, 7u32.to_le_bytes().to_vec())));
+        f.push((joaat("type"), 21, vec![0; 4]));
+        f.push((num(MAKE), 74, joaat("MAKER").to_le_bytes().to_vec()));
+        f.extend(ROOF_ANIMATION.iter().map(|r| (num(r), 74, joaat("NULL").to_le_bytes().to_vec())));
+        f.extend(KINDS.iter().skip(1).map(|k| (num(k.2), 21, 7u32.to_le_bytes().to_vec())));
+        f.push((joaat(FLAG_FIELD), 101, ALL.to_vec()));
+        f.extend(SWITCHES.iter().map(|s| (num(s.1), 1, vec![1])));
+        for (name, bytes) in other {
+            f.iter_mut().find(|f| f.0 == *name).unwrap().2 = bytes.clone();
+        }
+        with_body(&f, false)
+    }
+
+    /// A vehicles.meta with `cars`, each the inside of its item.
+    fn meta(cars: &[&str]) -> String {
+        let items: String = cars.iter().map(|c| format!("    <Item>\r\n{c}\r\n    </Item>\r\n")).collect();
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<CVehicleModelInfo__InitDataList>\r\n  <residentTxd>x</residentTxd>\r\n  <InitDatas>\r\n{items}  </InitDatas>\r\n</CVehicleModelInfo__InitDataList>\r\n")
+    }
+
+    const START: &str = "<modelName>vrCar</modelName><handlingId>VRHAND</handlingId><type>VEHICLE_TYPE_CAR</type><vehicleMakeName>MAKER</vehicleMakeName>";
+
+    /// The values of a car that has `more` after `START`.
+    fn given(more: &str, donor: &Donor) -> Result<Values> {
+        read(&format!("{START}{more}"), donor)
+    }
+
+    fn read(car: &str, donor: &Donor) -> Result<Values> {
+        let m = meta(&[car]);
+        let doc = Document::parse(&m).unwrap();
+        values(&vehicles(&doc).unwrap()[0], &donor.info, &donor.name)
+    }
+
+    fn pairs(l: &[(&str, &str)]) -> Vec<(String, String)> {
+        l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    /// Every field that is carried over, each with a value no other has: it is in the new car's record under its own
+    /// field, and the game's writer takes it.
+    #[test]
+    fn every_value_goes_to_its_own_field() {
+        let donor = lent(&[]);
+        let half = |n: &str| if WHOLE.contains(&n) { "" } else { ".5" };
+        let numbers: String = NUMBERS.iter().enumerate().map(|(i, n)| format!("<{} value=\"{}{}00000\" />", n.0, i + 10, if half(n.0).is_empty() { ".0" } else { ".5" })).collect();
+        let switches: String = SWITCHES.iter().enumerate().map(|(i, s)| format!("<{} value=\"{}\" />", s.0, i % 2 == 0)).collect();
+        let kinds = "<vehicleClass>VC_SPORT</vehicleClass><plateType>VPT_BACK_PLATES</plateType><wheelType>VWT_HIEND</wheelType><swankness>SWANKNESS_4</swankness>";
+        let v = given(&format!("{numbers}{switches}<buoyancySphereOffset x=\"0.100000\" y=\"-2\" z=\"0.000000\" />{kinds}<flags>FLAG_SPORTS</flags>"), &donor).unwrap();
+        let mut want: Vec<(String, String)> = NUMBERS.iter().enumerate().map(|(i, n)| (n.1.to_string(), format!("{}{}", i + 10, half(n.0)))).collect();
+        want.extend(SWITCHES.iter().enumerate().map(|(i, s)| (s.1.to_string(), (i % 2 == 0).to_string())));
+        want.extend(pairs(&[(BUOYANCY, "0.1, -2, 0, 0.1"), ("_0x886C418D", "6"), ("_0x35108DD1", "2"), ("_0xA2E90C68", "7"), ("_0x8D95C69D", "4")]));
+        assert_eq!(v.record[..want.len()], want);
+        assert_eq!(v.record.len(), want.len() + 1, "the flags are last");
+        assert_eq!(v.done.len(), want.len());
+        assert!(v.done.contains(&("steerWheelMult".into(), "18.5".into())) && v.done.contains(&("vehicleClass".into(), "6".into())), "{:?}", v.done);
+        assert!(v.left.is_empty(), "{:?}", v.left);
+        // in the new car's file each field has its value, and the donor's record is still the donor's
+        let own = Own { record: v.record.clone(), ..Own::default() };
+        let new = newcar::info(&donor.info, "fast", "vrcar", Some(&own)).unwrap();
+        assert_eq!(new.class, 6);
+        let got = fields_of(&new.bytes, "vrcar");
+        for (f, t) in &v.record {
+            assert_eq!(&got[f], t, "{f}");
+        }
+        // a few of them by their number, so two swapped lines of the list are seen
+        for (f, t) in [("_0xDF187C80", "18.5"), ("_0xE7E08469", "20"), ("_0xEAC06498", "21"), ("_0x31FF1BC8", "26.5"), ("_0x5B49FF24", "true"), ("_0xC73779D1", "false")] {
+            assert_eq!(got[f], t, "{f}");
+        }
+        assert_eq!(got["_0x3DB8DF3E"], format!("0x{:08X}", joaat("MAKER")));
+        assert_eq!(fields_of(&donor.info, "fast")["_0xDF187C80"], "7");
+    }
+
+    /// A field that isn't there stays the donor's, and one that can't be read stops the command.
+    #[test]
+    fn a_missing_field_stays_and_a_wrong_one_is_refused() {
+        let donor = lent(&[]);
+        let v = given("", &donor).unwrap();
+        assert_eq!((v.record.len(), v.done.len(), v.left.len()), (1, 0, 0), "{v:?}");
+        let v = given("<buoyancySphereOffset x=\"1.0\" />", &donor).unwrap();
+        assert_eq!(v.done, pairs(&[("buoyancySphereOffset", "1, 0, 0, 1")]));
+        let no = |more: &str| why(given(more, &donor));
+        for t in ["fast", "", "1,5", "NaN", "inf", "1e99"] {
+            has(no(&format!("<steerWheelMult value=\"{t}\" />")), &["steerWheelMult", &format!("{t:?} is not a number")]);
+        }
+        has(no("<buoyancySphereOffset x=\"0\" y=\"a\" z=\"0\" />"), &["buoyancySphereOffset", "\"a\" is not a number"]);
+        has(no("<AllowJoyriding value=\"yes\" />"), &["AllowJoyriding", "\"yes\" is neither true nor false"]);
+    }
+
+    #[test]
+    fn a_kind_the_game_has_no_name_for_stays_the_donors() {
+        let donor = lent(&[]);
+        let v = given("<vehicleClass>VC_OPEN_WHEEL</vehicleClass><plateType>FRONT_PLATES</plateType><wheelType>VWT_SPORT</wheelType>", &donor).unwrap();
+        assert_eq!(v.done, pairs(&[("wheelType", "0")]));
+        assert_eq!(v.left, pairs(&[("vehicleClass", "GTA VI has no known VC_OPEN_WHEEL, so it stays fast's"), ("plateType", "GTA VI has no known FRONT_PLATES, so it stays fast's")]));
+        // each name of a list is there once
+        for (field, _, _, names) in KINDS {
+            assert!(names.iter().enumerate().all(|(i, n)| !names[..i].contains(n)), "{field}");
+        }
+    }
+
+    /// What the new car keeps from the donor is listed, but not a field with nothing in it.
+    #[test]
+    fn fields_that_are_not_carried_over_are_listed() {
+        let more = "<txdName>vrcar</txdName><gameName>VRCAR</gameName><maxNum value=\"2\" /><explosionInfo>BIG</explosionInfo><lodDistances content=\"float_array\">\r\n 1.0 2.0\r\n</lodDistances><rewards><Item>GUN</Item></rewards><animConvRoofName /><trailers>\r\n</trailers>";
+        let v = given(more, &lent(&[])).unwrap();
+        assert_eq!(v.left, pairs(&[("maxNum", "stays fast's"), ("explosionInfo", "stays fast's"), ("lodDistances", "stays fast's"), ("rewards", "stays fast's")]));
+    }
+
+    #[test]
+    fn a_car_of_another_make_has_none() {
+        let donor = lent(&[]);
+        let none = (MAKE.to_string(), "0x00000000".to_string());
+        let of = |make: &str| read(&START.replace("MAKER", make), &donor).unwrap();
+        assert!(!of("maker").record.contains(&none), "a make is the same in any case");
+        let v = of("ELSE");
+        assert!(v.record.contains(&none));
+        assert_eq!(v.left, pairs(&[("vehicleMakeName", "ELSE is not fast's make, so the car has none")]));
+        let v = of("");
+        assert!(v.record.contains(&none) && v.left.is_empty());
+    }
+
+    #[test]
+    fn only_cars_on_a_car_without_a_folding_roof() {
+        let donor = lent(&[]);
+        has(why(read(&START.replace("TYPE_CAR", "TYPE_BIKE"), &donor)), &["VEHICLE_TYPE_BIKE", "only cars"]);
+        has(why(given("", &lent(&[(joaat("type"), vec![3, 0, 0, 0])]))), &["fast is not a car", "--to"]);
+        for r in ROOF_ANIMATION {
+            has(why(given("", &lent(&[(num(r), joaat("roof_open").to_le_bytes().to_vec())]))), &["fast has a folding roof", "--to"]);
+        }
+        let nobody = Donor { name: "nobody".into(), ..lent(&[]) };
+        has(why(given("", &nobody)), &["no car record of nobody"]);
+    }
+
+    fn bits(hex: &str) -> Vec<u8> {
+        let b: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
+        (0..=223).filter(|i| b[*i as usize / 8] >> (i % 8) & 1 == 1).collect()
+    }
+
+    /// The donor's bits that go with its parts, or have no known name, stay. Every other one is the new car's.
+    #[test]
+    fn flags_are_the_new_cars_but_for_the_ones_that_stay() {
+        let full = "f".repeat(56);
+        let (hex, left) = flags(&full, "").unwrap();
+        assert!(left.is_empty());
+        let kept = bits(&hex);
+        assert!((0..=223).all(|b| kept.contains(&b) == stays(b)));
+        for b in [4, 5, 11, 20, 24, 92, 109, 172, 223] {
+            assert!(kept.contains(&b), "{b} stays");
+        }
+        for b in [0, 6, 31, 108] {
+            assert!(!kept.contains(&b), "{b} is the car's own");
+        }
+        // names with spaces, commas and line ends between them
+        let none = "0".repeat(56);
+        let (hex, left) = flags(&none, " FLAG_SPORTS, FLAG_RICH_CAR\r\n\tFLAG_HAS_REAR_SEAT_ACTIVITIES FLAG_SPORTS").unwrap();
+        assert_eq!((bits(&hex), left), (vec![6, 31, 108], vec![]));
+        assert_eq!(&hex[..8], "40000080", "bit 0 is the lowest of the first byte");
+        // a name nobody knows, one without its start and one that stays the donor's
+        let (hex, left) = flags(&none, "FLAG_FLIES FLAG_EXTRAS_ALL SPORTS FLAG_BIG FLAG_HAS_LIVERY").unwrap();
+        assert_eq!((bits(&hex), left), (vec![1], ["FLAG_FLIES", "FLAG_EXTRAS_ALL", "SPORTS", "FLAG_HAS_LIVERY"].map(String::from).to_vec()));
+        for bad in ["", "ff", &"f".repeat(58), &"g".repeat(56), &"\u{e9}".repeat(28)] {
+            has(why(flags(bad, "")), &["not 28 bytes"]);
+        }
+        let v = given("<flags>FLAG_BIG FLAG_FLIES</flags>", &lent(&[])).unwrap();
+        assert_eq!(v.left, pairs(&[("FLAG_FLIES", "not carried over, that flag stays as fast has it")]));
+        // each bit and each name is there once
+        for (i, f) in FLAGS.iter().enumerate() {
+            assert!(FLAGS[..i].iter().all(|o| o.0 != f.0 && o.1 != f.1), "{f:?}");
+        }
+    }
+
+    /// An empty folder of the test's own.
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("vicerpf-addon-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn put(p: &Path, b: impl AsRef<[u8]>) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b).unwrap();
+    }
+
+    fn a_handling(name: &str, mass: &str) -> String {
+        format!("<CHandlingDataMgr><HandlingData><Item type=\"CHandlingData\"><handlingName>{name}</handlingName><fMass value=\"{mass}\" /><fMystery value=\"1\" /></Item></HandlingData></CHandlingDataMgr>")
+    }
+
+    fn a_car(model: &str) -> String {
+        START.replace("vrCar", model)
+    }
+
+    #[test]
+    fn a_car_is_found_in_the_folder_as_people_download_it() {
+        let d = folder("source");
+        has(why(source(&d, None)), &["no vehicles.meta in it. ", "OpenIV"]);
+        // the files are in different folders, in any case, with a byte order mark; a file of another kind is passed over
+        put(&d.join("data/x/VEHICLES.META"), format!("\u{feff}{}", meta(&[&a_car("vrCar")])));
+        put(&d.join("data/handling.meta"), a_handling("vrhand", "1500"));
+        put(&d.join("data/carcols.meta"), "<CVehicleModelInfoVarGlobal><Kits /></CVehicleModelInfoVarGlobal>");
+        put(&d.join("notes.txt"), meta(&[&a_car("notme")]));
+        let s = source(&d, None).unwrap();
+        assert_eq!((s.model.as_str(), s.handling_id.as_str(), s.unread.len()), ("vrcar", "VRHAND", 0));
+        assert_eq!((s.vehicles.0, s.handling.unwrap().0), (d.join("data/x/VEHICLES.META"), d.join("data/handling.meta")));
+        assert_eq!(source(&d, Some("VRCAR")).unwrap().model, "vrcar");
+        has(why(source(&d, Some("else"))), &["no car else in", "it has vrcar"]);
+        // the same car a second time is fine with the same values, whatever the spaces, and refused with others
+        put(&d.join("fivem/vehicles.meta"), meta(&[&a_car("vrCar").replace("><", ">\n\t<")]));
+        put(&d.join("data/x/VEHICLES.META"), format!("\u{feff}{}", meta(&[&a_car("vrCar").replace("><", ">\r\n    <")])));
+        put(&d.join("fivem/handling.meta"), a_handling("vrhand", "1500"));
+        source(&d, None).unwrap();
+        put(&d.join("fivem/handling.meta"), a_handling("VRHAND", "1600"));
+        has(why(source(&d, None)), &["different handling for vrcar", "fivem", "data", "give the folder of one of them"]);
+        put(&d.join("fivem/vehicles.meta"), meta(&[&(a_car("vrCar") + "<flags>FLAG_BIG</flags>")]));
+        has(why(source(&d, None)), &["different values for vrcar", "fivem", "VEHICLES.META"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn one_of_two_cars_is_picked_by_name() {
+        let d = folder("two");
+        put(&d.join("vehicles.meta"), meta(&[&a_car("vrTwo"), &a_car("vrOne").replace("VRHAND", "NONE")]));
+        put(&d.join("handling.meta"), a_handling("VRHAND", "1500"));
+        has(why(source(&d, None)), &["has 2 cars", "--car (vrone, vrtwo)"]);
+        let s = source(&d, Some("vrTwo")).unwrap();
+        assert!(s.model == "vrtwo" && s.handling.is_some());
+        // a car whose handling is not in the folder
+        let s = source(&d, Some("vrone")).unwrap();
+        assert!(s.handling_id == "NONE" && s.handling.is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_broken_or_huge_meta_ends_in_a_plain_error() {
+        let d = folder("broken");
+        let whole = meta(&[&a_car("vrCar")]);
+        let huge = |n: &str| {
+            let f = d.join(n);
+            put(&f, &whole);
+            std::fs::File::options().write(true).open(f).unwrap().set_len(LARGEST + 1).unwrap();
+        };
+        put(&d.join("vehicles.meta"), &whole[..whole.len() - 20]);
+        has(why(source(&d, None)), &["no vehicles.meta in it (not readable: ", "vehicles.meta: "]);
+        put(&d.join("vehicles.meta"), [0xFF, 0xFE, 0, 1, 2]);
+        has(why(source(&d, None)), &["not readable: "]);
+        put(&d.join("vehicles.meta"), "");
+        has(why(source(&d, None)), &["not readable: "]);
+        // entities that grow are not read
+        put(&d.join("vehicles.meta"), "<!DOCTYPE a [<!ENTITY b \"bbbb\"><!ENTITY c \"&b;&b;&b;\">]><a>&c;</a>");
+        has(why(source(&d, None)), &["not readable: "]);
+        huge("vehicles.meta");
+        has(why(source(&d, None)), &["not readable: ", "vehicles.meta: over 4 MB"]);
+        // the car is in a good file: the others are named
+        put(&d.join("a/vehicles.meta"), &whole);
+        put(&d.join("a/carcols.meta"), "<a><b></a>");
+        let s = source(&d, None).unwrap();
+        assert!(s.unread.len() == 2 && s.unread.iter().any(|u| u.contains("over 4 MB")) && s.unread.iter().any(|u| u.contains("carcols.meta")), "{:?}", s.unread);
+        // items in items: a walk of them ends
+        let deep = 60_000;
+        put(&d.join("a/handling.meta"), format!("{}{}", "<Item type=\"CHandlingData\">".repeat(deep), "</Item>".repeat(deep)));
+        let s = source(&d, None).unwrap();
+        assert!(s.handling.is_none() && s.unread.len() == 2, "it was read: {:?}", s.unread);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A model's name is part of a file's path, so one that leads out of the folder is refused.
+    #[test]
+    fn a_model_name_that_is_a_path_is_refused() {
+        let d = folder("path");
+        for n in ["..\\up", "../up", "..", "a/b", "C:up", "\\\\pc\\up", "nul", ""] {
+            put(&d.join("vehicles.meta"), meta(&[&a_car(n)]));
+            has(why(source(&d, None)), &["can't be a model's name"]);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A loose model of 32 bytes, 16 of them virtual.
+    fn a_model(b: u8) -> Vec<u8> {
+        write::loose_resource(&[5, 0, 0, 0, 0, 0, 0, 0], &[b; 32], Some(16)).unwrap()
+    }
+
+    #[test]
+    fn the_three_models_are_found_under_one_name() {
+        let d = folder("body");
+        let donor = lent(&[]);
+        let find = || body(&d, &["vrcar", "old"], &donor.models);
+        has(why(find()), &["has no vrcar.zft", "all three levels"]);
+        // the car's own name; RSC8 or VRES
+        put(&d.join("old.zft"), a_model(1));
+        let sized = [&b"VRES"[..], &1u32.to_le_bytes(), &16u32.to_le_bytes(), &16u32.to_le_bytes(), &[2; 32]].concat();
+        put(&d.join("old_mid.vres"), &sized);
+        has(why(find()), &["has no old_hi.zft", "all three levels"]);
+        put(&d.join("old_hi.zft"), a_model(3));
+        let (got, from) = find().unwrap();
+        assert_eq!(from, ["old.zft", "old_mid.vres", "old_hi.zft"].map(|f| d.join(f)));
+        assert_eq!(got.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), [".zft", "_mid.zft", "_hi.zft"]);
+        for (k, (_, b)) in got.iter().enumerate() {
+            assert_eq!(write::read_loose(b).unwrap(), (16, &[k as u8 + 1; 32][..]), "{k}");
+        }
+        // neither kind, and a file cut short
+        for bad in [b"a drawable of another game".to_vec(), a_model(3)[..40].to_vec(), sized[..40].to_vec(), Vec::new()] {
+            put(&d.join("old_hi.zft"), bad);
+            has(why(find()), &["old_hi.zft is not a loose GTA VI model"]);
+        }
+        // the new name comes first, and nothing of the other car fills in for a file that is missing or broken
+        put(&d.join("old_hi.zft"), a_model(3));
+        put(&d.join("vrcar_hi.zft"), a_model(9));
+        has(why(find()), &["has no vrcar.zft", "all three levels"]);
+        put(&d.join("vrcar.zft"), "broken");
+        has(why(find()), &["vrcar.zft is not a loose GTA VI model"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_colour_is_six_hex_digits() {
+        assert_eq!((colour("C81E1E"), colour("#000aff")), (Ok(0xFFC8_1E1E), Ok(0xFF00_0AFF)));
+        for bad in ["", "red", "C81E1", "C81E1E00", "+81E1E", "C81E1\u{e9}"] {
+            assert!(colour(bad).unwrap_err().contains("six hex digits"), "{bad}");
+        }
+    }
+
+    /// The car's handling is on the new record, its roof part goes, and what is left out is known.
+    #[test]
+    fn a_folder_becomes_a_package() {
+        let d = folder("whole");
+        put(&d.join("vehicles.meta"), meta(&[&(a_car("vrCar") + "<steerWheelMult value=\"0.500000\" />")]));
+        let donor = lent(&[]);
+        let s = source(&d, None).unwrap();
+        let (none, _, h) = own(&s, &donor, "vrnew", None).unwrap();
+        assert!(h.is_none() && none.handling.is_empty() && none.colour.is_none());
+        put(&d.join("handling.meta"), a_handling("VRHAND", "1500"));
+        let s = source(&d, None).unwrap();
+        let (own, v, h) = own(&s, &donor, "vrnew", Some(0xFFC8_1E1E)).unwrap();
+        assert_eq!((v.done, h.unwrap().left[0].0.as_str()), (pairs(&[("steerWheelMult", "0.5")]), "fMystery"));
+        assert_eq!((own.without.as_slice(), own.colour), (&[joaat("roof")][..], Some(0xFFC8_1E1E)));
+        let p = newcar::package(&donor, "vrnew", "New", Some(&own)).unwrap();
+        let info = p.files.iter().find(|f| f.0.ends_with("vrnew/vehicleinfo.zmt")).unwrap().1;
+        assert_eq!(fields_of(info, "vrnew")["_0xDF187C80"], "0.5");
+        let patch: serde_json::Value = serde_json::from_slice(&p.files["data.rpf/data/vehiclehandling.zmt.patch.json"]).unwrap();
+        let last = patch["patches"].as_array().unwrap().last().unwrap();
+        assert!(last["xpath"].as_str().unwrap().contains("'vrnew'") && last["set"] == "1500", "{last}");
+        // a wrong value names the car and the file
+        put(&d.join("vehicles.meta"), meta(&[&(a_car("vrCar") + "<steerWheelMult value=\"x\" />")]));
+        has(why(super::own(&source(&d, None).unwrap(), &donor, "vrnew", None)), &["vrcar in ", "vehicles.meta", "steerWheelMult"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

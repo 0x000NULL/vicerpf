@@ -596,7 +596,7 @@ pub fn start<'a>(ctx: &'a Ctx, root: &'a Path, new: &str, installed: Option<&Pat
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::modpack::tests::archive;
     use crate::pso::tests::{psin, short, to_text};
@@ -669,7 +669,7 @@ mod tests {
     fn donor() -> Donor {
         let info = [a_kit("fast", "kit0"), a_car("other", 1), a_layout("l9", "kit9"), a_car("fast", 6), a_kit("fast", "kit1"), a_layout("l1", "kit1"), a_layout("l2", "kit1")];
         let class = [a_class_item(0, "other"), a_class_item(0, "fast"), a_class_item(1, "other"), a_class_item(1, "fast")];
-        let model = |b: u8| [&b"RSC8\x05\0\0\0\x10\0\0\0\0\0\0\0"[..], &[b; 16]].concat();
+        let model = |b: u8| [&b"RSC8\x50\x1F\0\0\x15\0\0\0\0\0\0\0"[..], &[b; 16]].concat();
         Donor {
             name: "fast".into(),
             info: listed(ITEMS, &info),
@@ -684,19 +684,89 @@ mod tests {
         listed(HANDLINGS, &[h("fast", 11), h("other", 12), h("fast", 13)])
     }
 
-    /// Each item of `list` in a data file: its type and its fields' texts.
+    /// The donor `fast` with a body: `donor()`'s, but its kit and layout list parts, and the file has the parts and their
+    /// elements. `more` are fields (name, type, bytes) the car records get after their first 32 bytes.
+    pub(crate) fn with_body(more: &[(u32, u8, Vec<u8>)], loose: bool) -> Donor {
+        with_parts(more, loose, "fast", &["p_seat", "p_chassis", "p_roof"])
+    }
+
+    /// `with_body`, with the model the body element names and the parts of the layout.
+    fn with_parts(more: &[(u32, u8, Vec<u8>)], loose: bool, model: &str, worn: &[&str]) -> Donor {
+        let name = joaat("name");
+        let mut car = vec![(num(MODEL_NAME), 0, 66, 0, 0), (num(TEXTURE_NAME), 8, 66, 0, 0), (num(CAR_HANDLING), 16, 74, 0, 0), (num(GAME_NAME), 20, 74, 0, 0), (num(CLASS), 24, 21, 0, 0), (0x71, 28, 21, 0, 0)];
+        let mut tail = Vec::new();
+        for (field, ty, bytes) in more {
+            car.push((*field, 32 + tail.len() as u32, *ty, 0, 0));
+            tail.extend(bytes);
+        }
+        tail.resize(tail.len().next_multiple_of(16), 0);
+        let car_size = 32 + tail.len() as u32;
+        // a list of hashes: count, room, where (block n)
+        let mut lists: Vec<(u32, Vec<u8>)> = Vec::new();
+        let kinds = ["p_spare", "p_chassis", "p_roof", "p_seat"];
+        let first = 4 + 2 + 1 + 1 + kinds.len() as u64 + 3;
+        let mut hashes = |l: &[&str]| -> Vec<u8> {
+            lists.push((0x4A, words(&l.iter().map(|n| joaat(n)).collect::<Vec<_>>())));
+            [&words(&[l.len() as u32, l.len() as u32])[..], &(first + lists.len() as u64 - 1).to_le_bytes()].concat()
+        };
+        let mut items = vec![a_car("other", 1), a_car("fast", 6)];
+        items.iter_mut().for_each(|c| c.1.extend(&tail));
+        items.push((KIT, [a_kit("fast", "kit1").1, hashes(&["p_chassis", "p_roof", "p_seat"])].concat()));
+        items.push((LAYOUT, [a_layout("l1", "kit1").1, hashes(worn), words(&[0xFF11_2233, 0])].concat()));
+        // a part with the body that the layout doesn't have comes first
+        for (n, slot, e) in [(kinds[0], "chassis", &["e_body"][..]), (kinds[1], "chassis", &["e_seat", "e_body"]), (kinds[2], "roof", &["e_roof"]), (kinds[3], "seat", &["e_seat"])] {
+            items.push((PART, [words(&[joaat(n), joaat(slot)]), hashes(e), words(&[5, 0])].concat()));
+        }
+        for (n, m) in [("e_seat", "seat"), ("e_body", model), ("e_roof", "fast_roof")] {
+            items.push((ELEMENT, [&words(&[joaat(n), 5])[..], &name64(m).to_le_bytes()].concat()));
+        }
+        let kit: &[_] = &[(num(KIT_CAR), 0, 34, 0, 0), (name, 8, 74, 0, 0), (num(LABEL), 12, 74, 0, 0), (0x71, 16, 21, 0, 0), (num(KIT_PARTS), 24, 92, 5, 0), (0x100, 0, 74, 0, 0)];
+        let layout: &[_] = &[(name, 0, 74, 0, 0), (num(LAYOUT_KIT), 4, 74, 0, 0), (joaat("handling"), 8, 74, 0, 0), (0x71, 12, 21, 0, 0), (num(LAYOUT_PARTS), 16, 92, 5, 0), (0x100, 0, 74, 0, 0), (num(LAYOUT_COLOUR), 32, 21, 0, 0)];
+        let part: &[_] = &[(name, 0, 74, 0, 0), (joaat("slot"), 4, 74, 0, 0), (joaat("elements"), 8, 92, 3, 0), (0x100, 0, 74, 0, 0), (0x71, 24, 21, 0, 0)];
+        let element: &[_] = &[(name, 0, 74, 0, 0), (0x71, 4, 21, 0, 0), (num(ELEMENT_MODEL), 8, 34, 0, 0)];
+        let top: &[_] = &[(num(ITEMS), 0, 92, 1, 0), (0x100, 0, 7, 0, 0)];
+        let n = items.len() as u32;
+        let root = [&words(&[n, n])[..], &1u64.to_le_bytes()].concat();
+        let mut blocks = vec![(0x47, (0..n as u64).flat_map(|i| (i + 4).to_le_bytes()).collect()), (0xF1, root), (0x10, CHARS.to_vec())];
+        blocks.extend(items.into_iter().map(|(t, b)| (num(t), b)));
+        assert_eq!(blocks.len() as u64 + 1, first);
+        blocks.extend(lists);
+        let sorts = [(0xF1, 16, top), (num(CAR), car_size, &car[..]), (num(KIT), 40, kit), (num(LAYOUT), 40, layout), (num(PART), 32, part), (num(ELEMENT), 16, element)];
+        let info = if loose {
+            blocks.push((0x10, vec![0; 16]));
+            let (d, virt) = crate::pso::resource::tests::resource(&sorts, (0xE1, &[]), &blocks, 2);
+            write::loose_resource(&[5, 0, 0, 0, 0, 0, 0, 0], &d, Some(virt)).unwrap()
+        } else {
+            psin(&blocks, &sorts, 2)
+        };
+        Donor { info, ..donor() }
+    }
+
+    /// The fields of `car`'s record in a car file, by their tag.
+    pub(crate) fn fields_of(d: &[u8], car: &str) -> BTreeMap<String, String> {
+        let x = xml(d).unwrap();
+        let doc = Document::parse(&x).unwrap();
+        let car = car_record(&items(&doc, ITEMS).unwrap(), car).unwrap();
+        car.children().filter(Node::is_element).map(|f| (f.tag_name().name().to_string(), f.text().unwrap_or("").to_string())).collect()
+    }
+
+    /// Each item of `list` in a data file: its type and its fields' texts, the texts of a list with spaces between them.
     fn shown(d: &[u8], list: &str) -> Vec<(String, Vec<String>)> {
         let x = xml(d).unwrap();
         let doc = Document::parse(&x).unwrap();
-        let fields = |i: &Node| i.children().filter(Node::is_element).map(|f| f.text().unwrap_or("").to_string()).collect();
+        let one = |f: Node| {
+            let of: Vec<_> = f.children().filter(Node::is_element).map(|i| i.text().unwrap_or("")).collect();
+            if of.is_empty() { f.text().unwrap_or("").to_string() } else { of.join(" ") }
+        };
+        let fields = |i: &Node| i.children().filter(Node::is_element).map(one).collect();
         items(&doc, list).unwrap().iter().map(|i| (i.attribute("type").unwrap_or("").to_string(), fields(i))).collect()
     }
 
-    fn why<T>(r: Result<T>) -> String {
+    pub(crate) fn why<T>(r: Result<T>) -> String {
         format!("{:#}", r.err().expect("refused"))
     }
 
-    fn has(e: String, parts: &[&str]) {
+    pub(crate) fn has(e: String, parts: &[&str]) {
         assert!(parts.iter().all(|p| e.contains(p)), "{e}");
     }
 
@@ -718,6 +788,48 @@ mod tests {
         has(of(&[a_car("fast", 1), a_kit("other", "k")]), &["no kit of fast", "pick another"]);
         has(of(&[a_car("fast", 1), a_kit("fast", "k"), a_layout("l", "k2")]), &["no layout", "pick another"]);
         has(why(info(b"not a data file, but long enough to look at", "fast", "x", None)), &["not a PSIN file"]);
+    }
+
+    fn an_own() -> Own {
+        let handling = json!({ "xpath": "//Item[_0x93DB5464='vrcar1']/_0x00000071", "set": "99" });
+        Own { record: vec![(CLASS.into(), "3".into()), ("_0x00000071".into(), "78".into())], colour: Some(0xFFC8_1E1E), without: vec![joaat("roof")], handling: vec![handling] }
+    }
+
+    /// The new car's chassis part and body element have names of their own and its model, the kit and the layout name
+    /// that part, the roof is off the layout, and nothing else of the donor's file is in the new one.
+    #[test]
+    fn a_car_with_a_body_gets_a_part_and_an_element_of_its_own() {
+        let hashes = |n: &[&str]| n.iter().map(|n| hash(n)).collect::<Vec<_>>().join(" ");
+        let want = |class: &str, last: &str, parts: &[&str], colour: u32| {
+            [
+                (CAR, vec!["vrcar1".to_string(), "vrcar1".into(), hash("vrcar1"), hash("vrcar1"), class.into(), last.into()]),
+                (KIT, vec![model_hex("vrcar1"), hash("vrcar1_kit"), hash("vrcar1_name"), "5".into(), hashes(&["vrcar1_chassis", "p_roof", "p_seat"])]),
+                (LAYOUT, vec![hash("vrcar1_layout"), hash("vrcar1_kit"), hash("vrcar1"), joaat("l1").to_string(), hashes(parts), colour.to_string()]),
+                (PART, vec![hash("vrcar1_chassis"), hash("chassis"), hashes(&["e_seat", "vrcar1_body"]), "5".into()]),
+                (ELEMENT, vec![hash("vrcar1_body"), "5".into(), model_hex("vrcar1")]),
+            ]
+            .map(|(t, f)| (t.to_string(), f))
+        };
+        for loose in [false, true] {
+            let d = with_body(&[], loose).info;
+            let i = info(&d, "fast", "vrcar1", Some(&an_own())).unwrap();
+            assert_eq!(i.class, 3);
+            assert_eq!(shown(&i.bytes, ITEMS), want("3", "78", &["p_seat", "vrcar1_chassis"], 0xFFC8_1E1E), "{loose}");
+            assert_eq!(i.bytes.starts_with(b"RSC8"), loose);
+            // with nothing of its own but the body, the rest is the donor's
+            let i = info(&d, "fast", "vrcar1", Some(&Own::default())).unwrap();
+            assert_eq!(i.class, 6);
+            assert_eq!(shown(&i.bytes, ITEMS), want("6", "77", &["p_seat", "vrcar1_chassis", "p_roof"], 0xFF11_2233), "{loose}");
+        }
+    }
+
+    #[test]
+    fn a_donor_without_a_body_of_its_own_is_refused() {
+        let of = |d: Donor| why(info(&d.info, "fast", "vrcar1", Some(&an_own())));
+        has(of(with_parts(&[], false, "other", &["p_seat", "p_chassis"])), &["no element with the model of fast", "pick another donor"]);
+        has(of(with_parts(&[], false, "fast", &["p_seat", "p_roof"])), &["no part with the body of fast", "pick another donor"]);
+        let own = Own { record: vec![("_0x12345678".into(), "1".into())], ..Own::default() };
+        has(why(info(&with_body(&[], false).info, "fast", "vrcar1", Some(&own))), &["no field _0x12345678"]);
     }
 
     /// The game's own cars have their file as a resource: it stays one, and says where its virtual block ends.
@@ -913,6 +1025,33 @@ mod tests {
             assert!(!root.join("loose").exists() && left.iter().all(|f| !f.0.ends_with(".rpf")), "{left:?}");
         }
         assert!(mods::tests::snapshot(&g) == stock, "the game's files are as they were");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A car with values of its own, installed: the stock car's file is the same bytes and its records the same values.
+    #[test]
+    fn a_car_of_its_own_leaves_the_donor_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-owncar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ctx, g) = game(&dir);
+        let (src, root) = (dir.join("src"), dir.join("mods"));
+        let p = package(&with_body(&[], false), "vrcar1", "Mine", Some(&an_own())).unwrap();
+        p.write(&src, "1.0.2.1").unwrap();
+        assert_eq!(mods::manifest(&src).unwrap()["cars"][0]["class"], 3);
+        mods::install(&ctx, &g, &root, &src, false).unwrap();
+        let read = |at: &Path, label: &str, stem: &str| {
+            let all = ctx.archives(at).unwrap();
+            let a = all.iter().find(|a| a.label == label).unwrap();
+            a.read(&ctx.exe, a.entries.iter().find(|e| e.name == name64(stem)).unwrap()).unwrap()
+        };
+        let rpf = root.join("rpf");
+        for f in ["fast/vehicleinfo", "other/vehicleinfo"] {
+            assert!(read(&rpf, METADATA, f) == read(&g, METADATA, f), "{f}");
+        }
+        assert_eq!(read(&rpf, METADATA, "vrcar1/vehicleinfo"), p.files[&format!("{METADATA}/vrcar1/vehicleinfo.zmt")]);
+        let h = shown(&read(&rpf, "data.rpf", "data/vehiclehandling"), HANDLINGS);
+        assert_eq!(h[..3], shown(&handling(), HANDLINGS));
+        assert_eq!(h[3..].iter().map(|i| i.1.clone()).collect::<Vec<_>>(), [[hash("vrcar1"), "99".into()], [hash("vrcar1"), "99".into()]]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
