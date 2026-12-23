@@ -1339,7 +1339,8 @@ Both:
 - These fields carry over: `fMass`, `vecInertiaMultiplier`, `fDriveBiasFront`, `fBrakeForce`, `fBrakeBiasFront`,
   `fHandBrakeForce`, `fTractionBiasFront`, `fLowSpeedTractionLossMult`, `fSuspensionUpperLimit`,
   `fSuspensionLowerLimit` and `fSuspensionRaise`.
-- `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to m/s.
+- `fSteeringLock` goes from degrees to radians, and `fInitialDriveMaxFlatVel` to m/s. The game's AI drivers aim for that
+  speed. It does not cap the car.
 - Every other field is listed with why it was left out, except `SubHandlingData`, which is skipped. The grip curve is one of them: GTA VI keeps it by tyre.
 
 `vicerpf gta5 model bridge.ydr -o bridge.glb` turns a GTA V model into a `.glb`, with no game folder. The diffuse
