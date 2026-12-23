@@ -440,7 +440,10 @@ fn own_models(d: Vec<u8>, donor: &str, new: &str) -> Result<Vec<u8>> {
     body[at[0]..at[0] + old.len()].copy_from_slice(&model_list(new));
     match virt {
         Some(v) => write::loose_resource(&kind, &body, Some(v)),
-        None => Ok(body),
+        None => {
+            pso::checksum(&mut body);
+            Ok(body)
+        }
     }
 }
 
@@ -1254,6 +1257,10 @@ pub(crate) mod tests {
         // the three models it lists are the new car's
         let there = |car: &str| c.windows(24).filter(|w| *w == model_list(car)).count();
         assert_eq!((there("vrcar1"), there("fast")), (1, 0));
+        // and its checksum is that of the new bytes
+        let mut again = c.clone();
+        pso::checksum(&mut again);
+        assert!(again == c && c.windows(4).any(|w| w == b"CHKS"), "the checksum holds");
         // a class file that is a resource stays one
         let items = [a_class_item(0, "other"), a_class_item(0, "fast"), a_class_item(1, "fast")];
         let d = made(ITEMS, &items, true);
@@ -1545,7 +1552,9 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "reads the package: VICERPF_GAME_DIR=... cargo test --release -- --ignored --nocapture"]
     fn every_stock_car_copies_or_says_why() {
-        let Some((dir, ctx)) = crate::tests::game() else { return };
+        let Some((dir, mut ctx)) = crate::tests::game() else { return };
+        // the archives inside others are found by their names
+        ctx.names = vicerpf_core::names::Names::load(vicerpf_core::names::Names::default_path()).unwrap();
         let game = Game::open(&ctx, &dir).unwrap();
         game.check_new("vrcar1").unwrap();
         let cars = game.cars().unwrap();
