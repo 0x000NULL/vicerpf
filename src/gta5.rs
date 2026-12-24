@@ -76,6 +76,8 @@ struct Walk<'a> {
     left_out: Vec<(String, anyhow::Error)>,
     /// whether the mod is too large, which ends the walk
     too_large: bool,
+    /// whether a file in `want` that can't be read is left at that, and its archive is not left out for it
+    lenient: bool,
 }
 
 impl Walk<'_> {
@@ -104,10 +106,13 @@ impl Walk<'_> {
     fn add(&mut self, path: String, kind: Kind, bytes: impl FnOnce() -> Result<Vec<u8>>) -> Result<()> {
         if let Some(i) = self.want.iter().position(|w| *w == path) {
             if self.got[i].is_none() {
-                let b = bytes().with_context(|| path.clone())?;
-                self.kept += b.len() as u64;
+                let b = match bytes().with_context(|| path.clone()) {
+                    Err(_) if self.lenient => None,
+                    b => Some(b?),
+                };
+                self.kept += b.as_ref().map_or(0, Vec::len) as u64;
                 self.within(self.kept <= MOST_UNPACKED, || format!("{path}: with it the files asked for are larger than {} GB", MOST_UNPACKED >> 30))?;
-                self.got[i] = Some(b);
+                self.got[i] = b;
             }
         }
         self.items.push(Item { path, kind });
@@ -368,13 +373,25 @@ pub fn ls(path: &Path) -> Result<Vec<Item>> {
 /// Everything in a mod, and why each archive that is left out can't be read. When the rest of the mod has no
 /// resource, the first of those is the error.
 fn parts(path: &Path) -> Result<(Vec<Item>, Vec<anyhow::Error>)> {
-    let mut walk = Walk::default();
-    walk.all(path)?;
-    let mut left_out: Vec<_> = walk.left_out.into_iter().map(|l| l.1).collect();
-    if !left_out.is_empty() && !walk.items.iter().any(|i| matches!(i.kind, Kind::Resource { .. })) {
+    let (items, mut left_out) = walk(path)?;
+    if !left_out.is_empty() && !items.iter().any(|i| matches!(i.kind, Kind::Resource { .. })) {
         return Err(left_out.swap_remove(0));
     }
-    Ok((walk.items, left_out))
+    Ok((items, left_out))
+}
+
+/// Everything in a mod, and why each archive that is left out can't be read, whatever the rest of the mod has.
+pub(crate) fn walk(path: &Path) -> Result<(Vec<Item>, Vec<anyhow::Error>)> {
+    let mut walk = Walk::default();
+    walk.all(path)?;
+    Ok((walk.items, walk.left_out.into_iter().map(|l| l.1).collect()))
+}
+
+/// The files `want` of a mod that can be read, as `take` gives them, and None for each other one.
+pub(crate) fn take_readable(path: &Path, want: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
+    let mut walk = Walk { want, got: vec![None; want.len()], lenient: true, ..Walk::default() };
+    walk.all(path)?;
+    Ok(walk.got)
 }
 
 /// The bytes of the files `want` of a mod, by the paths `ls` gives them. A resource comes with its `RSC7` header.
@@ -526,11 +543,15 @@ pub(crate) fn values(item: &roxmltree::Node) -> Result<(Vec<Value>, Vec<(String,
 
 /// A handling.meta's text. UTF-16 is refused with what to do about it; a stray byte of another encoding is not.
 pub(crate) fn meta_text(meta: &Path) -> Result<String> {
-    let b = std::fs::read(meta).with_context(|| meta.display().to_string())?;
+    text_of(&std::fs::read(meta).with_context(|| meta.display().to_string())?, meta)
+}
+
+/// The same for the bytes `b` of the file `meta`.
+pub(crate) fn text_of(b: &[u8], meta: &Path) -> Result<String> {
     if b.starts_with(b"\xFF\xFE") || b.starts_with(b"\xFE\xFF") || b.contains(&0) {
-        return crate::unconvert::utf8(&b, meta);
+        return crate::unconvert::utf8(b, meta);
     }
-    Ok(String::from_utf8_lossy(&b).into_owned())
+    Ok(String::from_utf8_lossy(b).into_owned())
 }
 
 /// `vicerpf gta5 handling` with `--to`: writes one car's patch into the mod folder `out`, and says what was left out.
@@ -557,13 +578,13 @@ pub fn print_handling(meta: &Path, car: Option<&str>, to: &str, out: &Path, json
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
     /// An unencrypted RPF7 archive of `files` (path in its root folder, contents, resource flags if a
     /// resource), laid out as GTA V's: header, entries, names, then each file at a 512-byte block.
-    fn archive(files: &[(&str, &[u8], Option<(u32, u32)>)]) -> Vec<u8> {
+    pub(crate) fn archive(files: &[(&str, &[u8], Option<(u32, u32)>)]) -> Vec<u8> {
         let mut names = vec![0u8]; // the root folder's name: ""
         let mut entries = vec![[0u32.to_le_bytes(), 0x7FFF_FF00u32.to_le_bytes(), 1u32.to_le_bytes(), (files.len() as u32).to_le_bytes()].concat()];
         let head = 16 + 16 * (files.len() + 1);

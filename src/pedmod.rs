@@ -27,12 +27,12 @@ pub(crate) struct Found {
     /// Its name, in lower case.
     pub name: String,
     /// Where it is in the mod.
-    folder: String,
+    pub folder: String,
     /// Its models, one or a file for each piece.
     pub ydds: Vec<String>,
     pub pieces: bool,
     /// It has more than hair, hats and glasses.
-    body: bool,
+    pub body: bool,
     pub yft: Option<String>,
     /// What says which of its clothes go together.
     pub ymt: Option<String>,
@@ -40,7 +40,7 @@ pub(crate) struct Found {
     /// The names of its models of hats and glasses, which are not used.
     pub hats: Vec<String>,
     /// The bytes of its files, as the mod gives their sizes.
-    size: u64,
+    pub size: u64,
 }
 
 impl Found {
@@ -74,13 +74,13 @@ pub(crate) fn ahead(path: &Path, peds: &[Found], wanted: impl Fn(&Found) -> bool
 }
 
 /// The folder a file of a mod is in, and its name. A package's file has its source after its path.
-fn split(path: &str) -> (&str, &str) {
+pub(crate) fn split(path: &str) -> (&str, &str) {
     let path = path.strip_suffix(')').and_then(|p| p.rfind(" (content/")).map_or(path, |i| &path[..i]);
     path.rfind(['/', '\\']).map_or(("", path), |i| (&path[..i], &path[i + 1..]))
 }
 
 /// Whether a Mac put this file in a zip beside the real one: `__MACOSX/._man.ydd`.
-fn of_a_mac(path: &str) -> bool {
+pub(crate) fn of_a_mac(path: &str) -> bool {
     split(path).1.starts_with("._") || path.split(['/', '\\']).any(|p| p == "__MACOSX")
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn stem(path: &str, end: &str) -> Option<String> {
 }
 
 /// The peds in the files `items` of the mod `mod_name`.
-fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
+pub(crate) fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
     // the bones and textures of each folder, by their ending. A mod can have one for Enhanced too: ours is first then
     let mut near: BTreeMap<(String, &'static str), Vec<(String, String)>> = BTreeMap::new();
     // the first one of each name, so a mod of many peds doesn't look through all of them for each ped

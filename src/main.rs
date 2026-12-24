@@ -22,6 +22,7 @@ mod fxdb;
 mod gta5;
 mod handling;
 mod gta5files;
+mod gta5mod;
 mod gta5prop;
 mod gui;
 mod hashtool;

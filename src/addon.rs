@@ -117,7 +117,7 @@ fn flags(donor: &str, names: &str) -> Result<(String, Vec<String>)> {
 }
 
 /// One car of a vehicles.meta.
-struct Vehicle<'a, 'i>(Node<'a, 'i>);
+pub(crate) struct Vehicle<'a, 'i>(Node<'a, 'i>);
 
 impl<'a, 'i> Vehicle<'a, 'i> {
     fn field(&self, name: &str) -> Option<Node<'a, 'i>> {
@@ -125,13 +125,13 @@ impl<'a, 'i> Vehicle<'a, 'i> {
     }
 
     /// The field's text or its value, empty when it isn't there.
-    fn text(&self, name: &str) -> &'a str {
+    pub(crate) fn text(&self, name: &str) -> &'a str {
         self.field(name).and_then(|f| f.attribute("value").or(f.text())).unwrap_or("").trim()
     }
 }
 
 /// The cars of a vehicles.meta, None when `doc` is something else.
-fn vehicles<'a, 'i>(doc: &'a Document<'i>) -> Option<Vec<Vehicle<'a, 'i>>> {
+pub(crate) fn vehicles<'a, 'i>(doc: &'a Document<'i>) -> Option<Vec<Vehicle<'a, 'i>>> {
     let list = doc.root_element().children().find(|c| c.has_tag_name("InitDatas")).filter(|_| doc.root_element().has_tag_name("CVehicleModelInfo__InitDataList"))?;
     Some(list.children().filter(|c| c.has_tag_name("Item")).map(Vehicle).collect())
 }

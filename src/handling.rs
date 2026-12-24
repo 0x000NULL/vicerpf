@@ -108,7 +108,7 @@ fn is_handling(n: &Node) -> bool {
 
 /// The items that should each be a car: every `CHandlingData`, and an item of another type or none that isn't inside
 /// one and doesn't hold one.
-fn items<'a, 'i>(doc: &'a roxmltree::Document<'i>) -> Vec<Node<'a, 'i>> {
+pub(crate) fn items<'a, 'i>(doc: &'a roxmltree::Document<'i>) -> Vec<Node<'a, 'i>> {
     let holds = |n: &Node| n.descendants().any(|d| is_handling(&d));
     doc.descendants().filter(|n| n.has_tag_name("Item")).filter(|n| is_handling(n) || (n.ancestors().skip(1).filter(|a| a.has_tag_name("Item")).all(|a| !is_handling(&a) && holds(&a)) && !holds(n))).collect()
 }
