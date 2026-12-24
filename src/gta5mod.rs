@@ -123,8 +123,9 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
     // a body that no vehicles.meta names and no ped has: the mod puts it in the place of one of GTA V's cars
     let of_peds: HashSet<&str> = all_peds.iter().filter_map(|p| p.yft.as_deref()).collect();
     let replaces = mod_.of(".yft").any(|(i, _)| ours(i, crate::yft::YFT) && !of_peds.contains(i.path.as_str()));
+    let mut unread = false;
     if out.is_empty() && replaces {
-        out = mod_.bodies(&of_peds, &mut taken)?;
+        (out, unread) = mod_.bodies(&of_peds, &mut taken)?;
     }
     if out.is_empty() && !replaces {
         out = mod_.handlings(&mut taken);
@@ -144,6 +145,8 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
         return Ok(Found::No(why.into()));
     }
     let why = match () {
+        // one that can't be read could be the whole car
+        _ if unread => DAMAGED,
         _ if replaces => REPLACES_CAR,
         _ if !models.is_empty() && has(&[".ymap.xml"]) => XML_MAP,
         _ if models.iter().any(|(_, s)| s.starts_with("w_")) => WEAPON,
@@ -340,15 +343,17 @@ impl<'a> Mod<'a> {
     }
 
     /// The cars of a mod that only has bodies to put in the place of GTA V's. The wheels say what each one is, and it
-    /// becomes a new car. One that can't be read, and a tuning part, is none.
-    fn bodies(&self, of_peds: &HashSet<&str>, taken: &mut BTreeSet<String>) -> Result<Vec<Item>> {
+    /// becomes a new car. One that can't be read, and a tuning part, is none. Also whether one couldn't be read.
+    fn bodies(&self, of_peds: &HashSet<&str>, taken: &mut BTreeSet<String>) -> Result<(Vec<Item>, bool)> {
         let mut all: Vec<_> = self.of(".yft").filter(|(i, _)| ours(i, crate::yft::YFT) && !of_peds.contains(i.path.as_str())).map(|(i, s)| (i.path.as_str(), s)).collect();
         all.sort_by_key(|(p, _)| in_archive(p));
         let mut seen = HashSet::new();
         let cars: Vec<_> = all.iter().filter(|(_, s)| !s.ends_with("_hi") && seen.insert(s)).collect();
-        let mut out = Vec::new();
+        let (mut out, mut read) = (Vec::new(), 0);
         self.each_body(cars.iter().enumerate().map(|(n, c)| (n, c.0.to_string())).collect(), |n, b| {
-            let Ok(Some(wheels)) = carbody::by_wheels(b) else { return };
+            let Ok(wheels) = carbody::by_wheels(b) else { return };
+            read += 1;
+            let Some(wheels) = wheels else { return };
             let (kind, base, bases): (_, _, &[&str]) = match wheels {
                 Wheels::Bike => ("bike", "double", &[]),
                 Wheels::Car { base, rear } => ("car", carbody::closest(base, &[if rear { carbody::FOUR_DOORS } else { CARS[0] }, "boxville"]).unwrap_or(CARS[0]), CARS),
@@ -360,7 +365,7 @@ impl<'a> Mod<'a> {
             let from = From::Vehicle { meta: None, handling: None, yft: yft.to_string(), hi, model: "car".into() };
             out.push(Item { kind, title: title(s), name: free(&name_of_car(s), 15, taken), shown: title(s), base: base.into(), bases, colour: Some(COLOUR), secs: 18, why: (wheels == Wheels::Other).then_some(TRUCK), from });
         })?;
-        Ok(out)
+        Ok((out, read < cars.len()))
     }
 
     /// A truck can say it is a car. Its body has wheels in the middle, which no vehicle it could be built on has. A car
@@ -733,9 +738,14 @@ pub(crate) mod tests {
         for (base, on) in [(2.4, "feroci"), (3.1, "feroci"), (3.5, "boxville")] {
             assert_eq!(items(&[("m/sedan.yft", doors(base))]), [item("Sedan", "sedan", on, from("m/sedan.yft", None))]);
         }
-        // only the more detailed one, only a part, and one that can't be read
+        // only the more detailed one, and only a part
         refused(&[("m/oldcar_hi.yft", four.clone())], REPLACES_CAR);
-        refused(&[("m/oldcar_bumper.yft", body(&[], 0.0)), ("m/broken.yft", part(162, "wheel_lf"))], REPLACES_CAR);
+        refused(&[("m/oldcar_bumper.yft", body(&[], 0.0))], REPLACES_CAR);
+        // one that can't be read could be the whole car, so it isn't called a part. Beside a car it is left out
+        let broken = ("m/broken.yft", part(162, "wheel_lf"));
+        refused(&[broken.clone()], DAMAGED);
+        refused(&[("m/oldcar_bumper.yft", body(&[], 0.0)), broken.clone()], DAMAGED);
+        assert_eq!(items(&[broken, ("m/oldcar.yft", four.clone())]), [item("Oldcar", "oldcar", "banshee", from("m/oldcar.yft", None))]);
         // with a new car in the mod it is left alone
         let mut both = car("coolcar");
         both.extend([("mod/coolcar.yft", part(162, "")), ("mod/replace/oldcar.yft", four)]);
@@ -803,13 +813,13 @@ pub(crate) mod tests {
         assert_eq!(got.iter().map(|i| (i.kind, i.name.as_str(), i.from.clone())).collect::<Vec<_>>(), [("handling", "car0", from("CAR0")), ("handling", "car1", from("CAR1"))]);
         let got = items(&[("m/handling.meta", handling_of(&names(21)))]);
         assert!(matches!(&got[..], [Item { from: From::Handling { car: None, .. }, title, .. }] if title == "21 cars"), "{got:?}");
-        // with a car's body it only puts another one in its place
-        refused(&[("m/handling.meta", handling_of(&names(1))), ("m/car0.yft", part(162, ""))], REPLACES_CAR);
+        // with a file of a car's body it only changes that car
+        refused(&[("m/handling.meta", handling_of(&names(1))), ("m/car0.yft", body(&[], 0.0))], REPLACES_CAR);
     }
 
     #[test]
     fn what_cannot_be_added_says_why() {
-        refused(&[("m/oldcar.yft", part(162, "")), ("m/oldcar.ytd", part(13, ""))], REPLACES_CAR);
+        refused(&[("m/oldcar.yft", body(&[], 0.0)), ("m/oldcar.ytd", part(13, ""))], REPLACES_CAR);
         refused(&[("m/w_pi_pistol.ydr", part(165, ""))], WEAPON);
         refused(&[("m/prop_bench.ydr", part(165, ""))], REPLACES_MODEL);
         refused(&[("m/vehicles.meta", vehicles(&[("coolcar", "", CAR, "VC_SPORT")])), ("m/coolcar.yft", part(171, ""))], ENHANCED);
