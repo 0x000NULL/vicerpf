@@ -5,7 +5,7 @@ use crate::carwrite::{self, Mesh, Place, Vertex};
 use crate::model::{self, Geometry, R};
 use crate::{modpack, ydr, Ctx};
 use anyhow::{ensure, Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// All geometries as one mesh, with the texture coordinates in the first set, how many triangles without an area it left
@@ -60,6 +60,80 @@ pub(crate) fn join(geometries: &[Geometry]) -> Result<(Mesh, usize, usize)> {
         }
     }
     Ok((out, flat_ones, turned))
+}
+
+/// A prop holds less than this many metres to each side of its own zero point.
+const MOST_OUT: f64 = 127.0;
+/// A larger mesh goes in parts around the middles of squares this wide, and no side of a triangle stays longer than the
+/// second number. With both, a part is less than 124 m to each side of its middle.
+const SQUARE: f64 = 100.0;
+const LONGEST: f64 = 110.0;
+/// The most triangles the parts may have together, and how far out a corner may be.
+const MOST_PARTS: usize = 200_000;
+const FARTHEST: f64 = 10_000.0;
+
+/// `mesh` in parts that each fit in a prop, and where the zero point of each goes. One that fits stays as it is. The part
+/// closest to the zero point of the mesh is the first.
+pub(crate) fn split(mut mesh: Mesh) -> Result<Vec<([f32; 3], Mesh)>> {
+    let within = |mesh: &Mesh, far: f64| mesh.vertices.iter().all(|v| v.position.iter().all(|c| c.abs() < far));
+    if within(&mesh, MOST_OUT) {
+        return Ok(vec![([0.0; 3], mesh)]);
+    }
+    ensure!(within(&mesh, FARTHEST), "it reaches more than {} km from its zero point", FARTHEST / 1000.0);
+    // two triangles with the same long side are halved at the same corner, so no gap opens between them
+    let mut halves: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut parts: BTreeMap<[i64; 3], Vec<[u32; 3]>> = BTreeMap::new();
+    let (mut todo, mut done) = (std::mem::take(&mut mesh.triangles), 0);
+    while let Some(t) = todo.pop() {
+        let p = t.map(|i| mesh.vertices[i as usize].position);
+        let long = |k: usize| { let d = sub(p[(k + 1) % 3], p[k]); dot(d, d).sqrt() };
+        let side = (0..3).max_by(|a, b| long(*a).total_cmp(&long(*b))).unwrap_or(0);
+        if long(side) > LONGEST {
+            let [a, b, c] = [0, 1, 2].map(|k| t[(side + k) % 3]);
+            let m = *halves.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                let m = halfway(&mesh.vertices[a as usize], &mesh.vertices[b as usize]);
+                mesh.vertices.push(m);
+                mesh.vertices.len() as u32 - 1
+            });
+            todo.extend([[a, m, c], [m, b, c]]);
+        } else {
+            parts.entry([0, 1, 2].map(|k| ((p[0][k] + p[1][k] + p[2][k]) / 3.0 / SQUARE).floor() as i64)).or_default().push(t);
+            done += 1;
+        }
+        ensure!(todo.len() + done <= MOST_PARTS, "it is too large to go in parts");
+    }
+    let mut out = Vec::new();
+    for mut triangles in parts.into_values() {
+        triangles.reverse(); // the order they had
+        let mut had: HashMap<u32, u32> = HashMap::new();
+        let mut part = Mesh::default();
+        for t in triangles {
+            part.triangles.push(t.map(|i| {
+                *had.entry(i).or_insert_with(|| {
+                    part.vertices.push(mesh.vertices[i as usize].clone());
+                    part.vertices.len() as u32 - 1
+                })
+            }));
+        }
+        let ends = |k: usize| part.vertices.iter().map(|v| v.position[k]).fold((f64::MAX, f64::MIN), |(a, b), c| (a.min(c), b.max(c)));
+        let middle = [0, 1, 2].map(|k| { let (a, b) = ends(k); ((a + b) / 2.0).round() });
+        part.vertices.iter_mut().for_each(|v| v.position = sub(v.position, middle));
+        out.push((middle.map(|c| c as f32), part));
+    }
+    let far = |p: &[f32; 3]| p.iter().map(|c| c * c).sum::<f32>();
+    out.sort_by(|a, b| far(&a.0).total_cmp(&far(&b.0)));
+    Ok(out)
+}
+
+/// The corner in the middle of the side from `a` to `b`.
+fn halfway(a: &Vertex, b: &Vertex) -> Vertex {
+    let mid = |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|k| (a[k] + b[k]) / 2.0);
+    let way = |a: [f64; 3], b: [f64; 3]| Some(mid(a, b)).filter(|m| dot(*m, *m) > 1e-6).map_or(a, unit);
+    let first = |t: [f64; 4]| [t[0], t[1], t[2]];
+    let normal = way(a.normal, b.normal);
+    let [x, y, z] = way(first(a.tangent), first(b.tangent));
+    let uv = [0, 1, 2, 3].map(|i| a.uv[i].zip(b.uv[i]).map(|(a, b)| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]));
+    Vertex { position: mid(a.position, b.position), normal, tangent: [x, y, z, a.tangent[3]], uv, ..a.clone() }
 }
 
 /// Whether the normals point against the triangles on more than three quarters of the area. The game draws such a part
@@ -228,6 +302,52 @@ mod tests {
         assert_eq!((mesh.vertices[4].tangent, mesh.vertices[5].uv), ([-1.0, 0.0, 0.0, 1.0], [Some([0.0, 0.0]), None, None, None]));
         assert_eq!((mesh.vertices[8].normal, mesh.vertices[8].tangent), ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]));
         assert_eq!(mesh.vertices[8].uv, [None; 4]);
+    }
+
+    #[test]
+    fn a_large_part_goes_in_parts_that_fit() {
+        let ground = |size: f32, x: f32| {
+            let mut g = square(0.0, false);
+            g.positions.iter_mut().for_each(|p| *p = [p[0] * size / 2.0 + x, p[1] * size / 2.0, 7.0]);
+            join(&[g]).unwrap().0
+        };
+        // one that fits is not touched
+        let l = split(ground(100.0, 0.0)).unwrap();
+        assert_eq!((l.len(), l[0].0, l[0].1.triangles.len()), (1, [0.0; 3], 2));
+
+        let l = split(ground(600.0, -200.0)).unwrap();
+        assert!(l.len() > 8, "{}", l.len());
+        let (mut size, mut sides) = (0.0, HashMap::new());
+        for (at, mesh) in &l {
+            assert!(carwrite::check(mesh).is_ok() && mesh.vertices.iter().all(|v| v.position.iter().all(|c| c.abs() < 124.0)));
+            for t in &mesh.triangles {
+                let p = t.map(|i| { let v = &mesh.vertices[i as usize]; [0, 1, 2].map(|k| v.position[k] + f64::from(at[k])) });
+                let up = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+                assert!(up[2] > 0.0 && p.iter().all(|p| p[2] == 7.0));
+                size += up[2] / 2.0;
+                // the picture stays where it was
+                for (i, p) in t.iter().zip(&p) {
+                    let uv = mesh.vertices[*i as usize].uv[0].unwrap();
+                    assert!((uv[0] - (p[0] + 200.0) / 600.0).abs() < 1e-9 && (uv[1] - p[1] / 600.0).abs() < 1e-9);
+                }
+                for k in 0..3 {
+                    let end = |p: [f64; 3]| [(p[0] * 1000.0).round() as i64, (p[1] * 1000.0).round() as i64];
+                    let (a, b) = (end(p[k]), end(p[(k + 1) % 3]));
+                    *sides.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+                }
+            }
+        }
+        assert!((size - 360_000.0).abs() < 1e-3, "{size}");
+        // every side has a triangle on both sides of it, or is on the edge, so there is no gap
+        let edge = |a: [i64; 2], b: [i64; 2]| [-200_000, 400_000].iter().any(|e| a[0] == *e && b[0] == *e) || [0, 600_000].iter().any(|e| a[1] == *e && b[1] == *e);
+        assert!(sides.iter().all(|((a, b), n)| *n == if edge(*a, *b) { 1 } else { 2 }));
+
+        let mut far = ground(100.0, 0.0);
+        far.vertices[0].position[0] = 1e9;
+        assert!(split(far).is_err());
+        let mut none = ground(100.0, 0.0);
+        none.vertices[0].position[0] = f64::NAN;
+        assert!(split(none).is_err());
     }
 
     /// A part with its normals against its triangles comes out like one with the right normals, tangents too. One with both

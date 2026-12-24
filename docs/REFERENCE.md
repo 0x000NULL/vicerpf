@@ -1711,7 +1711,13 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
 - The command checks that the floors of the models have collision under them, at most 1 m down. A line that starts with
   `WARNING:` says where you could fall through: a model with more than 20 square metres of floor and nothing under over
   half of it, or a `.ybn` that is left out. The check doesn't look at the floors of models that are left out. The window
-  doesn't add a map with such a line.
+  doesn't add a map with such a line, or one with collision more than 50 m past its models.
+- With `--json`, `refuse` lists each reason the window would not add the map. Every one has a `why` and the `text`:
+  `unreadable` and `not_near` have the `file` that is left out, `too_far` has the `file` and how many metres it is `past`
+  the models, `bare_floor` has the `models`, each with its `name`, `all` its square metres of floor and how many are `bare`, and
+  `not_checked` says the floors were not looked at. `bare` has nothing at most 1 m down, `bare_30cm` nothing at most 30 cm
+  down. The list is empty when all is well.
+- A part of a model that is too large for one prop goes in as more than one.
 - A map can have up to 4,096 collision files and 512 MB of collision, with a copy for each place an interior stands. With
   more, the command stops and writes nothing.
 - Trees and grass of the game stay where they are, also inside a house. Pick a clear spot.

@@ -172,6 +172,8 @@ fn said(e: &anyhow::Error) -> Value {
         (None, CLOSE.to_string(), all(), false)
     } else if let Some(r) = e.downcast_ref::<Refused>() {
         (None, r.0.clone(), None, false)
+    } else if e.is::<mapmod::OnlyStock>() {
+        (None, crate::gta5mod::MOVES.to_string(), all(), false)
     } else {
         (None, GENERIC.to_string(), all(), false)
     };
@@ -479,13 +481,12 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
             }
-            let notes = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out: &out })?;
+            let refuse = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out: &out })?;
             // GTA V's ground under the map would lie over the whole place
-            if let Some(n) = notes.iter().find(|n| n.contains(mapmod::OWN_GROUND)).cloned() {
-                return Err(fail("This map brings GTA V's own ground along, so it can't be added.", Some(n)));
-            }
-            if let Some(n) = notes.into_iter().find(|n| n.starts_with(mapmod::FALLS)) {
-                return Err(fail("You could fall through this map, so it can't be added.", Some(n)));
+            let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
+            if let Some(r) = far.or(refuse.first()) {
+                let why = if far.is_some() { "This map brings GTA V's own ground along, so it can't be added." } else { "You could fall through this map, so it can't be added." };
+                return Err(fail(why, Some(r.text.clone())));
             }
             Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, _gone: None })
         }
@@ -1624,6 +1625,8 @@ mod tests {
         assert_eq!(beside([-2426.2, -5771.2, 3.12]), "-2440 -5771.2 3.2");
         assert_eq!(said(&Cancelled.into()), start());
         assert_eq!(said(&anyhow::Error::from(Refused("no".into())).context("more"))["why"], "no");
+        // a map that only moves GTA V's own objects says so
+        assert_eq!(said(&mapmod::only_stock().context("more"))["why"], crate::gta5mod::MOVES);
         let v = said(&anyhow::anyhow!("deep").context("top"));
         assert_eq!((&v["why"], &v["replace"]), (&json!(GENERIC), &json!(false)));
         assert!(v["details"].as_str().unwrap().contains("deep"));

@@ -735,6 +735,11 @@ fn resource(meshes: &[Mesh]) -> Result<(Vec<u8>, Notes)> {
     Ok(([&b"VRES"[..], &[1, z.len() as u32, 0].map(u32::to_le_bytes).concat(), &z].concat(), notes))
 }
 
+/// The box around the collision in GTA V's `d`, moved by `to`.
+pub fn reaches(d: &[u8], to: &[f32; 16]) -> Result<Box3> {
+    Ok(read(d, to)?.iter().map(|m| around(&m.prims, &m.positions)).fold(NOTHING, join))
+}
+
 /// How much of a collision file `convert_near` kept.
 #[derive(Default, Debug)]
 pub struct Cut {
@@ -1011,7 +1016,7 @@ pub(crate) mod tests {
         let d = ybn(|o| vec![(mesh(o, &at, &[tri(0, 1, 2), tri(0, 2, 3), cube([4, 5, 6, 7]), cube([8, 9, 10, 11])], &[1], &[0; 4]), IDENTITY, 0x3C)]);
         // the mod shows 4 m by 4 m
         let near = |z: f32| {
-            let mut n = Near::default();
+            let mut n = Near::new(vec![reaches(&d, &IDENTITY).unwrap()]);
             for f in [[[0.0, 0.0, z], [4.0, 0.0, z], [4.0, 4.0, z]], [[0.0, 0.0, z], [4.0, 4.0, z], [0.0, 4.0, z]]] {
                 n.add(&f).unwrap();
             }

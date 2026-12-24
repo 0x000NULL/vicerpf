@@ -9,18 +9,22 @@ use std::collections::HashSet;
 /// A triangle.
 pub type Face = [[f32; 3]; 3];
 
-/// Ground within a cell of something the mod shows stays, so everything up to this many metres away, and nothing twice
-/// as far.
+/// Ground stays when it is in a cell with something the mod shows, or in one next to that. So all of it stays up to about
+/// this many metres away, and what is twice as far along an axis goes, but for the rest of a small triangle.
 const CELL: f32 = 1.0;
 /// Triangles are looked at in parts of this size.
 const STEP: f32 = 0.5;
 /// A triangle of ground that is only partly near is halved until its longest side is this long.
 const SMALLEST: f32 = 2.0;
-/// Longer ones are halved before they are looked at.
+/// Longer ones are halved before they are looked at. So are thin ones, up to this many parts of a side.
 const LONGEST: f32 = 64.0;
-/// The parts to look at for one map, and the cells with something in them. A normal one has a few million parts.
+const FEW: usize = 8;
+/// The parts to look at for one map, and the cells with something in them. A normal one has a few million parts. A side
+/// with more parts than the third number is too long for halves to be of use.
 const MOST: usize = 200_000_000;
 const MOST_CELLS: usize = 10_000_000;
+const MOST_SLOTS: usize = 30_000_000;
+const WIDEST: usize = 40_000;
 
 /// The cells the floors are looked up in, across and up.
 const COLUMN: f32 = 0.5;
@@ -28,6 +32,8 @@ const LAYER: f32 = 0.25;
 /// Collision holds a floor from this far above it to this far below.
 const ABOVE: f32 = 0.3;
 const BELOW: f32 = 1.0;
+/// Counted too, but nothing goes by it: collision that is no further below than this.
+const CLOSE: f32 = 0.3;
 /// Steeper than this is no floor (the height of a normal of length 1), and steeper than this holds nothing.
 const FLOOR: f32 = 0.7;
 const HOLDS: f32 = 0.5;
@@ -75,9 +81,35 @@ struct Budget(usize);
 impl Budget {
     fn take(&mut self, n: usize) -> Result<()> {
         self.0 = self.0.saturating_add(n.saturating_mul(n));
-        ensure!(self.0 <= MOST, "the map is too large to look for its floors");
+        ensure!(self.0 <= MOST, "{LARGE}");
         Ok(())
     }
+}
+
+const LARGE: &str = "the map is too large to look for its floors";
+
+/// Gives `see` the middles of the parts of `f`, none longer than `step`, each with its share of the whole. A long or thin
+/// triangle is halved first, and halves that `skip` says are not looked at.
+fn look(f: &Face, step: f32, budget: &mut Budget, skip: impl Fn(&Face) -> bool, mut see: impl FnMut([f32; 3], f32)) -> Result<()> {
+    let mut todo = vec![(*f, 1.0)];
+    while let Some((f, share)) = todo.pop() {
+        if skip(&f) {
+            continue;
+        }
+        let (n, (side, long)) = (parts(&f, step), longest(&f));
+        // a square cut in two has a third of this
+        let thin = n > FEW && (n as f32 * step).powi(2) > 6.0 * area(&f).0;
+        if n <= WIDEST && (thin || long > LONGEST) {
+            budget.take(1)?;
+            let [a, b, c] = [0, 1, 2].map(|k| f[(side + k) % 3]);
+            let m = std::array::from_fn(|k| (a[k] + b[k]) / 2.0);
+            todo.extend([([a, m, c], share / 2.0), ([m, b, c], share / 2.0)]);
+            continue;
+        }
+        budget.take(n)?;
+        middles(f, n).for_each(|p| see(p, share / (n * n) as f32));
+    }
+    Ok(())
 }
 
 /// Where the mod shows something.
@@ -86,31 +118,41 @@ pub struct Near {
     /// those and the ones next to them
     close: HashSet<[i32; 3]>,
     around: Box3,
+    /// the boxes of the ground: what is away from all of them does not count
+    of: Vec<Box3>,
     budget: Budget,
-}
-
-impl Default for Near {
-    fn default() -> Self {
-        Near { cells: HashSet::new(), close: HashSet::new(), around: place::NOTHING, budget: Budget::default() }
-    }
 }
 
 fn cell(p: [f32; 3]) -> [i32; 3] {
     p.map(|c| (c / CELL).floor() as i32)
 }
 
+/// Is `b` more than two cells away from `a`?
+fn away(a: &Box3, b: &Box3) -> bool {
+    (0..3).any(|k| b.1[k] < a.0[k] - 2.0 * CELL || b.0[k] > a.1[k] + 2.0 * CELL)
+}
+
+fn box_of(f: &Face) -> Box3 {
+    f.iter().fold(place::NOTHING, |b, p| place::join(b, (*p, *p)))
+}
+
 impl Near {
+    /// For ground in the boxes `of`.
+    pub fn new(of: Vec<Box3>) -> Self {
+        Near { cells: HashSet::new(), close: HashSet::new(), around: place::NOTHING, of, budget: Budget::default() }
+    }
+
     pub fn add(&mut self, f: &Face) -> Result<()> {
-        let n = parts(f, STEP);
-        self.budget.take(n)?;
-        for c in middles(*f, n).map(cell) {
-            if self.cells.insert(c) {
+        let Near { cells, close, around, of, budget } = self;
+        look(f, STEP, budget, |f| of.iter().all(|b| away(b, &box_of(f))), |p, _| {
+            let c = cell(p);
+            if cells.insert(c) {
                 let by = |i: i32| [c[0].saturating_add(i % 3 - 1), c[1].saturating_add(i / 3 % 3 - 1), c[2].saturating_add(i / 9 - 1)];
-                self.close.extend((0..27).map(by));
+                close.extend((0..27).map(by));
+                *around = place::join(*around, (c.map(|c| c as f32 * CELL), c.map(|c| (c as f32 + 1.0) * CELL)));
             }
-        }
-        ensure!(self.cells.len() <= MOST_CELLS, "the map is too large to look for its floors");
-        self.around = f.iter().fold(self.around, |b, p| place::join(b, (*p, *p)));
+        })?;
+        ensure!(self.cells.len() <= MOST_CELLS, "{LARGE}");
         Ok(())
     }
 
@@ -120,7 +162,7 @@ impl Near {
 
     /// Is `b` away from all of it?
     fn outside(&self, b: &Box3) -> bool {
-        (0..3).any(|k| b.1[k] < self.around.0[k] - 2.0 * CELL || b.0[k] > self.around.1[k] + 2.0 * CELL)
+        away(&self.around, b)
     }
 
     /// Is some of the box `b` near?
@@ -139,7 +181,7 @@ impl Near {
 
     fn halve(&self, positions: &mut Vec<[f32; 3]>, t: [u32; 3], out: &mut Vec<[u32; 3]>, depth: usize) -> bool {
         let f = t.map(|v| positions[v as usize]);
-        if self.outside(&f.iter().fold(place::NOTHING, |b, p| place::join(b, (*p, *p)))) {
+        if self.outside(&box_of(&f)) {
             return false;
         }
         let (side, long) = longest(&f);
@@ -235,27 +277,38 @@ fn slot(p: [f32; 3]) -> [i32; 3] {
 
 impl Ground {
     pub fn add(&mut self, f: &Face) -> Result<()> {
-        let n = parts(f, COLUMN / 2.0);
-        self.budget.take(n)?;
-        self.cells.extend(middles(*f, n).map(slot));
+        let Ground { cells, budget } = self;
+        look(f, COLUMN / 2.0, budget, |_| false, |p, _| {
+            cells.insert(slot(p));
+        })?;
+        ensure!(self.cells.len() <= MOST_SLOTS, "{LARGE}");
         Ok(())
     }
 
-    fn holds(&self, p: [f32; 3]) -> bool {
-        let [x, y, low] = slot([p[0], p[1], p[2] - BELOW]);
-        (low..=slot([p[0], p[1], p[2] + ABOVE])[2]).any(|z| self.cells.contains(&[x, y, z]))
+    /// Is something right under `p`? And is it no more than `CLOSE` below?
+    fn holds(&self, p: [f32; 3]) -> [bool; 2] {
+        let level = |by: f32| slot([p[0], p[1], p[2] + by]);
+        let [x, y, top] = level(ABOVE);
+        let first = (level(-BELOW)[2]..=top).rev().find(|z| self.cells.contains(&[x, y, *z]));
+        [first.is_some(), first.is_some_and(|z| z >= level(-CLOSE)[2])]
     }
 
-    /// The square metres of floor in `f`, something the mod shows, and how many of them have nothing under them.
-    pub fn under(&mut self, f: &Face) -> Result<(f32, f32)> {
+    /// The square metres of floor in `f`, something the mod shows, how many of them have nothing under them, and how many
+    /// have nothing close under them.
+    pub fn under(&mut self, f: &Face) -> Result<[f32; 3]> {
         let (size, up) = area(f);
         if size == 0.0 || up < FLOOR {
-            return Ok((0.0, 0.0));
+            return Ok([0.0; 3]);
         }
-        let n = parts(f, COLUMN);
-        self.budget.take(n)?;
-        let bare = middles(*f, n).filter(|p| !self.holds(*p)).count();
-        Ok((size, size * bare as f32 / (n * n) as f32))
+        let (mut bare, mut budget) = ([0.0; 2], std::mem::take(&mut self.budget));
+        let looked = look(f, COLUMN, &mut budget, |_| false, |p, share| {
+            for (bare, held) in bare.iter_mut().zip(self.holds(p)) {
+                *bare += if held { 0.0 } else { share };
+            }
+        });
+        self.budget = budget;
+        looked?;
+        Ok([size, size * bare[0], size * bare[1]])
     }
 }
 
@@ -269,7 +322,7 @@ mod tests {
     }
 
     fn near() -> Near {
-        let mut n = Near::default();
+        let mut n = Near::new(vec![([-1e6; 3], [1e6; 3])]);
         floor(10.0).iter().for_each(|f| n.add(f).unwrap());
         n
     }
@@ -323,7 +376,7 @@ mod tests {
         assert!(l.iter().all(|f| area(f).1 > 0.99), "all of it still faces up");
         let mut g = Ground::default();
         l.iter().for_each(|f| g.add(f).unwrap());
-        assert_eq!(floor(10.0).map(|f| g.under(&f).unwrap()), [(8.0, 0.0); 2]);
+        assert_eq!(floor(10.0).map(|f| g.under(&f).unwrap()), [[8.0, 0.0, 0.0]; 2]);
     }
 
     #[test]
@@ -339,7 +392,7 @@ mod tests {
         let n = near();
         assert!(n.touches(&([3.0, 3.0, 0.0], [90.0, 90.0, 9.5])));
         assert!(!n.touches(&([3.0, 3.0, 0.0], [90.0, 90.0, 7.0])) && !n.touches(&([8.0, 0.0, 9.0], [9.0, 1.0, 10.0])));
-        assert!(!Near::default().touches(&([0.0; 3], [1.0; 3])));
+        assert!(!Near::new(Vec::new()).touches(&([0.0; 3], [1.0; 3])));
     }
 
     #[test]
@@ -347,18 +400,49 @@ mod tests {
         let bare = |z: f32| {
             let mut g = Ground::default();
             floor(z).iter().for_each(|f| g.add(f).unwrap());
-            floor(10.0).iter().map(|f| g.under(f).unwrap()).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1))
+            let [a, b] = floor(10.0).map(|f| g.under(&f).unwrap());
+            [0, 1, 2].map(|k| a[k] + b[k])
         };
-        for z in [10.0, 10.2, 9.5, 9.1] {
-            assert_eq!(bare(z), (16.0, 0.0), "at {z}");
+        for z in [10.0, 10.2, 9.8] {
+            assert_eq!(bare(z), [16.0, 0.0, 0.0], "at {z}");
+        }
+        for z in [9.4, 9.1] {
+            assert_eq!(bare(z), [16.0, 0.0, 16.0], "at {z}");
         }
         for z in [10.6, 8.5, 0.0] {
-            assert_eq!(bare(z), (16.0, 16.0), "at {z}");
+            assert_eq!(bare(z), [16.0; 3], "at {z}");
         }
         // a ceiling and a wall are no floors
         let [f, _] = floor(10.0);
-        assert_eq!(Ground::default().under(&[f[0], f[2], f[1]]).unwrap(), (0.0, 0.0));
-        assert_eq!(Ground::default().under(&[[0.0; 3], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0]]).unwrap(), (0.0, 0.0));
+        assert_eq!(Ground::default().under(&[f[0], f[2], f[1]]).unwrap(), [0.0; 3]);
+        assert_eq!(Ground::default().under(&[[0.0; 3], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0]]).unwrap(), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_long_thin_floor_takes_little_work() {
+        // 400 m long and 10 cm wide
+        let f = [[0.1, 0.1, 5.0], [400.1, 0.1, 5.0], [400.1, 0.2, 5.0]];
+        let mut g = Ground::default();
+        g.add(&f).unwrap();
+        assert!(g.budget.0 < 40_000, "{}", g.budget.0);
+        let [all, bare, _] = g.under(&f).unwrap();
+        assert!((all - 20.0).abs() < 0.01 && bare == 0.0, "{all} {bare}");
+        // the half of it that has nothing under it
+        let mut g = Ground::default();
+        g.add(&[[200.1, 0.0, 5.0], [400.1, 0.0, 5.0], [400.1, 0.4, 5.0]]).unwrap();
+        g.add(&[[200.1, 0.0, 5.0], [400.1, 0.4, 5.0], [200.1, 0.4, 5.0]]).unwrap();
+        let [_, bare, _] = g.under(&f).unwrap();
+        assert!((bare - 5.0).abs() < 0.1, "{bare}");
+    }
+
+    #[test]
+    fn what_is_away_from_the_ground_takes_no_room() {
+        let mut n = Near::new(vec![([0.0; 3], [10.0, 10.0, 1.0])]);
+        n.add(&[[-3000.0, -3000.0, 0.5], [5000.0, -3000.0, 0.5], [-3000.0, 5000.0, 0.5]]).unwrap();
+        assert!((200..40_000).contains(&n.cells.len()), "{}", n.cells.len());
+        assert!((0..100).all(|i| n.has([i as f32 / 10.0, 5.0, 0.5])));
+        n.add(&[[0.0, 0.0, 90.0], [9.0, 0.0, 90.0], [0.0, 9.0, 90.0]]).unwrap();
+        assert!(!n.has([1.0, 1.0, 90.0]));
     }
 
     #[test]
@@ -371,7 +455,7 @@ mod tests {
         let holds = |l: &[Face], p: [f32; 3]| {
             let mut g = Ground::default();
             l.iter().for_each(|f| g.add(f).unwrap());
-            g.holds(p)
+            g.holds(p)[0]
         };
         // a box from 0 to 4, 4 and 2: its top and its bottom, no sides
         let b = of(3, &[[0.0, 0.0, 0.0], [4.0, 4.0, 0.0], [4.0, 0.0, 2.0], [0.0, 4.0, 2.0]], 0.0);

@@ -153,7 +153,7 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 
 | It says | What it means |
 |---|---|
-| `WARNING: the mod has no collision that fits, so you may fall through its floors` | No `.ybn` matches the map, and no model has collision inside. |
+| `the mod has no collision that fits, so you may fall through its floors` | No `.ybn` matches the map, and no model has collision inside. |
 | `WARNING: the mod has no collision under the floors of these models` | You fall through them. Each has more than 20 square metres of floor, and over half of it has nothing under it. Look for a `.ybn` that you didn't copy. |
 | `because no model of the mod is within about 1 m of it` | The whole `.ybn` is left out. It can be the floor of one of GTA V's own models. `--whole-ground` keeps it. |
 | `WARNING: the floors were not checked` | The map is too large for the check. Try the floors yourself. |

@@ -118,7 +118,7 @@ Read these lines before you go on:
 
 - **`in GTA VI it goes from ... to ...`** are two opposite corners of the map. This one is 16 m by 19 m, and 6.5 m high. Check that your spot has that much room.
 - **`left out:`** is what won't be there. [Models that are GTA V's own](#models-that-are-gta-vs-own) is about the first line.
-- **`WARNING: the mod has no collision that fits, so you may fall through its floors`** means what it says. Look for a `.ybn` in the mod that you didn't copy. Any other line that starts with `WARNING:` also says where you could fall through.
+- **`the mod has no collision that fits, so you may fall through its floors`** means what it says. Look for a `.ybn` in the mod that you didn't copy. A line that starts with `WARNING:` also says where you could fall through.
 
 ### Turn it
 

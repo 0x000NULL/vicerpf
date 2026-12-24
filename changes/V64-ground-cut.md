@@ -1,2 +1,5 @@
 - `gta5 addon-map` now takes only the part of a mod's ground that is within about 1 m of its models. Many mods bring the ground of a whole GTA V block, and that would lie over GTA VI's own. An interior's collision stays whole, and `--whole-ground` keeps all of the ground. The cut has not been tried in the game yet.
 - `gta5 addon-map` now checks that the floors of the models have collision under them. It warns when you could fall through one, or when a `.ybn` is left out. The window doesn't add a map with such a warning.
+- `gta5 addon-map` now puts in a model part that is larger than one prop can be, as more than one prop. It was left out before.
+- `gta5 addon-map --json` now has `refuse`, the list of reasons the window would not add the map.
+- The window now says when a map only moves GTA V's own objects around. It said "Something went wrong" before.
