@@ -57,7 +57,7 @@ data/vehicles.meta  file, 5570 bytes
 
 Your names and numbers are different. If you see these files only with `dlc.rpf/` in front of them, take them out first. [The car is in a dlc.rpf](gta5-cars.md#the-car-is-in-a-dlcrpf) shows how. Put them in `my-ride`.
 
-If there is no `vehicles.meta` anywhere, the mod only replaces one of GTA V's own. Look for an add-on version.
+If there is no `vehicles.meta` anywhere, the mod only replaces one of GTA V's own. It becomes a new one too, since next. Only its body comes along. The handling, seats and sound are those of the one you build it on. None made this way has been driven in the game yet.
 
 ## 3. Convert it
 
@@ -166,7 +166,7 @@ When a step stops with `error:`, look for the text here. Your own names are in i
 | `'vicerpf' is not recognized as an internal or external command` | The black window is in the wrong folder. | Do steps 4 and 5 of [Get ready](#get-ready) again. |
 | `my-ride: The system cannot find the file specified. (os error 2)` or `my-ride: The system cannot find the path specified. (os error 3)` | There is no folder with that name next to `vicerpf.exe`. | Check the name and where the folder is. |
 | `my-ride.zip: The directory name is invalid. (os error 267)` | You gave a file, and it needs a folder. | Unpack the file and give the folder. |
-| `my-ride: no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | The car is still in a `dlc.rpf`, or the mod only replaces a car. | Do [step 2](#2-check-what-is-in-it) again. If there is no `vehicles.meta` in the list at all, you need another mod. |
+| `my-ride: no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | The car is still in a `dlc.rpf`, or the mod only replaces a car. | Do [step 2](#2-check-what-is-in-it) again. If there is no `vehicles.meta` in the list at all, move the `dlc.rpf` out of the folder. |
 | `my-ride: no coolcar.yft in it, the car's model.` | The model is missing. | Copy the `.yft` files to `my-ride` too. |
 | `a resource of version 171: vicerpf reads ... not those of GTA V Enhanced or other kinds of file` | The files aren't for GTA V Legacy. The number can be another one. | Get the Legacy version of the mod. |
 | `"My Car" can't be a car's name: use 1 to 15 of a-z, 0-9 and _` | The `--name` has a space, a capital or another sign in it, or it's too long. | Pick another `--name`. |

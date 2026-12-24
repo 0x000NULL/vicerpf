@@ -414,9 +414,10 @@ enum Gta5Cmd {
         game: Option<PathBuf>,
     },
     /// Write a mod that adds a GTA V add-on car or motorbike as a new one: its converted body, its own handling and the values of its
-    /// vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound
+    /// vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound. A mod that replaces a
+    /// car has only the body, so everything else is the game car's
     Addon {
-        /// The add-on car's folder, with its .meta files anywhere in it
+        /// The car's folder, with its .yft and .meta files anywhere in it
         dir: PathBuf,
         /// The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee), and double for a motorbike
         #[arg(long)]
@@ -1602,7 +1603,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Gta5 { cmd: Gta5Cmd::Addon { dir, to, body, car, name, shown, colour, game, out, mods } } => {
             let root = installed(&mods)?;
             let ask = addon::Ask { dir: &dir, to: &to, body: body.as_deref(), car: car.as_deref(), name: name.as_deref(), shown: shown.as_deref(), colour, installed: root.as_deref(), out: &out };
-            addon::run(&ctx, &game, &ask)
+            addon::run(&ctx, &game, &ask).map(drop)
         }
         Cmd::Ls { path, recursive, long } => {
             let (a, _) = ctx.open(&path)?;

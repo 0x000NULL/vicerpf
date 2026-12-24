@@ -1544,7 +1544,10 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 - Parts under a wheel's bone, like a brake caliper, are left out too. It counts them as wheels.
 - GTA V picks which extra parts (`extra_1` and so on) a car has. Here all of them are always there, and it names them.
 - A level whose paint is missing or can't be written, for example with more than 65,000 triangles or vertices, is left
-  out, and the next one is used. It says which.
+  out, and the next one is used. It says which. When the paint of no level fits, the most detailed one is made with fewer
+  triangles.
+- Trim, glass and lamps that don't fit are made with fewer triangles too. It says from how many to how many. That part
+  gets a little rougher. What still doesn't fit is left out, and it says how much.
 - A car with only one level uses it in every file where it fits.
 - `--json` gives the same: the fit, every geometry written, what is left out and what will look wrong.
 
@@ -1930,6 +1933,12 @@ vicerpf mod install <game folder> mymod
 - `<car folder>` is the add-on as you downloaded it, unpacked. Its `vehicles.meta`, `handling.meta`, `<model>.yft` and
   `<model>_hi.yft` can be anywhere in it. `<model>` is the add-on's own model name. If it has only a `dlc.rpf`, take the
   files out with OpenIV first.
+- A mod that replaces one of GTA V's cars has the `.yft` files and no `vehicles.meta`. It becomes a new car too. Only the
+  body is the mod's. The handling, seats, sound and everything else are those of the car that `--to` names, also when the
+  mod has a `handling.meta`. Its name is the one of the `.yft`, so give it another with `--name`. The command goes by the
+  wheels in the `.yft`: it takes cars with four wheels and motorbikes, and stops at a truck, a trailer or a plane. It also
+  stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other `.rpf` is skipped, and the
+  result names it. No car made this way has been driven in the game yet.
 - `--to` is the game's car to build on: `banshee` for a car, `boxville` for a van or `double` for a motorbike. `stanier`
   still works, but it isn't right yet (see `gta5 body`). With `--body` it can be any car without a folding
   roof. Pick the one closest in size then, with the same doors.
@@ -1963,7 +1972,7 @@ These don't:
 - on a motorbike, the `double`'s shop parts that have a model, such as mudguards and exhausts. They are made for its own
   body, so the shop doesn't offer them for the new bike.
 - on a motorbike, how it leans, wheelies and stoppies (`SubHandlingData`). Those stay the `double`'s.
-- its make. If the stock car has another make, the new car has none.
+- its make. If the stock car has another make, the new car has none. A car without a `vehicles.meta` never has one.
 - flags that go with the stock car's parts, such as the ones for extras and liveries.
 
 A `.meta` file that is broken or over 4 MB is skipped, and the command names it. It stops when the car itself can't be

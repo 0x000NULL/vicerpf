@@ -449,6 +449,17 @@ fn wheel_sizes(r: &R, skeleton: &Skeleton) -> Result<Vec<(String, [f32; 2])>> {
     Ok(out)
 }
 
+/// The bones of a `.yft`, without its meshes.
+pub(crate) fn bones(d: &[u8]) -> Result<Vec<Bone>> {
+    let (mut data, p) = ytd::blocks(d)?;
+    ensure!(u32_at(d, 4)? == YFT, "not a .yft of GTA V Legacy (resource version {YFT})");
+    let virt = data.len();
+    data.extend(p);
+    let r = R { d: &data, virt };
+    let drawable = r.ptr(0x30)?.context("it has no model")?;
+    Ok(skeleton(&r, drawable)?.bones)
+}
+
 /// Reads the body of a `.yft`.
 pub(crate) fn body(d: &[u8]) -> Result<Body> {
     let (mut data, p) = ytd::blocks(d)?;
@@ -1113,6 +1124,41 @@ pub(crate) mod tests {
 
     fn file(v: Vec<u8>) -> Vec<u8> {
         ytd::resource(YFT, v, Vec::new())
+    }
+
+    /// A `.yft` that has these bones and no mesh: name, parent, position.
+    pub(crate) fn only_bones(of: &[(&str, i16, [f32; 3])]) -> Vec<u8> {
+        let mut v = vec![0u8; 0x130];
+        let car = add(&mut v, &[0; 0xB0]);
+        put(&mut v, 0x30, &ptr(car));
+        let mut bones = Vec::new();
+        for (name, parent, at) in of {
+            let name = add(&mut v, format!("{name}\0").as_bytes());
+            let mut b = [0; 0x50];
+            put(&mut b, 0, &floats(&[0.0, 0.0, 0.0, 1.0]));
+            put(&mut b, 0x10, &floats(at));
+            put(&mut b, 0x20, &floats(&[1.0; 3]));
+            put(&mut b, 0x32, &parent.to_le_bytes());
+            put(&mut b, 0x38, &ptr(name));
+            bones.extend(b);
+        }
+        let bones = add(&mut v, &bones);
+        let s = add(&mut v, &[0; 0x60]);
+        put(&mut v, s + 0x20, &ptr(bones));
+        put(&mut v, s + 0x5E, &(of.len() as u16).to_le_bytes());
+        put(&mut v, car + 0x18, &ptr(s));
+        file(v)
+    }
+
+    #[test]
+    fn the_bones_are_read_without_the_meshes() {
+        let whole = file(made());
+        let (got, all) = (bones(&whole).unwrap(), body(&whole).unwrap().bones);
+        let of = |b: &[Bone]| b.iter().map(|b| (b.name.clone(), b.parent, b.translation)).collect::<Vec<_>>();
+        assert_eq!(of(&got), of(&all));
+        assert_eq!(of(&bones(&only_bones(&BONES)).unwrap()), of(&all));
+        assert!(bones(&ytd::resource(ydr::YDR, made(), Vec::new())).is_err());
+        assert!(bones(&file(vec![0; 0x130])).is_err());
     }
 
     fn close(a: [f32; 3], b: [f32; 3]) {

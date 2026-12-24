@@ -55,6 +55,9 @@ The last screen tells you most of this, for the kind you added.
 - The wheels, sound and tuning parts are those of the GTA VI car it's built on.
 - The tail lamps stay dark, and their red cover can be missing.
 - The rear doors of a 4-door car don't open.
+- A mod that replaces a car of GTA V becomes a new car. Only its body comes along, so it drives like the GTA VI car it's built on.
+- A very short or very long car changes its size, so that its wheels fit. The last screen says so when it's more than 15%.
+- A car or bike with a lot of detail can get a little rougher. If parts of its body still don't fit, it can have holes, and the last screen says how much is left out.
 
 ### Peds
 
@@ -95,6 +98,7 @@ A map that does go in isn't the same as in GTA V either:
 We added one car, one ped and one map with the window and looked at them in the game, once. All three were there, and they came out of the mods folder clean. We didn't try:
 
 - **Driving the car**, its doors, and its lamps at night. Don't expect it to feel like it did in GTA V. The cars we drove were made with commands.
+- **A mod that replaces a car.** No car made from one has been driven in the game yet.
 - **The ped walking.** It only stood there.
 - **Walking through the map.** It's a house. We were put down at two spots on the lower floor and one on the upper floor, and the floors held. We didn't walk around or use the stairs.
 - **The other 2 maps that went in.** They haven't been in the game.
@@ -133,7 +137,7 @@ The window can also ask you something:
 | It says | What to do |
 |---|---|
 | It's a script, and scripts for GTA V don't run in GTA VI. | Look for a [mod made for GTA VI](https://vicehook.com/mods/) that does the same. |
-| It replaces a car of GTA V. Only mods that add a new car work. | Look for an add-on version on the mod's page. |
+| It only has parts of a GTA V car, not a whole car. | Look for the whole car on the mod's page. |
 | It only has clothes or hair, not a whole ped. | Look for an add-on ped. |
 | It only moves GTA V's own objects around and has no models of its own. | Look for a map with its own models. |
 | It changes a building or object that's already in GTA V. Only mods that add a new one work. | Look for a map that adds a new place. |

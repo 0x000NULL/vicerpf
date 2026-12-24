@@ -3,6 +3,7 @@
 
 use crate::gta5::{self, Kind};
 use crate::pedmod::{self, of_a_mac, split, stem};
+use crate::carbody::{self, Wheels};
 use crate::{addon, handling, newcar, ydd, ymap, ytd};
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -61,7 +62,8 @@ impl Item {
 /// The files of a mod that something is made from, by the paths `gta5::take` takes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum From {
-    Vehicle { meta: String, handling: Option<String>, yft: String, hi: Option<String>, model: String },
+    /// `meta` is None for a body that replaces one of GTA V's cars, and nothing else of the mod is taken then
+    Vehicle { meta: Option<String>, handling: Option<String>, yft: String, hi: Option<String>, model: String },
     /// `pedmod::at` of the ped
     Ped { at: String },
     Map { files: Vec<String> },
@@ -75,7 +77,7 @@ pub(crate) const PLACE_AT: &str = "-2426.2 -5771.2 3.12";
 const COLOUR: &str = "#c81e1e";
 
 const TRUCK: &str = "Boats, planes, trucks and trailers can't be converted yet.";
-const REPLACES_CAR: &str = "It replaces a car of GTA V. Only mods that add a new car work.";
+const REPLACES_CAR: &str = "It only has parts of a GTA V car, not a whole car.";
 const REPLACES_MODEL: &str = "It changes a building or object that's already in GTA V. Only mods that add a new one work.";
 const WEAPON: &str = "Weapons can't be converted yet.";
 const MOVES: &str = "It only moves GTA V's own objects around and has no models of its own.";
@@ -119,6 +121,9 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
     // a body that no vehicles.meta names and no ped has: the mod puts it in the place of one of GTA V's cars
     let of_peds: HashSet<&str> = all_peds.iter().filter_map(|p| p.yft.as_deref()).collect();
     let replaces = mod_.of(".yft").any(|(i, _)| ours(i, crate::yft::YFT) && !of_peds.contains(i.path.as_str()));
+    if out.is_empty() && replaces {
+        out = mod_.bodies(&of_peds, &mut taken)?;
+    }
     if out.is_empty() && !replaces {
         out = mod_.handlings(&mut taken);
     }
@@ -201,6 +206,15 @@ pub(crate) fn plain(s: &str, max: usize) -> String {
     }
     out.truncate(max);
     out.trim_end_matches('_').to_string()
+}
+
+/// A car's name in the game, from its model's.
+fn name_of_car(model: &str) -> String {
+    let name = plain(model, 15);
+    if newcar::check_name(&name).is_err() {
+        return plain(&format!("car_{name}"), 15);
+    }
+    name
 }
 
 /// `name`, with a number after it when it is taken already. It is added to `taken`.
@@ -314,26 +328,58 @@ impl<'a> Mod<'a> {
                 _ => ("car", "banshee", &["banshee", "boxville"]),
             };
             let fits = ["VEHICLE_TYPE_BIKE", "VEHICLE_TYPE_CAR"].contains(&v.ty.to_ascii_uppercase().as_str()) && !HEAVY.contains(&class.as_str());
-            let mut name = plain(&model, 15);
-            if newcar::check_name(&name).is_err() {
-                name = plain(&format!("car_{name}"), 15);
-            }
+            let name = name_of_car(&model);
             let shown = if v.shown.bytes().any(|b| b.is_ascii_lowercase()) { v.shown.clone() } else { title(&v.model) };
-            let from = From::Vehicle { meta: v.meta, handling, yft: yft.into(), hi, model: v.model };
+            let from = From::Vehicle { meta: Some(v.meta), handling, yft: yft.into(), hi, model: v.model };
             out.push(Item { kind, title: shown.clone(), name: free(&name, 15, taken), shown, base: base.into(), bases, colour: Some(COLOUR), secs: 18, why: (!fits).then_some(TRUCK), from });
         }
         self.leave_out_trucks(&mut out)?;
         Ok((out, enhanced))
     }
 
+    /// The cars of a mod that only has bodies to put in the place of GTA V's. The wheels say what each one is, and it
+    /// becomes a new car. One that can't be read, and a tuning part, is none.
+    fn bodies(&self, of_peds: &HashSet<&str>, taken: &mut BTreeSet<String>) -> Result<Vec<Item>> {
+        let mut all: Vec<_> = self.of(".yft").filter(|(i, _)| ours(i, crate::yft::YFT) && !of_peds.contains(i.path.as_str())).map(|(i, s)| (i.path.as_str(), s)).collect();
+        all.sort_by_key(|(p, _)| in_archive(p));
+        let mut seen = HashSet::new();
+        let cars: Vec<_> = all.iter().filter(|(_, s)| !s.ends_with("_hi") && seen.insert(s)).collect();
+        let mut out = Vec::new();
+        self.each_body(cars.iter().enumerate().map(|(n, c)| (n, c.0.to_string())).collect(), |n, b| {
+            const BASES: &[&str] = &["banshee", "boxville"];
+            let Ok(Some(wheels)) = carbody::by_wheels(b) else { return };
+            let (kind, base, bases): (_, _, &[&str]) = match wheels {
+                Wheels::Bike => ("bike", "double", &[]),
+                Wheels::Car(base) => ("car", carbody::closest(base, BASES).unwrap_or(BASES[0]), BASES),
+                Wheels::Other => ("car", BASES[0], BASES),
+            };
+            let (yft, s) = cars[n];
+            let hi = all.iter().find(|(p, h)| h.strip_suffix("_hi") == Some(s.as_str()) && split(p).0 == split(yft).0).map(|h| h.0.to_string());
+            // the file's name is GTA V's, so what is made from it goes by another one
+            let from = From::Vehicle { meta: None, handling: None, yft: yft.to_string(), hi, model: "car".into() };
+            out.push(Item { kind, title: title(s), name: free(&name_of_car(s), 15, taken), shown: title(s), base: base.into(), bases, colour: Some(COLOUR), secs: 18, why: (wheels == Wheels::Other).then_some(TRUCK), from });
+        })?;
+        Ok(out)
+    }
+
     /// A truck can say it is a car. Its body has wheels in the middle, which no vehicle it could be built on has.
     fn leave_out_trucks(&self, cars: &mut [Item]) -> Result<()> {
-        let sizes: HashMap<&str, u64> = self.files.iter().rev().filter_map(|i| match i.kind {
-            Kind::Resource { virt, phys, .. } => Some((i.path.as_str(), virt.saturating_add(phys))),
+        let left = cars.iter().enumerate().filter(|(_, c)| c.why.is_none()).filter_map(|(n, c)| match &c.from {
+            From::Vehicle { yft, .. } => Some((n, yft.clone())),
             _ => None,
         }).collect();
-        let mut left: Vec<(usize, String)> = cars.iter().enumerate().filter(|(_, c)| c.why.is_none()).filter_map(|(n, c)| match &c.from {
-            From::Vehicle { yft, .. } => Some((n, yft.clone())),
+        self.each_body(left, |n, b| {
+            // one that doesn't read gets its reason when it is converted
+            if ytd::blocks(b).is_ok_and(|(v, _)| v.windows(8).any(|w| w == b"wheel_lm" || w == b"wheel_rm")) {
+                cars[n].why = Some(TRUCK);
+            }
+        })
+    }
+
+    /// Gives `look` each of these files that can be read, with its number. It unpacks a few at a time.
+    fn each_body(&self, mut left: Vec<(usize, String)>, mut look: impl FnMut(usize, &[u8])) -> Result<()> {
+        let sizes: HashMap<&str, u64> = self.files.iter().rev().filter_map(|i| match i.kind {
+            Kind::Resource { virt, phys, .. } => Some((i.path.as_str(), virt.saturating_add(phys))),
             _ => None,
         }).collect();
         while !left.is_empty() {
@@ -347,10 +393,8 @@ impl<'a> Mod<'a> {
             let now: Vec<_> = left.drain(..fit).collect();
             let want: Vec<String> = now.iter().map(|n| n.1.clone()).collect();
             for ((n, _), b) in now.iter().zip(gta5::take_readable(self.path, &want)?) {
-                // one that doesn't read gets its reason when it is converted
-                let Some(Ok((v, _))) = b.map(|b| ytd::blocks(&b)) else { continue };
-                if v.windows(8).any(|w| w == b"wheel_lm" || w == b"wheel_rm") {
-                    cars[*n].why = Some(TRUCK);
+                if let Some(b) = b {
+                    look(*n, &b);
                 }
             }
         }
@@ -579,7 +623,7 @@ pub(crate) mod tests {
         let all: Vec<_> = files.iter().map(|(n, b)| match b.starts_with(&gta5::RSC7.to_le_bytes()) {
             true => {
                 let v = word(b, 4);
-                (*n, &b[16..], Some((word(b, 8) | (v >> 4) << 28, word(b, 12) | v << 28)))
+                (*n, &b[..], Some((word(b, 8) | (v >> 4) << 28, word(b, 12) | v << 28)))
             }
             false => (*n, &b[..], None),
         }).collect();
@@ -624,7 +668,7 @@ pub(crate) mod tests {
         files.extend([("mod/stream/coolcar.yft", part(162, "chassis")), ("mod/stream/coolcar_hi.yft", part(162, "chassis")), ("mod/stream/coolcar.ytd", part(13, "")), ("__MACOSX/mod/data/._vehicles.meta", vec![0; 40])]);
         let got = items(&[("Cool Car v2.zip", zipped(&files))]);
         let at = |p: &str| format!("Cool Car v2.zip/mod/{p}");
-        let from = From::Vehicle { meta: at("data/vehicles.meta"), handling: Some(at("data/handling.meta")), yft: at("stream/coolcar.yft"), hi: Some(at("stream/coolcar_hi.yft")), model: "coolcar".into() };
+        let from = From::Vehicle { meta: Some(at("data/vehicles.meta")), handling: Some(at("data/handling.meta")), yft: at("stream/coolcar.yft"), hi: Some(at("stream/coolcar_hi.yft")), model: "coolcar".into() };
         assert_eq!(got, [Item { kind: "car", title: "Coolcar".into(), name: "coolcar".into(), shown: "Coolcar".into(), base: "banshee".into(), bases: &["banshee", "boxville"], colour: Some("#c81e1e"), secs: 18, why: None, from }]);
         let j = got[0].json(3);
         assert_eq!((&j["n"], &j["kind"], &j["colour"], &j["why"], j.get("at")), (&3.into(), &"car".into(), &"#c81e1e".into(), &serde_json::Value::Null, None));
@@ -646,9 +690,53 @@ pub(crate) mod tests {
         let meta = vehicles(&[("coolcar", "", CAR, "VC_SPORT")]);
         let dlc = rpf(&[("vehicles.meta", meta.clone()), ("coolcar.yft", part(162, ""))]);
         let got = items(&[("mod/dlc.rpf", dlc.clone()), ("mod/loose/vehicles.meta", meta), ("mod/loose/coolcar.yft", part(162, ""))]);
-        assert!(matches!(&got[..], [Item { from: From::Vehicle { meta, yft, .. }, .. }] if meta == "mod/loose/vehicles.meta" && yft == "mod/loose/coolcar.yft"), "{got:?}");
+        assert!(matches!(&got[..], [Item { from: From::Vehicle { meta, yft, .. }, .. }] if meta.as_deref() == Some("mod/loose/vehicles.meta") && yft == "mod/loose/coolcar.yft"), "{got:?}");
         let got = items(&[("dlc.rpf", dlc)]);
         assert!(matches!(&got[..], [Item { from: From::Vehicle { yft, .. }, .. }] if yft == "dlc.rpf/coolcar.yft"), "{got:?}");
+    }
+
+    /// A body with these wheels, 2.75 m between its axles or `base`.
+    fn body(wheels: &[&str], base: f32) -> Vec<u8> {
+        let at = |n: &str| [if n.contains("_l") { -0.75 } else { 0.75 }, if n.ends_with('f') { base } else { 0.0 }, 0.25];
+        let mut bones = vec![("chassis", -1, [0.0; 3])];
+        bones.extend(wheels.iter().map(|n| (*n, 0, at(n))));
+        crate::yft::tests::only_bones(&bones)
+    }
+
+    const FOUR: [&str; 4] = ["wheel_lf", "wheel_lr", "wheel_rf", "wheel_rr"];
+
+    /// A mod that replaces a car of GTA V has only the body, and that is a new car here.
+    #[test]
+    fn a_body_that_replaces_a_car_is_a_new_one() {
+        let four = body(&FOUR, 2.75);
+        let handling = handling_of(&["OLDCAR".into()]);
+        // the more detailed file beside it, a tuning part, a handling that isn't used
+        let files = [("m/x/oldcar_hi.yft", four.clone()), ("m/x/oldcar.yft", four.clone()), ("m/x/oldcar_bumper.yft", body(&[], 0.0)), ("m/x/oldcar.ytd", part(13, "")), ("m/handling.meta", handling)];
+        let from = |yft: &str, hi: Option<&str>| From::Vehicle { meta: None, handling: None, yft: yft.into(), hi: hi.map(str::to_string), model: "car".into() };
+        let item = |t: &str, n: &str, base: &str, from| Item { kind: "car", title: t.into(), name: n.into(), shown: t.into(), base: base.into(), bases: &["banshee", "boxville"], colour: Some("#c81e1e"), secs: 18, why: None, from };
+        assert_eq!(items(&files), [item("Oldcar", "oldcar", "banshee", from("m/x/oldcar.yft", Some("m/x/oldcar_hi.yft")))]);
+        // twice: the loose one, whose folder has no more detailed one
+        let dlc = rpf(&[("oldcar.yft", four.clone()), ("oldcar_hi.yft", four.clone())]);
+        assert_eq!(items(&[("a.rpf", dlc.clone()), ("z/oldcar.yft", four.clone())]), [item("Oldcar", "oldcar", "banshee", from("z/oldcar.yft", None))]);
+        assert_eq!(items(&[("a.rpf", dlc)]), [item("Oldcar", "oldcar", "banshee", from("a.rpf/oldcar.yft", Some("a.rpf/oldcar_hi.yft")))]);
+        // the space between the axles picks what it is built on
+        assert_eq!(items(&[("m/big_van.yft", body(&FOUR, 3.5))]), [item("Big Van", "big_van", "boxville", from("m/big_van.yft", None))]);
+        // only the more detailed one, only a part, and one that can't be read
+        refused(&[("m/oldcar_hi.yft", four.clone())], REPLACES_CAR);
+        refused(&[("m/oldcar_bumper.yft", body(&[], 0.0)), ("m/broken.yft", part(162, "wheel_lf"))], REPLACES_CAR);
+        // with a new car in the mod it is left alone
+        let mut both = car("coolcar");
+        both.extend([("mod/coolcar.yft", part(162, "")), ("mod/replace/oldcar.yft", four)]);
+        assert_eq!(items(&both).into_iter().map(|i| i.name).collect::<Vec<_>>(), ["coolcar"]);
+    }
+
+    #[test]
+    fn bodies_are_told_apart_by_their_wheels() {
+        let six = body(&[&FOUR[..], &["wheel_lm1", "wheel_rm1"]].concat(), 3.5);
+        let got: Vec<_> = items(&[("m/a.yft", body(&FOUR, 2.75)), ("m/b.yft", body(&FOUR[..2], 1.4)), ("m/c.yft", six.clone())]).into_iter().map(|i| (i.kind, i.shown, i.base, i.bases.len(), i.why)).collect();
+        let want = |k, s: &str, b: &str, n, w| (k, s.to_string(), b.to_string(), n, w);
+        assert_eq!(got, [want("car", "A", "banshee", 2, None), want("bike", "B", "double", 0, None), want("car", "C", "banshee", 2, Some(TRUCK))]);
+        refused(&[("m/c.yft", six)], TRUCK);
     }
 
     #[test]

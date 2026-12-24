@@ -1,12 +1,15 @@
 //! A GTA V add-on car or motorbike as a mod that adds a car to GTA VI (`vicerpf gta5 addon`): the values of its vehicles.meta and
-//! handling.meta and a converted body, on a copy of one of the game's cars, which lends everything else.
+//! handling.meta and a converted body, on a copy of one of the game's cars, which lends everything else. A mod that
+//! replaces a car of GTA V has only the body.
 
 use crate::newcar::{self, Donor, Own};
 use crate::modpack::resource_file;
+use crate::carbody::Wheels;
 use crate::{carbody, gta5, mods, Ctx};
 use anyhow::{bail, ensure, Context, Result};
 use roxmltree::{Document, Node};
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::joaat;
 use vicerpf_core::write;
@@ -161,18 +164,25 @@ fn takes(donor: &str, bike: bool) -> Result<()> {
     Ok(())
 }
 
-/// `car`'s values for a copy of `donor`, whose car file is `info`.
-fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
+/// The flags of `donor`, whose car file is `info`, and the hash of its make. A car, or a motorbike when `bike` says so, can be built on it.
+fn lends(info: &[u8], donor: &str, bike: bool) -> Result<(String, Option<u32>)> {
     let (ty, flag) = (format!("_0x{:08X}", joaat("type")), format!("_0x{:08X}", joaat("flags")));
-    let own = newcar::record(info, donor, &[&ty, &flag, MAKE, ROOF_ANIMATION[0], ROOF_ANIMATION[1]])?;
-    let kind = car.text("type");
-    let bike = kind == "VEHICLE_TYPE_BIKE";
-    ensure!(!kind.is_empty(), "its vehicles.meta does not say what kind it is: its <type> is empty or missing");
-    ensure!(bike || kind == "VEHICLE_TYPE_CAR", "it is a {kind}: only cars (VEHICLE_TYPE_CAR) and motorbikes (VEHICLE_TYPE_BIKE) can be converted yet");
+    let mut own = newcar::record(info, donor, &[&ty, &flag, MAKE, ROOF_ANIMATION[0], ROOF_ANIMATION[1]])?;
     ensure!(!bike || own[0] == BIKE, "it is a motorbike and {donor} is not: give --to double");
     ensure!(bike || own[0] != BIKE, "{donor} is a motorbike and this is a car: give --to a car");
     ensure!(bike || own[0] == "0", "{donor} is not a car but another kind of vehicle: give --to a car");
     ensure!(own[3..].iter().all(|r| *r == format!("0x{:08X}", joaat("NULL"))), "{donor} has a folding roof: give --to a car without one");
+    let make = u32::from_str_radix(own[2].trim_start_matches("0x"), 16).ok();
+    Ok((own.swap_remove(1), make))
+}
+
+/// `car`'s values for a copy of `donor`, whose car file is `info`.
+fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
+    let kind = car.text("type");
+    let bike = kind == "VEHICLE_TYPE_BIKE";
+    ensure!(!kind.is_empty(), "its vehicles.meta does not say what kind it is: its <type> is empty or missing");
+    ensure!(bike || kind == "VEHICLE_TYPE_CAR", "it is a {kind}: only cars (VEHICLE_TYPE_CAR) and motorbikes (VEHICLE_TYPE_BIKE) can be converted yet");
+    let (donors_flags, donors_make) = lends(info, donor, bike)?;
     let mut v = Values { bike, ..Values::default() };
     let set = |v: &mut Values, field: &str, to: &str, value: String| {
         v.done.push((field.into(), value.clone()));
@@ -206,14 +216,14 @@ fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
         }
     }
     let make = car.text("vehicleMakeName");
-    if u32::from_str_radix(own[2].trim_start_matches("0x"), 16).ok() != Some(joaat(make)) {
+    if donors_make != Some(joaat(make)) {
         v.record.push((MAKE.into(), "0x00000000".into()));
         if !make.is_empty() {
             v.left.push(("vehicleMakeName".into(), format!("{make} is not {donor}'s make, so the car has none")));
         }
     }
-    let (hex, unknown) = flags(&own[1], car.text("flags"))?;
-    v.record.push((flag, hex));
+    let (hex, unknown) = flags(&donors_flags, car.text("flags"))?;
+    v.record.push((format!("_0x{:08X}", joaat("flags")), hex));
     v.left.extend(unknown.into_iter().map(|f| (f, format!("not carried over, that flag stays as {donor} has it"))));
     let known = |n: &str| NAMES.contains(&n) || n == "buoyancySphereOffset" || NUMBERS.iter().chain(SWITCHES).any(|f| f.0 == n) || KINDS.iter().any(|k| k.0 == n);
     for f in car.0.children().filter(Node::is_element) {
@@ -223,6 +233,18 @@ fn values(car: &Vehicle, info: &[u8], donor: &str) -> Result<Values> {
             v.left.push((n.into(), format!("stays {donor}'s")));
         }
     }
+    Ok(v)
+}
+
+/// What a car that is only a body has of its own on a copy of `donor`: no make, because the donor's isn't its.
+fn body_values(s: &Source, info: &[u8], donor: &str) -> Result<Values> {
+    let (_, make) = lends(info, donor, s.bike)?;
+    let mut v = Values { bike: s.bike, ..Values::default() };
+    if make != Some(0) {
+        v.record.push((MAKE.into(), "0x00000000".into()));
+        v.left.push(("make".into(), format!("the mod does not say it, and it is not {donor}'s, so the car has none")));
+    }
+    v.left.extend(s.unused.iter().map(|p| (p.display().to_string(), format!("not used, because the mod has no vehicles.meta: it drives like {donor}"))));
     Ok(v)
 }
 
@@ -291,16 +313,71 @@ fn bodies(made: Vec<(&'static str, Vec<u8>)>, models: &[(String, Vec<u8>)]) -> R
         .collect()
 }
 
-/// What a folder with a GTA V add-on car says about one car.
+/// What a folder with a GTA V car says about one car.
 struct Source {
     /// its model name
     model: String,
-    /// the text of the vehicles.meta it is in, and that file
-    vehicles: (PathBuf, String),
+    /// the vehicles.meta it is in, and its text. None for a mod that replaces a car: that one is only a body
+    vehicles: Option<(PathBuf, String)>,
+    /// a motorbike, by the wheels of a car that is only a body
+    bike: bool,
+    /// the files with a handling that such a car doesn't get
+    unused: Vec<PathBuf>,
     handling: Option<(PathBuf, String)>,
     handling_id: String,
     /// the .meta files that could not be read, each with why
     unread: Vec<String>,
+}
+
+/// The one of `names` that `car` asks for, or the only one.
+fn pick<'a>(names: &'a [String], car: Option<&str>, dir: &Path) -> Result<&'a String> {
+    let model = match car {
+        Some(c) => names.iter().find(|n| n.eq_ignore_ascii_case(c)).with_context(|| format!("no car {c} in {}; it has {}", dir.display(), names.join(", ")))?,
+        None if names.len() == 1 => &names[0],
+        None => bail!("{} has {} cars: name one with --car ({})", dir.display(), names.len(), names.join(", ")),
+    };
+    // the converted models are looked for by this name
+    ensure!(!model.contains('/') && crate::safe(model) == *model, "{model:?} in {} can't be a model's name", dir.display());
+    Ok(model)
+}
+
+/// The car of a mod that replaces one of GTA V's: a `.yft` with wheels and nothing that describes it. None when there is
+/// no such file, or an archive that can have the car's own files in it. A file that does not read goes to `unread`.
+fn only_body(dir: &Path, car: Option<&str>, unused: Vec<PathBuf>, unread: &mut Vec<String>) -> Result<Option<Source>> {
+    // a whole car can be in a dlc.rpf. Any other archive beside a body mostly has its tuning parts
+    let archives = files(dir, "rpf")?;
+    if archives.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("dlc.rpf"))) {
+        return Ok(None);
+    }
+    let (mut bikes, mut other) = (BTreeMap::new(), BTreeSet::new());
+    for p in files(dir, "yft")? {
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()).map(str::to_ascii_lowercase) else { continue };
+        if stem.ends_with("_hi") || bikes.contains_key(&stem) {
+            continue;
+        }
+        match carbody::wheels_of(&p) {
+            Ok(Some(Wheels::Other)) => {
+                other.insert(stem);
+            }
+            Ok(Some(w)) => {
+                bikes.insert(stem, w == Wheels::Bike);
+            }
+            Ok(None) => {}
+            Err(e) => unread.push(format!("{e:#}")),
+        }
+    }
+    if bikes.is_empty() {
+        if !archives.is_empty() {
+            return Ok(None);
+        }
+        let other: Vec<_> = other.into_iter().collect();
+        ensure!(other.is_empty(), "{}: {} is no car with four wheels and no motorbike, and only these can be converted yet", dir.display(), other.join(", "));
+        return Ok(None);
+    }
+    let names: Vec<String> = bikes.keys().cloned().collect();
+    let model = pick(&names, car, dir)?;
+    unread.extend(archives.iter().map(|p| format!("{}: an archive, and this command opens none", p.display())));
+    Ok(Some(Source { model: model.clone(), vehicles: None, bike: bikes[model], unused, handling: None, handling_id: String::new(), unread: std::mem::take(unread) }))
 }
 
 fn source(dir: &Path, car: Option<&str>) -> Result<Source> {
@@ -322,18 +399,20 @@ fn source(dir: &Path, car: Option<&str>) -> Result<Source> {
             handlings.push((k, Vehicle(i).text("handlingName").to_string(), &text[i.range()]));
         }
     }
+    // one that can't be read can be the vehicles.meta
+    if cars.is_empty() && unread.is_empty() {
+        let mut unused: Vec<PathBuf> = handlings.iter().map(|h| files[h.0].0.clone()).collect();
+        unused.dedup();
+        if let Some(s) = only_body(dir, car, unused, &mut unread)? {
+            return Ok(s);
+        }
+    }
     let why = if unread.is_empty() { String::new() } else { format!(" (not readable: {})", unread.join("; ")) };
     ensure!(!cars.is_empty(), "{}: no vehicles.meta in it{why}. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder", dir.display());
     let mut names: Vec<_> = cars.iter().map(|c| c.1.to_ascii_lowercase()).collect();
     names.sort();
     names.dedup();
-    let model = match car {
-        Some(c) => names.iter().find(|n| n.eq_ignore_ascii_case(c)).with_context(|| format!("no car {c} in {}; it has {}", dir.display(), names.join(", ")))?,
-        None if names.len() == 1 => &names[0],
-        None => bail!("{} has {} cars: name one with --car ({})", dir.display(), names.len(), names.join(", ")),
-    };
-    // the converted models are looked for by this name
-    ensure!(!model.contains('/') && crate::safe(model) == *model, "{model:?} in {} can't be a model's name", dir.display());
+    let model = pick(&names, car, dir)?;
     // the same car can be there more than once (a folder for FiveM and one for single player), but not with other values
     let one = |what: &str, found: Vec<(usize, &str)>| -> Result<Option<(PathBuf, String)>> {
         let Some(first) = found.first() else { return Ok(None) };
@@ -346,7 +425,7 @@ fn source(dir: &Path, car: Option<&str>) -> Result<Source> {
     let vehicles = one("values", mine.iter().map(|c| (c.0, c.3)).collect())?.unwrap();
     let handling_id = mine[0].2.clone();
     let handling = one("handling", handlings.iter().filter(|h| h.1.eq_ignore_ascii_case(&handling_id)).map(|h| (h.0, h.2)).collect())?;
-    Ok(Source { model: model.clone(), vehicles, handling, handling_id, unread })
+    Ok(Source { model: model.clone(), vehicles: Some(vehicles), bike: false, unused: Vec::new(), handling, handling_id, unread })
 }
 
 /// The converted models in `dir` for each of the donor's models (`.zft`, `_mid.zft`, `_hi.zft`), and the files they are from: each a
@@ -400,10 +479,14 @@ pub struct Ask<'a> {
 
 /// The car's record and handling for `new`, a copy of `donor`.
 fn own(s: &Source, donor: &Donor, new: &str, colour: Option<u32>) -> Result<(Own, Values, Option<gta5::Handling>)> {
-    let (file, text) = &s.vehicles;
-    let doc = Document::parse(text).with_context(|| file.display().to_string())?;
-    let car = vehicles(&doc).into_iter().flatten().find(|v| v.text("modelName").eq_ignore_ascii_case(&s.model)).context("the car is gone")?;
-    let v = values(&car, &donor.info, &donor.name).with_context(|| format!("{} in {}", s.model, file.display()))?;
+    let v = match &s.vehicles {
+        Some((file, text)) => {
+            let doc = Document::parse(text).with_context(|| file.display().to_string())?;
+            let car = vehicles(&doc).into_iter().flatten().find(|v| v.text("modelName").eq_ignore_ascii_case(&s.model)).context("the car is gone")?;
+            values(&car, &donor.info, &donor.name).with_context(|| format!("{} in {}", s.model, file.display()))?
+        }
+        None => body_values(s, &donor.info, &donor.name).with_context(|| s.model.clone())?,
+    };
     let h = s.handling.as_ref().map(|(p, t)| gta5::handling(t, Some(&s.handling_id), new).with_context(|| p.display().to_string())).transpose()?;
     let ops = h.iter().flat_map(|h| h.patch["patches"].as_array().cloned().unwrap_or_default()).collect();
     // a body has its roof on it: the donor's would sit on top. A bike's shop has mudguards and exhausts for its own frame
@@ -424,7 +507,8 @@ fn rest(donor: &str, bike: bool) -> Vec<String> {
     out
 }
 
-pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
+/// Makes the package. Gives how the converted body came over, and None with a body from `ask.body`.
+pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<Option<carbody::Came>> {
     let s = source(ask.dir, ask.car)?;
     let new = ask.name.unwrap_or(&s.model);
     if ask.name.is_none() {
@@ -449,12 +533,13 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     game.check_new(new)?;
     let (own, v, h) = own(&s, &donor, new, ask.colour)?;
     takes(&donor.name, v.bike)?;
+    let mut came = None;
     // the slow part, so it comes after everything that can stop the command
     if let Some((yft, hi)) = own_files {
         let made = carbody::make(&ctx.exe, &yft, hi.as_deref(), &donor.name, root)
             .map_err(|e| anyhow::anyhow!("the car's body could not be converted: {e:#}. With --body you can give models you converted yourself"))?;
         donor.models = bodies(made.files, &donor.models)?;
-        (looks, unmade) = (made.looks, made.left);
+        (looks, unmade, came) = (made.looks, made.left, Some(made.came));
         from = std::iter::once(yft).chain(hi).collect();
     }
     let p = newcar::package(&donor, new, ask.shown.unwrap_or(new), Some(&own))?;
@@ -464,14 +549,18 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
     if ctx.json {
         let set = |l: &[(String, String)]| l.iter().map(|(f, v)| json!({ "field": f, "value": v })).collect::<Vec<_>>();
         let mut j = p.json(ask.out, &donor.name);
-        j["gta5"] = json!({ "car": s.model, "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "donor_or_none": rest(&donor.name, v.bike), "unread": s.unread, "body": from, "will_look_wrong": looks });
+        j["gta5"] = json!({ "car": s.model, "only_body": s.vehicles.is_none(), "set": set(&v.done), "handling": set(handled), "left_out": left().map(|(f, w)| json!({ "field": f, "why": w })).collect::<Vec<_>>(), "donor_or_none": rest(&donor.name, v.bike), "unread": s.unread, "body": from, "will_look_wrong": looks });
         println!("{j}");
-        return Ok(());
+        return Ok(came);
     }
     println!("{}: {new}, from {} on {}, shown as {}, {} files", ask.out.display(), s.model, donor.name, p.shown, p.files.len());
-    println!("carried over: {} values of {}", v.done.len(), s.vehicles.0.display());
+    match &s.vehicles {
+        Some((p, _)) => println!("carried over: {} values of {}", v.done.len(), p.display()),
+        None => println!("no vehicles.meta, so only the body is the mod's: it drives and seats people like {}", donor.name),
+    }
     match &s.handling {
         Some((p, _)) => println!("carried over: {} values of {}", handled.len(), p.display()),
+        None if s.vehicles.is_none() => {}
         None => println!("no handling of {} in a .meta file: it drives like {}", s.handling_id, donor.name),
     }
     println!("body: {}", from.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
@@ -489,7 +578,7 @@ pub fn run(ctx: &Ctx, root: &Path, ask: &Ask) -> Result<()> {
         println!("  {l}");
     }
     p.next(root, ask.out);
-    Ok(())
+    Ok(came)
 }
 
 #[cfg(test)]
@@ -724,7 +813,7 @@ mod tests {
         put(&d.join("notes.txt"), meta(&[&a_car("notme")]));
         let s = source(&d, None).unwrap();
         assert_eq!((s.model.as_str(), s.handling_id.as_str(), s.unread.len()), ("vrcar", "VRHAND", 0));
-        assert_eq!((s.vehicles.0, s.handling.unwrap().0), (d.join("data/x/VEHICLES.META"), d.join("data/handling.meta")));
+        assert_eq!((s.vehicles.unwrap().0, s.handling.unwrap().0), (d.join("data/x/VEHICLES.META"), d.join("data/handling.meta")));
         assert_eq!(source(&d, Some("VRCAR")).unwrap().model, "vrcar");
         has(why(source(&d, Some("else"))), &["no car else in", "it has vrcar"]);
         // the same car a second time is fine with the same values, whatever the spaces, and refused with others
@@ -856,6 +945,61 @@ mod tests {
         assert!(l[0].ends_with("sound: banshee's are used") && !l[0].contains("liveries"), "{}", l[0]);
         assert_eq!(l[1], "liveries and wraps: the new car has none");
         assert_eq!(l.len(), 2);
+    }
+
+    /// A mod that replaces a car has no vehicles.meta: its body is the car, and everything else is the donor's.
+    #[test]
+    fn a_body_alone_is_a_car_too() {
+        use crate::yft::tests::only_bones;
+        let four = [("chassis", -1, [0.0; 3]), ("wheel_lf", 0, [-1.0, 1.5, 0.0]), ("wheel_rf", 0, [1.0, 1.5, 0.0]), ("wheel_lr", 0, [-1.0, -1.5, 0.0]), ("wheel_rr", 0, [1.0, -1.5, 0.0])];
+        let two = [four[0], four[1], four[3]];
+        let mut six = four.to_vec();
+        six.push(("wheel_lm1", 0, [-1.0, 0.0, 0.0]));
+        let d = folder("only-body");
+        // a tuning part has no wheels, and the more detailed file alone is no car
+        put(&d.join("x/oldcar_hi.yft"), only_bones(&four));
+        put(&d.join("x/oldcar_bumper.yft"), only_bones(&four[..1]));
+        has(why(source(&d, None)), &["no vehicles.meta in it. ", "OpenIV"]);
+        put(&d.join("x/big.yft"), only_bones(&six));
+        has(why(source(&d, None)), &["big is no car with four wheels and no motorbike"]);
+        put(&d.join("x/oldcar_mods.rpf"), "x");
+        has(why(source(&d, None)), &["no vehicles.meta in it", "take its files out with OpenIV"]);
+        put(&d.join("x/OldCar.yft"), only_bones(&four));
+        put(&d.join("x/broken.yft"), "x");
+        put(&d.join("handling.meta"), a_handling("OLDCAR", "1500"));
+        let s = source(&d, None).unwrap();
+        assert_eq!((s.model.as_str(), s.bike, s.vehicles.is_none(), s.handling.is_none()), ("oldcar", false, true, true));
+        // an archive with its tuning parts is named, and doesn't stop it
+        assert!(s.unread.len() == 2 && s.unread[0].contains("broken.yft") && s.unread[1].contains("oldcar_mods.rpf: an archive"), "{:?}", s.unread);
+        assert_eq!(yfts(&d, &s.model).unwrap(), (d.join("x/OldCar.yft"), Some(d.join("x/oldcar_hi.yft"))));
+        // the record is the donor's, but for the make, and the handling is not used
+        let donor = lent(&[]);
+        let (own_, v, h) = own(&s, &donor, "vrnew", None).unwrap();
+        assert_eq!(own_.record, pairs(&[(MAKE, "0x00000000")]));
+        assert!(h.is_none() && own_.handling.is_empty() && v.done.is_empty() && !own_.bare && own_.without == [joaat("roof")]);
+        assert!(v.left.iter().any(|l| l.0.ends_with("handling.meta") && l.1.contains("it drives like fast")), "{:?}", v.left);
+        let p = newcar::package(&donor, "vrnew", "New", Some(&own_)).unwrap();
+        let (new, old) = (fields_of(p.files.iter().find(|f| f.0.ends_with("vrnew/vehicleinfo.zmt")).unwrap().1, "vrnew"), fields_of(&donor.info, "fast"));
+        for f in NUMBERS.iter().map(|n| n.1).chain(SWITCHES.iter().map(|s| s.1)).chain([BUOYANCY]) {
+            assert_eq!(new[f], old[f], "{f}");
+        }
+        // the kind of the donor still has to fit
+        let bike = lent(&[(joaat("type"), vec![7, 0, 0, 0])]);
+        has(why(own(&s, &bike, "vrnew", None)), &["oldcar", "fast is a motorbike and this is a car"]);
+        put(&d.join("bike/newbike.yft"), only_bones(&two));
+        has(why(source(&d, None)), &["has 2 cars: name one with --car (newbike, oldcar)"]);
+        let s = source(&d, Some("NewBike")).unwrap();
+        assert!(s.bike && own(&s, &bike, "vrnew", None).unwrap().0.bare);
+        has(why(own(&s, &donor, "vrnew", None)), &["it is a motorbike and fast is not"]);
+        // a file that says what the car is comes first, also one that can't be read, and so does a dlc.rpf
+        put(&d.join("dlc.rpf"), "x");
+        has(why(source(&d, Some("oldcar"))), &["no vehicles.meta in it", "take its files out with OpenIV"]);
+        std::fs::remove_file(d.join("dlc.rpf")).unwrap();
+        put(&d.join("vehicles.meta"), "<broken");
+        has(why(source(&d, Some("oldcar"))), &["no vehicles.meta in it (not readable: ", "vehicles.meta"]);
+        put(&d.join("vehicles.meta"), meta(&[&a_car("vrCar")]));
+        assert_eq!(source(&d, None).unwrap().model, "vrcar");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     /// The car's handling is on the new record, its roof part goes, and what is left out is known.

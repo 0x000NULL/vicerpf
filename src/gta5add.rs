@@ -6,6 +6,7 @@
 //! stops that, /undo takes it out again. /state is what the page shows.
 
 use super::*;
+use crate::carbody::Came;
 use crate::gta5mod::{self, Found, From as Source, Item};
 use crate::unpack::{self, Unpacked};
 use crate::{addon, gta5, handling, mapmod, newcar, newped, ydd};
@@ -108,6 +109,8 @@ pub(super) struct Made {
     package: PathBuf,
     pack: Option<PathBuf>,
     name: String,
+    /// how a car's body came over
+    came: Option<Came>,
     /// a folder outside the set's, which goes when this does
     _gone: Option<Gone>,
 }
@@ -359,8 +362,8 @@ fn want(item: &Item, a: &Value) -> Result<Want> {
     })
 }
 
-/// What is known not to be as in GTA V, for the page's last screen.
-fn differs(w: &Want) -> Vec<String> {
+/// What is known not to be as in GTA V, for the page's last screen. `came` is how a car's body came over.
+fn differs(w: &Want, came: Option<Came>) -> Vec<String> {
     let say = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match w.item.kind {
         "ped" => say(&["No hats or glasses.", "One set of clothes, and it can't be changed.", "The voice and behavior are those of the GTA VI ped.", "Hair can look rough or have small gaps.", "After a game update you have to add it again."]),
@@ -374,6 +377,16 @@ fn differs(w: &Want) -> Vec<String> {
         kind => {
             let mut out = say(&["The mod's own textures, badges and liveries don't come along. The car gets one plain color."]);
             out.push(format!("The wheels, sound and tuning parts are those of the {}.", w.base));
+            if matches!(w.item.from, Source::Vehicle { meta: None, .. }) {
+                out.push(format!("It drives like the {}. A handling file in the mod isn't used.", w.base));
+            }
+            // a little is hard to see
+            if let Some(c) = came.filter(|c| (c.size - 1.0).abs() > 0.15) {
+                out.push(format!("Its body is {:.0}% of its own size, so that its wheels fit the {}'s.", c.size * 100.0, w.base));
+            }
+            if let Some(c) = came.filter(|c| c.lost >= 0.01) {
+                out.push(format!("Its body has more triangles than fit. {:.0}% of them are left out, so it can have holes.", c.lost * 100.0));
+            }
             out.push("The tail lamps stay dark.".into());
             if kind != "bike" {
                 out.push("The rear doors of a 4-door car don't open.".into());
@@ -434,20 +447,19 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
         Ok(p)
     };
     let out = work.join(&w.name);
-    let plain = |out: PathBuf| Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), _gone: None };
+    let plain = |out: PathBuf| Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, _gone: None };
     match &w.item.from {
         Source::Vehicle { meta, handling, yft, hi, model } => {
-            let [m, y] = files(dir, [meta, yft])?;
-            write("vehicles.meta", &m)?;
+            let [y] = files(dir, [yft])?;
             write(&format!("{model}.yft"), &y)?;
-            for (path, name) in [(handling, "handling.meta".to_string()), (hi, format!("{model}_hi.yft"))] {
+            for (path, name) in [(meta, "vehicles.meta".to_string()), (handling, "handling.meta".to_string()), (hi, format!("{model}_hi.yft"))] {
                 if let Some(path) = path {
                     let [b] = files(dir, [path])?;
                     write(&name, &b)?;
                 }
             }
-            addon::run(ctx, game, &addon::Ask { dir: &work, to: &w.base, body: None, car: Some(model), name: Some(&w.name), shown: Some(&w.shown), colour: w.colour, installed: Some(root), out: &out })?;
-            Ok(plain(out))
+            let came = addon::run(ctx, game, &addon::Ask { dir: &work, to: &w.base, body: None, car: Some(model), name: Some(&w.name), shown: Some(&w.shown), colour: w.colour, installed: Some(root), out: &out })?;
+            Ok(Made { came, ..plain(out) })
         }
         Source::Handling { meta, car } => {
             let [b] = files(dir, [meta])?;
@@ -473,7 +485,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             if let Some(n) = notes.into_iter().find(|n| n.contains(mapmod::OWN_GROUND)) {
                 return Err(fail("This map brings GTA V's own ground along, so it can't be added.", Some(n)));
             }
-            Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), _gone: None })
+            Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, _gone: None })
         }
         Source::Ped { at } => {
             // on the drive of the kept ones, so that it can take their place at once
@@ -490,7 +502,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             }
             let to = if w.base == "a woman" { "a_f_y_aa_genpop_casual_mixed_mid_00" } else { "cs_ricardo_diaz" };
             ydd::addon(ctx, &ydd::Addon { install: None, ped: &dir.join("in"), pick: Some(at), all: false, to: Some(to), name: Some(&w.name), wear: &[], yft: None, ytd: None, game, out: &copy })?;
-            Ok(Made { package: copy.join("package"), dir: copy, pack: None, name: w.name.clone(), _gone: Some(gone) })
+            Ok(Made { package: copy.join("package"), dir: copy, pack: None, name: w.name.clone(), came: None, _gone: Some(gone) })
         }
     }
 }
@@ -806,7 +818,7 @@ impl App<'_> {
             }
         }
         let go = (w.item.kind == "map").then(|| beside(w.at));
-        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w), "go": go }), dir))
+        Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came), "go": go }), dir))
     }
 
     /// The converted map in the mods folder, copied so that it can go back.
@@ -1046,7 +1058,7 @@ mod tests {
 
     fn a_car(dir: &Path, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
         let out = a_mod(&dir.join("work"), &w.name, files);
-        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), _gone: None })
+        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, _gone: None })
     }
 
     fn change(package: &Path, with: impl FnOnce(&mut Value)) {
@@ -1085,7 +1097,7 @@ mod tests {
             m["peds"] = json!(peds);
             m["pack"] = mods::sha256(pack.as_bytes()).into();
         });
-        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), _gone: Some(Gone(new)) })
+        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, _gone: Some(Gone(new)) })
     }
 
     fn never(_: &Path, w: &Want) -> Result<Made> {
@@ -1564,8 +1576,24 @@ mod tests {
     }
 
     #[test]
+    fn a_car_says_how_it_drives_and_how_its_body_came_over() {
+        let of = |meta, came| differs(&want(&item(Source::Vehicle { meta, handling: None, yft: String::new(), hi: None, model: "car".into() }), &json!({ "base": "boxville" })).unwrap(), came);
+        let (body, whole) = (of(None, None), of(Some(String::new()), None));
+        assert_eq!(body.iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>(), ["It drives like the boxville. A handling file in the mod isn't used."]);
+        // one that had to grow or shrink a lot says so, also when it is a whole car
+        let with = |size, lost| of(Some(String::new()), Some(Came { size, lost })).into_iter().filter(|l| !whole.contains(l)).collect::<Vec<_>>();
+        let sized = |size| with(size, 0.0);
+        assert_eq!(sized(1.386), ["Its body is 139% of its own size, so that its wheels fit the boxville's."]);
+        assert_eq!(sized(0.8), ["Its body is 80% of its own size, so that its wheels fit the boxville's."]);
+        assert!(sized(1.0).is_empty() && sized(1.14).is_empty() && sized(0.86).is_empty());
+        // and so does one with more triangles than fit
+        assert_eq!(with(1.0, 0.411), ["Its body has more triangles than fit. 41% of them are left out, so it can have holes."]);
+        assert!(with(1.0, 0.009).is_empty());
+    }
+
+    #[test]
     fn what_was_typed_is_taken_when_it_can_be() {
-        let car = item(Source::Vehicle { meta: String::new(), handling: None, yft: String::new(), hi: None, model: "cool".into() });
+        let car = item(Source::Vehicle { meta: Some(String::new()), handling: None, yft: String::new(), hi: None, model: "cool".into() });
         let w = want(&car, &json!({})).unwrap();
         assert_eq!((w.name.as_str(), w.shown.as_str(), w.base.as_str(), w.turn, w.lamps, w.keep, w.at), ("cool", "Cool", "banshee", 0.0, true, false, [-2426.2, -5771.2, 3.12]));
         assert!(w.colour.is_some());

@@ -94,7 +94,7 @@ It takes a folder. The files can be anywhere in it:
 
 | File | Needed |
 |---|---|
-| `vehicles.meta` | Yes. |
+| `vehicles.meta` | Yes, unless the mod replaces a car. |
 | `<model>.yft` | Yes, unless you use `--body`. |
 | `<model>_hi.yft` | No. It has the most detailed level. |
 | `handling.meta` | No. Without it the car drives like the donor. |
@@ -110,6 +110,16 @@ It takes a folder. The files can be anywhere in it:
 | `--car <model>` | the only one | Which car, when the folder has more than one. |
 | `--body <folder>` | convert the `.yft` files | A folder with GTA VI models you made yourself: `mycar.zft`, `mycar_mid.zft` and `mycar_hi.zft`. `.vres` files work too. They can have the new name, the add-on's model name or the donor's name. |
 | `--mods <folder>` | the one of `--layer` | The mods folder. It looks there for a mod that already has the new name. |
+
+### A mod that replaces a car
+
+A mod that puts its model in the place of one of GTA V's cars has `.yft` files and no `vehicles.meta`. Since next, it becomes a new car, and no car of the game is replaced. No car made this way has been driven in the game yet.
+
+- Only the body comes from the mod. The car drives, sounds and seats people like the donor, also when the mod has a `handling.meta`.
+- It takes cars with four wheels and motorbikes. It stops at trucks, trailers and planes.
+- The mod can't say if it is a van. Use `--to boxville` for one.
+- The files are named after GTA V's car, so give yours a name with `--name` and `--shown`.
+- A `dlc.rpf` in the folder stops it, because the whole car can be in there. Take its files out with OpenIV, and then move the `dlc.rpf` out of the folder. Any other `.rpf` is skipped, and the result names it.
 
 ### Example
 
@@ -172,7 +182,7 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 - You need [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6.
 - The game has room for 23 more cars, 350 in all.
 - Installing writes `packs.rpf` and `data.rpf` again. Have about 6 GB free.
-- One kind of material, like the paint, can have 65,000 triangles and 65,000 vertices in a level. When a level has more, it uses a less detailed one and says so.
+- One kind of material, like the paint, can have 65,000 triangles and 65,000 vertices in a level. When the paint has more, it uses a less detailed level. When no level fits, or it's the trim, glass or lamps, it makes that part with fewer triangles. The part gets a little rougher. It says so each time.
 - A `.yft` can be 256 MB. A `.meta` file that is broken or over 4 MB is skipped, and the command names it.
 - Doors, hood and trunk open around the donor's hinges. The command prints how far off each one is.
 - Doors the donor doesn't have stay shut. The banshee has no rear doors.
@@ -197,7 +207,8 @@ On a motorbike, these are different too:
 
 | Error | What to do |
 |---|---|
-| `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, it only replaces a car. Look for an add-on version, or use [`gta5 body`](#gta5-body). |
+| `no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | Do that. If the mod has no `vehicles.meta` at all, move the `dlc.rpf` out of the folder. See [a mod that replaces a car](#a-mod-that-replaces-a-car). |
+| `... is no car with four wheels and no motorbike, and only these can be converted yet` | It's a truck, a trailer, a plane or a boat. Those don't work yet. Since next. |
 | `The directory name is invalid. (os error 267)` | You gave a file. Give the folder. |
 | `no coolcar.yft in it, the car's model.` | Copy the `.yft` files to the folder too. |
 | `... have the same name: move one of them out of the folder` | The mod has the car twice. Keep one version in the folder. |
@@ -219,7 +230,7 @@ On a motorbike, these are different too:
 
 Puts the body of a GTA V car on a car GTA VI has. You get the three model files and nothing else.
 
-Use it for a mod that only replaces a car and has no `vehicles.meta`. You can also use it to make models for a new car that you set up yourself. It's new in 0.10.0. The boxville and the double are donors since 0.11.0.
+Use it to put a GTA V car's body on one of the game's own cars, or to make models for a new car that you set up yourself. It's new in 0.10.0. The boxville and the double are donors since 0.11.0.
 
 It takes the car's `.yft`. A car needs four wheels, on the bones `wheel_lf`, `wheel_rf`, `wheel_lr` and `wheel_rr`. A motorbike needs `wheel_lf` and `wheel_lr`.
 

@@ -8,10 +8,10 @@
 use crate::carplates::{self, Triangle};
 use crate::carwrite::{self, Mesh, Place, Vertex};
 use crate::model::{self, Bone, Geometry, R};
-use crate::{carwheels, modpack, ydr, yft};
+use crate::{carwheels, modpack, pedwrite, thin, ydr, yft};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use vicerpf_core::exe::Exe;
 use vicerpf_core::hash::name64;
@@ -36,6 +36,10 @@ const TAKES: [&[&str]; 4] = [
 /// The most one geometry gets. The writer takes 65,536 vertices and 65,535 triangles.
 const MOST_VERTICES: usize = 65_000;
 const MOST_TRIANGLES: usize = 65_000;
+/// A job with more triangles than this is not made lighter, as that takes too long. What doesn't fit is left out.
+const MANY: usize = 1_000_000;
+/// The most triangles and vertices of the paint and of the trim in the far file, when they have to be made lighter for it.
+const FAR_ROOM: [usize; 2] = [20_000, 8_000];
 
 /// The bones of the panes. Some cars draw these with a trim shader in their lower levels.
 const PANES: [&str; 6] = ["windscreen", "windscreen_r", "window_lf", "window_rf", "window_lr", "window_rr"];
@@ -241,6 +245,48 @@ fn axles(of: &HashMap<&str, [f64; 3]>, whose: &str) -> Result<(Vec<(&'static str
     let base = wheels[0].1[1] - wheels[wheels.len() / 2].1[1];
     ensure!(base.is_finite() && base > 0.5, "the front wheels of {whose} are {base:.2} m in front of the rear ones");
     Ok((wheels, base))
+}
+
+/// What a `.yft` is, by its wheels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Wheels {
+    /// four wheels, and what is between the axles in metres
+    Car(f64),
+    Bike,
+    /// a truck, a trailer, a quad, a bicycle, a plane: nothing here can take its body
+    Other,
+}
+
+/// The names bones of a plane or helicopter have, and no car's.
+const FLIES: [&str; 3] = ["rotor_main", "prop_1", "elevator_l"];
+
+/// What the `.yft` in `d` is by its bones. None for one without wheels: a tuning part, a ped or an object.
+pub(crate) fn by_wheels(d: &[u8]) -> Result<Option<Wheels>> {
+    let bones = yft::bones(d)?;
+    let at = places(&bones);
+    let starts = |s: &str| at.keys().any(|n| n.starts_with(s));
+    if !starts("wheel_") {
+        return Ok(None);
+    }
+    let other = starts("wheel_lm") || starts("wheel_rm") || FLIES.iter().any(|b| at.contains_key(b));
+    let bike = is_bike(&at);
+    Ok(Some(match axles(&at, "it") {
+        _ if other => Wheels::Other,
+        Ok(_) if bike && !starts("pedal_") => Wheels::Bike,
+        Ok((_, base)) if !bike && !at.contains_key("handlebars") => Wheels::Car(base),
+        _ => Wheels::Other,
+    }))
+}
+
+/// `by_wheels` of a file.
+pub(crate) fn wheels_of(p: &Path) -> Result<Option<Wheels>> {
+    file(p).and_then(|d| by_wheels(&d)).with_context(|| p.display().to_string())
+}
+
+/// The one of `donors` whose axles are as far apart as `base`, or the nearest to it.
+pub(crate) fn closest(base: f64, donors: &[&'static str]) -> Option<&'static str> {
+    let off = |name: &str| named(name).map_or(f64::MAX, |d| (d.wheelbase - base).abs());
+    donors.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b)))
 }
 
 fn fit(car: &HashMap<&str, [f64; 3]>, donor: &HashMap<&str, [f64; 3]>) -> Result<Fit> {
@@ -508,6 +554,42 @@ fn cut(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize) -> Cut {
     out
 }
 
+/// A job made lighter, so that all of it is in at most `most` meshes, with at most `room` triangles and vertices in all.
+/// Its parts stay whole and closed, with fewer triangles each. None when it can't get that small.
+fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: usize) -> Option<Cut> {
+    if most == 0 || room == 0 || soup.triangles.len() > MANY {
+        return None;
+    }
+    let vertex = |v: usize| Vertex { position: soup.positions[v], normal: soup.normals[v], tangent: [0.0; 4], uv: [Some(soup.uvs[v]), None, None, None], colours: [None; 2], bone: None };
+    let mut mesh = pedwrite::Mesh {
+        shape: Mesh { vertices: (0..soup.positions.len()).map(vertex).collect(), triangles: soup.triangles.clone() },
+        bones: soup.bones.iter().map(|&b| vec![(b as u32, 1.0)]).collect(),
+    };
+    let (mut triangles, mut vertices) = (room.min(soup.triangles.len()), room);
+    loop {
+        mesh = thin::thin(&mesh, triangles, vertices);
+        let (has, corners) = (mesh.shape.triangles.len(), &mesh.shape.vertices);
+        let less = Soup {
+            positions: corners.iter().map(|v| v.position).collect(),
+            normals: corners.iter().map(|v| v.normal).collect(),
+            uvs: corners.iter().map(|v| v.uv[0].unwrap_or_default()).collect(),
+            bones: mesh.bones.iter().map(|b| b[0].0 as u16).collect(),
+            names: soup.names.clone(),
+            triangles: mesh.shape.triangles.clone(),
+        };
+        let cut = cut(&less, small, most);
+        // a corner can become several vertices there, so what fits is known only now
+        let all: usize = cut.meshes.iter().map(|m| m.vertices.len()).sum();
+        if cut.rest == 0 && has <= room && all <= room {
+            return Some(cut);
+        }
+        if has > triangles || corners.len() > vertices {
+            return None;
+        }
+        (triangles, vertices) = (has * 9 / 10, corners.len() * 9 / 10);
+    }
+}
+
 /// The donor's drawable.
 fn drawable(r: &R) -> Result<usize> {
     r.v(0x18).context("the donor's file has no model")
@@ -732,6 +814,10 @@ struct Level {
     /// Triangles of the car written, by job.
     written: [usize; 4],
     left: Vec<(String, String)>,
+    /// Triangles there was no room for.
+    lost: usize,
+    /// The jobs that were made lighter, each with the triangles it has now and those it had.
+    lighter: Vec<(usize, usize, usize)>,
     others: BTreeMap<String, usize>,
     wheels: usize,
     flat: usize,
@@ -783,6 +869,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
             if done.is_some_and(|d| j <= d) {
                 out.written[j] = n;
             } else if n > 0 {
+                out.lost += n;
                 out.left.push((format!("{} ({n} triangles)", JOBS[j]), why.clone()));
             }
         }
@@ -829,6 +916,7 @@ fn fill(blocks: &mut Vec<u8>, virt: usize, slot: &Slot, jobs: &[Cut; 4], out: &m
             }
         }
         if left > 0 {
+            out.lost += left;
             out.left.push((format!("{} ({left} triangles)", JOBS[j]), why));
         }
     }
@@ -1022,19 +1110,47 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
         let names = numbers(&all[slot.file]);
         let small = |n: &str| names.get(n).is_some_and(|&i| i < 256);
         let mut level = Level::default();
+        // in the far file these are in the paint's geometry
+        let wheels = if slot.file == 2 {
+            let (d, virt) = &files[slot.file];
+            let r = R { d, virt: *virt };
+            Some(wheels(&r, geometry(&r, slot.level, slot.jobs[PAINT][0])?, &all[slot.file])?)
+        } else {
+            None
+        };
+        // whether these go into one geometry with the wheels. Only the far file asks for that
+        let fits_with = |cuts: &[&Cut]| slot.file != 2 || fits(&wheels.iter().chain(cuts.iter().flat_map(|c| &c.meshes)).collect::<Vec<_>>());
         // the far file has the trim in the paint's geometry
         let most = |j: usize| if slot.file == 2 && j == TRIM { 1 } else { slot.jobs[j].len() };
-        // a level whose paint can't be written makes way for the next one
-        for &k in SOURCES[s] {
+        let room = |j: usize| if slot.file == 2 && j <= TRIM { FAR_ROOM[j] } else { most(j) * MOST_TRIANGLES.min(MOST_VERTICES) };
+        // a level whose paint can't be written makes way for the next one. When none has a paint that fits, the first one
+        // whose paint can be made lighter is used
+        let mut order: VecDeque<(usize, bool)> = SOURCES[s].iter().map(|&k| (k, false)).collect();
+        while let Some((k, less)) = order.pop_front() {
             let Some((body, parts)) = source(k).filter(|s| !s.1.is_empty()) else { continue };
             let sorted = sort(body, parts, &fit, &names, slot.shaders[LAMPS] == COVERS);
-            let paint = cut(&sorted.jobs[PAINT], &small, most(PAINT));
+            let had = |j: usize| sorted.jobs[j].triangles.len();
+            let has = |c: &Cut| c.meshes.iter().map(|m| m.triangles.len()).sum::<usize>();
+            let mut made = Vec::new();
+            let mut paint = cut(&sorted.jobs[PAINT], &small, most(PAINT));
+            if less {
+                let Some(cut) = lighter(&sorted.jobs[PAINT], &small, most(PAINT), room(PAINT)) else { continue };
+                made.push((PAINT, has(&cut), had(PAINT)));
+                paint = cut;
+                // it was named as passed over the first time
+                level.left.retain(|l| l.0 != format!("level {}", SOURCE_NAMES[k]));
+            }
+            let full = paint.rest > 0 || !fits_with(&[&paint]);
+            if full && !less {
+                order.push_back((k, true));
+            }
             let why = if sorted.jobs[PAINT].positions.is_empty() {
                 Some("it has no paint".to_string())
             } else if paint.meshes.is_empty() {
                 Some("all its paint is flat or on a wheel".to_string())
-            } else if paint.rest > 0 {
-                Some(format!("its paint has {} triangles. One geometry takes {MOST_TRIANGLES} triangles and {MOST_VERTICES} vertices", sorted.jobs[PAINT].triangles.len()))
+            } else if full {
+                let wheels = if slot.file == 2 { ", with the donor's wheels" } else { "" };
+                Some(format!("its paint has {} triangles. One geometry takes {MOST_TRIANGLES} triangles and {MOST_VERTICES} vertices{wheels}", had(PAINT)))
             } else {
                 None
             };
@@ -1044,7 +1160,15 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
             }
             let mut jobs: [Cut; 4] = std::array::from_fn(|j| if j == PAINT { Cut::default() } else { cut(&sorted.jobs[j], &small, most(j)) });
             jobs[PAINT] = paint;
-            let mut tried = Level { from: Some(k), others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, extras: sorted.extras, ..Level::default() };
+            // what the donor has no room for would be holes, so all of it is made lighter
+            for j in [TRIM, GLASS, LAMPS] {
+                let whole = jobs[j].rest == 0 && (j != TRIM || fits_with(&[&jobs[PAINT], &jobs[TRIM]]));
+                if let Some(cut) = (!whole).then(|| lighter(&sorted.jobs[j], &small, most(j), room(j))).flatten() {
+                    made.push((j, has(&cut), had(j)));
+                    jobs[j] = cut;
+                }
+            }
+            let mut tried = Level { from: Some(k), lighter: made, others: sorted.others, wheels: sorted.wheels, flat: sorted.flat, extras: sorted.extras, ..Level::default() };
             let (blocks, virt) = &mut files[slot.file];
             fill(blocks, *virt, slot, &jobs, &mut tried).with_context(|| format!("{}{} level {}", donor.name, ENDS[slot.file], slot.level))?;
             if tried.from.is_none() {
@@ -1242,6 +1366,9 @@ fn looks(donor: &Donor, done: &Done, roof: bool) -> Vec<String> {
             out.push(format!("{at} still shows the donor's own body"));
             continue;
         };
+        for &(j, has, had) in level.lighter.iter().filter(|l| level.written[l.0] > 0) {
+            out.push(format!("{at}: {had} triangles of {} don't fit, so it was made with {has}. That is a little rougher", JOBS[j]));
+        }
         // a windscreen that goes away a few metres off is easy to see, and what could not be written is listed as left out
         for j in [GLASS, LAMPS] {
             let gone = level.written[j] == 0 && !level.left.iter().any(|l| l.0.starts_with(JOBS[j]));
@@ -1293,12 +1420,13 @@ fn left(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, done: &Done) -> 
 /// The largest `.yft` that is read. A car's is far smaller.
 const LARGEST: u64 = 256 << 20;
 
+fn file(p: &Path) -> Result<Vec<u8>> {
+    ensure!(std::fs::metadata(p)?.len() <= LARGEST, "it is over {} MB, too large for a car", LARGEST >> 20);
+    Ok(std::fs::read(p)?)
+}
+
 fn load(p: &Path) -> Result<yft::Body> {
-    let read = || {
-        ensure!(std::fs::metadata(p)?.len() <= LARGEST, "it is over {} MB, too large for a car", LARGEST >> 20);
-        yft::body(&std::fs::read(p)?)
-    };
-    read().with_context(|| p.display().to_string())
+    file(p).and_then(|d| yft::body(&d)).with_context(|| p.display().to_string())
 }
 
 /// A car's body on a donor, for a command that writes the files itself.
@@ -1307,6 +1435,21 @@ pub struct Made {
     pub files: Vec<(&'static str, Vec<u8>)>,
     pub looks: Vec<String>,
     pub left: Vec<(String, String)>,
+    pub came: Came,
+}
+
+/// How a body came over.
+#[derive(Clone, Copy, Debug)]
+pub struct Came {
+    /// how big it is now, 1.0 for its own size
+    pub size: f64,
+    /// the part of its triangles there was no room for, seen from close up: 0.0 for none
+    pub lost: f64,
+}
+
+/// The part of the closest level's triangles there was no room for.
+fn lost(levels: &[Level]) -> f64 {
+    levels.iter().find(|l| l.from.is_some()).map_or(0.0, |l| l.lost as f64 / (l.lost + l.written.iter().sum::<usize>()).max(1) as f64)
 }
 
 /// What `vicerpf gta5 body` makes of `yft` and its `_hi.yft`, for a car that never has the donor's own roof on.
@@ -1315,7 +1458,8 @@ pub fn make(exe: &Exe, yft: &Path, hi: Option<&Path>, donor: &str, game: &Path) 
     let (donor, _) = choose(&car, Some(donor))?;
     let done = convert(&car, more.as_ref(), donor, stock(exe, game, donor)?).with_context(|| yft.display().to_string())?;
     let (looks, left) = (looks(donor, &done, false), left(&car, more.as_ref(), donor, &done));
-    Ok(Made { files: ENDS.into_iter().zip(done.files).collect(), looks, left })
+    let came = Came { size: done.fit.scale, lost: lost(&done.levels) };
+    Ok(Made { came, files: ENDS.into_iter().zip(done.files).collect(), looks, left })
 }
 
 /// `vicerpf gta5 body`: writes the three files, and says how well the car fits and what was left out.
@@ -1549,6 +1693,37 @@ mod tests {
             assert!(e.contains(name) && e.ends_with("These can: banshee and boxville, and double for a motorbike"), "{e}");
         }
         assert!(["banshee", "Stanier", "boxville", "double"].iter().all(|d| check_donor(d).is_ok()));
+    }
+
+    #[test]
+    fn the_wheels_say_what_it_is() {
+        let of = |names: &[&str]| {
+            let at = |n: &str| if n.starts_with("wheel_") { [if n.contains("_l") { -0.75 } else { 0.75 }, if n.ends_with('f') { 1.5 } else { -1.25 }, 0.25] } else { [0.0; 3] };
+            let mut bones = vec![("chassis", -1, [0.0; 3])];
+            bones.extend(names.iter().map(|n| (*n, 0, at(n))));
+            by_wheels(&yft::tests::only_bones(&bones)).unwrap()
+        };
+        let and = |more: &[&'static str]| of(&[&WHEELS[..], more].concat());
+        assert_eq!(and(&["bonnet"]), Some(Wheels::Car(2.75)));
+        assert_eq!(of(&TWO_WHEELS), Some(Wheels::Bike));
+        assert_eq!(of(&["wheel_lf", "wheel_lr", "handlebars"]), Some(Wheels::Bike));
+        assert_eq!(of(&["wheel_lf", "wheel_lr", "pedal_l"]), Some(Wheels::Other));
+        for more in ["wheel_lm1", "wheel_rm", "handlebars", "rotor_main", "prop_1", "elevator_l"] {
+            assert_eq!(and(&[more]), Some(Wheels::Other), "{more}");
+        }
+        // a trailer, and three wheels
+        assert_eq!(of(&["wheel_lr", "wheel_rr"]), Some(Wheels::Other));
+        assert_eq!(of(&["wheel_lf", "wheel_lr", "wheel_rr"]), Some(Wheels::Other));
+        // a tuning part has the car's name for its own bone at most
+        assert_eq!(of(&["bumper_f"]), None);
+        assert!(by_wheels(b"RSC7").is_err());
+    }
+
+    #[test]
+    fn the_nearest_of_the_donors_is_picked() {
+        let pick = |base| closest(base, &["banshee", "boxville"]);
+        assert_eq!([1.9, 2.75, 3.0, 3.25, 4.5].map(pick), [Some("banshee"), Some("banshee"), Some("banshee"), Some("boxville"), Some("boxville")]);
+        assert_eq!(closest(2.75, &[]), None);
     }
 
     /// The size is looked at first: the whole file would go into memory.
@@ -1825,6 +2000,43 @@ mod tests {
         assert_eq!((empty.meshes.len(), empty.rest), (0, 0));
     }
 
+    /// What doesn't fit gets fewer triangles, and no holes.
+    #[test]
+    fn a_job_too_large_is_made_lighter_and_stays_closed() {
+        let sheet = thin::tests::sheet(20).shape;
+        let half = sheet.vertices.len() / 2;
+        let s = Soup {
+            positions: sheet.vertices.iter().map(|v| v.position).collect(),
+            normals: sheet.vertices.iter().map(|v| v.normal).collect(),
+            uvs: sheet.vertices.iter().map(|v| v.uv[0].unwrap()).collect(),
+            bones: (0..sheet.vertices.len()).map(|v| (v >= half) as u16).collect(),
+            names: ["bodyshell", "door_dside_f"].map(str::to_string).to_vec(),
+            triangles: sheet.triangles,
+        };
+        assert_eq!(s.triangles.len(), 800);
+        let Cut { meshes, rest } = lighter(&s, &|_| true, 1, 400).unwrap();
+        let mesh = &meshes[0];
+        assert!(rest == 0 && meshes.len() == 1 && mesh.triangles.len() <= 400 && mesh.vertices.len() <= 400);
+        assert!(mesh.triangles.len() > 300, "{}", mesh.triangles.len());
+        let mut area = 0.0;
+        for t in &mesh.triangles {
+            let v = t.map(|v| &mesh.vertices[v as usize]);
+            let face = cross(sub(v[1].position, v[0].position), sub(v[2].position, v[0].position));
+            assert!(face[2] > 0.0, "a triangle turned over");
+            area += face[2] / 2.0;
+            assert!(v[0].bone == v[1].bone && v[1].bone == v[2].bone);
+        }
+        assert!((area - 1.0).abs() < 1e-6, "{area}");
+        // each half still has its own part of the picture
+        for v in &mesh.vertices {
+            let right = v.bone.as_deref() == Some("door_dside_f");
+            let uv = v.uv[1].unwrap();
+            assert!((uv[0] - v.position[0] * 0.4 - if right { 0.2 } else { 0.0 }).abs() < 1e-9 && (uv[1] - v.position[1]).abs() < 1e-9, "{uv:?}");
+        }
+        // there is no room at all, or too little for any shape
+        assert!(lighter(&s, &|_| true, 0, 400).is_none() && lighter(&s, &|_| true, 1, 0).is_none() && lighter(&s, &|_| true, 1, 1).is_none());
+    }
+
     /// A donor with one model of two geometries, whose second one takes the paint.
     const ONE: Slot = Slot { file: 0, level: 0, jobs: [&[(0, 1)], &[], &[], &[]], shaders: [7, 0, 0, 0] };
 
@@ -1920,6 +2132,42 @@ mod tests {
         }
     }
 
+    /// A bike with more paint than any geometry takes, and no lower level, is whole in every file.
+    #[test]
+    fn a_body_with_too_many_triangles_is_made_lighter() {
+        let mut stock = donor();
+        let mut put = |o: usize, b: &[u8]| stock[o..o + b.len()].copy_from_slice(b);
+        for (i, (name, y)) in [("bodyshell", 0.0f32), ("wheel_lf", 1.0), ("wheel_lr", -1.0)].into_iter().enumerate() {
+            put(0xB80 + 0x10 * i, format!("{name}\0").as_bytes());
+            let bone = carwrite::tests::VIRT + 0x50 * i;
+            for (k, c) in [0.0, 0.0, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, 1.0, 1.0].into_iter().enumerate() {
+                put(bone + 4 * k, &f32::to_le_bytes(c));
+            }
+        }
+        let slot = |file| Slot { file, ..ONE };
+        let bike = Donor { name: "made_up", archive: "", folds: false, bike: true, wheelbase: 2.0, slots: [slot(0), slot(1), slot(1), slot(2)] };
+        let sheet = |shader, n| {
+            let mesh = thin::tests::sheet(n).shape;
+            part(shader, 0, mesh.vertices.iter().map(|v| v.position.map(|c| c as f32)).collect(), mesh.triangles.into_iter().flatten().collect(), None)
+        };
+        let mut car = yft::Body { bones: frame(1.0, -1.0), shaders: ["vehicle_paint1", "vehicle_mesh"].map(str::to_string).to_vec(), levels: Default::default(), wheels: Vec::new() };
+        car.levels[0] = vec![sheet(0, 182), sheet(1, 152)];
+        let done = convert(&car, None, &bike, vec![(stock, JOINTED); 3]).unwrap();
+        assert_eq!(done.levels.len(), 4);
+        for (level, room) in done.levels.iter().zip([MOST_TRIANGLES, MOST_TRIANGLES, MOST_TRIANGLES, FAR_ROOM[PAINT]]) {
+            assert!(level.from == Some(0) && level.lighter[0] == (PAINT, level.written[PAINT], 66_248), "{:?}", level.lighter);
+            assert!(level.written[PAINT] <= room && level.written[PAINT] > room * 8 / 10, "{:?}", level.written);
+            // the level was passed over at first, and that is not said any more
+            assert!(level.left.iter().all(|l| l.0.starts_with("trim")), "{:?}", level.left);
+        }
+        // this donor has a place for the trim only in the far file, beside the paint
+        let far = &done.levels[3];
+        assert!(far.left.is_empty() && far.lost == 0 && far.lighter[1] == (TRIM, far.written[TRIM], 46_208), "{:?} {:?}", far.left, far.lighter);
+        assert!((1..=FAR_ROOM[TRIM]).contains(&far.written[TRIM]));
+        let text = looks(&bike, &done, true).join("\n");
+        assert!(text.contains(&format!("46208 triangles of trim don't fit, so it was made with {}. That is a little rougher", far.written[TRIM])), "{text}");
+    }
+
     /// The reason is that of the triangles left out, not of a geometry that was passed over on the way.
     #[test]
     fn the_reason_belongs_to_what_was_left_out() {
@@ -1930,6 +2178,11 @@ mod tests {
         // the first geometry can't have it
         assert_eq!(level.puts[0].at, (0, 1));
         assert_eq!(level.left, [("paint (5 triangles)".to_string(), "the donor has no more geometries for it".to_string())]);
+        // 12 of the box are in it. A level the donor kept doesn't count, nor do the ones after the closest
+        assert_eq!((level.written[PAINT], level.lost), (12, 5));
+        let far = Level { from: Some(1), lost: 9, ..Level::default() };
+        assert_eq!(lost(&[Level { lost: 3, ..Level::default() }, level, far]), 5.0 / 17.0);
+        assert_eq!((lost(&[]), lost(&[Level { from: Some(0), ..Level::default() }])), (0.0, 0.0));
     }
 
     /// A mesh too large for any geometry is tried once.

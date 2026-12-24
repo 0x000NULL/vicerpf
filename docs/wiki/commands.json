@@ -1208,12 +1208,12 @@
   },
   "gta5 addon": {
    "since": "0.10.0",
-   "about": "Write a mod that adds a GTA V add-on car or motorbike as a new one: its converted body, its own handling and the values of its vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound",
+   "about": "Write a mod that adds a GTA V add-on car or motorbike as a new one: its converted body, its own handling and the values of its vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound. A mod that replaces a car has only the body, so everything else is the game car's",
    "usage": "vicerpf gta5 addon [OPTIONS] --to <TO> --game <GAME> --out <OUT> <DIR>",
    "arguments": [
     {
      "name": "<DIR>",
-     "text": "The add-on car's folder, with its .meta files anywhere in it"
+     "text": "The car's folder, with its .yft and .meta files anywhere in it"
     }
    ],
    "options": [
