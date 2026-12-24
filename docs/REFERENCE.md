@@ -1703,8 +1703,15 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   The point is one of GTA VI, at the ceiling. In the game, the lamps lit the rooms of a house at night, both the ones hung
   with `--lamp` and the ones at the spots the command finds. In our last run, all 7 rooms were lit on the first
   visit, and again after the player had gone 480 m away and come back. That was one house.
-- Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Leave those out with
-  `--skip <folder or file>`, as in `--skip vanilla`. The command names collision that reaches far past the models.
+- Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. Only the part of a mod's ground
+  within about 1 m of its models goes in, and GTA VI's own ground is past that. The command says how many square metres
+  that is. An interior's collision stays whole. `--whole-ground` keeps all of the ground, and then the command names
+  collision that reaches far past the models. Leave a folder or file out with `--skip`, as in `--skip vanilla`. The cut
+  has not been tried in the game yet.
+- The command checks that the floors of the models have collision under them, at most 1 m down. A line that starts with
+  `WARNING:` says where you could fall through: a model with more than 20 square metres of floor and nothing under over
+  half of it, or a `.ybn` that is left out. The check doesn't look at the floors of models that are left out. The window
+  doesn't add a map with such a line.
 - A map can have up to 4,096 collision files and 512 MB of collision, with a copy for each place an interior stands. With
   more, the command stops and writes nothing.
 - Trees and grass of the game stay where they are, also inside a house. Pick a clear spot.

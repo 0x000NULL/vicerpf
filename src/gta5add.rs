@@ -479,10 +479,13 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
             }
-            let notes = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, out: &out })?;
+            let notes = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out: &out })?;
             // GTA V's ground under the map would lie over the whole place
-            if let Some(n) = notes.into_iter().find(|n| n.contains(mapmod::OWN_GROUND)) {
+            if let Some(n) = notes.iter().find(|n| n.contains(mapmod::OWN_GROUND)).cloned() {
                 return Err(fail("This map brings GTA V's own ground along, so it can't be added.", Some(n)));
+            }
+            if let Some(n) = notes.into_iter().find(|n| n.starts_with(mapmod::FALLS)) {
+                return Err(fail("You could fall through this map, so it can't be added.", Some(n)));
             }
             Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, _gone: None })
         }

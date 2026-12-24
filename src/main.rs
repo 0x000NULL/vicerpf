@@ -24,6 +24,7 @@ mod handling;
 mod gta5files;
 mod gta5mod;
 mod gta5prop;
+mod groundcut;
 mod gui;
 mod hashtool;
 mod heightmap;
@@ -341,6 +342,9 @@ enum Gta5Cmd {
         /// ceiling of its own model
         #[arg(long, conflicts_with = "lamp")]
         no_lamps: bool,
+        /// Keep all of the mod's ground. Without this only what is within about 1 m of its models goes in
+        #[arg(long)]
+        whole_ground: bool,
         /// The new folder to write, not in the game folder
         #[arg(short, long)]
         out: PathBuf,
@@ -1722,7 +1726,7 @@ fn run(cli: Cli) -> Result<()> {
         },
         Cmd::Gta5 { cmd: Gta5Cmd::Handling { meta, game: Some(game), exact, pair, out, .. } } => handling::print(&ctx, &game, &meta, &out, exact, &pair),
         Cmd::Gta5 { cmd: Gta5Cmd::AddonPed { ped, pick, all, to, name, wear, yft, ytd, game, out, install, mods } } => ydd::addon(&ctx, &ydd::Addon { install: install.then(|| mods_root(&mods)).transpose()?.as_deref(), ped: &ped, pick: pick.as_deref(), all, to: to.as_deref(), name: name.as_deref(), wear: &wear, yft: yft.as_deref(), ytd: ytd.as_deref(), game: &game, out: &out }),
-        Cmd::Gta5 { cmd: Gta5Cmd::AddonMap { folder, game, gta5, name, at, from, turn, skip, lamp, no_lamps, out } } => mapmod::addon(&ctx, &mapmod::Ask { folder: &folder, game: &game, gta5: gta5.as_deref(), name: &name, at, from, turn, skip: &skip, lamps: &lamp, no_lamps, out: &out }).map(drop),
+        Cmd::Gta5 { cmd: Gta5Cmd::AddonMap { folder, game, gta5, name, at, from, turn, skip, lamp, no_lamps, whole_ground, out } } => mapmod::addon(&ctx, &mapmod::Ask { folder: &folder, game: &game, gta5: gta5.as_deref(), name: &name, at, from, turn, skip: &skip, lamps: &lamp, no_lamps, whole_ground, out: &out }).map(drop),
         Cmd::Gta5 { cmd: Gta5Cmd::Ls { .. } | Gta5Cmd::Handling { .. } | Gta5Cmd::Textures { .. } | Gta5Cmd::Model { .. } | Gta5Cmd::Map { .. } | Gta5Cmd::Place { .. } | Gta5Cmd::Collision { .. } | Gta5Cmd::Car { .. } | Gta5Cmd::Body { .. } | Gta5Cmd::Ped { .. } } => unreachable!("handled before the game is looked for"),
         Cmd::Update { .. } | Cmd::Fit { .. } | Cmd::Texture { .. } => unreachable!("handled before the game is looked for"),
         Cmd::Map { what, dir, out } => match what.as_str() {

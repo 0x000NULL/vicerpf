@@ -118,7 +118,7 @@ Read these lines before you go on:
 
 - **`in GTA VI it goes from ... to ...`** are two opposite corners of the map. This one is 16 m by 19 m, and 6.5 m high. Check that your spot has that much room.
 - **`left out:`** is what won't be there. [Models that are GTA V's own](#models-that-are-gta-vs-own) is about the first line.
-- **`WARNING: the mod has no collision that fits, so you may fall through its floors`** means what it says. Look for a `.ybn` in the mod that you didn't copy.
+- **`WARNING: the mod has no collision that fits, so you may fall through its floors`** means what it says. Look for a `.ybn` in the mod that you didn't copy. Any other line that starts with `WARNING:` also says where you could fall through.
 
 ### Turn it
 
@@ -132,13 +132,9 @@ The mod gets the name of that folder. If you keep this one, type `my_place2` in 
 
 ### Leave a part out
 
-Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. You don't want that ground in GTA VI. The command tells you when collision reaches far past the models:
+Many mods bring changed copies of GTA V's own maps, with the ground of a whole block. You don't want all of that ground in GTA VI. Since next, only the part within about 1 m of the mod's models goes in, and `--whole-ground` keeps all of it.
 
-```
-  street_ground.ybn reaches 141 m past the models. If it is GTA V's own ground, leave it out with --skip street_ground.ybn
-```
-
-Run it again with `--skip` and the name of the file, or of a folder in the mod:
+To leave a changed copy out altogether, run it again with `--skip` and the name of the file, or of a folder in the mod:
 
 ```bat
 vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 --skip vanilla -o my_place3
@@ -238,7 +234,7 @@ In the game:
 |---|---|
 | The game stops when it starts | Get mod loader v0.2.6 or newer, as in [Get ready](#get-ready). One older than v0.2.6 can't open the map. |
 | Nothing is there | Check that both parts are in. `vicerpf mod list --mods "%LOCALAPPDATA%\larp\mods"` has to show the map, and `rpf\pack\v\v.rpf` has to be in the same mods folder. |
-| You fall through the floor | The mod has no collision for it, or you left it out with `--skip`. |
+| You fall through the floor | The mod has no collision for it, or you left it out with `--skip`. Look for a line with `WARNING:` in what the command printed. |
 | You walk through a wall or a door | The model has no collision that the game uses. The command names those models. |
 | Something is plain grey | Its picture isn't in the mod. The command names the picture. If it's GTA V's own, [export the `.ytd` that has it](#models-that-are-gta-vs-own). |
 | A room is dark | Hang a lamp there with [`--lamp`](gta5-map-commands.md#lamps). |

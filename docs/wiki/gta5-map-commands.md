@@ -54,6 +54,18 @@ vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,
 | `--gta5 <folder>` | none | A folder with files you exported from your own GTA V. It takes the ones the map uses and the mod doesn't have. Since 0.12.0. |
 | `--lamp <x,y,z>` | see [Lamps](#lamps) | Hangs one of the game's ceiling lamps at a point of GTA VI, in place of the ones the command finds a spot for. Can be given more than once. |
 | `--no-lamps` | off | Hangs no lamps. Since 0.12.0. |
+| `--whole-ground` | off | Keeps all of the mod's ground, also far from its models. See [Ground](#ground). Since next. |
+
+### Ground
+
+Many mods bring the ground of a whole GTA V block. Since next, only the part within about 1 m of the mod's models goes in. Past that you stand on GTA VI's own ground. The command says how many square metres went in.
+
+- An interior's collision always stays whole.
+- `--whole-ground` keeps all of the ground.
+- The command also checks that the models' floors have collision at most 1 m under them. A line that starts with `WARNING:` says where you could fall through.
+- It doesn't check floors of models that are left out, such as GTA V's own.
+
+The cut hasn't been tried in the game yet.
 
 ### Lamps
 
@@ -125,6 +137,7 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 | `it has no .ymap file. Take the files out of its .rpf or .oiv first, and give that folder` | Take them out with OpenIV. |
 | `no map file of it reads:` | It names the first file and why. Check that you have the version for GTA V Legacy. |
 | `the maps place nothing that can be built` | It says what was left out and lists GTA V's own models. Export those, and give them with `--gta5`. |
+| `the mod's ground can't be cut to its models` | The map is too large for that. `--whole-ground` keeps all of the ground. |
 | `it has none of the files this looks for` | The `--gta5` folder has no exported files in it. Give the one you exported to, not GTA V's own folder. |
 | `are the same, or one is inside the other` | Put GTA V's files in a folder of their own, outside the mod's. |
 | `the --gta5 folder has files that don't agree` | It names both files. Keep the one from the newest update and move the other out. |
@@ -141,8 +154,12 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 | It says | What it means |
 |---|---|
 | `WARNING: the mod has no collision that fits, so you may fall through its floors` | No `.ybn` matches the map, and no model has collision inside. |
-| `only 2 of 5 models have collision, so check the floors` | The rest can be walked through. |
-| `reaches 141 m past the models` | That `.ybn` is most likely GTA V's own ground. Leave it out with `--skip`. |
+| `WARNING: the mod has no collision under the floors of these models` | You fall through them. Each has more than 20 square metres of floor, and over half of it has nothing under it. Look for a `.ybn` that you didn't copy. |
+| `because no model of the mod is within about 1 m of it` | The whole `.ybn` is left out. It can be the floor of one of GTA V's own models. `--whole-ground` keeps it. |
+| `WARNING: the floors were not checked` | The map is too large for the check. Try the floors yourself. |
+| `some floor or roof has no collision right under it` | It names the models and how many square metres. Often it's a roof or a table. |
+| `square metres of ground and walls` | How much of the mod's ground is in. See [Ground](#ground). |
+| `reaches 141 m past the models` | You get this with `--whole-ground`. That `.ybn` is most likely GTA V's own ground. Leave it out with `--skip`. |
 | `it has collision inside, but its .ytyp does not name it, so you walk through it` | The mod didn't turn that model's collision on. |
 | `no map of the mod places` | The model takes the place of one of GTA V's. Export the `.ymap` of GTA V that has it into the mod's folder, not the `--gta5` one. |
 | `so what they are on is plain grey` | Those pictures aren't in the mod. If they're GTA V's own, export the `.ytd` that has them and the gtxd file into the `--gta5` folder. |

@@ -3,6 +3,7 @@
 //! model of the game changes. An interior comes as its models and its collision, not as rooms.
 
 use crate::carwrite::Mesh;
+use crate::groundcut::{Face, Ground, Near, tops};
 use crate::gta5files::Files;
 use crate::model::Geometry;
 use crate::newped::{archive, archive_with, item, named, pack_installed, pack_texts, write_folder};
@@ -25,6 +26,8 @@ const PACK: &str = "v";
 const PACK_FILE: &str = "own/rpf/pack/v/v.rpf";
 /// In the note about collision that reaches far past the models. The window looks for it.
 pub(crate) const OWN_GROUND: &str = "m past the models. If it is GTA V's own ground";
+/// What the notes start with that say you could fall through the map. The window looks for it.
+pub(crate) const FALLS: &str = "WARNING: ";
 /// Where it goes in a mods folder.
 pub(crate) const IN_MODS: &str = "rpf/pack/v/v.rpf";
 const INSTALL: &str = "package/appdata0.rpf/install.dat.patch.json";
@@ -72,6 +75,10 @@ const SEEN: f32 = 60.0;
 
 /// How far past the models a mod's ground may reach before the command says so, in metres.
 const FAR: f32 = 50.0;
+
+/// A model may have this many square metres of floor with nothing under them. With more it counts as one you fall through
+/// when they are over half of its floor.
+const BARE: f32 = 20.0;
 
 /// The sizes the game's own pictures of props have.
 const SIZES: [(u32, u32); 12] = [
@@ -121,6 +128,8 @@ pub struct Ask<'a> {
     /// where to hang a lamp of the game, in GTA VI. Without any, one hangs at each light of the mod that is under a ceiling
     pub lamps: &'a [[f32; 3]],
     pub no_lamps: bool,
+    /// keep the ground that is far from the models too
+    pub whole_ground: bool,
     pub out: &'a Path,
 }
 
@@ -605,6 +614,8 @@ struct Piece {
     radius: f32,
     /// the bytes the model's collision takes, when it is in this one
     solid: Option<u64>,
+    /// what it shows
+    faces: Vec<Face>,
 }
 
 /// Where the collision that goes into a model comes from.
@@ -645,11 +656,15 @@ fn solid_for<'a>(m: &'a Mod, model: u32, types: &[Option<&Archetype>], inside: b
     }
 }
 
-/// The box of the collision in `made`, a file of GTA VI.
-fn ground_box(made: &[u8]) -> Result<Box3> {
+/// The collision in `made`, a file of GTA VI.
+fn ground_of(made: &[u8]) -> Result<Vec<bound::Mesh>> {
     let (virt, blocks) = modpack::resource_file(made.to_vec());
-    let ground = bound::meshes(&blocks, virt.unwrap_or(blocks.len() as u64) as usize)?;
-    Ok(ground.iter().flat_map(|x| &x.positions).fold(place::NOTHING, |b, p| place::join(b, (*p, *p))))
+    bound::meshes(&blocks, virt.unwrap_or(blocks.len() as u64) as usize)
+}
+
+/// The box around some collision.
+fn ground_box(ground: &[bound::Mesh]) -> Box3 {
+    ground.iter().flat_map(|x| &x.positions).fold(place::NOTHING, |b, p| place::join(b, (*p, *p)))
 }
 
 /// How far two boxes are from each other along the axis where that is most, 0 when they touch.
@@ -667,15 +682,59 @@ fn not_too_much(files: impl Iterator<Item = u64>, in_props: u64) -> Result<()> {
     Ok(())
 }
 
-/// What to say about the floors of a map with `files` collision files of its own, when `solid` of its `models` have
-/// collision inside.
-fn floors(files: usize, solid: usize, models: usize) -> Option<String> {
-    match solid {
-        _ if files > 0 => None,
-        0 => Some("WARNING: the mod has no collision that fits, so you may fall through its floors".into()),
-        n if n < models => Some(format!("only {n} of {models} models have collision, so check the floors")),
-        _ => None,
+/// Where the point `p` of a model lands in GTA VI, when it stands at `s`.
+fn put(s: &Stand, spot: &Spot, p: [f32; 3]) -> [f32; 3] {
+    let v = place::turned(s.rotation, [p[0] * s.scale[0], p[1] * s.scale[0], p[2] * s.scale[1]]);
+    spot.point(std::array::from_fn(|k| s.position[k] + v[k]))
+}
+
+/// The floors of a model at all its places: its name, their square metres, and how many of those have nothing under them.
+type Floor = (String, f32, f32);
+
+/// The floors that `props` show, over the collision `held` of the map and what is in the props.
+fn floors(m: &Mod, stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, held: &[Face]) -> Result<Vec<Floor>> {
+    let mut ground = Ground::default();
+    held.iter().try_for_each(|f| ground.add(f))?;
+    for (model, l) in props {
+        for p in l.iter().filter(|p| p.solid.is_some()) {
+            let at = R { d: &p.blocks, virt: p.virt }.ptr(INSIDE)?.context("its collision is gone")?;
+            let own = bound::meshes_at(&p.blocks, p.virt, at)?;
+            for s in stands.iter().filter(|s| s.model == *model) {
+                let there = own.iter().map(|o| bound::Mesh {
+                    positions: o.positions.iter().map(|v| put(s, spot, *v)).collect(),
+                    triangles: Vec::new(),
+                    prims: o.prims.iter().map(|q| bound::Prim { radius: q.radius * s.scale[0].abs(), ..*q }).collect(),
+                });
+                tops(&there.collect::<Vec<_>>()).iter().try_for_each(|f| ground.add(f))?;
+            }
+        }
     }
+    let mut out = Vec::new();
+    for (model, l) in props.iter().filter(|x| !x.1.is_empty()) {
+        let (mut all, mut bare) = (0.0, 0.0);
+        for s in stands.iter().filter(|s| s.model == *model) {
+            for f in l.iter().flat_map(|p| &p.faces) {
+                let (a, b) = ground.under(&f.map(|v| put(s, spot, v)))?;
+                (all, bare) = (all + a, bare + b);
+            }
+        }
+        out.push((m.models[model].0.clone(), all, bare));
+    }
+    Ok(out)
+}
+
+/// What to say about the floors.
+fn gaps(floors: &[Floor]) -> Vec<String> {
+    let (falls, rest): (Vec<_>, Vec<_>) = floors.iter().filter(|f| f.2 >= 1.0).partition(|f| f.2 > BARE && f.2 * 2.0 > f.1);
+    let say = |l: &[&Floor]| some(&l.iter().map(|(n, all, bare)| format!("{n} ({bare:.0} of {all:.0} square metres)")).collect::<Vec<_>>());
+    let mut out = Vec::new();
+    if !falls.is_empty() {
+        out.push(format!("{FALLS}the mod has no collision under the floors of these models, so you fall through them: {}", say(&falls)));
+    }
+    if !rest.is_empty() {
+        out.push(format!("some floor or roof has no collision right under it: {}", say(&rest)));
+    }
+    out
 }
 
 /// Points the prop's three texture parameters at its own pictures.
@@ -739,7 +798,7 @@ fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], don
         Solid::Model => solid = Some((d.clone(), None)),
         Solid::File(stem, path) => {
             let d = std::fs::read(path)?;
-            lies = zbn::convert(&d, &bound::IDENTITY).and_then(|x| ground_box(&x.0)).ok().map(|b| (stem, b));
+            lies = zbn::convert(&d, &bound::IDENTITY).and_then(|x| ground_of(&x.0)).ok().map(|g| (stem, ground_box(&g)));
             solid = Some((d, Some(joaat(stem))));
         }
         Solid::Unused => notes.push(format!("{name}: it has collision inside, but its .ytyp does not name it, so you walk through it")),
@@ -801,7 +860,8 @@ fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], don
                 Err(e) => notes.push(format!("{name}: its own collision is left out, so you fall through it: {e:#}")),
             }
         }
-        out.push(Piece { name: format!("{stem}_{}", out.len() + 1), picture, blocks, virt, bounds, centre, radius, solid: has });
+        let faces = mesh.triangles.iter().map(|t| t.map(|v| mesh.vertices[v as usize].position.map(|c| c as f32))).collect();
+        out.push(Piece { name: format!("{stem}_{}", out.len() + 1), picture, blocks, virt, bounds, centre, radius, solid: has, faces });
     }
     if solid.is_some() {
         notes.push(format!("{name}: none of its parts could be converted, so its collision is left out too"));
@@ -816,10 +876,13 @@ fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], don
     Ok((out, from))
 }
 
+/// A collision file of the mod: its name and path, where it goes, and whether it is ground, not an interior's.
+type Solids = Vec<(String, PathBuf, Spot, bool)>;
+
 /// Whether the collision in `d` was made for its place on the GTA V map and not around a model's own zero point: its middle
 /// is among the models, which are in `map`, and it is far from GTA V's zero point.
 fn on_the_map(d: &[u8], spot: Spot, map: Box3) -> Result<bool> {
-    let g = ground_box(&zbn::convert(d, &spot.matrix())?.0)?;
+    let g = ground_box(&ground_of(&zbn::convert(d, &spot.matrix())?.0)?);
     let zero = spot.point([0.0; 3]);
     let middle = |k: usize| (g.0[k] + g.1[k]) / 2.0;
     Ok((0..3).all(|k| (map.0[k]..=map.1[k]).contains(&middle(k))) && apart(g, (zero, zero)) > FAR)
@@ -827,7 +890,7 @@ fn on_the_map(d: &[u8], spot: Spot, map: Box3) -> Result<bool> {
 
 /// The collision files of the mod, each at its spot: the ground's where the map is, an interior's with the interior. Those
 /// of `used` are in their models already. `map` is the box of the models at `spot`.
-fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, map: Box3, left: &mut Left) -> Vec<(String, PathBuf, Spot)> {
+fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, map: Box3, left: &mut Left) -> Solids {
     let of = |inside: bool| -> HashSet<u32> {
         let kind = m.types.values().filter(|a| a.interior.is_some() == inside);
         kind.flat_map(|a| if inside { vec![a.name, a.physics] } else { vec![a.physics] }).filter(|h| *h != 0).collect()
@@ -848,7 +911,7 @@ fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, map: Box3, l
         if interiors.contains(&hash) {
             let here = rooms.iter().filter(|r| r.archetype == hash || m.types[&r.archetype].physics == hash);
             let n = out.len();
-            out.extend(here.map(|r| (stem.clone(), path.clone(), Spot { from: [0.0; 3], at: spot.point(r.position), turn: spot.turn + r.yaw })));
+            out.extend(here.map(|r| (stem.clone(), path.clone(), Spot { from: [0.0; 3], at: spot.point(r.position), turn: spot.turn + r.yaw }, false)));
             if out.len() == n {
                 *left.entry("collision files of interiors that no map places".into()).or_default() += 1;
             }
@@ -859,7 +922,7 @@ fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, map: Box3, l
         {
             *left.entry("collision files of models that are not in the map, could not be converted or have other collision already".into()).or_default() += 1;
         } else {
-            out.push((stem.clone(), path.clone(), spot));
+            out.push((stem.clone(), path.clone(), spot, true));
         }
     }
     out
@@ -1053,9 +1116,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
     }
     let b = stands.iter().flat_map(|s| props.get(&s.model).into_iter().flatten().map(move |p| (s, p))).fold(place::NOTHING, |b, (s, p)| {
         (0..8).fold(b, |b, i| {
-            let c: [f32; 3] = std::array::from_fn(|k| if i >> k & 1 == 0 { p.bounds.0[k] } else { p.bounds.1[k] } * s.scale[usize::from(k == 2)]);
-            let v = place::turned(s.rotation, c);
-            let v = spot.point(std::array::from_fn(|k| s.position[k] + v[k]));
+            let v = put(s, &spot, std::array::from_fn(|k| if i >> k & 1 == 0 { p.bounds.0[k] } else { p.bounds.1[k] }));
             place::join(b, (v, v))
         })
     });
@@ -1063,15 +1124,37 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
     let grounds = solids(&m, &rooms, &used, spot, b, &mut left);
     // one that is gone is reported below
     not_too_much(grounds.iter().map(|g| std::fs::metadata(&g.1).map_or(0, |f| f.len())), in_props)?;
+    // a mod's ground can be a changed copy of GTA V's, of a whole block. What is near the models is what they need
+    let cut = !ask.whole_ground && grounds.iter().any(|g| g.3);
+    let mut near = Near::default();
+    for s in stands.iter().filter(|_| cut) {
+        for f in props.get(&s.model).into_iter().flatten().flat_map(|p| &p.faces) {
+            near.add(&f.map(|v| put(s, &spot, v))).context("the mod's ground can't be cut to its models: --whole-ground keeps all of it")?;
+        }
+    }
+    let (mut held, mut ground, mut gone) = (Vec::new(), (0.0, 0.0), 0);
     let mut bad = HashSet::new();
-    for (stem, path, spot) in &grounds {
+    for (stem, path, spot, own) in &grounds {
         // an interior can be placed many times
         if bad.contains(path) {
             continue;
         }
-        match std::fs::read(path).map_err(anyhow::Error::from).and_then(|d| zbn::convert(&d, &spot.matrix())) {
-            Ok((made, _)) => {
-                let g = ground_box(&made)?;
+        let made = std::fs::read(path).map_err(anyhow::Error::from).and_then(|d| match cut && *own {
+            true => zbn::convert_near(&d, &spot.matrix(), &near),
+            false => zbn::convert(&d, &spot.matrix()).map(|x| (Some(x.0), zbn::Cut::default())),
+        });
+        if let Ok((_, c)) = &made {
+            (ground, gone) = ((ground.0 + c.all, ground.1 + c.kept), gone + c.gone);
+        }
+        match made {
+            Ok((None, _)) => {
+                notes.push(format!("{FALLS}{stem}.ybn is left out, because no model of the mod is within about 1 m of it. The floor it is for can be one of GTA V's own models"));
+                bad.insert(path);
+            }
+            Ok((Some(made), _)) => {
+                let g = ground_of(&made)?;
+                held.extend(tops(&g));
+                let g = ground_box(&g);
                 let past = (0..2).map(|k| (b.0[k] - g.0[k]).max(g.1[k] - b.1[k])).fold(0.0, f32::max);
                 if past > FAR {
                     notes.push(format!("{stem}.ybn reaches {past:.0} {OWN_GROUND}, leave it out with --skip {stem}.ybn"));
@@ -1081,11 +1164,26 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
                 not_too_much(solid.iter().map(|d| d.len() as u64), in_props)?;
             }
             Err(e) => {
-                notes.push(format!("{stem}.ybn is left out, so you fall through what it was for: {e:#}"));
+                notes.push(format!("{FALLS}{stem}.ybn is left out, so you fall through what it was for: {e:#}"));
                 bad.insert(path);
             }
         }
     }
+    if gone > 0 {
+        notes.push(format!(
+            "of the mod's {:.0} square metres of ground and walls, the {:.0} within about 1 m of its models are in. Past that is GTA VI's own ground. --whole-ground keeps all of it",
+            ground.0, ground.1
+        ));
+    }
+    let with = props.values().flatten().filter(|p| p.solid.is_some()).count();
+    if solid.is_empty() && with == 0 {
+        notes.push(format!("{FALLS}the mod has no collision that fits, so you may fall through its floors"));
+    }
+    let floor = floors(&m, &stands, &spot, &props, &held).unwrap_or_else(|e| {
+        notes.push(format!("{FALLS}the floors were not checked, so you may fall through some: {e:#}"));
+        Vec::new()
+    });
+    notes.extend(gaps(&floor));
 
     // the archives
     let open = |a: &str| Ok::<_, anyhow::Error>(ctx.open(&format!("{}/{a}", game.display()))?.0);
@@ -1164,7 +1262,6 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
         "pack": crate::mods::sha256(&files[PACK_FILE]),
     });
     files.insert(MANIFEST.into(), format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes());
-    let with = props.values().flatten().filter(|p| p.solid.is_some()).count();
     write_folder(out, &files, |tmp| {
         for (n, want) in &sizes {
             let (a, _) = ctx.open_unmapped(&format!("{}/data/{n}.rpf", tmp.join(PACK_FILE).display())).with_context(|| format!("reading back {n}"))?;
@@ -1180,7 +1277,8 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
     } else if ctx.json {
         crate::emit(&mut std::io::stdout(), serde_json::json!({
             "written": out, "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
-            "pictures": used, "collision": solid.len(), "solid_props": with, "lamps": spots.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5, "notes": &notes,
+            "pictures": used, "collision": solid.len(), "solid_props": with, "ground": { "all": ground.0, "kept": ground.1 },
+            "floor": { "all": floor.iter().map(|f| f.1).sum::<f32>(), "bare": floor.iter().map(|f| f.2).sum::<f32>() }, "lamps": spots.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5, "notes": &notes,
         }))?;
     } else {
         let [models, ground, maps, types, textures] = m.counts;
@@ -1200,11 +1298,6 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
         }
         left.iter().for_each(|(why, n)| println!("  left out: {n} {why}"));
         notes.iter().for_each(|n| println!("  {n}"));
-        let models = props.values().filter(|l| !l.is_empty());
-        let hard = models.clone().filter(|l| l.iter().any(|p| p.solid.is_some())).count();
-        if let Some(say) = floors(solid.len(), hard, models.count()) {
-            println!("  {say}");
-        }
         println!("Put it in the game in two steps, with the game closed:");
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
         println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
@@ -1631,11 +1724,45 @@ mod tests {
     }
 
     #[test]
-    fn it_warns_of_floors_only_when_nothing_is_solid() {
-        assert!(floors(0, 0, 3).unwrap().starts_with("WARNING"));
-        assert_eq!(floors(0, 1, 3).unwrap(), "only 1 of 3 models have collision, so check the floors");
-        assert_eq!(floors(0, 3, 3), None);
-        assert_eq!(floors(1, 0, 3), None);
+    fn it_warns_of_floors_with_nothing_under_them() {
+        let of = |n: &str, all: f32, bare: f32| (n.to_string(), all, bare);
+        // little of it, or less than half
+        let l = gaps(&[of("table", 12.0, 12.0), of("roof", 1600.0, 600.0), of("room", 90.0, 0.0), of("step", 9.0, 0.4)]);
+        assert_eq!(l, ["some floor or roof has no collision right under it: table (12 of 12 square metres), roof (600 of 1600 square metres)"]);
+        let l = gaps(&[of("table", 12.0, 12.0), of("yard", 1600.0, 900.0)]);
+        assert_eq!(l.len(), 2);
+        assert!(l[0].starts_with(FALLS) && l[0].contains("yard") && !l[0].contains("table"), "{l:?}");
+        assert!(!l[1].starts_with(FALLS));
+        assert!(gaps(&[of("room", 90.0, 0.0)]).is_empty());
+    }
+
+    /// A model that is a floor of 10 m by 10 m, with nothing in it to stand on.
+    fn a_floor() -> Piece {
+        let p = [[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0], [5.0, 5.0, 0.0], [-5.0, 5.0, 0.0]];
+        let faces = vec![[p[0], p[1], p[2]], [p[0], p[2], p[3]]];
+        Piece { name: "floor_1".into(), picture: String::new(), blocks: Vec::new(), virt: 0, bounds: (p[0], p[2]), centre: [0.0; 3], radius: 8.0, solid: None, faces }
+    }
+
+    #[test]
+    fn a_floor_is_looked_for_where_the_model_stands() {
+        let m = a_mod(&["floor"], Vec::new(), Vec::new());
+        let model = joaat("floor");
+        let at = |x: f32, scale: [f32; 2]| Stand { model, archetype: model, position: [x, 0.0, 2.0], rotation: [0.0, 0.0, 0.0, 1.0], scale, lod: 60.0 };
+        let props = BTreeMap::from([(model, vec![a_floor()])]);
+        let spot = Spot { from: [0.0; 3], at: [100.0, 0.0, 0.0], turn: 90.0 };
+        let near = |stands: &[Stand], held: &[Face]| {
+            let l = floors(&m, stands, &spot, &props, held).unwrap();
+            assert_eq!((l.len(), l[0].0.as_str()), (1, "floor"));
+            (l[0].1.round(), l[0].2.round())
+        };
+        assert_eq!(near(&[at(0.0, [1.0; 2])], &[]), (100.0, 100.0));
+        // ground under the first of two, 20 m apart along y after the turn
+        let g = a_floor().faces.iter().map(|f| f.map(|v| [v[0] + 100.0, v[1], 1.5])).collect::<Vec<_>>();
+        assert_eq!(near(&[at(0.0, [1.0; 2])], &g), (100.0, 0.0));
+        assert_eq!(near(&[at(0.0, [1.0; 2]), at(20.0, [1.0; 2])], &g), (200.0, 100.0));
+        // twice as wide
+        let (all, bare) = near(&[at(0.0, [2.0, 1.0])], &g);
+        assert!(all == 400.0 && (285.0..315.0).contains(&bare), "{all} {bare}");
     }
 
     #[test]

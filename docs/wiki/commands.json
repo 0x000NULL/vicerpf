@@ -1079,6 +1079,11 @@
      "since": "0.12.0"
     },
     {
+     "name": "--whole-ground",
+     "text": "Keep all of the mod's ground. Without this only what is within about 1 m of its models goes in",
+     "since": "next"
+    },
+    {
      "name": "-o, --out <OUT>",
      "text": "The new folder to write, not in the game folder",
      "since": "0.11.0"

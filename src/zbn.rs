@@ -17,6 +17,7 @@
 //! together into one for each set of flags.
 
 use crate::bound::{self, place, then, Prim, IDENTITY};
+use crate::groundcut::{self, Near};
 use crate::place::Spot;
 use crate::world::R;
 use crate::{ydr, ytd};
@@ -334,7 +335,7 @@ fn read(d: &[u8], to: &[f32; 16]) -> Result<Vec<Mesh>> {
 }
 
 /// The points that bound a primitive, before its radius.
-fn reach(p: &Prim, positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
+pub(crate) fn reach(p: &Prim, positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
     let mut c: Vec<[f32; 3]> = p.at[..p.corners()].iter().map(|&v| positions[v as usize]).collect();
     if p.kind == 3 {
         // the four corners it doesn't name, each across the middle from one it does
@@ -725,10 +726,51 @@ fn check(back: Vec<bound::Mesh>, all: &[Wrote]) -> Result<()> {
 
 /// GTA V's `.ybn` `d`, or the collision inside a `.ydr`, as a sized resource file (`VRES`) of a GTA VI `.zbn`, moved by `to`.
 pub fn convert(d: &[u8], to: &[f32; 16]) -> Result<(Vec<u8>, Notes)> {
-    let meshes = read(d, to)?;
-    let (z, notes, all) = write(&meshes)?;
+    resource(&read(d, to)?)
+}
+
+fn resource(meshes: &[Mesh]) -> Result<(Vec<u8>, Notes)> {
+    let (z, notes, all) = write(meshes)?;
     bound::meshes(&z, z.len()).and_then(|b| check(b, &all)).context("the .zbn made is wrong, so nothing was written")?;
     Ok(([&b"VRES"[..], &[1, z.len() as u32, 0].map(u32::to_le_bytes).concat(), &z].concat(), notes))
+}
+
+/// How much of a collision file `convert_near` kept.
+#[derive(Default, Debug)]
+pub struct Cut {
+    /// square metres of triangles in the file, and of those left
+    pub all: f32,
+    pub kept: f32,
+    /// primitives that are gone, all of them or in part
+    pub gone: usize,
+}
+
+/// As `convert`, with only what is near what the mod shows. None when nothing is.
+pub fn convert_near(d: &[u8], to: &[f32; 16], near: &Near) -> Result<(Option<Vec<u8>>, Cut)> {
+    let mut meshes = read(d, to)?;
+    let mut cut = Cut::default();
+    for m in &mut meshes {
+        let size = |positions: &[[f32; 3]], t: [u32; 3]| groundcut::area(&t.map(|v| positions[v as usize])).0;
+        for p in std::mem::take(&mut m.prims) {
+            if p.kind != 0 {
+                if near.touches(&around([&p], &m.positions)) {
+                    m.prims.push(p);
+                } else {
+                    cut.gone += 1;
+                }
+                continue;
+            }
+            let (t, mut left) = ([p.at[0], p.at[1], p.at[2]], Vec::new());
+            cut.all += size(&m.positions, t);
+            cut.gone += usize::from(!near.cut(&mut m.positions, t, &mut left));
+            for t in left {
+                cut.kept += size(&m.positions, t);
+                m.prims.push(Prim { at: [t[0], t[1], t[2], t[2]], ..p });
+            }
+        }
+    }
+    meshes.retain(|m| !m.prims.is_empty());
+    Ok(if meshes.is_empty() { (None, cut) } else { (Some(resource(&meshes)?.0), cut) })
 }
 
 /// Where a model's root points to its collision.
@@ -949,6 +991,33 @@ pub(crate) mod tests {
             }
         }
         assert!(seen.iter().all(|&s| s == 1), "not each once: {seen:?}");
+    }
+
+    #[test]
+    fn only_what_is_near_the_mod_goes_along() {
+        // a floor of 200 m by 200 m, a box on it and one 90 m away
+        let cube_at = |x: i16| [[x, 0, 0], [x + 100, 100, 0], [x + 100, 0, 100], [x, 100, 100]];
+        let at = [[[-10000, -10000, 0], [10000, -10000, 0], [10000, 10000, 0], [-10000, 10000, 0]], cube_at(100), cube_at(9000)].concat();
+        let d = ybn(|o| vec![(mesh(o, &at, &[tri(0, 1, 2), tri(0, 2, 3), cube([4, 5, 6, 7]), cube([8, 9, 10, 11])], &[1], &[0; 4]), IDENTITY, 0x3C)]);
+        // the mod shows 4 m by 4 m
+        let near = |z: f32| {
+            let mut n = Near::default();
+            for f in [[[0.0, 0.0, z], [4.0, 0.0, z], [4.0, 4.0, z]], [[0.0, 0.0, z], [4.0, 4.0, z], [0.0, 4.0, z]]] {
+                n.add(&f).unwrap();
+            }
+            n
+        };
+        let (made, cut) = convert_near(&d, &IDENTITY, &near(0.2)).unwrap();
+        assert!((cut.all - 40000.0).abs() < 1.0 && (36.0..100.0).contains(&cut.kept) && cut.gone == 3, "{cut:?}");
+        let z = &made.unwrap()[16..];
+        let m = bound::meshes(z, z.len()).unwrap();
+        let count = |kind: u8| m.iter().flat_map(|m| &m.prims).filter(|p| p.kind == kind).count();
+        assert_eq!(count(3), 1);
+        assert!(count(0) > 2);
+        assert!(m.iter().flat_map(|m| m.prims.iter().flat_map(|p| corners(m, p))).all(|p| p[0].abs() < 9.0 && p[1].abs() < 9.0));
+        // all of it is 50 m under the mod
+        let (made, cut) = convert_near(&d, &IDENTITY, &near(50.0)).unwrap();
+        assert!(made.is_none() && cut.kept == 0.0 && cut.gone == 4, "{cut:?}");
     }
 
     #[test]

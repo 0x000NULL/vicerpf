@@ -1,0 +1,2 @@
+- `gta5 addon-map` now takes only the part of a mod's ground that is within about 1 m of its models. Many mods bring the ground of a whole GTA V block, and that would lie over GTA VI's own. An interior's collision stays whole, and `--whole-ground` keeps all of the ground. The cut has not been tried in the game yet.
+- `gta5 addon-map` now checks that the floors of the models have collision under them. It warns when you could fall through one, or when a `.ybn` is left out. The window doesn't add a map with such a warning.
