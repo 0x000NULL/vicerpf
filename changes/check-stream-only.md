@@ -1,1 +1,1 @@
-`mod check` no longer ends with an error for a mod that has only files under `stream/`. `mod install` already took such a mod.
+- `mod check` no longer ends with an error for a mod whose only game files are under `stream/`. `mod install` already took such a mod. It also reads those files now, and gives an error for a broken model or texture file, as `mod pack --loose` does.

@@ -2045,7 +2045,7 @@ for it, not even a 76 GB levels.rpf. A
 new model that sits directly in a mounted archive goes to `stream/` too. A loose file has no texture list and no other
 columns of an archive. A
 file the mod already has under `stream/` is copied when it is a loose resource and its contents read. `mod check`
-looks at the files under `stream/` too, and names one whose header or length is wrong. A `.zbn` that covers another
+looks at the files under `stream/` too, and names one whose header or length is wrong or whose contents don't read. A `.zbn` that covers another
 area than the game's own is refused: its box is in the archive's table, so pack it without `--loose`. One already under
 `stream/` is copied with a warning, because `mod pack` does not know which entry it is for. A new `.zbn` directly in a top
 archive with a mount is refused too. Anywhere else its whole archive goes out, with the box. `vicerpf cat --loose <entry>`

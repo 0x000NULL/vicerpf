@@ -1005,6 +1005,12 @@ fn entries_of(inner: &str) -> Vec<String> {
     tries
 }
 
+/// Why the game would not take the file `name` under stream/, whose blocks are `body`. `mod check` and
+/// `mod pack --loose` both ask it.
+fn stream_problem(ctx: &Ctx, name: &str, body: &[u8], virt: u64) -> Option<String> {
+    new_problem(ctx, None, name, None, body, Some(virt)).or_else(|| cut(ctx.exe.platform, body, name, virt))
+}
+
 type Streamed = (Vec<(String, Vec<u8>)>, Vec<(String, PathBuf)>);
 /// The files of `list` that make loose streamed resources, as (`stream/<file name>`, the file's bytes), and the
 /// rest of `list`. A resource's files are found in the game's own archives (a nested one in levels.rpf is read where
@@ -1022,7 +1028,7 @@ fn loose_streamed(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)]) -> Result<
                 eprintln!("warning: {rel}: if this collision covers another area than the game's own, the game keeps the old area; put it at its path in the archive and pack without --loose");
             }
             match write::read_loose(&bytes) {
-                Ok((virt, body)) => match new_problem(ctx, None, parts[1], None, body, Some(virt)).or_else(|| cut(ctx.exe.platform, body, parts[1], virt)) {
+                Ok((virt, body)) => match stream_problem(ctx, parts[1], body, virt) {
                     Some(why) => errors.push(format!("{rel}: {why}")),
                     None => done.push((format!("stream/{}", parts[1]), bytes)),
                 },
@@ -1476,17 +1482,19 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
     }
     let n = list.len();
     let (stream, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|(rel, _)| crate::mods::streamed(rel).is_some());
+    // a mod can be loose streamed files alone: then no archive is missing
+    let streams = !stream.is_empty();
     for (rel, file) in stream {
-        if let Err(e) = std::fs::read(&file).map_err(anyhow::Error::from).and_then(|d| vicerpf_core::write::read_loose(&d).map(|_| ())) {
-            r.errors.push(format!("{rel}: {e:#}. `vicerpf cat --loose` writes a file the loader takes"));
+        let name = crate::mods::streamed(&rel).unwrap_or(&rel);
+        match std::fs::read(&file).map_err(anyhow::Error::from).and_then(|d| write::read_loose(&d).map(|(virt, body)| stream_problem(ctx, name, body, virt))) {
+            Ok(why) => r.errors.extend(why.map(|why| format!("{rel}: {why}"))),
+            Err(e) => r.errors.push(format!("{rel}: {e:#}. `vicerpf cat --loose` writes a file the loader takes")),
         }
     }
     r.folders = folders(&list);
-    // a mod can be loose streamed files alone: then no archive is missing
-    let only_stream = list.is_empty();
     let (p, left) = plan(game, list);
     r.warnings.extend(left);
-    if p.is_empty() && !only_stream {
+    if p.is_empty() && !streams {
         r.errors.push(NOTHING.into());
     }
     for (_, (archive, rel, files)) in p {
@@ -1975,9 +1983,15 @@ pub(crate) mod tests {
             let (n, r) = check();
             assert!(n == 1 && r.errors.is_empty(), "{rel}: {:?}", r.errors);
         }
-        // a file that goes nowhere is still an error, alone
+        // a readme beside a streamed file is left out with a warning, and the mod still passes
+        assert!(pack(rels[0], &model).is_ok());
+        std::fs::write(src.join("readme.txt"), b"x").unwrap();
+        let (n, r) = check();
+        assert!(n == 2 && r.errors.is_empty() && r.warnings.iter().any(|w| w.contains("readme.txt")), "{:?} {:?}", r.errors, r.warnings);
+        // an empty mod is still an error, and so is a file that goes nowhere, alone
         std::fs::remove_dir_all(&src).unwrap();
         std::fs::create_dir_all(&src).unwrap();
+        assert!(check_report(&ctx, &game, &src, None).is_err());
         std::fs::write(src.join("lost.zdr"), b"x").unwrap();
         assert!(check().1.errors.iter().any(|e| e == NOTHING));
         let _ = std::fs::remove_dir_all(dir);
