@@ -217,7 +217,6 @@ The window puts `was not installed:` and the reason after the zip's name. The co
 
 | Message | What it means and what to do |
 |---|---|
-| `Nothing takes that file here.` | You dropped a file that isn't a `.zip`. Unpack a `.rar` or `.7z` with 7-Zip, make a zip of what was in it, and drop that. |
 | `this is a .rar file, not a zip` | Somebody named a `.rar` file `.zip`. Do the same with it. |
 | `this is not a zip file` | It has the wrong name or it's another kind of file. Download the mod again and look at what you got. |
 | `this file is empty, so its download did not finish` | Download it again. |

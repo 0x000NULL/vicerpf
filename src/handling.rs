@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use vicerpf_core::hash::joaat;
 
-const ENTRY: &str = "data.rpf/data/vehiclehandling.zmt";
+pub(crate) const ENTRY: &str = "data.rpf/data/vehiclehandling.zmt";
 
 /// Kinds of vehicle, as bits: a few are two (a seashark is a bike and a boat in GTA V).
 const BIKE: u8 = 1;
@@ -378,6 +378,32 @@ pub fn convert(meta: &str, xml: &str, exact: bool, pairs: &[String]) -> Result<C
     }
     skipped.extend(others);
     Ok(Converted { patch: serde_json::json!({ "patches": ops }), matched, skipped, left })
+}
+
+/// The GTA VI cars that the handling of `car` in the GTA V `meta` can go on, the best one first. `xml` is as in `convert`.
+pub(crate) fn takers(meta: &str, xml: &str, car: &str) -> Result<Vec<String>> {
+    let c = convert(meta, xml, false, &[])?;
+    let to = c.matched.into_iter().find(|m| m.from.eq_ignore_ascii_case(car)).map(|m| m.to);
+    let near = c.skipped.into_iter().find(|s| s.from.eq_ignore_ascii_case(car)).and_then(|s| s.candidates.into_iter().next());
+    let doc = roxmltree::Document::parse(meta.trim_start_matches('\u{feff}')).context("reading the handling.meta")?;
+    // the last of two with the same name counts, as in `convert`
+    let item = items(&doc).into_iter().filter(|i| is_handling(i) && text(i, "handlingName").eq_ignore_ascii_case(car)).last().with_context(|| format!("the handling.meta has no car {car}"))?;
+    let mut cars = Cars::read(xml)?;
+    cars.name(crate::catalog::vehicle_names().map(str::to_string).chain([car.to_ascii_lowercase()]));
+    let kind = match kind_five(&item) {
+        0 if cars.by_hash.contains_key(&key(car)) => cars.kind(key(car)),
+        k => k,
+    };
+    let (set, _) = values(&item)?;
+    let six = |h: &u32| &cars.by_hash[h];
+    let mut all: Vec<String> = cars.order.iter().filter(|h| shown_hash(&six(h).name).is_none() && fits(kind, cars.kind(**h), true) && set.iter().any(|v| six(h).records.contains(v.record))).map(|h| six(h).name.clone()).collect();
+    all.sort();
+    let first = to.or_else(|| near.or_else(|| Some("banshee".into())).filter(|n| all.contains(n)));
+    if let Some(first) = first {
+        all.retain(|n| *n != first);
+        all.insert(0, first);
+    }
+    Ok(all)
 }
 
 fn text_mass(item: &Node) -> String {

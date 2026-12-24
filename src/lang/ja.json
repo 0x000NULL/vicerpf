@@ -106,7 +106,6 @@
   "Not staged:": "ステージされませんでした:",
   "Not started:": "開始されませんでした:",
   "Nothing found": "見つかりません",
-  "Nothing takes that file here. Drop a mod's .zip to install it, or drop a file on an entry in the list to replace it. A .rar or .7z has to be unpacked and zipped again first.": "ここではそのファイルを受け取れません。MODの .zip をドロップするとインストールされ、リストの項目にファイルをドロップすると置き換えられます。.rar や .7z は、先に展開して .zip にし直してください。",
   "Open": "開く",
   "Open it in the Sound tab.": "サウンドタブで開いてください。",
   "Open its map file": "そのマップファイルを開く",

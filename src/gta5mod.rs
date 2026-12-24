@@ -1,6 +1,5 @@
 //! What a dropped GTA V mod is, for the window: the cars, peds, map or handling in it, or why it can't be added.
 //! It only reads. Each thing it finds says which files of the mod the converters take.
-#![allow(dead_code)] // the window's server calls it from the next step on
 
 use crate::gta5::{self, Kind};
 use crate::pedmod::{self, of_a_mac, split, stem};
@@ -147,7 +146,8 @@ pub(crate) fn find(path: &Path) -> Result<Found> {
         _ if says("assword") => PASSWORD,
         _ if says("encrypted") => ENCRYPTED,
         _ if !left_out.is_empty() => DAMAGED,
-        _ if others || mod_.has_gta6_archive() => return Ok(Found::GtaVi),
+        // the packages of other GTA VI mod tools (foreign.rs), too
+        _ if others || mod_.has_gta6_archive() || has(&["mod.toml", "install.xml", "pack.json", "mod.json"]) => return Ok(Found::GtaVi),
         // the walk looks into these by their first bytes, so one that is a plain file is none
         _ if mod_.files.iter().any(|i| matches!(i.kind, Kind::File(_)) && [".zip", ".oiv", ".rpf"].iter().any(|e| stem(&i.path, e).is_some())) => DAMAGED,
         _ if has(&[".rar", ".7z"]) => PACKED,
@@ -188,7 +188,7 @@ fn name_of_mod(path: &Path) -> Result<String> {
 }
 
 /// `s` as a name for the game: lower case, only a to z, 0 to 9 and _, at most `max` long. It can be empty.
-fn plain(s: &str, max: usize) -> String {
+pub(crate) fn plain(s: &str, max: usize) -> String {
     let low = s.to_ascii_lowercase();
     let low = [".zip", ".oiv", ".rpf"].iter().find_map(|e| low.strip_suffix(e)).unwrap_or(&low);
     let mut out = String::new();

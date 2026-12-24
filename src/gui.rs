@@ -22,12 +22,14 @@
 //! in the body), /api/build?name=&version=&author=&description=, /api/install?name=[&force=1] (body: a mod's zip;
 //! 409 with {error, want, have} for a mod of another game version, which force=1 installs), /api/uninstall?name=, /api/order?name=&to=,
 //! /api/job?kind=[&other=], /api/job-stop?id=, /api/launcher?id=[&folder=][&ask=1] (VODKA's folder: this one, or asked for).
-//! What changes the mods folder (/api/loader, build, install, uninstall, order, the jobs redeploy and live) takes &root=, the mods
-//! folder the page showed, and is refused when the launcher was changed since (`App::same_mods_root`).
+//! A mod made for GTA V (gta5add.rs): POST /api/gta5/new, /api/gta5/file?set=&path= (body: a dropped file), /api/gta5/find?set=,
+//! /api/gta5/add?set=[&replace=1] (body: what to add, as JSON), /api/gta5/cancel?set=, /api/gta5/undo?set=; GET /api/gta5/state?set=.
+//! What changes the mods folder (/api/loader, build, install, uninstall, order, gta5/add, the jobs redeploy and live) takes &root=, the
+//! mods folder the page showed, and is refused when the launcher was changed since (`App::same_mods_root`).
 //!
 //! Only this page may call the API: the page is served with a token made at start, every /api/ request carries it
 //! (`&t=`), the Host must be this server's own address and an Origin its own page. All of that is checked, and the
-//! length a route takes is capped, before a body is read. A body is held in memory, but a mod's zip (it can be many GB) is written
+//! length a route takes is capped, before a body is read. A body is held in memory, but a mod's file (it can be many GB) is written
 //! to a temporary file as it arrives.
 
 use crate::dav::{pct_decode, Node, Tree};
@@ -42,6 +44,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[path = "gta5add.rs"]
+mod gta5add;
 
 const PAGE: &str = include_str!("gui.html");
 
@@ -83,6 +88,8 @@ struct App<'a> {
     closing: Arc<AtomicBool>,
     /// songs by the snake_case forms of their titles, from credits.tsv in the data folder (`credits`)
     credits: HashMap<String, String>,
+    /// the mod made for GTA V that the page shows
+    gta5: gta5add::Sets,
 }
 
 /// The data folder's credits.tsv (a line a song: station, artist and title, tab-separated; a list the user
@@ -1115,6 +1122,7 @@ impl App<'_> {
                 })?;
                 Ok(Reply { status: "200 OK", kind: "text/plain; charset=utf-8", body, name: None })
             }
+            (_, t) if t.starts_with("/api/gta5/") => self.g5_route(method, &t["/api/gta5/".len()..], &q, body),
             ("GET", "/api/loader") => ok_json(self.loader()),
             ("GET", "/api/mods") => ok_json(self.mods()?),
             ("GET", "/api/launcher") => ok_json(self.launcher()),
@@ -1202,6 +1210,10 @@ impl App<'_> {
                 None if method == "POST" && target.split('?').next() == Some("/api/install") => {
                     let q = query(&target);
                     self.install(&mut r, len as u64, q.get("root").map(String::as_str), q.get("name").map_or("mod.zip", String::as_str), q.get("force").is_some_and(|f| f == "1"))
+                }
+                None if method == "POST" && target.split('?').next() == Some("/api/gta5/file") => {
+                    let q = query(&target);
+                    self.g5_file(&mut r, len as u64, q.get("set").map_or("", String::as_str), q.get("path").map_or("", String::as_str))
                 }
                 None => {
                     // what arrives, not what the header declares, takes the memory
@@ -1489,13 +1501,14 @@ fn refusal(target: &str, h: &HashMap<String, String>, port: u16, token: &str) ->
     None
 }
 
-/// The most a request to a route may send: a file to stage, a loader to copy, or a mod's zip (written to disk as it arrives, so
-/// its size costs no memory); the rest take no body.
+/// The most a request to a route may send: a file to stage, a loader to copy, what to add of a GTA V mod, or a mod's zip or file
+/// (written to disk as it arrives, so its size costs no memory); the rest take no body.
 fn body_cap(method: &str, target: &str) -> usize {
     match (method, target.split('?').next().unwrap_or("")) {
         ("POST", "/api/stage") => 1 << 30,
         ("POST", "/api/loader") => 1 << 24,
-        ("POST", "/api/install") => 1 << 34,
+        ("POST", "/api/install" | "/api/gta5/file") => 1 << 34,
+        ("POST", "/api/gta5/add") => 1 << 20,
         _ => 0,
     }
 }
@@ -1601,7 +1614,7 @@ pub fn run(ctx: &Ctx, game: &Path, exe: &Path, names: Option<PathBuf>, work: Opt
     let port = listener.local_addr()?.port();
     let token = new_token();
     let page = PAGE.replace("__TOKEN__", &token);
-    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), staging: Default::default(), closing: Default::default(), credits: credits() };
+    let app = App { ctx, game: game.to_path_buf(), exe: exe.to_path_buf(), names, jobs: Default::default(), tree, work, launcher: std::sync::RwLock::new(launcher), asks: !serves, dict: convert::dictionary(&ctx, exe), cache: Mutex::new(Vec::new()), stores, store: Mutex::new(None), port, token, page, install: Default::default(), staging: Default::default(), closing: Default::default(), credits: credits(), gta5: Default::default() };
     let _ = changes.set(app.changes());
     let url = format!("http://127.0.0.1:{port}/");
     println!("vicerpf gui at {url} (staged changes in {})", app.work.display());
@@ -1778,7 +1791,7 @@ fn finish<'a>(c: &'a Changes, give_up: &dyn Fn() -> bool) -> (Option<std::sync::
 fn remove_own_temp(dir: &Path, pid: u32) {
     let own = |name: &str| {
         name == format!("vicerpf_mods.{pid}.dll")
-            || ["install", "zip", "foreign", "check", "gui-check", "gui-glb"].iter().any(|k| name.strip_prefix(&format!("vicerpf-{k}-{pid}")).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+            || ["install", "zip", "foreign", "check", "window", "gui-check", "gui-glb"].iter().any(|k| name.strip_prefix(&format!("vicerpf-{k}-{pid}")).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
     };
     for again in [true, false] {
         let mut left = false;
@@ -1847,7 +1860,14 @@ fn window(url: &str, changes: Changes) -> Result<()> {
     #[cfg(windows)]
     let builder = tao::platform::windows::WindowBuilderExtWindows::with_taskbar_icon(builder, window_icon());
     let window = builder.build(&event_loop)?;
-    let view = wry::WebViewBuilder::new().with_url(url).build(&window)?;
+    // the page's links open in the person's own browser
+    let link = |to: String, _| {
+        if to.starts_with("https://") && to.bytes().all(|b| b.is_ascii_alphanumeric() || b"/:.-_#".contains(&b)) {
+            show_in_browser(&to);
+        }
+        wry::NewWindowResponse::Deny
+    };
+    let view = wry::WebViewBuilder::new().with_url(url).with_new_window_req_handler(link).build(&window)?;
     // started with no arguments is the double click (main's desktop_folder): its console has shown the
     // reading of the archives and goes out of the way now. It is hidden, not freed, so what the program
     // prints still has somewhere to go. Windows Terminal (the default terminal of Windows 11) ignores
@@ -1904,9 +1924,13 @@ fn window(url: &str, _: Changes) -> Result<()> {
     open_browser(url)
 }
 
-fn open_browser(url: &str) -> Result<()> {
+fn show_in_browser(url: &str) {
     let cmd = if cfg!(windows) { ("cmd", vec!["/C", "start", "", url]) } else if cfg!(target_os = "macos") { ("open", vec![url]) } else { ("xdg-open", vec![url]) };
     let _ = std::process::Command::new(cmd.0).args(cmd.1).status();
+}
+
+fn open_browser(url: &str) -> Result<()> {
+    show_in_browser(url);
     println!("Ctrl+C stops");
     loop {
         std::thread::park();
@@ -2106,7 +2130,7 @@ mod tests {
         let zip = std::fs::read(&z).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), staging: Default::default(), closing: Default::default(), credits: HashMap::new() };
+        let app = App { ctx: &ctx, game, exe: PathBuf::new(), names: None, jobs: Default::default(), tree: Tree::from_archives(&ctx, Vec::new()), work: dir.0.join("work"), launcher: std::sync::RwLock::new(Launcher::open(Some(root.clone()), None, None, &|_| None).unwrap()), asks: true, dict: HashMap::new(), cache: Mutex::new(Vec::new()), stores: Vec::new(), store: Mutex::new(None), port, token: "t0".into(), page: String::new(), install: Default::default(), staging: Default::default(), closing: Default::default(), credits: HashMap::new(), gta5: Default::default() };
         let hex = |p: &Path| p.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let (shown, other) = (format!("&root={}", hex(&root)), format!("&root={}", hex(&dir.0.join("other"))));
         // the answer to a request that declares the whole zip and sends `body`, and how `handle` ended. `ends`: nothing more is sent
@@ -2820,6 +2844,7 @@ mod tests {
             staging: Default::default(),
             closing: Default::default(),
             credits: HashMap::new(),
+            gta5: Default::default(),
         }
     }
 

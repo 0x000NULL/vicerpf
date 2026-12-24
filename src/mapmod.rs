@@ -906,8 +906,8 @@ fn many(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-/// `vicerpf gta5 addon-map`: the mod in `ask.folder` as a pack and a package in the folder `ask.out`.
-pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
+/// `vicerpf gta5 addon-map`: the mod in `ask.folder` as a pack and a package in the folder `ask.out`. Gives what to know about it.
+pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
     let (game, set, out) = (ask.game, ask.name, ask.out);
     ensure!((1..=24).contains(&set.len()) && set.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "--name {set}: use 1 to 24 of a to z, 0 to 9 and _");
     crate::mcp::out_allowed(game, out)?;
@@ -1153,7 +1153,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
     } else if ctx.json {
         crate::emit(&mut std::io::stdout(), serde_json::json!({
             "written": out, "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
-            "pictures": used, "collision": solid.len(), "solid_props": with, "lamps": spots.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5, "notes": notes,
+            "pictures": used, "collision": solid.len(), "solid_props": with, "lamps": spots.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5, "notes": &notes,
         }))?;
     } else {
         let [models, ground, maps, types, textures] = m.counts;
@@ -1182,7 +1182,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<()> {
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
         println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.

@@ -106,7 +106,6 @@
   "Not staged:": "未暂存：",
   "Not started:": "未启动：",
   "Nothing found": "未找到任何内容",
-  "Nothing takes that file here. Drop a mod's .zip to install it, or drop a file on an entry in the list to replace it. A .rar or .7z has to be unpacked and zipped again first.": "这里不接受该文件。拖放模组的 .zip 可安装它，把文件拖放到列表中的条目上可替换该条目。.rar 或 .7z 需要先解压，再重新压缩成 .zip。",
   "Open": "打开",
   "Open it in the Sound tab.": "请在“声音”选项卡中打开。",
   "Open its map file": "打开它的地图文件",

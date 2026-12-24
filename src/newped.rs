@@ -1093,7 +1093,7 @@ fn may_go_in(name: &str, peds: &[&str], there: &[WithPeds], other: Option<(&Path
 }
 
 /// Puts `pack` in the place `to` and runs `install`. When that fails, the place is as it was.
-fn with_pack(pack: &Path, to: &Path, install: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(crate) fn with_pack(pack: &Path, to: &Path, install: impl FnOnce() -> Result<()>) -> Result<()> {
     // each run has names of its own for the two
     let new = to.with_extension(format!("rpf.{}.partial", std::process::id()));
     let old = (0..).map(|n| to.with_extension(format!("rpf.before-{}-{n}", std::process::id()))).find(|p| !p.exists()).unwrap();
@@ -1186,7 +1186,7 @@ fn without(pack: &mut Pack, gone: &Ped, peds: &[Ped], metapeds: &[u8], kitped: &
 }
 
 /// Takes `what`, a file or a folder, out of its place while `then` runs. When that fails it is back, otherwise it is gone.
-fn away(what: &Path, then: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(crate) fn away(what: &Path, then: impl FnOnce() -> Result<()>) -> Result<()> {
     let name = what.file_name().with_context(|| format!("{} has no name", what.display()))?.to_string_lossy();
     let old = what.with_file_name(format!("{name}.old-{}", std::process::id()));
     crate::mods::patiently(|| std::fs::rename(what, &old)).with_context(|| format!("moving {}: close the game first", what.display()))?;
@@ -1202,7 +1202,7 @@ fn away(what: &Path, then: impl FnOnce() -> Result<()>) -> Result<()> {
 }
 
 /// Puts the folder `new` in the place of the folder `out` and runs `then`. When that fails, both are where they were.
-fn in_place_of(new: &Path, out: &Path, then: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(crate) fn in_place_of(new: &Path, out: &Path, then: impl FnOnce() -> Result<()>) -> Result<()> {
     away(out, || {
         crate::mods::patiently(|| std::fs::rename(new, out)).with_context(|| format!("writing {}", out.display()))?;
         then().or_else(|e| {
@@ -1214,7 +1214,6 @@ fn in_place_of(new: &Path, out: &Path, then: impl FnOnce() -> Result<()>) -> Res
 
 /// Takes the ped `name` out of the folder `out`, and out of the mods folder `root` when the mod of that folder is in there.
 /// The others stay in both. When it fails, both are as they were. With its last ped, the folder and the mod go too.
-#[allow(dead_code)] // the window's server calls it from the next step on
 pub fn take_out(ctx: &Ctx, game: &Path, out: &Path, root: &Path, name: &str) -> Result<()> {
     crate::mcp::out_allowed(game, out)?;
     none_left(out)?;
@@ -1243,7 +1242,7 @@ pub fn take_out(ctx: &Ctx, game: &Path, out: &Path, root: &Path, name: &str) -> 
     every.push(gone.clone());
     let mut pack = Pack::open(ctx, &out.join(PACK_FILE), &every.iter().map(|p| (p.0.clone(), p.2)).collect::<Vec<_>>()).with_context(|| format!("the pack in {}", out.display()))?;
     let kitped = stock(ctx, game, "packs", &format!("packs/base/data/kitped_definitions{mt}")).context("the table of outfits")?;
-    without(&mut pack, &gone, &peds, &ped_list(ctx, game)?, &kitped, mt)?;
+    without(&mut pack, &gone, &peds, &ped_list(ctx, game)?, &kitped, &mt)?;
     let names = Names::of(name);
     for f in [format!("{}.png", names.picture), format!("{}.dds", names.bumps), format!("{}.dds", names.shine)] {
         files.remove(&format!("{STORE}/{f}"));
