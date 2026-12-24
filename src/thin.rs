@@ -327,7 +327,7 @@ pub(crate) mod tests {
             for (i, j) in (0..=n).flat_map(|j| (0..=n / 2).map(move |i| (i + half * (n / 2), j))) {
                 let (x, y) = (i as f64 / n as f64, j as f64 / n as f64);
                 let uv = [x * 0.4 + 0.2 * half as f64, y];
-                mesh.shape.vertices.push(carwrite::Vertex { position: [x, y, wave(x, y)], normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], uv: [Some(uv), None, None, None], bone: None });
+                mesh.shape.vertices.push(carwrite::Vertex { position: [x, y, wave(x, y)], normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], uv: [Some(uv), None, None, None], colours: [None; 2], bone: None });
                 mesh.bones.push(vec![(100, 1.0 - y), (200, y)]);
             }
             let row = (n / 2 + 1) as u32;
