@@ -376,7 +376,7 @@ impl<'a> File<'a> {
         Ok(worst)
     }
 
-    /// The point on the ground under a wheel at `wheel`.
+    /// The point on the ground under a wheel at `wheel`. The feroci has its points 4 cm further out than the wheels.
     fn ground(&self, wheel: [f64; 3]) -> Result<usize> {
         let head = self.at(0x38)?;
         let (list, chassis) = (self.at(head)?, joaat("chassis"));
@@ -384,7 +384,7 @@ impl<'a> File<'a> {
         for at in (0..self.r().u32(head + 0x10)? as usize).map(|k| list + 0x40 * k) {
             if self.r().u32(at + 0x38)? == chassis {
                 let [x, y, z] = sub(self.floats(at + 0x10)?, wheel);
-                if x.abs() < 0.02 && y.abs() < 0.02 && z < -0.2 {
+                if x.abs() < 0.06 && y.abs() < 0.02 && z < -0.2 {
                     hits.push(at + 0x10);
                 }
             }
@@ -1195,6 +1195,22 @@ pub(crate) mod tests {
             close(own[v], if v < 3 { add(vertices(&old, 1)[v], moves[0]) } else { vertices(&old, 1)[v] });
         }
         assert_eq!(d.len(), old.len());
+    }
+
+    /// The point on the ground can be a bit further out than the wheel. It moves along and stays that far out.
+    #[test]
+    fn the_ground_can_be_beside_the_wheel() {
+        let at = GROUND + 0x40 + 0x10;
+        let beside = |out: f64| {
+            let mut files = [car()];
+            words(&mut files[0].0, at, &[PLACES[0][0] - out]);
+            place(&mut files, &Job { moves: [[0.05, -0.1, 0.02], [0.0; 3], [0.0; 3], [0.0; 3]], ..STAY }).map(|_| std::mem::take(&mut files[0].0))
+        };
+        let d = beside(0.045).unwrap();
+        let r = R { d: &d, virt: JOINTED };
+        close([0, 4, 8].map(|k| r.f32(at + k).unwrap() as f64), add(PLACES[0], [0.005, -0.1, 0.02 - RADIUS]));
+        let e = format!("{:#}", beside(0.07).unwrap_err());
+        assert!(e.contains("0 points on the ground"), "{e}");
     }
 
     /// Both rear wheels hang on one bone. Each one goes its own way and that bone stays.

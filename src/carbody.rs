@@ -1865,7 +1865,7 @@ mod tests {
         let level = |from, glass, left: &[&str]| Level { from: Some(from), written: [9, 9, glass, 9], left: left.iter().map(|n| (n.to_string(), String::new())).collect(), ..Level::default() };
         let levels = vec![level(4, 5, &[]), level(1, 5, &[]), level(2, 0, &[]), level(2, 0, &["glass (5 triangles)"])];
         let done = Done { files: Vec::new(), levels, fit: Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, hinges: Vec::new(), shut: Vec::new(), wheels: Ok([None; 4]), cage: 0.0, plates: bare() };
-        let gone: Vec<String> = looks(&DONORS[4], &done, true).into_iter().filter(|l| l.starts_with("level ") && l.contains("has no")).collect();
+        let gone: Vec<String> = looks(named("double").unwrap(), &done, true).into_iter().filter(|l| l.starts_with("level ") && l.contains("has no")).collect();
         assert_eq!(gone, ["level 1 of double_mid has no glass: low of the original has none"]);
     }
 
@@ -1922,7 +1922,7 @@ mod tests {
         let stock = vec![carwheels::tests::car()];
         let (files, wheels, cage) = place_wheels(&bike, &two(), stock.clone());
         assert!(files == stock && wheels.is_err());
-        let text = looks(&DONORS[4], &Done { files: Vec::new(), levels: Vec::new(), fit: two(), hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare() }, true).join("\n");
+        let text = looks(named("double").unwrap(), &Done { files: Vec::new(), levels: Vec::new(), fit: two(), hinges: Vec::new(), shut: Vec::new(), wheels, cage, plates: bare() }, true).join("\n");
         assert!(text.contains("off from where the bike had them: wheel_lf 2.0 cm, wheel_lr 2.0 cm. They could not be moved") && text.contains("two bikes differ"), "{text}");
     }
 
