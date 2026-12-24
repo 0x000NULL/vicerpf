@@ -163,6 +163,7 @@ def read_commands(helpfn, old):
 
 
 def program(exe):
+    exe = pathlib.Path(exe).resolve()  # Windows starts no relative path with forward slashes
     def helpfn(path):
         p = subprocess.run([str(exe), *path, "--help"], capture_output=True, text=True, encoding="utf-8", errors="replace")
         if p.returncode:
