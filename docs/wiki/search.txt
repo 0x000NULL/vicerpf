@@ -32,8 +32,15 @@ map-edits.md | ymap zmap entity placement coordinates move delete object world m
 loose-files.md | loose folder stream no rebuild disk space
 live-edits.md | reload restart hot reload while running
 share-a-mod.md | upload zip publish release nexus
-from-gta5.md | gta v gta 5 convert port oiv handling.meta porting
+from-gta5.md | gta v gta 5 convert converter port porting oiv lua asi compatible weapon script
+gta5-handling.md | gta v gta 5 handling.meta speed brake grip
 gta5-cars.md | gta v gta 5 add-on addon car vehicle yft ytd vehicles.meta banshee replace copy blender glb
+gta5-bikes-vans.md | gta v gta 5 motorcycle motorbike bike van truck double boxville add-on
+gta5-peds.md | gta v gta 5 ped skin character model ydd addonpeds add-on person npc
+gta5-maps.md | gta v gta 5 map mlo ymap ytyp interior building house garage collision ybn
+gta5-car-commands.md | gta5 addon body car textures handling car copy donor zion2 stanier
+gta5-ped-commands.md | gta5 addon-ped ped copy ped install donor wear pick
+gta5-map-commands.md | gta5 addon-map map place collision model prop lamp
 gta5-props.md | gta v gta 5 ydr model object map bridge replace blender glb
 browse-and-extract.md | list open unpack read extract mount drive webdav hex toc rpf openiv
 names.md | hash joaat murmur jenkins name64 unnamed numbers names.txt

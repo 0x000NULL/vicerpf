@@ -27,9 +27,13 @@ This has passed for every release since 0.5.0:
 
 | What | Seen in the game | Launcher | Date |
 |---|---|---|---|
-| [Cars from GTA V](gta5-cars.md) | The bodies of three add-on cars, on the Banshee, were driven. | larp | Dec 22 and 23 |
+| [Cars from GTA V](gta5-cars.md) | Three add-on cars on the Banshee, driven. Three cars had clear windows, plates on the body and head lamps that light the road. Their tail lamps stayed dark or glowed weakly, and two had a driver's door that didn't open right. | larp | Dec 22 and 23 |
+| [A van and a motorbike from GTA V](gta5-bikes-vans.md) | One of each, driven. An earlier build of the bike stood on its nose the first time it was spawned. One van had no plate and blue streaks in its windows. | larp | Dec 22 and 23 |
+| [Peds from GTA V](gta5-peds.md) | 30 peds from three mods, spawned in one run and drawn whole. Hair and cap logos were solid. | larp | Dec 23 |
+| [A map from GTA V](gta5-maps.md) | A garage: the player stood on its floor, and it came and went by distance | larp | Dec 23 |
+| [Maps made step by step](gta5-map-commands.md) | A house and a footbridge, with their collision | larp | Dec 22 |
 | [A prop from GTA V](gta5-props.md) | A footbridge, a garage door and some girders had the right shape, with the old props' textures | larp | Dec 23 |
-| [Handling from GTA V](from-gta5.md) | Seven of the converted values were right on the Banshee | larp | Dec 22 |
+| [Handling from GTA V](gta5-handling.md) | Seven of the converted values were right on the Banshee | larp | Dec 22 |
 | [Items in a data file](data-files.md) | A copied item was given to the player and showed in the weapon wheel | larp | Dec 20 |
 | [A model](models.md) with more data than before | Drawn | larp | Dec 20 |
 | [A copied map object](map-edits.md) | Drawn | larp | Dec 19 |
@@ -56,4 +60,5 @@ This has passed for every release since 0.5.0:
 - A mod under darner, by us. One person told us their replaced speech plays there.
 - Mods on a PS5.
 - Whether a sound you add plays. Replaced ones do.
-- The handling values that weren't read back. [From GTA V](from-gta5.md) lists the ones that were.
+- The zion2 as the base for a car from GTA V, and `--lamp` in a map from GTA V.
+- The handling values that weren't read back. [Handling](gta5-handling.md#limits) lists the ones that were.

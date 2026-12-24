@@ -39,9 +39,16 @@ live-edits.md | Live edits
 share-a-mod.md | Share a mod
 
 ## From GTA V
-from-gta5.md | From GTA V
-gta5-cars.md | Cars from GTA V
-gta5-props.md | Props from GTA V
+from-gta5.md | What converts
+gta5-cars.md | Add a car
+gta5-bikes-vans.md | Add a van or motorbike
+gta5-peds.md | Add a ped
+gta5-maps.md | Add a map
+gta5-props.md | Props
+gta5-handling.md | Handling
+gta5-car-commands.md | Car commands
+gta5-ped-commands.md | Ped commands
+gta5-map-commands.md | Map and model commands
 
 ## Look things up
 browse-and-extract.md | Look inside archives

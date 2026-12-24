@@ -1,155 +1,221 @@
-# Cars from GTA V
+# Add a GTA 5 car to GTA 6
 
-Add a GTA V car to GTA VI as a new car, or put its body on a car the game has.
+Turn a GTA V add-on car into a new car in GTA VI. The game's own cars stay as they are. This is early, so check [the limits](#limits) first.
 
-Since 0.10.0. 0.9.9 only takes a car's [handling](from-gta5.md#bring-over-a-cars-handling).
+## Get ready
 
-The car commands are early. A car can come out with parts missing or in the wrong color. Read [the limits](#limits) first.
+You do this once. If vicerpf and the mod loader already work for you, go to the next part.
 
-Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
+1. The game has to run in your launcher already. [Launchers](launchers.md) lists them.
+2. Download the Windows zip of vicerpf from [its releases](https://github.com/0x000NULL/vicerpf/releases/latest). You need 0.11.0 or newer.
+3. Right-click the zip, click **Extract All**, and type `C:\vicerpf` as the folder.
+4. Open `C:\vicerpf` in File Explorer, and the folder inside it, until you see `vicerpf.exe`.
+5. Click the address bar at the top, type `cmd` and press Enter. A black window opens. That is the command line. You type or paste a command there and press Enter.
+6. Get the mod loader, the file that makes the game open your mods:
+
+   ```bat
+   vicerpf mod loader --mods "%LOCALAPPDATA%\larp\mods"
+   ```
+
+   Type `y` when it asks. You need v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6. If you got the mod loader with an older vicerpf, run this again.
+
+The examples use larp and a game in `D:\Games\GTA6`. Put your own folders there. Keep the quotes, they are needed when a folder has a space in its name.
+
+## What you need
+
+- **An add-on car.** That is a mod that adds a new car to GTA V. It has a file called `vehicles.meta`, the car's data, and `.yft` files, the car's model.
+- **The version for GTA V Legacy.** Files made for GTA V Enhanced don't work.
+- **About 6 GB of free space** on the drive with your mods folder.
+- **A free place for the car.** GTA VI has room for 23 more cars.
+
+A mod that only replaces one of GTA V's cars has no `vehicles.meta`. It can't become a new car this way. Look on the mod's page for an add-on version.
+
+A van or a motorbike has [its own page](gta5-bikes-vans.md).
 
 Look at the mod's license first. Many authors don't allow you to share a converted copy.
 
-## Before you start
+## 1. Unpack the mod
 
-- A new car needs version 0.2.6 of [the mod loader](mod-loader.md#get-it). With 0.2.5 or older it doesn't load, and the game can stop at start. Run `vicerpf mod loader --mods "%LOCALAPPDATA%\larp\mods"` again to get the new one.
-- Installing a new car rebuilds `packs.rpf` and `data.rpf`, so keep about 6 GB free on the drive with your mods folder.
-- The game has room for 23 more cars than it has.
-- A new car needs an add-on car, with its `vehicles.meta` and its `.yft` files. A mod that only replaces one of GTA V's cars often has no `vehicles.meta`, and then `gta5 addon` stops.
-- If the car is in a `dlc.rpf`, take its files out with OpenIV first.
+1. In File Explorer, make a new folder called `my-car` next to `vicerpf.exe`.
+2. Double-click the mod you downloaded. Windows opens a `.zip`, and an up-to-date Windows 11 also opens a `.rar` or `.7z`. If yours doesn't, use [7-Zip](https://www.7-zip.org).
+3. Copy everything in it to `my-car`. If there is another `.zip` or `.rar` inside, unpack that too.
 
-## Add a car
+## 2. Check what is in it
 
-1. Unpack the whole mod in a folder, such as `my-car`. The files can be anywhere in it.
-2. Convert it. The new car is built on one of the game's cars, the banshee here:
+Go back to the black window and type:
 
-   ```bat
-   vicerpf gta5 addon my-car --to banshee --name mycar --shown "My Car" --game "D:\Games\GTA6" -o mymod
-   ```
+```bat
+vicerpf gta5 ls my-car
+```
 
-   If the folder has more than one car, it stops and lists them. Add `--car` and a name from the list.
+You should see a list of files. These are the ones to look for:
 
-3. Read the lines that start with `will look wrong`. They say how far off the wheels and doors are, and what is missing.
-4. Install it:
+```
+vehicles.meta  file, 5668 bytes
+handling.meta  file, 2733 bytes
+stream/coolcar.yft  resource version 162, virtual 14090240 bytes, physical 0 bytes
+stream/coolcar_hi.yft  resource version 162, virtual 16515072 bytes, physical 0 bytes
+```
 
-   ```bat
-   vicerpf mod check "D:\Games\GTA6" mymod
-   vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
-   ```
+Your names and numbers are different, and the files can be in other folders.
 
-   `mod check` warns that some files are new in the archive. That is right for a new car.
-
-5. Spawn it by its `--name`. In ViceMenu that is **Spawn by name or key (type it)**.
-
-The game's own cars stay as they are.
-
-| Option | What it does |
+| You see | What to do |
 |---|---|
-| `--to` | The game's car to build on. For now that is `banshee`. With `--body` it can be any car without a folding roof. |
-| `--name` | The name you spawn it by: 1 to 15 small letters, digits and `_`. |
-| `--shown` | The name players see, in English only. |
-| `--colour` | The body color, like `C81E1E`. |
-| `--body` | A folder with three models you converted yourself: `mycar.zft`, `mycar_mid.zft` and `mycar_hi.zft`. |
-| `--mods` | Your mods folder. It stops if a mod in there already has the name. |
+| `vehicles.meta` and `.yft` files, and no `dlc.rpf` in front of them | Go to step 3. |
+| The same, and also a `dlc.rpf` | Go to step 3. The `dlc.rpf` is not used. |
+| Those files only with `dlc.rpf/` in front of them | Take them out first, see below. |
+| `.yft` files, but no `vehicles.meta` anywhere | It only replaces a car. Look for an add-on version. |
 
-## Put the body on a car the game has
+### The car is in a dlc.rpf
 
-This changes the game's own car, so every one of them gets the new body.
+A `dlc.rpf` is an archive, one file with many files in it. Open it with OpenIV, a program for GTA V mods. Take these files out and put them in `my-car`:
 
-We haven't tried this in the game yet. We only drove converted bodies as new cars. A prop we packed as loose files came out all black, so this may happen to the car too.
+| File | Where it is in the dlc.rpf |
+|---|---|
+| `vehicles.meta` | most often `common\data\levels\gta5` |
+| `handling.meta`, if there is one | most often `common\data` |
+| all `.yft` files | most often in `vehicles.rpf`, in `x64\levels\gta5\vehicles` |
 
-1. Convert the body. The long folder name is where the banshee is in the game:
+Then run `vicerpf gta5 ls my-car` again. The list shows the exact place of each file, so you can also use it to find them.
 
-   ```bat
-   vicerpf gta5 body my-car.yft --hi my-car_hi.yft --donor banshee --game "D:\Games\GTA6" -o mybody\levels.rpf\levels\americas\vehicles\vehicles_cars_sport.rpf
-   ```
+## 3. Convert the car
 
-2. Read the lines it prints. They say how well the car fits and what will look wrong.
-3. Check the folder:
-
-   ```bat
-   vicerpf mod check "D:\Games\GTA6" mybody
-   ```
-
-4. Pack it as [loose files](loose-files.md). Without `--loose` vicerpf rebuilds `levels.rpf`, which is 76 GB.
-
-   ```bat
-   vicerpf mod pack "D:\Games\GTA6" mybody -o "%LOCALAPPDATA%\larp\mods\loose\mybody" --loose
-   ```
-
-For the zion2, use `--donor zion2` and end the folder name in `vehicles_cars_convertible.rpf`.
-
-The body is made bigger or smaller to fit the wheels, and the command prints how much. A banshee with its hardtop on still shows that roof.
-
-## Copy a car of the game (early)
-
-`vicerpf car copy` adds one of the game's cars again under a new name.
-
-A copy has none of the stock car's wraps. 86 of the 327 cars wear one as they spawn, so their copy can have a different color. A copy of the banshee came out black and didn't take paint in our test.
-
-We haven't checked the color of the others.
-
-The caddy2 has no wraps:
+Pick a short name for the car. You use it later to get the car in the game. It can have 1 to 15 small letters, digits and `_`.
 
 ```bat
-vicerpf car copy caddy2 mycaddy --shown "My Caddy" --game "D:\Games\GTA6" -o mycopy
+vicerpf gta5 addon my-car --to banshee --name mycar --shown "My Car" --game "D:\Games\GTA6" --mods "%LOCALAPPDATA%\larp\mods" -o mymod
 ```
 
-Then check and install the folder, as for a GTA V car.
+- `--to banshee` is the GTA VI car the new one is built on.
+- `--name` is your short name.
+- `--shown` is the name players see. It is set for English only.
+- `-o mymod` is the new folder it makes.
 
-It stops for a car it can't copy and says why. Pick another one then.
+It takes less than a minute. You should see something like this:
 
-## Textures
+```
+mymod: mycar, from coolcar on banshee, shown as My Car, 18 files
+...
+will look wrong: the wheels are the donor's, at the places and in the sizes of the car's own
+will look wrong: the collision of the body is the donor's, so you can hit or walk through places where the two cars differ
+...
+left out:
+...
+Put it in the game with: vicerpf mod install "<game>" "mymod"
+```
 
-A converted car uses the textures of the car it is built on. Its trim takes one spot of them, so new textures don't give it its own look.
+The donor is the banshee. Read the lines that start with `will look wrong`, they are about your car. The list under `left out` can be 90 lines long. That is normal.
 
-`vicerpf gta5 textures` is for changing the textures of the game's cars. It puts the ones of a mod in their place:
+The command only reads your game. Nothing in it has changed yet.
+
+## 4. Check it
 
 ```bat
-vicerpf gta5 textures my-car.ytd --map names.txt --game "D:\Games\GTA6" -o mytextures
+vicerpf mod check "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-`names.txt` says which GTA V texture takes the place of which GTA VI texture, one a line, with a comma between them. `vicerpf refs "D:\Games\GTA6" <path of the model>` lists the textures a GTA VI car uses. [Build its index first](search.md#see-what-uses-a-file). Many cars share textures, so a changed one shows on all of them.
+You should see `0 errors`:
 
-Then give the folder a name, check it and install it:
+```
+18 files: 0 errors, 6 warnings
+```
+
+The six warnings say `no such entry, so it is added`. That is right for a new car.
+
+A seventh warning, about the mod loader, is different. Do step 6 of [Get ready](#get-ready) again then.
+
+## 5. Install it
+
+Close the game first. Then type:
 
 ```bat
-vicerpf mod init mytextures --name my-textures --game "D:\Games\GTA6"
-vicerpf mod check "D:\Games\GTA6" mytextures
-vicerpf mod install "D:\Games\GTA6" mytextures --mods "%LOCALAPPDATA%\larp\mods"
+vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-Installing writes each texture store it changes again as a whole. The ones for vehicles are 195 to 890 MB.
+It writes more than 5 GB to your mods folder, so give it time. It took 25 seconds on our PC, and a slow drive needs longer. At the end you should see a line like this:
 
-On a painted part your colors may not show. We tried one picture on two vehicles, and the color showed on one.
+```
+installed mycar (1 of 1 in load order)
+```
 
-Without `--map` it turns a whole `.ytd` into a `.ztd`.
+The numbers are higher if you have other mods.
 
-## Open the car in Blender
+## See it in the game
+
+You need something that can spawn a car by its name. ViceMenu is one way. It comes with [ViceHook](https://github.com/0x000NULL/vicehook/wiki). Its installer asks which menu you want. Pick ViceMenu there.
+
+1. Start the game and load story mode.
+2. Press F4 to open ViceMenu. On an Xbox controller, hold RB and press right on the d-pad.
+3. Go to **Spawn** with the arrow keys and press Enter.
+4. Pick **Spawn by name or key (type it)**.
+5. Type `mycar`, or the name you picked, and press Enter.
+
+The car should appear in front of you with you in it.
+
+## Take it out again
+
+Close the game. Then type:
 
 ```bat
-vicerpf gta5 car my-car.yft -o my-car.glb
+vicerpf mod uninstall "D:\Games\GTA6" mycar --mods "%LOCALAPPDATA%\larp\mods"
 ```
 
-You get the body, the wheels, the doors and the extra parts. Textures that aren't in the `.yft` are listed by name.
+You should see `uninstalled mycar`. Use the name you gave with `--name`, not the folder name.
+
+To convert the same car again, uninstall it, delete the `mymod` folder and go back to step 3. For a second car, use another `--name` and another folder after `-o`.
+
+## When it doesn't work
+
+When a step stops with `error:`, look for the text here. Your own names are in it.
+
+| Message | What it means | What to do |
+|---|---|---|
+| `'vicerpf' is not recognized as an internal or external command` | The black window is in the wrong folder. | Do steps 4 and 5 of [Get ready](#get-ready) again. |
+| `my-car: The system cannot find the file specified. (os error 2)` or `my-car: The system cannot find the path specified. (os error 3)` | There is no folder with that name next to `vicerpf.exe`. | Check the name and where the folder is. |
+| `my-car.zip: The directory name is invalid. (os error 267)` | You gave a file, and it needs a folder. | Unpack the file and give the folder. |
+| `my-car: no vehicles.meta in it. If the car is a dlc.rpf, take its files out with OpenIV first and give that folder` | The car is still in a `dlc.rpf`, or the mod only replaces a car. | Do [step 2](#2-check-what-is-in-it) again. If there is no `vehicles.meta` in the list at all, you need another mod. |
+| `my-car: no coolcar.yft in it, the car's model.` | The model is missing. | Copy the `.yft` files to `my-car` too. |
+| `coolcar.yft and ...\coolcar.yft have the same name: move one of them out of the folder` | The mod has the car twice. | Keep one version of the car in `my-car`. |
+| `my-car has 2 cars: name one with --car (coolcar, othercar)` | There is more than one car in the mod. | Add `--car coolcar` to the command, with a name from the list. |
+| `a resource of version 171: vicerpf reads ... not those of GTA V Enhanced or other kinds of file` | The files aren't for GTA V Legacy. The number can be another one. | Get the Legacy version of the mod. |
+| `it is a motorbike and banshee is not: give --to double` | It isn't a car. | Follow [the page for vans and motorbikes](gta5-bikes-vans.md). |
+| `"My Car" can't be a car's name: use 1 to 15 of a-z, 0-9 and _` | The `--name` has a space, a capital or another sign in it, or it's too long. | Pick another `--name`. |
+| `the game has a car named banshee: use another name` | The name is taken. | Pick another `--name`. |
+| `the installed mod mycar already uses the name mycar: use another name, or uninstall that mod first` | You installed this car before. | Uninstall it, or pick another `--name`. |
+| `mymod already holds something: give -o a new folder, or empty that one yourself` | The folder is from an earlier try. | Delete `mymod`, or give another name after `-o`. |
+| `game_scarlett_master.exe or eboot.bin not found in D:\Games\GTA6 or a folder above it` | That isn't the game folder. | Give the folder with `game_scarlett_master.exe` in it. |
+| `the game has room for 350 cars, its own and the added ones, and there would be 351` | All places are used. | Uninstall a mod that adds a car. |
+| `a game file is open in another program, most likely the running game` | The game still runs. | Close the game and your launcher, then try again. |
+
+| In the game | What to do |
+|---|---|
+| The game stops when it starts | Get mod loader v0.2.6 or newer, step 6 of [Get ready](#get-ready). If it still stops, take the car out again and read [The game stops when it starts](mod-problems.md#the-game-stops-when-it-starts). |
+| The car doesn't spawn | Check the name you typed. Then check that you gave `--mods` the folder of the launcher you play with. [The game runs but the mod does nothing](mod-problems.md#the-game-runs-but-the-mod-does-nothing) has more. |
+| It stopped working after a game update | See [After a game update](install-a-mod.md#after-a-game-update). |
 
 ## Limits
 
-- Parts of a converted body can come out black or in another color.
-- The lights of a converted car haven't been tested.
-- A new car has the sound, collision, wheels and tuning parts of the car it is built on.
-- Liveries, wraps, badges, decals, dials and number plates don't come over.
-- The banshee and the zion2 have no rear doors, so the rear doors of a four-door car stay shut.
-- `--to stanier` and `--donor stanier` still work, but they aren't right yet. On a test car in the game the windows couldn't be seen.
-- Files from GTA V Enhanced stop with an error.
-- Bodies made from three add-on cars have been driven in the game under larp. They were added as new cars, built on the banshee. `gta5 addon` making the body by itself hasn't been tried in the game yet.
+What was tried: three add-on cars made with `gta5 addon`, on the banshee, have been driven in the game. That was under larp, with a test version of the mod loader. Your car can still go wrong in a way we haven't seen.
 
-## The commands
+Three of the GTA V cars we tested have clear windows, and their plates sit on the body, front and back. Their head lamps light the road at night, but dimmer than the banshee's. The paint is even on three of the GTA V cars we tested. Changing their color hasn't been tested with this version.
 
-| Command | What it does |
-|---|---|
-| `vicerpf gta5 addon` | Turns a GTA V add-on car into a mod that adds it as a new car. |
-| `vicerpf gta5 body` | Puts a GTA V car's body on the banshee or the zion2. |
-| `vicerpf gta5 car` | Turns a `.yft` into a `.glb`. |
-| `vicerpf gta5 textures` | Turns a `.ytd` into a `.ztd`, or with `--map` into pictures for the game's texture stores. |
-| `vicerpf car copy` | Adds one of the game's cars again under a new name. |
+What will be different from the car in GTA V:
+
+- The wheels are the banshee's, in the size and at the places of your car's wheels.
+- The sound and the tuning parts are the banshee's.
+- The collision is the banshee's too. That is the shape the game uses when something hits the car. You can walk through some places, or bump into nothing.
+- Badges, decals, dials, liveries and wraps are missing, and all paint has one color.
+- Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights and reverse lights haven't been tested.
+- On two of the cars we tested the driver's door doesn't open right. The door panel stays shut and the inner parts swing out.
+- The rear doors of a four-door car stay shut, because the banshee has none.
+- The hood, trunk and doors can open around the wrong spot. The command prints how far off they are.
+- Extra parts that GTA V shows only on some cars are all there at once.
+- The car can come out bigger or smaller, so that its wheels fit. One test car came out at 139% of its size. The command prints the number.
+- If the mod has no `handling.meta`, the car drives like the banshee.
+
+## Next
+
+- [Car commands](gta5-car-commands.md): all options, putting a body on a car the game has, and textures.
+- [Add a van or motorbike](gta5-bikes-vans.md)
+- [What converts from GTA V and what doesn't](from-gta5.md)
+- [A mod doesn't work](mod-problems.md)

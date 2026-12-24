@@ -23,7 +23,16 @@ Is the mod an `.asi` or `.lua` file, or does its page say it needs ViceHook? The
 
 Start with [Your first mod](first-mod.md). You change one picture in the pause menu and see it in the game. [How a mod is laid out](how-a-mod-is-laid-out.md) lists every kind of file you can change, with a page for each.
 
-If you have a GTA V mod, [From GTA V](from-gta5.md) says what you can bring over.
+## You have a GTA V mod
+
+[What converts and what doesn't](from-gta5.md) says what you can bring over. Then follow the guide for it:
+
+- [Add a car](gta5-cars.md)
+- [Add a van or motorbike](gta5-bikes-vans.md)
+- [Add a ped](gta5-peds.md), a person for the game's streets
+- [Add a map](gta5-maps.md)
+
+You need vicerpf 0.11.0 or newer for these four.
 
 ## You want to look something up
 

@@ -38,6 +38,12 @@ vicerpf doesn't come with any game files. You need your own copy.
 
 [`vicerpf mod check`](how-a-mod-is-laid-out.md) shows most of these before anything is written.
 
+## Mods from GTA V
+
+- Weapons and scripts don't convert. [What converts](from-gta5.md) has the whole list.
+- One converted map can be in the game at a time.
+- The game has room for 23 more cars.
+
 ## What you can look at
 
 - Clothes on a person you put together show in stand-in colours, not the ones the game mixes for them. Skin can differ between the head and the hands.

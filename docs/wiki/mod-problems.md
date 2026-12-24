@@ -8,19 +8,32 @@ Nothing has changed in your game. The message says what is wrong. These are the 
 
 | Message | What to do |
 |---|---|
-| is not a zip file | 0.9.9 and older say this. The download is damaged, it's a .rar or .7z, or it's a web page. Download it again and look at what you got. |
+| is not a zip file | The download is damaged, it's a .rar or .7z, or it's a web page. Download it again and look at what you got. |
 | the zip has no vicerpf-mod.json | 0.9.9 and older say this. It isn't a mod for vicerpf, or the mod is in another zip inside it. |
 | this zip is damaged, or its download stopped early | Download it again. |
+| this file is empty, so its download did not finish | Download it again. |
+| this zip has a password | Unpack it with the password from the mod's page. Zip the folder again without one and install that. |
+| there are 2 mods in this zip | Unpack it, make a zip of each mod's folder, and install them one at a time. |
 | this is a .rar file, not a zip (or .7z) | Unpack it with 7-Zip. Make a zip of what was in it and install that. |
 | this is a web page, not a zip | Your browser saved the page. Open the mod's page and use its download button. |
 | this zip is not the mod, it has ....zip in it | Take that zip out and install it. |
 | this is a mod for ViceHook, not for vicerpf | Follow the steps on the mod's page. It goes in your launcher's mods folder. |
+| this is a program or a plugin (.exe, .dll or .asi) | Follow the steps on the mod's page. An `.asi` plugin needs [ViceHook](https://github.com/0x000NULL/vicehook/wiki). |
+| this is one file out of a mod, not the mod | Install the zip or the folder it came in. |
 | this is an OpenIV package, made for an older game | It doesn't work in GTA VI. |
 | this zip has whole game archives in it | vicerpf doesn't install those. Follow the steps on the mod's page. |
 | there is no mod for vicerpf in this zip | Check on the mod's page that you have the right file, and which tool it is for. |
 | is for game version ..., this game is ... | Look for a newer version of the mod. |
+| there is a mistake in the mod itself | Download it again. If it still says so, tell the mod's author. |
+| already adds a car named ... | Two mods add a car with the same name. Uninstall the other one first. |
+| the game has room for 350 cars | Uninstall a mod that adds a car first. |
 | requires ..., which is not installed | Install that other mod first. |
 | conflict ...: only one of them can be installed | Uninstall one of the two. |
+
+These two are warnings. The mod is installed, but don't start the game yet. [Get a newer mod loader](install-a-mod.md#get-a-newer-mod-loader) first.
+
+- is too old for a mod that adds a car
+- is too old for a mod that adds a pack of its own
 
 A line that starts with `conflict:` and says **is changed by** is not an error. Both mods are installed, and the line says which one wins. See [Load order](load-order.md#see-what-clashes).
 
@@ -30,7 +43,7 @@ Close the game and try again. While the game runs, Windows doesn't let vicerpf c
 
 ## The disk is full
 
-vicerpf makes a copy of each archive a mod changes. The largest one, `audio.rpf`, is 28.5 GB. So a mod that changes a sound can need that much free space on the drive with your mods folder.
+vicerpf makes a copy of each archive a mod changes. A mod that changes a sound can need 28.5 GB, because that's how big `audio.rpf` is. A new car needs about 6 GB. The space has to be free on the drive with your mods folder.
 
 ## The game stops when it starts
 

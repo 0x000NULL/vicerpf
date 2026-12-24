@@ -74,5 +74,5 @@ This doesn't need the game folder. The `.glb` has the textures that are inside t
 
 | Command | What it does |
 |---|---|
-| `vicerpf gta5 prop` | Puts the shape of a `.ydr` in the place of the prop you name with `--into`, as a mod folder. |
-| `vicerpf gta5 model` | Turns a `.ydr` into a `.glb`. `--collision` writes the collision's triangles to a second one. |
+| [`gta5 prop`](gta5-map-commands.md#gta5-prop) | Puts the shape of a `.ydr` in the place of the prop you name with `--into`, as a mod folder. |
+| [`gta5 model`](gta5-map-commands.md#gta5-model) | Turns a `.ydr` into a `.glb`. `--collision` writes the collision's triangles to a second one. |

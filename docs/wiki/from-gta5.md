@@ -1,99 +1,70 @@
-# From GTA V
+# GTA 5 mods in GTA 6: what converts, what doesn't
 
-What you can bring over from a GTA V mod today, and how.
+GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, peds, maps and handling can be converted. Scripts can't, and it's all early.
 
-Type the commands on this page in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
+| Part of the mod | Can it come over? | Tried in the game |
+|---|---|---|
+| Add-on car | Yes, as a new car: [Add a GTA 5 car to GTA 6](gta5-cars.md). Since 0.10.0, but the guide needs 0.11.0. | Three cars, driven |
+| Add-on van | Yes, as a new van: [Add a GTA 5 van or motorbike to GTA 6](gta5-bikes-vans.md). Since 0.11.0. | One van, driven |
+| Add-on motorbike | Yes, as a new bike, on the same page. Since 0.11.0. | One bike, driven. An earlier build stood on its nose the first time it was spawned. |
+| Truck, trailer, boat or aircraft | Not yet. The commands take cars, vans and motorbikes. | |
+| Add-on ped | Yes, as a new ped: [Add a GTA 5 ped to GTA 6](gta5-peds.md). Since 0.11.0. | 30 peds, spawned in one run |
+| Map mod | Yes, at a spot you pick: [Add a GTA 5 map mod to GTA 6](gta5-maps.md). Since 0.11.0. | One garage. Also a house and a footbridge made step by step. |
+| One model that doesn't move | Yes, in the place of a prop the game has: [Props](gta5-props.md). Since 0.10.0. | A few models |
+| Car handling | Yes, on a car the game has: [Handling](gta5-handling.md). Since 0.9.9. | One car. Seven of the values were read back. |
+| Textures | Yes, one by one onto the game's own: [Textures](gta5-car-commands.md#gta5-textures). Since 0.10.0. | Pictures we made, on two vehicles, with an earlier build |
+| Weapons | Not yet. | |
+| Scripts: `.asi`, `.dll`, `.lua` | No. They have to be written again for GTA VI. | |
+| Sounds, liveries and tuning parts | No. | |
 
-| Part of the mod | Can it come over? |
+The runs were under larp. [Tested in the game](tested-in-game.md) has the dates.
+
+## What kind of file it can be
+
+| What you have | What to do |
 |---|---|
-| A car's handling | Yes, for a car GTA VI has. |
-| A car | [Yes](gta5-cars.md), as a new car or as the body of one the game has. Since 0.10.0. |
-| A model that doesn't move | [Yes](gta5-props.md), in the place of a prop the game has. Since 0.10.0. |
-| Textures | [Yes](gta5-cars.md#textures), one by one onto the game's own. Since 0.10.0. |
-| Maps, peds and weapons | Not yet. |
-| Scripts | Not with vicerpf. They have to be written again for GTA VI. |
+| A `.zip` | A ped mod goes in as it is. Unzip a car, van, bike or map first. |
+| An `.oiv` package | A ped mod goes in as it is. For the others, take the files out first. |
+| A `dlc.rpf` | A ped mod goes in as it is. For the others, take the files out with OpenIV first. |
+| A `.rar` or `.7z` | Unpack it first. |
+| Files from GTA V Enhanced | They stop with an error. Get the Legacy version of the mod. |
+| An encrypted archive | It stops with an error. Take the files out with the tool you use for GTA V mods. |
 
-Look at the mod's license first. Many authors don't allow you to share a converted copy.
-
-## See what is in a mod
+See what is in a mod before you start. This doesn't need the game:
 
 ```bat
 vicerpf gta5 ls my-car-mod.oiv
 ```
 
-You get every file with its kind and size, also the ones inside archives. An encrypted archive stops with an error.
+You get every file with its kind and size, also the ones inside archives. A `.zip` works since 0.11.0. Type it in the vicerpf folder. [Open a command line](install-from-a-command-line.md#open-a-command-line) shows how.
 
 In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <add> without a source`. Unzip it and list the folder instead. Since 0.10.0, the `.oiv` works too.
 
-## Bring over a car's handling
-
-1. Find `handling.meta` in the GTA V mod.
-2. Put its values on a GTA VI car. This one uses the banshee:
-
-   ```bat
-   vicerpf gta5 handling handling.meta --to banshee -o mymod
-   ```
-
-   If the file has more than one car, it stops and lists them. Add `--car` and a name from the list.
-
-3. Read what it prints. It names the values it took and the ones it left out, with the reason.
-4. Check it and [install the folder](how-a-mod-is-laid-out.md#build-and-install-it):
-
-   ```bat
-   vicerpf mod check "D:\Games\GTA6" mymod
-   vicerpf mod init mymod --name "My handling" --author me --game "D:\Games\GTA6"
-   vicerpf mod install "D:\Games\GTA6" mymod --mods "%LOCALAPPDATA%\larp\mods"
-   ```
-
-It writes a [patch](patches.md), so it works together with other mods that change other cars.
-
-## Bring over a whole handling.meta
-
-Since 0.10.0, `--game` in place of `--to` converts every car that GTA VI has too. 0.9.9 does one car at a time.
-
-```bat
-vicerpf gta5 handling handling.meta --game "D:\Games\GTA6" -o mymod
-```
-
-It lists which car went where, and the ones it left out with the reason. Then check and install the folder as above.
-
-A car goes on the GTA VI car with the same name. If there is none, it can go on one with a name that is alike, and the list calls that a guess.
-
-| Option | What it does |
+| You see | It is |
 |---|---|
-| `--exact` | Leaves the guesses out. |
-| `--pair dominator2=dominator7` | Puts a GTA V car on the GTA VI car you name. Give it once for each pair. |
+| `vehicles.meta` and `.yft` files | an add-on car, van or bike |
+| `.yft` files and no `vehicles.meta` | a car that replaces one of GTA V's. `gta5 addon` can't make a new car of it. [Car commands](gta5-car-commands.md#gta5-body) has the way for its body. |
+| `.ydd` and `.ytd` files | a ped, or only clothes for one |
+| `.ymap` files, with `.ydr` or `.ybn` | a map |
+| only a `handling.meta` | handling |
+| `.asi`, `.dll`, `.lua` or `.cs` | a script |
 
-A whole file hasn't been tried in the game. We only checked the packed file.
+## What you lose
 
-## The values it takes
+- **Cars, vans and bikes:** the sound, tuning parts, liveries and wraps. The new car has the sound and the tuning parts of the GTA VI car it's built on. Its tail lamps stay dark or glow weakly at night.
+- **Peds:** hats and glasses. Hair that is see-through in GTA V is solid. So are the see-through parts of cap logos.
+- **Maps:** see-through parts, decals, lights, doors that open, sounds and water. An interior is dark. Models that are GTA V's own aren't in the mod, so they're left out until you add them.
+- **Handling:** the grip curve. The two games store it in different ways.
 
-There are 13 of them:
+Each command says what it left out. Read that before you install.
 
-- mass and inertia
-- `fInitialDriveMaxFlatVel` and drive bias
-- brake force, brake bias and handbrake force
-- steering lock
-- traction bias and the loss of grip at low speed
-- the suspension's upper limit, lower limit and height
+## Before you start
 
-It converts the units where the two games differ. `fInitialDriveMaxFlatVel` becomes metres per second, and the steering lock becomes radians.
-
-The grip curve stays GTA VI's, because the two games don't store it the same way. So the car won't feel exactly like it did in GTA V.
-
-## Limits
-
-- Some GTA VI cars take their values from another car. If you change that other car, they all change. With `--game` the list names them.
-- A car without its own values can't be changed this way. `mod check` says the path finds nothing.
-- `fInitialDriveMaxFlatVel` is the speed the game's own drivers aim for. It doesn't cap the car.
-- This was tried in the game with the banshee, under larp. `fInitialDriveMaxFlatVel`, mass, brake force, traction bias, low-speed grip, steering lock and handbrake were right. The other values are converted the same way but weren't read back in the game.
-- Liveries, light tables and GTA V sound names don't come over.
+- Look at the mod's license first. Many authors don't allow you to share a converted copy.
+- A new car, ped or map needs [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6.
+- Installing a car needs about 6 GB of free space. The commands only read the game folder, they never change it.
+- One converted map can be in the game at a time. All converted peds go in one pack.
 
 ## The commands
 
-| Command | What it does |
-|---|---|
-| `vicerpf gta5 ls` | Lists what is in an `.oiv` package, an `.rpf` archive, a folder or one file. It doesn't need the game folder. |
-| `vicerpf gta5 handling` | Puts one car's values from a `handling.meta` on the GTA VI car you name with `--to`. Since 0.10.0, `--game` converts the whole file. |
-
-[Cars](gta5-cars.md#the-commands) and [props](gta5-props.md#the-commands) have their own commands.
+[Car commands](gta5-car-commands.md), [ped commands](gta5-ped-commands.md) and [map and model commands](gta5-map-commands.md) have every option.

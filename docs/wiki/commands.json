@@ -842,7 +842,7 @@
   },
   "gta5 body": {
    "since": "0.10.0",
-   "about": "A GTA V car's body on a stock GTA VI car, the donor: its _hi, _mid and far files, for a mod's stream folder. The donor keeps its materials, wheels and collision. What is left out and what will look wrong is listed",
+   "about": "A GTA V car's or motorbike's body on a stock GTA VI one, the donor: its _hi, _mid and far files, for a mod's stream folder. The donor keeps its materials and the collision of its body. A car's wheels go where the car has them, in the car's sizes, and a bike's stay. What is left out and what will look wrong is listed",
    "usage": "vicerpf gta5 body [OPTIONS] --game <GAME> --out <OUT> <YFT>",
    "arguments": [
     {
@@ -858,7 +858,7 @@
     },
     {
      "name": "--donor <DONOR>",
-     "text": "banshee or zion2. Without it vicerpf picks the one with the closer wheelbase",
+     "text": "banshee, zion2 or boxville (for a van), or double for a motorbike. Without it vicerpf picks the double for a bike and the banshee or zion2 for a car, whichever has the closer wheelbase",
      "since": "0.10.0"
     },
     {
@@ -906,6 +906,268 @@
     }
    ]
   },
+  "gta5 ped": {
+   "since": "next",
+   "about": "A GTA V ped's body in a part of a GTA VI ped, moved onto that ped's bones and weighted to them, so that it walks with the game's animations. All of it goes in one place of the donor's part, and the rest of the part is emptied",
+   "usage": "vicerpf gta5 ped [OPTIONS] --donor <DONOR> --skeleton <SKELETON> --out <OUT> <YDD>",
+   "arguments": [
+    {
+     "name": "<YDD>",
+     "text": "The .ydd"
+    }
+   ],
+   "options": [
+    {
+     "name": "--yft <YFT>",
+     "text": "The ped's .yft, which has the bones. Without it vicerpf takes the .yft of the same name next to the .ydd",
+     "since": "next"
+    },
+    {
+     "name": "--donor <DONOR>",
+     "text": "The part of the GTA VI ped that is written over, a .zdd from `cat --loose`",
+     "since": "next"
+    },
+    {
+     "name": "--skeleton <SKELETON>",
+     "text": "The skeleton of the GTA VI ped, a .zft from `cat --loose`",
+     "since": "next"
+    },
+    {
+     "name": "--empty <EMPTY>",
+     "text": "Another part the GTA VI ped wears, written with nothing in it next to --out under its own name; can be given more than once",
+     "since": "next"
+    },
+    {
+     "name": "--picture <PICTURE>",
+     "text": "Writes the ped's textures as one PNG of 1024 x 1024 for the donor's colour picture, and puts the body's texture coordinates on it",
+     "since": "next"
+    },
+    {
+     "name": "--ytd <YTD>",
+     "text": "The ped's textures, for --picture. Without it vicerpf takes the .ytd of the same name next to the .ydd",
+     "since": "next"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The .zdd to write",
+     "since": "next"
+    }
+   ]
+  },
+  "gta5 addon-ped": {
+   "since": "next",
+   "about": "A GTA V ped as one more ped of GTA VI, under its own name: its body goes on the bones of one of the game's peds, so it walks with the game's animations, and no ped of the game changes",
+   "usage": "vicerpf gta5 addon-ped [OPTIONS] --game <GAME> --out <OUT> <PED>",
+   "arguments": [
+    {
+     "name": "<PED>",
+     "text": "The ped mod as you downloaded it: a .zip, an .oiv, a dlc.rpf, a folder with any of them in it, or the ped's .ydd with its .ytd and .yft beside it"
+    }
+   ],
+   "options": [
+    {
+     "name": "--pick <PICK>",
+     "text": "Which ped of the mod, when it has more than one: the name the error lists",
+     "since": "next"
+    },
+    {
+     "name": "--all",
+     "text": "Every ped of the mod, each under its own name; the ones that can't be made are listed",
+     "since": "next"
+    },
+    {
+     "name": "--to <TO>",
+     "text": "The game's ped to build it on: its bones, walk and voice. Any ped with the right build, man or woman (default: a woman of the game when the mod's name for the ped says so, like a_f_y_beach_01, else cs_ricardo_diaz)",
+     "since": "next"
+    },
+    {
+     "name": "--name <NAME>",
+     "text": "The new ped's name: 1 to 24 of a to z, 0 to 9 and _ (default: its name in the mod)",
+     "since": "next"
+    },
+    {
+     "name": "--wear <WEAR>",
+     "text": "A part for the ped to wear, like uppr_003_u, for a ped with a choice of them; can be given more than once. Without it the lowest number of each kind is taken",
+     "since": "next"
+    },
+    {
+     "name": "--yft <YFT>",
+     "text": "The ped's .yft, which has the bones (default: the one of the same name next to the .ydd)",
+     "since": "next"
+    },
+    {
+     "name": "--ytd <YTD>",
+     "text": "The ped's textures (default: the .ytd of the same name next to the .ydd)",
+     "since": "next"
+    },
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder",
+     "since": "next"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The folder to write; one with peds this command or `ped copy` wrote gets the ped added to it",
+     "since": "next"
+    },
+    {
+     "name": "--install",
+     "text": "Also put it in your mods folder, ready to play. Close the game first",
+     "since": "next"
+    },
+    {
+     "name": "--mods <MODS>",
+     "text": "The mods folder for --install (default: the --layer's, as for `mod install`)",
+     "since": "next"
+    }
+   ]
+  },
+  "gta5 addon-map": {
+   "since": "next",
+   "about": "A GTA V map mod as one more place in GTA VI: its models under names of their own, its collision and its maps, in one pack at a spot you choose. No model of the game changes",
+   "usage": "vicerpf gta5 addon-map [OPTIONS] --game <GAME> --name <NAME> --at <AT> --out <OUT> <FOLDER>",
+   "arguments": [
+    {
+     "name": "<FOLDER>",
+     "text": "The folder with the mod's .ymap, .ytyp, .ydr, .ytd and .ybn files, taken out of its .rpf"
+    }
+   ],
+   "options": [
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder",
+     "since": "next"
+    },
+    {
+     "name": "--name <NAME>",
+     "text": "The new map's name, which every new file starts with: 1 to 24 of a to z, 0 to 9 and _",
+     "since": "next"
+    },
+    {
+     "name": "--at <AT>",
+     "text": "Where it goes: x,y,z",
+     "since": "next"
+    },
+    {
+     "name": "--from <FROM>",
+     "text": "The point of the GTA V map that lands on --at, x,y,z; without it the middle of the map, at its lowest height",
+     "since": "next"
+    },
+    {
+     "name": "--turn <TURN>",
+     "text": "Degrees to turn it, anticlockwise seen from above [default: 0]",
+     "since": "next"
+    },
+    {
+     "name": "--skip <SKIP>",
+     "text": "A folder or file of the mod to leave out, by its name, such as changed copies of GTA V's own maps. Can be given more than once",
+     "since": "next"
+    },
+    {
+     "name": "--lamp <LAMP>",
+     "text": "Hang one of the game's ceiling lamps here, x,y,z in GTA VI, for a room that is dark. Can be given more than once",
+     "since": "next"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The new folder to write, not in the game folder",
+     "since": "next"
+    }
+   ]
+  },
+  "gta5 collision": {
+   "since": "next",
+   "about": "GTA V collision (a .ybn, or what is inside a .ydr) as GTA VI's (.zbn): triangles, boxes, spheres, capsules and cylinders, with their materials",
+   "usage": "vicerpf gta5 collision [OPTIONS] --out <OUT> <FILE>",
+   "arguments": [
+    {
+     "name": "<FILE>",
+     "text": "The .ybn, or a .ydr with collision inside"
+    }
+   ],
+   "options": [
+    {
+     "name": "--into <INTO>",
+     "text": "A GTA VI model (.zdr, from `vicerpf cat --loose` or a sized resource file) to put the collision inside, as a placed prop has it; -o is then the .zdr to write",
+     "since": "next"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The .zbn to write",
+     "since": "next"
+    },
+    {
+     "name": "--from <FROM>",
+     "text": "Moves it: the point of the GTA V map that lands on --at, x,y,z. `gta5 place` prints the one it used. For the collision in a .ydr it's 0,0,0, the model's own zero point",
+     "since": "next"
+    },
+    {
+     "name": "--at <AT>",
+     "text": "Where that point goes: x,y,z",
+     "since": "next"
+    },
+    {
+     "name": "--turn <TURN>",
+     "text": "Degrees to turn it about that point, anticlockwise seen from above [default: 0]",
+     "since": "next"
+    }
+   ]
+  },
+  "gta5 map": {
+   "since": "next",
+   "about": "What a GTA V map file places (.ymap), or what a .ytyp describes: models and interiors",
+   "usage": "vicerpf gta5 map [OPTIONS] <FILES>...",
+   "arguments": [
+    {
+     "name": "<FILES>...",
+     "text": "The .ymap and .ytyp files"
+    }
+   ],
+   "options": []
+  },
+  "gta5 place": {
+   "since": "next",
+   "about": "GTA V map files (.ymap and .ytyp) as GTA VI's (.zmap, .ztyp and .zmt), at a new spot: models, and interiors with their rooms and portals. What is left out is listed",
+   "usage": "vicerpf gta5 place [OPTIONS] --game <GAME> --name <NAME> --at <AT> --out <OUT> <FILES>...",
+   "arguments": [
+    {
+     "name": "<FILES>...",
+     "text": "The .ymap and .ytyp files, in the folder with the models: the names come from the files there"
+    }
+   ],
+   "options": [
+    {
+     "name": "--game <GAME>",
+     "text": "The game folder: the new files start from small ones of the game",
+     "since": "next"
+    },
+    {
+     "name": "--name <NAME>",
+     "text": "The name of the new files: a to z, 0 to 9 and _. Pick one the game doesn't have: that isn't checked",
+     "since": "next"
+    },
+    {
+     "name": "--at <AT>",
+     "text": "Where it goes: x,y,z",
+     "since": "next"
+    },
+    {
+     "name": "--from <FROM>",
+     "text": "The point of the GTA V map that lands on --at, x,y,z; without it the middle of the map, at its lowest height",
+     "since": "next"
+    },
+    {
+     "name": "--turn <TURN>",
+     "text": "Degrees to turn it, anticlockwise seen from above [default: 0]",
+     "since": "next"
+    },
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The folder to write the files to, not in the game folder",
+     "since": "next"
+    }
+   ]
+  },
   "gta5 textures": {
    "since": "0.10.0",
    "about": "A GTA V texture dictionary (.ytd) as a GTA VI one (.ztd), or with --map its textures for GTA VI's texture stores, where a car's body textures are; textures GTA VI has no match for are listed",
@@ -936,7 +1198,7 @@
   },
   "gta5 addon": {
    "since": "0.10.0",
-   "about": "Write a mod that adds a GTA V add-on car as a new car: its converted body, its own handling and the values of its vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound",
+   "about": "Write a mod that adds a GTA V add-on car or motorbike as a new one: its converted body, its own handling and the values of its vehicles.meta, on a copy of one of the game's cars, which lends its seats, wheels, parts and sound",
    "usage": "vicerpf gta5 addon [OPTIONS] --to <TO> --game <GAME> --out <OUT> <DIR>",
    "arguments": [
     {
@@ -947,12 +1209,12 @@
    "options": [
     {
      "name": "--to <TO>",
-     "text": "The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee)",
+     "text": "The game's car to build it on, by its model name: one of about the same size and doors, without a folding roof (banshee), and double for a motorbike",
      "since": "0.10.0"
     },
     {
      "name": "--body <BODY>",
-     "text": "A folder with three models you converted yourself (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`). Without it the car's own .yft files are converted, and --to is banshee",
+     "text": "A folder with three models you converted yourself (`mycar.zft`, `mycar_mid.zft`, `mycar_hi.zft`). Without it the car's own .yft files are converted, and --to is banshee, boxville for a van, or double for a motorbike",
      "since": "0.10.0"
     },
     {
@@ -1511,6 +1773,78 @@
      "name": "--mods <MODS>",
      "text": "",
      "since": "0.3.0"
+    }
+   ]
+  },
+  "ped": {
+   "since": "next",
+   "about": "Add peds to the game under names of their own"
+  },
+  "ped install": {
+   "since": "next",
+   "about": "Put the peds in a folder `ped copy` or `gta5 addon-ped` made in your mods folder. Close the game first",
+   "usage": "vicerpf ped install [OPTIONS] <GAME> <DIR>",
+   "arguments": [
+    {
+     "name": "<GAME>",
+     "text": "The game folder"
+    },
+    {
+     "name": "<DIR>",
+     "text": "The folder with the peds (their -o)"
+    }
+   ],
+   "options": [
+    {
+     "name": "--mods <MODS>",
+     "text": "The mods folder (default: the --layer's, as for `mod install`)",
+     "since": "next"
+    }
+   ]
+  },
+  "ped copy": {
+   "since": "next",
+   "about": "Copy a ped of the game under a new name, with a body and picture of your own if you give them",
+   "usage": "vicerpf ped copy [OPTIONS] --out <OUT> <GAME> <DONOR> <NAME>",
+   "arguments": [
+    {
+     "name": "<GAME>",
+     "text": "The game's folder"
+    },
+    {
+     "name": "<DONOR>",
+     "text": "The ped to copy, like cs_ricardo_diaz"
+    },
+    {
+     "name": "<NAME>",
+     "text": "The new ped's name: a to z, 0 to 9 and _"
+    }
+   ],
+   "options": [
+    {
+     "name": "-o, --out <OUT>",
+     "text": "The folder to write; one this command wrote gets the ped added to it",
+     "since": "next"
+    },
+    {
+     "name": "--body <DIR>",
+     "text": "A folder with the donor's piece at its three levels of detail, with a body of your own in them",
+     "since": "next"
+    },
+    {
+     "name": "--picture <PNG>",
+     "text": "The new ped's picture: a PNG of 1024x1024, opaque",
+     "since": "next"
+    },
+    {
+     "name": "--install",
+     "text": "Also put it in your mods folder, ready to play. Close the game first",
+     "since": "next"
+    },
+    {
+     "name": "--mods <MODS>",
+     "text": "The mods folder for --install (default: the --layer's, as for `mod install`)",
+     "since": "next"
     }
    ]
   }
