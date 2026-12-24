@@ -16,8 +16,9 @@ const CELL: f32 = 1.0;
 const STEP: f32 = 0.5;
 /// A triangle of ground that is only partly near is halved until its longest side is this long.
 const SMALLEST: f32 = 2.0;
-/// Longer ones are halved before they are looked at. So are thin ones, up to this many parts of a side.
+/// Longer ones are halved before they are looked at.
 const LONGEST: f32 = 64.0;
+/// A thin one with more parts of a side than this is looked at in slices.
 const FEW: usize = 8;
 /// The parts to look at for one map, and the cells with something in them. A normal one has a few million parts. A side
 /// with more parts than the third number is too long for halves to be of use.
@@ -74,13 +75,48 @@ fn middles(f: Face, n: usize) -> impl Iterator<Item = [f32; 3]> {
     })
 }
 
+/// The middles of the parts of a long, thin triangle, each with its share of the whole. It's cut into `n` slices across its
+/// longest side, and each slice into parts no wider than `step`. The second number is the most parts there can be.
+fn slices(f: Face, n: usize, step: f32) -> (impl Iterator<Item = ([f32; 3], f64)>, usize) {
+    let [a, b, c] = [0, 1, 2].map(|k| f[(longest(&f).0 + k) % 3]);
+    let (u, v) = (sub(b, a), sub(c, a));
+    let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f32>();
+    // how far along the longest side the third corner is, and the way to it from there
+    let s = (dot(u, v) / dot(u, u)).clamp(0.0, 1.0);
+    let high: [f32; 3] = std::array::from_fn(|k| v[k] - u[k] * s);
+    let across = move |part: f32| ((dot(high, high).sqrt() * part / step).ceil() as usize).max(1);
+    // the share of the triangle before `t`
+    let before = move |t: f64| {
+        let s = f64::from(s);
+        if t < s {
+            t * t / s
+        } else if t < 1.0 {
+            1.0 - (1.0 - t).powi(2) / (1.0 - s)
+        } else {
+            1.0
+        }
+    };
+    let all = (0..n).flat_map(move |i| {
+        let t = (i as f32 + 0.5) / n as f32;
+        let wide = if t < s { t / s } else { (1.0 - t) / (1.0 - s) };
+        let m = across(wide);
+        let share = (before((i + 1) as f64 / n as f64) - before(i as f64 / n as f64)) / m as f64;
+        (0..m).map(move |j| {
+            let by = wide * (j as f32 + 0.5) / m as f32;
+            let p: [f32; 3] = std::array::from_fn(|k| a[k] + u[k] * t + high[k] * by);
+            (p, share)
+        })
+    });
+    (all, n.saturating_mul(across(1.0)))
+}
+
 /// Counts what is looked at.
 #[derive(Default)]
 pub struct Budget(usize);
 
 impl Budget {
     fn take(&mut self, n: usize) -> Result<()> {
-        self.0 = self.0.saturating_add(n.saturating_mul(n));
+        self.0 = self.0.saturating_add(n);
         ensure!(self.0 <= MOST, "{LARGE}");
         Ok(())
     }
@@ -88,26 +124,29 @@ impl Budget {
 
 pub const LARGE: &str = "the map is too large to look for its floors";
 
-/// Gives `see` the middles of the parts of `f`, none longer than `step`, each with its share of the whole. A long or thin
-/// triangle is halved first, and halves that `skip` says are not looked at.
-pub fn look(f: &Face, step: f32, budget: &mut Budget, skip: impl Fn(&Face) -> bool, mut see: impl FnMut([f32; 3], f32)) -> Result<()> {
+/// Gives `see` the middles of the parts of `f`, about `step` in size, each with its share of the whole. A long triangle is
+/// halved first, and halves that `skip` says are not looked at.
+pub fn look(f: &Face, step: f32, budget: &mut Budget, skip: impl Fn(&Face) -> bool, mut see: impl FnMut([f32; 3], f64)) -> Result<()> {
     let mut todo = vec![(*f, 1.0)];
     while let Some((f, share)) = todo.pop() {
         if skip(&f) {
             continue;
         }
         let (n, (side, long)) = (parts(&f, step), longest(&f));
-        // a square cut in two has a third of this
-        let thin = n > FEW && (n as f32 * step).powi(2) > 6.0 * area(&f).0;
-        if n <= WIDEST && (thin || long > LONGEST) {
+        if n <= WIDEST && long > LONGEST {
             budget.take(1)?;
             let [a, b, c] = [0, 1, 2].map(|k| f[(side + k) % 3]);
             let m = std::array::from_fn(|k| (a[k] + b[k]) / 2.0);
             todo.extend([([a, m, c], share / 2.0), ([m, b, c], share / 2.0)]);
-            continue;
+        } else if n > FEW && n <= WIDEST && long * long > 6.0 * area(&f).0 {
+            // of a square cut in two it is 4 times the area
+            let (all, most) = slices(f, n, step);
+            budget.take(most)?;
+            all.for_each(|(p, part)| see(p, share * part));
+        } else {
+            budget.take(n.saturating_mul(n))?;
+            middles(f, n).for_each(|p| see(p, share / (n * n) as f64));
         }
-        budget.take(n)?;
-        middles(f, n).for_each(|p| see(p, share / (n * n) as f32));
     }
     Ok(())
 }
@@ -300,7 +339,7 @@ impl Ground {
         if size == 0.0 || up < FLOOR {
             return Ok([0.0; 3]);
         }
-        let (mut bare, mut budget) = ([0.0; 2], std::mem::take(&mut self.budget));
+        let (mut bare, mut budget) = ([0.0_f64; 2], std::mem::take(&mut self.budget));
         let looked = look(f, COLUMN, &mut budget, |_| false, |p, share| {
             for (bare, held) in bare.iter_mut().zip(self.holds(p)) {
                 *bare += if held { 0.0 } else { share };
@@ -308,7 +347,7 @@ impl Ground {
         });
         self.budget = budget;
         looked?;
-        Ok([size, size * bare[0], size * bare[1]])
+        Ok([size, size * bare[0] as f32, size * bare[1] as f32])
     }
 }
 
@@ -346,6 +385,22 @@ mod tests {
             assert!(l.iter().all(|p| p[0] > p[1] && p[0] < 4.0 && p[1] > 0.0), "{l:?}");
             let mid: f32 = l.iter().map(|p| p[0]).sum::<f32>() / l.len() as f32;
             assert!((mid - 8.0 / 3.0).abs() < 1e-4, "{mid}");
+        }
+    }
+
+    #[test]
+    fn the_slices_of_a_thin_triangle_cover_it() {
+        // the third corner over the start, the middle and the end of the longest side
+        for x in [0.0, 13.0, 40.0] {
+            let f = [[0.0, 0.0, 1.0], [40.0, 0.0, 1.0], [x, 3.0, 1.0]];
+            let (all, most) = slices(f, 80, 0.5);
+            let l: Vec<_> = all.collect();
+            assert!(l.len() <= most && (240..=480).contains(&l.len()), "{} {most}", l.len());
+            assert!(l.iter().all(|(p, share)| *share > 0.0 && p[1] > 0.0 && p[1] < 3.0 && p[2] == 1.0), "{l:?}");
+            assert!((l.iter().map(|x| x.1).sum::<f64>() - 1.0).abs() < 1e-9);
+            // the middle of them all is the middle of the triangle
+            let mid = [0, 1].map(|k| l.iter().map(|(p, share)| f64::from(p[k]) * share).sum::<f64>());
+            assert!((mid[0] - f64::from(40.0 + x) / 3.0).abs() < 0.05 && (mid[1] - 1.0).abs() < 0.05, "{mid:?}");
         }
     }
 
