@@ -727,7 +727,14 @@ pub(crate) fn files_of(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
 
 /// The peds a folder this command wrote says it has: name, donor, and whether it has pieces of its own. None for a
 /// folder that is not there or empty; another folder is refused.
-fn before(out: &Path, build: &str) -> Result<Option<Vec<(String, String, bool)>>> {
+fn before(out: &Path, build: &str) -> Result<Option<Vec<Ped>>> {
+    let Some((was, peds)) = made_in(out)? else { return Ok(None) };
+    ensure!(was == build, "the peds in {} were made from game build {was}, this game is {build}: give -o a new folder and make them again", out.display());
+    Ok(Some(peds))
+}
+
+/// `before`, for a folder made from any build of the game, which it names.
+fn made_in(out: &Path) -> Result<Option<(String, Vec<Ped>)>> {
     if !out.exists() || out.is_dir() && std::fs::read_dir(out)?.next().is_none() {
         return Ok(None);
     }
@@ -736,8 +743,8 @@ fn before(out: &Path, build: &str) -> Result<Option<Vec<(String, String, bool)>>
     let m: serde_json::Value = serde_json::from_slice(&text).with_context(not)?;
     let peds = m["peds"].as_array().with_context(not)?;
     let was = m["build"].as_str().unwrap_or("another build");
-    ensure!(was == build, "the peds in {} were made from game build {was}, this game is {build}: give -o a new folder and make them again", out.display());
-    peds.iter().map(|p| Some((p["name"].as_str()?.to_string(), p["from"].as_str()?.to_string(), p["own"].as_bool()?))).collect::<Option<Vec<_>>>().with_context(not).map(Some)
+    let peds = peds.iter().map(|p| Some((p["name"].as_str()?.to_string(), p["from"].as_str()?.to_string(), p["own"].as_bool()?))).collect::<Option<Vec<_>>>().with_context(not)?;
+    Ok(Some((was.to_string(), peds)))
 }
 
 /// The version, the author and the description of the mod with the peds `names`. What someone wrote in `old`, the folder's
@@ -801,6 +808,73 @@ pub(crate) fn write_folder(out: &Path, files: &BTreeMap<String, Vec<u8>>, check:
         let _ = std::fs::remove_dir_all(&old);
     }
     done
+}
+
+/// A ped of a folder: its name, its donor, and whether it has pieces of its own.
+type Ped = (String, String, bool);
+
+/// What a folder of peds is written from.
+struct Folder<'a> {
+    /// The files that are not in the pack, by path.
+    files: BTreeMap<String, Vec<u8>>,
+    pack: Pack,
+    peds: Vec<Ped>,
+    /// The archive of the game's kits, and the ped in it that the pack's own go by.
+    kits: &'a Archive,
+    dress: String,
+    /// The archive of pieces that the pack's own goes by, and the piece in it.
+    like: Option<(Archive, u64)>,
+}
+
+impl Folder<'_> {
+    /// Writes the pack and the package as the folder `out`. The mod gets the name `shown`.
+    fn write(self, ctx: &Ctx, game: &Path, out: &Path, shown: &str) -> Result<()> {
+        let (mut files, pack, peds) = (self.files, self.pack, self.peds);
+        let mut inside: Vec<write::Change> = pack.files.iter().map(|(n, b)| named(ctx, &format!("data/{n}"), b.clone(), None)).collect();
+        let ours: Vec<String> = peds.iter().filter(|p| p.2).map(|p| p.0.clone()).collect();
+        inside.extend(texts(&ours).into_iter().map(|(n, t)| named(ctx, &n, t.into_bytes(), None)));
+        let sum = (pack.kits.len(), pack.models.len());
+        inside.push(named(ctx, &format!("data/{PACK}_kits.rpf"), archive(ctx, self.kits, &format!("{PACK}_kits"), pack.kits, Some(name64(&self.dress)))?, None));
+        if !pack.models.is_empty() {
+            // a plain copy added to peds with pieces: any archive of pieces does as a pattern
+            let (a, piece) = match self.like {
+                Some(l) => l,
+                None => (catalog::open_top(ctx, game, "packs", "packs/base/models/metapeds_cutscene_m_r.rpf")?.0, 0),
+            };
+            let piece = if piece != 0 { piece } else { a.entries.iter().find(|e| e.ty == pack.models[0].ty).context("no piece to go by")?.name };
+            inside.push(named(ctx, &format!("data/{PACK}_models.rpf"), archive(ctx, &a, &format!("{PACK}_models"), pack.models, Some(piece))?, None));
+        }
+        let (pattern, _) = ctx.open(&format!("{}/pack/core_licenses/core_licenses_data.rpf", game.display()))?;
+        files.insert(PACK_FILE.into(), archive(ctx, &pattern, PACK, inside, None)?);
+
+        // the package
+        if !files.contains_key(INSTALL) {
+            let (a, e) = ctx.open(&format!("{}/appdata0.rpf/install.dat", game.display()))?;
+            let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.context("install.dat is not an entry")?)?, &Dict(&|_| None))?;
+            files.insert(INSTALL.into(), installed(&xml)?.into_bytes());
+        }
+        let mut in_package: Vec<&str> = files.keys().filter(|f| *f != MANIFEST).filter_map(|f| f.strip_prefix("package/")).collect();
+        in_package.sort_unstable();
+        let [version, author, description] = about(files.get(MANIFEST), &peds.iter().map(|p| p.0.as_str()).collect::<Vec<_>>());
+        let manifest = serde_json::json!({
+            "name": shown,
+            "version": version,
+            "author": author,
+            "description": description,
+            "build": crate::mods::game_build(game)?,
+            "files": in_package,
+            "peds": peds.iter().map(|p| serde_json::json!({ "name": p.0, "from": p.1, "own": p.2 })).collect::<Vec<_>>(),
+            // which pack in the mods folder is this mod's
+            "pack": sha256(&files[PACK_FILE]),
+        });
+        files.insert(MANIFEST.into(), format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes());
+        let every: Vec<(String, bool)> = peds.iter().map(|p| (p.0.clone(), p.2)).collect();
+        write_folder(out, &files, |tmp| {
+            let back = Pack::open(ctx, &tmp.join(PACK_FILE), &every).context("reading back the pack")?;
+            ensure!((back.kits.len(), back.models.len()) == sum && back.files == pack.files, "the pack does not read back as it was written");
+            Ok(())
+        })
+    }
 }
 
 /// Copies a ped of the game under a new name into the folder `c.out`, or adds it to the peds that are in there.
@@ -956,57 +1030,14 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
     pack.kits.push(kit);
     peds.push((name.to_string(), donor.clone(), own));
 
-    // the pack
-    let mut inside: Vec<write::Change> = pack.files.iter().map(|(n, b)| named(ctx, &format!("data/{n}"), b.clone(), None)).collect();
-    let ours: Vec<String> = peds.iter().filter(|p| p.2).map(|p| p.0.clone()).collect();
-    inside.extend(texts(&ours).into_iter().map(|(n, t)| named(ctx, &n, t.into_bytes(), None)));
-    let sum = (pack.kits.len(), pack.models.len());
-    inside.push(named(ctx, &format!("data/{PACK}_kits.rpf"), archive(ctx, &kits, &format!("{PACK}_kits"), pack.kits, Some(name64(&dress)))?, None));
-    if !pack.models.is_empty() {
-        // a plain copy added to peds with pieces: any archive of pieces does as a pattern
-        let (a, piece) = match like {
-            Some(l) => l,
-            None => (catalog::open_top(ctx, c.game, "packs", "packs/base/models/metapeds_cutscene_m_r.rpf")?.0, 0),
-        };
-        let piece = if piece != 0 { piece } else { a.entries.iter().find(|e| e.ty == pack.models[0].ty).context("no piece to go by")?.name };
-        inside.push(named(ctx, &format!("data/{PACK}_models.rpf"), archive(ctx, &a, &format!("{PACK}_models"), pack.models, Some(piece))?, None));
-    }
-    let (pattern, _) = ctx.open(&format!("{}/pack/core_licenses/core_licenses_data.rpf", c.game.display()))?;
-    files.insert(PACK_FILE.into(), archive(ctx, &pattern, PACK, inside, None)?);
-
-    // the package
-    if !files.contains_key(INSTALL) {
-        let (a, e) = ctx.open(&format!("{}/appdata0.rpf/install.dat", c.game.display()))?;
-        let xml = crate::convert::psin_xml(&a.read(&ctx.exe, &e.context("install.dat is not an entry")?)?, &Dict(&|_| None))?;
-        files.insert(INSTALL.into(), installed(&xml)?.into_bytes());
-    }
-    let mut in_package: Vec<&str> = files.keys().filter(|f| *f != MANIFEST).filter_map(|f| f.strip_prefix("package/")).collect();
-    in_package.sort_unstable();
+    let others = peds.len() - 1;
     let shown = c.out.file_name().map_or(name.into(), |n| n.to_string_lossy().to_string());
-    let [version, author, description] = about(files.get(MANIFEST), &peds.iter().map(|p| p.0.as_str()).collect::<Vec<_>>());
-    let manifest = serde_json::json!({
-        "name": shown,
-        "version": version,
-        "author": author,
-        "description": description,
-        "build": build,
-        "files": in_package,
-        "peds": peds.iter().map(|p| serde_json::json!({ "name": p.0, "from": p.1, "own": p.2 })).collect::<Vec<_>>(),
-        // which pack in the mods folder is this mod's
-        "pack": sha256(&files[PACK_FILE]),
-    });
-    files.insert(MANIFEST.into(), format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes());
-    let every: Vec<(String, bool)> = peds.iter().map(|p| (p.0.clone(), p.2)).collect();
-    write_folder(c.out, &files, |tmp| {
-        let back = Pack::open(ctx, &tmp.join(PACK_FILE), &every).context("reading back the pack")?;
-        ensure!((back.kits.len(), back.models.len()) == sum && back.files == pack.files, "the pack does not read back as it was written");
-        Ok(())
-    })?;
+    Folder { files, pack, peds, kits: &kits, dress, like }.write(ctx, c.game, c.out, &shown)?;
     if crate::quiet() {
     } else if ctx.json {
-        crate::emit(&mut std::io::stdout(), serde_json::json!({ "written": c.out, "name": name, "from": donor, "name64": format!("{:016x}", name64(name)), "joaat": format!("0x{:08X}", joaat(name)), "peds": peds.len(), "notes": *c.notes.borrow() }))?;
+        crate::emit(&mut std::io::stdout(), serde_json::json!({ "written": c.out, "name": name, "from": donor, "name64": format!("{:016x}", name64(name)), "joaat": format!("0x{:08X}", joaat(name)), "peds": others + 1, "notes": *c.notes.borrow() }))?;
     } else {
-        println!("{name} (0x{:08X}, 0x{:016X}), a copy of {donor}, is in {}{}", joaat(name), name64(name), c.out.display(), match peds.len() - 1 {
+        println!("{name} (0x{:08X}, 0x{:016X}), a copy of {donor}, is in {}{}", joaat(name), name64(name), c.out.display(), match others {
             0 => String::new(),
             1 => " with 1 other ped".into(),
             n => format!(" with {n} other peds"),
@@ -1045,11 +1076,11 @@ fn named_after(out: &Path) -> Result<()> {
 
 /// Whether the pack of the mod `name` with `peds` may go in a mods folder: `there` is what that has of mods with peds, and
 /// `other` the pack in its place that is not the new one, with its hash. The game reads one list of outfits, so it takes one
-/// such mod.
-fn may_go_in(name: &str, peds: &[&str], there: &[WithPeds], other: Option<(&Path, String)>) -> Result<()> {
+/// such mod. The ped `leaves` may be gone, and no other.
+fn may_go_in(name: &str, peds: &[&str], there: &[WithPeds], other: Option<(&Path, String)>, leaves: Option<&str>) -> Result<()> {
     for WithPeds { name: n, peds: old, .. } in there {
         ensure!(n.eq_ignore_ascii_case(name), "the mod {n} in your mods folder adds peds too, and the game takes only one mod that does: make these peds in the folder {n} was made in (-o), or take {n} out with `vicerpf mod uninstall` and delete pack\\q from the mods folder");
-        let gone: Vec<&str> = old.iter().map(String::as_str).filter(|o| !peds.contains(o)).collect();
+        let gone: Vec<&str> = old.iter().map(String::as_str).filter(|o| !peds.contains(o) && leaves != Some(*o)).collect();
         ensure!(gone.is_empty(), "the mod {n} in your mods folder has peds that would be gone: {}. Make these peds in the folder it was made in (-o)", gone.join(", "));
     }
     if let Some((p, hash)) = other {
@@ -1100,15 +1131,153 @@ fn with_pack(pack: &Path, to: &Path, install: impl FnOnce() -> Result<()>) -> Re
 
 /// Puts the peds in `out` in the mods folder `root`: their pack, and their package with `mod install`.
 pub fn put_in(ctx: &Ctx, game: &Path, out: &Path, root: &Path) -> Result<()> {
+    put_in_without(ctx, game, out, root, None)
+}
+
+/// `put_in`, where the ped `leaves` of the installed mod may be gone.
+fn put_in_without(ctx: &Ctx, game: &Path, out: &Path, root: &Path, leaves: Option<&str>) -> Result<()> {
     let peds = before(out, &crate::mods::game_build(game)?)?.with_context(|| format!("there are no peds in {}", out.display()))?;
     let m: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join(MANIFEST))?)?;
     let name = m["name"].as_str().with_context(|| format!("{MANIFEST} has no name"))?;
-    let (pack, to) = (out.join(PACK_FILE), root.join(PACK_FILE.trim_start_matches("own/")));
+    let (pack, to) = (out.join(PACK_FILE), in_mods(root));
     let hash = |p: &Path| anyhow::Ok(sha256(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?));
     let (there, new) = (to.exists().then(|| hash(&to)).transpose()?, hash(&pack)?);
     let other = there.filter(|h| *h != new).map(|h| (&to as &Path, h));
-    may_go_in(name, &peds.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), &with_peds(root)?, other)?;
+    may_go_in(name, &peds.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), &with_peds(root)?, other, leaves)?;
     with_pack(&pack, &to, || crate::mods::install_from(ctx, game, root, &out.join("package"), false).map(drop))
+}
+
+/// The place of the pack in the mods folder `root`.
+fn in_mods(root: &Path) -> PathBuf {
+    root.join(PACK_FILE.trim_start_matches("own/"))
+}
+
+/// Takes the ped `gone` out of `pack`, which is then as if it had been made with `peds` alone, the others in their order.
+/// `metapeds` and `kitped` are the game's own list of peds and table of outfits, and `mt` is how such files end.
+fn without(pack: &mut Pack, gone: &Ped, peds: &[Ped], metapeds: &[u8], kitped: &[u8], mt: &str) -> Result<()> {
+    let name = &gone.0;
+    let missing = |n: &str| format!("the ped {n} is not all in the pack");
+    let less = |list: &mut Vec<write::Change>, names: &[u64]| {
+        let was = list.len();
+        list.retain(|c| !names.contains(&c.name));
+        was - list.len() == names.len()
+    };
+    ensure!(less(&mut pack.kits, &[name64(name)]), missing(name));
+    if gone.2 {
+        let piece = Names::of(name).piece;
+        ensure!(less(&mut pack.models, &LEVELS.map(|l| name64(&format!("{piece}{l}")))), missing(name));
+        for f in ["pieces", "pictures"] {
+            pack.files.remove(&format!("{name}_{f}{mt}")).with_context(|| missing(name))?;
+        }
+    }
+    let (list, table) = (format!("{PACK}_peds{mt}"), format!("kitped_definitions{mt}"));
+    let (old, rows) = (&pack.files[&list], &pack.files[&table]);
+    let places = Outfits::of(rows)?;
+    let (mut new, mut dress): (Option<Vec<u8>>, _) = (None, kitped.to_vec());
+    for (n, ..) in peds {
+        let r = record(old, n)?.with_context(|| missing(n))?;
+        new = Some(new.as_deref().map_or_else(|| listed(metapeds, r, true), |l| listed(l, r, false))?);
+        dress = dressed(&dress, joaat(n), places.rows(rows, joaat(n))?.with_context(|| missing(n))?)?;
+    }
+    let new = new.context("no ped stays")?;
+    pack.files.insert(list, new);
+    pack.files.insert(table, dress);
+    Ok(())
+}
+
+/// Takes `what`, a file or a folder, out of its place while `then` runs. When that fails it is back, otherwise it is gone.
+fn away(what: &Path, then: impl FnOnce() -> Result<()>) -> Result<()> {
+    let name = what.file_name().with_context(|| format!("{} has no name", what.display()))?.to_string_lossy();
+    let old = what.with_file_name(format!("{name}.old-{}", std::process::id()));
+    crate::mods::patiently(|| std::fs::rename(what, &old)).with_context(|| format!("moving {}: close the game first", what.display()))?;
+    let done = then();
+    if done.is_err() {
+        crate::mods::patiently(|| std::fs::rename(&old, what)).with_context(|| format!("{} as it was is now {}", what.display(), old.display()))?;
+    } else if old.is_dir() {
+        let _ = std::fs::remove_dir_all(&old);
+    } else {
+        let _ = std::fs::remove_file(&old);
+    }
+    done
+}
+
+/// Puts the folder `new` in the place of the folder `out` and runs `then`. When that fails, both are where they were.
+fn in_place_of(new: &Path, out: &Path, then: impl FnOnce() -> Result<()>) -> Result<()> {
+    away(out, || {
+        crate::mods::patiently(|| std::fs::rename(new, out)).with_context(|| format!("writing {}", out.display()))?;
+        then().or_else(|e| {
+            crate::mods::patiently(|| std::fs::rename(out, new)).with_context(|| format!("moving {} back", out.display()))?;
+            Err(e)
+        })
+    })
+}
+
+/// Takes the ped `name` out of the folder `out`, and out of the mods folder `root` when the mod of that folder is in there.
+/// The others stay in both. When it fails, both are as they were. With its last ped, the folder and the mod go too.
+#[allow(dead_code)] // the window's server calls it from the next step on
+pub fn take_out(ctx: &Ctx, game: &Path, out: &Path, root: &Path, name: &str) -> Result<()> {
+    crate::mcp::out_allowed(game, out)?;
+    none_left(out)?;
+    let (_, mut peds) = made_in(out)?.with_context(|| format!("there are no peds in {}", out.display()))?;
+    let i = peds.iter().position(|p| p.0 == name).with_context(|| format!("there is no ped {name} in {}", out.display()))?;
+    let gone = peds.remove(i);
+    let mut files = files_of(out)?;
+    let m: serde_json::Value = serde_json::from_slice(&files[MANIFEST])?;
+    let shown = m["name"].as_str().with_context(|| format!("{MANIFEST} has no name"))?;
+    let installed = with_peds(root)?.into_iter().find(|w| w.name.eq_ignore_ascii_case(shown));
+    if let Some(w) = &installed {
+        let other: Vec<&str> = w.peds.iter().map(String::as_str).filter(|o| *o != name && !peds.iter().any(|p| p.0 == *o)).collect();
+        ensure!(other.is_empty(), "the mod {} in your mods folder has peds that would be gone: {}. Use the folder it was made in", w.name, other.join(", "));
+    }
+    if peds.is_empty() {
+        return match installed {
+            Some(w) => away(out, || take_out_mod(ctx, game, root, &w)),
+            None => away(out, || Ok(())),
+        };
+    }
+
+    // the folder without the ped, beside the one that is there
+    before(out, &crate::mods::game_build(game)?)?;
+    let mt = ctx.exe.platform.ext("mt");
+    let mut every = peds.clone();
+    every.push(gone.clone());
+    let mut pack = Pack::open(ctx, &out.join(PACK_FILE), &every.iter().map(|p| (p.0.clone(), p.2)).collect::<Vec<_>>()).with_context(|| format!("the pack in {}", out.display()))?;
+    let kitped = stock(ctx, game, "packs", &format!("packs/base/data/kitped_definitions{mt}")).context("the table of outfits")?;
+    without(&mut pack, &gone, &peds, &ped_list(ctx, game)?, &kitped, mt)?;
+    let names = Names::of(name);
+    for f in [format!("{}.png", names.picture), format!("{}.dds", names.bumps), format!("{}.dds", names.shine)] {
+        files.remove(&format!("{STORE}/{f}"));
+    }
+    let (kits, _) = catalog::open_top(ctx, game, "packs", "packs/base/data/character_kits_streamed.rpf")?;
+    let has = |n: &str| kits.entries.iter().any(|e| e.name == name64(n));
+    let dress = peds.iter().rev().map(|p| p.1.as_str()).find(|d| has(d)).unwrap_or(ONE_PIECE).to_string();
+    let new = out.with_file_name(format!("{}.without-{}", out.file_name().context("the folder has no name")?.to_string_lossy(), std::process::id()));
+    let done = Folder { files, pack, peds, kits: &kits, dress, like: None }.write(ctx, game, &new, shown).and_then(|()| {
+        in_place_of(&new, out, || match installed {
+            Some(_) => put_in_without(ctx, game, out, root, Some(name)),
+            None => Ok(()),
+        })
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&new);
+    }
+    done
+}
+
+/// Takes the mod `w`, which has peds, out of the mods folder `root` with its pack. When that fails, both stay.
+fn take_out_mod(ctx: &Ctx, game: &Path, root: &Path, w: &WithPeds) -> Result<()> {
+    let pack = in_mods(root);
+    let uninstall = || crate::mods::uninstall(ctx, game, root, &w.name).map(drop);
+    // a pack that somebody else put there stays
+    if !pack.exists() || w.pack != Some(sha256(&std::fs::read(&pack).with_context(|| format!("reading {}", pack.display()))?)) {
+        return uninstall();
+    }
+    away(&pack, uninstall)?;
+    // only empty folders go, the deepest first
+    for d in pack.ancestors().skip(1).take(2) {
+        let _ = std::fs::remove_dir(d);
+    }
+    Ok(())
 }
 
 /// Puts the peds in `out` in the mods folder `root`, or says how they get in the game.
@@ -1448,15 +1617,18 @@ mod tests {
     fn a_mods_folder_keeps_the_peds_it_has() {
         let there = |n: &str, p: &[&str]| vec![WithPeds { name: n.into(), peds: p.iter().map(|p| p.to_string()).collect(), pack: Some("1".into()) }];
         let file = |hash: &str| Some((Path::new("q.rpf"), hash.to_string()));
-        assert!(may_go_in("peds", &["one"], &[], None).is_ok());
-        assert!(may_go_in("peds", &["one", "two"], &there("Peds", &["one"]), file("1")).is_ok(), "the same mod with one more");
-        let error = |there: &[_], other| may_go_in("peds", &["one"], there, other).unwrap_err().to_string();
+        assert!(may_go_in("peds", &["one"], &[], None, None).is_ok());
+        assert!(may_go_in("peds", &["one", "two"], &there("Peds", &["one"]), file("1"), None).is_ok(), "the same mod with one more");
+        let error = |there: &[_], other| may_go_in("peds", &["one"], there, other, None).unwrap_err().to_string();
         assert!(error(&there("peds", &["one", "two"]), None).contains("would be gone: two"));
         assert!(error(&there("more", &["one"]), None).contains("the mod more"));
         assert!(error(&[], file("1")).contains("not from an installed mod"));
         assert!(error(&there("peds", &["one"]), file("2")).contains("not the pack that came with the mod peds"));
         let unknown = [WithPeds { pack: None, ..there("peds", &["one"]).remove(0) }];
         assert!(error(&unknown, file("1")).contains("not the pack that came with the mod peds"));
+        let leaves = |peds: &[&str], leaves| may_go_in("peds", peds, &there("peds", &["one", "two"]), file("1"), leaves);
+        assert!(leaves(&["one"], Some("two")).is_ok());
+        assert!(leaves(&["one"], Some("one")).is_err() && leaves(&[], Some("two")).is_err(), "only that one");
     }
 
     /// A folder of peds goes in a mods folder and an upgrade takes its place. One that fails leaves all as it was, and so does
@@ -1515,6 +1687,108 @@ mod tests {
         std::fs::remove_file(&to).unwrap();
         put_in(&ctx, &g, &two, &root).unwrap();
         assert_eq!(std::fs::read(&to).unwrap(), b"two");
+
+        // the last ped takes the folder, the mod and its pack with it, and nothing else
+        let last = made("4", b"last", &["anna"], &[("a.rpf/hello.txt", b"4")]);
+        let e = take_out(&ctx, &g, &last, &root, "carl").unwrap_err().to_string();
+        assert!(e.contains("there is no ped carl"), "{e}");
+        std::fs::write(root.join("rpf/pack/other.txt"), b"theirs").unwrap();
+        for left in ["rpf.old", "rpf.1.partial"] {
+            let _ = std::fs::remove_file(to.with_extension(left));
+        }
+        let was = (snapshot(&root), snapshot(&last));
+        let e = take_out(&ctx, &g, &last, &root, "anna").unwrap_err().to_string();
+        assert!(e.contains("would be gone: carl"), "{e}");
+        assert_eq!((snapshot(&root), snapshot(&last)), was);
+        crate::mods::uninstall(&ctx, &g, &root, "my_peds").unwrap();
+        std::fs::remove_file(&to).unwrap();
+        put_in(&ctx, &g, &last, &root).unwrap();
+        // one that fails: another mod needs this one
+        let needs_it = a_mod(&dir, "other", &[("b.rpf/new.txt", b"5")]);
+        let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read(needs_it.join("vicerpf-mod.json")).unwrap()).unwrap();
+        m["requires"] = serde_json::json!(["my_peds"]);
+        std::fs::write(needs_it.join("vicerpf-mod.json"), m.to_string()).unwrap();
+        crate::mods::install_from(&ctx, &g, &root, &needs_it, false).unwrap();
+        let was = (snapshot(&root), snapshot(&last));
+        assert!(take_out(&ctx, &g, &last, &root, "anna").is_err());
+        assert_eq!((snapshot(&root), snapshot(&last)), was);
+        crate::mods::uninstall(&ctx, &g, &root, "other").unwrap();
+        take_out(&ctx, &g, &last, &root, "anna").unwrap();
+        assert!(!last.exists() && !to.exists() && !to.parent().unwrap().exists());
+        assert_eq!(std::fs::read_dir(last.parent().unwrap()).unwrap().count(), 0);
+        assert!(with_peds(&root).unwrap().is_empty());
+        assert_eq!(std::fs::read(root.join("rpf/pack/other.txt")).unwrap(), b"theirs");
+        // a folder whose mod is not in the mods folder, with a pack there that is not its own
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(&to, b"by hand").unwrap();
+        let was = snapshot(&root);
+        take_out(&ctx, &g, &one, &root, "anna").unwrap();
+        assert!(!one.exists());
+        assert_eq!(snapshot(&root), was);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pack_without_a_ped_is_as_if_it_never_had_it() {
+        let ped = |n: &str, own| (n.to_string(), "one".to_string(), own);
+        let every = [ped("anna", true), ped("carl", true), ped("dora", false)];
+        let (metapeds, kitped) = (peds(&["one", "three"]), outfits(&[0x11, 0x14]));
+        let made = |which: &[Ped]| {
+            let mut pack = Pack::default();
+            let (mut list, mut dress): (Option<Vec<u8>>, _) = (None, kitped.clone());
+            let file = |name: u64| write::Change { name, hash32: None, ty: None, bytes: vec![1], raw: false, virt: None };
+            for (n, donor, own) in which {
+                let r = renamed(record(&metapeds, donor).unwrap().unwrap(), donor, n).unwrap();
+                list = Some(match list {
+                    Some(l) => listed(&l, &r, false).unwrap(),
+                    None => listed(&metapeds, &r, true).unwrap(),
+                });
+                dress = dressed(&dress, joaat(n), &[n.as_bytes()[0]; 2 * ROW]).unwrap();
+                pack.kits.push(file(name64(n)));
+                if *own {
+                    let piece = Names::of(n).piece;
+                    pack.models.extend(LEVELS.map(|l| file(name64(&format!("{piece}{l}")))));
+                    pack.files.insert(format!("{n}_pieces.mt"), n.as_bytes().to_vec());
+                    pack.files.insert(format!("{n}_pictures.mt"), n.as_bytes().to_vec());
+                }
+            }
+            pack.files.insert("q_peds.mt".into(), list.unwrap());
+            pack.files.insert("kitped_definitions.mt".into(), dress);
+            pack
+        };
+        let names = |l: &[write::Change]| l.iter().map(|c| c.name).collect::<Vec<_>>();
+        for i in 0..every.len() {
+            let mut stay = every.to_vec();
+            let gone = stay.remove(i);
+            let (mut pack, want) = (made(&every), made(&stay));
+            without(&mut pack, &gone, &stay, &metapeds, &kitped, ".mt").unwrap();
+            assert_eq!(pack.files, want.files, "without {}", gone.0);
+            assert_eq!((names(&pack.kits), names(&pack.models)), (names(&want.kits), names(&want.models)));
+            assert!(without(&mut pack, &gone, &stay, &metapeds, &kitped, ".mt").unwrap_err().to_string().contains(&gone.0), "it is out already");
+        }
+    }
+
+    #[test]
+    fn a_folder_takes_the_place_of_another_or_neither_moves() {
+        let dir = std::env::temp_dir().join(format!("vicerpf-inplace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (new, out) = (dir.join("new"), dir.join("peds"));
+        for (d, b) in [(&new, b"new"), (&out, b"old")] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("f"), b).unwrap();
+        }
+        let was = crate::mods::tests::snapshot(&dir);
+        let e = in_place_of(&new, &out, || {
+            assert_eq!(std::fs::read(out.join("f")).unwrap(), b"new");
+            bail!("no")
+        });
+        assert_eq!(e.unwrap_err().to_string(), "no");
+        assert_eq!(crate::mods::tests::snapshot(&dir), was);
+        assert!(in_place_of(&dir.join("none"), &out, || Ok(())).is_err());
+        assert_eq!(crate::mods::tests::snapshot(&dir), was);
+        in_place_of(&new, &out, || Ok(())).unwrap();
+        assert_eq!(std::fs::read(out.join("f")).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

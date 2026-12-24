@@ -77,9 +77,9 @@ const COLOUR: &str = "#c81e1e";
 
 const TRUCK: &str = "Boats, planes, trucks and trailers can't be converted yet.";
 const REPLACES_CAR: &str = "It replaces a car of GTA V. Only mods that add a new car work.";
-const REPLACES_MODEL: &str = "It changes a building or an object of GTA V. Only mods that add a new one work.";
+const REPLACES_MODEL: &str = "It changes a building or object that's already in GTA V. Only mods that add a new one work.";
 const WEAPON: &str = "Weapons can't be converted yet.";
-const MOVES: &str = "It only moves things of GTA V around, and has no models of its own.";
+const MOVES: &str = "It only moves GTA V's own objects around and has no models of its own.";
 const CLOTHES: &str = "It only has clothes or hair, not a whole ped.";
 const ENHANCED: &str = "It's made for GTA V Enhanced. Get the version for Legacy.";
 const ENCRYPTED: &str = "This file is encrypted. Get the mod from its author's page.";
