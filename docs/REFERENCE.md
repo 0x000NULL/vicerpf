@@ -1732,6 +1732,9 @@ and walked with no stretched limbs.
   head's skin, the part gets that one: hands `hand_diff_000_c_bla` for a head `head_diff_000_a_bla`. Not seen in game yet.
 - The logo on a cap had a black or white panel around it in the game, or did not show. It is on the colour of the cap now.
   Not seen in game yet.
+- Clothes that are almost pure black can show faint light spots in the game. One vest of 30 peds did, its texture is about
+  8 of 255. Only about 1 in 200 of the game's own ped pictures is that dark. A lighter texture in the mod may help, not
+  tried yet.
 - Cloth, props, expressions and the ped's own voice and behaviour are left out.
 - A part of the game holds 65,535 triangles, 65,536 vertices and 2,047 meshlets. Most bodies with more are made
   with fewer triangles, 65,000 or less, and the command says from how many to how many. The flat places lose theirs
