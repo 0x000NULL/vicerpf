@@ -51,9 +51,37 @@ vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,
 | `--from <x,y,z>` | the middle of the map, at its lowest height | The point of the GTA V map that lands on `--at`. |
 | `--turn <degrees>` | 0 | Turns the map anticlockwise, seen from above. |
 | `--skip <name>` | nothing | A file or folder of the mod to leave out. Capitals don't matter. Can be given more than once. |
-| `--lamp <x,y,z>` | none | Hangs one of the game's ceiling lamps at a point of GTA VI. Can be given more than once. |
+| `--gta5 <folder>` | none | A folder with files you exported from your own GTA V. It takes the ones the map uses and the mod doesn't have. Since next. |
+| `--lamp <x,y,z>` | see [Lamps](#lamps) | Hangs one of the game's ceiling lamps at a point of GTA VI, in place of the ones the command finds a spot for. Can be given more than once. |
+| `--no-lamps` | off | Hangs no lamps. Since next. |
 
-`--lamp` is not tried in the game yet. Give a point at the ceiling. A lamp lights about 5 m around it. In a run with such lamps put in by hand, some rooms stayed dark until the player had gone 400 m away and come back.
+### Lamps
+
+An interior is dark without lamps, also by day. GTA VI's own light doesn't reach into it.
+
+Since next, the command hangs one of the game's ceiling lamps at each light of the mod that is right under a ceiling. The ceiling has to be in the same model as the light, at most 1 m above it. It hangs up to 128.
+
+- They are all the same white lamp. Each one lights about 5 m around it.
+- The housing of a street lamp or a wall lamp counts as a ceiling too. So a lamp outdoors can get one.
+- A light in another model than the ceiling gets none.
+
+To pick the spots yourself, give `--lamp` once for each. The point is one of GTA VI, at the ceiling. Then only those are hung. `--no-lamps` hangs none.
+
+In the game the lamps lit the rooms of a house at night. In some runs, lamps were missing until the player had gone 400 m away and come back. We changed how the lamps load after that, and that change hasn't been in the game yet.
+
+### Files from your own GTA V
+
+A map mod often uses models, pictures and collision that are GTA V's own. Export those from your GTA V with a tool such as OpenIV, and give the folder with `--gta5`. [The guide](gta5-maps.md#models-that-are-gta-vs-own) has the steps. Since next.
+
+- It reads plain `.ydr`, `.ytyp`, `.ytd` and `.ybn` files, and `gtxd.meta` or `gtxd.ymt`. Folders inside it are read too. It never opens GTA V's own archives.
+- Take the `.ytyp` and gtxd files along. A `.ytyp` says which pictures and collision a model has. A gtxd file says where the rest of its pictures are. Without them, more parts are grey.
+- If it can't read a gtxd file, it says so. Export that one as XML. We haven't checked that on a real export.
+- The folder can hold more than the mod needs. Only what the maps use is taken.
+- Keep it outside the mod's folder. If one is inside the other, the command stops.
+- The mod's own files come first. A file you leave out with `--skip` counts as not there, so GTA V's own one of that name can come in.
+- What is still missing is listed by number. `--json` has the whole list, and the files it used.
+
+A map made this way has GTA V's own models and pictures in it. It's for your own game, so don't share it. `--gta5` hasn't been tried in the game yet.
 
 **It writes**
 
@@ -84,10 +112,10 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 - 4,096 collision files and 512 MB of collision. An interior has a copy for each place it stands.
 - A prop has up to 65,536 vertices and 65,535 triangles. Each part of a model with its own picture becomes a prop.
 - Pictures are read up to 8192x8192 and come out at 2048x2048 at most.
-- Glass, decals, leaves, railings and other see-through parts are left out. So are lights, doors that open, sounds and water.
+- Glass, decals, leaves, railings and other see-through parts are left out. So are doors that open, sounds and water, and all lights that don't get [a lamp](#lamps).
 - Models in a `.ydd` or `.yft`, far stand-ins, models that show only at some hours, and parts of an interior that are off at the start are left out.
-- An interior comes as models and collision, not as rooms. It is dark, also by day.
-- GTA V's own models are left out unless you [export them into the folder](gta5-maps.md#models-that-are-gta-vs-own). `--json` lists all their numbers. An exported model works without its `.ytyp`.
+- An interior comes as models and collision, not as rooms. It is dark without [lamps](#lamps), also by day.
+- GTA V's own models are left out unless you [export them](#files-from-your-own-gta-v). `--json` lists all their numbers. For a model without a `.ytyp` it looks in the `.ytd` with the model's name first, then in the mod's other ones.
 
 **Errors**
 
@@ -96,7 +124,11 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 | `it has no .ymap file, which says where the models stand` | Look for a `.ymap`. Without one it's a prop: see [`gta5 prop`](#gta5-prop). |
 | `it has no .ymap file. Take the files out of its .rpf or .oiv first, and give that folder` | Take them out with OpenIV. |
 | `no map file of it reads:` | It names the first file and why. Check that you have the version for GTA V Legacy. |
-| `the maps place nothing that can be built` | It says what was left out and lists GTA V's own models. Export those. |
+| `the maps place nothing that can be built` | It says what was left out and lists GTA V's own models. Export those, and give them with `--gta5`. |
+| `it has none of the files this looks for` | The `--gta5` folder has no exported files in it. Give the one you exported to, not GTA V's own folder. |
+| `are the same, or one is inside the other` | Put GTA V's files in a folder of their own, outside the mod's. |
+| `the --gta5 folder has files that don't agree` | It names both files. Keep the one from the newest update and move the other out. |
+| `these files of the --gta5 folder do not read` | Export them again as plain files, and a gtxd file as XML. For a `.ytyp` or gtxd file it can also be a note. Then the map is made without them. |
 | `is there already: give -o a new folder` | Use another folder name. |
 | `is in the game folder: give --out a folder outside it` | Write somewhere else. |
 | `use 1 to 24 of a to z, 0 to 9 and _` | Pick another `--name`. |
@@ -112,8 +144,11 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 | `only 2 of 5 models have collision, so check the floors` | The rest can be walked through. |
 | `reaches 141 m past the models` | That `.ybn` is most likely GTA V's own ground. Leave it out with `--skip`. |
 | `it has collision inside, but its .ytyp does not name it, so you walk through it` | The mod didn't turn that model's collision on. |
-| `no map of the mod places` | The model takes the place of one of GTA V's. Export the `.ymap` of GTA V that has it into the folder. |
-| `so what they are on is plain grey` | Those pictures aren't in the mod. Add the `.ytd` that has them. |
+| `no map of the mod places` | The model takes the place of one of GTA V's. Export the `.ymap` of GTA V that has it into the mod's folder, not the `--gta5` one. |
+| `so what they are on is plain grey` | Those pictures aren't in the mod. If they're GTA V's own, export the `.ytd` that has them and the gtxd file into the `--gta5` folder. |
+| `the --gta5 folder has pictures that don't agree, so none of them are used` | Two picture files of one name differ. Keep the one your game uses and move the other out. |
+| `the mod has more than 128 ceiling lights, and only the first 128 got a lamp` | The other lights have no lamp. |
+| `some of it is made from GTA V's own files` | The map is for your own game. Don't share it. |
 | `is outside the map: --lamp takes a point of GTA VI` | The lamp is still made. Check the point against the box it prints. |
 
 ## gta5 map

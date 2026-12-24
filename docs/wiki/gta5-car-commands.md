@@ -80,6 +80,7 @@ update\x64\dlcpacks\my\dlc.rpf (content/my/dlc.rpf)  RPF7 archive
 |---|---|
 | `an encrypted RPF7 archive (0x...), not read yet: take the files out with the tool you use for GTA V mods, and give the folder they are in` | Take the files out with OpenIV and list that folder. |
 | `not an RPF7 archive` | The file is damaged, or it isn't from GTA V. |
+| `warning: an archive in the mod can't be read and is left out` | The rest of the mod is listed. Take that archive's files out with OpenIV and list the folder. Since next. |
 | `assembly.xml names content/..., which the package does not have` | The package is incomplete. Download it again. |
 | `The system cannot find the file specified. (os error 2)` | Check the name you typed. |
 
@@ -547,13 +548,17 @@ Put it in the game with: vicerpf mod install "D:\Games\GTA6" "mymod"
 - You need [mod loader](mod-loader.md) v0.2.6 or newer. vicerpf 0.11.0 gets v0.2.6.
 - The game has 327 cars and room for 23 more.
 - Installing writes `packs.rpf` and `data.rpf` again. Have about 6 GB free.
-- The copy has no wraps, the pictures that go over the whole body. 86 of the game's cars wear one when they spawn. A copy of the banshee came out black and didn't take paint in our test.
-- Copies of a car, a bike and a truck have been in the game without a crash. That was with a test version of the mod loader.
+- The copy keeps the stock car's wraps, the pictures that go over the whole body. Since next. In the game a copy of the banshee kept its stripes, also after the stock one was gone. We haven't seen the wrap of a copied motorbike yet. A copy made with 0.11.0 or older has no wraps. To get them, uninstall it and make it again in a new folder.
+- The copy always has the stock car's first layout. The game picks one of a stock car's layouts each time it spawns. So the two can have another color or wrap.
+- Copies of the banshee and the double took yellow paint like the stock ones. We only tried yellow.
+- Copies of a car, a bike, a truck, a boat and a helicopter have been driven in the game without a crash.
+- The copy has the handling the stock car uses. 18 cars that stopped with `it has no handling record of` can be copied since next.
 
 | Error | What to do |
 |---|---|
 | `nosuchcar is not one of the game's 327 cars: give a car's model name, like banshee` | Check the first name. `vicerpf catalog export` writes a list of all of them, see [Write the lists to files](catalogues.md#write-the-lists-to-files). |
 | `the game has a car named zion2: use another name` | Pick another new name. |
+| `the installed mod mycar already uses the name mycar: use another name, or uninstall that mod first` | Do one of the two. |
 | `"averyveryverylongname" can't be a car's name: use 1 to 15 of a-z, 0-9 and _` | Pick a shorter one. |
 | `"con" can't be a car's name: Windows keeps it for a device` | Pick another new name. |
 | `mymod already holds something: give -o a new folder, or empty that one yourself` | Do one of the two. |
@@ -614,10 +619,10 @@ A copy needs the car's own files and records. If the car doesn't have one of the
 | model of its own | `has no file of its own to copy` |
 | near, middle and far model | `a car to copy needs all three models` |
 | tuning kit | `it has no kit of` |
-| handling record | `it has no handling record of` |
+| handling record | `it has no handling record` |
 | entry in a class file | `no class file under` |
 
-It also stops when the car's data names a wrap in a place the copy can't leave empty: `and a new car has none: pick another car to copy`.
+It also stops when the car's data names a wrap in a place where the copy can't have its own: `and it can't have a name of its own there: pick another car to copy`.
 
 ## Next
 

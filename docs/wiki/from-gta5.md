@@ -28,7 +28,7 @@ The runs were under larp. [Tested in the game](tested-in-game.md) has the dates.
 | A `dlc.rpf` | A ped mod goes in as it is. For the others, take the files out with OpenIV first. |
 | A `.rar` or `.7z` | Unpack it first. |
 | Files from GTA V Enhanced | They stop with an error. Get the Legacy version of the mod. |
-| An encrypted archive | It stops with an error. Take the files out with the tool you use for GTA V mods. |
+| An encrypted archive | It can't be read. Take the files out with the tool you use for GTA V mods. Since next, `gta5 ls` and `gta5 addon-ped` leave it out with a warning if the mod has other files they can read. |
 
 See what is in a mod before you start. This doesn't need the game:
 
@@ -52,8 +52,8 @@ In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <a
 ## What you lose
 
 - **Cars, vans and bikes:** the sound, tuning parts, liveries and wraps. The new car has the sound and the tuning parts of the GTA VI car it's built on. Its tail lamps stay dark or glow weakly at night.
-- **Peds:** hats and glasses. Hair that is see-through in GTA V is solid. So are the see-through parts of cap logos.
-- **Maps:** see-through parts, decals, lights, doors that open, sounds and water. An interior is dark. Models that are GTA V's own aren't in the mod, so they're left out until you add them.
+- **Peds:** hats and glasses. Hair that is see-through in GTA V is cut along its strands, since next. Before that it's solid. A cap logo has no see-through parts.
+- **Maps:** see-through parts, decals, most lights, doors that open, sounds and water. An interior gets plain ceiling lamps where the mod has a light under the ceiling. Since next. Models that are GTA V's own aren't in the mod, so they're left out until you add them.
 - **Handling:** the grip curve. The two games store it in different ways.
 
 Each command says what it left out. Read that before you install.

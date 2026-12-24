@@ -82,7 +82,7 @@ A menu called ViceMenu shows them. It comes with [ViceHook](https://github.com/0
 4. Open **Teleport**, then **Saved positions**, and pick **Save this position now**. Now you can get back here later.
 5. Take about 1 off the z. The menu's height is about 1 m above your feet. So `4.2` becomes `3.2`.
 
-A good spot is flat, empty and larger than the map. The game's trees and grass stay, also inside a house. Its buildings stay too.
+A good spot is flat, empty and larger than the map. The game's trees and grass stay, also inside a house. Its buildings stay too. Keep off the roads. The game's traffic still drives there, and in one run a truck stood in the living room.
 
 ## 3. Convert the map
 
@@ -152,8 +152,17 @@ If you want them, take them from your own copy of GTA V:
 
 1. The command prints them as numbers, such as `0x008BE856`. Those are made from the names. CodeWalker, a map viewer for GTA V, shows the names when you open the `.ymap`.
 2. To check a name, run `vicerpf hash some_name`. The number after `joaat` has to be the same.
-3. Export the model's `.ydr` from your GTA V with a tool such as OpenIV. Take its `.ytd` too, because that has the pictures.
-4. Put them in `my-map` and run the command again with a new `-o` folder.
+3. Make a new folder called `my-gta5` next to `my-map`, not inside it.
+4. Export the model's `.ydr` from your GTA V to `my-gta5` with a tool such as OpenIV. Take its `.ytd`, `.ytyp` and `.ybn` too, and GTA V's `gtxd.meta` or `gtxd.ymt`. The `.ytyp` and gtxd files say which pictures and collision go with the model.
+5. Run the command again with `--gta5` and a new `-o` folder:
+
+   ```bat
+   vicerpf gta5 addon-map my-map --gta5 my-gta5 --game "D:\Games\GTA6" --name my_place --at=-2436,-5771,3.2 -o my_place4
+   ```
+
+It only takes the files the map uses, so `my-gta5` can have more in it. The mod's own files come first. Then it prints what is still missing, so you can go again.
+
+`--gta5` is new. Since next. It hasn't been tried in the game yet. With an older vicerpf, put the files in `my-map`.
 
 Those models are Rockstar's, not the mod author's and not yours. Keep a map with them in it for yourself.
 
@@ -188,7 +197,9 @@ If you didn't save it, open **Teleport**, **Places (the map's regions)**, **Go t
 
 If you end up under the floor or in a wall, use **Up 5 m** on the **Teleport** page. **No-clip** on the same page lets you fly around the map.
 
-An interior is dark, also by day. It comes without lights.
+GTA VI's own light doesn't reach into an interior. The command hangs ceiling lamps where the mod has a light right under the ceiling. Since next. If a room is dark, go about 400 m away and come back. That helped in our runs.
+
+If a room has no lamp at all, convert the map again with [`--lamp`](gta5-map-commands.md#lamps) and a point at its ceiling.
 
 ## Take it out again
 
@@ -227,19 +238,21 @@ In the game:
 | Nothing is there | Check that both parts are in. `vicerpf mod list --mods "%LOCALAPPDATA%\larp\mods"` has to show the map, and `rpf\pack\v\v.rpf` has to be in the same mods folder. |
 | You fall through the floor | The mod has no collision for it, or you left it out with `--skip`. |
 | You walk through a wall or a door | The model has no collision that the game uses. The command names those models. |
-| Something is plain grey | Its picture isn't in the mod. The command names the picture. If it's GTA V's own, export the `.ytd` that has it into `my-map`. |
+| Something is plain grey | Its picture isn't in the mod. The command names the picture. If it's GTA V's own, [export the `.ytd` that has it](#models-that-are-gta-vs-own). |
+| A room is dark | Go about 400 m away and come back. If it stays dark, hang a lamp there with [`--lamp`](gta5-map-commands.md#lamps). |
+| A lamp hangs where you don't want one | Convert it again with `--no-lamps`, or give the spots yourself with `--lamp`. |
 | It floats, or it's in the ground | Convert it again with another z. |
 
 [A mod doesn't work](mod-problems.md) has more.
 
 ## What to expect
 
-A garage made with this command was in the game, under larp. The player stood on its floor, and it came and went by distance. Your map can still go wrong in a way we haven't seen.
+A garage made with this command was in the game, under larp. The player stood on its floor, and it came and went by distance. A house was in too, and the lamps lit its rooms at night. In some runs, lamps were missing until the player had gone 400 m away and come back. Your map can still go wrong in a way we haven't seen.
 
 What will be different from the map in GTA V:
 
 - Glass, decals, leaves, railings and other parts with holes are missing. A window is an open hole.
-- There are no lights, so rooms are dark.
+- The lamps are all the same white ceiling lamp. The mod's other lights are missing, so some rooms can be dark.
 - Doors don't open. Sounds and water are missing too.
 - GTA V's own models are missing, unless you exported them.
 - The game's own ground, trees and grass are still there.

@@ -55,7 +55,7 @@ A ped in GTA V has one of two forms, and it takes both:
 | `--all` | off | Takes every ped, each under its own name, up to 1,000. It doesn't go with `--pick`, `--name`, `--wear`, `--yft` or `--ytd`. |
 | `--to <ped>` | `cs_ricardo_diaz`, or `a_f_y_aa_genpop_casual_mixed_mid_00` | The game's ped to build on. The new one gets its bones, walk and voice. The second one is taken when the ped's name in the mod starts with `a_f_`, `g_f_`, `s_f_`, `u_f_` or `mp_f_`. |
 | `--name <name>` | its name in the mod | The new ped's name: 1 to 24 of a to z, 0 to 9 and `_`. |
-| `--wear <part>` | the lowest number of each kind | A piece to wear, like `uppr_003_u`. Give it once for each piece. |
+| `--wear <part>` | the lowest number of each kind that goes with the rest | A piece to wear, like `uppr_003_u`. Give it once for each piece. |
 | `--yft <file>` | the one with the same name next to the `.ydd` | The ped's bones. |
 | `--ytd <file>` | the one with the same name next to the `.ydd` | The ped's textures. |
 | `--install` | off | Also puts the peds in your mods folder, like [`ped install`](#ped-install). Close the game first. |
@@ -94,6 +94,15 @@ For a ped of many pieces it says what it didn't take:
 
 The kinds of pieces are `head`, `berd`, `hair`, `uppr`, `lowr`, `hand`, `feet`, `teef`, `accs`, `task`, `decl` and `jbib`. The ped wears one of each kind.
 
+Without `--wear` it picks the clothes like this. Since next:
+
+1. It starts with the lowest number of each kind.
+2. The ped's `.ymt` file says which clothes go together. If a piece doesn't go with the shirt or the trousers, the ped wears the next one that does. If the mod has an empty piece for that, it wears nothing there.
+3. If there is no such piece, it tries the next shirt. Then it tries the first shirt with the next trousers. It never changes both.
+4. If nothing goes together that way, the ped wears the lowest numbers, and the command says so.
+
+A piece without its texture gives way to one that has it. A mod without a `.ymt` gets the lowest numbers. This way of picking hasn't been seen in the game yet. Up to 0.11.0 it didn't look at which clothes go together.
+
 With `--all`, a ped whose name is in the folder already is left as it is, and the command lists it. If one ped can't be made, it says why and makes the others. It then ends with an error.
 
 ### What it writes
@@ -112,7 +121,13 @@ A folder with 2 peds was 7.3 MB.
 - Only files for GTA V Legacy: `.ydd` 165, `.yft` 162 and `.ytd` 13. The number is the file's resource version.
 - One ped can have 512 `.ydd` files, 2 GB unpacked and 16 textures. All its textures go in one picture of 1024 by 1024.
 - Hats, glasses, moving cloth, face expressions and the ped's own voice and behavior are left out.
-- Hair and cap logos lose their see-through parts. A tattoo or badge gets the color under it.
+- Hair is cut along the edge of its strands, and single strands come out as locks. Since next. Up to 0.11.0 hair is solid.
+- A cap logo, tattoo or badge gets the color under it where it's see-through. On a cap with a pattern you can see that color around the logo.
+- The bumps and the shine come from the mod's own pictures. Since next. If the `.ytd` doesn't have one, that piece is smooth or dull, and the command says which picture is missing.
+- A body with too many triangles for the game is made with fewer. Since next. One with more than 1,000,000 stops with an error.
+- Further away the ped has fewer triangles: 20,000 at most, then 8,000, then 4,000. Since next.
+- The game's files have room for 786 more peds. The most we made in one pack is 33.
+- What is new here for hair, logos, bumps, shine and triangles hasn't been seen in the game yet.
 - vicerpf can only fit people. An animal stops with an error.
 - 30 converted peds were spawned in one run of the game. They loaded, stood there and were drawn under their own names, with no crash. [What looks wrong](gta5-peds.md#what-to-expect) is in the guide.
 
@@ -284,8 +299,8 @@ For a ped of your own, give that folder to [`ped copy`](#ped-copy) with `--body`
 
 ### Limits
 
-- A body can have 65,535 triangles and 2,047 meshlets at most. A meshlet is a small group of triangles. With more, the command stops.
-- For a ped of many pieces it takes the lowest number of each kind. There is no `--wear`.
+- A body can have 65,535 triangles and 2,047 meshlets at most. A meshlet is a small group of triangles. Since next, a body with more is made with fewer triangles, and the command says so. Over 1,000,000 triangles, it stops.
+- For a ped of many pieces it takes the lowest number of each kind. Since next, it picks clothes that go together if the ped's `.ymt` is next to the `.ydd` and has the same name. There is no `--wear`.
 - A ped can have 16 textures with `--picture`.
 - The donor's pictures for bumps and shine stay as they are.
 

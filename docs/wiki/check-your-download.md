@@ -35,7 +35,7 @@ A hash is a long number made from a file. If one byte differs, the number is dif
 3. Type this with your version and press Enter:
 
 ```bat
-certutil -hashfile vicerpf-v0.9.9-windows-x64.zip SHA256
+certutil -hashfile vicerpf-v0.11.0-windows-x64.zip SHA256
 ```
 
 4. Open `SHA256SUMS` with Notepad and find the line with your zip's name. The two numbers have to be the same.
@@ -47,7 +47,7 @@ When vicerpf downloads the mod loader or an update for you, it does this check i
 Releases are built on GitHub from the public source code, and GitHub keeps a record for each file. With the [GitHub CLI](https://cli.github.com/) you can check it:
 
 ```bat
-gh attestation verify vicerpf-v0.9.9-windows-x64.zip -R 0x000NULL/vicerpf
+gh attestation verify vicerpf-v0.11.0-windows-x64.zip -R 0x000NULL/vicerpf
 gh attestation verify vicerpf_mods.dll -R 0x000NULL/vicerpf-modloader
 ```
 

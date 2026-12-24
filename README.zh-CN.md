@@ -1,6 +1,6 @@
 # vicerpf：类似 OpenIV 的 GTA VI RPF9 归档工具（中文说明）
 
-> 本文是 [英文 README](README.md) 的中文翻译，对应 2026-12-23 的英文版（vicerpf 0.9.9 之后的版本）。如两者不一致，请以英文版为准。
+> 本文是 [英文 README](README.md) 的中文翻译，对应 2026-12-23 的英文版（vicerpf 0.11.0）。如两者不一致，请以英文版为准。
 
 [![Latest release](https://img.shields.io/github/v/release/0x000NULL/vicerpf?label=release)](https://github.com/0x000NULL/vicerpf/releases/latest) [![GitHub downloads](https://img.shields.io/github/downloads/0x000NULL/vicerpf/total?label=GitHub%20downloads)](https://github.com/0x000NULL/vicerpf/releases) [![License: MIT](https://img.shields.io/github/license/0x000NULL/vicerpf)](LICENSE)
 

@@ -119,7 +119,7 @@ vicerpf gta5 addon-ped two-peds --all --game "D:\Games\GTA6" -o my_peds
 
 ## 4. Change the hair and clothes, if you want
 
-Some peds have a choice of hair and clothes. vicerpf takes the lowest number of each kind. The others are in the `left out` lines:
+Some peds have a choice of hair and clothes. vicerpf takes the lowest number of each kind that goes with the rest. Up to 0.11.0 it didn't look at which ones go together. The others are in the `left out` lines:
 
 ```text
   left out, uppr_000_u is used: uppr_001_r, uppr_002_u, uppr_003_u
@@ -227,11 +227,13 @@ What was tried: 30 converted peds were spawned in one run of the game, under lar
 
 What looks wrong now:
 
-- Hair is solid where it should be see-through.
-- A logo on a cap loses its see-through part.
-- A shirt can poke through the jacket over it.
-- The head and the hands can have another skin tone.
-- One dark vest had small light spots.
+- Hair is solid where it should be see-through. Since next, it's cut along its strands.
+- A logo on a cap loses its see-through part. Since next, it gets the color of the cap there.
+- A shirt can poke through the jacket over it. Since next, the command picks clothes that go together, if the mod has a `.ymt` file that says which do.
+- The head and the hands can have another skin tone. Since next, the hands get the head's skin if the mod has it.
+- One dark vest had small light spots. It was almost pure black.
+
+The new parts for hair, logos, hands and clothes haven't been seen in the game yet.
 
 If the hair or a jacket looks bad, try other ones with [`--wear`](#4-change-the-hair-and-clothes-if-you-want).
 
