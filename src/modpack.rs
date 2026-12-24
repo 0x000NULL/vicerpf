@@ -1482,9 +1482,11 @@ fn check_own(ctx: &Ctx, game: &Path, src: &Path, mods: Option<&Path>) -> Result<
         }
     }
     r.folders = folders(&list);
+    // a mod can be loose streamed files alone: then no archive is missing
+    let only_stream = list.is_empty();
     let (p, left) = plan(game, list);
     r.warnings.extend(left);
-    if p.is_empty() {
+    if p.is_empty() && !only_stream {
         r.errors.push(NOTHING.into());
     }
     for (_, (archive, rel, files)) in p {
@@ -1963,9 +1965,21 @@ pub(crate) mod tests {
         let rels = ["stream/new.zdr", &entry];
         let said = rels.map(|rel| pack(rel, &bad).err().unwrap_or_default());
         assert!(rels.iter().zip(&said).all(|(rel, e)| e.contains(rel) && e.contains("holds none")), "{said:?}");
+        // `mod check` too, and a mod with only that file has nothing else wrong
+        let check = || check_report(&ctx, &game, &src, None).unwrap();
+        let _ = pack(rels[0], &bad);
+        let (n, r) = check();
+        assert!(n == 1 && r.errors.len() == 1 && r.errors[0].starts_with(rels[0]), "{:?}", r.errors);
         for rel in rels {
             assert!(pack(rel, &model).is_ok(), "{rel}: {:?}", pack(rel, &model));
+            let (n, r) = check();
+            assert!(n == 1 && r.errors.is_empty(), "{rel}: {:?}", r.errors);
         }
+        // a file that goes nowhere is still an error, alone
+        std::fs::remove_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("lost.zdr"), b"x").unwrap();
+        assert!(check().1.errors.iter().any(|e| e == NOTHING));
         let _ = std::fs::remove_dir_all(dir);
     }
 
