@@ -388,7 +388,7 @@ fn game_handling(ctx: &Ctx, game: &Path) -> Result<String> {
 fn one_car(meta: &str, car: &str) -> Result<String> {
     let meta = meta.trim_start_matches('\u{feff}');
     let doc = roxmltree::Document::parse(meta).context("reading the handling.meta")?;
-    let item = handling::items(&doc).into_iter().filter(|i| handling::text(i, "handlingName").eq_ignore_ascii_case(car)).last().with_context(|| format!("the handling.meta has no car {car}"))?;
+    let item = handling::items(&doc).into_iter().filter(|i| handling::text(i, "handlingName").eq_ignore_ascii_case(car)).next_back().with_context(|| format!("the handling.meta has no car {car}"))?;
     Ok(format!("<CHandlingDataMgr><HandlingData>{}</HandlingData></CHandlingDataMgr>", &meta[item.range()]))
 }
 
@@ -896,4 +896,530 @@ fn in_the_way(root: &Path) -> Result<Option<String>> {
 
 fn one_map(name: &str) -> anyhow::Error {
     Fail { why: format!("You have a converted map in already: {name}. Only one fits."), replace: true, ..Fail::default() }.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{fake_loader, get, post, window};
+    use super::*;
+    use crate::gta5mod::tests::{part, vehicles, ymap_of};
+    use crate::mods::tests::{a_mod, snapshot, Field};
+    use vicerpf_core::hash::joaat;
+
+    type Files = Vec<(&'static str, Vec<u8>)>;
+
+    /// A loader that is new enough, or one from before.
+    fn loader(new: bool) -> Vec<u8> {
+        let mut b = fake_loader();
+        if new {
+            b.extend("GetFileAttributesExW".encode_utf16().flat_map(u16::to_le_bytes));
+        }
+        b
+    }
+
+    /// A game, and a mods folder with the loader and one mod.
+    fn stage(tag: &str) -> Field {
+        let mut f = Field::new(tag);
+        f.ctx.names.add("some name");
+        std::fs::write(f.root.join("vicerpf_mods.dll"), loader(true)).unwrap();
+        f
+    }
+
+    /// The window on that game, with its launcher picked.
+    fn open(f: &Field) -> App<'_> {
+        let mut app = window(&f.ctx, &f.dir, true, &|_| None);
+        app.launcher = std::sync::RwLock::new(Launcher::open(Some(f.root.clone()), None, None, &|_| None).unwrap());
+        app
+    }
+
+    fn cars(models: &[&'static str]) -> Files {
+        let all: Vec<_> = models.iter().map(|m| (*m, "", "VEHICLE_TYPE_CAR", "VC_SPORT")).collect();
+        let yft = |m: &&str| match *m {
+            "coolcar" => "m/coolcar.yft",
+            "onecar" => "m/onecar.yft",
+            _ => "m/twocar.yft",
+        };
+        [("m/vehicles.meta", vehicles(&all))].into_iter().chain(models.iter().map(|m| (yft(m), part(162, "")))).collect()
+    }
+
+    fn map() -> Files {
+        vec![("a_model.ydr", part(165, "")), ("big_hall.ymap", ymap_of(&[joaat("a_model")]))]
+    }
+
+    fn ped() -> Files {
+        ["m/cool_man/head_000_r.ydd", "m/cool_man/uppr_000_u.ydd", "m/cool_man/lowr_000_u.ydd"].map(|p| (p, part(165, ""))).to_vec()
+    }
+
+    /// Drops `files` on the window. Gives the set and what the page shows then.
+    fn dropped(app: &App, files: &Files) -> (String, Value) {
+        let id = app.g5_new().unwrap()["set"].as_str().unwrap().to_string();
+        for (p, b) in files {
+            app.g5_file(&mut &b[..], b.len() as u64, &id, p).unwrap();
+        }
+        let v = app.g5_find(&id).unwrap();
+        (id, v)
+    }
+
+    fn found(app: &App, files: &Files) -> String {
+        let (id, v) = dropped(app, files);
+        assert_eq!(v["at"], "found", "{v}");
+        id
+    }
+
+    type Maker<'m> = &'m dyn Fn(&Path, &Want) -> Result<Made>;
+
+    fn tools<'t>(fetch: &'t dyn Fn() -> Result<Vec<u8>>, make: Make<'t>, peds: &'t Path) -> Tools<'t> {
+        Tools { fetch, make, cars: &|_, n| Ok(n == "my_car"), peds }
+    }
+
+    fn add(app: &App, f: &Field, id: &str, replace: bool, body: Value, make: Maker) -> Value {
+        let peds = f.dir.join("peds");
+        let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| make(d, w);
+        app.g5_add(id, f.root.to_str(), replace, body.to_string().as_bytes(), &tools(&|| bail!("no internet"), &make, &peds)).unwrap()
+    }
+
+    const HELLO: &[(&str, &[u8])] = &[("a.rpf/hello.txt", b"new")];
+    /// These pass the check, and fail once something is in the place of b.rpf (`block`).
+    const BOTH: &[(&str, &[u8])] = &[("a.rpf/hello.txt", b"new"), ("b.rpf/lang.json", br#"{"0x7C407083": "Edit"}"#)];
+
+    fn block(f: &Field) {
+        std::fs::create_dir_all(f.root.join("rpf/b.rpf")).unwrap();
+        std::fs::write(f.root.join("rpf/b.rpf/x"), b"x").unwrap();
+    }
+
+    fn unblock(f: &Field) {
+        std::fs::remove_dir_all(f.root.join("rpf/b.rpf")).unwrap();
+    }
+
+    fn a_car(dir: &Path, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
+        let out = a_mod(&dir.join("work"), &w.name, files);
+        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), _gone: None })
+    }
+
+    fn change(package: &Path, with: impl FnOnce(&mut Value)) {
+        let p = package.join("vicerpf-mod.json");
+        let mut m = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        with(&mut m);
+        std::fs::write(p, m.to_string()).unwrap();
+    }
+
+    fn a_map(dir: &Path, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
+        let made = a_car(dir, w, files)?;
+        change(&made.package, |m| m["description"] = format!("Adds the map {}", w.name).into());
+        let pack = dir.join("work").join("v.rpf");
+        std::fs::write(&pack, format!("the pack of {}", w.name))?;
+        Ok(Made { pack: Some(pack), ..made })
+    }
+
+    /// The kept folder with one more ped, as `ydd::addon` leaves it.
+    fn a_ped(f: &Field, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
+        let kept = kept_peds(&f.dir.join("peds"), &f.root);
+        let new = kept.with_file_name("new-1");
+        let dir = new.join(PEDS);
+        let mut peds: Vec<Value> = Vec::new();
+        if kept.exists() {
+            let m: Value = serde_json::from_slice(&std::fs::read(kept.join("package/vicerpf-mod.json"))?)?;
+            peds = m["peds"].as_array().unwrap().clone();
+        }
+        peds.push(json!({ "name": w.name, "from": "x", "own": true }));
+        let pack = json!(peds).to_string();
+        std::fs::create_dir_all(dir.join("own/rpf/pack/q"))?;
+        std::fs::write(dir.join("own/rpf/pack/q/q.rpf"), &pack)?;
+        std::fs::rename(a_mod(&new, PEDS, files), dir.join("package"))?;
+        change(&dir.join("package"), |m| {
+            m["peds"] = json!(peds);
+            m["pack"] = mods::sha256(pack.as_bytes()).into();
+        });
+        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), _gone: Some(Gone(new)) })
+    }
+
+    fn never(_: &Path, w: &Want) -> Result<Made> {
+        panic!("{} was converted", w.name)
+    }
+
+    fn installed(f: &Field) -> Vec<String> {
+        mods::manifests(&f.root).unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn end(app: App, f: &Field) {
+        drop(app);
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    /// One drop, one press. The name it gets is one that nothing has, and Undo leaves the mods folder as it was.
+    #[test]
+    fn a_car_goes_in_and_undo_takes_it_out() {
+        let f = stage("g5car");
+        let app = open(&f);
+        let was = snapshot(&f.root);
+        let (id, v) = dropped(&app, &cars(&["coolcar"]));
+        assert_eq!((&v["set"], &v["items"][0]["kind"], &v["items"][0]["name"]), (&json!(id), &json!("car"), &json!("coolcar")));
+        let done = add(&app, &f, &id, false, json!([{ "n": 0, "name": "My Car", "shown": " My Car ", "base": "boxville" }]), &|d, w| {
+            assert_eq!((w.shown.as_str(), w.base.as_str(), w.keep), ("My Car", "boxville", false));
+            // the page shows how far it is, and nothing else starts
+            let now = app.g5_get(&id).unwrap().state();
+            assert_eq!((&now["at"], &now["step"], &now["i"], &now["of"]), (&json!("working"), &json!(1), &json!(1), &json!(1)));
+            assert!(app.g5_new().unwrap_err().is::<Refused>() && app.g5_undo(&id).unwrap_err().is::<Refused>());
+            a_car(d, w, HELLO)
+        });
+        assert_eq!((&done["at"], &done["menu"], &done["kept"]), (&json!("done"), &json!(false), &json!([])), "{done}");
+        // the game has a my_car
+        assert_eq!((&done["added"][0]["name"], &done["added"][0]["base"], &done["added"][0]["go"]), (&json!("my_car_2"), &json!("boxville"), &Value::Null));
+        assert_eq!(installed(&f), ["first", "my_car_2"]);
+        let dir = app.g5_get(&id).unwrap().dir.clone();
+        assert!(!dir.join("in").exists() && !dir.join("work").exists());
+        // a second press does nothing
+        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &never), done);
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), was);
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        app.g5_new().unwrap();
+        assert!(!dir.exists(), "the files of the last drop go");
+        end(app, &f);
+    }
+
+    /// Whichever step fails, the mods folder is as it was and Try again works.
+    #[test]
+    fn a_failure_leaves_nothing() {
+        let f = stage("g5fail");
+        let app = open(&f);
+        let id = found(&app, &cars(&["coolcar"]));
+        let was = snapshot(&f.root);
+        let fails: [(&str, Maker); 4] = [
+            ("no good", &|_, _| bail!("no good")),
+            ("vicerpf stopped: oh no", &|_, _| panic!("oh no")),
+            ("lang.json", &|d, w| a_car(d, w, &[("a.rpf/hello.txt", b"new"), ("b.rpf/lang.json", b"{ not json")])),
+            ("b.rpf", &|d, w| {
+                block(&f);
+                a_car(d, w, BOTH)
+            }),
+        ];
+        for (what, make) in fails {
+            let v = add(&app, &f, &id, false, json!([{ "n": 0 }]), make);
+            assert_eq!((&v["at"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(GENERIC), &json!(false), &json!(false)), "{what}: {v}");
+            assert!(v["details"].as_str().unwrap().contains(what), "{what}: {v}");
+            if f.root.join("rpf/b.rpf").exists() {
+                unblock(&f);
+            }
+            assert_eq!(snapshot(&f.root), was, "{what}");
+            assert!(!app.g5_get(&id).unwrap().dir.join("work").exists(), "{what}");
+        }
+        // what the page can't have asked for
+        for body in [json!([]), json!([{ "n": 9 }]), json!([{ "n": 0 }, { "n": 0 }]), json!({})] {
+            assert_eq!(add(&app, &f, &id, false, body, &never)["at"], "failed");
+        }
+        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_car(d, w, BOTH))["at"], "done");
+        assert_eq!(installed(&f), ["first", "coolcar"]);
+        end(app, &f);
+    }
+
+    #[test]
+    fn two_things_go_in_together_or_not_at_all() {
+        let f = stage("g5two");
+        let app = open(&f);
+        let id = found(&app, &cars(&["onecar", "twocar"]));
+        let was = snapshot(&f.root);
+        let two = json!([{ "n": 0, "name": "same" }, { "n": 1, "name": "same" }]);
+        let first_is_in = || assert_eq!(installed(&f), ["first", "same"]);
+        let v = add(&app, &f, &id, false, two.clone(), &|d, w| {
+            if w.name == "same_2" {
+                first_is_in();
+                bail!("no good");
+            }
+            a_car(d, w, HELLO)
+        });
+        assert_eq!((&v["at"], &v["undo"]), (&json!("failed"), &json!(false)), "{v}");
+        assert_eq!(snapshot(&f.root), was);
+        // Cancel while the second one is made
+        let v = add(&app, &f, &id, false, two.clone(), &|d, w| {
+            if w.name == "same_2" {
+                first_is_in();
+                post(&app, &format!("/api/gta5/cancel?set={id}"), None, b"");
+            }
+            a_car(d, w, HELLO)
+        });
+        assert_eq!(v["at"], "start", "{v}");
+        assert_eq!(snapshot(&f.root), was);
+
+        let id = found(&app, &cars(&["onecar", "twocar"]));
+        let v = add(&app, &f, &id, false, two, &|d, w| a_car(d, w, HELLO));
+        assert_eq!((&v["added"][0]["name"], &v["added"][1]["name"]), (&json!("same"), &json!("same_2")), "{v}");
+        assert_eq!(installed(&f), ["first", "same", "same_2"]);
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), was);
+        end(app, &f);
+    }
+
+    /// There is room for one map. Another one takes its place only when asked to, and Undo brings the first one back.
+    #[test]
+    fn a_map_takes_the_place_of_a_map() {
+        let f = stage("g5map");
+        let app = open(&f);
+        let none = snapshot(&f.root);
+        let pack = || std::fs::read_to_string(f.root.join(PACK)).unwrap();
+        let id = found(&app, &map());
+        let v = add(&app, &f, &id, false, json!([{ "n": 0, "at": "1, 2, 3.01" }]), &|d, w| a_map(d, w, HELLO));
+        assert_eq!((&v["at"], &v["added"][0]["go"]), (&json!("done"), &json!("-12.8 2 3.1")), "{v}");
+        assert_eq!((installed(&f), pack()), (vec!["first".to_string(), "big_hall".into()], "the pack of big_hall".into()));
+        app.g5_undo(&id).unwrap();
+        assert_eq!(snapshot(&f.root), none);
+        assert!(!f.root.join("rpf/pack").exists());
+
+        let id = found(&app, &map());
+        add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO));
+        let one = snapshot(&f.root);
+        let id = found(&app, &map());
+        let next = json!([{ "n": 0, "name": "next" }]);
+        let v = add(&app, &f, &id, false, next.clone(), &never);
+        assert_eq!((&v["why"], &v["replace"]), (&json!("You have a converted map in already: big_hall. Only one fits."), &json!(true)), "{v}");
+        assert_eq!(snapshot(&f.root), one);
+        let v = add(&app, &f, &id, true, next.clone(), &|d, w| {
+            block(&f);
+            a_map(d, w, BOTH)
+        });
+        assert_eq!((&v["at"], &v["undo"]), (&json!("failed"), &json!(false)), "{v}");
+        unblock(&f);
+        assert_eq!(snapshot(&f.root), one);
+        let v = add(&app, &f, &id, true, next, &|d, w| a_map(d, w, BOTH));
+        assert_eq!(v["at"], "done", "{v}");
+        assert_eq!((installed(&f), pack()), (vec!["first".to_string(), "next".into()], "the pack of next".into()));
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), one);
+
+        // the same name again is free: the map that has it goes
+        let id = found(&app, &map());
+        let v = add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO));
+        assert_eq!(v["added"][0]["name"], "big_hall", "{v}");
+        app.g5_undo(&id).unwrap();
+        assert_eq!(snapshot(&f.root), one);
+        end(app, &f);
+    }
+
+    /// A pack that no installed mod brought is in the way as well, and comes back too.
+    #[test]
+    fn a_map_that_was_put_there_by_hand_comes_back() {
+        let f = stage("g5hand");
+        let app = open(&f);
+        std::fs::create_dir_all(f.root.join("rpf/pack/v")).unwrap();
+        std::fs::write(f.root.join(PACK), b"by hand").unwrap();
+        let was = snapshot(&f.root);
+        let id = found(&app, &map());
+        let v = add(&app, &f, &id, false, json!([{ "n": 0 }]), &never);
+        assert_eq!(v["why"], "You have a converted map in already: v.rpf. Only one fits.");
+        assert_eq!(add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO))["at"], "done");
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), was);
+        end(app, &f);
+    }
+
+    /// Every ped made so far is in one mod. One that fails leaves the others, in the kept folder too.
+    #[test]
+    fn a_ped_joins_the_ones_before_it() {
+        let f = stage("g5ped");
+        let app = open(&f);
+        let kept = kept_peds(&f.dir.join("peds"), &f.root);
+        let peds = || mods::with_peds(&f.root).unwrap().into_iter().map(|w| (w.name, w.peds)).collect::<Vec<_>>();
+        let none = snapshot(&f.root);
+        let one = json!([{ "n": 0 }]);
+        let id = found(&app, &ped());
+        let v = add(&app, &f, &id, false, one.clone(), &|_, w| {
+            block(&f);
+            a_ped(&f, w, BOTH)
+        });
+        assert_eq!(v["at"], "failed", "{v}");
+        unblock(&f);
+        assert!(snapshot(&f.root) == none && !kept.exists());
+        let v = add(&app, &f, &id, false, one.clone(), &|_, w| a_ped(&f, w, HELLO));
+        assert_eq!((&v["at"], &v["added"][0]["name"]), (&json!("done"), &json!("cool_man")), "{v}");
+        assert_eq!(peds(), [(PEDS.to_string(), vec!["cool_man".to_string()])]);
+        assert!(f.root.join("rpf/pack/q/q.rpf").is_file());
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert!(snapshot(&f.root) == none && !kept.exists());
+
+        let id = found(&app, &ped());
+        add(&app, &f, &id, false, one.clone(), &|_, w| a_ped(&f, w, HELLO));
+        let (was, folder) = (snapshot(&f.root), snapshot(&kept));
+        // the same ped again gets a name of its own
+        let id = found(&app, &ped());
+        let v = add(&app, &f, &id, false, one.clone(), &|_, w| {
+            block(&f);
+            a_ped(&f, w, BOTH)
+        });
+        assert_eq!(v["at"], "failed", "{v}");
+        unblock(&f);
+        assert!(snapshot(&f.root) == was && snapshot(&kept) == folder);
+        let v = add(&app, &f, &id, false, one, &|_, w| a_ped(&f, w, HELLO));
+        assert_eq!(v["added"][0]["name"], "cool_man_2", "{v}");
+        assert_eq!(peds(), [(PEDS.to_string(), vec!["cool_man".to_string(), "cool_man_2".into()])]);
+        // Undo makes the pack again, and this one is none: it says so, and all stays
+        let (was, folder) = (snapshot(&f.root), snapshot(&kept));
+        let v = app.g5_undo(&id).unwrap();
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(NOT_OUT), &json!(LEFT_IN), &json!(true)), "{v}");
+        assert!(snapshot(&f.root) == was && snapshot(&kept) == folder);
+        let beside: Vec<_> = std::fs::read_dir(kept.parent().unwrap()).unwrap().flatten().map(|d| d.file_name()).collect();
+        assert_eq!(beside, [PEDS], "nothing is left beside it");
+        end(app, &f);
+    }
+
+    #[test]
+    fn the_kept_peds_are_put_in_order() {
+        let f = stage("g5tidy");
+        let kept = kept_peds(&f.dir.join("peds"), &f.root);
+        assert_ne!(kept, kept_peds(&f.dir.join("peds"), &f.dir.join("other")), "each mods folder has its own");
+        tidy_peds(&kept, &f.root).unwrap();
+        // the mod is installed, and a stopped run left the folder under another name
+        let m = a_mod(&f.dir, PEDS, HELLO);
+        change(&m, |m| m["peds"] = json!([{ "name": "one", "from": "x", "own": true }]));
+        mods::install(&f.ctx, &f.dir.join("game"), &f.root, &m, false).unwrap();
+        let old = kept.with_file_name(format!("{PEDS}.old-1"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("a"), b"a").unwrap();
+        tidy_peds(&kept, &f.root).unwrap();
+        assert!(kept.join("a").is_file() && !old.exists());
+        tidy_peds(&kept, &f.root).unwrap();
+        assert!(kept.exists());
+        mods::uninstall(&f.ctx, &f.dir.join("game"), &f.root, PEDS).unwrap();
+        tidy_peds(&kept, &f.root).unwrap();
+        assert!(!kept.exists(), "their mod was taken out");
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn the_loader_is_downloaded_when_it_is_missing_or_old() {
+        let f = stage("g5loader");
+        let app = open(&f);
+        let dll = f.root.join("vicerpf_mods.dll");
+        let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| a_car(d, w, HELLO);
+        let press = |id: &str, fetch: &dyn Fn() -> Result<Vec<u8>>| app.g5_add(id, f.root.to_str(), false, br#"[{"n":0}]"#, &tools(fetch, &make, &f.dir)).unwrap();
+        for before in [None, Some(loader(false))] {
+            match &before {
+                Some(b) => std::fs::write(&dll, b).unwrap(),
+                None => std::fs::remove_file(&dll).unwrap(),
+            }
+            let id = found(&app, &cars(&["coolcar"]));
+            let was = snapshot(&f.root);
+            let v = press(&id, &|| bail!("no internet"));
+            assert_eq!((&v["at"], &v["why"]), (&json!("failed"), &json!(LOADER)), "{v}");
+            assert!(v["details"].as_str().unwrap().contains("no internet"));
+            assert_eq!(snapshot(&f.root), was);
+            assert_eq!(press(&id, &|| Ok(loader(true)))["at"], "done");
+            assert_eq!(std::fs::read(&dll).unwrap(), loader(true));
+            app.g5_undo(&id).unwrap();
+        }
+        end(app, &f);
+    }
+
+    /// The game holds the loader open while it runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_game_is_to_be_closed_first() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = stage("g5runs");
+        let app = open(&f);
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(1).open(f.root.join("vicerpf_mods.dll")).unwrap();
+        let id = found(&app, &cars(&["coolcar"]));
+        let was = snapshot(&f.root);
+        let runs = hold();
+        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &never)["why"], CLOSE);
+        drop(runs);
+        assert_eq!(snapshot(&f.root), was);
+        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_car(d, w, HELLO))["at"], "done");
+        let runs = hold();
+        let v = app.g5_undo(&id).unwrap();
+        assert_eq!((&v["title"], &v["why"], &v["undo"]), (&json!(NOT_OUT), &json!(CLOSE), &json!(true)), "{v}");
+        assert_eq!(installed(&f), ["first", "coolcar"]);
+        drop(runs);
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), was);
+        end(app, &f);
+    }
+
+    #[test]
+    fn nothing_goes_into_a_folder_that_was_not_shown() {
+        let f = stage("g5shown");
+        let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| never(d, w);
+        let was = snapshot(&f.root);
+        let press = |app: &App, shown: Option<&str>| {
+            let id = found(app, &cars(&["coolcar"]));
+            let v = app.g5_add(&id, shown, false, br#"[{"n":0}]"#, &tools(&|| bail!("no internet"), &make, &f.dir)).unwrap();
+            assert_eq!(v["at"], "failed", "{v}");
+            v["why"].as_str().unwrap().to_string()
+        };
+        let app = window(&f.ctx, &f.dir, true, &|_| None);
+        assert!(press(&app, f.root.to_str()).contains("no launcher is picked yet"));
+        let app = open(&f);
+        assert!(press(&app, None).contains("The launcher was changed"));
+        assert!(press(&app, Some("elsewhere")).contains("The launcher was changed"));
+        assert_eq!(snapshot(&f.root), was);
+        end(app, &f);
+    }
+
+    /// The page's own calls, and a drop that can't be added.
+    #[test]
+    fn a_drop_that_is_no_mod_gets_an_answer() {
+        let f = stage("g5no");
+        let app = open(&f);
+        assert_eq!(get(&app, "/api/gta5/state?set="), start());
+        assert_eq!(app.g5_undo("none").unwrap(), start());
+        let (status, body) = post(&app, "/api/gta5/new?", None, b"");
+        assert_eq!(status, "200 OK");
+        let id = serde_json::from_str::<Value>(&body).unwrap()["set"].as_str().unwrap().to_string();
+        assert_eq!(get(&app, &format!("/api/gta5/state?set={id}"))["at"], "reading");
+        assert!(app.g5_file(&mut &b"x"[..], 1, &id, "../out.txt").is_err());
+        app.g5_file(&mut &b"hi"[..], 2, &id, "readme.txt").unwrap();
+        let (_, body) = post(&app, &format!("/api/gta5/find?set={id}"), None, b"");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert!(v["at"] == "no" && !v["why"].as_str().unwrap().is_empty(), "{v}");
+        assert_eq!(get(&app, &format!("/api/gta5/state?set={id}")), v);
+        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &never), v);
+        assert!(app.g5_file(&mut &b"x"[..], 1, &id, "late.txt").is_err(), "it was looked at already");
+        assert_eq!(dropped(&app, &vec![("vicerpf-mod.json", b"{}".to_vec())]).1["at"], "gtavi");
+        assert_eq!(get(&app, &format!("/api/gta5/state?set={id}")), start(), "that set is gone");
+        assert_eq!(post(&app, "/api/gta5/other?", None, b"").0, "404 Not Found");
+        end(app, &f);
+    }
+
+    fn item(from: Source) -> Item {
+        let (kind, bases): (_, &[&str]) = if matches!(from, Source::Vehicle { .. }) { ("car", &["banshee", "boxville"]) } else { ("ped", &["a man", "a woman"]) };
+        Item { kind, title: "Cool".into(), name: "cool".into(), shown: "Cool".into(), base: bases[0].into(), bases, colour: Some("#c81e1e"), secs: 1, why: None, from }
+    }
+
+    #[test]
+    fn what_was_typed_is_taken_when_it_can_be() {
+        let car = item(Source::Vehicle { meta: String::new(), handling: None, yft: String::new(), hi: None, model: "cool".into() });
+        let w = want(&car, &json!({})).unwrap();
+        assert_eq!((w.name.as_str(), w.shown.as_str(), w.base.as_str(), w.turn, w.lamps, w.keep, w.at), ("cool", "Cool", "banshee", 0.0, true, false, [-2426.2, -5771.2, 3.12]));
+        assert!(w.colour.is_some());
+        let w = want(&car, &json!({ "name": "  A Very Long Name Of A Car ", "base": "stanier", "colour": "zz", "turn": "90", "lamps": false, "keep": true, "at": "1,2  -3.5" })).unwrap();
+        assert!(w.name.len() <= 15 && w.name.starts_with("a_very"), "{}", w.name);
+        assert_eq!((w.base.as_str(), w.colour, w.turn, w.lamps, w.keep, w.at), ("banshee", None, 90.0, false, true, [1.0, 2.0, -3.5]));
+        assert_eq!(want(&car, &json!({ "name": "!!!", "turn": "x" })).unwrap().name, "cool");
+        for at in ["1 2", "1 2 3 4", "1 2 x", "1 2 inf"] {
+            assert_eq!(want(&car, &json!({ "at": at })).map(drop).unwrap_err().to_string(), "The spot needs three numbers: x y z.");
+        }
+        assert_eq!(want(&item(Source::Ped { at: String::new() }), &json!({ "base": "a woman" })).unwrap().base, "a woman");
+    }
+
+    #[test]
+    fn the_sentences_of_the_page() {
+        assert_eq!(no_room("C:", 6, Some(6 * GB)), None);
+        assert_eq!(no_room("C:", 6, None), None);
+        assert_eq!(no_room("C:", 6, Some(6 * GB - 1)).unwrap(), "Drive C: needs 6 GB free, it has 5 GB.");
+        assert_eq!(no_room("C:", 1, Some(5)).unwrap(), "Drive C: needs 1 GB free, it has less than 1 GB.");
+        assert_eq!(beside([-2426.2, -5771.2, 3.12]), "-2440 -5771.2 3.2");
+        assert_eq!(said(&Cancelled.into()), start());
+        assert_eq!(said(&anyhow::Error::from(Refused("no".into())).context("more"))["why"], "no");
+        let v = said(&anyhow::anyhow!("deep").context("top"));
+        assert_eq!((&v["why"], &v["replace"]), (&json!(GENERIC), &json!(false)));
+        assert!(v["details"].as_str().unwrap().contains("deep"));
+        assert_eq!(said(&one_map("x"))["replace"], true);
+    }
+
+    #[test]
+    fn one_car_is_cut_out_of_a_handling_file() {
+        let one = |n: &str, m: u32| format!("<Item type=\"CHandlingData\"><handlingName>{n}</handlingName><fMass value=\"{m}\"/></Item>");
+        let meta = format!("\u{feff}<CHandlingDataMgr><HandlingData>{}{}{}</HandlingData></CHandlingDataMgr>", one("COOL", 1), one("OTHER", 2), one("COOL", 3));
+        assert_eq!(one_car(&meta, "cool").unwrap(), format!("<CHandlingDataMgr><HandlingData>{}</HandlingData></CHandlingDataMgr>", one("COOL", 3)));
+        assert!(one_car(&meta, "gone").is_err());
+    }
 }

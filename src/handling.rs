@@ -387,7 +387,7 @@ pub(crate) fn takers(meta: &str, xml: &str, car: &str) -> Result<Vec<String>> {
     let near = c.skipped.into_iter().find(|s| s.from.eq_ignore_ascii_case(car)).and_then(|s| s.candidates.into_iter().next());
     let doc = roxmltree::Document::parse(meta.trim_start_matches('\u{feff}')).context("reading the handling.meta")?;
     // the last of two with the same name counts, as in `convert`
-    let item = items(&doc).into_iter().filter(|i| is_handling(i) && text(i, "handlingName").eq_ignore_ascii_case(car)).last().with_context(|| format!("the handling.meta has no car {car}"))?;
+    let item = items(&doc).into_iter().filter(|i| is_handling(i) && text(i, "handlingName").eq_ignore_ascii_case(car)).next_back().with_context(|| format!("the handling.meta has no car {car}"))?;
     let mut cars = Cars::read(xml)?;
     cars.name(crate::catalog::vehicle_names().map(str::to_string).chain([car.to_ascii_lowercase()]));
     let kind = match kind_five(&item) {
@@ -637,6 +637,18 @@ mod tests {
         assert_eq!(c.patch["patches"][0], serde_json::json!({ "xpath": "/_0xC182020B/_0xD7D2768D/Item[_0x93DB5464='Roader']/_0x41C8DEC7/Item[@type='_0xB4E0F8B0']/_0x23762435", "set": "1000" }));
         assert_eq!(c.matched[0].set.len(), 4);
         assert_eq!(c.left, [("fMadeUp".to_string(), "no GTA VI field known for it")]);
+    }
+
+    /// The list the window shows for one car's handling: the best one first, and only cars it can go on.
+    #[test]
+    fn the_cars_a_handling_can_go_on() {
+        let xml = game(&[car("banshee"), car("roadster"), car("0x12345678"), six("bare", "0x00000000", "1000", &[]), car("asea")]);
+        let of = |c: &str| takers(&meta(&[plain("ROADSTER"), plain("ROADSTE"), plain("NOBODY")]), &xml, c).unwrap();
+        // the same name, then a name that is alike, then the one a new car is built on
+        assert_eq!(of("roadster"), ["roadster", "asea", "banshee"]);
+        assert_eq!(of("ROADSTE"), ["roadster", "asea", "banshee"]);
+        assert_eq!(of("nobody"), ["banshee", "asea", "roadster"]);
+        assert!(takers(&meta(&[plain("ONE")]), &xml, "two").unwrap_err().to_string().contains("has no car two"));
     }
 
     #[test]

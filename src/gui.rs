@@ -2822,7 +2822,7 @@ mod tests {
     }
 
     /// A window with no game, its folders all in `d` and its launcher file too.
-    fn window<'a>(ctx: &'a Ctx, d: &Path, asks: bool, env: crate::launcher::Env) -> App<'a> {
+    pub(super) fn window<'a>(ctx: &'a Ctx, d: &Path, asks: bool, env: crate::launcher::Env) -> App<'a> {
         App {
             ctx,
             game: d.join("game"),
@@ -2849,7 +2849,7 @@ mod tests {
     }
 
     /// POST `what` with the mods folder the page showed: the status and the reason it was refused with.
-    fn post(app: &App, what: &str, shown: Option<&Path>, body: &[u8]) -> (&'static str, String) {
+    pub(super) fn post(app: &App, what: &str, shown: Option<&Path>, body: &[u8]) -> (&'static str, String) {
         let root = shown.map(|r| "&root=".to_string() + &r.to_str().unwrap().bytes().map(|b| format!("%{b:02X}")).collect::<String>());
         match app.route("POST", &format!("{what}{}", root.unwrap_or_default()), body) {
             Ok(r) => (r.status, String::from_utf8_lossy(&r.body).into_owned()),
@@ -2857,7 +2857,7 @@ mod tests {
         }
     }
 
-    fn get(app: &App, what: &str) -> Value {
+    pub(super) fn get(app: &App, what: &str) -> Value {
         serde_json::from_slice(&app.route("GET", what, b"").unwrap().body).unwrap()
     }
 
@@ -2869,7 +2869,7 @@ mod tests {
     }
 
     /// A file that passes for the mod loader.
-    fn fake_loader() -> Vec<u8> {
+    pub(super) fn fake_loader() -> Vec<u8> {
         b"MZ".iter().copied().chain("vicerpf_mods".encode_utf16().flat_map(u16::to_le_bytes)).collect()
     }
 

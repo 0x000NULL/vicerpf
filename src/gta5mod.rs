@@ -603,7 +603,7 @@ pub(crate) mod tests {
     }
 
     /// A map file that places these archetypes.
-    fn ymap_of(archetypes: &[u32]) -> Vec<u8> {
+    pub(crate) fn ymap_of(archetypes: &[u32]) -> Vec<u8> {
         let mut m = Made::default();
         let all = archetypes.iter().map(|a| m.put("CEntityDef", thing(*a, [1.0, 2.0, 3.0], u32::MAX))).collect();
         let root = m.put("CMapData", vec![("name", V::N(7)), ("parent", V::N(0)), ("entities", V::P(all))]);
