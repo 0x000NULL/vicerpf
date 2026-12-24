@@ -1731,7 +1731,8 @@ and walked with no stretched limbs.
 - With `gta5 ped` the donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
   `addon-ped` puts the mod's own bump pictures (the textures of `BumpSampler`) in one, in the same places as the colours.
   Not seen in game yet. Where such a picture holds no direction, like black in a place nothing uses, it is smooth. One
-  that was saved as colours, with 188 for flat and not 128, is put right. If the `.ytd` doesn't have the picture the
+  that was saved as colours, with 188 for flat and not 128, is put right. So is one with part of the direction in its
+  alpha, where the red is all 255 or all 0. If the `.ytd` doesn't have the picture the
   piece is smooth, and the command says which one is missing. A piece whose shader has no bumps in GTA V stays smooth.
   Pieces that share a picture of colours get the bumps of the first one that has some. A badge or a logo
   without one is smooth too, also where the cloth under it has folds.

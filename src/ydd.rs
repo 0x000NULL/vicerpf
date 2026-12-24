@@ -563,7 +563,7 @@ fn joined(parts: &[&Part], ytds: &[Vec<u8>], all: bool) -> Result<Joined> {
         for n in names.iter().filter(|_| all) {
             let whose = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty() && name(part, g) == *n).map(|g| &part.shaders[g.shader]));
             let one = whose.into_iter().find_map(which).map(|t| image(t, there.iter().position(|o| o.name.eq_ignore_ascii_case(t))));
-            let mut one = one.and_then(|i| i.map_err(|why| gone.push(why)).ok());
+            let mut one = one.and_then(|i| i.map_err(|why| if !gone.contains(&why) { gone.push(why) }).ok());
             one.iter_mut().for_each(change);
             found.push(one);
         }

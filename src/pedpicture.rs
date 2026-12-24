@@ -37,9 +37,13 @@ pub(crate) fn roughness(image: &mut Image) {
 }
 
 /// Makes the picture of a mod's bumps one of directions only. A pixel that is none, like the black of a place nothing
-/// uses, becomes flat. A picture saved as if it were colours has flat at 188 and not 128, and gets its values back.
+/// uses, becomes flat. A picture saved as if it were colours has flat at 188 and not 128, and gets its values back. One
+/// whose red says nothing, all 255 or all 0, has that part of the direction in its alpha.
 pub(crate) fn directions(image: &mut Image) {
     let part = |c: u8| c as f32 / 127.5 - 1.0;
+    if [0, 255].iter().any(|c| image.px.chunks_exact(4).all(|p| p[0] == *c)) {
+        image.px.chunks_exact_mut(4).for_each(|p| (p[0], p[3]) = (p[3], 255));
+    }
     let (mut red, mut green) = ([0usize; 256], [0usize; 256]);
     for p in image.px.chunks_exact_mut(4) {
         if part(p[0]).powi(2) + part(p[1]).powi(2) > 1.5 {
@@ -319,6 +323,11 @@ mod tests {
         let flat = [188, 188, 255, 255];
         assert_eq!(done(&[flat, flat, flat, [225, 137, 250, 255], black]), [[128, 128], [128, 128], [128, 128], [192, 64], [128, 128]]);
         assert_eq!(done(&[[188, 128, 240, 255]; 2]), [[188, 128]; 2]);
+        // the red says nothing, so it is in the alpha. One pixel with a red of its own, and the alpha is not looked at
+        for red in [0, 255] {
+            assert_eq!(done(&[[red, 128, 255, 128], [red, 60, 0, 200], [red, 128, 0, 0]]), [[128, 128], [200, 60], [0, 128]]);
+        }
+        assert_eq!(done(&[[255, 128, 255, 200], [128, 128, 255, 200]]), [[255, 128], [128, 128]]);
     }
 
     #[test]
