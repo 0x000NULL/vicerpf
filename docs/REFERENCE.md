@@ -1611,7 +1611,9 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
   other ped of the game wears a single piece. Seen in game under larp (2026-12-23) on one
   other ped too, a woman of the game.
 - Many peds have a choice of hair and clothes. The ped wears the lowest number of each, or the ones you name:
-  `--wear uppr_003_u --wear hair_002_u`. The list of what was left out has the names. Run it again with another
+  `--wear uppr_003_u --wear hair_002_u`. A ped's `.ymt` says which of its clothes go together. If the lowest number does not
+  go with the shirt or the trousers, the ped wears the next one that does, or nothing there if the mod has an empty one
+  for that. Not seen in game yet. The list of what was left out has the names. Run it again with another
   `--name` for a second look of the same ped.
 - The command lists what will look wrong and what it left out. The limits are those of `gta5 ped`, below, and the
   folder it writes and its limits are those of `ped copy`, in "A new ped" above.
@@ -1724,8 +1726,8 @@ and walked with no stretched limbs.
 - Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs
   are the same, so you need one of them.
 - The donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
-- Seen in game and not fixed yet: a shirt can poke through the jacket over it. With `addon-ped`, `--wear` picks other
-  clothes.
+- A shirt can still poke through the jacket over it when the mod has no `.ymt` for the ped, or the `.ymt` does not say that
+  they don't go together. With `addon-ped`, `--wear` picks other clothes.
 - A part gets the texture its model names. If that is for another skin than the head's, and the mod has one for the
   head's skin, the part gets that one: hands `hand_diff_000_c_bla` for a head `head_diff_000_a_bla`. Not seen in game yet.
 - The logo on a cap had a black or white panel around it in the game, or did not show. It is on the colour of the cap now.

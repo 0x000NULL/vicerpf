@@ -281,7 +281,7 @@ enum Gta5Cmd {
         #[arg(long)]
         name: Option<String>,
         /// A part for the ped to wear, like uppr_003_u, for a ped with a choice of them; can be given more than once.
-        /// Without it the lowest number of each kind is taken
+        /// Without it the lowest number of each kind is taken that goes with the rest
         #[arg(long)]
         wear: Vec<String>,
         /// The ped's .yft, which has the bones (default: the one of the same name next to the .ydd)

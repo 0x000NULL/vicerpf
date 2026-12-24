@@ -494,6 +494,37 @@ pub fn read(d: &[u8]) -> Result<File> {
     Ok(File::Types(Types { name: m.u32(s, "name")?, archetypes }))
 }
 
+/// What a ped's `.ymt` says of one of its drawables: what it can be worn with.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Clothes {
+    /// Bits. Two drawables that both have some have to share one.
+    pub inclusions: u32,
+    /// Bits. Two drawables that share one are never worn together.
+    pub exclusions: u32,
+}
+
+impl Clothes {
+    pub fn goes_with(&self, other: &Clothes) -> bool {
+        self.exclusions & other.exclusions == 0 && (self.inclusions == 0 || other.inclusions == 0 || self.inclusions & other.inclusions != 0)
+    }
+}
+
+/// Reads a ped's `.ymt`, which is built like a `.ymap`: what it says of each drawable, by its component (0 the head to 11)
+/// and its number.
+pub fn clothes(d: &[u8]) -> Result<HashMap<(usize, usize), Clothes>> {
+    let (v, _) = ytd::blocks(d)?;
+    let version = u32::from_le_bytes(d[4..8].try_into()?);
+    ensure!(version == MAP, "a resource of version {version}, which is not a ped's .ymt");
+    let m = Meta::new(&v)?;
+    ensure!(m.is(m.root, "CPedVariationInfo"), "it holds a structure 0x{:08X}, which is not a ped's .ymt's", m.root.kind);
+    let mut out = HashMap::new();
+    for i in m.structs(m.root, "compInfos")? {
+        let is = (m.u32(i, "pedXml_compIdx")? as usize, m.u32(i, "pedXml_drawblIdx")? as usize);
+        out.entry(is).or_insert(Clothes { inclusions: m.u32(i, "inclusions")?, exclusions: m.u32(i, "exclusions")? });
+    }
+    Ok(out)
+}
+
 /// The names that `files` and the files beside them have, by their hash: the only ones there are, since a `.ymap` and a
 /// `.ytyp` hold hashes.
 pub fn names(files: &[std::path::PathBuf]) -> HashMap<u32, String> {
@@ -914,6 +945,29 @@ pub mod tests {
         d[at] = 4;
         let e = refused(&ytd::resource(MAP, d, Vec::new()));
         assert!(e.contains("carGenerators") && e.contains("past its block's end"), "{e}");
+    }
+
+    /// A ped's `.ymt` with these drawables: component, number, inclusions, exclusions.
+    pub fn a_wardrobe(of: &[[u32; 4]]) -> Vec<u8> {
+        let mut m = Made::default();
+        let infos = of.iter().map(|&[c, n, inclusions, exclusions]| m.put("CComponentInfo", vec![("inclusions", V::N(inclusions)), ("exclusions", V::N(exclusions)), ("pedXml_compIdx", V::N(c)), ("pedXml_drawblIdx", V::N(n))])).collect();
+        let root = m.put("CPedVariationInfo", vec![("compInfos", V::P(infos))]);
+        m.file(root)
+    }
+
+    #[test]
+    fn a_peds_ymt_says_what_goes_together() {
+        let all = clothes(&a_wardrobe(&[[3, 0, 0, 7], [3, 1, 7, 0], [11, 0, 2, 2], [11, 2, 0, 0], [6, 0, 4, 0], [3, 0, 9, 9]])).unwrap();
+        let with = |a: (usize, usize), b: (usize, usize)| (all[&a].goes_with(&all[&b]), all[&b].goes_with(&all[&a]));
+        assert_eq!((all.len(), all[&(3, 0)]), (5, Clothes { inclusions: 0, exclusions: 7 }), "the first of two is taken");
+        assert_eq!(with((3, 0), (11, 0)), (false, false), "they share an exclusion");
+        assert_eq!(with((3, 0), (11, 2)), (true, true), "one has none");
+        assert_eq!(with((3, 1), (11, 0)), (true, true), "they share an inclusion");
+        assert_eq!(with((11, 0), (6, 0)), (false, false), "both have inclusions, and none is the same");
+        assert_eq!(with((3, 0), (6, 0)), (true, true), "one has no inclusions");
+        let (map, root) = a_map();
+        assert!(clothes(&map.file(root)).unwrap_err().to_string().ends_with("which is not a ped's .ymt's"));
+        assert_eq!(clothes(&ytd::resource(ytd::YTD, vec![0; 0x70], Vec::new())).unwrap_err().to_string(), "a resource of version 13, which is not a ped's .ymt");
     }
 
     #[test]

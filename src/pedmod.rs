@@ -1,7 +1,8 @@
 //! Finds the ped in a GTA V mod as it was downloaded: a `.ydd`, a folder, an archive (`dlc.rpf`), an `.oiv` package or a
 //! `.zip`. GTA V has two forms of a ped. One is a single `man.ydd` with `man.yft` (its bones) and `man.ytd` (its textures)
 //! next to it. The other is a folder `man` with a `.ydd` for each piece of clothing (`uppr_000_u.ydd`) and a `.ytd` for
-//! each of its textures (`uppr_diff_000_a_uni.ytd`), and `man.yft` next to the folder. `man_p` has the hats and glasses.
+//! each of its textures (`uppr_diff_000_a_uni.ytd`), and `man.yft` next to the folder. `man_p` has the hats and glasses. Both have a
+//! `man.ymt` next to `man.yft`, which says what can be worn together.
 
 use crate::gta5::{self, Item, Kind};
 use crate::ydr::YDR;
@@ -29,6 +30,8 @@ pub(crate) struct Found {
     /// It has more than hair, hats and glasses.
     body: bool,
     pub yft: Option<String>,
+    /// What says which of its clothes go together.
+    pub ymt: Option<String>,
     pub ytds: Vec<String>,
     /// The names of its models of hats and glasses, which are not used.
     pub hats: Vec<String>,
@@ -58,7 +61,7 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
     let mut first: BTreeMap<(&str, &'static str, String), &str> = BTreeMap::new();
     for ours in [true, false] {
         for i in items.iter().filter(|i| !of_a_mac(&i.path)) {
-            for (end, version) in [(".yft", crate::yft::YFT), (".ytd", crate::ytd::YTD)] {
+            for (end, version) in [(".yft", crate::yft::YFT), (".ytd", crate::ytd::YTD), (".ymt", crate::ymap::MAP)] {
                 let Some(s) = stem(&i.path, end) else { continue };
                 if matches!(i.kind, Kind::Resource { version: v, .. } if v != version) != ours {
                     first.entry((split(&i.path).0, end, s.clone())).or_insert(&i.path);
@@ -89,16 +92,17 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
         let (pieces, single): (Vec<_>, Vec<_>) = ydds.into_iter().partition(|(s, _)| crate::ydd::component(s).is_some());
         if !pieces.is_empty() {
             let name = if own.is_empty() { mod_name.to_ascii_lowercase() } else { own.to_ascii_lowercase() };
-            let named = |f| first.get(&(f, ".yft", name.clone())).map(|y| y.to_string());
+            let named = |end| [Some(folder), Some(above).filter(|_| !own.is_empty())].into_iter().flatten().find_map(|f| first.get(&(f, end, name.clone()))).map(|y| y.to_string());
             let inside = with(folder, ".yft");
-            let yft = named(folder).or_else(|| if own.is_empty() { None } else { named(above) }).or_else(|| if let [one] = inside { Some(one.1.clone()) } else { None });
+            let ymt = named(".ymt");
+            let yft = named(".yft").or_else(|| if let [one] = inside { Some(one.1.clone()) } else { None });
             // the chest or the legs: a mod can have only new hair for a ped of GTA V
             let body = pieces.iter().any(|(s, _)| crate::ydd::component(s).is_some_and(|c| c.0 == 3 || c.0 == 4));
-            out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ytds: with(folder, ".ytd").iter().map(|t| t.1.clone()).collect(), hats: Vec::new() });
+            out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ymt, ytds: with(folder, ".ytd").iter().map(|t| t.1.clone()).collect(), hats: Vec::new() });
         }
         for (name, path) in single {
             let file = |end| first.get(&(folder, end, name.clone())).map(|f| f.to_string());
-            out.push(Found { folder: folder.into(), ydds: vec![path.into()], pieces: false, body: !name.ends_with("_p"), yft: file(".yft"), ytds: file(".ytd").into_iter().collect(), hats: Vec::new(), name });
+            out.push(Found { folder: folder.into(), ydds: vec![path.into()], pieces: false, body: !name.ends_with("_p"), yft: file(".yft"), ymt: file(".ymt"), ytds: file(".ytd").into_iter().collect(), hats: Vec::new(), name });
         }
     }
     let names: BTreeSet<String> = out.iter().map(|f| f.name.clone()).collect();
@@ -226,7 +230,7 @@ impl Source {
         let near = |end| Some(path.with_extension(end)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned());
         let name = path.file_stem().context("the .ydd has no name")?.to_string_lossy().to_ascii_lowercase();
         let hats = Some(format!("{name}_p")).filter(|h| path.with_file_name(format!("{h}.ydd")).exists()).into_iter().collect();
-        let ped = Found { name, folder: String::new(), ydds: vec![path.to_string_lossy().into()], pieces: false, body: true, yft: near("yft"), ytds: near("ytd").into_iter().collect(), hats };
+        let ped = Found { name, folder: String::new(), ydds: vec![path.to_string_lossy().into()], pieces: false, body: true, yft: near("yft"), ymt: near("ymt"), ytds: near("ytd").into_iter().collect(), hats };
         Ok(Self { ped, from: None })
     }
 
@@ -242,6 +246,8 @@ impl Source {
                 let full = |p: &String| whole.join(p).to_string_lossy().into_owned();
                 (ped.ydds, ped.ytds) = (ped.ydds.iter().map(full).collect(), ped.ytds.iter().map(full).collect());
                 ped.yft = Some(near.to_string_lossy().into_owned());
+                let ymt = near.with_extension("ymt");
+                ped.ymt = ped.ymt.as_ref().map(full).or(ymt.is_file().then(|| ymt.to_string_lossy().into_owned()));
                 from = None;
             }
         }
@@ -282,6 +288,10 @@ mod tests {
         let guy = of("guy");
         assert_eq!((guy.pieces, guy.yft.as_deref(), guy.ydds.len(), guy.ytds.len()), (true, Some("s.rpf/guy.yft"), 2, 1));
         assert_eq!((at(guy), at(of("cop"))), ("s.rpf/guy/".into(), "x/cop.ydd".into()));
+        // what says which clothes go together is next to the bones
+        let ymts = |paths: &[&str]| peds(&items(paths), "mod").iter().map(|f| f.ymt.clone().unwrap_or_default()).collect::<Vec<_>>();
+        assert_eq!(ymts(&["s/Man.ydd", "s/man.ymt", "s/other.ydd", "t/other.ymt"]), ["s/man.ymt", ""]);
+        assert_eq!(ymts(&["s/guy/head_000_r.ydd", "s/GUY.ymt", "s/other.ymt"]), ["s/GUY.ymt"]);
         // the hats and glasses are named, each with the ped they are for
         assert_eq!((of("man").hats.join(" "), guy.hats.join(" ")), ("man_p".into(), "p_head_000".into()));
         assert!(of("cop").hats.is_empty() && of("star").hats.is_empty());
