@@ -1974,8 +1974,8 @@ motorbike. It also stops when a motorbike is given a car to build on, or a car t
 
 `vicerpf car copy` writes a mod that adds one of the game's cars again under a new name. Every stock car stays as it is.
 The new car needs mod loader v0.2.6 or newer. Copies of a car, a bike, a truck, a boat and a helicopter have been driven in
-the game without a crash. The copies of the `banshee` and the `double` took yellow paint like the stock ones. No other
-colour has been tried. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
+the game without a crash. The copies of the `banshee` and the `double` took yellow paint like the stock ones. Only yellow
+has been tested. `mod install` rebuilds `packs.rpf` and `data.rpf` for it, which needs about 6 GB of free disk.
 
 ```
 vicerpf car copy banshee vrcar1 --game <game folder> -o mycar --shown "My Car"

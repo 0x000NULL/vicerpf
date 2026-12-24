@@ -291,7 +291,7 @@ mod tests {
     /// A picture with many holes is cut less finely, so that the hair does not get more triangles than a ped can have.
     #[test]
     fn hair_with_many_ends_keeps_to_its_triangles() {
-        let holes = picture(|u, v| ((u * 24.0) as u32 + (v * 24.0) as u32) % 2 == 0);
+        let holes = picture(|u, v| ((u * 24.0) as u32 + (v * 24.0) as u32).is_multiple_of(2));
         let g = strip(12);
         let done = cut(&g, &holes).unwrap();
         assert!(done.indices.len() / 3 <= MOST);

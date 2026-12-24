@@ -987,7 +987,7 @@
     },
     {
      "name": "--wear <WEAR>",
-     "text": "A part for the ped to wear, like uppr_003_u, for a ped with a choice of them; can be given more than once. Without it the lowest number of each kind is taken",
+     "text": "A part for the ped to wear, like uppr_003_u, for a ped with a choice of them; can be given more than once. Without it the lowest number of each kind is taken that goes with the rest",
      "since": "0.11.0"
     },
     {
@@ -1039,6 +1039,11 @@
      "since": "0.11.0"
     },
     {
+     "name": "--gta5 <GTA5>",
+     "text": "A folder with files you exported from your own GTA V (.ydr, .ytyp, .ytd, .ybn and gtxd.meta or gtxd.ymt), for the models, pictures and collision that the mod uses and does not have. Only the ones it needs are taken",
+     "since": "next"
+    },
+    {
      "name": "--name <NAME>",
      "text": "The new map's name, which every new file starts with: 1 to 24 of a to z, 0 to 9 and _",
      "since": "0.11.0"
@@ -1067,6 +1072,11 @@
      "name": "--lamp <LAMP>",
      "text": "Hang one of the game's ceiling lamps here, x,y,z in GTA VI, for a room that is dark. Can be given more than once",
      "since": "0.11.0"
+    },
+    {
+     "name": "--no-lamps",
+     "text": "Hang no lamps. Without this and --lamp, one hangs at each light of the mod that is right under a ceiling of its own model",
+     "since": "next"
     },
     {
      "name": "-o, --out <OUT>",
