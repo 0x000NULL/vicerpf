@@ -9,16 +9,20 @@ use crate::ydr::YDR;
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// The most `.ydd` files of one ped. The ones of the game have up to some dozens.
 const MOST_PIECES: usize = 512;
 /// The most bytes the files of one ped have once inflated.
 const MOST_LOADED: u64 = 2 << 30;
+/// The most bytes and files of a mod that are read ahead.
+const MOST_AHEAD: u64 = 512 << 20;
+const MOST_FILES_AHEAD: usize = 2000;
 /// The most peds an error lists.
 const MOST_LISTED: usize = 20;
 
 /// A ped of a mod, its files by the paths `gta5::take` takes.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Found {
     /// Its name, in lower case.
     pub name: String,
@@ -35,6 +39,38 @@ pub(crate) struct Found {
     pub ytds: Vec<String>,
     /// The names of its models of hats and glasses, which are not used.
     pub hats: Vec<String>,
+    /// The bytes of its files, as the mod gives their sizes.
+    size: u64,
+}
+
+impl Found {
+    fn files(&self) -> impl Iterator<Item = &String> {
+        self.ydds.iter().chain(&self.yft).chain(&self.ymt).chain(&self.ytds)
+    }
+}
+
+/// Files of a mod that were read ahead, by their paths.
+pub(crate) type Ahead = Rc<BTreeMap<String, Vec<u8>>>;
+
+/// Reads the files of the first of `peds` together, as many peds as there is room for, and says how many that are. Any file
+/// takes a walk through the whole mod, so a walk for each ped takes long. When it fails there are no files, and each ped
+/// reads its own and says what is wrong with them. The peds that are not `wanted` are passed over.
+pub(crate) fn ahead(path: &Path, peds: &[Found], wanted: impl Fn(&Found) -> bool) -> (usize, Ahead) {
+    let (mut n, mut size, mut files) = (0, 0u64, BTreeSet::new());
+    for f in peds {
+        if wanted(f) {
+            size = size.saturating_add(f.size);
+            if size > MOST_AHEAD || files.len() + f.files().count() > MOST_FILES_AHEAD {
+                break;
+            }
+            files.extend(f.files().cloned());
+        }
+        n += 1;
+    }
+    let files: Vec<String> = files.into_iter().collect();
+    let read = if files.is_empty() { Vec::new() } else { gta5::take(path, &files).unwrap_or_default() };
+    // the first one has no room: it is passed over too, and reads its own
+    (n.max(1), Rc::new(files.into_iter().zip(read).collect()))
 }
 
 /// The folder a file of a mod is in, and its name. A package's file has its source after its path.
@@ -98,11 +134,11 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
             let yft = named(".yft").or_else(|| if let [one] = inside { Some(one.1.clone()) } else { None });
             // the chest or the legs: a mod can have only new hair for a ped of GTA V
             let body = pieces.iter().any(|(s, _)| crate::ydd::component(s).is_some_and(|c| c.0 == 3 || c.0 == 4));
-            out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ymt, ytds: with(folder, ".ytd").iter().map(|t| t.1.clone()).collect(), hats: Vec::new() });
+            out.push(Found { name, folder: folder.into(), ydds: pieces.into_iter().map(|p| p.1.to_string()).collect(), pieces: true, body, yft, ymt, ytds: with(folder, ".ytd").iter().map(|t| t.1.clone()).collect(), hats: Vec::new(), size: 0 });
         }
         for (name, path) in single {
             let file = |end| first.get(&(folder, end, name.clone())).map(|f| f.to_string());
-            out.push(Found { folder: folder.into(), ydds: vec![path.into()], pieces: false, body: !name.ends_with("_p"), yft: file(".yft"), ymt: file(".ymt"), ytds: file(".ytd").into_iter().collect(), hats: Vec::new(), name });
+            out.push(Found { folder: folder.into(), ydds: vec![path.into()], pieces: false, body: !name.ends_with("_p"), yft: file(".yft"), ymt: file(".ymt"), ytds: file(".ytd").into_iter().collect(), hats: Vec::new(), size: 0, name });
         }
     }
     let names: BTreeSet<String> = out.iter().map(|f| f.name.clone()).collect();
@@ -129,6 +165,16 @@ fn peds(items: &[Item], mod_name: &str) -> Vec<Found> {
                 out[i].hats.extend(new);
             }
         }
+    }
+    let size = |k: &Kind| match k {
+        Kind::File(n) => *n,
+        Kind::Resource { virt, phys, .. } => virt.saturating_add(*phys),
+        Kind::Archive => 0,
+    };
+    // of two files with one path the first is the one that is read
+    let sizes: BTreeMap<&str, u64> = items.iter().rev().map(|i| (i.path.as_str(), size(&i.kind))).collect();
+    for f in &mut out {
+        f.size = f.files().filter_map(|p| sizes.get(p.as_str())).fold(0, |a, &b| a.saturating_add(b));
     }
     out
 }
@@ -219,23 +265,27 @@ fn list(all: &[Found]) -> String {
 pub(crate) struct Source {
     pub ped: Found,
     from: Option<PathBuf>,
+    ahead: Ahead,
 }
 
 impl Source {
     pub fn new(path: &Path, pick: Option<&str>) -> Result<Self> {
         if !is_ydd(path) {
-            return Self::of(path, find(path, pick)?);
+            let ped = [find(path, pick)?];
+            let (_, files) = ahead(path, &ped, |_| true);
+            let [ped] = ped;
+            return Self::of(path, ped, files);
         }
         ensure!(pick.is_none(), "--pick names a ped of a mod with more than one, and {} is one ped", path.display());
         let near = |end| Some(path.with_extension(end)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned());
         let name = path.file_stem().context("the .ydd has no name")?.to_string_lossy().to_ascii_lowercase();
         let hats = Some(format!("{name}_p")).filter(|h| path.with_file_name(format!("{h}.ydd")).exists()).into_iter().collect();
-        let ped = Found { name, folder: String::new(), ydds: vec![path.to_string_lossy().into()], pieces: false, body: true, yft: near("yft"), ymt: near("ymt"), ytds: near("ytd").into_iter().collect(), hats };
-        Ok(Self { ped, from: None })
+        let ped = Found { name, folder: String::new(), ydds: vec![path.to_string_lossy().into()], pieces: false, body: true, yft: near("yft"), ymt: near("ymt"), ytds: near("ytd").into_iter().collect(), hats, size: 0 };
+        Ok(Self { ped, from: None, ahead: Ahead::default() })
     }
 
-    /// The ped `ped` that was found in the mod `path`.
-    pub fn of(path: &Path, mut ped: Found) -> Result<Self> {
+    /// The ped `ped` that was found in the mod `path`, and the files of the mod that are read already.
+    pub fn of(path: &Path, mut ped: Found, ahead: Ahead) -> Result<Self> {
         ensure!(ped.ydds.len() <= MOST_PIECES, "{} has {} .ydd files, more than {MOST_PIECES}", ped.name, ped.ydds.len());
         let mut from = Some(path.to_path_buf());
         // the folder of a ped of many pieces was given: its bones are next to that folder
@@ -251,11 +301,12 @@ impl Source {
                 from = None;
             }
         }
-        Ok(Self { ped, from })
+        Ok(Self { ped, from, ahead })
     }
 
     pub fn load(&self, files: &[String]) -> Result<Vec<Vec<u8>>> {
         let loaded: Vec<Vec<u8>> = match &self.from {
+            Some(_) if files.iter().all(|f| self.ahead.contains_key(f)) => files.iter().map(|f| self.ahead[f].clone()).collect(),
             Some(from) => gta5::take(from, files)?,
             None => files.iter().map(|p| std::fs::read(p).with_context(|| p.clone())).collect::<Result<_>>()?,
         };
@@ -314,5 +365,41 @@ mod tests {
         // the folder of the pieces itself was given
         let own = peds(&items(&["head_000_r.ydd", "bones.yft"]), "Guy");
         assert_eq!((own[0].name.as_str(), own[0].yft.as_deref()), ("guy", Some("bones.yft")));
+    }
+
+    #[test]
+    fn the_files_of_many_peds_are_read_together() {
+        let zip = std::env::temp_dir().join(format!("vicerpf-ahead-{}.zip", std::process::id()));
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        for (n, b) in [("a/one.ydd", "1"), ("a/one.ytd", "22"), ("a/two.ydd", "333"), ("a/three.ydd", "4444"), ("a/three.yft", "5")] {
+            z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, b.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let mut found = every(&zip).unwrap();
+        found.sort_by_key(|f| f.size);
+        assert_eq!(found.iter().map(|f| (f.name.as_str(), f.size)).collect::<Vec<_>>(), [("one", 3), ("two", 3), ("three", 5)]);
+        let names = |a: &Ahead| a.keys().cloned().collect::<Vec<_>>().join(" ");
+        let (n, all) = ahead(&zip, &found, |f| f.name != "two");
+        assert_eq!((n, names(&all)), (3, "a/one.ydd a/one.ytd a/three.ydd a/three.yft".into()), "but not the ones nobody wants");
+        let of = |i: usize, a: &Ahead| Source::of(&zip, found[i].clone(), a.clone()).unwrap();
+        let (one, two) = (of(0, &all), of(1, &all));
+        assert_eq!(two.load(&two.ped.ydds).unwrap(), [b"333"], "what is not there comes from the mod");
+        // as many as there is room for, and one that is too large by itself reads its own files
+        let mut large = found.clone();
+        large[1].size = MOST_AHEAD - 2;
+        assert_eq!(names(&ahead(&zip, &large, |_| true).1), "a/one.ydd a/one.ytd");
+        assert_eq!(ahead(&zip, &large, |_| true).0, 1);
+        large[0].size = u64::MAX;
+        assert_eq!((ahead(&zip, &large, |_| true).0, ahead(&zip, &large, |_| true).1.len()), (1, 0));
+        // a file that can't be read is an error of its own ped only
+        large = found.clone();
+        large[0].ytds.push("a/gone.ytd".into());
+        let (n, none) = ahead(&zip, &large, |_| true);
+        assert_eq!((n, none.len()), (3, 0));
+        assert_eq!(of(1, &none).load(&found[1].ydds).unwrap(), [b"333"]);
+        std::fs::remove_file(&zip).unwrap();
+        assert_eq!(one.load(&[found[0].ytds[0].clone(), found[0].ydds[0].clone()]).unwrap(), [b"22".to_vec(), b"1".to_vec()], "the mod is not read again");
+        assert!(two.load(&found[1].ydds).is_err());
     }
 }

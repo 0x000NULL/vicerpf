@@ -34,3 +34,5 @@
   game yet.
 - A shirt could poke through the jacket over it, and trousers through the shoes. A ped from GTA V now wears clothes that go
   together, by its `.ymt`. If nothing does, the command says so. Not seen in game yet.
+- `addon-ped --all` reads a mod with many peds a few times now, and not once or more for each ped. Reading one with 31 peds took
+  3 seconds.

@@ -669,13 +669,14 @@ struct All {
 fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Result<All> {
     let found = pedmod::every(a.ped)?;
     let n = found.len();
-    // the mod is read again for each of them
+    // the mod can be read again for each of them
     ensure!(n <= MOST_PEDS, "{} has {n} peds, and --all takes {MOST_PEDS} at most: take the ones you want with --pick", a.ped.display());
     // what is wrong with the folder is wrong for every ped
     let there = crate::newped::ready(a.game, a.out)?;
     let (mut names, mut kept, mut failed) = (BTreeSet::new(), Vec::new(), Vec::new());
-    for ped in found {
-        let (name, at) = (ped.name.clone(), pedmod::at(&ped));
+    let (mut read, mut ahead) = (0, pedmod::Ahead::default());
+    for (i, ped) in found.iter().enumerate() {
+        let (name, at) = (ped.name.clone(), pedmod::at(ped));
         let made = if names.contains(&name) {
             Err(anyhow::anyhow!("the mod has another ped of this name: take this one with --pick \"{at}\" and give it a --name"))
         } else if there.contains(&name) {
@@ -684,7 +685,13 @@ fn add_all(a: &Addon, mut make: impl FnMut(&pedmod::Source) -> Result<()>) -> Re
         } else if let Err(e) = crate::newped::check_name(&name) {
             Err(e.context(format!("take this one with --pick \"{at}\" and give it a --name")))
         } else {
-            pedmod::Source::of(a.ped, ped).and_then(|s| make(&s))
+            if i >= read {
+                // the last ones are let go first
+                drop(std::mem::take(&mut ahead));
+                let (n, files) = pedmod::ahead(a.ped, &found[i..], |f| !there.contains(&f.name));
+                (read, ahead) = (i + n, files);
+            }
+            pedmod::Source::of(a.ped, ped.clone(), ahead.clone()).and_then(|s| make(&s))
         };
         match made {
             Ok(()) => { names.insert(name); }
