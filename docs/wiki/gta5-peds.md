@@ -4,6 +4,8 @@ Turn a GTA V add-on ped into a new ped in GTA VI, from the mod's zip, .oiv, dlc.
 
 A ped is a person in the game. The new one has its own name, and none of the game's own peds change. This is for story mode only.
 
+Don't want to type commands? [The window](gta5-window.md) does it with one button. Since next.
+
 Since 0.11.0. Every option and its values are on [Ped commands](gta5-ped-commands.md).
 
 ## Get ready

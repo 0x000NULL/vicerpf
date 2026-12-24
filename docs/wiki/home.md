@@ -25,7 +25,9 @@ Start with [Your first mod](first-mod.md). You change one picture in the pause m
 
 ## You have a GTA V mod
 
-[What converts and what doesn't](from-gta5.md) says what you can bring over. Then follow the guide for it:
+[What converts and what doesn't](from-gta5.md) says what you can bring over. The easy way is to [drop it on the window](gta5-window.md). Since next.
+
+With commands you have more options. Follow the guide for it:
 
 - [Add a car](gta5-cars.md)
 - [Add a van or motorbike](gta5-bikes-vans.md)

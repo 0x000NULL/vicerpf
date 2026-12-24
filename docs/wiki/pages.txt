@@ -40,6 +40,7 @@ share-a-mod.md | Share a mod
 
 ## From GTA V
 from-gta5.md | What converts
+gta5-window.md | Add one in the window
 gta5-cars.md | Add a car
 gta5-bikes-vans.md | Add a van or motorbike
 gta5-peds.md | Add a ped

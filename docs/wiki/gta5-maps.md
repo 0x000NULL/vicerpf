@@ -2,6 +2,8 @@
 
 Put the place from a GTA V map mod, such as a garage or a house, at a spot you pick in GTA VI. The game's own places stay as they are. This is early, so check [what to expect](#what-to-expect) first.
 
+Don't want to type commands? [The window](gta5-window.md) does it with one button. Since next.
+
 ## Get ready
 
 You do this once. If vicerpf and the mod loader already work for you, go to the next part.

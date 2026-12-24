@@ -2,6 +2,8 @@
 
 GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, peds, maps and handling can be converted. Scripts can't, and it's all early.
 
+The easy way is the window: drop the mod, press one button and start the game. [Add a GTA 5 mod to GTA 6 in the window](gta5-window.md) shows it. Since next.
+
 | Part of the mod | Can it come over? | Tried in the game |
 |---|---|---|
 | Add-on car | Yes, as a new car: [Add a GTA 5 car to GTA 6](gta5-cars.md). Since 0.10.0, but the guide needs 0.11.0. | Three cars, driven |
@@ -21,7 +23,9 @@ The runs were under larp. [Tested in the game](tested-in-game.md) has the dates.
 
 ## What kind of file it can be
 
-| What you have | What to do |
+The window takes a `.zip`, an `.oiv`, a `dlc.rpf` or a folder of any of these mods as it is. For the commands it depends on the kind:
+
+| What you have | What to do for the commands |
 |---|---|
 | A `.zip` | A ped mod goes in as it is. Unzip a car, van, bike or map first. |
 | An `.oiv` package | A ped mod goes in as it is. For the others, take the files out first. |
