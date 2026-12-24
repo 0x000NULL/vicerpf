@@ -738,11 +738,18 @@ fn resource(meshes: &[Mesh]) -> Result<(Vec<u8>, Notes)> {
 /// How much of a collision file `convert_near` kept.
 #[derive(Default, Debug)]
 pub struct Cut {
-    /// square metres of triangles in the file, and of those left
+    /// square metres of triangles and boxes in the file, and of those left
     pub all: f32,
     pub kept: f32,
     /// primitives that are gone, all of them or in part
     pub gone: usize,
+}
+
+/// The area of a box, from the corners `reach` gives.
+fn box_area(c: &[[f32; 3]]) -> f32 {
+    // the corners next to the first are the ones across from the other three
+    let [a, b, d] = [5, 6, 7].map(|k| dot(sub(c[k], c[0]), sub(c[k], c[0])).sqrt());
+    2.0 * (a * b + b * d + d * a)
 }
 
 /// As `convert`, with only what is near what the mod shows. None when nothing is.
@@ -753,7 +760,10 @@ pub fn convert_near(d: &[u8], to: &[f32; 16], near: &Near) -> Result<(Option<Vec
         let size = |positions: &[[f32; 3]], t: [u32; 3]| groundcut::area(&t.map(|v| positions[v as usize])).0;
         for p in std::mem::take(&mut m.prims) {
             if p.kind != 0 {
+                let size = if p.kind == 3 { box_area(&reach(&p, &m.positions)) } else { 0.0 };
+                cut.all += size;
                 if near.touches(&around([&p], &m.positions)) {
+                    cut.kept += size;
                     m.prims.push(p);
                 } else {
                     cut.gone += 1;
@@ -1008,7 +1018,7 @@ pub(crate) mod tests {
             n
         };
         let (made, cut) = convert_near(&d, &IDENTITY, &near(0.2)).unwrap();
-        assert!((cut.all - 40000.0).abs() < 1.0 && (36.0..100.0).contains(&cut.kept) && cut.gone == 3, "{cut:?}");
+        assert!((cut.all - 40012.0).abs() < 1.0 && (42.0..106.0).contains(&cut.kept) && cut.gone == 3, "{cut:?}");
         let z = &made.unwrap()[16..];
         let m = bound::meshes(z, z.len()).unwrap();
         let count = |kind: u8| m.iter().flat_map(|m| &m.prims).filter(|p| p.kind == kind).count();
