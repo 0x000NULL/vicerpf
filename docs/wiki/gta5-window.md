@@ -18,7 +18,7 @@ You need the newest [vicerpf](install.md), and a game that already runs in [your
 
    ![A car was found, with its name and the button](../images/gta5-window-found.png)
 
-3. **Press Add to GTA VI.** Wait until it says "Done."
+3. **Press Add to GTA VI.** Wait until it says "Done." A big map can take a few minutes.
 
    ![Done, with the name to copy](../images/gta5-window-done.png)
 
@@ -27,7 +27,7 @@ You need the newest [vicerpf](install.md), and a game that already runs in [your
 | You added | In ViceMenu |
 |---|---|
 | A car, van, bike or ped | Press F4, then **Spawn**, then **Spawn by name or key**. The last screen has the name, with a **Copy** button. |
-| A map | Press F4, then **Teleport**, **Places**, **Go to coordinates**. The last screen has the numbers. They put you next to the map. |
+| A map | Press F4, then **Teleport**, **Places**, **Go to coordinates**. The last screen has the numbers. They can put you next to the map, on top of it or under it. **No-clip** on the **Teleport** page lets you fly to where you want to be. |
 | A handling file | Nothing to spawn. Drive the car it changed. |
 
 Got more mods? Press **Add another**.
@@ -47,13 +47,13 @@ The mod loader stays in your mods folder both ways. Other mods may need it.
 
 ## Not the same as in GTA V
 
-The last screen tells you this too, for the kind you added.
+The last screen tells you most of this, for the kind you added.
 
 ### Cars, vans and bikes
 
 - The mod's own textures, badges and liveries don't come along. The car gets one plain color.
 - The wheels, sound and tuning parts are those of the GTA VI car it's built on.
-- The tail lamps stay dark.
+- The tail lamps stay dark, and their red cover can be missing.
 - The rear doors of a 4-door car don't open.
 
 ### Peds
@@ -61,15 +61,16 @@ The last screen tells you this too, for the kind you added.
 - No hats or glasses.
 - One set of clothes, and it can't be changed.
 - The voice and behavior are those of a GTA VI ped.
-- Hair can look rough or have small gaps.
+- Hair can look rough, or have small gaps or dark notches.
+- Shoes can show toes.
 - After a game update you have to add every ped again, so keep the mod's file.
 
 ### Maps
 
-Most downloaded maps are refused in this version. We tried 10, and none went in as downloaded:
+Most downloaded maps are refused in this version. We tried 17, and 3 went in as downloaded. The other 14 didn't:
 
-- 5 bring GTA V's own ground along.
-- 2 only move GTA V's own objects around.
+- 8 bring ground that reaches far past the map's own models. The window takes that for GTA V's own ground.
+- 3 only move GTA V's own objects around.
 - 2 are `.xml` files made for a mod menu.
 - 1 changes a building that's already in GTA V.
 
@@ -78,7 +79,11 @@ A map that does go in isn't the same as in GTA V either:
 - Only one converted map fits at a time.
 - Glass, leaves, railings and other see-through parts are left out, so windows are open holes.
 - Doors don't open, and there is no sound or water.
-- Things from GTA V itself that the mod only points to are missing.
+- Lamps, furniture and other things that are GTA V's own are missing. A house can be almost empty.
+- Some floors can be missing, so you may fall through them. The window doesn't say so.
+- Rooms can be very dark, also by day. The house we looked at had no lamp in it.
+- The place can stand on its own block of ground, above the ground of GTA VI. You can fall off its edge.
+- On a very large map, big parts can be missing, and the window doesn't say so. There may also be nothing near the spot the window gives you.
 - Lamps can be missing until you go about 400 m away and come back.
 
 ### Handling
@@ -88,9 +93,13 @@ A map that does go in isn't the same as in GTA V either:
 
 ## Not tested yet
 
-- **How a car drives.** Don't expect it to feel like it did in GTA V.
-- **A map from the window, in the game.** None has been in the game yet. The maps we saw there were made with commands.
-- **Other spots for a map.** We tried the spot the window fills in, with one house.
+We added one car, one ped and one map with the window and looked at them in the game, once. All three were there, and they came out of the mods folder clean. We didn't try:
+
+- **Driving the car**, its doors, and its lamps at night. Don't expect it to feel like it did in GTA V. The cars we drove were made with commands.
+- **The ped walking.** It only stood there.
+- **Walking through the map.** It's a house. We were put down at two spots on the lower floor and one on the upper floor, and the floors held. We didn't walk around or use the stairs.
+- **The other 2 maps that went in.** They haven't been in the game.
+- **Other spots for a map.** We only tried the spot the window fills in.
 - **Animals and child-size peds.**
 - **A `.rar` with a password.** Unpack it first and drop the folder.
 - **Launchers other than larp**, with converted mods in the game.
@@ -141,11 +150,11 @@ Your mods are as they were, unless the window says something else.
 |---|---|
 | Close the game, then press Try again. | The game has the files open. |
 | Drive H: needs 6 GB free, it has 2 GB. | Make room on that drive. A car needs 6 GB, a ped 3 GB, handling 2 GB and a map 1 GB. |
-| This map brings GTA V's own ground along, so it can't be added. | Look for another map. Don't just take the ground file out: parts of the map may not be solid without it. |
+| This map brings GTA V's own ground along, so it can't be added. | Look for another map. Don't just take the ground file out: parts of the map may not be solid without it. The window also says this when the ground is the mod's own but reaches more than 50 m past its models. |
 | You have a converted map in already: old_house. Only one fits. | **Replace it** takes the old map out. **Undo** brings it back. |
 | Your old map isn't back yet. | Press **Try again** to put it back. The window also says where a copy of it is. |
 | The mod loader couldn't be downloaded. | Check your internet, then press **Try again**. |
-| Something went wrong, and nothing was changed. | Press **Copy the details** and put them in [an issue](https://github.com/0x000NULL/vicerpf/issues). |
+| Something went wrong, and nothing was changed. | With a map, it can mean the map only moves GTA V's own objects around. For anything else, press **Copy the details** and put them in [an issue](https://github.com/0x000NULL/vicerpf/issues). |
 
 "The names of the game's files aren't ready yet" isn't an error. It takes about 8 minutes, once, and then it goes on by itself.
 

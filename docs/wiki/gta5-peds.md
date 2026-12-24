@@ -235,7 +235,7 @@ What looks wrong now:
 - The head and the hands can have another skin tone. Since 0.12.0, the hands get the head's skin if the mod has it.
 - One dark vest had small light spots. It was almost pure black.
 
-The new parts for hair, logos, hands and clothes haven't been seen in the game yet.
+One ped made with 0.12.0 has been in the game. It was whole, but its hair had dark notches and its shoes showed toes. We haven't checked the new parts for hair, logos, hands and clothes one by one.
 
 If the hair or a jacket looks bad, try other ones with [`--wear`](#4-change-the-hair-and-clothes-if-you-want).
 
