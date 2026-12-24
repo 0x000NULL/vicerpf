@@ -56,7 +56,7 @@ If the mod was made for another game version, the window asks first. Click Cance
 mod. If there isn't one, you can click "Install it anyway", but the game may not start with it.
 
 **A mod made for GTA V:** click "Add a GTA V mod", drop the mod and press "Add to GTA VI". It takes cars, vans, bikes,
-peds, maps and handling. Not everything comes over.
+peds and handling. Most downloaded maps are refused in this version. Not everything comes over.
 [The guide](https://vicehook.com/vicerpf/wiki/gta5-window.html) says what's different.
 
 **To remove a mod:** close the game, click Changes, and click Uninstall next to the mod under Installed mods. Your

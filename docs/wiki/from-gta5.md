@@ -23,7 +23,7 @@ The runs were under larp. [Tested in the game](tested-in-game.md) has the dates.
 
 ## What kind of file it can be
 
-The window takes a `.zip`, an `.oiv`, a `dlc.rpf` or a folder of any of these mods as it is. For the commands it depends on the kind:
+The window takes a `.zip`, an `.oiv`, a `dlc.rpf` or a folder of any of these mods as it is, but [it refuses most downloaded maps](gta5-window.md#maps) in this version. For the commands it depends on the kind:
 
 | What you have | What to do for the commands |
 |---|---|

@@ -1,6 +1,8 @@
 # Add a GTA 5 mod to GTA 6 in the window
 
-Drop a GTA V car, van, motorbike, ped, map or handling file on vicerpf's window and press one button. You don't type any commands. Since next.
+Drop a GTA V car, van, motorbike, ped or handling file on vicerpf's window and press one button. You don't type any commands. Since next.
+
+You can drop a map too, but [most downloaded maps are refused](#maps) in this version.
 
 This is early. [What isn't the same](#not-the-same-as-in-gta-v) is worth a look before you pick a mod.
 
@@ -47,14 +49,14 @@ The mod loader stays in your mods folder both ways. Other mods may need it.
 
 The last screen tells you this too, for the kind you added.
 
-**Cars, vans and bikes**
+### Cars, vans and bikes
 
 - The mod's own textures, badges and liveries don't come along. The car gets one plain color.
 - The wheels, sound and tuning parts are those of the GTA VI car it's built on.
 - The tail lamps stay dark.
 - The rear doors of a 4-door car don't open.
 
-**Peds**
+### Peds
 
 - No hats or glasses.
 - One set of clothes, and it can't be changed.
@@ -62,7 +64,16 @@ The last screen tells you this too, for the kind you added.
 - Hair can look rough or have small gaps.
 - After a game update you have to add every ped again, so keep the mod's file.
 
-**Maps**
+### Maps
+
+Most downloaded maps are refused in this version. We tried 10, and none went in as downloaded:
+
+- 5 bring GTA V's own ground along.
+- 2 only move GTA V's own objects around.
+- 2 are `.xml` files made for a mod menu.
+- 1 changes a building that's already in GTA V.
+
+A map that does go in isn't the same as in GTA V either:
 
 - Only one converted map fits at a time.
 - Glass, leaves, railings and other see-through parts are left out, so windows are open holes.
@@ -70,7 +81,7 @@ The last screen tells you this too, for the kind you added.
 - Things from GTA V itself that the mod only points to are missing.
 - Lamps can be missing until you go about 400 m away and come back.
 
-**Handling**
+### Handling
 
 - Grip isn't carried over in full.
 - Every car in the game that uses those handling values changes.
@@ -78,6 +89,7 @@ The last screen tells you this too, for the kind you added.
 ## Not tested yet
 
 - **How a car drives.** Don't expect it to feel like it did in GTA V.
+- **A map from the window, in the game.** None has been in the game yet. The maps we saw there were made with commands.
 - **Other spots for a map.** We tried the spot the window fills in, with one house.
 - **Animals and child-size peds.**
 - **A `.rar` with a password.** Unpack it first and drop the folder.
@@ -115,6 +127,9 @@ The window can also ask you something:
 | It's a script, and scripts for GTA V don't run in GTA VI. | Look for a [mod made for GTA VI](https://vicehook.com/mods/) that does the same. |
 | It replaces a car of GTA V. Only mods that add a new car work. | Look for an add-on version on the mod's page. |
 | It only has clothes or hair, not a whole ped. | Look for an add-on ped. |
+| It only moves GTA V's own objects around and has no models of its own. | Look for a map with its own models. |
+| It changes a building or object that's already in GTA V. Only mods that add a new one work. | Look for a map that adds a new place. |
+| No car, ped, map or handling file was found in it. | Check that you dropped the right file. A map made for a mod menu, in an `.xml` file, can't be added. |
 | It's made for GTA V Enhanced. Get the version for Legacy. | Look on the mod's page. |
 | Unpack this .rar or .7z first, then drop the folder. | Use [7-Zip](https://www.7-zip.org) if Windows can't open it. |
 
@@ -126,6 +141,7 @@ Your mods are as they were, unless the window says something else.
 |---|---|
 | Close the game, then press Try again. | The game has the files open. |
 | Drive H: needs 6 GB free, it has 2 GB. | Make room on that drive. A car needs 6 GB, a ped 3 GB, handling 2 GB and a map 1 GB. |
+| This map brings GTA V's own ground along, so it can't be added. | Look for another map. Don't just take the ground file out: parts of the map may not be solid without it. |
 | You have a converted map in already: old_house. Only one fits. | **Replace it** takes the old map out. **Undo** brings it back. |
 | Your old map isn't back yet. | Press **Try again** to put it back. The window also says where a copy of it is. |
 | The mod loader couldn't be downloaded. | Check your internet, then press **Try again**. |
