@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::gta5mod::{self, Found, From as Source, Item};
+use crate::unpack::{self, Unpacked};
 use crate::{addon, gta5, handling, mapmod, newcar, newped, ydd};
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -115,6 +116,7 @@ pub(super) struct Tools<'t> {
     cars: &'t dyn Fn(&Ctx, &str) -> Result<bool>,
     /// where the peds made so far are kept
     peds: &'t Path,
+    downloads: Option<&'t Path>,
 }
 
 /// A failure with a sentence for the person.
@@ -368,12 +370,15 @@ fn beside(at: [f32; 3]) -> String {
     [at[0] - 13.8, at[1], (at[2] * 10.0).ceil() / 10.0].map(|v| format!("{v:.1}").trim_end_matches(".0").to_string()).join(" ")
 }
 
-/// Copies what was made into the Downloads folder. Gives where it is.
-fn keep(from: &Path, name: &str) -> Result<PathBuf> {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).context("no home folder")?;
-    let dir = Path::new(&home).join("Downloads");
+fn downloads() -> Option<PathBuf> {
+    Some(Path::new(&std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?).join("Downloads"))
+}
+
+/// Copies what was made into the folder `dir`. Gives where it is.
+fn keep(from: &Path, dir: Option<&Path>, name: &str) -> Result<PathBuf> {
+    let dir = dir.context("no home folder")?;
     let to = (1..).map(|n| dir.join(if n == 1 { format!("{name} for GTA VI") } else { format!("{name} for GTA VI ({n})") })).find(|p| !p.exists()).unwrap();
-    copy_dir(from, &to)?;
+    copy_dir(from, &to).inspect_err(|_| drop(std::fs::remove_dir_all(&to)))?;
     Ok(to)
 }
 
@@ -388,7 +393,7 @@ fn game_handling(ctx: &Ctx, game: &Path) -> Result<String> {
 fn one_car(meta: &str, car: &str) -> Result<String> {
     let meta = meta.trim_start_matches('\u{feff}');
     let doc = roxmltree::Document::parse(meta).context("reading the handling.meta")?;
-    let item = handling::items(&doc).into_iter().filter(|i| handling::text(i, "handlingName").eq_ignore_ascii_case(car)).next_back().with_context(|| format!("the handling.meta has no car {car}"))?;
+    let item = handling::items(&doc).into_iter().rfind(|i| handling::text(i, "handlingName").eq_ignore_ascii_case(car)).with_context(|| format!("the handling.meta has no car {car}"))?;
     Ok(format!("<CHandlingDataMgr><HandlingData>{}</HandlingData></CHandlingDataMgr>", &meta[item.range()]))
 }
 
@@ -478,11 +483,13 @@ impl App<'_> {
             ("POST", "find") => self.g5_find(set)?,
             ("POST", "add") => {
                 let peds = Names::data_dir().context("no folder for the peds")?.join("window-peds");
+                let downloads = downloads();
                 let tools = Tools {
                     fetch: &mods::fetch_loader,
                     make: &|ctx, dir, root, w| make(ctx, &self.game, dir, root, w, &peds),
                     cars: &|ctx, name| Ok(newcar::Game::open(ctx, &self.game)?.check_new(name).is_err()),
                     peds: &peds,
+                    downloads: downloads.as_deref(),
                 };
                 self.g5_add(set, q.get("root").map(String::as_str), q.get("replace").is_some_and(|r| r == "1"), body, &tools)?
             }
@@ -536,7 +543,17 @@ impl App<'_> {
         if set.at() != "reading" {
             return Ok(set.state());
         }
-        let found = safe(|| gta5mod::find(&set.dir.join("in")));
+        let found = safe(|| {
+            let dir = set.dir.join("in");
+            // a GB is to be left over
+            let room = |bytes: u64| no_room(&drive(&dir), bytes.div_ceil(GB) + 1, free_space(&dir));
+            // the folder is not there when nothing was sent
+            Ok(match dir.is_dir().then(|| unpack::all(&dir, &set.dir.join("unpack"), &room)).transpose()? {
+                Some(Unpacked::Unsafe) => Found::No(gta5mod::DAMAGED.into()),
+                Some(Unpacked::NoRoom(why)) => Found::No(why),
+                Some(Unpacked::Fine) | None => gta5mod::find(&dir)?,
+            })
+        });
         Ok(set.say(match found {
             Ok(Found::Items(mut items)) => {
                 let shown: Vec<Value> = items.iter_mut().enumerate().map(|(n, item)| self.g5_shown(&set, n, item)).collect();
@@ -650,7 +667,7 @@ impl App<'_> {
             added.push(v);
             if w.keep {
                 // the mod is in the game: not getting the copy is no reason to take it out
-                kept.push(keep(&dir, &w.name).map_err(|e| eprintln!("warning: {} was not kept: {e:#}", w.name)).ok());
+                kept.push(keep(&dir, tools.downloads, &w.name).map_err(|e| eprintln!("warning: {} was not kept: {e:#}", w.name)).ok());
             }
             // the last thing can't be stopped while it goes in, so it comes out
             set.cancelled()
@@ -969,7 +986,8 @@ mod tests {
     type Maker<'m> = &'m dyn Fn(&Path, &Want) -> Result<Made>;
 
     fn tools<'t>(fetch: &'t dyn Fn() -> Result<Vec<u8>>, make: Make<'t>, peds: &'t Path) -> Tools<'t> {
-        Tools { fetch, make, cars: &|_, n| Ok(n == "my_car"), peds }
+        // the Downloads folder of a test is the one the peds are in
+        Tools { fetch, make, cars: &|_, n| Ok(n == "my_car"), peds, downloads: peds.parent() }
     }
 
     fn add(app: &App, f: &Field, id: &str, replace: bool, body: Value, make: Maker) -> Value {
@@ -1075,6 +1093,26 @@ mod tests {
         assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
         app.g5_new().unwrap();
         assert!(!dir.exists(), "the files of the last drop go");
+        end(app, &f);
+    }
+
+    /// The converted files are kept when asked, beside those of an earlier time. Undo leaves them.
+    #[test]
+    fn the_converted_files_are_kept() {
+        let f = stage("g5keep");
+        let app = open(&f);
+        let old = f.dir.join("coolcar for GTA VI");
+        std::fs::create_dir(&old).unwrap();
+        let id = found(&app, &cars(&["coolcar"]));
+        let done = add(&app, &f, &id, false, json!([{ "n": 0, "keep": true }]), &|d, w| a_car(d, w, HELLO));
+        let to = f.dir.join("coolcar for GTA VI (2)");
+        assert_eq!((&done["at"], &done["kept"]), (&json!("done"), &json!([to])), "{done}");
+        assert!(to.join("vicerpf-mod.json").is_file() && std::fs::read_dir(&old).unwrap().next().is_none());
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert!(to.join("vicerpf-mod.json").is_file());
+        // nowhere to put them, or nothing to copy: no half copy is left
+        assert!(keep(&to, None, "x").is_err());
+        assert!(keep(&f.dir.join("gone"), Some(&f.dir), "x").is_err() && !f.dir.join("x for GTA VI").exists());
         end(app, &f);
     }
 
@@ -1376,6 +1414,24 @@ mod tests {
         assert_eq!(dropped(&app, &vec![("vicerpf-mod.json", b"{}".to_vec())]).1["at"], "gtavi");
         assert_eq!(get(&app, &format!("/api/gta5/state?set={id}")), start(), "that set is gone");
         assert_eq!(post(&app, "/api/gta5/other?", None, b"").0, "404 Not Found");
+        end(app, &f);
+    }
+
+    /// A `.7z` is unpacked first, and goes in like any other drop.
+    #[cfg(windows)]
+    #[test]
+    fn a_car_in_a_7z_goes_in() {
+        let files = cars(&["coolcar"]);
+        let all: Vec<_> = files.iter().map(|(p, b)| (*p, b'0', b.as_slice())).collect();
+        let Some(packed) = crate::unpack::tests::a_7z(&all) else { return eprintln!("this Windows makes no .7z") };
+        let f = stage("g57z");
+        let app = open(&f);
+        let (id, v) = dropped(&app, &vec![("Some Car.7z", packed)]);
+        assert_eq!((&v["at"], &v["items"][0]["name"]), (&json!("found"), &json!("coolcar")), "{v}");
+        assert_eq!(add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_car(d, w, HELLO))["at"], "done");
+        let bad = crate::unpack::tests::a_7z(&[("../x.txt", b'0', b"x")]).unwrap();
+        let v = dropped(&app, &vec![("a.7z", bad)]).1;
+        assert_eq!((&v["at"], &v["why"]), (&json!("no"), &json!(gta5mod::DAMAGED)));
         end(app, &f);
     }
 

@@ -695,7 +695,7 @@ function g5add(more = '') {
 }
 const G5_ACTS = {
   start: () => g5show({ at: 'start' }),
-  pick: () => pick('.zip,.oiv,.rpf,.yft,.ydd,.ydr,.ytd,.ymap,.ytyp,.ybn,.meta', fs => g5take(fs.map(f => [f.name, f])), true),
+  pick: () => pick('.zip,.rar,.7z,.oiv,.rpf,.yft,.ydd,.ydr,.ytd,.ymap,.ytyp,.ybn,.meta', fs => g5take(fs.map(f => [f.name, f])), true),
   add: () => g5add(),
   // what could not be taken out goes first
   again: () => g5.undo ? G5_ACTS.undo() : g5.items ? g5add() : g5show({ at: 'start' }),

@@ -387,7 +387,7 @@ pub(crate) fn takers(meta: &str, xml: &str, car: &str) -> Result<Vec<String>> {
     let near = c.skipped.into_iter().find(|s| s.from.eq_ignore_ascii_case(car)).and_then(|s| s.candidates.into_iter().next());
     let doc = roxmltree::Document::parse(meta.trim_start_matches('\u{feff}')).context("reading the handling.meta")?;
     // the last of two with the same name counts, as in `convert`
-    let item = items(&doc).into_iter().filter(|i| is_handling(i) && text(i, "handlingName").eq_ignore_ascii_case(car)).next_back().with_context(|| format!("the handling.meta has no car {car}"))?;
+    let item = items(&doc).into_iter().rfind(|i| is_handling(i) && text(i, "handlingName").eq_ignore_ascii_case(car)).with_context(|| format!("the handling.meta has no car {car}"))?;
     let mut cars = Cars::read(xml)?;
     cars.name(crate::catalog::vehicle_names().map(str::to_string).chain([car.to_ascii_lowercase()]));
     let kind = match kind_five(&item) {

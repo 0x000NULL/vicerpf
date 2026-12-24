@@ -1988,7 +1988,7 @@ fn leaves(name: &str) -> bool {
 
 /// Whether an entry `name` of a zip, one with no place in the folder, has more wrong with it than a name Windows
 /// cannot hold: it leaves the folder, or a part of it is a drive or a `..`, also one that Windows makes out of `.. `.
-fn strays(name: &str) -> bool {
+pub(crate) fn strays(name: &str) -> bool {
     let up = |p: &str| p.starts_with("..") && p.trim_end_matches(['.', ' ']).is_empty();
     leaves(name) || name.split(['/', '\\']).any(|p| leaves(p) || p.split(':').any(up))
 }
