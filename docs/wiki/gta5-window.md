@@ -10,15 +10,15 @@ You need the newest [vicerpf](install.md), and a game that already runs in [your
 
 1. **Open.** Close the game, double-click `vicerpf.exe` and click **Add a GTA V mod** at the top. The first time, it asks for your game folder. [The first start](install.md#the-first-start) takes longer.
 
-   <!-- picture: gta5-window-start | The empty screen, with room to drop a mod -->
+   ![The empty screen, with room to drop a mod](../images/gta5-window-start.png)
 
 2. **Drop the mod.** A `.zip`, an `.oiv`, an `.rpf`, a folder or loose files. You can also click **Choose a file...**. The window says what it is, like "It's a car: Cool Car", and the name it gets.
 
-   <!-- picture: gta5-window-found | A car was found, with its name and the button -->
+   ![A car was found, with its name and the button](../images/gta5-window-found.png)
 
 3. **Press Add to GTA VI.** Wait until it says "Done."
 
-   <!-- picture: gta5-window-done | Done, with the name to copy -->
+   ![Done, with the name to copy](../images/gta5-window-done.png)
 
 4. **Start the game** and load your story. Then find what you added:
 
@@ -127,6 +127,7 @@ Your mods are as they were, unless the window says something else.
 | Close the game, then press Try again. | The game has the files open. |
 | Drive H: needs 6 GB free, it has 2 GB. | Make room on that drive. A car needs 6 GB, a ped 3 GB, handling 2 GB and a map 1 GB. |
 | You have a converted map in already: old_house. Only one fits. | **Replace it** takes the old map out. **Undo** brings it back. |
+| Your old map isn't back yet. | Press **Try again** to put it back. The window also says where a copy of it is. |
 | The mod loader couldn't be downloaded. | Check your internet, then press **Try again**. |
 | Something went wrong, and nothing was changed. | Press **Copy the details** and put them in [an issue](https://github.com/0x000NULL/vicerpf/issues). |
 
