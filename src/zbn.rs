@@ -826,7 +826,7 @@ pub fn print(from: &Path, into: Option<&Path>, out: &Path, spot: Option<Spot>, j
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A quarter turn about z (x to y), then moved by (10, 20, 30).
@@ -893,6 +893,13 @@ mod tests {
         let children = f(&mut o);
         composite(&mut o, 0, &children);
         ytd::resource(YBN, o.d, Vec::new())
+    }
+
+    /// A `.ybn` of one box around `at`, `half` its size.
+    pub(crate) fn box_at(at: [f32; 3], half: [f32; 3]) -> Vec<u8> {
+        let mut m = IDENTITY;
+        m[12..15].copy_from_slice(&at);
+        ybn(|o| vec![(simple(o, 3, half.map(|c| -c), half, [half.into_iter().fold(0.0, f32::hypot), 0.0], 1), m, 0x3E)])
     }
 
     /// The `.zbn` made of `d` without the 16 bytes before it, its meshes, and the notes.

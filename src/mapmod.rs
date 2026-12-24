@@ -443,14 +443,19 @@ fn stands(m: &Mod, left: &mut Left) -> Result<(Vec<Stand>, Vec<Room>, BTreeSet<u
     Ok((out, rooms, foreign.keys().map(|&a| m.shows(a)).collect()))
 }
 
-/// The models of the mod that no map of it places.
-fn idle(m: &Mod) -> Vec<&str> {
+/// The archetypes that the mod's maps place, those of its interiors too.
+fn placed(m: &Mod) -> HashSet<u32> {
     let outside = || m.maps.iter().flat_map(|x| &x.entities).map(|e| e.archetype);
     let mut placed: HashSet<u32> = outside().collect();
     for i in outside().collect::<HashSet<u32>>().iter().filter_map(|a| m.types.get(a)?.interior.as_ref()) {
         placed.extend(i.entities.iter().chain(i.sets.iter().flat_map(|s| s.1.iter().map(|x| &x.1))).map(|e| e.archetype));
     }
-    let shown: HashSet<u32> = placed.iter().map(|&a| m.shows(a)).collect();
+    placed
+}
+
+/// The models of the mod that no map of it places.
+fn idle(m: &Mod) -> Vec<&str> {
+    let shown: HashSet<u32> = placed(m).iter().map(|&a| m.shows(a)).collect();
     // hi@x is x once more, for close by
     let again = |stem: &str| stem.strip_prefix("hi@").is_some_and(|s| m.models.contains_key(&joaat(s)));
     m.models.iter().filter(|(h, (stem, _))| !shown.contains(*h) && !again(stem)).map(|(_, x)| x.0.as_str()).collect()
@@ -811,15 +816,29 @@ fn pieces(set: &str, m: &Mod, model: u32, archetypes: &[Option<&Archetype>], don
     Ok((out, from))
 }
 
+/// Whether the collision in `d` was made for its place on the GTA V map and not around a model's own zero point: its middle
+/// is among the models, which are in `map`, and it is far from GTA V's zero point.
+fn on_the_map(d: &[u8], spot: Spot, map: Box3) -> Result<bool> {
+    let g = ground_box(&zbn::convert(d, &spot.matrix())?.0)?;
+    let zero = spot.point([0.0; 3]);
+    let middle = |k: usize| (g.0[k] + g.1[k]) / 2.0;
+    Ok((0..3).all(|k| (map.0[k]..=map.1[k]).contains(&middle(k))) && apart(g, (zero, zero)) > FAR)
+}
+
 /// The collision files of the mod, each at its spot: the ground's where the map is, an interior's with the interior. Those
-/// of `used` are in their models already.
-fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, left: &mut Left) -> Vec<(String, PathBuf, Spot)> {
+/// of `used` are in their models already. `map` is the box of the models at `spot`.
+fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, map: Box3, left: &mut Left) -> Vec<(String, PathBuf, Spot)> {
     let of = |inside: bool| -> HashSet<u32> {
         let kind = m.types.values().filter(|a| a.interior.is_some() == inside);
         kind.flat_map(|a| if inside { vec![a.name, a.physics] } else { vec![a.physics] }).filter(|h| *h != 0).collect()
     };
     let (interiors, mut models) = (of(true), of(false));
     models.extend(m.physics.values());
+    // a building's collision can have a type of its own, without a model and in no map
+    let placed = placed(m);
+    let mut of_models: HashSet<u32> = m.physics.values().copied().collect();
+    let shows = |a: &Archetype| m.models.contains_key(&a.asset) || [a.asset, a.drawables].iter().any(|h| m.others.contains(h));
+    of_models.extend(m.types.values().filter(|a| placed.contains(&a.name) || shows(a)).map(|a| a.physics));
     let mut out = Vec::new();
     for (stem, path) in &m.collision {
         let hash = joaat(stem);
@@ -834,7 +853,10 @@ fn solids(m: &Mod, rooms: &[Room], used: &HashSet<u32>, spot: Spot, left: &mut L
                 *left.entry("collision files of interiors that no map places".into()).or_default() += 1;
             }
         } else if used.contains(&hash) {
-        } else if models.contains(&hash) {
+        } else if models.contains(&hash)
+            // one that does not read goes on, so that it is named
+            && (of_models.contains(&hash) || std::fs::read(path).is_ok_and(|d| on_the_map(&d, spot, map).is_ok_and(|on| !on)))
+        {
             *left.entry("collision files of models that are not in the map, could not be converted or have other collision already".into()).or_default() += 1;
         } else {
             out.push((stem.clone(), path.clone(), spot));
@@ -1038,7 +1060,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
         })
     });
     let mut solid: Vec<Vec<u8>> = Vec::new();
-    let grounds = solids(&m, &rooms, &used, spot, &mut left);
+    let grounds = solids(&m, &rooms, &used, spot, b, &mut left);
     // one that is gone is reported below
     not_too_much(grounds.iter().map(|g| std::fs::metadata(&g.1).map_or(0, |f| f.len())), in_props)?;
     let mut bad = HashSet::new();
@@ -1395,7 +1417,7 @@ mod tests {
         // without collision inside it has GTA V's, and that is never ground
         assert_eq!(solid_for(&m, joaat("wall"), &wall, false), Solid::File("wall_col", &d.join("wall_col.ybn")));
         assert_eq!(solid_for(&m, joaat("vase"), &[None], false), Solid::None);
-        assert!(solids(&m, &[], &HashSet::new(), Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 }, &mut Left::new()).is_empty());
+        assert!(solids(&m, &[], &HashSet::new(), Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 }, place::NOTHING, &mut Left::new()).is_empty());
         assert_eq!(m.lines[&prefers(joaat("wall"), &wall)], ["wall", "walls", "big"].map(joaat));
         // GTA V's own models keep their archetypes, whichever of two that show the same file comes first
         for placed in [["bench", "seat"], ["seat", "bench"]] {
@@ -1530,15 +1552,60 @@ mod tests {
         }
         for n in ["door", "wall"] {
             m.types.insert(joaat(n), archetype(n, n, None));
+            m.models.insert(joaat(n), (n.into(), PathBuf::from(n)));
         }
         let spot = Spot { from: [10.0, 20.0, 30.0], at: [100.0, 200.0, 5.0], turn: 90.0 };
         // the wall's is in its model, and the door is in no map
-        let l = solids(&m, &rooms, &HashSet::from([joaat("wall")]), spot, &mut left);
+        let l = solids(&m, &rooms, &HashSet::from([joaat("wall")]), spot, place::NOTHING, &mut left);
         assert_eq!(left.values().sum::<usize>(), 2, "{left:?}");
         assert_eq!(l.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["bar", "ground"]);
         near(&l[0].2.at, &[100.0, 200.0, 5.0]);
         near(&[l[0].2.turn], &[180.0]);
         assert_eq!(l[1].2, spot);
+    }
+
+    #[test]
+    fn a_building_whose_collision_has_a_type_of_its_own_keeps_it() {
+        let d = std::env::temp_dir().join(format!("vicerpf-mapmod-named-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // one floor on the GTA V map, one around a zero point, one beside the map
+        let floors = [("house_col", [500.0, 900.0, 30.0]), ("shed_col", [0.0, 0.0, 1.0]), ("next_col", [580.0, 900.0, 30.0])];
+        let mut m = a_mod(&["house"], Vec::new(), vec![entity("house", [500.0, 900.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0)]);
+        for (n, at) in floors {
+            let path = d.join(format!("{n}.ybn"));
+            std::fs::write(&path, crate::zbn::tests::box_at(at, [8.0, 6.0, 0.1])).unwrap();
+            m.collision.insert(n.into(), path);
+            // the type names the file, has no model and is in no map
+            let kind = archetype(n, n, None);
+            m.types.insert(kind.name, kind);
+        }
+        let spot = Spot { from: [500.0, 900.0, 30.0], at: [-2000.0, -5000.0, 4.0], turn: 90.0 };
+        let map = ([-2010.0, -5010.0, 2.0], [-1990.0, -4990.0, 12.0]);
+        let go = |m: &Mod, spot: Spot, map: Box3| {
+            let mut left = Left::new();
+            let l = solids(m, &[], &HashSet::new(), spot, map, &mut left);
+            (l.into_iter().map(|x| x.0).collect::<Vec<_>>(), left.values().sum::<usize>())
+        };
+        assert_eq!(go(&m, spot, map), (vec!["house_col".to_string()], 2));
+        let (made, _) = zbn::convert(&std::fs::read(&m.collision["house_col"]).unwrap(), &spot.matrix()).unwrap();
+        let (low, high) = ground_box(&made).unwrap();
+        // the floor is in the middle of the house, a quarter turn round with it
+        assert!((0..3).all(|k| (low[k] - [-2006.0, -5008.0, 3.9][k]).abs() < 0.01 && (high[k] - [-1994.0, -4992.0, 4.1][k]).abs() < 0.01), "{low:?} {high:?}");
+
+        // a map at GTA V's zero point can't tell the two, so both stay out
+        let home = Spot { from: [0.0; 3], ..spot };
+        assert_eq!(go(&m, home, map), (Vec::new(), 3));
+        // one that a map places, or that has a model, is that model's
+        m.maps[0].entities.push(entity("house_col", [500.0, 900.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0));
+        assert_eq!(go(&m, spot, map), (Vec::new(), 3));
+        m.maps[0].entities.pop();
+        m.models.insert(joaat("house_col"), ("house_col".into(), PathBuf::from("house_col.ydr")));
+        assert_eq!(go(&m, spot, map), (Vec::new(), 3));
+        // a file that does not read is named later on, not only counted
+        m.models.remove(&joaat("house_col"));
+        std::fs::write(&m.collision["house_col"], b"no").unwrap();
+        assert_eq!(go(&m, spot, map), (vec!["house_col".to_string()], 2));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -1553,7 +1620,7 @@ mod tests {
         let mut m = a_mod(&[], vec![archetype("bar", "bar", Some(empty))], vec![entity("bar", [0.0; 3], [0.0, 0.0, 0.0, 1.0], 0); 5000]);
         m.collision.insert("bar".into(), PathBuf::from("bar"));
         let rooms = stands(&m, &mut Left::new()).unwrap().1;
-        let l = solids(&m, &rooms, &HashSet::new(), Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 }, &mut Left::new());
+        let l = solids(&m, &rooms, &HashSet::new(), Spot { from: [0.0; 3], at: [0.0; 3], turn: 0.0 }, place::NOTHING, &mut Left::new());
         assert_eq!(l.len(), 5000);
         assert!(not_too_much(l.iter().map(|_| 100), 0).is_err());
         assert!(not_too_much([1 << 20; 512].into_iter(), 0).is_ok() && not_too_much([1 << 20; 513].into_iter(), 0).is_err());
