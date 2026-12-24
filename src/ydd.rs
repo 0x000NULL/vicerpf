@@ -293,6 +293,11 @@ fn bumps(s: &Shader) -> Option<&str> {
     texture_for(s, "BumpSampler")
 }
 
+/// The texture of a shader that says where it shines.
+fn shine(s: &Shader) -> Option<&str> {
+    texture_for(s, "SpecSampler")
+}
+
 fn texture_for<'a>(s: &'a Shader, sampler: &str) -> Option<&'a str> {
     s.textures.iter().rev().find(|t| t.0 == joaat(sampler)).map(|t| t.1.as_str())
 }
@@ -488,15 +493,19 @@ struct Joined {
     bumps: Option<Image>,
     /// Why some of the parts have no bumps.
     flat: Vec<String>,
+    /// How rough the parts are, as a mask of the game, and why some have no shine.
+    shine: Option<Image>,
+    dull: Vec<String>,
 }
 
-/// `joined` without the bumps.
+/// `joined` without the bumps and the shine.
 fn one_picture(parts: &[&Part], ytds: &[Vec<u8>]) -> Result<(Vec<Vec<Geometry>>, Image, Vec<String>)> {
     joined(parts, ytds, false).map(|j| (j.geometries, j.picture, j.wrong))
 }
 
-/// The geometries of the `parts` with their textures in one picture, those of the files `ytds`. `bumpy`: their bumps too.
-fn joined(parts: &[&Part], ytds: &[Vec<u8>], bumpy: bool) -> Result<Joined> {
+/// The geometries of the `parts` with their textures in one picture, those of the files `ytds`. `all`: their bumps
+/// and their shine too.
+fn joined(parts: &[&Part], ytds: &[Vec<u8>], all: bool) -> Result<Joined> {
     let mut order: Vec<&&Part> = parts.iter().collect();
     order.sort_by_key(|p| p.component.map_or(ROOM.len(), |c| ROOM.iter().position(|&r| r == c.0).unwrap_or(ROOM.len())));
     let name = |part: &Part, g: &Geometry| colours(&part.shaders[g.shader]).map(str::to_ascii_lowercase);
@@ -547,21 +556,27 @@ fn joined(parts: &[&Part], ytds: &[Vec<u8>], bumpy: bool) -> Result<Joined> {
     pedpicture::lay(&mut pictures, &of, &over);
     let (plan, uvs) = pedpicture::plan(names.len(), &of)?;
     let picture = plan.draw(&pictures, pedpicture::GREY)?;
-    // a texture of bumps has no letter and no skin, so it is there by its name or not at all
-    let (mut raised, mut flat) = (Vec::new(), Vec::new());
-    for n in names.iter().filter(|_| bumpy) {
-        let whose = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty() && name(part, g) == *n).map(|g| &part.shaders[g.shader]));
-        let found = whose.into_iter().find_map(bumps).map(|b| image(b, there.iter().position(|t| t.name.eq_ignore_ascii_case(b))));
-        let mut found = found.and_then(|f| f.map_err(|why| flat.push(why)).ok());
-        found.iter_mut().for_each(pedpicture::directions);
-        raised.push(found);
-    }
-    let bumps = raised.iter().any(Option::is_some).then(|| plan.draw(&raised, pedpicture::FLAT)).transpose()?;
+    // the other textures of the shaders, `which`, in one picture too. They have no letter and no skin, so each is there by
+    // its name or not at all
+    let others = |which: fn(&Shader) -> Option<&str>, change: fn(&mut Image), ground: [u8; 4]| -> Result<(Option<Image>, Vec<String>)> {
+        let (mut found, mut gone) = (Vec::new(), Vec::new());
+        for n in names.iter().filter(|_| all) {
+            let whose = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty() && name(part, g) == *n).map(|g| &part.shaders[g.shader]));
+            let one = whose.into_iter().find_map(which).map(|t| image(t, there.iter().position(|o| o.name.eq_ignore_ascii_case(t))));
+            let mut one = one.and_then(|i| i.map_err(|why| gone.push(why)).ok());
+            one.iter_mut().for_each(change);
+            found.push(one);
+        }
+        let drawn = found.iter().any(Option::is_some).then(|| plan.draw(&found, ground)).transpose()?;
+        Ok((drawn, gone))
+    };
+    let (bumps, flat) = others(bumps, pedpicture::directions, pedpicture::FLAT)?;
+    let (shine, dull) = others(shine, pedpicture::roughness, pedpicture::ROUGH)?;
     let mut wrong: Vec<String> = grey.into_iter().map(|why| format!("grey in the picture: {why}")).collect();
     wrong.extend(parts.iter().map(|part| (part, part.geometries.iter().map(pedpicture::bad).sum::<usize>())).filter(|b| b.1 > 0).map(|(part, n)| format!("{n} corners of {} have no place in the picture, and got the one of a corner next to them", part.name)));
     let mut uvs = uvs.into_iter();
     mine.iter_mut().flatten().for_each(|g| g.uvs = uvs.next());
-    Ok(Joined { geometries: mine, picture, wrong, bumps, flat })
+    Ok(Joined { geometries: mine, picture, wrong, bumps, flat, shine, dull })
 }
 
 /// The body of the `parts` on the bones `to`, and the texture of each part. `geometries`: those of the parts with their
@@ -663,8 +678,8 @@ fn textures_of(parts: &[&Part], ytds: &[String]) -> Vec<String> {
     let used: BTreeSet<String> = parts.iter().flat_map(|p| p.geometries.iter().filter_map(|g| colours(&p.shaders[g.shader]))).map(str::to_ascii_lowercase).collect();
     let stems: Vec<String> = ytds.iter().map(|t| pedmod::stem(t, ".ytd").unwrap_or_default()).collect();
     let skin = skin_of(parts, stems.iter().map(String::as_str));
-    let raised = parts.iter().flat_map(|p| p.geometries.iter().filter_map(|g| bumps(&p.shaders[g.shader]))).filter_map(|b| stems.iter().position(|s| s.eq_ignore_ascii_case(b)));
-    let there: BTreeSet<usize> = used.iter().filter_map(|u| texture_like(stems.iter().map(String::as_str), u, skin.as_deref())).chain(raised).collect();
+    let others = parts.iter().flat_map(|p| p.geometries.iter().flat_map(|g| [bumps(&p.shaders[g.shader]), shine(&p.shaders[g.shader])])).flatten().filter_map(|t| stems.iter().position(|s| s.eq_ignore_ascii_case(t)));
+    let there: BTreeSet<usize> = used.iter().filter_map(|u| texture_like(stems.iter().map(String::as_str), u, skin.as_deref())).chain(others).collect();
     there.into_iter().map(|i| ytds[i].clone()).collect()
 }
 
@@ -786,9 +801,12 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
             (names.join(", "), source.load(&names)?)
         }
     };
-    let Joined { geometries, picture, mut wrong, bumps, flat } = joined(&parts, &ytds, true).context(whose)?;
+    let Joined { geometries, picture, mut wrong, bumps, flat, shine, dull } = joined(&parts, &ytds, true).context(whose)?;
     if !flat.is_empty() {
         wrong.push(format!("smooth, with no bumps: {}", flat.join(", ")));
+    }
+    if !dull.is_empty() {
+        wrong.push(format!("dull, with no shine: {}", dull.join(", ")));
     }
     let to = a.to.unwrap_or_else(|| base(&of.name));
     let wrong = wrong.into_iter().chain(no_yft(yft.as_deref())).chain(no_rules).chain(clash);
@@ -802,7 +820,10 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
         pieces.iter().zip(by_distance(mesh)).map(|(p, meshes)| Ok(fill(p, &meshes)?.file)).collect()
     };
     let made = crate::newped::Body::Made(&make);
-    crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: to, name, out: a.out, body: Some(made), picture: Some(pedpicture::png(&picture)?), bumps: bumps.map(|b| texture::bump_dds(&b)).transpose()?, notes: &notes })
+    let picture = Some(pedpicture::png(&picture)?);
+    let bumps = bumps.map(|b| texture::one_level(&b, texture::BC5)).transpose()?;
+    let shine = shine.map(|s| texture::one_level(&s, texture::BC1)).transpose()?;
+    crate::newped::copy(ctx, &crate::newped::Copy { game: a.game, donor: to, name, out: a.out, body: Some(made), picture, bumps, shine, notes: &notes })
 }
 
 /// What to say of a ped without a `.yft`: its vertices count in the bones of that, and the `.ydd` can have them in another order.
@@ -1021,6 +1042,30 @@ mod tests {
         assert!(not_asked.bumps.is_none() && not_asked.flat.is_empty());
         // a ped with a file for each texture
         let ytds: Vec<String> = ["feet_000_u_skin", "uppr_000_u_skin", "uppr_normal_000", "uppr_normal_001"].iter().map(|n| format!("ped/{n}.ytd")).collect();
+        assert_eq!(textures_of(&parts, &ytds), ytds[..3]);
+    }
+
+    /// The same for the shine, which comes out as how rough a part is.
+    #[test]
+    fn the_shine_goes_where_the_colours_are() {
+        let mut ped = read(&file(&["uppr_000_u*", "head_000_u*"]), None).unwrap();
+        for part in &mut ped.parts {
+            let n = part.name[..4].to_string();
+            part.shaders[0].textures.push((joaat("SpecSampler"), format!("{n}_spec_000")));
+        }
+        let parts: Vec<&Part> = ped.parts.iter().collect();
+        let argb = |n: &'static str, bgra: [u8; 4]| -> ytd::tests::Made<'static> { (n, 4, 4, &[21, 0, 0, 0], 1, bgra.repeat(16)) };
+        let made = ytd::tests::ytd(&[argb("uppr_000_u_skin", [0, 0, 200, 255]), argb("head_000_u_skin", [0, 180, 0, 255]), argb("uppr_spec_000", [230, 52, 140, 255])]);
+        let j = joined(&parts, std::slice::from_ref(&made), true).unwrap();
+        assert_eq!((j.wrong, j.flat, j.dull), (vec![], vec![], vec!["head_spec_000 is not in the .ytd".to_string()]));
+        assert!(j.bumps.is_none());
+        let shine = j.shine.unwrap();
+        for (a, b) in j.picture.px.chunks_exact(4).zip(shine.px.chunks_exact(4)) {
+            assert_eq!(b, if a == [200, 0, 0, 255] { [0, 147, 0, 255] } else { pedpicture::ROUGH });
+        }
+        let not_asked = joined(&parts, &[made], false).unwrap();
+        assert!(not_asked.shine.is_none() && not_asked.dull.is_empty());
+        let ytds: Vec<String> = ["head_000_u_skin", "uppr_000_u_skin", "uppr_spec_000", "uppr_spec_001"].iter().map(|n| format!("ped/{n}.ytd")).collect();
         assert_eq!(textures_of(&parts, &ytds), ytds[..3]);
     }
 

@@ -771,15 +771,17 @@ pub(crate) fn dds_form(d: &[u8], like: &str) -> Result<DdsForm> {
     Ok(DdsForm { width: w, height: h, mips, dxgi, start })
 }
 
-/// `image` as a DDS file in the format of a ped's bump pictures (BC5, red and green), with one level.
-pub(crate) fn bump_dds(image: &Image) -> Result<Vec<u8>> {
+/// `image` as a DDS file with one level, in a format of the game's ped pictures: `BC5` or `BC1`.
+pub(crate) fn one_level(image: &Image, dxgi: u32) -> Result<Vec<u8>> {
     let platform = vicerpf_core::platform::XBOX_SERIES.stores;
-    let t = Texture { name: String::new(), width: image.width, height: image.height, depth: 1, kind: 1, levels: 1, format: (platform.format)(BC5 as u8), tile_mode: 0, platform, data: Vec::new(), at: 0 };
-    Ok(dds(&t, &[encode(BC5, image)?]))
+    let t = Texture { name: String::new(), width: image.width, height: image.height, depth: 1, kind: 1, levels: 1, format: (platform.format)(dxgi as u8), tile_mode: 0, platform, data: Vec::new(), at: 0 };
+    Ok(dds(&t, &[encode(dxgi, image)?]))
 }
 
-/// BC5_UNORM.
-const BC5: u32 = 83;
+/// BC5_UNORM (red and green), that of the bumps.
+pub(crate) const BC5: u32 = 83;
+/// BC1_UNORM, one of the two of the masks.
+pub(crate) const BC1: u32 = 71;
 
 /// `t`'s stored bytes in `entry` replaced by `levels` (`read_dds`) as they are, without decoding. Levels
 /// the DDS lacks are made from its last one, each from the one before as `replace` makes them, where

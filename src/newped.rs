@@ -27,6 +27,10 @@ const INSTALL: &str = "package/appdata0.rpf/install.dat.patch.json";
 /// takes no light away. A body with no mask at all is drawn black where the sun does not reach it.
 const FLAT_NORMAL: u64 = 0x683D_29B6_8D1E_A44C;
 const FLAT_MASK: u64 = 0x35F3_47B6_9EB6_AC27;
+/// What a mask has two pictures for, by joaat: how rough and how metal a place is, and the small pattern on it. And the
+/// second picture of `FLAT_MASK`, which is no pattern.
+const MASK_PICTURES: [u32; 2] = [0x179E_B44A, 0x4CF4_1EF4];
+const NO_PATTERN: u64 = 0x6BAE_5CB2_7232_2C12;
 /// The archive of the peds' skeletons, in packs.rpf.
 const SKELETONS: &str = "packs/base/models/metaped_fragments.rpf";
 const MANIFEST: &str = "package/vicerpf-mod.json";
@@ -54,6 +58,8 @@ pub struct Copy<'a> {
     pub picture: Option<Vec<u8>>,
     /// The bumps of `body`, a DDS of 1024x1024. None is a body with none.
     pub bumps: Option<Vec<u8>>,
+    /// How rough `body` is, a DDS of 1024x1024 made as the first picture of a mask. None is rough all over.
+    pub shine: Option<Vec<u8>>,
     /// What to say about the ped once it is written. Making its body can add to it.
     pub notes: &'a RefCell<Vec<String>>,
 }
@@ -324,6 +330,28 @@ fn with_bumps(d: &mut [u8], stock: &[u8], new: u64) -> Result<()> {
     Ok(())
 }
 
+/// Gives `d`, which `one_asset` made of the list `stock`, a row for the mask `new` too, with `picture` as its first
+/// picture. The game's rows of masks with two pictures are all the same but for their key and where the names of the two
+/// are. It is the first of those with its key changed, and as no other row is left in `d`, the names go over its own.
+fn with_mask(d: &mut [u8], stock: &[u8], new: u64, picture: u64) -> Result<()> {
+    let t = &assets(stock)?[3];
+    let blocks = Blocks::of(stock)?;
+    let entry = |i: usize, name: u64| [&(MASK_PICTURES[i] as u64).to_le_bytes()[..], &name.to_le_bytes()].concat();
+    let two = t.all().filter(|&(tag, _)| stock[tag] < 0x80).find_map(|(_, r)| {
+        // the count of the names, and how many there is room for
+        let names = (stock[r + 0x50..r + 0x54] == [2, 0, 2, 0]).then(|| blocks.at(r64(stock, r + 0x48).ok()?, 32).ok())??;
+        (0..2).all(|i| stock[names + 16 * i..][..8] == entry(i, 0)[..8]).then_some((r, names))
+    });
+    let (at, names) = two.context("the list of pictures has no mask of two pictures")?;
+    let old = &stock[at..at + t.size];
+    let (row, times) = swapped(old, &[(old[..8].to_vec(), new.to_le_bytes().to_vec())]);
+    ensure!(times == [2], "the row of a mask is of another make");
+    put(d, names, &[entry(0, picture), entry(1, NO_PATTERN)].concat());
+    only_row(d, t, new, &row);
+    pso::checksum(d);
+    Ok(())
+}
+
 /// Every `from` in `d` as the `to` beside it, in one pass, so nothing new is changed again. Gives how often each was there.
 fn swapped(d: &[u8], pairs: &[(Vec<u8>, Vec<u8>)]) -> (Vec<u8>, Vec<usize>) {
     let (mut out, mut times, mut i) = (d.to_vec(), vec![0; pairs.len()], 0);
@@ -388,29 +416,32 @@ struct Names {
     piece: String,
     picture: String,
     bumps: String,
+    /// The mask, and its picture of how rough the body is.
+    mask: String,
+    shine: String,
 }
 
 impl Names {
     fn of(name: &str) -> Names {
-        // the store of these two has the names whose name64 & 3 is 0
+        // the store of these three has the names whose name64 & 3 is 0
         let stored = |kind: &str| (0..).map(|i| format!("{name}_body_{kind}{i}")).find(|p| name64(p) & 3 == 0).expect("one in four");
-        Names { piece: format!("{name}_body_full"), picture: stored("ab"), bumps: stored("nm") }
+        Names { piece: format!("{name}_body_full"), picture: stored("ab"), bumps: stored("nm"), mask: format!("{name}_body_mask"), shine: stored("ro") }
     }
 }
 
-/// A ped's kits `d` with names of their own. `bumps`: the pieces are not the donor's, so its bump and mask pictures,
-/// which are painted for its own body, make way for this picture of bumps and a flat mask. Gives the kits and the pairs
+/// A ped's kits `d` with names of their own. `look`: the pieces are not the donor's, so its bump and mask pictures,
+/// which are painted for its own body, make way for this picture of bumps and this mask. Gives the kits and the pairs
 /// of keys that changed.
 #[allow(clippy::type_complexity)]
-fn own_kits(d: &[u8], k: &Kits, name: &str, names: &Names, bumps: Option<u64>) -> Result<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>)> {
+fn own_kits(d: &[u8], k: &Kits, name: &str, names: &Names, look: Option<[u64; 2]>) -> Result<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>)> {
     let mut keys: Vec<(u32, u32)> = k.kits.iter().enumerate().map(|(i, &o)| (o, joaat(&format!("{name}_kit_{i}")))).collect();
     keys.extend(k.outfits.iter().enumerate().map(|(i, &o)| (o, joaat(&format!("{name}_outfit_{i}")))));
     let distinct: HashSet<u32> = keys.iter().flat_map(|k| [k.0, k.1]).collect();
     ensure!(distinct.len() == 2 * keys.len(), "two of the kits' names have one hash: use another name than {name}");
     let mut long: Vec<(u64, u64)> = vec![(k.pieces[0], name64(&names.piece))];
     long.extend(k.colours.iter().map(|&c| (c, name64(&names.picture))));
-    if let Some(bumps) = bumps {
-        long.extend(k.normals.iter().map(|&p| (p, bumps)).chain(k.masks.iter().map(|&p| (p, FLAT_MASK))));
+    if let Some([bumps, mask]) = look {
+        long.extend(k.normals.iter().map(|&p| (p, bumps)).chain(k.masks.iter().map(|&p| (p, mask))));
     }
     let keys: Vec<(Vec<u8>, Vec<u8>)> = keys.iter().map(|k| (k.0.to_le_bytes().to_vec(), k.1.to_le_bytes().to_vec())).collect();
     let all: Vec<_> = long.iter().map(|k| (k.0.to_le_bytes().to_vec(), k.1.to_le_bytes().to_vec())).chain(keys.iter().cloned()).collect();
@@ -420,7 +451,7 @@ fn own_kits(d: &[u8], k: &Kits, name: &str, names: &Names, bumps: Option<u64>) -
 }
 
 /// The XML of kits with the names changed as `own_kits` changes them, to check its result against.
-fn kits_xml(xml: &str, old: &[u8], new: &[u8], k: &Kits, name: &str, names: &Names, bumps: Option<u64>) -> Result<bool> {
+fn kits_xml(xml: &str, old: &[u8], new: &[u8], k: &Kits, name: &str, names: &Names, look: Option<[u64; 2]>) -> Result<bool> {
     let mut want = xml.to_string();
     for (i, o) in k.kits.iter().enumerate() {
         want = want.replace(&format!("0x{o:08X}<"), &format!("0x{:08X}<", joaat(&format!("{name}_kit_{i}"))));
@@ -431,9 +462,9 @@ fn kits_xml(xml: &str, old: &[u8], new: &[u8], k: &Kits, name: &str, names: &Nam
     let mut text = |o: u64, n: u64| want = want.replace(&hex(&o.to_le_bytes()), &hex(&n.to_le_bytes()));
     text(k.pieces[0], name64(&names.piece));
     k.colours.iter().for_each(|&c| text(c, name64(&names.picture)));
-    if let Some(bumps) = bumps {
+    if let Some([bumps, mask]) = look {
         k.normals.iter().for_each(|&p| text(p, bumps));
-        k.masks.iter().for_each(|&p| text(p, FLAT_MASK));
+        k.masks.iter().for_each(|&p| text(p, mask));
     }
     ensure!(old.len() == new.len(), "the kits changed their length");
     let got = pso::to_xml(new, new.len() as u64, &Dict(&|_| None))?.context("the kits are not PSO data")?;
@@ -833,9 +864,10 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
             has_pictures(&d.names, &dress)?;
         }
         let bumps = c.bumps.as_ref().map(|_| name64(&names.bumps));
-        let normal = c.body.map(|_| bumps.unwrap_or(FLAT_NORMAL));
-        let (new, keys) = own_kits(&kit.bytes, &d.names, name, &names, normal)?;
-        ensure!(kits_xml(&d.xml, &kit.bytes, &new, &d.names, name, &names, normal)?, "the kits of {dress} did not come out as they should: use another donor");
+        let mask = c.shine.as_ref().map(|_| name64(&names.mask));
+        let look = c.body.map(|_| [bumps.unwrap_or(FLAT_NORMAL), mask.unwrap_or(FLAT_MASK)]);
+        let (new, keys) = own_kits(&kit.bytes, &d.names, name, &names, look)?;
+        ensure!(kits_xml(&d.xml, &kit.bytes, &new, &d.names, name, &names, look)?, "the kits of {dress} did not come out as they should: use another donor");
         kit.bytes = new;
         rows = own_rows(&rows, &keys, &dress)?;
 
@@ -905,13 +937,16 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
             })?;
             if let Some(p) = &mut pictures {
                 bumps.map_or(Ok(()), |b| with_bumps(p, &l, b))?;
+                mask.map_or(Ok(()), |m| with_mask(p, &l, m, name64(&names.shine)))?;
                 break;
             }
         }
         pack.files.insert(format!("{name}_pictures{mt}"), pictures.context("the donor's picture is in no list of pictures")?);
         files.insert(format!("{STORE}/{}.png", names.picture), c.picture.clone().unwrap());
-        if let Some(b) = &c.bumps {
-            files.insert(format!("{STORE}/{}.dds", names.bumps), b.clone());
+        for (picture, name) in [(&c.bumps, &names.bumps), (&c.shine, &names.shine)] {
+            if let Some(b) = picture {
+                files.insert(format!("{STORE}/{name}.dds"), b.clone());
+            }
         }
         like = Some((models, piece));
     }
@@ -1226,6 +1261,51 @@ mod tests {
         assert!(with_bumps(&mut d, &asset_list(1, 0x60, &[0x1001]), 0x2093).unwrap_err().to_string().contains("none of bumps"));
     }
 
+    /// A list of assets with these masks, and the names of the pictures of each.
+    fn masks(rows: &[(u64, &[u64])]) -> Vec<u8> {
+        let mut group = vec![0u8; 16 + 16 * 0x60];
+        group[..16].fill(0x80);
+        let mut names = Vec::new();
+        for (i, (key, pictures)) in rows.iter().enumerate() {
+            let (at, n) = (16 + i * 0x60, pictures.len() as u16);
+            group[i] = (key & 0x7F) as u8;
+            put(&mut group, at, &key.to_le_bytes());
+            put(&mut group, at + 0x20, &key.to_le_bytes());
+            put(&mut group, at + 0x48, &((names.len() as u64) << 20 | 3).to_le_bytes());
+            put(&mut group, at + 0x50, &[n, n].map(u16::to_le_bytes).concat());
+            names.extend(pictures.iter().zip(MASK_PICTURES).flat_map(|(p, of)| [of as u64, *p]).flat_map(u64::to_le_bytes));
+        }
+        let mut root = vec![0u8; 80];
+        put(&mut root, 48, &[1, rows.len() as u32].map(u32::to_le_bytes).concat());
+        put(&mut root, 56, &1u64.to_le_bytes());
+        psin(&[(0x101, group), (0x1EDE_E47E, root), (0x102, names)])
+    }
+
+    #[test]
+    fn a_mask_gets_a_row_with_its_own_picture() {
+        // the first has one picture only, so the row is like that of the second
+        let stock = masks(&[(0x1001, &[1]), (0x1002, &[2, 3]), (0x1003, &[4, 5])]);
+        let mut d = stock.clone();
+        with_mask(&mut d, &stock, 0x2093, 0x77).unwrap();
+        assert!(sealed(&d));
+        let t = &assets(&d).unwrap()[3];
+        let at = t.find(&d, 0x2093).unwrap();
+        let names = Blocks::of(&d).unwrap().at(r64(&d, at + 0x48).unwrap(), 32).unwrap();
+        assert_eq!(d[names..names + 32], [MASK_PICTURES[0] as u64, 0x77, MASK_PICTURES[1] as u64, NO_PATTERN].map(u64::to_le_bytes).concat());
+        assert_eq!((r64(&d, at + 0x20).unwrap(), r32(&d, t.root + 4).unwrap()), (0x2093, 1));
+
+        assert!(with_mask(&mut d, &masks(&[(0x1001, &[1])]), 0x2093, 0x77).unwrap_err().to_string().contains("no mask of two"));
+        // refused or done, never a panic
+        for at in (0..stock.len()).step_by(4) {
+            for v in [0u32, 0xFFFF_FFFF, 0x7FFF_FFF0] {
+                let mut bad = stock.clone();
+                let n = 4.min(bad.len() - at);
+                put(&mut bad, at, &v.to_le_bytes()[..n]);
+                let _ = with_mask(&mut bad.clone(), &bad, 0x2093, 0x77);
+            }
+        }
+    }
+
     #[test]
     fn damaged_files_are_refused() {
         for d in [peds(&["one"]), outfits(&[0x11]), asset_list(0, 0x40, &[0x1001])] {
@@ -1257,12 +1337,12 @@ mod tests {
         let k = Kits::of(xml).unwrap();
         assert_eq!(k, Kits { kits: vec![0x11], outfits: vec![0x22], pieces: vec![1], colours: vec![2], normals: vec![3], masks: vec![] });
         let names = Names::of("mine");
-        assert_eq!((name64(&names.picture) & 3, name64(&names.bumps) & 3), (0, 0));
+        assert_eq!([&names.picture, &names.bumps, &names.shine].map(|n| name64(n) & 3), [0; 3]);
         let k = Kits { kits: vec![0x1111_1111], outfits: vec![0x2222_2222], pieces: vec![0x33; 1], colours: vec![0x44], normals: vec![0x55], masks: vec![0x66] };
         let d = [&[0xFF; 4][..], &0x1111_1111u32.to_le_bytes(), &0x2222_2222u32.to_le_bytes(), &0x33u64.to_le_bytes(), &0x44u64.to_le_bytes(), &0x55u64.to_le_bytes(), &0x66u64.to_le_bytes()].concat();
         let want = |normal: u64, mask: u64| [&[0xFF; 4][..], &joaat("mine_kit_0").to_le_bytes(), &joaat("mine_outfit_0").to_le_bytes(), &name64("mine_body_full").to_le_bytes(), &name64(&names.picture).to_le_bytes(), &normal.to_le_bytes(), &mask.to_le_bytes()].concat();
-        assert_eq!(own_kits(&d, &k, "mine", &names, Some(FLAT_NORMAL)).unwrap().0, want(FLAT_NORMAL, FLAT_MASK));
-        assert_eq!(own_kits(&d, &k, "mine", &names, Some(name64(&names.bumps))).unwrap().0, want(name64(&names.bumps), FLAT_MASK));
+        assert_eq!(own_kits(&d, &k, "mine", &names, Some([FLAT_NORMAL, FLAT_MASK])).unwrap().0, want(FLAT_NORMAL, FLAT_MASK));
+        assert_eq!(own_kits(&d, &k, "mine", &names, Some([name64(&names.bumps), 0x77])).unwrap().0, want(name64(&names.bumps), 0x77));
         assert_eq!(own_kits(&d, &k, "mine", &names, None).unwrap().0, want(0x55, 0x66));
         assert!(own_kits(&d[..12], &k, "mine", &names, None).is_err());
     }

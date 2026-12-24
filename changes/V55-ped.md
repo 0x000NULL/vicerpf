@@ -37,6 +37,8 @@
 - The clothes and skin of a ped from GTA V were smooth. `addon-ped` takes the mod's own bump pictures now, for folds and
   seams. The body also says which way its textures run now, so light falls on the folds from the right side. Bump pictures
   that were saved as colours, or are black where nothing uses them, work too. Not seen in game yet.
+- The skin, shoes and clothes of a ped from GTA V were all as dull as each other. `addon-ped` takes the mod's own pictures
+  for shine now, so skin and leather catch more light than cloth. Not seen in game yet.
 - A `.dds` can add a texture to a store, like a `.png` could. It takes the form of a texture of its own size and format.
 - `addon-ped --all` reads a mod with many peds a few times now, and not once or more for each ped. Reading one with 31 peds took
   3 seconds.

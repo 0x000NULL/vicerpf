@@ -24,6 +24,18 @@ pub(crate) const GREY: [u8; 4] = [128, 128, 128, 255];
 /// A picture of bumps where there are none.
 pub(crate) const FLAT: [u8; 4] = [128, 128, 255, 255];
 
+/// The picture of a mask that is rough all over: red is metal, green is how rough a place is, alpha is how much light gets there.
+pub(crate) const ROUGH: [u8; 4] = [0, 235, 0, 255];
+
+/// Makes the picture of a mod's shine a mask of GTA VI. The red of the first is how strong the shine is: about 30 on cloth,
+/// 140 on skin and 240 on metal. The game's own peds have a roughness of about 240, 150 and 70 there.
+pub(crate) fn roughness(image: &mut Image) {
+    for p in image.px.chunks_exact_mut(4) {
+        let rough = 242.0 - 0.84 * (p[0] as f32 - 27.0);
+        p.copy_from_slice(&[0, rough.clamp(60.0, 245.0).round() as u8, 0, 255]);
+    }
+}
+
 /// Makes the picture of a mod's bumps one of directions only. A pixel that is none, like the black of a place nothing
 /// uses, becomes flat. A picture saved as if it were colours has flat at 188 and not 128, and gets its values back.
 pub(crate) fn directions(image: &mut Image) {
@@ -307,6 +319,14 @@ mod tests {
         let flat = [188, 188, 255, 255];
         assert_eq!(done(&[flat, flat, flat, [225, 137, 250, 255], black]), [[128, 128], [128, 128], [128, 128], [192, 64], [128, 128]]);
         assert_eq!(done(&[[188, 128, 240, 255]; 2]), [[188, 128]; 2]);
+    }
+
+    #[test]
+    fn strong_shine_is_less_rough() {
+        let px = [[27, 32, 56, 255], [140, 52, 230, 0], [240, 208, 32, 255], [0, 0, 0, 0], [255, 255, 255, 255]];
+        let mut i = Image { width: 5, height: 1, kind: Px::Rgba8, px: px.concat() };
+        roughness(&mut i);
+        assert_eq!(i.px, [242, 147, 63, 245, 60].map(|g| [0, g, 0, 255]).concat());
     }
 
     fn geometry(uvs: &[[f32; 2]]) -> Geometry {
