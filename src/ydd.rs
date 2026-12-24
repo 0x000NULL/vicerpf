@@ -31,7 +31,7 @@ const YDD: u32 = ydr::YDR;
 const MOST_DRAWABLES: usize = 4096;
 /// The most bones of all its skeletons together.
 const MOST_BONES: usize = 64 << 10;
-/// The bucket of the shaders that leave out what is see-through. Only hair has it in the peds seen.
+/// The bucket of the shaders that leave out what is see-through. Hair has it, and a few of the `accs` parts.
 const CUT_OUT: u8 = 3;
 /// The most peds `--all` takes.
 const MOST_PEDS: usize = 1000;
@@ -220,41 +220,64 @@ const CHEST_FIRST: [usize; COMPONENTS.len()] = [3, 4, 0, 1, 2, 5, 6, 7, 8, 9, 10
 
 /// The parts to give `pick` in the place of the lowest numbers: of each kind the lowest one that goes with the parts before
 /// it by the `rules` of the ped's `.ymt`, and that has all of its pictures among `there` when that is known. A mod often
-/// leaves `hair_000`, no hair, without one. A part of `wear` stays, and any other when none is better.
-fn instead<'a>(ped: &'a Ped, wear: &[String], there: Option<&[String]>, rules: &HashMap<(usize, usize), Clothes>) -> Vec<&'a Part> {
+/// leaves `hair_000`, no hair, without one. A part of `wear` stays. When a kind has nothing that goes with the rest, it is
+/// tried again with the next shirt, then with the next trousers. If that does not help either, the first try is worn, with
+/// a note that says so.
+fn instead<'a>(ped: &'a Ped, wear: &[String], there: Option<&[String]>, rules: &HashMap<(usize, usize), Clothes>) -> (Vec<&'a Part>, Option<String>) {
     let used = |p: &Part| p.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| g.shader).collect::<BTreeSet<usize>>();
     let has = |p: &Part| there.is_none_or(|there| used(p).into_iter().all(|s| colours(&p.shaders[s]).is_some_and(|t| texture_like(there.iter().map(String::as_str), t, None).is_some())));
-    let real = |p: &Part| triangles(p) > 2;
+    let asked: Vec<&Part> = ped.parts.iter().filter(|p| p.component.is_some() && wear.iter().any(|w| w.eq_ignore_ascii_case(&p.name))).collect();
+    // of each kind that is not asked for: its parts, if there is something in them, and if their pictures are there
+    let kinds: Vec<Vec<(&Part, bool, bool)>> = CHEST_FIRST
+        .iter()
+        .filter(|&&c| !asked.iter().any(|w| w.component.is_some_and(|k| k.0 == c)))
+        .map(|&c| {
+            let mut kind: Vec<_> = ped.parts.iter().filter(|p| p.component.is_some_and(|k| k.0 == c)).map(|p| (p, triangles(p) > 2, has(p))).collect();
+            kind.sort_by_key(|p| p.0.component);
+            kind
+        })
+        .filter(|kind| !kind.is_empty())
+        .collect();
     let rule = |p: &Part| p.component.and_then(|k| rules.get(&k));
-    let mut worn: Vec<&Part> = ped.parts.iter().filter(|p| p.component.is_some() && wear.iter().any(|w| w.eq_ignore_ascii_case(&p.name))).collect();
-    let mut out = Vec::new();
-    for c in CHEST_FIRST {
-        let is = |p: &Part| p.component.is_some_and(|k| k.0 == c);
-        let mut kind: Vec<&Part> = ped.parts.iter().filter(|p| is(p)).collect();
-        kind.sort_by_key(|p| p.component);
-        let Some(&first) = kind.first().filter(|_| !worn.iter().any(|w| is(w))) else { continue };
-        let fits = |p: &Part| rule(p).is_none_or(|r| worn.iter().filter_map(|w| rule(w)).all(|w| r.goes_with(w)));
-        let best = if fits(first) && (!real(first) || has(first)) {
-            first
-        } else {
-            let find = |ok: &dyn Fn(&Part) -> bool| kind.iter().find(|p| ok(p)).copied();
-            find(&|p| real(p) && fits(p) && has(p))
-                // nothing worn there
-                .or_else(|| find(&|p| !fits(first) && !real(p) && fits(p)))
-                .or_else(|| find(&|p| real(first) && real(p) && has(p)))
-                .unwrap_or(first)
-        };
-        if !std::ptr::eq(best, first) {
-            out.push(best);
+    // what is worn, `with` in the place of the lowest of its kind, and the first two that do not go together
+    let dress = |with: Option<&'a Part>| {
+        let (mut worn, mut out, mut clash) = (asked.clone(), Vec::new(), None);
+        for kind in &kinds {
+            let first = kind[0];
+            let against = |p: &Part| worn.iter().copied().find(|w| rule(p).zip(rule(w)).is_some_and(|(p, w)| !p.goes_with(w)));
+            let fits = |p: &Part| against(p).is_none();
+            let find = |ok: &dyn Fn(&(&'a Part, bool, bool)) -> bool| kind.iter().find(|p| ok(p)).map(|p| p.0);
+            let best = if let Some(with) = find(&|p| with.is_some_and(|w| std::ptr::eq(w, p.0))) {
+                with
+            } else if fits(first.0) && (!first.1 || first.2) {
+                first.0
+            } else {
+                find(&|p| p.1 && fits(p.0) && p.2)
+                    // nothing worn there
+                    .or_else(|| find(&|p| !fits(first.0) && !p.1 && fits(p.0)))
+                    .or_else(|| find(&|p| first.1 && p.1 && p.2))
+                    .unwrap_or(first.0)
+            };
+            clash = clash.or_else(|| against(best).map(|w| (w, best)));
+            if !std::ptr::eq(best, first.0) {
+                out.push(best);
+            }
+            worn.push(best);
         }
-        worn.push(best);
+        (out, clash)
+    };
+    let (out, clash) = dress(None);
+    let Some((a, b)) = clash else { return (out, None) };
+    let others = kinds.iter().filter(|kind| kind[0].0.component.is_some_and(|k| CHEST_FIRST[..2].contains(&k.0))).flatten().filter(|p| p.1 && p.2);
+    match others.map(|p| dress(Some(p.0))).find(|d| d.1.is_none()) {
+        Some((out, _)) => (out, None),
+        None => (out, Some(format!("maybe its clothes: {} and {} are not made to be worn together, and nothing else was found that is: --wear names others", a.name, b.name))),
     }
-    out
 }
 
 /// What the ped's `.ymt` says of its clothes, or why it can't be used.
-fn rules_of(ymt: Option<(&str, &[u8])>) -> (HashMap<(usize, usize), Clothes>, Option<String>) {
-    match ymt.map(|(path, d)| crate::ymap::clothes(d).with_context(|| path.to_string())).transpose() {
+fn rules_of(ymt: Option<(&str, Result<Vec<u8>>)>) -> (HashMap<(usize, usize), Clothes>, Option<String>) {
+    match ymt.map(|(path, d)| d.and_then(|d| crate::ymap::clothes(&d)).with_context(|| path.to_string())).transpose() {
         Ok(rules) => (rules.unwrap_or_default(), None),
         Err(e) => (HashMap::new(), Some(format!("maybe its clothes: what says which of them go together can't be read. {e:#}"))),
     }
@@ -426,7 +449,8 @@ fn kind(name: &str) -> Option<(String, String)> {
 
 /// Which of the textures `names` is the one a model calls `wanted`. The game puts a ped's own choice in the place of the
 /// last two parts of `hair_diff_000_a_uni`, its letter and who it is for, so a mod may have only `hair_diff_000_a_whi`.
-/// `skin` is that of the ped's head: a texture for another skin gives way to the one for this skin, if there is one.
+/// `skin` is that of the ped's head: a texture for another skin, or one that isn't there, gives way to the one for this
+/// skin, if there is one.
 fn texture_like<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str, skin: Option<&str>) -> Option<usize> {
     let (of, own) = kind(wanted).unzip();
     let first = |skin: Option<&str>| {
@@ -434,7 +458,7 @@ fn texture_like<'a>(names: impl Iterator<Item = &'a str> + Clone, wanted: &str, 
         like.min_by_key(|(_, n)| n.to_ascii_lowercase()).map(|l| l.0)
     };
     let other = skin.filter(|s| own.as_deref().is_some_and(|o| o != ANY_SKIN && o != *s));
-    other.and_then(|s| first(Some(s))).or_else(|| names.clone().position(|n| n.eq_ignore_ascii_case(wanted))).or_else(|| first(None))
+    other.and_then(|s| first(Some(s))).or_else(|| names.clone().position(|n| n.eq_ignore_ascii_case(wanted))).or_else(|| skin.and_then(|s| first(Some(s)))).or_else(|| first(None))
 }
 
 /// The skin of the head of the `parts`, by the name of its texture in `names`. None when that is for any skin.
@@ -686,12 +710,13 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     let of = &source.ped;
     let name = a.name.unwrap_or(&of.name);
     crate::newped::check_name(name).context("give one with --name")?;
-    let mut files = source.load(&of.ydds.iter().chain(&of.yft).chain(&of.ymt).cloned().collect::<Vec<_>>())?;
+    let mut files = source.load(&of.ydds.iter().chain(&of.yft).cloned().collect::<Vec<_>>())?;
     let mut near = files.split_off(of.ydds.len()).into_iter();
     let bones = of.yft.as_ref().and_then(|_| near.next());
     let yft = a.yft.map(load).transpose()?.or(bones);
-    let ymt = near.next();
-    let (rules, no_rules) = rules_of(of.ymt.as_deref().zip(ymt.as_deref()));
+    // on its own: the ped can do without it
+    let ymt = of.ymt.as_ref().map(|name| (name.as_str(), source.load(std::slice::from_ref(name)).map(|files| files.concat())));
+    let (rules, no_rules) = rules_of(ymt);
     let ped = pieces(&of.ydds.iter().cloned().zip(files).collect::<Vec<_>>(), yft.as_deref())?;
     // what is asked for has to be there, whatever else is wrong
     pick(&ped, a.wear, &[])?;
@@ -705,7 +730,8 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
         Some((whose, ytds)) => ytds.iter().map(|t| textures_in(t)).collect::<Result<Vec<_>>>().with_context(|| whose.clone())?.concat(),
         None => of.ytds.iter().filter_map(|t| pedmod::stem(t, ".ytd")).collect(),
     };
-    let (parts, mut left) = pick(&ped, a.wear, &instead(&ped, a.wear, Some(&there), &rules))?;
+    let (others, clash) = instead(&ped, a.wear, Some(&there), &rules);
+    let (parts, mut left) = pick(&ped, a.wear, &others)?;
     left.extend(of.hats.iter().map(|h| (h.clone(), HATS.to_string())));
     let (whose, ytds) = match one {
         Some(o) => o,
@@ -717,7 +743,7 @@ fn add_one(ctx: &crate::Ctx, a: &Addon, source: &pedmod::Source) -> Result<()> {
     };
     let (geometries, image, wrong) = one_picture(&parts, &ytds).context(whose)?;
     let to = a.to.unwrap_or_else(|| base(&of.name));
-    let wrong = wrong.into_iter().chain(no_yft(yft.as_deref())).chain(no_rules);
+    let wrong = wrong.into_iter().chain(no_yft(yft.as_deref())).chain(no_rules).chain(clash);
     let mut notes = vec![format!("made from {}, with the bones, walk and voice of {to}{}", of.ydds[0], if a.to.is_none() { ": --to takes another ped" } else { "" })];
     notes.extend(wrong.map(|why| format!("will look wrong: {why}")));
     notes.extend(left_out(&left));
@@ -753,9 +779,10 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
     let ped = read(&load(ydd)?, yft.as_deref()).with_context(|| ydd.display().to_string())?;
     let to = theirs(&load(skeleton)?).with_context(|| skeleton.display().to_string())?;
     let near = ydd.with_extension("ymt");
-    let ymt = near.exists().then(|| load(&near)).transpose()?;
-    let (rules, no_rules) = rules_of(near.to_str().zip(ymt.as_deref()));
-    let (parts, left) = pick(&ped, &[], &instead(&ped, &[], None, &rules))?;
+    let named = near.display().to_string();
+    let (rules, no_rules) = rules_of(near.exists().then(|| (named.as_str(), std::fs::read(&near).map_err(Into::into))));
+    let (others, clash) = instead(&ped, &[], None, &rules);
+    let (parts, left) = pick(&ped, &[], &others)?;
     let joined = picture.map(|(to, ytd)| {
         let ytd = ytd.map_or_else(|| ydd.with_extension("ytd"), Path::to_path_buf);
         let (geometries, image, wrong) = one_picture(&parts, &[load(&ytd)?]).with_context(|| ytd.display().to_string())?;
@@ -770,7 +797,7 @@ pub fn print(ydd: &Path, yft: Option<&Path>, donor: &Path, skeleton: &Path, empt
         Some(j) => j.3.clone(),
         None => (pictures.len() > 1).then(|| format!("its parts have {} different textures, and all of it goes in one place that takes one: --picture puts them in one", pictures.len())).into_iter().collect(),
     };
-    wrong.extend(no_yft(yft.as_deref()).into_iter().chain(no_rules));
+    wrong.extend(no_yft(yft.as_deref()).into_iter().chain(no_rules).chain(clash));
     let bone = mesh.bones[0][0].0;
     let others: Vec<(PathBuf, Vec<u8>)> = emptied
         .iter()
@@ -963,6 +990,8 @@ mod tests {
         let like = |n| texture_like(names.iter().copied(), n, None).map(|i| names[i]);
         assert_eq!(like("hair_diff_000_a_uni"), Some("hair_diff_000_a_whi"));
         assert_eq!(like("hair_diff_000_b_UNI"), Some("Hair_Diff_000_b_uni"));
+        let hands = ["hand_diff_000_a_bla", "hand_diff_000_a_whi"];
+        assert_eq!(["whi", "bla", "lat"].map(|s| texture_like(hands.into_iter(), "hand_diff_000_a_uni", Some(s))), [Some(1), Some(0), Some(0)]);
         assert_eq!((like("TEETH"), like("teeth_diff"), like("head_diff_000_a_uni"), like("hair_diff_002_a_uni"), like("hair_normal_001")), (Some("teeth"), None, None, None, None));
     }
 
@@ -1230,16 +1259,17 @@ mod tests {
     }
 
     /// What a ped of these parts wears, by the names of its parts. Each has 3 triangles, and the `placeholders` 1.
-    fn dressed(names: &[&str], placeholders: &[&str], asked: &[&str], there: Option<&[&str]>, rules: &[[u32; 4]]) -> (String, Vec<(String, String)>) {
+    fn dressed(names: &[&str], placeholders: &[&str], asked: &[&str], there: Option<&[&str]>, rules: &[[u32; 4]]) -> (String, Vec<(String, String)>, Option<String>) {
         let mut ped = read(&file(&names.iter().map(|n| format!("{n}*")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>()), None).unwrap();
         ped.parts.iter_mut().filter(|p| !placeholders.contains(&p.name.as_str())).for_each(|p| p.geometries[0].indices = [0, 1, 2].repeat(3));
         let of = |v: &[&str]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let (asked, there) = (of(asked), there.map(of));
         let ymt = crate::ymap::tests::a_wardrobe(rules);
-        let (rules, wrong) = rules_of(Some(("man.ymt", ymt.as_slice())));
+        let (rules, wrong) = rules_of(Some(("man.ymt", Ok(ymt))));
         assert_eq!(wrong, None);
-        let (parts, left) = pick(&ped, &asked, &instead(&ped, &asked, there.as_deref(), &rules)).unwrap();
-        (parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" "), left)
+        let (others, clash) = instead(&ped, &asked, there.as_deref(), &rules);
+        let (parts, left) = pick(&ped, &asked, &others).unwrap();
+        (parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" "), left, clash)
     }
 
     #[test]
@@ -1261,16 +1291,27 @@ mod tests {
         let names = ["uppr_000_u", "uppr_001_u", "jbib_000_u", "jbib_001_u", "jbib_002_u"];
         let jackets = [[3, 0, 0, 7], [3, 1, 7, 0], [11, 0, 2, 2], [11, 1, 4, 4], [11, 2, 0, 0]];
         let empty = ["jbib_002_u"];
-        let (worn, left) = dressed(&names, &empty, &[], None, &jackets);
-        assert_eq!(worn, "uppr_000_u");
+        let (worn, left, clash) = dressed(&names, &empty, &[], None, &jackets);
+        assert_eq!((worn.as_str(), clash), ("uppr_000_u", None));
         let why = |name: &str| left.iter().find(|l| l.0 == name).unwrap().1.as_str();
         assert_eq!((why("jbib_000_u"), why("jbib_002_u")), ("jbib_002_u is what goes with the other parts, and is empty", "it is a placeholder of 1 triangle"));
         // one that is asked for stays, and the rest goes by it
         assert_eq!(dressed(&names, &empty, &["jbib_001_u"], None, &jackets).0, "uppr_001_u jbib_001_u");
         assert_eq!(dressed(&names, &empty, &["jbib_001_u", "uppr_000_u"], None, &jackets).0, "uppr_000_u jbib_001_u");
-        // with nothing said of them, or nothing that goes with the shirt, the lowest numbers are worn
+        // with nothing said of them the lowest numbers are worn
         assert_eq!(dressed(&names, &empty, &[], None, &[]).0, "uppr_000_u jbib_000_u");
-        assert_eq!(dressed(&names[..4], &[], &[], None, &jackets).0, "uppr_000_u jbib_000_u");
+        // with no jacket for the first shirt, the next shirt is worn
+        let (worn, _, clash) = dressed(&names[..4], &[], &[], None, &jackets);
+        assert_eq!((worn.as_str(), clash), ("uppr_001_u jbib_000_u", None));
+        // it needs a picture for that, and it isn't taken when another shirt was asked for
+        let without = ["uppr_000_u_skin", "jbib_000_u_skin", "jbib_001_u_skin"];
+        for (asked, there) in [(&[][..], Some(&without[..])), (&["uppr_000_u"][..], None)] {
+            let (worn, _, clash) = dressed(&names[..4], &[], asked, there, &jackets);
+            assert_eq!(worn, "uppr_000_u jbib_000_u");
+            assert_eq!(clash.unwrap(), "maybe its clothes: uppr_000_u and jbib_000_u are not made to be worn together, and nothing else was found that is: --wear names others");
+        }
+        // what was asked for is not the command's to doubt
+        assert_eq!(dressed(&names[..4], &[], &["uppr_000_u", "jbib_000_u"], None, &jackets).2, None);
 
         // shoes for other trousers
         let names = ["lowr_000_u", "feet_000_u", "feet_001_u", "feet_002_u"];
@@ -1279,13 +1320,20 @@ mod tests {
         // the ones that go with them have to have a picture too, and a picture counts for more than what goes together
         let there = |feet: &'static str| ["lowr_000_u_skin", feet];
         assert_eq!(dressed(&names, &[], &[], Some(&there("feet_002_u_skin")), &shoes).0, "lowr_000_u feet_002_u");
-        assert_eq!(dressed(&names, &[], &[], Some(&there("feet_000_u_skin")), &shoes).0, "lowr_000_u feet_000_u");
+        let (worn, _, clash) = dressed(&names, &[], &[], Some(&there("feet_000_u_skin")), &shoes);
+        assert_eq!((worn.as_str(), clash.is_some()), ("lowr_000_u feet_000_u", true));
+        // other trousers for the only shoes
+        let (worn, _, clash) = dressed(&["lowr_000_u", "lowr_001_u", "feet_000_u"], &[], &[], None, &[[4, 0, 0, 1], [4, 1, 0, 0], [6, 0, 0, 1]]);
+        assert_eq!((worn.as_str(), clash), ("lowr_001_u feet_000_u", None));
     }
 
     #[test]
     fn a_ymt_that_cannot_be_read_does_not_stop_the_ped() {
-        let (rules, wrong) = rules_of(Some(("man.ymt", b"no resource".as_slice())));
+        let (rules, wrong) = rules_of(Some(("man.ymt", Ok(b"no resource".to_vec()))));
         assert!(rules.is_empty() && wrong.as_ref().is_some_and(|w| w.starts_with("maybe its clothes: ") && w.contains("man.ymt: ")), "{wrong:?}");
+        // nor one that can't be loaded
+        let (rules, wrong) = rules_of(Some(("man.ymt", Err(anyhow::anyhow!("it is too large")))));
+        assert_eq!((rules.len(), wrong.unwrap().as_str()), (0, "maybe its clothes: what says which of them go together can't be read. man.ymt: it is too large"));
         assert_eq!(rules_of(None), (HashMap::new(), None));
     }
 

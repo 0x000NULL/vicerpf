@@ -22,6 +22,8 @@ const DEEP: u32 = 6;
 const LENGTHS: [f32; 7] = [0.08, 0.056, 0.04, 0.028, 0.02, 0.014, 0.01];
 /// The most triangles a geometry gets, or twice what it had if that is more. Close to 3,000 is usual in GTA V.
 const MOST: usize = 12_000;
+/// A geometry with more triangles than this stays as it is. It is more than a whole body can have.
+const MOST_BEFORE: usize = 65_535;
 /// How many triangles are looked at for each one of the most.
 const LOOKS: usize = 32;
 
@@ -206,6 +208,9 @@ pub(crate) fn cut(g: &Geometry, image: &Image) -> Option<Geometry> {
     if !whole || g.uvs.is_none() || !(g.normals.is_empty() || fits(g.normals.len())) || g.joints.len() != g.weights.len() || !(g.joints.is_empty() || fits(g.joints.len())) {
         return None;
     }
+    if g.indices.len() / 3 > MOST_BEFORE {
+        return None;
+    }
     let solid = Solid::new(image)?;
     let most = MOST.max(g.indices.len() / 3 * 2);
     LENGTHS.iter().map_while(|&l| cut_at(g, &solid, l, most)).last().filter(|g| !g.indices.is_empty())
@@ -279,6 +284,8 @@ mod tests {
         let bad = Geometry { uvs: Some(vec![[f32::NAN; 2]; g.positions.len()]), ..g.clone() };
         assert_eq!(cut(&bad, &picture(|u, _| u < 0.5)).unwrap().indices.len(), g.indices.len());
         assert!(cut(&Geometry { normals: vec![[0.0; 3]], ..g }, &picture(|u, _| u < 0.5)).is_none());
+        // too much for a ped before anything is cut
+        assert!(cut(&strip(182), &picture(|u, _| u < 0.5)).is_none());
     }
 
     /// A picture with many holes is cut less finely, so that the hair does not get more triangles than a ped can have.

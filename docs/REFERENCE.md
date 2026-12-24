@@ -1613,7 +1613,9 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 - Many peds have a choice of hair and clothes. The ped wears the lowest number of each, or the ones you name:
   `--wear uppr_003_u --wear hair_002_u`. A ped's `.ymt` says which of its clothes go together. If the lowest number does not
   go with the shirt or the trousers, the ped wears the next one that does, or nothing there if the mod has an empty one
-  for that. Not seen in game yet. The list of what was left out has the names. Run it again with another
+  for that. If there is no such piece, it is tried again with the next shirt, then with the next trousers. If nothing goes
+  together, the ped wears the lowest numbers, and the command says so. A piece without its texture gives way to one that
+  has it, also when only the first one goes with the rest. Not seen in game yet. The list of what was left out has the names. Run it again with another
   `--name` for a second look of the same ped.
 - The command lists what will look wrong and what it left out. The limits are those of `gta5 ped`, below, and the
   folder it writes and its limits are those of `ped copy`, in "A new ped" above.
@@ -1720,8 +1722,8 @@ and walked with no stretched limbs.
   inside the `.ydd` aren't read. The picture is solid. What lies on the rest, like a badge, a tattoo or the logo on a cap
   (`ped_decal`, `ped_alpha`), gets the colour of the clothes or skin under it where it is see-through, one colour for each
   picture. On a cap with a pattern you can see that colour around the logo. Hair (`ped_hair_spiked`,
-  `ped_hair_cutout_alpha`) is cut along the edge of its strands. It gets more triangles that way, up to 12,000 for each
-  geometry or twice what it had, and single strands come out as locks. Not seen in game yet. Other see-through places come
+  `ped_hair_cutout_alpha`, and a few other pieces with these shaders) is cut along the edge of its strands. It gets more triangles that way, up to 12,000 for each
+  geometry or twice what it had, and single strands come out as locks. One that has more than 65,535 before that stays solid. Not seen in game yet. Other see-through places come
   out in the colour their texture has there.
 - Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs
   are the same, so you need one of them.

@@ -33,4 +33,4 @@
 - The hair of a ped from GTA V was solid, so a fringe could cover the eyes. It ends where its strands end now. Not seen in
   game yet.
 - A shirt could poke through the jacket over it, and trousers through the shoes. A ped from GTA V now wears clothes that go
-  together, by its `.ymt`. Not seen in game yet.
+  together, by its `.ymt`. If nothing does, the command says so. Not seen in game yet.
