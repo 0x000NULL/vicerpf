@@ -2851,17 +2851,35 @@ pub(crate) mod tests {
             // the rebuilt archive is gone, so the game reads its own
             assert!(!root.join("rpf").join("a.rpf").exists());
         }
-        // a car that shares its archive goes: every file is as it was before it, and the list the mod loader reads has the
-        // write time of the archive that is there now
-        install(&ctx, &g, &root, &short, false).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two mods change one archive, each a file of its own that keeps its size, so the archive is written in place. Without
+    /// the second one every file is as it was before it, and the list the mod loader reads has the size and write time of the
+    /// archive that is there now.
+    #[test]
+    fn a_mod_that_shares_its_archive_leaves_nothing_behind() {
+        use vicerpf_core::rpf::{COL_LOC, COL_NAME};
+        let ctx = crate::modpack::tests::ctx();
+        let dir = std::env::temp_dir().join(format!("vicerpf-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (g, root) = (game(&ctx, &dir), dir.join("mods"));
+        crate::modpack::tests::archive(&ctx, &g.join("a.rpf"), &[(COL_LOC, 24), (COL_NAME, 8)], vec![("one.txt", None, b"one".to_vec()), ("two.txt", None, b"two".to_vec())]);
+        let a = root.join("rpf").join("a.rpf");
+        let fits = || {
+            let m = std::fs::metadata(&a).unwrap();
+            let list = std::fs::read_to_string(root.join("rpf").join(modpack::SIGNED)).unwrap();
+            assert_eq!(list, format!("a.rpf\t{}\t{}\n", m.len(), modpack::filetime(&m).unwrap()));
+        };
+        install(&ctx, &g, &root, &a_mod(&dir, "m1", &[("a.rpf/one.txt", b"ONE")]), false).unwrap();
+        fits();
         let was = snapshot(&root);
-        install(&ctx, &g, &root, &long, false).unwrap();
+        install(&ctx, &g, &root, &a_mod(&dir, "m2", &[("a.rpf/two.txt", b"TWO")]), false).unwrap();
+        fits();
         assert!(snapshot(&root) != was);
-        uninstall(&ctx, &g, &root, "car2").unwrap();
+        uninstall(&ctx, &g, &root, "m2").unwrap();
         assert!(snapshot(&root) == was);
-        let m = std::fs::metadata(root.join("rpf").join("a.rpf")).unwrap();
-        let list = std::fs::read_to_string(root.join("rpf").join(modpack::SIGNED)).unwrap();
-        assert_eq!(list, format!("a.rpf\t{}\t{}\n", m.len(), modpack::filetime(&m).unwrap()));
+        fits();
         let _ = std::fs::remove_dir_all(dir);
     }
 
