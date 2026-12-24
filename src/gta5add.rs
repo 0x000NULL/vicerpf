@@ -9,7 +9,7 @@ use super::*;
 use crate::carbody::Came;
 use crate::gta5mod::{self, Found, From as Source, Item};
 use crate::unpack::{self, Unpacked};
-use crate::{addon, gta5, handling, mapmod, newcar, newped, ydd};
+use crate::{addon, carbody, gta5, handling, mapmod, newcar, newped, ydd};
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::MutexGuard;
@@ -388,7 +388,7 @@ fn differs(w: &Want, came: Option<Came>) -> Vec<String> {
                 out.push(format!("Its body has more triangles than fit. {:.0}% of them are left out, so it can have holes.", c.lost * 100.0));
             }
             out.push("The tail lamps stay dark.".into());
-            if kind != "bike" {
+            if kind != "bike" && w.base != carbody::FOUR_DOORS {
                 out.push("The rear doors of a 4-door car don't open.".into());
             }
             out
@@ -1571,7 +1571,7 @@ mod tests {
     }
 
     fn item(from: Source) -> Item {
-        let (kind, bases): (_, &[&str]) = if matches!(from, Source::Vehicle { .. }) { ("car", &["banshee", "boxville"]) } else { ("ped", &["a man", "a woman"]) };
+        let (kind, bases): (_, &[&str]) = if matches!(from, Source::Vehicle { .. }) { ("car", &["banshee", "feroci", "boxville"]) } else { ("ped", &["a man", "a woman"]) };
         Item { kind, title: "Cool".into(), name: "cool".into(), shown: "Cool".into(), base: bases[0].into(), bases, colour: Some("#c81e1e"), secs: 1, why: None, from }
     }
 
@@ -1589,6 +1589,12 @@ mod tests {
         // and so does one with more triangles than fit
         assert_eq!(with(1.0, 0.411), ["Its body has more triangles than fit. 41% of them are left out, so it can have holes."]);
         assert!(with(1.0, 0.009).is_empty());
+        // the rear doors open only on the one that has some
+        let shut = |base: &str| {
+            let car = item(Source::Vehicle { meta: None, handling: None, yft: String::new(), hi: None, model: "car".into() });
+            differs(&want(&car, &json!({ "base": base })).unwrap(), None).iter().any(|l| l == "The rear doors of a 4-door car don't open.")
+        };
+        assert_eq!(["banshee", "feroci", "boxville"].map(shut), [true, false, true]);
     }
 
     #[test]

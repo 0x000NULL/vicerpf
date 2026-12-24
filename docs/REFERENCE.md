@@ -1492,16 +1492,18 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
 
 - `<archive folder>` is the donor's own archive in `levels.rpf/levels/americas/vehicles`, so that `mod check` and `mod
   pack` find the files. For the banshee it is `levels.rpf/levels/americas/vehicles/vehicles_cars_sport.rpf`. The zion2's is
-  `vehicles_cars_convertible.rpf`, the boxville's `vehicles_vans.rpf` and the double's `vehicles_motorbikes.rpf`. In another
+  `vehicles_cars_convertible.rpf`, the feroci's `vehicles_cars_sedan.rpf`, the
+  boxville's `vehicles_vans.rpf` and the double's `vehicles_motorbikes.rpf`. In another
   folder, like `stream`, `mod check` gives errors.
 - A body in place of the stock car has not been tried in the game yet. The bodies driven there were on new cars, next
   to the stock ones.
 - `mod pack` writes the whole 76 GB `levels.rpf` again for it. With `--loose` it writes only the three files, but the car
   may be black that way. A converted prop was.
-- The donor is `banshee`, `zion2` or `boxville`. Without `--donor` a car goes on the banshee or the zion2, whichever has
-  the closer wheelbase. Neither has rear doors, so the rear doors of a four-door car stay shut. The command names the
-  doors that stay shut, on any donor. The three cars tried in the game were on the banshee. None on the zion2 has been
-  tried yet.
+- The donor is `banshee`, `zion2`, `feroci` or `boxville`. Without `--donor` a car with rear doors goes on the feroci, the
+  only one of these with rear doors that open. Any other car goes on the banshee or the zion2, whichever has the closer
+  wheelbase. On those two and the boxville the rear doors of a four-door car stay shut. The command names the doors that
+  stay shut, on any donor. The three cars tried in the game were on the banshee. None on the zion2 or the feroci has
+  been tried yet.
 - The boxville is for vans, and you have to ask for it with `--donor boxville`. One van made this way has been driven in
   the game with a test loader. When a car's wheelbase is closer to the boxville's, the command says so.
 - `--donor stanier` still works, but it isn't right yet. On a test car in the game the windows couldn't be
@@ -1521,10 +1523,10 @@ a file. `--hi car_hi.yft` adds the car's more detailed model.
   and wheel parts, and a wheel part can set the tyre's size too.
 - The wheels move in the donor's crash cage too. Without that they jump to the donor's places at the first hit. When the
   cage ends before a wheel's new place, it says how far the wheel can jump at most.
-- This works on all four car donors. The bones of the suspension that belongs to one wheel move with it, and so
+- This works on all five car donors. The bones of the suspension that belongs to one wheel move with it, and so
   does their collision. The donor's visible suspension is folded away with its body. An axle that two wheels share, like both
   of the boxville's and the stanier's at the back, stays where the donor has it. The banshee's and the stanier's moved
-  wheels have been driven in the game. The zion2's and the boxville's have not been tried yet.
+  wheels have been driven in the game. The zion2's, the feroci's and the boxville's have not been tried yet.
 - A bike's wheels are not moved. When a car's can't be moved they stay where the donor has them too. It says why, and
   how far off each one is. It always says how far off each hinge is.
 - The paint, trim, glass and lamps go into geometries of the donor that have the same job. The donor's other geometries
@@ -1939,9 +1941,10 @@ vicerpf mod install <game folder> mymod
   wheels in the `.yft`: it takes cars with four wheels and motorbikes, and stops at a truck, a trailer or a plane. It also
   stops when there is a `dlc.rpf` in the folder, because the whole car can be in it. Any other `.rpf` is skipped, and the
   result names it. No car made this way has been driven in the game yet.
-- `--to` is the game's car to build on: `banshee` for a car, `boxville` for a van or `double` for a motorbike. `stanier`
-  still works, but it isn't right yet (see `gta5 body`). With `--body` it can be any car without a folding
-  roof. Pick the one closest in size then, with the same doors.
+- `--to` is the game's car to build on: `banshee` for a car, `feroci` for a car with four doors, `boxville` for a van or
+  `double` for a motorbike. No car on the feroci has been tried in the game yet. `stanier` still works, but it isn't
+  right yet (see `gta5 body`). With `--body` it can be any car without a folding roof. Pick the one closest in size then,
+  with the same doors.
 - The body is made the same way as `gta5 body` above makes it, from `<model>.yft` and `<model>_hi.yft`. The stock car's
   wheels go to the add-on's places and sizes too. That has not been tried in the game on the boxville yet. The double's
   wheels stay where they are. Without a `<model>_hi.yft` it uses the one there is. The command says what will look

@@ -54,7 +54,7 @@ The last screen tells you most of this, for the kind you added.
 - The mod's own textures, badges and liveries don't come along. The car gets one plain color.
 - The wheels, sound and tuning parts are those of the GTA VI car it's built on.
 - The tail lamps stay dark, and their red cover can be missing.
-- The rear doors of a 4-door car don't open.
+- The rear doors of a 4-door car stay shut, unless it's built on the feroci. The window picks that one for a 4-door car. We haven't tried in the game yet if they open.
 - A mod that replaces a car of GTA V becomes a new car. Only its body comes along, so it drives like the GTA VI car it's built on.
 - A very short or very long car changes its size, so that its wheels fit. The last screen says so when it's more than 15%.
 - A car or bike with a lot of detail can get a little rougher. If parts of its body still don't fit, it can have holes, and the last screen says how much is left out.

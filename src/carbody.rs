@@ -86,7 +86,7 @@ const fn far(glass: &'static [At], lamps: &'static [At]) -> Slot {
     Slot { file: 2, level: 0, jobs: [&[(0, 0)], &[], glass, lamps], shaders: FAR }
 }
 
-static DONORS: [Donor; 5] = [
+static DONORS: [Donor; 6] = [
     Donor {
         name: "banshee",
         archive: "vehicles_cars_sport",
@@ -110,6 +110,19 @@ static DONORS: [Donor; 5] = [
             Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 1), (2, 4), (0, 3), (2, 6)], &[(0, 13)], &[(0, 2)]], shaders: NEAR },
             Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(0, 1), (2, 4), (0, 2), (2, 6)], &[(0, 11)], &[(0, 3)]], shaders: NEAR },
             Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 3), (0, 2)], &[(0, 10)], &[(0, 3)]], shaders: LOW },
+            far(&[(0, 3)], &[(0, 2)]),
+        ],
+    },
+    Donor {
+        name: "feroci",
+        archive: "vehicles_cars_sedan",
+        folds: false,
+        bike: false,
+        wheelbase: 2.819,
+        slots: [
+            Slot { file: 0, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 12)], &[(0, 2)]], shaders: NEAR },
+            Slot { file: 1, level: 0, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 1)], &[(0, 9)], &[(0, 2)]], shaders: NEAR },
+            Slot { file: 1, level: 1, jobs: [&[(1, 0)], &[(1, 1), (0, 1), (2, 0)], &[(0, 9)], &[(0, 2)]], shaders: LOW },
             far(&[(0, 3)], &[(0, 2)]),
         ],
     },
@@ -250,11 +263,16 @@ fn axles(of: &HashMap<&str, [f64; 3]>, whose: &str) -> Result<(Vec<(&'static str
 /// What a `.yft` is, by its wheels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Wheels {
-    /// four wheels, and what is between the axles in metres
-    Car(f64),
+    /// four wheels: what is between the axles in metres, and whether it has doors at the back
+    Car { base: f64, rear: bool },
     Bike,
     /// a truck, a trailer, a quad, a bicycle, a plane: nothing here can take its body
     Other,
+}
+
+/// Whether these are the bones of a car with doors at the back, one on each side.
+fn has_rear_doors<V>(of: &HashMap<&str, V>) -> bool {
+    ["door_dside_r", "door_pside_r"].iter().all(|d| of.contains_key(d))
 }
 
 /// The names bones of a plane or helicopter have, and no car's.
@@ -273,7 +291,7 @@ pub(crate) fn by_wheels(d: &[u8]) -> Result<Option<Wheels>> {
     Ok(Some(match axles(&at, "it") {
         _ if other => Wheels::Other,
         Ok(_) if bike && !starts("pedal_") => Wheels::Bike,
-        Ok((_, base)) if !bike && !at.contains_key("handlebars") => Wheels::Car(base),
+        Ok((_, base)) if !bike && !at.contains_key("handlebars") => Wheels::Car { base, rear: has_rear_doors(&at) },
         _ => Wheels::Other,
     }))
 }
@@ -1216,6 +1234,8 @@ fn convert(car: &yft::Body, hi: Option<&yft::Body>, donor: &Donor, stock: Vec<(V
 
 /// A car on this donor looks wrong for now. It still works when it is asked for, but no list offers it.
 const ROUGH: &str = "stanier";
+/// The one donor with doors at the back that open. A car goes on it when it has such doors, whatever its size.
+pub(crate) const FOUR_DOORS: &str = "feroci";
 
 /// The donor called `name`.
 fn named(name: &str) -> Result<&'static Donor> {
@@ -1253,8 +1273,9 @@ fn choose(car: &yft::Body, asked: Option<&str>) -> Result<(&'static Donor, Strin
     // a long car is no van, so the boxville has to be asked for
     let van = named("boxville")?;
     let off = |d: &Donor| (d.wheelbase - base).abs();
-    let d = DONORS.iter().filter(|d| !d.bike && d.name != ROUGH && d.name != van.name).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
-    let mut why = format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase);
+    let rear = has_rear_doors(&at);
+    let d = DONORS.iter().filter(|d| !d.bike && d.name != ROUGH && d.name != van.name && rear == (d.name == FOUR_DOORS)).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap();
+    let mut why = if rear { "it has rear doors, and so does the car".to_string() } else { format!("its wheelbase of {:.2} m is the closest to the car's {base:.2} m", d.wheelbase) };
     if off(van) < off(d) {
         why += &format!(". If this is a van, use --donor {}", van.name);
     }
@@ -1664,14 +1685,18 @@ mod tests {
         let pick = |bones, asked| choose(&car(bones), asked).map(|d| d.0.name);
         assert_eq!(pick(chassis(1.3, -1.3, 0.8), None).unwrap(), "banshee");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), None).unwrap(), "zion2");
-        // the stanier only when it is asked for, also for a car with rear doors and its wheelbase
-        let four = |half: f32| {
+        // one with a door at the back on each side goes on the feroci, whatever its size, and no other car does
+        let doors = |half: f32, names: &[&str]| {
             let mut bones = chassis(half, -half, 0.8);
-            bones.push(bone("door_dside_r", Some(0), [0.0; 3]));
+            bones.extend(names.iter().map(|n| bone(n, Some(0), [0.0; 3])));
             bones
         };
-        assert_eq!(pick(four(1.44), None).unwrap(), "zion2");
-        assert_eq!(pick(four(1.3), None).unwrap(), "banshee");
+        let four = |half| doors(half, &["door_dside_r", "door_pside_r"]);
+        assert_eq!([1.3, 1.41, 1.44].map(|half| pick(four(half), None).unwrap()), ["feroci"; 3]);
+        assert_eq!(pick(doors(1.41, &["door_dside_r"]), None).unwrap(), "zion2");
+        assert_eq!(pick(chassis(1.41, -1.41, 0.8), None).unwrap(), "zion2");
+        assert_eq!(pick(four(1.3), Some("banshee")).unwrap(), "banshee");
+        // the stanier only when it is asked for, also for a car with its wheelbase
         assert_eq!(pick(four(1.44), Some("stanier")).unwrap(), "stanier");
         // a long car may be a van, and only its owner knows
         let (d, why) = choose(&car(chassis(1.8, -1.8, 0.8)), None).unwrap();
@@ -1679,7 +1704,7 @@ mod tests {
         assert_eq!(pick(four(1.8), Some("boxville")).unwrap(), "boxville");
         assert_eq!(pick(chassis(1.4, -1.4, 0.8), Some("banshee")).unwrap(), "banshee");
         let e = format!("{:#}", pick(chassis(1.4, -1.4, 0.8), Some("cheetah")).unwrap_err());
-        assert!(e.ends_with("These can: banshee, zion2, boxville, double"), "{e}");
+        assert!(e.ends_with("These can: banshee, zion2, feroci, boxville, double"), "{e}");
         // two wheels go on the bike, and nothing else does
         assert_eq!(pick(frame(0.75, -0.5), None).unwrap(), "double");
         assert_eq!(pick(frame(0.75, -0.5), Some("Double")).unwrap(), "double");
@@ -1690,9 +1715,9 @@ mod tests {
         // a new car takes no donor with a folding roof
         for name in ["cheetah", "zion2"] {
             let e = format!("{:#}", check_donor(name).unwrap_err());
-            assert!(e.contains(name) && e.ends_with("These can: banshee and boxville, and double for a motorbike"), "{e}");
+            assert!(e.contains(name) && e.ends_with("These can: banshee, feroci and boxville, and double for a motorbike"), "{e}");
         }
-        assert!(["banshee", "Stanier", "boxville", "double"].iter().all(|d| check_donor(d).is_ok()));
+        assert!(["banshee", "Feroci", "Stanier", "boxville", "double"].iter().all(|d| check_donor(d).is_ok()));
     }
 
     #[test]
@@ -1704,7 +1729,10 @@ mod tests {
             by_wheels(&yft::tests::only_bones(&bones)).unwrap()
         };
         let and = |more: &[&'static str]| of(&[&WHEELS[..], more].concat());
-        assert_eq!(and(&["bonnet"]), Some(Wheels::Car(2.75)));
+        let car = |rear| Some(Wheels::Car { base: 2.75, rear });
+        assert_eq!(and(&["bonnet"]), car(false));
+        assert_eq!(and(&["door_dside_r", "door_pside_r"]), car(true));
+        assert_eq!(and(&["door_dside_r"]), car(false));
         assert_eq!(of(&TWO_WHEELS), Some(Wheels::Bike));
         assert_eq!(of(&["wheel_lf", "wheel_lr", "handlebars"]), Some(Wheels::Bike));
         assert_eq!(of(&["wheel_lf", "wheel_lr", "pedal_l"]), Some(Wheels::Other));
@@ -2361,7 +2389,7 @@ mod tests {
                 }
             }
             let carriers = match d.name {
-                "banshee" => ["sus_dw_modern_car_lf", "sus_dw_modern_car_rf", "sus_dw_modern_car_lr", "sus_dw_modern_car_rr"],
+                "banshee" | "feroci" => ["sus_dw_modern_car_lf", "sus_dw_modern_car_rf", "sus_dw_modern_car_lr", "sus_dw_modern_car_rr"],
                 "zion2" => ["sus_mp_car_lf", "sus_mp_car_rf", "sus_mp_car_lr", "sus_mp_car_rr"],
                 "stanier" => ["sus_dw_classic_compact_lf", "sus_dw_classic_compact_rf", "spacer_sus_lr", "spacer_sus_rr"],
                 "boxville" => ["wheel_turn_lf", "wheel_turn_rf", "camber_lr", "camber_rr"],

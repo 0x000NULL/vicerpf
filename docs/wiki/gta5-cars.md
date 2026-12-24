@@ -209,7 +209,7 @@ What will be different from the car in GTA V:
 - Badges, decals, dials, liveries and wraps are missing, and all paint has one color.
 - Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights and reverse lights haven't been tested.
 - On two of the cars we tested the driver's door doesn't open right. The door panel stays shut and the inner parts swing out.
-- The rear doors of a four-door car stay shut, because the banshee has none.
+- The rear doors of a four-door car stay shut, because the banshee has none. The feroci has rear doors, so use `--to feroci` for a four-door car. No car built on it has been tried in the game yet.
 - The hood, trunk and doors can open around the wrong spot. The command prints how far off they are.
 - Extra parts that GTA V shows only on some cars are all there at once.
 - The car can come out bigger or smaller, so that its wheels fit. One test car came out at 139% of its size. The command prints the number.

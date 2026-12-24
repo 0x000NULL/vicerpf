@@ -75,6 +75,8 @@ pub(crate) enum From {
 pub(crate) const PLACE: &str = "an open lawn";
 pub(crate) const PLACE_AT: &str = "-2426.2 -5771.2 3.12";
 const COLOUR: &str = "#c81e1e";
+/// The game's cars that a car or van can be built on, the one for a car with two doors first.
+const CARS: &[&str] = &["banshee", carbody::FOUR_DOORS, "boxville"];
 
 const TRUCK: &str = "Boats, planes, trucks and trailers can't be converted yet.";
 const REPLACES_CAR: &str = "It only has parts of a GTA V car, not a whole car.";
@@ -324,8 +326,8 @@ impl<'a> Mod<'a> {
             let class = v.class.to_ascii_uppercase();
             let (kind, base, bases): (_, _, &[&str]) = match v.ty.to_ascii_uppercase().as_str() {
                 "VEHICLE_TYPE_BIKE" => ("bike", "double", &[]),
-                _ if class == "VC_VAN" => ("van", "boxville", &["banshee", "boxville"]),
-                _ => ("car", "banshee", &["banshee", "boxville"]),
+                _ if class == "VC_VAN" => ("van", "boxville", CARS),
+                _ => ("car", "banshee", CARS),
             };
             let fits = ["VEHICLE_TYPE_BIKE", "VEHICLE_TYPE_CAR"].contains(&v.ty.to_ascii_uppercase().as_str()) && !HEAVY.contains(&class.as_str());
             let name = name_of_car(&model);
@@ -333,7 +335,7 @@ impl<'a> Mod<'a> {
             let from = From::Vehicle { meta: Some(v.meta), handling, yft: yft.into(), hi, model: v.model };
             out.push(Item { kind, title: shown.clone(), name: free(&name, 15, taken), shown, base: base.into(), bases, colour: Some(COLOUR), secs: 18, why: (!fits).then_some(TRUCK), from });
         }
-        self.leave_out_trucks(&mut out)?;
+        self.look_at_bodies(&mut out)?;
         Ok((out, enhanced))
     }
 
@@ -346,12 +348,11 @@ impl<'a> Mod<'a> {
         let cars: Vec<_> = all.iter().filter(|(_, s)| !s.ends_with("_hi") && seen.insert(s)).collect();
         let mut out = Vec::new();
         self.each_body(cars.iter().enumerate().map(|(n, c)| (n, c.0.to_string())).collect(), |n, b| {
-            const BASES: &[&str] = &["banshee", "boxville"];
             let Ok(Some(wheels)) = carbody::by_wheels(b) else { return };
             let (kind, base, bases): (_, _, &[&str]) = match wheels {
                 Wheels::Bike => ("bike", "double", &[]),
-                Wheels::Car(base) => ("car", carbody::closest(base, BASES).unwrap_or(BASES[0]), BASES),
-                Wheels::Other => ("car", BASES[0], BASES),
+                Wheels::Car { base, rear } => ("car", carbody::closest(base, &[if rear { carbody::FOUR_DOORS } else { CARS[0] }, "boxville"]).unwrap_or(CARS[0]), CARS),
+                Wheels::Other => ("car", CARS[0], CARS),
             };
             let (yft, s) = cars[n];
             let hi = all.iter().find(|(p, h)| h.strip_suffix("_hi") == Some(s.as_str()) && split(p).0 == split(yft).0).map(|h| h.0.to_string());
@@ -362,16 +363,21 @@ impl<'a> Mod<'a> {
         Ok(out)
     }
 
-    /// A truck can say it is a car. Its body has wheels in the middle, which no vehicle it could be built on has.
-    fn leave_out_trucks(&self, cars: &mut [Item]) -> Result<()> {
+    /// A truck can say it is a car. Its body has wheels in the middle, which no vehicle it could be built on has. A car
+    /// with doors at the back goes on the one that has them too.
+    fn look_at_bodies(&self, cars: &mut [Item]) -> Result<()> {
         let left = cars.iter().enumerate().filter(|(_, c)| c.why.is_none()).filter_map(|(n, c)| match &c.from {
             From::Vehicle { yft, .. } => Some((n, yft.clone())),
             _ => None,
         }).collect();
         self.each_body(left, |n, b| {
             // one that doesn't read gets its reason when it is converted
-            if ytd::blocks(b).is_ok_and(|(v, _)| v.windows(8).any(|w| w == b"wheel_lm" || w == b"wheel_rm")) {
+            let Ok((v, _)) = ytd::blocks(b) else { return };
+            let has = |name: &[u8]| v.windows(name.len()).any(|w| w == name);
+            if has(b"wheel_lm") || has(b"wheel_rm") {
                 cars[n].why = Some(TRUCK);
+            } else if cars[n].kind == "car" && has(b"door_dside_r") && has(b"door_pside_r") {
+                cars[n].base = carbody::FOUR_DOORS.into();
             }
         })
     }
@@ -669,18 +675,19 @@ pub(crate) mod tests {
         let got = items(&[("Cool Car v2.zip", zipped(&files))]);
         let at = |p: &str| format!("Cool Car v2.zip/mod/{p}");
         let from = From::Vehicle { meta: Some(at("data/vehicles.meta")), handling: Some(at("data/handling.meta")), yft: at("stream/coolcar.yft"), hi: Some(at("stream/coolcar_hi.yft")), model: "coolcar".into() };
-        assert_eq!(got, [Item { kind: "car", title: "Coolcar".into(), name: "coolcar".into(), shown: "Coolcar".into(), base: "banshee".into(), bases: &["banshee", "boxville"], colour: Some("#c81e1e"), secs: 18, why: None, from }]);
+        assert_eq!(got, [Item { kind: "car", title: "Coolcar".into(), name: "coolcar".into(), shown: "Coolcar".into(), base: "banshee".into(), bases: &["banshee", "feroci", "boxville"], colour: Some("#c81e1e"), secs: 18, why: None, from }]);
         let j = got[0].json(3);
         assert_eq!((&j["n"], &j["kind"], &j["colour"], &j["why"], j.get("at")), (&3.into(), &"car".into(), &"#c81e1e".into(), &serde_json::Value::Null, None));
     }
 
     #[test]
     fn a_van_a_motorbike_and_a_truck_are_told_apart() {
-        let meta = vehicles(&[("myvan", "My Van", CAR, "VC_VAN"), ("mybike", "BIKE", "VEHICLE_TYPE_BIKE", "VC_MOTORCYCLE"), ("mytruck", "", CAR, "VC_INDUSTRIAL"), ("hidden", "", CAR, "VC_SPORT"), ("myboat", "", "VEHICLE_TYPE_BOAT", "VC_BOAT"), ("nobody", "", CAR, "VC_SPORT")]);
-        let files = [("m/vehicles.meta", meta), ("m/myvan.yft", part(162, "")), ("m/mybike.yft", part(162, "")), ("m/mytruck.yft", part(162, "")), ("m/hidden.yft", part(162, "wheel_lf wheel_lm1")), ("m/myboat.yft", part(162, ""))];
+        let meta = vehicles(&[("myvan", "My Van", CAR, "VC_VAN"), ("mybike", "BIKE", "VEHICLE_TYPE_BIKE", "VC_MOTORCYCLE"), ("mytruck", "", CAR, "VC_INDUSTRIAL"), ("hidden", "", CAR, "VC_SPORT"), ("myboat", "", "VEHICLE_TYPE_BOAT", "VC_BOAT"), ("nobody", "", CAR, "VC_SPORT"), ("mysedan", "", CAR, "VC_SEDAN"), ("mybus", "", CAR, "VC_VAN")]);
+        let doors = "door_dside_f door_dside_r door_pside_r";
+        let files = [("m/vehicles.meta", meta), ("m/myvan.yft", part(162, "")), ("m/mybike.yft", part(162, "")), ("m/mytruck.yft", part(162, "")), ("m/hidden.yft", part(162, "wheel_lf wheel_lm1")), ("m/myboat.yft", part(162, "")), ("m/mysedan.yft", part(162, doors)), ("m/mybus.yft", part(162, doors))];
         let got: Vec<_> = items(&files).into_iter().map(|i| (i.kind, i.shown, i.base, i.bases.len(), i.why.is_some())).collect();
         let want = |k, s: &str, b: &str, n, w| (k, s.to_string(), b.to_string(), n, w);
-        assert_eq!(got, [want("van", "My Van", "boxville", 2, false), want("bike", "Mybike", "double", 0, false), want("car", "Mytruck", "banshee", 2, true), want("car", "Hidden", "banshee", 2, true), want("car", "Myboat", "banshee", 2, true)]);
+        assert_eq!(got, [want("van", "My Van", "boxville", 3, false), want("bike", "Mybike", "double", 0, false), want("car", "Mytruck", "banshee", 3, true), want("car", "Hidden", "banshee", 3, true), want("car", "Myboat", "banshee", 3, true), want("car", "Mysedan", "feroci", 3, false), want("van", "Mybus", "boxville", 3, false)]);
         refused(&[("m/vehicles.meta", vehicles(&[("t", "", CAR, "VC_SERVICE")])), ("m/t.yft", part(162, ""))], TRUCK);
     }
 
@@ -713,7 +720,7 @@ pub(crate) mod tests {
         // the more detailed file beside it, a tuning part, a handling that isn't used
         let files = [("m/x/oldcar_hi.yft", four.clone()), ("m/x/oldcar.yft", four.clone()), ("m/x/oldcar_bumper.yft", body(&[], 0.0)), ("m/x/oldcar.ytd", part(13, "")), ("m/handling.meta", handling)];
         let from = |yft: &str, hi: Option<&str>| From::Vehicle { meta: None, handling: None, yft: yft.into(), hi: hi.map(str::to_string), model: "car".into() };
-        let item = |t: &str, n: &str, base: &str, from| Item { kind: "car", title: t.into(), name: n.into(), shown: t.into(), base: base.into(), bases: &["banshee", "boxville"], colour: Some("#c81e1e"), secs: 18, why: None, from };
+        let item = |t: &str, n: &str, base: &str, from| Item { kind: "car", title: t.into(), name: n.into(), shown: t.into(), base: base.into(), bases: &["banshee", "feroci", "boxville"], colour: Some("#c81e1e"), secs: 18, why: None, from };
         assert_eq!(items(&files), [item("Oldcar", "oldcar", "banshee", from("m/x/oldcar.yft", Some("m/x/oldcar_hi.yft")))]);
         // twice: the loose one, whose folder has no more detailed one
         let dlc = rpf(&[("oldcar.yft", four.clone()), ("oldcar_hi.yft", four.clone())]);
@@ -721,6 +728,11 @@ pub(crate) mod tests {
         assert_eq!(items(&[("a.rpf", dlc)]), [item("Oldcar", "oldcar", "banshee", from("a.rpf/oldcar.yft", Some("a.rpf/oldcar_hi.yft")))]);
         // the space between the axles picks what it is built on
         assert_eq!(items(&[("m/big_van.yft", body(&FOUR, 3.5))]), [item("Big Van", "big_van", "boxville", from("m/big_van.yft", None))]);
+        // and so do doors at the back, but not on something as long as a van
+        let doors = |base| body(&[&FOUR[..], &["door_dside_r", "door_pside_r"]].concat(), base);
+        for (base, on) in [(2.4, "feroci"), (3.1, "feroci"), (3.5, "boxville")] {
+            assert_eq!(items(&[("m/sedan.yft", doors(base))]), [item("Sedan", "sedan", on, from("m/sedan.yft", None))]);
+        }
         // only the more detailed one, only a part, and one that can't be read
         refused(&[("m/oldcar_hi.yft", four.clone())], REPLACES_CAR);
         refused(&[("m/oldcar_bumper.yft", body(&[], 0.0)), ("m/broken.yft", part(162, "wheel_lf"))], REPLACES_CAR);
@@ -735,7 +747,7 @@ pub(crate) mod tests {
         let six = body(&[&FOUR[..], &["wheel_lm1", "wheel_rm1"]].concat(), 3.5);
         let got: Vec<_> = items(&[("m/a.yft", body(&FOUR, 2.75)), ("m/b.yft", body(&FOUR[..2], 1.4)), ("m/c.yft", six.clone())]).into_iter().map(|i| (i.kind, i.shown, i.base, i.bases.len(), i.why)).collect();
         let want = |k, s: &str, b: &str, n, w| (k, s.to_string(), b.to_string(), n, w);
-        assert_eq!(got, [want("car", "A", "banshee", 2, None), want("bike", "B", "double", 0, None), want("car", "C", "banshee", 2, Some(TRUCK))]);
+        assert_eq!(got, [want("car", "A", "banshee", 3, None), want("bike", "B", "double", 0, None), want("car", "C", "banshee", 3, Some(TRUCK))]);
         refused(&[("m/c.yft", six)], TRUCK);
     }
 

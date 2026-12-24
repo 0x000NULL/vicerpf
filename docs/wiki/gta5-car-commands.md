@@ -101,7 +101,7 @@ It takes a folder. The files can be anywhere in it:
 
 | Option | Default | What it does |
 |---|---|---|
-| `--to <car>` | needed | The donor: `banshee`, `boxville` for a van, `double` for a motorbike. [Which cars you can build on](#which-cars-you-can-build-on) has more. |
+| `--to <car>` | needed | The donor: `banshee`, `feroci` for a car with four doors, `boxville` for a van, `double` for a motorbike. [Which cars you can build on](#which-cars-you-can-build-on) has more. |
 | `--game <folder>` | needed | The game folder. |
 | `-o`, `--out <folder>` | needed | The mod folder it makes. It has to be new or empty. |
 | `--name <name>` | the car's model name | The new car's name, 1 to 15 of `a-z`, `0-9` and `_`. |
@@ -185,7 +185,7 @@ Our test car, van and bike came to 45, 23 and 30 MB.
 - One kind of material, like the paint, can have 65,000 triangles and 65,000 vertices in a level. When the paint has more, it uses a less detailed level. When no level fits, or it's the trim, glass or lamps, it makes that part with fewer triangles. The part gets a little rougher. It says so each time.
 - A `.yft` can be 256 MB. A `.meta` file that is broken or over 4 MB is skipped, and the command names it.
 - Doors, hood and trunk open around the donor's hinges. The command prints how far off each one is.
-- Doors the donor doesn't have stay shut. The banshee has no rear doors.
+- Doors the donor doesn't have stay shut. The banshee has no rear doors, and the feroci does.
 - Extra parts that GTA V shows only on some cars are all there at once.
 - Three of the GTA V cars we tested have clear windows, and their plates sit on the body, front and back. Their head lamps light the road at night, but dimmer than the banshee's. One van has no plate, and its windows have blue streaks.
 - Tail lamps stay dark or glow weakly at night. Small red lights show instead. Turn signals, brake lights, reverse lights and how the windows break haven't been tested. The program still says that the lights haven't been tested.
@@ -215,9 +215,9 @@ On a motorbike, these are different too:
 | `... has 2 cars: name one with --car (coolcar, othercar)` | Add `--car` and a name from the list. |
 | `... have different handling for coolcar: give the folder of one of them` | Give the folder of one version. |
 | `it is a motorbike and banshee is not: give --to double` | Use `--to double`. |
-| `double is a motorbike and this is a car: give --to a car` | Use `--to banshee`, or `boxville` for a van. |
+| `double is a motorbike and this is a car: give --to a car` | Use `--to banshee`, `feroci` for a car with four doors, or `boxville` for a van. |
 | `only cars (VEHICLE_TYPE_CAR) and motorbikes (VEHICLE_TYPE_BIKE) can be converted yet` | It's a boat, a plane or something else. It can't be converted. |
-| `zion2 can't be the donor of a new car. These can: banshee and boxville, and double for a motorbike` | Pick one of those. |
+| `zion2 can't be the donor of a new car. These can: banshee, feroci and boxville, and double for a motorbike` | Pick one of those. |
 | `"My-Car" can't be a car's name: use 1 to 15 of a-z, 0-9 and _` | Pick another `--name`. |
 | `the game has a car named zion2: use another name` | Pick another `--name`. |
 | `the installed mod mycar already uses the name mycar: use another name, or uninstall that mod first` | Do one of the two. |
@@ -239,10 +239,10 @@ It takes the car's `.yft`. A car needs four wheels, on the bones `wheel_lf`, `wh
 | `--game <folder>` | needed | The game folder. |
 | `-o`, `--out <folder>` | needed | The folder for the three files. |
 | `--hi <file>` | none | The car's `_hi.yft`, with the most detailed level. |
-| `--donor <car>` | see below | `banshee`, `zion2`, `boxville` or `double`. |
+| `--donor <car>` | see below | `banshee`, `zion2`, `feroci`, `boxville` or `double`. |
 | `--name <name>` | the donor's name | Another name for the files, in small letters, digits and `_`. Without it they replace the donor. |
 
-Without `--donor`, a motorbike goes on the double. A car goes on the banshee or the zion2, whichever has the closer wheelbase. That is the distance between the front and the rear wheels. For a van you have to ask for the boxville.
+Without `--donor`, a motorbike goes on the double. A car with rear doors goes on the feroci. Any other car goes on the banshee or the zion2, whichever has the closer wheelbase. That is the distance between the front and the rear wheels. For a van you have to ask for the boxville.
 
 ### Example
 
@@ -300,7 +300,7 @@ With `--name` the last line is `the files have a new name, so the game needs met
 |---|---|
 | `not a .yft of GTA V Legacy (resource version 162)` | Give the car's `.yft`, from the Legacy version of the mod. |
 | `the car has no bone wheel_lf: only cars with four wheels and bikes with two can be fitted` | That is a part, like a bumper, or something without wheels. Give the car's main `.yft`. |
-| `mule can't be the donor. These can: banshee, zion2, boxville, double` | Pick one of those. |
+| `mule can't be the donor. These can: banshee, zion2, feroci, boxville, double` | Pick one of those. |
 | `banshee can't be the donor: it is a car, and this is a bike with two wheels. double can take it` | Use `--donor double`. |
 | `double can't be the donor: it is a bike, and this is not` | Pick a car. |
 | `My-Car can't be the name of a car: use small letters, digits and _` | Pick another `--name`. |
@@ -583,6 +583,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 |---|---|---|---|---|
 | `banshee` | cars | `gta5 addon --to`, `gta5 body --donor` | 2.63 m | Three add-on cars, all driven. |
 | `zion2` | cars | `gta5 body --donor` only | 2.77 m | Not tried in the game yet. |
+| `feroci` | cars with four doors | `gta5 addon --to`, `gta5 body --donor` | 2.82 m | Not tried in the game yet. |
 | `boxville` | vans | `gta5 addon --to`, `gta5 body --donor` | 3.57 m | One van, driven. Wheels at a van's own places are not tried in the game yet. |
 | `double` | motorbikes | `gta5 addon --to`, `gta5 body --donor` | 1.40 m | One bike, driven. An earlier build stood on its nose the first time it was spawned. |
 | `stanier` | nothing yet | `gta5 addon --to`, `gta5 body --donor` | 2.88 m | One test car. It isn't right yet. |
@@ -591,6 +592,7 @@ The donor is the GTA VI car that the new one is built on. It gives the wheels, s
 |---|---|
 | `banshee` | It has no rear doors, so those of a four-door car stay shut. Its hardtop is in files of its own, so a banshee with that roof on still shows it. |
 | `zion2` | It has no rear doors, and a folding roof. |
+| `feroci` | Its doors open around its own hinges, so they can be off from your car's. |
 | `boxville` | You have to ask for it. The wheels move to the van's own places, but both axles stay where they are. It has no trunk lid, so a car's trunk stays shut. |
 | `double` | The rider's place, the collision and how it leans stay the double's. |
 | `stanier` | The commands take it, but they don't list it. The windows couldn't be seen, and hits move the wheels more than on the game's own car. The banshee looks better. |
@@ -601,6 +603,7 @@ For `gta5 body` without `--name`, write the files to the donor's archive folder.
 |---|---|
 | `banshee` | `vehicles_cars_sport.rpf` |
 | `zion2` | `vehicles_cars_convertible.rpf` |
+| `feroci` | `vehicles_cars_sedan.rpf` |
 | `boxville` | `vehicles_vans.rpf` |
 | `double` | `vehicles_motorbikes.rpf` |
 | `stanier` | `vehicles_cars_sedan.rpf` |
