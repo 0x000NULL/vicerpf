@@ -2,11 +2,11 @@
 
 [![Latest release](https://img.shields.io/github/v/release/0x000NULL/vicerpf?label=release)](https://github.com/0x000NULL/vicerpf/releases/latest) [![GitHub downloads](https://img.shields.io/github/downloads/0x000NULL/vicerpf/total?label=GitHub%20downloads)](https://github.com/0x000NULL/vicerpf/releases) [![License: MIT](https://img.shields.io/github/license/0x000NULL/vicerpf)](LICENSE)
 
-![A first mod in the vicerpf desktop window: a texture replaced with a PNG, then Build and install](https://projects.ethanaldrich.net/vicerpf/screenshots/first-mod.gif)
+![A first mod in the vicerpf desktop window: a texture replaced with a PNG, then Build and install](https://vicehook.com/vicerpf/screenshots/first-mod.gif)
 
 | A model in 3D, with glTF export | A map file as XML, ready to edit |
 |---|---|
-| ![The vicerpf window with a model open in 3D](https://projects.ethanaldrich.net/vicerpf/screenshots/window-model.png) | ![The vicerpf window with a map file open as XML](https://projects.ethanaldrich.net/vicerpf/screenshots/window-xml.png) |
+| ![The vicerpf window with a model open in 3D](https://vicehook.com/vicerpf/screenshots/window-model.png) | ![The vicerpf window with a map file open as XML](https://vicehook.com/vicerpf/screenshots/window-xml.png) |
 
 [中文说明](README.zh-CN.md)
 
@@ -19,12 +19,12 @@ The keys and cipher tables come from your own `game_scarlett_master.exe` when th
 archive, or you can give `--exe`. Nothing from the game is in this repository.
 
 The project page, a mirror of the releases and the RPF9 format write-up are at
-[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/).
+[vicehook.com/vicerpf](https://vicehook.com/vicerpf/).
 
 ## Where to download
 
 The program only comes from two places: the [releases on GitHub](https://github.com/0x000NULL/vicerpf/releases) and the
-mirror at [projects.ethanaldrich.net/vicerpf/releases](https://projects.ethanaldrich.net/vicerpf/releases/). Both list
+mirror at [vicehook.com/vicerpf/releases](https://vicehook.com/vicerpf/releases/). Both list
 each file's SHA-256 in `SHA256SUMS`. A copy from anywhere else isn't from me.
 
 For code of your own there are also the Rust crate `vicerpf-core` on crates.io and the Python module `vicerpf` on
@@ -210,9 +210,9 @@ of the code myself and review the rest. I test releases in the game before they 
 
 - [ViceHook](https://github.com/0x000NULL/vicehook) is a script hook, .asi plugin loader and mod menu (ViceMenu) for
   GTA VI story mode on Xbox Series. It works under any Xbox compatibility layer.
-  [Project page](https://projects.ethanaldrich.net/vicehook/)
-- The [GTA VI save editor](https://projects.ethanaldrich.net/gta6-save-editor/) edits GTA VI story saves in your
+  [Project page](https://vicehook.com/)
+- The [GTA VI save editor](https://vicehook.com/save-editor/) edits GTA VI story saves in your
   browser. There's nothing to install ([source](https://github.com/0x000NULL/gta6-save-editor), MIT).
-- Format write-ups: [RPF9 archives](https://projects.ethanaldrich.net/vicerpf/FORMAT.txt.html),
-  [NATIVES.txt](https://projects.ethanaldrich.net/vicehook/NATIVES.txt.html) (GTA VI's natives and script VM) and
-  [save files](https://projects.ethanaldrich.net/gta6-save-editor/FORMAT.txt.html)
+- Format write-ups: [RPF9 archives](https://vicehook.com/vicerpf/FORMAT.txt.html),
+  [NATIVES.txt](https://vicehook.com/NATIVES.txt.html) (GTA VI's natives and script VM) and
+  [save files](https://vicehook.com/save-editor/FORMAT.txt.html)

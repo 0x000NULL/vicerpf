@@ -4,19 +4,19 @@
 
 [![Latest release](https://img.shields.io/github/v/release/0x000NULL/vicerpf?label=release)](https://github.com/0x000NULL/vicerpf/releases/latest) [![GitHub downloads](https://img.shields.io/github/downloads/0x000NULL/vicerpf/total?label=GitHub%20downloads)](https://github.com/0x000NULL/vicerpf/releases) [![License: MIT](https://img.shields.io/github/license/0x000NULL/vicerpf)](LICENSE)
 
-![在 vicerpf 桌面窗口里做第一个模组：用 PNG 替换一张贴图，然后 Build and install](https://projects.ethanaldrich.net/vicerpf/screenshots/first-mod.gif)
+![在 vicerpf 桌面窗口里做第一个模组：用 PNG 替换一张贴图，然后 Build and install](https://vicehook.com/vicerpf/screenshots/first-mod.gif)
 
 | 3D 模型预览，可导出 glTF | 地图文件以 XML 打开，可直接编辑 |
 |---|---|
-| ![vicerpf 窗口中打开的 3D 模型](https://projects.ethanaldrich.net/vicerpf/screenshots/window-model.png) | ![vicerpf 窗口中以 XML 打开的地图文件](https://projects.ethanaldrich.net/vicerpf/screenshots/window-xml.png) |
+| ![vicerpf 窗口中打开的 3D 模型](https://vicehook.com/vicerpf/screenshots/window-model.png) | ![vicerpf 窗口中以 XML 打开的地图文件](https://vicehook.com/vicerpf/screenshots/window-xml.png) |
 
-项目页面、发布镜像和 RPF9 格式说明：**[projects.ethanaldrich.net/vicerpf](https://projects.ethanaldrich.net/vicerpf/)**
+项目页面、发布镜像和 RPF9 格式说明：**[vicehook.com/vicerpf](https://vicehook.com/vicerpf/)**
 
 **同一作者的其他 GTA VI 工具：**
 
-- [ViceHook](https://github.com/0x000NULL/vicehook)：GTA VI 故事模式的脚本钩子、.asi 插件加载器和 ViceMenu 内置菜单（修改器），适用于任意 Xbox 兼容层下的 Xbox Series 版。[项目页面](https://projects.ethanaldrich.net/vicehook/)
-- [GTA VI 存档编辑器](https://projects.ethanaldrich.net/gta6-save-editor/)：在浏览器中编辑 GTA VI 故事模式存档，无需安装（[源代码](https://github.com/0x000NULL/gta6-save-editor)，MIT）。
-- 格式解析（英文）：[RPF9 归档](https://projects.ethanaldrich.net/vicerpf/FORMAT.txt.html)（也见 [docs/FORMAT.md](docs/FORMAT.md) 和博文 [Reverse-engineering GTA VI's RPF9 archive format](https://ethanaldrich.org/blog/rpf9-format)）、[NATIVES.txt](https://projects.ethanaldrich.net/vicehook/NATIVES.txt.html)（GTA VI 的原生函数和脚本虚拟机）、[存档文件](https://projects.ethanaldrich.net/gta6-save-editor/FORMAT.txt.html)
+- [ViceHook](https://github.com/0x000NULL/vicehook)：GTA VI 故事模式的脚本钩子、.asi 插件加载器和 ViceMenu 内置菜单（修改器），适用于任意 Xbox 兼容层下的 Xbox Series 版。[项目页面](https://vicehook.com/)
+- [GTA VI 存档编辑器](https://vicehook.com/save-editor/)：在浏览器中编辑 GTA VI 故事模式存档，无需安装（[源代码](https://github.com/0x000NULL/gta6-save-editor)，MIT）。
+- 格式解析（英文）：[RPF9 归档](https://vicehook.com/vicerpf/FORMAT.txt.html)（也见 [docs/FORMAT.md](docs/FORMAT.md) 和博文 [Reverse-engineering GTA VI's RPF9 archive format](https://ethanaldrich.org/blog/rpf9-format)）、[NATIVES.txt](https://vicehook.com/NATIVES.txt.html)（GTA VI 的原生函数和脚本虚拟机）、[存档文件](https://vicehook.com/save-editor/FORMAT.txt.html)
 
 一个类似 OpenIV 的工具，用于 GTA VI（Xbox Series 1.0.2.1）的 RPF9 归档：包括桌面窗口和命令行程序，可以提取、
 搜索、挂载、转换和重新打包游戏文件。它解密归档的文件表和文件数据，解压缩，遍历嵌套归档，按名称显示条目，并写出
@@ -28,7 +28,7 @@
 ## 下载地址
 
 程序只从两个地方发布：[GitHub 上的 releases](https://github.com/0x000NULL/vicerpf/releases) 和
-[projects.ethanaldrich.net/vicerpf/releases](https://projects.ethanaldrich.net/vicerpf/releases/) 上的镜像。两处都在
+[vicehook.com/vicerpf/releases](https://vicehook.com/vicerpf/releases/) 上的镜像。两处都在
 `SHA256SUMS` 里列出每个文件的 SHA-256。从其他地方拿到的副本不是我发布的。
 
 写代码时还可以用 crates.io 上的 Rust crate `vicerpf-core` 和 PyPI 上的 Python 模块 `vicerpf`。
