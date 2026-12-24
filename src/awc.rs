@@ -517,7 +517,8 @@ fn lay(d: &[u8], mut out: Vec<u8>, tags: &[(Tag, usize, bool)], repl: &Repl) -> 
                 let a = [2usize, 4, 16, 2048].into_iter().find(|&a| was.next_multiple_of(a) == o);
                 let gap = o - was;
                 was = o + t.1;
-                a.map_or(at + gap, |a| at.next_multiple_of(if o % own == 0 { a.max(own) } else { a }))
+                let own = if o % own == 0 { own } else { 1 };
+                a.map_or((at + gap).next_multiple_of(own), |a| at.next_multiple_of(a.max(own)))
             }
             None => at.next_multiple_of(if new && t.0 == 0x55 { PAGE } else { own }),
         };
@@ -1678,6 +1679,16 @@ pub(crate) mod tests {
             };
             assert_eq!(places(0x7AC), [0x800, 0x808], "tag {head:#x}, codec {codec}");
             assert_eq!(places(0x7AC - 22), [data, last], "tag {head:#x}, codec {codec}");
+            // the same with more room before the last one than any alignment asks for
+            let mut d = d.clone();
+            d.resize(0x814, 0);
+            let at = all[0].1.iter().find(|t| t.0 == 0xBD).unwrap().3;
+            d[at..at + 8].copy_from_slice(&(0xBDu64 << 56 | 8 << 28 | 0x80C).to_le_bytes());
+            let all = tags(&d).unwrap();
+            for (n, want) in [(0x7AC, 0x80C), (0x7AC - 22, (data + 12usize).next_multiple_of(4))] {
+                let t = tags(&relayout(&d, &all, &Repl::from([(table, vec![1; n])])).unwrap()).unwrap();
+                assert_eq!(t[0].1.iter().find(|x| x.0 == 0xBD).unwrap().2, want, "tag {head:#x}, codec {codec}");
+            }
         }
     }
 
