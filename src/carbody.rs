@@ -28,7 +28,9 @@ const LAMPS: usize = 3;
 /// The shaders each job takes, by how their names start.
 const TAKES: [&[&str]; 4] = [
     &["vehicle_paint"],
-    &["vehicle_mesh", "vehicle_interior", "vehicle_shuts", "vehicle_basic", "vehicle_generic", "vehicle_cloth", "vehicle_detail", "vehicle_tire", "vehicle_track"],
+    &["vehicle_mesh", "vehicle_interior", "vehicle_shuts", "vehicle_basic", "vehicle_generic", "vehicle_cloth", "vehicle_detail", "vehicle_tire", "vehicle_track",
+        // the solid middles of some rear lamps, and not the dials, which are "vehicle_dash_emissive" and are seen through
+        "vehicle_dash_emissive_opaque"],
     &["vehicle_vehglass"],
     &["vehicle_lights"],
 ];
@@ -1794,6 +1796,22 @@ mod tests {
         assert_eq!(s.jobs[PAINT].names, ["door_dside_f"]);
         assert_eq!(s.jobs[PAINT].positions[2], [3.0, 2.0, 0.0]);
         assert!(s.extras.iter().all(BTreeSet::is_empty));
+    }
+
+    /// Without the solid middle of a rear lamp, one looks through the lamp into the car.
+    #[test]
+    fn solid_lamp_parts_go_to_the_trim_and_dials_dont() {
+        let shaders = ["vehicle_dash_emissive_opaque", "vehicle_dash_emissive", "vehicle_lightsemissive"].map(str::to_string).to_vec();
+        let level = vec![
+            part(0, 0, SQUARE.to_vec(), vec![0, 1, 2, 0, 2, 3], None),
+            part(1, 0, SQUARE.to_vec(), vec![0, 1, 2], None),
+            part(2, 0, SQUARE.to_vec(), vec![0, 1, 2], None),
+        ];
+        let car = yft::Body { bones: chassis(1.3, -1.3, 0.8), shaders, levels: Default::default(), wheels: Vec::new() };
+        let donor: HashMap<&str, usize> = [("bodyshell", 0)].into();
+        let s = sort(&car, &level, &Fit { scale: 1.0, shift: [0.0; 3], wheels: Vec::new() }, &donor, false);
+        assert_eq!(s.jobs.iter().map(|j| j.triangles.len()).collect::<Vec<_>>(), [0, 2, 0, 1]);
+        assert_eq!(s.others.into_iter().collect::<Vec<_>>(), [("vehicle_dash_emissive".to_string(), 1)]);
     }
 
     /// Some cars draw their panes with vehicle_mesh from the second level on.

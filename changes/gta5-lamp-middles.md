@@ -1,0 +1,1 @@
+The solid middle some GTA V cars have in their rear lamps now comes along with `gta5 body` and `gta5 addon`. Before this it was left out, and you could see through the lamp into the car. It has the colour of the stock car's trim, not the mod's own, and it does not light up. This has not been tried in the game yet.
