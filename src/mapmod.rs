@@ -13,6 +13,7 @@ use crate::world::R;
 use crate::ymap::{self, Archetype, Entity, Map, Types};
 use crate::{Ctx, bound, gta5prop, modpack, ydr, ytd, zbn};
 use anyhow::{Context, Result, bail, ensure};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use vicerpf_core::hash::{joaat, name64};
@@ -231,12 +232,12 @@ impl Mod {
             }
             // the `.ytyp` it is in, when that is GTA V's, and the `.ytd` and `.ybn` that names
             let (mut from, mut theirs) = (None, (0, 0));
-            if !self.types.contains_key(&name) {
+            if let Entry::Vacant(place) = self.types.entry(name) {
                 match stock.archetype(name) {
                     // GTA V's could name other files or say it is only there at night, so of a model of the mod it only gives the pictures and collision
                     Ok(Some((a, _))) if own.contains(&name) => theirs = (a.textures, a.physics),
                     Ok(Some((a, path))) => {
-                        self.types.insert(name, a.clone());
+                        place.insert(a.clone());
                         from = Some(path.to_path_buf());
                     }
                     Ok(None) => {}
