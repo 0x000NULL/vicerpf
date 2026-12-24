@@ -8,6 +8,9 @@ import html
 import re
 
 SITE = "https://projects.ethanaldrich.net"
+NEW = "https://vicehook.com"
+# where a tool's folder is on the new site. The pages made for the site keep the old address: its builder changes it.
+MOVED = {"vicehook": "", "vicerpf": "/vicerpf", "gta6-save-editor": "/save-editor", "gta6-modding": "/start"}
 HOME = SITE + "/vicerpf/"
 REPO = "https://github.com/0x000NULL/vicerpf"
 DISCORD = "https://discord.gg/JMUHz5CDF3"
@@ -89,6 +92,11 @@ FRAME = """<!doctype html>
 """
 
 NAV = (("Wiki", "wiki/"), ("Releases", "releases/"), ("GitHub", REPO), ("Discord", DISCORD))
+
+
+def new_address(text):
+    """The text with the links to the four tools' pages on vicehook.com. Links to other pages of the old site stay."""
+    return re.sub(re.escape(SITE) + r"/(%s)(?![\w-])/?" % "|".join(MOVED), lambda m: NEW + MOVED[m[1]] + "/", text)
 
 
 def frame(title, desc, url, up, body, here="", style="", noindex=False):

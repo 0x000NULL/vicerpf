@@ -505,7 +505,7 @@ def github_text(wiki, page):
     text = sitepage.prose(text, lambda part: sitepage.LINK.sub(one, part))
     # GitHub reads one word after ```, so "sh part" becomes "sh"
     text = "".join(re.sub(r"\A(\s*[`~]{3,}[ \t]*\S+)[^\n]*", r"\1", part) if code else part for code, part in sitepage.chunks(text))
-    return text.strip() + "\n"
+    return sitepage.new_address(text.strip()) + "\n"
 
 
 def write_github(wiki, out):
@@ -515,7 +515,7 @@ def write_github(wiki, out):
     out.mkdir(parents=True, exist_ok=True)
     for old in out.glob("*.md"):
         old.unlink()
-    names, bar, group = {}, ["**[vicerpf](%s)**" % HOME, ""], None
+    names, bar, group = {}, ["**[vicerpf](%s)**" % sitepage.new_address(HOME), ""], None
     for page in wiki.pages:
         name = github_name(page)
         if name.lower() in names:
@@ -528,7 +528,7 @@ def write_github(wiki, out):
         bar.append("- [%s](%s)" % (page.label, name))
     (out / "_Sidebar.md").write_text("\n".join(bar) + "\n", encoding="utf-8", newline="\n")
     (out / "_Footer.md").write_text("The same pages with a search box: [the wiki on vicerpf's site](%s). They are made from [docs/wiki](%s/tree/main/docs/wiki), "
-                                    "so change them there.\n" % (WIKI, REPO), encoding="utf-8", newline="\n")
+                                    "so change them there.\n" % (sitepage.new_address(WIKI), REPO), encoding="utf-8", newline="\n")
     return len(wiki.pages)
 
 
@@ -650,6 +650,8 @@ def selftest():
         expect("GitHub: code is left alone", '```sh\nx = "[no](link.md)"\n<!-- kept -->\n```' in text)
         expect("GitHub: a link to a row goes to its heading", "[f](#the-part)" in text)
         expect("GitHub: a link over two lines", "[a link over\ntwo lines](Home)" in text)
+        expect("GitHub: links go to the new site", sitepage.new_address("[a](%swiki/x.html#y) %s/gta6-save-editor/ %s/other/ %s/vicehook-x/" % ((HOME,) + (sitepage.SITE,) * 3)),
+               "[a](https://vicehook.com/vicerpf/wiki/x.html#y) https://vicehook.com/save-editor/ https://projects.ethanaldrich.net/other/ https://projects.ethanaldrich.net/vicehook-x/")
         expect("GitHub: no dots in a name", github_name(sitepage.Page("", "", "", "x", "What a mod.toml holds", "")), "What-a-mod-toml-holds")
         for what, call in (("site", lambda: write_site(w, root / "docs")), ("github", lambda: write_github(w, root)), ("github", lambda: write_github(w, root / "docs/wiki"))):
             try:
