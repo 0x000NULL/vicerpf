@@ -897,7 +897,9 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         std::fs::write(&dest, bytes).with_context(|| format!("writing {}", dest.display()))?;
         written.push(rel);
     }
-    if list.is_empty() {
+    // nothing is left to pack, but for a readme or the like, which is left out with a warning
+    if list.is_empty() || !written.is_empty() && list.iter().all(|(rel, _)| archive_parts(game, rel).is_none()) {
+        print_warnings(&Report { warnings: plan(game, list).1, ..Report::default() });
         return Ok(written);
     }
     // a file inside an archive nested in a top one with a mount needs only that archive: it is copied out of the game
@@ -1988,6 +1990,7 @@ pub(crate) mod tests {
         std::fs::write(src.join("readme.txt"), b"x").unwrap();
         let (n, r) = check();
         assert!(n == 2 && r.errors.is_empty() && r.warnings.iter().any(|w| w.contains("readme.txt")), "{:?} {:?}", r.errors, r.warnings);
+        assert_eq!(pack_loose(&ctx, &game, &src, &dir.join("out-readme")).unwrap(), [rels[0]]);
         // an empty mod is still an error, and so is a file that goes nowhere, alone
         std::fs::remove_dir_all(&src).unwrap();
         std::fs::create_dir_all(&src).unwrap();
