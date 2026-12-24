@@ -24,6 +24,40 @@ pub(crate) const GREY: [u8; 4] = [128, 128, 128, 255];
 /// A picture of bumps where there are none.
 pub(crate) const FLAT: [u8; 4] = [128, 128, 255, 255];
 
+/// Makes the picture of a mod's bumps one of directions only. A pixel that is none, like the black of a place nothing
+/// uses, becomes flat. A picture saved as if it were colours has flat at 188 and not 128, and gets its values back.
+pub(crate) fn directions(image: &mut Image) {
+    let part = |c: u8| c as f32 / 127.5 - 1.0;
+    let (mut red, mut green) = ([0usize; 256], [0usize; 256]);
+    for p in image.px.chunks_exact_mut(4) {
+        if part(p[0]).powi(2) + part(p[1]).powi(2) > 1.5 {
+            p.copy_from_slice(&FLAT);
+        } else {
+            red[p[0] as usize] += 1;
+            green[p[1] as usize] += 1;
+        }
+    }
+    let middle = |count: &[usize; 256]| {
+        let half = count.iter().sum::<usize>() / 2;
+        let mut sum = 0usize;
+        count.iter().position(|n| {
+            sum += n;
+            sum > half
+        })
+    };
+    if ![middle(&red), middle(&green)].iter().all(|m| m.is_some_and(|m| (183..=193).contains(&m))) {
+        return;
+    }
+    let back: [u8; 256] = std::array::from_fn(|c| {
+        let c = c as f32 / 255.0;
+        let l = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        (l * 255.0).round() as u8
+    });
+    for p in image.px.chunks_exact_mut(4).filter(|p| **p != FLAT) {
+        (p[0], p[1]) = (back[p[0] as usize], back[p[1] as usize]);
+    }
+}
+
 /// Where a picture goes, in pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Tile {
@@ -256,6 +290,23 @@ mod tests {
     fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]) -> Result<(Image, Vec<Vec<[f32; 2]>>)> {
         let (plan, uvs) = plan(pictures.len(), geometries)?;
         Ok((plan.draw(pictures, GREY)?, uvs))
+    }
+
+    #[test]
+    fn a_picture_of_bumps_holds_directions_only() {
+        let done = |px: &[[u8; 4]]| {
+            let mut i = Image { width: px.len() as u32, height: 1, kind: Px::Rgba8, px: px.concat() };
+            directions(&mut i);
+            i.px.chunks_exact(4).map(|p| [p[0], p[1]]).collect::<Vec<_>>()
+        };
+        // black is flat, and what is a direction stays
+        let black = [0, 0, 0, 0];
+        assert_eq!(done(&[[128, 128, 255, 255], [200, 60, 250, 255], black, [10, 128, 130, 255]]), [[128, 128], [200, 60], [128, 128], [10, 128]]);
+        assert_eq!(done(&[black, black]), [[128, 128]; 2]);
+        // flat at 188: the values were saved as colours. One of the two at 188 is a slope
+        let flat = [188, 188, 255, 255];
+        assert_eq!(done(&[flat, flat, flat, [225, 137, 250, 255], black]), [[128, 128], [128, 128], [128, 128], [192, 64], [128, 128]]);
+        assert_eq!(done(&[[188, 128, 240, 255]; 2]), [[188, 128]; 2]);
     }
 
     fn geometry(uvs: &[[f32; 2]]) -> Geometry {

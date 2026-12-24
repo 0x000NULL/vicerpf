@@ -693,8 +693,8 @@ UTF-8. A refusal names the file and says what to give instead.
   format (the sRGB twin counts when there is none of the exact one). A PNG or DDS of another size than a texture the store has
   gives it that size the same way: it takes the form of a texture of the new size, the index entry of its
   hash is replaced, and its old chunks stay in the file unread (`a_texture_of_the_ui_store_takes_a_new_size`
-  gives a 128 x 128 texture of `ttdb_ui.ttpf` 256 x 256 and reads the store back). A size the store has no readable texture of is refused, and for a DDS a format,
-  and in a store named `_<i>_<n>` (`ttdb_maps_3_7`) a texture whose hash & n is not i: the error names
+  gives a 128 x 128 texture of `ttdb_ui.ttpf` 256 x 256 and reads the store back). A size the store has no readable texture of is refused. So is a
+  DDS in a format that no texture of its size has, and in a store named `_<i>_<n>` (`ttdb_maps_3_7`) a texture whose hash & n is not i: the error names
   the store it belongs in. `mod pack` and `mod check` warn for each one added, naming the file and the hash,
   since a misspelt name adds a texture nothing reads. They also warn when a picture with half see-through
   pixels (more than 1 in 20) ends up as BC1, which has none, and name the next larger size at which the store
@@ -1730,7 +1730,10 @@ and walked with no stretched limbs.
   are the same, so you need one of them.
 - With `gta5 ped` the donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
   `addon-ped` puts the mod's own bump pictures (the textures of `BumpSampler`) in one, in the same places as the colours.
-  Not seen in game yet. A piece without one is smooth, and the command says which texture is missing. A badge or a logo
+  Not seen in game yet. Where such a picture holds no direction, like black in a place nothing uses, it is smooth. One
+  that was saved as colours, with 188 for flat and not 128, is put right. If the `.ytd` doesn't have the picture the
+  piece is smooth, and the command says which one is missing. A piece whose shader has no bumps in GTA V stays smooth.
+  Pieces that share a picture of colours get the bumps of the first one that has some. A badge or a logo
   without one is smooth too, also where the cloth under it has folds. The shine is flat, the mod's own isn't read.
 - A shirt can still poke through the jacket over it when the mod has no `.ymt` for the ped, or the `.ymt` does not say that
   they don't go together. With `addon-ped`, `--wear` picks other clothes.

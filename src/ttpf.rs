@@ -539,10 +539,6 @@ impl Edit {
     }
 }
 
-/// The textures `files` (`<texture>.png` or `.dds`, in mod order: a later file of one texture wins)
-/// replace, as new chunks: zlib, or stored when `stored`. A texture whose image is already its level 0
-/// (a DDS: whose bytes are already its levels') gets none, unless `stored` (`mod live` then writes its
-/// edits in place). Two files for one texture in one folder are an error. Errors name the file's member.
 /// The width and height that the file of a texture gives, a `.dds` or a PNG by its `name`, and the DXGI format of a DDS.
 fn file_form((name, path): &(String, PathBuf)) -> Result<(u32, u32, Option<u32>)> {
     let b = std::fs::read(path)?;
@@ -559,6 +555,10 @@ fn in_format(dxgi: Option<u32>) -> String {
     dxgi.map_or_else(String::new, |f| format!(" in DXGI format {f}"))
 }
 
+/// The textures `files` (`<texture>.png` or `.dds`, in mod order: a later file of one texture wins)
+/// replace, as new chunks: zlib, or stored when `stored`. A texture whose image is already its level 0
+/// (a DDS: whose bytes are already its levels') gets none, unless `stored` (`mod live` then writes its
+/// edits in place). Two files for one texture in one folder are an error. Errors name the file's member.
 pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit>, Vec<String>) {
     let (edits, errors) = edits_or_errors(st, files, stored);
     (edits, errors.iter().map(|(f, e)| format!("{f}: {e:#}")).collect())

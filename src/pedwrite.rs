@@ -6,7 +6,7 @@
 
 use crate::carwrite::{self, bounds, check, group, lay_out, limits, meshlet, meshlet_block, model_list, put, short, unit, Grid, Place, BLOCK};
 use crate::model::{locate, R};
-use crate::modeledit::{encode_normal, field_axes, FIELD_MAX};
+use crate::modeledit::{encode_normal, encode_tangent, field_axes, FIELD_MAX};
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -362,8 +362,12 @@ fn encode(r: &R, g: &Geometry, mesh: &carwrite::Mesh, weights: &[Vec<(u32, u8)>]
             0 => vertex_data.extend(packed.iter().flat_map(|q| q.to_le_bytes())),
             4 => {
                 let kept = if format == 0x29 { 1 << 31 } else { 0 };
+                // without a stream of its own the tangent is in the normal's word
+                let both = format == 0x29 && !streams.iter().any(|s| (9..=11).contains(&s.1));
                 for v in &mesh.vertices {
-                    vertex_data.extend(encode_normal(format, kept, unit(v.normal).map(|c| c as f32)).context("the normals' format")?.to_le_bytes());
+                    let w = encode_normal(format, kept, unit(v.normal).map(|c| c as f32)).context("the normals' format")?;
+                    let w = if both { encode_tangent(w, v.tangent) } else { w };
+                    vertex_data.extend(w.to_le_bytes());
                 }
             }
             9..=11 => {
@@ -716,6 +720,8 @@ pub(crate) mod tests {
                 let value = |k: usize| &out[vd + at + k * size..vd + at + (k + 1) * size];
                 match s {
                     0 => assert_eq!(word32(&out, vd + 4 * 20), (at as u32 + 4 * n as u32 - 64) << 8 | 0x99),
+                    // the tangent has a stream of its own
+                    4 => assert!((0..n).all(|k| word32(value(k), 0) >> 20 == 1 << 11)),
                     9 => assert!((0..n).all(|k| word32(value(k), 0) >> 30 == if mesh.shape.vertices[k].tangent[3] > 0.0 { 3 } else { 0 })),
                     // the value most of the old vertices had; the meshes have no second set of texture coordinates
                     29 | 33 => assert!((0..n).all(|k| value(k).iter().all(|&b| b == 0x40 + s as u8))),
@@ -741,6 +747,28 @@ pub(crate) mod tests {
             end = md + length;
         }
         assert_eq!(out.len(), end.next_multiple_of(16));
+    }
+
+    #[test]
+    fn a_tangent_without_a_stream_goes_into_the_normals_word() {
+        let meshes = meshes();
+        let words = |d: &[u8]| {
+            let (out, virt) = write(d, VIRT, &meshes).unwrap();
+            let (_, vb, decl, _, _) = records(0);
+            let at = virt + word32(&out, vb + 0x18) as usize - 0x6000_0000 + word32(&out, decl + 4 * 4) as usize;
+            (0..meshes[0].1.shape.vertices.len()).map(|k| word32(&out, at + 4 * k)).collect::<Vec<_>>()
+        };
+        let mut d = part();
+        let with = words(&d);
+        let (_, _, decl, _, _) = records(0);
+        (d[decl + 0xD0 + 9], d[decl + 0x104 + 9]) = (0, 0);
+        put(&mut d, VIRT + 4 * 11, &[0; 4]);
+        let own = words(&d);
+        for ((w, own), v) in own.iter().zip(&with).zip(&meshes[0].1.shape.vertices) {
+            assert_eq!(*w, encode_tangent(*own, v.tangent));
+            assert_eq!(w >> 30 & 1, (v.tangent[3] < 0.0) as u32);
+        }
+        assert_ne!(own[0] >> 30, own[1] >> 30);
     }
 
     #[test]

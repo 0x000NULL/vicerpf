@@ -552,7 +552,9 @@ fn joined(parts: &[&Part], ytds: &[Vec<u8>], bumpy: bool) -> Result<Joined> {
     for n in names.iter().filter(|_| bumpy) {
         let whose = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty() && name(part, g) == *n).map(|g| &part.shaders[g.shader]));
         let found = whose.into_iter().find_map(bumps).map(|b| image(b, there.iter().position(|t| t.name.eq_ignore_ascii_case(b))));
-        raised.push(found.and_then(|f| f.map_err(|why| flat.push(why)).ok()));
+        let mut found = found.and_then(|f| f.map_err(|why| flat.push(why)).ok());
+        found.iter_mut().for_each(pedpicture::directions);
+        raised.push(found);
     }
     let bumps = raised.iter().any(Option::is_some).then(|| plan.draw(&raised, pedpicture::FLAT)).transpose()?;
     let mut wrong: Vec<String> = grey.into_iter().map(|why| format!("grey in the picture: {why}")).collect();

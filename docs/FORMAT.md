@@ -2519,7 +2519,7 @@ dictionary's or a fragment's drawables without their own roots.
     at bits 0 and 10, `v / 1023 * 2 - 1`; with bit 31 clear, the 8-bit fields at bits 0 and 8,
     `v / 255 * 2 - 1`. Then z = 1 - |x| - |y|, and where z < 0, x and y become `x - sign(x) * (-z)`
     and `y - sign(y) * (-z)`; the vector is made unit length. With bit 31 set, the bits above the
-    fields are the tangent in the two props checked, which have no tangent stream (slot 9). Bits 20 to 29 are the way
+    fields are the tangent in the two props and the ped's parts checked, which have no tangent stream (slot 9). Bits 20 to 29 are the way
     rising U of the first texture set runs, as an angle around the normal, 1024 steps a turn. With the
     decoded normal (x, y, z), s = 1 where z >= 0 and -1 elsewhere, a = -1 / (s + z) and b = x * y * a, the
     angle 0 is (1 + s * x * x * a, s * b, -s * x), a quarter turn is (b, s + y * y * a, -y), and the field
@@ -2619,7 +2619,7 @@ dictionary's or a fragment's drawables without their own roots.
     top two bits of its word are 3, or 0 where that set is mirrored (about 99.8% of the vertices checked in 6 paint
     geometries of 3 cars). 3 is the side where V runs against normal x tangent. Four stock props that have slot 9
     follow the same rule (all 8,660 vertices). Without slot 9 the tangent is in the word of the normal and follows
-    the first set (slot 28), see "Normals" above. `carwrite` writes both forms.
+    the first set (slot 28), see "Normals" above. `carwrite` and `pedwrite` write both forms.
   - Two stock gangways (`prop_am_gangway_01a` and `_02a`) hold one value in the second set (slot 29) for all of their
     vertices, (0, 1) and (1, 0). What the shader does with it is not known, so `gta5 prop` keeps the donor's
     when it has no slot 9.
