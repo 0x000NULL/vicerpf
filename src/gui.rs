@@ -1056,7 +1056,7 @@ impl App<'_> {
     fn uninstall(&self, shown: Option<&str>, name: &str) -> Result<Value> {
         let _held = self.install.lock().unwrap_or_else(|e| e.into_inner());
         self.not_closing()?;
-        let notes = mods::uninstall(self.ctx, &self.game, &self.same_mods_root(shown)?, name)?;
+        let notes = crate::newped::uninstall(self.ctx, &self.game, &self.same_mods_root(shown)?, name)?;
         self.mods_after(notes)
     }
 

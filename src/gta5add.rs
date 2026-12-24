@@ -15,7 +15,7 @@ use std::sync::MutexGuard;
 use vicerpf_core::names::Names;
 
 /// The converted map's pack in the mods folder. There is room for one.
-const PACK: &str = "rpf/pack/v/v.rpf";
+const PACK: &str = crate::mapmod::IN_MODS;
 const PEDS: &str = "gta5_peds";
 const GENERIC: &str = "Something went wrong, and nothing was changed.";
 const LOADER: &str = "The mod loader couldn't be downloaded. Check your internet, then press Try again.";
@@ -763,6 +763,7 @@ impl App<'_> {
             }
             Source::Map { .. } => {
                 let pack = made.pack.as_deref().context("the map has no pack")?;
+                let hash = hash_of(pack)?;
                 let old = self.g5_old(step.set, root)?;
                 if let Some(o) = &old {
                     let name = o.name.as_deref().unwrap_or("v.rpf");
@@ -778,7 +779,7 @@ impl App<'_> {
                     }
                     return Err(e);
                 }
-                Added::Map { name: made.name.clone(), old }
+                Added::Map { name: made.name.clone(), hash, old }
             }
             Source::Vehicle { .. } | Source::Handling { .. } => {
                 mods::install(ctx, &self.game, root, &made.package, false)?;
@@ -850,7 +851,16 @@ impl App<'_> {
                     Ok(())
                 }
             }
-            Added::Map { name, old } => {
+            Added::Map { name, hash, old } => {
+                let pack = root.join(PACK);
+                // somebody has put another pack there since: it stays
+                if pack.is_file() && hash_of(&pack)? != *hash {
+                    ensure!(old.is_none(), "{} is not the pack that was added, so the map before it can't go back", pack.display());
+                    if listed(root, name)? {
+                        mods::uninstall(ctx, &self.game, root, name)?;
+                    }
+                    return Ok(());
+                }
                 self.g5_take_map(ctx, root, Some(name))?;
                 old.as_ref().map_or(Ok(()), |o| self.g5_put_old(ctx, root, o))
             }
@@ -895,6 +905,10 @@ impl App<'_> {
             }
         }))
     }
+}
+
+fn hash_of(file: &Path) -> Result<String> {
+    Ok(mods::sha256(&std::fs::read(file).with_context(|| format!("reading {}", file.display()))?))
 }
 
 /// Whether a mod `name` is installed.
@@ -1025,7 +1039,9 @@ mod tests {
         let made = a_car(dir, w, files)?;
         change(&made.package, |m| m["description"] = format!("Adds the map {}", w.name).into());
         let pack = dir.join("work").join("v.rpf");
-        std::fs::write(&pack, format!("the pack of {}", w.name))?;
+        let bytes = format!("the pack of {}", w.name);
+        change(&made.package, |m| m["pack"] = mods::sha256(bytes.as_bytes()).into());
+        std::fs::write(&pack, bytes)?;
         Ok(Made { pack: Some(pack), ..made })
     }
 
@@ -1247,6 +1263,41 @@ mod tests {
         assert_eq!(add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO))["at"], "done");
         assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
         assert_eq!(snapshot(&f.root), was);
+        end(app, &f);
+    }
+
+    /// Uninstall under Changes takes the pack of a map or of peds too, but not one that was put there by hand.
+    #[test]
+    fn uninstall_takes_the_pack_too() {
+        let f = stage("g5unin");
+        let app = open(&f);
+        let none = snapshot(&f.root);
+        let uninstall = |name: &str| post(&app, &format!("/api/uninstall?name={name}"), Some(&f.root), b"");
+        let one = json!([{ "n": 0 }]);
+        let id = found(&app, &map());
+        add(&app, &f, &id, false, one.clone(), &|d, w| a_map(d, w, HELLO));
+        let with_map = snapshot(&f.root);
+        let id = found(&app, &ped());
+        add(&app, &f, &id, false, one.clone(), &|_, w| a_ped(&f, w, HELLO));
+        let was = snapshot(&f.root);
+        assert_ne!(uninstall("nothing").0, "200 OK");
+        assert_eq!(snapshot(&f.root), was);
+        assert_eq!(uninstall(PEDS).0, "200 OK");
+        assert_eq!(snapshot(&f.root), with_map);
+        assert_eq!(uninstall("big_hall").0, "200 OK");
+        assert_eq!(snapshot(&f.root), none);
+        assert!(!f.root.join("rpf/pack").exists());
+        // Undo after it has nothing left to do
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), none);
+
+        let id = found(&app, &map());
+        add(&app, &f, &id, false, one, &|d, w| a_map(d, w, HELLO));
+        std::fs::write(f.root.join(PACK), b"by hand").unwrap();
+        assert_eq!(uninstall("big_hall").0, "200 OK");
+        assert_eq!(std::fs::read(f.root.join(PACK)).unwrap(), b"by hand");
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert_eq!(std::fs::read(f.root.join(PACK)).unwrap(), b"by hand");
         end(app, &f);
     }
 

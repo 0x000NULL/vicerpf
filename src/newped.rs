@@ -1265,18 +1265,30 @@ pub fn take_out(ctx: &Ctx, game: &Path, out: &Path, root: &Path, name: &str) -> 
 
 /// Takes the mod `w`, which has peds, out of the mods folder `root` with its pack. When that fails, both stay.
 fn take_out_mod(ctx: &Ctx, game: &Path, root: &Path, w: &WithPeds) -> Result<()> {
-    let pack = in_mods(root);
-    let uninstall = || crate::mods::uninstall(ctx, game, root, &w.name).map(drop);
+    uninstall(ctx, game, root, &w.name).map(drop)
+}
+
+/// `mods::uninstall`, and the pack that came with the mod goes too: peds and converted maps have one. When it fails, both stay.
+pub(crate) fn uninstall(ctx: &Ctx, game: &Path, root: &Path, name: &str) -> Result<Vec<String>> {
+    let out = || crate::mods::uninstall(ctx, game, root, name);
+    let mods = crate::mods::manifests(root)?;
+    let hash = mods.iter().find(|m| m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).and_then(|m| m["pack"].as_str());
     // a pack that somebody else put there stays
-    if !pack.exists() || w.pack != Some(sha256(&std::fs::read(&pack).with_context(|| format!("reading {}", pack.display()))?)) {
-        return uninstall();
+    let is_its = |p: &PathBuf| anyhow::Ok(p.is_file() && hash == Some(sha256(&std::fs::read(p).with_context(|| format!("reading {}", p.display()))?).as_str()));
+    let mut pack = None;
+    for p in [in_mods(root), root.join(crate::mapmod::IN_MODS)] {
+        if hash.is_some() && is_its(&p)? {
+            pack = Some(p);
+        }
     }
-    away(&pack, uninstall)?;
+    let Some(pack) = pack else { return out() };
+    let mut notes = Vec::new();
+    away(&pack, || out().map(|n| notes = n))?;
     // only empty folders go, the deepest first
     for d in pack.ancestors().skip(1).take(2) {
         let _ = std::fs::remove_dir(d);
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// Puts the peds in `out` in the mods folder `root`, or says how they get in the game.

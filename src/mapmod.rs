@@ -23,6 +23,8 @@ use vicerpf_core::write;
 /// The pack's name: a folder of one letter, as the game's own.
 const PACK: &str = "v";
 const PACK_FILE: &str = "own/rpf/pack/v/v.rpf";
+/// Where it goes in a mods folder.
+pub(crate) const IN_MODS: &str = "rpf/pack/v/v.rpf";
 const INSTALL: &str = "package/appdata0.rpf/install.dat.patch.json";
 const MANIFEST: &str = "package/vicerpf-mod.json";
 /// Where the pictures of props go.
@@ -1135,6 +1137,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
         "description": format!("Adds the map {set} at {}", at(spot.at)),
         "build": build,
         "files": in_package,
+        "pack": crate::mods::sha256(&files[PACK_FILE]),
     });
     files.insert(MANIFEST.into(), format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes());
     let with = props.values().flatten().filter(|p| p.solid.is_some()).count();

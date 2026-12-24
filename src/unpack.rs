@@ -16,7 +16,8 @@ pub(crate) enum Unpacked {
     NoRoom(String),
 }
 
-/// Puts a folder in the place of each `.rar` and `.7z` in `dir` that can be read. `work` is a folder on the same drive
+/// Puts a folder in the place of each `.rar` and `.7z` in `dir` that can be read. `dir` has to be a copy of our own, never
+/// the player's folder: an archive that is unpacked, unsafe or too big is deleted. `work` is a folder on the same drive
 /// that is not there yet. `room` says why there is no room for so many bytes.
 pub(crate) fn all(dir: &Path, work: &Path, room: &dyn Fn(u64) -> Option<String>) -> Result<Unpacked> {
     let mut archives = Vec::new();
@@ -168,7 +169,7 @@ pub(crate) mod tests {
             let mut h = [0u8; 512];
             h[..name.len()].copy_from_slice(name.as_bytes());
             h[100..108].copy_from_slice(b"0000644\0");
-            h[108..124].copy_from_slice(b"0000000\00000000\0");
+            h[108..124].copy_from_slice(b"0000000\x000000000\0");
             let len = if *kind == b'2' { 0 } else { b.len() };
             h[124..136].copy_from_slice(format!("{len:011o}\0").as_bytes());
             h[136..148].copy_from_slice(b"00000000000\0");
