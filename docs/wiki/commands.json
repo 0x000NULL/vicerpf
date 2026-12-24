@@ -1041,7 +1041,7 @@
     {
      "name": "--gta5 <GTA5>",
      "text": "A folder with files you exported from your own GTA V (.ydr, .ytyp, .ytd, .ybn and gtxd.meta or gtxd.ymt), for the models, pictures and collision that the mod uses and does not have. Only the ones it needs are taken",
-     "since": "next"
+     "since": "0.12.0"
     },
     {
      "name": "--name <NAME>",
@@ -1076,7 +1076,7 @@
     {
      "name": "--no-lamps",
      "text": "Hang no lamps. Without this and --lamp, one hangs at each light of the mod that is right under a ceiling of its own model",
-     "since": "next"
+     "since": "0.12.0"
     },
     {
      "name": "-o, --out <OUT>",

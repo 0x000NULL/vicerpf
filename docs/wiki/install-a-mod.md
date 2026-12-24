@@ -247,7 +247,7 @@ vicerpf takes these, as a zip or a folder:
 
 The window takes only the zip. For a folder use [the command line](install-from-a-command-line.md).
 
-An `.asi` or `.lua` mod is for ViceHook. A package made for OpenIV is for an older game and doesn't work in GTA VI. A mod for GTA V has to be converted first, and only some kinds can be. The window does that when you [drop the mod on it](gta5-window.md). Since next.
+An `.asi` or `.lua` mod is for ViceHook. A package made for OpenIV is for an older game and doesn't work in GTA VI. A mod for GTA V has to be converted first, and only some kinds can be. The window does that when you [drop the mod on it](gta5-window.md). Since 0.12.0.
 
 ## What to expect
 

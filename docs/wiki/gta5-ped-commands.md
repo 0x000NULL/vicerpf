@@ -94,7 +94,7 @@ For a ped of many pieces it says what it didn't take:
 
 The kinds of pieces are `head`, `berd`, `hair`, `uppr`, `lowr`, `hand`, `feet`, `teef`, `accs`, `task`, `decl` and `jbib`. The ped wears one of each kind.
 
-Without `--wear` it picks the clothes like this. Since next:
+Without `--wear` it picks the clothes like this. Since 0.12.0:
 
 1. It starts with the lowest number of each kind.
 2. The ped's `.ymt` file says which clothes go together. If a piece doesn't go with the shirt or the trousers, the ped wears the next one that does. If the mod has an empty piece for that, it wears nothing there.
@@ -121,11 +121,11 @@ A folder with 2 peds was 7.3 MB.
 - Only files for GTA V Legacy: `.ydd` 165, `.yft` 162 and `.ytd` 13. The number is the file's resource version.
 - One ped can have 512 `.ydd` files, 2 GB unpacked and 16 textures. All its textures go in one picture of 1024 by 1024.
 - Hats, glasses, moving cloth, face expressions and the ped's own voice and behavior are left out.
-- Hair is cut along the edge of its strands, and single strands come out as locks. Since next. Up to 0.11.0 hair is solid.
+- Hair is cut along the edge of its strands, and single strands come out as locks. Since 0.12.0. Up to 0.11.0 hair is solid.
 - A cap logo, tattoo or badge gets the color under it where it's see-through. On a cap with a pattern you can see that color around the logo.
-- The bumps and the shine come from the mod's own pictures. Since next. If the `.ytd` doesn't have one, that piece is smooth or dull, and the command says which picture is missing.
-- A body with too many triangles for the game is made with fewer. Since next. One with more than 1,000,000 stops with an error.
-- Further away the ped has fewer triangles: 20,000 at most, then 8,000, then 4,000. Since next.
+- The bumps and the shine come from the mod's own pictures. Since 0.12.0. If the `.ytd` doesn't have one, that piece is smooth or dull, and the command says which picture is missing.
+- A body with too many triangles for the game is made with fewer. Since 0.12.0. One with more than 1,000,000 stops with an error.
+- Further away the ped has fewer triangles: 20,000 at most, then 8,000, then 4,000. Since 0.12.0.
 - The game's files have room for 786 more peds. The most we made in one pack is 33.
 - What is new here for hair, logos, bumps, shine and triangles hasn't been seen in the game yet.
 - vicerpf can only fit people. An animal stops with an error.
@@ -299,8 +299,8 @@ For a ped of your own, give that folder to [`ped copy`](#ped-copy) with `--body`
 
 ### Limits
 
-- A body can have 65,535 triangles and 2,047 meshlets at most. A meshlet is a small group of triangles. Since next, a body with more is made with fewer triangles, and the command says so. Over 1,000,000 triangles, it stops.
-- For a ped of many pieces it takes the lowest number of each kind. Since next, it picks clothes that go together if the ped's `.ymt` is next to the `.ydd` and has the same name. There is no `--wear`.
+- A body can have 65,535 triangles and 2,047 meshlets at most. A meshlet is a small group of triangles. Since 0.12.0, a body with more is made with fewer triangles, and the command says so. Over 1,000,000 triangles, it stops.
+- For a ped of many pieces it takes the lowest number of each kind. Since 0.12.0, it picks clothes that go together if the ped's `.ymt` is next to the `.ydd` and has the same name. There is no `--wear`.
 - A ped can have 16 textures with `--picture`.
 - The donor's pictures for bumps and shine stay as they are.
 

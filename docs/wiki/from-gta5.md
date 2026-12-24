@@ -2,7 +2,7 @@
 
 GTA V mods don't run in GTA VI as they are. Cars, vans, bikes, peds, maps and handling can be converted. Scripts can't, and it's all early.
 
-The easy way is the window: drop the mod, press one button and start the game. [Add a GTA 5 mod to GTA 6 in the window](gta5-window.md) shows it. Since next.
+The easy way is the window: drop the mod, press one button and start the game. [Add a GTA 5 mod to GTA 6 in the window](gta5-window.md) shows it. Since 0.12.0.
 
 | Part of the mod | Can it come over? | Tried in the game |
 |---|---|---|
@@ -32,7 +32,7 @@ The window takes a `.zip`, an `.oiv`, a `dlc.rpf` or a folder of any of these mo
 | A `dlc.rpf` | A ped mod goes in as it is. For the others, take the files out with OpenIV first. |
 | A `.rar` or `.7z` | Unpack it first. |
 | Files from GTA V Enhanced | They stop with an error. Get the Legacy version of the mod. |
-| An encrypted archive | It can't be read. Take the files out with the tool you use for GTA V mods. Since next, `gta5 ls` and `gta5 addon-ped` leave it out with a warning if the mod has other files they can read. |
+| An encrypted archive | It can't be read. Take the files out with the tool you use for GTA V mods. Since 0.12.0, `gta5 ls` and `gta5 addon-ped` leave it out with a warning if the mod has other files they can read. |
 
 See what is in a mod before you start. This doesn't need the game:
 
@@ -56,8 +56,8 @@ In 0.9.9 an `.oiv` that also edits one of the game's own files stops with `an <a
 ## What you lose
 
 - **Cars, vans and bikes:** the sound, tuning parts, liveries and wraps. The new car has the sound and the tuning parts of the GTA VI car it's built on. Its tail lamps stay dark or glow weakly at night.
-- **Peds:** hats and glasses. Hair that is see-through in GTA V is cut along its strands, since next. Before that it's solid. A cap logo has no see-through parts.
-- **Maps:** see-through parts, decals, most lights, doors that open, sounds and water. An interior gets plain ceiling lamps where the mod has a light under the ceiling. Since next. Models that are GTA V's own aren't in the mod, so they're left out until you add them.
+- **Peds:** hats and glasses. Hair that is see-through in GTA V is cut along its strands, since 0.12.0. Before that it's solid. A cap logo has no see-through parts.
+- **Maps:** see-through parts, decals, most lights, doors that open, sounds and water. An interior gets plain ceiling lamps where the mod has a light under the ceiling. Since 0.12.0. Models that are GTA V's own aren't in the mod, so they're left out until you add them.
 - **Handling:** the grip curve. The two games store it in different ways.
 
 Each command says what it left out. Read that before you install.

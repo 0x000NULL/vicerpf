@@ -2,7 +2,7 @@
 
 Turn a GTA V add-on van or motorbike into a new one in GTA VI. This is early: one van and one bike have been driven in the game. The game's own vans and bikes stay as they are. Read [the limits](#limits) first.
 
-Don't want to type commands? [The window](gta5-window.md) does it with one button. Since next.
+Don't want to type commands? [The window](gta5-window.md) does it with one button. Since 0.12.0.
 
 ## Get ready
 

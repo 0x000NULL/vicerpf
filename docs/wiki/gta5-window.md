@@ -1,6 +1,6 @@
 # Add a GTA 5 mod to GTA 6 in the window
 
-Drop a GTA V car, van, motorbike, ped or handling file on vicerpf's window and press one button. You don't type any commands. Since next.
+Drop a GTA V car, van, motorbike, ped or handling file on vicerpf's window and press one button. You don't type any commands. Since 0.12.0.
 
 You can drop a map too, but [most downloaded maps are refused](#maps) in this version.
 

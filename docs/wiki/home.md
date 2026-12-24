@@ -25,7 +25,7 @@ Start with [Your first mod](first-mod.md). You change one picture in the pause m
 
 ## You have a GTA V mod
 
-[What converts and what doesn't](from-gta5.md) says what you can bring over. The easy way is to [drop it on the window](gta5-window.md). Since next.
+[What converts and what doesn't](from-gta5.md) says what you can bring over. The easy way is to [drop it on the window](gta5-window.md). Since 0.12.0.
 
 With commands you have more options. Follow the guide for it:
 

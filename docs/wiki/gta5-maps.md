@@ -2,7 +2,7 @@
 
 Put the place from a GTA V map mod, such as a garage or a house, at a spot you pick in GTA VI. The game's own places stay as they are. This is early, so check [what to expect](#what-to-expect) first.
 
-Don't want to type commands? [The window](gta5-window.md#maps) can do it with one button, but it refuses most downloaded maps in this version. Since next.
+Don't want to type commands? [The window](gta5-window.md#maps) can do it with one button, but it refuses most downloaded maps in this version. Since 0.12.0.
 
 ## Get ready
 
@@ -164,7 +164,7 @@ If you want them, take them from your own copy of GTA V:
 
 It only takes the files the map uses, so `my-gta5` can have more in it. The mod's own files come first. Then it prints what is still missing, so you can go again.
 
-`--gta5` is new. Since next. It hasn't been tried in the game yet. With an older vicerpf, put the files in `my-map`.
+`--gta5` is new. Since 0.12.0. It hasn't been tried in the game yet. With an older vicerpf, put the files in `my-map`.
 
 Those models are Rockstar's, not the mod author's and not yours. Keep a map with them in it for yourself.
 
@@ -199,7 +199,7 @@ If you didn't save it, open **Teleport**, **Places (the map's regions)**, **Go t
 
 If you end up under the floor or in a wall, use **Up 5 m** on the **Teleport** page. **No-clip** on the same page lets you fly around the map.
 
-GTA VI's own light doesn't reach into an interior. The command hangs ceiling lamps where the mod has a light right under the ceiling. Since next. If a room is dark, go about 400 m away and come back. That helped in our runs.
+GTA VI's own light doesn't reach into an interior. The command hangs ceiling lamps where the mod has a light right under the ceiling. Since 0.12.0. If a room is dark, go about 400 m away and come back. That helped in our runs.
 
 If a room has no lamp at all, convert the map again with [`--lamp`](gta5-map-commands.md#lamps) and a point at its ceiling.
 

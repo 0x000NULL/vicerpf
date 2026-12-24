@@ -4,7 +4,7 @@ Turn a GTA V add-on ped into a new ped in GTA VI, from the mod's zip, .oiv, dlc.
 
 A ped is a person in the game. The new one has its own name, and none of the game's own peds change. This is for story mode only.
 
-Don't want to type commands? [The window](gta5-window.md) does it with one button. Since next.
+Don't want to type commands? [The window](gta5-window.md) does it with one button. Since 0.12.0.
 
 Since 0.11.0. Every option and its values are on [Ped commands](gta5-ped-commands.md).
 
@@ -229,10 +229,10 @@ What was tried: 30 converted peds were spawned in one run of the game, under lar
 
 What looks wrong now:
 
-- Hair is solid where it should be see-through. Since next, it's cut along its strands.
-- A logo on a cap loses its see-through part. Since next, it gets the color of the cap there.
-- A shirt can poke through the jacket over it. Since next, the command picks clothes that go together, if the mod has a `.ymt` file that says which do.
-- The head and the hands can have another skin tone. Since next, the hands get the head's skin if the mod has it.
+- Hair is solid where it should be see-through. Since 0.12.0, it's cut along its strands.
+- A logo on a cap loses its see-through part. Since 0.12.0, it gets the color of the cap there.
+- A shirt can poke through the jacket over it. Since 0.12.0, the command picks clothes that go together, if the mod has a `.ymt` file that says which do.
+- The head and the hands can have another skin tone. Since 0.12.0, the hands get the head's skin if the mod has it.
 - One dark vest had small light spots. It was almost pure black.
 
 The new parts for hair, logos, hands and clothes haven't been seen in the game yet.

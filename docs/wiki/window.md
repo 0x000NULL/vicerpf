@@ -4,7 +4,7 @@ vicerpf's window shows every file in the game's archives. You search, look, save
 
 Your game folder is only read. What you change is kept apart until you build it into a mod.
 
-Have a GTA V mod? The window can [convert and install it](gta5-window.md). Since next.
+Have a GTA V mod? The window can [convert and install it](gta5-window.md). Since 0.12.0.
 
 ## Open it
 

@@ -51,15 +51,15 @@ vicerpf gta5 addon-map my-map --game "D:\Games\GTA6" --name my_place --at=-2436,
 | `--from <x,y,z>` | the middle of the map, at its lowest height | The point of the GTA V map that lands on `--at`. |
 | `--turn <degrees>` | 0 | Turns the map anticlockwise, seen from above. |
 | `--skip <name>` | nothing | A file or folder of the mod to leave out. Capitals don't matter. Can be given more than once. |
-| `--gta5 <folder>` | none | A folder with files you exported from your own GTA V. It takes the ones the map uses and the mod doesn't have. Since next. |
+| `--gta5 <folder>` | none | A folder with files you exported from your own GTA V. It takes the ones the map uses and the mod doesn't have. Since 0.12.0. |
 | `--lamp <x,y,z>` | see [Lamps](#lamps) | Hangs one of the game's ceiling lamps at a point of GTA VI, in place of the ones the command finds a spot for. Can be given more than once. |
-| `--no-lamps` | off | Hangs no lamps. Since next. |
+| `--no-lamps` | off | Hangs no lamps. Since 0.12.0. |
 
 ### Lamps
 
 An interior is dark without lamps, also by day. GTA VI's own light doesn't reach into it.
 
-Since next, the command hangs one of the game's ceiling lamps at each light of the mod that is right under a ceiling. The ceiling has to be in the same model as the light, at most 1 m above it. It hangs up to 128.
+Since 0.12.0, the command hangs one of the game's ceiling lamps at each light of the mod that is right under a ceiling. The ceiling has to be in the same model as the light, at most 1 m above it. It hangs up to 128.
 
 - They are all the same white lamp. Each one lights about 5 m around it.
 - The housing of a street lamp or a wall lamp counts as a ceiling too. So a lamp outdoors can get one.
@@ -71,7 +71,7 @@ In the game the lamps lit the rooms of a house at night. In some runs, lamps wer
 
 ### Files from your own GTA V
 
-A map mod often uses models, pictures and collision that are GTA V's own. Export those from your GTA V with a tool such as OpenIV, and give the folder with `--gta5`. [The guide](gta5-maps.md#models-that-are-gta-vs-own) has the steps. Since next.
+A map mod often uses models, pictures and collision that are GTA V's own. Export those from your GTA V with a tool such as OpenIV, and give the folder with `--gta5`. [The guide](gta5-maps.md#models-that-are-gta-vs-own) has the steps. Since 0.12.0.
 
 - It reads plain `.ydr`, `.ytyp`, `.ytd` and `.ybn` files, and `gtxd.meta` or `gtxd.ymt`. Folders inside it are read too. It never opens GTA V's own archives.
 - Take the `.ytyp` and gtxd files along. A `.ytyp` says which pictures and collision a model has. A gtxd file says where the rest of its pictures are. Without them, more parts are grey.
