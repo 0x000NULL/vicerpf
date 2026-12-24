@@ -1075,7 +1075,7 @@
     },
     {
      "name": "--no-lamps",
-     "text": "Hang no lamps. Without this and --lamp, one hangs at each light of the mod that is right under a ceiling of its own model",
+     "text": "Hang no lamps. Without this and --lamp, one hangs at each light of the mod that is right under a ceiling of its own model, and more in rooms that are still dark",
      "since": "0.12.0"
     },
     {

@@ -9,6 +9,7 @@ use crate::model::Geometry;
 use crate::newped::{archive, archive_with, item, named, pack_installed, pack_texts, write_folder};
 use crate::place::{self, Box3, Spot};
 use crate::psin::Dict;
+use crate::rooms::Shape;
 use crate::texture::{self, Image, Px, Texture};
 use crate::world::R;
 use crate::ymap::{self, Archetype, Entity, Map, Types};
@@ -52,7 +53,7 @@ const LAMP_TYPES: (&str, &str) = ("levels.rpf/levels/americas/props/lighting/am_
 /// How far above a light of the mod its lamp's ceiling can be. In two real mods it is 0.03 to 0.45 m. The ceiling is any
 /// part of the light's own model, so the housing of a street or wall lamp counts as one too.
 const CEILING: f32 = 1.0;
-/// The most lamps that are hung without being asked for.
+/// The most lamps that are hung without being asked for, at the mod's lights and in its rooms.
 const MOST_LAMPS: usize = 128;
 
 /// The prop's texture parameters: colour, normal map, and the one for shine. All three are changed.
@@ -123,12 +124,20 @@ pub struct Ask<'a> {
     pub turn: f32,
     /// folders and files of the mod to leave out, by name
     pub skip: &'a [String],
-    /// where to hang a lamp of the game, in GTA VI. Without any, one hangs at each light of the mod that is under a ceiling
+    /// where to hang a lamp of the game, in GTA VI. Without any, one hangs at each light of the mod that is under a ceiling,
+    /// and more where its rooms are dark
     pub lamps: &'a [[f32; 3]],
     pub no_lamps: bool,
     /// keep the ground that is far from the models too
     pub whole_ground: bool,
     pub out: &'a Path,
+}
+
+/// What `addon` has to say about the map it made.
+pub struct Added {
+    pub refuse: Vec<Refuse>,
+    /// a spot on its floor under the open sky, in whole metres
+    pub go: Option<[f32; 3]>,
 }
 
 /// Something wrong with a map that was made, for which the window does not take it.
@@ -767,10 +776,9 @@ struct Floor {
     size: [f32; 3],
 }
 
-/// The floors that `props` show, over the collision `held` of the map and what is in the props.
-fn floors(m: &Mod, stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, held: &[Face]) -> Result<Vec<Floor>> {
-    let mut ground = Ground::default();
-    held.iter().try_for_each(|f| ground.add(f))?;
+/// Gives `see` what you can stand on: the collision `held` of the map, and what is in the props.
+fn stood_on(stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, held: &[Face], mut see: impl FnMut(&Face) -> Result<()>) -> Result<()> {
+    held.iter().try_for_each(&mut see)?;
     for (model, l) in props {
         for p in l.iter().filter(|p| p.solid.is_some()) {
             let at = R { d: &p.blocks, virt: p.virt }.ptr(INSIDE)?.context("its collision is gone")?;
@@ -781,10 +789,17 @@ fn floors(m: &Mod, stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piec
                     triangles: Vec::new(),
                     prims: o.prims.iter().map(|q| bound::Prim { radius: q.radius * s.scale[0].abs(), ..*q }).collect(),
                 });
-                tops(&there.collect::<Vec<_>>()).iter().try_for_each(|f| ground.add(f))?;
+                tops(&there.collect::<Vec<_>>()).iter().try_for_each(&mut see)?;
             }
         }
     }
+    Ok(())
+}
+
+/// The floors that `props` show, over the collision `held` of the map and what is in the props.
+fn floors(m: &Mod, stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, held: &[Face]) -> Result<Vec<Floor>> {
+    let mut ground = Ground::default();
+    stood_on(stands, spot, props, held, |f| ground.add(f))?;
     let mut out = Vec::new();
     for (model, l) in props.iter().filter(|x| !x.1.is_empty()) {
         let mut size = [0.0; 3];
@@ -794,6 +809,21 @@ fn floors(m: &Mod, stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piec
             }
         }
         out.push(Floor { model: m.models[model].0.clone(), size });
+    }
+    Ok(out)
+}
+
+/// The map as the rooms are looked for in. `unseen` is what is left out of the props, such as glass.
+fn shape(stands: &[Stand], spot: &Spot, props: &BTreeMap<u32, Vec<Piece>>, unseen: &HashMap<u32, Vec<Face>>, held: &[Face], around: Box3) -> Result<Shape> {
+    let mut out = Shape::new(around);
+    stood_on(stands, spot, props, held, |f| out.hold(f))?;
+    for s in stands {
+        for f in props.get(&s.model).into_iter().flatten().flat_map(|p| &p.faces) {
+            out.show(&f.map(|v| put(s, spot, v)), false)?;
+        }
+        for f in unseen.get(&s.model).into_iter().flatten() {
+            out.show(&f.map(|v| put(s, spot, v)), true)?;
+        }
     }
     Ok(out)
 }
@@ -1086,8 +1116,8 @@ fn many(n: usize, what: &str) -> String {
 }
 
 /// `vicerpf gta5 addon-map`: the mod in `ask.folder` as a pack and a package in the folder `ask.out`. Gives what is
-/// wrong with it. An `OnlyStock` when there is no map to make.
-pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<Refuse>> {
+/// wrong with it, and where to go to see it. An `OnlyStock` when there is no map to make.
+pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Added> {
     let (game, set, out) = (ask.game, ask.name, ask.out);
     ensure!((1..=24).contains(&set.len()) && set.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'), "--name {set}: use 1 to 24 of a to z, 0 to 9 and _");
     crate::mcp::out_allowed(game, out)?;
@@ -1301,12 +1331,28 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<Refuse>> {
         named(ctx, name, blocks, virt)
     };
     let mut spots = ask.lamps.to_vec();
-    if spots.is_empty() && !ask.no_lamps {
+    let (own, mut in_rooms) = (spots.is_empty() && !ask.no_lamps, 0);
+    if own {
         spots = hung(&stands, &lights).into_iter().map(|p| spot.point(p)).collect();
-        if spots.len() > MOST_LAMPS {
-            spots.truncate(MOST_LAMPS);
-            notes.push(format!("the mod has more than {MOST_LAMPS} ceiling lights, and only the first {MOST_LAMPS} got a lamp"));
+    }
+    let go = match shape(&stands, &spot, &props, &unseen, &held, b) {
+        Ok(s) => {
+            let rooms = s.rooms();
+            if own {
+                let more = rooms.lamps(&spots);
+                in_rooms = more.len().min(MOST_LAMPS.saturating_sub(spots.len()));
+                spots.extend(more);
+            }
+            rooms.go()
         }
+        Err(e) => {
+            notes.push(format!("its rooms were not looked for, so some can be dark: {e:#}"));
+            None
+        }
+    };
+    if own && spots.len() > MOST_LAMPS {
+        spots.truncate(MOST_LAMPS);
+        notes.push(format!("the map has room for more than {MOST_LAMPS} lamps, and only {MOST_LAMPS} are in, so some of it is dark"));
     }
     if !spots.is_empty() {
         let [stock] = place::starts(ctx, game, [LAMP_TYPES])?;
@@ -1387,7 +1433,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<Refuse>> {
         crate::emit(&mut std::io::stdout(), serde_json::json!({
             "written": out, "name": set, "from": spot.from, "at": spot.at, "turn": spot.turn, "low": b.0, "high": b.1, "props": count, "placed": placed.notes.placed,
             "pictures": used, "collision": solid.len(), "solid_props": with, "ground": { "all": ground.0, "kept": ground.1 },
-            "floor": floor_sizes(floor.iter().fold([0.0; 3], |a, f| plus(a, f.size))), "refuse": refuse.iter().map(Refuse::json).collect::<Vec<_>>(), "lamps": spots.len(), "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5, "notes": &notes,
+            "floor": floor_sizes(floor.iter().fold([0.0; 3], |a, f| plus(a, f.size))), "refuse": refuse.iter().map(Refuse::json).collect::<Vec<_>>(), "lamps": spots.len(), "lamps_in_rooms": in_rooms, "go": go, "left_out": left, "not_placed": idle, "missing_models": missing, "missing_pictures": lacking, "from_gta5": from_gta5, "notes": &notes,
         }))?;
     } else {
         let [models, ground, maps, types, textures] = m.counts;
@@ -1403,7 +1449,11 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<Refuse>> {
         println!("  in GTA VI it goes from {} to {}", b.0.map(|v| format!("{v:.1}")).join(","), b.1.map(|v| format!("{v:.1}")).join(","));
         println!("  the point {} of the GTA V map is now at {}, turned {} degrees", at(spot.from), at(spot.at), spot.turn);
         if !spots.is_empty() {
-            println!("  {} of the game{}", many(spots.len(), "lamp"), if ask.lamps.is_empty() { ", where the mod has its ceiling lights" } else { "" });
+            let at = format!(": {} at the mod's own ceiling lights, {in_rooms} more in its rooms", spots.len() - in_rooms);
+            println!("  {} of the game{}", many(spots.len(), "lamp"), if own { at } else { String::new() });
+        }
+        if let Some(p) = go {
+            println!("  to see it, go to {}", p.map(|c| format!("{c}")).join(" "));
         }
         left.iter().for_each(|(why, n)| println!("  left out: {n} {why}"));
         notes.iter().for_each(|n| println!("  {n}"));
@@ -1411,7 +1461,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<Refuse>> {
         println!("  1. copy the folder {} into your mods folder. If that has a pack{}{PACK} from another map, stop: the new one would take its place", out.join("own").join("rpf").display(), std::path::MAIN_SEPARATOR);
         println!("  2. vicerpf mod install \"{}\" \"{}\"", game.display(), out.join("package").display());
     }
-    Ok(refuse)
+    Ok(Added { refuse, go })
 }
 
 /// Why there is no map to build. A map of GTA V's props alone ends here, so all of them are named.

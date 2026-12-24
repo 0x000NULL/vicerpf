@@ -1696,9 +1696,11 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   command names the models that no map of the mod places. Export the `.ymap` that has them into the mod's folder.
 - An interior comes as its models and its collision, not as rooms. GTA VI's own light does not reach into it, so it is
   dark without lamps, also by day. The command hangs one of the game's ceiling lamps at each light of the mod that has a
-  ceiling at most 1 m above it in the same model, up to 128. They are all the same white lamp, and each lights about 5 m
-  around it. The housing of a street or wall lamp counts as a ceiling too, so such a lamp outdoors can get one. A light
-  in another model than the ceiling gets none.
+  ceiling at most 1 m above it in the same model. Then it looks for rooms: a floor you can walk on, a ceiling 2 to 8 m
+  above it, and walls or glass around most of it. What the mod's own lights leave dark there gets more lamps under the
+  ceiling. Each room gets one before any gets two, up to 128 in all. They are all the same white lamp, and each lights
+  about 5 m around it. The housing of a street or wall lamp counts as a ceiling too, so such a lamp outdoors can get one.
+  The lamps for dark rooms have not been tried in the game yet.
   `--no-lamps` hangs none. `--lamp x,y,z` hangs one where you say, in place of those, and you can give it more than once.
   The point is one of GTA VI, at the ceiling. In the game, the lamps lit the rooms of a house at night, both the ones hung
   with `--lamp` and the ones at the spots the command finds. In our last run, all 7 rooms were lit on the first
@@ -1712,6 +1714,10 @@ vicerpf gta5 addon-map "C:\Mods\my place" --game "C:\Games\GTA6" --name my_place
   `WARNING:` says where you could fall through: a model with more than 20 square metres of floor and nothing under over
   half of it, or a `.ybn` that is left out. The check doesn't look at the floors of models that are left out. The window
   doesn't add a map with such a line, or one with collision more than 50 m past its models.
+- The last lines have a spot to go to, in whole metres: open floor of the map near its largest room, with nothing of the
+  map above it. When only a roof is open, it is on the roof. There is no line when the command finds no such spot. With
+  `--json` it is `go`, three numbers or null, and `lamps_in_rooms` says how many of the `lamps` are not at a light of the
+  mod. The spot has not been tried in the game yet.
 - With `--json`, `refuse` lists each reason the window would not add the map. Every one has a `why` and the `text`:
   `unreadable` and `not_near` have the `file` that is left out, `too_far` has the `file` and how many metres it is `past`
   the models, `bare_floor` has the `models`, each with its `name`, `all` its square metres of floor and how many are `bare`, and

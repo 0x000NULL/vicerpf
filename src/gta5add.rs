@@ -111,6 +111,8 @@ pub(super) struct Made {
     name: String,
     /// how a car's body came over
     came: Option<Came>,
+    /// the spot on a map's floor to go to, when it has one
+    go: Option<[f32; 3]>,
     /// a folder outside the set's, which goes when this does
     _gone: Option<Gone>,
 }
@@ -397,9 +399,14 @@ fn differs(w: &Want, came: Option<Came>) -> Vec<String> {
     }
 }
 
-/// The spot to type to get to a map at `at`: beside it, not inside a wall.
-fn beside(at: [f32; 3]) -> String {
-    [at[0] - 13.8, at[1], (at[2] * 10.0).ceil() / 10.0].map(|v| format!("{v:.1}").trim_end_matches(".0").to_string()).join(" ")
+/// Where to go for a map at `at` without a spot of its own: beside it, not inside a wall.
+fn beside(at: [f32; 3]) -> [f32; 3] {
+    [at[0] - 13.8, at[1], (at[2] * 10.0).ceil() / 10.0]
+}
+
+/// A spot as you type it in the game.
+fn typed(at: [f32; 3]) -> String {
+    at.map(|v| format!("{v:.1}").trim_end_matches(".0").to_string()).join(" ")
 }
 
 fn downloads() -> Option<PathBuf> {
@@ -448,7 +455,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
         Ok(p)
     };
     let out = work.join(&w.name);
-    let plain = |out: PathBuf| Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, _gone: None };
+    let plain = |out: PathBuf| Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, _gone: None };
     match &w.item.from {
         Source::Vehicle { meta, handling, yft, hi, model } => {
             let [y] = files(dir, [yft])?;
@@ -481,14 +488,14 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
             }
-            let refuse = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out: &out })?;
+            let mapmod::Added { refuse, go } = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, whole_ground: false, out: &out })?;
             // GTA V's ground under the map would lie over the whole place
             let far = refuse.iter().find(|r| r.why == mapmod::Why::TooFar);
             if let Some(r) = far.or(refuse.first()) {
                 let why = if far.is_some() { "This map brings GTA V's own ground along, so it can't be added." } else { "You could fall through this map, so it can't be added." };
                 return Err(fail(why, Some(r.text.clone())));
             }
-            Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, _gone: None })
+            Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), came: None, go, _gone: None })
         }
         Source::Ped { at } => {
             // on the drive of the kept ones, so that it can take their place at once
@@ -505,7 +512,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             }
             let to = if w.base == "a woman" { "a_f_y_aa_genpop_casual_mixed_mid_00" } else { "cs_ricardo_diaz" };
             ydd::addon(ctx, &ydd::Addon { install: None, ped: &dir.join("in"), pick: Some(at), all: false, to: Some(to), name: Some(&w.name), wear: &[], yft: None, ytd: None, game, out: &copy })?;
-            Ok(Made { package: copy.join("package"), dir: copy, pack: None, name: w.name.clone(), came: None, _gone: Some(gone) })
+            Ok(Made { package: copy.join("package"), dir: copy, pack: None, name: w.name.clone(), came: None, go: None, _gone: Some(gone) })
         }
     }
 }
@@ -820,7 +827,7 @@ impl App<'_> {
                 put(Added::Mod { name: made.name.clone() });
             }
         }
-        let go = (w.item.kind == "map").then(|| beside(w.at));
+        let go = (w.item.kind == "map").then(|| typed(made.go.unwrap_or_else(|| beside(w.at))));
         Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w, made.came), "go": go }), dir))
     }
 
@@ -1061,7 +1068,7 @@ mod tests {
 
     fn a_car(dir: &Path, w: &Want, files: &[(&str, &[u8])]) -> Result<Made> {
         let out = a_mod(&dir.join("work"), &w.name, files);
-        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, _gone: None })
+        Ok(Made { dir: out.clone(), package: out, pack: None, name: w.name.clone(), came: None, go: None, _gone: None })
     }
 
     fn change(package: &Path, with: impl FnOnce(&mut Value)) {
@@ -1100,7 +1107,7 @@ mod tests {
             m["peds"] = json!(peds);
             m["pack"] = mods::sha256(pack.as_bytes()).into();
         });
-        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, _gone: Some(Gone(new)) })
+        Ok(Made { package: dir.join("package"), dir, pack: None, name: w.name.clone(), came: None, go: None, _gone: Some(Gone(new)) })
     }
 
     fn never(_: &Path, w: &Want) -> Result<Made> {
@@ -1262,8 +1269,10 @@ mod tests {
         assert_eq!(snapshot(&f.root), none);
         assert!(!f.root.join("rpf/pack").exists());
 
+        // the converter's own spot goes before that
         let id = found(&app, &map());
-        add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO));
+        let v = add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| Ok(Made { go: Some([-176.0, 1722.0, 28.0]), ..a_map(d, w, HELLO)? }));
+        assert_eq!(v["added"][0]["go"], "-176 1722 28", "{v}");
         let one = snapshot(&f.root);
         let id = found(&app, &map());
         let next = json!([{ "n": 0, "name": "next" }]);
@@ -1622,7 +1631,7 @@ mod tests {
         assert_eq!(no_room("C:", 6, None), None);
         assert_eq!(no_room("C:", 6, Some(6 * GB - 1)).unwrap(), "Drive C: needs 6 GB free, it has 5 GB.");
         assert_eq!(no_room("C:", 1, Some(5)).unwrap(), "Drive C: needs 1 GB free, it has less than 1 GB.");
-        assert_eq!(beside([-2426.2, -5771.2, 3.12]), "-2440 -5771.2 3.2");
+        assert_eq!(typed(beside([-2426.2, -5771.2, 3.12])), "-2440 -5771.2 3.2");
         assert_eq!(said(&Cancelled.into()), start());
         assert_eq!(said(&anyhow::Error::from(Refused("no".into())).context("more"))["why"], "no");
         // a map that only moves GTA V's own objects says so

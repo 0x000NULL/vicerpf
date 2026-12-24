@@ -23,20 +23,20 @@ const FEW: usize = 8;
 /// with more parts than the third number is too long for halves to be of use.
 const MOST: usize = 200_000_000;
 const MOST_CELLS: usize = 10_000_000;
-const MOST_SLOTS: usize = 30_000_000;
+pub const MOST_SLOTS: usize = 30_000_000;
 const WIDEST: usize = 40_000;
 
 /// The cells the floors are looked up in, across and up.
-const COLUMN: f32 = 0.5;
-const LAYER: f32 = 0.25;
+pub const COLUMN: f32 = 0.5;
+pub const LAYER: f32 = 0.25;
 /// Collision holds a floor from this far above it to this far below.
 const ABOVE: f32 = 0.3;
 const BELOW: f32 = 1.0;
 /// Counted too, but nothing goes by it: collision that is no further below than this.
 const CLOSE: f32 = 0.3;
 /// Steeper than this is no floor (the height of a normal of length 1), and steeper than this holds nothing.
-const FLOOR: f32 = 0.7;
-const HOLDS: f32 = 0.5;
+pub const FLOOR: f32 = 0.7;
+pub const HOLDS: f32 = 0.5;
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|k| a[k] - b[k])
@@ -76,7 +76,7 @@ fn middles(f: Face, n: usize) -> impl Iterator<Item = [f32; 3]> {
 
 /// Counts what is looked at.
 #[derive(Default)]
-struct Budget(usize);
+pub struct Budget(usize);
 
 impl Budget {
     fn take(&mut self, n: usize) -> Result<()> {
@@ -86,11 +86,11 @@ impl Budget {
     }
 }
 
-const LARGE: &str = "the map is too large to look for its floors";
+pub const LARGE: &str = "the map is too large to look for its floors";
 
 /// Gives `see` the middles of the parts of `f`, none longer than `step`, each with its share of the whole. A long or thin
 /// triangle is halved first, and halves that `skip` says are not looked at.
-fn look(f: &Face, step: f32, budget: &mut Budget, skip: impl Fn(&Face) -> bool, mut see: impl FnMut([f32; 3], f32)) -> Result<()> {
+pub fn look(f: &Face, step: f32, budget: &mut Budget, skip: impl Fn(&Face) -> bool, mut see: impl FnMut([f32; 3], f32)) -> Result<()> {
     let mut todo = vec![(*f, 1.0)];
     while let Some((f, share)) = todo.pop() {
         if skip(&f) {
@@ -132,7 +132,7 @@ fn away(a: &Box3, b: &Box3) -> bool {
     (0..3).any(|k| b.1[k] < a.0[k] - 2.0 * CELL || b.0[k] > a.1[k] + 2.0 * CELL)
 }
 
-fn box_of(f: &Face) -> Box3 {
+pub fn box_of(f: &Face) -> Box3 {
     f.iter().fold(place::NOTHING, |b, p| place::join(b, (*p, *p)))
 }
 
@@ -271,7 +271,7 @@ pub struct Ground {
     budget: Budget,
 }
 
-fn slot(p: [f32; 3]) -> [i32; 3] {
+pub fn slot(p: [f32; 3]) -> [i32; 3] {
     [p[0] / COLUMN, p[1] / COLUMN, p[2] / LAYER].map(|c| c.floor() as i32)
 }
 

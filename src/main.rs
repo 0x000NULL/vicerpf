@@ -63,6 +63,7 @@ mod psin;
 mod pso;
 mod rbf;
 mod refs;
+mod rooms;
 mod script;
 mod search;
 mod sound;
@@ -339,7 +340,7 @@ enum Gta5Cmd {
         #[arg(long, value_parser = place::spot, allow_hyphen_values = true)]
         lamp: Vec<[f32; 3]>,
         /// Hang no lamps. Without this and --lamp, one hangs at each light of the mod that is right under a
-        /// ceiling of its own model
+        /// ceiling of its own model, and more in rooms that are still dark
         #[arg(long, conflicts_with = "lamp")]
         no_lamps: bool,
         /// Keep all of the mod's ground. Without this only what is within about 1 m of its models goes in

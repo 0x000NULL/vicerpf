@@ -27,7 +27,7 @@ You need the newest [vicerpf](install.md), and a game that already runs in [your
 | You added | In ViceMenu |
 |---|---|
 | A car, van, bike or ped | Press F4, then **Spawn**, then **Spawn by name or key**. The last screen has the name, with a **Copy** button. |
-| A map | Press F4, then **Teleport**, **Places**, **Go to coordinates**. The last screen has the numbers. They can put you next to the map, on top of it or under it. **No-clip** on the **Teleport** page lets you fly to where you want to be. |
+| A map | Press F4, then **Teleport**, **Places**, **Go to coordinates**. The last screen has the numbers. They put you on the map's floor, or next to the map when the window finds no open floor. **No-clip** on the **Teleport** page lets you fly to where you want to be. |
 | A handling file | Nothing to spawn. Drive the car it changed. |
 
 Got more mods? Press **Add another**.

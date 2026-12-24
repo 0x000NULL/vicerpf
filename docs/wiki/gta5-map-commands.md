@@ -71,15 +71,20 @@ The cut hasn't been tried in the game yet.
 
 An interior is dark without lamps, also by day. GTA VI's own light doesn't reach into it.
 
-Since 0.12.0, the command hangs one of the game's ceiling lamps at each light of the mod that is right under a ceiling. The ceiling has to be in the same model as the light, at most 1 m above it. It hangs up to 128.
+The command hangs the game's ceiling lamps in two steps:
+
+1. One at each light of the mod that is right under a ceiling. Since 0.12.0. The ceiling has to be in the same model as the light, at most 1 m above it.
+2. More in rooms that are still dark. Since next. A room has a floor you can walk on, a ceiling 2 to 8 m above it, and walls or glass around most of it.
+
+Each room gets one before any gets two. It hangs up to 128 in all.
 
 - They are all the same white lamp. Each one lights about 5 m around it.
 - The housing of a street lamp or a wall lamp counts as a ceiling too. So a lamp outdoors can get one.
-- A light in another model than the ceiling gets none.
+- A hall that is open on one side may not count as a room. Then it gets no lamps from step 2.
 
 To pick the spots yourself, give `--lamp` once for each. The point is one of GTA VI, at the ceiling. Then only those are hung. `--no-lamps` hangs none.
 
-In the game the lamps lit the rooms of a house at night. In our last run, all 7 rooms were lit on the first visit, and again after the player had gone 480 m away and come back. That was one house.
+In the game the lamps lit the rooms of a house at night. In our last run, all 7 rooms were lit on the first visit, and again after the player had gone 480 m away and come back. That was one house. The lamps from step 2 haven't been in the game yet.
 
 ### Files from your own GTA V
 
@@ -164,7 +169,8 @@ my_place is in my_place: 14 new props, placed 42 times, 11 pictures, 1 collision
 | `no map of the mod places` | The model takes the place of one of GTA V's. Export the `.ymap` of GTA V that has it into the mod's folder, not the `--gta5` one. |
 | `so what they are on is plain grey` | Those pictures aren't in the mod. If they're GTA V's own, export the `.ytd` that has them and the gtxd file into the `--gta5` folder. |
 | `the --gta5 folder has pictures that don't agree, so none of them are used` | Two picture files of one name differ. Keep the one your game uses and move the other out. |
-| `the mod has more than 128 ceiling lights, and only the first 128 got a lamp` | The other lights have no lamp. |
+| `the map has room for more than 128 lamps, and only 128 are in` | Some of it is dark. Give the spots yourself with `--lamp`. |
+| `its rooms were not looked for, so some can be dark` | The map is too large for that. Only the mod's own lights got lamps. |
 | `some of it is made from GTA V's own files` | The map is for your own game. Don't share it. |
 | `is outside the map: --lamp takes a point of GTA VI` | The lamp is still made. Check the point against the box it prints. |
 
