@@ -2851,6 +2851,17 @@ pub(crate) mod tests {
             // the rebuilt archive is gone, so the game reads its own
             assert!(!root.join("rpf").join("a.rpf").exists());
         }
+        // a car that shares its archive goes: every file is as it was before it, and the list the mod loader reads has the
+        // write time of the archive that is there now
+        install(&ctx, &g, &root, &short, false).unwrap();
+        let was = snapshot(&root);
+        install(&ctx, &g, &root, &long, false).unwrap();
+        assert!(snapshot(&root) != was);
+        uninstall(&ctx, &g, &root, "car2").unwrap();
+        assert!(snapshot(&root) == was);
+        let m = std::fs::metadata(root.join("rpf").join("a.rpf")).unwrap();
+        let list = std::fs::read_to_string(root.join("rpf").join(modpack::SIGNED)).unwrap();
+        assert_eq!(list, format!("a.rpf\t{}\t{}\n", m.len(), modpack::filetime(&m).unwrap()));
         let _ = std::fs::remove_dir_all(dir);
     }
 
