@@ -439,6 +439,19 @@ with the code of 21e50ad: `mod install` took V10's billboards zip. Both runs rea
 exceptions, and the steel below the billboard's sign was 0.1306 and 0.1221 against 0.3871 and 0.4192 with no mod. Before
 the first launch, `mod install` refused a package with a path outside its folder.
 
+A release check for 0.10.0 (2026-12-23, larp 14:18 and 14:27, ViceHook 0.25.0 and vicerpf-modloader v0.2.6) did the same
+with the code of bf40df2: `mod install` took V10's billboards zip. Both runs read all three changed models and closed
+cleanly, and the steel below the billboard's sign was 0.1210 and 0.1973 against 0.3871 and 0.4192 with no mod. Before each
+launch, `mod install` refused a package with a path outside its folder and changed no file.
+
+A release check for 0.11.0 (2026-12-23, larp 16:20 and 16:29, ViceHook 0.25.0 and vicerpf-modloader v0.2.6) did the same
+with the code of 06c01e9: `mod install` took V10's billboards zip. Both runs read all three changed models and closed
+cleanly, and the steel below the billboard's sign was 0.1200 and 0.1882 against 0.3871 and 0.4192 with no mod. Before each
+launch, `mod install` refused a package with a path outside its folder and changed no file.
+
+Neither release check tested the `gta5` commands, the car copies or a newer ViceHook. In all four runs one picture is all
+black, about 60 seconds in, where the camera changes. There is no picture of that moment with no mod to compare it with.
+
 A launch on 2026-12-20 (larp 13:44, V43) installed V10's three billboards as sized resource files (`VRES`) with each
 block 4 KiB larger than the game's, from a zip. The game read all three and drew them: the steel below the sign was
 0.1274 against 0.3871 with no mod.
