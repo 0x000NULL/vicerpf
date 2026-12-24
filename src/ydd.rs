@@ -7,6 +7,7 @@ use crate::gta5::u32_at;
 use crate::model::{self, Bone, Geometry};
 use crate::modpack;
 use crate::pedfit::Fit;
+use crate::pedhair;
 use crate::pedmod;
 use crate::pedpicture;
 use crate::pedwrite::{self, Mesh};
