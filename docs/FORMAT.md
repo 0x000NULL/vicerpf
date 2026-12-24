@@ -4061,7 +4061,10 @@ count of 69,285 here did not say what it counted).
   9,280,459 data places, 8,895,373 start where the one before ended or one byte after (an even offset);
   the rest are padded: 322,468 tags 0xBD by 2 (to a multiple of 4), 57,859 tags 0x5C by 8, 4,430 tags 0x55
   by 2 to 14 (and 1 by 11), 194 tags 0x55 by 16 or more (to a multiple of 2,048), 47 tags 0xD9 and 39
-  tags 0x5A by 2, and 48 more tags 0x5C by 2 to 14. Given every file's own bytes for each tag, `import` lays 70,843 files (those up to
+  tags 0x5A by 2, and 48 more tags 0x5C by 2 to 14. By kind, the offset is always a multiple of 16 for a
+  music stream's data (3,781 of 3,781) and a PCM sound's (19 of 19), of 2,048 for a sound's of codec 0x02
+  or 0x05 (2,045 of 2,045), and of 4 for 0xBD (648,915 of 648,937), 0x5A and 0xD9; an Opus sound's data
+  starts at any even offset. Given every file's own bytes for each tag, `import` lays 70,843 files (those up to
   8 MiB) out as stored.
 - The u32 of bit 22 (0x400000) is where the part the game loads ends: in all 47 flagged files of 400
   sampled it is the end of one tag's data, and more data follows it. In vehicle.speed.wind.awc (98,672
@@ -4105,8 +4108,8 @@ stream; measured again from their own sound, 122 of 123 speech sounds land withi
 records (median per sound; the ignored test `awc::tests::loudness_records_measured_again_land_near_the_games`). A music stream is laid out again block by
 block, each block starting on a packet. Then the whole file is laid out again (src/awc.rs `relayout`):
 the header, each tag's bytes in the original's order, each after the one before with the smallest of
-the paddings 2, 4, 16 and 2,048 that puts the original's offset after the one before it (else the
-original's gap), and nothing after the last, so that no replaced byte remains and a replacement of the
+the paddings 2, 4, 16 and 2,048 that puts the original's offset after the one before it, but no less
+than its kind always has (else the original's gap), and nothing after the last, so that no replaced byte remains and a replacement of the
 same size gives the original's length (a music stream of 8 channels with every channel replaced by
 packets of the same count and size: the original's 66,374,416 bytes, differing only inside the packets;
 horns with a sound replaced by 5,000 samples and another by 30,000: 31,984 bytes more, the 32,000 of

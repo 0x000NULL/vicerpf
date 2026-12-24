@@ -463,18 +463,39 @@ type Repl = std::collections::BTreeMap<usize, Vec<u8>>;
 /// first at the header's end and each after the one before, up to the padding that puts it where the
 /// original has it, and nothing after the last. That padding is kept as the original has it: the
 /// smallest alignment of 2, 4, 16 and 2048 that puts the original's offset after the end of the extent
-/// before it (an even offset where they touched), else the gap itself (seen: 8 bytes before 57,859 tags
-/// 0x5C). A replacement of the same size therefore gives the original's offsets and length.
+/// before it (an even offset where they touched), but no less than what its kind always has (`aligned`),
+/// else the gap itself (seen: 8 bytes before 57,859 tags 0x5C). A replacement of the same size therefore
+/// gives the original's offsets and length.
 fn relayout(d: &[u8], all: &[(u32, Vec<Tag>)], repl: &Repl) -> Result<Vec<u8>> {
     let end = rd32(d, 12)? as usize;
     let tl: Vec<(Tag, usize, bool)> = all.iter().flat_map(|(_, l)| l.iter().map(|t| (*t, t.3, false))).collect();
     lay(d, d.get(..end).context("AWC header out of range")?.to_vec(), &tl, repl)
 }
 
+/// The alignment each tag's bytes have in every file of the package (`every_awc_layout`), by the tag's place
+/// in the header: 16 for a music stream's data (3,781) and a PCM sound's (19), 2 KiB for a sound's of codec
+/// 0x02 or 0x05 (2,045), 4 for 0xBD (all but 22 of 648,937), 0x5A and 0xD9, and 2 for the rest. Where the
+/// extents touch, the offsets alone don't show it.
+fn aligned(d: &[u8]) -> Result<std::collections::BTreeMap<usize, usize>> {
+    let mut m = std::collections::BTreeMap::new();
+    for (_, l) in tags(d)? {
+        let codec = l.iter().find(|t| t.0 == 0x76 && t.1 > 0x1C).and_then(|t| d.get(t.2 + 0x1C));
+        let data = match codec {
+            _ if l.iter().any(|t| t.0 == 0x48) => 16,
+            Some(0) => 16,
+            Some(2 | 5) => PAGE,
+            _ => 2,
+        };
+        m.extend(l.iter().map(|t| (t.3, if t.0 == 0x55 { data } else if matches!(t.0, 0xBD | 0x5A | 0xD9) { 4 } else { 2 })));
+    }
+    Ok(m)
+}
+
 /// `relayout` with a new header `out`: each tag of `tags` is (the tag in `d`, its place in `out`, new). A new
 /// tag is a copy of `d`'s and goes after the rest (its data at a 2 KiB page, as the package's sounds have it).
 fn lay(d: &[u8], mut out: Vec<u8>, tags: &[(Tag, usize, bool)], repl: &Repl) -> Result<Vec<u8>> {
     let mut was = rd32(d, 12)? as usize;
+    let least = aligned(d)?;
     // flag 0x400000's u32 (at 0x10) is where the part the game loads ends: the end of one tag's bytes, in
     // all 47 flagged banks of 400 sampled, the rest streamed. It moves with that tag.
     let (loaded, mut loaded_now) = (if rd32(d, 4)? & 0x40_0000 != 0 { Some(rd32(d, 0x10)? as usize) } else { None }, None);
@@ -489,15 +510,16 @@ fn lay(d: &[u8], mut out: Vec<u8>, tags: &[(Tag, usize, bool)], repl: &Repl) -> 
             None => d.get(t.2..t.2 + t.1).context("AWC tag out of range")?,
         };
         let at = out.len();
+        let own = least.get(&t.3).copied().unwrap_or(2);
         let off = match old {
             Some(o) => {
                 ensure!(o >= was, "AWC tags overlap, so the file cannot be laid out again");
                 let a = [2usize, 4, 16, 2048].into_iter().find(|&a| was.next_multiple_of(a) == o);
                 let gap = o - was;
                 was = o + t.1;
-                a.map_or(at + gap, |a| at.next_multiple_of(a))
+                a.map_or(at + gap, |a| at.next_multiple_of(if o % own == 0 { a.max(own) } else { a }))
             }
-            None => at.next_multiple_of(if new && t.0 == 0x55 { PAGE } else { 2 }),
+            None => at.next_multiple_of(if new && t.0 == 0x55 { PAGE } else { own }),
         };
         ensure!(bytes.len() < 1 << 28 && off < 1 << 28, "the AWC file would pass 256 MiB");
         out.resize(off, 0);
@@ -1191,12 +1213,12 @@ pub(crate) mod tests {
                     bump(format!("extents at the previous end rounded up to even {rule}"));
                     prev = prev.max(t.0 + t.1);
                 }
-                // each extent's smallest alignment (of 2, 4, 16, 2048) that puts it where it is; a data
-                // tag by its stream's form
+                // each extent's smallest alignment (of 2, 4, 16, 2048) that puts it where it is, and the
+                // largest its offset has; a data tag by its stream's form
                 let form = |data_at: usize| -> String {
                     all.iter().find(|(_, l)| l.iter().any(|t| t.2 == data_at && t.0 == 0x55)).map_or("?".into(), |(_, l)| match (l.iter().find(|t| t.0 == 0x48), l.iter().find(|t| t.0 == 0x76)) {
                         (Some(_), _) => "music".into(),
-                        (_, Some(h)) => format!("sound codec 0x{:02X}", d.get(h.2 + 0x1C).copied().unwrap_or(0xFF)),
+                        (_, Some(h)) => format!("sound codec 0x{:02X}", a.src.read_at(a.base + e.offset + h.2 as u64 + 0x1C, 1).map_or(0xFF, |b| b[0])),
                         _ => "?".into(),
                     })
                 };
@@ -1205,13 +1227,15 @@ pub(crate) mod tests {
                     let need = [2, 4, 16, 2048].into_iter().find(|&a| t.0 == prev.next_multiple_of(a));
                     let what = if t.2 == 0x55 { format!("0x55 of a {}", form(t.0)) } else { format!("0x{:02X}", t.2) };
                     bump(format!("alignment {}: {what}", need.map_or("none of 2 4 16 2048".to_string(), |a| a.to_string())));
+                    let own = [2048, 16, 4, 2, 1].into_iter().find(|&a| t.0 % a == 0).unwrap();
+                    bump(format!("offset a multiple of {own} and no more: {what}"));
                     prev = prev.max(t.0 + t.1);
                 }
             }
         }
         let mut v: Vec<_> = c.iter().collect();
         v.sort_by_key(|x| std::cmp::Reverse(*x.1));
-        for (k, n) in v.iter().take(70) {
+        for (k, n) in v.iter().take(120) {
             println!("{n:>9}  {k}");
         }
         assert!(!c.is_empty());
@@ -1629,6 +1653,32 @@ pub(crate) mod tests {
         // 0x55 shorter: everything after it comes forward, and no old byte remains
         r.insert(pos(0x55), vec![2; 20]);
         assert_eq!(places(&r), ([(0x40, 32), (0x60, 12), (0x70, 20), (0x84, 9), (0x90, 8)], 0x98));
+    }
+
+    /// Data that touches what is before it still starts at a multiple of what its kind always has, when the
+    /// table before it gets shorter: 16 for music and PCM, 2 KiB for codecs 0x02 and 0x05, 2 for Opus.
+    #[test]
+    fn data_keeps_its_kinds_alignment_when_a_table_before_it_shrinks() {
+        for (head, codec, data, last) in [(0x48u64, 0xFFu8, 0x7F0, 0x7F8), (0x76, 0, 0x7F0, 0x7F8), (0x76, 2, 0x800, 0x808), (0x76, 5, 0x800, 0x808), (0x76, 0x0B, 0x7EA, 0x7F4)] {
+            let mut d = b"ADAT".to_vec();
+            for v in [0xFF00_0001u32, 1, 0x34, 0x77 | 4 << 29] {
+                d.extend_from_slice(&v.to_le_bytes());
+            }
+            for (ty, size, at) in [(head, 0x20u64, 0x34u64), (0xA3, 0x7AC, 0x54), (0x55, 8, 0x800), (0xBD, 8, 0x808)] {
+                d.extend_from_slice(&(ty << 56 | size << 28 | at).to_le_bytes());
+            }
+            d.resize(0x810, 0);
+            d[0x34 + 0x1C] = codec;
+            let all = tags(&d).unwrap();
+            let table = all[0].1.iter().find(|t| t.0 == 0xA3).unwrap().3;
+            let places = |n: usize| {
+                let e = relayout(&d, &all, &Repl::from([(table, vec![1; n])])).unwrap();
+                let t = tags(&e).unwrap();
+                [0x55, 0xBD].map(|ty| t[0].1.iter().find(|x| x.0 == ty).unwrap().2)
+            };
+            assert_eq!(places(0x7AC), [0x800, 0x808], "tag {head:#x}, codec {codec}");
+            assert_eq!(places(0x7AC - 22), [data, last], "tag {head:#x}, codec {codec}");
+        }
     }
 
     /// A page that crosses a block's start is in both blocks, as the game's cutscene music has it: its packets
