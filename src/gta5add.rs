@@ -421,6 +421,9 @@ fn files<const N: usize>(dir: &Path, want: [&String; N]) -> Result<[Vec<u8>; N]>
     got.try_into().map_err(|_| anyhow::anyhow!("a file of the mod is gone"))
 }
 
+/// The folder a map's files are put into, beside the one that has the mod's name. A name has no dot, so no mod can have this one.
+const MAP_FILES: &str = "map.in";
+
 /// Converts `w` with the commands' code. `dir` is the set's folder, `root` the mods folder, `peds` where the peds are kept.
 fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) -> Result<Made> {
     let work = (0..).map(|n| dir.join("work").join(n.to_string())).find(|p| !p.exists()).unwrap();
@@ -460,7 +463,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             Ok(plain(out))
         }
         Source::Map { files: all } => {
-            let from = work.join("map");
+            let from = work.join(MAP_FILES);
             for (path, b) in all.iter().zip(gta5::take(&dir.join("in"), all)?) {
                 let p = under(&from, path.rsplit(['/', '\\']).next().unwrap_or(path))?;
                 std::fs::write(&p, b).with_context(|| format!("writing {}", p.display()))?;
@@ -1220,6 +1223,13 @@ mod tests {
         assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
         assert_eq!(snapshot(&f.root), was);
         end(app, &f);
+    }
+
+    /// A map.zip gives the mod the name "map", and what is made of it goes to the folder with that name.
+    #[test]
+    fn no_name_is_the_folder_of_a_maps_files() {
+        assert_eq!(gta5mod::plain("map.zip", 24), "map");
+        assert_ne!(gta5mod::plain(MAP_FILES, 24), MAP_FILES);
     }
 
     /// There is room for one map. Another one takes its place only when asked to, and Undo brings the first one back.
