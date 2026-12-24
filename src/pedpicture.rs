@@ -5,7 +5,7 @@
 //! picture repeats, so each connected piece of a mesh is first moved back by whole pictures.
 //!
 //! shortcut: the see-through places of a picture come out in the colour that is stored there, but for what lies on the
-//! clothes or the skin (`lay`).
+//! clothes or the skin (`lay`), and hair, which is cut (`pedhair`).
 
 use crate::model::Geometry;
 use crate::texture::{Image, Px};
@@ -42,7 +42,7 @@ fn tiles(n: usize) -> Result<Vec<Tile>> {
     Ok((0..large).map(|q| Tile { at: quarter(q), size: [half; 2] }).chain(small).take(n).collect())
 }
 
-fn is_bad(uv: &[f32; 2]) -> bool {
+pub(crate) fn is_bad(uv: &[f32; 2]) -> bool {
     uv.iter().any(|c| !c.is_finite() || c.abs() >= 1e6)
 }
 

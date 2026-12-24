@@ -52,6 +52,7 @@ mod newped;
 mod package;
 mod patch;
 mod pedfit;
+mod pedhair;
 mod pedmod;
 mod pedpicture;
 mod pedwrite;

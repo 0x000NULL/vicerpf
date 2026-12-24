@@ -30,3 +30,5 @@
   head's skin now, if the mod has one.
 - The logo on the cap of a ped from GTA V could have a black or white panel around it, or not show. It is on the colour of
   the cap now.
+- The hair of a ped from GTA V was solid, so a fringe could cover the eyes. It ends where its strands end now. Not seen in
+  game yet.

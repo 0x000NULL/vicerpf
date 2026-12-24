@@ -1717,13 +1717,15 @@ and walked with no stretched limbs.
 - A texture that isn't in the `.ytd` or can't be read is grey in the picture, and the command says which. Textures
   inside the `.ydd` aren't read. The picture is solid. What lies on the rest, like a badge, a tattoo or the logo on a cap
   (`ped_decal`, `ped_alpha`), gets the colour of the clothes or skin under it where it is see-through, one colour for each
-  picture. On a cap with a pattern you can see that colour around the logo. Other see-through places, for example the ends
-  of hair, come out in the colour their texture has there.
+  picture. On a cap with a pattern you can see that colour around the logo. Hair (`ped_hair_spiked`,
+  `ped_hair_cutout_alpha`) is cut along the edge of its strands. It gets more triangles that way, up to 12,000 for each
+  geometry or twice what it had, and single strands come out as locks. Not seen in game yet. Other see-through places come
+  out in the colour their texture has there.
 - Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs
   are the same, so you need one of them.
 - The donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
-- Seen in game and not fixed yet: hair is solid, so a fringe can cover the eyes. A shirt can poke through the jacket
-  over it. With `addon-ped`, `--wear` picks other hair or clothes.
+- Seen in game and not fixed yet: a shirt can poke through the jacket over it. With `addon-ped`, `--wear` picks other
+  clothes.
 - A part gets the texture its model names. If that is for another skin than the head's, and the mod has one for the
   head's skin, the part gets that one: hands `hand_diff_000_c_bla` for a head `head_diff_000_a_bla`. Not seen in game yet.
 - The logo on a cap had a black or white panel around it in the game, or did not show. It is on the colour of the cap now.

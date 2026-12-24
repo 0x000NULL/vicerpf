@@ -29,6 +29,8 @@ const YDD: u32 = ydr::YDR;
 const MOST_DRAWABLES: usize = 4096;
 /// The most bones of all its skeletons together.
 const MOST_BONES: usize = 64 << 10;
+/// The bucket of the shaders that leave out what is see-through. Only hair has it in the peds seen.
+const CUT_OUT: u8 = 3;
 /// The most peds `--all` takes.
 const MOST_PEDS: usize = 1000;
 /// The parts a ped is made of, by the names GTA V has for them.
@@ -435,16 +437,24 @@ fn one_picture(parts: &[&Part], ytds: &[Vec<u8>]) -> Result<(Vec<Vec<Geometry>>,
         pictures.push(found.map_err(|why| grey.push(why)).ok());
     }
     ensure!(pictures.iter().any(Option::is_some), "none of the ped's textures is there: {}", grey.join(", "));
-    let of: Vec<(&Geometry, usize)> = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| (g, names.iter().position(|n| *n == name(part, g)).unwrap_or(0)))).collect();
+    // hair has a shader that leaves out what is see-through
+    let mut mine: Vec<Vec<Geometry>> = parts.iter().map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).cloned().collect()).collect();
+    for (part, g) in parts.iter().zip(&mut mine).flat_map(|(part, all)| all.iter_mut().map(move |g| (part, g))).filter(|(part, g)| part.shaders[g.shader].bucket == CUT_OUT) {
+        let image = names.iter().position(|n| *n == name(part, g)).and_then(|i| pictures[i].as_ref());
+        if let Some(cut) = image.and_then(|i| pedhair::cut(g, i)) {
+            *g = cut;
+        }
+    }
+    let of: Vec<(&Geometry, usize)> = parts.iter().zip(&mine).flat_map(|(part, all)| all.iter().map(|g| (g, names.iter().position(|n| *n == name(part, g)).unwrap_or(0)))).collect();
     // what lies on the rest has a shader that is drawn after it: the sign on a cap in bucket 1, a badge or a tattoo in 2
-    let over: Vec<u8> = parts.iter().flat_map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| part.shaders[g.shader].bucket)).map(|b| if b <= 2 { b } else { 0 }).collect();
+    let over: Vec<u8> = parts.iter().zip(&mine).flat_map(|(part, all)| all.iter().map(|g| part.shaders[g.shader].bucket)).map(|b| if b <= 2 { b } else { 0 }).collect();
     pedpicture::lay(&mut pictures, &of, &over);
     let (image, uvs) = pedpicture::join(&pictures, &of)?;
     let mut wrong: Vec<String> = grey.into_iter().map(|why| format!("grey in the picture: {why}")).collect();
     wrong.extend(parts.iter().map(|part| (part, part.geometries.iter().map(pedpicture::bad).sum::<usize>())).filter(|b| b.1 > 0).map(|(part, n)| format!("{n} corners of {} have no place in the picture, and got the one of a corner next to them", part.name)));
     let mut uvs = uvs.into_iter();
-    let geometries = parts.iter().map(|part| part.geometries.iter().filter(|g| !g.indices.is_empty()).map(|g| Geometry { uvs: uvs.next(), ..g.clone() }).collect()).collect();
-    Ok((geometries, image, wrong))
+    mine.iter_mut().flatten().for_each(|g| g.uvs = uvs.next());
+    Ok((mine, image, wrong))
 }
 
 /// The body of the `parts` on the bones `to`, and the texture of each part. `geometries`: those of the parts with their
@@ -872,6 +882,28 @@ mod tests {
             let [u, v] = g[0].uvs.as_ref().unwrap()[0];
             let at = (v * picture.height as f32) as usize * picture.width as usize + (u * picture.width as f32) as usize;
             assert_eq!(picture.px[4 * at..4 * at + 4], [200, 0, 0, 255], "{}", part.name);
+        }
+    }
+
+    /// Hair with the shader for it ends where its texture is see-through. With another shader it stays whole.
+    #[test]
+    fn hair_is_cut_where_its_texture_ends() {
+        let mut ped = read(&file(&["head_000_r*", "hair_000_u*"]), None).unwrap();
+        let hair = ped.parts.iter().position(|p| p.name.starts_with("hair")).unwrap();
+        ped.parts[hair].geometries[0].uvs = Some(vec![[0.2, 0.2], [0.8, 0.2], [0.2, 0.8]]);
+        // the left half is solid
+        let half: Vec<u8> = (0..16).flat_map(|i| [0, 0, 200, if i % 4 < 2 { 255 } else { 0 }]).collect();
+        let image = ytd::tests::ytd(&[("head_000_r_skin", 4, 4, &[21, 0, 0, 0], 1, [0, 180, 0, 255].repeat(16)), ("hair_000_u_skin", 4, 4, &[21, 0, 0, 0], 1, half)]);
+        for bucket in [0, 3] {
+            ped.parts[hair].shaders[0].bucket = bucket;
+            let parts: Vec<&Part> = ped.parts.iter().collect();
+            let (geometries, _, wrong) = one_picture(&parts, std::slice::from_ref(&image)).unwrap();
+            assert_eq!(wrong, [""; 0]);
+            let (before, after) = (&parts[hair].geometries[0], &geometries[hair][0]);
+            let has = |corner: usize| after.positions.contains(&before.positions[corner]);
+            assert_eq!([has(0), has(1), has(2)], [true, bucket == 0, true], "bucket {bucket}");
+            assert_eq!(after.indices.len() > 3, bucket == 3);
+            assert_eq!(geometries[1 - hair][0].indices, parts[1 - hair].geometries[0].indices);
         }
     }
 
