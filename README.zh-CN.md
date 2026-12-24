@@ -1,6 +1,6 @@
 # vicerpf：类似 OpenIV 的 GTA VI RPF9 归档工具（中文说明）
 
-> 本文是 [英文 README](README.md) 的中文翻译，对应 2026-12-23 的英文版（vicerpf 0.11.0）。如两者不一致，请以英文版为准。
+> 本文是 [英文 README](README.md) 的中文翻译，对应 2026-12-24 的英文版（vicerpf 0.12.0）。如两者不一致，请以英文版为准。
 
 [![Latest release](https://img.shields.io/github/v/release/0x000NULL/vicerpf?label=release)](https://github.com/0x000NULL/vicerpf/releases/latest) [![GitHub downloads](https://img.shields.io/github/downloads/0x000NULL/vicerpf/total?label=GitHub%20downloads)](https://github.com/0x000NULL/vicerpf/releases) [![License: MIT](https://img.shields.io/github/license/0x000NULL/vicerpf)](LICENSE)
 
@@ -50,6 +50,8 @@ GitHub 上有几个仓库排在真正的 GTA VI 工具旁边，看起来像恶�
 5. 点击 **Install a mod...**，选择模组的 `.zip`。不要解压。也可以把 zip 拖放到窗口的任意位置。
 6. 等到它说模组已安装。如果它说没有安装，同一行会写明原因和解决办法。这时你的游戏没有任何改变。
 7. 像平常一样在启动器中启动游戏。
+
+**为 GTA V 制作的模组：** 点击“Add a GTA V mod”，把模组拖放进去，再点击“Add to GTA VI”。它接受轿车、厢式车、摩托车、人物和操控数据。这个版本会拒绝大多数下载来的地图。并不是所有内容都能转换过来。[指南](https://vicehook.com/vicerpf/wiki/gta5-window.html)（英文）写明了哪些地方不同。
 
 如果模组是为另一个游戏版本做的，窗口会先问你。点击 **Cancel**，去找这个模组的新版本。如果没有新版本，可以点击
 **Install it anyway**，但游戏可能因此无法启动。

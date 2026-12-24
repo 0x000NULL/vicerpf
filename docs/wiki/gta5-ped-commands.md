@@ -127,7 +127,7 @@ A folder with 2 peds was 7.3 MB.
 - A body with too many triangles for the game is made with fewer. Since 0.12.0. One with more than 1,000,000 stops with an error.
 - Further away the ped has fewer triangles: 20,000 at most, then 8,000, then 4,000. Since 0.12.0.
 - The game's files have room for 786 more peds. The most we made in one pack is 33.
-- What is new here for hair, logos, bumps, shine and triangles hasn't been seen in the game yet.
+- One ped made with 0.12.0 has been in the game. It was whole, but its hair had dark notches and its shoes showed toes. We haven't checked the new parts for hair, logos, bumps, shine and triangles one by one.
 - vicerpf can only fit people. An animal stops with an error.
 - 30 converted peds were spawned in one run of the game. They loaded, stood there and were drawn under their own names, with no crash. [What looks wrong](gta5-peds.md#what-to-expect) is in the guide.
 
