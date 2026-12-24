@@ -71,8 +71,8 @@ enum Added {
     Mod { name: String },
     /// `kept` is the folder with every ped made so far
     Ped { name: String, kept: PathBuf },
-    /// `old` is the map it took the place of
-    Map { name: String, old: Option<Old> },
+    /// `hash` is that of its pack, `old` the map it took the place of
+    Map { name: String, hash: String, old: Option<Old> },
 }
 
 #[derive(Clone, Debug)]
