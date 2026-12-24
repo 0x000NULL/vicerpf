@@ -589,6 +589,10 @@ fn lighter(soup: &Soup, small: &dyn Fn(&str) -> bool, most: usize, room: usize) 
     loop {
         mesh = thin::thin(&mesh, triangles, vertices);
         let (has, corners) = (mesh.shape.triangles.len(), &mesh.shape.vertices);
+        // nothing at all fits everywhere, but then the job would be gone without a word
+        if has == 0 && !soup.triangles.is_empty() {
+            return None;
+        }
         let less = Soup {
             positions: corners.iter().map(|v| v.position).collect(),
             normals: corners.iter().map(|v| v.normal).collect(),
@@ -2081,6 +2085,10 @@ mod tests {
         }
         // there is no room at all, or too little for any shape
         assert!(lighter(&s, &|_| true, 0, 400).is_none() && lighter(&s, &|_| true, 1, 0).is_none() && lighter(&s, &|_| true, 1, 1).is_none());
+        // and triangles that draw nothing don't become a job that fits
+        let mut s = soup(vec![[0.0; 2]; 4]);
+        s.triangles = vec![[0, 0, 1]; 500];
+        assert!(lighter(&s, &|_| true, 1, 400).is_none());
     }
 
     /// A donor with one model of two geometries, whose second one takes the paint.
