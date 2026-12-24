@@ -160,7 +160,6 @@
   "They become a mod, installed for the mod loader in your mods folder.": "これらはMODになり、MODフォルダにMODローダー用としてインストールされます。",
   "This picture is not shown here: save it to open it.": "この画像はここでは表示されません。保存して開いてください。",
   "Tile": "タイル",
-  "To install a mod, drop its .zip anywhere in this window.": "MODをインストールするには、その .zip をこのウィンドウのどこかにドロップします。",
   "Too long to edit here: Extract as XML, edit it, and Replace… with it.": "ここで編集するには長すぎます。XML として抽出し、編集してから「置換…」で戻してください。",
   "Tools": "ツール",
   "Try again": "再試行",
