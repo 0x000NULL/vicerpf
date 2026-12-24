@@ -1712,7 +1712,8 @@ and walked with no stretched limbs.
   donor that wears more than one part. This is only tested offline.
 - The bones come from the `.yft` next to the `.ydd`, or the one given with `--yft`. They are matched by name. A `.ydd`
   with bones of its own only uses those when there is no `.yft`. It says how many of them were used and how tall the ped is.
-- It takes the lowest number of each part, for example `uppr_000_u`, and lists the others as left out. A part of one or
+- It takes the lowest number of each part, for example `uppr_000_u`, and lists the others as left out. With a `.ymt` of the
+  same name next to the `.ydd` it picks clothes that go together, as `addon-ped` does. There is no `--wear` here. A part of one or
   two triangles is a placeholder in GTA V, for a ped that wears nothing there, so all of that kind is left out.
 - The body gets one picture, because the donor's part has one. It lists the textures the body needs, and says so when
   there is more than one, because the others will look wrong without `--picture`.
