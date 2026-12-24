@@ -420,7 +420,7 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
                     write(&name, &b)?;
                 }
             }
-            addon::run(ctx, game, &addon::Ask { dir: work.clone(), to: &w.base, body: None, car: Some(model), name: Some(&w.name), shown: Some(&w.shown), colour: w.colour, installed: Some(root), out: &out })?;
+            addon::run(ctx, game, &addon::Ask { dir: &work, to: &w.base, body: None, car: Some(model), name: Some(&w.name), shown: Some(&w.shown), colour: w.colour, installed: Some(root), out: &out })?;
             Ok(plain(out))
         }
         Source::Handling { meta, car } => {
