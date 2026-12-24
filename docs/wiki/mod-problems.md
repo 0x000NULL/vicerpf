@@ -84,10 +84,10 @@ Open `vicerpf_mods.log` in the mods folder with Notepad. [Is it working?](mod-lo
 | `not added:` | The game refused a new loose file. It was most likely made for another version of the game. |
 | `a new model comes too late for a new car` | This loader doesn't know your game version, so new cars from loose files don't show up. Get the newest loader. |
 | `the first mod's is used` | Two mods have a loose file with the same name. Only the first one works. |
-| `the raw streamer refused it` | The game didn't take a loose file from a `stream` folder. The file is most likely damaged or made for another version of the game. |
+| `the raw streamer refused it` | The game didn't take a loose file from a `stream` folder. We don't know one cause for it. Check the file's name and make the file again. |
 | `path too long for the game (255 bytes)` | A loose file sits too deep in folders, so it's left out. Give the mod's folder a shorter name. |
-| `loose files under the game's mounts turned off` | This loader doesn't know your game version, so files in `loose` do nothing. Get the newest loader. |
-| `loose streamed files turned off` | The same, for files in a `stream` folder. |
+| `loose files under the game's mounts turned off` | This loader doesn't know your game version, so loose files for the game's own mounts (`common`, `platform` and so on) do nothing. Get the newest loader. |
+| `loose streamed files turned off` | This loader doesn't know your game version, so files in a `stream` folder do nothing. Get the newest loader. |
 | `MinHook did not start`, `loader notification: FAILED` | The loader couldn't start, so no mod is used. Restart your PC and try once more. If it still says so, open an issue. |
 | `the folder can't be watched` | Your mods work, but after you change a loose file you have to restart the game. |
 | `signature switch needed: ... is not listed in vicerpf-signed.txt` | Not an error. It's there for most mods. [The signature check](loader-inside.md#the-signature-check) says why. |
