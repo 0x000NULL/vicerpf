@@ -897,11 +897,6 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
         std::fs::write(&dest, bytes).with_context(|| format!("writing {}", dest.display()))?;
         written.push(rel);
     }
-    // nothing is left to pack, but for a readme or the like, which is left out with a warning
-    if list.is_empty() || !written.is_empty() && list.iter().all(|(rel, _)| archive_parts(game, rel).is_none()) {
-        print_warnings(&Report { warnings: plan(game, list).1, ..Report::default() });
-        return Ok(written);
-    }
     // a file inside an archive nested in a top one with a mount needs only that archive: it is copied out of the game
     // into a stand-in game folder at the same path and rebuilt there on its own, so the top archive (story000.rpf is
     // 20 GB) is neither rebuilt nor copied
@@ -917,10 +912,15 @@ fn loose_from(ctx: &Ctx, game: &Path, list: &[(String, PathBuf)], work: &Path, o
             std::fs::write(&at, n.src.read_at(n.base, n.len as usize)?).with_context(|| format!("writing {}", at.display()))?;
         }
     }
+    // a readme or the like beside files that do go out is left out with a warning; on its own it is `pack_files`'
+    // "nothing to pack"
+    let others = !written.is_empty() || !alone.is_empty();
     if !alone.is_empty() {
         pack_files(ctx, &stand_in, alone, &alone_out)?;
     }
-    if !whole.is_empty() {
+    if others && whole.iter().all(|(rel, _)| archive_parts(game, rel).is_none()) {
+        print_warnings(&Report { warnings: plan(game, whole).1, ..Report::default() });
+    } else {
         pack_files(ctx, game, whole, work)?;
     }
     let list = &list[..];
@@ -1569,6 +1569,12 @@ pub(crate) mod tests {
         let (a, e) = ctx.open(&format!("{loose}/scroll_final/writing.zmt")).unwrap();
         assert_eq!(a.read(&ctx.exe, &e.unwrap()).unwrap(), zmt);
         assert!(!out.join(".vicerpf-loose-work").exists());
+        // only files inside nested archives, and a readme beside them: the readme is left out
+        std::fs::remove_dir_all(src.join("common.rpf")).unwrap();
+        std::fs::write(src.join("readme.txt"), b"hello").unwrap();
+        let out = tmp.join("out-readme");
+        assert_eq!(pack_loose(&ctx, &dir, &src, &out).unwrap(), ["platform/data/credits/credits.rpf", "platform/data/lang/german_final.rpf"]);
+        assert!(!out.join("readme.txt").exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
