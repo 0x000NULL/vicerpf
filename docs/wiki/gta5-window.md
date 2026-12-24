@@ -12,7 +12,7 @@ You need the newest [vicerpf](install.md), and a game that already runs in [your
 
    <!-- picture: gta5-window-start | The empty screen, with room to drop a mod -->
 
-2. **Drop the mod.** A `.zip`, an `.oiv`, an `.rpf`, a folder or loose files. The window says what it is, like "It's a car: Cool Car", and the name it gets.
+2. **Drop the mod.** A `.zip`, an `.oiv`, an `.rpf`, a folder or loose files. You can also click **Choose a file...**. The window says what it is, like "It's a car: Cool Car", and the name it gets.
 
    <!-- picture: gta5-window-found | A car was found, with its name and the button -->
 
@@ -27,6 +27,8 @@ You need the newest [vicerpf](install.md), and a game that already runs in [your
 | A car, van, bike or ped | Press F4, then **Spawn**, then **Spawn by name or key**. The last screen has the name, with a **Copy** button. |
 | A map | Press F4, then **Teleport**, **Places**, **Go to coordinates**. The last screen has the numbers. They put you next to the map. |
 | A handling file | Nothing to spawn. Drive the car it changed. |
+
+Got more mods? Press **Add another**.
 
 Look at the mod's license too. Many authors don't allow you to share a converted copy.
 
@@ -106,7 +108,7 @@ The window can also ask you something:
 
 ## When it says no
 
-"This can't be added to GTA VI." comes with the reason. For these there is something you can do:
+"This can't be added to GTA VI." comes with the reason, and **Try another file** takes you back. For these there is something you can do:
 
 | It says | What to do |
 |---|---|
