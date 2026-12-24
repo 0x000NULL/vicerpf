@@ -345,7 +345,7 @@ fn want(item: &Item, a: &Value) -> Result<Want> {
 fn differs(w: &Want) -> Vec<String> {
     let say = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     match w.item.kind {
-        "ped" => say(&["No hats or glasses.", "One set of clothes, and it can't be changed.", "The voice and behavior are those of the GTA VI ped.", "Hair can look rough or have small gaps."]),
+        "ped" => say(&["No hats or glasses.", "One set of clothes, and it can't be changed.", "The voice and behavior are those of the GTA VI ped.", "Hair can look rough or have small gaps.", "After a game update you have to add it again."]),
         "map" => say(&[
             "Glass, leaves, railings and other see-through parts are left out, so windows are open holes.",
             "Doors don't open, and there is no sound or water.",
@@ -449,8 +449,8 @@ fn make(ctx: &Ctx, game: &Path, dir: &Path, root: &Path, w: &Want, peds: &Path) 
             }
             let notes = mapmod::addon(ctx, &mapmod::Ask { folder: &from, game, gta5: None, name: &w.name, at: w.at, from: None, turn: w.turn, skip: &[], lamps: &[], no_lamps: !w.lamps, out: &out })?;
             // GTA V's ground under the map would lie over the whole place
-            if let Some(n) = notes.into_iter().find(|n| n.contains("m past the models. If it is GTA V's own ground")) {
-                return Err(fail(GENERIC, Some(n)));
+            if let Some(n) = notes.into_iter().find(|n| n.contains(mapmod::OWN_GROUND)) {
+                return Err(fail("This map brings GTA V's own ground along, so it can't be added.", Some(n)));
             }
             Ok(Made { package: out.join("package"), pack: Some(out.join("own").join(PACK)), dir: out, name: w.name.clone(), _gone: None })
         }
@@ -618,7 +618,7 @@ impl App<'_> {
         let root = self.same_mods_root(shown)?;
         closed(&root)?;
         let maps = wants.iter().filter(|w| w.item.kind == "map").count();
-        ensure!(maps < 2, Fail { why: "Only one map fits. Take the tick off the others.".into(), ..Fail::default() });
+        ensure!(maps < 2, Fail { why: "Only one map fits. Untick the others.".into(), ..Fail::default() });
         if maps == 1 && !replace {
             if let Some(name) = in_the_way(&root)? {
                 return Err(one_map(&name));

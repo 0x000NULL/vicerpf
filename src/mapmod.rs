@@ -23,6 +23,8 @@ use vicerpf_core::write;
 /// The pack's name: a folder of one letter, as the game's own.
 const PACK: &str = "v";
 const PACK_FILE: &str = "own/rpf/pack/v/v.rpf";
+/// In the note about collision that reaches far past the models. The window looks for it.
+pub(crate) const OWN_GROUND: &str = "m past the models. If it is GTA V's own ground";
 /// Where it goes in a mods folder.
 pub(crate) const IN_MODS: &str = "rpf/pack/v/v.rpf";
 const INSTALL: &str = "package/appdata0.rpf/install.dat.patch.json";
@@ -1050,7 +1052,7 @@ pub fn addon(ctx: &Ctx, ask: &Ask) -> Result<Vec<String>> {
                 let g = ground_box(&made)?;
                 let past = (0..2).map(|k| (b.0[k] - g.0[k]).max(g.1[k] - b.1[k])).fold(0.0, f32::max);
                 if past > FAR {
-                    notes.push(format!("{stem}.ybn reaches {past:.0} m past the models. If it is GTA V's own ground, leave it out with --skip {stem}.ybn"));
+                    notes.push(format!("{stem}.ybn reaches {past:.0} {OWN_GROUND}, leave it out with --skip {stem}.ybn"));
                 }
                 solid.push(made);
                 // a small .ybn can unpack to a big one
