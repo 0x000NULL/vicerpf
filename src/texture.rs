@@ -695,7 +695,7 @@ fn dxgi_name(dxgi: u32) -> &'static str {
 }
 
 /// The UNORM form of an sRGB format: the two have the same bytes.
-fn unorm(dxgi: u32) -> u32 {
+pub(crate) fn unorm(dxgi: u32) -> u32 {
     match dxgi {
         29 | 72 | 75 | 78 | 99 => dxgi - 1,
         91 => 87,
@@ -708,10 +708,38 @@ fn unorm(dxgi: u32) -> u32 {
 /// against `t`: the same size, the same format (the DX10 header's DXGI number, or a FourCC that names
 /// it; a format's sRGB and UNORM forms are taken for each other), one 2D texture.
 pub fn read_dds(t: &Texture, d: &[u8]) -> Result<Vec<Vec<u8>>> {
+    let DdsForm { width: w, height: h, mips, dxgi, start } = dds_form(d, &format!(" ({})", dxgi_name(t.format.dxgi)))?;
+    ensure!(
+        (w, h) == (t.width, t.height) && unorm(dxgi) == unorm(t.format.dxgi),
+        "the DDS is {w}x{h} in DXGI format {dxgi} ({}); texture {} is {}x{} in DXGI format {} ({}) with {} levels: save it in that size and format, or give a PNG",
+        dxgi_name(dxgi), t.name, t.width, t.height, t.format.dxgi, dxgi_name(t.format.dxgi), t.levels
+    );
+    let elem = t.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.format.dxgi))?;
+    let (mut out, mut at) = (Vec::new(), start);
+    for i in 0..mips.min(t.levels) {
+        let (lw, lh) = ((w >> i).max(1), (h >> i).max(1));
+        let n = if t.format.block { lw.div_ceil(4) * lh.div_ceil(4) } else { lw * lh } as usize * elem;
+        out.push(d.get(at..at + n).with_context(|| format!("the DDS ends inside level {i}"))?.to_vec());
+        at += n;
+    }
+    Ok(out)
+}
+
+/// What the header of a DDS file says of its one 2D texture, and where its levels start.
+pub(crate) struct DdsForm {
+    pub width: u32,
+    pub height: u32,
+    pub mips: u32,
+    pub dxgi: u32,
+    pub start: usize,
+}
+
+/// The header of DDS file `d`. `like` is the format to save it in, for the errors: ` (BC7_UNORM)`, or nothing.
+pub(crate) fn dds_form(d: &[u8], like: &str) -> Result<DdsForm> {
     let u = |o: usize| -> Result<u32> { Ok(u32::from_le_bytes(d.get(o..o + 4).context("a DDS file shorter than its header: save it again, or give a PNG")?.try_into()?)) };
     ensure!(d.starts_with(b"DDS ") && u(4)? == 124, "not a DDS file: save the texture as DDS with a DX10 header, or give a PNG");
     let (h, w, mips, cc) = (u(12)?, u(16)?, u(28)?.max(1), u(84)?);
-    ensure!(u(80)? & 4 != 0, "a DDS whose pixel format is given by masks: save it with a DX10 header ({}), or give a PNG", dxgi_name(t.format.dxgi));
+    ensure!(u(80)? & 4 != 0, "a DDS whose pixel format is given by masks: save it with a DX10 header{like}, or give a PNG");
     ensure!(u(112)? & (0x200 | 0x20_0000) == 0, "the DDS is a cube map or a volume, not one 2D texture");
     let (dxgi, start) = match &cc.to_le_bytes() {
         b"DX10" => {
@@ -731,7 +759,7 @@ pub fn read_dds(t: &Texture, d: &[u8]) -> Result<Vec<Vec<u8>>> {
             112 => (34, 128),
             113 => (10, 128),
             114 => (41, 128),
-            _ => bail!("the DDS's FourCC {} is not one vicerpf takes: save it with a DX10 header ({}), or give a PNG", cc.to_le_bytes().escape_ascii(), dxgi_name(t.format.dxgi)),
+            _ => bail!("the DDS's FourCC {} is not one vicerpf takes: save it with a DX10 header{like}, or give a PNG", cc.to_le_bytes().escape_ascii()),
         },
     };
     // a FourCC form followed by a DX10 header anyway (only the FourCC `DX10` has one): its levels would be read 20 bytes off
@@ -740,21 +768,18 @@ pub fn read_dds(t: &Texture, d: &[u8]) -> Result<Vec<Vec<u8>>> {
         "the DDS has the FourCC {} and a DX10 header after it, which goes with the FourCC DX10 only: save it again with one header",
         cc.to_le_bytes().escape_ascii()
     );
-    ensure!(
-        (w, h) == (t.width, t.height) && unorm(dxgi) == unorm(t.format.dxgi),
-        "the DDS is {w}x{h} in DXGI format {dxgi} ({}); texture {} is {}x{} in DXGI format {} ({}) with {} levels: save it in that size and format, or give a PNG",
-        dxgi_name(dxgi), t.name, t.width, t.height, t.format.dxgi, dxgi_name(t.format.dxgi), t.levels
-    );
-    let elem = t.format.bytes.with_context(|| format!("DXGI format {} is not supported", t.format.dxgi))?;
-    let (mut out, mut at) = (Vec::new(), start);
-    for i in 0..mips.min(t.levels) {
-        let (lw, lh) = ((w >> i).max(1), (h >> i).max(1));
-        let n = if t.format.block { lw.div_ceil(4) * lh.div_ceil(4) } else { lw * lh } as usize * elem;
-        out.push(d.get(at..at + n).with_context(|| format!("the DDS ends inside level {i}"))?.to_vec());
-        at += n;
-    }
-    Ok(out)
+    Ok(DdsForm { width: w, height: h, mips, dxgi, start })
 }
+
+/// `image` as a DDS file in the format of a ped's bump pictures (BC5, red and green), with one level.
+pub(crate) fn bump_dds(image: &Image) -> Result<Vec<u8>> {
+    let platform = vicerpf_core::platform::XBOX_SERIES.stores;
+    let t = Texture { name: String::new(), width: image.width, height: image.height, depth: 1, kind: 1, levels: 1, format: (platform.format)(BC5 as u8), tile_mode: 0, platform, data: Vec::new(), at: 0 };
+    Ok(dds(&t, &[encode(BC5, image)?]))
+}
+
+/// BC5_UNORM.
+const BC5: u32 = 83;
 
 /// `t`'s stored bytes in `entry` replaced by `levels` (`read_dds`) as they are, without decoding. Levels
 /// the DDS lacks are made from its last one, each from the one before as `replace` makes them, where

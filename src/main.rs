@@ -1749,7 +1749,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Ped { cmd: PedCmd::Copy { game, donor, name, out, body, picture, install, mods } } => {
             let root = install.then(|| mods_root(&mods)).transpose()?;
             let picture = picture.map(|p| std::fs::read(&p).with_context(|| format!("reading {}", p.display()))).transpose()?;
-            newped::copy(&ctx, &newped::Copy { game: &game, donor: &donor, name: &name, out: &out, body: body.as_deref().map(newped::Body::Folder), picture, notes: &Default::default() })?;
+            newped::copy(&ctx, &newped::Copy { game: &game, donor: &donor, name: &name, out: &out, body: body.as_deref().map(newped::Body::Folder), picture, bumps: None, notes: &Default::default() })?;
             newped::finish(&ctx, &game, &out, root.as_deref())
         }
         Cmd::Mod { cmd: ModCmd::Pack { game, src, out, loose: false } } => modpack::pack(&ctx, &game, &src, &out),

@@ -34,5 +34,8 @@
   game yet.
 - A shirt could poke through the jacket over it, and trousers through the shoes. A ped from GTA V now wears clothes that go
   together, by its `.ymt`. If nothing does, the command says so. Not seen in game yet.
+- The clothes and skin of a ped from GTA V were smooth. `addon-ped` takes the mod's own bump pictures now, for folds and
+  seams. Not seen in game yet.
+- A `.dds` can add a texture to a store, like a `.png` could. It takes the form of a texture of its own size and format.
 - `addon-ped --all` reads a mod with many peds a few times now, and not once or more for each ped. Reading one with 31 peds took
   3 seconds.

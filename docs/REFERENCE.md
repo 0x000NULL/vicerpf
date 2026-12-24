@@ -689,10 +689,11 @@ UTF-8. A refusal names the file and says what to give instead.
   texture of the same size that vicerpf reads: of those, the ones of the first DXGI format found of BC7
   sRGB (99), BC7 (98), BC3 sRGB (78) and BC3 (77), else all, and of them the form (format, tile mode,
   levels) most have, then the first in the store. So one BC7 sRGB texture of that size gives the added
-  one its sRGB form, even beside many BC7 ones. A PNG or DDS of another size than a texture the store has
+  one its sRGB form, even beside many BC7 ones. A DDS adds one too, in the form of a texture of its size and its own DXGI
+  format (the sRGB twin counts when there is none of the exact one). A PNG or DDS of another size than a texture the store has
   gives it that size the same way: it takes the form of a texture of the new size, the index entry of its
   hash is replaced, and its old chunks stay in the file unread (`a_texture_of_the_ui_store_takes_a_new_size`
-  gives a 128 x 128 texture of `ttdb_ui.ttpf` 256 x 256 and reads the store back). A size the store has no readable texture of is refused,
+  gives a 128 x 128 texture of `ttdb_ui.ttpf` 256 x 256 and reads the store back). A size the store has no readable texture of is refused, and for a DDS a format,
   and in a store named `_<i>_<n>` (`ttdb_maps_3_7`) a texture whose hash & n is not i: the error names
   the store it belongs in. `mod pack` and `mod check` warn for each one added, naming the file and the hash,
   since a misspelt name adds a texture nothing reads. They also warn when a picture with half see-through
@@ -1613,8 +1614,8 @@ vicerpf gta5 addon-ped "C:\Downloads\my ped.zip" --game "C:\Games\GTA6" -o my_pe
 - Many peds have a choice of hair and clothes. The ped wears the lowest number of each, or the ones you name:
   `--wear uppr_003_u --wear hair_002_u`. A ped's `.ymt` says which of its clothes go together. If the lowest number does not
   go with the shirt or the trousers, the ped wears the next one that does, or nothing there if the mod has an empty one
-  for that. If there is no such piece, it is tried again with the next shirt, then with the next trousers. If nothing goes
-  together, the ped wears the lowest numbers, and the command says so. A piece without its texture gives way to one that
+  for that. If there is no such piece, it is tried again with the next shirt, then with the first shirt and the next
+  trousers. It changes one of the two at a time, not both. If nothing goes together that way, the ped wears the lowest numbers, and the command says so. A piece without its texture gives way to one that
   has it, also when only the first one goes with the rest. Not seen in game yet. The list of what was left out has the names. Run it again with another
   `--name` for a second look of the same ped.
 - The command lists what will look wrong and what it left out. The limits are those of `gta5 ped`, below, and the
@@ -1727,7 +1728,10 @@ and walked with no stretched limbs.
   out in the colour their texture has there.
 - Run it with the same `--picture` choice for all three files of a part, each with a PNG of its own name. The three PNGs
   are the same, so you need one of them.
-- The donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
+- With `gta5 ped` the donor's pictures for bumps and shine stay, so folds and shine are the donor's and not the mod's.
+  `addon-ped` puts the mod's own bump pictures (the textures of `BumpSampler`) in one, in the same places as the colours.
+  Not seen in game yet. A piece without one is smooth, and the command says which texture is missing. A badge or a logo
+  without one is smooth too, also where the cloth under it has folds. The shine is flat, the mod's own isn't read.
 - A shirt can still poke through the jacket over it when the mod has no `.ymt` for the ped, or the `.ymt` does not say that
   they don't go together. With `addon-ped`, `--wear` picks other clothes.
 - A part gets the texture its model names. If that is for another skin than the head's, and the mod has one for the

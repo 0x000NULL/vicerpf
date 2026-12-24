@@ -52,6 +52,8 @@ pub struct Copy<'a> {
     pub body: Option<Body<'a>>,
     /// A PNG of 1024x1024.
     pub picture: Option<Vec<u8>>,
+    /// The bumps of `body`, a DDS of 1024x1024. None is a body with none.
+    pub bumps: Option<Vec<u8>>,
     /// What to say about the ped once it is written. Making its body can add to it.
     pub notes: &'a RefCell<Vec<String>>,
 }
@@ -296,12 +298,30 @@ fn one_asset(d: &[u8], table: usize, old: u64, new: u64, change: impl Fn(&mut [u
         }
         put(&mut out, t.root + 4, &0u32.to_le_bytes());
     }
-    let g = t.at + ((new >> 7) as usize & (t.groups - 1)) * (16 + 16 * t.size);
-    out[g] = (new & 0x7F) as u8;
-    put(&mut out, g + 16, &row);
-    put(&mut out, t.root + 4, &1u32.to_le_bytes());
+    only_row(&mut out, t, new, &row);
     pso::checksum(&mut out);
     Ok(Some(out))
+}
+
+/// Puts `row`, that of the key `new`, in the empty table `t` of `d`.
+fn only_row(d: &mut [u8], t: &Rows, new: u64, row: &[u8]) {
+    let g = t.at + ((new >> 7) as usize & (t.groups - 1)) * (16 + 16 * t.size);
+    d[g] = (new & 0x7F) as u8;
+    put(d, g + 16, row);
+    put(d, t.root + 4, &1u32.to_le_bytes());
+}
+
+/// Gives `d`, which `one_asset` made of the list `stock`, a row for the bump picture `new` too. The game's rows of those
+/// are all the same but for their key, so it is the first one of `stock` with its key changed.
+fn with_bumps(d: &mut [u8], stock: &[u8], new: u64) -> Result<()> {
+    let t = &assets(stock)?[2];
+    let at = t.all().find(|&(tag, _)| stock[tag] < 0x80).context("the list of pictures has none of bumps")?.1;
+    let old = &stock[at..at + t.size];
+    let (row, times) = swapped(old, &[(old[..8].to_vec(), new.to_le_bytes().to_vec())]);
+    ensure!(times == [2], "the row of a picture of bumps is of another make");
+    only_row(d, t, new, &row);
+    pso::checksum(d);
+    Ok(())
 }
 
 /// Every `from` in `d` as the `to` beside it, in one pass, so nothing new is changed again. Gives how often each was there.
@@ -367,27 +387,30 @@ impl Kits {
 struct Names {
     piece: String,
     picture: String,
+    bumps: String,
 }
 
 impl Names {
     fn of(name: &str) -> Names {
-        let picture = (0..).map(|i| format!("{name}_body_ab{i}")).find(|p| name64(p) & 3 == 0).expect("one in four");
-        Names { piece: format!("{name}_body_full"), picture }
+        // the store of these two has the names whose name64 & 3 is 0
+        let stored = |kind: &str| (0..).map(|i| format!("{name}_body_{kind}{i}")).find(|p| name64(p) & 3 == 0).expect("one in four");
+        Names { piece: format!("{name}_body_full"), picture: stored("ab"), bumps: stored("nm") }
     }
 }
 
-/// A ped's kits `d` with names of their own. `body`: the pieces are not the donor's, so its bump and mask pictures,
-/// which are painted for its own body, make way for flat ones. Gives the kits and the pairs of keys that changed.
+/// A ped's kits `d` with names of their own. `bumps`: the pieces are not the donor's, so its bump and mask pictures,
+/// which are painted for its own body, make way for this picture of bumps and a flat mask. Gives the kits and the pairs
+/// of keys that changed.
 #[allow(clippy::type_complexity)]
-fn own_kits(d: &[u8], k: &Kits, name: &str, names: &Names, body: bool) -> Result<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>)> {
+fn own_kits(d: &[u8], k: &Kits, name: &str, names: &Names, bumps: Option<u64>) -> Result<(Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>)> {
     let mut keys: Vec<(u32, u32)> = k.kits.iter().enumerate().map(|(i, &o)| (o, joaat(&format!("{name}_kit_{i}")))).collect();
     keys.extend(k.outfits.iter().enumerate().map(|(i, &o)| (o, joaat(&format!("{name}_outfit_{i}")))));
     let distinct: HashSet<u32> = keys.iter().flat_map(|k| [k.0, k.1]).collect();
     ensure!(distinct.len() == 2 * keys.len(), "two of the kits' names have one hash: use another name than {name}");
     let mut long: Vec<(u64, u64)> = vec![(k.pieces[0], name64(&names.piece))];
     long.extend(k.colours.iter().map(|&c| (c, name64(&names.picture))));
-    if body {
-        long.extend(k.normals.iter().map(|&p| (p, FLAT_NORMAL)).chain(k.masks.iter().map(|&p| (p, FLAT_MASK))));
+    if let Some(bumps) = bumps {
+        long.extend(k.normals.iter().map(|&p| (p, bumps)).chain(k.masks.iter().map(|&p| (p, FLAT_MASK))));
     }
     let keys: Vec<(Vec<u8>, Vec<u8>)> = keys.iter().map(|k| (k.0.to_le_bytes().to_vec(), k.1.to_le_bytes().to_vec())).collect();
     let all: Vec<_> = long.iter().map(|k| (k.0.to_le_bytes().to_vec(), k.1.to_le_bytes().to_vec())).chain(keys.iter().cloned()).collect();
@@ -397,7 +420,7 @@ fn own_kits(d: &[u8], k: &Kits, name: &str, names: &Names, body: bool) -> Result
 }
 
 /// The XML of kits with the names changed as `own_kits` changes them, to check its result against.
-fn kits_xml(xml: &str, old: &[u8], new: &[u8], k: &Kits, name: &str, names: &Names, body: bool) -> Result<bool> {
+fn kits_xml(xml: &str, old: &[u8], new: &[u8], k: &Kits, name: &str, names: &Names, bumps: Option<u64>) -> Result<bool> {
     let mut want = xml.to_string();
     for (i, o) in k.kits.iter().enumerate() {
         want = want.replace(&format!("0x{o:08X}<"), &format!("0x{:08X}<", joaat(&format!("{name}_kit_{i}"))));
@@ -408,8 +431,8 @@ fn kits_xml(xml: &str, old: &[u8], new: &[u8], k: &Kits, name: &str, names: &Nam
     let mut text = |o: u64, n: u64| want = want.replace(&hex(&o.to_le_bytes()), &hex(&n.to_le_bytes()));
     text(k.pieces[0], name64(&names.piece));
     k.colours.iter().for_each(|&c| text(c, name64(&names.picture)));
-    if body {
-        k.normals.iter().for_each(|&p| text(p, FLAT_NORMAL));
+    if let Some(bumps) = bumps {
+        k.normals.iter().for_each(|&p| text(p, bumps));
         k.masks.iter().for_each(|&p| text(p, FLAT_MASK));
     }
     ensure!(old.len() == new.len(), "the kits changed their length");
@@ -809,8 +832,10 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
         if c.body.is_some() {
             has_pictures(&d.names, &dress)?;
         }
-        let (new, keys) = own_kits(&kit.bytes, &d.names, name, &names, c.body.is_some())?;
-        ensure!(kits_xml(&d.xml, &kit.bytes, &new, &d.names, name, &names, c.body.is_some())?, "the kits of {dress} did not come out as they should: use another donor");
+        let bumps = c.bumps.as_ref().map(|_| name64(&names.bumps));
+        let normal = c.body.map(|_| bumps.unwrap_or(FLAT_NORMAL));
+        let (new, keys) = own_kits(&kit.bytes, &d.names, name, &names, normal)?;
+        ensure!(kits_xml(&d.xml, &kit.bytes, &new, &d.names, name, &names, normal)?, "the kits of {dress} did not come out as they should: use another donor");
         kit.bytes = new;
         rows = own_rows(&rows, &keys, &dress)?;
 
@@ -878,12 +903,16 @@ pub fn copy(ctx: &Ctx, c: &Copy) -> Result<()> {
                 put(row, 0x58, &average);
                 Ok(())
             })?;
-            if pictures.is_some() {
+            if let Some(p) = &mut pictures {
+                bumps.map_or(Ok(()), |b| with_bumps(p, &l, b))?;
                 break;
             }
         }
         pack.files.insert(format!("{name}_pictures{mt}"), pictures.context("the donor's picture is in no list of pictures")?);
         files.insert(format!("{STORE}/{}.png", names.picture), c.picture.clone().unwrap());
+        if let Some(b) = &c.bumps {
+            files.insert(format!("{STORE}/{}.dds", names.bumps), b.clone());
+        }
         like = Some((models, piece));
     }
     let table = format!("kitped_definitions{mt}");
@@ -1189,6 +1218,15 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_bumps_gets_a_row_like_the_games() {
+        let stock = asset_list(2, 0x60, &[0x1001, 0x1002, 0x1081]);
+        let mut d = asset_list(2, 0x60, &[]);
+        with_bumps(&mut d, &stock, 0x2093).unwrap();
+        assert_eq!(d, asset_list(2, 0x60, &[0x2093]));
+        assert!(with_bumps(&mut d, &asset_list(1, 0x60, &[0x1001]), 0x2093).unwrap_err().to_string().contains("none of bumps"));
+    }
+
+    #[test]
     fn damaged_files_are_refused() {
         for d in [peds(&["one"]), outfits(&[0x11]), asset_list(0, 0x40, &[0x1001])] {
             for at in (0..d.len()).step_by(4) {
@@ -1219,13 +1257,14 @@ mod tests {
         let k = Kits::of(xml).unwrap();
         assert_eq!(k, Kits { kits: vec![0x11], outfits: vec![0x22], pieces: vec![1], colours: vec![2], normals: vec![3], masks: vec![] });
         let names = Names::of("mine");
-        assert_eq!(name64(&names.picture) & 3, 0);
+        assert_eq!((name64(&names.picture) & 3, name64(&names.bumps) & 3), (0, 0));
         let k = Kits { kits: vec![0x1111_1111], outfits: vec![0x2222_2222], pieces: vec![0x33; 1], colours: vec![0x44], normals: vec![0x55], masks: vec![0x66] };
         let d = [&[0xFF; 4][..], &0x1111_1111u32.to_le_bytes(), &0x2222_2222u32.to_le_bytes(), &0x33u64.to_le_bytes(), &0x44u64.to_le_bytes(), &0x55u64.to_le_bytes(), &0x66u64.to_le_bytes()].concat();
         let want = |normal: u64, mask: u64| [&[0xFF; 4][..], &joaat("mine_kit_0").to_le_bytes(), &joaat("mine_outfit_0").to_le_bytes(), &name64("mine_body_full").to_le_bytes(), &name64(&names.picture).to_le_bytes(), &normal.to_le_bytes(), &mask.to_le_bytes()].concat();
-        assert_eq!(own_kits(&d, &k, "mine", &names, true).unwrap().0, want(FLAT_NORMAL, FLAT_MASK));
-        assert_eq!(own_kits(&d, &k, "mine", &names, false).unwrap().0, want(0x55, 0x66));
-        assert!(own_kits(&d[..12], &k, "mine", &names, false).is_err());
+        assert_eq!(own_kits(&d, &k, "mine", &names, Some(FLAT_NORMAL)).unwrap().0, want(FLAT_NORMAL, FLAT_MASK));
+        assert_eq!(own_kits(&d, &k, "mine", &names, Some(name64(&names.bumps))).unwrap().0, want(name64(&names.bumps), FLAT_MASK));
+        assert_eq!(own_kits(&d, &k, "mine", &names, None).unwrap().0, want(0x55, 0x66));
+        assert!(own_kits(&d[..12], &k, "mine", &names, None).is_err());
     }
 
     #[test]

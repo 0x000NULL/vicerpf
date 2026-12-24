@@ -20,7 +20,9 @@ pub(crate) const MOST: usize = 16;
 /// The smallest piece of a picture, in pictures, so that a mesh on one spot of it has a size.
 const LEAST: f64 = 1.0 / 256.0;
 /// What a geometry without a picture gets.
-const GREY: [u8; 4] = [128, 128, 128, 255];
+pub(crate) const GREY: [u8; 4] = [128, 128, 128, 255];
+/// A picture of bumps where there are none.
+pub(crate) const FLAT: [u8; 4] = [128, 128, 255, 255];
 
 /// Where a picture goes, in pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -173,21 +175,23 @@ pub(crate) fn lay(pictures: &mut [Option<Image>], geometries: &[(&Geometry, usiz
     }
 }
 
-/// Puts the pictures into one, and gives it and the texture coordinates of each of the `geometries`. Each of those has the
-/// number of its picture. `None` is a picture that is not there, and its place is grey. The first pictures get the most room.
-pub(crate) fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]) -> Result<(Image, Vec<Vec<[f32; 2]>>)> {
-    let tiles = tiles(pictures.len())?;
-    for i in pictures.iter().flatten() {
-        ensure!(i.kind == Px::Rgba8 && i.width > 0 && i.height > 0 && i.px.len() == 4 * i.width as usize * i.height as usize, "a picture is not one of 8 bits a colour");
-    }
+/// Where the pictures of a ped go in one, and the piece of each that is used.
+pub(crate) struct Plan {
+    tiles: Vec<Tile>,
+    /// Of each picture, where its piece begins and ends, and how many pictures a pixel is.
+    pieces: Vec<([f64; 2], [f64; 2], [f64; 2])>,
+}
+
+/// The plan for `n` pictures, and the texture coordinates of each of the `geometries` in the one they make. Each of those
+/// has the number of its picture. The first pictures get the most room.
+pub(crate) fn plan(n: usize, geometries: &[(&Geometry, usize)]) -> Result<(Plan, Vec<Vec<[f32; 2]>>)> {
+    let tiles = tiles(n)?;
     let mut uvs = Vec::with_capacity(geometries.len());
     for (g, _) in geometries {
         uvs.push(unrolled(g)?);
     }
-    let mut px = GREY.repeat(SIDE * SIDE);
-    // of each picture, where its piece begins and how many pictures a pixel is
-    let mut pieces = Vec::with_capacity(pictures.len());
-    for (i, (picture, tile)) in pictures.iter().zip(&tiles).enumerate() {
+    let mut pieces = Vec::with_capacity(n);
+    for (i, tile) in tiles.iter().enumerate() {
         let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
         // a vertex that no triangle uses takes no room
         for uv in uvs.iter().zip(geometries).filter(|(_, g)| g.1 == i).flat_map(|(u, (g, _))| g.indices.iter().map(|&v| &u[v as usize])) {
@@ -196,30 +200,42 @@ pub(crate) fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]
         if low[0] > high[0] {
             (low, high) = ([0.0; 2], [1.0; 2]);
         }
-        let step: [f64; 2] = std::array::from_fn(|k| (high[k] - low[k]).max(LEAST) / (tile.size[k] as f64 - 2.0 * EDGE));
-        pieces.push((low, high, step));
-        let Some(image) = picture else { continue };
-        // as many samples a side as pixels of the picture go into one of the tile
-        let n: [usize; 2] = std::array::from_fn(|k| ((step[k] * [image.width, image.height][k] as f64).ceil() as usize).clamp(1, 16));
-        for y in 0..tile.size[1] {
-            for x in 0..tile.size[0] {
-                let mut sum = [0.0; 3];
-                for s in 0..n[0] * n[1] {
-                    let inside = [(s % n[0]) as f64 + 0.5, (s / n[0]) as f64 + 0.5];
-                    let one = sample(image, std::array::from_fn(|k| low[k] + ([x, y][k] as f64 + inside[k] / n[k] as f64 - EDGE) * step[k]));
-                    (0..3).for_each(|c| sum[c] += one[c]);
-                }
-                let to = 4 * ((tile.at[1] + y) * SIDE + tile.at[0] + x);
-                (0..3).for_each(|c| px[to + c] = (sum[c] / (n[0] * n[1]) as f64).round() as u8);
-            }
-        }
+        pieces.push((low, high, std::array::from_fn(|k| (high[k] - low[k]).max(LEAST) / (tile.size[k] as f64 - 2.0 * EDGE))));
     }
     let placed = uvs.iter().zip(geometries).map(|(uv, (_, i))| {
-        let (tile, (low, high, step)) = (&tiles[*i], &pieces[*i]);
+        let (tile, (low, high, step)): (_, &([f64; 2], [f64; 2], [f64; 2])) = (&tiles[*i], &pieces[*i]);
         uv.iter().map(|uv| std::array::from_fn(|k| ((tile.at[k] as f64 + EDGE + (uv[k].clamp(low[k], high[k]) - low[k]) / step[k]) / SIDE as f64) as f32)).collect()
     });
     let placed = placed.collect();
-    Ok((Image { width: SIDE as u32, height: SIDE as u32, kind: Px::Rgba8, px }, placed))
+    Ok((Plan { tiles, pieces }, placed))
+}
+
+impl Plan {
+    /// The `pictures` in one. `None` is a picture that is not there, and its place is of the colour `ground`.
+    pub(crate) fn draw(&self, pictures: &[Option<Image>], ground: [u8; 4]) -> Result<Image> {
+        for i in pictures.iter().flatten() {
+            ensure!(i.kind == Px::Rgba8 && i.width > 0 && i.height > 0 && i.px.len() == 4 * i.width as usize * i.height as usize, "a picture is not one of 8 bits a colour");
+        }
+        let mut px = ground.repeat(SIDE * SIDE);
+        for ((picture, tile), (low, _, step)) in pictures.iter().zip(&self.tiles).zip(&self.pieces) {
+            let Some(image) = picture else { continue };
+            // as many samples a side as pixels of the picture go into one of the tile
+            let n: [usize; 2] = std::array::from_fn(|k| ((step[k] * [image.width, image.height][k] as f64).ceil() as usize).clamp(1, 16));
+            for y in 0..tile.size[1] {
+                for x in 0..tile.size[0] {
+                    let mut sum = [0.0; 3];
+                    for s in 0..n[0] * n[1] {
+                        let inside = [(s % n[0]) as f64 + 0.5, (s / n[0]) as f64 + 0.5];
+                        let one = sample(image, std::array::from_fn(|k| low[k] + ([x, y][k] as f64 + inside[k] / n[k] as f64 - EDGE) * step[k]));
+                        (0..3).for_each(|c| sum[c] += one[c]);
+                    }
+                    let to = 4 * ((tile.at[1] + y) * SIDE + tile.at[0] + x);
+                    (0..3).for_each(|c| px[to + c] = (sum[c] / (n[0] * n[1]) as f64).round() as u8);
+                }
+            }
+        }
+        Ok(Image { width: SIDE as u32, height: SIDE as u32, kind: Px::Rgba8, px })
+    }
 }
 
 /// `image`, one of 8 bits a colour, as a PNG.
@@ -236,6 +252,11 @@ pub(crate) fn png(image: &Image) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::texture::read_png;
+
+    fn join(pictures: &[Option<Image>], geometries: &[(&Geometry, usize)]) -> Result<(Image, Vec<Vec<[f32; 2]>>)> {
+        let (plan, uvs) = plan(pictures.len(), geometries)?;
+        Ok((plan.draw(pictures, GREY)?, uvs))
+    }
 
     fn geometry(uvs: &[[f32; 2]]) -> Geometry {
         let n = uvs.len();

@@ -251,12 +251,13 @@ impl Store {
 
     /// The texture a new one of `w` x `h` takes its form from (format, tile mode, levels, chunk cuts):
     /// one vicerpf reads, of that size, BC7 sRGB (DXGI 99) before BC7 (98), BC3 sRGB (78), BC3 (77) and
-    /// any other format; among those of one format, the form most textures of that size have.
-    fn donor(&self, w: u32, h: u32) -> Option<&bcpack::ttpf::Texture> {
-        let same: Vec<_> = self.textures.iter().filter(|t| t.width == w && t.height == h && readable(self.platform, t)).collect();
+    /// any other format; among those of one format, the form most textures of that size have. With `dxgi`, the format
+    /// of a DDS, only one of that format does: its own, or else its sRGB or UNORM form.
+    fn donor(&self, w: u32, h: u32, dxgi: Option<u32>) -> Option<&bcpack::ttpf::Texture> {
+        let same: Vec<_> = self.textures.iter().filter(|t| t.width == w && t.height == h && dxgi.is_none_or(|f| texture::unorm(f) == texture::unorm(t.dxgi)) && readable(self.platform, t)).collect();
         let count = |t: &&bcpack::ttpf::Texture| same.iter().filter(|x| (x.dxgi, x.tile_mode, x.mips) == (t.dxgi, t.tile_mode, t.mips)).count();
         let rank = |t: &&bcpack::ttpf::Texture| [99, 98, 78, 77].iter().position(|&f| f == t.dxgi).unwrap_or(4);
-        same.iter().copied().min_by_key(|t| (rank(&t), std::cmp::Reverse(count(&t)), t.index))
+        same.iter().copied().min_by_key(|t| (dxgi.is_some_and(|f| f != t.dxgi), rank(&t), std::cmp::Reverse(count(&t)), t.index))
     }
 
     /// The smallest other size that holds `w` x `h` and at which `donor` gives BC7 or BC3.
@@ -542,14 +543,20 @@ impl Edit {
 /// replace, as new chunks: zlib, or stored when `stored`. A texture whose image is already its level 0
 /// (a DDS: whose bytes are already its levels') gets none, unless `stored` (`mod live` then writes its
 /// edits in place). Two files for one texture in one folder are an error. Errors name the file's member.
-/// The width and height a PNG or DDS file gives (a DDS header's height at +12, width at +16).
-fn file_size(path: &Path) -> Result<(u32, u32)> {
+/// The width and height that the file of a texture gives, a `.dds` or a PNG by its `name`, and the DXGI format of a DDS.
+fn file_form((name, path): &(String, PathBuf)) -> Result<(u32, u32, Option<u32>)> {
     let b = std::fs::read(path)?;
-    if b.starts_with(b"DDS ") && b.len() >= 20 {
-        return Ok((u32::from_le_bytes(b[16..20].try_into()?), u32::from_le_bytes(b[12..16].try_into()?)));
+    if name.to_ascii_lowercase().ends_with(".dds") {
+        let d = texture::dds_form(&b, "")?;
+        return Ok((d.width, d.height, Some(d.dxgi)));
     }
     let p = texture::read_png(&b)?;
-    Ok((p.width, p.height))
+    Ok((p.width, p.height, None))
+}
+
+/// ` in DXGI format 83`, for a DDS.
+fn in_format(dxgi: Option<u32>) -> String {
+    dxgi.map_or_else(String::new, |f| format!(" in DXGI format {f}"))
 }
 
 pub fn edits(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Vec<Edit>, Vec<String>) {
@@ -578,11 +585,11 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
         // a texture the store does not have is added, in the form of one of its size (`donor`)
         let (t, new, replaces) = match st.textures.iter().find(|t| t.hash == hash) {
             // a file of another size than the texture's takes the form of one of its new size, as an added one does
-            Some(t) => match file_size(&fs.last().unwrap().1) {
-                Ok((w, h)) if (w, h) != (t.width, t.height) => match st.donor(w, h) {
+            Some(t) => match file_form(fs.last().unwrap()) {
+                Ok((w, h, dxgi)) if (w, h) != (t.width, t.height) => match st.donor(w, h, dxgi) {
                     Some(d) => (d, true, true),
                     None => {
-                        jobs.push(Err((fs.last().unwrap().0.clone(), anyhow!("texture {hash:016x} is {} x {}; at {w} x {h} it takes the form of a texture of that size, and {} has none vicerpf reads", t.width, t.height, st.path.display()))));
+                        jobs.push(Err((fs.last().unwrap().0.clone(), anyhow!("texture {hash:016x} is {} x {}; at {w} x {h} it takes the form of a texture of that size{}, and {} has none vicerpf reads", t.width, t.height, in_format(dxgi), st.path.display()))));
                         continue;
                     }
                 },
@@ -601,22 +608,17 @@ fn edits_or_errors(st: &Store, files: &[(String, PathBuf)], stored: bool) -> (Ve
                         }
                     }
                 }
-                if f.0.to_ascii_lowercase().ends_with(".dds") {
-                    jobs.push(Err((f.0.clone(), anyhow!("{} has no texture {hash:016x}; a new one is added from a PNG", st.path.display()))));
-                    continue;
-                }
-                let png = std::fs::read(&f.1).map_err(anyhow::Error::from).and_then(|b| texture::read_png(&b)).with_context(|| format!("reading {}", f.1.display()));
-                let (w, h) = match png {
-                    Ok(p) => (p.width, p.height),
+                let (w, h, dxgi) = match file_form(f).with_context(|| format!("reading {}", f.1.display())) {
+                    Ok(p) => p,
                     Err(e) => {
                         jobs.push(Err((f.0.clone(), e)));
                         continue;
                     }
                 };
-                match st.donor(w, h) {
+                match st.donor(w, h, dxgi) {
                     Some(d) => (d, true, false),
                     None => {
-                        jobs.push(Err((f.0.clone(), anyhow!("{} has no texture {hash:016x}, and none of {w} x {h} vicerpf reads to take a new one's form from", st.path.display()))));
+                        jobs.push(Err((f.0.clone(), anyhow!("{} has no texture {hash:016x}, and none of {w} x {h}{} vicerpf reads to take a new one's form from", st.path.display(), in_format(dxgi)))));
                         continue;
                     }
                 }
@@ -1239,6 +1241,30 @@ pub(crate) mod tests {
         assert!(errors.len() == 1 && errors[0].contains("texture 0000000000000000 belongs in x_0_3.ttpf"), "{errors:?}");
         let (e, errors) = edits(&sp, &[("0000000000000005.png".into(), magenta)], false);
         assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+
+        // a DDS takes the form of a texture of its size and format, or is refused
+        let dds = |name: &str, fourcc: Option<&[u8; 4]>| {
+            let tex = st.texture(&st.textures[0]).unwrap().0;
+            let mut d = texture::dds(&tex, &texture::levels(&tex).unwrap());
+            if let Some(f) = fourcc {
+                d.drain(128..148);
+                d[84..88].copy_from_slice(f);
+            }
+            let p = dir.join(name);
+            std::fs::write(&p, d).unwrap();
+            [("0000000000000003.dds".to_string(), p)]
+        };
+        for (name, fourcc) in [("own.dds", None), ("dxt1.dds", Some(b"DXT1"))] {
+            let (e, errors) = edits(&st, &dds(name, fourcc), false);
+            assert!(e.len() == 1 && errors.is_empty(), "{errors:?}");
+            let out = dir.join("dds.ttpf");
+            write(&st, &e, &mut std::fs::File::create(&out).unwrap()).unwrap();
+            read_back(&out, &e).unwrap();
+            let new = Store::open(&out).unwrap();
+            assert_eq!(new.png(new.find("0000000000000003").unwrap()).unwrap(), st.png(&st.textures[0]).unwrap());
+        }
+        let (_, errors) = edits(&st, &dds("dxt5.dds", Some(b"DXT5")), false);
+        assert!(errors.len() == 1 && errors[0].contains("none of 64 x 64 in DXGI format 77 vicerpf reads"), "{errors:?}");
 
         // an unreadable PNG for a texture the store does not have
         let bad = dir.join("bad.png");
