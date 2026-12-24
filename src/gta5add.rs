@@ -23,6 +23,7 @@ const CLOSE: &str = "Close the game, then press Try again.";
 const NAMES: &str = "The names of the game's files aren't ready yet. It takes about 8 minutes, once.";
 const LEFT_IN: &str = "Something went wrong. Look at Changes to see what is installed.";
 const NOT_OUT: &str = "It was not taken out.";
+const OLD_MAP: &str = "Your old map isn't back yet.";
 const GB: u64 = 1 << 30;
 
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -57,11 +58,17 @@ struct Set {
     stop: AtomicBool,
     /// what is in a mods folder now, for Undo
     added: Mutex<Vec<(PathBuf, Added)>>,
+    downloads: Mutex<Option<PathBuf>>,
+    /// where the map is that was taken out and could not be put back
+    spare: Mutex<Option<PathBuf>>,
 }
 
 impl Drop for Set {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // the only copy of a map that is still out stays
+        if held(&self.added).is_empty() || !held(&self.spare).as_ref().is_some_and(|p| p.starts_with(&self.dir)) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
     }
 }
 
@@ -194,6 +201,17 @@ impl Set {
 
     fn at(&self) -> String {
         held(&self.state)["at"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// What to say when a map that was taken out is still out. A copy of it goes in Downloads: the next drop takes the set's files.
+    fn old_map(&self) -> Option<Fail> {
+        let (dir, name) = held(&self.added).iter().find_map(|(root, a)| match a {
+            Added::Map { old: Some(o), .. } if !root.join(PACK).is_file() => Some((o.pack.parent()?.to_path_buf(), o.name.clone())),
+            _ => None,
+        })?;
+        let mut spare = held(&self.spare);
+        let at = spare.get_or_insert_with(|| keep(&dir, held(&self.downloads).as_deref(), name.as_deref().unwrap_or("v.rpf")).unwrap_or(dir));
+        Some(Fail { title: Some(OLD_MAP), why: format!("Press Try again to put it back. There's a copy in {}.", at.display()), ..Fail::default() })
     }
 
     fn cancelled(&self) -> Result<()> {
@@ -516,7 +534,7 @@ impl App<'_> {
         ensure!(!now.as_ref().is_some_and(|s| s.busy.load(Ordering::SeqCst)), Refused(BUSY.into()));
         let dir = mods::new_temp("window")?;
         let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        *now = Some(Arc::new(Set { state: Mutex::new(json!({ "at": "reading", "set": id })), items: Mutex::default(), busy: AtomicBool::new(false), stop: AtomicBool::new(false), added: Mutex::default(), id: id.clone(), dir }));
+        *now = Some(Arc::new(Set { state: Mutex::new(json!({ "at": "reading", "set": id })), items: Mutex::default(), busy: AtomicBool::new(false), stop: AtomicBool::new(false), added: Mutex::default(), downloads: Mutex::default(), spare: Mutex::default(), id: id.clone(), dir }));
         Ok(json!({ "set": id }))
     }
 
@@ -593,6 +611,7 @@ impl App<'_> {
             return Ok(set.state());
         }
         set.stop.store(false, Ordering::SeqCst);
+        *held(&set.downloads) = tools.downloads.map(Path::to_path_buf);
         let mut end = safe(|| self.g5_all(&set, shown, replace, body, tools)).unwrap_or_else(|e| said(&e));
         // what could not be taken out again: Try again does that first
         if end["at"] == "failed" {
@@ -675,7 +694,8 @@ impl App<'_> {
         if let Err(e) = done {
             if let Err(also) = safe(|| self.g5_back(ctx, set)) {
                 let both = format!("{}\nTaking it out again: {}", crate::explain(&e), crate::explain(&also));
-                return Err(fail(LEFT_IN, Some(crate::no_temp(both))));
+                let left = set.old_map().unwrap_or_else(|| Fail { why: LEFT_IN.into(), ..Fail::default() });
+                return Err(Fail { details: Some(crate::no_temp(both)), ..left }.into());
             }
             return Err(e);
         }
@@ -749,7 +769,8 @@ impl App<'_> {
         ensure!(self.same_mods_root(shown)? == root, Refused("The launcher was changed. Press Try again.".into()));
         closed(root)?;
         let mut dir = made.dir.clone();
-        let added = match &w.item.from {
+        let put = |a| held(&step.set.added).push((root.to_path_buf(), a));
+        match &w.item.from {
             Source::Ped { .. } => {
                 let kept = kept_peds(tools.peds, root);
                 if kept.exists() {
@@ -759,7 +780,7 @@ impl App<'_> {
                     newped::put_in(ctx, &self.game, &kept, root).inspect_err(|_| drop(std::fs::remove_dir_all(&kept)))?;
                 }
                 dir = kept.clone();
-                Added::Ped { name: made.name.clone(), kept }
+                put(Added::Ped { name: made.name.clone(), kept });
             }
             Source::Map { .. } => {
                 let pack = made.pack.as_deref().context("the map has no pack")?;
@@ -772,21 +793,15 @@ impl App<'_> {
                     }
                     self.g5_take_map(ctx, root, o.name.as_deref())?;
                 }
-                let put = newped::with_pack(pack, &root.join(PACK), || mods::install_from(ctx, &self.game, root, &made.package, false).map(drop));
-                if let Err(e) = put {
-                    if let Some(o) = &old {
-                        self.g5_put_old(ctx, root, o).with_context(|| format!("putting the map before it back, after: {e:#}"))?;
-                    }
-                    return Err(e);
-                }
-                Added::Map { name: made.name.clone(), hash, old }
+                // before it is in: the old map is out now, and goes back whatever comes next
+                put(Added::Map { name: made.name.clone(), hash, old });
+                newped::with_pack(pack, &root.join(PACK), || mods::install_from(ctx, &self.game, root, &made.package, false).map(drop))?;
             }
             Source::Vehicle { .. } | Source::Handling { .. } => {
                 mods::install(ctx, &self.game, root, &made.package, false)?;
-                Added::Mod { name: made.name.clone() }
+                put(Added::Mod { name: made.name.clone() });
             }
-        };
-        held(&step.set.added).push((root.to_path_buf(), added));
+        }
         let go = (w.item.kind == "map").then(|| beside(w.at));
         Ok((json!({ "kind": w.item.kind, "title": w.item.title, "name": made.name, "base": w.base, "differs": differs(w), "go": go }), dir))
     }
@@ -899,6 +914,9 @@ impl App<'_> {
                 v["title"] = json!(NOT_OUT);
                 if v["why"] == GENERIC {
                     v["why"] = json!(LEFT_IN);
+                }
+                if let Some(f) = set.old_map() {
+                    (v["title"], v["why"]) = (json!(f.title), json!(f.why));
                 }
                 v["undo"] = json!(true);
                 v
@@ -1263,6 +1281,50 @@ mod tests {
         assert_eq!(add(&app, &f, &id, true, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO))["at"], "done");
         assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
         assert_eq!(snapshot(&f.root), was);
+        end(app, &f);
+    }
+
+    /// The new map can't go in and the old one can't go back: the window says where a copy is, and Try again puts it back.
+    #[test]
+    fn a_map_that_cannot_go_back_is_not_lost() {
+        let f = stage("g5spare");
+        let app = open(&f);
+        let id = found(&app, &map());
+        add(&app, &f, &id, false, json!([{ "n": 0 }]), &|d, w| a_map(d, w, HELLO));
+        let one = snapshot(&f.root);
+        // no pack can be written while this is there
+        let stop = f.root.join(PACK).with_extension(format!("rpf.{}.partial", std::process::id()));
+        let blocked = |d: &Path, w: &Want| {
+            std::fs::create_dir_all(&stop).unwrap();
+            a_map(d, w, HELLO)
+        };
+        let next = json!([{ "n": 0, "name": "next" }]);
+        let id = found(&app, &map());
+        let v = add(&app, &f, &id, true, next.clone(), &blocked);
+        let copy = f.dir.join("big_hall for GTA VI");
+        let says = json!(format!("Press Try again to put it back. There's a copy in {}.", copy.display()));
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"], &v["replace"]), (&json!("failed"), &json!(OLD_MAP), &says, &json!(true), &json!(false)), "{v}");
+        assert_eq!(installed(&f), ["first"]);
+        assert_eq!(std::fs::read_to_string(copy.join("v.rpf")).unwrap(), "the pack of big_hall");
+        assert!(copy.join("package/vicerpf-mod.json").is_file());
+        // still not, and there is no second copy
+        let v = app.g5_undo(&id).unwrap();
+        assert_eq!((&v["at"], &v["title"], &v["why"], &v["undo"]), (&json!("failed"), &json!(OLD_MAP), &says, &json!(true)), "{v}");
+        assert!(!f.dir.join("big_hall for GTA VI (2)").exists());
+        std::fs::remove_dir(&stop).unwrap();
+        assert_eq!(app.g5_undo(&id).unwrap()["at"], "start");
+        assert_eq!(snapshot(&f.root), one);
+
+        // with no Downloads folder the set's own copy is the one, and the next drop leaves it
+        let id = found(&app, &map());
+        let dir = app.g5_get(&id).unwrap().dir.clone();
+        let peds = f.dir.join("peds");
+        let make = |_: &Ctx, d: &Path, _: &Path, w: &Want| blocked(d, w);
+        let v = app.g5_add(&id, f.root.to_str(), true, next.to_string().as_bytes(), &Tools { downloads: None, ..tools(&|| bail!("no internet"), &make, &peds) }).unwrap();
+        assert_eq!(v["why"], json!(format!("Press Try again to put it back. There's a copy in {}.", dir.join("old-0").display())), "{v}");
+        app.g5_new().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("old-0/v.rpf")).unwrap(), "the pack of big_hall");
+        std::fs::remove_dir_all(&dir).unwrap();
         end(app, &f);
     }
 
