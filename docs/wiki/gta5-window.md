@@ -12,7 +12,7 @@ You need the newest [vicerpf](install.md), and a game that already runs in [your
 
    ![The empty screen, with room to drop a mod](../images/gta5-window-start.png)
 
-2. **Drop the mod.** A `.zip`, an `.oiv`, an `.rpf`, a folder or loose files. You can also click **Choose a file...**. The window says what it is, like "It's a car: Cool Car", and the name it gets.
+2. **Drop the mod.** A `.zip`, an `.oiv`, an `.rpf`, a folder or loose files. On an up-to-date Windows 11 a `.rar` or `.7z` works too. You can also click **Choose a file...**. The window says what it is, like "It's a car: Cool Car", and the name it gets.
 
    ![A car was found, with its name and the button](../images/gta5-window-found.png)
 
@@ -80,7 +80,7 @@ The last screen tells you this too, for the kind you added.
 - **How a car drives.** Don't expect it to feel like it did in GTA V.
 - **Other spots for a map.** We tried the spot the window fills in, with one house.
 - **Animals and child-size peds.**
-- **A `.rar`.** Unpack it first and drop the folder. A `.7z` can go in as it is. If the window says to unpack it, do that.
+- **A `.rar` with a password.** Unpack it first and drop the folder.
 - **Launchers other than larp**, with converted mods in the game.
 
 [Tested in the game](tested-in-game.md) has what we did try.
